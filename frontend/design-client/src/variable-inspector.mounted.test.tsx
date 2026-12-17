@@ -59,8 +59,23 @@ async function key(input: Element, keyName: string) {
   await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: keyName, bubbles: true, cancelable: true })))
 }
 function choose(name: string, value: string) {
-  const select = field(name) as HTMLSelectElement
-  act(() => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  const target = field(name)
+  if (target.tagName === 'SELECT') {
+    const select = target as HTMLSelectElement
+    act(() => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })) })
+    return
+  }
+  act(() => { target.click() })
+  const option = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+    .find(item => item.dataset.value === value)
+  expect(option, `Missing option ${value} in ${name}`).toBeTruthy()
+  act(() => { option!.click() })
+}
+function selectedLabel(name: string) {
+  const target = field(name)
+  return target.tagName === 'SELECT'
+    ? (target as HTMLSelectElement).value
+    : target.querySelector('.app-select-label')?.textContent
 }
 
 test('width can bind, switch, cancel and undo a number variable from the inspector', async () => {
@@ -174,14 +189,16 @@ test('appearance can switch one or many layer modes, including Auto, undo and re
   editor.select([first.id])
   await show()
   expect(document.querySelector(`[data-layer-id="${first.id}"] .layer-mode-badge`)?.textContent).toBe('Mode 2')
-  expect((field('Primitives 图层局部模式') as HTMLSelectElement).value).toBe('mode:Mode 2')
+  expect(field('Primitives 图层局部模式').getAttribute('role')).toBe('combobox')
+  expect(selectedLabel('Primitives 图层局部模式')).toBe('Mode 2')
   choose('Primitives 图层局部模式', 'inherit')
   expect(editor.state.doc.nodes[first.id].variableModes).toBeUndefined()
   await act(async () => editor.undo())
   expect(editor.state.doc.nodes[first.id].variableModes).toEqual({ c: 'Mode 2' })
   editor.select([first.id, second.id])
   await show()
-  expect((field('Primitives 图层局部模式') as HTMLSelectElement).value).toBe('mixed')
+  expect(field('Primitives 图层局部模式').getAttribute('role')).toBe('combobox')
+  expect(selectedLabel('Primitives 图层局部模式')).toBe('多种模式')
   choose('Primitives 图层局部模式', 'mode:Mode 1')
   expect(editor.state.doc.nodes[first.id].variableModes).toEqual({ c: 'Mode 1' })
   expect(editor.state.doc.nodes[second.id].variableModes).toEqual({ c: 'Mode 1' })
