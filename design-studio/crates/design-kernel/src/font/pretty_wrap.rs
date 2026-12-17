@@ -36,6 +36,7 @@ pub(super) fn avoid_orphan(
     lines: &mut [Range<usize>],
     width: f64,
     [list_indent, first_indent]: [f64; 2],
+    overflow_unbroken: bool,
     measure: impl Fn(usize) -> (bool, f64),
     breaks: &BTreeSet<usize>,
 ) {
@@ -66,6 +67,7 @@ pub(super) fn avoid_orphan(
         start..end,
         width,
         insets,
+        overflow_unbroken,
         |i| measure(i + offset),
         |i| {
             let byte = tail.get(i).map_or(end, |entry| entry.0);
@@ -90,15 +92,25 @@ mod tests {
     use super::*;
     use unicode_segmentation::UnicodeSegmentation;
 
-    fn wrapped(text: &str, width: f64) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    fn wrapped_with(
+        text: &str,
+        width: f64,
+        overflow_unbroken: bool,
+    ) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
         let entries: Vec<_> = text.grapheme_indices(true).map(|(i, _)| (i, 1.0)).collect();
         let breaks: BTreeSet<_> = unicode_linebreak::linebreaks(text)
             .map(|(i, _)| i)
             .collect();
         let measure = |i: usize| (text[entries[i].0..].starts_with(' '), 0.0);
-        let greedy = greedy_wrap_ranges(&entries, 0..text.len(), width, [0.; 2], measure, |i| {
-            breaks.contains(&entries.get(i).map_or(text.len(), |entry| entry.0))
-        });
+        let greedy = greedy_wrap_ranges(
+            &entries,
+            0..text.len(),
+            width,
+            [0.; 2],
+            overflow_unbroken,
+            measure,
+            |i| breaks.contains(&entries.get(i).map_or(text.len(), |entry| entry.0)),
+        );
         let mut pretty = greedy.clone();
         avoid_orphan(
             text,
@@ -106,10 +118,15 @@ mod tests {
             &mut pretty,
             width,
             [0.; 2],
+            overflow_unbroken,
             measure,
             &breaks,
         );
         (greedy, pretty)
+    }
+
+    fn wrapped(text: &str, width: f64) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+        wrapped_with(text, width, false)
     }
 
     #[test]
@@ -140,6 +157,16 @@ mod tests {
             let (greedy, pretty) = wrapped(text, width);
             assert_eq!(greedy, pretty, "{text}");
         }
+    }
+
+    #[test]
+    fn fallback_overflow_keeps_an_unbreakable_token_whole() {
+        let text = "GRADIENTS";
+        let (broken, _) = wrapped_with(text, 6.5, false);
+        assert!(broken.len() > 1, "control keeps the legacy emergency break");
+        let (greedy, pretty) = wrapped_with(text, 6.5, true);
+        assert_eq!(greedy, vec![0..text.len()]);
+        assert_eq!(pretty, greedy);
     }
 
     #[test]
