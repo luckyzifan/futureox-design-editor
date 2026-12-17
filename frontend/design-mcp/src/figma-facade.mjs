@@ -870,6 +870,20 @@ export class FigmaFacade {
     const identity = bound.identity
     const styles = await this.call('style.list', {}, context, identity)
     if (!styles.ok) return styles
+    const styleList = asList(styles.result)
+    const stylesById = new Map(styleList.map(style => [style.id, style]))
+    const variableList = asList(variables.result)
+    const byId = new Map(variableList.map(variable => [variable.id, variable]))
+    const literalColors = new Map()
+    const isLiteralColor = id => {
+      if (typeof id !== 'string' || !id) return false
+      if (!literalColors.has(id)) {
+        const entry = byId.get(id)
+        const values = entry?.kind === 'color' && isRecord(entry.values) ? Object.values(entry.values) : []
+        literalColors.set(id, values.length > 0 && values.every(value => typeof value === 'string'))
+      }
+      return literalColors.get(id)
+    }
     const usedVariables = new Set()
     const usedStyles = new Set()
     const sites = []
@@ -883,9 +897,31 @@ export class FigmaFacade {
       sites.push({ variableId, nodeId, parentId, sensitive })
     }
     const take = (source, nodeId, parentId, sensitive) => {
+      const ordinary = !source.instance && !source.instanceOrigin
       for (const ref of bindingRefs(source)) {
         if (isRecord(ref.bindings)) for (const value of Object.values(ref.bindings)) noteBinding(value, nodeId, parentId, sensitive)
-        if (isRecord(ref.styleRefs)) for (const value of Object.values(ref.styleRefs)) if (typeof value === 'string' && value) usedStyles.add(value)
+        if (isRecord(ref.styleRefs)) for (const [field, value] of Object.entries(ref.styleRefs)) {
+          if (typeof value !== 'string' || !value) continue
+          if (ref === source && field === 'fills' && ordinary && source.sketchLayerStyleOverridden === true) continue
+          usedStyles.add(value)
+        }
+      }
+      // The kernel installs a shared paint's fills before applying node-level
+      // bindings. Project its visible solid-fill literal colors only: instance
+      // overrides and other fields need effective provenance, and expanding an
+      // alias's authored values could claim dependencies from inactive modes.
+      if (!ordinary || source.sketchLayerStyleOverridden === true) return
+      const fillStyleId = isRecord(source.styleRefs) ? source.styleRefs.fills : undefined
+      const paint = stylesById.get(fillStyleId)
+      if (paint?.kind !== 'paint' || !Array.isArray(paint.value) || !isRecord(paint.bindings)) return
+      // The native node admits at most 16 fills. Use existing walk/resolve caps.
+      for (let at = 0; at < Math.min(paint.value.length, 16); at++) {
+        const fill = paint.value[at]
+        if (!isRecord(fill) || fill.kind !== 'solid' || fill.visible === false) continue
+        const path = `fills.${at}.color`
+        if (isRecord(source.bindings) && Object.hasOwn(source.bindings, path)) continue
+        const id = paint.bindings[path]
+        if (isLiteralColor(id)) noteBinding(id, nodeId, parentId, sensitive)
       }
     }
     let ids = []
@@ -909,9 +945,6 @@ export class FigmaFacade {
       const parentId = typeof node.result?.parentId === 'string' ? node.result.parentId : ''
       take(source, id, parentId, modeSensitive(source))
     }
-    const variableList = asList(variables.result)
-    const styleList = asList(styles.result)
-    const byId = new Map(variableList.map(variable => [variable.id, variable]))
     const pending = [...usedVariables]
     const seen = new Set()
     while (pending.length && seen.size < 200) {

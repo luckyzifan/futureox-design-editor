@@ -752,6 +752,35 @@ test('get_variable_defs requires a node and attributes installed libraries', asy
   assert.ok(calls.filter(call => call.method !== 'document.get' && call.method !== 'page.list' && call.method !== 'node.find').every(call => call.documentId === 'doc-1' && call.session === 3 && call.expectedRevision === 4))
 })
 
+test('get_variable_defs reports only active literal solid-fill shared style dependencies', async () => {
+  const brand = { id: 'brand', name: 'Brand', kind: 'color', values: { Light: '#203040', Dark: '#10a050' } }
+  const other = { id: 'other', name: 'Other', kind: 'color', values: { Light: '#b02020', Dark: '#c03070' } }
+  const alias = { id: 'alias', name: 'Alias', kind: 'color', values: { Light: { alias: 'other' }, Dark: { alias: 'brand' } } }
+  const lookup = (source, color = 'brand') => facade({
+    'node.find': () => ({ nodes: [{ id: '2:2' }], total: 1, nextCursor: null }),
+    'node.get': () => ({ node: { id: '2:2', styleRefs: { fills: 'paint' }, ...source }, parentId: 'parent' }),
+    'variable.list': () => [brand, other, alias],
+    'style.list': () => [{ id: 'paint', kind: 'paint',
+      value: [{ kind: 'solid' }, { kind: 'solid', visible: false }, { kind: 'solid' }],
+      bindings: { 'fills.0.color': color, 'fills.1.color': 'other', 'fills.2.color': color },
+    }],
+    'variable.resolve': req => ({ value: req.params.variableId === 'other' ? '#c03070' : '#10a050' }),
+  }, { methods: [...METHODS, 'variable.resolve'] })
+  for (const [source, color, vars, styles] of [
+    [{}, 'brand', ['brand'], ['paint']],
+    [{ bindings: { 'fills.0.color': 'other', 'fills.2.color': 'other' } }, 'brand', ['other'], ['paint']],
+    [{ sketchLayerStyleOverridden: true }, 'brand', [], []],
+    [{}, 'alias', [], ['paint']],
+    [{ instance: { componentId: 'main' } }, 'brand', [], ['paint']],
+  ]) {
+    const { api, calls } = lookup(source, color)
+    const { result } = ok(await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2' }))
+    assert.deepEqual(result.variables.map(v => v.id), vars)
+    assert.deepEqual(result.styles.map(s => s.id), styles)
+    assert.deepEqual(calls.filter(call => call.method === 'variable.resolve').map(call => [call.params.variableId, call.expectedRevision]), vars.map(v => [v, 4]))
+  }
+})
+
 test('get_variable_defs reads instance overrides, page layers, and resolved literals', async () => {
   const libraryId = '11111111-1111-4111-8111-111111111111'
   const variables = [
