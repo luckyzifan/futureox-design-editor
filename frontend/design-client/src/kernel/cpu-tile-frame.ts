@@ -1,3 +1,4 @@
+import { isDecodedImageBudgetFailure } from '../canvas-status-label'
 import type { RasterTile } from './tile-cache'
 
 export type CpuTileFrame = {
@@ -32,7 +33,7 @@ export function cpuTileFrameOptions(frame: CpuTileFrame, tile: Pick<RasterTile, 
 
 /** Recoverable pressure on a CPU display tile. Exact callers still receive the error. */
 export function cpuDisplayPressure(error: unknown) {
-  return /Compositing memory budget exceeded|Combined filter dependency halo exceeds 2048 device pixels|Combined zoom source dependency halo exceeds 2048 device pixels|Zoom source filter halo exceeds 2048 device pixels|Frame compositing work budget exceeded|Layer surface exceeds 16 million pixels|Gaussian sigma must be in/.test(String(error))
+  return isDecodedImageBudgetFailure(error) || /Compositing memory budget exceeded|Combined filter dependency halo exceeds 2048 device pixels|Combined zoom source dependency halo exceeds 2048 device pixels|Zoom source filter halo exceeds 2048 device pixels|Frame compositing work budget exceeded|Layer surface exceeds 16 million pixels|Gaussian sigma must be in/.test(String(error))
 }
 
 /** Only the display caller may retry at a lower density. Keep the authored

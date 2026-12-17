@@ -3255,6 +3255,31 @@ test('optional navigation preview Compositing memory budget exceeded recovers cl
   expect(onFallback).not.toHaveBeenCalled()
 })
 
+test.each([
+  ['decoded image budget pressure keeps a covered picture without a red error status',
+    'Decoded image budget exceeded: 4096x2731 source pixels cannot fit without loss; automatic downsampling is disabled', true],
+  ['near-miss decoded image budget detail remains a red failure',
+    'Decoded image budget exceeded: private payload', false],
+  ['unrelated render error remains a red failure', 'Page not found', false],
+] as const)('%s', async (_name, message, retained) => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  const h = harness(), onRenderFailure = vi.fn(), options = { locale: 'zh-CN' as const, onRenderFailure }
+  h.render(options)
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  worker.calls[0].reject(Error(message))
+  await settleRejected()
+  const status = h.render(options).props.children.find((element: any) => element?.props?.role === 'status')
+  if (retained) {
+    expect(status.props.className).not.toContain('error')
+    expect(status.props.children).toContain('图片解码超出像素预算，当前画面已保留')
+    expect(onRenderFailure).not.toHaveBeenCalled()
+  } else {
+    expect(status.props.className).toContain('error')
+    expect(status.props.children).toContain(message)
+    expect(onRenderFailure).toHaveBeenCalledOnce()
+  }
+})
+
 test('unmanaged analytic Sketch backdrop-blur pages skip wholeViewportCommit while shadow and managed/figmaSubpixel pages keep it', async () => {
   vi.stubGlobal('WebGL2RenderingContext', class {})
   vi.stubGlobal('navigator', { gpu: {} })

@@ -1,4 +1,5 @@
 import type { CanvasCamera } from '../canvas-camera'
+import { isDecodedImageBudgetFailure } from '../canvas-status-label'
 import { isFloatImageBudgetError } from './gpu/display-budget'
 import { navigationPreviewDensity } from './navigation-zoom'
 import { MAX_PREVIEW_SCALE_RATIO } from './tile-preview'
@@ -147,15 +148,16 @@ export function previewUnderlayHides(tile: { document?: object; revision?: numbe
 
 /** Compositing and halo failures must not replace a frame that still has
  * residents. The kernel retries a degraded display; this keeps the last
- * pixels if that retry is still in flight. A float-image admission failure
- * is the same kind of display pressure: the host budget stays put, and a
- * frame that already covers the view stays on screen. */
+ * pixels if that retry is still in flight. A float-image or decoded-image
+ * admission failure is the same kind of display pressure: the host budget
+ * stays put, and a frame that already covers the view stays on screen. */
 export function retainedPressureError(error: unknown) {
-  return isFloatImageBudgetError(error) || /Compositing memory budget exceeded|Combined filter dependency halo exceeds 2048 device pixels|Combined zoom source dependency halo exceeds 2048 device pixels|Zoom source filter halo exceeds 2048 device pixels|Frame compositing work budget exceeded|Layer surface exceeds 16 million pixels|Gaussian sigma must be in/.test(String(error))
+  return isDecodedImageBudgetFailure(error) || isFloatImageBudgetError(error) || /Compositing memory budget exceeded|Combined filter dependency halo exceeds 2048 device pixels|Combined zoom source dependency halo exceeds 2048 device pixels|Zoom source filter halo exceeds 2048 device pixels|Frame compositing work budget exceeded|Layer surface exceeds 16 million pixels|Gaussian sigma must be in/.test(String(error))
 }
 
 /** Status for a display that kept its last usable picture. */
 export function retainedPreviewStatus(error: unknown) {
+  if (isDecodedImageBudgetFailure(error)) return '图片解码超出像素预算，当前画面已保留'
   if (isFloatImageBudgetError(error)) return 'GPU 浮点图片内存预算超限，已保留可用预览'
   return '当前视口精修受限，已保留缓存画面'
 }

@@ -210,6 +210,14 @@ test('low-density residents do not count as finished coverage for a zoomed-out v
   expect(retainedPreviewStatus(Error('Layer surface exceeds 16 million pixels'))).toBe('当前视口精修受限，已保留缓存画面')
   expect(presentKernelStatus('当前视口精修受限，已保留缓存画面', 'en')).toBe('Viewport detail is limited. The cached picture is kept.')
   expect(retainedPressureError(Error('GPU 表面内存预算超限'))).toBe(false)
+  const decoded = 'Decoded image budget exceeded: 4096x2731 source pixels cannot fit without loss; automatic downsampling is disabled'
+  expect(retainedPressureError(Error(decoded))).toBe(true)
+  expect(retainedPressureError(decoded)).toBe(true)
+  expect(retainedPressureError(Error('Decoded image budget exceeded'))).toBe(true)
+  expect(retainedPreviewStatus(Error(decoded))).toBe('图片解码超出像素预算，当前画面已保留')
+  expect(presentKernelStatus('图片解码超出像素预算，当前画面已保留', 'en')).toBe('Decoded image budget exceeded. The current picture is retained.')
+  expect(retainedPressureError(Error('Decoded image budget exceeded: private payload'))).toBe(false)
+  expect(retainedPressureError(Error(decoded + ' extra'))).toBe(false)
 })
 
 test('bounded coverage density is temporary and never raises the native sampling contract', () => {

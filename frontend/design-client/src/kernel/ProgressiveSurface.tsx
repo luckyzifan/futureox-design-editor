@@ -688,6 +688,8 @@ export function ProgressiveSurfaceImpl(
   }
   useEffect(() => () => deliveries.current.cancel?.(), [])
   const [failure, setFailure] = useState('')
+  // Retained-pressure notices keep the localized copy without the red error styling.
+  const [retainedStatus, setRetainedStatus] = useState('')
   const cacheAdmission = useRef({ reserveBytes: 0, admissionBudget: 0, activeHighWater: 0, totalHighWater: 0 })
   const [displayRetry, setDisplayRetry] = useState(0)
   const rejectedEdgeCrop = useRef('')
@@ -1186,6 +1188,7 @@ export function ProgressiveSurfaceImpl(
         ...s,
         complete: false,
       }))
+      setRetainedStatus('')
       setFailure(message)
       latestContext.current.onRenderFailure?.()
       if (shouldUseExactCpuFallback(latestContext.current.backend, message)) {
@@ -1777,6 +1780,7 @@ export function ProgressiveSurfaceImpl(
         (import.meta.env.VITE_DESIGN_SEQUENTIAL_DISPLAY === '1' ||
           import.meta.env.VITE_DESIGN_ORIGINAL_VIEWPORT_CAPTURE === '1')) return () => { releaseSchedule() }
     setFailure(prev => (prev ? '' : prev))
+    setRetainedStatus(prev => (prev ? '' : prev))
     recordRenderDiagnostic({ kind: 'request', zoom: view.zoom, dpr,
       requestedDensity: view.zoom * dpr, sampledDensity: renderScale })
     const viewport = {
@@ -2645,10 +2649,14 @@ export function ProgressiveSurfaceImpl(
       if (String(error).includes('PREVIEW_CANCELLED')) return
       // A retained camera image may cover the request. An empty or unrelated
       // tile cannot hide a failed first frame or suppress backend recovery.
+      // Pressure on a covered display keeps the localized retained-picture
+      // notice in the ordinary status style instead of a red error.
       if (retainedPressureError(error) && hasReadyCoverage()) {
-        setFailure(retainedPreviewStatus(error))
+        setFailure('')
+        setRetainedStatus(retainedPreviewStatus(error))
         return
       }
+      setRetainedStatus('')
       // Recovery changes the renderer, not the fact that this GPU request failed.
       // Keep failure observers informed before handing off to the CPU surface.
       latestContext.current.onRenderFailure?.()
@@ -4847,7 +4855,7 @@ export function ProgressiveSurfaceImpl(
           )
         })}
       </div>
-      {!props.paused && !props.statusHidden && (!props.suppressLoadingPlaceholder || failure) && <div
+      {!props.paused && !props.statusHidden && (!props.suppressLoadingPlaceholder || failure || retainedStatus) && <div
         className={`kernel-status ${failure ? 'error' : ''}`}
         role="status"
         title={failure ? presentKernelStatus(failure, locale) : `${english ? 'Canvas detail' : '画布高清显示'}${stats.adapterDescription ? ` · ${stats.adapterDescription}` : ''}`}
@@ -4861,7 +4869,7 @@ export function ProgressiveSurfaceImpl(
           zIndex: 4,
         }}
       >
-        {failure ? presentKernelStatus(failure, locale) : (() => {
+        {failure ? presentKernelStatus(failure, locale) : retainedStatus ? presentKernelStatus(retainedStatus, locale) : (() => {
           const backend = stats.actualBackend === 'webgl2' ? 'WebGL 2' : 'WebGPU'
           const phase = props.interaction?.active
             ? (english ? 'Preview' : '编辑预览')
