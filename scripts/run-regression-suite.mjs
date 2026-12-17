@@ -22,6 +22,8 @@ export const REGRESSION_STAGES = [
     tiers: ['fast', 'standard', 'full'],
     timeoutMs: 25_000,
     prerequisites: ['frontend/design-client/node_modules/react/package.json'],
+    // Independent read-only checks run together against the single stage deadline.
+    parallel: true,
     commands: [
       { cwd: '.', cmd: process.execPath, args: ['scripts/check-repo-contracts.mjs'] },
       { cwd: 'frontend/design-client', cmd: bunCmd, args: ['run', 'test:render-contracts'] },
@@ -145,6 +147,8 @@ export const REGRESSION_STAGES = [
     tiers: ['fast', 'standard', 'full'],
     timeoutMs: 25_000,
     prerequisites: ['frontend/design-desktop/src/main.mjs', 'frontend/design-mcp/package.json'],
+    // Host and MCP suites use isolated temp state; overlap them under one deadline.
+    parallel: true,
     commands: [
       {
         cwd: '.',
@@ -374,24 +378,45 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
     let commandExit = 0
     let reason
 
-    for (const step of stage.commands) {
+    const runStep = async step => {
       const stepCwd = path.resolve(root, step.cwd)
       const timeoutMs = Math.floor((stage.timeoutMs ?? 60_000) - (performance.now() - t0))
-      const res = timeoutMs <= 0 ? { status: 124, timedOut: true } : await runCommand(step.cmd, step.args, {
+      return timeoutMs <= 0 ? { status: 124, timedOut: true } : runCommand(step.cmd, step.args, {
         cwd: stepCwd,
         env: process.env,
-        stdio: 'inherit',
+        ...(stage.parallel ? { captureOutput: true } : { stdio: 'inherit' }),
         timeoutMs,
       })
-      if (res.error || res.status !== 0) {
-        stageStatus = 'FAILED'
-        commandExit = res.status || 1
-        failedCommand = `${step.cmd} ${step.args.join(' ')}`
-        reason = res.timedOut ? 'stage_deadline_exceeded' : res.error ? 'runner_error' : 'command_failed'
-        stderr.write(`FAIL ${stage.id} (${reason}, exit ${commandExit})\n`)
-        exitCode = commandExit
-        aborted = true
-        break
+    }
+    const recordFailure = (step, res) => {
+      stageStatus = 'FAILED'
+      commandExit = res.status || 1
+      failedCommand = `${step.cmd} ${step.args.join(' ')}`
+      reason = res.timedOut ? 'stage_deadline_exceeded' : res.error ? 'runner_error' : 'command_failed'
+      stderr.write(`FAIL ${stage.id} (${reason}, exit ${commandExit})\n`)
+      exitCode = commandExit
+      aborted = true
+    }
+
+    if (stage.parallel && stage.commands.length > 1) {
+      const settled = await Promise.allSettled(stage.commands.map(async step => ({ step, res: await runStep(step) })))
+      const rejected = settled.find(entry => entry.status === 'rejected')
+      if (rejected) throw rejected.reason
+      const results = settled.map(entry => entry.value)
+      // Keep logs deterministic even though commands overlapped.
+      for (const { res } of results) {
+        if (res?.stdout) stdout.write(res.stdout)
+        if (res?.stderr) stderr.write(res.stderr)
+      }
+      const failed = results.find(({ res }) => res?.error || res?.status !== 0)
+      if (failed) recordFailure(failed.step, failed.res)
+    } else {
+      for (const step of stage.commands) {
+        const res = await runStep(step)
+        if (res.error || res.status !== 0) {
+          recordFailure(step, res)
+          break
+        }
       }
     }
 

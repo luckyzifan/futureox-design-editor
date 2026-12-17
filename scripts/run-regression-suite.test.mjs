@@ -161,6 +161,109 @@ test('run-regression-suite: propagates stage failure and marks subsequent stages
   assert.equal(report.stages[1].reason, 'aborted_after_earlier_stage_failure')
 })
 
+test('run-regression-suite: runs parallel stage commands concurrently and preserves output order', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-reg-suite-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const stages = [{
+    id: 'stage-parallel',
+    boundary: 'parallel',
+    tiers: ['fast'],
+    timeoutMs: 10_000,
+    parallel: true,
+    commands: [
+      { cwd: '.', cmd: 'first', args: ['a'] },
+      { cwd: '.', cmd: 'second', args: ['b'] },
+    ],
+  }]
+  let active = 0
+  let maxActive = 0
+  let release
+  let timeoutId
+  const bothStarted = new Promise((resolve, reject) => {
+    release = resolve
+    timeoutId = setTimeout(() => reject(new Error('parallel commands did not overlap')), 2000)
+  })
+  const seen = []
+  const out = makeBufferStream()
+  const err = makeBufferStream()
+  let code
+  try {
+    code = await runRegressionSuite(['--tier=fast'], {
+      root,
+      stages,
+      guardedFixtures: [],
+      stdout: out,
+      stderr: err,
+      spawnImpl: async (cmd, args, options) => {
+        active += 1
+        maxActive = Math.max(maxActive, active)
+        seen.push({ cmd, args, captureOutput: options.captureOutput })
+        if (active === 2) release()
+        await bothStarted
+        active -= 1
+        return { status: 0, stdout: `${cmd}:out\n`, stderr: `${cmd}:err\n` }
+      },
+    })
+  } finally {
+    clearTimeout(timeoutId)
+  }
+  assert.equal(code, 0)
+  assert.equal(maxActive, 2)
+  assert.deepEqual(seen.map(row => row.cmd), ['first', 'second'])
+  assert.equal(seen.every(row => row.captureOutput === true), true)
+  assert.ok(out.text.includes('first:out\nsecond:out\n'))
+  assert.ok(err.text.includes('first:err\nsecond:err\n'))
+})
+
+test('run-regression-suite: parallel stage reports the first failing command in declared order', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-reg-suite-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const jsonOut = path.join(root, 'parallel-fail.json')
+  const stages = [{
+    id: 'stage-parallel-fail',
+    boundary: 'parallel',
+    tiers: ['fast'],
+    timeoutMs: 10_000,
+    parallel: true,
+    commands: [
+      { cwd: '.', cmd: 'ok', args: [] },
+      { cwd: '.', cmd: 'first-failure', args: ['--check'] },
+      { cwd: '.', cmd: 'second-failure', args: [] },
+    ],
+  }]
+  const called = []
+  const code = await runRegressionSuite(['--tier=fast', `--json-out=${jsonOut}`], {
+    root,
+    stages,
+    guardedFixtures: [],
+    stdout: makeBufferStream(),
+    stderr: makeBufferStream(),
+    spawnImpl: async cmd => {
+      called.push(cmd)
+      if (cmd === 'first-failure') return { status: 7, stdout: 'first out\n', stderr: 'first err\n' }
+      if (cmd === 'second-failure') return { status: 9 }
+      return { status: 0 }
+    },
+  })
+  assert.equal(code, 7)
+  assert.deepEqual(called, ['ok', 'first-failure', 'second-failure'])
+  const report = JSON.parse(await readFile(jsonOut, 'utf8'))
+  assert.equal(report.overallStatus, 'FAILED')
+  assert.equal(report.stages[0].status, 'FAILED')
+  assert.equal(report.stages[0].failedCommand, 'first-failure --check')
+  assert.equal(report.stages[0].exitCode, 7)
+})
+
+test('runBoundedCommand captures bounded process output when requested', async () => {
+  const result = await runBoundedCommand(process.execPath, ['-e', "process.stdout.write('out'); process.stderr.write('err')"], {
+    timeoutMs: 5000,
+    captureOutput: true,
+  })
+  assert.equal(result.status, 0)
+  assert.equal(result.stdout, 'out')
+  assert.equal(result.stderr, 'err')
+})
+
 test('all named tiers have deadlines and the fast tier needs no compiler or generated artifacts', () => {
   for (const stage of REGRESSION_STAGES) {
     assert.ok(stage.timeoutMs > 0)
