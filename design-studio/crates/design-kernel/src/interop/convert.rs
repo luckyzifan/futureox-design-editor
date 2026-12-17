@@ -293,7 +293,12 @@ fn sketch_pattern_scale(paint: &Paint, extent: Option<[f64; 2]>) -> Option<f64> 
         return None;
     }
     if tile.size == [0., 0.] {
-        return Some(1.);
+        // A native-size grid tile carries its FIG-authored zoom in `scale`.
+        // Collapsing the sentinel to 1 here would silently turn 50%/200%
+        // tiles into 100% on Sketch export (issue #3751). No image extent is
+        // needed for this branch: the cell is the source image itself.
+        let scale = tile.scale;
+        return (scale.is_finite() && scale > 0.).then_some(scale);
     }
     let extent = extent?;
     if extent.iter().any(|v| !v.is_finite() || *v <= 0.) {
@@ -302,19 +307,27 @@ fn sketch_pattern_scale(paint: &Paint, extent: Option<[f64; 2]>) -> Option<f64> 
     let size = tile.resolve(extent);
     let x = size[0] / extent[0];
     let y = size[1] / extent[1];
-    if x.is_finite() && x > 0. && (x - y).abs() <= x.abs().max(y.abs()) * 8. * f64::EPSILON {
-        return Some(x);
-    }
+    let uniform = x.is_finite()
+        && x > 0.
+        && (x - y).abs() <= x.abs().max(y.abs()) * 8. * f64::EPSILON;
     // Imported Sketch tiles store their native whole-pixel cell
     // (`ceil(extent * scale)`), which is not a uniform ratio of the image
     // extent. Recover a scale inside the ceil interval that re-imports to the
-    // same cell.
+    // same cell. This also covers a uniform ratio whose binary representation
+    // drifts past the cell boundary on multiplication (issue #3752).
     if size.iter().all(|v| *v >= 1. && v.fract() == 0.) {
-        let lo = ((size[0] - 1.) / extent[0]).max((size[1] - 1.) / extent[1]);
-        let hi = x.min(y);
-        if lo.is_finite() && hi.is_finite() && lo < hi {
-            return Some((lo + hi) * 0.5);
+        let exact_round_trips = (extent[0] * x).ceil() == size[0]
+            && (extent[1] * y).ceil() == size[1];
+        if !(uniform && exact_round_trips) {
+            let lo = ((size[0] - 1.) / extent[0]).max((size[1] - 1.) / extent[1]);
+            let hi = x.min(y);
+            if lo.is_finite() && hi.is_finite() && lo < hi {
+                return Some((lo + hi) * 0.5);
+            }
         }
+    }
+    if uniform {
+        return Some(x);
     }
     None
 }

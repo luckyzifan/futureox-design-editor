@@ -3826,6 +3826,53 @@ fn sketch_tile_cells_ceil_to_native_whole_pixels_and_round_trip() {
 }
 
 #[test]
+fn fig_native_tile_scale_survives_sketch_export() {
+    // FIG import maps `scale` onto a native (`size: [0,0]`) grid tile. The
+    // sentinel must not collapse that scale to 1 (issues #3751).
+    let image = "data:image/png;base64,iVBORw0KGgo=";
+    let paint: Paint = serde_json::from_value(json!({
+        "id": "p", "kind": "image", "color": "#000000", "image": image,
+        "tile": {
+            "mode": "grid", "size": [0., 0.], "scale": 2.,
+            "offset": [0., 0.], "alignment": ["start", "start"]
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        super::sketch_pattern_scale(&paint, Some([8., 4.])),
+        Some(2.),
+        "native-size sentinel lost the 200% scale"
+    );
+    let mut half = paint.clone();
+    half.tile.as_mut().unwrap().scale = 0.5;
+    assert_eq!(
+        super::sketch_pattern_scale(&half, Some([8., 4.])),
+        Some(0.5),
+        "native-size sentinel lost the 50% scale"
+    );
+}
+
+#[test]
+fn explicit_whole_pixel_tile_round_trips_through_ceil_scale() {
+    // A 7x21 source with an explicit 9x27 cell yields the uniform ratio 9/7,
+    // but ceil(21 * 9/7) drifts to 28 on Sketch re-import (issue #3752).
+    // The exported scale must land inside the shared ceil interval.
+    let image = "data:image/png;base64,iVBORw0KGgo=";
+    let paint: Paint = serde_json::from_value(json!({
+        "id": "p", "kind": "image", "color": "#000000", "image": image,
+        "tile": {
+            "mode": "grid", "size": [9., 27.], "scale": 1.,
+            "offset": [0., 0.], "alignment": ["start", "start"]
+        }
+    }))
+    .unwrap();
+    let scale = super::sketch_pattern_scale(&paint, Some([7., 21.]))
+        .expect("expressible whole-pixel tile");
+    let cell = [7. * scale, 21. * scale].map(f64::ceil);
+    assert_eq!(cell, [9., 27.], "scale {scale} drifted to {cell:?}");
+}
+
+#[test]
 fn old_fd_noise_receipts_do_not_duplicate_or_resurrect_supported_paints() {
     let raw = json!({"_class":"fill","isEnabled":true,"fillType":0,"noiseIndex":3,"noiseIntensity":0.5,
         "color":{"red":0.2,"green":0.4,"blue":0.7,"alpha":0.5}});
