@@ -303,5 +303,7 @@ export function allAssetsZip(run: AllAssetRun): Uint8Array {
     throw new Error('导出路径无效或重复，未打包')
   const files = Object.fromEntries(delivered.map(item => [item.task.path, item.bytes!]))
   files['manifest.json'] = strToU8(`${JSON.stringify(allAssetsManifest(run))}\n`)
-  return zipSync(files, { level: 0, mtime: new Date('1980-01-01T00:00:00Z') })
+  // ZIP stores a DOS local timestamp without a time zone. fflate extracts
+  // local date fields, so construct its fixed lower bound in local time.
+  return zipSync(files, { level: 0, mtime: new Date(1980, 0, 1) })
 }
