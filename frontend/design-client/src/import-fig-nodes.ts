@@ -1,3 +1,4 @@
+import { figOverlayFrameSettings } from './fig-overlay-settings'
 import type { ImportWarningSink } from './import-warnings'
 import { emptySystem } from './design-system'
 import { assembleFigPrototype } from './fig-prototype'
@@ -341,6 +342,11 @@ export function importFigPrototype(records: Map<string, any>, ids: Map<string, s
     const bindings = receipts.get(receipt.id) ?? {}
     bindings.prototypeFlow = receipt.prototypeFlow
     receipts.set(receipt.id, bindings)
+  }
+  for (const { id, settings } of imported.frameOverlays) {
+    const bindings = receipts.get(id) ?? {}
+    bindings[figOverlayFrameSettings] = settings
+    receipts.set(id, bindings)
   }
   return imported
 }

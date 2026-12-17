@@ -3413,6 +3413,15 @@ impl<'a> Importer<'a> {
         {
             node.prototype_overflow = Some(overflow);
         }
+        if let Some(record) = user_ns.get(crate::fig_prototype::FIG_OVERLAY_FRAME_SETTINGS) {
+            let fields = crate::fig_prototype::fig_overlay_frame_fields(record);
+            if !fields.is_empty() {
+                node.bindings.insert(
+                    crate::fig_prototype::FIG_OVERLAY_FRAME_SETTINGS.into(),
+                    Value::Object(fields).to_string(),
+                );
+            }
+        }
         // Kernel-authored interactions beyond Sketch's one-flow-per-layer
         // classic model travel verbatim (resolved later, once all ids exist).
         if user_ns.get("prototypeInteractions").is_some() {
