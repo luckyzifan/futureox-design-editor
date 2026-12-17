@@ -237,6 +237,15 @@ export function styleTextRange(
  * it inherits the immediately preceding run. A gap means layer-default style.
  * Reject cross-edge grapheme joins rather than consume any unselected text. */
 export function replaceTextRange(node: DesignNode, start: number, end: number, inserted: string, source?: FontSourceRecord) {
+  return applyTextRange(node, start, end, inserted, source)
+}
+
+/** Figma plugin insertion selects a whole neighboring run, including its absent fields. */
+export function insertTextWithNeighborStyle(node: DesignNode, start: number, inserted: string, useStyle: 'BEFORE' | 'AFTER') {
+  applyTextRange(node, start, start, inserted, undefined, useStyle === 'BEFORE')
+}
+
+function applyTextRange(node: DesignNode, start: number, end: number, inserted: string, source?: FontSourceRecord, preferPrevious = false) {
   const old = node.text, valid = boundaries(old)
   if (node.kind !== 'text' || !Number.isInteger(start) || !Number.isInteger(end) || start > end || !valid.has(start) || !valid.has(end))
     throw new Error('请选择完整字素范围')
@@ -250,7 +259,9 @@ export function replaceTextRange(node: DesignNode, start: number, end: number, i
   if (old.slice(start, end) === inserted) return
   const inherited = (node.textRuns || []).findIndex(run => start === old.length
     ? run.end === start
-    : run.start <= start && start < run.end)
+    : preferPrevious && start > 0
+      ? run.start < start && start <= run.end
+      : run.start <= start && start < run.end)
   const pieces = replaceRunRanges(node, start, end, nextEnd, inherited)
   if (pieces.length > 4096 || pieces.some(({ run }) => !nextBoundaries.has(run.start) || !nextBoundaries.has(run.end)))
     throw new Error('文字样式区间必须位于完整字素边界且不超过 4096 段')
