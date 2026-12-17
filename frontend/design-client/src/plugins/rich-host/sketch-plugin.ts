@@ -531,7 +531,10 @@ function __createSketchRuntime(figma) {
         if (node.type !== 'COMPONENT') throw new Error('createNewInstance requires a SymbolMaster')
         return wrapLayer(node.createInstance())
       },
-      adjustToFit: function () { return this },
+      adjustToFit: function () {
+        if (sketchTypeOf(node) === 'Group') host('fitSketchGroup', { id: node.id })
+        return this
+      },
       duplicate: function () { return wrapLayer(node.clone()) },
       remove: function () { node.remove(); return this },
     }

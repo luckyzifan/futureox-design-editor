@@ -3,6 +3,8 @@ import { capturePluginRegion } from '../../automation/export'
 import { emptySystem, variableValue as resolveVariableValue, type DesignSystem } from '../../design-system'
 import { allParents, apply, bounds, multiply, translate, unionBounds, worldMatrix } from '../../geometry'
 import { fitBounds } from '../../canvas-camera'
+import { selectionParentBounds } from '../../canvas-view'
+import { frameCropPatches } from '../../selection-properties'
 import type { Editor } from '../../engine'
 import { hasSchema38Features } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
@@ -44,9 +46,11 @@ import {
 } from './plugin-data'
 
 type Assignment = { key: string; value: unknown }
+type GroupFitPatch = Pick<Partial<DesignNode>, 'transform' | 'width' | 'height' | 'constraints'>
 type Command =
   | { type: 'create'; id: string; kind: Kind; assignments: Assignment[] }
   | { type: 'update'; id: string; assignments: Assignment[] }
+  | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
   | { type: 'textRange'; id: string; text: string; fontSize: number; textStyle: TextStyle | null; textRuns: TextRun[] }
   | ({ type: 'vectorNetwork'; id: string } & FittedVectorNetwork)
   | { type: 'remove'; id: string }
@@ -118,6 +122,7 @@ export type PluginCodegenTarget = {
 export type PluginSessionOptions = {
   name: string
   pluginId: string
+  sketchCompatibility?: boolean
   /** Isolated storage namespace for Web clientStorage (host-derived, never raw manifest.id alone). */
   storageScope?: string
   command?: string
@@ -1281,6 +1286,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const patch = compileAssignments(working, command.assignments, command.id, parentLayoutModeOf(command.id))
         synthetic.set(command.id, working)
         if (Object.keys(patch).length) ops.push({ method: 'node.update', params: { ids: [command.id], patch } })
+      } else if (command.type === 'sketchFitGeometry') {
+        const working = synthetic.get(command.id) ?? fromDocument(command.id)
+        Object.assign(working, command.patch)
+        synthetic.set(command.id, working)
+        ops.push({ method: 'node.update', params: { ids: [command.id], patch: command.patch } })
       } else if (command.type === 'textRange') {
         const working = synthetic.get(command.id) ?? fromDocument(command.id)
         working.text = command.text
@@ -2537,6 +2547,52 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             markCommandsDirty()
           } else write(id, key, value)
         }
+        return null
+      }
+      if (op === 'fitSketchGroup') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        const doc = stagedView().document
+        const node = doc.nodes[id]
+        if (!node) throw new PluginApiError('not_found', 'Group does not exist')
+        if ((node.kind !== 'frame' && node.kind !== 'group') || (node.layout && node.layout.mode !== 'none'))
+          throw new PluginApiError('unsupported_api', 'Adjust to Fit requires an ordinary Sketch group')
+        if (!node.children.length) return null
+        const parents = allParents(doc)
+        for (let cursor: string | undefined = id; cursor !== undefined; cursor = parents.get(cursor)) {
+          if (doc.nodes[cursor]?.locked) throw new PluginApiError('locked', 'Group or its parent is locked')
+          if (cursor === id) {
+            const parent = doc.nodes[parents.get(cursor) ?? '']
+            if (parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute)
+              throw new PluginApiError('unsupported_api', 'Adjust to Fit cannot rebase a group positioned by its parent layout')
+          }
+        }
+        const box = unionBounds(node.children.map(child => selectionParentBounds(doc, child)))
+        if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0)
+          throw new PluginApiError('invalid_value', 'Group children do not have a finite non-empty bounds')
+        const near = (a: number, b: number) => Math.abs(a - b) <= 1e-10 * Math.max(1, Math.abs(b))
+        if (near(box.x, 0) && near(box.y, 0) && near(box.width, node.width) && near(box.height, node.height)) return null
+        const origin = apply(node.transform, { x: box.x, y: box.y })
+        const patches = Object.entries(frameCropPatches(doc, id, {
+          transform: [node.transform[0], node.transform[1], node.transform[2], node.transform[3], origin.x, origin.y],
+          width: box.width,
+          height: box.height,
+        }))
+        if (patches.some(([target]) => doc.nodes[target]?.locked))
+          throw new PluginApiError('locked', 'A group child is locked')
+        // Keep the group and all children in one guarded, undoable batch.
+        if (compile(commands, editor.state.page).length + patches.length + Number(pluginStoreDirty) > PLUGIN_LIMITS.batchOps)
+          throw new PluginApiError('plugin_limit', 'Group fit exceeds the plugin edit batch limit')
+        const staged = patches.map(([target, patch]) => {
+          const value = { ...workingForValidation(target), ...patch }
+          return { target, patch, value }
+        })
+        for (const { target, patch, value } of staged) {
+          commands.push({ type: 'sketchFitGeometry', id: target, patch })
+          workingPreview.set(target, value)
+        }
+        markCommandsDirty()
         return null
       }
       if (op === 'resize') { write(shortText(body.id, 'id', 80), 'width', body.width); write(shortText(body.id, 'id', 80), 'height', body.height); return null }
