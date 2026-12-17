@@ -1,11 +1,12 @@
 import { isRecord } from './framing.mjs'
+import { canReadSketchLayerPreview, readSketchLayerPreview, sketchLayerPreviewTool } from './sketch-layer-preview.mjs'
 
 const limits = Object.freeze({ pages: 64, nodes: 10000, frames: 512, outputBytes: 96 * 1024 })
 const format = 'futureox.sketch-local.v1'
-const unavailable = Object.freeze(['get_layer_tree_summary', 'get_screenshot', 'get_design_assets', 'run_code'])
+const unavailable = Object.freeze(['get_layer_tree_summary', 'get_design_assets', 'run_code'])
 const guides = Object.freeze({
-  mcp: 'This is the partial local Sketch compatibility catalog in Futureox, not a Sketch application or HTTP service. It uses the existing authorized desktop bridge and is read-only. Call get_document_info to inspect the granted document. Sketch screenshots, asset preset export, and code execution are not implemented here. For Futureox-native tools use the default catalog instead.',
-  use: 'Resolve the target in the returned page and frame lists by its local ID, not by name. Frames have local model dimensions and positions. The overview does not inspect selections, deeply resolve Section membership, or export a screenshot. For a rich native inspection switch to the default Futureox Design catalog.',
+  mcp: 'This is the partial local Sketch compatibility catalog in Futureox, not a Sketch application or HTTP service. It uses the existing authorized desktop bridge and is read-only. Call get_document_info to inspect the granted document. Native Sketch app screenshots, asset preset export, and code execution are not supported. If get_screenshot is in this grant’s catalog, it returns a bounded Futureox CPU preview of one named-by-ID layer, not app pixels. This optional tool requires a runtime with zlib.crc32 (Node 22.2+ on Node 22); guides and document reads do not. For Futureox-native tools use the default catalog instead.',
+  use: 'Resolve the target in the returned page and frame lists by its local ID, not by name. Frames have local model dimensions and positions. The overview does not inspect selections or resolve Section membership. For a rendered local layer call get_screenshot with the exact document and layer IDs if granted; a large layer may be uniformly scaled down to fit 1024 pixels per side. For a rich native inspection switch to the default Futureox Design catalog.',
 })
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 const overviewOperation = 'design_document_get'
@@ -105,12 +106,15 @@ export class SketchCompatibilityBackend {
 
   async listTools(context) {
     const operation = await this.authorizedOperation(context)
-    return operation.listTools().some(tool => tool.name === overviewOperation) ? [guide, info] : [guide]
+    const native = operation.listTools()
+    return [guide, ...(native.some(tool => tool.name === overviewOperation) ? [info] : []),
+      ...(await canReadSketchLayerPreview(native) ? [sketchLayerPreviewTool] : [])]
   }
 
   async callTool(name, args, context) {
-    if (name !== guide.name && name !== info.name) return error(name, 'unsupported_method', 'This Sketch tool is not implemented in the local compatibility catalog.')
+    if (name !== guide.name && name !== info.name && name !== sketchLayerPreviewTool.name) return error(name, 'unsupported_method', 'This Sketch tool is not implemented in the local compatibility catalog.')
     const operation = await this.authorizedOperation(context)
+    if (name === sketchLayerPreviewTool.name) return readSketchLayerPreview(operation, args, context, this.terminalSignal)
     if (!isRecord(args)) return error(name, 'invalid_params', 'Expected an arguments object.')
     if (name === guide.name) {
       if (Object.keys(args).some(key => key !== 'topic') || typeof args.topic !== 'string' || !args.topic) {
