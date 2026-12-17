@@ -1,10 +1,11 @@
 import { isRecord } from './framing.mjs'
+import { canReadSymbolOverrides, readSymbolOverrides, symbolOverrides } from './sketch-symbol-overrides.mjs'
 
 const limits = Object.freeze({ pages: 64, nodes: 10000, frames: 512, outputBytes: 96 * 1024 })
 const format = 'futureox.sketch-local.v1'
 const unavailable = Object.freeze(['get_layer_tree_summary', 'get_screenshot', 'get_design_assets', 'run_code'])
 const guides = Object.freeze({
-  mcp: 'This is the partial local Sketch compatibility catalog in Futureox, not a Sketch application or HTTP service. It uses the existing authorized desktop bridge and is read-only. Call get_document_info to inspect the granted document. Sketch screenshots, asset preset export, and code execution are not implemented here. For Futureox-native tools use the default catalog instead.',
+  mcp: 'This is the partial local Sketch compatibility catalog in Futureox, not a Sketch application or HTTP service. It uses the existing authorized desktop bridge and is read-only. Call get_document_info to inspect the granted document. If offered, get_symbol_overrides reads direct text overrides for one attached local component instance. Sketch screenshots, asset preset export, and code execution are not implemented here. For Futureox-native tools use the default catalog instead.',
   use: 'Resolve the target in the returned page and frame lists by its local ID, not by name. Frames have local model dimensions and positions. The overview does not inspect selections, deeply resolve Section membership, or export a screenshot. For a rich native inspection switch to the default Futureox Design catalog.',
 })
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
@@ -105,13 +106,19 @@ export class SketchCompatibilityBackend {
 
   async listTools(context) {
     const operation = await this.authorizedOperation(context)
-    return operation.listTools().some(tool => tool.name === overviewOperation) ? [guide, info] : [guide]
+    const names = new Set(operation.listTools().map(tool => tool.name))
+    return [guide, ...(names.has(overviewOperation) ? [info] : []),
+      ...(canReadSymbolOverrides(names) ? [symbolOverrides] : [])]
   }
 
   async callTool(name, args, context) {
-    if (name !== guide.name && name !== info.name) return error(name, 'unsupported_method', 'This Sketch tool is not implemented in the local compatibility catalog.')
+    if (name !== guide.name && name !== info.name && name !== symbolOverrides.name) return error(name, 'unsupported_method', 'This Sketch tool is not implemented in the local compatibility catalog.')
     const operation = await this.authorizedOperation(context)
     if (!isRecord(args)) return error(name, 'invalid_params', 'Expected an arguments object.')
+    if (name === symbolOverrides.name) {
+      const names = new Set(operation.listTools().map(tool => tool.name))
+      return readSymbolOverrides(operation, canReadSymbolOverrides(names), args, context, this.terminalSignal)
+    }
     if (name === guide.name) {
       if (Object.keys(args).some(key => key !== 'topic') || typeof args.topic !== 'string' || !args.topic) {
         return error(name, 'invalid_params', 'Specify a single topic: mcp or use.')

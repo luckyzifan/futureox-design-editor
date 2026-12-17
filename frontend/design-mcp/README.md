@@ -217,3 +217,21 @@ mode only in an authorized desktop environment with an already-enabled bridge.
 A successful export authorizes the returned immutable snapshot; resource reads never fetch a later document revision. The server-side cache is bounded by both the MCP session and, when supplied by the trusted backend, its authorization/connection lifetime. The current socket backend is terminal after any `fail()` path and never automatically reconnects or chooses a new editor. Bridge disable, document/session replacement and desktop closure destroy that socket and therefore expire its cached exports once that terminal event is observed. No new authentication system, per-URI credentials, network service or reconnect authority is introduced. Backends without this optional lifetime signal retain their existing MCP-session-only lifecycle.
 
 Revocation prevents subsequent cache reads and late results from repopulating it. Both modes recheck the backend's terminal authorization signal immediately before writing successful `tools/list`, `tools/call`, `resources/list` and `resources/read` frames; a still-queued success becomes an ended-session error. Modern mode also checks the request owner and cancellation at final write. Bytes already handed to stdout, delivered to the caller or independently saved cannot be recalled. The stdio MCP session remains available to return an explicit ended-session error. Re-enable requires a new authorized backend/server; old resource URIs do not carry over. Cancellation or lost responses still cannot undo an accepted mutation, so inspect/reconcile state rather than retry blindly.
+
+### Local Sketch symbol override inspection (opt-in)
+
+If `get_symbol_overrides` is listed in `--catalog sketch`, provide a local
+`instanceID` plus `targetDocumentID`, `expectedSession` and `expectedRevision`
+from the current overview. Results use `futureox.sketch-local.symbol-overrides.v1`,
+a partial Futureox-local contract, not the Sketch.app wire format. Each row is
+a direct source text field: local source layer ID and template key, source name
+and literal text, source eligibility, and saved literal text for that instance
+(`null` if none). A disabled field can retain a previously saved value.
+Source eligibility does not grant edits, and neither saved value nor source text
+is a statement about resolved/effective text or whether the instance looks
+different from its source. Nested instances, non-text overrides and component
+properties are outside this inspection. Ordinary layers and detached copies
+are not instances. The operation refuses a changed snapshot or an inspection
+beyond 12 direct children or 48 KiB instead of returning partial rows.
+No desktop grant, mutation, rendering, filesystem access or native catalog
+change is introduced.
