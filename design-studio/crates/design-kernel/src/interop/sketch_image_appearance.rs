@@ -46,8 +46,12 @@ fn simple_adjusted_image(doc: &Document, node: &Node, paint: &Paint) -> Option<[
         || !node.strokes.is_empty()
         || !node.effects.is_empty()
         || node.fills.len() != 1
+        // A real mask is rejected by `node.mask` alone. `mask_type` only
+        // describes how an enabled mask composites, and a FIG import leaves an
+        // inert `alpha` default on ordinary layers; refusing on it alone
+        // blocked the explicit preserve-appearance path for every adjusted
+        // rectangle that was never a mask.
         || node.mask
-        || node.mask_type.is_some()
         || node.paint_projection.is_some()
         || node.transform.0[..4] != [1., 0., 0., 1.]
         || !paint.visible

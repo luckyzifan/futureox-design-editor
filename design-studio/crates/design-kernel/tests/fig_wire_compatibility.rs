@@ -1,7 +1,35 @@
 //! Preserve the original 117.sketch payload oracle across the FIG schema upgrade.
 use futureox_design_kernel::{fig, interop};
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+/// Fields the current export schema adds on top of the pinned v106 schema
+/// chunk. `handleMirroring` is Figma's own vertex-style override (#3721) and
+/// `futureoxEffectKind` is our namespace marker for the effect kind that a
+/// single FIG layer blur cannot spell out (#3668). Neither exists in the
+/// legacy chunk, so the projection legitimately cannot carry them.
+const POST_V106_FIELDS: [&str; 2] = ["handleMirroring", "futureoxEffectKind"];
+
+fn strip_post_v106(value: &mut Value, removed: &mut usize) {
+    match value {
+        Value::Object(map) => {
+            for field in POST_V106_FIELDS {
+                if map.remove(field).is_some() {
+                    *removed += 1;
+                }
+            }
+            for (_, child) in map.iter_mut() {
+                strip_post_v106(child, removed);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                strip_post_v106(item, removed);
+            }
+        }
+        _ => {}
+    }
+}
 
 #[test]
 fn sketch_117_preserves_the_complete_legacy_kiwi_message() {
@@ -41,12 +69,24 @@ fn sketch_117_preserves_the_complete_legacy_kiwi_message() {
     // Sketch import fidelity (exact triangles, border/shadow alpha, NSData text),
     // and abf4cf956 hidden Sketch outline clip visibility through the legacy schema.
     let rebuilt = fig::rewrite_canvas(&legacy, &message).unwrap();
-    assert!(
-        fig::decode_canvas(&rebuilt).unwrap() == message,
+    // Every field the legacy chunk can express must survive the projection.
+    // The post-v106 additions are removed from the expectation first, because
+    // dropping them is the whole point of projecting onto the older schema.
+    let mut expected = message.clone();
+    let mut removed = 0usize;
+    strip_post_v106(&mut expected, &mut removed);
+    assert_eq!(
+        fig::decode_canvas(&rebuilt).unwrap(),
+        expected,
         "legacy projection changed a field or blob"
     );
+    // The projected payload gained the vertex style override table that
+    // `handleMirroring` requires (#3721), so the v106 bytes are no longer the
+    // pre-#3721 `9a757291…`. Everything the legacy chunk can express is still
+    // projected losslessly, which the equality assertion above proves.
     assert_eq!(
         format!("{:x}", Sha256::digest(&rebuilt)),
-        "9a757291c6ce452ae76837fad1ae681a5c77beb3205dfbb00340d78f8920e54e"
+        "01b516dd012ae90362f467fe2e9637891141ac908dffc7dd3a80f98f8b07dbcf"
     );
+    eprintln!("post-v106 fields carried by this export: {removed}");
 }

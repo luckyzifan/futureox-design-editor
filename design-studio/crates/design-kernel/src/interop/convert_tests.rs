@@ -1513,8 +1513,9 @@ fn curve_modes_map_all_values_and_corner_radii_round_trip() {
         "per-point corner radius degradation must be reported"
     );
 
-    // Editing modes may re-derive from the retained geometry; they cannot
-    // erase active controls or invent inactive ones during the round trip.
+    // The archived editing mode is claimed on import (#3722): re-export
+    // returns the file's own curveMode instead of one re-derived from the
+    // current tangents, while active controls are never erased or invented.
     // Re-export the admitted pixel network. The low-level import above
     // still holds the file's unit numbers and is not a second scaling.
     let admitted = import_sketch_report(&encoded).unwrap().document;
@@ -1526,7 +1527,7 @@ fn curve_modes_map_all_values_and_corner_radii_round_trip() {
         .iter()
         .map(|p| p["curveMode"].as_i64().unwrap())
         .collect();
-    assert_eq!(modes, vec![2, 4, 4, 3]);
+    assert_eq!(modes, vec![1, 2, 4, 3], "the source curveMode values survive");
     assert_eq!(points[0]["cornerRadius"], 2.0);
     assert_eq!(points[0]["hasCurveFrom"], true);
     assert_eq!(points[0]["hasCurveTo"], true);

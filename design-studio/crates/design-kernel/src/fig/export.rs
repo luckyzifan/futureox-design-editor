@@ -634,6 +634,121 @@ fn endpoint_cap_styles(
     Ok(Some((styles, table)))
 }
 
+/// FIG `handleMirroring` is the only archived home for an anchor's explicit
+/// handle constraint. Without it a reopened vector re-derives its modes from
+/// the current tangents, so a mirrored pair dragged back onto its anchor
+/// loses the author's intent on the next handle drag. Only constraints the
+/// geometry cannot already express are archived; a redundant override would
+/// change nothing on reopen and would push the record past older FIG schemas.
+fn curve_mirroring_styles(net: &Network) -> Option<(Vec<u32>, Vec<Value>)> {
+    use crate::scene::CurveMode;
+    let modes = net.curve_modes.as_ref()?;
+    let index: HashMap<&str, usize> = net
+        .vertices
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (v.id.as_str(), i))
+        .collect();
+    // The reopened editor compares the anchor's two incident handles. Anything
+    // other than exactly two leaves the pair unknown, so the explicit
+    // constraint has to be archived.
+    let mut incident: Vec<Vec<Option<Point>>> = vec![Vec::new(); net.vertices.len()];
+    for edge in &net.edges {
+        if let Some(&i) = index.get(edge.from.as_str()) {
+            incident[i].push(edge.c1);
+        }
+        if let Some(&i) = index.get(edge.to.as_str()) {
+            incident[i].push(edge.c2);
+        }
+    }
+    let mut styles = vec![0_u32; net.vertices.len()];
+    let mut table: Vec<Value> = Vec::new();
+    for (i, vertex) in net.vertices.iter().enumerate() {
+        let inferred = inferred_mirror(vertex, &incident[i]);
+        let mirroring = match modes.get(&vertex.id) {
+            Some(CurveMode::Mirrored) if inferred != InferredMirror::Full => "ANGLE_AND_LENGTH",
+            Some(CurveMode::Asymmetric) if inferred != InferredMirror::Angle => "ANGLE",
+            // A FIG `NONE` reads back as Independent only while the anchor
+            // still owns a handle; a handle-less anchor would return as
+            // Straight, so it stays unclaimed instead.
+            Some(CurveMode::Independent)
+                if inferred != InferredMirror::None
+                    && incident[i].iter().any(Option::is_some) =>
+            {
+                "NONE"
+            }
+            // Straight has no FIG handleMirroring value.
+            _ => continue,
+        };
+        styles[i] = table.len() as u32 + 1;
+        table.push(json!({ "styleID": styles[i], "handleMirroring": mirroring }));
+    }
+    (!table.is_empty()).then_some((styles, table))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InferredMirror {
+    None,
+    Full,
+    Angle,
+}
+
+/// What the next handle drag would infer for an anchor that carries no
+/// archived constraint: both handles present, pointing opposite ways, and
+/// equally long for a full mirror or unequally long for an angle mirror.
+fn inferred_mirror(vertex: &crate::scene::Vertex, incident: &[Option<Point>]) -> InferredMirror {
+    let [Some(a), Some(b)] = incident else {
+        return InferredMirror::None;
+    };
+    let (ax, ay) = (a.x - vertex.x, a.y - vertex.y);
+    let (bx, by) = (b.x - vertex.x, b.y - vertex.y);
+    let (la, lb) = (ax.hypot(ay), bx.hypot(by));
+    if la < 1e-6 || lb < 1e-6 {
+        return InferredMirror::None;
+    }
+    if (ax * by - ay * bx).abs() > 1e-3 * la * lb || ax * bx + ay * by >= 0. {
+        return InferredMirror::None;
+    }
+    let ratio = la / lb;
+    if ratio > 0.98 && ratio < 1.02 {
+        InferredMirror::Full
+    } else {
+        InferredMirror::Angle
+    }
+}
+
+/// Endpoint caps and handle mirroring share one vertex style table. Merged
+/// entries take fresh style IDs so neither override kind displaces the other.
+fn merged_vertex_styles(
+    caps: Option<(Vec<u32>, Vec<Value>)>,
+    mirroring: Option<(Vec<u32>, Vec<Value>)>,
+) -> Option<(Vec<u32>, Vec<Value>)> {
+    match (caps, mirroring) {
+        (None, None) => None,
+        (Some(only), None) | (None, Some(only)) => Some(only),
+        (Some((mut styles, mut table)), Some((mirror_styles, mirror_table))) => {
+            let base = table.len() as u32;
+            let mut remap = vec![0_u32; mirror_table.len() + 1];
+            for entry in mirror_table {
+                let id = entry["styleID"].as_u64().unwrap_or(0) as usize;
+                if id == 0 || id >= remap.len() {
+                    continue;
+                }
+                remap[id] = base + id as u32;
+                let mut entry = entry;
+                entry["styleID"] = json!(base + id as u32);
+                table.push(entry);
+            }
+            for (slot, id) in mirror_styles.iter().enumerate() {
+                if let Some(next) = remap.get(*id as usize).copied().filter(|next| *next != 0) {
+                    styles[slot] = next;
+                }
+            }
+            Some((styles, table))
+        }
+    }
+}
+
 fn stroke_join_enum(join: &str) -> &'static str {
     match join {
         "round" => "ROUND",
@@ -1505,6 +1620,13 @@ impl<'a> FigExporter<'a> {
             }
             "blur" | "gaussian-blur" => {
                 m.insert("type".into(), json!("FOREGROUND_BLUR"));
+                // FIG has a single layer blur and reads it back as the kernel
+                // layer blur, which is a different effect from Sketch's
+                // Gaussian blur. Carry the authored kind so a reopen keeps the
+                // original pixels instead of silently downgrading the effect.
+                if e.kind == "gaussian-blur" {
+                    m.insert("futureoxEffectKind".into(), json!("gaussian-blur"));
+                }
             }
             "background-blur" => {
                 m.insert("type".into(), json!("BACKGROUND_BLUR"));
@@ -2795,6 +2917,13 @@ impl<'a> FigExporter<'a> {
                 if n.smoothing > 0. {
                     m.insert("cornerSmoothing".into(), json!(n.smoothing));
                 }
+            } else if fig_type == "VECTOR" && n.smoothing > 0. {
+                // A plain VECTOR owns no scalar corner radius, but a source
+                // record can still carry an authored `cornerSmoothing`. The
+                // importer reads it into `Node::smoothing`, so writing it back
+                // keeps the editable parameter instead of silently resetting
+                // it to 0 on the next FIG round trip.
+                m.insert("cornerSmoothing".into(), json!(n.smoothing));
             }
         }
 
@@ -2922,11 +3051,13 @@ impl<'a> FigExporter<'a> {
                 {
                     endpoint_styles = endpoint_cap_styles(net, first)?;
                 }
+                let vertex_styles = merged_vertex_styles(
+                    endpoint_styles.as_ref().cloned(),
+                    curve_mirroring_styles(net),
+                );
                 let blob_id = self.push_blob(encode_network_blob(
                     net,
-                    endpoint_styles
-                        .as_ref()
-                        .map(|(styles, _)| styles.as_slice()),
+                    vertex_styles.as_ref().map(|(styles, _)| styles.as_slice()),
                 )?);
                 let mut vector_data = json!({
                     "vectorNetworkBlob": blob_id,
@@ -2935,7 +3066,7 @@ impl<'a> FigExporter<'a> {
                         "y": n.height.max(0.01),
                     },
                 });
-                if let Some((_, table)) = &endpoint_styles {
+                if let Some((_, table)) = &vertex_styles {
                     vector_data["styleOverrideTable"] = Value::Array(table.clone());
                 }
                 m.insert("vectorData".into(), vector_data);

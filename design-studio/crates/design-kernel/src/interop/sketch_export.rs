@@ -2765,6 +2765,14 @@ pub(super) fn export_prepared_layer(
         if n.kind == "frame" && n.instance.is_none() {
             crate::sketch::rulers::export(doc, id, &n.guides, &mut layer);
         }
+        // Sketch has no pass-through container: `blend_code` writes the group
+        // as Normal, so the group isolates its children and a child blend mode
+        // no longer reaches the content behind the group. Name this group so
+        // the reopened appearance difference is attributed to the layer that
+        // causes it instead of arriving as one generic compatibility notice.
+        if n.blend == "pass-through" && !n.children.is_empty() {
+            note_lossy(&mut lossy, "group-pass-through-isolated-in-sketch");
+        }
         if n.graphic {
             layer.insert("groupBehavior".into(), json!(2));
             layer.insert("clippingBehavior".into(), json!(if n.clip { 1 } else { 2 }));
@@ -5747,6 +5755,51 @@ fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Resu
             "Sketch cannot preserve non-destructive repeated transforms on layer `{}`; save native FD/JSON to retain editability, or export PNG/SVG/PDF for visual output",
             node.id
         )));
+    }
+    // A Sketch archive has no connector layer and no endpoint-binding record,
+    // so writing one would drop every editable connector and its bindings on
+    // the next reopen. Refuse explicitly, exactly as the FIG path already does.
+    if let Some(node) = doc.nodes.values().find(|n| n.connector.is_some()) {
+        return Err(Error::Unsupported(format!(
+            "Sketch export cannot preserve editable connector on layer `{}`; save native FD/FIG to retain the connectors and their endpoint bindings",
+            node.id
+        )));
+    }
+    // Sketch represents a variant set as a section. A section must sit directly
+    // under a page or another section and cannot clip, so a component set that
+    // clips, or that lives inside a frame, has no legal Sketch home. Writing
+    // it anyway silently clears the clip and produces a section inside a frame.
+    if doc.nodes.values().any(|n| n.component_set) {
+        let mut parent_of: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+        for page in &doc.pages {
+            for child in &page.children {
+                parent_of.insert(child.as_str(), None);
+            }
+        }
+        for (id, node) in &doc.nodes {
+            for child in &node.children {
+                parent_of.insert(child.as_str(), Some(id.as_str()));
+            }
+        }
+        for node in doc.nodes.values().filter(|n| n.component_set) {
+            if node.clip {
+                return Err(Error::Unsupported(format!(
+                    "Sketch export cannot preserve the clipping component set on layer `{}`; Sketch sections cannot clip. Save native FD/FIG to retain the container",
+                    node.id
+                )));
+            }
+            if let Some(Some(parent)) = parent_of.get(node.id.as_str())
+                && !doc
+                    .nodes
+                    .get(*parent)
+                    .is_some_and(|p| p.kind == "section" || p.component_set)
+            {
+                return Err(Error::Unsupported(format!(
+                    "Sketch export cannot preserve component set on layer `{}`; a Sketch section must sit directly under a page or another section. Save native FD/FIG to retain the component set",
+                    node.id
+                )));
+            }
+        }
     }
     let settings = doc.color_management.unwrap_or_default();
     if !matches!(

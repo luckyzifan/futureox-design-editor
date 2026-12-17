@@ -2052,6 +2052,16 @@ impl<'a> Importer<'a> {
                         Vec::with_capacity(points.len());
                     let mut corner_radii: Vec<f64> = Vec::with_capacity(points.len());
                     let mut any_corner_radius = false;
+                    // The archived `curveMode` is the author's explicit handle
+                    // constraint, and it survives handle geometry that cannot
+                    // express it (a mirrored pair dragged back onto its
+                    // anchor). Claim every mode the file really wrote instead
+                    // of re-deriving one from the current tangents, otherwise
+                    // the next export rewrites the source value.
+                    let mut curve_modes: std::collections::BTreeMap<
+                        String,
+                        crate::scene::CurveMode,
+                    > = std::collections::BTreeMap::new();
                     #[allow(clippy::needless_range_loop)]
                     for i in 0..points.len() {
                         let pt = &points[i];
@@ -2062,6 +2072,9 @@ impl<'a> Importer<'a> {
                             x: vx,
                             y: vy,
                         });
+                        if let Some(mode) = sketch_curve_mode(pt.get("curveMode")) {
+                            curve_modes.insert(format!("v{i}"), mode);
+                        }
                         let has_from = bool_at(pt, "hasCurveFrom");
                         let has_to = bool_at(pt, "hasCurveTo");
                         let to = if has_to {
@@ -2097,6 +2110,9 @@ impl<'a> Importer<'a> {
                             c1: outgoing[i],
                             c2: incoming[next],
                         });
+                    }
+                    if !curve_modes.is_empty() {
+                        network.curve_modes = Some(Box::new(curve_modes));
                     }
                     node.network = Some((network).into());
                     if any_corner_radius {
