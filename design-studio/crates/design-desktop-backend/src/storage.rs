@@ -4,7 +4,6 @@ use crate::{
 };
 use serde::Serialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -252,7 +251,7 @@ pub(crate) fn file_hash(path: &Path, limit: usize) -> Result<Option<String>> {
         ));
     }
     let mut reader = file.take(limit as u64 + 1);
-    let mut digest = Sha256::new();
+    let mut digest = futureox_design_kernel::native_accel::Sha256Stream::new();
     let mut length = 0usize;
     let mut chunk = [0u8; 64 * 1024];
     loop {

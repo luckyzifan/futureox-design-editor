@@ -42,7 +42,7 @@ pub use platform_shm::{host_perf_core_count, os_page_size};
 pub use platform_shm::MappedFrameBuffer;
 pub use sha256_hw::{
     digest32_to_hex, legacy_sha256_digest, legacy_sha256_hex, sha256_digest, sha256_hex,
-    sha256_hw_supported,
+    sha256_hw_supported, Sha256Stream,
 };
 pub use spatial_simd::{
     morton_encode_2d_batch, scalar_aabb_intersect_soa, scalar_morton_encode_2d_batch,

@@ -162,10 +162,23 @@ impl<'a> Writer<'a> {
         drop(body);
         debug_assert_eq!(head.len(), total_len);
         // Version 2 covers the string table as well as the typed body.
-        use sha2::{Digest, Sha256};
-        let digest = Sha256::digest(&head[14..]);
+        let digest = body_digest(&head[14..]);
         head[6..14].copy_from_slice(&digest[..8]);
         head
+    }
+}
+
+/// Standard SHA-256 of the checksummed region: the native hardware block
+/// engine on desktop/mobile targets, the pure `sha2` path on `wasm32`.
+fn body_digest(bytes: &[u8]) -> [u8; 32] {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::native_accel::sha256_digest(bytes)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes).into()
     }
 }
 
@@ -231,10 +244,7 @@ impl<'a> Reader<'a> {
         }
         let body_start = reader.pos;
         let body = &data[if version == 1 { body_start } else { 14 }..];
-        use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
-        hasher.update(body);
-        let computed = hasher.finalize();
+        let computed = body_digest(body);
         if computed[..8] != *digest {
             return Err(Error::ChecksumMismatch);
         }

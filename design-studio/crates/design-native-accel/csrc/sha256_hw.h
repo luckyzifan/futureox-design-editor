@@ -20,6 +20,11 @@ int futureox_sha256_hw_supported(void);
 // when supported, otherwise the portable scalar implementation.
 void futureox_sha256_digest(const uint8_t* data, size_t len, uint8_t out32[32]);
 
+// Advance a SHA-256 chaining state by `num_blocks` complete 64-byte blocks
+// (no padding). `allow_hw` = 0 forces the portable scalar rounds; otherwise
+// hardware rounds are used when detected. Used by the streaming Rust hasher.
+void futureox_sha256_blocks(uint32_t state[8], const uint8_t* data, size_t num_blocks, int allow_hw);
+
 // Portable C11 scalar FIPS 180-4 SHA-256 reference oracle.
 void futureox_sha256_scalar(const uint8_t* data, size_t len, uint8_t out32[32]);
 

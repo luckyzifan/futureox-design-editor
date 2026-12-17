@@ -819,6 +819,7 @@ dependencies = [
  "cc",
  "futureox-design-foundation",
  "memmap2",
+ "sha2",
 ]
 
 [[package]]
