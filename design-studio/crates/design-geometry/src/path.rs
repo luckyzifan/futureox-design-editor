@@ -1028,17 +1028,22 @@ pub fn area(ps: &[Point]) -> f64 {
 pub fn winding(p: Point, cs: &[Contour]) -> i32 {
     let mut winding = 0;
     for c in cs {
-        if !c.closed {
+        if !c.closed || c.points.is_empty() {
             continue;
         }
-        for (i, a) in c.points.iter().enumerate() {
-            let b = c.points[(i + 1) % c.points.len()];
-            let cross = (b - *a).cross(p - *a);
-            if a.y <= p.y && b.y > p.y && cross > 0. {
-                winding += 1;
-            } else if a.y > p.y && b.y <= p.y && cross < 0. {
+        // Same closed edge set as the indexed rotation, in a cyclically
+        // shifted order: integer accumulation does not depend on that order,
+        // and the cross product is only needed when the edge straddles `p.y`.
+        let mut a = c.points[c.points.len() - 1];
+        for &b in &c.points {
+            if a.y <= p.y && b.y > p.y {
+                if (b - a).cross(p - a) > 0. {
+                    winding += 1;
+                }
+            } else if a.y > p.y && b.y <= p.y && (b - a).cross(p - a) < 0. {
                 winding -= 1;
             }
+            a = b;
         }
     }
     winding
