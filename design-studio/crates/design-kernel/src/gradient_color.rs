@@ -72,6 +72,8 @@ impl Ramp {
             return Ok(None);
         }
         let polar = mode == GradientInterpolation::Oklch;
+        let linear_transform = space
+            .map(|settings| settings.prepare_from_working(ColorSpace::LinearSrgb));
         let stops = sorted_stops(&paint.stops);
         let colors = stops
             .iter()
@@ -85,10 +87,10 @@ impl Ramp {
                 if mode == GradientInterpolation::Rgb {
                     return Ok((rgb, alpha));
                 }
-                let linear = space.map_or_else(
-                    || rgb.map(color::srgb_decode),
-                    |settings| settings.from_working(rgb, ColorSpace::LinearSrgb),
-                );
+                let linear = match &linear_transform {
+                    Some(transform) => transform.apply(rgb),
+                    None => rgb.map(color::srgb_decode),
+                };
                 let [l, a, b] = to_lab(linear);
                 Ok((
                     if polar {
@@ -177,4 +179,90 @@ pub(crate) fn requires_schema38(doc: &Document) -> bool {
         .any(|k| {
             k.value.fills.iter().any(present) || k.value.strokes.iter().any(|s| present(&s.paint))
         })
+}
+
+#[cfg(test)]
+mod ramp_preparation_tests {
+    use super::*;
+    use crate::scene::{GradientInterpolation, Stop};
+
+    #[test]
+    fn prepared_linear_srgb_matches_per_stop_from_working_bits() {
+        let settings = ColorSettings {
+            document_space: ColorSpace::DisplayP3,
+            reference_white_nits: 203.,
+            peak_luminance_nits: 1000.,
+            compositing_space: Some(ColorSpace::DisplayP3),
+        };
+        for mode in [
+            GradientInterpolation::Rgb,
+            GradientInterpolation::Oklab,
+            GradientInterpolation::Oklch,
+        ] {
+            let paint = Paint {
+                transform: None,
+                id: "g".into(),
+                kind: "linear".into(),
+                color: "#000000".into(),
+                opacity: 1.0,
+                visible: true,
+                angle: 0.0,
+                stops: vec![
+                    Stop {
+                        offset: 0.0,
+                        color: "color(display-p3 0.2 0.4 0.8)".into(),
+                    },
+                    Stop {
+                        offset: 0.5,
+                        color: "color(srgb 0.9 0.1 0.3 / 0.7)".into(),
+                    },
+                    Stop {
+                        offset: 1.0,
+                        color: "color(display-p3 0.75 -0.1 0.45)".into(),
+                    },
+                ],
+                image: None,
+                video: None,
+                video_settings: None,
+                fit: "cover".into(),
+                blend: "normal".into(),
+                adjust: None,
+                tile: None,
+                color_interpolation: Some(mode),
+                spread_method: None,
+                source_node_id: None,
+                mesh: None,
+            };
+            let ramp = Ramp::new(&paint, Some(settings)).unwrap().unwrap();
+            let ordered = sorted_stops(&paint.stops);
+            for (index, stop) in ordered.iter().enumerate() {
+                if mode == GradientInterpolation::Rgb {
+                    continue;
+                }
+                let [r, g, b, _] = settings.parse_straight(&stop.color).unwrap().map(f64::from);
+                let rgb = [r, g, b];
+                let linear = space_from(settings).from_working(rgb, ColorSpace::LinearSrgb);
+                let expected = to_lab(linear);
+                let actual = ramp.colors[index].0;
+                let expected = if mode == GradientInterpolation::Oklch {
+                    [
+                        expected[0],
+                        expected[1].hypot(expected[2]),
+                        expected[2].atan2(expected[1]),
+                    ]
+                } else {
+                    expected
+                };
+                assert_eq!(
+                    actual.map(f64::to_bits),
+                    expected.map(f64::to_bits),
+                    "{mode:?} stop {index}"
+                );
+            }
+        }
+    }
+
+    fn space_from(settings: ColorSettings) -> ColorSettings {
+        settings
+    }
 }

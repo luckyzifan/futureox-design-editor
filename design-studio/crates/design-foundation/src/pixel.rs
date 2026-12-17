@@ -188,6 +188,9 @@ impl Pixel {
         if self.0[3] <= 1e-10 {
             return [0.; 3];
         }
+        if self.0[3] == 1. && self.0[..3].iter().all(|v| v.is_finite()) {
+            return [self.0[0], self.0[1], self.0[2]];
+        }
         [
             self.0[0] / self.0[3],
             self.0[1] / self.0[3],
@@ -431,4 +434,50 @@ pub fn over_mode(dst: Pixel, src: Pixel, mode: BlendMode) -> Pixel {
         src.0[2] * (1. - da) + sa * da * mixed[2] + dst.0[2] * (1. - sa),
         sa + da * (1. - sa),
     ])
+}
+
+#[cfg(test)]
+mod pixel_rgb_tests {
+    use super::*;
+
+    #[test]
+    fn opaque_rgb_fast_path_is_bit_identical_to_division() {
+        let values = [
+            0.0,
+            -0.0,
+            f32::from_bits(1),
+            -f32::from_bits(1),
+            0.1,
+            -0.375,
+            0.5,
+            1.0,
+            f32::MAX,
+            f32::MIN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ];
+        for &r in &values {
+            for &g in &values {
+                for &b in &values {
+                    let pixel = Pixel([r, g, b, 1.0]);
+                    let expected = [r / 1.0, g / 1.0, b / 1.0];
+                    assert_eq!(
+                        pixel.rgb().map(f32::to_bits),
+                        expected.map(f32::to_bits),
+                        "{r:?} {g:?} {b:?}"
+                    );
+                }
+            }
+        }
+        for alpha in [0.0, -0.0, 1e-11, 0.5, -0.5, f32::INFINITY, f32::NAN] {
+            let pixel = Pixel([0.25, -0.5, 0.75, alpha]);
+            let expected = if alpha <= 1e-10 {
+                [0.; 3]
+            } else {
+                [0.25 / alpha, -0.5 / alpha, 0.75 / alpha]
+            };
+            assert_eq!(pixel.rgb().map(f32::to_bits), expected.map(f32::to_bits));
+        }
+    }
 }
