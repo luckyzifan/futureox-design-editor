@@ -36,6 +36,7 @@ import {
 } from './text-segments'
 import { readNavigationReactions } from './prototype-reactions'
 import { fitVectorNetwork, readVectorNetwork, type FittedVectorNetwork } from './vector-network'
+import { fitVectorPaths, readVectorPaths } from './vector-paths'
 import type { PluginEditorEvent } from './ui-document'
 import {
   pluginDataEmpty, pluginDataGet, pluginDataKeys, pluginDataSet, readPluginData, sharedPluginDataGet, sharedPluginDataKeys, sharedPluginDataSet,
@@ -2456,27 +2457,42 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (page) return { type: 'PAGE', id: page.id, name: page.name, childIds: page.childIds }
         return nodeView(id)
       }
-      if (op === 'readVectorNetwork') {
+      if (op === 'readVectorNetwork' || op === 'readVectorPaths') {
         const id = shortText(body.id, 'id', 80)
         const node = stagedView().document.nodes[id]
         if (!node) throw new PluginApiError('not_found', 'Node does not exist')
-        return readVectorNetwork(node)
+        return op === 'readVectorPaths' ? readVectorPaths(node) : readVectorNetwork(node)
       }
       if (op === 'isVectorNode') return isVectorNode(shortText(body.id, 'id', 80))
-      if (op === 'writeVectorNetwork') {
+      if (op === 'writeVectorNetwork' || op === 'writeVectorPaths') {
         requireDesignWrite()
         const id = shortText(body.id, 'id', 80)
         assertDataTarget('node', id)
         const target = stagedView().document.nodes[id]
         if (!isVectorNode(id) || target?.connector || target?.vectorBrush)
           throw new PluginApiError('unsupported_api', 'Vector network writes require a directly editable vector')
-        const fitted = fitVectorNetwork(body.network)
+        const fitted = op === 'writeVectorPaths' ? fitVectorPaths(body.paths) : fitVectorNetwork(body.network)
         if (hasMove(id)) flush()
         ensureRoom()
         const command: Command = { type: 'vectorNetwork', id, ...fitted }
+        const candidate = op === 'writeVectorPaths' ? cloneWorking(workingForValidation(id)) : null
+        if (candidate && fitted.box) {
+          const { x, y, width, height } = fitted.box
+          candidate.transform = multiply(candidate.transform, translate(x, y))
+          candidate.width = Math.max(1e-6, width)
+          candidate.height = Math.max(1e-6, height)
+        }
         commands.push(command)
         markCommandsDirty()
-        flush()
+        if (candidate) {
+          try { stagedView() }
+          catch (error) {
+            commands.pop()
+            markCommandsDirty()
+            throw error
+          }
+          workingPreview.set(id, candidate)
+        } else flush()
         return null
       }
       if (op === 'children') {
