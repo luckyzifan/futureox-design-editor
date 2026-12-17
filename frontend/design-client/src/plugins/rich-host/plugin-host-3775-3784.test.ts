@@ -6,7 +6,7 @@ import { Editor } from '../../engine'
 import { importFig } from '../../import-fig'
 import { import_sketch_json } from '../../generated/design-kernel/design_kernel'
 import { decodeDocumentBinary, encodeDocumentBinary } from '../../kernel/binfmt'
-import { blank, defaultLayout, node, type DesignDocument } from '../../model'
+import { blank, defaultLayout, node, validateDocument, type DesignDocument } from '../../model'
 import { openPlugin, parsePluginManifest, type PluginBundle } from './index'
 
 const editors: Editor[] = []
@@ -96,15 +96,51 @@ describe('offline Figma plugin layout and variables (#3775–#3784)', () => {
     expect(result).toEqual({
       directShape: { type: 'VARIABLE_ALIAS', id: 'direct' },
       aliasShape: { type: 'VARIABLE_ALIAS', id: 'alias' },
-      directDefault: 72,
-      aliasDefault: 72,
-      directAlternative: 96,
-      aliasAlternative: 96,
+      directDefault: { value: 72, resolvedType: 'FLOAT' },
+      aliasDefault: { value: 72, resolvedType: 'FLOAT' },
+      directAlternative: { value: 96, resolvedType: 'FLOAT' },
+      aliasAlternative: { value: 96, resolvedType: 'FLOAT' },
       unboundHeight: false,
     })
     expect(current.authoredDocument).toBe(before)
     expect(current.state.version).toBe(version)
     expect(current.canUndo).toBe(false)
+    run.close()
+  })
+
+  it('#3784 returns typed consumer values after an FD reopen with page and parent modes', async () => {
+    const doc = blank('Consumer inheritance')
+    doc.schemaVersion = 38
+    const system = doc.designSystem = emptySystem()
+    system.collections.theme = { name: 'Theme', modes: ['Day', 'Night'], defaultMode: 'Day' }
+    system.activeModes.theme = 'Day'
+    system.variables.title = { name: 'Label', collection: 'theme', kind: 'string',
+      values: { Day: 'Sun', Night: 'Moon' } }
+    system.variables.enabled = { name: 'Flag', collection: 'theme', kind: 'boolean',
+      values: { Day: true, Night: false } }
+    system.variables.tint = { name: 'Tint', collection: 'theme', kind: 'color',
+      values: { Day: '#ffffff', Night: '#0000ff' } }
+    const parent = node('frame'), inherited = node('rectangle'), sibling = node('rectangle')
+    parent.variableModes = { theme: 'Day' }
+    parent.children = [inherited.id]
+    doc.nodes = { [parent.id]: parent, [inherited.id]: inherited, [sibling.id]: sibling }
+    doc.pages[0].children = [parent.id, sibling.id]
+    doc.pages[0].variableModes = { theme: 'Night' }
+    const editor = makeEditor(validateDocument(decodeDocumentBinary(encodeDocumentBinary(doc))))
+    const revision = editor.state.version
+    const run = await openPlugin(editor, bundle('Modes', `
+      const child = figma.getNodeById('${inherited.id}')
+      const other = figma.getNodeById('${sibling.id}')
+      const resolveToken = (id, node) => figma.variables.getVariableById(id).resolveForConsumer(node)
+      figma.closePlugin(JSON.stringify([resolveToken('title', child), resolveToken('title', other),
+        resolveToken('enabled', other), resolveToken('tint', other)]))
+    `))
+    expect(JSON.parse(run.closeMessage!)).toEqual([
+      { value: 'Sun', resolvedType: 'STRING' }, { value: 'Moon', resolvedType: 'STRING' },
+      { value: false, resolvedType: 'BOOLEAN' }, { value: { r: 0, g: 0, b: 1, a: 1 }, resolvedType: 'COLOR' },
+    ])
+    expect(editor.state.version).toBe(revision)
+    expect(editor.canUndo).toBe(false)
     run.close()
   })
 

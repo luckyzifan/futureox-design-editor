@@ -1792,20 +1792,26 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function variableForConsumer(id: string, nodeId: string) {
     const { document: doc } = stagedView()
     const system = doc.designSystem
-    const variable = system?.variables[id]
-    const consumer = doc.nodes[nodeId]
-    if (!variable || !exposedVariableKind(variable.kind)) throw new PluginApiError('not_found', 'Variable does not exist')
-    if (!consumer) throw new PluginApiError('not_found', 'Consumer node does not exist')
-    const { pageId } = findParentInDoc(doc, nodeId)
-    const page = doc.pages.find(item => item.id === pageId)
-    const modes: Record<string, string> = { ...system?.activeModes, ...page?.variableModes }
+    if (!system || !Object.hasOwn(system.variables, id))
+      throw new PluginApiError('not_found', 'Variable does not exist')
+    if (!Object.hasOwn(doc.nodes, nodeId)) throw new PluginApiError('not_found', 'Consumer node does not exist')
+    const variable = system.variables[id]
+    if (!exposedVariableKind(variable.kind)) throw new PluginApiError('not_found', 'Variable does not exist')
+    // Use one witnessed hierarchy for both page ownership and ancestor
+    // modes. A truncated path could silently substitute the default mode.
     const parents = allParents(doc)
     const chain: string[] = []
+    const seen = new Set<string>()
     let current: string | undefined = nodeId
-    while (current && doc.nodes[current] && chain.length <= 64 && !chain.includes(current)) {
+    while (current && Object.hasOwn(doc.nodes, current)) {
+      if (seen.has(current)) throw new PluginApiError('invalid_value', 'Invalid consumer hierarchy')
+      seen.add(current)
       chain.push(current)
       current = parents.get(current)
     }
+    const page = doc.pages.find(item => item.id === current)
+    if (!page) throw new PluginApiError('not_found', 'Consumer page does not exist')
+    const modes: Record<string, string> = { ...system.activeModes, ...page.variableModes }
     chain.reverse()
     for (const currentId of chain) {
       const item = doc.nodes[currentId]
@@ -1820,8 +1826,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (item.variableModes) Object.assign(modes, item.variableModes)
     }
-    const resolved = resolveVariableValue(system!, id, modes)
-    return variable.kind === 'color' && typeof resolved === 'string' ? hexToFigmaColor(resolved) : resolved
+    const resolved = resolveVariableValue(system, id, modes)
+    return {
+      resolvedType: pluginVariableType[variable.kind],
+      value: variable.kind === 'color' && typeof resolved === 'string' ? hexToFigmaColor(resolved) : resolved,
+    }
   }
   function documentView() {
     const { document: doc, pageId, selection } = stagedView()
