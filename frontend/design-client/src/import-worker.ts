@@ -12,8 +12,11 @@ import { uid, validateDocument, type DesignDocument } from './model'
 import { nodeFromKernel } from './document-patch'
 type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; prepareRuntime?: DocumentPreparationRuntime } & ({ bytes: ArrayBuffer } | { file: File })
   | { document: DesignDocument; format: 'sketch-export' }
+  | { document: DesignDocument; format: 'sketch-export-report' }
+  | { document: DesignDocument; format: 'sketch-export-baked' }
   | { document: DesignDocument; format: 'sketch-export-image-appearance' }
   | { document: DesignDocument; format: 'fig-export'; pageId?: string }
+  | { document: DesignDocument; format: 'fig-export-relaxed'; pageId?: string }
   | { document: DesignDocument; format: 'fd-export' }
   | { name: string; format: 'sketch-with-libraries'; project: ArrayBuffer | File; libraries: Array<ArrayBuffer | File> }
 
@@ -73,6 +76,41 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       self.postMessage({ bytes }, { transfer: [bytes] })
       return
     }
+    if (event.data.format === 'sketch-export-report') {
+      await initializeKernelModule()
+      const kernel = await import('./generated/design-kernel/design_kernel') as {
+        export_sketch_report_json?: (json: string) => [Uint8Array, string[]]
+        export_sketch_json?: (json: string) => Uint8Array
+      }
+      const source = JSON.stringify(event.data.document)
+      // A build without the reporting entry still exports; it just cannot name
+      // the per-layer loss the encoder applied.
+      if (typeof kernel.export_sketch_report_json === 'function') {
+        const [archive, notices] = kernel.export_sketch_report_json(source)
+        const bytes = new Uint8Array(archive).buffer
+        self.postMessage({ bytes, notices }, { transfer: [bytes] })
+        return
+      }
+      if (typeof kernel.export_sketch_json !== 'function') {
+        throw new Error('当前内核不支持 Sketch 导出')
+      }
+      const bytes = new Uint8Array(kernel.export_sketch_json(source)).buffer
+      self.postMessage({ bytes, notices: [] }, { transfer: [bytes] })
+      return
+    }
+    if (event.data.format === 'sketch-export-baked') {
+      await initializeKernelModule()
+      const kernel = await import('./generated/design-kernel/design_kernel') as {
+        export_sketch_baked_json?: (json: string) => [Uint8Array, number]
+      }
+      if (typeof kernel.export_sketch_baked_json !== 'function') {
+        throw new Error('当前内核不支持「烘焙为矢量并继续导出」')
+      }
+      const [archive, baked] = kernel.export_sketch_baked_json(JSON.stringify(event.data.document))
+      const bytes = new Uint8Array(archive).buffer
+      self.postMessage({ bytes, baked }, { transfer: [bytes] })
+      return
+    }
     if (event.data.format === 'sketch-export-image-appearance') {
       await initializeKernelModule()
       const { export_sketch_image_appearance_json } = await import('./generated/design-kernel/design_kernel')
@@ -107,6 +145,31 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const [archive, omittedPresetFormats, fidelityNotes] = export_fig_report_json(source, event.data.pageId, font)
       const bytes = archive.buffer
       self.postMessage({ bytes, omittedPresetFormats, fidelityNotes }, { transfer: [bytes] })
+      return
+    }
+    if (event.data.format === 'fig-export-relaxed') {
+      await initializeKernelModule()
+      const kernel = await import('./generated/design-kernel/design_kernel') as {
+        export_fig_relaxed_report_json?: (json: string, pageId?: string, font?: Uint8Array) =>
+          [Uint8Array, string[], string[], string[]]
+      }
+      if (typeof kernel.export_fig_relaxed_report_json !== 'function') {
+        throw new Error('当前内核不支持「丢弃后继续导出」')
+      }
+      const doc = event.data.document
+      const source = JSON.stringify(doc)
+      const limit = 32 * 1024 * 1024
+      let font: Uint8Array | undefined
+      if (source.length <= limit && Object.keys(doc.nodes).length <= 1024 &&
+          (!doc.colorManagement || doc.colorManagement.documentSpace === 'srgb')) {
+        font = Object.values(doc.nodes).some(n => n.kind === 'text')
+          ? await readKernelAsset('/fonts/NotoSansSC.ttf', limit, AbortSignal.timeout(5000)).catch(() => undefined)
+          : new Uint8Array()
+      }
+      const [archive, omittedPresetFormats, fidelityNotes, discardedFeatures] =
+        kernel.export_fig_relaxed_report_json(source, event.data.pageId, font)
+      const bytes = archive.buffer
+      self.postMessage({ bytes, omittedPresetFormats, fidelityNotes, discardedFeatures }, { transfer: [bytes] })
       return
     }
     let source: ArrayBuffer

@@ -10,8 +10,18 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
   },
   {
     match: /FIG export cannot preserve a painted or hidden Sketch outline mask/,
-    zh: () => '无法导出原生 .fig：有一层轮廓蒙版带着可见的填充、描边或效果，而 .fig 的轮廓蒙版不会绘制自身样式。请先隐藏该蒙版的自身样式，或改用轮廓／透明度蒙版。',
-    en: () => 'Cannot export native .fig: an outline mask still carries visible fill, stroke or effects, and a .fig outline mask never paints its own style. Hide that mask’s own style, or switch to an outline/alpha mask.',
+    zh: () => '无法导出原生 .fig：有一层轮廓蒙版带着可见的填充、描边或效果，而 .fig 的轮廓蒙版不会绘制自身样式。请先隐藏该蒙版的自身样式，或改用轮廓／透明度蒙版；也可以选择「丢弃后继续导出」，副本里不再绘制这层蒙版自身的样式。',
+    en: () => 'Cannot export native .fig: an outline mask still carries visible fill, stroke or effects, and a .fig outline mask never paints its own style. Hide that mask’s own style, or switch to an outline/alpha mask; you can also choose “Discard and continue exporting”, and the copy stops painting that mask’s own style.',
+  },
+  {
+    match: /FIG export cannot preserve (motion-blur|zoom-blur) effect/,
+    zh: m => `无法导出原生 .fig：文档里有${m[1] === 'motion-blur' ? '动感' : '缩放'}模糊效果，而 .fig 没有对应字段。请保留 .fd 原生文件，或选择「丢弃后继续导出」把这一效果从副本里去掉。`,
+    en: m => `Cannot export native .fig: the document uses a ${m[1]} effect, which .fig cannot express. Keep the native .fd file, or choose “Discard and continue exporting” to drop that effect from the copy.`,
+  },
+  {
+    match: /FIG export cannot preserve set-visibility prototype action/,
+    zh: () => '无法导出原生 .fig：原型里有「设置可见性」动作，而 .fig 无法写入这种动作。请保留 .fd 原生文件，或选择「丢弃后继续导出」把这些原型动作从副本里去掉。',
+    en: () => 'Cannot export native .fig: the prototype uses a “Set Visibility” action that .fig cannot write. Keep the native .fd file, or choose “Discard and continue exporting” to drop those prototype actions from the copy.',
   },
   {
     match: /FIG page references content outside its scope: Missing main component/,
@@ -24,6 +34,21 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
     en: m => `Cannot export native .fig: the encoder cannot write field ${m[2]} of ${m[1]}. Keep the native .fd file.`,
   },
 ]
+
+/** Refusals the explicit compatibility `.fig` export resolves by discarding the
+ * named feature. Every other refusal has no continue path and keeps refusing. */
+const DISCARDABLE: readonly RegExp[] = [
+  /FIG export cannot preserve (?:motion-blur|zoom-blur) effect/,
+  /FIG export cannot preserve set-visibility prototype action/,
+  /FIG export cannot preserve a painted or hidden Sketch outline mask/,
+]
+
+/** True when the caller may offer “discard and continue exporting” for this
+ * refusal. The compatibility export still fails closed on anything else. */
+export function figExportDiscardableRefusal(error: unknown): boolean {
+  const text = errorText(error)
+  return DISCARDABLE.some(entry => entry.test(text))
+}
 
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.message
