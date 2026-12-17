@@ -1,10 +1,11 @@
 import { isRecord } from './framing.mjs'
+import { discoverSketchAssets, sketchAssetKinds, sketchAssets } from './sketch-design-assets.mjs'
 
 const limits = Object.freeze({ pages: 64, nodes: 10000, frames: 512, outputBytes: 96 * 1024 })
 const format = 'futureox.sketch-local.v1'
 const unavailable = Object.freeze(['get_layer_tree_summary', 'get_screenshot', 'get_design_assets', 'run_code'])
 const guides = Object.freeze({
-  mcp: 'This is the partial local Sketch compatibility catalog in Futureox, not a Sketch application or HTTP service. It uses the existing authorized desktop bridge and is read-only. Call get_document_info to inspect the granted document. Sketch screenshots, asset preset export, and code execution are not implemented here. For Futureox-native tools use the default catalog instead.',
+  mcp: 'This is the partial local Sketch compatibility catalog in Futureox, not a Sketch application or HTTP service. It uses the existing authorized desktop bridge and is read-only. Call get_document_info to inspect the granted document. If offered, get_design_assets reads narrowly scoped local asset identifiers using the same document, session and revision. Sketch screenshots, asset preset export, and code execution are not implemented here. For Futureox-native tools use the default catalog instead.',
   use: 'Resolve the target in the returned page and frame lists by its local ID, not by name. Frames have local model dimensions and positions. The overview does not inspect selections, deeply resolve Section membership, or export a screenshot. For a rich native inspection switch to the default Futureox Design catalog.',
 })
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
@@ -23,8 +24,10 @@ const error = (method, code, message) => ({ ok: false, method, error: { code, me
 const validCounter = value => Number.isSafeInteger(value) && value >= 0
 const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 512
 const validName = value => typeof value === 'string'
+const unavailableFor = kinds => kinds.length ? unavailable.filter(name => name !== sketchAssets.name) : unavailable
+const assetKindsFor = names => names.has(overviewOperation) ? sketchAssetKinds(names) : []
 
-function documentOverview(reply, target) {
+function documentOverview(reply, target, assetKinds) {
   if (reply?.ok !== true) {
     return error(info.name, 'document_unavailable', 'The granted document could not be read.')
   }
@@ -76,7 +79,7 @@ function documentOverview(reply, target) {
     return error(info.name, 'invalid_document_snapshot', 'The native snapshot does not contain the complete page layer trees.')
   }
   const result = { format, compatibility: 'partial-local', documentID: doc.id, fileName: doc.name, fileNameSource: 'authored-document-name', pages,
-    frameScope: 'immediate-page-frames-and-graphics', unsupported: unavailable }
+    frameScope: 'immediate-page-frames-and-graphics', assetKinds, unsupported: unavailableFor(assetKinds) }
   if (Buffer.byteLength(JSON.stringify(result)) > limits.outputBytes) return tooLarge()
   return { ok: true, method: info.name, documentId: reply.documentId, session: reply.session, revision: reply.revision, result }
 }
@@ -105,19 +108,27 @@ export class SketchCompatibilityBackend {
 
   async listTools(context) {
     const operation = await this.authorizedOperation(context)
-    return operation.listTools().some(tool => tool.name === overviewOperation) ? [guide, info] : [guide]
+    const names = new Set(operation.listTools().map(tool => tool.name))
+    const assetKinds = assetKindsFor(names)
+    return [guide, ...(names.has(overviewOperation) ? [info] : []),
+      ...(assetKinds.length ? [{ ...sketchAssets, inputSchema: { ...sketchAssets.inputSchema, properties: {
+        ...sketchAssets.inputSchema.properties, kind: { type: 'string', enum: assetKinds },
+      } } }] : [])]
   }
 
   async callTool(name, args, context) {
-    if (name !== guide.name && name !== info.name) return error(name, 'unsupported_method', 'This Sketch tool is not implemented in the local compatibility catalog.')
+    if (name !== guide.name && name !== info.name && name !== sketchAssets.name) return error(name, 'unsupported_method', 'This Sketch tool is not implemented in the local compatibility catalog.')
     const operation = await this.authorizedOperation(context)
     if (!isRecord(args)) return error(name, 'invalid_params', 'Expected an arguments object.')
+    const names = new Set(operation.listTools().map(tool => tool.name))
+    const assetKinds = assetKindsFor(names)
+    if (name === sketchAssets.name) return discoverSketchAssets(operation, assetKinds, args, context, this.terminalSignal)
     if (name === guide.name) {
       if (Object.keys(args).some(key => key !== 'topic') || typeof args.topic !== 'string' || !args.topic) {
         return error(name, 'invalid_params', 'Specify a single topic: mcp or use.')
       }
       if (!Object.hasOwn(guides, args.topic)) return error(name, 'unsupported_topic', 'The local compatibility catalog only provides mcp and use guides.')
-      return { ok: true, method: name, result: { format, topic: args.topic, compatibility: 'partial-local', unsupported: unavailable, modelText: guides[args.topic] } }
+      return { ok: true, method: name, result: { format, topic: args.topic, compatibility: 'partial-local', assetKinds, unsupported: unavailableFor(assetKinds), modelText: guides[args.topic] } }
     }
     if (Object.keys(args).some(key => key !== 'targetDocumentID') ||
         (args.targetDocumentID !== undefined && !validId(args.targetDocumentID))) {
@@ -127,11 +138,11 @@ export class SketchCompatibilityBackend {
     if (args.targetDocumentID !== undefined && args.targetDocumentID !== target.documentId) {
       return error(name, 'document_mismatch', 'The requested document is not the one granted to this bridge.')
     }
-    if (!operation.listTools().some(tool => tool.name === overviewOperation)) return error(name, 'unsupported_method', 'This bridge grant does not expose the document overview.')
+    if (!names.has(overviewOperation)) return error(name, 'unsupported_method', 'This bridge grant does not expose the document overview.')
     const reply = await operation.callTool(overviewOperation, { params: { includeNodes: true } }, context)
     context?.signal?.throwIfAborted()
     this.terminalSignal?.throwIfAborted()
-    return documentOverview(reply, target)
+    return documentOverview(reply, target, assetKinds)
   }
 
   close() { return this.closeBackend?.() }

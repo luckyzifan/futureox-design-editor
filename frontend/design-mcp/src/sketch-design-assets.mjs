@@ -1,0 +1,71 @@
+import { isRecord } from './framing.mjs'
+
+const name = 'get_design_assets'
+const localFormat = 'futureox.sketch-local.assets.v1'
+const limits = { rows: 128, outputBytes: 48 * 1024 }
+const sources = Object.freeze({ symbol: 'design_component_list', 'text-style': 'design_style_list' })
+const id = value => typeof value === 'string' && value.length > 0 && value.length <= 512
+const counter = value => Number.isSafeInteger(value) && value >= 0
+const failure = (code, message) => ({ ok: false, method: name, error: { code, message } })
+
+export const sketchAssets = {
+  name,
+  description: 'Read component sources or shared text style identifiers in the granted Futureox document. This is a partial Futureox-local contract; no rendering or file export.',
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['kind', 'targetDocumentID', 'expectedSession', 'expectedRevision'],
+    properties: {
+      kind: { type: 'string', enum: Object.keys(sources) },
+      targetDocumentID: { type: 'string', minLength: 1, maxLength: 512 },
+      expectedSession: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+      expectedRevision: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+    },
+  },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+}
+
+export function sketchAssetKinds(nativeNames) {
+  return Object.keys(sources).filter(kind => nativeNames.has(sources[kind]))
+}
+
+export async function discoverSketchAssets(operation, kinds, args, context, terminalSignal) {
+  if (!isRecord(args) || Object.keys(args).some(key => !Object.hasOwn(sketchAssets.inputSchema.properties, key)) ||
+      !id(args.targetDocumentID) || !counter(args.expectedSession) || !counter(args.expectedRevision) ||
+      typeof args.kind !== 'string' || !args.kind) {
+    return failure('invalid_params', 'Supply kind, targetDocumentID, expectedSession and expectedRevision from the current document overview.')
+  }
+  if (!Object.hasOwn(sources, args.kind)) return failure('unsupported_asset_kind', 'This local catalog reads only component sources and text styles.')
+  if (!kinds.includes(args.kind)) return failure('asset_kind_unavailable', 'This bridge grant does not expose this asset kind.')
+  const { documentId, session } = operation.target
+  if (args.targetDocumentID !== documentId) return failure('document_mismatch', 'The requested document is not granted.')
+  if (args.expectedSession !== session) return failure('session_mismatch', 'The requested editor session is not granted.')
+
+  const isSymbol = args.kind === 'symbol'
+  const params = isSymbol ? {} : { kind: 'text' }
+  const expectedRevision = args.expectedRevision
+  const reply = await operation.callTool(sources[args.kind], { params, documentId, session, expectedRevision }, context)
+  context?.signal?.throwIfAborted()
+  terminalSignal?.throwIfAborted()
+  if (reply?.ok !== true) return failure('assets_unavailable', 'The fenced asset read did not complete. Refresh the document overview before retrying.')
+  if (reply.documentId !== documentId || reply.session !== session || reply.revision !== expectedRevision || !Array.isArray(reply.result)) {
+    return failure('invalid_assets_snapshot', 'The native receipt does not match the requested document, session, revision, or asset list.')
+  }
+  const overLimit = () => failure('asset_limit', 'The local inventory exceeds the result limit; no partial list was returned.')
+  if (reply.result.length > limits.rows) return overLimit()
+  const items = [], seen = new Set()
+  for (const row of reply.result) {
+    if (!isRecord(row) || !id(row.id) || typeof row.name !== 'string' || seen.has(row.id) ||
+        (isSymbol ? typeof row.componentSet !== 'boolean' : row.kind !== 'text')) {
+      return failure('invalid_assets_snapshot', 'The native receipt contains an invalid or duplicate asset.')
+    }
+    seen.add(row.id)
+    // Component-set wrappers are not individual reusable component sources.
+    if (isSymbol && row.componentSet) continue
+    items.push({ id: row.id, name: row.name })
+  }
+  const result = { format: localFormat, compatibility: 'partial-local', scope: 'present-in-granted-document', kind: args.kind, items }
+  // Never substitute a successful empty or truncated result.
+  if (Buffer.byteLength(JSON.stringify(result)) > limits.outputBytes) return overLimit()
+  return { ok: true, method: name, documentId, session, revision: expectedRevision, result }
+}
