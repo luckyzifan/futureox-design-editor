@@ -87,21 +87,51 @@ impl MeshGradient {
                 let p10 = Point::new(self.points[i10].x, self.points[i10].y);
                 let p01 = Point::new(self.points[i01].x, self.points[i01].y);
                 let p11 = Point::new(self.points[i11].x, self.points[i11].y);
+                let (c00, c10, c01, c11) = (colors[i00], colors[i10], colors[i01], colors[i11]);
                 let xs = [p00.x, p10.x, p01.x, p11.x];
                 let ys = [p00.y, p10.y, p01.y, p11.y];
+                let e = p10 - p00;
+                let f = p01 - p00;
+                let df_bot = p11 - p01;
+                let g = p00 - p10 + p11 - p01;
+                let quad_a = -cross(f, g);
+                let cross_fe = cross(f, e);
+                let quad_a_s = -cross(e, g);
+                let cross_ef = cross(e, f);
+                let dc_top = std::array::from_fn(|i| c10.0[i] - c00.0[i]);
+                let dc_bot = std::array::from_fn(|i| c11.0[i] - c01.0[i]);
+                let edge = |a: Point, b: Point| {
+                    let d = b - a;
+                    (a, d, dot(d, d))
+                };
+                let edges = [
+                    edge(p00, p10),
+                    edge(p01, p11),
+                    edge(p00, p01),
+                    edge(p10, p11),
+                ];
                 patches.push(Patch {
                     p00,
                     p10,
                     p01,
                     p11,
-                    c00: colors[i00],
-                    c10: colors[i10],
-                    c01: colors[i01],
-                    c11: colors[i11],
+                    c00,
+                    c01,
                     min_x: xs.into_iter().fold(f64::INFINITY, f64::min),
                     max_x: xs.into_iter().fold(f64::NEG_INFINITY, f64::max),
                     min_y: ys.into_iter().fold(f64::INFINITY, f64::min),
                     max_y: ys.into_iter().fold(f64::NEG_INFINITY, f64::max),
+                    e,
+                    f,
+                    df_bot,
+                    g,
+                    dc_top,
+                    dc_bot,
+                    edges,
+                    quad_a,
+                    cross_fe,
+                    quad_a_s,
+                    cross_ef,
                 });
             }
         }
@@ -237,13 +267,24 @@ struct Patch {
     p01: Point,
     p11: Point,
     c00: Pixel,
-    c10: Pixel,
     c01: Pixel,
-    c11: Pixel,
     min_x: f64,
     max_x: f64,
     min_y: f64,
     max_y: f64,
+    /// Geometry and color differences are pure functions of the corners;
+    /// caching them avoids recomputing the same subtractions per sample.
+    e: Point,
+    f: Point,
+    df_bot: Point,
+    g: Point,
+    dc_top: [f32; 4],
+    dc_bot: [f32; 4],
+    edges: [(Point, Point, f64); 4],
+    quad_a: f64,
+    cross_fe: f64,
+    quad_a_s: f64,
+    cross_ef: f64,
 }
 
 #[inline]
@@ -265,9 +306,9 @@ fn smoothstep(t: f64) -> f32 {
 impl Patch {
     #[inline]
     fn eval_pos(&self, s: f64, t: f64) -> Point {
-        let a = self.p00.lerp(self.p10, s);
-        let b = self.p01.lerp(self.p11, s);
-        a.lerp(b, t)
+        let a = self.p00 + self.e * s;
+        let b = self.p01 + self.df_bot * s;
+        a + (b - a) * t
     }
 
     #[inline]
@@ -275,8 +316,8 @@ impl Patch {
         let hs = smoothstep(s);
         let ht = smoothstep(t);
         let out = std::array::from_fn(|i| {
-            let top = self.c00.0[i] + (self.c10.0[i] - self.c00.0[i]) * hs;
-            let bot = self.c01.0[i] + (self.c11.0[i] - self.c01.0[i]) * hs;
+            let top = self.c00.0[i] + self.dc_top[i] * hs;
+            let bot = self.c01.0[i] + self.dc_bot[i] * hs;
             top + (bot - top) * ht
         });
         Pixel(out)
@@ -292,14 +333,14 @@ impl Patch {
         {
             return None;
         }
-        let e = self.p10 - self.p00;
-        let f = self.p01 - self.p00;
-        let g = self.p00 - self.p10 + self.p11 - self.p01;
+        let e = self.e;
+        let f = self.f;
+        let g = self.g;
         let h = q - self.p00;
 
         // Solve cross(h - t * f, e + t * g) == 0 => a * t^2 + b * t + c == 0
-        let a = -cross(f, g);
-        let b = cross(h, g) - cross(f, e);
+        let a = self.quad_a;
+        let b = cross(h, g) - self.cross_fe;
         let c = cross(h, e);
 
         let mut candidates = [f64::NAN; 2];
@@ -310,8 +351,8 @@ impl Patch {
                 count = 1;
             } else {
                 // Degenerate row height; try solving along s first:
-                let a_s = -cross(e, g);
-                let b_s = cross(h, g) - cross(e, f);
+                let a_s = self.quad_a_s;
+                let b_s = cross(h, g) - self.cross_ef;
                 let c_s = cross(h, f);
                 if a_s.abs() < 1e-10 && b_s.abs() > 1e-12 {
                     let s = -c_s / b_s;
@@ -330,8 +371,12 @@ impl Patch {
             if disc >= -1e-10 {
                 let root = disc.max(0.0).sqrt();
                 candidates[0] = (-b - root) / (2.0 * a);
-                candidates[1] = (-b + root) / (2.0 * a);
-                count = 2;
+                if root == 0.0 {
+                    count = 1;
+                } else {
+                    candidates[1] = (-b + root) / (2.0 * a);
+                    count = 2;
+                }
             }
         }
 
@@ -352,7 +397,8 @@ impl Patch {
             }
             let sc = s.clamp(0.0, 1.0);
             let tc = t.clamp(0.0, 1.0);
-            let err = dot(self.eval_pos(sc, tc) - q, self.eval_pos(sc, tc) - q);
+            let diff = self.eval_pos(sc, tc) - q;
+            let err = dot(diff, diff);
             if err <= 1e-6 && best.is_none_or(|b| err < b.2) {
                 best = Some((sc, tc, err));
             }
@@ -385,21 +431,18 @@ impl Patch {
         let d0 = self.eval_pos(s, t) - q;
         let mut best_d2 = dot(d0, d0);
 
-        let check_seg = |a: Point,
-                         b: Point,
+        let check_seg = |(a, ab, denom): (Point, Point, f64),
                          map: fn(f64) -> (f64, f64),
                          best_s: &mut f64,
                          best_t: &mut f64,
                          best_d2: &mut f64| {
-            let ab = b - a;
-            let denom = dot(ab, ab);
             let u = if denom > 1e-12 {
                 (dot(q - a, ab) / denom).clamp(0.0, 1.0)
             } else {
                 0.0
             };
             let (cs, ct) = map(u);
-            let diff = a.lerp(b, u) - q;
+            let diff = a + ab * u - q;
             let d2 = dot(diff, diff);
             if d2 < *best_d2 {
                 *best_s = cs;
@@ -408,32 +451,28 @@ impl Patch {
             }
         };
         check_seg(
-            self.p00,
-            self.p10,
+            self.edges[0],
             |u| (u, 0.0),
             &mut best_s,
             &mut best_t,
             &mut best_d2,
         );
         check_seg(
-            self.p01,
-            self.p11,
+            self.edges[1],
             |u| (u, 1.0),
             &mut best_s,
             &mut best_t,
             &mut best_d2,
         );
         check_seg(
-            self.p00,
-            self.p01,
+            self.edges[2],
             |u| (0.0, u),
             &mut best_s,
             &mut best_t,
             &mut best_d2,
         );
         check_seg(
-            self.p10,
-            self.p11,
+            self.edges[3],
             |u| (1.0, u),
             &mut best_s,
             &mut best_t,
@@ -955,5 +994,317 @@ mod tests {
             (1000, 1000),
             "1000x1000 mesh should not be downsampled to 256x256"
         );
+    }
+
+    fn bits_point(p: Point) -> (u64, u64) {
+        (p.x.to_bits(), p.y.to_bits())
+    }
+
+    fn reference_eval_pos(patch: &Patch, s: f64, t: f64) -> Point {
+        let a = patch.p00.lerp(patch.p10, s);
+        let b = patch.p01.lerp(patch.p11, s);
+        a.lerp(b, t)
+    }
+
+    fn reference_eval_color(colors: [Pixel; 4], s: f64, t: f64) -> Pixel {
+        let [c00, c10, c01, c11] = colors;
+        let hs = smoothstep(s);
+        let ht = smoothstep(t);
+        let out = std::array::from_fn(|i| {
+            let top = c00.0[i] + (c10.0[i] - c00.0[i]) * hs;
+            let bot = c01.0[i] + (c11.0[i] - c01.0[i]) * hs;
+            top + (bot - top) * ht
+        });
+        Pixel(out)
+    }
+
+    fn reference_invert(patch: &Patch, q: Point) -> Option<(f64, f64)> {
+        const EPS: f64 = 1e-4;
+        if q.x < patch.min_x - EPS
+            || q.x > patch.max_x + EPS
+            || q.y < patch.min_y - EPS
+            || q.y > patch.max_y + EPS
+        {
+            return None;
+        }
+        let e = patch.p10 - patch.p00;
+        let f = patch.p01 - patch.p00;
+        let g = patch.p00 - patch.p10 + patch.p11 - patch.p01;
+        let h = q - patch.p00;
+        let a = -cross(f, g);
+        let b = cross(h, g) - cross(f, e);
+        let c = cross(h, e);
+        let mut candidates = [f64::NAN; 2];
+        let mut count = 0usize;
+        if a.abs() < 1e-10 {
+            if b.abs() > 1e-12 {
+                candidates[0] = -c / b;
+                count = 1;
+            } else {
+                let a_s = -cross(e, g);
+                let b_s = cross(h, g) - cross(e, f);
+                let c_s = cross(h, f);
+                if a_s.abs() < 1e-10 && b_s.abs() > 1e-12 {
+                    let s = -c_s / b_s;
+                    let col = f + g * s;
+                    let denom = dot(col, col);
+                    if denom > 1e-12 {
+                        let t = dot(q - (patch.p00 + e * s), col) / denom;
+                        if (-EPS..=1.0 + EPS).contains(&s) && (-EPS..=1.0 + EPS).contains(&t) {
+                            return Some((s.clamp(0.0, 1.0), t.clamp(0.0, 1.0)));
+                        }
+                    }
+                }
+            }
+        } else {
+            let disc = b * b - 4.0 * a * c;
+            if disc >= -1e-10 {
+                let root = disc.max(0.0).sqrt();
+                candidates[0] = (-b - root) / (2.0 * a);
+                candidates[1] = (-b + root) / (2.0 * a);
+                count = 2;
+            }
+        }
+        let mut best: Option<(f64, f64, f64)> = None;
+        for &t in &candidates[..count] {
+            if !(-1e-3..=1.001).contains(&t) {
+                continue;
+            }
+            let row_vec = e + g * t;
+            let denom = dot(row_vec, row_vec);
+            let s = if denom > 1e-12 {
+                dot(q - (patch.p00 + f * t), row_vec) / denom
+            } else {
+                0.5
+            };
+            if !(-1e-3..=1.001).contains(&s) {
+                continue;
+            }
+            let sc = s.clamp(0.0, 1.0);
+            let tc = t.clamp(0.0, 1.0);
+            let diff = patch.eval_pos(sc, tc) - q;
+            let err = dot(diff, diff);
+            if err <= 1e-6 && best.is_none_or(|b| err < b.2) {
+                best = Some((sc, tc, err));
+            }
+        }
+        best.map(|(s, t, _)| (s, t))
+    }
+
+    fn reference_project(patch: &Patch, q: Point) -> (f64, f64, f64) {
+        let mut s = 0.5_f64;
+        let mut t = 0.5_f64;
+        for _ in 0..4 {
+            let pos = patch.eval_pos(s, t);
+            let r = q - pos;
+            let ds = patch.p00.lerp(patch.p01, t) * -1.0 + patch.p10.lerp(patch.p11, t);
+            let dt = patch.p00.lerp(patch.p10, s) * -1.0 + patch.p01.lerp(patch.p11, s);
+            let det = cross(ds, dt);
+            if det.abs() > 1e-10 {
+                let step_s = cross(r, dt) / det;
+                let step_t = cross(ds, r) / det;
+                s = (s + step_s).clamp(0.0, 1.0);
+                t = (t + step_t).clamp(0.0, 1.0);
+            } else {
+                break;
+            }
+        }
+        let mut best_s = s;
+        let mut best_t = t;
+        let d0 = patch.eval_pos(s, t) - q;
+        let mut best_d2 = dot(d0, d0);
+        let check_seg = |a: Point,
+                         b: Point,
+                         map: fn(f64) -> (f64, f64),
+                         best_s: &mut f64,
+                         best_t: &mut f64,
+                         best_d2: &mut f64| {
+            let ab = b - a;
+            let denom = dot(ab, ab);
+            let u = if denom > 1e-12 {
+                (dot(q - a, ab) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let (cs, ct) = map(u);
+            let diff = a.lerp(b, u) - q;
+            let d2 = dot(diff, diff);
+            if d2 < *best_d2 {
+                *best_s = cs;
+                *best_t = ct;
+                *best_d2 = d2;
+            }
+        };
+        check_seg(
+            patch.p00,
+            patch.p10,
+            |u| (u, 0.0),
+            &mut best_s,
+            &mut best_t,
+            &mut best_d2,
+        );
+        check_seg(
+            patch.p01,
+            patch.p11,
+            |u| (u, 1.0),
+            &mut best_s,
+            &mut best_t,
+            &mut best_d2,
+        );
+        check_seg(
+            patch.p00,
+            patch.p01,
+            |u| (0.0, u),
+            &mut best_s,
+            &mut best_t,
+            &mut best_d2,
+        );
+        check_seg(
+            patch.p10,
+            patch.p11,
+            |u| (1.0, u),
+            &mut best_s,
+            &mut best_t,
+            &mut best_d2,
+        );
+        (best_s, best_t, best_d2)
+    }
+
+    #[test]
+    fn cached_patch_geometry_matches_direct_bilinear_formulas_bit_for_bit() {
+        let meshes = [
+            MeshGradient {
+                rows: 2,
+                columns: 2,
+                points: vec![
+                    MeshPoint {
+                        x: 0.0,
+                        y: 0.0,
+                        color: "#ff0000".into(),
+                        opacity: 1.0,
+                    },
+                    MeshPoint {
+                        x: 0.8,
+                        y: 0.15,
+                        color: "#00ff00".into(),
+                        opacity: 0.8,
+                    },
+                    MeshPoint {
+                        x: 0.1,
+                        y: 0.9,
+                        color: "#0000ff".into(),
+                        opacity: 0.5,
+                    },
+                    MeshPoint {
+                        x: 1.0,
+                        y: 1.0,
+                        color: "#ffff00".into(),
+                        opacity: 1.0,
+                    },
+                ],
+            },
+            MeshGradient {
+                rows: 2,
+                columns: 2,
+                points: vec![
+                    MeshPoint {
+                        x: 0.1,
+                        y: 0.2,
+                        color: "#112233".into(),
+                        opacity: 1.0,
+                    },
+                    MeshPoint {
+                        x: 1.1,
+                        y: 0.2,
+                        color: "#445566".into(),
+                        opacity: 0.7,
+                    },
+                    MeshPoint {
+                        x: 0.1,
+                        y: 0.2,
+                        color: "#778899".into(),
+                        opacity: 0.9,
+                    },
+                    MeshPoint {
+                        x: 1.1,
+                        y: 0.2,
+                        color: "#aabbcc".into(),
+                        opacity: 0.3,
+                    },
+                ],
+            },
+        ];
+        for mesh in &meshes {
+            let colors: Vec<Pixel> = mesh
+                .points
+                .iter()
+                .map(|pt| crate::color::pixel(None, &pt.color, pt.opacity as f32).unwrap())
+                .collect();
+            let patches = mesh.patches(None).unwrap();
+            for patch in &patches {
+                let corners = [colors[0], colors[1], colors[2], colors[3]];
+                let e = patch.p10 - patch.p00;
+                let f = patch.p01 - patch.p00;
+                let g = patch.p00 - patch.p10 + patch.p11 - patch.p01;
+                assert_eq!(bits_point(patch.e), bits_point(e));
+                assert_eq!(bits_point(patch.f), bits_point(f));
+                assert_eq!(bits_point(patch.df_bot), bits_point(patch.p11 - patch.p01));
+                assert_eq!(bits_point(patch.g), bits_point(g));
+                assert_eq!(patch.quad_a.to_bits(), (-cross(f, g)).to_bits());
+                assert_eq!(patch.cross_fe.to_bits(), cross(f, e).to_bits());
+                assert_eq!(patch.quad_a_s.to_bits(), (-cross(e, g)).to_bits());
+                assert_eq!(patch.cross_ef.to_bits(), cross(e, f).to_bits());
+                for i in 0..4 {
+                    assert_eq!(
+                        patch.dc_top[i].to_bits(),
+                        (corners[1].0[i] - corners[0].0[i]).to_bits()
+                    );
+                    assert_eq!(
+                        patch.dc_bot[i].to_bits(),
+                        (corners[3].0[i] - corners[2].0[i]).to_bits()
+                    );
+                }
+                for (si, s) in [-0.25, 0.0, 0.125, 0.5, 0.875, 1.0, 1.25]
+                    .into_iter()
+                    .enumerate()
+                {
+                    for (ti, t) in [-0.25, 0.0, 0.25, 0.5, 1.0, 1.2].into_iter().enumerate() {
+                        let actual = patch.eval_pos(s, t);
+                        let expected = reference_eval_pos(patch, s, t);
+                        assert_eq!(bits_point(actual), bits_point(expected), "{si},{ti}");
+                        let actual = patch.eval_color(s, t);
+                        let expected = reference_eval_color(corners, s, t);
+                        assert_eq!(
+                            actual.0.map(f32::to_bits),
+                            expected.0.map(f32::to_bits),
+                            "{si},{ti}"
+                        );
+                    }
+                }
+                for yi in -2..=12 {
+                    for xi in -2..=12 {
+                        let q = Point::new(f64::from(xi) / 10.0, f64::from(yi) / 10.0);
+                        let actual = patch.invert_inside(q);
+                        let expected = reference_invert(patch, q);
+                        assert_eq!(
+                            actual.map(|(s, t)| (s.to_bits(), t.to_bits())),
+                            expected.map(|(s, t)| (s.to_bits(), t.to_bits())),
+                            "{xi},{yi}"
+                        );
+                        let actual = patch.project_clamped(q);
+                        let expected = reference_project(patch, q);
+                        assert_eq!(
+                            (actual.0.to_bits(), actual.1.to_bits(), actual.2.to_bits()),
+                            (
+                                expected.0.to_bits(),
+                                expected.1.to_bits(),
+                                expected.2.to_bits()
+                            ),
+                            "{xi},{yi}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
