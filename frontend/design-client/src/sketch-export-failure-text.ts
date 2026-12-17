@@ -48,6 +48,21 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
     zh: m => `无法导出 Sketch：原型引用的变量超过 ${m[1]} 个上限。请保存 .fd 或 .fig 原生文档，或先减少变量引用。`,
     en: m => `Cannot export Sketch: the prototype references more than ${m[1]} variables. Save the native .fd or .fig document, or reduce the variable references first.`,
   },
+  {
+    match: /Sketch (?:烘焙|保留外观)?导出 处理超过 (\d+) 秒预算/,
+    zh: m => `无法导出 Sketch：生成时间超过 ${m[1]} 秒预算，已停止。请拆分文档或页面后重试。`,
+    en: m => `Cannot export Sketch: generation exceeded the ${m[1]}-second budget and was stopped. Split the document or page and try again.`,
+  },
+  {
+    match: /Sketch (?:烘焙|保留外观)?导出 (?:工作进程失败|响应无法读取)/,
+    zh: () => '无法导出 Sketch：导出进程失败或响应无法读取。请重试；如果仍然失败，请保留 .fd 原生文件并拆分文档后再试。',
+    en: () => 'Cannot export Sketch: the export worker failed or its response could not be read. Try again; if it still fails, keep the native .fd file and split the document before retrying.',
+  },
+  {
+    match: /Sketch (?:烘焙|保留外观)?导出(?:结果无效或超过 \d+ MB|损失提示无效|诊断无效)/,
+    zh: () => '无法导出 Sketch：导出结果或诊断信息无效，未写出任何文件。请重试；如果仍然失败，请保留 .fd 原生文件。',
+    en: () => 'Cannot export Sketch: the export result or diagnostics were invalid, so no file was written. Try again; if it still fails, keep the native .fd file.',
+  },
 ]
 
 /** Refusals the explicit vector-baking Sketch export resolves by converting the
@@ -112,4 +127,15 @@ export function sketchExportFailureText(error: unknown, locale: InterfaceLocale)
     if (match) return (locale === 'en' ? entry.en : entry.zh)(match)
   }
   return undefined
+}
+
+/** A Sketch compatibility export failure must always explain itself, including
+ * worker/validation failures that do not match a kernel refusal token. */
+export function sketchExportFailureNotice(error: unknown, locale: InterfaceLocale): string {
+  const localized = sketchExportFailureText(error, locale)
+  if (localized) return localized
+  const detail = errorText(error).trim()
+    .replace(/^(?:Error:\s*)?(?:unsupported lossless conversion:\s*|unsupported:\s*)?/i, '').trim()
+  if (locale === 'en') return detail ? `Cannot export Sketch: ${detail}` : 'Cannot export Sketch.'
+  return detail ? `无法导出 Sketch：${detail}` : '无法导出 Sketch。'
 }

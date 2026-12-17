@@ -155,8 +155,8 @@ import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
 import { useFigExportReview } from './FigExportReview'
 import { figPresetOmissionMessage, fileMenuText } from './file-menu-messages'
-import { sketchExportBakeableRefusal, sketchExportFailureText, sketchExportNoticeText } from './sketch-export-failure-text'
-import { figExportDiscardableRefusal, figExportFailureText } from './fig-export-failure-text'
+import { sketchExportBakeableRefusal, sketchExportFailureNotice, sketchExportFailureText, sketchExportNoticeText } from './sketch-export-failure-text'
+import { figExportDiscardableRefusal, figExportFailureNotice, figExportFailureText } from './fig-export-failure-text'
 import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { DocumentOpening, documentOpeningSuppressesCanvasLoading, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
@@ -722,8 +722,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
       if (request.isCurrent()) {
-        desktopPet.event('error')
         if (isSketchImageAppearanceRefusal(error)) {
+          desktopPet.event('error')
           setSketchImageAppearance({
             document: sketchDocument,
             session: editor.sessionGeneration,
@@ -735,19 +735,26 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           const layer = slot && request.document.nodes[slot[1]]
           const localized = sketchExportFailureText(error, locale)
           if (sketchExportBakeableRefusal(error)) {
+            desktopPet.event('error')
             setExportRefusalChoice({
               kind: 'sketch',
               document: sketchDocument,
               label: request.document.name,
               session: editor.sessionGeneration,
               version: editor.state.version,
-              reason: localized ?? message,
+              reason: localized ?? sketchExportFailureNotice(error, locale),
             })
             return
           }
-          editor.notify(localized ?? (!layer ? message : locale === 'en'
-            ? `Sketch cannot save the content assigned to a slot in “${layer.name}”. Save a .fd copy to keep it.`
-            : `Sketch 文件无法保存“${layer.name}”的插槽内容。请保存 .fd 副本以保留这些图层。`))
+          if (layer && !localized) {
+            desktopPet.event('error')
+            editor.notify(`Sketch 文件无法保存“${layer.name}”的插槽内容。请保存 .fd 副本以保留这些图层。`, {
+              key: 'sketchExportFailed',
+              error: `Sketch cannot save the content assigned to a slot in “${layer.name}”. Save a .fd copy to keep it.`,
+            })
+          } else {
+            notifySketchExportFailure(error)
+          }
         }
       } else notifyDiscardedExport(request.signal.aborted)
     }
@@ -780,23 +787,36 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       trace.result(ActionOutcome.observed)
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
-      if (request?.isCurrent()) {
-        const localized = sketchExportFailureText(error, locale)
-        editor.notify(localized ?? String(error))
-      }
+      if (request?.isCurrent()) notifySketchExportFailure(error)
+      else if (request) notifyDiscardedExport(request.signal.aborted)
     } finally {
       if (request) exports.finish(request)
       setSketchImageAppearanceBusy(false)
       trace.finish()
     }
   }
+  /** A failed Sketch export must remain visible until the user acts, even when
+   * the worker/kernel error is not a known refusal token. */
+  function notifySketchExportFailure(error: unknown, notifyPet = true) {
+    if (notifyPet) desktopPet.event('error')
+    editor.notify(sketchExportFailureNotice(error, 'zh-CN'), {
+      key: 'sketchExportFailed', error: sketchExportFailureNotice(error, 'en'),
+    })
+  }
+  /** A failed native `.fig` export must remain visible until the user acts. */
+  function notifyFigExportFailure(error: unknown, notifyPet = true) {
+    if (notifyPet) desktopPet.event('error')
+    editor.notify(figExportFailureNotice(error, 'zh-CN'), {
+      key: 'figExportFailed', error: figExportFailureNotice(error, 'en'),
+    })
+  }
   /** A finished or failed export whose request is no longer current must never
    * end silently: the progress note disappears and no file is written. */
   function notifyDiscardedExport(aborted: boolean) {
-    if (aborted) { editor.notify(locale === 'en' ? 'Export cancelled.' : '导出已取消'); return }
-    editor.notify(locale === 'en'
-      ? 'The document or selection changed while the export was running, so this result was discarded and no file was written. Export again.'
-      : '导出期间文档或选区发生变化，本次结果已丢弃，未写出任何文件。请重新导出。')
+    editor.notify(
+      aborted ? '导出已取消' : '导出期间文档或选区发生变化，本次结果已丢弃，未写出任何文件。请重新导出。',
+      aborted ? { key: 'exportCancelled' } : { key: 'exportDiscarded' },
+    )
   }
   async function generateFigExport() {
     const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 315)
@@ -806,13 +826,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); return }
     setMenu(false)
     try {
-      editor.notify(locale === 'en' ? 'Generating native .fig archive…' : '正在生成原生 .fig 文件…')
+      editor.notify('正在生成原生 .fig 文件…', { key: 'figExportGenerating' })
       const { bytes, omittedPresetFormats, fidelityNotes } = await exportFigInWorker(request.document, request.signal)
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
       if (fidelityNotes?.length) {
         const approved = await figReview.approve(fidelityNotes, request.signal)
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        if (!approved) { trace.result(ActionOutcome.cancelled); editor.notify(locale === 'en' ? 'Export cancelled.' : '导出已取消'); return }
+        if (!approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
       }
       download(`${request.document.name || 'design'}.fig`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
       trace.result(ActionOutcome.observed)
@@ -823,20 +843,20 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
       if (request.isCurrent()) {
-        desktopPet.event('error')
         const localized = figExportFailureText(error, locale)
         if (figExportDiscardableRefusal(error)) {
+          desktopPet.event('error')
           setExportRefusalChoice({
             kind: 'fig',
             document: request.document,
             label: request.document.name || 'design',
             session: editor.sessionGeneration,
             version: editor.state.version,
-            reason: localized ?? String(error),
+            reason: localized ?? figExportFailureNotice(error, locale),
           })
           return
         }
-        editor.notify(localized ?? String(error))
+        notifyFigExportFailure(error)
       }
       else notifyDiscardedExport(request.signal.aborted)
     }
@@ -887,9 +907,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
-      if (request?.isCurrent()) {
-        editor.notify((prompt.kind === 'fig' ? figExportFailureText(error, locale) : sketchExportFailureText(error, locale)) ?? String(error))
-      } else if (request) notifyDiscardedExport(request.signal.aborted)
+      if (!request || request.isCurrent()) {
+        if (prompt.kind === 'fig') notifyFigExportFailure(error)
+        else notifySketchExportFailure(error)
+      } else notifyDiscardedExport(request.signal.aborted)
     } finally {
       if (request) exports.finish(request)
       setExportRefusalChoiceBusy(false)

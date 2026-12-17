@@ -2,10 +2,10 @@ import type { InterfaceLocale } from './interface-preference'
 import { localizedToolCommands, unavailableReason } from './tool-registry'
 /** Ephemeral UI metadata only. Never serialize into a document or history label. */
 export type OperationStatus =
-  | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' }
+  | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'figExportGenerating' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'exportCancelled' | 'exportDiscarded' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' }
   | { key: 'importedGroupsAppended'; count: number }
   | { key: 'layersMovedToPage'; pageName: string; layerName?: string; count: number }
-  | { key: 'imageImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained'; error: string }
+  | { key: 'imageImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained' | 'figExportFailed' | 'sketchExportFailed'; error: string }
   | { key: 'toolUnavailable' | 'unknownToolCommand'; commandId: string }
   | { key: 'emptyClipboard' }
 export type MessagePresentation = Readonly<{ raw: string; status: OperationStatus }>
@@ -17,9 +17,14 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'emptyClipboard': return 'The clipboard has no layers, images, or text to paste'
     case 'exportPreviewGenerating': return 'Generating export preview…'
     case 'exportFileReady': return 'Export file ready'
+    case 'figExportGenerating': return 'Generating native .fig archive…'
     case 'sketchExportGenerating': return 'Generating Sketch compatibility file…'
     case 'sketchExportReadyCompatibility': return 'Sketch compatibility file ready; also keep the .fd file for complete editing information'
     case 'sketchExportReadyStaticGrid': return 'Sketch compatibility file ready. Grid layers were exported at their current positions. Keep the .fd file to edit the grid.'
+    case 'exportCancelled': return 'Export cancelled.'
+    case 'exportDiscarded': return 'The document or selection changed while the export was running, so this result was discarded and no file was written. Export again.'
+    case 'figExportFailed':
+    case 'sketchExportFailed': return status.error || raw
     case 'openBlockedActiveOperation': return 'Finish the current operation before opening a file'
     case 'imageImportBlockedActiveOperation': return 'Finish the current operation before importing an image'
     case 'singleDesignFileRequired': return 'Import one design file at a time'

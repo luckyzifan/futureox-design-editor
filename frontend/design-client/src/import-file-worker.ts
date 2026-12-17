@@ -13,6 +13,23 @@ export type WorkerImportFormat = 'fig' | 'sketch' | 'sketch-library' | 'pdf' | '
 export type PreparedImportFormat = Exclude<WorkerImportFormat, 'sketch-library'> | StructuredImportFormat
 export type PreparedImportResult = ImportedDesign & { validatedJson: string; runtime: DocumentPreparationRuntime; figCacheKey?: string; figCacheHit?: boolean }
 
+// Host-owned export worker time policy. Larger documents get a bounded extra
+// allowance; the caller/document can never choose the budget or exceed the cap.
+const EXPORT_WORKER_BASE_BUDGET_MS = 120_000
+const EXPORT_WORKER_NODE_STEP = 1_000
+const EXPORT_WORKER_NODE_STEP_MS = 30_000
+const EXPORT_WORKER_PAGE_STEP = 10
+const EXPORT_WORKER_PAGE_STEP_MS = 10_000
+export const EXPORT_WORKER_MAX_BUDGET_MS = 10 * 60_000
+export function exportWorkerBudgetMs(document: DesignDocument): number {
+  const nodes = document && typeof document === 'object' && document.nodes && typeof document.nodes === 'object'
+    ? Object.keys(document.nodes).length : 0
+  const pages = document && Array.isArray(document.pages) ? document.pages.length : 0
+  const extra = Math.floor(nodes / EXPORT_WORKER_NODE_STEP) * EXPORT_WORKER_NODE_STEP_MS +
+    Math.floor(Math.max(0, pages - 1) / EXPORT_WORKER_PAGE_STEP) * EXPORT_WORKER_PAGE_STEP_MS
+  return Math.min(EXPORT_WORKER_MAX_BUDGET_MS, EXPORT_WORKER_BASE_BUDGET_MS + extra)
+}
+
 export function preparedImportFormat(name: string): PreparedImportFormat | undefined {
   const ext = /\.(fig|jam|deck|sketch|pdf|fd|json|svg|svgz)$/i.exec(name)?.[1].toLowerCase()
   if (ext === 'jam' || ext === 'deck') return 'fig'
@@ -109,7 +126,7 @@ export function exportSketchInWorker(document: DesignDocument, signal?: AbortSig
     if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
       throw new Error(`Sketch 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
     return new Uint8Array(message.bytes)
-  }, signal, undefined, 120_000)
+  }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
 /** Compatibility export that also returns the per-layer lossy notices the
@@ -126,7 +143,7 @@ export function exportSketchReportInWorker(document: DesignDocument, signal?: Ab
         notices.some(notice => typeof notice !== 'string' || notice.length > 256))
       throw new Error('Sketch 导出损失提示无效')
     return { bytes: new Uint8Array(message.bytes), notices: notices as string[] }
-  }, signal, undefined, 120_000)
+  }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
 /** Explicit vector-baking export; the default export keeps refusing and the
@@ -141,7 +158,7 @@ export function exportSketchBakedInWorker(document: DesignDocument, signal?: Abo
     if (typeof baked !== 'number' || !Number.isSafeInteger(baked) || baked < 0)
       throw new Error('Sketch 烘焙导出诊断无效')
     return { bytes: new Uint8Array(message.bytes), baked }
-  }, signal, undefined, 120_000)
+  }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
 export type SketchImageAppearanceDiagnostic = Readonly<{
@@ -167,7 +184,7 @@ export function exportSketchImageAppearanceInWorker(document: DesignDocument, si
         item.size.some((value: unknown) => typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 8192)))
       throw new Error('Sketch 保留外观导出诊断无效')
     return { bytes: new Uint8Array(message.bytes), affectedLayers: affectedLayers as SketchImageAppearanceDiagnostic[] }
-  }, signal, undefined, 120_000)
+  }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
 function workerCancellationFlag() {
@@ -192,7 +209,7 @@ export function exportFigInWorker(document: DesignDocument, signal?: AbortSignal
       throw new Error('FIG 导出兼容报告无效')
     return { bytes: new Uint8Array(message.bytes), omittedPresetFormats: omittedPresetFormats as string[],
       ...(notes !== undefined && { fidelityNotes: notes as string[] }) }
-  }, signal, undefined, 120_000)
+  }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
 /** Explicit compatibility `.fig` export: the documented unrepresentable
@@ -218,7 +235,7 @@ export function exportFigRelaxedInWorker(document: DesignDocument, signal?: Abor
     return { bytes: new Uint8Array(message.bytes), omittedPresetFormats: omittedPresetFormats as string[],
       discardedFeatures: discarded as string[],
       ...(notes !== undefined && { fidelityNotes: notes as string[] }) }
-  }, signal, undefined, 120_000)
+  }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
 /** Native `.fd` binary export runs off the UI thread with host-owned capacity. */
@@ -228,7 +245,7 @@ export function exportFdInWorker(document: DesignDocument, signal?: AbortSignal)
     if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
       throw new Error(`FD 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
     return new Uint8Array(message.bytes)
-  }, signal, undefined, 120_000)
+  }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
 function runFileWorker<T>(

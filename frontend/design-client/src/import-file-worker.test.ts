@@ -1,8 +1,9 @@
 import { documentCapacity } from './document-capacity'
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank } from './model'
-import { exportFigInWorker, exportSketchInWorker, importFileInWorker, importPreparedDesignInWorker, importSketchWithLibraries } from './import-file-worker'
+import { EXPORT_WORKER_MAX_BUDGET_MS, exportFigInWorker, exportSketchInWorker, exportSketchReportInWorker, exportWorkerBudgetMs, importFileInWorker, importPreparedDesignInWorker, importSketchWithLibraries } from './import-file-worker'
 import { figExportFailureText } from './fig-export-failure-text'
+import { sketchExportFailureText } from './sketch-export-failure-text'
 import { readDesignFile } from './persistence'
 import { beginImportDiagnostic, ImportFailure, ImportStage } from './import-diagnostics'
 
@@ -369,5 +370,52 @@ test.each(['onerror', 'onmessageerror'] as const)('FIG export %s without a messa
   expect((reason as Error).message).toContain(kind === 'onerror' ? 'FIG 导出 工作进程失败' : 'FIG 导出 响应无法读取')
   expect(figExportFailureText(reason, 'zh-CN')).toContain('无法导出原生 .fig')
   expect(figExportFailureText(reason, 'en')).toContain('Cannot export native .fig')
+  expect(worker.terminate).toHaveBeenCalledOnce()
+})
+
+function nodesDocument(count: number) {
+  const document = blank()
+  document.nodes = Object.fromEntries(Array.from({ length: count }, (_, index) => [`node-${index}`, { id: `node-${index}` } as never]))
+  return document
+}
+
+test('export worker budgets scale with document workload and stay bounded', () => {
+  expect(exportWorkerBudgetMs(blank())).toBe(120_000)
+  expect(exportWorkerBudgetMs(nodesDocument(999))).toBe(120_000)
+  expect(exportWorkerBudgetMs(nodesDocument(1_000))).toBe(150_000)
+  const pages = nodesDocument(2_000)
+  pages.pages = Array.from({ length: 11 }, (_, index) => ({ ...pages.pages[0], id: `page-${index}` }))
+  expect(exportWorkerBudgetMs(pages)).toBe(190_000)
+  expect(exportWorkerBudgetMs(nodesDocument(50_000))).toBe(EXPORT_WORKER_MAX_BUDGET_MS)
+})
+
+test('a large Sketch export uses its scaled timeout budget and localizes the timeout', async () => {
+  installWorker(); vi.useFakeTimers()
+  const pending = exportSketchReportInWorker(nodesDocument(2_000))
+  const error = pending.catch((reason: unknown) => reason)
+  const worker = ImportWorker.instances[0]
+  await vi.advanceTimersByTimeAsync(179_999)
+  expect(worker.terminate).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  const reason = await error
+  expect(reason).toBeInstanceOf(Error)
+  expect((reason as Error).message).toContain('Sketch 导出 处理超过 180 秒预算')
+  expect(sketchExportFailureText(reason, 'zh-CN')).toContain('生成时间超过 180 秒预算')
+  expect(sketchExportFailureText(reason, 'en')).toContain('exceeded the 180-second budget')
+  expect(worker.terminate).toHaveBeenCalledOnce()
+})
+
+test.each(['onerror', 'onmessageerror'] as const)('Sketch export %s without a message settles with a localized error', async kind => {
+  installWorker()
+  const pending = exportSketchReportInWorker(blank())
+  const error = pending.catch((reason: unknown) => reason)
+  const worker = ImportWorker.instances[0]
+  if (kind === 'onerror') worker.onerror?.(undefined)
+  else worker.onmessageerror?.()
+  const reason = await error
+  expect(reason).toBeInstanceOf(Error)
+  expect((reason as Error).message).toContain(kind === 'onerror' ? 'Sketch 导出 工作进程失败' : 'Sketch 导出 响应无法读取')
+  expect(sketchExportFailureText(reason, 'zh-CN')).toContain('无法导出 Sketch')
+  expect(sketchExportFailureText(reason, 'en')).toContain('Cannot export Sketch')
   expect(worker.terminate).toHaveBeenCalledOnce()
 })
