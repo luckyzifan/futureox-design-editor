@@ -239,6 +239,7 @@ impl Surface {
     pub fn sample_rgba8_index(&self, x: f32, y: f32, opacity: f32) -> Pixel {
         sample_rgba8_index_from(x, y, opacity, |x, y| self.at(x, y))
     }
+    #[inline]
     pub fn at(&self, x: i32, y: i32) -> Pixel {
         self.rect
             .index(x, y)

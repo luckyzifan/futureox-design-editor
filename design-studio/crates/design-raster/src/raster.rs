@@ -14,6 +14,7 @@ pub struct Mask {
     pub data: Vec<f32>,
 }
 impl Mask {
+    #[inline]
     pub fn at(&self, x: i32, y: i32) -> f32 {
         self.rect.index(x, y).map_or(0., |i| self.data[i])
     }
@@ -34,6 +35,7 @@ impl SampleMasks {
             sample,
         }
     }
+    #[inline]
     pub fn at(&self, sample: usize, x: i32, y: i32) -> f32 {
         assert!(sample < 4);
         self.rect

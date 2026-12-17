@@ -12633,21 +12633,19 @@ impl Painter<'_> {
             for child in &children[mask_at.unwrap_or(0) + 1..break_at] {
                 render_child(self, child, &mut content, child_mask)?;
             }
+            // Resolve the mask mode once, not with a node lookup per pixel.
+            let luminance = mask_id.is_some_and(|id| {
+                self.doc.nodes[id].mask_type.as_deref() == Some("luminance")
+            });
             if passthrough {
                 layer.interpolate(
                     &content,
-                    |x, y| {
-                        mask.at(x, y).mask_alpha(mask_id.is_some_and(|id| {
-                            self.doc.nodes[id].mask_type.as_deref() == Some("luminance")
-                        }))
-                    },
+                    |x, y| mask.at(x, y).mask_alpha(luminance),
                     self.compatible,
                 );
             } else {
                 layer.composite(&content, "normal", 1., |x, y| {
-                    mask.at(x, y).mask_alpha(mask_id.is_some_and(|id| {
-                        self.doc.nodes[id].mask_type.as_deref() == Some("luminance")
-                    }))
+                    mask.at(x, y).mask_alpha(luminance)
                 });
                 if self.compatible {
                     layer.quantize_rgba8();
