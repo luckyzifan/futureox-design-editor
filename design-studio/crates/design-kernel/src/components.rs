@@ -389,6 +389,23 @@ pub(crate) fn component_set_of<'a>(d: &'a Document, component_id: &str) -> Optio
     })
 }
 
+/// Member id -> owning set, identical to [`component_set_of`] for every id:
+/// sets are visited in the same node order and the first owner wins. Whole-
+/// document validation looks up one set per instance and component; one
+/// pass replaces a full node scan per lookup.
+type ComponentSets<'a> = BTreeMap<&'a str, &'a Node>;
+fn component_set_index(d: &Document) -> ComponentSets<'_> {
+    let mut sets = ComponentSets::new();
+    for n in d.nodes.values().filter(|n| n.component_set) {
+        if let Ok(members) = variant_members(d, n) {
+            for member in members {
+                sets.entry(member.id.as_str()).or_insert(n);
+            }
+        }
+    }
+    sets
+}
+
 /// Resolve all effective component properties for a main component/variant,
 /// merging set-level definitions (`componentSetProperties`) with the variant's
 /// own property table. Set-level definitions remain authoritative for shared
@@ -398,6 +415,22 @@ pub(crate) fn effective_properties(
     d: &Document,
     component_id: &str,
 ) -> Result<BTreeMap<String, Property>, String> {
+    effective_properties_in(d, component_id, || component_set_of(d, component_id))
+}
+
+fn effective_properties_indexed(
+    d: &Document,
+    sets: &ComponentSets<'_>,
+    component_id: &str,
+) -> Result<BTreeMap<String, Property>, String> {
+    effective_properties_in(d, component_id, || sets.get(component_id).copied())
+}
+
+fn effective_properties_in<'a>(
+    d: &'a Document,
+    component_id: &str,
+    set_of: impl FnOnce() -> Option<&'a Node>,
+) -> Result<BTreeMap<String, Property>, String> {
     let Some(comp_node) = d.nodes.get(component_id) else {
         return Ok(BTreeMap::new());
     };
@@ -405,7 +438,7 @@ pub(crate) fn effective_properties(
         return Ok(BTreeMap::new());
     };
     let mut out = comp.properties.clone();
-    let Some(set) = component_set_of(d, component_id) else {
+    let Some(set) = set_of() else {
         return Ok(out);
     };
     if set.component_set_properties.is_empty() {
@@ -458,7 +491,7 @@ pub(crate) fn effective_properties(
     Ok(out)
 }
 
-fn validate_instance(d: &Document, i: &Instance) -> Result<(), String> {
+fn validate_instance(d: &Document, sets: &ComponentSets<'_>, i: &Instance) -> Result<(), String> {
     if d.nodes
         .get(&i.component_id)
         .is_none_or(|n| n.component.is_none())
@@ -517,7 +550,7 @@ fn validate_instance(d: &Document, i: &Instance) -> Result<(), String> {
             }
         }
     }
-    let props = effective_properties(d, &i.component_id)?;
+    let props = effective_properties_indexed(d, sets, &i.component_id)?;
     for (k, v) in &i.property_values {
         if !valid_key(k) || props.get(k).is_some_and(|p| !property_value(d, p, v)) {
             return Err("Invalid instance property value".into());
@@ -571,6 +604,7 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
         return Ok(templates);
     }
     let _owned = slot_owned_nodes(d)?;
+    let sets = component_set_index(d);
     let parents: BTreeMap<_, _> = d
         .nodes
         .values()
@@ -739,7 +773,7 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
             }
         }
         if let Some(i) = &n.instance {
-            validate_instance(d, i)?
+            validate_instance(d, &sets, i)?
         }
         if let Some(o) = &n.instance_origin {
             if !valid_key(&o.key)
@@ -767,6 +801,7 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
     // References are a second graph, separate from the acyclic layer tree.
     fn visit(
         d: &Document,
+        sets: &ComponentSets<'_>,
         templates: &Templates<'_>,
         id: &str,
         visiting: &mut BTreeSet<String>,
@@ -781,12 +816,12 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
         let keys = templates.get(id).ok_or("Missing component node")?;
         for node in keys.values() {
             if let Some(i) = &d.nodes[node].instance {
-                visit(d, templates, &i.component_id, visiting, done)?
+                visit(d, sets, templates, &i.component_id, visiting, done)?
             }
         }
-        for p in effective_properties(d, id)?.values() {
+        for p in effective_properties_indexed(d, sets, id)?.values() {
             if p.kind == PropertyKind::InstanceSwap {
-                visit(d, templates, p.default_value.as_str().unwrap(), visiting, done)?
+                visit(d, sets, templates, p.default_value.as_str().unwrap(), visiting, done)?
             }
         }
         visiting.remove(id);
@@ -795,7 +830,7 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
     }
     let mut done = BTreeSet::new();
     for n in d.nodes.values().filter(|n| n.component.is_some()) {
-        visit(d, &templates, &n.id, &mut BTreeSet::new(), &mut done)?
+        visit(d, &sets, &templates, &n.id, &mut BTreeSet::new(), &mut done)?
     }
     Ok(templates)
 }
@@ -1632,6 +1667,34 @@ pub(crate) fn changes_with_smart_layout(json: &str, fonts: &Fonts, reflow_smart:
 mod resolved_document_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn component_set_index_matches_linear_owner_scan_for_every_node() {
+        // Nested sections, a set rejected by `variant_members`, and a member
+        // listed by two sets (first set in node order wins) are all covered.
+        let doc: Document = serde_json::from_value(json!({"schemaVersion":15,"id":"d","name":"sets",
+            "pages":[{"id":"p","name":"p","children":["a-set","b-bad","c-dup"],"background":"#ffffff"}],
+            "nodes":{
+                "a-set":{"id":"a-set","kind":"section","width":10,"height":10,"componentSet":true,"children":["v1","sec"]},
+                "sec":{"id":"sec","kind":"section","width":10,"height":10,"children":["v2"]},
+                "v1":{"id":"v1","kind":"frame","width":10,"height":10,"component":{}},
+                "v2":{"id":"v2","kind":"frame","width":10,"height":10,"component":{}},
+                "b-bad":{"id":"b-bad","kind":"frame","width":10,"height":10,"componentSet":true,"children":["v3","plain"]},
+                "v3":{"id":"v3","kind":"frame","width":10,"height":10,"component":{}},
+                "plain":{"id":"plain","kind":"rectangle","width":10,"height":10},
+                "c-dup":{"id":"c-dup","kind":"frame","width":10,"height":10,"componentSet":true,"children":["v1","v4"]},
+                "v4":{"id":"v4","kind":"frame","width":10,"height":10,"component":{}}
+            }})).unwrap();
+        let sets = component_set_index(&doc);
+        for id in doc.nodes.keys().map(String::as_str).chain(["missing"]) {
+            let indexed = sets.get(id).copied().map(|n| n.id.as_str());
+            let scanned = component_set_of(&doc, id).map(|n| n.id.as_str());
+            assert_eq!(indexed, scanned, "{id}");
+        }
+        assert_eq!(sets.get("v1").map(|n| n.id.as_str()), Some("a-set"));
+        assert_eq!(sets.get("v2").map(|n| n.id.as_str()), Some("a-set"));
+        assert!(!sets.contains_key("v3"));
+    }
 
     fn component_document() -> Document {
         serde_json::from_value(json!({"schemaVersion":15,"id":"d","name":"source",
