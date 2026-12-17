@@ -10,6 +10,7 @@
 
 const PRINTABLE_ASCII_MIN = 0x20
 const PRINTABLE_ASCII_MAX = 0x7e
+const MAX_BOUNDARY_BITMAP_CODE_UNITS = 100_000
 
 /** True only when every UTF-16 code unit is printable ASCII (0x20..0x7E). */
 export function isPrintableAscii(text: string): boolean {
@@ -90,6 +91,47 @@ export function graphemeBoundarySet(text: string): Set<number> {
   }
   for (const part of getGraphemeSegmenter().segment(text)) boundaries.add(part.index)
   return boundaries
+}
+
+/** Boundary predicate for repeated checks against one immutable string. */
+export function graphemeBoundaryChecker(text: string): (offset: unknown) => boolean {
+  const textLength = text.length
+  if (isPrintableAscii(text)) {
+    return offset => typeof offset === 'number' && Number.isInteger(offset) && offset >= 0 && offset <= textLength
+  }
+  if (textLength > MAX_BOUNDARY_BITMAP_CODE_UNITS) {
+    const boundaries = new Set<number>([0, textLength])
+    for (const part of getGraphemeSegmenter().segment(text)) boundaries.add(part.index)
+    return offset => boundaries.has(offset as number)
+  }
+  const boundaries = new Uint8Array(textLength + 1)
+  boundaries[0] = 1
+  boundaries[textLength] = 1
+  for (const part of getGraphemeSegmenter().segment(text)) boundaries[part.index] = 1
+  return offset => typeof offset === 'number' && boundaries[offset] === 1
+}
+
+/** Previous grapheme boundary at or before a UTF-16 offset, clamped to text. */
+export function graphemeBoundarySnapDown(text: string): (position: number) => number {
+  const boundaries = !isPrintableAscii(text) && hasIntlSegmenter() ? graphemeBoundaries(text) : undefined
+  return position => {
+    const pos = Math.min(position, text.length)
+    if (pos !== pos) return 0
+    if (!boundaries) return Math.max(0, Math.floor(pos))
+    let low = 0
+    let high = boundaries.length - 1
+    let best = 0
+    while (low <= high) {
+      const mid = (low + high) >> 1
+      if (boundaries[mid] <= pos) {
+        best = boundaries[mid]
+        low = mid + 1
+      } else {
+        high = mid - 1
+      }
+    }
+    return best
+  }
 }
 
 /** End offset of the grapheme cluster starting at `index`, if `index` is a
