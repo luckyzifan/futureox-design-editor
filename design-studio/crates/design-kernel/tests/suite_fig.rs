@@ -68,6 +68,9 @@ mod fig_issues_2817_2820;
 #[path = "figma_viewport_backdrop.rs"]
 mod figma_viewport_backdrop;
 
+#[path = "wave_1218_pattern.rs"]
+mod wave_1218_pattern;
+
 #[path = "fig_wire_compatibility.rs"]
 mod fig_wire_compatibility;
 

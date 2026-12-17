@@ -1524,15 +1524,32 @@ impl<'a> FigExporter<'a> {
             }
             "pattern" => {
                 m.insert("type".into(), json!("PATTERN"));
-                if let Some(src_id) = p.source_node_id.as_deref()
-                    && let Some(&src_gid) = self.node_guids.get(src_id)
-                {
-                    m.insert("sourceNodeId".into(), guid_json(src_gid));
-                }
+                let src_id = p.source_node_id.as_deref().filter(|id| !id.is_empty());
+                let Some(src_id) = src_id else {
+                    return Err(Error::Unsupported(
+                        "FIG export cannot preserve a dynamic pattern paint without a source layer"
+                            .into(),
+                    ));
+                };
+                let Some(&src_gid) = self.node_guids.get(src_id) else {
+                    return Err(Error::Unsupported(
+                        "FIG export cannot preserve a dynamic pattern whose source layer is missing"
+                            .into(),
+                    ));
+                };
+                m.insert("sourceNodeId".into(), guid_json(src_gid));
                 let tile = p
                     .tile
                     .clone()
                     .unwrap_or_else(crate::pattern_fill::PatternTile::native);
+                // The FIG `PATTERN` wire carries a uniform scale, spacing,
+                // rotation and alignment, but no per-axis cell period or
+                // offset. Refuse instead of silently rewriting them to defaults.
+                if tile.size != [0., 0.] || tile.offset != [0., 0.] {
+                    return Err(Error::Unsupported(
+                        "FIG export cannot preserve a custom pattern tile size or offset".into(),
+                    ));
+                }
                 use crate::pattern_fill::{STAGGER_HORIZONTAL, STAGGER_VERTICAL};
                 let mode = match tile.mode.as_str() {
                     STAGGER_HORIZONTAL => "HORIZONTAL_HEXAGONAL",
@@ -5527,6 +5544,95 @@ pub fn export_fig_page(doc: Document, page_id: &str) -> Result<Vec<u8>, Error> {
     export_fig_owned(doc, Some(page_id), None).map(|(archive, _, _)| archive)
 }
 
+fn pattern_source_ids(node: &Node) -> Vec<String> {
+    node.fills
+        .iter()
+        .chain(node.strokes.iter().map(|stroke| &stroke.paint))
+        .filter(|paint| paint.kind == "pattern")
+        .filter_map(|paint| paint.source_node_id.clone())
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+/// Collect the subtree of every dynamic pattern source referenced by the
+/// exported page that lives on another page. The renderer resolves a pattern
+/// from `sourceNodeId`, so the archive must keep those nodes reachable; all
+/// unrelated layers on the source page stay out.
+fn pattern_dependencies(
+    doc: &Document,
+    page_nodes: &HashSet<String>,
+) -> Result<(HashSet<String>, Vec<String>), Error> {
+    let mut page_ids: Vec<&String> = page_nodes.iter().collect();
+    page_ids.sort();
+    let mut pending: Vec<String> = Vec::new();
+    for id in page_ids {
+        if let Some(node) = doc.nodes.get(id) {
+            for source in pattern_source_ids(node) {
+                if !page_nodes.contains(&source) {
+                    pending.push(source);
+                }
+            }
+        }
+    }
+    let mut added: HashSet<String> = HashSet::new();
+    let mut roots: Vec<String> = Vec::new();
+    let mut scanned: HashSet<String> = HashSet::new();
+    while let Some(source_id) = pending.pop() {
+        if page_nodes.contains(&source_id) || added.contains(&source_id) {
+            continue;
+        }
+        if !doc.nodes.contains_key(&source_id) {
+            return Err(Error::Unsupported(
+                "FIG export cannot preserve a dynamic pattern whose source layer is missing".into(),
+            ));
+        }
+        roots.push(source_id.clone());
+        let mut stack = vec![source_id];
+        while let Some(id) = stack.pop() {
+            if !added.insert(id.clone()) {
+                continue;
+            }
+            let node = doc.nodes.get(&id).ok_or_else(|| {
+                Error::Unsupported(
+                    "FIG export cannot preserve a dynamic pattern whose source layer is missing"
+                        .into(),
+                )
+            })?;
+            if scanned.insert(id.clone()) {
+                for source in pattern_source_ids(node) {
+                    if !page_nodes.contains(&source) && !added.contains(&source) {
+                        pending.push(source);
+                    }
+                }
+            }
+            stack.extend(node.children.iter().cloned());
+        }
+    }
+    if !roots.is_empty() {
+        let mut parent: HashMap<&str, &str> = HashMap::new();
+        for id in &added {
+            if let Some(node) = doc.nodes.get(id) {
+                for child in &node.children {
+                    parent.insert(child.as_str(), id.as_str());
+                }
+            }
+        }
+        let root_set: BTreeSet<String> = roots.iter().cloned().collect();
+        roots.retain(|root| {
+            let mut current = root.as_str();
+            while let Some(parent_id) = parent.get(current) {
+                if root_set.contains(*parent_id) {
+                    return false;
+                }
+                current = parent_id;
+            }
+            true
+        });
+        roots.sort();
+    }
+    Ok((added, roots))
+}
+
 fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
     doc.validate().map_err(Error::Unsupported)?;
     let page = doc
@@ -5535,13 +5641,59 @@ fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
         .find(|page| page.id == page_id)
         .ok_or_else(|| Error::Unsupported("FIG export page missing".into()))?;
     let nodes = page_frame_set(&doc, page);
+    let (dependencies, dependency_roots) = pattern_dependencies(&doc, &nodes)?;
+    let mut retained = nodes.clone();
+    retained.extend(dependencies);
     doc.name = page.name.clone();
     doc.pages.retain(|page| page.id == page_id);
-    doc.nodes.retain(|id, _| nodes.contains(id));
+    if !dependency_roots.is_empty() {
+        let mut dependency_page_id = format!("{page_id}:pattern-sources");
+        let mut suffix = 1u32;
+        while doc.nodes.contains_key(&dependency_page_id)
+            || doc.pages.iter().any(|page| page.id == dependency_page_id)
+        {
+            suffix = suffix.saturating_add(1);
+            dependency_page_id = format!("{page_id}:pattern-sources-{suffix}");
+        }
+        doc.pages.push(crate::scene::Page {
+            guides: Vec::new(),
+            variable_modes: BTreeMap::new(),
+            id: dependency_page_id.clone(),
+            name: "Pattern sources".into(),
+            children: dependency_roots,
+            background: "#ffffff".into(),
+        });
+        let mut internal_pages: Vec<String> = doc
+            .design_system
+            .as_ref()
+            .and_then(|system| system.sketch_containers.get("figDocument"))
+            .and_then(|receipt| receipt.get("internalPages"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|id| *id == page_id)
+            .map(str::to_owned)
+            .collect();
+        internal_pages.push(dependency_page_id);
+        let system = doc.design_system.get_or_insert_with(Default::default);
+        let receipt = system
+            .sketch_containers
+            .entry("figDocument".into())
+            .or_insert_with(|| json!({"source": "figma"}));
+        if !receipt.is_object() {
+            *receipt = json!({"source": "figma"});
+        }
+        if let Some(receipt) = receipt.as_object_mut() {
+            receipt.insert("source".into(), json!("figma"));
+            receipt.insert("internalPages".into(), json!(internal_pages));
+        }
+    }
+    doc.nodes.retain(|id, _| retained.contains(id));
     doc.reviews.retain(|review| review.page_id == page_id);
     doc.animations.retain(|clip| clip.page_id == page_id);
     if let Some(system) = &mut doc.design_system {
-        system.font_sources.retain(|id, _| nodes.contains(id));
+        system.font_sources.retain(|id, _| retained.contains(id));
         if doc.nodes.values().all(|node| node.sketch_data.is_none()) {
             system.sketch_datasets.clear();
         }
