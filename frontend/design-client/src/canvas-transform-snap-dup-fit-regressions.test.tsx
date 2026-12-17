@@ -25,10 +25,12 @@ import { dispatchEditorCommand } from './editor-commands'
 import { dispatchEditorShortcut } from './editor-shortcuts'
 import { DesktopSession } from './desktop-session'
 
+const surfaceViews = vi.hoisted(() => [] as Array<{ width: number; height: number; zoom: number }>)
 vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
   return {
     KernelSurface(props: import('./kernel/Surface').SurfaceProps) {
+      surfaceViews.push({ width: props.width, height: props.height, zoom: props.view.zoom })
       useLayoutEffect(() => {
         props.onPresentation?.({ ...props, epoch: props.presentationEpoch!, pixelRatio: 1, managed: false })
       }, [props.document, props.pageId, props.view, props.width, props.height, props.presentationEpoch, props.onPresentation])
@@ -854,6 +856,7 @@ test('#2793 Sketch import fits and centers content on first mount (~191%), prese
   const expectedFit = fitSelectedBounds(expectedBox, { width: 784, height: 660 }, 'sketch')!
   expect(Math.round(expectedFit.zoom * 100)).toBe(191)
 
+  surfaceViews.length = 0
   // 1. Simulate opening a .sketch file before <Canvas> mounts (e.g. Home -> Canvas).
   editor.load(imported)
   editor.requestInitialFit()
@@ -865,6 +868,8 @@ test('#2793 Sketch import fits and centers content on first mount (~191%), prese
   expect(editor.state.view.zoom).toBeCloseTo(expectedFit.zoom, 4)
   expect(editor.state.view.x).toBeCloseTo(expectedFit.x, 4)
   expect(editor.state.view.y).toBeCloseTo(expectedFit.y, 4)
+  expect(surfaceViews[0]).toMatchObject({ width: 784, height: 660 })
+  expect(surfaceViews[0].zoom).toBeCloseTo(expectedFit.zoom, 4)
   // Imported layer coordinates remain untouched.
   expect(editor.state.doc.nodes[alphaId]).toMatchObject({ width: 178, height: 136, transform: [1, 0, 0, 1, 24, 24] })
   expect(editor.state.doc.nodes[neighborId]).toMatchObject({ width: 124, height: 116, transform: [1, 0, 0, 1, 260, 24] })

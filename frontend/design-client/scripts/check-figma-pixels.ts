@@ -282,15 +282,34 @@ for (const pack of packs) {
 }
 const emptyCounts = () => ({ match: 0, different: 0, missing: 0, invalid: 0, uncomparable: 0, 'render-error': 0 })
 const counts = emptyCounts()
+// One exported scene may be listed in several packs. Keep every row for
+// attribution and count the distinct pixel pairs independently (#2478).
+const differentPairs = new Map<string, {
+  width: number; height: number; referenceRgbaSha256: string; actualRgbaSha256: string
+  rows: number[]; exporters: Set<ReferenceExporter>
+}>()
 const countsByExporter = { browser: emptyCounts(), mcp: emptyCounts(), unattributed: emptyCounts() }
-for (const row of rows) {
+for (const [index, row] of rows.entries()) {
   counts[row.status]++
-  countsByExporter[row.referenceExporter ?? origins.get(row.pack) ?? 'unattributed'][row.status]++
+  const exporter = row.referenceExporter ?? origins.get(row.pack) ?? 'unattributed'
+  countsByExporter[exporter][row.status]++
+  if (row.status !== 'different') continue
+  const { width, height, referenceRgbaSha256, actualRgbaSha256 } = row
+  const key = [width, height, referenceRgbaSha256, actualRgbaSha256].join('/')
+  const pair = differentPairs.get(key) ?? {
+    width, height, referenceRgbaSha256, actualRgbaSha256, rows: [] as number[], exporters: new Set<ReferenceExporter>(),
+  }
+  pair.rows.push(index)
+  pair.exporters.add(exporter)
+  differentPairs.set(key, pair)
 }
 console.log(JSON.stringify({
   backend: 'cpu-wasm', rasterProfile: byExporter ? 'per-reference-exporter' : 'figma',
   ...(byExporter && { countsByExporter }), kernelSha256, fontSha256: sha256(font),
   localPacks: local, packs: lists, counts, uniqueComparisons: comparisons.size,
+  uniqueDifferentPairs: differentPairs.size,
+  repeatedDifferentRows: counts.different - differentPairs.size,
+  differences: [...differentPairs.values()].map(pair => ({ ...pair, exporters: [...pair.exporters].sort() })),
   rows: byExporter ? rows.map(row => ({ ...row, referenceExporter: row.referenceExporter ?? origins.get(row.pack) })) : rows,
 }, null, 2))
 process.exitCode = counts.different || counts.missing || counts.invalid || counts['render-error'] ? 1 : 0

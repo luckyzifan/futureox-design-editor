@@ -76,3 +76,27 @@ test('missing font rows render a per-font replacement selector that overrides th
   await act(async () => { replaceOne.click() })
   await vi.waitFor(() => expect(editor.state.doc.nodes[text.id].textStyle?.fontId).toBe('dejavu'))
 })
+
+test('fallback warns about text metrics and counts editable source references without replacing them (#1263)', async () => {
+  const doc = blank('Missing metrics')
+  doc.schemaVersion = 4
+  doc.designSystem = emptySystem()
+  doc.designSystem.fontSources = {}
+  for (let i = 0; i < 3; i++) {
+    const layer = node('text', 0, i * 36, 200, 30)
+    layer.text = 'Heading'
+    layer.textStyle = { ...defaultTextStyle(), fontId: 'default' }
+    layer.locked = i === 2
+    doc.nodes[layer.id] = layer
+    doc.pages[0].children.push(layer.id)
+    doc.designSystem.fontSources[layer.id] = { style: 'MissingBrand-Regular' }
+  }
+  const editor = new Editor(doc)
+  editors.push(editor)
+  const before = editor.state.doc
+  await act(async () => root.render(<FontManagementPanel editor={editor} />))
+  expect(mount.textContent).toContain('2 处可编辑引用')
+  expect(mount.textContent).toContain('换行和文字边界')
+  expect(editor.state.doc).toBe(before)
+  expect(editor.canUndo).toBe(false)
+})

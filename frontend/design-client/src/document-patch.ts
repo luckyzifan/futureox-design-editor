@@ -360,10 +360,37 @@ export function peekChangedNodes(before: DesignDocument, after: DesignDocument):
     for (const id of ids) if (after.nodes[id] !== before.nodes[id]) nodes[id] = after.nodes[id] ?? null
     return nodes
   }
-  for (const [id, n] of Object.entries(after.nodes)) if (n !== before.nodes[id]) nodes[id] = n
+  for (const id of Object.keys(after.nodes)) {
+    const next = after.nodes[id]
+    if (next !== before.nodes[id]) nodes[id] = next
+  }
   for (const id of Object.keys(before.nodes)) if (!after.nodes[id]) nodes[id] = null
   return nodes
 }
+/** Compute and certify a complete transform-only patch in a single diff.
+ * A decline must not publish a partial witness before normal layout. */
+export function documentPosePatch(before: DesignDocument, after: DesignDocument): DocumentPatch | undefined {
+  const fields = Object.keys(after) as (keyof DesignDocument)[]
+  if (fields.length !== Object.keys(before).length || fields.some(key =>
+    key !== 'nodes' && (!Object.hasOwn(before, key) || !Object.is(before[key], after[key])))) return
+
+  const nodes = peekChangedNodes(before, after)
+  const ids = Object.keys(nodes)
+  if (!ids.length || ids.length > 256) return
+  for (const id of ids) {
+    const old = before.nodes[id], next = nodes[id]
+    // JSON pose receipts cannot preserve signed zero. Use canonical layout.
+    if (!old || !next || !Array.isArray(next.transform) || next.transform.some(value => Object.is(value, -0)))
+      return
+    const keys = Object.keys(next) as (keyof DesignNode)[]
+    if (keys.length !== Object.keys(old).length || keys.some(key =>
+      !Object.hasOwn(old, key) || (key !== 'transform' && !Object.is(old[key], next[key])))) return
+  }
+  rememberTransition(before, after, ids)
+  certifyLayerTransition(before, after, nodes)
+  return { fields: {}, nodes }
+}
+
 export function documentPatch(before: DesignDocument, after: DesignDocument): DocumentPatch {
   if (before.id !== after.id) throw new Error('编辑操作不能改变文件标识')
   const nodes: DocumentPatch['nodes'] = {},
