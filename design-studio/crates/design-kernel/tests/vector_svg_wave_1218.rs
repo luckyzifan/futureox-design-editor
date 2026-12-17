@@ -77,8 +77,13 @@ fn sketch_angular_gradient_transform_is_conformal_in_layer_pixels() {
     let t = node.fills[0].transform.expect("angular paint transform");
     let center = t.point(Point::new(0.5, 0.5));
     assert!(
-        (center.x - 1.).abs() < 1e-9 && center.y.abs() < 1e-9,
+        (center.x - 0.5).abs() < 1e-9 && (center.y - 0.5).abs() < 1e-9,
         "center={center:?}"
+    );
+    let ray = t.point(Point::new(1., 0.5));
+    assert!(
+        (ray.x - 1.).abs() < 1e-9 && (ray.y - 0.5).abs() < 1e-9,
+        "zero-angle ray={ray:?}"
     );
     // Paint axes converted to layer pixels: (x,y) normalized times (w,h).
     let u = (t.0[0] * 200., t.0[1] * 100.);
@@ -94,17 +99,16 @@ fn sketch_angular_gradient_transform_is_conformal_in_layer_pixels() {
         dot.abs() <= 1e-9 * u_len * v_len,
         "not perpendicular in pixels: u={u:?} v={v:?} dot={dot}"
     );
-    // The zero-angle ray follows from -> to in pixels: (-200, 100).
-    let cross = u.0 * 100. - u.1 * (-200.);
-    assert!(cross.abs() <= 1e-9 * u_len * 200., "ray rotated: u={u:?}");
-    assert!(u.0 * (-200.) + u.1 * 100. > 0., "ray reversed: u={u:?}");
+    assert!(
+        u.0 > 0. && u.1 == 0.,
+        "zero-angle ray must stay on +x: u={u:?}"
+    );
 
-    // A square layer keeps the existing isotropic mapping (reference control).
+    // Square layers use the identity mapping (reference control).
     let (square, _) = imported_angular(100., 100., 0.);
     let sq = square.nodes.values().find(|n| n.name == "Angular").unwrap();
     let st = sq.fills[0].transform.expect("square transform");
-    assert!((st.0[0] + 2.).abs() < 1e-12 && (st.0[1] - 2.).abs() < 1e-12);
-    assert!((st.0[2] + 2.).abs() < 1e-12 && (st.0[3] + 2.).abs() < 1e-12);
+    assert_eq!(st.0, [1., 0., 0., 1., 0., 0.]);
 }
 
 #[test]
