@@ -257,12 +257,13 @@ test('the Figma right rail sets each pencil cap before the stroke and can still 
 
     await act(async () => { editor.select([drawn.get('butt')!]) })
     expect(capButton(labels.square)).toBeNull()
-    const field = rail().querySelector<HTMLSelectElement>('select[aria-label="Cap"]')
-    expect(field?.value).toBe('butt')
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')!.set!.call(field, 'round')
-      field!.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-    })
+    const advanced = rail().querySelector<HTMLDetailsElement>('details.figma-stroke-advanced')!
+    if (!advanced.open) await act(async () => { advanced.querySelector('summary')!.click() })
+    const field = advanced.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="Cap"]')!
+    await act(async () => { field.click() })
+    const options = document.getElementById(field.getAttribute('aria-controls')!)!
+    expect(options.querySelector('[role="option"][aria-selected="true"]')?.getAttribute('data-value')).toBe('butt')
+    await act(async () => { options.querySelector<HTMLButtonElement>('[role="option"][data-value="round"]')!.click() })
     expect(editor.state.doc.nodes[drawn.get('butt')!].strokes[0].cap).toBe('round')
     expect(editor.state.doc.nodes[drawn.get('square')!].strokes[0].cap).toBe('square')
     expect(editor.state.doc.nodes[drawn.get('round')!].strokes[0].cap).toBe('round')

@@ -191,6 +191,9 @@ export type TileFillSchedulerConfig = {
   viewport: ViewportRect
   driver?: TileFrameDriver
   budget?: TileFrameBudgetOptions
+  /** Sample at dispatch, including when a stroke starts during a visible batch.
+   * Only optional rim jobs are eligible. Required offscreen tiles still render. */
+  suppressPrefetch?: () => boolean
   /** Interruption-reason accounting hook (stats/telemetry surface). */
   onCutoff?: (reason: TileBudgetCutoffReason, counters: TileFillCounters) => void
 }
@@ -283,6 +286,7 @@ export class TileFillScheduler {
       }
       while (!this.cancelled && this.offScreenIndex < this.offScreen.length && this.budget.permitsMoreWork()) {
         const next = this.offScreen[this.offScreenIndex++]
+        if (next.prefetch && this.config.suppressPrefetch?.()) continue
         const chunk = [next]
         this.budget.recordBatch(chunk)
         this.counters.offScreenSubmitted++

@@ -2368,9 +2368,6 @@ export function ProgressiveSurfaceImpl(
         // rejections land here too and are absorbed once the superseding plan
         // has already cancelled this scheduler.
         const prefetchOnly = chunk.length > 0 && chunk.every((t) => t.prefetch === true)
-        // A long offscreen preparation can occupy the sole WASM lane past
-        // pointer-up. Only forgo speculative work while wet ink is active.
-        if (prefetchOnly && props.hasLiveStroke?.()) return
         const repair = !prefetchOnly && repairCurrent() && !sequentialRepair.current!.owner ? sequentialRepair.current : undefined
         const repairOwner = repair ? {} : undefined
         if (repair) repair.owner = repairOwner
@@ -2492,6 +2489,8 @@ export function ProgressiveSurfaceImpl(
       // deliver every on-screen tile first and pace the rim with the budget.
       activeFill.current?.cancel()
       const createScheduler = (base?: TileFillCounters) => new TileFillScheduler({
+        // Keep the preparation worker available for the pointer-up outline.
+        suppressPrefetch: props.hasLiveStroke,
         submit: async tiles => {
           // Batch protocol/serialization overhead. The worker yields at every
           // completed tile for latest poses and cancellation of stale cameras.

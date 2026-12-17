@@ -376,6 +376,28 @@ describe('tile fill scheduling', () => {
 })
 
 describe('prefetch rim scheduling', () => {
+  test('live ink skips only speculative tiles and never counts them as submitted', async () => {
+    const visible = tile(0, 0), required = tile(2800, 0), rim = rimTile(1100, 0)
+    const calls: RasterTile[] = []
+    let drawing = false
+    const scheduler = new TileFillScheduler({
+      viewport,
+      budget: { now: () => 0, tileRenderBudget: 4 },
+      suppressPrefetch: () => drawing,
+      submit: batch => {
+        calls.push(...batch)
+        if (batch.includes(visible)) drawing = true
+      },
+    })
+    await scheduler.fill([required, rim, visible])
+    expect(calls).toEqual([visible, required])
+    expect(scheduler.counters).toMatchObject({ onScreenSubmitted: 1, offScreenSubmitted: 1 })
+    drawing = false
+    await scheduler.fill([rim])
+    expect(calls).toEqual([visible, required, rim])
+    expect(scheduler.counters.offScreenSubmitted).toBe(2)
+  })
+
   test('a prefetch-marked tile stays off-screen even when its gutter overlaps the viewport', () => {
     // Tile at device x=1023 covers [1023,1537): its one-pixel gutter overlaps
     // the 1024-viewport — geometry alone would classify it on-screen.
