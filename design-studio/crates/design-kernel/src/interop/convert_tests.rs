@@ -1436,9 +1436,9 @@ fn curve_handles_round_trip_through_curve_points() {
 }
 
 #[test]
-fn non_ring_networks_report_topology_loss() {
+fn branched_network_exports_as_compound_contours_without_topology_loss() {
     // A single sequential edge is an open contour, not a broken ring.
-    // A branch cannot be one shapePath, so the exporter reports that.
+    // A branch becomes its own open shapePath inside a compound shapeGroup.
     let mut doc = sample_document();
     let mut path = crate::facet::sample_node("n3", "path");
     path.network = Some(
@@ -1484,13 +1484,41 @@ fn non_ring_networks_report_topology_loss() {
     );
     doc.pages[0].children.push("n3".into());
     doc.nodes.insert("n3".into(), path);
-    let back = import_sketch(&export_sketch(&doc).unwrap()).unwrap();
+    let bytes = export_sketch(&doc).unwrap();
+    let files = read_zip(&bytes).unwrap();
+    let page: Value = serde_json::from_slice(
+        files
+            .iter()
+            .find(|(name, _)| name.starts_with("pages/"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let layer = page["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| {
+            layer.pointer("/userInfo/com.futureox.design-kernel/originalId")
+                == Some(&json!("n3"))
+        })
+        .expect("exported layer");
+    assert_eq!(layer["_class"], "shapeGroup");
+    let contours = layer["layers"].as_array().expect("contours");
+    assert_eq!(contours.len(), 2);
+    for contour in contours {
+        assert_eq!(contour["_class"], "shapePath");
+        assert_eq!(contour["isClosed"], false);
+    }
+    assert_eq!(contours[0]["points"][0]["hasCurveFrom"], true);
+    let back = import_sketch(&bytes).unwrap();
     assert!(
-        lossy_of(back.nodes.get("n3").unwrap())
+        !lossy_of(back.nodes.get("n3").unwrap())
             .iter()
             .any(|n| n.contains("network-topology")),
-        "topology degradation must be reported"
+        "contours retain topology without a flattening note"
     );
+    assert_eq!(back.nodes["n3"].children.len(), 2);
 }
 
 #[test]

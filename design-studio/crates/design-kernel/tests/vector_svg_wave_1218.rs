@@ -4,7 +4,8 @@
 //!   layer and sweep clockwise from three o'clock with angles even on screen.
 //!   The imported paint transform only squares the layer's pixel aspect ratio;
 //!   it never re-centers or rotates the sweep from the archived gradient ends.
-//! - #3773 / #3720 stay deferred: they need one Sketch layer per contour.
+//! - #3773 / #3720 are covered by Sketch compound-contour export in
+//!   `vector_net_wave_1217`.
 
 use futureox_design_kernel::{
     interop::{export_sketch, import_sketch_source_window, read_zip_public},

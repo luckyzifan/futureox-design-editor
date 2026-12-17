@@ -1180,6 +1180,230 @@ pub(super) fn sequential_contour(net: &crate::scene::Network, closed: bool) -> b
         })
 }
 
+/// One authored contour extracted from a branched or multi-contour network.
+/// `source_vertices` maps each contour vertex back to the source vertex index
+/// so per-point corner radii stay aligned with the original network.
+struct SplitContour {
+    network: crate::scene::Network,
+    source_vertices: Vec<usize>,
+}
+
+fn unused_path_reaches_start(
+    start: usize,
+    from: usize,
+    skip_edge: usize,
+    edges_uv: &[(usize, usize)],
+    incident: &[Vec<usize>],
+    used: &[bool],
+    budget: usize,
+) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![from];
+    while let Some(vertex) = stack.pop() {
+        if vertex == start {
+            return true;
+        }
+        if !seen.insert(vertex) {
+            continue;
+        }
+        if seen.len() > budget {
+            return false;
+        }
+        for &edge_index in &incident[vertex] {
+            if edge_index == skip_edge || used[edge_index] {
+                continue;
+            }
+            let (u, v) = edges_uv[edge_index];
+            let next = if vertex == u {
+                v
+            } else if vertex == v {
+                u
+            } else {
+                continue;
+            };
+            if !seen.contains(&next) {
+                stack.push(next);
+            }
+        }
+    }
+    false
+}
+
+/// Decompose a non-sequential network into independently editable Sketch
+/// shapePath contours. Every edge is used once and every vertex must belong to
+/// at least one contour; otherwise the caller keeps its documented fallback.
+fn split_network_contours(net: &crate::scene::Network) -> Option<Vec<SplitContour>> {
+    if net.vertices.is_empty() || net.edges.is_empty() {
+        return None;
+    }
+    let mut vertex_index: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::with_capacity(net.vertices.len());
+    for (index, vertex) in net.vertices.iter().enumerate() {
+        if vertex_index.insert(vertex.id.as_str(), index).is_some() {
+            return None;
+        }
+    }
+    let mut edges_uv = Vec::with_capacity(net.edges.len());
+    let mut incident: Vec<Vec<usize>> = vec![Vec::new(); net.vertices.len()];
+    for (index, edge) in net.edges.iter().enumerate() {
+        let u = *vertex_index.get(edge.from.as_str())?;
+        let v = *vertex_index.get(edge.to.as_str())?;
+        edges_uv.push((u, v));
+        incident[u].push(index);
+        if v != u {
+            incident[v].push(index);
+        }
+    }
+    let mut used = vec![false; net.edges.len()];
+    let mut covered = vec![false; net.vertices.len()];
+    let mut contours = Vec::new();
+    for start_edge in 0..net.edges.len() {
+        if used[start_edge] {
+            continue;
+        }
+        let start_vertex = edges_uv[start_edge].0;
+        let mut steps: Vec<(usize, bool)> = Vec::new();
+        let mut vertex_indices = vec![start_vertex];
+        covered[start_vertex] = true;
+        let mut current = start_vertex;
+        let mut first = true;
+        let mut closed = false;
+        loop {
+            let chosen = if first {
+                first = false;
+                Some((start_edge, false))
+            } else {
+                let candidates: Vec<(usize, bool)> = incident[current]
+                    .iter()
+                    .filter_map(|&edge_index| {
+                        if used[edge_index] {
+                            return None;
+                        }
+                        let (u, v) = edges_uv[edge_index];
+                        if current == u {
+                            Some((edge_index, false))
+                        } else if current == v {
+                            Some((edge_index, true))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                if candidates.len() <= 1 {
+                    candidates.first().copied()
+                } else if let Some(&chosen) = candidates.iter().find(|(edge_index, reverse)| {
+                    let (u, v) = edges_uv[*edge_index];
+                    let next = if *reverse { u } else { v };
+                    next == start_vertex
+                }) {
+                    Some(chosen)
+                } else {
+                    // At a branch prefer a continuation that can still return
+                    // to the contour start, so a dangling branch cannot split
+                    // an otherwise closed ring into open chains.
+                    candidates
+                        .iter()
+                        .copied()
+                        .find(|(edge_index, reverse)| {
+                            let (u, v) = edges_uv[*edge_index];
+                            let next = if *reverse { u } else { v };
+                            unused_path_reaches_start(
+                                start_vertex,
+                                next,
+                                *edge_index,
+                                &edges_uv,
+                                &incident,
+                                &used,
+                                4096,
+                            )
+                        })
+                        .or_else(|| candidates.first().copied())
+                }
+            };
+            let Some((edge_index, reverse)) = chosen else {
+                break;
+            };
+            used[edge_index] = true;
+            steps.push((edge_index, reverse));
+            let (u, v) = edges_uv[edge_index];
+            let next = if reverse { u } else { v };
+            if next == start_vertex {
+                closed = true;
+                break;
+            }
+            vertex_indices.push(next);
+            covered[next] = true;
+            current = next;
+        }
+        if steps.is_empty() {
+            return None;
+        }
+        let mut vertices = Vec::with_capacity(vertex_indices.len());
+        let mut curve_modes = BTreeMap::new();
+        for &index in &vertex_indices {
+            let vertex = &net.vertices[index];
+            vertices.push(vertex.clone());
+            if let Some(mode) = net
+                .curve_modes
+                .as_ref()
+                .and_then(|modes| modes.get(&vertex.id))
+            {
+                curve_modes.insert(vertex.id.clone(), *mode);
+            }
+        }
+        let mut edges = Vec::with_capacity(steps.len());
+        for (step_index, &(edge_index, reverse)) in steps.iter().enumerate() {
+            let edge = &net.edges[edge_index];
+            let from_index = vertex_indices[step_index];
+            let to_index = if step_index + 1 < vertex_indices.len() {
+                vertex_indices[step_index + 1]
+            } else if closed {
+                start_vertex
+            } else {
+                return None;
+            };
+            let (from, to, c1, c2) = if reverse {
+                (&edge.to, &edge.from, edge.c2, edge.c1)
+            } else {
+                (&edge.from, &edge.to, edge.c1, edge.c2)
+            };
+            if *from != net.vertices[from_index].id || *to != net.vertices[to_index].id {
+                return None;
+            }
+            edges.push(crate::scene::Edge {
+                id: edge.id.clone(),
+                from: from.clone(),
+                to: to.clone(),
+                c1,
+                c2,
+            });
+        }
+        let contour = crate::scene::Network {
+            filled_faces: None,
+            curve_modes: (!curve_modes.is_empty()).then(|| Box::new(curve_modes)),
+            vertices,
+            edges,
+            fill_rule: net.fill_rule.clone(),
+        };
+        let ordered = if closed {
+            sequential_contour(&contour, true)
+        } else {
+            sequential_contour(&contour, false)
+        };
+        if !ordered {
+            return None;
+        }
+        contours.push(SplitContour {
+            network: contour,
+            source_vertices: vertex_indices,
+        });
+    }
+    if used.iter().any(|value| !value) || covered.iter().any(|value| !value) {
+        return None;
+    }
+    (contours.len() > 1).then_some(contours)
+}
+
 /// Official point-string grammar (`sketch-document` `point-string.schema.yaml`):
 /// `^-?\d+(\.\d+)?(e-\d+)?$`. The published pattern leaves `.` unescaped; this
 /// check uses a real decimal point, which that pattern also accepts.
@@ -2031,7 +2255,10 @@ pub(super) fn export_independent_fig_paths(
         let network = geometry
             .sketch_contour_network(stroke, crate::vector_geometry::MAX_COMMANDS)
             .map_err(Error::InvalidDocument)?;
-        if !sequential_contour(&network, false) && !sequential_contour(&network, true) {
+        if !sequential_contour(&network, false)
+            && !sequential_contour(&network, true)
+            && split_network_contours(&network).is_none()
+        {
             return Err(Error::Unsupported(format!(
                 "Sketch cannot preserve a compound independent {role} path on layer `{}`; retain the FD document or explicitly bake the geometry",
                 source.id
@@ -2150,6 +2377,10 @@ pub(super) fn export_prepared_layer(
         .map(|n| class_for_kind(n.kind.as_str()))
         .unwrap_or("group");
     let mut lossy: Vec<String> = Vec::new();
+    // A native shapePath has one contour. A branched or multi-contour network
+    // becomes a shapeGroup of contour shapePaths instead of flattening handles
+    // and closing spurious diagonals across separate contours.
+    let mut contour_split: Option<Vec<SplitContour>> = None;
     // Kernel interactions that exceed Sketch's one-flow-per-layer model and
     // must ride userInfo (written near the end of the node branch).
     let mut pending_user_prototype: Option<Value> = None;
@@ -2208,6 +2439,16 @@ pub(super) fn export_prepared_layer(
             && n.vector_geometry.is_none()
             && n.bindings.contains_key("sketchSourceShapeGroup")
         {
+            class = "shapeGroup";
+        }
+        if class == "shapePath"
+            && n.children.is_empty()
+            && let Some(network) = n.network.as_ref()
+            && !sequential_contour(network, false)
+            && !sequential_contour(network, true)
+            && let Some(contours) = split_network_contours(network)
+        {
+            contour_split = Some(contours);
             class = "shapeGroup";
         }
     }
@@ -3731,16 +3972,11 @@ pub(super) fn export_prepared_layer(
             "shapeGroup" => {
                 // Boolean groups: winding rides in bindings when even-odd
                 // (the kernel boolean group itself carries no winding slot).
-                layer.insert(
-                    "windingRule".into(),
-                    json!(if n.bindings.get("sketchWindingRule").map(String::as_str)
-                        == Some("evenodd")
-                    {
-                        1
-                    } else {
-                        0
-                    }),
-                );
+                // A split multi-contour vector carries its fill rule directly.
+                let even_odd = contour_split.is_some()
+                    && n.fill_even_odd()
+                    || n.bindings.get("sketchWindingRule").map(String::as_str) == Some("evenodd");
+                layer.insert("windingRule".into(), json!(if even_odd { 1 } else { 0 }));
             }
             "oval" | "star" | "polygon" => {
                 layer.insert("numberOfPoints".into(), json!(n.points));
@@ -4564,6 +4800,45 @@ pub(super) fn export_prepared_layer(
             .filter(|_| descendants && !responsive_sketch_instance && !has_instance)
             .map(|c| export_layer_with_parent(doc, c, world, images, true))
             .collect::<Result<Vec<_>>>()?;
+        if let Some(contours) = contour_split.as_ref() {
+            let corner_radii: Vec<f64> = n
+                .bindings
+                .get("sketchPointCornerRadii")
+                .and_then(|raw| serde_json::from_str(raw).ok())
+                .unwrap_or_default();
+            let mut emitted = Vec::with_capacity(contours.len());
+            for (index, contour) in contours.iter().enumerate() {
+                let part_id = sketch_id(&format!("{id}/sketch-contour-{}", index + 1));
+                let mut part = crate::facet::sample_node(&part_id, "vector");
+                part.name = format!("{} contour {}", n.name, index + 1);
+                part.width = n.width;
+                part.height = n.height;
+                part.smoothing = n.smoothing;
+                part.network = Some(contour.network.clone().into());
+                if !corner_radii.is_empty() {
+                    let radii: Vec<f64> = contour
+                        .source_vertices
+                        .iter()
+                        .map(|&source| corner_radii.get(source).copied().unwrap_or(0.))
+                        .collect();
+                    if radii.iter().any(|radius| *radius != 0.) {
+                        part.bindings.insert(
+                            "sketchPointCornerRadii".into(),
+                            serde_json::to_string(&radii).unwrap_or_default(),
+                        );
+                    }
+                }
+                emitted.push(export_prepared_layer(
+                    doc,
+                    &part_id,
+                    Some(part),
+                    Transform::default(),
+                    images,
+                    false,
+                )?);
+            }
+            children = emitted;
+        }
         if class == "shapeGroup"
             && let Some(operation) = n.boolean_operation
         {

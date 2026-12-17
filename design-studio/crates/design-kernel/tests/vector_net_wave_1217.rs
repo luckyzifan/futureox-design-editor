@@ -4,7 +4,8 @@
 //! - #3722 Sketch import claims the archived `curveMode` instead of
 //!   re-deriving it from the current tangents.
 //! - #3721 FIG export writes the anchor `handleMirroring` override.
-//! - #3720 Sketch export refuses a branched vector network.
+//! - #3720 Sketch export splits a branched vector network into compound contours.
+//! - #3773 Sketch export preserves multi-contour curved strokes and handles.
 //! - #3724 Sketch export refuses an editable connector.
 //! - #3742 FIG export keeps a plain VECTOR's `cornerSmoothing`.
 //! - #3666 Sketch export refuses a component set Sketch cannot host.
@@ -18,6 +19,7 @@ use futureox_design_kernel::{
         import_fig, import_sketch, import_sketch_report, read_zip_public,
     },
     scene::{CurveMode, Document},
+    vector_geometry::Curve,
 };
 use serde_json::{Value, json};
 
@@ -316,7 +318,7 @@ fn fig_export_keeps_a_plain_vector_corner_smoothing() {
 }
 
 // ---------------------------------------------------------------------------
-// #3720 — the documented ring flattening stays available
+// #3720 — closed ring + open branch exports as native compound contours
 // ---------------------------------------------------------------------------
 
 fn closed_quad_with_open_branch() -> Value {
@@ -340,23 +342,218 @@ fn closed_quad_with_open_branch() -> Value {
 }
 
 #[test]
-fn sketch_export_keeps_the_documented_branch_flattening_note() {
-    // #3720 remains open: a fail-closed refusal was implemented and measured,
-    // and it made real FIG documents unexportable to Sketch. This guards the
-    // existing explicit notice so the documented behavior does not regress.
+fn sketch_export_splits_a_closed_ring_and_open_branch_into_compound_contours() {
+    // #3720: the ring stays a closed four-point contour and the branch stays
+    // an open two-point contour inside a native shapeGroup. Flattening both
+    // into one shapePath invented a closing diagonal across the branch.
     let bytes = export_sketch(&vector_doc(closed_quad_with_open_branch(), 0.)).expect("export");
     let page = page_json(&bytes);
     let layer = find_layer(&page["layers"], "Curve").expect("layer");
+    assert_eq!(layer["_class"], "shapeGroup");
     let lossy = layer
         .pointer("/userInfo/com.futureox.design-kernel/lossy")
-        .and_then(Value::as_array)
-        .expect("the documented flattening note stays");
+        .and_then(Value::as_array);
     assert!(
-        lossy
+        lossy.is_none_or(|notes| !notes
             .iter()
-            .any(|note| note.as_str() == Some("network-topology-flattened-to-ring")),
-        "note retained: {lossy:?}"
+            .any(|note| note.as_str() == Some("network-topology-flattened-to-ring"))),
+        "topology is retained, not flattened: {lossy:?}"
     );
+    let contours = layer["layers"].as_array().expect("contours");
+    assert_eq!(contours.len(), 2, "one shapePath per topology contour");
+    assert_eq!(contours[0]["_class"], "shapePath");
+    assert_eq!(contours[0]["isClosed"], true);
+    assert_eq!(contours[0]["points"].as_array().unwrap().len(), 4);
+    assert_eq!(contours[1]["_class"], "shapePath");
+    assert_eq!(contours[1]["isClosed"], false);
+    assert_eq!(contours[1]["points"].as_array().unwrap().len(), 2);
+
+    let reopened = import_sketch_report(&bytes).expect("reopen").document;
+    let node = reopened
+        .nodes
+        .values()
+        .find(|n| n.name == "Curve")
+        .expect("reopened compound layer");
+    assert_eq!(node.children.len(), 2);
+    assert_eq!(
+        node.boolean_operation,
+        Some(futureox_design_kernel::boolean::Operation::CompoundNonzero)
+    );
+    let ring = &reopened.nodes[&node.children[0]];
+    let branch = &reopened.nodes[&node.children[1]];
+    assert_eq!(ring.network.as_ref().unwrap().vertices.len(), 4);
+    assert_eq!(ring.network.as_ref().unwrap().edges.len(), 4);
+    assert_eq!(branch.network.as_ref().unwrap().vertices.len(), 2);
+    assert_eq!(branch.network.as_ref().unwrap().edges.len(), 1);
+}
+
+#[test]
+fn sketch_export_split_strokes_preserve_handles_and_contours() {
+    // #3773 shape: several separate curved strokes must not collapse into one
+    // closed polyline with diagonals between the contours.
+    let network = json!({
+        "vertices": [
+            {"id": "v0", "x": 4., "y": 20.},
+            {"id": "v1", "x": 40., "y": 20.},
+            {"id": "v2", "x": 56., "y": 40.},
+            {"id": "v3", "x": 92., "y": 40.}
+        ],
+        "edges": [
+            {"id": "e0", "from": "v0", "to": "v1",
+             "c1": {"x": 12., "y": 8.}, "c2": {"x": 32., "y": 32.}},
+            {"id": "e1", "from": "v2", "to": "v3",
+             "c1": {"x": 64., "y": 28.}, "c2": {"x": 84., "y": 52.}}
+        ],
+        "fillRule": "evenodd",
+        "curveModes": {"v0": CurveMode::Asymmetric}
+    });
+    let bytes = export_sketch(&vector_doc(network, 0.)).expect("export");
+    let page = page_json(&bytes);
+    let layer = find_layer(&page["layers"], "Curve").expect("layer");
+    assert_eq!(layer["_class"], "shapeGroup");
+    assert!(
+        layer
+            .pointer("/userInfo/com.futureox.design-kernel/lossy")
+            .is_none(),
+        "separate curved strokes are not lossy"
+    );
+    let contours = layer["layers"].as_array().expect("contours");
+    assert_eq!(contours.len(), 2);
+    for (index, contour) in contours.iter().enumerate() {
+        assert_eq!(contour["_class"], "shapePath");
+        assert_eq!(contour["isClosed"], false, "stroke contour {index}");
+        let points = contour["points"].as_array().expect("points");
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[0]["hasCurveFrom"], true);
+        assert_eq!(points[0]["hasCurveTo"], false);
+        assert_eq!(points[1]["hasCurveFrom"], false);
+        assert_eq!(points[1]["hasCurveTo"], true);
+        assert_ne!(points[0]["curveFrom"], points[0]["point"]);
+        assert_ne!(points[1]["curveTo"], points[1]["point"]);
+    }
+    assert_eq!(contours[0]["points"][0]["curveMode"], 3);
+
+    let reopened = import_sketch_report(&bytes).expect("reopen").document;
+    let node = reopened
+        .nodes
+        .values()
+        .find(|n| n.name == "Curve")
+        .expect("reopened compound layer");
+    assert_eq!(
+        node.boolean_operation,
+        Some(futureox_design_kernel::boolean::Operation::CompoundEvenodd)
+    );
+    assert_eq!(node.children.len(), 2);
+    for id in &node.children {
+        let child = &reopened.nodes[id];
+        let network = child.network.as_ref().expect("child network");
+        assert_eq!(network.vertices.len(), 2);
+        assert_eq!(network.edges.len(), 1);
+        assert!(network.edges[0].c1.is_some());
+        assert!(network.edges[0].c2.is_some());
+        assert_eq!(network.edges[0].from, network.vertices[0].id);
+        assert_eq!(network.edges[0].to, network.vertices[1].id);
+    }
+}
+
+fn find_layer_by_original_id<'a>(layers: &'a Value, id: &str) -> Option<&'a Value> {
+    layers.as_array().into_iter().flatten().find_map(|layer| {
+        if layer.pointer("/userInfo/com.futureox.design-kernel/originalId")
+            == Some(&json!(id))
+        {
+            return Some(layer);
+        }
+        find_layer_by_original_id(&layer["layers"], id)
+    })
+}
+
+fn geometry_contours(curves: &[Curve]) -> Vec<(bool, bool)> {
+    // (closed, has_cubic) per authored Move contour.
+    let mut contours = Vec::new();
+    for curve in curves {
+        match curve {
+            Curve::Move(_) => contours.push((false, false)),
+            Curve::Close => {
+                if let Some(last) = contours.last_mut() {
+                    last.0 = true;
+                }
+            }
+            Curve::Cubic(_) => {
+                if let Some(last) = contours.last_mut() {
+                    last.1 = true;
+                }
+            }
+            Curve::Line(_) | Curve::Quad(_) => {}
+        }
+    }
+    contours
+}
+
+#[test]
+fn sketch_export_from_actual_fig_vector_preserves_each_contour_and_curve() {
+    // #3773: vector.fig has compound fill regions and a shared stroke made of
+    // several curved contours. Export used to flatten the stroke into one
+    // closed polyline with diagonal connectors between the contours.
+    let input = include_bytes!(
+        "../../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/vector.fig"
+    );
+    let source = import_fig(input).expect("fig import");
+    let group = &source.nodes["fig-0-5"];
+    let children = group.children.clone();
+    assert_eq!(children.len(), 7);
+    let bytes = export_sketch(&source).expect("vector.fig exports to Sketch");
+    let page = page_json(&bytes);
+    let mut checked_compounds = 0;
+    for id in &children {
+        let node = &source.nodes[id];
+        let geometry = node.vector_geometry.as_ref().expect("fig geometry");
+        let curves = if node.fills.is_empty() {
+            geometry.stroke.as_ref().unwrap_or(&geometry.fill)
+        } else {
+            &geometry.fill
+        };
+        let contours = geometry_contours(curves);
+        let layer = find_layer_by_original_id(&page["layers"], id)
+            .unwrap_or_else(|| panic!("missing exported layer {id}"));
+        let lossy = layer
+            .pointer("/userInfo/com.futureox.design-kernel/lossy")
+            .and_then(Value::as_array);
+        assert!(
+            lossy.is_none_or(|notes| !notes
+                .iter()
+                .any(|note| note.as_str().is_some_and(|text| text.contains("network-topology")))),
+            "layer {id} flattened topology: {lossy:?}"
+        );
+        if contours.len() > 1 {
+            checked_compounds += 1;
+            assert_eq!(layer["_class"], "shapeGroup", "layer {id}");
+            let paths = layer["layers"].as_array().expect("contour layers");
+            assert_eq!(paths.len(), contours.len(), "layer {id} contour count");
+            for (path, (closed, has_cubic)) in paths.iter().zip(&contours) {
+                assert_eq!(path["_class"], "shapePath");
+                assert_eq!(path["isClosed"], *closed, "layer {id} contour closure");
+                let points = path["points"].as_array().expect("curve points");
+                assert!(!points.is_empty());
+                if *has_cubic {
+                    assert!(
+                        points
+                            .iter()
+                            .any(|point| point["hasCurveFrom"] == true
+                                || point["hasCurveTo"] == true),
+                        "layer {id} retained its cubic handles"
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        checked_compounds > 0,
+        "vector.fig includes a multi-contour compound layer"
+    );
+    let reopened = import_sketch_report(&bytes)
+        .expect("reopen vector.fig Sketch")
+        .document;
+    reopened.validate().expect("reopened Sketch validates");
 }
 
 // ---------------------------------------------------------------------------
