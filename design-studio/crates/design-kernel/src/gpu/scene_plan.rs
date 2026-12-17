@@ -177,8 +177,11 @@ fn images<'a>(
 }
 fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
     let source_order = (|| {
-        let mut states = BTreeMap::<&str, u8>::new();
-        let mut order = Vec::new();
+        // The postorder is fixed by the sorted root list and each node's own
+        // child order; only the visit state needs a lookup, and it never
+        // contributes to any emitted order.
+        let mut states = std::collections::HashMap::<&str, u8>::with_capacity(nodes.len());
+        let mut order = Vec::with_capacity(nodes.len());
         for root in nodes.keys() {
             let mut stack = vec![(*root, false)];
             while let Some((id, exit)) = stack.pop() {
