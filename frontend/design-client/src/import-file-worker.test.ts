@@ -202,6 +202,25 @@ test('FIG worker response preserves explicit dropped warning metadata', async ()
   expect((await result).droppedOccurrences).toBe(42)
 })
 
+test('FIG export timeout surfaces the budget error and reclaims the worker', async () => {
+  installWorker(); vi.useFakeTimers()
+  const result = exportFigInWorker(blank())
+  const rejected = expect(result).rejects.toThrow('FIG 导出 处理超过 120 秒预算；请拆分文件')
+  await vi.advanceTimersByTimeAsync(120_000)
+  await rejected
+  expect(ImportWorker.instances).toHaveLength(1)
+  expect(ImportWorker.instances[0].terminate).toHaveBeenCalledOnce()
+})
+
+test('FIG export worker failure surfaces the error instead of resolving', async () => {
+  installWorker()
+  const result = exportFigInWorker(blank())
+  const rejected = expect(result).rejects.toThrow('FIG export cannot preserve board content')
+  ImportWorker.instances[0].reply({ error: 'FIG export cannot preserve board content' })
+  await rejected
+  expect(ImportWorker.instances[0].terminate).toHaveBeenCalledOnce()
+})
+
 test.each([
   { warnings: Array.from({ length: 129 }, () => 'x') },
   { warnings: ['字'.repeat(400)] },

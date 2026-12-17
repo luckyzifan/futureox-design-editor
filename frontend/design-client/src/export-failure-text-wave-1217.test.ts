@@ -49,6 +49,22 @@ test('known FIG refusals localize and never leak the raw English phrase', () => 
   }
 })
 
+test('FIG worker timeout reports a persistent localized failure instead of staying generating', () => {
+  for (const raw of [
+    'FIG 导出 处理超过 120 秒预算；请拆分文件',
+    'Error: FIG 兼容导出 处理超过 120 秒预算；请拆分文件',
+  ]) {
+    for (const error of [raw, new Error(raw.replace(/^Error: /, ''))]) {
+      const zh = figExportFailureText(error, 'zh-CN')!
+      expect(zh).toMatch(/^无法导出原生 \.fig：生成超过 120 秒/)
+      expect(zh).toMatch(/无法/)
+      const en = figExportFailureText(error, 'en')!
+      expect(en).toMatch(/^Cannot export native \.fig: generation exceeded 120 seconds/)
+    }
+  }
+  expect(figExportFailureText('FIG 导出 处理超过 3 秒预算；请拆分文件', 'zh-CN')).toMatch(/3 秒/)
+})
+
 test('unrelated failures keep their existing handling', () => {
   for (const error of [
     'Error: Sketch export cannot preserve assigned component slots on instance `n1`; save the native FD document',
