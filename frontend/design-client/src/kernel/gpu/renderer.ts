@@ -139,8 +139,10 @@ export class GpuRenderer {
     if (this.frameCurrent && !this.frameCurrent()) throw new Error('PREVIEW_CANCELLED')
   }
   private byteRasterSliceFull() {
+    // At ordinary densities the extra fences cost more than they save.
+    // Match the eight-device-pixels-per-unit filter threshold below.
     return this.displayBackpressure && this.driver.rasterPacing === true && this.driver.captureDisplay === true &&
-      !this.driver.managed && this.passPixels - this.slicePixels >= BYTE_RASTER_SLICE_PIXELS
+      !this.driver.managed && this.scene.view.zoom >= 8 && this.passPixels - this.slicePixels >= BYTE_RASTER_SLICE_PIXELS
   }
   private yieldEncoding() {
     this.checkFrameCurrent()

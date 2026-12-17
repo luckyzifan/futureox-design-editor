@@ -25,6 +25,7 @@ function fixture(captureDisplay = true) {
   renderers.push(renderer)
   const internal = renderer as unknown as {
     encodeYield: EncodeYield
+    scene: { view: { zoom: number } }
     passPixels: number
     displayBackpressure: boolean
     reclaimScratch(): Promise<void>
@@ -183,9 +184,13 @@ test('a few large byte passes force a display yield before the command limit', a
   const submit = vi.fn(async () => {})
   Object.assign(f.driver, { rasterPacing: true, managed: false, drawCalls: 2, yieldRasterQueue: submit })
   f.internal.displayBackpressure = true
+  f.internal.scene = { view: { zoom: 8 } }
   f.internal.passPixels = BYTE_RASTER_SLICE_PIXELS - 1
   expect(f.internal.yieldEncoding()).toBeUndefined()
   f.internal.passPixels++
+  f.internal.scene.view.zoom = 7.99
+  expect(f.internal.yieldEncoding()).toBeUndefined()
+  f.internal.scene.view.zoom = 8
   const wait = f.internal.yieldEncoding()
   expect(wait).toBeInstanceOf(Promise)
   expect(submit).not.toHaveBeenCalled()
@@ -207,6 +212,7 @@ test('pixel checkpoints exclude unpaced, managed, noncapture and non-display fra
     const f = fixture(capture)
     f.internal.encodeYield.begin()
     Object.assign(f.driver, { rasterPacing: paced, managed })
+    f.internal.scene = { view: { zoom: 8 } }
     f.internal.displayBackpressure = display
     f.internal.passPixels = BYTE_RASTER_SLICE_PIXELS * 2
     expect(f.internal.yieldEncoding()).toBeUndefined()
