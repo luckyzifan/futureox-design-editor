@@ -217,3 +217,18 @@ Partial:
 - Streamable HTTP supports `POST`, one `GET` event stream per session, `Mcp-Session-Id`, `MCP-Protocol-Version` and `DELETE`, still behind the loopback bearer grant.
 
 The full `design_*` catalog remains available through `frontend/design-mcp/src/cli.mjs` for clients that already speak the Futureox operation names.
+
+### Opt-in unknown-node recovery errors
+
+Set `FUTUREOX_FIGMA_METADATA_RECOVERY_ERRORS=1` on the process launching the
+Figma MCP facade (stdio CLI or loopback HTTP host) before starting it. For a
+well-formed `nodeId` absent from the successfully bound local file,
+`get_metadata` then returns a tool error (`isError: true`, `not_found`), with
+the normalized `unresolvedNodeId` and an ordered page list under `error.details`.
+The list is limited to 100 pages and 16 KiB of UTF-8 JSON; `pageCount` and
+`pagesTruncated` describe recovery-list completeness. Use a listed page ID for
+the next request. This is a Futureox error envelope, not a claim about Figma's
+exact wire fields. Invalid ID syntax, wrong file keys, valid nodes, omitted node
+IDs, and native `design_*` tools are unchanged. With the switch unset, existing
+clients still get the successful page fallback. This setting is independent of
+`FUTUREOX_FIGMA_STRICT_TOOLS` and cannot be supplied as a tool argument.
