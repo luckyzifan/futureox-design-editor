@@ -80,7 +80,7 @@ it('negotiates an explicit local Sketch catalog, then inspects a real document u
     expect((await native.rpc('prompts/list')).result.prompts.length).toBeGreaterThan(0)
     expect((await native.call('get_guide', { topic: 'mcp' })).error.code).toBe(-32602)
 
-    expect((await compat.rpc('tools/list')).result.tools.map((t: Json) => t.name)).toEqual(['get_guide', 'get_document_info', 'get_design_assets'])
+    expect((await compat.rpc('tools/list')).result.tools.map((t: Json) => t.name)).toEqual(['get_guide', 'get_document_info', 'get_design_assets', 'get_symbol_overrides', 'get_screenshot'])
     for (const topic of ['mcp', 'use']) {
       const reply = (await compat.call('get_guide', { topic })).result
       expect(reply.isError).toBe(false)
@@ -112,7 +112,7 @@ it('negotiates an explicit local Sketch catalog, then inspects a real document u
     expect(compat.dispatched).toEqual(['document.get', 'document.get'])
     expect(JSON.stringify(compat.editor.authoredDocument)).toBe(before)
     expect(compat.editor.state.version).toBe(revision)
-    console.log('SKETCH_COMPAT_OBS ' + JSON.stringify({ nativeCatalogCount: baselineCatalog.length, compatibleTools: ['get_guide','get_document_info','get_design_assets'], frameKinds: ['Graphic','Frame'], unchanged: true }))
+    console.log('SKETCH_COMPAT_OBS ' + JSON.stringify({ nativeCatalogCount: baselineCatalog.length, compatibleTools: ['get_guide','get_document_info','get_design_assets', 'get_symbol_overrides', 'get_screenshot'], frameKinds: ['Graphic','Frame'], unchanged: true }))
   } finally { await compat.close(); await native.close() }
 })
 

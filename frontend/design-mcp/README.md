@@ -232,3 +232,21 @@ partial lists. No thumbnails, templates, Sketch swatches/layer styles, downloads
 preset export or filesystem writes. This tool's schema is Futureox-local; it
 does not claim to match the Sketch.app API on the wire. The native catalog is
 unchanged.
+
+### Local Sketch symbol override inspection (opt-in)
+
+If `get_symbol_overrides` is listed in `--catalog sketch`, provide a local
+`instanceID` plus `targetDocumentID`, `expectedSession` and `expectedRevision`
+from the current overview. Results use `futureox.sketch-local.symbol-overrides.v1`,
+a partial Futureox-local contract, not the Sketch.app wire format. Each row is
+a direct source text field: local source layer ID and template key, source name
+and literal text, source eligibility, and saved literal text for that instance
+(`null` if none). A disabled field can retain a previously saved value.
+Source eligibility does not grant edits, and neither saved value nor source text
+is a statement about resolved/effective text or whether the instance looks
+different from its source. Nested instances, non-text overrides and component
+properties are outside this inspection. Ordinary layers and detached copies
+are not instances. The operation refuses a changed snapshot or an inspection
+beyond 12 direct children or 48 KiB instead of returning partial rows.
+No desktop grant, mutation, rendering, filesystem access or native catalog
+change is introduced.
