@@ -1,3 +1,4 @@
+import { translateSketchKernelDiagnostic } from './sketch-import-warning-catalog'
 import type { InterfaceLocale } from './interface-preference'
 
 /** Kernel refusal (interop_resources.rs) when two embedded fonts share one Sketch PostScript name.
@@ -75,13 +76,13 @@ const NOTICES: readonly { match: RegExp; zh: () => string; en: () => string }[] 
   },
 ]
 
-/** Localized explanation for one export notice, or the raw notice when the
- * kernel reports a loss this build does not name yet. */
+/** Keep unknown encoder tokens out of user-visible notifications. */
 export function sketchExportNoticeText(notice: string, locale: InterfaceLocale): string {
   for (const entry of NOTICES) {
     if (entry.match.test(notice)) return locale === 'en' ? entry.en() : entry.zh()
   }
-  return notice
+  return translateSketchKernelDiagnostic(notice, locale) ??
+    (locale === 'en' ? 'Some features were approximated in the Sketch copy.' : 'Sketch 副本中有些内容已近似处理。')
 }
 
 function errorText(error: unknown): string {

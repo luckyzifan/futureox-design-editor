@@ -118,6 +118,14 @@ test('an open return to the start and a mid-subpath revisit stay distinct (#3800
   expect(revisit.edges).toHaveLength(4)
 })
 
+test('each subpath closes against its own move even after a close followed by more segments', () => {
+  const g = pathNetwork('M0 0L1 0L0 0Z M4 2L5 3Z L6 4L4 2L4 2Z')
+  const ids = g.vertices.map(v => v.id)
+  expect(g.edges.map(e => [ids.indexOf(e.from), ids.indexOf(e.to)])).toEqual([
+    [0, 1], [1, 0], [2, 3], [3, 2], [2, 4], [4, 2],
+  ])
+})
+
 const malformed = [
   // Preserve these existing svg-pathdata rejections; extraction is not a parser fix.
   'M0 0A10 10 0 1 1 0 0', 'M0 0A-10 -20 45 1 0 5 6',

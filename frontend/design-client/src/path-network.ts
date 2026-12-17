@@ -12,7 +12,8 @@ export function pathNetwork(data: string): Network {
   if (commands.length > 20000) throw new Error('SVG 路径超过 20000 段')
   const g: Network = { vertices: [], edges: [], fillRule: 'nonzero' }
   let pen = '',
-    start = ''
+    start = '',
+    startIndex = -1
   for (const c of commands) {
     if (c.type === SVGPathData.CLOSE_PATH) {
       if (pen && pen !== start) {
@@ -22,7 +23,7 @@ export function pathNetwork(data: string): Network {
         // instead of inserting a zero-length closing segment with no corner.
         // Zero-length straight segments between coincident anchors carry no
         // ink and are dropped; curved loops keep their handles on the start.
-        const first = g.vertices.find((v) => v.id === start)
+        const first = g.vertices[startIndex]
         let closing = pen
         let merged = false
         while (closing !== start && first) {
@@ -30,8 +31,10 @@ export function pathNetwork(data: string): Network {
           if (!last || last.id !== closing || last.x !== first.x || last.y !== first.y) break
           const edge = g.edges[g.edges.length - 1]
           if (!edge || edge.to !== closing) break
-          const previous = g.vertices.find((v) => v.id === edge.from)
-          if (!previous) break
+          // A line after Z starts at the earlier move vertex. Otherwise
+          // the previous endpoint is adjacent, even after popping repeats.
+          const previous = edge.from === start ? first : g.vertices[g.vertices.length - 2]
+          if (!previous || previous.id !== edge.from) break
           if (edge.c1 === undefined && edge.c2 === undefined &&
               previous.x === first.x && previous.y === first.y) {
             g.edges.pop()
@@ -56,6 +59,7 @@ export function pathNetwork(data: string): Network {
     g.vertices.push({ id, x: c.x, y: c.y })
     if (c.type === SVGPathData.MOVE_TO) {
       start = id
+      startIndex = g.vertices.length - 1
       pen = id
       continue
     }
