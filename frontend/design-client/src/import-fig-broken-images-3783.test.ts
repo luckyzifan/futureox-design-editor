@@ -99,3 +99,12 @@ test('#3783 a hidden undecodable image is skipped with an explicit warning', () 
   const photo = Object.values(result.document.nodes).find(node => node.name === 'Photo')!
   expect(photo.fills ?? []).toHaveLength(0)
 })
+
+test('#3783 placeholder recovery does not flatten high-precision input or bypass the decoded image budget', () => {
+  const deep = PNG_1X1.slice()
+  deep[24] = 16
+  expect(() => importFig(figWithImage(deep))).toThrow(/color-managed/)
+  const wide = PNG_1X1.slice()
+  new DataView(wide.buffer).setUint32(16, 8193)
+  expect(() => importFig(figWithImage(wide))).toThrow(/8192/)
+})

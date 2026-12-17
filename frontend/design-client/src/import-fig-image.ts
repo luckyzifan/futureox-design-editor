@@ -25,6 +25,10 @@ export interface ValidatedFigImage {
   height: number
 }
 
+// Only missing assets and unreadable image headers are recoverable. A
+// color-management or resource limit still rejects the import atomically.
+export class UnreadableFigImage extends Error {}
+
 function assertDimensions(width: number, height: number) {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
       width > MAX_FIG_IMAGE_DIM || height > MAX_FIG_IMAGE_DIM) {
@@ -45,7 +49,7 @@ export function validateFigImageBytes(
   maxEncodedBytes = MAX_FIG_IMAGE_URI_BYTES,
 ): ValidatedFigImage {
   if (!bytes || bytes.length < 12) {
-    throw new Error('FIG 嵌入图片数据损坏或截断')
+    throw new UnreadableFigImage('FIG 嵌入图片数据损坏或截断')
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   let mime: ValidatedFigImage['mime'] | undefined
@@ -57,7 +61,7 @@ export function validateFigImageBytes(
       bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) {
     if (bytes.length < 33 || view.getUint32(8, false) !== 13 ||
         bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) {
-      throw new Error('FIG 嵌入 PNG 图片头损坏')
+      throw new UnreadableFigImage('FIG 嵌入 PNG 图片头损坏')
     }
     width = view.getUint32(16, false)
     height = view.getUint32(20, false)
@@ -65,7 +69,7 @@ export function validateFigImageBytes(
     const colorType = bytes[25]
     const validDepths: Record<number, number[]> = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] }
     if (!validDepths[colorType]?.includes(bitDepth) || bytes[26] !== 0 || bytes[27] !== 0 || bytes[28] > 1) {
-      throw new Error('FIG 嵌入 PNG IHDR 参数无效')
+      throw new UnreadableFigImage('FIG 嵌入 PNG IHDR 参数无效')
     }
     if (bitDepth === 16 && !colorManaged) {
       throw new Error('High-precision bitmap requires a color-managed document; source bytes retained')
@@ -88,7 +92,7 @@ export function validateFigImageBytes(
       if (segLen < 2 || at + segLen > bytes.length) break
       if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) ||
           (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
-        if (segLen < 7) throw new Error('FIG 嵌入 JPEG SOF 段截断')
+        if (segLen < 7) throw new UnreadableFigImage('FIG 嵌入 JPEG SOF 段截断')
         const precision = bytes[at + 2]
         if (precision > 8 && !colorManaged) {
           throw new Error('High-precision bitmap requires a color-managed document; source bytes retained')
@@ -100,13 +104,13 @@ export function validateFigImageBytes(
       }
       at += segLen
     }
-    if (!found) throw new Error('FIG 嵌入 JPEG 缺少有效帧头')
+    if (!found) throw new UnreadableFigImage('FIG 嵌入 JPEG 缺少有效帧头')
     mime = 'image/jpeg'
   }
   // 3. GIF87a / GIF89a
   else if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 &&
       (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) {
-    if (bytes.length < 13) throw new Error('FIG 嵌入 GIF 图片头损坏')
+    if (bytes.length < 13) throw new UnreadableFigImage('FIG 嵌入 GIF 图片头损坏')
     width = view.getUint16(6, true)
     height = view.getUint16(8, true)
     mime = 'image/gif'
@@ -114,7 +118,7 @@ export function validateFigImageBytes(
   // 4. WebP (strict RIFF....WEBP)
   else if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
       bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
-    if (bytes.length < 24) throw new Error('FIG 嵌入 WebP 图片头损坏')
+    if (bytes.length < 24) throw new UnreadableFigImage('FIG 嵌入 WebP 图片头损坏')
     const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15])
     if (chunk === 'VP8 ' && bytes.length >= 30 && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
       width = view.getUint16(26, true) & 0x3fff
@@ -127,7 +131,7 @@ export function validateFigImageBytes(
       width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16))
       height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16))
     } else {
-      throw new Error('FIG 嵌入 WebP 块头无效')
+      throw new UnreadableFigImage('FIG 嵌入 WebP 块头无效')
     }
     mime = 'image/webp'
   }
@@ -136,10 +140,10 @@ export function validateFigImageBytes(
       (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a)) {
     const le = bytes[0] === 0x49
     const ifdOffset = view.getUint32(4, le)
-    if (ifdOffset < 8 || ifdOffset + 2 > bytes.length) throw new Error('FIG 嵌入 TIFF IFD 偏移无效')
+    if (ifdOffset < 8 || ifdOffset + 2 > bytes.length) throw new UnreadableFigImage('FIG 嵌入 TIFF IFD 偏移无效')
     const entryCount = view.getUint16(ifdOffset, le)
     const nextIfdPos = ifdOffset + 2 + entryCount * 12
-    if (entryCount === 0 || nextIfdPos + 4 > bytes.length) throw new Error('FIG 嵌入 TIFF IFD 截断')
+    if (entryCount === 0 || nextIfdPos + 4 > bytes.length) throw new UnreadableFigImage('FIG 嵌入 TIFF IFD 截断')
     const nextIfd = view.getUint32(nextIfdPos, le)
     if (nextIfd !== 0) throw new Error('FIG 嵌入多页 TIFF 暂不支持')
     const readTagValue = (type: number, count: number, valuePos: number): number | undefined => {
@@ -174,7 +178,7 @@ export function validateFigImageBytes(
     }
     mime = 'image/tiff'
   } else {
-    throw new Error('FIG 图片格式暂不支持')
+    throw new UnreadableFigImage('FIG 图片格式暂不支持')
   }
 
   assertDimensions(width, height)

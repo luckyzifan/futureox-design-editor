@@ -53,7 +53,7 @@ import { emptySystem } from './design-system'
 import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, importFigTextLists, importFigTextRuns, type FigInstanceTextLayout } from './import-fig-text'
 import { applyFigFacet, assertFigStructure, figNodeKind, figNote, figPreserveRaw, importFigPrototype, isFigShaderPaint, parkFigReceipts, type FigReceipts } from './import-fig-nodes'
 import { defaultColorSettings } from './color'
-import { figImageAdjust, figImageTile, markFigImagePlaceholder, validateFigImageBytes } from './import-fig-image'
+import { figImageAdjust, figImageTile, markFigImagePlaceholder, UnreadableFigImage, validateFigImageBytes } from './import-fig-image'
 import { importFigComponents } from './import-fig-components'
 import { figArcData, figBlendMode, figExportSettings, figLayoutGrids, figPrototypeOverflow } from './import-fig-properties'
 import { applyFigDocumentSemantics, figGuides, importFigVariableNodes, includeFigRecord, storeFigVariables, type FigPaintSlots } from './import-fig-document'
@@ -1537,8 +1537,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
             height: validated.height,
           }
           imageCache.set(bytes, cached)
-        } catch {
-          cached = undefined
+        } catch (error) {
+          if (!(error instanceof UnreadableFigImage)) throw error
         }
       }
       if (!cached) {
