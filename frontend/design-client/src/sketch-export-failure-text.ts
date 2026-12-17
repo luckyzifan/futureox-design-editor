@@ -70,7 +70,7 @@ export function sketchExportBakeableRefusal(error: unknown): boolean {
  * `Sketch: <note>` form re-import warnings use. */
 const NOTICES: readonly { match: RegExp; zh: () => string; en: () => string }[] = [
   {
-    match: /fill-diamond->radial/,
+    match: /^(?:Sketch:\s*)?fill-diamond->radial$/,
     zh: () => '菱形渐变已近似为径向渐变：Sketch 只支持线性、径向和角度渐变。',
     en: () => 'A diamond gradient was approximated as a radial gradient: Sketch supports only linear, radial and angular gradients.',
   },
