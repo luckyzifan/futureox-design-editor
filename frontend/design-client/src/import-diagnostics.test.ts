@@ -16,6 +16,8 @@ test('classification is exact, content-free and does not read payload getters',(
  expect(importFailureCode(new Error('private schema'),234)).toBe(ImportFailure.validation)
  expect(importFailureCode(new Error('FIG 处理超过 30 秒预算；请拆分文件'),232)).toBe(ImportFailure.timeout)
  expect(importFailureCode(new Error('FIG 处理超过 120 秒预算；请拆分文件'),232)).toBe(ImportFailure.timeout)
+ expect(importFailureCode(new Error('FIG 处理超过 360 秒预算；请拆分文件'),232)).toBe(ImportFailure.timeout)
+ expect(importFailureCode(new Error('FIG 处理超过 600 秒预算；请拆分文件'),232)).toBe(ImportFailure.timeout)
  expect(importFailureCode(new Error('SKETCH 处理超过 120 秒预算；请拆分文件'),232)).toBe(ImportFailure.timeout)
  expect(importFailureCode(new Error('FIG 处理超过 120 秒预算；请拆分文件 private'),232)).toBe(ImportFailure.unknown)
  expect(importFailureCode(new Error('unknown codec'),233)).toBe(ImportFailure.unknown)
