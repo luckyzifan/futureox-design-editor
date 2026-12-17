@@ -71,6 +71,9 @@ pub fn segments_with_tolerance(
     let local = |p| m.point(p) - shift;
     let mut result = Vec::new();
     let mut contour = Vec::new();
+    // Arc split parameters are rebuilt for every arc command; one buffer is
+    // reused across the whole path instead of allocating per arc.
+    let mut ts: Vec<f64> = Vec::new();
     let mut pen = Point::default();
     let mut first = pen;
     let emit = |kind: f32,
@@ -216,7 +219,9 @@ pub fn segments_with_tolerance(
                 let v = m.point(Point::new(0., radius.y)) - m.point(Point::default());
                 let at = |t: f64| center + u * t.cos() + v * t.sin();
                 let end = start + sweep;
-                let mut ts = vec![start, end];
+                ts.clear();
+                ts.push(start);
+                ts.push(end);
                 let phase = v.y.atan2(u.y);
                 let lo = start.min(end);
                 let hi = start.max(end);

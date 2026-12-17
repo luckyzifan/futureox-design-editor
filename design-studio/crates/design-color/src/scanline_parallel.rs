@@ -55,31 +55,37 @@ pub fn worth(pixels: u64, rows: u32) -> bool {
 }
 
 pub fn workers() -> usize {
-    #[cfg(target_arch = "wasm32")]
-    {
-        1
-    }
-    // Apple Silicon / macOS hosts bind the persistent scanline pool to physical
-    // performance cores (`hw.perflevel0.physicalcpu` -> `hw.physicalcpu`), avoiding
-    // E-core stragglers while unlocking 8-12 P-core desktops. Windows and Linux
-    // scale up to 16 independent row workers.
-    #[cfg(all(not(target_arch = "wasm32"), any(target_os = "macos", target_os = "ios")))]
-    {
-        futureox_design_native_accel::host_perf_core_count()
-            .or_else(|| std::thread::available_parallelism().ok().map(|count| count.get()))
-            .unwrap_or(1)
-            .clamp(1, 12)
-    }
-    #[cfg(all(
-        not(target_arch = "wasm32"),
-        not(any(target_os = "macos", target_os = "ios"))
-    ))]
-    {
-        std::thread::available_parallelism()
-            .map(|count| count.get())
-            .unwrap_or(1)
-            .clamp(1, 16)
-    }
+    // `worth` asks this for every candidate region, and the native host query
+    // is an OS CPU-topology syscall. The count is fixed for the process, so
+    // the first answer is cached instead of re-querying per composite.
+    static COUNT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *COUNT.get_or_init(|| {
+        #[cfg(target_arch = "wasm32")]
+        {
+            1
+        }
+        // Apple Silicon / macOS hosts bind the persistent scanline pool to physical
+        // performance cores (`hw.perflevel0.physicalcpu` -> `hw.physicalcpu`), avoiding
+        // E-core stragglers while unlocking 8-12 P-core desktops. Windows and Linux
+        // scale up to 16 independent row workers.
+        #[cfg(all(not(target_arch = "wasm32"), any(target_os = "macos", target_os = "ios")))]
+        {
+            futureox_design_native_accel::host_perf_core_count()
+                .or_else(|| std::thread::available_parallelism().ok().map(|count| count.get()))
+                .unwrap_or(1)
+                .clamp(1, 12)
+        }
+        #[cfg(all(
+            not(target_arch = "wasm32"),
+            not(any(target_os = "macos", target_os = "ios"))
+        ))]
+        {
+            std::thread::available_parallelism()
+                .map(|count| count.get())
+                .unwrap_or(1)
+                .clamp(1, 16)
+        }
+    })
 }
 
 /// Run `f(local_row, row_pixels)` over `pixels`, split into whole rows of `stride`.
