@@ -2,6 +2,9 @@
 //! tests/ (fixture paths unchanged) and is included as a module so the whole
 //! domain links into one test binary instead of one binary per file.
 
+#[path = "issue_3791_sketch_param_corners.rs"]
+mod issue_3791_sketch_param_corners;
+
 #[path = "sketch_native_resize_ancestry_contract.rs"]
 mod sketch_native_resize_ancestry_contract;
 
