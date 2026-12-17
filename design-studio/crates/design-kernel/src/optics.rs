@@ -223,6 +223,16 @@ struct Geometry {
     matrix: Transform,
     light: [f64; 2],
     offset: [f32; 2],
+    // Shape/material constants derived once at construction. Every field is a
+    // pure function of the validated shape and GlassParameters, so evaluating
+    // the same expressions per pixel only recomputes identical binary64 bits.
+    depth: f64,
+    bevel: f64,
+    margin: f64,
+    sketch: bool,
+    light_start: f64,
+    bend_radii: Option<[f64; 4]>,
+    bend_radius: f64,
 }
 #[derive(Serialize)]
 pub struct GlassFieldInterior {
@@ -401,12 +411,33 @@ impl Geometry {
             };
             [f64::from(cos), f64::from(sin)]
         };
+        let bevel = glass.bevel_size();
+        let depth = glass.depth;
+        let margin = shape.radius.max(depth).max(bevel) + depth + bevel + 1.;
+        let sketch = glass.material.is_some();
+        let light_start = 0.35 * (1. - glass.splay.unwrap_or(0.));
+        let bend_radii = shape.radii.map(|radii| {
+            let min_bend = depth.max(bevel);
+            crate::rounded::fitted_radii(
+                shape.size[0],
+                shape.size[1],
+                radii.map(|r| r.max(min_bend)),
+            )
+        });
+        let bend_radius = shape.radius.max(depth).max(bevel);
         Ok(Self {
             shape,
             inverse,
             matrix,
             light,
             offset: sample_offset(sample)?,
+            depth,
+            bevel,
+            margin,
+            sketch,
+            light_start,
+            bend_radii,
+            bend_radius,
         })
     }
     fn at(&self, x: i32, y: i32, glass: &GlassParameters) -> [f32; 4] {
@@ -424,36 +455,31 @@ impl Geometry {
         // Strictly inside both rounded-rectangle centre regions and beyond
         // every optical ramp, both normals and all ramps are exactly zero.
         // Preserve the signed-zero matrix arithmetic of the full expression.
-        let margin = self.shape.radius.max(glass.depth).max(glass.bevel_size())
-            + glass.depth + glass.bevel_size() + 1.;
+        let margin = self.margin;
         if interior_shortcut && centered[0].abs()+margin < self.shape.size[0]*0.5 &&
             centered[1].abs()+margin < self.shape.size[1]*0.5 {
             let m=self.matrix.0; let z=-0.0_f64;
             return [(m[0]*z+m[2]*z) as f32,(m[1]*z+m[3]*z) as f32,(glass.light_intensity*0.) as f32,0.];
         }
         let (distance, normal, bend_normal) = if let Some(radii) = self.shape.radii {
-            let bevel = glass.bevel_size();
+            let bevel = self.bevel;
             let (distance, normal) = self.shape.mixed_rounded(centered, radii, bevel);
-            let min_bend = glass.depth.max(bevel);
-            let bend_radii = crate::rounded::fitted_radii(
-                self.shape.size[0],
-                self.shape.size[1],
-                radii.map(|r| r.max(min_bend)),
-            );
+            let bend_radii = self.bend_radii.expect("mixed radii bend");
             let (_, bend_normal) = self.shape.mixed_rounded(centered, bend_radii, bevel);
             (distance, normal, bend_normal)
         } else {
-            let (distance, normal) = self.shape.geometry(centered, self.shape.radius, glass.bevel_size());
+            let bevel = self.bevel;
+            let (distance, normal) = self.shape.geometry(centered, self.shape.radius, bevel);
             let (_, bend_normal) = self.shape.geometry(
                 centered,
-                self.shape.radius.max(glass.depth).max(glass.bevel_size()),
-                glass.bevel_size(),
+                self.bend_radius,
+                bevel,
             );
             (distance, normal, bend_normal)
         };
-        let depth = glass.depth;
-        let bevel = glass.bevel_size();
-        let sketch = glass.material.is_some();
+        let depth = self.depth;
+        let bevel = self.bevel;
+        let sketch = self.sketch;
         let (magnitude, light) = if sketch {
             // Native Sketch custom glass: the refraction band is wider than the
             // authored depth and the deflection peaks at the edge, then decays
@@ -489,7 +515,7 @@ impl Geometry {
             let alignment = dot(normal);
             let edge = smooth(-bevel - 0.001, -bevel * 0.2, distance);
             let broad = ramp(-depth, -bevel + 0.0001, distance);
-            let light_start = 0.35 * (1. - glass.splay.unwrap_or(0.));
+            let light_start = self.light_start;
             let light = glass.light_intensity
                 * (edge * (smooth(light_start, 1., -alignment) + 0.6 * smooth(light_start, 1., alignment))
                     + (dot(bend_normal) * broad * broad) * 0.05);
@@ -709,31 +735,130 @@ fn sample_linear_spectral_ray(
     y: i32,
     delta: [f32; 2],
     channel: usize,
+    opaque: bool,
 ) -> [f32; 2] {
     let [dx, dy] = delta.map(f32::floor);
     let [u, v] = [delta[0] - dx, delta[1] - dy];
     let [ix, iy] = [x + dx as i32, y + dy as i32];
     let rect = backdrop.rect;
-    let taps = if let Some(top) = rect.index(ix, iy)
+    if let Some(top) = rect.index(ix, iy)
         && ix + 1 < rect.right()
         && iy + 1 < rect.bottom()
     {
         let bottom = top + rect.w as usize;
-        [
+        if opaque {
+            if !(0. ..=1.).contains(&u) || !(0. ..=1.).contains(&v) {
+                return [f32::NAN; 2];
+            }
+            let color = [
+                backdrop.pixels[top].0[channel],
+                backdrop.pixels[top + 1].0[channel],
+                backdrop.pixels[bottom].0[channel],
+                backdrop.pixels[bottom + 1].0[channel],
+            ];
+            return [interpolate_spectral_component(color, u, v), 1.];
+        }
+        let taps = [
             backdrop.pixels[top],
             backdrop.pixels[top + 1],
             backdrop.pixels[bottom],
             backdrop.pixels[bottom + 1],
-        ]
-    } else {
-        [
-            backdrop.at(ix, iy),
-            backdrop.at(ix + 1, iy),
-            backdrop.at(ix, iy + 1),
-            backdrop.at(ix + 1, iy + 1),
-        ]
-    };
+        ];
+        return interpolate_spectral_taps(taps.map(|p| p.0[channel]), taps.map(|p| p.0[3]), u, v);
+    }
+    let taps = [
+        backdrop.at(ix, iy),
+        backdrop.at(ix + 1, iy),
+        backdrop.at(ix, iy + 1),
+        backdrop.at(ix + 1, iy + 1),
+    ];
     interpolate_spectral_taps(taps.map(|p| p.0[channel]), taps.map(|p| p.0[3]), u, v)
+}
+
+fn q8_byte(value: f32) -> u8 {
+    (value * 255.).round_ties_even() as u8
+}
+
+fn sample_q8_channel(
+    pixels: [[u8; 4]; 4],
+    wx: u32,
+    wy: u32,
+    channel: usize,
+    software: bool,
+) -> f32 {
+    if software {
+        let top = crate::software_raster::lerp_byte(
+            pixels[0][channel], pixels[1][channel], wx,
+        );
+        let bottom = crate::software_raster::lerp_byte(
+            pixels[2][channel], pixels[3][channel], wx,
+        );
+        return crate::software_raster::normalize_byte(crate::software_raster::lerp_byte(
+            top, bottom, wy,
+        ));
+    }
+    let weights = [
+        (256 - wx) * (256 - wy),
+        wx * (256 - wy),
+        (256 - wx) * wy,
+        wx * wy,
+    ];
+    let numerator: u32 = (0..4)
+        .map(|i| u32::from(pixels[i][channel]) * weights[i])
+        .sum();
+    crate::figma_sampling::normalize_q4((numerator + 2048) >> 12)
+}
+
+// Byte-surface counterpart of the linear spectral ray: only the requested
+// channel and alpha are filtered, rather than normalizing both discarded
+// colour channels. Contained footprints of an opaque backdrop keep alpha 1.
+#[inline]
+fn sample_q8_spectral_ray(
+    backdrop: &Surface,
+    x: i32,
+    y: i32,
+    delta: [f32; 2],
+    channel: usize,
+    software: bool,
+    opaque: bool,
+) -> [f32; 2] {
+    let ix = x + delta[0].floor() as i32;
+    let iy = y + delta[1].floor() as i32;
+    let weights = delta.map(|v| crate::figma_sampling::fraction_q8(v - v.floor()));
+    let rect = backdrop.rect;
+    if let Some(top) = rect.index(ix, iy)
+        && ix + 1 < rect.right()
+        && iy + 1 < rect.bottom()
+    {
+        let bottom = top + rect.w as usize;
+        let a = q8_byte(backdrop.pixels[top].0[channel]);
+        let b = q8_byte(backdrop.pixels[top + 1].0[channel]);
+        let c = q8_byte(backdrop.pixels[bottom].0[channel]);
+        let d = q8_byte(backdrop.pixels[bottom + 1].0[channel]);
+        let pixel = [[a, 0, 0, 0], [b, 0, 0, 0], [c, 0, 0, 0], [d, 0, 0, 0]];
+        let sampled = sample_q8_channel(pixel, weights[0], weights[1], 0, software);
+        if opaque {
+            return [sampled, 1.];
+        }
+        let a = q8_byte(backdrop.pixels[top].0[3]);
+        let b = q8_byte(backdrop.pixels[top + 1].0[3]);
+        let c = q8_byte(backdrop.pixels[bottom].0[3]);
+        let d = q8_byte(backdrop.pixels[bottom + 1].0[3]);
+        let alpha = [[a, 0, 0, 0], [b, 0, 0, 0], [c, 0, 0, 0], [d, 0, 0, 0]];
+        let sampled_alpha = sample_q8_channel(alpha, weights[0], weights[1], 0, software);
+        return [sampled, sampled_alpha];
+    }
+    let pixels = [
+        backdrop.at(ix, iy),
+        backdrop.at(ix + 1, iy),
+        backdrop.at(ix, iy + 1),
+        backdrop.at(ix + 1, iy + 1),
+    ];
+    let values = pixels.map(|p| p.0.map(q8_byte));
+    [
+        sample_q8_channel(values, weights[0], weights[1], channel, software),
+        sample_q8_channel(values, weights[0], weights[1], 3, software),
+    ]
 }
 
 fn encode(pixel: Pixel) -> Pixel {
@@ -790,8 +915,12 @@ pub(crate) fn render_region_with_raster(
     let geometry = Geometry::with_raster(basis, shape, matrix, glass, sample, software)?;
     let mut result = backdrop.new_like(output)?;
     let dispersion = glass.chromatic_aberration();
+    // A fully opaque backdrop makes every contained bilinear alpha exactly 1;
+    // the spectral loop then skips the duplicate alpha interpolation. Boundary
+    // footprints still consult the full sampler for transparent-black clears.
+    let opaque_backdrop = backdrop.pixels.iter().all(|pixel| pixel.0[3] == 1.);
     // The phases and weights depend on the layer, not the destination pixel.
-    let linear_taps: Option<[(f32, [f32; 3]); 8]> = (linear && dispersion >= 0.001)
+    let spectral_taps: Option<[(f32, [f32; 3]); 8]> = (dispersion >= 0.001)
         .then(|| std::array::from_fn(|tap| dispersion_tap(tap, dispersion, false)));
     // The certified interior displacement is constant. When every dispersion
     // factor produces that same sample offset, one backdrop read replaces the
@@ -813,7 +942,11 @@ pub(crate) fn render_region_with_raster(
             let ray = |factor: f32| {
                 let delta = ray_delta(geometry.offset, params, factor);
                 if linear {
-                    return crate::material::sample(backdrop, x, y, delta, true);
+                    return if opaque_backdrop {
+                        crate::material::sample_linear_opaque(backdrop, x, y, delta)
+                    } else {
+                        crate::material::sample(backdrop, x, y, delta, true)
+                    };
                 }
                 let ix = x + delta[0].floor() as i32;
                 let iy = y + delta[1].floor() as i32;
@@ -845,13 +978,21 @@ pub(crate) fn render_region_with_raster(
                 // is still evaluated per pixel.
                 let once = ray(1.);
                 shade(params, dispersion, false, |_| once)
-            } else if let Some(taps) = &linear_taps {
+            } else if let Some(taps) = &spectral_taps {
                 let pixel = disperse(
                     |tap| taps[tap],
                     false,
                     |factor, channel| {
                         let delta = ray_delta(geometry.offset, params, factor);
-                        sample_linear_spectral_ray(backdrop, x, y, delta, channel)
+                        if linear {
+                            sample_linear_spectral_ray(
+                                backdrop, x, y, delta, channel, opaque_backdrop,
+                            )
+                        } else {
+                            sample_q8_spectral_ray(
+                                backdrop, x, y, delta, channel, software, opaque_backdrop,
+                            )
+                        }
                     },
                 );
                 illuminate(pixel, params[2])
@@ -1014,7 +1155,7 @@ mod spectral_ray_tests {
                 for delta in [[0., -0.], [0.125, 0.75], [-0.375, 1.], [4.5, -2.25], [f32::NAN, 0.]] {
                     let reference = crate::material::sample(&backdrop, x, y, delta, true).0;
                     for channel in 0..3 {
-                        let actual = sample_linear_spectral_ray(&backdrop, x, y, delta, channel);
+                        let actual = sample_linear_spectral_ray(&backdrop, x, y, delta, channel, false);
                         assert_eq!(actual.map(f32::to_bits), [reference[channel], reference[3]].map(f32::to_bits));
                     }
                 }
@@ -1348,5 +1489,136 @@ mod spectral_tests {
             (mirror_tr - normal_tr).abs() < 1e-4 && (mirror_br - normal_br).abs() < 1e-4,
             "mirrored light flipped: normal=(TR:{normal_tr}, BR:{normal_br}) mirror=(TR:{mirror_tr}, BR:{mirror_br})"
         );
+    }
+}
+
+#[cfg(test)]
+mod opaque_spectral_tests {
+    use super::*;
+
+    #[test]
+    fn single_channel_q8_filter_matches_the_full_vector_sampler_bits() {
+        let mut seed = 0x9e3779b1_u32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for case in 0..64 {
+            let pixels: [[u8; 4]; 4] = std::array::from_fn(|_| {
+                let value = next();
+                [
+                    value as u8,
+                    (value >> 8) as u8,
+                    (value >> 16) as u8,
+                    if case % 3 == 0 {
+                        255
+                    } else {
+                        (value >> 24) as u8
+                    },
+                ]
+            });
+            let wx = next() % 257;
+            let wy = next() % 257;
+            for software in [false, true] {
+                let full = if software {
+                    crate::software_raster::sample_q8(pixels, wx, wy)
+                } else {
+                    crate::figma_sampling::sample_q8(pixels, wx, wy)
+                };
+                for channel in 0..4 {
+                    let actual = sample_q8_channel(pixels, wx, wy, channel, software);
+                    assert_eq!(
+                        actual.to_bits(),
+                        full[channel].to_bits(),
+                        "case {case} software={software} channel={channel}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opaque_linear_spectral_ray_matches_full_alpha_and_colour_sampling_bits() {
+        let mut backdrop = Surface::new(Rect::new(-2, 3, 11, 9)).unwrap();
+        for (i, p) in backdrop.pixels.iter_mut().enumerate() {
+            p.0 = [
+                (i * 37 % 251) as f32 / 251.,
+                (i * 71 % 239) as f32 / 239.,
+                (i * 13 % 257) as f32 / 257.,
+                1.,
+            ];
+        }
+        for y in 2..=12 {
+            for x in -3..=10 {
+                for delta in [
+                    [0., 0.],
+                    [0.125, 0.75],
+                    [-0.375, 1.],
+                    [1.5, -2.25],
+                    [-3.2, 4.9],
+                ] {
+                    for channel in 0..3 {
+                        let opaques =
+                            sample_linear_spectral_ray(&backdrop, x, y, delta, channel, true);
+                        let full =
+                            sample_linear_spectral_ray(&backdrop, x, y, delta, channel, false);
+                        assert_eq!(
+                            opaques.map(f32::to_bits),
+                            full.map(f32::to_bits),
+                            "({x},{y}) delta={delta:?} channel={channel}"
+                        );
+                    }
+                    let opaque = crate::material::sample_linear_opaque(&backdrop, x, y, delta);
+                    let full = crate::material::sample(&backdrop, x, y, delta, true);
+                    assert_eq!(
+                        opaque.0.map(f32::to_bits),
+                        full.0.map(f32::to_bits),
+                        "material ({x},{y}) delta={delta:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opaque_q8_spectral_ray_matches_full_alpha_and_colour_sampling_bits() {
+        let mut backdrop = Surface::new(Rect::new(-2, 3, 11, 9)).unwrap();
+        for (i, p) in backdrop.pixels.iter_mut().enumerate() {
+            p.0 = [
+                ((i * 37) % 101) as f32 / 100.,
+                ((i * 71) % 97) as f32 / 96.,
+                ((i * 13) % 89) as f32 / 88.,
+                1.,
+            ];
+        }
+        for y in 2..=12 {
+            for x in -3..=10 {
+                for delta in [
+                    [0., 0.],
+                    [0.125, 0.75],
+                    [-0.375, 1.],
+                    [1.5, -2.25],
+                    [-3.2, 4.9],
+                ] {
+                    for software in [false, true] {
+                        for channel in 0..3 {
+                            let opaque = sample_q8_spectral_ray(
+                                &backdrop, x, y, delta, channel, software, true,
+                            );
+                            let full = sample_q8_spectral_ray(
+                                &backdrop, x, y, delta, channel, software, false,
+                            );
+                            assert_eq!(
+                                opaque.map(f32::to_bits),
+                                full.map(f32::to_bits),
+                                "({x},{y}) delta={delta:?} software={software} channel={channel}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

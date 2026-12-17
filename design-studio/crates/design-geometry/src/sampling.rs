@@ -127,8 +127,9 @@ pub fn bilinear_finite(p: [f32; 4], u: f32, v: f32) -> f32 {
     let x = f64::from(u);
     let y = f64::from(v);
     let a = p.map(f64::from);
-    let approximate =
-        a[0] * (1. - x) * (1. - y) + a[1] * x * (1. - y) + a[2] * (1. - x) * y + a[3] * x * y;
+    let left = a[0] * (1. - x) + a[1] * x;
+    let right = a[2] * (1. - x) + a[3] * x;
+    let approximate = left * (1. - y) + right * y;
     let bound = 128. * f64::EPSILON * a.into_iter().map(f64::abs).fold(0., f64::max);
     let lower = (approximate - bound) as f32;
     let upper = (approximate + bound) as f32;

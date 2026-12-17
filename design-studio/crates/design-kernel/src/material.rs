@@ -173,6 +173,32 @@ pub fn texture_field_at(
         Ok([d[0], d[1], 0., 0.])
     })
 }
+/// Linear sample with the destination alpha already proved to be exactly one
+/// for every contained texel. Boundary footprints still use the full sampler
+/// so missing-neighbor transparent black keeps its original bits.
+pub(crate) fn sample_linear_opaque(input: &Surface, x: i32, y: i32, d: [f32; 2]) -> Pixel {
+    let k = d.map(|v| v - v.floor());
+    let ix = x + d[0].floor() as i32;
+    let iy = y + d[1].floor() as i32;
+    let rect = input.rect;
+    if let Some(top) = rect.index(ix, iy)
+        && ix + 1 < rect.right()
+        && iy + 1 < rect.bottom()
+    {
+        let bottom = top + rect.w as usize;
+        let p = [
+            input.pixels[top],
+            input.pixels[top + 1],
+            input.pixels[bottom],
+            input.pixels[bottom + 1],
+        ];
+        let rgb: [f32; 3] = std::array::from_fn(|c| {
+            crate::sampling::bilinear(p.map(|p| p.0[c]), k[0], k[1])
+        });
+        return Pixel([rgb[0], rgb[1], rgb[2], 1.]);
+    }
+    sample(input, x, y, d, true)
+}
 pub(crate) fn sample(input: &Surface, x: i32, y: i32, d: [f32; 2], linear: bool) -> Pixel {
     let k = d.map(|v| v - v.floor());
     let ix = x + d[0].floor() as i32;
