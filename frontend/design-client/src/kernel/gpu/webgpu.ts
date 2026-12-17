@@ -743,6 +743,12 @@ private queuedNativeInteractionPresentation = false
   private exactMotionModule?: GPUShaderModule
   private requiresExactBoxFilters = false
   private modePipelines = new Map<number, GPURenderPipeline>()
+  // Constant variants of the same fragment program. Byte compositing on
+  // filtered canvases repeatedly shades large textures with these modes.
+  private static readonly byteDisplayModes = new Set([0, 2, 3, 12, 25, 28, 29, 35])
+  private byteProgramsStarted = false
+  private byteProgramsReady = false
+  private byteProgramsForFrame = false
   // The two programs a displayed frame may run ahead of (see exactShadowOver
   // and analyticSolidsReady). Nothing requests them before a scene that draws
   // something is presented; a failed build is kept and fails every later frame
@@ -1550,7 +1556,8 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     const exact = ['exactNormal', 'exactPresent', 'exactNormalCorner', 'exactCopyCorner', 'exactSolidPaintOver',
       'exactResolveStep', 'exactShadowOver', 'exactImageResolveStep', 'exactAlphaResolve', 'exactGradientPaintOver']
     return [
-      // A mode program is bound through its constant, which only the managed module has.
+      // Managed shaders can also use specialized entry points. Byte display
+      // programs keep the generic entry and specialize its pipeline constant.
       ...(this.managed ? [
         { entryPoint: paintEntryPoint, constants: { COMPOSITOR_MODE: 12 } },
         ...constantCompositorModes.map((mode): WgslStageEntry => ({ entryPoint: 'fragment', constants: { COMPOSITOR_MODE: mode } })),
@@ -1804,6 +1811,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // spatial blur group reads the completed set (prepareModes snapshots the
     // set synchronously, exactly as the previous sequential order did). The
     // mode demand is the only rejection source in this wave.
+    this.selectBytePrograms(this.byteBoxRequested && !!scene.integratedBlur)
     const modesPrepared = this.prepareModes(modes)
     const blurTail = this.canvasBlurRequested ? (async () => {
       if (this.zoomFocusMaskRequested) {
@@ -1946,6 +1954,27 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.pipelineWarmupCancel?.()
     this.pipelineWarmupCancel = undefined
   }
+  private selectBytePrograms(eligible: boolean) {
+    // Snapshot the complete set at a scene boundary. Do not wait for
+    // compilation to show the first frame, or switch programs within it.
+    this.byteProgramsForFrame = false
+    if (!eligible || this.managed || this.terminal || this.lost || this.disposed ||
+        import.meta.env.VITE_DESIGN_SHADER_SPECIALIZATION === '0') return
+    this.byteProgramsForFrame = this.byteProgramsReady
+    if (this.byteProgramsStarted) return
+    this.byteProgramsStarted = true
+    const device = this.device
+    void this.prepareModes(WebGpuDriver.byteDisplayModes).then(() => {
+      if (this.device === device && !this.terminal && !this.lost) this.byteProgramsReady = true
+    }, () => {
+      // A rejected optional program keeps the generic byte fragment path
+      // for this device. The registry retains the failure and no retry loop.
+    })
+  }
+  private bytePaintPipeline(mode: number) {
+    return this.byteProgramsForFrame && WebGpuDriver.byteDisplayModes.has(mode)
+      ? this.modePipelines.get(mode) ?? this.paintPipeline : this.paintPipeline
+  }
   private async prepareModes(modes:Set<number>){
     const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.layout] })
     const pending: string[] = []
@@ -1959,13 +1988,15 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         : (mode === 61 || mode === 62) && this.exactMotionSource !== undefined
         ? (this.exactMotionModule ??= this.device.createShaderModule({code:this.exactMotionSource!,label:'Exact motion sampling and arithmetic'})) : this.compositorModule
       const entryPoint = mode===GRADIENT_PAINT_OVER_MODE?'exactGradientPaintOver':mode===75?'downsample':'fragment'
-      const pipeline = await this.device.createRenderPipelineAsync({ layout,
+      const device = this.device
+      const pipeline = await device.createRenderPipelineAsync({ layout,
         vertex: { module, entryPoint: 'quad' },
         fragment: { ...(module === this.compositorModule
           ? this.compositorStage(module, entryPoint, mode===GRADIENT_PAINT_OVER_MODE?undefined:{ COMPOSITOR_MODE: mode })
           : { module, entryPoint, constants: mode===GRADIENT_PAINT_OVER_MODE||resampling?{}:{ COMPOSITOR_MODE: mode } }),
           targets: [{ format: this.layerFormat }] },
         primitive: { topology: 'triangle-list' } })
+      this.assertPipelinePublicationOwner(device)
       this.modePipelines.set(mode, pipeline)
       })
     }
@@ -4249,7 +4280,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       u[16] === IMAGE_RESOLVE_STEP_MODE ? (displayImage ? this.displayImagePipeline! : this.imageResolveStepPipeline!) : u[16] === 50 ? this.shadowOverPipeline! : u[16] === 48 ? this.resolveStepPipeline! : u[16] === 47 ? this.solidPaintOverPipeline! : u[16] === 31 ? (sampleOnly?(this.managed===true?this.sampleOnlyColorPipeline!:this.sampleOnlyBytePipeline!):this.areaPipeline!) : this.managed && u[16] === 3 && u[17] === 0
         ? (integerCentres ? this.normalCornerPipeline! : this.normalPipeline!) :
       this.managed && u[16] === 0 ? (integerCentres ? this.copyCornerPipeline! : this.copyPipeline!) :
-      (this.managed || u[16] === 61 || u[16] === 62 || u[16] === 64) ? this.modePipelines.get(u[16])! : this.paintPipeline]
+      (this.managed || u[16] === 61 || u[16] === 62 || u[16] === 64) ? this.modePipelines.get(u[16])! : this.bytePaintPipeline(u[16])]
     if (!pipelines.length || pipelines.some((pipeline) => !pipeline)) throw new Error(`Exact compositor pipeline ${u[16]} not prepared`)
     // Channel pipelines read only source textures, never this attachment,
     // and write disjoint channels without blending. Keep the selected four
