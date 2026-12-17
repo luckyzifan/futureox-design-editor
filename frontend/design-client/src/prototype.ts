@@ -1,3 +1,4 @@
+import { resolveFigOverlayPosition } from './fig-overlay-settings'
 import { sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { isSketchVisibility, sketchVisibility } from './sketch-visibility'
 import { resolveSketchAutoLinks } from './sketch-auto-link'
@@ -1520,9 +1521,10 @@ export function prototypeEvent(
             ? { style: overlayStyle, duration: overlayDuration, easing: next.transitionEasing, serial }
             : undefined
           next.overlays.push(a.target!)
+          const position = resolveFigOverlayPosition(doc, a.target!, a.overlayPosition)
           ;(next.overlayPositions ??= []).push(
-            a.overlayPosition
-              ? (motion ? { ...a.overlayPosition, motion } : a.overlayPosition)
+            position
+              ? (motion ? { ...position, motion } : position)
               : motion
                 ? { origin: 'center', padding: 0, background: true, motion }
                 : undefined,

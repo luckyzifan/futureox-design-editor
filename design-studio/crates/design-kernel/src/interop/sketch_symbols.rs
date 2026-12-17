@@ -2244,6 +2244,7 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
         node.bindings.retain(|key, value| {
             if key.starts_with("sketch")
                 || key == crate::fig::weight::KEY
+                || key == crate::fig_prototype::FIG_OVERLAY_FRAME_SETTINGS
                 || matches!(key.as_str(), "symbolID" | "instanceOf" | "interopLimited")
             {
                 bindings.insert(key.clone(), value.clone());

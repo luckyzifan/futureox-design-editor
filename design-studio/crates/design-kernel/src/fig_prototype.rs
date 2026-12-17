@@ -8,6 +8,49 @@ use crate::scene::Document;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+pub(crate) const FIG_OVERLAY_FRAME_SETTINGS: &str = "figOverlayFrameSettings";
+
+/// A local FIG stores these settings on the overlay destination, not on the
+/// opening connection. Keep a small validated subset in the node binding so
+/// the action (notably a SWAP) does not acquire settings it never owned.
+pub(crate) fn fig_overlay_frame_fields(record: &Value) -> serde_json::Map<String, Value> {
+    let mut fields = serde_json::Map::new();
+    if let Some(
+        origin @ ("CENTER" | "TOP_LEFT" | "TOP_CENTER" | "TOP_RIGHT" | "BOTTOM_LEFT"
+        | "BOTTOM_CENTER" | "BOTTOM_RIGHT" | "MANUAL"),
+    ) = record.get("overlayPositionType").and_then(Value::as_str)
+    {
+        fields.insert("overlayPositionType".into(), json!(origin));
+    }
+    if let Some(interaction @ ("NONE" | "CLOSE_ON_CLICK_OUTSIDE")) = record
+        .get("overlayBackgroundInteraction")
+        .and_then(Value::as_str)
+    {
+        fields.insert("overlayBackgroundInteraction".into(), json!(interaction));
+    }
+    if let Some(appearance) = record.get("overlayBackgroundAppearance") {
+        let appearance = match appearance.get("backgroundType").and_then(Value::as_str) {
+            Some("NONE") => Some(json!({"backgroundType": "NONE"})),
+            Some("SOLID_COLOR") => appearance.get("backgroundColor").and_then(|color| {
+                let channel = |key| {
+                    color
+                        .get(key)
+                        .and_then(Value::as_f64)
+                        .filter(|v| (0. ..=1.).contains(v))
+                };
+                Some(json!({"backgroundType": "SOLID_COLOR", "backgroundColor": {
+                    "r": channel("r")?, "g": channel("g")?, "b": channel("b")?, "a": channel("a")?
+                }}))
+            }),
+            _ => None,
+        };
+        if let Some(appearance) = appearance {
+            fields.insert("overlayBackgroundAppearance".into(), appearance);
+        }
+    }
+    fields
+}
+
 pub struct FigPrototypeInstall {
     pub schema_floor: u32,
     pub notes: Vec<String>,
@@ -170,6 +213,17 @@ pub fn install_fig_prototype(
             {
                 start_node = Some(id);
                 break;
+            }
+        }
+    }
+    for (id, record) in records {
+        if let Some(node) = doc.nodes.get_mut(id).filter(|n| n.kind == "frame") {
+            let fields = fig_overlay_frame_fields(record);
+            if !fields.is_empty() {
+                node.bindings.insert(
+                    FIG_OVERLAY_FRAME_SETTINGS.into(),
+                    Value::Object(fields).to_string(),
+                );
             }
         }
     }

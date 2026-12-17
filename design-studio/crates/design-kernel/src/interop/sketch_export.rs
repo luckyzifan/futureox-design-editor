@@ -4570,6 +4570,18 @@ pub(super) fn export_prepared_layer(
                 "size":format!("{{{w}, {h}}}")
             }));
         }
+        if let Some(raw) = sketch_binding(doc, n, crate::fig_prototype::FIG_OVERLAY_FRAME_SETTINGS)
+            .filter(|raw| raw.len() <= 512)
+            && let Ok(record) = serde_json::from_str(raw)
+        {
+            let fields = crate::fig_prototype::fig_overlay_frame_fields(&record);
+            if !fields.is_empty() {
+                user_info.insert(
+                    crate::fig_prototype::FIG_OVERLAY_FRAME_SETTINGS.into(),
+                    Value::Object(fields),
+                );
+            }
+        }
         if let Some(events) = pending_user_prototype {
             user_info.insert("prototypeInteractions".into(), events);
         }

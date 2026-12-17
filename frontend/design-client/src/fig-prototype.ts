@@ -1,3 +1,4 @@
+import { readFigOverlayFields } from './fig-overlay-settings'
 import type { DesignDocument } from './model'
 import { hasSchemaExtras, isPrototypeEasing, normalizeSafePrototypeUrl, type Interaction, type PrototypeAction } from './prototype'
 import type { Expr } from './prototype-logic'
@@ -166,6 +167,7 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
   receipts: Array<{ id: string; prototypeFlow: string }>
   notes: string[]
   schemaFloor: number
+  frameOverlays: Array<{ id: string; settings: string }>
 } {
   const notes: string[] = []
   const resolve: Resolve = value => {
@@ -177,6 +179,7 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
   }
   const pageStarts: Start[] = []
   const nodeStarts: Start[] = []
+  const frameOverlays: Array<{ id: string; settings: string }> = []
   const recordsByNodeId = new Map<string, Record<string, any>>()
   const parents = new Map<string, string>()
   for (const [nodeId, node] of Object.entries(doc.nodes)) {
@@ -188,6 +191,10 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
     const mappedId = ids.get(source) ?? (doc.nodes[source] ? source : undefined)
     if (mappedId) {
       recordsByNodeId.set(mappedId, record)
+      const overlay = readFigOverlayFields(record)
+      if (overlay && doc.nodes[mappedId]?.kind === 'frame') {
+        frameOverlays.push({ id: mappedId, settings: JSON.stringify(overlay) })
+      }
       if (!parents.has(mappedId)) {
         const parentGuid = sourceKey(objectOf(record.parentIndex)?.guid)
         const parentId = parentGuid ? (ids.get(parentGuid) ?? (doc.nodes[parentGuid] ? parentGuid : undefined)) : undefined
@@ -322,7 +329,7 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
       : failed === seenInteractions
         ? 'unplayable'
         : 'partial'
-  return { status, receipts, notes, schemaFloor }
+  return { status, receipts, notes, schemaFloor, frameOverlays }
 }
 
 function isComponentNode(ctx: MapContext, id: string): boolean {

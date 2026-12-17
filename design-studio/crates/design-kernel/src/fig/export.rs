@@ -3553,6 +3553,17 @@ impl<'a> FigExporter<'a> {
         self.encode_variable_bindings(n, &mut m);
         self.encode_variable_modes(n, &mut m);
 
+        if let Some(settings) = crate::interop::sketch_binding(
+            self.doc,
+            n,
+            crate::fig_prototype::FIG_OVERLAY_FRAME_SETTINGS,
+        )
+        .filter(|raw| raw.len() <= 512)
+            && let Ok(record) = serde_json::from_str(settings)
+        {
+            m.extend(crate::fig_prototype::fig_overlay_frame_fields(&record));
+        }
+
         // Prototype Interactions
         if let Some(proto) = &self.doc.prototype
             && let Some(events) = proto.interactions.get(node_id)

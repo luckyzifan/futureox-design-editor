@@ -51,6 +51,7 @@ struct ExportSchemaFeatures {
     cut_corners: bool,
     handle_mirroring: bool,
     futureox_effect_kind: bool,
+    frame_overlay: bool,
 }
 
 fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
@@ -74,6 +75,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         cut_corners,
         handle_mirroring,
         futureox_effect_kind,
+        frame_overlay,
     } = features;
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         (
@@ -1844,6 +1846,62 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .expect("Effect schema");
         fields.push(("futureoxEffectKind", "string", false));
     }
+    // Ordinals from the saved Figma Kiwi schema in the public prototyping.fig
+    // fixture. Keep unrelated exports on their existing schema profile.
+    if frame_overlay {
+        raw.extend([
+            (
+                "OverlayPositionType",
+                0,
+                vec![
+                    ("CENTER", "", false),
+                    ("TOP_LEFT", "", false),
+                    ("TOP_CENTER", "", false),
+                    ("TOP_RIGHT", "", false),
+                    ("BOTTOM_LEFT", "", false),
+                    ("BOTTOM_CENTER", "", false),
+                    ("BOTTOM_RIGHT", "", false),
+                    ("MANUAL", "", false),
+                ],
+            ),
+            (
+                "OverlayBackgroundInteraction",
+                0,
+                vec![("NONE", "", false), ("CLOSE_ON_CLICK_OUTSIDE", "", false)],
+            ),
+            (
+                "OverlayBackgroundType",
+                0,
+                vec![("NONE", "", false), ("SOLID_COLOR", "", false)],
+            ),
+            (
+                "OverlayBackgroundAppearance",
+                2,
+                vec![
+                    ("backgroundType", "OverlayBackgroundType", false),
+                    ("backgroundColor", "Color", false),
+                ],
+            ),
+        ]);
+        raw.iter_mut()
+            .find(|(name, _, _)| *name == "NodeChange")
+            .unwrap()
+            .2
+            .extend([
+                ("overlayPositionType", "OverlayPositionType", false),
+                (
+                    "overlayBackgroundInteraction",
+                    "OverlayBackgroundInteraction",
+                    false,
+                ),
+                (
+                    "overlayBackgroundAppearance",
+                    "OverlayBackgroundAppearance",
+                    false,
+                ),
+            ]);
+    }
+
     let index: HashMap<&str, i64> = raw
         .iter()
         .enumerate()
@@ -1899,6 +1957,9 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "sharedStyleMasterData") => 172,
                         ("NodeChange", "isPublishable") => 174,
                         ("NodeChange", "inheritFillStyleIDForStroke") => 185,
+                        ("NodeChange", "overlayPositionType") => 198,
+                        ("NodeChange", "overlayBackgroundInteraction") => 200,
+                        ("NodeChange", "overlayBackgroundAppearance") => 201,
                         ("NodeChange", "toggledOnOTFeatures") => 205,
                         ("NodeChange", "toggledOffOTFeatures") => 206,
                         ("NodeChange", "fontVariations") => 260,
@@ -2068,6 +2129,12 @@ pub fn encode_snapshot(
     let paint_has_interpolation =
         |paint: &Value| paint.get("interpolationColorSpace").is_some();
     visit_node_changes(&node_changes, &mut |n| {
+        if n.get("overlayPositionType").is_some()
+            || n.get("overlayBackgroundInteraction").is_some()
+            || n.get("overlayBackgroundAppearance").is_some()
+        {
+            features.frame_overlay = true;
+        }
         if n.get("fontVariations").is_some()
             || n.get("listSpacing").is_some()
             || n.get("textWrapStyle").is_some()
@@ -2229,6 +2296,7 @@ mod schema_ordinals {
             cut_corners: true,
             handle_mirroring: true,
             futureox_effect_kind: true,
+            frame_overlay: true,
         });
         types
             .iter()
@@ -2265,6 +2333,11 @@ mod schema_ordinals {
         assert_eq!(ordinal("NodeChange", "inheritFillStyleID"), 158);
         assert_eq!(ordinal("NodeChange", "isStrokeStyle"), 161);
         assert_eq!(ordinal("NodeChange", "inheritStrokeStyleID"), 162);
+        assert_eq!(ordinal("NodeChange", "overlayPositionType"), 198);
+        assert_eq!(ordinal("NodeChange", "overlayBackgroundInteraction"), 200);
+        assert_eq!(ordinal("NodeChange", "overlayBackgroundAppearance"), 201);
+        assert_eq!(ordinal("OverlayPositionType", "BOTTOM_RIGHT"), 6);
+        assert_eq!(ordinal("OverlayBackgroundAppearance", "backgroundColor"), 2);
         assert_eq!(ordinal("NodeChange", "styleType"), 163);
         assert_eq!(ordinal("NodeChange", "version"), 171);
         assert_eq!(ordinal("NodeChange", "sharedStyleMasterData"), 172);
@@ -2339,6 +2412,7 @@ mod schema_ordinals {
             cut_corners: true,
             handle_mirroring: true,
             futureox_effect_kind: true,
+            frame_overlay: true,
         }) {
             let mut seen_ordinals = HashSet::new();
             let mut seen_names = HashSet::new();
