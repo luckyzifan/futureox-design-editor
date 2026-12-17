@@ -499,6 +499,23 @@ struct SketchParentFrame {
     symbol: bool,
 }
 
+fn sketch_parametric_corner_radius(points: &[Value]) -> Option<f64> {
+    let mut uniform = None;
+    for point in points {
+        let radius = match point.get("cornerRadius") {
+            Some(value) => value
+                .as_f64()
+                .filter(|radius| (0. ..=MAX_SKETCH_RADIUS).contains(radius))?,
+            None => 0.,
+        };
+        if uniform.is_some_and(|expected| expected != radius) {
+            return None;
+        }
+        uniform = Some(radius);
+    }
+    uniform
+}
+
 struct Importer<'a> {
     source_bitmaps: &'a SourceBitmapRefs,
     image_sources: std::cell::RefCell<
@@ -1300,13 +1317,23 @@ impl<'a> Importer<'a> {
                 .as_object()
                 .and_then(|fields| crate::sketch::path_field(fields, key))
         };
-        let primitive_has_points = path_field_for_kind("points")
-            .and_then(Value::as_array)
-            .is_some_and(|p| !p.is_empty());
+        let primitive_points = path_field_for_kind("points").and_then(Value::as_array);
+        let primitive_has_points = primitive_points.is_some_and(|points| !points.is_empty());
+        let mut param_corner_radius = None;
+        let mut param_corner_radius_as_path = false;
+        if matches!(class, "star" | "polygon")
+            && let Some(points) = primitive_points.filter(|points| !points.is_empty())
+        {
+            match sketch_parametric_corner_radius(points) {
+                Some(radius) => param_corner_radius = Some(radius),
+                None => param_corner_radius_as_path = true,
+            }
+        }
         let primitive_as_path = matches!(class, "rectangle" | "oval" | "star" | "polygon")
             && primitive_has_points
             && (bool_at(layer, "edited")
-                || sketch_bool(path_field_for_kind("isClosed")) == Some(false));
+                || sketch_bool(path_field_for_kind("isClosed")) == Some(false)
+                || param_corner_radius_as_path);
         let kind = if is_section {
             "section"
         } else if modern_frame {
@@ -1359,6 +1386,9 @@ impl<'a> Importer<'a> {
         // Import-side degradation ledger (mirror of the exporter's userInfo
         // lossy list, surfaced through bindings like figUntranslated).
         let mut import_lossy: Vec<String> = Vec::new();
+        if param_corner_radius_as_path {
+            import_lossy.push("parametric-corner-radius-not-scalar;explicit-path".into());
+        }
         if !matches!(
             class,
             "artboard"
@@ -1955,6 +1985,9 @@ impl<'a> Importer<'a> {
                     .or_else(|| layer.get("innerRadius"))
                     .and_then(Value::as_f64)
                     .unwrap_or(0.5);
+                if let Some(radius) = param_corner_radius {
+                    node.corner_radius = radius;
+                }
             }
             "shapePath" | "shape" | "customShape" | "triangle" | "rectangle" | "oval" | "star"
             | "polygon" => {
