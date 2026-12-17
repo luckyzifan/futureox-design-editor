@@ -4,6 +4,7 @@ import { pickingGeometryEpoch } from './kernel/picking'
 import { documentPatch, equalValue, MAX_TRANSITION_IDS } from './document-patch'
 import { immutableDocument } from './immutable-document'
 import { relatedPoseNodeIds } from './kernel/interaction-document-source'
+import { paperPageProjection } from './paper-page-projection'
 
 type SnapshotKey = {
   document: DesignDocument
@@ -22,7 +23,12 @@ export type CanvasSceneBorrow = {
 }
 
 function key(document: DesignDocument, pageId: string): SnapshotKey {
-  return { document, nodes: document.nodes, pages: document.pages, fonts: document.fonts,
+  // Paper background is screen-only and does not affect scene entries or
+  // spatial hits. Key by its authored owner so Sketch's projected document
+  // shares one scene/index with the current authored snapshot instead of
+  // rebuilding or retaining a second full copy.
+  const source = paperPageProjection(document)?.source ?? document
+  return { document: source, nodes: source.nodes, pages: source.pages, fonts: source.fonts,
     pageId, geometryEpoch: pickingGeometryEpoch() }
 }
 
@@ -264,7 +270,7 @@ export class CanvasSceneSnapshots {
     const cached = this.find(next)
     if (cached) return this.current = cached
     const previous = this.current
-    const current = new CanvasSceneSnapshot(next, previous, previous && relatedPoseNodeIds(previous.key.document, document))
+    const current = new CanvasSceneSnapshot(next, previous, previous && relatedPoseNodeIds(previous.key.document, next.document))
     // At commit the screen can still show the previous revision. Transfer its
     // existing index to the display slot before replacing the current owner.
     if (previous && displayed === previous.key.document && matches(previous.key, key(displayed, pageId)))
@@ -298,10 +304,10 @@ export class CanvasSceneSnapshots {
     }
     for (const prior of [this.displayed, this.current]) {
       if (!prior) continue
-      const ids = relatedPoseNodeIds(prior.key.document, document)
+      const ids = relatedPoseNodeIds(prior.key.document, next.document)
       if (ids) return this.displayed = new CanvasSceneSnapshot(next, prior, ids)
     }
-    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && immutableDocument(document)) {
+    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && immutableDocument(next.document)) {
       for (const prior of [this.displayed, this.current]) {
         if (prior && immutableDocument(prior.key.document))
           return this.displayed = new CanvasSceneSnapshot(next, prior)
@@ -314,7 +320,7 @@ export class CanvasSceneSnapshots {
     const next = key(document, pageId)
     if (this.refine && matches(this.refine.key, next)) return this.refine.overview
     const active = this.find(next)
-    const overview = active ? active.overview : rootOverview(scene(document, pageId))
+    const overview = active ? active.overview : rootOverview(scene(next.document, pageId))
     this.refine = { key: next, overview }
     return overview
   }

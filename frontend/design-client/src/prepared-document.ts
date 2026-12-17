@@ -1,5 +1,6 @@
 import { activateDocumentFonts, prepareDocumentForEditing, prepareDocumentJsonForEditing, warmPreparedComponents } from './kernel/picking'
 import type { DesignDocument } from './model'
+import { paperPageProjection, projectPreparedPageBackground } from './paper-page-projection'
 import { requestDocumentPreparation, type DocumentPreparationIdentity } from './document-preparation-worker-client'
 import { documentPreparationRuntime, sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
 import {freezeOwnedDocument,freezeTrustedJsonDocumentInTasks,immutableDocument} from './immutable-document'
@@ -177,9 +178,19 @@ export function preparedDocumentEncoding(value: unknown) {
  * not gain a serialization cache by structural equality or document ID. */
 export function currentPreparedDocumentJson(document: DesignDocument): string | undefined {
   const encoding = currentEncodings.get(document)
-  if (!encoding) return
-  if (encoding.current()) return encoding.json
-  currentEncodings.delete(document)
+  if (encoding) {
+    if (encoding.current()) return encoding.json
+    currentEncodings.delete(document)
+  }
+  const projection = paperPageProjection(document)
+  if (!projection) return
+  const source = currentEncodings.get(projection.source)
+  if (!source) return
+  if (!source.current()) {
+    currentEncodings.delete(projection.source)
+    return
+  }
+  return projectPreparedPageBackground(source.json, projection.page, projection.background)
 }
 
 /** Release retained wire bytes as soon as the editor changes or disposes, even

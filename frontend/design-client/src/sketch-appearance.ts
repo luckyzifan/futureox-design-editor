@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import type { DesignDocument } from './model'
 import { useInterfacePreferences } from './interface-preference'
+import { registerPaperPageProjection } from './paper-page-projection'
 import { sketchPageColor } from './sketch-page-color'
 
 const media = () => typeof window === 'undefined' ? undefined : window.matchMedia?.('(prefers-color-scheme: dark)')
@@ -46,6 +47,7 @@ export function paperDocument(doc: DesignDocument, pageId: string, color?: strin
   const projected = { ...doc, pages }
   backgrounds.set(doc, { pageId, color, view: projected })
   source.set(projected, doc)
+  registerPaperPageProjection(projected, doc, page, color)
   return projected
 }
 export function authoredPageDocument(doc: DesignDocument) {

@@ -1,5 +1,6 @@
 // Actual CPU geometry/index + Editor/WASM. No renderer/device substitutes here.
 import { afterEach, expect, test, vi } from 'vitest'
+import { paperDocument } from './sketch-appearance'
 import { CanvasSceneSnapshots } from './canvas-scene-snapshots'
 import { interactionPatchedDocument } from './kernel/interaction-document-source'
 import { producePoseDocument } from './pose-document'
@@ -89,6 +90,31 @@ test('dense incremental spatial buckets match a full rebuild and preserve the ol
     expect(updated.query(area)).toEqual(rebuilt.query(area))
   }
   expect(previous.query({ x: 1, y: 0, width: 1, height: 1 })).toEqual(entries)
+})
+
+test('Sketch paper projections reuse the authored scene and index across repeated document switches', () => {
+  const first = fixture().doc, second = fixture().doc
+  const e = makeEditor(first), store = new CanvasSceneSnapshots()
+  const papers = [first, second]
+  for (let step = 0; step < 6; step++) {
+    const document = papers[step % 2]
+    expect(e.load(document)).toBe(true)
+    const page = e.state.page
+    // paperDocument returns a shallow projected identity when the screen paper
+    // color differs from the authored page background.
+    const paper = paperDocument(e.state.doc, page, step % 2 ? '#121212' : '#ffffff')
+    expect(paper).not.toBe(e.state.doc)
+    store.begin(e, e.sessionGeneration, page, true)
+    const scenes = work.scenes, indexes = work.indexes
+    const current = store.currentScene(e.state.doc, page)
+    expect(work.scenes - scenes).toBe(1)
+    expect(store.refineOverview(paper, page)).toBe(current.overview)
+    expect(work.scenes - scenes).toBe(1)
+    expect(store.displayedScene(paper, page)).toBe(current)
+    expect(store.displayedScene(paper, page)?.index).toBe(current.index)
+    expect(work.scenes - scenes).toBe(1)
+    expect(work.indexes - indexes).toBe(1)
+  }
 })
 
 test('same current/displayed/refine snapshot shares one scene and one lazy index', () => {
