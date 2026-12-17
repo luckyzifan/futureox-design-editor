@@ -25,6 +25,7 @@ import { scene, unionBounds } from './geometry'
 import { fitBounds } from './canvas-camera'
 import { commitExportEdits } from './export-ownership'
 import { useFigExportReview } from './FigExportReview'
+import { useSketchExportReview } from './SketchExportReview'
 import { figPresetOmissionMessage } from './file-menu-messages'
 import { sketchExportBakeableRefusal, sketchExportFailureText, sketchExportNoticeText } from './sketch-export-failure-text'
 import { kernelBudgetFailureText } from './canvas-status-label'
@@ -291,6 +292,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const [assets, setAssets] = useState<Asset[]>([])
   const [busy, setBusy] = useState(false)
   const figReview = useFigExportReview(locale)
+  const sketchReview = useSketchExportReview(locale)
   const [status, setStatus] = useState('')
   const [showPresetManager, setShowPresetManager] = useState(false)
   const exportPresets = useExportPresets()
@@ -596,6 +598,13 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           const bytes=exported.bytes
           exportNotices=exported.notices
           if(controller.signal.aborted||request.current!==controller)return
+          const approved=await sketchReview.approve(exportNotices,controller.signal)
+          if(controller.signal.aborted||request.current!==controller)return
+          if(!approved){
+            setStatus(tx('已取消导出','Export cancelled'))
+            trace.result(ActionOutcome.cancelled)
+            return
+          }
           name=filename(label)+'.sketch'
           const saved = await saveSingleExport(name, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }), {
             title: tx('导出选区为 Sketch', 'Export selection as Sketch'),
@@ -1092,6 +1101,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   return (
     <div className="feature-backdrop" onPointerDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
       {figReview.dialog}
+      {sketchReview.dialog}
       {refusalChoice && <ExportRefusalChoiceDialog prompt={refusalChoice} busy={refusalChoiceBusy}
         onCancel={() => setRefusalChoice(null)} onConfirm={() => void runRefusalChoiceExport(refusalChoice)} />}
       <section

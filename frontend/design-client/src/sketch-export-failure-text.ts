@@ -74,6 +74,11 @@ const NOTICES: readonly { match: RegExp; zh: () => string; en: () => string }[] 
     zh: () => '菱形渐变已近似为径向渐变：Sketch 只支持线性、径向和角度渐变。',
     en: () => 'A diamond gradient was approximated as a radial gradient: Sketch supports only linear, radial and angular gradients.',
   },
+  {
+    match: /network-topology-flattened-to-ring/,
+    zh: () => '带分支的矢量网络在 Sketch 兼容副本中已展平为单环，可能新增错误的轮廓、填充或改变外观；请保留原始 .fd / 源文档。',
+    en: () => 'A branched vector network was flattened to a single ring in the Sketch compatibility copy; it may add wrong outlines or fills or change the appearance. Keep the original .fd/source document.',
+  },
 ]
 
 /** Keep unknown encoder tokens out of user-visible notifications. */

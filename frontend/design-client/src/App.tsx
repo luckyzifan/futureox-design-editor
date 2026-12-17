@@ -154,6 +154,7 @@ import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand 
 import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
 import { useFigExportReview } from './FigExportReview'
+import { useSketchExportReview } from './SketchExportReview'
 import { figPresetOmissionMessage, fileMenuText } from './file-menu-messages'
 import { sketchExportBakeableRefusal, sketchExportFailureText, sketchExportNoticeText } from './sketch-export-failure-text'
 import { figExportDiscardableRefusal, figExportFailureNotice, figExportFailureText } from './fig-export-failure-text'
@@ -620,6 +621,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [exportRefusalChoice, setExportRefusalChoice] = useState<ExportRefusalChoicePrompt | null>(null)
   const [exportRefusalChoiceBusy, setExportRefusalChoiceBusy] = useState(false)
   const figReview = useFigExportReview(locale)
+  const sketchReview = useSketchExportReview(locale)
   const [sketchImageAppearanceBusy, setSketchImageAppearanceBusy] = useState(false)
   const exportAsset = useSyncExternalStore(exports.subscribe, exports.getSnapshot)
   useEffect(() => {
@@ -698,6 +700,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       editor.notify('正在生成 Sketch 兼容文件…', { key: 'sketchExportGenerating' })
       const { bytes, notices } = await exportSketchReportInWorker(sketchDocument, request.signal)
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+      const approved = await sketchReview.approve(notices, request.signal)
+      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+      if (!approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
       download(`${request.document.name}.sketch`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
       trace.result(ActionOutcome.observed)
       desktopPet.event('export')
@@ -4135,6 +4140,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'sketch' && <SketchSmartLayoutDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchDetachDialog editor={editor} />}
       {figReview.dialog}
+      {sketchReview.dialog}
       {sketchImageAppearance && <SketchImageAppearanceDialog prompt={sketchImageAppearance}
         busy={sketchImageAppearanceBusy} onCancel={() => setSketchImageAppearance(null)}
         onConfirm={() => void generateSketchImageAppearanceExport(sketchImageAppearance)} />}
