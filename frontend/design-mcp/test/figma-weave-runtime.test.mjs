@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { crc32 as zlibCrc32, deflateSync } from 'node:zlib'
+import * as zlib from 'node:zlib'
 import { setTimeout as delay } from 'node:timers/promises'
 import { FigmaFacade, LocalWeaveRuntime, fileKeyForDocument } from '../src/figma-facade.mjs'
 import { decodeRgbaPng, resizeRgba } from '../src/figma-png-codec.mjs'
 import { decodeRgbaPng as decodeWeavePng, encodeRgbaPng } from '../src/figma-weave.mjs'
 import { startLoopbackFigmaMcp } from '../src/figma-http.mjs'
 
+const { crc32: zlibCrc32, deflateSync } = zlib
 const DOC_ID = 'doc-weave-local'
 const FILE_KEY = fileKeyForDocument(DOC_ID)
 
@@ -192,7 +193,7 @@ test('encoded PNG chunks match the reference CRC32 and remain byte-identical', (
     return (c ^ 0xffffffff) >>> 0
   }
   assert.equal(referenceCrc32(Buffer.from('123456789')), 0xcbf43926)
-  assert.equal(zlibCrc32(Buffer.from('123456789')), 0xcbf43926)
+  if (zlibCrc32) assert.equal(zlibCrc32(Buffer.from('123456789')), 0xcbf43926)
   const chunks = []
   let offset = 8
   while (offset < encoded.length) {
@@ -202,7 +203,7 @@ test('encoded PNG chunks match the reference CRC32 and remain byte-identical', (
     const stored = encoded.readUInt32BE(offset + 8 + length)
     const expected = referenceCrc32(Buffer.concat([tag, data]))
     assert.equal(stored, expected, tag.toString('ascii'))
-    assert.equal(zlibCrc32(data, zlibCrc32(tag)) >>> 0, expected, `${tag.toString('ascii')} chained crc32`)
+    if (zlibCrc32) assert.equal(zlibCrc32(data, zlibCrc32(tag)), expected, `${tag.toString('ascii')} chained crc32`)
     chunks.push({ type: tag.toString('ascii'), length })
     offset += 12 + length
   }
@@ -217,6 +218,42 @@ test('encoded PNG chunks match the reference CRC32 and remain byte-identical', (
   assert.equal(decoded.width, 2)
   assert.equal(decoded.height, 2)
   assert.deepEqual(decoded.rgba, rgba)
+})
+
+test('PNG roundtrip respects the width cap and checks real chunks with a seeded reference', () => {
+  const width = 4096
+  const rgba = Buffer.alloc(width * 4)
+  let random = 0xabcd1234
+  for (let i = 0; i < rgba.length; i += 1) {
+    random ^= random << 13
+    random ^= random >>> 17
+    random ^= random << 5
+    rgba[i] = random & 0xff
+  }
+  const png = encodeRgbaPng(width, 1, rgba)
+  const reference = (bytes, previous = 0) => {
+    let crc = previous ^ 0xffffffff
+    for (const byte of bytes) {
+      crc ^= byte
+      for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1))
+    }
+    return (crc ^ 0xffffffff) >>> 0
+  }
+  for (let offset = 8; offset < png.length;) {
+    const length = png.readUInt32BE(offset)
+    const tag = png.subarray(offset + 4, offset + 8)
+    const data = png.subarray(offset + 8, offset + 8 + length)
+    const middle = length >>> 1
+    const expected = reference(data.subarray(middle), reference(data.subarray(0, middle), reference(tag)))
+    assert.equal(png.readUInt32BE(offset + 8 + length), expected)
+    offset += length + 12
+  }
+  assert.deepEqual(decodeRgbaPng(png), { width, height: 1, rgba })
+  assert.throws(() => encodeRgbaPng(width + 1, 1, rgba), /dimensions/)
+  assert.throws(() => encodeRgbaPng(0, 1, Buffer.alloc(0)), /dimensions/)
+  assert.throws(() => encodeRgbaPng(width, 1, rgba.subarray(1)), /RGBA byte length/)
+  const idatHeaderEnd = 8 + 12 + 13 + 8 // signature + IHDR + IDAT header, no IDAT payload
+  assert.throws(() => decodeRgbaPng(png.subarray(0, idatHeaderEnd)), /Truncated PNG chunk/)
 })
 
 test('LocalWeaveRuntime executes all 10 weave_* tools end-to-end with zero cloud credits', async t => {
