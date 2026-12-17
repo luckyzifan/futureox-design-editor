@@ -656,7 +656,16 @@ export class FigmaFacade {
         if (asset?.source === 'embedded') embedded.push({ assetId: fill.assetId, nodeId: node.id, spoken })
       }
     }
-    if (!embedded.length || embedded.length > FIGMA_ASSET_LIMIT || !this.methodNames.has('raster.sourceAssets'))
+    if (embedded.length > FIGMA_ASSET_LIMIT) return {
+      ok: true, urls, downloadUrls, assets,
+      embeddedImageOmission: {
+        reason: 'distinct_embedded_image_limit',
+        omittedCount: embedded.length,
+        limit: FIGMA_ASSET_LIMIT,
+        recovery: { outlineTool: 'get_metadata', detailTool: 'get_design_context', scope: 'smaller_node' },
+      },
+    }
+    if (!embedded.length || !this.methodNames.has('raster.sourceAssets'))
       return { ok: true, urls, downloadUrls, assets }
     const nodeIds = []
     for (const item of embedded) {
@@ -737,12 +746,14 @@ export class FigmaFacade {
     let assetUrls = {}
     let downloadUrls
     let assetRecords = []
+    let embeddedImageOmission
     if (!sparse) {
       const images = await this.designContextAssets(contextResult.result, context, identity, resolved.pages)
       if (!images.ok) return images
       assetUrls = images.urls
       downloadUrls = images.downloadUrls
       assetRecords = images.assets
+      embeddedImageOmission = images.embeddedImageOmission
     }
     const result = buildLocalDesignContext({
       context: contextResult.result, variables, styles,
@@ -771,6 +782,17 @@ export class FigmaFacade {
         if (!result.sparse) result.modelText = result.code
         result.codeConnect = mappings
       }
+    }
+    if (embeddedImageOmission) {
+      result.embeddedImageOmission = embeddedImageOmission
+      const { omittedCount, limit } = embeddedImageOmission
+      const notice = `/* Embedded images omitted: ${omittedCount} distinct sources exceed the per-call limit of ${limit}. Use get_metadata to find child node IDs, then call get_design_context for smaller scopes with at most ${limit} distinct embedded images each. */`
+      const withNotice = `${notice}\n${result.modelText}`
+      // MCP drops over-budget model text; keep the omission visible even when
+      // Code Connect snippets push the generated text above that threshold.
+      result.modelText = Buffer.byteLength(withNotice) <= 65536
+        ? withNotice
+        : `${notice}\nGenerated model text exceeds the response text budget. Narrow nodeId for code.`
     }
     if (args.excludeScreenshot !== true && this.methodNames.has('preview.capture')) {
       const shot = await this.capturePng(resolved, context, identity, { inline: true })

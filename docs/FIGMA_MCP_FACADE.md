@@ -10,6 +10,17 @@ Screenshots are `preview.capture`: a CPU raster of design content, not an applic
 
 `get_design_context` returns local React and Tailwind for the required node. The JSX is derived from `context.get`; it is not produced by a Figma cloud code generator, and this facade is not a drop-in Figma MCP server. `clientFrameworks`, `clientLanguages`, and `skillNames` are comma-separated strings. `clientFrameworks` filters stored Code Connect labels (`react` selects the `React` label); omitting it, or passing `unknown`, uses the stored Dev Mode mappings. `excludeScreenshot` omits the screenshot. `forceCode` returns React and Tailwind when the node is larger than one context page. Image fills become URL constants when the fill has an http(s) URI or the embedded bytes can be published on this loopback connection. Embedded URLs use the same bearer as MCP. Fields without a Tailwind equivalent are listed in `unmapped`. Node ids accept `1:2`, `I1:2`, `I1:2;3:4`, and `T1:2;3:4;5:6`, plus ids this server already returns (`1:2;3:4`, `T1:2:3`).
 
+
+For full-code `get_design_context` scopes with more than 20 distinct embedded
+image sources, the local facade preserves its existing source export cap and
+omits those embedded source references. The primary text states the omission;
+`embeddedImageOmission` reports the distinct source count, limit, reason and
+recovery tools. Use `get_metadata` to find child IDs, then request smaller
+`get_design_context` scopes (at most 20 distinct embedded images in each).
+For example, request individual image-bearing layers where necessary. This
+does not paginate the original result, does not change screenshot output,
+and does not override local authorization, source-byte or other export limits.
+
 ## Connect
 
 1. Open the design in the desktop app and enable local automation (read-only, or read and edit for `use_figma` and `open_document`).
