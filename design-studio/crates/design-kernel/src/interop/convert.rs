@@ -1879,6 +1879,38 @@ impl<'a> Importer<'a> {
                 align,
                 ..crate::layout::Layout::default()
             }));
+            // Our own archives keep the overflow intent Sketch cannot express:
+            // a native center/end clamps to the leading edge once the stack
+            // content overflows its frame. Restore only the two unsafe
+            // variants, and only while the archived code still agrees, so an
+            // edit made in Sketch keeps winning (#3776).
+            if let Some(saved) =
+                layer.pointer("/userInfo/com.futureox.design-kernel/stackAlignment")
+                && let Some(layout) = node.layout.as_mut()
+            {
+                let restore = |code: i64, value: Option<&Value>| {
+                    match value.and_then(|value| {
+                        serde_json::from_value::<crate::layout::Align>(value.clone()).ok()
+                    }) {
+                        Some(crate::layout::Align::UnsafeCenter) if code == 1 => {
+                            Some(crate::layout::Align::UnsafeCenter)
+                        }
+                        Some(crate::layout::Align::UnsafeEnd) if code == 2 => {
+                            Some(crate::layout::Align::UnsafeEnd)
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(next) = restore(
+                    f64_at(group_layout, "justifyContent") as i64,
+                    saved.get("justify"),
+                ) {
+                    layout.justify = next;
+                }
+                if let Some(next) = restore(align_code as i64, saved.get("align")) {
+                    layout.align = next;
+                }
+            }
         } else if let Some(group_layout) = layer.get("groupLayout")
             && matches!(
                 group_layout.get("_class").and_then(Value::as_str),
