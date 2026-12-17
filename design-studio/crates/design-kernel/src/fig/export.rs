@@ -2985,7 +2985,13 @@ impl<'a> FigExporter<'a> {
         }
         if fig_type == "BOOLEAN_OPERATION" {
             let op = match n.boolean_operation.unwrap_or(BooleanOp::Union) {
-                BooleanOp::Union | BooleanOp::CompoundNonzero => "UNION",
+                BooleanOp::Union => "UNION",
+                BooleanOp::CompoundNonzero => {
+                    // FIG retains the operands but cannot carry nonzero
+                    // compound winding as an editable Boolean operation.
+                    self.note_fidelity("compound-nonzero-exported-as-union-in-fig");
+                    "UNION"
+                }
                 BooleanOp::Subtract => "SUBTRACT",
                 BooleanOp::Intersect => "INTERSECT",
                 BooleanOp::Exclude | BooleanOp::CompoundEvenodd => "XOR",
