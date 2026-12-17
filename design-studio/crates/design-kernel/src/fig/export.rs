@@ -2880,6 +2880,15 @@ impl<'a> FigExporter<'a> {
         }
         if matches!(fig_type, "FRAME" | "SYMBOL" | "INSTANCE" | "SECTION") {
             m.insert("frameMaskDisabled".into(), json!(!n.clip));
+        } else if fig_type == "GROUP"
+            && n.clip
+            && n.children.iter().any(|id| {
+                self.doc.nodes.get(id).is_some_and(|child| child.instance_origin.is_none())
+            })
+        {
+            // The emitted GROUP has no frame clipping carrier. Keep its
+            // geometry and expose the loss only in the bounded export report.
+            self.note_fidelity("group-clip-not-expressible-in-fig");
         }
         if n.component_set {
             m.insert("isStateGroup".into(), json!(true));
