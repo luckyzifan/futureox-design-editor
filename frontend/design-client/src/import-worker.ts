@@ -78,36 +78,17 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
     }
     if (event.data.format === 'sketch-export-report') {
       await initializeKernelModule()
-      const kernel = await import('./generated/design-kernel/design_kernel') as {
-        export_sketch_report_json?: (json: string) => [Uint8Array, string[]]
-        export_sketch_json?: (json: string) => Uint8Array
-      }
-      const source = JSON.stringify(event.data.document)
-      // A build without the reporting entry still exports; it just cannot name
-      // the per-layer loss the encoder applied.
-      if (typeof kernel.export_sketch_report_json === 'function') {
-        const [archive, notices] = kernel.export_sketch_report_json(source)
-        const bytes = new Uint8Array(archive).buffer
-        self.postMessage({ bytes, notices }, { transfer: [bytes] })
-        return
-      }
-      if (typeof kernel.export_sketch_json !== 'function') {
-        throw new Error('当前内核不支持 Sketch 导出')
-      }
-      const bytes = new Uint8Array(kernel.export_sketch_json(source)).buffer
-      self.postMessage({ bytes, notices: [] }, { transfer: [bytes] })
+      const { export_sketch_report_json } = await import('./generated/design-kernel/design_kernel')
+      const [archive, notices] = export_sketch_report_json(JSON.stringify(event.data.document))
+      const bytes = archive.buffer
+      self.postMessage({ bytes, notices }, { transfer: [bytes] })
       return
     }
     if (event.data.format === 'sketch-export-baked') {
       await initializeKernelModule()
-      const kernel = await import('./generated/design-kernel/design_kernel') as {
-        export_sketch_baked_json?: (json: string) => [Uint8Array, number]
-      }
-      if (typeof kernel.export_sketch_baked_json !== 'function') {
-        throw new Error('当前内核不支持「烘焙为矢量并继续导出」')
-      }
-      const [archive, baked] = kernel.export_sketch_baked_json(JSON.stringify(event.data.document))
-      const bytes = new Uint8Array(archive).buffer
+      const { export_sketch_baked_json } = await import('./generated/design-kernel/design_kernel')
+      const [archive, baked] = export_sketch_baked_json(JSON.stringify(event.data.document))
+      const bytes = archive.buffer
       self.postMessage({ bytes, baked }, { transfer: [bytes] })
       return
     }
@@ -149,13 +130,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
     }
     if (event.data.format === 'fig-export-relaxed') {
       await initializeKernelModule()
-      const kernel = await import('./generated/design-kernel/design_kernel') as {
-        export_fig_relaxed_report_json?: (json: string, pageId?: string, font?: Uint8Array) =>
-          [Uint8Array, string[], string[], string[]]
-      }
-      if (typeof kernel.export_fig_relaxed_report_json !== 'function') {
-        throw new Error('当前内核不支持「丢弃后继续导出」')
-      }
+      const { export_fig_relaxed_report_json } = await import('./generated/design-kernel/design_kernel')
       const doc = event.data.document
       const source = JSON.stringify(doc)
       const limit = 32 * 1024 * 1024
@@ -167,7 +142,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
           : new Uint8Array()
       }
       const [archive, omittedPresetFormats, fidelityNotes, discardedFeatures] =
-        kernel.export_fig_relaxed_report_json(source, event.data.pageId, font)
+        export_fig_relaxed_report_json(source, event.data.pageId, font)
       const bytes = archive.buffer
       self.postMessage({ bytes, omittedPresetFormats, fidelityNotes, discardedFeatures }, { transfer: [bytes] })
       return

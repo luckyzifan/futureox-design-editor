@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 fn document(nodes: Value, extra: Value) -> Document {
     let mut doc = json!({
-        "schemaVersion": 16,
+        "schemaVersion": 18,
         "id": "wave-1218",
         "name": "Wave 1218",
         "pages": [{"id":"page","name":"Page","background":"#ffffff","children":["a"]}],

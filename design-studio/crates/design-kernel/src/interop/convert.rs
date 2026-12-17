@@ -1909,6 +1909,14 @@ impl<'a> Importer<'a> {
                 }
                 if let Some(next) = restore(align_code as i64, saved.get("align")) {
                     layout.align = next;
+                    // A subsequent native edit to either field takes
+                    // precedence over an archived shared alignment.
+                    if layout.wrap
+                        && saved.get("linkedLines").and_then(Value::as_bool) == Some(true)
+                        && group_layout.get("alignContent").and_then(Value::as_f64) == Some(align_code)
+                    {
+                        layout.sketch_wrap_alignment = None;
+                    }
                 }
             }
         } else if let Some(group_layout) = layer.get("groupLayout")

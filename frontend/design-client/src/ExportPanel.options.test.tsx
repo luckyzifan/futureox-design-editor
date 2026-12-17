@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { expect, test, vi } from 'vitest'
 import { gunzipSync } from 'fflate'
 import { Editor } from './engine'
-import { blank, defaultSizing, defaultTextStyle, node } from './model'
+import { blank, defaultSizing, defaultTextStyle, effect, node } from './model'
 import { ExportPanel } from './ExportPanel'
 import { canvasActions, CanvasAction, ActionOutcome } from './canvas-action-diagnostics'
 
@@ -47,7 +47,7 @@ test('UI SVG controls generate real bounded SVGZ with selected precision and sca
 })
 
 
-test.each([false, true])('FIG exports only the active page, reporting omissions and reviewing fixed no-wrap text (%s)', async review => {
+test.each([false, true, 'lossy'] as const)('FIG exports only the active page, reporting omissions and reviewing fixed no-wrap text (%s)', async review => {
   const dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'https://design.invalid' })
   for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent']) {
     vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
@@ -60,6 +60,10 @@ test.each([false, true])('FIG exports only the active page, reporting omissions 
   vi.spyOn(worker, 'exportFigInWorker').mockImplementation(async (doc, _signal, page) => {
     const [bytes, omittedPresetFormats, fidelityNotes] = kernel.export_fig_report_json(JSON.stringify(doc), page)
     return { bytes, omittedPresetFormats, fidelityNotes }
+  })
+  vi.spyOn(worker, 'exportFigRelaxedInWorker').mockImplementation(async (doc, _signal, page) => {
+    const [bytes, omittedPresetFormats, fidelityNotes, discardedFeatures] = kernel.export_fig_relaxed_report_json(JSON.stringify(doc), page)
+    return { bytes, omittedPresetFormats, fidelityNotes, discardedFeatures }
   })
   const download = vi.spyOn(persistence, 'download').mockImplementation(() => {})
   const doc = blank('Two pages')
@@ -84,6 +88,7 @@ test.each([false, true])('FIG exports only the active page, reporting omissions 
     doc.nodes[text.id] = text
     doc.pages[1].children.push(text.id)
   }
+  if (review === 'lossy') rectangle.effects = [effect('motion-blur'), effect('zoom-blur')]
   const editor = new Editor(doc)
   editor.switchPage('second')
   const root = createRoot(document.getElementById('root')!)
@@ -96,6 +101,16 @@ test.each([false, true])('FIG exports only the active page, reporting omissions 
     })
     expect(document.querySelector<HTMLButtonElement>('button[aria-label="导出图像格式"] .app-select-label')?.textContent).toBe('Figma（原生 .fig）')
     await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent === '导出为原生 .fig…')!.click())
+    const chooseCopy = async () => {
+      const refusal = document.querySelector('[role="dialog"][aria-label="原生 .fig 导出已被拒绝"]')
+      expect(refusal).not.toBeNull()
+      await act(async () => refusal!.querySelector<HTMLButtonElement>('.dialog-btn.primary')!.click())
+      const report = document.querySelector('[role="dialog"][aria-label="检查 FIG 导出差异"]')
+      expect(report?.textContent).toContain('动态模糊')
+      expect(report?.textContent).toContain('缩放模糊')
+      expect(download).not.toHaveBeenCalled()
+    }
+    if (review === 'lossy') await chooseCopy()
     if (review) {
       const dialog = () => document.querySelector('[role="dialog"][aria-label="检查 FIG 导出差异"]')
       expect(dialog()?.textContent).toContain('不换行文字')
@@ -104,6 +119,7 @@ test.each([false, true])('FIG exports only the active page, reporting omissions 
       expect(download).not.toHaveBeenCalled()
       expect(dialog()).toBeNull()
       await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent === '导出为原生 .fig…')!.click())
+      if (review === 'lossy') await chooseCopy()
       await act(async () => dialog()!.querySelector<HTMLButtonElement>('.dialog-btn.primary')!.click())
     }
     await act(async () => { await vi.waitFor(() => expect(download).toHaveBeenCalledOnce()) })
@@ -117,6 +133,10 @@ test.each([false, true])('FIG exports only the active page, reporting omissions 
     expect(document.querySelector('[role="status"]')?.textContent).toContain('省略了 WEBP 导出预设')
     expect(document.querySelector('[role="status"]')?.textContent).not.toContain('HEIC')
     expect(editor.state.doc.nodes[rectangle.id].exportSettings).toHaveLength(2)
+    if (review === 'lossy') {
+      expect(editor.state.doc.nodes[rectangle.id].effects.map(e => e.kind)).toEqual(['motion-blur', 'zoom-blur'])
+      expect(exported?.effects).toEqual([])
+    }
   } finally {
     await act(async () => root.unmount())
     editor.dispose()

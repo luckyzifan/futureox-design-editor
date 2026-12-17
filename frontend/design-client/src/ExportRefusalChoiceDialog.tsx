@@ -33,11 +33,11 @@ export function ExportRefusalChoiceDialog({ prompt, busy, onCancel, onConfirm }:
     : (en ? 'Sketch export was refused' : 'Sketch 导出已被拒绝')
   const note = prompt.kind === 'fig'
     ? (en
-      ? '“Discard and continue exporting” writes a compatibility .fig copy without the features named above. Every other unsupported feature still refuses the export, and the editable source document is unchanged.'
-      : '选择「丢弃后继续导出」会写出一份兼容 .fig 副本，去掉上面提到的内容。其他不支持的内容仍会拒绝导出，可编辑源文档保持不变。')
+      ? 'Review all changes before saving the compatibility copy. Your editable document stays unchanged.'
+      : '保存兼容副本前，请核对下一步列出的所有差异。可编辑源文档保持不变。')
     : (en
-      ? '“Bake to vectors and continue exporting” converts the geometry named above into editable Sketch vectors. Other unsupported content still refuses the export, and the editable source document is unchanged.'
-      : '选择「烘焙为矢量并继续导出」会把上面提到的几何转换为可编辑的 Sketch 矢量。其他不支持的内容仍会拒绝导出，可编辑源文档保持不变。')
+      ? 'The copy can convert arcs and transformed layers to paths, fit separate strokes to fill outlines and hide outline mask styles. Appearance may change. Your source document stays unchanged.'
+      : '兼容副本可能把圆弧和变换后的图层转换为矢量，让独立描边改用填充轮廓，并隐藏轮廓蒙版自身的样式。外观可能改变，源文档保持不变。')
   return createPortal(<div className="frame-preset-backdrop" onPointerDown={event => {
     event.stopPropagation()
     if (event.target === event.currentTarget && !busy) onCancel()

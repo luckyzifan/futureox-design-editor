@@ -33,9 +33,9 @@ vi.mock('./import-file-worker', async (importOriginal) => {
       exportState.figCalls += 1
       return { bytes: exportState.figBytes, omittedPresetFormats: [] }
     }),
-    exportSketchInWorker: vi.fn(async () => {
+    exportSketchReportInWorker: vi.fn(async () => {
       exportState.sketchCalls += 1
-      return exportState.sketchBytes
+      return { bytes: exportState.sketchBytes, notices: [] }
     }),
   }
 })

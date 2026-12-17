@@ -3974,10 +3974,14 @@ pub(super) fn export_prepared_layer(
                 "allGuttersGap": l.gap, "crossAxisGutterGap": l.line_gap, "wrappingEnabled": l.wrap
             });
             if l.wrap || l.sketch_wrap_alignment.is_some() {
-                let alignment = l
-                    .align_content
-                    .or(l.sketch_wrap_alignment)
-                    .unwrap_or(crate::layout::Align::Start);
+                // FIG wrapped stacks without a separate line alignment use
+                // the signed cross-axis setting for the whole block too.
+                use crate::layout::Align;
+                let inherited = match l.align {
+                    Align::UnsafeCenter | Align::UnsafeEnd => l.align,
+                    _ => Align::Start,
+                };
+                let alignment = l.align_content.or(l.sketch_wrap_alignment).unwrap_or(inherited);
                 group["alignContent"] = json!(flex_justify(alignment, &mut lossy));
             }
             if l.borders_affect_layout {
@@ -4395,10 +4399,13 @@ pub(super) fn export_prepared_layer(
                 || matches!(l.justify, UnsafeCenter | UnsafeEnd)
                 || matches!(l.align, UnsafeCenter | UnsafeEnd)
             {
-                user_info.insert(
-                    "stackAlignment".into(),
-                    json!({"align":l.align,"justify":l.justify}),
-                );
+                let mut saved = json!({"align":l.align,"justify":l.justify});
+                if l.wrap && l.align_content.is_none() && l.sketch_wrap_alignment.is_none()
+                    && matches!(l.align, UnsafeCenter | UnsafeEnd)
+                {
+                    saved["linkedLines"] = json!(true);
+                }
+                user_info.insert("stackAlignment".into(), saved);
             }
         }
         let portable_zoom = n.effects.iter().any(|effect| effect.zoom_blur.is_some())
@@ -5638,60 +5645,34 @@ pub fn export_fig(doc: &Document) -> Result<Vec<u8>> {
 }
 
 pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
-    encode_sketch(doc, None)
+    encode_sketch(doc, None, None)
 }
 
-fn collect_sketch_export_lossy(value: &Value, notes: &mut BTreeSet<String>) {
-    match value {
-        Value::Object(map) => {
-            if let Some(lossy) = map
-                .get("userInfo")
-                .and_then(|info| info.get("com.futureox.design-kernel"))
-                .and_then(|info| info.get("lossy"))
-                .and_then(Value::as_array)
+fn collect_sketch_export_lossy(layer: &Value, notes: &mut BTreeSet<String>) {
+    if let Some(entries) = layer.pointer("/userInfo/com.futureox.design-kernel/lossy").and_then(Value::as_array) {
+        for note in entries.iter().filter_map(Value::as_str) {
+            // Reserve one slot for the diamond conversion even on pages
+            // with many different compatibility notes.
+            if notes.len() < super::sketch_symbols::MAX_IMPORT_WARNINGS - 1
+                || note == "fill-diamond->radial"
             {
-                for note in lossy {
-                    if let Some(note) = note.as_str() {
-                        notes.insert(format!(
-                            "Sketch: {}",
-                            note.chars().take(160).collect::<String>()
-                        ));
-                    }
-                }
-            }
-            for child in map.values() {
-                collect_sketch_export_lossy(child, notes);
+                notes.insert(format!("Sketch: {}", note.chars().take(160).collect::<String>()));
             }
         }
-        Value::Array(items) => {
-            for child in items {
-                collect_sketch_export_lossy(child, notes);
-            }
+    }
+    if let Some(children) = layer.get("layers").and_then(Value::as_array) {
+        for child in children {
+            collect_sketch_export_lossy(child, notes);
         }
-        _ => {}
     }
 }
 
-/// Export the compatibility archive and report the per-layer lossy notes the
-/// encoder recorded in `userInfo`, using the same `Sketch: <note>` form as
-/// re-import warnings. This avoids decoding the whole archive a second time.
+/// Collect notices while the encoder owns the page tree. Reopening the
+/// resulting ZIP here would inflate every asset and parse every page twice.
 pub fn export_sketch_report(doc: &Document) -> Result<(Vec<u8>, Vec<String>)> {
-    let bytes = encode_sketch(doc, None)?;
-    let files = super::archive::read_zip(&bytes)?;
     let mut notes = BTreeSet::new();
-    for (name, data) in &files {
-        if !(name.starts_with("pages/") && name.ends_with(".json")) {
-            continue;
-        }
-        let page: Value =
-            serde_json::from_slice(data).map_err(|error| Error::MalformedJson(error.to_string()))?;
-        collect_sketch_export_lossy(&page, &mut notes);
-    }
-    let notes = notes
-        .into_iter()
-        .take(super::sketch_symbols::MAX_IMPORT_WARNINGS)
-        .collect();
-    Ok((bytes, notes))
+    let bytes = encode_sketch(doc, None, Some(&mut notes))?;
+    Ok((bytes, notes.into_iter().collect()))
 }
 
 /// Encode the editable page into Sketch layer objects. An admitted link keeps
@@ -5699,7 +5680,7 @@ pub fn export_sketch_report(doc: &Document) -> Result<(Vec<u8>, Vec<String>)> {
 /// owning archive transaction supplies the referenced bitmap members.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn export_sketch_source_layers(doc: &Document, links: &SketchImageLinks) -> Result<Vec<Value>> {
-    let bytes = encode_sketch(doc, Some(links.clone()))?;
+    let bytes = encode_sketch(doc, Some(links.clone()), None)?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|error| Error::NotAZip(error.to_string()))?;
     let header: Value = serde_json::from_reader(
@@ -5944,7 +5925,11 @@ fn prototype_variables_payload(doc: &Document) -> Result<Option<Value>> {
     })))
 }
 
-fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Result<Vec<u8>> {
+fn encode_sketch(
+    doc: &Document,
+    source_links: Option<SketchImageLinks>,
+    mut notices: Option<&mut BTreeSet<String>>,
+) -> Result<Vec<u8>> {
     if crate::spatial::has_spatial(doc) {
         return Err(Error::Unsupported(
             "Sketch export cannot preserve editable 3D effects".into(),
@@ -6157,6 +6142,9 @@ fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Resu
             "_ref_class": "MSImmutablePage",
             "_ref": format!("pages/{}", sketch_id(&page.id))
         }));
+        if let Some(notes) = notices.as_deref_mut() {
+            collect_sketch_export_lossy(&page_json, notes);
+        }
         page_entries.push((
             format!("pages/{}.json", sketch_id(&page.id)),
             serde_json::to_vec(&page_json).map_err(|e| Error::Io(e.to_string()))?,

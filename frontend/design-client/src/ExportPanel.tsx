@@ -310,7 +310,6 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   }
   const request = useRef<AbortController | null>(null)
   const sketchAppearancePrompt = useRef<SketchImageAppearancePrompt | null>(null)
-  const refusalChoiceSource = useRef<{ kind: 'fig' | 'sketch'; document: DesignDocument; pageId?: string; label: string } | null>(null)
   const [refusalChoice, setRefusalChoice] = useState<ExportRefusalChoicePrompt | null>(null)
   const [refusalChoiceBusy, setRefusalChoiceBusy] = useState(false)
   const urls = useRef<string[]>([])
@@ -487,6 +486,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     if (request.current) { trace.result(ActionOutcome.blocked, ActionReason.busy); return }
     if (!commitExportEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
     const committed = editor.state
+    const committedSession = editor.sessionGeneration
     const controller = new AbortController()
     request.current = controller
     const committedArtboards = separateArtboardsActive
@@ -521,7 +521,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     setStatus(tx(`正在生成 ${format.toUpperCase()}…`, `Generating ${format.toUpperCase()}…`))
     release()
     setAssets([])
-    refusalChoiceSource.current = null
+    let refusalChoiceSource: Omit<ExportRefusalChoicePrompt, 'reason' | 'session' | 'version'> | undefined
     try {
       if(format==='fig'){
         const [{selectedSketchDocument},{exportFigInWorker},{filename}]=await Promise.all([
@@ -540,7 +540,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           label = page.name
           exportDoc=typeof snapshotExportDocument==='function'?snapshotExportDocument(committed.doc):structuredClone(committed.doc)
         }
-        refusalChoiceSource.current = {
+        refusalChoiceSource = {
           kind: 'fig',
           document: exportDoc,
           ...(kind === 'page' ? { pageId: committed.page } : {}),
@@ -591,7 +591,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           sketchAppearancePrompt.current = onSketchImageAppearanceRefusal
             ? { document, session: editor.sessionGeneration, version: committed.version }
             : null
-          refusalChoiceSource.current = { kind: 'sketch', document, label }
+          refusalChoiceSource = { kind: 'sketch', document, label }
           const exported=await exportSketchReportInWorker(document,controller.signal)
           const bytes=exported.bytes
           exportNotices=exported.notices
@@ -837,15 +837,14 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           onSketchImageAppearanceRefusal(prompt)
           return
         }
-        const source = refusalChoiceSource.current
-        refusalChoiceSource.current = null
+        const source = refusalChoiceSource
         if (source && (source.kind === 'fig'
           ? figExportDiscardableRefusal(error)
           : sketchExportBakeableRefusal(error))) {
           setRefusalChoice({
             ...source,
-            session: editor.sessionGeneration,
-            version: editor.state.version,
+            session: committedSession,
+            version: committed.version,
             reason: (source.kind === 'fig'
               ? figExportFailureText(error, locale)
               : sketchExportFailureText(error, locale)) ?? String(error),
@@ -868,7 +867,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     } finally { trace.finish() }
   }
   async function runRefusalChoiceExport(prompt: ExportRefusalChoicePrompt) {
-    if (refusalChoiceBusy) return
+    if (refusalChoiceBusy || request.current) return
     if (editor.sessionGeneration !== prompt.session || editor.state.version !== prompt.version) {
       setRefusalChoice(null)
       setStatus(tx('文档在导出拒绝后已修改，请检查当前图层并重新导出。',
@@ -878,27 +877,40 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     const controller = new AbortController()
     request.current = controller
     setRefusalChoiceBusy(true)
+    const current = () => {
+      if (controller.signal.aborted || request.current !== controller) return false
+      if (editor.sessionGeneration === prompt.session && editor.state.version === prompt.version) return true
+      setRefusalChoice(null)
+      setStatus(tx('文档已更改，请重新导出。', 'The document changed. Export again.'))
+      return false
+    }
     try {
       const { filename } = await import('./export')
       const workers = await import('./import-file-worker')
       if (prompt.kind === 'fig') {
-        const { bytes, discardedFeatures } = await workers.exportFigRelaxedInWorker(prompt.document, controller.signal, prompt.pageId)
-        if (controller.signal.aborted || request.current !== controller) return
+        const { bytes, discardedFeatures, fidelityNotes, omittedPresetFormats } = await workers.exportFigRelaxedInWorker(prompt.document, controller.signal, prompt.pageId)
+        if (!current()) return
+        setRefusalChoice(null)
+        const approved = await figReview.approve([...discardedFeatures, ...(fidelityNotes ?? [])], controller.signal)
+        if (!current()) return
+        if (!approved) { setStatus(tx('已取消导出', 'Export cancelled')); return }
         const saved = await saveSingleExport(filename(prompt.label) + '.fig',
           new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }),
           { title: tx('导出为原生 .fig', 'Export native .fig') })
+        if (controller.signal.aborted || request.current !== controller) return
         if (saved.status === 'cancelled') { setStatus(tx('已取消导出', 'Export cancelled')); return }
         if (saved.status !== 'ok') throw new Error(saved.message)
         setRevealToken(saved.revealToken ?? null)
-        setRefusalChoice(null)
-        setStatus(tx(`已导出 ${saved.displayName}；共丢弃 ${discardedFeatures.length} 类内容，可编辑源文档保持不变。`,
-          `Exported ${saved.displayName}; ${discardedFeatures.length} feature group(s) were discarded from the copy and the editable source document is unchanged.`))
+        setStatus(omittedPresetFormats.length
+          ? figPresetOmissionMessage(omittedPresetFormats, locale)
+          : tx(`已导出兼容副本 ${saved.displayName}`, `Exported compatibility copy ${saved.displayName}`))
       } else {
         const { bytes, baked } = await workers.exportSketchBakedInWorker(prompt.document, controller.signal)
-        if (controller.signal.aborted || request.current !== controller) return
+        if (!current()) return
         const saved = await saveSingleExport(filename(prompt.label) + '.sketch',
           new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }),
           { title: tx('导出选区为 Sketch', 'Export selection as Sketch') })
+        if (controller.signal.aborted || request.current !== controller) return
         if (saved.status === 'cancelled') { setStatus(tx('已取消导出', 'Export cancelled')); return }
         if (saved.status !== 'ok') throw new Error(saved.message)
         setRevealToken(saved.revealToken ?? null)
@@ -907,6 +919,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           `Exported ${saved.displayName} with ${baked} geometry item(s) baked into editable vectors; the editable source document is unchanged.`))
       }
     } catch (error) {
+      if (!current()) return
       setStatus((prompt.kind === 'fig'
         ? figExportFailureText(error, locale)
         : sketchExportFailureText(error, locale)) ?? (error instanceof Error ? error.message : String(error)))

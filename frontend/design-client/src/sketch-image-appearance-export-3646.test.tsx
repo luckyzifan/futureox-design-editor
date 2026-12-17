@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 import { Editor } from './engine'
 import { download } from './persistence'
-import { exportSketchImageAppearanceInWorker, exportSketchInWorker } from './import-file-worker'
+import { exportSketchImageAppearanceInWorker, exportSketchReportInWorker } from './import-file-worker'
 import { interfacePreference } from './interface-preference'
 import { shortcutPreference } from './shortcut-preference'
 import { isSketchImageAppearanceRefusal } from './SketchImageAppearanceDialog'
@@ -29,7 +29,7 @@ vi.mock('./persistence', async importOriginal => ({
 
 vi.mock('./import-file-worker', async importOriginal => ({
   ...await importOriginal<typeof import('./import-file-worker')>(),
-  exportSketchInWorker: vi.fn(async () => {
+  exportSketchReportInWorker: vi.fn(async () => {
     throw new Error('unsupported lossless conversion: Sketch cannot preserve image transform/adjust; save FD or explicitly bake the image')
   }),
   exportSketchImageAppearanceInWorker: vi.fn(async () => ({
@@ -113,7 +113,7 @@ test('default refusal requires confirmation and reports affected layers without 
   const before = JSON.stringify(editor!.state.doc)
   await exportSketchFromMenu()
   await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain('默认导出已拒绝'))
-  expect(exportSketchInWorker).toHaveBeenCalledTimes(1)
+  expect(exportSketchReportInWorker).toHaveBeenCalledTimes(1)
   expect(exportSketchImageAppearanceInWorker).not.toHaveBeenCalled()
   expect(download).not.toHaveBeenCalled()
 

@@ -488,7 +488,7 @@ fn wrapped_sketch_center_and_end_keep_overflow_on_the_leading_edge() {
 }
 
 #[test]
-fn sketch_center_keeps_overflow_at_the_leading_edge_after_reopen() {
+fn sketch_stack_receipt_restores_overflow_only_while_native_alignment_matches() {
     let fonts = Fonts::new();
     let mut doc: Document = serde_json::from_value(json!({
         "schemaVersion": 29, "id": "d", "name": "Sketch overflow center",
@@ -502,8 +502,9 @@ fn sketch_center_keeps_overflow_at_the_leading_edge_after_reopen() {
         }
     })).unwrap();
     layout::resolve(&mut doc, &fonts).unwrap();
-    // The layout model can still carry the Figma allow-overflow option, but a
-    // Sketch stack export/reopen clamps it to the leading edge.
+    // Keep the signed source geometry while the native alignment still matches.
+    let original = [box_at(&doc, "a"), box_at(&doc, "b")];
+    assert_eq!(original[0][0], -35.);
     let archive = export_sketch(&doc).unwrap();
     let layer = first_sketch_layer(&archive);
     assert_eq!(layer["groupLayout"]["justifyContent"], 1);
@@ -512,11 +513,26 @@ fn sketch_center_keeps_overflow_at_the_leading_edge_after_reopen() {
     let mut reopened = import_sketch_report(&archive).unwrap();
     assert!(!reopened.warnings.iter().any(|warning| warning.contains("stack-align-not-supported")));
     let layout = reopened.document.nodes["stack"].layout.as_ref().unwrap();
-    assert_eq!(layout.justify, layout::Align::Center);
-    assert_eq!(layout.align, layout::Align::Center);
+    assert_eq!(layout.justify, layout::Align::UnsafeCenter);
+    assert_eq!(layout.align, layout::Align::UnsafeCenter);
     layout::resolve(&mut reopened.document, &fonts).unwrap();
-    assert_eq!(box_at(&reopened.document, "a"), [0., 15., 80., 10.]);
-    assert_eq!(box_at(&reopened.document, "b"), [90., 15., 80., 10.]);
+    assert_eq!([box_at(&reopened.document, "a"), box_at(&reopened.document, "b")], original);
+
+    // A native archive without the receipt still clamps at the leading edge.
+    let native = with_first_sketch_layer(&archive, |layer| {
+        layer["userInfo"]["com.futureox.design-kernel"].as_object_mut().unwrap().remove("stackAlignment");
+    });
+    let mut plain = import_sketch_report(&native).unwrap().document;
+    assert_eq!(plain.nodes["stack"].layout.as_ref().unwrap().justify, layout::Align::Center);
+    layout::resolve(&mut plain, &fonts).unwrap();
+    assert_eq!(box_at(&plain, "a"), [0., 15., 80., 10.]);
+    assert_eq!(box_at(&plain, "b"), [90., 15., 80., 10.]);
+
+    let edited = with_first_sketch_layer(&archive, |layer| {
+        layer["groupLayout"]["justifyContent"] = json!(2);
+    });
+    let changed = import_sketch_report(&edited).unwrap().document;
+    assert_eq!(changed.nodes["stack"].layout.as_ref().unwrap().justify, layout::Align::End);
 
     reopened.document.nodes.get_mut("stack").unwrap().width = 200.;
     layout::resolve(&mut reopened.document, &fonts).unwrap();

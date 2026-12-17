@@ -861,15 +861,19 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       request = exports.begin(editor, 'menu:export-refusal-choice')
       if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); return }
       if (prompt.kind === 'fig') {
-        const { bytes, discardedFeatures } = await exportFigRelaxedInWorker(prompt.document, request.signal, prompt.pageId)
+        const { bytes, discardedFeatures, fidelityNotes, omittedPresetFormats } = await exportFigRelaxedInWorker(prompt.document, request.signal, prompt.pageId)
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        // The strict encoder reports its first refusal. Review the entire
+        // compatibility copy before writing, including any additional losses.
+        setExportRefusalChoice(null)
+        const approved = await figReview.approve([...discardedFeatures, ...(fidelityNotes ?? [])], request.signal)
+        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        if (!approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
         download(`${prompt.label || 'design'}.fig`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
         trace.result(ActionOutcome.observed)
         desktopPet.event('export')
-        setExportRefusalChoice(null)
-        editor.notify(locale === 'en'
-          ? `Compatibility .fig copy exported; ${discardedFeatures.length} feature group(s) were discarded from the copy. The editable source document is unchanged.`
-          : `已导出兼容 .fig 副本，共丢弃 ${discardedFeatures.length} 类内容；可编辑源文档保持不变。`)
+        const summary = locale === 'en' ? 'Compatibility .fig copy exported.' : '已导出兼容 .fig 副本。'
+        editor.notify(omittedPresetFormats.length ? figPresetOmissionMessage(omittedPresetFormats, locale) : summary)
       } else {
         const { bytes, baked } = await exportSketchBakedInWorker(prompt.document, request.signal)
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }

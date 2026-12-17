@@ -27,7 +27,7 @@ vi.mock('./import-file-worker', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./import-file-worker')>()
   return {
     ...actual,
-    exportSketchInWorker: vi.fn(async () => {
+    exportSketchReportInWorker: vi.fn(async () => {
       throw new Error("unsupported lossless conversion: Conflicting embedded fonts share Sketch PostScript name 'Poppins-Regular'")
     }),
   }
