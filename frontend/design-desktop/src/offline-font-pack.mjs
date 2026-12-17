@@ -145,6 +145,35 @@ export async function stageOfflineFontPack({ publicFontsDir, outputDir }) {
   return manifest
 }
 
+// The manifest is re-read and re-parsed for every font request unless the
+// directory entry it came from is unchanged. One entry is retained, keyed by the
+// identity the admission lstat already produced, so a replaced manifest is
+// always re-read and memory stays bounded.
+let manifestIndex = undefined
+
+async function loadFontManifestIndex(root, manifestPath, info) {
+  const cached = manifestIndex
+  if (cached && cached.root === root && cached.dev === info.dev && cached.ino === info.ino &&
+      cached.size === info.size && cached.mtimeMs === info.mtimeMs) {
+    return cached.fonts
+  }
+  let manifest
+  try {
+    manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+  } catch {
+    return null
+  }
+  if (!manifest || manifest.schema !== 1 || manifest.format !== 'futureox-offline-font-pack' || !Array.isArray(manifest.entries)) {
+    return null
+  }
+  const fonts = new Map()
+  for (const item of manifest.entries) {
+    if (item && item.kind === 'font' && typeof item.path === 'string' && !fonts.has(item.path)) fonts.set(item.path, item)
+  }
+  manifestIndex = { root, dev: info.dev, ino: info.ino, size: info.size, mtimeMs: info.mtimeMs, fonts }
+  return fonts
+}
+
 /**
  * Resolve and SHA-256-authenticate a `/fonts/<family>/<file>.ttf` request from
  * a host-owned offline font pack directory. Fails closed (`null`) on missing
@@ -162,16 +191,9 @@ export async function resolveAuthenticatedOfflineFont({ offlineFontPackRoot, pat
   if (!manifestStat || !manifestStat.isFile() || manifestStat.isSymbolicLink() || manifestStat.size > 4 * 1024 * 1024) {
     return null
   }
-  let manifest
-  try {
-    manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
-  } catch {
-    return null
-  }
-  if (!manifest || manifest.schema !== 1 || manifest.format !== 'futureox-offline-font-pack' || !Array.isArray(manifest.entries)) {
-    return null
-  }
-  const record = manifest.entries.find(item => item && item.path === normalized && item.kind === 'font')
+  const fonts = await loadFontManifestIndex(root, manifestPath, manifestStat)
+  if (!fonts) return null
+  const record = fonts.get(normalized)
   if (!record || !SHA256_HEX_RE.test(String(record.sha256 ?? '')) || !Number.isSafeInteger(record.bytes) || record.bytes <= 0 || record.bytes > MAX_EXTENSION_FONT_BYTES) {
     return null
   }

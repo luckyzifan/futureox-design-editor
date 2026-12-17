@@ -3,6 +3,14 @@
 import {openSync,closeSync,readSync,fstatSync} from 'node:fs'
 import {parentPort} from 'node:worker_threads'
 const SPAN_BYTES=64*1024*1024
+// One reusable scanline window for the sequential row reads below. A request
+// reads at most iw*4 bytes through it, so it never grows past the 1 MiB row
+// bound and the transferred reply buffer is always a separate exact allocation.
+let rowScratch=Buffer.alloc(0)
+function scratchRow(bytes){
+ if(rowScratch.length<bytes)rowScratch=Buffer.allocUnsafe(bytes)
+ return rowScratch.subarray(0,bytes)
+}
 function readExact(fd,target,offset,length,at){
  let used=0
  while(used<length){
@@ -28,7 +36,8 @@ function readSpanSamples(file,iw,ih,src){
  }finally{closeSync(fd)}
 }
 export function readBitmapSamples(file,iw,ih,body,pairs=false,span=false){
- const src=Buffer.from(body)
+ // The message body is already an owned Uint8Array; view it instead of copying.
+ const src=Buffer.from(body.buffer,body.byteOffset,body.byteLength)
  if(span)return readSpanSamples(file,iw,ih,src)
  if(src.length<16||src.length%4||src.length>65544)throw Error('Invalid sample indices')
  const w=src.readUInt32LE(0),h=src.readUInt32LE(4)
@@ -45,13 +54,13 @@ export function readBitmapSamples(file,iw,ih,body,pairs=false,span=false){
     const x=read(2*i,iw),y=read(2*i+1,ih),dst=Math.floor(i/w)*4*w+2*(i%w)
     for(let dy=0;dy<2;dy++){const sy=Math.min(ih-1,y+dy),a=jobs.get(sy)??[];a.push(x,dst+dy*2*w);jobs.set(sy,a)}
    }
-   const row=Buffer.allocUnsafe(iw*4)
+   const row=scratchRow(iw*4)
    for(const [y,a] of jobs){readAt(row,y*row.length);for(let j=0;j<a.length;j+=2){
     out[a[j+1]]=row.readUInt32LE(a[j]*4);out[a[j+1]+1]=row.readUInt32LE(Math.min(a[j]+1,iw-1)*4)
    }}
   }else{
    const xs=Array.from({length:w},(_,i)=>read(i,iw)),ys=Array.from({length:h},(_,i)=>read(i+w,ih))
-   const min=Math.min(...xs),max=Math.max(...xs),row=Buffer.allocUnsafe((max-min+1)*4)
+   const min=Math.min(...xs),max=Math.max(...xs),row=scratchRow((max-min+1)*4)
    let last=-1
    for(let y=0;y<h;y++){if(last!==ys[y]){readAt(row,(ys[y]*iw+min)*4);last=ys[y]}
     for(let x=0;x<w;x++)out[y*w+x]=row.readUInt32LE((xs[x]-min)*4)}

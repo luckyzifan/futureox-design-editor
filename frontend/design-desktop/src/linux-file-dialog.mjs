@@ -733,25 +733,35 @@ export async function listDialogDirectory(targetPath) {
   } catch {
     return { ok: false, error: 'UNREADABLE' }
   }
-  const entries = []
-  for (const name of names) {
-    const full = path.join(dir, name)
-    try {
-      const info = await stat(full)
-      const isDirectory = info.isDirectory()
-      if (!isDirectory && !info.isFile()) continue
-      entries.push({
-        name,
-        path: full,
-        isDirectory,
-        size: isDirectory ? -1 : info.size,
-        mtimeMs: info.mtimeMs,
-        ext: isDirectory ? '' : path.extname(name).replace(/^\./, ''),
-      })
-    } catch {
-      // Skip broken symlinks or unreadable entries without failing the whole folder.
+  // Bounded concurrent stats instead of one serial round trip per entry. Each
+  // result keeps its readdir index so the sorted listing stays identical.
+  const STAT_CONCURRENCY = 8
+  const found = new Array(names.length)
+  let nextName = 0
+  const statWorker = async () => {
+    while (nextName < names.length) {
+      const index = nextName++
+      const name = names[index]
+      const full = path.join(dir, name)
+      try {
+        const info = await stat(full)
+        const isDirectory = info.isDirectory()
+        if (!isDirectory && !info.isFile()) continue
+        found[index] = {
+          name,
+          path: full,
+          isDirectory,
+          size: isDirectory ? -1 : info.size,
+          mtimeMs: info.mtimeMs,
+          ext: isDirectory ? '' : path.extname(name).replace(/^\./, ''),
+        }
+      } catch {
+        // Skip broken symlinks or unreadable entries without failing the whole folder.
+      }
     }
   }
+  await Promise.all(Array.from({ length: Math.min(STAT_CONCURRENCY, names.length) }, statWorker))
+  const entries = found.filter(Boolean)
   entries.sort((left, right) => {
     if (left.isDirectory !== right.isDirectory) return left.isDirectory ? -1 : 1
     return left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' })
