@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { Editor } from '../../engine'
-import { blank } from '../../model'
+import { blank, node } from '../../model'
 import { openPlugin, type PluginPromptRequest, type PluginPromptResult } from './index'
 import { memoryPluginStorage } from './client-storage'
 import { buildSketchPluginBundle } from './sketch-plugin'
@@ -263,6 +263,116 @@ describe('Sketch plugin compatibility fixes (#2168)', () => {
       instanceType: 'SymbolInstance',
       instanceParent: expect.any(String),
     })
+    run.close()
+  })
+
+  it('Page.canvasLevelFrames returns top-level page frames read-only, including inactive and empty pages (#3855)', async () => {
+    const doc = blank('Sketch Canvas Frames')
+    doc.schemaVersion = 38
+    const activePage = doc.pages[0]
+    activePage.name = 'Normal'
+    const inactivePage = { ...activePage, id: 'page-inactive', name: 'Inactive', children: [] as string[] }
+    const emptyPage = { ...activePage, id: 'page-empty', name: 'Empty', children: [] as string[] }
+    doc.pages.push(inactivePage, emptyPage)
+
+    const normalFrame = node('frame', 0, 0, 200, 200)
+    normalFrame.name = 'Normal Frame'
+    const normalGraphic = node('frame', 240, 0, 200, 200)
+    normalGraphic.name = 'Normal Graphic'
+    normalGraphic.graphic = true
+    const normalGroup = node('group', 0, 240, 120, 120)
+    normalGroup.name = 'Normal Group'
+    const normalRect = node('rectangle', 480, 0, 40, 40)
+    normalRect.name = 'Normal Rect'
+    const nestedFrame = node('frame', 10, 10, 100, 100)
+    nestedFrame.name = 'Nested Frame'
+    const nestedRect = node('rectangle', 4, 4, 12, 12)
+    nestedRect.name = 'Nested Rect'
+    nestedFrame.children = [nestedRect.id]
+    normalFrame.children = [nestedFrame.id]
+
+    const inactiveFrame = node('frame', 0, 0, 180, 180)
+    inactiveFrame.name = 'Inactive Frame'
+    const inactiveNested = node('frame', 12, 12, 80, 80)
+    inactiveNested.name = 'Inactive Nested Frame'
+    inactiveFrame.children = [inactiveNested.id]
+
+    Object.assign(doc.nodes, {
+      [normalFrame.id]: normalFrame,
+      [normalGraphic.id]: normalGraphic,
+      [normalGroup.id]: normalGroup,
+      [normalRect.id]: normalRect,
+      [nestedFrame.id]: nestedFrame,
+      [nestedRect.id]: nestedRect,
+      [inactiveFrame.id]: inactiveFrame,
+      [inactiveNested.id]: inactiveNested,
+    })
+    activePage.children = [normalFrame.id, normalGraphic.id, normalGroup.id, normalRect.id]
+    inactivePage.children = [inactiveFrame.id]
+
+    const ed = new Editor(doc)
+    editors.push(ed)
+    ed.select([normalFrame.id, normalRect.id])
+    const before = ed.authoredDocument
+    const revision = ed.state.version
+    const page = ed.state.page
+    const selection = [...ed.state.selection]
+    const run = await openPlugin(
+      ed,
+      sketchBundle(`
+        const sketch = require('sketch')
+        function onRun() {
+          const doc = sketch.getSelectedDocument()
+          const pages = doc.pages
+          function summarize(page) {
+            const frames = page.canvasLevelFrames
+            const found = sketch.find('Artboard', page)
+            return {
+              array: Array.isArray(frames),
+              frames: frames.map(function (frame) { return { id: frame.id, name: frame.name, type: frame.type } }),
+              found: found.map(function (frame) { return frame.id }),
+              selected: page.selected,
+            }
+          }
+          const beforePage = doc.selectedPage.id
+          const normal = summarize(pages[0])
+          const afterNormal = doc.selectedPage.id
+          const inactive = summarize(pages[1])
+          const afterInactive = doc.selectedPage.id
+          const empty = summarize(pages[2])
+          const afterEmpty = doc.selectedPage.id
+          console.log(JSON.stringify({ selectedPages: [beforePage, afterNormal, afterInactive, afterEmpty] }))
+          console.log(JSON.stringify({ array: normal.array, frames: normal.frames }))
+          console.log(JSON.stringify({ found: normal.found, selected: normal.selected }))
+          console.log(JSON.stringify({ array: inactive.array, frames: inactive.frames }))
+          console.log(JSON.stringify({ found: inactive.found, selected: inactive.selected }))
+          console.log(JSON.stringify({ array: empty.array, frames: empty.frames }))
+          console.log(JSON.stringify({ found: empty.found, selected: empty.selected }))
+        }
+      `),
+    )
+    const logs = run.logs.map(line => JSON.parse(line))
+    expect(logs[0]).toEqual({ selectedPages: [page, page, page, page] })
+    expect(logs[1]).toEqual({
+      array: true,
+      frames: [
+        { id: normalFrame.id, name: 'Normal Frame', type: 'Artboard' },
+        { id: normalGraphic.id, name: 'Normal Graphic', type: 'Artboard' },
+      ],
+    })
+    expect(logs[2]).toEqual({ found: [normalFrame.id, normalGraphic.id], selected: true })
+    expect(logs[3]).toEqual({
+      array: true,
+      frames: [{ id: inactiveFrame.id, name: 'Inactive Frame', type: 'Artboard' }],
+    })
+    expect(logs[4]).toEqual({ found: [inactiveFrame.id], selected: false })
+    expect(logs[5]).toEqual({ array: true, frames: [] })
+    expect(logs[6]).toEqual({ found: [], selected: false })
+    expect(ed.authoredDocument).toBe(before)
+    expect(ed.state.version).toBe(revision)
+    expect(ed.state.page).toBe(page)
+    expect(ed.state.selection).toEqual(selection)
+    expect(ed.canUndo).toBe(false)
     run.close()
   })
 })
