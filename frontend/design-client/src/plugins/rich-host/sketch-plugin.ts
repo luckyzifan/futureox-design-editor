@@ -518,6 +518,8 @@ function __createSketchRuntime(figma) {
         const target = unwrapParent(p)
         if (target && typeof target.appendChild === 'function') target.appendChild(node)
       },
+      get index() { return host('readSketchLayerIndex', { id: node.id }) },
+      set index(index) { host('setSketchLayerIndex', { id: node.id, index: index }) },
       get layers() { return Array.isArray(node.children) ? node.children.map(wrapLayer) : [] },
       get text() { return node.type === 'TEXT' ? node.characters : undefined },
       set text(v) {

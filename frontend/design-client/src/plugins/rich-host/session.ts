@@ -2539,6 +2539,54 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         return null
       }
+      if (op === 'readSketchLayerIndex' || op === 'setSketchLayerIndex') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        const writeIndex = op === 'setSketchLayerIndex'
+        if (writeIndex) requireDesignWrite()
+        const resolvePosition = () => {
+          const { document: doc, pageId } = stagedView()
+          if (!doc.nodes[id]) throw new PluginApiError('not_found', 'Layer does not exist')
+          const parents = allParents(doc)
+          const parentId = parents.get(id)
+          if (!parentId) throw new PluginApiError('invalid_selection', 'Layer has no parent')
+          const parent = doc.nodes[parentId]
+          const children = parent?.children ?? doc.pages.find(p => p.id === parentId)?.children
+          const current = children?.indexOf(id) ?? -1
+          if (!children || current < 0) throw new PluginApiError('invalid_selection', 'Layer has no sibling position')
+          let root = parentId
+          for (let up = parents.get(root); up; up = parents.get(root)) root = up
+          if (writeIndex && root !== pageId) throw new PluginApiError('invalid_selection', 'Layer is not on the current page')
+          if (parent?.layout && parent.layout.mode !== 'none')
+            throw new PluginApiError('unsupported_api', 'Layer.index is not implemented for auto-layout containers')
+          return { parentId, current, length: children.length }
+        }
+        let position = resolvePosition()
+        if (!writeIndex) return position.current
+        const index = body.index
+        if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= position.length)
+          throw new PluginApiError('invalid_value', 'Layer.index must be within the sibling list')
+        if (index === position.current) return null
+        const command: Command = { type: 'move', id, parentId: position.parentId, index }
+        const validateMove = () => {
+          // Only the layer’s existing parent is used. The native insertion
+          // index is the final slot and preserveWorld:false keeps local geometry.
+          api.preview(compile([...commands, command], editor.state.page))
+        }
+        validateMove()
+        if (commands.length >= PLUGIN_LIMITS.batchOps) {
+          ensureRoom()
+          failIfReplaced()
+          position = resolvePosition()
+          if (position.parentId !== command.parentId || index >= position.length)
+            throw new PluginApiError('invalid_selection', 'Layer sibling list changed')
+          if (index === position.current) return null
+          validateMove()
+        }
+        commands.push(command)
+        markCommandsDirty()
+        return null
+      }
       if (op === 'fitSketchGroup') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         requireDesignWrite()
