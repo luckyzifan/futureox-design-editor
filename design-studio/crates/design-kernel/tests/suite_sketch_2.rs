@@ -88,3 +88,6 @@ mod vector_net_wave_1217;
 
 #[path = "vector_svg_wave_1218.rs"]
 mod vector_svg_wave_1218;
+
+#[path = "sketch_instance_fig_roundtrip_3782_3765.rs"]
+mod sketch_instance_fig_roundtrip_3782_3765;

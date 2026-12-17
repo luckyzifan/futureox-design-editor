@@ -2334,12 +2334,18 @@ pub(super) fn export_prepared_layer(
             .enumerate()
             .map(|(index, p)| -> Result<Option<Value>> {
                 if Some(index) == bitmap_paint
-                    || (matches!(class, "symbolMaster" | "symbolInstance")
+                    || (class == "symbolInstance" && p.id != SKETCH_INSTANCE_TINT)
+                    || (class == "symbolMaster"
                         && matches!(
                             p.id.as_str(),
                             SKETCH_SYMBOL_BACKGROUND | SKETCH_MASTER_STYLE_FILL
                         ))
                 {
+                    // Native symbol instances carry only tint paints in
+                    // style.fills. Inherited root backgrounds live on the
+                    // symbolMaster; emitting them here makes Sketch import
+                    // treat them as a tint over every child and blanks the
+                    // instance on reopen.
                     return Ok(None);
                 }
                 if p.kind == "diamond" {
