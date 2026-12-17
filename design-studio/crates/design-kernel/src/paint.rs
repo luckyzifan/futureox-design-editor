@@ -2308,13 +2308,15 @@ impl GradientCoordinates {
             |g| f64::from(g.parameter(device)),
         );
         let t = spread_parameter(raw, self.spread);
-        let index = self.offsets.partition_point(|offset| *offset < t);
+        // Equal-offset stops form a step: at the exact boundary SVG 2 selects
+        // the later stop, so partition past every offset <= t.
+        let index = self.offsets.partition_point(|offset| *offset <= t);
         if index == 0 {
             Some((0, 0, 0.))
         } else if index == self.offsets.len() {
             Some((index - 1, index - 1, 0.))
         } else {
-            // partition_point gives left < t <= right, hence a strictly
+            // partition_point gives left <= t < right, hence a strictly
             // positive denominator even when duplicate stops exist. An
             // epsilon here stretches valid adjacent binary64 stop intervals.
             Some((
@@ -4494,6 +4496,60 @@ mod tests {
 
     fn bits(pixel: Pixel) -> [u32; 4] {
         pixel.0.map(f32::to_bits)
+    }
+
+    #[test]
+    fn equal_offset_gradient_stops_select_later_stop_at_exact_boundary() {
+        let render = |kind: &str, width: usize, height: usize, later: &str| {
+            let document = serde_json::json!({
+                "schemaVersion": 25,
+                "id": "boundary-3881",
+                "name": "boundary-3881",
+                "pages": [{ "id": "p", "name": "p", "children": ["a"], "background": "#ffffff" }],
+                "nodes": {
+                    "a": {
+                        "id": "a", "kind": "rectangle", "width": width, "height": height,
+                        "fills": [{
+                            "kind": kind, "color": "#ffffff", "angle": 0.0,
+                            "stops": [
+                                { "offset": 0.0, "color": "#000000" },
+                                { "offset": 0.5, "color": "#224488" },
+                                { "offset": 0.5, "color": later },
+                                { "offset": 1.0, "color": "#ffffff" }
+                            ]
+                        }]
+                    }
+                }
+            })
+            .to_string();
+            let mut engine = crate::Engine::new();
+            engine.load_document(&document).unwrap();
+            let options = serde_json::from_value(serde_json::json!({
+                "pageId": "p", "width": width, "height": height,
+                "view": { "x": 0.0, "y": 0.0, "zoom": 1.0 },
+                "transparent": true, "grid": false, "rasterProfile": "analytic"
+            }))
+            .unwrap();
+            engine.render(&options).unwrap()
+        };
+        let pixel = |rgba: &[u8], width: usize, x: usize, y: usize| {
+            let i = (y * width + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        // Linear pixel centre (10.5, 2.5) on a 21x5 layer has t = 0.5 exactly.
+        let linear = render("linear", 21, 5, "#ee9911");
+        assert_eq!(pixel(&linear, 21, 10, 2), [238, 153, 17, 255]);
+        // Radial pixel centre (4.5, 2.5) on a 6x5 layer has t = 0.5 exactly.
+        let radial = render("radial", 6, 5, "#ee9911");
+        assert_eq!(pixel(&radial, 6, 4, 2), [238, 153, 17, 255]);
+        // Translucent later stop must win the same exact boundary.
+        let translucent = render(
+            "linear",
+            21,
+            5,
+            "color(srgb 0.9333333333333333 0.6 0.06666666666666667 / 0.5)",
+        );
+        assert_eq!(pixel(&translucent, 21, 10, 2), [238, 153, 17, 128]);
     }
 
     fn plain_matches_at(fit: &str, zoom: f64, tx: f64, ty: f64, opacity: f32, offset: (f64, f64)) {
