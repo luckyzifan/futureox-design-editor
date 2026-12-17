@@ -2,7 +2,8 @@
 //!
 //! - #3804 Sketch angular gradients measure their sweep in layer pixels, so the
 //!   imported paint transform must stay a similarity in pixel space.
-//! - #3773 / #3720 stay deferred: they need one Sketch layer per contour.
+//! - #3773 / #3720 are covered by Sketch compound-contour export in
+//!   `vector_net_wave_1217`.
 
 use futureox_design_kernel::{
     interop::{export_sketch, import_sketch_source_window, read_zip_public},

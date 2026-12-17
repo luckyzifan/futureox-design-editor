@@ -637,23 +637,24 @@ fn expanded_curved_scatter_stamp_keeps_its_cubic_and_a_multi_stamp_is_reported()
     let doc = document(vec![vector_node(CURVE, width, height, network, false)]);
     let bytes = export_sketch(&doc).unwrap();
     let layer = &page_layers(&bytes)[0];
-    for point in layer["points"].as_array().unwrap() {
-        assert_curve_point_schema(point);
-    }
-    let lossy = layer
-        .pointer("/userInfo/com.futureox.design-kernel/lossy")
-        .and_then(Value::as_array)
-        .unwrap();
+    assert_eq!(layer["_class"], "shapeGroup");
+    let contours = layer["layers"].as_array().expect("one shapePath per stamp");
+    assert_eq!(contours.len(), stamps);
     assert!(
-        lossy
-            .iter()
-            .any(|note| note.as_str().unwrap().contains("network-topology")),
-        "separate scatter stamps are not one shapePath; the loss is reported, got {lossy:?}"
+        layer
+            .pointer("/userInfo/com.futureox.design-kernel/lossy")
+            .is_none(),
+        "separate scatter stamps keep their own contours without loss"
     );
-    // The archive is still a legal shapePath. It is not the compound outline.
-    let parsed = contour_of(&bytes, CURVE);
-    assert_eq!(
-        parsed.points().len(),
-        layer["points"].as_array().unwrap().len()
-    );
+    for contour in contours {
+        assert_eq!(contour["_class"], "shapePath");
+        assert_eq!(contour["isClosed"], true);
+        let points = contour["points"].as_array().unwrap();
+        // Four source corners; an explicit line back to the start may repeat
+        // the first anchor as a fifth point.
+        assert!(matches!(points.len(), 4 | 5), "contour points {}", points.len());
+        for point in points {
+            assert_curve_point_schema(point);
+        }
+    }
 }
