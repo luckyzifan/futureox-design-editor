@@ -785,3 +785,35 @@ test('display-frame burst presents leading frame synchronously and coalesces tra
   expect(presentedZooms).toEqual([1.1])
   await vi.waitFor(() => expect(presentedZooms).toEqual([1.1, 1.4]))
 })
+
+test.each(['visible', 'disabled', 'prefetch', 'certified'] as const)(
+  'only pipeline an uncached foreground tile, keeping owner order (%s)', async mode => {
+    if (mode === 'disabled') vi.stubEnv('VITE_DESIGN_PREPARE_PIPELINE', '0')
+    const w = await bootWorker()
+    const doc = blank('Preparation order')
+    const board = node('frame', 0, 0, 1024, 512)
+    doc.nodes[board.id] = board
+    doc.pages[0].children = [board.id]
+    const options = {
+      pageId: doc.pages[0].id, width: 1024, height: 512,
+      view: { x: 0, y: 0, zoom: 1 }, rasterProfile: 'analytic', renderIntent: 'canvas',
+      tileOwner: { documentId: doc.id, sessionEpoch: 1 },
+    }
+    const first = { key: 'left', x: -1, y: -1, width: 514, height: 514, zoom: 1, gutter: 1 }
+    const second = { ...first, key: 'right', x: 511, prefetch: mode === 'prefetch' }
+    w.send({ id: 91, document: JSON.stringify(doc), documentRevision: 1, options: { ...options, tileViewport: [] } })
+    expect((await w.finish(91)).error).toBeUndefined()
+    if (mode === 'certified') {
+      w.send({ id: 92, readback: true, documentRevision: 1, options: { ...options, tileViewport: [second] } })
+      expect((await w.finish(92)).error).toBeUndefined()
+    }
+    const compiled: number[] = []
+    state.onCompilePacket = o => compiled.push(o.gpuViewport?.x)
+    w.send({ id: 93, readback: mode === 'certified', documentRevision: 1, options: { ...options, tileViewport: [first, second] } })
+    const done = await w.finish(93)
+    expect(done.error).toBeUndefined()
+    expect(done.overlappedPreparations).toBe(mode === 'visible' ? 1 : 0)
+    expect(compiled).toEqual(mode === 'certified' ? [-1] : [-1, 511])
+    expect(done.certifiedTileHits).toBe(mode === 'certified' ? 1 : 0)
+  },
+)

@@ -3952,7 +3952,9 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 if (!target || ahead.pendingIndex === index || aheadFar?.pendingIndex === index ||
                     target.prefetch || !current() || !kernel.canPrepareConcurrently ||
                     import.meta.env.VITE_DESIGN_PREPARE_PIPELINE === '0' ||
-                    (disableExactCache || request.debug?.disableCertifiedTileReuse || !tileCache.certified(slot(target)))) return
+                    // The next iteration consumes a certified hit directly.
+                    // Prepare only a miss while the GPU draws this tile.
+                    (!disableExactCache && !request.debug?.disableCertifiedTileReuse && tileCache.certified(slot(target)))) return
                 let work: () => Promise<{ bytes: CompiledScenePacket; ms: number; tile: RasterTile; packetOptions?: string; demand?: Rect; parts?: Rect[] }>
                 if (!repairPlan || import.meta.env.VITE_DESIGN_CANONICAL_TILE_COMPILE === '0') work = () => compileTile(target)
                 else if (target.zoom === repairPlan.damage.zoom &&
