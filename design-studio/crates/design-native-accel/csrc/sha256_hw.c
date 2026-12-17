@@ -347,6 +347,32 @@ int futureox_sha256_hw_supported(void) {
     return supported;
 }
 
+// Single block dispatch shared by the one-shot digest and the streaming state
+// API: hardware rounds when allowed and detected, otherwise the C11 scalar path.
+static void sha256_blocks_dispatch(
+    uint32_t state[8],
+    const uint8_t* data,
+    size_t num_blocks,
+    int use_hw
+) {
+#if defined(FUTUREOX_SHA256_ARM64) && (defined(__GNUC__) || defined(__clang__))
+    if (use_hw) {
+        sha256_blocks_arm64(state, data, num_blocks);
+    } else {
+        sha256_blocks_scalar(state, data, num_blocks);
+    }
+#elif defined(FUTUREOX_SHA256_X86_64)
+    if (use_hw) {
+        sha256_blocks_shani(state, data, num_blocks);
+    } else {
+        sha256_blocks_scalar(state, data, num_blocks);
+    }
+#else
+    (void)use_hw;
+    sha256_blocks_scalar(state, data, num_blocks);
+#endif
+}
+
 static void sha256_compute_impl(
     const uint8_t* data,
     size_t len,
@@ -361,22 +387,7 @@ static void sha256_compute_impl(
     const int use_hw = allow_hw && futureox_sha256_hw_supported();
     const size_t full_blocks = len / 64;
     if (full_blocks > 0 && data != NULL) {
-#if defined(FUTUREOX_SHA256_ARM64) && (defined(__GNUC__) || defined(__clang__))
-        if (use_hw) {
-            sha256_blocks_arm64(state, data, full_blocks);
-        } else {
-            sha256_blocks_scalar(state, data, full_blocks);
-        }
-#elif defined(FUTUREOX_SHA256_X86_64)
-        if (use_hw) {
-            sha256_blocks_shani(state, data, full_blocks);
-        } else {
-            sha256_blocks_scalar(state, data, full_blocks);
-        }
-#else
-        (void)use_hw;
-        sha256_blocks_scalar(state, data, full_blocks);
-#endif
+        sha256_blocks_dispatch(state, data, full_blocks, use_hw);
     }
 
     const size_t rem = len - full_blocks * 64;
@@ -393,25 +404,18 @@ static void sha256_compute_impl(
     store_be32(len_dst + 0, (uint32_t)(bit_len >> 32));
     store_be32(len_dst + 4, (uint32_t)(bit_len & 0xFFFFFFFFu));
 
-#if defined(FUTUREOX_SHA256_ARM64) && (defined(__GNUC__) || defined(__clang__))
-    if (use_hw) {
-        sha256_blocks_arm64(state, tail, tail_blocks);
-    } else {
-        sha256_blocks_scalar(state, tail, tail_blocks);
-    }
-#elif defined(FUTUREOX_SHA256_X86_64)
-    if (use_hw) {
-        sha256_blocks_shani(state, tail, tail_blocks);
-    } else {
-        sha256_blocks_scalar(state, tail, tail_blocks);
-    }
-#else
-    sha256_blocks_scalar(state, tail, tail_blocks);
-#endif
+    sha256_blocks_dispatch(state, tail, tail_blocks, use_hw);
 
     for (int i = 0; i < 8; ++i) {
         store_be32(out32 + i * 4, state[i]);
     }
+}
+
+void futureox_sha256_blocks(uint32_t state[8], const uint8_t* data, size_t num_blocks, int allow_hw) {
+    if (state == NULL || data == NULL || num_blocks == 0) {
+        return;
+    }
+    sha256_blocks_dispatch(state, data, num_blocks, allow_hw && futureox_sha256_hw_supported());
 }
 
 void futureox_sha256_scalar(const uint8_t* data, size_t len, uint8_t out32[32]) {

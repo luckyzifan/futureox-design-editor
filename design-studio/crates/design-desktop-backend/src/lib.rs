@@ -42,7 +42,6 @@ mod workspace_snapshot;
 use futureox_design_kernel::scene::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{io::Write, path::Path, sync::Mutex};
 
 pub use recovery::{RecoveryEntry, RecoveryList, RecoveryRecord};
@@ -602,7 +601,7 @@ pub(crate) fn bounded_json_hash(
         len: usize,
         limit: usize,
         exceeded: bool,
-        hasher: Sha256,
+        hasher: futureox_design_kernel::native_accel::Sha256Stream,
     }
     impl Write for HashLimitWriter {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -622,7 +621,7 @@ pub(crate) fn bounded_json_hash(
         len: 0,
         limit,
         exceeded: false,
-        hasher: Sha256::new(),
+        hasher: futureox_design_kernel::native_accel::Sha256Stream::new(),
     };
     let ser_res = {
         let mut buffered = std::io::BufWriter::with_capacity(16 * 1024, &mut writer);
@@ -773,6 +772,6 @@ pub(crate) fn bounded_json_framed_with_hash(
             error.to_string(),
         )
     })?;
-    let digest = digest_hex(&Sha256::digest(&writer.bytes[embedded_start..embedded_end]));
+    let digest = digest_hex(&futureox_design_kernel::native_accel::sha256_digest(&writer.bytes[embedded_start..embedded_end]));
     Ok((writer.bytes, digest, embedded_len))
 }

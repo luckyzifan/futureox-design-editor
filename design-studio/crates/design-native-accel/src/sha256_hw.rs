@@ -7,7 +7,12 @@ unsafe extern "C" {
     fn futureox_sha256_hw_supported() -> i32;
     fn futureox_sha256_digest(data: *const u8, len: usize, out32: *mut u8);
     fn futureox_sha256_scalar(data: *const u8, len: usize, out32: *mut u8);
+    fn futureox_sha256_blocks(state: *mut u32, data: *const u8, num_blocks: usize, allow_hw: i32);
 }
+
+const H256: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
 
 const K256: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -112,10 +117,7 @@ fn rust_sha256_digest_with(
     bytes: &[u8],
     compress_block: fn(&mut [u32; 8], &[u8; 64]),
 ) -> [u8; 32] {
-    let mut state: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
+    let mut state = H256;
     let mut chunks = bytes.chunks_exact(64);
     for chunk in &mut chunks {
         let blk: &[u8; 64] = chunk.try_into().expect("64-byte chunk");
@@ -202,6 +204,116 @@ pub fn scalar_sha256_digest(bytes: &[u8]) -> [u8; 32] {
     }
 }
 
+/// Incremental FIPS 180-4 SHA-256 over the same C11 block engine as
+/// [`sha256_digest`] (ARMv8 Crypto / fixed x86_64 SHA-NI when detected, C11
+/// scalar otherwise; pure Rust on `wasm32`). Produces the standard digest for
+/// any split of the input, so it can replace a streaming `sha2::Sha256`.
+#[derive(Clone)]
+pub struct Sha256Stream {
+    state: [u32; 8],
+    block: [u8; 64],
+    filled: usize,
+    length: u64,
+    allow_hw: bool,
+}
+
+impl Default for Sha256Stream {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sha256Stream {
+    /// Hardware rounds when the CPU supports them.
+    pub const fn new() -> Self {
+        Self::with_hardware(true)
+    }
+
+    /// Portable scalar rounds only (reference/fallback path, used by tests).
+    pub const fn scalar() -> Self {
+        Self::with_hardware(false)
+    }
+
+    const fn with_hardware(allow_hw: bool) -> Self {
+        Self {
+            state: H256,
+            block: [0; 64],
+            filled: 0,
+            length: 0,
+            allow_hw,
+        }
+    }
+
+    fn compress(state: &mut [u32; 8], blocks: &[u8], allow_hw: bool) {
+        debug_assert_eq!(blocks.len() % 64, 0);
+        #[cfg(not(target_arch = "wasm32"))]
+        // SAFETY: `state` is 8 writable words and `blocks` is valid for
+        // `blocks.len()` reads, a whole number of 64-byte blocks.
+        unsafe {
+            futureox_sha256_blocks(state.as_mut_ptr(), blocks.as_ptr(), blocks.len() / 64, i32::from(allow_hw));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = allow_hw;
+            for chunk in blocks.chunks_exact(64) {
+                rust_sha256_block(state, chunk.try_into().expect("64-byte chunk"));
+            }
+        }
+    }
+
+    /// Accepts the same `AsRef<[u8]>` inputs as `sha2::Digest::update`.
+    pub fn update(&mut self, data: impl AsRef<[u8]>) {
+        self.update_bytes(data.as_ref());
+    }
+
+    fn update_bytes(&mut self, mut data: &[u8]) {
+        self.length = self.length.wrapping_add(data.len() as u64);
+        if self.filled > 0 {
+            let take = (64 - self.filled).min(data.len());
+            self.block[self.filled..self.filled + take].copy_from_slice(&data[..take]);
+            self.filled += take;
+            data = &data[take..];
+            if self.filled < 64 {
+                return;
+            }
+            Self::compress(&mut self.state, &self.block, self.allow_hw);
+            self.filled = 0;
+        }
+        let whole = data.len() - data.len() % 64;
+        if whole > 0 {
+            Self::compress(&mut self.state, &data[..whole], self.allow_hw);
+        }
+        let rest = &data[whole..];
+        self.block[..rest.len()].copy_from_slice(rest);
+        self.filled = rest.len();
+    }
+
+    pub fn finalize(mut self) -> [u8; 32] {
+        let mut tail = [0_u8; 128];
+        tail[..self.filled].copy_from_slice(&self.block[..self.filled]);
+        tail[self.filled] = 0x80;
+        let blocks = if self.filled < 56 { 1 } else { 2 };
+        tail[blocks * 64 - 8..blocks * 64].copy_from_slice(&self.length.wrapping_mul(8).to_be_bytes());
+        Self::compress(&mut self.state, &tail[..blocks * 64], self.allow_hw);
+        let mut out = [0_u8; 32];
+        for (i, word) in self.state.into_iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+}
+
+impl std::io::Write for Sha256Stream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Format a 32-byte digest into lowercase 64-character hexadecimal without per-byte allocations.
 pub fn digest32_to_hex(digest: &[u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -270,6 +382,73 @@ mod tests {
 
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         assert!(sha256_hw_supported(), "Apple Silicon must report ARMv8 SHA-256 active");
+    }
+
+    fn sha2_oracle(bytes: &[u8]) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes).into()
+    }
+
+    fn streamed(mut stream: Sha256Stream, bytes: &[u8], splits: impl IntoIterator<Item = usize>) -> [u8; 32] {
+        let mut rest = bytes;
+        for size in splits {
+            let take = size.min(rest.len());
+            stream.update(&rest[..take]);
+            rest = &rest[take..];
+        }
+        stream.update(rest);
+        stream.finalize()
+    }
+
+    /// Deterministic xorshift bytes/sizes so failures reproduce exactly.
+    fn xorshift(seed: &mut u64) -> u64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        *seed
+    }
+
+    #[test]
+    fn streaming_sha256_matches_sha2_for_vectors_boundaries_and_split_points() {
+        for (input, hex) in [
+            (&b""[..], "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+            (&b"abc"[..], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            (
+                &b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"[..],
+                "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            ),
+        ] {
+            for stream in [Sha256Stream::new(), Sha256Stream::scalar()] {
+                assert_eq!(digest32_to_hex(&streamed(stream, input, [])), hex);
+            }
+        }
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let arena: Vec<u8> = (0..4 * 1024 * 1024 + 129).map(|_| xorshift(&mut seed) as u8).collect();
+        // Every padding boundary, byte-at-a-time and every two-way split.
+        for len in 0..=200 {
+            let bytes = &arena[..len];
+            let expected = sha2_oracle(bytes);
+            assert_eq!(streamed(Sha256Stream::new(), bytes, []), expected, "len={len}");
+            assert_eq!(streamed(Sha256Stream::scalar(), bytes, []), expected, "scalar len={len}");
+            assert_eq!(streamed(Sha256Stream::new(), bytes, std::iter::repeat_n(1, len)), expected, "bytewise len={len}");
+            for split in 0..=len {
+                assert_eq!(streamed(Sha256Stream::new(), bytes, [split]), expected, "len={len} split={split}");
+            }
+        }
+        // Random multi-megabyte sizes with random chunking, hardware and scalar.
+        for _ in 0..12 {
+            let len = (xorshift(&mut seed) as usize) % arena.len();
+            let bytes = &arena[..len];
+            let expected = sha2_oracle(bytes);
+            assert_eq!(sha256_digest(bytes), expected, "one-shot len={len}");
+            let chunks: Vec<usize> = (0..64).map(|_| (xorshift(&mut seed) as usize) % 200_000).collect();
+            assert_eq!(streamed(Sha256Stream::new(), bytes, chunks.iter().copied()), expected, "len={len}");
+            assert_eq!(streamed(Sha256Stream::scalar(), bytes, chunks), expected, "scalar len={len}");
+            let mut writer = Sha256Stream::new();
+            std::io::Write::write_all(&mut writer, bytes).unwrap();
+            assert_eq!(writer.finalize(), expected, "io::Write len={len}");
+        }
+        assert_eq!(streamed(Sha256Stream::new(), &arena, [55, 1, 7, 64, 63, 65, 4096]), sha2_oracle(&arena));
     }
 
     #[test]

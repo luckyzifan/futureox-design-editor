@@ -4,7 +4,6 @@ use crate::digest_hex;
 use crate::{BackendError, Result, bounded_json, count_bounded_json, document_byte_limit};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,7 +73,7 @@ pub(crate) fn segment(value: &str) -> Cow<'_, str> {
     }
 }
 pub fn asset_hash(kind: Kind, value: &[u8]) -> String {
-    let mut digest = Sha256::new();
+    let mut digest = futureox_design_kernel::native_accel::Sha256Stream::new();
     digest.update(kind.label().as_bytes());
     digest.update([0]);
     digest.update(value);
