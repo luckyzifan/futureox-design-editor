@@ -179,6 +179,7 @@ pub struct ShapingFace {
     bytes: Arc<Vec<u8>>,
     index: u32,
     font: SkrifaFont,
+    scaler: ScalerFont,
     untracked_shaper_font: Option<SkrifaFont>,
     has_bitmap_or_svg: bool,
     has_colr: bool,
@@ -190,6 +191,7 @@ impl ShapingFace {
     /// Parse face `index` from `bytes` and apply `variations` when the face is variable.
     pub fn parse(bytes: Arc<Vec<u8>>, index: u32, variations: &[Variation]) -> Option<Self> {
         let font = parse_positioned_font(shared_blob(&bytes), index, variations)?;
+        let scaler = ScalerFont::force_unhinted(font.clone(), None);
         let raw_ref = skrifa::raw::FontRef::from_index(&bytes, index).ok()?;
         let has_raw = |tag: &[u8; 4]| {
             skrifa::raw::TableProvider::data_for_tag(&raw_ref, Tag::new(tag)).is_some()
@@ -214,6 +216,7 @@ impl ShapingFace {
             bytes,
             index,
             font,
+            scaler,
             untracked_shaper_font,
             has_bitmap_or_svg,
             has_colr,
@@ -462,8 +465,7 @@ impl ShapingFace {
 
     /// Draw unhinted font-unit outline contours for `glyph_id` into `sink`.
     pub fn outline_glyph(&self, glyph_id: GlyphId16, sink: &mut impl PathSink) -> Option<()> {
-        let scaler = ScalerFont::force_unhinted(self.font.clone(), None);
-        let outline = scaler.outline(GlyphId::from(glyph_id.0))?;
+        let outline = self.scaler.outline(GlyphId::from(glyph_id.0))?;
         let mut adapter = ExplicitCloseSink {
             inner: sink,
             start: None,

@@ -280,12 +280,13 @@ impl Catalog {
         // Preserve IDs issued by earlier builds (including pre-fix x86 SHA-NI
         // hashes) for an already registered path instead of conflicting on the
         // unique path with a newly derived id. New paths use the canonical id.
-        let existing: Option<(String, String)> =
-            sqlx::query_as::<_, (String, String)>("SELECT id,project_id FROM directories WHERE path=?")
-                .bind(path_text)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(db)?;
+        let existing: Option<(String, String)> = sqlx::query_as::<_, (String, String)>(
+            "SELECT id,project_id FROM directories WHERE path=?",
+        )
+        .bind(path_text)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM directories WHERE path<>?")
             .bind(path_text)
             .fetch_one(&mut *tx)
@@ -389,7 +390,6 @@ impl Catalog {
                 truncated = true;
                 break;
             }
-            self.validate_directory(id, path)?;
             let entry = entry.map_err(|e| BackendError::io("Cannot read directory entry", e))?;
             let file = entry.path();
             if file
@@ -428,11 +428,12 @@ impl Catalog {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let mut recent = HashMap::new();
         let mut existing_ids = HashMap::new();
-        for row in sqlx::query("SELECT id,relative_path,last_opened_at FROM files WHERE directory_id=?")
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(db)?
+        for row in
+            sqlx::query("SELECT id,relative_path,last_opened_at FROM files WHERE directory_id=?")
+                .bind(id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db)?
         {
             let relative: String = row.get("relative_path");
             recent.insert(relative.clone(), row.get::<i64, _>("last_opened_at"));

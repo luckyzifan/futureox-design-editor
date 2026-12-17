@@ -5,10 +5,11 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "build": "bun run build:kernel && tsc --noEmit && vite build",
+    "build": "bun run build:kernel && tsc --noEmit -p tsconfig.build.json && vite build",
     "build:kernel": "node ../../scripts/run-python.mjs ../../design-studio/scripts/build-web.py",
     "build:kernel:reuse": "node ../../scripts/run-python.mjs ../../design-studio/scripts/build-web.py --profile desktop-dev --if-stale",
     "typecheck": "tsc --noEmit",
+    "typecheck:build": "tsc --noEmit -p tsconfig.build.json",
     "test": "vitest run",
     "test:render-diagnostics": "node --import ./scripts/node-ts-local-resolver.mjs --test src/kernel/render-diagnostics.test.mjs scripts/node-ts-local-resolver.test.mjs",
     "test:render-contracts": "node --import ./scripts/node-ts-local-resolver.mjs --test src/image-import.test.mjs src/kernel/canvas-effect-sampling.test.mjs src/kernel/render-diagnostics.test.mjs src/kernel/render-flag-policy.test.mjs src/kernel/render-policy.test.ts src/kernel/gpu/wgsl-specialization.test.mjs src/kernel/cpu-frame-contract.test.mjs src/kernel/use-zoom-activity.test.mjs src/retained-board-capture.test.mjs scripts/node-ts-local-resolver.test.mjs src/canvas-camera-free.test.mjs src/kernel/navigation-preview-schedule.test.mjs",

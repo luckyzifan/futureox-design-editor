@@ -29,7 +29,11 @@ fn large_lane(method: &str) -> bool {
         || (method.starts_with("large.")
             && !matches!(
                 method,
-                "large.read" | "large.children" | "large.status" | "large.progress" | "large.openingView"
+                "large.read"
+                    | "large.children"
+                    | "large.status"
+                    | "large.progress"
+                    | "large.openingView"
             ))
 }
 async fn scheduling(
@@ -197,52 +201,49 @@ where
                         .await;
                     break;
                 }
-                frame
+                (
+                    Err(failed(
+                        Value::Null,
+                        futureox_design_foundation::error_codes::FRAME_TOO_LARGE,
+                        "IPC frame exceeds 64 MiB",
+                    )),
+                    frame.0.len(),
+                )
             } else {
-                // Assembly/parsing work never blocks the Tokio executor. Only
-                // one transfer is staged; admission precedes each allocation.
+                // Assembly and parsing run in one blocking-pool job so ordinary
+                // frames pay one worker handoff instead of two. Only one
+                // transfer is staged; admission precedes each allocation.
                 let limit = crate::document_transport::transfer_byte_limit();
-                let (next, assembled) = match tokio::task::spawn_blocking(move || {
-                    let result = assembler.accept(frame.0, limit);
-                    (assembler, result)
+                let joined = tokio::task::spawn_blocking(move || {
+                    let mut next = assembler;
+                    let accepted = next.accept(frame.0, limit)?;
+                    let Some(bytes) = accepted else {
+                        return Ok((next, None));
+                    };
+                    let len = bytes.len();
+                    Ok((next, Some((protocol::parse_admitted_frame(&bytes), len))))
                 })
-                .await
-                {
-                    Ok(result) => result,
-                    Err(e) => {
-                        let _ = sender.send(Err(io::Error::other(e))).await;
-                        break;
+                .await;
+                match joined {
+                    Ok(Ok((next, Some((parsed, bytes))))) => {
+                        assembler = next;
+                        (parsed, bytes)
                     }
-                };
-                assembler = next;
-                match assembled {
-                    Ok(Some(bytes)) => (bytes, false),
-                    Ok(None) => continue,
-                    Err(e) => {
+                    Ok(Ok((next, None))) => {
+                        assembler = next;
+                        continue;
+                    }
+                    Ok(Err(e)) => {
                         let _ = sender.send(Err(e)).await;
                         break;
                     }
-                }
-            };
-            let bytes = frame.0.len();
-            let parsed = if frame.1 {
-                Err(failed(
-                    Value::Null,
-                    futureox_design_foundation::error_codes::FRAME_TOO_LARGE,
-                    "IPC frame exceeds 64 MiB",
-                ))
-            } else {
-                // Exactly one parser job is submitted and joined at a time.
-                match tokio::task::spawn_blocking(move || protocol::parse_admitted_frame(&frame.0))
-                    .await
-                {
-                    Ok(p) => p,
                     Err(e) => {
                         let _ = sender.send(Err(io::Error::other(e))).await;
                         break;
                     }
                 }
             };
+            let (parsed, bytes) = frame;
             tokio::select! { biased; _=stopped.changed()=>break, sent=sender.send(Ok(Input{parsed,bytes}))=>{if sent.is_err(){break;}} }
         }
     });
@@ -316,7 +317,9 @@ where
                                 Ok(response) => {
                                     // Response JSON serialization is CPU work; keep it
                                     // off the sqlite-io driver thread on the pool.
-                                    match tokio::task::spawn_blocking(move || encode(response)).await {
+                                    match tokio::task::spawn_blocking(move || encode(response))
+                                        .await
+                                    {
                                         Ok(encoded) => encoded,
                                         Err(e) => encode(failed(
                                             Value::Null,

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ALL_ASSETS_FILE_LIMIT_REASON,
   ALL_ASSETS_PATH_REASON,
@@ -105,7 +105,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
       nodeIds: selectionIsCurrent ? selection?.ids : undefined, figmaMode }),
     [snap.doc, snap.page, snap.version, scope, selection, selectionIsCurrent, figmaMode],
   )
-  const planKey = `${plan.documentId}:${plan.revision}:${plan.scope}:${plan.pageId}:${plan.tasks.map(task => `${task.id}:${task.executable}:${task.path}`).join('|')}`
+  const planKey = useMemo(() => `${plan.documentId}:${plan.revision}:${plan.scope}:${plan.pageId}:${plan.tasks.map(task => `${task.id}:${task.executable}:${task.path}`).join('|')}`, [plan])
   const [checkedKey, setCheckedKey] = useState(planKey)
   const [checked, setChecked] = useState<Set<string>>(() => defaultChecked(plan.tasks))
   if (checkedKey !== planKey) {
@@ -122,25 +122,35 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
   }, [snap.doc, plan])
   const encodingForRun: 'srgb' | 'display-p3' | '' = !snap.doc.colorManagement ? '' : encoding || (needsChoice.size ? '' : 'srgb')
   const waitingForEncoding = [...checked].some(id => needsChoice.has(id)) && encodingForRun === ''
-  const formats = [...new Set(plan.tasks.map(task => task.format))]
-  const scales = [...new Set(plan.tasks.map(task => task.scale))].sort((a, b) => a - b)
+  const { formats, scales } = useMemo(() => ({
+    formats: [...new Set(plan.tasks.map(task => task.format))],
+    scales: [...new Set(plan.tasks.map(task => task.scale))].sort((a, b) => a - b),
+  }), [plan])
   const effectiveFormat = formatFilter === 'all' || formats.includes(formatFilter as AllAssetTask['format']) ? formatFilter : 'all'
   const effectiveScale = scaleFilter === 'all' || scales.some(scale => String(scale) === scaleFilter) ? scaleFilter : 'all'
   if (effectiveFormat !== formatFilter) setFormatFilter('all')
   if (effectiveScale !== scaleFilter) setScaleFilter('all')
-  const visible = plan.tasks.filter(task => {
-    if (effectiveFormat !== 'all' && task.format !== effectiveFormat) return false
-    if (effectiveScale !== 'all' && String(task.scale) !== effectiveScale) return false
-    const needle = query.trim().toLocaleLowerCase('en-US')
-    if (!needle) return true
-    return `${task.nodeName}\n${task.pageName}\n${task.path}\n${task.suffix}\n${task.format}`.toLocaleLowerCase('en-US').includes(needle)
-  })
-  const groups: { nodeId: string; nodeName: string; pageId: string; pageName: string; hidden: boolean; tasks: AllAssetTask[] }[] = []
-  for (const task of visible) {
-    const last = groups.at(-1)
-    if (last && last.nodeId === task.nodeId && last.pageId === task.pageId) last.tasks.push(task)
-    else groups.push({ nodeId: task.nodeId, nodeName: task.nodeName, pageId: task.pageId, pageName: task.pageName, hidden: task.hidden, tasks: [task] })
-  }
+  const deferredQuery = useDeferredValue(query)
+  const searchable = useMemo(() => new Map(plan.tasks.map(task => [task.id,
+    `${task.nodeName}\n${task.pageName}\n${task.path}\n${task.suffix}\n${task.format}`.toLocaleLowerCase('en-US')])), [plan])
+  const visible = useMemo(() => {
+    const needle = deferredQuery.trim().toLocaleLowerCase('en-US')
+    return plan.tasks.filter(task => {
+      if (effectiveFormat !== 'all' && task.format !== effectiveFormat) return false
+      if (effectiveScale !== 'all' && String(task.scale) !== effectiveScale) return false
+      if (!needle) return true
+      return searchable.get(task.id)?.includes(needle) ?? false
+    })
+  }, [plan, effectiveFormat, effectiveScale, deferredQuery, searchable])
+  const groups = useMemo(() => {
+    const next: { nodeId: string; nodeName: string; pageId: string; pageName: string; hidden: boolean; tasks: AllAssetTask[] }[] = []
+    for (const task of visible) {
+      const last = next.at(-1)
+      if (last && last.nodeId === task.nodeId && last.pageId === task.pageId) last.tasks.push(task)
+      else next.push({ nodeId: task.nodeId, nodeName: task.nodeName, pageId: task.pageId, pageName: task.pageName, hidden: task.hidden, tasks: [task] })
+    }
+    return next
+  }, [visible])
   const layerInputs = useRef(new Map<string, HTMLInputElement>())
   const request = useRef<AbortController | null>(null)
   const [links, setLinks] = useState<{ zip: string; files: ReadonlyMap<string, string> }>({ zip: '', files: new Map() })
@@ -165,7 +175,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
       const selected = executable.filter(task => checked.has(task.id)).length
       input.indeterminate = selected > 0 && selected < executable.length
     }
-  })
+  }, [groups, checked])
   useEffect(() => () => {
     request.current?.abort()
     request.current = null

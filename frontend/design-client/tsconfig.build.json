@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.cache/tsc-build.tsbuildinfo",
+    "types": ["vite/client", "node"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable", "ESNext.Disposable"]
+  },
+  "exclude": [
+    "src/test-setup.ts",
+    "src/browser-test-launch.ts",
+    "src/design-ai/comparison-fixtures.ts",
+    "src/font-test-fixtures.ts",
+    "src/kernel/camera-handoff-kernel-setup.ts",
+    "src/kernel/gpu/renderer-regression-cases.ts",
+    "src/kernel/gpu/translation-regression-cases.ts",
+    "src/kernel/pointer-up-e2e-bench.measure.ts",
+    "src/**/*.test.ts",
+    "src/**/*.test.tsx"
+  ]
+}

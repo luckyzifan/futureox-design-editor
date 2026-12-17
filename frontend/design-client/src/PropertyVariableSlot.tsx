@@ -1,11 +1,39 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Editor } from './engine'
 import type { VariableKind } from './design-system'
-import type { DesignNode } from './model'
+import type { DesignDocument, DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
 import { variableVisibleForBinding } from './variable-editing'
 import { VariablePicker } from './VariablePicker'
 import { clearBindingOverride } from './components'
+
+type VariableChoice = {
+  id: string
+  name: string
+  kind: VariableKind
+  scopes?: string[]
+  collectionId: string
+  collectionName: string
+}
+const variableCatalogCache = new WeakMap<object, VariableChoice[]>()
+function variableCatalog(system: DesignDocument['designSystem'] | undefined): VariableChoice[] {
+  if (!system) return []
+  let catalog = variableCatalogCache.get(system)
+  if (!catalog) {
+    catalog = Object.entries(system.variables)
+      .map(([id, variable]) => ({
+        id,
+        name: variable.name,
+        kind: variable.kind,
+        scopes: variable.scopes,
+        collectionId: variable.collection,
+        collectionName: system.collections[variable.collection]?.name || variable.collection,
+      }))
+      .sort((a, b) => a.collectionName.localeCompare(b.collectionName) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+    variableCatalogCache.set(system, catalog)
+  }
+  return catalog
+}
 
 /** Read the node's resolved display value for any bindable property path. */
 export function formatBoundPropertyValue(node: DesignNode, path: string): string {
@@ -72,13 +100,15 @@ export function PropertyVariableSlot({ editor, nodeId, path, kinds, preserveFiel
   const system = doc.designSystem
   const boundId = node?.bindings?.[path] || ''
   const bound = boundId ? system?.variables[boundId] : undefined
-  const variables = node ? Object.entries(system?.variables || {})
-    .filter(([, variable]) => kinds.includes(variable.kind) && variableVisibleForBinding(variable, path, node.kind))
-    .map(([id, variable]) => ({
-      id, name: variable.name, collectionId: variable.collection,
-      collectionName: system?.collections[variable.collection]?.name || variable.collection,
-    }))
-    .sort((a, b) => a.collectionName.localeCompare(b.collectionName) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id)) : []
+  const kindsKey = kinds.join('\u0000')
+  const catalog = variableCatalog(system)
+  const variables = useMemo(() => {
+    if (!node) return []
+    const allowed = new Set(kindsKey ? kindsKey.split('\u0000') : [])
+    return catalog
+      .filter(variable => allowed.has(variable.kind) && variableVisibleForBinding(variable, path, node.kind))
+      .map(({ id, name, collectionId, collectionName }) => ({ id, name, collectionId, collectionName }))
+  }, [catalog, kindsKey, node?.kind, path])
   if (!node || (!variables.length && !bound)) return <>{children}</>
   const close = () => { setOpen(false); opener.current?.focus() }
   const bind = (id: string) => {

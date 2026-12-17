@@ -226,9 +226,14 @@ export function translateProfessional(source: string, locale: InterfaceLocale = 
   }
   return translateKnownSegments(source) ?? presentChrome(source, locale)
 }
+const dialogTranslators = new Map<InterfaceLocale, (source: string) => string>()
 export function useProfessionalDialogText() {
   const { locale } = useInterfacePreferences()
-  const tr = (source: string) => translateProfessional(source, locale)
+  let tr = dialogTranslators.get(locale)
+  if (!tr) {
+    tr = (source: string) => translateProfessional(source, locale)
+    dialogTranslators.set(locale, tr)
+  }
   return { locale, tr }
 }
 const diffFieldLabels = ['名称', '文本内容', '位置 / 变换', '宽度', '高度', '填充', '描边', '效果', '不透明度', '字号', '文字样式', '子图层顺序', '所属容器 / 顺序', '图层', '页面', '页面顺序', '字体资源']

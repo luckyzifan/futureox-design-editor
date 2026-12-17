@@ -14,6 +14,7 @@ import { variableValue } from './design-system'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
 import { insertKeyboardPlacedNode, keyboardPlacedNode, keyboardPlacementPoint } from './keyboard-placement'
+import { allParents, type ParentMap } from './geometry'
 import { paint, type DesignDocument, type Effect, type Point } from './model'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits } from './pending-edits'
@@ -80,10 +81,20 @@ function libraryOwnerForItem(doc: DesignDocument, category: SketchComponentCateg
   return null
 }
 
-function itemsFor(doc: DesignDocument, category: SketchComponentCategory, sourceFilter: SketchComponentsSourceFilter = 'all'): Item[] {
+function itemsFor(doc: DesignDocument, category: SketchComponentCategory, sourceFilter: SketchComponentsSourceFilter = 'all', parents: ParentMap = allParents(doc)): Item[] {
   const system = doc.designSystem
+  const libraryEntries = Object.entries(system?.libraries ?? {})
+  let componentOwners: Map<string, { id: string; name: string }> | undefined
+  if (category === 'symbols' || category === 'frames' || category === 'graphics') {
+    componentOwners = new Map()
+    for (const [libId, library] of libraryEntries) {
+      const owner = { id: libId, name: library.name || libId }
+      for (const component of library.componentIds) if (!componentOwners.has(component)) componentOwners.set(component, owner)
+      for (const component of Object.values(library.nodeMap)) if (!componentOwners.has(component)) componentOwners.set(component, owner)
+    }
+  }
   const matchesSource = (id: string) => {
-    const owner = libraryOwnerForItem(doc, category, id)
+    const owner = componentOwners ? componentOwners.get(id) ?? null : libraryOwnerForItem(doc, category, id)
     if (sourceFilter === 'all') return { ok: true, owner }
     if (sourceFilter === 'document') return { ok: !owner, owner }
     return { ok: owner?.id === sourceFilter, owner }
@@ -110,9 +121,9 @@ function itemsFor(doc: DesignDocument, category: SketchComponentCategory, source
     })
   }
   if (category === 'symbols') {
-    const localItems = sketchSymbolItems(doc)
+    const localItems = sketchSymbolItems(doc, parents)
     const localIds = new Set(localItems.map(item => item.id))
-    const foreignItems = sketchComponentEntries(doc).flatMap(item => {
+    const foreignItems = sketchComponentEntries(doc, undefined, parents).flatMap(item => {
       if (localIds.has(item.id)) return []
       const node = doc.nodes[item.id]
       if (!node?.component || node.instanceOrigin) return []
@@ -146,6 +157,12 @@ function placementPoint(editor: Editor): Point {
   }
 }
 
+function symbolCount(doc: DesignDocument) {
+  let count = 0
+  for (const node of Object.values(doc.nodes)) if (node.component && !node.instanceOrigin) count++
+  return count
+}
+
 export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, viewMode: controlledViewMode, onViewMode, searchField, onInsert, onReturnToCanvas, commandRef, initialAssetId }: {
   commandRef?: AssetCommandRef
   document: DesignDocument
@@ -167,12 +184,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   if (activeEditor) rememberDocumentEditor(activeEditor)
   const authored = activeEditor ? activeEditor.authoredDocument : sourceDocument
   const live = panel?.doc && panel.doc !== authored ? panel.doc : undefined
-  const symbolCount = (doc: DesignDocument) => {
-    let count = 0
-    for (const node of Object.values(doc.nodes)) if (node.component && !node.instanceOrigin) count++
-    return count
-  }
-  const document = live && symbolCount(live) > symbolCount(authored) ? live : authored
+  const document = useMemo(() => live && symbolCount(live) > symbolCount(authored) ? live : authored, [authored, live])
 
   const id = useId()
   const [query, setQuery] = useState('')
@@ -209,7 +221,10 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   })), [document.designSystem?.libraries])
   const effectiveSource = sourceFilter === 'all' || sourceFilter === 'document' || libraries.some(lib => lib.id === sourceFilter)
     ? sourceFilter : 'all'
-  const items = useMemo(() => itemsFor(document, category, effectiveSource).map(item => ({...item, keywords:assetDescription(document,category,item.id)})), [document, category, effectiveSource])
+  const items = useMemo(() => {
+    const parents = allParents(document)
+    return itemsFor(document, category, effectiveSource, parents).map(item => ({...item, keywords:assetDescription(document,category,item.id,parents)}))
+  }, [document, category, effectiveSource])
   const needle = query.trim().toLocaleLowerCase()
   const active = sketchComponentCategories.find(([key]) => key === category)!
   const Icon = active[2]

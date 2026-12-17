@@ -945,9 +945,15 @@ export function translateProperty(source: string, locale: InterfaceLocale = 'zh-
   }
   return presentChrome(source, locale)
 }
+const propertyTranslators = new Map<string, (source: string) => string>()
 export function usePropertyText() {
   const { locale, uiMode } = useInterfacePreferences()
-  const tr = (source: string) => translateProperty(source, locale, uiMode)
+  const key = `${locale}\u0000${uiMode}`
+  let tr = propertyTranslators.get(key)
+  if (!tr) {
+    tr = (source: string) => translateProperty(source, locale, uiMode)
+    propertyTranslators.set(key, tr)
+  }
   return { locale, uiMode, tr }
 }
 

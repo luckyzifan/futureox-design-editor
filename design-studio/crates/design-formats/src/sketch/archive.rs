@@ -323,8 +323,18 @@ pub fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
     Ok(files)
 }
 
-pub(crate) fn write(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
-    if files.len() > MAX_ENTRIES {
+pub(crate) fn write_with_overrides(
+    base: &BTreeMap<String, Vec<u8>>,
+    overrides: &BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<u8>> {
+    let mut names: Vec<&str> = base
+        .keys()
+        .map(String::as_str)
+        .chain(overrides.keys().map(String::as_str))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    if names.len() > MAX_ENTRIES {
         return Err(Error::Limit("archive entries"));
     }
     let mut total = 0u64;
@@ -336,7 +346,11 @@ pub(crate) fn write(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     let deflated = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
-    for (name, data) in files {
+    for name in names {
+        let data = overrides
+            .get(name)
+            .or_else(|| base.get(name))
+            .expect("union contains name");
         if !safe_path(name) {
             return Err(Error::Invalid("unsafe archive path".into()));
         }
@@ -347,16 +361,36 @@ pub(crate) fn write(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
         if total > max_total_bytes() {
             return Err(Error::Limit("total bytes"));
         }
-        let use_deflate = name.ends_with(".json") && data.len() > RATIO_FLOOR as usize && {
-            let probe = miniz_oxide::deflate::compress_to_vec(data, 6);
-            (data.len() as u64) <= (probe.len().max(1) as u64).saturating_mul(MAX_RATIO - 20)
-        };
-        writer
-            .start_file(name, if use_deflate { deflated } else { stored })
-            .map_err(|e| Error::Archive(e.to_string()))?;
-        writer
-            .write_all(data)
-            .map_err(|e| Error::Archive(e.to_string()))?;
+        if name.ends_with(".json") && data.len() > RATIO_FLOOR as usize {
+            // Compress once through the ZIP writer's prepared-file path and
+            // inspect its actual compressed size instead of deflating twice.
+            let prepared = zip::write::PreparedZipFile::from_data(name, deflated, data)
+                .map_err(|e| Error::Archive(e.to_string()))?;
+            if (data.len() as u64)
+                <= prepared
+                    .compressed_size()
+                    .max(1)
+                    .saturating_mul(MAX_RATIO - 20)
+            {
+                writer
+                    .add_prepared_file(prepared)
+                    .map_err(|e| Error::Archive(e.to_string()))?;
+            } else {
+                writer
+                    .start_file(name, stored)
+                    .map_err(|e| Error::Archive(e.to_string()))?;
+                writer
+                    .write_all(data)
+                    .map_err(|e| Error::Archive(e.to_string()))?;
+            }
+        } else {
+            writer
+                .start_file(name, stored)
+                .map_err(|e| Error::Archive(e.to_string()))?;
+            writer
+                .write_all(data)
+                .map_err(|e| Error::Archive(e.to_string()))?;
+        }
     }
     let bytes = writer
         .finish()

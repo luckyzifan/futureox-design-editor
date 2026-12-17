@@ -115,6 +115,26 @@ test('a tab requested during an in-flight open is switched after that operation 
   expect(f.session.status.error).toBeUndefined()
 })
 
+test('cached tab refresh uses metadata head and skips opening an unchanged document', async () => {
+  const f = fixture()
+  expect(await f.session.openWorkspace(f.alpha.id)).toBe(true)
+  expect(await f.session.openWorkspace(f.beta.id)).toBe(true)
+  const head = vi.fn(async ({ id }: { id: string }) => ({ ...ok, ...f.rows.get(id)! }))
+  const bridge = (f.session as unknown as { bridge: DesktopBridge }).bridge
+  bridge.workspace!.head = head
+  f.block.add(f.alpha.id)
+  vi.useFakeTimers()
+  try {
+    expect(await f.session.requestWorkspaceTab(f.alpha.id)).toBe(true)
+    const openCalls = f.open.mock.calls.length
+    await vi.advanceTimersByTimeAsync(500)
+    expect(head).toHaveBeenCalledWith({ id: f.alpha.id })
+    expect(f.open).toHaveBeenCalledTimes(openCalls)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('resumeLatestWorkspace and openWorkspaceAndWait await queued BUSY retries before resolving true', async () => {
   const f = fixture()
   await f.session.start(undefined, { deferLatest: true })

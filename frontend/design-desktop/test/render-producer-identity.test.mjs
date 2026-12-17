@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { renderDiagnosticBuildIdentity, identityFingerprint } from '../scripts/render-diagnostic-build.mjs'
+import { renderDiagnosticBuildIdentity, identityFingerprint, parseRenderDiagnosticBuildIdentity } from '../scripts/render-diagnostic-build.mjs'
 import { sanitizeProducerIdentity, producerIdentityFields } from '../src/render-diagnostic-identity.mjs'
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch } from '../src/render-terminal-diagnostics.mjs'
 const sha = value => createHash('sha256').update(value).digest('hex')
@@ -19,6 +19,14 @@ test('build identity binds actual source, dictionary, WASM input and optional HE
   assert.notEqual(dirty.producerSourceSha256, identity.producerSourceSha256)
   const wasm = await renderDiagnosticBuildIdentity('/unused', 'build', dependencies({ read: async () => Buffer.from('different WASM') }))
   assert.notEqual(wasm.producerWasmInputSha256, identity.producerWasmInputSha256)
+})
+test('precomputed build identity parser accepts only complete fixed digest payloads', async () => {
+  const identity = await renderDiagnosticBuildIdentity('/unused', 'build', dependencies())
+  assert.deepEqual(parseRenderDiagnosticBuildIdentity(JSON.stringify(identity)), identity)
+  assert.deepEqual(parseRenderDiagnosticBuildIdentity(JSON.stringify({ producerIdentityStatus: 0, producerCommitStatus: 0, producerBuildMode: 2 })),
+    { producerIdentityStatus: 0, producerCommitStatus: 0, producerBuildMode: 2 })
+  for (const raw of [undefined, '', 'not-json', '[]', JSON.stringify({ producerIdentityStatus: 2 }), JSON.stringify({ ...identity, producerWasmInputSha256: 'bad' })])
+    assert.equal(parseRenderDiagnosticBuildIdentity(raw), undefined)
 })
 test('missing Git, source, dictionary or unambiguous WASM is explicit unknown without leaking failures', async () => {
   const fail = async () => { throw Error('/private/machine/credentials') }

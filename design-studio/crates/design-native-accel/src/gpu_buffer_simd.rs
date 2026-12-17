@@ -339,6 +339,28 @@ pub fn f32_le_bytes(data: &[f32]) -> Option<&[u8]> {
     }
 }
 
+/// Borrow `bytes` as its exact little-endian IEEE-754 float view without copying.
+///
+/// Returns `None` on big-endian targets or when the byte slice is not aligned
+/// or not a multiple of four bytes, so callers keep their scalar fallback.
+#[inline]
+pub fn f32_le_slice(bytes: &[u8]) -> Option<&[f32]> {
+    #[cfg(target_endian = "little")]
+    {
+        if bytes.len() % 4 != 0 || (bytes.as_ptr() as usize) % std::mem::align_of::<f32>() != 0 {
+            return None;
+        }
+        // SAFETY: Alignment and length are checked above; every bit pattern is
+        // a valid `f32`, and the shared borrow keeps the source bytes alive.
+        Some(unsafe { core::slice::from_raw_parts(bytes.as_ptr().cast::<f32>(), bytes.len() / 4) })
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        let _ = bytes;
+        None
+    }
+}
+
 /// Convert `src: &[u8]` into `dst: &mut [f32]` via exact 0-ULP `f32::from(b) / 255.0`.
 #[inline]
 pub fn unorm8_to_f32_slice(src: &[u8], dst: &mut [f32]) {

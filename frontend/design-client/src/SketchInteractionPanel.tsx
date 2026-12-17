@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { ChevronRight, Layers, PanelsTopLeft } from 'lucide-react'
 import { SKETCH_BACK_CURVES, sketchFlowOverlay, setSketchFlowOverlay, sketchOverlay, setSketchOverlay } from './sketch-overlay'
 import { setSketchAnimation, setSketchTrigger, sketchPrototypeLabels } from './sketch-prototype-menu'
@@ -8,7 +9,7 @@ import { canConvertToHotspot, canSetPrototypeStart, convertSelectionToHotspot, s
   sketchPrimaryInteraction as primaryInteraction, sketchNavigationIndex as navigationIndex, sketchWireSources } from './sketch-prototype-actions'
 import './sketch-prototyping.css'
 import type { Editor } from './engine'
-import type { DesignDocument } from './model'
+import type { DesignDocument, DesignNode } from './model'
 import { assignFixedToViewport, type Interaction, type PrototypeAction, type PrototypeEasing, type PrototypeOverflow, type PrototypeTransitionStyle } from './prototype'
 import { normalizePrototypeKey } from './prototype-triggers'
 import { isSketchHotspot } from './sketch-hotspot'
@@ -77,6 +78,15 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const { locale } = usePropertyText()
   const english = locale === 'en'
   const layer = selection.length === 1 ? doc.nodes[selection[0]] : undefined
+  const documentOptions = useMemo(() => {
+    const frames: DesignNode[] = []
+    const toggleableLayers: DesignNode[] = []
+    for (const node of Object.values(doc.nodes)) {
+      if (node.kind === 'frame') frames.push(node)
+      if (node.kind !== 'slice') toggleableLayers.push(node)
+    }
+    return { frames, toggleableLayers, frameTargets: sketchFrameTargets(doc) }
+  }, [doc])
   if (floating && (!layer || layer.kind === 'section' || layer.kind === 'slice')) {
     if (editor.state.sketchWire) return <section className="sketch-interaction-panel">
       <h3>{english ? 'Navigation' : '导航'}</h3>
@@ -88,7 +98,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         <option value="">{english ? 'None' : '无'}</option>
         <option value={previous}>{english ? 'Previous Frame' : '上一个画框'}</option>
         <option value={automatic}>{autoLinkLabel(locale)}</option>
-        {sketchFrameTargets(doc).map(({page, frames}) => <optgroup key={page.id} label={page.name}>
+        {documentOptions.frameTargets.map(({page, frames}) => <optgroup key={page.id} label={page.name}>
           {frames.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}
         </optgroup>)}
       </select>
@@ -145,8 +155,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const animation = action && action.kind !== 'overlay' ? action.transitionStyle ?? 'smart' : 'none'
   const durationDisabled = !action || animation === 'none'
   const expanded = !inline && !floating || !!event || !!hotspot || floating && !!editor.state.sketchWire
-  const frames = Object.values(doc.nodes).filter(node => node.kind === 'frame')
-  const toggleableLayers = Object.values(doc.nodes).filter(node => node.kind !== 'slice')
+  const { frames, toggleableLayers } = documentOptions
   const update = (label: string, change: (draft: DesignDocument, event: Interaction | undefined) => void) =>
     editor.change(label, draft => {
       if (!draft.nodes[layer.id] || floating && !sketchWireSources(editor).includes(layer.id)) return
@@ -254,7 +263,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       <option value={automatic}>{autoLinkLabel(locale)}</option>
       {action?.target && target !== automatic && doc.nodes[action.target]?.kind !== 'frame' &&
         <option value={action.target}>{doc.nodes[action.target]?.name ?? action.target}</option>}
-      {floating ? sketchFrameTargets(doc).map(({page, frames}) => <optgroup key={page.id} label={page.name}>
+      {floating ? documentOptions.frameTargets.map(({page, frames}) => <optgroup key={page.id} label={page.name}>
         {frames.map(frame => <option key={frame.id} value={frame.id}>{frame.name}</option>)}
       </optgroup>) : frames.map(frame => <option key={frame.id} value={frame.id}>{frame.name}</option>)}
     </select></label>

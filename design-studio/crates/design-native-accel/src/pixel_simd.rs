@@ -65,7 +65,10 @@ pub fn scalar_quantize_rgba8_f32x4(pixels: &mut [[f32; 4]]) {
 /// Scalar reference for `premul_f32_to_rgba8` (`Pixel::straight_rgba8`).
 pub fn scalar_premul_f32_to_rgba8(src: &[[f32; 4]], dst: &mut [u8]) {
     let count = src.len().min(dst.len() / 4);
-    for (p, out) in src[..count].iter().zip(dst[..count * 4].chunks_exact_mut(4)) {
+    for (p, out) in src[..count]
+        .iter()
+        .zip(dst[..count * 4].chunks_exact_mut(4))
+    {
         let alpha = quantize_unit_scalar(p[3]);
         if alpha == 0 {
             out.copy_from_slice(&[0, 0, 0, 0]);
@@ -92,7 +95,10 @@ pub fn scalar_premul_f32_to_rgba8(src: &[[f32; 4]], dst: &mut [u8]) {
 /// Scalar reference for `rgba8_to_premul_f32`.
 pub fn scalar_rgba8_to_premul_f32(src: &[u8], dst: &mut [[f32; 4]]) {
     let count = dst.len().min(src.len() / 4);
-    for (s, d) in src[..count * 4].chunks_exact(4).zip(dst[..count].iter_mut()) {
+    for (s, d) in src[..count * 4]
+        .chunks_exact(4)
+        .zip(dst[..count].iter_mut())
+    {
         if s[3] == 0 {
             *d = [0.0, 0.0, 0.0, 0.0];
         } else if s[3] == 255 {
@@ -143,7 +149,12 @@ pub fn scalar_composite_over_normal_opacity_f32x4(
 ) {
     let count = dst.len().min(src.len());
     for (d, s) in dst[..count].iter_mut().zip(&src[..count]) {
-        let sp = [s[0] * opacity, s[1] * opacity, s[2] * opacity, s[3] * opacity];
+        let sp = [
+            s[0] * opacity,
+            s[1] * opacity,
+            s[2] * opacity,
+            s[3] * opacity,
+        ];
         if sp[3] <= 0.0 {
             continue;
         }
@@ -169,7 +180,11 @@ pub fn scalar_composite_over_normal_masked_f32x4(
     opacity: f32,
 ) {
     let count = dst.len().min(src.len()).min(masks.len());
-    for ((d, s), &m) in dst[..count].iter_mut().zip(&src[..count]).zip(&masks[..count]) {
+    for ((d, s), &m) in dst[..count]
+        .iter_mut()
+        .zip(&src[..count])
+        .zip(&masks[..count])
+    {
         let alpha = opacity * m;
         let sp = [s[0] * alpha, s[1] * alpha, s[2] * alpha, s[3] * alpha];
         if sp[3] <= 0.0 {
@@ -192,7 +207,12 @@ pub fn scalar_composite_over_normal_masked_f32x4(
 /// Scalar reference for `scale_f32x4`.
 pub fn scalar_scale_f32x4(pixels: &mut [[f32; 4]], factor: f32) {
     for px in pixels {
-        *px = [px[0] * factor, px[1] * factor, px[2] * factor, px[3] * factor];
+        *px = [
+            px[0] * factor,
+            px[1] * factor,
+            px[2] * factor,
+            px[3] * factor,
+        ];
     }
 }
 
@@ -285,7 +305,11 @@ mod wasm_pixel_simd {
         opacity: f32,
     ) {
         let count = dst.len().min(src.len()).min(masks.len());
-        for ((d, s), &m) in dst[..count].iter_mut().zip(&src[..count]).zip(&masks[..count]) {
+        for ((d, s), &m) in dst[..count]
+            .iter_mut()
+            .zip(&src[..count])
+            .zip(&masks[..count])
+        {
             let alpha = opacity * m;
             let sa = s[3] * alpha;
             if sa <= 0.0 {
@@ -374,11 +398,7 @@ pub fn premul_f32_to_rgba8(src: &[[f32; 4]], dst: &mut [u8]) {
         if count >= 8 {
             // SAFETY: `src` has at least `count * 4` contiguous `f32`s and `dst` has `count * 4` `u8`s.
             unsafe {
-                futureox_cpp_simd_premul_f32_to_rgba8(
-                    src.as_ptr().cast(),
-                    dst.as_mut_ptr(),
-                    count,
-                );
+                futureox_cpp_simd_premul_f32_to_rgba8(src.as_ptr().cast(), dst.as_mut_ptr(), count);
             }
             return;
         }
@@ -398,11 +418,7 @@ pub fn rgba8_to_premul_f32(src: &[u8], dst: &mut [[f32; 4]]) {
         if count >= 8 {
             // SAFETY: `src` has at least `count * 4` `u8`s and `dst` has `count * 4` writable `f32`s.
             unsafe {
-                futureox_cpp_simd_rgba8_to_premul_f32(
-                    src.as_ptr(),
-                    dst.as_mut_ptr().cast(),
-                    count,
-                );
+                futureox_cpp_simd_rgba8_to_premul_f32(src.as_ptr(), dst.as_mut_ptr().cast(), count);
             }
             return;
         }
@@ -443,11 +459,7 @@ pub fn composite_over_normal_f32x4(dst: &mut [[f32; 4]], src: &[[f32; 4]]) {
 
 /// Vectorized premultiplied Porter-Duff Source-Over scanline with uniform layer `opacity`.
 #[inline]
-pub fn composite_over_normal_opacity_f32x4(
-    dst: &mut [[f32; 4]],
-    src: &[[f32; 4]],
-    opacity: f32,
-) {
+pub fn composite_over_normal_opacity_f32x4(dst: &mut [[f32; 4]], src: &[[f32; 4]], opacity: f32) {
     let count = dst.len().min(src.len());
     if count == 0 {
         return;
@@ -600,6 +612,25 @@ pub fn color_matrix_3x3_f32x4(pixels: &mut [[f32; 4]], matrix: &[[f32; 3]; 3]) {
 fn pixels_as_f32x4(pixels: &[Pixel]) -> &[[f32; 4]] {
     // SAFETY: `Pixel` is `#[repr(transparent)] pub struct Pixel(pub [f32; 4])`.
     unsafe { std::slice::from_raw_parts(pixels.as_ptr().cast::<[f32; 4]>(), pixels.len()) }
+}
+
+/// Borrow `pixels` as their exact little-endian IEEE-754 byte view without
+/// copying. Returns `None` on big-endian targets so callers keep the
+/// explicit conversion fallback.
+#[inline]
+pub fn pixel_le_bytes(pixels: &[Pixel]) -> Option<&[u8]> {
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: `Pixel` is `#[repr(transparent)]` over `[f32; 4]`, so its
+        // memory representation is exactly the same 16-byte little-endian
+        // float sequence. The shared borrow keeps `pixels` alive.
+        Some(unsafe { std::slice::from_raw_parts(pixels.as_ptr().cast::<u8>(), pixels.len() * 16) })
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        let _ = pixels;
+        None
+    }
 }
 
 #[inline]

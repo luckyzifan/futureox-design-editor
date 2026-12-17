@@ -2306,6 +2306,7 @@ mod tests {
         .into_iter()
         .map(str::to_owned)
         .collect();
+        scene.cached_plan = Default::default();
         let compare = |scene: &GpuScene| {
             let (flat, same) = FlatScene::classify(scene, None).unwrap();
             assert!(!same);
@@ -2320,9 +2321,11 @@ mod tests {
         let order = compare(&scene);
         assert!(FlatScene::classify(&scene, Some(&order)).unwrap().1);
         scene.nodes.remove("01");
+        scene.cached_plan = Default::default();
         assert!(!FlatScene::classify(&scene, Some(&order)).unwrap().1);
         compare(&scene);
         scene.roots.reverse();
+        scene.cached_plan = Default::default();
         let bytes = Arc::from(frame_wire::encode(&scene.scene_plan()).unwrap());
         let witness = FlatPlan::new(
             scene.roots.iter().cloned().rev().collect(),

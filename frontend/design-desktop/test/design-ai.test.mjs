@@ -97,6 +97,13 @@ test('normalizeSeedreamResult fails closed on invalid count, excess variants, an
   )
 })
 
+test('normalizeSeedreamResult rejects non-canonical base64 padding bits', () => {
+  const padded = fakePngBase64(64, 64, 1)
+  assert.ok(padded.endsWith('=='))
+  const nonCanonical = `${padded.slice(0, -3)}B==`
+  assert.throws(() => normalizeSeedreamResult({ data: [{ size: '64x64', b64_json: nonCanonical }] }, false, 1), { code: 'DESIGN_AI_INVALID' })
+})
+
 test('createDesignAiHost runs bounded single-image calls for Seedream 5.0 count 2..=4 without 4.0-only sequential fields and rejects invalid counts without network call', async () => {
   assert.equal(supportsSequentialImageGeneration(SEEDREAM_MODELS.pro), false)
   assert.equal(supportsSequentialImageGeneration(SEEDREAM_MODELS.flash), false)

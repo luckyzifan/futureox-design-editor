@@ -2713,13 +2713,20 @@ impl<'a> Frame<'a> {
         {
             return Err("Invalid float image upload".into());
         }
-        self.upload_parameters(rect, values)
+        self.upload_parameters_validated(rect, values)
     }
     /// Colour-independent float metadata also accompanies byte colour surfaces.
     pub fn upload_parameters(&mut self, rect: Rect, values: &[f32]) -> Result<Surface, String> {
         if values.len() != rect.pixels() * 4 || values.iter().any(|v| !v.is_finite()) {
             return Err("Invalid material parameter upload".into());
         }
+        self.upload_parameters_validated(rect, values)
+    }
+    fn upload_parameters_validated(
+        &mut self,
+        rect: Rect,
+        values: &[f32],
+    ) -> Result<Surface, String> {
         let bytes = upload_float_bytes(values);
         let out = self.acquire_impl(rect, false, true)?;
         self.gpu.queue.write_texture(
@@ -4230,16 +4237,27 @@ pub(crate) fn present_bytes(
         }
         return Ok((rgba, None));
     }
-    let values: Vec<f32> = rgba
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes(b.try_into().expect("four-byte float")))
-        .collect();
+    let borrowed = futureox_design_kernel::native_accel::f32_le_slice(&rgba);
+    let parsed: Option<Vec<f32>> = if borrowed.is_none() {
+        Some(
+            rgba.chunks_exact(4)
+                .map(|b| f32::from_le_bytes(b.try_into().expect("four-byte float")))
+                .collect(),
+        )
+    } else {
+        None
+    };
+    let values: &[f32] = match borrowed {
+        Some(values) => values,
+        None => parsed.as_deref().expect("parsed fallback"),
+    };
     if values.iter().any(|v| !v.is_finite()) {
         return Err("Non-finite GPU float output".into());
     }
     if let Some(settings) = color {
         let transform = settings.prepare_output(Default::default());
-        let bytes = values
+        let owned = values.to_vec();
+        let bytes = owned
             .chunks_exact(4)
             .flat_map(|p| {
                 transform
@@ -4249,26 +4267,62 @@ pub(crate) fn present_bytes(
                     .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8)
             })
             .collect();
-        return Ok((bytes, Some(values)));
+        return Ok((bytes, Some(owned)));
     }
-    let rgba = if straight_bytes {
-        values
+    if straight_bytes {
+        let rgba = values
             .iter()
             .map(|v| (v.clamp(0., 1.) * 255.).round() as u8)
-            .collect()
-    } else {
-        let (pixels, remainder) = values.as_chunks::<4>();
-        debug_assert!(remainder.is_empty());
-        let mut out = vec![0_u8; pixels.len() * 4];
-        futureox_design_kernel::native_accel::premul_f32_to_rgba8(pixels, &mut out);
-        out
-    };
-    Ok((rgba, None))
+            .collect();
+        return Ok((rgba, None));
+    }
+    let (pixels, remainder) = values.as_chunks::<4>();
+    debug_assert!(remainder.is_empty());
+    let mut out = vec![0_u8; pixels.len() * 4];
+    futureox_design_kernel::native_accel::premul_f32_to_rgba8(pixels, &mut out);
+    Ok((out, None))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn present_bytes_borrows_float_bytes_and_rejects_nonfinite() {
+        let values = [0.5_f32, 0.25, 0.0, 1.0, -0.0, 2.0, 0.5, 1.0];
+        let bytes: Vec<u8> = values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        let (out, linear) = present_bytes(bytes.clone(), true, None, false, false).unwrap();
+        assert!(linear.is_none());
+        let mut expected = vec![0_u8; (values.len() / 4) * 4];
+        let (pixels, remainder) = values.as_chunks::<4>();
+        assert!(remainder.is_empty());
+        futureox_design_kernel::native_accel::premul_f32_to_rgba8(pixels, &mut expected);
+        assert_eq!(out, expected);
+        #[cfg(target_endian = "little")]
+        {
+            assert_eq!(
+                futureox_design_kernel::native_accel::f32_le_slice(&bytes).unwrap(),
+                values
+            );
+            let mut misaligned = vec![0_u8];
+            misaligned.extend_from_slice(&bytes);
+            assert!(futureox_design_kernel::native_accel::f32_le_slice(&misaligned[1..]).is_none());
+            assert!(
+                futureox_design_kernel::native_accel::f32_le_slice(&bytes[..bytes.len() - 1])
+                    .is_none()
+            );
+            let pixel = [futureox_design_kernel::blend::Pixel([0.5, 0.25, 0.0, 1.0])];
+            let view = futureox_design_kernel::native_accel::pixel_le_bytes(&pixel).unwrap();
+            assert_eq!(view, &bytes[..16]);
+        }
+        let nan = f32::NAN.to_le_bytes();
+        let mut invalid = bytes;
+        invalid[..4].copy_from_slice(&nan);
+        assert!(present_bytes(invalid, true, None, false, false).is_err());
+    }
 
     #[test]
     fn readback_keeps_byte_surface_preview_and_software_rounding_separate() {

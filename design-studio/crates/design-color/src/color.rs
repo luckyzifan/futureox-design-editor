@@ -196,7 +196,9 @@ pub fn srgb_encode(v: f64) -> f64 {
 /// not converted. Values inside sRGB stay inside P3; this is not a second
 /// compositing space.
 pub fn encoded_srgb_to_display_p3(rgb: [f64; 3]) -> [f64; 3] {
-    ColorSettings::default().from_working(rgb.map(srgb_decode), ColorSpace::DisplayP3)
+    static DISPLAY_P3: LazyLock<FromWorkingTransform> =
+        LazyLock::new(|| ColorSettings::default().prepare_from_working(ColorSpace::DisplayP3));
+    DISPLAY_P3.apply(rgb.map(srgb_decode))
 }
 fn decode(v: f64, space: ColorSpace) -> f64 {
     let x = v.abs();

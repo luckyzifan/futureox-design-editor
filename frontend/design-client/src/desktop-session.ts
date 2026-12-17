@@ -874,9 +874,17 @@ export class DesktopSession {
       !this.editor.propertyPreviewActive && !this.editor.state.busy && !hasPendingEdits(this.editor)
     try {
       if (!this.bridge.workspace || !current()) return
+      const cachedEntry = this.compatibleCache(id)
+      if (this.bridge.workspace.head && cachedEntry) {
+        try {
+          const head = await this.bridge.workspace.head({ id })
+          if (!current()) return
+          if (head.status === 'ok' && !head.deleted && head.revision === revision &&
+              head.hash === cachedEntry.hash && head.name === cachedEntry.name) return
+        } catch { /* Older or unavailable metadata falls back to the full open below. */ }
+      }
       const result = await this.bridge.workspace.open({ id })
       if (!current() || result.status !== 'ok' || result.revision < revision) return
-      const cachedEntry = this.compatibleCache(id)
       if (result.revision === revision && cachedEntry &&
           await sameDocumentText({ json: result.documentJson }, await cachedEntry.snapshot.read())) return
       if (!current()) return

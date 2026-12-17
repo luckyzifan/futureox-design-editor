@@ -70,7 +70,13 @@ pub fn gradient_blur_composite(
     inverse: &crate::math::Transform,
     params: &crate::scene::GradientBlurParameters,
 ) {
-    gradient_blur_composite_at(target, blurred, inverse, params, crate::math::Point::default());
+    gradient_blur_composite_at(
+        target,
+        blurred,
+        inverse,
+        params,
+        crate::math::Point::default(),
+    );
 }
 
 /// Captured backdrop pixels can have a fractional world-space origin.
@@ -89,8 +95,10 @@ pub fn gradient_blur_composite_at(
                 _ => continue,
             };
             target.pixels[ti].0 = field.composite(
-                target.pixels[ti].0, blurred.pixels[bi].0,
-                (x as f32 + 0.5) + origin.x as f32, (y as f32 + 0.5) + origin.y as f32,
+                target.pixels[ti].0,
+                blurred.pixels[bi].0,
+                (x as f32 + 0.5) + origin.x as f32,
+                (y as f32 + 0.5) + origin.y as f32,
             );
         }
     }
@@ -117,10 +125,14 @@ pub fn gradient_endpoint_mix_at(
             };
             let px = (x as f32 + 0.5) + origin.x as f32;
             let py = (y as f32 + 0.5) + origin.y as f32;
-            let t = field.a.mul_add(px, field.b.mul_add(py, field.c)).clamp(0., 1.);
+            let t = field
+                .a
+                .mul_add(px, field.b.mul_add(py, field.c))
+                .clamp(0., 1.);
             let left = start.pixels[si].0;
             let right = end.pixels[ei].0;
-            start.pixels[si].0 = std::array::from_fn(|channel| left[channel] + (right[channel] - left[channel]) * t);
+            start.pixels[si].0 =
+                std::array::from_fn(|channel| left[channel] + (right[channel] - left[channel]) * t);
         }
     }
 }
@@ -150,7 +162,11 @@ pub fn variable_endpoint_tent(
     // The second pass reads pixels the first pass already filtered. Those
     // pixels share this pass's radius only when the first pass ran along the
     // segment. `|b| > |a|` is a vertical segment.
-    let passes = if field.b.abs() > field.a.abs() { [false, true] } else { [true, false] };
+    let passes = if field.b.abs() > field.a.abs() {
+        [false, true]
+    } else {
+        [true, false]
+    };
     let max_scan = current.rect.w.max(current.rect.h) as usize;
     let _scanline = current.reserve_scratch::<Pixel>(max_scan)?;
     let _prefix = current.reserve_scratch::<[f64; 4]>((max_scan + 1) * 2)?;
@@ -159,7 +175,11 @@ pub fn variable_endpoint_tent(
     let mut moments = vec![[0_f64; 4]; max_scan + 1];
     for horizontal in passes {
         let rect = current.rect;
-        let (lines, len) = if horizontal { (rect.h as i32, rect.w as i32) } else { (rect.w as i32, rect.h as i32) };
+        let (lines, len) = if horizontal {
+            (rect.h as i32, rect.w as i32)
+        } else {
+            (rect.w as i32, rect.h as i32)
+        };
         for line in 0..lines {
             crate::render_cancellation::checkpoint()?;
             for at in 0..len {
@@ -171,7 +191,11 @@ pub fn variable_endpoint_tent(
                 line_pixels[at as usize] = Pixel(pixel.0.map(|v| (v * 255.).round_ties_even()));
             }
             let sample = |at: i32| {
-                let at = if clamp_edges { at.clamp(0, len - 1) } else { at };
+                let at = if clamp_edges {
+                    at.clamp(0, len - 1)
+                } else {
+                    at
+                };
                 if at < 0 || at >= len {
                     Pixel::default()
                 } else {
@@ -181,16 +205,24 @@ pub fn variable_endpoint_tent(
             for at in 0..len {
                 let value = sample(at);
                 for channel in 0..4 {
-                    sums[at as usize + 1][channel] = sums[at as usize][channel] + f64::from(value.0[channel]);
+                    sums[at as usize + 1][channel] =
+                        sums[at as usize][channel] + f64::from(value.0[channel]);
                     moments[at as usize + 1][channel] =
                         moments[at as usize][channel] + f64::from(value.0[channel]) * f64::from(at);
                 }
             }
             for at in 0..len {
-                let (sx, sy) = if horizontal { (rect.x + at, rect.y + line) } else { (rect.x + line, rect.y + at) };
+                let (sx, sy) = if horizontal {
+                    (rect.x + at, rect.y + line)
+                } else {
+                    (rect.x + line, rect.y + at)
+                };
                 let px = sx as f32 + 0.5 + origin.x as f32;
                 let py = sy as f32 + 0.5 + origin.y as f32;
-                let t = field.a.mul_add(px, field.b.mul_add(py, field.c)).clamp(0., 1.);
+                let t = field
+                    .a
+                    .mul_add(px, field.b.mul_add(py, field.c))
+                    .clamp(0., 1.);
                 let radius = f64::from(r0 + (r1 - r0) * t);
                 let index = if horizontal {
                     line as usize * rect.w as usize + at as usize
@@ -205,7 +237,11 @@ pub fn variable_endpoint_tent(
                 let integer = radius.fract() == 0. && radius <= 512.;
                 let reach = radius.ceil() as i32;
                 let interior = (radius.floor() as i32 - 1).max(0);
-                let center = if integer { 6. * radius - 2. } else { tent_weight(radius, 0) };
+                let center = if integer {
+                    6. * radius - 2.
+                } else {
+                    tent_weight(radius, 0)
+                };
                 let inv_square = if integer { 6. } else { 1. / (radius * radius) };
                 let mut value = sample(at).0.map(|v| f64::from(v) * center);
                 if interior > 0 {
@@ -226,7 +262,9 @@ pub fn variable_endpoint_tent(
                     if clamp_edges {
                         let weight = |start: i32| {
                             let count = (interior - start + 1).max(0);
-                            f64::from(count) * (radius - f64::from(start + interior) / 2.) * inv_square
+                            f64::from(count)
+                                * (radius - f64::from(start + interior) / 2.)
+                                * inv_square
                         };
                         let left = sample(0);
                         let right = sample(len - 1);
@@ -237,7 +275,11 @@ pub fn variable_endpoint_tent(
                     }
                 }
                 for offset in (interior + 1)..=reach {
-                    let weight = if integer { 1. } else { tent_weight(radius, offset as u32) };
+                    let weight = if integer {
+                        1.
+                    } else {
+                        tent_weight(radius, offset as u32)
+                    };
                     let a = sample(at - offset);
                     let b = sample(at + offset);
                     for (channel, value) in value.iter_mut().enumerate() {
@@ -245,7 +287,11 @@ pub fn variable_endpoint_tent(
                     }
                 }
                 let bytes = value.map(|v| {
-                    let byte = if integer { v / (6. * radius * radius) } else { v };
+                    let byte = if integer {
+                        v / (6. * radius * radius)
+                    } else {
+                        v
+                    };
                     (byte.clamp(0., 255.).round_ties_even() / 255.) as f32
                 });
                 current.pixels[index] = Pixel(bytes);
@@ -271,11 +317,14 @@ pub(crate) fn variable_endpoint_gaussian(
     }
     if start_sigma == end_sigma || (projection[0] == 0. && projection[1] == 0.) {
         let t = projection[2].clamp(0., 1.);
-        return blur(source, if projection[0] == 0. && projection[1] == 0. {
-            start_sigma + (end_sigma - start_sigma) * t
-        } else {
-            start_sigma
-        });
+        return blur(
+            source,
+            if projection[0] == 0. && projection[1] == 0. {
+                start_sigma + (end_sigma - start_sigma) * t
+            } else {
+                start_sigma
+            },
+        );
     }
     gaussian_ramp_kernel(source, projection, start_sigma, end_sigma, origin)
 }
@@ -302,11 +351,20 @@ fn gaussian_ramp_kernel(
     origin: crate::math::Point,
 ) -> Result<Surface, String> {
     let mut current = source.try_clone()?;
-    let passes = if projection[1].abs() > projection[0].abs() { [false, true] } else { [true, false] };
-    let mut kernels: std::collections::HashMap<[u32; 3], Vec<f64>> = std::collections::HashMap::new();
+    let passes = if projection[1].abs() > projection[0].abs() {
+        [false, true]
+    } else {
+        [true, false]
+    };
+    let mut kernels: std::collections::HashMap<[u32; 3], Vec<f64>> =
+        std::collections::HashMap::new();
     for horizontal in passes {
         let rect = current.rect;
-        let (lines, len) = if horizontal { (rect.h as i32, rect.w as i32) } else { (rect.w as i32, rect.h as i32) };
+        let (lines, len) = if horizontal {
+            (rect.h as i32, rect.w as i32)
+        } else {
+            (rect.w as i32, rect.h as i32)
+        };
         let mut next = current.new_like(rect)?;
         let mut line = vec![[0_f32; 4]; len.max(0) as usize];
         for scan in 0..lines {
@@ -320,12 +378,20 @@ fn gaussian_ramp_kernel(
                 line[at as usize] = pixel.0;
             }
             let sample = |at: i32| {
-                if at < 0 || at >= len { [0_f32; 4] } else { line[at as usize] }
+                if at < 0 || at >= len {
+                    [0_f32; 4]
+                } else {
+                    line[at as usize]
+                }
             };
             let mut previous = [u32::MAX; 3];
             let mut weights = vec![1_f64];
             for at in 0..len {
-                let (sx, sy) = if horizontal { (rect.x + at, rect.y + scan) } else { (rect.x + scan, rect.y + at) };
+                let (sx, sy) = if horizontal {
+                    (rect.x + at, rect.y + scan)
+                } else {
+                    (rect.x + scan, rect.y + at)
+                };
                 let sigma = gaussian_sigma_at(projection, sx, sy, origin, start_sigma, end_sigma);
                 let radii = gaussian_box_radii(sigma)?;
                 if radii != previous {
@@ -386,7 +452,14 @@ pub fn tent_blur_edge(
     radius: f64,
     clamp_edges: bool,
 ) -> Result<Surface, String> {
-    tent_blur_impl(surface.try_clone()?, radius, clamp_edges, false, false, [None; 2])
+    tent_blur_impl(
+        surface.try_clone()?,
+        radius,
+        clamp_edges,
+        false,
+        false,
+        [None; 2],
+    )
 }
 pub const TENT_WEIGHT_SCALE: u32 = 1 << 24;
 /// Symmetric Q24 coefficients with exact unit mass. The same bytes are uploaded
@@ -424,8 +497,15 @@ pub(crate) fn figma_dithered_tent_blur(
     // Preserve the intermediate coverage of wide separable filters. Rounding
     // the horizontal pass to a byte biases the vertical edge and tail samples.
     let wide = radius > 4.;
-    tent_blur_impl_core(surface, radius, false, !wide && radius.fract() != 0. && radius > 0.,
-        wide, Some(profile), [None; 2])
+    tent_blur_impl_core(
+        surface,
+        radius,
+        false,
+        !wide && radius.fract() != 0. && radius > 0.,
+        wide,
+        Some(profile),
+        [None; 2],
+    )
 }
 
 /// The first tap across a flush frame edge may sample backing coverage.
@@ -589,7 +669,9 @@ fn tent_blur_impl_core(
                 }
             };
             let guard = trailing_samples[usize::from(!horizontal)]
-                .and_then(|edge| edge.get(line as usize)).copied().map(sample_value);
+                .and_then(|edge| edge.get(line as usize))
+                .copied()
+                .map(sample_value);
             for at in 0..len {
                 let value = sample(at);
                 let i = at as usize;
@@ -637,10 +719,16 @@ fn tent_blur_impl_core(
                         *v += (f64::from(a.0[c]) + f64::from(b.0[c])) * weight;
                     }
                 }
-                if let Some(guard) = guard && len - at <= reach {
+                if let Some(guard) = guard
+                    && len - at <= reach
+                {
                     let offset = len - at;
                     let weight = if integer {
-                        if offset == reach { 1. } else { 6. * (radius - f64::from(offset)) }
+                        if offset == reach {
+                            1.
+                        } else {
+                            6. * (radius - f64::from(offset))
+                        }
                     } else {
                         tent_weight(radius, offset as u32)
                     };
@@ -690,7 +778,9 @@ fn tent_blur_impl_core(
                             sides += f64::from((at + reach + 1 - len).max(0))
                                 * f64::from(sample(len - 1).0[c]);
                         }
-                        if let Some(guard) = guard && len - at <= reach {
+                        if let Some(guard) = guard
+                            && len - at <= reach
+                        {
                             sides += f64::from((guard.0[c] - sample(len).0[c]).max(0.));
                         }
                         distance <= center_error * center + side_error * sides + arithmetic_error
@@ -701,7 +791,12 @@ fn tent_blur_impl_core(
                     for (offset, weight) in weights.iter().enumerate().skip(1) {
                         let a = sample(at - offset as i32).0;
                         let right = at + offset as i32;
-                        let b = if right == len { guard.unwrap_or_else(|| sample(right)) } else { sample(right) }.0;
+                        let b = if right == len {
+                            guard.unwrap_or_else(|| sample(right))
+                        } else {
+                            sample(right)
+                        }
+                        .0;
                         for c in 0..4 {
                             exact[c] += (a[c] as u32 + b[c] as u32) * weight;
                         }
@@ -716,7 +811,8 @@ fn tent_blur_impl_core(
                         current.pixels[index] = Pixel(exact.map(|n| {
                             let q = n >> 24;
                             let r = n & 0xffffff;
-                            (q + u32::from(r > 0x800000 || (r == 0x800000 && q % 2 == 1))) as f32 / 255.
+                            (q + u32::from(r > 0x800000 || (r == 0x800000 && q % 2 == 1))) as f32
+                                / 255.
                         }));
                     }
                 } else if let Some(profile) = output_profile {
@@ -733,7 +829,10 @@ fn tent_blur_impl_core(
 }
 
 pub(crate) fn figma_dithered_pixel(
-    pixel: Pixel, px: i32, py: i32, profile: RasterProfile,
+    pixel: Pixel,
+    px: i32,
+    py: i32,
+    profile: RasterProfile,
 ) -> Result<Pixel, String> {
     let alpha = pixel.0[3];
     if !(alpha > 0.) {
@@ -747,7 +846,9 @@ pub(crate) fn figma_dithered_pixel(
     } else {
         crate::figma_gradient::dither_offset(phase).map_err(|error| error.to_string())?
     };
-    let mut rgba = pixel.0.map(|value| (value.clamp(0., 1.) + noise).abs().min(1.));
+    let mut rgba = pixel
+        .0
+        .map(|value| (value.clamp(0., 1.) + noise).abs().min(1.));
     if alpha >= 1. {
         rgba[3] = 1.;
     }
@@ -787,7 +888,11 @@ pub(crate) fn apply_figma_uniform_opaque_dither(
         for rx in 0..w {
             let p = row[rx].0;
             if p[3] == 1. {
-                h_run = if rx > 0 && p == row[rx - 1].0 { h_run + 1 } else { 1 };
+                h_run = if rx > 0 && p == row[rx - 1].0 {
+                    h_run + 1
+                } else {
+                    1
+                };
             } else {
                 h_run = 0;
             }
@@ -811,7 +916,12 @@ pub(crate) fn apply_figma_uniform_opaque_dither(
                 let py0 = rect.y + (start_ry + reach as usize) as i32;
                 if px0.rem_euclid(2) == 0 && py0.rem_euclid(2) == 0 {
                     let base = Pixel(p);
-                    for (px, py) in [(px0, py0), (px0 + 1, py0), (px0, py0 + 1), (px0 + 1, py0 + 1)] {
+                    for (px, py) in [
+                        (px0, py0),
+                        (px0 + 1, py0),
+                        (px0, py0 + 1),
+                        (px0 + 1, py0 + 1),
+                    ] {
                         let index = rect.index(px, py).expect("complete export pair");
                         target.pixels[index] = figma_dithered_pixel(base, px, py, profile)?;
                     }
@@ -852,7 +962,11 @@ pub struct DeviceLayerBlur {
 }
 
 impl DeviceLayerBlur {
-    pub(crate) fn for_node(node: &crate::scene::Node, profile: RasterProfile, compatible: bool) -> Option<Self> {
+    pub(crate) fn for_node(
+        node: &crate::scene::Node,
+        profile: RasterProfile,
+        compatible: bool,
+    ) -> Option<Self> {
         (compatible && profile.is_device_export()).then_some(Self {
             profile,
             rectangle: node.kind == "rectangle",
@@ -861,7 +975,11 @@ impl DeviceLayerBlur {
     }
 
     pub fn radius(self, authored: f64) -> f64 {
-        if self.rectangle { figma_export_tent_radius(authored) } else { authored }
+        if self.rectangle {
+            figma_export_tent_radius(authored)
+        } else {
+            authored
+        }
     }
 
     pub fn apply(
@@ -897,18 +1015,21 @@ impl DeviceLayerBlur {
 /// the half-up mean of the unrounded tent. Keep separate samples for clips
 /// and later paint, which can cover any subset of the 2×2 group.
 pub(crate) fn figma_portable_layer_blur(
-    source: Surface, profile: RasterProfile,
+    source: Surface,
+    profile: RasterProfile,
 ) -> Result<Surface, String> {
     let mut quantized = portable_tent_blur_edge(&source, 1., false)?;
     let rect = source.rect;
     let pair_start = |edge: i32| edge + edge.rem_euclid(2);
-    let bytes = |pixel: Pixel| pixel.0.map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u32);
-    let tent = |a: [u32; 4], b: [u32; 4], c: [u32; 4]| {
-        std::array::from_fn(|i| a[i] + 4 * b[i] + c[i])
+    let bytes = |pixel: Pixel| {
+        pixel
+            .0
+            .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u32)
     };
-    let resolve = |sum| {
-        crate::figma_sampling::encode_unorm8(crate::figma_sampling::normalize_q4(sum * 4))
-    };
+    let tent =
+        |a: [u32; 4], b: [u32; 4], c: [u32; 4]| std::array::from_fn(|i| a[i] + 4 * b[i] + c[i]);
+    let resolve =
+        |sum| crate::figma_sampling::encode_unorm8(crate::figma_sampling::normalize_q4(sum * 4));
     for y in (pair_start(rect.y)..rect.bottom() - 1).step_by(2) {
         crate::render_cancellation::checkpoint()?;
         for x in (pair_start(rect.x)..rect.right() - 1).step_by(2) {
@@ -1040,7 +1161,12 @@ fn exact_byte_half(mean: f64) -> bool {
 /// opaque black. That is the byte the export plane holds when no later
 /// sibling, clip, or non-black backdrop has replaced it.
 fn opaque_black_straight(pixel: Pixel) -> [u8; 4] {
-    [unorm_byte(pixel.0[0]), unorm_byte(pixel.0[1]), unorm_byte(pixel.0[2]), 255]
+    [
+        unorm_byte(pixel.0[0]),
+        unorm_byte(pixel.0[1]),
+        unorm_byte(pixel.0[2]),
+        255,
+    ]
 }
 
 /// Straight RGBA8 of a pure-black premultiplied layer pixel `[0, 0, 0, a]`
@@ -1100,18 +1226,22 @@ pub(crate) fn figma_false_half_means(source: &Surface, radius: f64) -> Vec<False
             let mut h_run = 0_usize;
             for rx in 0..w {
                 let p = row[rx].0;
-                h_run = if rx > 0 && p == row[rx - 1].0 { h_run + 1 } else { 1 };
+                h_run = if rx > 0 && p == row[rx - 1].0 {
+                    h_run + 1
+                } else {
+                    1
+                };
                 if rx + 1 < span {
                     continue;
                 }
                 let start_rx = rx + 1 - span;
                 if h_run >= span {
-                    v_run[start_rx] =
-                        if ry > 0 && v_run[start_rx] > 0 && prev_color[start_rx] == p {
-                            v_run[start_rx] + 1
-                        } else {
-                            1
-                        };
+                    v_run[start_rx] = if ry > 0 && v_run[start_rx] > 0 && prev_color[start_rx] == p
+                    {
+                        v_run[start_rx] + 1
+                    } else {
+                        1
+                    };
                     prev_color[start_rx] = p;
                 } else {
                     v_run[start_rx] = 0;
@@ -1158,7 +1288,9 @@ pub(crate) fn figma_false_half_means(source: &Surface, radius: f64) -> Vec<False
                             }
                         }
                         let non_uniform = samples[1..].iter().any(|sample| {
-                            (0..4).any(|channel| (sample[channel] - samples[0][channel]).abs() > 1.0e-6)
+                            (0..4).any(|channel| {
+                                (sample[channel] - samples[0][channel]).abs() > 1.0e-6
+                            })
                         });
                         if non_uniform {
                             let single_rounded = samples.map(|sample| {
@@ -1201,7 +1333,12 @@ pub(crate) fn figma_false_half_fixes(
         ];
         let Some(quantized_pixels) = coords
             .into_iter()
-            .map(|(x, y)| quantized.rect.index(x, y).map(|index| quantized.pixels[index]))
+            .map(|(x, y)| {
+                quantized
+                    .rect
+                    .index(x, y)
+                    .map(|index| quantized.pixels[index])
+            })
             .collect::<Option<Vec<_>>>()
         else {
             continue;
@@ -1215,7 +1352,9 @@ pub(crate) fn figma_false_half_fixes(
             quantized_pixels[2],
             quantized_pixels[3],
         ];
-        let varied = quantized_pixels.iter().any(|pixel| pixel.0 != quantized_pixels[0].0);
+        let varied = quantized_pixels
+            .iter()
+            .any(|pixel| pixel.0 != quantized_pixels[0].0);
         if !varied {
             continue;
         }
@@ -1246,7 +1385,8 @@ pub(crate) fn figma_false_half_fixes(
         }
         let rows = quantized_pixels[0].0 == quantized_pixels[2].0
             && quantized_pixels[1].0 == quantized_pixels[3].0;
-        let half = unorm_byte(quantized_pixels[0].0[0]) % 2 != unorm_byte(quantized_pixels[1].0[0]) % 2;
+        let half =
+            unorm_byte(quantized_pixels[0].0[0]) % 2 != unorm_byte(quantized_pixels[1].0[0]) % 2;
         if rows && !half {
             continue;
         }
@@ -1301,7 +1441,12 @@ pub(crate) fn figma_false_half_fixes(
 
 // Shadow inputs have zero RGB. The one-channel specialization uses exactly
 // the same sums, rounding proof and rational fallback for their alpha.
-fn box_pass_in_place_domain<const CHANNELS: usize>(input: &mut Surface, r: i32, horizontal: bool, bounded: bool) -> Result<(), String> {
+fn box_pass_in_place_domain<const CHANNELS: usize>(
+    input: &mut Surface,
+    r: i32,
+    horizontal: bool,
+    bounded: bool,
+) -> Result<(), String> {
     box_pass_in_place_domain_core::<CHANNELS>(input, r, horizontal, bounded, None, false)
 }
 
@@ -1309,30 +1454,46 @@ fn box_pass_in_place_domain<const CHANNELS: usize>(input: &mut Surface, r: i32, 
 /// rounding test as the generic pass, without a per-sample closure.
 #[inline(always)]
 fn unit_line_at(line: &[f32], at: i32) -> f32 {
-    if at >= 0 && (at as usize) < line.len() { line[at as usize] } else { 0. }
+    if at >= 0 && (at as usize) < line.len() {
+        line[at as usize]
+    } else {
+        0.
+    }
 }
 
 /// Proven dyadic scanlines retain the single-division fast path. Other lines
 /// need the rounding interval and rational fallback, including tiny values
 /// which a sliding sum can lose when a much larger sample leaves the window.
 #[inline(always)]
-fn certify_unit(sum: f64, steps: i32, window: f64, denominator: f64, exact_line: bool) -> Option<f32> {
-    if !sum.is_finite() { return None; }
-    if exact_line { return Some((sum / denominator).clamp(0., 1.) as f32); }
-    let error=(window+2.*f64::from(steps.max(0)))*f64::EPSILON*sum.abs().max(1.)*8.;
-    let low=((sum-error)/denominator).clamp(0.,1.) as f32;
-    let high=((sum+error)/denominator).clamp(0.,1.) as f32;
-    (low.to_bits()==high.to_bits()).then_some(low)
+fn certify_unit(
+    sum: f64,
+    steps: i32,
+    window: f64,
+    denominator: f64,
+    exact_line: bool,
+) -> Option<f32> {
+    if !sum.is_finite() {
+        return None;
+    }
+    if exact_line {
+        return Some((sum / denominator).clamp(0., 1.) as f32);
+    }
+    let error = (window + 2. * f64::from(steps.max(0))) * f64::EPSILON * sum.abs().max(1.) * 8.;
+    let low = ((sum - error) / denominator).clamp(0., 1.) as f32;
+    let high = ((sum + error) / denominator).clamp(0., 1.) as f32;
+    (low.to_bits() == high.to_bits()).then_some(low)
 }
 
 #[inline(always)]
-fn nonzero(value:f32)->bool { value.to_bits()&0x7fff_ffff!=0 }
+fn nonzero(value: f32) -> bool {
+    value.to_bits() & 0x7fff_ffff != 0
+}
 
 // Every source is an integer multiple of its least significant binary unit.
 // Bound the window plus the add-before-remove temporary to 52 integer bits.
 // Those sliding sums are exact in f64; the odd box divisor leaves enough
 // separation from a binary32 midpoint to preserve the final rounding.
-fn exact_unit_line(line:&[f32],window:i32)->bool {
+fn exact_unit_line(line: &[f32], window: i32) -> bool {
     exact_sample_span(line.iter().copied(), window)
 }
 
@@ -1342,24 +1503,41 @@ fn exact_sample_span(values: impl IntoIterator<Item = f32>, window: i32) -> bool
     for value in values {
         let bits = value.to_bits();
         let magnitude = bits & 0x7fff_ffff;
-        if magnitude == 0 { continue }
-        if bits >> 31 != 0 || magnitude > 1_f32.to_bits() { return false }
+        if magnitude == 0 {
+            continue;
+        }
+        if bits >> 31 != 0 || magnitude > 1_f32.to_bits() {
+            return false;
+        }
         let exponent = ((bits >> 23) & 255) as i32;
         let fraction = bits & 0x7f_ffff;
         let (unit, top) = if exponent == 0 {
-            (-149 + fraction.trailing_zeros() as i32, -149 + (31 - fraction.leading_zeros()) as i32)
+            (
+                -149 + fraction.trailing_zeros() as i32,
+                -149 + (31 - fraction.leading_zeros()) as i32,
+            )
         } else {
-            (exponent - 150 + (fraction | 0x80_0000).trailing_zeros() as i32, exponent - 127)
+            (
+                exponent - 150 + (fraction | 0x80_0000).trailing_zeros() as i32,
+                exponent - 127,
+            )
         };
         smallest = smallest.min(unit);
         largest = largest.max(top);
     }
-    if smallest == i32::MAX { return true }
+    if smallest == i32::MAX {
+        return true;
+    }
     let extra = 32 - ((window as u32).saturating_sub(1)).leading_zeros();
     largest - smallest + 1 + extra as i32 <= 52
 }
 
-fn box_pass_unit_alpha(input: &mut Surface, r: i32, horizontal: bool, solid_core: Option<Rect>) -> Result<(), String> {
+fn box_pass_unit_alpha(
+    input: &mut Surface,
+    r: i32,
+    horizontal: bool,
+    solid_core: Option<Rect>,
+) -> Result<(), String> {
     let rect = input.rect;
     if r <= 0 {
         return Ok(());
@@ -1382,13 +1560,17 @@ fn box_pass_unit_alpha(input: &mut Surface, r: i32, horizontal: bool, solid_core
         let skip = solid_core.and_then(|core| {
             if horizontal {
                 let y = rect.y + line;
-                if y < core.y || y >= core.bottom() { return None; }
+                if y < core.y || y >= core.bottom() {
+                    return None;
+                }
                 let x0 = (core.x - rect.x).clamp(0, len);
                 let x1 = (core.right() - rect.x).clamp(0, len);
                 (x0 < x1).then_some((x0, x1))
             } else {
                 let x = rect.x + line;
-                if x < core.x || x >= core.right() { return None; }
+                if x < core.x || x >= core.right() {
+                    return None;
+                }
                 let y0 = (core.y - rect.y).clamp(0, len);
                 let y1 = (core.bottom() - rect.y).clamp(0, len);
                 (y0 < y1).then_some((y0, y1))
@@ -1416,12 +1598,13 @@ fn box_pass_unit_alpha(input: &mut Surface, r: i32, horizontal: bool, solid_core
                 source_line[at] = input.pixels[at * width + line as usize].0[3];
             }
         }
-        let exact_line=exact_unit_line(&source_line,2*r+2);
+        let exact_line = exact_unit_line(&source_line, 2 * r + 2);
         let mut sum = 0_f64;
-        let mut nonzeros=0_usize;
+        let mut nonzeros = 0_usize;
         for k in -r..=r {
-            let value=unit_line_at(&source_line,k);
-            sum += f64::from(value);nonzeros+=usize::from(nonzero(value));
+            let value = unit_line_at(&source_line, k);
+            sum += f64::from(value);
+            nonzeros += usize::from(nonzero(value));
         }
         let mut since_sync = 0_i32;
         let mut at = 0;
@@ -1441,10 +1624,11 @@ fn box_pass_unit_alpha(input: &mut Surface, r: i32, horizontal: bool, solid_core
                         break;
                     }
                     sum = 0.;
-                    nonzeros=0;
+                    nonzeros = 0;
                     for k in -r..=r {
-                        let value=unit_line_at(&source_line,at+k);
-                        sum += f64::from(value);nonzeros+=usize::from(nonzero(value));
+                        let value = unit_line_at(&source_line, at + k);
+                        sum += f64::from(value);
+                        nonzeros += usize::from(nonzero(value));
                     }
                     since_sync = 0;
                     continue;
@@ -1456,9 +1640,12 @@ fn box_pass_unit_alpha(input: &mut Surface, r: i32, horizontal: bool, solid_core
                 at as usize * width + line as usize
             };
             let written = if nonzeros == 0 {
-                sum=0.;since_sync=0;
+                sum = 0.;
+                since_sync = 0;
                 Some(0_f32)
-            } else if let Some(value) = certify_unit(sum, since_sync, window, denominator,exact_line) {
+            } else if let Some(value) =
+                certify_unit(sum, since_sync, window, denominator, exact_line)
+            {
                 Some(value)
             } else {
                 sum = 0.;
@@ -1466,7 +1653,7 @@ fn box_pass_unit_alpha(input: &mut Surface, r: i32, horizontal: bool, solid_core
                     sum += f64::from(unit_line_at(&source_line, at + k));
                 }
                 since_sync = 0;
-                certify_unit(sum, 0, window, denominator,exact_line)
+                certify_unit(sum, 0, window, denominator, exact_line)
             };
             if let Some(value) = written {
                 input.pixels[index].0[3] = value;
@@ -1478,7 +1665,7 @@ fn box_pass_unit_alpha(input: &mut Surface, r: i32, horizontal: bool, solid_core
             }
             let add = unit_line_at(&source_line, at + r + 1);
             let remove = unit_line_at(&source_line, at - r);
-            nonzeros=nonzeros+usize::from(nonzero(add))-usize::from(nonzero(remove));
+            nonzeros = nonzeros + usize::from(nonzero(add)) - usize::from(nonzero(remove));
             sum += f64::from(add);
             sum -= f64::from(remove);
             since_sync += 1;
@@ -1487,17 +1674,27 @@ fn box_pass_unit_alpha(input: &mut Surface, r: i32, horizontal: bool, solid_core
     }
     Ok(())
 }
-fn scanline_core_skip(rect: Rect, solid_core: Option<Rect>, horizontal: bool, line: i32, len: i32) -> Option<(i32, i32)> {
+fn scanline_core_skip(
+    rect: Rect,
+    solid_core: Option<Rect>,
+    horizontal: bool,
+    line: i32,
+    len: i32,
+) -> Option<(i32, i32)> {
     let core = solid_core?;
     if horizontal {
         let y = rect.y + line;
-        if y < core.y || y >= core.bottom() { return None; }
+        if y < core.y || y >= core.bottom() {
+            return None;
+        }
         let x0 = (core.x - rect.x).clamp(0, len);
         let x1 = (core.right() - rect.x).clamp(0, len);
         (x0 < x1).then_some((x0, x1))
     } else {
         let x = rect.x + line;
-        if x < core.x || x >= core.right() { return None; }
+        if x < core.x || x >= core.right() {
+            return None;
+        }
         let y0 = (core.y - rect.y).clamp(0, len);
         let y1 = (core.bottom() - rect.y).clamp(0, len);
         (y0 < y1).then_some((y0, y1))
@@ -1531,24 +1728,25 @@ fn filter_owned_line<const CHANNELS: usize>(
             [0.; CHANNELS]
         }
     };
-    let certified = |sum: &[f64; CHANNELS], steps: i32, exact_line: bool| -> Option<[f32; CHANNELS]> {
-        if exact_line {
-            return Some(std::array::from_fn(|c| domain(sum[c] / denominator) as f32));
-        }
-        let steps = f64::from(steps.max(0));
-        let mut out = [0_f32; CHANNELS];
-        for c in 0..CHANNELS {
-            let err = (window + 2. * steps) * f64::EPSILON * sum[c].abs().max(1.) * 8.;
-            let center = sum[c] / denominator;
-            let lo = domain(center - err / denominator) as f32;
-            let hi = domain(center + err / denominator) as f32;
-            if lo.to_bits() != hi.to_bits() {
-                return None;
+    let certified =
+        |sum: &[f64; CHANNELS], steps: i32, exact_line: bool| -> Option<[f32; CHANNELS]> {
+            if exact_line {
+                return Some(std::array::from_fn(|c| domain(sum[c] / denominator) as f32));
             }
-            out[c] = lo;
-        }
-        Some(out)
-    };
+            let steps = f64::from(steps.max(0));
+            let mut out = [0_f32; CHANNELS];
+            for c in 0..CHANNELS {
+                let err = (window + 2. * steps) * f64::EPSILON * sum[c].abs().max(1.) * 8.;
+                let center = sum[c] / denominator;
+                let lo = domain(center - err / denominator) as f32;
+                let hi = domain(center + err / denominator) as f32;
+                if lo.to_bits() != hi.to_bits() {
+                    return None;
+                }
+                out[c] = lo;
+            }
+            Some(out)
+        };
     let mut sum = [0_f64; CHANNELS];
     let mut nonzeros = 0_usize;
     for k in -r..=r {
@@ -1624,7 +1822,10 @@ fn filter_owned_line<const CHANNELS: usize>(
     Ok(())
 }
 
-fn store_filtered_line<const CHANNELS: usize>(pixels: &mut [crate::blend::Pixel], values: &[[f32; CHANNELS]]) {
+fn store_filtered_line<const CHANNELS: usize>(
+    pixels: &mut [crate::blend::Pixel],
+    values: &[[f32; CHANNELS]],
+) {
     for (pixel, value) in pixels.iter_mut().zip(values) {
         for c in 0..CHANNELS {
             pixel.0[4 - CHANNELS + c] = value[c];
@@ -1632,7 +1833,10 @@ fn store_filtered_line<const CHANNELS: usize>(pixels: &mut [crate::blend::Pixel]
     }
 }
 
-fn load_filtered_line<const CHANNELS: usize>(pixels: &[crate::blend::Pixel], values: &mut [[f32; CHANNELS]]) {
+fn load_filtered_line<const CHANNELS: usize>(
+    pixels: &[crate::blend::Pixel],
+    values: &mut [[f32; CHANNELS]],
+) {
     for (pixel, value) in pixels.iter().zip(values.iter_mut()) {
         *value = std::array::from_fn(|c| pixel.0[4 - CHANNELS + c]);
     }
@@ -1667,7 +1871,16 @@ fn horizontal_band<const CHANNELS: usize>(
         let line = start_line + offset as i32;
         load_filtered_line::<CHANNELS>(row, &mut source_line);
         let skip = scanline_core_skip(rect, solid_core, true, line, stride as i32);
-        filter_owned_line::<CHANNELS>(&source_line, &mut dest_line, radius, kernel, &mut taps, clamp_edges, bounded, skip)?;
+        filter_owned_line::<CHANNELS>(
+            &source_line,
+            &mut dest_line,
+            radius,
+            kernel,
+            &mut taps,
+            clamp_edges,
+            bounded,
+            skip,
+        )?;
         store_filtered_line::<CHANNELS>(row, &dest_line);
     }
     Ok(())
@@ -1770,7 +1983,16 @@ fn vertical_band<const CHANNELS: usize>(
         }
         let line = (start + column) as i32;
         let skip = scanline_core_skip(rect, solid_core, false, line, length as i32);
-        filter_owned_line::<CHANNELS>(&source_line, &mut dest_line, radius, kernel, &mut taps, clamp_edges, bounded, skip)?;
+        filter_owned_line::<CHANNELS>(
+            &source_line,
+            &mut dest_line,
+            radius,
+            kernel,
+            &mut taps,
+            clamp_edges,
+            bounded,
+            skip,
+        )?;
         for (row, values) in rows.iter_mut().zip(&dest_line) {
             row[column].0[4 - CHANNELS..].copy_from_slice(values);
         }
@@ -1779,7 +2001,11 @@ fn vertical_band<const CHANNELS: usize>(
 }
 
 fn box_pass_in_place_domain_core<const CHANNELS: usize>(
-    input: &mut Surface, r: i32, horizontal: bool, bounded: bool, solid_core: Option<Rect>,
+    input: &mut Surface,
+    r: i32,
+    horizontal: bool,
+    bounded: bool,
+    solid_core: Option<Rect>,
     clamp_edges: bool,
 ) -> Result<(), String> {
     if CHANNELS == 1 && bounded {
@@ -1812,7 +2038,16 @@ fn box_pass_in_place_domain_core<const CHANNELS: usize>(
         let bytes = workers * (scanlines + taps + row_borrows);
         if input.admits_scratch(bytes) {
             let _scratch = input.reserve_scratch::<u8>(bytes)?;
-            return parallel_box_lines::<CHANNELS>(input, r, horizontal, bounded, solid_core, clamp_edges, &kernel, workers);
+            return parallel_box_lines::<CHANNELS>(
+                input,
+                r,
+                horizontal,
+                bounded,
+                solid_core,
+                clamp_edges,
+                &kernel,
+                workers,
+            );
         }
     }
     // Every pass preserves only the scanline it is about to overwrite.
@@ -1826,10 +2061,15 @@ fn box_pass_in_place_domain_core<const CHANNELS: usize>(
         crate::render_cancellation::checkpoint()?;
         if horizontal {
             let row = line as usize * width;
-            load_filtered_line::<CHANNELS>(&input.pixels[row..row + len as usize], &mut source_line[..len as usize]);
+            load_filtered_line::<CHANNELS>(
+                &input.pixels[row..row + len as usize],
+                &mut source_line[..len as usize],
+            );
         } else {
             for at in 0..len as usize {
-                source_line[at] = std::array::from_fn(|c| input.pixels[at * width + line as usize].0[4 - CHANNELS + c]);
+                source_line[at] = std::array::from_fn(|c| {
+                    input.pixels[at * width + line as usize].0[4 - CHANNELS + c]
+                });
             }
         }
         let skip = scanline_core_skip(rect, solid_core, horizontal, line, len);
@@ -1845,7 +2085,10 @@ fn box_pass_in_place_domain_core<const CHANNELS: usize>(
         )?;
         if horizontal {
             let row = line as usize * width;
-            store_filtered_line::<CHANNELS>(&mut input.pixels[row..row + len as usize], &dest_line[..len as usize]);
+            store_filtered_line::<CHANNELS>(
+                &mut input.pixels[row..row + len as usize],
+                &dest_line[..len as usize],
+            );
         } else {
             for at in 0..len as usize {
                 for c in 0..CHANNELS {
@@ -1931,29 +2174,29 @@ fn box_pass_reference(input: &Surface, r: i32, horizontal: bool) -> Result<Surfa
 }
 // Authoritative binary64 three-box radius selection, shared with both browsers.
 pub fn gaussian_box_radii(sigma: f64) -> Result<[u32; 3], String> {
-    gaussian_box_radii_bounded(sigma,512.)
+    gaussian_box_radii_bounded(sigma, 512.)
 }
 /// Native streamed display plans have a separate, bounded six-pass domain.
 /// This does not widen the ordinary whole-surface or export admission.
-pub(crate) fn gaussian_box_radii_region(sigma:f64)->Result<[u32;3],String> {
-    gaussian_box_radii_bounded(sigma,1024.)
+pub(crate) fn gaussian_box_radii_region(sigma: f64) -> Result<[u32; 3], String> {
+    gaussian_box_radii_bounded(sigma, 1024.)
 }
 #[test]
 fn regional_gaussian_keeps_original_radius_math_and_separate_admission() {
-    for sigma in [0.,0.05,0.1,0.3,4.,32.,128.125,511.999,512.] {
-        assert_eq!(gaussian_box_radii_region(sigma),gaussian_box_radii(sigma));
+    for sigma in [0., 0.05, 0.1, 0.3, 4., 32., 128.125, 511.999, 512.] {
+        assert_eq!(gaussian_box_radii_region(sigma), gaussian_box_radii(sigma));
     }
-    for sigma in [512.0000000000001,9.564871788024902*64.,1024.] {
+    for sigma in [512.0000000000001, 9.564871788024902 * 64., 1024.] {
         assert!(gaussian_box_radii(sigma).is_err());
-        let radii=gaussian_box_radii_region(sigma).unwrap();
-        assert!(radii.iter().all(|r|*r<=1024));
-        assert!(radii.iter().map(|r|f64::from(*r)).sum::<f64>()>1533.);
+        let radii = gaussian_box_radii_region(sigma).unwrap();
+        assert!(radii.iter().all(|r| *r <= 1024));
+        assert!(radii.iter().map(|r| f64::from(*r)).sum::<f64>() > 1533.);
     }
-    for sigma in [-1.,f64::NAN,f64::INFINITY,1024.0000000000002] {
+    for sigma in [-1., f64::NAN, f64::INFINITY, 1024.0000000000002] {
         assert!(gaussian_box_radii_region(sigma).is_err());
     }
 }
-pub(crate) fn gaussian_box_radii_bounded(sigma:f64,limit:f64)->Result<[u32;3],String> {
+pub(crate) fn gaussian_box_radii_bounded(sigma: f64, limit: f64) -> Result<[u32; 3], String> {
     if !sigma.is_finite() || !(0. ..=limit).contains(&sigma) {
         return Err(format!("Gaussian sigma must be in [0,{limit}]"));
     }
@@ -1984,8 +2227,7 @@ pub(crate) fn gaussian_box_radii_for_lattice(sigma: f64) -> Result<[u32; 3], Str
     let lower = lower.max(1);
     let upper = lower + 2;
     let width = lower as f64;
-    let m = ((12. * sigma * sigma - 3. * (width * width) - 12. * width - 9.)
-        / (-4. * width - 4.))
+    let m = ((12. * sigma * sigma - 3. * (width * width) - 12. * width - 9.) / (-4. * width - 4.))
         .round()
         .clamp(0., 3.) as u8;
     let low = (lower - 1) / 2;
@@ -1994,7 +2236,9 @@ pub(crate) fn gaussian_box_radii_for_lattice(sigma: f64) -> Result<[u32; 3], Str
     }
     let high = u32::try_from((upper - 1) / 2)
         .map_err(|_| "Gaussian radius cannot be represented on the device lattice")?;
-    Ok(std::array::from_fn(|i| if i < usize::from(m) { low as u32 } else { high }))
+    Ok(std::array::from_fn(|i| {
+        if i < usize::from(m) { low as u32 } else { high }
+    }))
 }
 // Premultiplied three-box Gaussian; certified sliding sums, exact tie fallback.
 pub fn blur(surface: &Surface, sigma: f64) -> Result<Surface, String> {
@@ -2006,13 +2250,24 @@ pub fn gaussian_surface(surface: &Surface, sigma: f64, byte: bool) -> Result<Sur
     gaussian_surface_owned(surface.try_clone()?, sigma, byte)
 }
 
-pub(crate) fn gaussian_backdrop(mut surface: Surface, sigma: f64, byte: bool) -> Result<Surface, String> {
+pub(crate) fn gaussian_backdrop(
+    mut surface: Surface,
+    sigma: f64,
+    byte: bool,
+) -> Result<Surface, String> {
     for radius in gaussian_box_radii(sigma)? {
         if radius == 0 {
             continue;
         }
         for horizontal in [true, false] {
-            box_pass_in_place_domain_core::<4>(&mut surface, radius as i32, horizontal, byte, None, true)?;
+            box_pass_in_place_domain_core::<4>(
+                &mut surface,
+                radius as i32,
+                horizontal,
+                byte,
+                None,
+                true,
+            )?;
             if byte {
                 surface.quantize_rgba8();
             }
@@ -2039,7 +2294,8 @@ fn sketch_small_gaussian_sigma(sigma: f64) -> f64 {
 /// uniform window. Integrate the calibrated Gaussian over each pixel instead.
 /// Historical tent, shadow, background and large Gaussian paths keep their kernels.
 pub fn small_gaussian_reach(sigma: f64) -> Option<u32> {
-    (0.1..=2.).contains(&sigma)
+    (0.1..=2.)
+        .contains(&sigma)
         .then(|| (3. * sketch_small_gaussian_sigma(sigma)).ceil() as u32)
 }
 
@@ -2049,14 +2305,17 @@ fn small_gaussian_weights(sigma: f64) -> Option<Vec<u32>> {
     // Three-point Gaussian quadrature over one device pixel.
     let offset = (3_f64 / 5.).sqrt() / 2.;
     let weight_at = |offset: f64| (-0.5 * (offset / sigma).powi(2)).exp();
-    let masses = (0..=reach).map(|distance| {
-        let x = f64::from(distance);
-        (5. * (weight_at(x - offset) + weight_at(x + offset)) + 8. * weight_at(x)) / 18.
-    }).collect::<Vec<_>>();
+    let masses = (0..=reach)
+        .map(|distance| {
+            let x = f64::from(distance);
+            (5. * (weight_at(x - offset) + weight_at(x + offset)) + 8. * weight_at(x)) / 18.
+        })
+        .collect::<Vec<_>>();
     let total = masses[0] + 2. * masses[1..].iter().sum::<f64>();
-    let mut weights = masses.iter().map(|mass| {
-        (mass / total * f64::from(TENT_WEIGHT_SCALE)).round_ties_even() as u32
-    }).collect::<Vec<_>>();
+    let mut weights = masses
+        .iter()
+        .map(|mass| (mass / total * f64::from(TENT_WEIGHT_SCALE)).round_ties_even() as u32)
+        .collect::<Vec<_>>();
     weights[0] = TENT_WEIGHT_SCALE - 2 * weights[1..].iter().sum::<u32>();
     Some(weights)
 }
@@ -2072,15 +2331,23 @@ pub fn small_gaussian_kernel(sigma: f64, byte: bool) -> Option<Vec<u8>> {
     })
 }
 
-pub(crate) fn gaussian_surface_owned(mut out: Surface, sigma: f64, byte: bool) -> Result<Surface, String> {
+pub(crate) fn gaussian_surface_owned(
+    mut out: Surface,
+    sigma: f64,
+    byte: bool,
+) -> Result<Surface, String> {
     if let Some(weights) = small_gaussian_weights(sigma) {
         return small_gaussian_owned(out, &weights, byte);
     }
     for r in gaussian_box_radii(sigma)? {
-        if r == 0 { continue; }
+        if r == 0 {
+            continue;
+        }
         for horizontal in [true, false] {
             box_pass_in_place_domain::<4>(&mut out, r as i32, horizontal, byte)?;
-            if byte { out.quantize_rgba8(); }
+            if byte {
+                out.quantize_rgba8();
+            }
         }
     }
     Ok(out)
@@ -2095,37 +2362,57 @@ fn small_gaussian_owned(mut out: Surface, weights: &[u32], byte: bool) -> Result
     let kernel = (!byte).then(|| crate::rational_filter::RationalKernel::from_q24(weights));
     // Authored sigma 2 scales by 2/sqrt(π); ceil(6.770…) is 7, so 15 taps.
     let mut taps = [0_f32; 15];
-    assert!(2 * reach + 1 <= taps.len(), "small Gaussian support exceeds its tap buffer");
+    assert!(
+        2 * reach + 1 <= taps.len(),
+        "small Gaussian support exceeds its tap buffer"
+    );
     let max_scan = width.max(height) + 2 * reach;
     let _scratch = out.reserve_scratch::<Pixel>(max_scan)?;
     let mut line = vec![Pixel::default(); max_scan];
     for horizontal in [true, false] {
-        let (lines, len) = if horizontal { (height, width) } else { (width, height) };
+        let (lines, len) = if horizontal {
+            (height, width)
+        } else {
+            (width, height)
+        };
         // The shorter pass can inherit samples in its transparent tail.
         line[len + reach..len + 2 * reach].fill(Pixel::default());
         for scan in 0..lines {
             crate::render_cancellation::checkpoint()?;
-            let index = |i| if horizontal { scan * width + i } else { i * width + scan };
+            let index = |i| {
+                if horizontal {
+                    scan * width + i
+                } else {
+                    i * width + scan
+                }
+            };
             for i in 0..len {
                 line[i + reach] = out.pixels[index(i)];
             }
             for i in 0..len {
                 let mut result = [0.; 4];
                 for (channel, value) in result.iter_mut().enumerate() {
-                    let samples = line[i..i + 2 * reach + 1].iter().map(|pixel| pixel.0[channel]);
+                    let samples = line[i..i + 2 * reach + 1]
+                        .iter()
+                        .map(|pixel| pixel.0[channel]);
                     *value = if let Some(kernel) = &kernel {
                         let taps = &mut taps[..2 * reach + 1];
-                        for (tap, sample) in taps.iter_mut().zip(samples) { *tap = sample; }
+                        for (tap, sample) in taps.iter_mut().zip(samples) {
+                            *tap = sample;
+                        }
                         kernel.convolve(taps)?
                     } else {
-                        let sum: u32 = samples.enumerate().map(|(tap, sample)| {
-                            let byte = (sample.clamp(0., 1.) * 255.).round_ties_even() as u32;
-                            byte * weights[tap.abs_diff(reach)]
-                        }).sum();
+                        let sum: u32 = samples
+                            .enumerate()
+                            .map(|(tap, sample)| {
+                                let byte = (sample.clamp(0., 1.) * 255.).round_ties_even() as u32;
+                                byte * weights[tap.abs_diff(reach)]
+                            })
+                            .sum();
                         let whole = sum / TENT_WEIGHT_SCALE;
                         let remainder = sum % TENT_WEIGHT_SCALE;
-                        let up = remainder > TENT_WEIGHT_SCALE / 2 ||
-                            remainder == TENT_WEIGHT_SCALE / 2 && whole & 1 == 1;
+                        let up = remainder > TENT_WEIGHT_SCALE / 2
+                            || remainder == TENT_WEIGHT_SCALE / 2 && whole & 1 == 1;
                         (whole + u32::from(up)) as f32 / 255.
                     };
                 }
@@ -2140,7 +2427,10 @@ fn small_gaussian_owned(mut out: Surface, weights: &[u32], byte: bool) -> Result
 fn small_gaussian_spreads_an_impulse_without_losing_extended_values() {
     for sigma in [0.1, 0.5, 1., 1.5, 2.] {
         let weights = small_gaussian_weights(sigma).unwrap();
-        assert_eq!(weights[0] + 2 * weights[1..].iter().sum::<u32>(), TENT_WEIGHT_SCALE);
+        assert_eq!(
+            weights[0] + 2 * weights[1..].iter().sum::<u32>(),
+            TENT_WEIGHT_SCALE
+        );
         assert!(weights.windows(2).all(|pair| pair[0] >= pair[1]));
     }
     let mut input = Surface::new(Rect::new(-6, -4, 13, 9)).unwrap();
@@ -2184,7 +2474,11 @@ fn small_gaussian_reused_scanline_preserves_transparent_rectangular_edges() {
             let square = small_gaussian_owned(square, &weights, byte).unwrap();
             for y in 0..height as i32 {
                 for x in 0..width as i32 {
-                    assert_eq!(rect.at(x, y), square.at(x, y), "({x}, {y}) in {width}×{height}");
+                    assert_eq!(
+                        rect.at(x, y),
+                        square.at(x, y),
+                        "({x}, {y}) in {width}×{height}"
+                    );
                 }
             }
         }
@@ -2198,7 +2492,14 @@ fn reused_blur_scratch_is_not_reserved_for_an_empty_surface() {
     let budget = Budget::new(0);
     let rect = Rect::new(0, 0, 65_536, 0);
     let input = Surface::new_in(rect, &budget).unwrap();
-    let field = CompositeField { a: 0.25, b: 0., c: 0., start_count: 4., end_count: 1., smooth: false };
+    let field = CompositeField {
+        a: 0.25,
+        b: 0.,
+        c: 0.,
+        start_count: 4.,
+        end_count: 1.,
+        smooth: false,
+    };
     let origin = crate::math::Point { x: 0., y: 0. };
     let blurred = [
         tent_blur(&input, 3.).unwrap(),
@@ -2235,7 +2536,9 @@ fn retain_blur_rect(surface: &mut Surface, rect: Rect) -> Result<(), String> {
     let width = rect.w as usize;
     if width == stride {
         crate::render_cancellation::checkpoint()?;
-        surface.pixels.copy_within(offset..offset + rect.pixels(), 0);
+        surface
+            .pixels
+            .copy_within(offset..offset + rect.pixels(), 0);
     } else {
         for row in 0..rect.h as usize {
             crate::render_cancellation::checkpoint()?;
@@ -2267,8 +2570,14 @@ pub(crate) fn blur_owned_capture(
     let required = |x_support, y_support| {
         let x = samples.x.saturating_sub(x_support).max(capture.x);
         let y = samples.y.saturating_sub(y_support).max(capture.y);
-        let right = samples.right().saturating_add(x_support).min(capture.right());
-        let bottom = samples.bottom().saturating_add(y_support).min(capture.bottom());
+        let right = samples
+            .right()
+            .saturating_add(x_support)
+            .min(capture.right());
+        let bottom = samples
+            .bottom()
+            .saturating_add(y_support)
+            .min(capture.bottom());
         Rect::new(x, y, (right - x) as u32, (bottom - y) as u32)
     };
     for radius in radii {
@@ -2293,7 +2602,10 @@ pub(crate) fn blur_owned_capture(
 /// therefore cropping cannot change accumulation rounding. The summed support
 /// shields requested pixels from every artificial intermediate boundary.
 pub(crate) fn gaussian_region(
-    source: &Surface, domain: Rect, output: Rect, sigma: f64,
+    source: &Surface,
+    domain: Rect,
+    output: Rect,
+    sigma: f64,
 ) -> Result<Surface, String> {
     let support: u32 = gaussian_box_radii(sigma)?.into_iter().sum();
     let capture = output.expand(support as i32).intersect(domain);
@@ -2302,6 +2614,9 @@ pub(crate) fn gaussian_region(
 
 pub fn morphology_alpha(input: &Surface, r: i32, dilate: bool) -> Result<Surface, String> {
     use std::collections::VecDeque;
+    let capacity = (2 * r + 2).max(0) as usize;
+    let _scratch = input.reserve_scratch::<(i32, f32)>(capacity)?;
+    let mut deque: VecDeque<(i32, f32)> = VecDeque::with_capacity(capacity);
     let mut src = input.try_clone()?;
     for horizontal in [true, false] {
         let rect = src.rect;
@@ -2312,9 +2627,7 @@ pub fn morphology_alpha(input: &Surface, r: i32, dilate: bool) -> Result<Surface
             (rect.w as i32, rect.h as i32)
         };
         for line in 0..lines {
-            let _scratch = input.reserve_scratch::<(i32, f32)>((2 * r + 2).max(0) as usize)?;
-            let mut deque: VecDeque<(i32, f32)> =
-                VecDeque::with_capacity((2 * r + 2).max(0) as usize);
+            deque.clear();
             let sample = |at: i32| {
                 if horizontal {
                     src.at(rect.x + at, rect.y + line).0[3]
@@ -2386,10 +2699,16 @@ pub(crate) fn shadow_with_filter(
 // unchanged source normally over the returned outer shadow. Opaque source
 // pixels then prove that the hidden shadow texel cannot affect the result.
 pub(crate) fn shadow_with_filter_for_composite(
-    surface:&Surface,color:Pixel,filter:BlurFilter,spread:f64,dx:f64,dy:f64,inner:bool,
-)->Result<Surface,String>{
-    let alpha=shadow_alpha(surface,filter,spread,inner)?;
-    color_shadow_linear_owned_impl(surface,alpha,color,dx,dy,inner,true)
+    surface: &Surface,
+    color: Pixel,
+    filter: BlurFilter,
+    spread: f64,
+    dx: f64,
+    dy: f64,
+    inner: bool,
+) -> Result<Surface, String> {
+    let alpha = shadow_alpha(surface, filter, spread, inner)?;
+    color_shadow_linear_owned_impl(surface, alpha, color, dx, dy, inner, true)
 }
 
 pub(crate) fn shadow_alpha(
@@ -2452,7 +2771,10 @@ pub(crate) fn knock_out_shadow_with_coverage(
 }
 
 pub(crate) fn sketch_shadow_alpha(
-    surface: &Surface, sigma: f64, spread: f64, opacity: f32,
+    surface: &Surface,
+    sigma: f64,
+    spread: f64,
+    opacity: f32,
 ) -> Result<Surface, String> {
     // Quartz casts the shadow from the silhouette and applies the paint
     // alpha when it draws the fill. Recover that silhouette for a uniformly
@@ -2474,10 +2796,7 @@ pub(crate) fn sketch_shadow_alpha(
 /// Filter the resolved coverage samples over an output-pixel footprint. The
 /// input samples already represent coverage over their cells, so integrate
 /// only the destination cell. The resulting alpha is shared by its 2×2 samples.
-pub(crate) fn shadow_alpha_output_grid(
-    surface: &Surface,
-    radius: i32,
-) -> Result<Surface, String> {
+pub(crate) fn shadow_alpha_output_grid(surface: &Surface, radius: i32) -> Result<Surface, String> {
     let mut alpha = downsample_alpha_pairs(surface)?;
     let rect = alpha.rect;
     let denominator = (8 * radius * radius) as f32;
@@ -2541,7 +2860,9 @@ pub(crate) fn blur_shadow_alpha(alpha: Surface, filter: BlurFilter) -> Result<Su
                 [None; 2],
             )
         }
-        BlurFilter::IntegratedTent(radius) => tent_blur_impl(alpha, radius, false, false, false, [None; 2]),
+        BlurFilter::IntegratedTent(radius) => {
+            tent_blur_impl(alpha, radius, false, false, false, [None; 2])
+        }
         BlurFilter::LinearTent(radius) => linear_tent_blur_owned(alpha, radius, false),
     }
 }
@@ -2657,7 +2978,14 @@ fn blur_alpha_outside_solid_core(alpha: Surface, sigma: f64) -> Result<Surface, 
             continue;
         }
         box_pass_in_place_domain_core::<1>(&mut out, radius as i32, true, true, Some(core), false)?;
-        box_pass_in_place_domain_core::<1>(&mut out, radius as i32, false, true, Some(core), false)?;
+        box_pass_in_place_domain_core::<1>(
+            &mut out,
+            radius as i32,
+            false,
+            true,
+            Some(core),
+            false,
+        )?;
     }
     Ok(out)
 }
@@ -2760,11 +3088,18 @@ fn solid_span_core(alpha: &Surface, support: i32) -> Result<Option<Rect>, ()> {
             let area = (hi - lo) as u64 * (y1 - y0 + 1) as u64;
             if area > best_area {
                 best_area = area;
-                best = Some((rect.x + lo, rect.y + y0, (hi - lo) as u32, (y1 - y0 + 1) as u32));
+                best = Some((
+                    rect.x + lo,
+                    rect.y + y0,
+                    (hi - lo) as u32,
+                    (y1 - y0 + 1) as u32,
+                ));
             }
         }
     }
-    Ok(best.filter(|_| best_area > 0).map(|(x, y, w, h)| Rect::new(x, y, w, h)))
+    Ok(best
+        .filter(|_| best_area > 0)
+        .map(|(x, y, w, h)| Rect::new(x, y, w, h)))
 }
 
 fn solid_histogram_core(alpha: &Surface, support: i32) -> Option<Rect> {
@@ -2844,7 +3179,8 @@ fn solid_histogram_core(alpha: &Surface, support: i32) -> Option<Rect> {
             }
         }
     }
-    best.filter(|_| best_area > 0).map(|(x, y, w, h)| Rect::new(x, y, w, h))
+    best.filter(|_| best_area > 0)
+        .map(|(x, y, w, h)| Rect::new(x, y, w, h))
 }
 
 /// Keep the filter boundary in byte space until the final quantization. Going
@@ -2927,11 +3263,17 @@ fn color_shadow_linear_owned(
     dy: f64,
     inner: bool,
 ) -> Result<Surface, String> {
-    color_shadow_linear_owned_impl(surface,alpha,color,dx,dy,inner,false)
+    color_shadow_linear_owned_impl(surface, alpha, color, dx, dy, inner, false)
 }
 pub(crate) fn color_shadow_linear_owned_impl(
-    surface:&Surface,mut alpha:Surface,color:Pixel,dx:f64,dy:f64,inner:bool,occluded:bool,
-)->Result<Surface,String>{
+    surface: &Surface,
+    mut alpha: Surface,
+    color: Pixel,
+    dx: f64,
+    dy: f64,
+    inner: bool,
+    occluded: bool,
+) -> Result<Surface, String> {
     debug_assert_eq!(surface.rect, alpha.rect);
     let rect = alpha.rect;
     let width = rect.w as usize;
@@ -2941,7 +3283,11 @@ pub(crate) fn color_shadow_linear_owned_impl(
     let (x_delta, u) = sample_delta(dx);
     let (y_delta, v) = sample_delta(dy);
     for line in 0..rect.h as i32 {
-        let y = if dy > 0. { rect.bottom() - 1 - line } else { rect.y + line };
+        let y = if dy > 0. {
+            rect.bottom() - 1 - line
+        } else {
+            rect.y + line
+        };
         let src_row = (y - rect.y) as usize * width;
         let iy = y + y_delta;
         row.copy_from_slice(&surface.pixels[src_row..src_row + width]);
@@ -3120,6 +3466,19 @@ fn texture_impl(
 }
 pub fn copy_region(input: &Surface, rect: Rect) -> Result<Surface, String> {
     let mut out = input.new_like(rect)?;
+    if rect.x >= input.rect.x
+        && rect.y >= input.rect.y
+        && rect.right() <= input.rect.right()
+        && rect.bottom() <= input.rect.bottom()
+    {
+        let width = rect.w as usize;
+        for y in rect.y..rect.bottom() {
+            let src = input.rect.index(rect.x, y).expect("contained source");
+            let dst = rect.index(rect.x, y).expect("output rect");
+            out.pixels[dst..dst + width].copy_from_slice(&input.pixels[src..src + width]);
+        }
+        return Ok(out);
+    }
     for y in rect.y..rect.bottom() {
         for x in rect.x..rect.right() {
             out.pixels[rect.index(x, y).expect("bounds")] = input.at(x, y);
@@ -3306,7 +3665,9 @@ mod gradient_blur_pipeline_tests {
         }
         let horizontal = [1. / 95., 0., -0.5 / 95.];
         let code = |pixel: Pixel| (pixel.0[0] * 255.).round() as i16;
-        let filtered = variable_endpoint_gaussian(&source, horizontal, 2., 6., crate::math::Point::default()).unwrap();
+        let filtered =
+            variable_endpoint_gaussian(&source, horizontal, 2., 6., crate::math::Point::default())
+                .unwrap();
         for x in [16_i32, 32, 48, 64, 80] {
             let t = (horizontal[0] * (f64::from(x) + 0.5) + horizontal[2]).clamp(0., 1.);
             let sigma = 2. + 4. * t;
@@ -3320,16 +3681,29 @@ mod gradient_blur_pipeline_tests {
             }
         }
         let vertical = [0., 1. / 47., -0.5 / 47.];
-        let down = variable_endpoint_gaussian(&source, vertical, 2., 6., crate::math::Point::default()).unwrap();
+        let down =
+            variable_endpoint_gaussian(&source, vertical, 2., 6., crate::math::Point::default())
+                .unwrap();
         for y in [16_i32, 24, 32] {
             let t = (vertical[1] * (f64::from(y) + 0.5) + vertical[2]).clamp(0., 1.);
             let sigma = 2. + 4. * t;
             let uniform = blur(&source, sigma).unwrap();
             for x in 16..80 {
-                assert_eq!(code(down.at(x, y)), code(uniform.at(x, y)), "vertical y={y} x={x}");
+                assert_eq!(
+                    code(down.at(x, y)),
+                    code(uniform.at(x, y)),
+                    "vertical y={y} x={x}"
+                );
             }
         }
-        let flat = variable_endpoint_gaussian(&source, [0., 0., 0.], 4., 4., crate::math::Point::default()).unwrap();
+        let flat = variable_endpoint_gaussian(
+            &source,
+            [0., 0., 0.],
+            4.,
+            4.,
+            crate::math::Point::default(),
+        )
+        .unwrap();
         assert_eq!(flat.pixels, blur(&source, 4.).unwrap().pixels);
     }
 
@@ -3339,17 +3713,42 @@ mod gradient_blur_pipeline_tests {
         let mut source = Surface::new(rect).unwrap();
         for (i, pixel) in source.pixels.iter_mut().enumerate() {
             let on = (i / 3) % 2 == 0;
-            pixel.0 = if on { [0.07, 0.13, 0.91, 1.] } else { [0.86, 0.84, 0.11, 1.] };
+            pixel.0 = if on {
+                [0.07, 0.13, 0.91, 1.]
+            } else {
+                [0.86, 0.84, 0.11, 1.]
+            };
         }
         let field = crate::gradient_blur::CompositeField {
-            a: 0., b: 0., c: 0., start_count: 0., end_count: 0., smooth: true,
+            a: 0.,
+            b: 0.,
+            c: 0.,
+            start_count: 0.,
+            end_count: 0.,
+            smooth: true,
         };
         for radius in [1., 4., 12.] {
             let uniform = portable_tent_blur_edge(&source, radius, true).unwrap();
-            let varying = variable_endpoint_tent(&source, &field, radius, radius + 3., crate::math::Point::default(), true).unwrap();
-            assert_eq!(varying.pixels.len(), uniform.pixels.len(), "radius {radius}");
+            let varying = variable_endpoint_tent(
+                &source,
+                &field,
+                radius,
+                radius + 3.,
+                crate::math::Point::default(),
+                true,
+            )
+            .unwrap();
+            assert_eq!(
+                varying.pixels.len(),
+                uniform.pixels.len(),
+                "radius {radius}"
+            );
             for (index, (left, right)) in varying.pixels.iter().zip(&uniform.pixels).enumerate() {
-                assert_eq!(left.0, right.0, "radius {radius} pixel {index}: {:?} vs {:?}", left.0, right.0);
+                assert_eq!(
+                    left.0, right.0,
+                    "radius {radius} pixel {index}: {:?} vs {:?}",
+                    left.0, right.0
+                );
             }
         }
     }
@@ -3368,31 +3767,70 @@ mod gradient_blur_pipeline_tests {
         let code = |pixel: Pixel| pixel.0.map(|value| (value * 255.).round() as i16);
         let delta = |left: Pixel, right: Pixel| {
             let (left, right) = (code(left), code(right));
-            (0..4).map(|channel| (left[channel] - right[channel]).abs()).max().unwrap()
+            (0..4)
+                .map(|channel| (left[channel] - right[channel]).abs())
+                .max()
+                .unwrap()
         };
         let at = |image: &Surface, x: i32, y: i32| image.pixels[rect.index(x, y).unwrap()];
         let vertical = crate::gradient_blur::CompositeField {
-            a: 0., b: 1. / 31., c: -16.5 / 31., start_count: 0., end_count: 0., smooth: true,
+            a: 0.,
+            b: 1. / 31.,
+            c: -16.5 / 31.,
+            start_count: 0.,
+            end_count: 0.,
+            smooth: true,
         };
         let horizontal = crate::gradient_blur::CompositeField {
-            a: 1. / 63., b: 0., c: -16.5 / 63., start_count: 0., end_count: 0., smooth: true,
+            a: 1. / 63.,
+            b: 0.,
+            c: -16.5 / 63.,
+            start_count: 0.,
+            end_count: 0.,
+            smooth: true,
         };
-        let filtered = variable_endpoint_tent(&source, &vertical, 4., 12., crate::math::Point::default(), true).unwrap();
-        let across = variable_endpoint_tent(&source, &horizontal, 4., 12., crate::math::Point::default(), true).unwrap();
+        let filtered = variable_endpoint_tent(
+            &source,
+            &vertical,
+            4.,
+            12.,
+            crate::math::Point::default(),
+            true,
+        )
+        .unwrap();
+        let across = variable_endpoint_tent(
+            &source,
+            &horizontal,
+            4.,
+            12.,
+            crate::math::Point::default(),
+            true,
+        )
+        .unwrap();
         for y in 16..48 {
             let t = vertical.b.mul_add(y as f32 + 0.5, vertical.c).clamp(0., 1.);
             let radius = f64::from(4. + (12. - 4.) * t);
             let uniform = portable_tent_blur_edge(&source, radius, true).unwrap();
-            let gap = (0..96).map(|x| delta(at(&filtered, x, y), at(&uniform, x, y))).max().unwrap();
-            assert_eq!(gap, 0, "row {y} radius {radius} differs from the uniform tent");
+            let gap = (0..96)
+                .map(|x| delta(at(&filtered, x, y), at(&uniform, x, y)))
+                .max()
+                .unwrap();
+            assert_eq!(
+                gap, 0,
+                "row {y} radius {radius} differs from the uniform tent"
+            );
         }
         for x in [16, 79] {
-            let t = horizontal.a.mul_add(x as f32 + 0.5, horizontal.c).clamp(0., 1.);
+            let t = horizontal
+                .a
+                .mul_add(x as f32 + 0.5, horizontal.c)
+                .clamp(0., 1.);
             let radius = f64::from(4. + (12. - 4.) * t);
             let uniform = portable_tent_blur_edge(&source, radius, true).unwrap();
             for y in 0..80 {
                 assert_eq!(
-                    delta(at(&across, x, y), at(&uniform, x, y)), 0,
+                    delta(at(&across, x, y), at(&uniform, x, y)),
+                    0,
                     "column {x} y {y} radius {radius}"
                 );
             }
@@ -3404,26 +3842,38 @@ mod gradient_blur_pipeline_tests {
     #[test]
     fn rational_q24_matches_the_portable_kernel() {
         fn q24(numer: u128, denom: u128) -> u32 {
-            if denom == 0 || numer == 0 { return 0; }
+            if denom == 0 || numer == 0 {
+                return 0;
+            }
             let q = numer / denom;
             let r = numer % denom;
             let up = r > denom - r || (r == denom - r && q % 2 == 1);
             q as u32 + u32::from(up)
         }
         fn shift(value: u128, power: i32) -> (u128, u128) {
-            if power >= 0 { (value << power, 1) } else { (value, 1u128 << (-power) as u32) }
+            if power >= 0 {
+                (value << power, 1)
+            } else {
+                (value, 1u128 << (-power) as u32)
+            }
         }
         fn side(radius: f32, offset: u32) -> u32 {
-            if !(radius > 0.) || offset == 0 { return 0; }
+            if !(radius > 0.) || offset == 0 {
+                return 0;
+            }
             let bits = radius.to_bits();
             let biased = ((bits >> 23) & 255) as i32;
-            if biased == 0 || biased == 255 { return 0; }
+            if biased == 0 || biased == 255 {
+                return 0;
+            }
             let sig = ((bits & 0x7fffff) | 0x800000) as u128;
             let exp = biased - 150;
             let x = u128::from(offset);
             let square = sig * sig;
             if radius <= 1. {
-                if offset != 1 { return 0; }
+                if offset != 1 {
+                    return 0;
+                }
                 let (n, d) = shift(sig, exp + 24);
                 return q24(n, d * 6);
             }
@@ -3462,15 +3912,21 @@ mod gradient_blur_pipeline_tests {
             q24(n, square * d * 6)
         }
         fn shl128(a: [u32; 4], shift: u32) -> [u32; 4] {
-            if shift == 0 { return a; }
-            if shift >= 128 { return [0; 4]; }
+            if shift == 0 {
+                return a;
+            }
+            if shift >= 128 {
+                return [0; 4];
+            }
             let words = (shift >> 5) as usize;
             let bits = shift & 31;
             let mut out = [0u32; 4];
             for i in words..4 {
                 let src = i - words;
                 out[i] = a[src] << bits;
-                if bits != 0 && src > 0 { out[i] |= a[src - 1] >> (32 - bits); }
+                if bits != 0 && src > 0 {
+                    out[i] |= a[src - 1] >> (32 - bits);
+                }
             }
             out
         }
@@ -3487,12 +3943,16 @@ mod gradient_blur_pipeline_tests {
         }
         fn ge128(a: [u32; 4], b: [u32; 4]) -> bool {
             for i in (0..4).rev() {
-                if a[i] != b[i] { return a[i] > b[i]; }
+                if a[i] != b[i] {
+                    return a[i] > b[i];
+                }
             }
             true
         }
         fn q24_limb(numer: [u32; 4], den_lo: u32, den_hi: u32) -> u32 {
-            if den_lo == 0 && den_hi == 0 { return 0; }
+            if den_lo == 0 && den_hi == 0 {
+                return 0;
+            }
             let den = [den_lo, den_hi, 0, 0];
             let mut rem = numer;
             let mut q = 0u32;
@@ -3504,23 +3964,31 @@ mod gradient_blur_pipeline_tests {
                 }
             }
             let twice = shl128(rem, 1);
-            if !ge128(den, twice) || (twice == den && q % 2 == 1) { q += 1; }
+            if !ge128(den, twice) || (twice == den && q % 2 == 1) {
+                q += 1;
+            }
             q
         }
         fn split(value: u128) -> (u32, u32) {
             (value as u32, (value >> 32) as u32)
         }
         fn side_limb(radius: f32, offset: u32) -> u32 {
-            if !(radius > 0.) || offset == 0 { return 0; }
+            if !(radius > 0.) || offset == 0 {
+                return 0;
+            }
             let bits = radius.to_bits();
             let biased = ((bits >> 23) & 255) as i32;
-            if biased == 0 || biased == 255 { return 0; }
+            if biased == 0 || biased == 255 {
+                return 0;
+            }
             let sig = (bits & 0x7fffff) | 0x800000;
             let exp = biased - 150;
             let square = (sig as u64) * (sig as u64);
             let (sq_lo, sq_hi) = (square as u32, (square >> 32) as u32);
             if radius <= 1. {
-                if offset != 1 { return 0; }
+                if offset != 1 {
+                    return 0;
+                }
                 let power = exp + 24;
                 let (n, d) = if power >= 0 {
                     (shl128([sig, 0, 0, 0], power as u32), 6u128)
@@ -3545,21 +4013,54 @@ mod gradient_blur_pipeline_tests {
             let numer = edge(1 - offset as i64).saturating_sub(2 * edge(-(offset as i64)));
             let power = 24 - k as i32;
             let (n, d) = if power >= 0 {
-                (shl128([numer as u32, (numer >> 32) as u32, (numer >> 64) as u32, (numer >> 96) as u32], power as u32), u128::from(square) * 6)
+                (
+                    shl128(
+                        [
+                            numer as u32,
+                            (numer >> 32) as u32,
+                            (numer >> 64) as u32,
+                            (numer >> 96) as u32,
+                        ],
+                        power as u32,
+                    ),
+                    u128::from(square) * 6,
+                )
             } else {
-                let packed = [numer as u32, (numer >> 32) as u32, (numer >> 64) as u32, (numer >> 96) as u32];
+                let packed = [
+                    numer as u32,
+                    (numer >> 32) as u32,
+                    (numer >> 64) as u32,
+                    (numer >> 96) as u32,
+                ];
                 (packed, (u128::from(square) * 6) << (-power) as u32)
             };
             let (d_lo, d_hi) = split(d);
             q24_limb(n, d_lo, d_hi)
         }
         for step in 1..512u32 {
-            for &radius in &[step as f32 / 32., step as f32 * 0.125, 0.015625, 1.5, 12.25, 20.5] {
-                if !(radius > 0. && radius <= 64.) { continue; }
+            for &radius in &[
+                step as f32 / 32.,
+                step as f32 * 0.125,
+                0.015625,
+                1.5,
+                12.25,
+                20.5,
+            ] {
+                if !(radius > 0. && radius <= 64.) {
+                    continue;
+                }
                 let kernel = quantized_tent_kernel(f64::from(radius)).unwrap();
                 for (i, weight) in kernel.iter().enumerate().skip(1) {
-                    assert_eq!(side(radius, i as u32), *weight, "radius {radius} offset {i}");
-                    assert_eq!(side_limb(radius, i as u32), *weight, "limb radius {radius} offset {i}");
+                    assert_eq!(
+                        side(radius, i as u32),
+                        *weight,
+                        "radius {radius} offset {i}"
+                    );
+                    assert_eq!(
+                        side_limb(radius, i as u32),
+                        *weight,
+                        "limb radius {radius} offset {i}"
+                    );
                 }
             }
         }
@@ -3578,11 +4079,26 @@ mod gradient_blur_pipeline_tests {
             smooth: true,
             sketch: None,
         };
-        gradient_endpoint_mix_at(&mut start, &end, &Transform::default(), &params, crate::math::Point::default());
-        assert_eq!(start.pixels[rect.index(0, 0).unwrap()].0, [0.25, 0., 0., 1.]);
-        assert_eq!(start.pixels[rect.index(7, 0).unwrap()].0, [0., 0.75, 0., 1.]);
+        gradient_endpoint_mix_at(
+            &mut start,
+            &end,
+            &Transform::default(),
+            &params,
+            crate::math::Point::default(),
+        );
+        assert_eq!(
+            start.pixels[rect.index(0, 0).unwrap()].0,
+            [0.25, 0., 0., 1.]
+        );
+        assert_eq!(
+            start.pixels[rect.index(7, 0).unwrap()].0,
+            [0., 0.75, 0., 1.]
+        );
         let mid = start.pixels[rect.index(4, 0).unwrap()].0;
-        assert!(mid[0] > 0.05 && mid[0] < 0.2 && mid[1] > 0.3 && mid[1] < 0.6, "{mid:?}");
+        assert!(
+            mid[0] > 0.05 && mid[0] < 0.2 && mid[1] > 0.3 && mid[1] < 0.6,
+            "{mid:?}"
+        );
     }
 
     #[test]
@@ -3616,11 +4132,17 @@ mod gaussian_scanline_memory_tests {
         let domain = Rect::new(-19, -27, 71, 63);
         let mut source = Surface::new(domain).unwrap();
         for (i, p) in source.pixels.iter_mut().enumerate() {
-            *p = Pixel(std::array::from_fn(|c| ((i * 73 + c * 19) % 1024) as f32 / 1023.));
+            *p = Pixel(std::array::from_fn(|c| {
+                ((i * 73 + c * 19) % 1024) as f32 / 1023.
+            }));
         }
         for sigma in [0., 0.09, 0.5, 1., 2.25, 7.5] {
             let reference = blur(&source, sigma).unwrap();
-            for output in [Rect::new(-19,-27,13,11), Rect::new(-3,-4,17,19), Rect::new(40,29,12,7)] {
+            for output in [
+                Rect::new(-19, -27, 13, 11),
+                Rect::new(-3, -4, 17, 19),
+                Rect::new(40, 29, 12, 7),
+            ] {
                 let actual = gaussian_region(&source, domain, output, sigma).unwrap();
                 let owned = copy_region(&source, actual.rect).unwrap();
                 let capacity = owned.pixels.capacity();
@@ -3658,17 +4180,22 @@ mod gaussian_scanline_memory_tests {
         let options: RenderOptions = serde_json::from_value(json!({
             "pageId":"p","width":640,"height":480,"transparent":false,
             "rasterProfile":"analytic","view":{"zoom":32,"x":320-150*32,"y":240-140*32}
-        })).unwrap();
+        }))
+        .unwrap();
         let pixels = engine.render(&options).unwrap();
         assert_eq!(pixels.len(), 640 * 480 * 4);
         let ledger = engine.compositing_ledger();
         assert_eq!(ledger.budget_rejections, 0);
         assert!(ledger.scene_peak_bytes <= crate::memory::COMPOSITING_BYTES);
         eprintln!("3200% direct peak={} bytes", ledger.scene_peak_bytes);
-        let crop = engine.render_device_rect(&options, 213, 157, 31, 27).unwrap();
+        let crop = engine
+            .render_device_rect(&options, 213, 157, 31, 27)
+            .unwrap();
         for row in 0..27 {
-            assert_eq!(&crop[row*31*4..(row+1)*31*4],
-                &pixels[((row+157)*640+213)*4..((row+157)*640+244)*4]);
+            assert_eq!(
+                &crop[row * 31 * 4..(row + 1) * 31 * 4],
+                &pixels[((row + 157) * 640 + 213) * 4..((row + 157) * 640 + 244) * 4]
+            );
         }
         let _frame = engine.render_tiled_frame(&options, None).unwrap();
         assert_eq!(engine.compositing_ledger().budget_rejections, 0);
@@ -3684,10 +4211,23 @@ mod gaussian_scanline_memory_tests {
             for dy in [-20., -2., -0.125, 0., f64::MIN_POSITIVE, 0.2, 1.25, 21.] {
                 for inner in [false, true] {
                     let color = Pixel::rgba(0.1, 0.7, 0.3, 0.37);
-                    let expected = color_shadow_linear(&source, &source, color, dx, dy, inner).unwrap();
-                    let actual = color_shadow_linear_owned(&source, source.try_clone().unwrap(), color, dx, dy, inner).unwrap();
+                    let expected =
+                        color_shadow_linear(&source, &source, color, dx, dy, inner).unwrap();
+                    let actual = color_shadow_linear_owned(
+                        &source,
+                        source.try_clone().unwrap(),
+                        color,
+                        dx,
+                        dy,
+                        inner,
+                    )
+                    .unwrap();
                     for (a, b) in actual.pixels.iter().zip(&expected.pixels) {
-                        assert_eq!(a.0.map(f32::to_bits), b.0.map(f32::to_bits), "dx={dx}, dy={dy}, inner={inner}");
+                        assert_eq!(
+                            a.0.map(f32::to_bits),
+                            b.0.map(f32::to_bits),
+                            "dx={dx}, dy={dy}, inner={inner}"
+                        );
                     }
                 }
             }
@@ -3695,16 +4235,33 @@ mod gaussian_scanline_memory_tests {
     }
 
     #[test]
-    fn opaque_shadow_shortcut_preserves_the_painters_normal_source_over(){
-        let mut source=Surface::new(Rect::new(-7,13,19,17)).unwrap();
-        for(i,p)in source.pixels.iter_mut().enumerate(){let a=if i%7==0{1.}else{((i*71)%256) as f32/255.};*p=Pixel([0.13*a,0.57*a,0.91*a,a]);}
-        let color=Pixel::rgba(0.1,0.7,0.3,0.37);
-        for(dx,dy)in[(-23.,-20.),(-1.25,2.),(0.,0.),(0.125,-0.2),(37.,21.)]{
-            let alpha=source.try_clone().unwrap();
-            let mut expected=color_shadow_linear(&source,&alpha,color,dx,dy,false).unwrap();
-            let mut actual=color_shadow_linear_owned_impl(&source,alpha,color,dx,dy,false,true).unwrap();
-            expected.composite_unmasked(&source,"normal",1.);actual.composite_unmasked(&source,"normal",1.);
-            for(a,b)in actual.pixels.iter().zip(&expected.pixels){assert_eq!(a.0.map(f32::to_bits),b.0.map(f32::to_bits));}
+    fn opaque_shadow_shortcut_preserves_the_painters_normal_source_over() {
+        let mut source = Surface::new(Rect::new(-7, 13, 19, 17)).unwrap();
+        for (i, p) in source.pixels.iter_mut().enumerate() {
+            let a = if i % 7 == 0 {
+                1.
+            } else {
+                ((i * 71) % 256) as f32 / 255.
+            };
+            *p = Pixel([0.13 * a, 0.57 * a, 0.91 * a, a]);
+        }
+        let color = Pixel::rgba(0.1, 0.7, 0.3, 0.37);
+        for (dx, dy) in [
+            (-23., -20.),
+            (-1.25, 2.),
+            (0., 0.),
+            (0.125, -0.2),
+            (37., 21.),
+        ] {
+            let alpha = source.try_clone().unwrap();
+            let mut expected = color_shadow_linear(&source, &alpha, color, dx, dy, false).unwrap();
+            let mut actual =
+                color_shadow_linear_owned_impl(&source, alpha, color, dx, dy, false, true).unwrap();
+            expected.composite_unmasked(&source, "normal", 1.);
+            actual.composite_unmasked(&source, "normal", 1.);
+            for (a, b) in actual.pixels.iter().zip(&expected.pixels) {
+                assert_eq!(a.0.map(f32::to_bits), b.0.map(f32::to_bits));
+            }
         }
     }
 
@@ -3723,12 +4280,14 @@ mod gaussian_scanline_memory_tests {
                     let expected = box_pass_reference(&source, radius, horizontal).unwrap();
                     let mut actual = source.try_clone().unwrap();
                     box_pass_in_place_domain::<4>(&mut actual, radius, horizontal, true).unwrap();
-                    let mut alpha=source.try_clone().unwrap();
-                    box_pass_in_place_domain::<1>(&mut alpha,radius,horizontal,true).unwrap();
+                    let mut alpha = source.try_clone().unwrap();
+                    box_pass_in_place_domain::<1>(&mut alpha, radius, horizontal, true).unwrap();
                     for (a, b) in actual.pixels.iter().zip(&expected.pixels) {
                         assert_eq!(a.0.map(f32::to_bits), b.0.map(f32::to_bits));
                     }
-                    for(a,b)in alpha.pixels.iter().zip(&expected.pixels){assert_eq!(a.0[3].to_bits(),b.0[3].to_bits());}
+                    for (a, b) in alpha.pixels.iter().zip(&expected.pixels) {
+                        assert_eq!(a.0[3].to_bits(), b.0[3].to_bits());
+                    }
                 }
             }
         }
@@ -3747,30 +4306,41 @@ mod gaussian_scanline_memory_tests {
                 let mut actual = proven.try_clone().unwrap();
                 box_pass_in_place_domain::<4>(&mut actual, radius, horizontal, false).unwrap();
                 for (a, b) in actual.pixels.iter().zip(&expected.pixels) {
-                    assert_eq!(a.0.map(f32::to_bits), b.0.map(f32::to_bits), "radius={radius} horizontal={horizontal}");
+                    assert_eq!(
+                        a.0.map(f32::to_bits),
+                        b.0.map(f32::to_bits),
+                        "radius={radius} horizontal={horizontal}"
+                    );
                 }
             }
         }
     }
 
     #[test]
-    fn unit_box_rounding_handles_widely_separated_exponents_and_keeps_the_proven_fast_path(){
-        assert!(exact_unit_line(&[0.,1.,1./255.,0.12345679],1026));
-        assert!(!exact_unit_line(&[1.,f32::from_bits(1)],1026));
-        assert!(exact_unit_line(&[f32::from_bits(1)],1026));
-        let mut seed=17_u32;
+    fn unit_box_rounding_handles_widely_separated_exponents_and_keeps_the_proven_fast_path() {
+        assert!(exact_unit_line(&[0., 1., 1. / 255., 0.12345679], 1026));
+        assert!(!exact_unit_line(&[1., f32::from_bits(1)], 1026));
+        assert!(exact_unit_line(&[f32::from_bits(1)], 1026));
+        let mut seed = 17_u32;
         for _ in 0..40 {
-            let mut source=Surface::new(Rect::new(-13,7,37,1)).unwrap();
+            let mut source = Surface::new(Rect::new(-13, 7, 37, 1)).unwrap();
             for p in &mut source.pixels {
-                seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                let exponent=(seed>>24)%128;
-                let bits=if seed%7==0 {1_f32.to_bits()}else{exponent<<23|(seed&0x7f_ffff)};
-                *p=Pixel([0.,0.,0.,f32::from_bits(bits)]);
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let exponent = (seed >> 24) % 128;
+                let bits = if seed % 7 == 0 {
+                    1_f32.to_bits()
+                } else {
+                    exponent << 23 | (seed & 0x7f_ffff)
+                };
+                *p = Pixel([0., 0., 0., f32::from_bits(bits)]);
             }
-            for radius in [1,8,128] {
-                let reference=box_pass_reference(&source,radius,true).unwrap();
-                let mut actual=source.try_clone().unwrap();box_pass_in_place_domain::<1>(&mut actual,radius,true,true).unwrap();
-                for(a,b)in actual.pixels.iter().zip(&reference.pixels){assert_eq!(a.0[3].to_bits(),b.0[3].to_bits());}
+            for radius in [1, 8, 128] {
+                let reference = box_pass_reference(&source, radius, true).unwrap();
+                let mut actual = source.try_clone().unwrap();
+                box_pass_in_place_domain::<1>(&mut actual, radius, true, true).unwrap();
+                for (a, b) in actual.pixels.iter().zip(&reference.pixels) {
+                    assert_eq!(a.0[3].to_bits(), b.0[3].to_bits());
+                }
             }
         }
     }
@@ -3887,7 +4457,10 @@ mod figma_layer_half_up_tests {
         )
         .unwrap();
         let at = |x: i32| {
-            fixes.iter().find(|fix| fix.x == x && fix.y == 4).map(|fix| fix.output)
+            fixes
+                .iter()
+                .find(|fix| fix.x == x && fix.y == 4)
+                .map(|fix| fix.output)
         };
         // Device pair (4,5) is outside the bar and the shoulder. Byte rounding
         // makes 0 and 43, whose export half is 22. The unrounded mean is 21.3.
@@ -3929,7 +4502,15 @@ mod figma_layer_half_up_tests {
             }
         }
         for radius in [1.0, 1.0039999485015869, 1.332, 2.0, 4.0] {
-            let linear = tent_blur_impl(source.try_clone().unwrap(), radius, false, false, true, [None; 2]).unwrap();
+            let linear = tent_blur_impl(
+                source.try_clone().unwrap(),
+                radius,
+                false,
+                false,
+                true,
+                [None; 2],
+            )
+            .unwrap();
             for y in 0..8 {
                 for x in 0..16 {
                     let got = unrounded_tent_pixel(&source, radius, x, y);
@@ -3957,7 +4538,10 @@ mod tent_scanline_budget_tests {
         let budget = crate::memory::Budget::new(surface_bytes * 2 + prefix_bytes);
         let source = Surface::new_in(Rect::new(0, 0, width as u32, 1), &budget).unwrap();
         let result = tent_blur_edge(&source, 2.0, false);
-        assert!(result.is_err(), "two surfaces and prefix storage leave no room for a full scanline");
+        assert!(
+            result.is_err(),
+            "two surfaces and prefix storage leave no room for a full scanline"
+        );
         assert_eq!(budget.usage().live_bytes, surface_bytes);
     }
 }
