@@ -3,7 +3,7 @@
 //! Any other placement is shaded again from the decoded bitmap.
 
 use crate::blend::{Pixel, Surface};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 const SLOTS: usize = 2;
 const MAX_PIXELS: u64 = 2_500_000;
@@ -52,7 +52,7 @@ pub struct ImagePlaneCache {
 }
 
 struct Plane {
-    image: Arc<Surface>,
+    image: Weak<Surface>,
     key: PlaneKey,
     origin_x: i32,
     origin_y: i32,
@@ -75,10 +75,13 @@ impl Default for ImagePlaneCache {
 
 impl ImagePlaneCache {
     pub fn has(&self, image: &Arc<Surface>, key: &PlaneKey) -> bool {
-        self.slots
-            .iter()
-            .flatten()
-            .any(|plane| Arc::ptr_eq(&plane.image, image) && plane.key == *key)
+        self.slots.iter().flatten().any(|plane| {
+            plane.key == *key
+                && plane
+                    .image
+                    .upgrade()
+                    .is_some_and(|stored| Arc::ptr_eq(&stored, image))
+        })
     }
 
     pub fn reuse(
@@ -90,11 +93,13 @@ impl ImagePlaneCache {
         qx: u64,
         qy: u64,
     ) -> Option<Pixel> {
-        let plane = self
-            .slots
-            .iter()
-            .flatten()
-            .find(|plane| Arc::ptr_eq(&plane.image, image) && plane.key == *key)?;
+        let plane = self.slots.iter().flatten().find(|plane| {
+            plane.key == *key
+                && plane
+                    .image
+                    .upgrade()
+                    .is_some_and(|stored| Arc::ptr_eq(&stored, image))
+        })?;
         let x = ix.checked_sub(plane.origin_x)?;
         let y = iy.checked_sub(plane.origin_y)?;
         if x < 0 || y < 0 || x as u32 >= plane.width || y as u32 >= plane.height {
@@ -125,7 +130,7 @@ impl ImagePlaneCache {
         self.clock = self.clock.wrapping_add(1);
         let used = self.clock;
         let replacement = Plane {
-            image,
+            image: Arc::downgrade(&image),
             key,
             origin_x,
             origin_y,
@@ -138,7 +143,7 @@ impl ImagePlaneCache {
         };
         if let Some(slot) = self.slots.iter_mut().find(|slot| {
             slot.as_ref().is_some_and(|plane| {
-                Arc::ptr_eq(&plane.image, &replacement.image) && plane.key == replacement.key
+                Weak::ptr_eq(&plane.image, &replacement.image) && plane.key == replacement.key
             })
         }) {
             *slot = Some(replacement);
@@ -157,5 +162,68 @@ impl ImagePlaneCache {
                     .unwrap_or(0)
             });
         self.slots[index] = Some(replacement);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blend::Pixel;
+    use crate::math::Rect;
+
+    fn key() -> PlaneKey {
+        PlaneKey {
+            fract_x: 0,
+            fract_y: 0,
+            opacity: 1,
+            contain: false,
+            integer_mag: false,
+            linear: false,
+            x_ratio_mode: false,
+            y_ratio_mode: false,
+            x_m: 0,
+            x_size: 2,
+            x_image: 2,
+            x_ratio: 0,
+            x_inset: 0,
+            y_m: 0,
+            y_size: 2,
+            y_image: 2,
+            y_ratio: 0,
+            y_inset: 0,
+        }
+    }
+
+    #[test]
+    fn cached_plane_does_not_pin_decoded_surface_allocation() {
+        let mut cache = ImagePlaneCache::default();
+        let image = Arc::new(Surface::new(Rect::new(0, 0, 2, 2)).unwrap());
+        let key = key();
+        assert!(!cache.has(&image, &key));
+        cache.store(
+            Arc::clone(&image),
+            key,
+            0,
+            0,
+            1,
+            1,
+            vec![Pixel::default()],
+            vec![0],
+            vec![0],
+        );
+        assert!(cache.has(&image, &key));
+        assert_eq!(
+            cache.reuse(&image, &key, 0, 0, 0, 0),
+            Some(Pixel::default())
+        );
+        let weak = Arc::downgrade(&image);
+        drop(image);
+        assert!(
+            weak.upgrade().is_none(),
+            "the decoration cache must not keep the decoded image resident"
+        );
+        let replacement = Arc::new(Surface::new(Rect::new(0, 0, 2, 2)).unwrap());
+        assert!(!cache.has(&replacement, &key));
+        assert_eq!(cache.reuse(&replacement, &key, 0, 0, 0, 0), None);
     }
 }
