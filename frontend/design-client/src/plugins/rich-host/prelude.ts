@@ -12,7 +12,7 @@ function unsupported(api) {
 }
 function host(op, payload) {
   const reading = {
-    readNode: 1, readVectorNetwork: 1, isVectorNode: 1, readDocument: 1, children: 1, fonts: 1, log: 1, logClear: 1, notify: 1, postMessage: 1,
+    readNode: 1, readVectorNetwork: 1, readVectorPaths: 1, isVectorNode: 1, readDocument: 1, children: 1, fonts: 1, log: 1, logClear: 1, notify: 1, postMessage: 1,
     timerSchedule: 1, timerCancel: 1, textSegments: 1, textRangeRead: 1,
     showUI: 1, uiResize: 1, uiShow: 1, uiHide: 1, uiClose: 1, loadFont: 1, meta: 1, listen: 1,
     viewportRead: 1, clientStorageGet: 1, clientStorageKeys: 1,
@@ -290,6 +290,7 @@ function wrap(id) {
         return relaunchMethods('node', nodeId)[prop]
       const snap = read(nodeId)
       if (prop === 'vectorNetwork' && snap.type === 'VECTOR') return host('readVectorNetwork', { id: nodeId })
+      if (prop === 'vectorPaths' && snap.type === 'VECTOR') return host('readVectorPaths', { id: nodeId })
       if (Object.prototype.hasOwnProperty.call(snap, prop)) return snap[prop]
       return undefined
     },
@@ -297,6 +298,10 @@ function wrap(id) {
       if (value === figma.mixed) unsupported('figma.mixed')
       if (prop === 'annotations') {
         host('annotationsWrite', { id: target.id, annotations: value })
+        return true
+      }
+      if (prop === 'vectorPaths') {
+        host('writeVectorPaths', { id: target.id, paths: value })
         return true
       }
       host('patch', { id: target.id, props: { [prop]: value } })

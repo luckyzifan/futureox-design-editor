@@ -326,6 +326,81 @@ describe('Figma plugin host', () => {
     } finally { run.close() }
   })
 
+  it('runs the official Figma vectorPaths triangle as one editable plugin transaction', async () => {
+    const current = editor(), before = current.state.doc
+    const run = await openPlugin(current, bundle('Official Vector Path', `
+      const node = figma.createVector()
+      node.vectorPaths = [{ windingRule: 'EVENODD', data: 'M 0 100 L 100 100 L 50 0 Z' }]
+      node.x = figma.viewport.center.x - node.width / 2
+      node.y = figma.viewport.center.y - node.height / 2
+      figma.closePlugin(node.id)
+    `))
+    try {
+      const shape = current.state.doc.nodes[run.closeMessage as string]
+      expect(shape).toMatchObject({ kind: 'vector', width: 100, height: 100 })
+      expect(shape.network?.vertices).toHaveLength(3)
+      expect(shape.network?.edges).toHaveLength(3)
+      expect(current.state.version).toBe(1)
+      current.undo()
+      expect(current.state.doc).toEqual(before)
+    } finally { run.close() }
+  })
+
+  it('keeps compound hole pixels, fits the open cubic, and rejects invalid vectorPaths atomically', async () => {
+    const current = editor(), before = current.state.doc
+    const run = await openPlugin(current, bundle('Editable paths', `
+      const v = figma.createVector()
+      v.fills = [{ type:'SOLID', color:{ r:0,g:1,b:0 } }]
+      v.strokes = []
+      const ring = 'M 10 20 L 70 20 L 70 80 L 10 80 Z'
+      const hole = 'M 20 30 L 60 30 L 60 70 L 20 70 Z'
+      v.vectorPaths = [{ windingRule:'EVENODD', data:ring+' '+hole }, { windingRule:'NONE', data:'M 80 30 Q 95 0 110 30' }]
+      const paths = v.vectorPaths
+      if (paths.length !== 2 || paths[0].windingRule !== 'EVENODD' || paths[1].windingRule !== 'NONE' || !paths[1].data.includes('C'))
+        throw new Error('Wrong compound path readback')
+      const saved = JSON.stringify(paths)
+      for (const invalid of [
+        [{ windingRule:'EVENODD', data:ring }, { windingRule:'NONE', data:'M 0 0 L 1' }],
+        [{ windingRule:'EVENODD', data:ring }, { windingRule:'NONZERO', data:hole }],
+        [{ windingRule:'EVENODD', data:'M 0 0 L 1 1 L 2 0' }],
+      ]) {
+        let rejected = false
+        try { v.vectorPaths = invalid } catch { rejected = true }
+        if (!rejected || saved !== JSON.stringify(v.vectorPaths)) throw new Error('Partial invalid write')
+      }
+      v.vectorPaths = paths
+      figma.closePlugin(v.id)
+    `))
+    const renderer = new VectorEngine()
+    try {
+      const shape = current.state.doc.nodes[run.closeMessage as string]
+      expect(shape.transform[4]).toBeCloseTo(10)
+      expect(shape.transform[5]).toBeCloseTo(15)
+      expect(shape.width).toBeCloseTo(100)
+      expect(shape.height).toBeCloseTo(65)
+      expect(shape.network?.edges).toHaveLength(9)
+      renderer.load_document(JSON.stringify(current.state.doc))
+      const pixels = renderer.render_rgba(JSON.stringify({
+        pageId: before.pages[0].id, width: 128, height: 100, view: { x:0, y:0, zoom:1 }, grid: false, transparent: true,
+      }))
+      const pixel = (x: number, y: number) => Array.from(pixels.slice((y * 128 + x) * 4, (y * 128 + x) * 4 + 4))
+      expect(pixel(15, 25)).toEqual([0,255,0,255])
+      expect(pixel(40, 50)).toEqual([0,0,0,0])
+      const graph = structuredClone(shape.network!)
+      const point = graph.vertices[0]
+      point.x += 2
+      current.select([shape.id])
+      current.set({ tool: 'vector', editingVertex: point.id, editingVertices: [point.id] })
+      expect(current.updatePointNetwork(shape.id, graph, [point.id], 'Move imported anchor')).toBe(true)
+      expect(current.state.doc.nodes[shape.id].network?.filledFaces).toEqual(shape.network?.filledFaces)
+      current.undo()
+      expect(current.state.doc.nodes[shape.id].network).toEqual(shape.network)
+      current.undo()
+      expect(current.state.doc).toEqual(before)
+    } finally { renderer.free(); run.close() }
+  })
+
+
   it('sets an authored cubic network asynchronously, refits the layer and undoes create plus write together', async () => {
     const current = editor(), before = current.state.doc
     const run = await openPlugin(current, bundle('Write vector', `

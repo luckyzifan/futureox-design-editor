@@ -131,7 +131,16 @@ export function fitVectorNetwork(value: unknown): FittedVectorNetwork {
     const c2 = handle(segment.tangentEnd, to, 'tangentEnd')
     return { id: `e${index}`, from: from.id, to: to.id, ...(c1 ? { c1 } : {}), ...(c2 ? { c2 } : {}) }
   })
-  const network: Network = { vertices: anchors, edges, ...authorFill(regions, links, anchors.length) }
+  return fitAuthoredNetwork({ vertices: anchors, edges, ...authorFill(regions, links, anchors.length) })
+}
+
+/** Fit authored path and network edits identically using the kernel's curve extrema. */
+export function fitAuthoredNetwork(network: Network): FittedVectorNetwork {
+  const { vertices: anchors, edges } = network
+  for (const p of anchors) { coordinate(p.x, 'Vector x'); coordinate(p.y, 'Vector y') }
+  for (const e of edges) for (const c of [e.c1,e.c2]) {
+    if (c) { coordinate(c.x, 'Vector control x'); coordinate(c.y, 'Vector control y') }
+  }
   if (!anchors.length) return { network }
 
   let box = bounds(anchors)
