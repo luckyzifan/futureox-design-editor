@@ -112,13 +112,8 @@ fn analyticGlass(p:vec2<f32>)->vec4<f32>{
    // of its integer accumulator substantially inflate first-use compilation.
    for(var channel:u32=0u;channel<u32(u(11).z);channel=channel+1u){
     let phase:f32=addRN(t,addRN(0.5,-mulRN(f32(channel),0.5)));
-    if(BYTE_SURFACE){
-     let ray:vec4<f32>=opticalRay(p,field.xy,addRN(1.,mulRN(phase,dispersion)));
-     value=select(value,vec4<f32>(ray[channel]),vec4<bool>(channel==0u,channel==1u,channel==2u,channel==3u));value.w=max(value.w,ray.w);
-    }else{
-     let ray:vec2<f32>=opticalRayChannelAlpha(p,field.xy,addRN(1.,mulRN(phase,dispersion)),channel);
-     value=select(value,vec4<f32>(ray.x),vec4<bool>(channel==0u,channel==1u,channel==2u,channel==3u));value.w=max(value.w,ray.y);
-    }
+    let ray:vec2<f32>=opticalRayChannelAlpha(p,field.xy,addRN(1.,mulRN(phase,dispersion)),channel);
+    value=select(value,vec4<f32>(ray.x),vec4<bool>(channel==0u,channel==1u,channel==2u,channel==3u));value.w=max(value.w,ray.y);
    }
    }
    if(capturedSpectrum){

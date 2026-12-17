@@ -675,6 +675,32 @@ fn softwareOver(dst:vec4<f32>,src:vec4<f32>)->vec4<f32>{
  let a:vec4<u32>=softwareEncodeBytes(src);let b:vec4<u32>=softwareEncodeBytes(dst);
  return softwareByteValue(min(a+(b*(255u-a.w)+vec4<u32>(127u))/255u,vec4<u32>(255u)));
 }
+fn figmaSampleQ8Pair(p0:vec2<u32>,p1:vec2<u32>,p2:vec2<u32>,p3:vec2<u32>,wx:u32,wy:u32)->vec2<f32> {
+    if(softwareRasterByte()){
+        let top:u32=softwareLerpByte(p0.x,p1.x,wx);
+        let bottom:u32=softwareLerpByte(p2.x,p3.x,wx);
+        let color:u32=softwareLerpByte(top,bottom,wy);
+        let atop:u32=softwareLerpByte(p0.y,p1.y,wx);
+        let abottom:u32=softwareLerpByte(p2.y,p3.y,wx);
+        let alpha:u32=softwareLerpByte(atop,abottom,wy);
+        return vec2<f32>(softwareNormalizeByte(color),softwareNormalizeByte(alpha));
+    }
+    let w0:u32=(256u-wx)*(256u-wy);
+    let w1:u32=wx*(256u-wy);
+    let w2:u32=(256u-wx)*wy;
+    let w3:u32=wx*wy;
+    let color:u32=p0.x*w0+p1.x*w1+p2.x*w2+p3.x*w3;
+    let alpha:u32=p0.y*w0+p1.y*w1+p2.y*w2+p3.y*w3;
+    return vec2<f32>(figmaNormalizeQ4((color+2048u)>>12u),figmaNormalizeQ4((alpha+2048u)>>12u));
+}
+fn bytePairAt(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>,channel:u32)->vec2<u32>{
+ let sample:vec4<f32>=at(tex,p,r);
+ return vec2<u32>(u32(round(sample[channel]*255.)),u32(round(sample.w*255.)));
+}
+fn bytePairClamped(tex:texture_2d<f32>,p:vec2<i32>,last:vec2<i32>,channel:u32)->vec2<u32>{
+ let sample:vec4<f32>=textureLoad(tex,clamp(p,vec2<i32>(0),last),0);
+ return vec2<u32>(u32(round(sample[channel]*255.)),u32(round(sample.w*255.)));
+}
 fn figmaSampleQ8(p0:vec4<u32>,p1:vec4<u32>,p2:vec4<u32>,p3:vec4<u32>,wx:u32,wy:u32)->vec4<f32> {
     if(softwareRasterByte()){return softwareByteValue(softwareSampleBytes(p0,p1,p2,p3,wx,wy));}
     let w0:u32=(256u-wx)*(256u-wy);
@@ -1121,9 +1147,28 @@ fn opticalRay(p:vec2<f32>,delta:vec2<f32>,factor:f32)->vec4<f32>{
  return figmaSampleQ8(a,b,c,d,figmaFractionQ8(k.x),figmaFractionQ8(k.y));
 }
 fn opticalRayChannelAlpha(p:vec2<f32>,delta:vec2<f32>,factor:f32,channel:u32)->vec2<f32>{
+ if(BYTE_SURFACE&&u(12).x>0.5){
+  let point:vec2<f32>=vec2<f32>(addRN(p.x,mulRN(delta.x,factor)),addRN(p.y,mulRN(delta.y,factor)));
+  let centered:vec2<f32>=vec2<f32>(addRN(mulRN(addRN(point.x,-u(12).y),0.001953125),-0.5),addRN(mulRN(addRN(point.y,-u(12).z),0.001953125),-0.5));
+  let density:f32=mulRN(u(12).w,0.5);
+  let coordinate:vec2<f32>=vec2<f32>(mulRN(fmaRN(centered.x,density,0.5),u(1).z),mulRN(fmaRN(centered.y,density,0.5),u(1).w));
+  let q:vec2<f32>=coordinate-vec2<f32>(0.5);let base:vec2<i32>=vec2<i32>(floor(q));let last:vec2<i32>=vec2<i32>(u(1).zw)-vec2<i32>(1);
+  let a:vec2<u32>=bytePairClamped(sourceA,base,last,channel);
+  let b:vec2<u32>=bytePairClamped(sourceA,base+vec2<i32>(1,0),last,channel);
+  let c:vec2<u32>=bytePairClamped(sourceA,base+vec2<i32>(0,1),last,channel);
+  let d:vec2<u32>=bytePairClamped(sourceA,base+vec2<i32>(1,1),last,channel);
+  return figmaSampleQ8Pair(a,b,c,d,figmaFractionQ8(q.x-floor(q.x)),figmaFractionQ8(q.y-floor(q.y)));
+ }
  let offset:vec2<f32>=vec2<f32>(addRN(u(11).x,mulRN(delta.x,factor)),addRN(u(11).y,mulRN(delta.y,factor)));
  let base:vec2<f32>=p+floor(offset);let k:vec2<f32>=offset-floor(offset);
- return bsBilinearChannelAlpha(at(sourceA,base,u(1)),at(sourceA,base+vec2<f32>(1,0),u(1)),at(sourceA,base+vec2<f32>(0,1),u(1)),at(sourceA,base+vec2<f32>(1,1),u(1)),k,channel,u32(u(63).w),u32(u(63).z));
+ if(!BYTE_SURFACE){
+  return bsBilinearChannelAlpha(at(sourceA,base,u(1)),at(sourceA,base+vec2<f32>(1,0),u(1)),at(sourceA,base+vec2<f32>(0,1),u(1)),at(sourceA,base+vec2<f32>(1,1),u(1)),k,channel,u32(u(63).w),u32(u(63).z));
+ }
+ let a:vec2<u32>=bytePairAt(sourceA,base,u(1),channel);
+ let b:vec2<u32>=bytePairAt(sourceA,base+vec2<f32>(1,0),u(1),channel);
+ let c:vec2<u32>=bytePairAt(sourceA,base+vec2<f32>(0,1),u(1),channel);
+ let d:vec2<u32>=bytePairAt(sourceA,base+vec2<f32>(1,1),u(1),channel);
+ return figmaSampleQ8Pair(a,b,c,d,figmaFractionQ8(k.x),figmaFractionQ8(k.y));
 }
 fn glassFieldAxis(index:i32, fold:vec4<f32>)->i32{
  let bounds=vec4<i32>(fold);
@@ -1166,13 +1211,8 @@ fn analyticGlass(p:vec2<f32>)->vec4<f32>{
    // of its integer accumulator substantially inflate first-use compilation.
    for(var channel:u32=0u;channel<u32(u(11).z);channel=channel+1u){
     let phase:f32=addRN(t,addRN(0.5,-mulRN(f32(channel),0.5)));
-    if(BYTE_SURFACE){
-     let ray:vec4<f32>=opticalRay(p,field.xy,addRN(1.,mulRN(phase,dispersion)));
-     value[channel]=ray[channel];value.w=max(value.w,ray.w);
-    }else{
-     let ray:vec2<f32>=opticalRayChannelAlpha(p,field.xy,addRN(1.,mulRN(phase,dispersion)),channel);
-     value[channel]=ray.x;value.w=max(value.w,ray.y);
-    }
+    let ray:vec2<f32>=opticalRayChannelAlpha(p,field.xy,addRN(1.,mulRN(phase,dispersion)),channel);
+    value[channel]=ray.x;value.w=max(value.w,ray.y);
    }
    }
    if(capturedSpectrum){

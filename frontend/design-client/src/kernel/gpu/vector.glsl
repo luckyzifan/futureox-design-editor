@@ -427,6 +427,32 @@ vec4 figmaSampleQ8(uvec4 p0,uvec4 p1,uvec4 p2,uvec4 p3,uint wx,uint wy) {
     uvec4 sum=p0*w0+p1*w1+p2*w2+p3*w3;
     return vec4(figmaNormalizeQ4((sum.x+2048u)>>12u),figmaNormalizeQ4((sum.y+2048u)>>12u),figmaNormalizeQ4((sum.z+2048u)>>12u),figmaNormalizeQ4((sum.w+2048u)>>12u));
 }
+vec2 figmaSampleQ8Pair(uvec2 p0,uvec2 p1,uvec2 p2,uvec2 p3,uint wx,uint wy) {
+    if(softwareRasterByte()){
+        uint top=softwareLerpByte(p0.x,p1.x,wx);
+        uint bottom=softwareLerpByte(p2.x,p3.x,wx);
+        uint color=softwareLerpByte(top,bottom,wy);
+        uint atop=softwareLerpByte(p0.y,p1.y,wx);
+        uint abottom=softwareLerpByte(p2.y,p3.y,wx);
+        uint alpha=softwareLerpByte(atop,abottom,wy);
+        return vec2(softwareNormalizeByte(color),softwareNormalizeByte(alpha));
+    }
+    uint w0=(256u-wx)*(256u-wy);
+    uint w1=wx*(256u-wy);
+    uint w2=(256u-wx)*wy;
+    uint w3=wx*wy;
+    uint color=p0.x*w0+p1.x*w1+p2.x*w2+p3.x*w3;
+    uint alpha=p0.y*w0+p1.y*w1+p2.y*w2+p3.y*w3;
+    return vec2(figmaNormalizeQ4((color+2048u)>>12u),figmaNormalizeQ4((alpha+2048u)>>12u));
+}
+uvec2 bytePairAt(sampler2D tex,vec2 p,vec4 r,uint channel){
+ vec4 sample=at(tex,p,r);
+ return uvec2(uint(round(sample[channel]*255.)),uint(round(sample.w*255.)));
+}
+uvec2 bytePairClamped(sampler2D tex,ivec2 p,ivec2 last,uint channel){
+ vec4 sample=texelFetch(tex,clamp(p,ivec2(0),last),0);
+ return uvec2(uint(round(sample[channel]*255.)),uint(round(sample.w*255.)));
+}
 uint figmaNormalizedResolveSum(uint sum) {
     uint quotient=sum/4u;
     uint remainder=sum%4u;
@@ -866,9 +892,26 @@ vec4 opticalRay(vec2 p,vec2 delta,float factor){
  return figmaSampleQ8(a,b,c,d,figmaFractionQ8(k.x),figmaFractionQ8(k.y));
 }
 vec2 opticalRayChannelAlpha(vec2 p,vec2 delta,float factor,uint channel){
+ if(BYTE_SURFACE&&u[12].x>0.5){
+  vec2 point=vec2(addRN(p.x,mulRN(delta.x,factor)),addRN(p.y,mulRN(delta.y,factor)));
+  vec2 centered=vec2(addRN(mulRN(addRN(point.x,-u[12].y),0.001953125),-0.5),addRN(mulRN(addRN(point.y,-u[12].z),0.001953125),-0.5));
+  float density=mulRN(u[12].w,0.5);
+  vec2 coordinate=vec2(mulRN(fmaRN(centered.x,density,0.5),u[1].z),mulRN(fmaRN(centered.y,density,0.5),u[1].w));
+  vec2 q=coordinate-vec2(0.5);ivec2 base=ivec2(floor(q));ivec2 last=ivec2(u[1].zw)-ivec2(1);
+  uvec2 a=bytePairClamped(sourceA,base,last,channel);
+  uvec2 b=bytePairClamped(sourceA,base+ivec2(1,0),last,channel);
+  uvec2 c=bytePairClamped(sourceA,base+ivec2(0,1),last,channel);
+  uvec2 d=bytePairClamped(sourceA,base+ivec2(1,1),last,channel);
+  return figmaSampleQ8Pair(a,b,c,d,figmaFractionQ8(q.x-floor(q.x)),figmaFractionQ8(q.y-floor(q.y)));
+ }
  vec2 offset=vec2(addRN(u[11].x,mulRN(delta.x,factor)),addRN(u[11].y,mulRN(delta.y,factor)));
  vec2 base=p+floor(offset);vec2 k=offset-floor(offset);
- return bsBilinearChannelAlpha(at(sourceA,base,u[1]),at(sourceA,base+vec2(1,0),u[1]),at(sourceA,base+vec2(0,1),u[1]),at(sourceA,base+vec2(1,1),u[1]),k,channel,uint(u[63].w),uint(u[63].z));
+ if(!BYTE_SURFACE){return bsBilinearChannelAlpha(at(sourceA,base,u[1]),at(sourceA,base+vec2(1,0),u[1]),at(sourceA,base+vec2(0,1),u[1]),at(sourceA,base+vec2(1,1),u[1]),k,channel,uint(u[63].w),uint(u[63].z));}
+ uvec2 a=bytePairAt(sourceA,base,u[1],channel);
+ uvec2 b=bytePairAt(sourceA,base+vec2(1,0),u[1],channel);
+ uvec2 c=bytePairAt(sourceA,base+vec2(0,1),u[1],channel);
+ uvec2 d=bytePairAt(sourceA,base+vec2(1,1),u[1],channel);
+ return figmaSampleQ8Pair(a,b,c,d,figmaFractionQ8(k.x),figmaFractionQ8(k.y));
 }
 int glassFieldAxis(int index,vec4 fold){
  ivec4 bounds=ivec4(fold);
@@ -911,13 +954,8 @@ vec4 analyticGlass(vec2 p){
    // of its integer accumulator substantially inflate first-use compilation.
    for(uint channel=0u;channel<uint(u[11].z);channel=channel+1u){
     float phase=addRN(t,addRN(0.5,-mulRN(float(channel),0.5)));
-    if(BYTE_SURFACE){
-     vec4 ray=opticalRay(p,field.xy,addRN(1.,mulRN(phase,dispersion)));
-     value[channel]=ray[channel];value.w=max(value.w,ray.w);
-    }else{
-     vec2 ray=opticalRayChannelAlpha(p,field.xy,addRN(1.,mulRN(phase,dispersion)),channel);
-     value[channel]=ray.x;value.w=max(value.w,ray.y);
-    }
+    vec2 ray=opticalRayChannelAlpha(p,field.xy,addRN(1.,mulRN(phase,dispersion)),channel);
+    value[channel]=ray.x;value.w=max(value.w,ray.y);
    }
    }
    if(capturedSpectrum){

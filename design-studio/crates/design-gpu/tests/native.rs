@@ -84,6 +84,40 @@ fn assert_parity(gpu: &mut NativeGpu, document: &str, options: &RenderOptions) {
 
 #[tokio::test]
 #[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
+async fn byte_glass_single_channel_spectral_sampling_matches_cpu() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let glass = json!({"kind":"glass","color":"#000000","radius":0.,"glass":{
+        "depth":8.,"bevelSize":3.,"refraction":0.85,"dispersion":0.8,
+        "lightAngle":37.,"lightIntensity":0.7,"splay":0.25}});
+    let document = json!({
+        "schemaVersion":38,"id":"byte-glass","name":"Byte glass",
+        "pages":[{"id":"p","name":"p","children":["bg","lens"],"background":"#ffffff"}],
+        "nodes":{
+            "bg":{"id":"bg","kind":"rectangle","width":48.,"height":48.,
+                "fills":[{"kind":"linear","color":"#ffffff","angle":27.,
+                    "stops":[{"offset":0.,"color":"#e63946"},{"offset":0.5,"color":"#457b9d"},{"offset":1.,"color":"#f4a261"}]}]},
+            "lens":{"id":"lens","kind":"rectangle","width":36.,"height":30.,
+                "transform":[1,0,0,1,6.25,8.5],"radii":[8.,3.,11.,5.],"effects":[glass]}
+        }
+    });
+    for profile in ["figma", "figmaSubpixel"] {
+        let opts: RenderOptions = serde_json::from_value(json!({
+            "pageId":"p","width":48,"height":48,"transparent":true,
+            "rasterProfile":profile,"view":{"x":0,"y":0,"zoom":1}
+        }))
+        .unwrap();
+        let mut engine = Engine::new();
+        engine.load_document(&document.to_string()).unwrap();
+        let scene = engine.compile_gpu(&opts).unwrap();
+        let cpu = engine.render(&opts).unwrap();
+        let native = gpu.render(&scene).unwrap().rgba;
+        assert_eq!(native.len(), cpu.len());
+        assert_eq!(native, cpu, "byte glass CPU/GPU mismatch for {profile}");
+    }
+}
+
+#[tokio::test]
+#[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
 async fn overlapping_glass_reads_the_unpainted_prefix_on_the_device() {
     let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
     let opts: RenderOptions = serde_json::from_value(json!({"pageId":"p","width":80,"height":60,
