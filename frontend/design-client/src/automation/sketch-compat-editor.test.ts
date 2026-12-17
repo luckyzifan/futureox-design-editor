@@ -80,7 +80,7 @@ it('negotiates an explicit local Sketch catalog, then inspects a real document u
     expect((await native.rpc('prompts/list')).result.prompts.length).toBeGreaterThan(0)
     expect((await native.call('get_guide', { topic: 'mcp' })).error.code).toBe(-32602)
 
-    expect((await compat.rpc('tools/list')).result.tools.map((t: Json) => t.name)).toEqual(['get_guide', 'get_document_info'])
+    expect((await compat.rpc('tools/list')).result.tools.map((t: Json) => t.name)).toEqual(['get_guide', 'get_document_info', 'get_design_assets'])
     for (const topic of ['mcp', 'use']) {
       const reply = (await compat.call('get_guide', { topic })).result
       expect(reply.isError).toBe(false)
@@ -89,7 +89,7 @@ it('negotiates an explicit local Sketch catalog, then inspects a real document u
     }
     expect((await compat.call('get_guide', { topic: 'assets' })).result.structuredContent.error.code).toBe('unsupported_topic')
     expect((await compat.call('get_document_info', { targetDocumentID: 'other' })).result.structuredContent.error.code).toBe('document_mismatch')
-    for (const name of ['get_screenshot', 'get_design_assets', 'run_code', 'design_document_rename']) {
+    for (const name of ['get_screenshot', 'run_code', 'design_document_rename']) {
       expect((await compat.call(name)).error.code).toBe(-32602)
     }
     expect((await compat.rpc('prompts/list')).result.prompts).toEqual([])
@@ -112,7 +112,7 @@ it('negotiates an explicit local Sketch catalog, then inspects a real document u
     expect(compat.dispatched).toEqual(['document.get', 'document.get'])
     expect(JSON.stringify(compat.editor.authoredDocument)).toBe(before)
     expect(compat.editor.state.version).toBe(revision)
-    console.log('SKETCH_COMPAT_OBS ' + JSON.stringify({ nativeCatalogCount: baselineCatalog.length, compatibleTools: ['get_guide','get_document_info'], frameKinds: ['Graphic','Frame'], unchanged: true }))
+    console.log('SKETCH_COMPAT_OBS ' + JSON.stringify({ nativeCatalogCount: baselineCatalog.length, compatibleTools: ['get_guide','get_document_info','get_design_assets'], frameKinds: ['Graphic','Frame'], unchanged: true }))
   } finally { await compat.close(); await native.close() }
 })
 

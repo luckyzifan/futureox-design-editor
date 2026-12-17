@@ -217,3 +217,18 @@ mode only in an authorized desktop environment with an already-enabled bridge.
 A successful export authorizes the returned immutable snapshot; resource reads never fetch a later document revision. The server-side cache is bounded by both the MCP session and, when supplied by the trusted backend, its authorization/connection lifetime. The current socket backend is terminal after any `fail()` path and never automatically reconnects or chooses a new editor. Bridge disable, document/session replacement and desktop closure destroy that socket and therefore expire its cached exports once that terminal event is observed. No new authentication system, per-URI credentials, network service or reconnect authority is introduced. Backends without this optional lifetime signal retain their existing MCP-session-only lifecycle.
 
 Revocation prevents subsequent cache reads and late results from repopulating it. Both modes recheck the backend's terminal authorization signal immediately before writing successful `tools/list`, `tools/call`, `resources/list` and `resources/read` frames; a still-queued success becomes an ended-session error. Modern mode also checks the request owner and cancellation at final write. Bytes already handed to stdout, delivered to the caller or independently saved cannot be recalled. The stdio MCP session remains available to return an explicit ended-session error. Re-enable requires a new authorized backend/server; old resource URIs do not carry over. Cancellation or lost responses still cannot undo an accepted mutation, so inspect/reconcile state rather than retry blindly.
+
+### Local Sketch asset identifiers (opt-in)
+In the read-only `--catalog sketch` profile, `get_document_info` reports the
+available `assetKinds`. If the asset tool is listed, call
+`get_design_assets({kind, targetDocumentID, expectedSession, expectedRevision})`
+using the document ID, editor session and revision from the overview receipt.
+`symbol` lists Futureox component sources (not component-set containers);
+`text-style` lists shared text styles. It returns IDs and names for the
+granted document, not entitlements, imported-library provenance or vendor IDs.
+The backend only offers kinds backed by this grant. A stale revision, unsupported
+kind or results beyond the inventory or response size limit return errors, not
+partial lists. No thumbnails, templates, Sketch swatches/layer styles, downloads,
+preset export or filesystem writes. This tool's schema is Futureox-local; it
+does not claim to match the Sketch.app API on the wire. The native catalog is
+unchanged.
