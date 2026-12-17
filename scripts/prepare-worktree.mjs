@@ -130,7 +130,7 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   const opts = parsePrepareWorktreeArgs(process.argv.slice(2))
   if (opts.help) {
-    console.log('Usage: node scripts/prepare-worktree.mjs [--worktree=/abs/wt] [--repo=/abs/main-repo] [--profile=desktop-dev|debug|release] [--skip-cargo]')
+    console.log('Usage: node scripts/prepare-worktree.mjs [--worktree=/abs/wt] [--repo=/abs/main-repo] [--profile=desktop-dev|debug|release|profiling] [--skip-cargo]')
     process.exit(0)
   }
   const result = prepareIsolatedWorktree({
