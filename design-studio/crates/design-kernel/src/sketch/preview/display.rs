@@ -221,6 +221,20 @@ impl Projection<'_> {
                 );
                 p.transform = Some(if p.kind == "linear" {
                     Transform([delta.x, delta.y, cross.x, cross.y, a.x, a.y])
+                } else if p.kind == "angular" {
+                    // Sketch angular gradients ignore from/to and sweep
+                    // clockwise from three o'clock about the layer centre,
+                    // with angles even on screen.
+                    let (sx, sy) = if size[0] > 1e-6 && size[1] > 1e-6 {
+                        let longest = size[0].max(size[1]);
+                        (
+                            (longest / size[0]).clamp(1e-6, 1e6),
+                            (longest / size[1]).clamp(1e-6, 1e6),
+                        )
+                    } else {
+                        (1., 1.)
+                    };
+                    Transform([sx, 0., 0., sy, 0.5 - 0.5 * sx, 0.5 - 0.5 * sy])
                 } else {
                     Transform([
                         delta.x * 2.,

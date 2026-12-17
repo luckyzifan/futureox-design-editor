@@ -264,6 +264,10 @@ name = "suite_sketch_2"
 path = "tests/suite_sketch_2.rs"
 
 [[test]]
+name = "gradient_3881_3876"
+path = "tests/gradient_3881_3876.rs"
+
+[[test]]
 name = "suite_text"
 path = "tests/suite_text.rs"
 
