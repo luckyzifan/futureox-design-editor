@@ -154,6 +154,16 @@ body { background: var(--workspace-canvas); }
   width: 10px;
   height: 10px;
 }
+.app-shell::-webkit-scrollbar-button,
+.feature-backdrop::-webkit-scrollbar-button,
+.modal-backdrop::-webkit-scrollbar-button,
+.app-shell *::-webkit-scrollbar-button,
+.feature-backdrop *::-webkit-scrollbar-button,
+.modal-backdrop *::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
 .app-shell::-webkit-scrollbar-track,
 .feature-backdrop::-webkit-scrollbar-track,
 .modal-backdrop::-webkit-scrollbar-track,

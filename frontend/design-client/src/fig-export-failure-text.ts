@@ -19,6 +19,11 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
     en: m => `Cannot export native .fig: the document uses a ${m[1]} effect, which .fig cannot express. Keep the native .fd file, or choose “Discard and continue exporting” to drop that effect from the copy.`,
   },
   {
+    match: /FIG export cannot preserve explicit Display P3 compositing space/,
+    zh: () => '无法导出原生 .fig：文档显式启用了 Display P3 混合空间，而 .fig 无法保存该设置，重新打开后重叠半透明图层的颜色会改变。请保留 .fd 原生文件，或选择「丢弃后继续导出」在副本中去掉显式混合空间。',
+    en: () => 'Cannot export native .fig: the document explicitly uses Display P3 compositing space, which .fig cannot keep, so overlapping translucent layers change color after reopening. Keep the native .fd file, or choose “Discard and continue exporting” to drop the explicit compositing space from the copy.',
+  },
+  {
     match: /FIG export cannot preserve set-visibility prototype action/,
     zh: () => '无法导出原生 .fig：原型里有「设置可见性」动作，而 .fig 无法写入这种动作。请保留 .fd 原生文件，或选择「丢弃后继续导出」把这些原型动作从副本里去掉。',
     en: () => 'Cannot export native .fig: the prototype uses a “Set Visibility” action that .fig cannot write. Keep the native .fd file, or choose “Discard and continue exporting” to drop those prototype actions from the copy.',
@@ -58,6 +63,7 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
 /** Refusals the explicit compatibility `.fig` export resolves by discarding the
  * named feature. Every other refusal has no continue path and keeps refusing. */
 const DISCARDABLE: readonly RegExp[] = [
+  /FIG export cannot preserve explicit Display P3 compositing space/,
   /FIG export cannot preserve (?:motion-blur|zoom-blur) effect/,
   /FIG export cannot preserve set-visibility prototype action/,
   /FIG export cannot preserve a painted or hidden Sketch outline mask/,

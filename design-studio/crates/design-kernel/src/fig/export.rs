@@ -6087,6 +6087,11 @@ fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String> {
     if discard_unresolved_instance_overrides(doc) {
         discarded.insert("discarded-unresolved-component-override".to_owned());
     }
+    if let Some(settings) = doc.color_management.as_mut()
+        && settings.compositing_space.take().is_some()
+    {
+        discarded.insert("discarded-display-p3-compositing-space".to_owned());
+    }
     for node in doc.nodes.values_mut() {
         let had_motion = node
             .effects
@@ -6302,6 +6307,14 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     export_checkpoint()?;
     doc.validate().map_err(Error::Unsupported)?;
     export_checkpoint()?;
+    if doc
+        .color_management
+        .is_some_and(|settings| settings.compositing_space.is_some())
+    {
+        return Err(Error::Unsupported(
+            "FIG export cannot preserve explicit Display P3 compositing space; keep the native .fd file or discard it from the compatibility copy".into(),
+        ));
+    }
     if doc.nodes.values().any(|n| n.sketch_fade.is_some()) {
         return Err(Error::Unsupported(
             "FIG export cannot preserve editable Sketch Fade".into(),

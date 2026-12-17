@@ -54,6 +54,9 @@ test('desk density is the Electron restored band and the shell reflows there', (
   const polish = readFileSync(new URL('./chrome-polish.css', import.meta.url), 'utf8')
   expect(polish).toContain('scrollbar-width: thin')
   expect(polish).toContain('.canvas-scrollbar-thumb')
+  // #3867: Chromium on Linux paints native step buttons unless the app hides
+  // them for layer-list and inspector scrollbars.
+  expect(polish).toMatch(/\.app-shell \*::-webkit-scrollbar-button[\s\S]*?display: none;/)
   expect(polish).toContain('.prototype-player[data-transition-kind="smart"] .prototype-hotspot')
   const tools = readFileSync(new URL('./DesignTools.tsx', import.meta.url), 'utf8')
   expect(tools).toContain('durationMs: 300')
