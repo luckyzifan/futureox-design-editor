@@ -99,8 +99,69 @@ pub fn fifth_root(alpha: f32) -> f32 {
     if a >= 1_f32.to_bits() {
         return 1.;
     }
+    let max_bits = 1_f32.to_bits();
+    // The fifth-power comparison stays the exact contract. A double-precision
+    // cube-root-like hint (correctly rounded to binary32) locates the adjacent
+    // binary32 bracket in a couple of steps; any surprising hint or walk falls
+    // back to the full bit-range binary search instead of widening results.
+    let le_bits = |bits: u32| -> bool {
+        if bits == 0 {
+            return true;
+        }
+        let exponent = ((bits >> 23) & 255) as i32;
+        let m = (bits & 0x7fffff) | if exponent > 0 { 1 << 23 } else { 0 };
+        power_cmp(m, exponent.max(1) - 150, a).is_le()
+    };
     let mut lo = 0_u32;
-    let mut hi = 1_f32.to_bits();
+    let mut hi = max_bits;
+    let hint_value = (f64::from(alpha).powf(0.2)) as f32;
+    let hint = hint_value.to_bits();
+    if hint_value > 0.0 && hint_value < 1.0 {
+        if le_bits(hint) {
+            lo = hint;
+            let mut steps = 0;
+            loop {
+                if lo + 1 >= hi {
+                    break;
+                }
+                if le_bits(lo + 1) {
+                    lo += 1;
+                    steps += 1;
+                    if steps >= 8 {
+                        lo = 0;
+                        hi = max_bits;
+                        break;
+                    }
+                } else {
+                    hi = lo + 1;
+                    break;
+                }
+            }
+        } else {
+            hi = hint;
+            let mut steps = 0;
+            loop {
+                if hi == 0 {
+                    lo = 0;
+                    hi = max_bits;
+                    break;
+                }
+                if le_bits(hi - 1) {
+                    lo = hi - 1;
+                    break;
+                }
+                hi -= 1;
+                steps += 1;
+                if steps >= 8 {
+                    lo = 0;
+                    hi = max_bits;
+                    break;
+                }
+            }
+        }
+    } else if hint_value >= 1.0 && le_bits(max_bits - 1) {
+        lo = max_bits - 1;
+    }
     while hi - lo > 1 {
         let mid = lo + (hi - lo) / 2;
         let exponent = ((mid >> 23) & 255) as i32;
@@ -388,6 +449,77 @@ pub fn texture_at(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod fifth_root_tests {
+    use super::*;
+
+    fn reference(alpha: f32) -> f32 {
+        let a = alpha.to_bits();
+        if a & 0x80000000 != 0 || a == 0 {
+            return 0.;
+        }
+        if a >= 1_f32.to_bits() {
+            return 1.;
+        }
+        let mut lo = 0_u32;
+        let mut hi = 1_f32.to_bits();
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            let exponent = ((mid >> 23) & 255) as i32;
+            let m = (mid & 0x7fffff) | if exponent > 0 { 1 << 23 } else { 0 };
+            if power_cmp(m, exponent.max(1) - 150, a).is_le() {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let e = ((lo >> 23) & 255) as i32;
+        let m = (lo & 0x7fffff) | (1 << 23);
+        let cmp = power_cmp(2 * m + 1, e - 151, a);
+        f32::from_bits(lo + u32::from(cmp.is_lt() || (cmp.is_eq() && lo & 1 != 0)))
+    }
+
+    #[test]
+    fn bracketed_fifth_root_matches_full_binary_search_bits() {
+        let mut edges = vec![
+            0.0_f32,
+            f32::from_bits(1),
+            f32::from_bits(0x007fffff),
+            f32::from_bits(0x00800000),
+            f32::from_bits(0x33000000),
+            f32::from_bits(0x3f000000),
+            f32::from_bits(0x3f7ffffe),
+            f32::from_bits(0x3f7fffff),
+            f32::from_bits(0x3f800000),
+            f32::from_bits(0x3f800001),
+            f32::from_bits(0x7fc00000),
+            f32::NEG_INFINITY,
+        ];
+        for q in 0..=128 {
+            edges.push(q as f32 / 128.0);
+        }
+        for value in edges {
+            assert_eq!(
+                fifth_root(value).to_bits(),
+                reference(value).to_bits(),
+                "{value:?}"
+            );
+        }
+        let mut state = 0x6a09e667f3bcc909_u64;
+        for _ in 0..20_000 {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let value = f32::from_bits((state >> 32) as u32);
+            assert_eq!(
+                fifth_root(value).to_bits(),
+                reference(value).to_bits(),
+                "{value:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

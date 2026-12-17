@@ -110,8 +110,11 @@ void* futureox_iosurface_lookup_rgba8(
     const size_t bpe = IOSurfaceGetBytesPerElement(surface);
     const size_t bpr = IOSurfaceGetBytesPerRow(surface);
     const size_t alloc_sz = IOSurfaceGetAllocSize(surface);
+    const uint32_t fmt = IOSurfaceGetPixelFormat(surface);
+    // Refuse non-'RGBA' 4-byte surfaces (for example BGRA) instead of swapping
+    // channels on write/read while accepting the handle.
     if (w == 0u || h == 0u || w > 16384u || h > 16384u || bpe != 4u ||
-        bpr < w * 4u || alloc_sz < bpr * h) {
+        fmt != 0x52474241u || bpr < w * 4u || alloc_sz < bpr * h) {
         CFRelease(surface);
         return NULL;
     }

@@ -26,6 +26,7 @@ import { blankForLocale, duplicateName, type DesignDocument } from './model'
 import { consumeDocumentJsonSyntaxFailure } from './document-admission'
 import { consumeDocumentPreparationSourceFailure } from './document-preparation-worker-client'
 import { documentPreparationRuntime } from './document-preparation-identity'
+import { ensureKernelLayoutEngine, kernelLayoutReady } from './kernel/picking'
 import { AUTOSAVE_IDLE_MS, BufferedAutosave } from './buffered-autosave'
 import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopPendingFile, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 
@@ -1615,6 +1616,10 @@ export class DesktopSession {
   replace(document: DesignDocument | PreparedDocument, canAdopt: () => boolean = () => true, onAdopted?: () => void) {
     return this.run('new', async () => {
       if (!canAdopt()) return false
+      if (!kernelLayoutReady()) {
+        await ensureKernelLayoutEngine()
+        if (!canAdopt()) return false
+      }
       const prepared = documentStage(DocumentStage.prepare, () => ensurePreparedDocument(document))
       const approved = await this.leave('new')
       if (!this.authorized(approved) || !canAdopt()) return false
@@ -1843,6 +1848,14 @@ export class DesktopSession {
 
   private async parse(input: unknown) {
     const json = nativeDesignJson(input)
+    // Desktop Home publishes module readiness without eagerly fetching the
+    // bundled layout font. Every document admission/layout awaits the shared
+    // gate here, including the first workspace/recovery document opened by
+    // start(), before selecting the prepared-document worker runtime. The
+    // installed bundled runtime only exists after that commit, so synchronous
+    // worker-driven tests with an already-installed runtime reject no frame.
+    if (!kernelLayoutReady()) await ensureKernelLayoutEngine()
+    const preparationRuntime = documentPreparationRuntime()
     const codec = Object.getOwnPropertyDescriptor(this.bridge, 'documentCodec')?.value as DesktopBridge['documentCodec']
     // Only this installed, frozen version1 preload declares exact JSON.parse.
     // Unknown/custom/foreign codec owners retain their original decode contract.
@@ -1855,7 +1868,7 @@ export class DesktopSession {
       // not merely JSON.decode. Preserve altered host-prototype semantics and
       // non-browser hosts on the previous synchronous path. Unknown/dev build
       // identity, custom assets or absent runtime digests also stay on that path.
-      if (typeof Worker !== 'undefined' && documentPreparationRuntime() && !('toJSON' in Object.prototype) && !('toJSON' in Array.prototype) &&
+      if (typeof Worker !== 'undefined' && preparationRuntime && !('toJSON' in Object.prototype) && !('toJSON' in Array.prototype) &&
           Object.getPrototypeOf(Array.prototype) === Object.prototype) {
         const generation = this.generation, version = this.editor.state.version
         const document = this.currentDocument, session = this.editor.sessionGeneration

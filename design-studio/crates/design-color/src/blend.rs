@@ -57,8 +57,9 @@ pub fn sample_rgba8_index_from(
     opacity: f32,
     at: impl Fn(i32, i32) -> Pixel,
 ) -> Pixel {
-    let (ix, iy) = (x.floor() as i32, y.floor() as i32);
-    let (u, v) = (x - x.floor(), y - y.floor());
+    let (fx, fy) = (x.floor(), y.floor());
+    let (ix, iy) = (fx as i32, fy as i32);
+    let (u, v) = (x - fx, y - fy);
     let byte = |x, y| at(x, y).0.map(|c| (c * 255.).round_ties_even());
     let (a, b, c, d) = (
         byte(ix, iy),
@@ -75,8 +76,9 @@ pub fn sample_rgba8_index_from(
 pub fn sample_from(x: f64, y: f64, at: impl Fn(i32, i32) -> Pixel) -> Pixel {
     let x = x - 0.5;
     let y = y - 0.5;
-    let (ix, iy) = (x.floor() as i32, y.floor() as i32);
-    let (u, v) = ((x - x.floor()) as f32, (y - y.floor()) as f32);
+    let (fx, fy) = (x.floor(), y.floor());
+    let (ix, iy) = (fx as i32, fy as i32);
+    let (u, v) = ((x - fx) as f32, (y - fy) as f32);
     let ps = [
         at(ix, iy),
         at(ix + 1, iy),
@@ -94,8 +96,9 @@ pub fn sample_from(x: f64, y: f64, at: impl Fn(i32, i32) -> Pixel) -> Pixel {
 }
 pub fn sample_linear_from(x: f64, y: f64, at: impl Fn(i32, i32) -> Pixel) -> Pixel {
     let (x, y) = (x - 0.5, y - 0.5);
-    let (ix, iy) = (x.floor() as i32, y.floor() as i32);
-    let (u, v) = ((x - x.floor()) as f32, (y - y.floor()) as f32);
+    let (fx, fy) = (x.floor(), y.floor());
+    let (ix, iy) = (fx as i32, fy as i32);
+    let (u, v) = ((x - fx) as f32, (y - fy) as f32);
     let p = [
         at(ix, iy),
         at(ix + 1, iy),
@@ -236,7 +239,47 @@ impl Surface {
             .map(|a| a.budget.reserve(count, size_of::<T>(), true))
             .transpose()
     }
+    #[inline]
+    fn interior_texels(&self, ix: i32, iy: i32) -> Option<[Pixel; 4]> {
+        if self.rect.w == 0 || self.rect.h == 0 || ix < self.rect.x || iy < self.rect.y {
+            return None;
+        }
+        let dx = ix as i64 - self.rect.x as i64;
+        let dy = iy as i64 - self.rect.y as i64;
+        let w = self.rect.w as i64;
+        let h = self.rect.h as i64;
+        if dx + 1 >= w || dy + 1 >= h {
+            return None;
+        }
+        let stride = self.rect.w as usize;
+        let top = usize::try_from(dy)
+            .ok()?
+            .checked_mul(stride)?
+            .checked_add(usize::try_from(dx).ok()?)?;
+        let bottom = top.checked_add(stride)?.checked_add(1)?;
+        if bottom >= self.pixels.len() {
+            return None;
+        }
+        Some([
+            self.pixels[top],
+            self.pixels[top + 1],
+            self.pixels[top + stride],
+            self.pixels[top + stride + 1],
+        ])
+    }
     pub fn sample_rgba8_index(&self, x: f32, y: f32, opacity: f32) -> Pixel {
+        let (fx, fy) = (x.floor(), y.floor());
+        let (ix, iy) = (fx as i32, fy as i32);
+        let (u, v) = (x - fx, y - fy);
+        if let Some(ps) = self.interior_texels(ix, iy) {
+            let byte = |p: Pixel| p.0.map(|c| (c * 255.).round_ties_even());
+            let (a, b, c, d) = (byte(ps[0]), byte(ps[1]), byte(ps[2]), byte(ps[3]));
+            return Pixel(std::array::from_fn(|i| {
+                let top = a[i] * (1. - u) + b[i] * u;
+                let bottom = c[i] * (1. - u) + d[i] * u;
+                ((top * (1. - v) + bottom * v) * opacity).round_ties_even() / 255.
+            }));
+        }
         sample_rgba8_index_from(x, y, opacity, |x, y| self.at(x, y))
     }
     pub fn at(&self, x: i32, y: i32) -> Pixel {
@@ -245,11 +288,34 @@ impl Surface {
             .map_or(Pixel::default(), |i| self.pixels[i])
     }
     pub fn sample(&self, x: f64, y: f64) -> Pixel {
+        let (sx, sy) = (x - 0.5, y - 0.5);
+        let (fx, fy) = (sx.floor(), sy.floor());
+        let (ix, iy) = (fx as i32, fy as i32);
+        if let Some(ps) = self.interior_texels(ix, iy) {
+            let (u, v) = ((sx - fx) as f32, (sy - fy) as f32);
+            let ws = [(1. - u) * (1. - v), u * (1. - v), (1. - u) * v, u * v];
+            let mut out = [0.; 4];
+            for (p, w) in ps.into_iter().zip(ws) {
+                for (i, c) in out.iter_mut().enumerate() {
+                    *c += p.0[i] * w;
+                }
+            }
+            return Pixel(out);
+        }
         sample_from(x, y, |x, y| self.at(x, y))
     }
     /// Managed linear-light sampling: exact bilinear expression, one f32 RNE.
     /// Geometry selects the texel cell in f64; interpolation fractions are f32.
     pub fn sample_linear(&self, x: f64, y: f64) -> Pixel {
+        let (sx, sy) = (x - 0.5, y - 0.5);
+        let (fx, fy) = (sx.floor(), sy.floor());
+        let (ix, iy) = (fx as i32, fy as i32);
+        if let Some(ps) = self.interior_texels(ix, iy) {
+            let (u, v) = ((sx - fx) as f32, (sy - fy) as f32);
+            return Pixel(std::array::from_fn(|c| {
+                crate::sampling::bilinear(ps.map(|p| p.0[c]), u, v)
+            }));
+        }
         sample_linear_from(x, y, |x, y| self.at(x, y))
     }
     /// Bilinear resampling at an RGBA8 filter boundary. Interpolate byte values
@@ -257,8 +323,9 @@ impl Surface {
     /// half-byte results to opposite sides of a ties-to-even rounding boundary.
     pub fn sample_rgba8(&self, x: f64, y: f64) -> Pixel {
         let (x, y) = (x - 0.5, y - 0.5);
-        let (ix, iy) = (x.floor() as i32, y.floor() as i32);
-        let (u, v) = (x - x.floor(), y - y.floor());
+        let (fx, fy) = (x.floor(), y.floor());
+        let (ix, iy) = (fx as i32, fy as i32);
+        let (u, v) = (x - fx, y - fy);
         if u == 0. && v == 0. {
             return Pixel(
                 self.at(ix, iy)
@@ -342,6 +409,31 @@ impl Surface {
             return;
         }
         let mode = BlendMode::from_name(mode);
+        if mode == BlendMode::Normal {
+            let width = r.w as usize;
+            let mut masks = [0.0_f32; 256];
+            for y in r.y..r.bottom() {
+                let dst_index = self.rect.index(r.x, y).expect("intersection");
+                let src_index = source.rect.index(r.x, y).expect("intersection");
+                let dst = &mut self.pixels[dst_index..dst_index + width];
+                let src = &source.pixels[src_index..src_index + width];
+                let mut offset = 0;
+                while offset < width {
+                    let count = (width - offset).min(masks.len());
+                    for (index, value) in masks[..count].iter_mut().enumerate() {
+                        *value = mask(r.x + (offset + index) as i32, y);
+                    }
+                    futureox_design_native_accel::composite_pixels_over_normal_masked(
+                        &mut dst[offset..offset + count],
+                        &src[offset..offset + count],
+                        &masks[..count],
+                        opacity,
+                    );
+                    offset += count;
+                }
+            }
+            return;
+        }
         for y in r.y..r.bottom() {
             let dst = self.rect.index(r.x, y).expect("intersection");
             let src = source.rect.index(r.x, y).expect("intersection");

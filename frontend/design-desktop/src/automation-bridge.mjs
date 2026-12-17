@@ -246,8 +246,12 @@ export class LocalAutomationBridge {
     const send = (message, allowLarge = false) => {
       if (socket.destroyed) return
       let json = JSON.stringify(message)
-      if (Buffer.byteLength(json) > (allowLarge ? this.frameBytes : standardBytes)) json = JSON.stringify({ id: message.id, error: wireError(fail('FRAME_TOO_LARGE', 'Automation result exceeds the transport limit; request a smaller selection')) })
-      if (socket.writableLength + Buffer.byteLength(json) > 40 * 1024 * 1024) { socket.destroy(); return }
+      let size = Buffer.byteLength(json)
+      if (size > (allowLarge ? this.frameBytes : standardBytes)) {
+        json = JSON.stringify({ id: message.id, error: wireError(fail('FRAME_TOO_LARGE', 'Automation result exceeds the transport limit; request a smaller selection')) })
+        size = Buffer.byteLength(json)
+      }
+      if (socket.writableLength + size > 40 * 1024 * 1024) { socket.destroy(); return }
       socket.write(`${json}\n`)
     }
     const dispatch = async (id, kind, request, bytes = 0) => {

@@ -290,12 +290,19 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const sectionIcon = (id: HomeSection) => id==='drafts'?File:id==='starred'?Star:id==='projects'?Folder:id==='templates'?LayoutTemplate:id==='libraries'?Library:id==='trash'?Trash2:File
  const previewKey=ordered.slice(0,PREVIEW_LIMIT).map(entry=>`${entry.id}:${entry.revision}`).join('|')
  useEffect(()=>{
-  if(!latest.current.preview||section==='templates'||section==='libraries')return
+  // Thumbnails read full workspace documents and render CPU PNGs; never start
+  // that work while kernel/editor startup is still on the first-frame path.
+  if(!ready||!latest.current.preview||section==='templates'||section==='libraries')return
   let cancelled=false
+  const entries=ordered.slice(0,PREVIEW_LIMIT)
+  const settled=()=>entries.every(entry=>{
+   const key=`${entry.id}:${entry.revision}`
+   return previewSeen.current.has(key)||(previewAttempts.current.get(key)||0)>=8
+  })
   const pump=async()=>{
    const preview=latest.current.preview
    if(!preview||cancelled)return
-   for(const entry of ordered.slice(0,PREVIEW_LIMIT)){
+   for(const entry of entries){
     if(cancelled)return
     const key=`${entry.id}:${entry.revision}`
     if(previewSeen.current.has(key)||(previewAttempts.current.get(key)||0)>=8)continue
@@ -305,11 +312,12 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     previewSeen.current.add(key)
     if(alive.current)setPreviews(current=>({...current,[key]:url}))
    }
+   if(!cancelled&&settled())clearInterval(interval)
   }
   const timer=setTimeout(()=>{void pump()},300)
   const interval=setInterval(()=>{void pump()},2000)
   return()=>{cancelled=true;clearTimeout(timer);clearInterval(interval)}
- },[previewKey,section])
+ },[ready,previewKey,section])
  function chooseSort(next:HomeSortKey){setSort(next);setDirection(defaultHomeSortDirection(next));setMenu(null)}
  function startNewFolder(){folderCommit.current=false;setFolderDraft('')}
  function cancelNewFolder(){folderCommit.current=true;setFolderDraft(null)}

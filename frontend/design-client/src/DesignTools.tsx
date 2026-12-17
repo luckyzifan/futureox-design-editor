@@ -30,7 +30,6 @@ import { importFileInWorker } from './import-file-worker'
 import { download } from './persistence'
 import type { Interaction, PrototypeAction, PrototypeEasing, PrototypeOverflow, PrototypeScrollBehavior, SpringPreset } from './prototype'
 import { assignPrototypeScrollBehavior, hasSchemaExtras, parseBezierEasing, readPrototypeScrollBehavior, SPRING_PRESETS } from './prototype'
-import { PrototypePlayer } from './PrototypePlayer'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
 import {

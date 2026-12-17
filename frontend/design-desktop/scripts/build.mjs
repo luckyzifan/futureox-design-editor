@@ -4,7 +4,7 @@ import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar, installSidecarLink } from './install-sidecar.mjs'
 import { assertStaticMsvcCrtFile } from './pe-imports.mjs'
 import { stageCheckedRenderer } from './renderer-staging.mjs'
-import { runBuildCommand, runBuildCommandAsync } from './lib/run-command.mjs'
+import { runBuildCommandAsync } from './lib/run-command.mjs'
 import { mkdir, writeFile, copyFile, mkdtemp, rename, rm, readdir, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -59,13 +59,6 @@ if (targetHost.platform === 'win32') {
 const bundledFfmpeg = await installBundledFfmpeg({ desktop, output, platform: targetHost.platform, arch: targetHost.arch })
 if (bundledFfmpeg.installed) console.log(`Bundled FFmpeg (${bundledFfmpeg.triple}) -> ${bundledFfmpeg.dest}`)
 else console.warn(`FFmpeg is not vendored for ${bundledFfmpeg.triple}; motion video export stays unavailable (only win32-x64 vendors a binary: run scripts/ffmpeg-fetch.mjs --download on a win32/x64 host)`)
-// Arguments are passed as an argv array. On Windows the runner resolves the
-// real executable (bun.exe beside bun.cmd) so paths containing spaces, &, ^, or
-// % never depend on shell quoting; a .cmd shim is only used through cmd.exe when
-// no executable variant exists, and then percent signs are rejected.
-function run(command, args, cwd) {
-  runBuildCommand(command, args, cwd)
-}
 // Locate the design-noise LUT resource in cargo's build-script output. Build
 // scripts run for the host, but cargo files their OUT_DIR under the active
 // target's profile directory; search both the host and cross-target roots and
@@ -102,7 +95,10 @@ const kernelBuildFlags = [
 const kernelBuildArgs = kernelBuildFlags.length
   ? ['run', 'build:kernel', '--', ...kernelBuildFlags]
   : ['run', 'build:kernel']
-run(bun, kernelBuildArgs, path.join(core, 'frontend/design-client'))
+// The WASM/WASM-bindgen build and the native Cargo/host bundle use independent
+// target/profile trees. Start the kernel build now and only chain renderer
+// staging (typecheck + Vite) after it; native Cargo and bundle-host overlap.
+const kernelBuild = runBuildCommandAsync(bun, kernelBuildArgs, path.join(core, 'frontend/design-client'))
 // 'debug' needs no flag (cargo dev profile); 'desktop-dev' and 'release' are
 // selected explicitly. Artifacts land in target/<profile>/ for all three, or
 // target/<triple>/<profile>/ for an explicit cross target.
@@ -123,11 +119,12 @@ const nativeCargoEnv = (() => {
   return env
 })()
 // Run frontend typecheck + Vite bundle, the host entry bundling, and native
-// Cargo builds in parallel. Typecheck and Vite run concurrently inside
+// Cargo builds in parallel, once the WASM kernel build has produced the current
+// generated bindings/public WASM. Typecheck and Vite run concurrently inside
 // stageRendererBuild so a typecheck failure still aborts before the staged
 // renderer is swapped into output/renderer.
 await Promise.all([
-  stageCheckedRenderer(
+  kernelBuild.then(() => stageCheckedRenderer(
     output,
     () => runBuildCommandAsync(bun, ['run', 'typecheck'], path.join(core, 'frontend/design-client')),
     stagedRenderer => runBuildCommandAsync(
@@ -149,7 +146,7 @@ await Promise.all([
         VITE_DESIGN_SPATIAL_SOLID_BATCH: experiments.includes('VITE_DESIGN_SPATIAL_SOLID_BATCH') ? '1' : '0',
         ...(profile === 'release' ? {} : { VITE_SOURCEMAP: '0' }) } },
     ),
-  ),
+  )),
   // Single-file host startup artifacts (dist/main.mjs, dist/preload.cjs).
   // Packaging stages these over the raw entry copies; worker entries and
   // runtime-read data files keep their standalone src layout.

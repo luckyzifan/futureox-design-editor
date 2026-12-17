@@ -1027,6 +1027,7 @@ impl Changes {
             starts,
             length,
             at: 0,
+            source_pos: None,
         })
     }
     pub fn fragment<R: Read + Seek>(
@@ -1057,6 +1058,7 @@ pub struct PieceReader<'a, R> {
     starts: Vec<u64>,
     length: u64,
     at: u64,
+    source_pos: Option<u64>,
 }
 impl<R: Read + Seek> Read for PieceReader<'_, R> {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
@@ -1075,11 +1077,17 @@ impl<R: Read + Seek> Read for PieceReader<'_, R> {
             output[..count].copy_from_slice(&text.as_bytes()[start..start + count]);
             count
         } else {
-            self.source.seek(SeekFrom::Start(piece.start + local))?;
+            let target = piece.start + local;
+            // Sequential io::copy/read_to_end reads land at the exact position
+            // the previous source read left behind; skip the redundant seek.
+            if self.source_pos != Some(target) {
+                self.source.seek(SeekFrom::Start(target))?;
+            }
             let count = self.source.read(&mut output[..count])?;
             if count == 0 {
                 return Err(invalid("Truncated immutable JSON source"));
             }
+            self.source_pos = Some(target + count as u64);
             count
         };
         self.at += count as u64;
@@ -1269,6 +1277,46 @@ mod tests {
             .replace(Span { start: 1, end: 2 }, b"22".to_vec(), 10)
             .unwrap();
         assert_eq!(changes.output_bytes(10).unwrap(), 10);
+    }
+    #[test]
+    fn sequential_piece_reader_reads_skip_redundant_source_seeks() {
+        struct CountingCursor {
+            inner: Cursor<Vec<u8>>,
+            seeks: usize,
+        }
+        impl std::io::Read for CountingCursor {
+            fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+                std::io::Read::read(&mut self.inner, output)
+            }
+        }
+        impl std::io::Seek for CountingCursor {
+            fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+                self.seeks += 1;
+                std::io::Seek::seek(&mut self.inner, position)
+            }
+        }
+        let source: Vec<u8> = (0..64 * 1024).map(|i| (i % 251) as u8).collect();
+        let mut reader = CountingCursor {
+            inner: Cursor::new(source.clone()),
+            seeks: 0,
+        };
+        let changes = Changes::default();
+        let mut piece_reader = changes
+            .reader(&mut reader, source.len() as u64)
+            .unwrap();
+        let mut output = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        loop {
+            let read = piece_reader.read(&mut chunk).unwrap();
+            if read == 0 {
+                break;
+            }
+            output.extend_from_slice(&chunk[..read]);
+        }
+        assert_eq!(output, source);
+        // One seek to validate the source length in reader(), then one seek
+        // for the first source read; every subsequent read is contiguous.
+        assert_eq!(reader.seeks, 2);
     }
     #[test]
     fn exact_byte_budget_and_bounded_fragments() {

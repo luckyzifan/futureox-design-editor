@@ -85,10 +85,11 @@ void* futureox_linux_dmabuf_create_memfd(
 
 void* futureox_linux_dmabuf_import_fd(
     int inherited_fd,
+    int* out_fd,
     size_t* out_actual_capacity
 ) {
     // Refuse stdio descriptors (0, 1, 2) fail-closed.
-    if (inherited_fd < 3 || out_actual_capacity == NULL) {
+    if (inherited_fd < 3 || out_fd == NULL || out_actual_capacity == NULL) {
         return NULL;
     }
     struct stat st;
@@ -134,6 +135,7 @@ void* futureox_linux_dmabuf_import_fd(
     slot->is_dmabuf = is_dma;
     slot->mapped = mapped;
     slot->capacity = cap;
+    *out_fd = dup_fd;
     *out_actual_capacity = cap;
     return slot;
 }

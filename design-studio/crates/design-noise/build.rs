@@ -22,6 +22,15 @@ const VERSION: u32 = 1;
 /// Per-asset manifest record: offset u64, length u64, SHA-256 [u8; 32].
 const RECORD_BYTES: usize = 48;
 
+fn compress_asset(raw: &[u8], name: &str, out_dir: &Path) {
+    let compressed = miniz_oxide::deflate::compress_to_vec(raw, 7);
+    let tmp = out_dir.join(format!("{name}.deflate.tmp"));
+    std::fs::write(&tmp, &compressed).unwrap_or_else(|e| panic!("write {}: {e}", tmp.display()));
+    let dst = out_dir.join(format!("{name}.deflate"));
+    std::fs::rename(&tmp, &dst)
+        .unwrap_or_else(|e| panic!("rename {} -> {}: {e}", tmp.display(), dst.display()));
+}
+
 /// Package the immutable numeric LUTs for both delivery shapes:
 ///
 /// 1. Per-asset raw-deflate streams (`.deflate`) embedded by the WASM kernel,
@@ -38,9 +47,11 @@ fn main() {
         Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("src");
     let out_dir = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("texture_noise");
     std::fs::create_dir_all(&out_dir).expect("create OUT_DIR/texture_noise");
+    let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
 
     let mut raw_assets: Vec<Vec<u8>> = Vec::with_capacity(ASSETS.len());
-    for name in ASSETS {
+    let mut stale: Vec<usize> = Vec::new();
+    for (index, name) in ASSETS.iter().enumerate() {
         let src = src_dir.join(name);
         println!("cargo::rerun-if-changed={}", src.display());
         let raw = std::fs::read(&src)
@@ -56,17 +67,40 @@ fn main() {
             _ => false,
         };
         if !up_to_date {
-            let compressed = miniz_oxide::deflate::compress_to_vec(&raw, 7);
-            let tmp = out_dir.join(format!("{name}.deflate.tmp"));
-            std::fs::write(&tmp, &compressed)
-                .unwrap_or_else(|e| panic!("write {}: {e}", tmp.display()));
-            std::fs::rename(&tmp, &dst)
-                .unwrap_or_else(|e| panic!("rename {} -> {}: {e}", tmp.display(), dst.display()));
+            stale.push(index);
         }
         raw_assets.push(raw);
     }
 
+    // Independent assets compress deterministically; use bounded workers instead
+    // of serially running all level-7 deflate streams on every clean build.
+    if stale.len() > 1 {
+        let workers = std::thread::available_parallelism()
+            .map(|value| value.get())
+            .unwrap_or(1)
+            .min(stale.len());
+        let chunk_size = stale.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            for chunk in stale.chunks(chunk_size) {
+                let raw_assets = &raw_assets;
+                let out_dir = &out_dir;
+                scope.spawn(move || {
+                    for &index in chunk {
+                        compress_asset(&raw_assets[index], ASSETS[index], out_dir);
+                    }
+                });
+            }
+        });
+    } else if let Some(&index) = stale.first() {
+        compress_asset(&raw_assets[index], ASSETS[index], &out_dir);
+    }
+
     // Shape 2: the single read-only resource file with a SHA-256 manifest.
+    // The WASM module never opens this filesystem resource; skip building the
+    // ~30 MiB file and its SHA-256 manifest for wasm32 targets.
+    if target_arch == "wasm32" {
+        return;
+    }
     let header_bytes = 12 + ASSETS.len() * RECORD_BYTES;
     let payload_bytes: usize = raw_assets.iter().map(Vec::len).sum();
     let mut resource = Vec::with_capacity(header_bytes + payload_bytes);
