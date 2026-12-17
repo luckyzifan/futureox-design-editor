@@ -20,6 +20,33 @@ import {
   nodesInSubtree, selectSvgAssetNodes, summarize, tool, unknownArguments, validateFigmaOperation,
 } from './figma-facade-helpers.mjs'
 
+// Keep the recovery list both in structuredContent and in the primary MCP
+// error text (which has its own 64 KiB projection threshold).
+const METADATA_RECOVERY_PAGE_LIMIT = 100
+const METADATA_RECOVERY_PAGE_BYTES = 16 * 1024
+
+function missingMetadataNode(bound, pageRecords, nodeId, strict) {
+  if (!strict) {
+    const xml = metadataXml(pageRecords.map(page => ({ ...page, type: 'canvas' })))
+    return done('get_metadata', bound.identity, {
+      scope: 'pages', fileKey: bound.fileKey, xml, pages: pageRecords, unresolvedNodeId: nodeId, modelText: xml,
+    })
+  }
+  const pages = []
+  let bytes = 2 // JSON array brackets
+  for (const page of pageRecords) {
+    if (pages.length === METADATA_RECOVERY_PAGE_LIMIT) break
+    const size = Buffer.byteLength(JSON.stringify(page)) + Number(pages.length > 0)
+    if (bytes + size > METADATA_RECOVERY_PAGE_BYTES) break
+    pages.push(page)
+    bytes += size
+  }
+  return failure('get_metadata', 'not_found', 'The node is not in the open document. Choose a page to continue.', bound.identity, {
+    fileKey: bound.fileKey, unresolvedNodeId: nodeId, pages, pageCount: pageRecords.length,
+    pagesTruncated: pages.length < pageRecords.length,
+  })
+}
+
 function estimateMcpToolResponseBytes(value) {
   const modelText = value.ok === true && isRecord(value.result) && typeof value.result.modelText === 'string'
     ? value.result.modelText
@@ -115,6 +142,8 @@ export class FigmaFacade {
     }
     // Tools/list presentation only. Calls remain available, and the default
     // keeps the existing Futureox extension tools listed.
+    const metadataRecoveryErrors = process.env.FUTUREOX_FIGMA_METADATA_RECOVERY_ERRORS
+    this.metadataRecoveryErrors = metadataRecoveryErrors === '1' || metadataRecoveryErrors === 'true'
     this.strictFigmaTools = strictFigmaTools === undefined
       ? process.env[FUTUREOX_FIGMA_STRICT_TOOLS_ENV] === '1' || process.env[FUTUREOX_FIGMA_STRICT_TOOLS_ENV] === 'true'
       : strictFigmaTools === true
@@ -537,16 +566,12 @@ export class FigmaFacade {
     if (resolved.error) return failure('get_metadata', 'invalid_params', resolved.error, bound.identity)
     if (!resolved.ok) return resolved
     if (resolved.missing) {
-      const xml = this.pageXml(pages.pages)
-      return done('get_metadata', bound.identity, {
-        scope: 'pages', fileKey: bound.fileKey, xml, pages: pageRecords, unresolvedNodeId: normalizeNodeId(args.nodeId), modelText: xml,
-      })
+      return missingMetadataNode(bound, pageRecords, normalizeNodeId(args.nodeId), this.metadataRecoveryErrors)
     }
     const query = resolved.kind === 'page' ? { pageId: resolved.localId } : { rootId: resolved.localId }
     const found = await this.collectNodes(query, context, bound.identity)
     if (!found.ok && found.error?.code === 'not_found') {
-      const xml = this.pageXml(pages.pages)
-      return done('get_metadata', bound.identity, { scope: 'pages', fileKey: bound.fileKey, xml, pages: pageRecords, unresolvedNodeId: resolved.figmaId, modelText: xml })
+      return missingMetadataNode(bound, pageRecords, resolved.figmaId, this.metadataRecoveryErrors)
     }
     if (!found.ok) return found
     const source = found.nodes ?? []
