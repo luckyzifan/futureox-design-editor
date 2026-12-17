@@ -197,7 +197,7 @@ struct Writer {
     first_offsets: Vec<usize>,
     sequence_offset: Option<usize>,
     scalar_cache: Option<Box<[(u32, f64); 256]>>,
-    field_ids: [(usize, u32, u32); FIELD_ID_CACHE],
+    field_ids: [(usize, u32, u32, usize); FIELD_ID_CACHE],
 }
 
 const FIELD_ID_CACHE: usize = 256;
@@ -217,7 +217,7 @@ impl Writer {
             first_offsets: Vec::new(),
             sequence_offset: None,
             scalar_cache: None,
-            field_ids: [(0, 0, 0); FIELD_ID_CACHE],
+            field_ids: [(0, 0, 0, 0); FIELD_ID_CACHE],
         }
     }
 
@@ -226,7 +226,7 @@ impl Writer {
         self.generation = self.generation.wrapping_add(1);
         if self.generation == 0 {
             self.slots.fill(StringSlot::default());
-            self.field_ids = [(0, 0, 0); FIELD_ID_CACHE];
+            self.field_ids = [(0, 0, 0, 0); FIELD_ID_CACHE];
             self.generation = 1;
         }
         self.string_count = 0;
@@ -318,14 +318,12 @@ impl Writer {
 
     #[inline]
     fn field(&mut self, value: &'static str) -> Result<(), Error> {
-        // Field names are `'static` literals, so one address identifies one
-        // exact spelling for the lifetime of the program. A record that already
-        // interned that literal in this generation can replay its wire ID
-        // directly; insertion order and every emitted byte stay identical.
+        // A static slice and its prefix can share an address. Both the
+        // length and the current string-table generation must also match.
         let address = value.as_ptr() as usize;
         let index = (address >> 3) & (FIELD_ID_CACHE - 1);
         let cached = self.field_ids[index];
-        if cached.0 == address && cached.1 == self.generation {
+        if cached.0 == address && cached.1 == self.generation && cached.3 == value.len() {
             let mut buf = [5u8; 5];
             buf[1..].copy_from_slice(&cached.2.to_le_bytes());
             self.bytes.extend_from_slice(&buf);
@@ -334,7 +332,7 @@ impl Writer {
         let before = self.string_count;
         self.text(value)?;
         if self.string_count == before.wrapping_add(1) {
-            self.field_ids[index] = (address, self.generation, before);
+            self.field_ids[index] = (address, self.generation, before, value.len());
         }
         Ok(())
     }
@@ -1005,4 +1003,17 @@ fn map_keys_and_single_pass_node_resource_match_reference_encoding() {
         assert_eq!(fast_source, slow_source);
     }
     assert!(encode(&std::collections::HashMap::from([(true, 1)])).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn static_field_prefix_does_not_replay_the_longer_wire_id() {
+    let key: &'static str = "sourceIdentity";
+    let mut actual = Writer::with_capacity(64, 16);
+    let mut expected = Writer::with_capacity(64, 16);
+    for field in [key, &key[..6], key, &key[..6]] {
+        actual.field(field).unwrap();
+        expected.text(field).unwrap();
+    }
+    assert_eq!(actual.bytes, expected.bytes);
 }

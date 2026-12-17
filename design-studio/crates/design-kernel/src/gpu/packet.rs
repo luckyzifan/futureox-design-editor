@@ -1501,7 +1501,6 @@ impl FrameSceneContext {
         previous_plan: Option<Box<FlatPlan>>,
     ) -> Result<Vec<u8>, String> {
         let shared = request.and_then(|r| r.get("prepareViewport")).is_some();
-        let __t0 = std::time::Instant::now();
         // Borrow semantic fields; a large ACK must never be cloned only to be
         // removed from the frame key immediately afterwards.
         let frame_key = request
@@ -1563,9 +1562,7 @@ impl FrameSceneContext {
                 false
             }
         });
-        let __p0 = std::time::Instant::now();
         let plan = PacketPlan::prepare(&scene, flat_plan, previous_plan);
-        PROFILE[9].fetch_add(__p0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         let curve_spans = if !self.scope.is_empty() && curve_resources_requested(request) {
             curve_partition(&scene)
         } else {
@@ -1632,8 +1629,6 @@ impl FrameSceneContext {
         // empty/cull transitions. Its own paint/program equality alone cannot
         // certify a retained subtree after a descendant edit.
         let order = plan.source_order()?;
-        PROFILE[0].fetch_add(__t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
-        let __t1 = std::time::Instant::now();
         let mut node_resources: Vec<(&str, u32)> = Vec::with_capacity(order.len());
         let mut source_ids = HashMap::<&str, u32>::with_capacity(order.len());
         let mut wire = frame_wire::Batch::new();
@@ -1704,7 +1699,6 @@ impl FrameSceneContext {
                 }
             }
             source_key.clear();
-            let __n0 = std::time::Instant::now();
             if mismatched_image {
                 wire.append_node_source(node, &mut source_key)?;
                 let mut idx = 0usize;
@@ -1739,8 +1733,6 @@ impl FrameSceneContext {
                 wire.append_node_source(node, &mut source_key)?;
                 wire.begin_node_resource(node, false)?;
             }
-            PROFILE[7].fetch_add(__n0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
-            let __n0b = std::time::Instant::now();
             for path in path_meshes(node) {
                 let (data, first, count) = if let Some(area) = &path.area {
                     (&curves, area.first as usize * 4, area.count as usize * 4)
@@ -1781,8 +1773,6 @@ impl FrameSceneContext {
                 )?;
             }
             let source_id = self.source_identity_slice(name, &source_key)?;
-            PROFILE[8].fetch_add(__n0b.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
-            let __n1 = std::time::Instant::now();
             source_ids.insert(name.as_str(), source_id);
             // A sparse tile still needs the authored sequence and every gap
             // for masks, solid runs, focus prefixes and offscreen parent lookups.
@@ -1820,7 +1810,6 @@ impl FrameSceneContext {
             };
             record(id, 2, &data)?;
             node_resources.push((name.as_str(), id));
-            PROFILE[6].fetch_add(__n1.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         }
         self.image_semantics.retain(|uri, source| {
             if image_transports.contains_key(source) {
@@ -1838,8 +1827,6 @@ impl FrameSceneContext {
             }
         });
         node_resources.sort_by(|a, b| a.0.cmp(&b.0));
-        PROFILE[1].fetch_add(__t1.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
-        let __t2 = std::time::Instant::now();
         let compiled_nodes = node_resources.len();
         // Keep the transfer ID and acknowledgement semantics of the general
         // path even when the topology proof lets us reuse the encoded bytes.
@@ -1910,15 +1897,11 @@ impl FrameSceneContext {
         append_geometry(&mut bytes, &vertices);
         append_geometry(&mut bytes, inline_curves);
         let prefix_len = bytes.len();
-        PROFILE[2].fetch_add(__t2.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
-        let __t3 = std::time::Instant::now();
         for (id, kind, data) in pending_resources {
             crate::render_cancellation::checkpoint()?;
             append_resource(&mut bytes, id, kind, &data)?;
         }
         crate::render_cancellation::checkpoint()?;
-        PROFILE[3].fetch_add(__t3.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
-        let __t4 = std::time::Instant::now();
         if matches!(plan, PacketPlan::Reused(_)) {
             self.flat_plan_hits = self.flat_plan_hits.saturating_add(1);
         }
@@ -1993,22 +1976,9 @@ impl FrameSceneContext {
                 });
             }
         }
-        PROFILE[4].fetch_add(__t4.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         Ok(bytes)
     }
 }
-static PROFILE: [std::sync::atomic::AtomicU64; 10] = [
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-    std::sync::atomic::AtomicU64::new(0),
-];
 impl GpuScene {
     pub fn into_packet(self) -> Result<Vec<u8>, String> {
         FrameSceneContext::default().encode(self, None, 0)
@@ -4071,7 +4041,7 @@ mod single_pass_packet_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod perf_bench {
     use super::*;
     use serde_json::json;
@@ -4197,9 +4167,6 @@ mod perf_bench {
             warm_ms[warm_ms.len() / 2],
             warm_ms[(warm_ms.len() * 95) / 100],
         );
-        let p: Vec<u64> = PROFILE.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect();
-        eprintln!("PHASES(ns, {} cold+warm encodes): prep={} nodeloop={} frame_meta={} payload={} cache={}", rounds * 2 + 8, p[0], p[1], p[2], p[3], p[4]);
-        eprintln!("  node: serialize={} geom+children+identity={} intern+record={} plan={}", p[7], p[8], p[6], p[9]);
     }
 }
 
