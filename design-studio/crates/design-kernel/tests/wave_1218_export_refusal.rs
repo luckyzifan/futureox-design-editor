@@ -132,6 +132,206 @@ fn fig_relaxed_export_clips_outline_mask_style_where_default_refuses() {
     );
 }
 
+fn render_document(doc: &Document, width: u32, height: u32) -> Vec<u8> {
+    let mut engine = futureox_design_kernel::Engine::new();
+    engine
+        .load_document(&serde_json::to_string(doc).unwrap())
+        .unwrap();
+    engine
+        .render(&futureox_design_kernel::RenderOptions {
+            page_id: doc.pages[0].id.clone(),
+            width,
+            height,
+            view: futureox_design_kernel::View {
+                x: 0.,
+                y: 0.,
+                zoom: 1.,
+            },
+            transparent: true,
+            grid: false,
+            pixel_preview: None,
+            animation: None,
+            raster_profile: futureox_design_kernel::fidelity::RasterProfile::Analytic,
+            interactive_effects: false,
+            checkerboard: false,
+        })
+        .unwrap()
+}
+
+fn pixel_at(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let at = ((y * width + x) * 4) as usize;
+    rgba[at..at + 4].try_into().unwrap()
+}
+
+fn card_document(mask: Value, card: Value, extra_nodes: Value) -> Document {
+    let mut fixture = json!({
+        "schemaVersion": 30,
+        "id": "masked-card",
+        "name": "Masked card",
+        "pages": [{"id":"page","name":"Page","background":"#ffffff","children":["frame"]}],
+        "nodes": {
+            "frame": {
+                "id":"frame","name":"Frame","kind":"frame",
+                "width":80,"height":80,"clip":true,
+                "fills":[{"kind":"solid","color":"#ffffff"}],
+                "children":["mask","card"]
+            }
+        }
+    });
+    fixture["nodes"]["mask"] = mask;
+    fixture["nodes"]["card"] = card;
+    if let Some(extra) = extra_nodes.as_object() {
+        fixture["nodes"]
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.clone());
+    }
+    let doc: Document = serde_json::from_value(fixture).unwrap();
+    doc.validate()
+        .expect("synthetic masked-card document must validate");
+    doc
+}
+
+#[test]
+fn fig_relaxed_export_keeps_unpainted_shape_group_card_masks_visible() {
+    // Matches the imported Sketch shapeGroup mask layout: the authored fill is
+    // hidden, the mask is a compound shape whose child carries no paint, and
+    // the masked card is a following sibling.
+    let doc = card_document(
+        json!({
+            "id":"mask","name":"Mask","kind":"vector",
+            "width":40,"height":40,"transform":[1.0,0.0,0.0,1.0,8.0,8.0],
+            "mask":true,"maskType":"shape","booleanOperation":"compoundEvenodd",
+            "fills":[{"kind":"solid","color":"#ff0000","visible":false}],
+            "children":["mask-shape"]
+        }),
+        json!({
+            "id":"card","name":"Card","kind":"rectangle",
+            "width":80,"height":80,
+            "fills":[{"kind":"solid","color":"#0000ff"}]
+        }),
+        json!({
+            "mask-shape":{"id":"mask-shape","name":"Path","kind":"rectangle","width":40,"height":40}
+        }),
+    );
+
+    let before = render_document(&doc, 80, 80);
+    assert_eq!(pixel_at(&before, 80, 20, 20), [0, 0, 255, 255]);
+    assert_eq!(pixel_at(&before, 80, 60, 60), [255, 255, 255, 255]);
+
+    let (bytes, _) = fig::export_fig_relaxed(&doc, None).expect("compatibility copy");
+    let reopened = fig::import_fig_native(&bytes).expect("compatibility archive must reopen");
+    let mask = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Mask")
+        .expect("mask survives");
+    assert!(mask.mask && mask.visible);
+    let card = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Card")
+        .expect("masked card survives");
+    assert!(card.visible);
+    let after = render_document(&reopened, 80, 80);
+    assert_eq!(
+        pixel_at(&after, 80, 20, 20),
+        [0, 0, 255, 255],
+        "masked card must remain visible inside the unpainted shape mask"
+    );
+    assert_eq!(pixel_at(&after, 80, 60, 60), [255, 255, 255, 255]);
+    assert_eq!(
+        after, before,
+        "masked card pixels must survive the compatibility copy"
+    );
+}
+
+#[test]
+fn fig_relaxed_export_hides_outline_mask_style_without_hiding_masked_content() {
+    let doc = card_document(
+        json!({
+            "id":"mask","name":"Mask","kind":"rectangle",
+            "width":40,"height":40,"transform":[1.0,0.0,0.0,1.0,8.0,8.0],
+            "mask":true,"maskType":"shape",
+            "fills":[{"kind":"solid","color":"#ff0000"}]
+        }),
+        json!({
+            "id":"card","name":"Card","kind":"rectangle",
+            "width":80,"height":10,"transform":[1.0,0.0,0.0,1.0,0.0,8.0],
+            "fills":[{"kind":"solid","color":"#00ff00"}]
+        }),
+        json!({}),
+    );
+    let before_json = serde_json::to_value(&doc).unwrap();
+    let before = render_document(&doc, 80, 80);
+    assert_eq!(pixel_at(&before, 80, 10, 12), [0, 255, 0, 255]);
+    assert_eq!(pixel_at(&before, 80, 50, 12), [255, 255, 255, 255]);
+    assert_eq!(pixel_at(&before, 80, 10, 30), [255, 0, 0, 255]);
+
+    let error = fig::export_fig(&doc).expect_err("painted outline mask must refuse by default");
+    assert!(error.to_string().contains("outline mask"), "{error}");
+    let (bytes, discarded) = fig::export_fig_relaxed(&doc, None).expect("compatibility copy");
+    assert!(
+        discarded.contains("discarded-outline-mask-style"),
+        "{discarded:?}"
+    );
+    assert_eq!(serde_json::to_value(&doc).unwrap(), before_json);
+
+    let reopened = fig::import_fig_native(&bytes).expect("compatibility archive must reopen");
+    let mask = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Mask")
+        .expect("mask survives");
+    assert!(mask.mask && mask.visible);
+    assert!(
+        reopened
+            .nodes
+            .values()
+            .find(|node| node.name == "Card")
+            .is_some_and(|node| node.visible)
+    );
+    let after = render_document(&reopened, 80, 80);
+    assert_eq!(
+        pixel_at(&after, 80, 10, 12),
+        [0, 255, 0, 255],
+        "masked card content must stay visible after its mask style is discarded"
+    );
+    assert_eq!(
+        pixel_at(&after, 80, 50, 12),
+        [255, 255, 255, 255],
+        "masked content must stay clipped to the mask geometry"
+    );
+    assert_eq!(
+        pixel_at(&after, 80, 10, 30),
+        [255, 255, 255, 255],
+        "the discarded mask underpaint must not be painted"
+    );
+}
+
+#[test]
+fn fig_relaxed_export_preserves_an_alpha_mask_without_masking_content_out() {
+    let doc = card_document(
+        json!({
+            "id":"mask","name":"Mask","kind":"rectangle",
+            "width":40,"height":40,"transform":[1.0,0.0,0.0,1.0,8.0,8.0],
+            "mask":true,"maskType":"alpha",
+            "fills":[{"kind":"solid","color":"#ffffff"}]
+        }),
+        json!({
+            "id":"card","name":"Card","kind":"rectangle",
+            "width":80,"height":80,
+            "fills":[{"kind":"solid","color":"#0000ff"}]
+        }),
+        json!({}),
+    );
+    let before = render_document(&doc, 80, 80);
+    let (bytes, discarded) = fig::export_fig_relaxed(&doc, None).expect("compatibility copy");
+    assert!(!discarded.contains("discarded-outline-mask-style"));
+    let reopened = fig::import_fig_native(&bytes).expect("archive must reopen");
+    assert_eq!(render_document(&reopened, 80, 80), before);
+}
+
 #[test]
 fn fig_relaxed_export_still_refuses_unlisted_unsupported_features() {
     let nodes = json!({

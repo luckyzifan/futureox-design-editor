@@ -5956,6 +5956,41 @@ fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String> {
             discarded.insert("discarded-outline-mask-style".to_owned());
         }
     }
+    // A Sketch shape mask clips with its geometric silhouette, independent of
+    // its authored fills/strokes. FIG only has OUTLINE/ALPHA/LUMINANCE masks:
+    // the written mask is an OUTLINE mask whose coverage comes from visible
+    // fill geometry. After its own style is hidden — and for shape masks that
+    // were already unpainted or built from boolean shape operands — an empty
+    // fill list leaves OUTLINE with no coverage and clips every masked sibling
+    // away. Add a neutral geometry carrier fill across the mask subtree so the
+    // reopened FIG keeps the clip while never painting the discarded style.
+    let mut shape_masks = Vec::new();
+    for node in doc.nodes.values_mut() {
+        if node.mask && node.mask_type.as_deref() == Some("shape") && node.visible {
+            node.mask_type = Some("outline".into());
+            shape_masks.push(node.id.clone());
+        }
+    }
+    let mut pending = shape_masks;
+    let mut visited = HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id.clone()) {
+            continue;
+        }
+        let Some(node) = doc.nodes.get_mut(&id) else {
+            continue;
+        };
+        if !node
+            .fills
+            .iter()
+            .any(|paint| paint.visible && paint.opacity > 0.)
+        {
+            let mut fill = super::blank_paint("solid");
+            fill.color = "#ffffff".into();
+            node.fills.push(fill);
+        }
+        pending.extend(node.children.iter().cloned());
+    }
     if let Some(prototype) = doc.prototype.as_mut() {
         let mut found = false;
         for interactions in prototype.interactions.values_mut() {

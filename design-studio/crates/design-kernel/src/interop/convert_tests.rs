@@ -4815,3 +4815,85 @@ fn shared_style_swatch_reference_survives_js_number_normalization() {
         );
     }
 }
+
+#[test]
+fn issue_3882_materials_sketch_roundtrip_preserves_tent_backdrop_blur_and_stripes() {
+    use crate::Engine;
+    use crate::export::{ExportBounds, RegionRequest};
+    use crate::fidelity::RasterProfile;
+
+    let bytes = include_bytes!(
+        "../../../../../testing/fixtures/design/figma-materials-native-2026-10-08.fig"
+    );
+    let source = crate::fig::import_fig_native(bytes).unwrap();
+    let exported = export_sketch(&source).unwrap();
+    let reopened = import_sketch_report(&exported).unwrap().document;
+
+    let lens = |document: &crate::scene::Document| {
+        let frame = document
+            .nodes
+            .values()
+            .find(|node| node.name == "KernelQA-backdrop-blur")
+            .unwrap();
+        let lens = frame
+            .children
+            .iter()
+            .map(|id| &document.nodes[id])
+            .find(|node| node.name == "lens")
+            .unwrap();
+        lens.effects.clone()
+    };
+    let before = lens(&source);
+    let after = lens(&reopened);
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].kind, "background-blur");
+    assert_eq!(before[0].radius, 4.);
+    assert!(!before[0].sketch_backdrop);
+    assert_eq!(
+        after, before,
+        "reopened Sketch must keep the authored tent blur"
+    );
+    assert!(!after[0].sketch_backdrop);
+
+    let page = source
+        .pages
+        .iter()
+        .find(|page| page.name == "Kernel comparison 2026-10-07")
+        .unwrap();
+    let reopened_page = reopened
+        .pages
+        .iter()
+        .find(|page| page.name == "Kernel comparison 2026-10-07")
+        .unwrap();
+    let frame_id = source
+        .nodes
+        .values()
+        .find(|node| node.name == "KernelQA-backdrop-blur")
+        .unwrap()
+        .id
+        .clone();
+    let render = |document: &crate::scene::Document, page_id: &str| {
+        let mut engine = Engine::new();
+        engine
+            .load_document(&serde_json::to_string(document).unwrap())
+            .unwrap();
+        engine
+            .render_region_png(&RegionRequest {
+                page_id: page_id.to_string(),
+                bounds: ExportBounds {
+                    x: 1856.,
+                    y: 96.,
+                    width: 128.,
+                    height: 128.,
+                },
+                scale: 2.,
+                node_ids: Some(vec![frame_id.clone()]),
+                raster_profile: Some(RasterProfile::Analytic),
+                color_output: None,
+            })
+            .unwrap()
+    };
+    let source_png = render(&source, &page.id);
+    let reopened_png = render(&reopened, &reopened_page.id);
+    assert_eq!(source_png, reopened_png);
+}
