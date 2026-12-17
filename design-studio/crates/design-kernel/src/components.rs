@@ -1125,7 +1125,7 @@ impl Builder<'_> {
         let mut n = self.source.nodes.get(id).ok_or("Missing slot content")?.clone();
         if let Some(spec) = n.instance.clone() {
             let previous_owner = std::mem::replace(&mut self.owner, id.into());
-            let result = self.instance(&n, &spec, "", &Overrides::new(), (id.into(), None), LayerContext {depth, modes});
+            let result = self.instance(&n, &spec, "", &Overrides::new(), (id.into(), None), LayerContext {depth, modes}, false);
             self.owner = previous_owner;
             return result;
         }
@@ -1173,6 +1173,7 @@ impl Builder<'_> {
         outer: &Overrides,
         target: (String, Option<Origin>),
         context: LayerContext<'_>,
+        inherited_sketch_constraints: bool,
     ) -> Result<String, String> {
         let LayerContext {
             depth,
@@ -1187,10 +1188,45 @@ impl Builder<'_> {
             .nodes
             .get(&spec.component_id)
             .ok_or("Missing main component")?;
+        let sketch_symbol = crate::interop::sketch_binding(self.source, placement, "instanceOf").is_some();
+        let sketch_master_placement = !template.graphic
+            && template
+                .layout
+                .as_ref()
+                .is_none_or(|layout| layout.mode == layout::Flow::None);
+        let placement_dims_valid = placement.width.is_finite()
+            && placement.height.is_finite()
+            && placement.width > 0.
+            && placement.height > 0.;
+        let placement_differs = (placement.width - template.width).abs() > 1e-6
+            || (placement.height - template.height).abs() > 1e-6;
         let responsive_sketch = crate::interop::sketch_responsive_instance(self.source, placement)
-            && !template.graphic && template.layout.as_ref().is_none_or(|layout| layout.mode == layout::Flow::None);
+            && sketch_master_placement;
+        let inherited_sketch_constraints = sketch_symbol && inherited_sketch_constraints;
         let unpinned_scaled_sketch = !responsive_sketch
+            && !inherited_sketch_constraints
             && crate::interop::sketch_unpinned_scale_instance(self.source, placement, template);
+        let smart_master = crate::interop::sketch_binding(
+            self.source,
+            template,
+            "sketchInferredGroupLayout",
+        )
+        .is_some()
+            || crate::interop::sketch_binding(
+                self.source,
+                template,
+                crate::sketch_smart_layout::MODEL_BINDING,
+            )
+            .is_some();
+        let constrained_sketch = sketch_symbol
+            && !responsive_sketch
+            && !unpinned_scaled_sketch
+            && sketch_master_placement
+            && placement_dims_valid
+            && (inherited_sketch_constraints
+                || ((origin.is_some() || smart_master) && placement_differs));
+        let propagate_sketch_constraints = sketch_symbol
+            && (constrained_sketch || inherited_sketch_constraints);
         let component = template
             .component
             .as_ref()
@@ -1309,7 +1345,7 @@ impl Builder<'_> {
             .unwrap_or(if responsive_sketch { &placement.name } else { &template.name })
             .into();
         n.transform = placement.transform;
-        if responsive_sketch || unpinned_scaled_sketch {
+        if responsive_sketch || unpinned_scaled_sketch || constrained_sketch {
             n.width = placement.width;
             n.height = placement.height;
             if responsive_sketch {
@@ -1369,7 +1405,14 @@ impl Builder<'_> {
         n.children.clear();
         self.stack.push(spec.component_id.clone());
         for id in &template.children {
-            let child = self.layer(id, prefix, &overrides, depth + 1, &modes)?;
+            let child = self.layer(
+                id,
+                prefix,
+                &overrides,
+                depth + 1,
+                &modes,
+                propagate_sketch_constraints.then_some([template.width, template.height]),
+            )?;
             if suppress_wrapped_fill
                 && let Some(node) = self.output.get_mut(&child)
             {
@@ -1387,20 +1430,14 @@ impl Builder<'_> {
                 });
                 constraints.reference_width.get_or_insert(template.width);
                 constraints.reference_height.get_or_insert(template.height);
-            } else if unpinned_scaled_sketch
-                && let Some(node) = self.output.get_mut(&child)
-            {
-                let scale = crate::math::Transform([
+            } else if unpinned_scaled_sketch {
+                scale_unpinned_sketch_subtree(
+                    &mut self.output,
+                    &child,
                     placement.width / template.width,
-                    0.,
-                    0.,
                     placement.height / template.height,
-                    0.,
-                    0.,
-                ]);
-                node.transform = scale.concat(node.transform);
-                node.width *= placement.width / template.width;
-                node.height *= placement.height / template.height;
+                    0,
+                );
             }
             n.children.push(child);
         }
@@ -1414,6 +1451,7 @@ impl Builder<'_> {
         overrides: &Overrides,
         depth: usize,
         inherited_modes: &Modes,
+        sketch_parent: Option<[f64; 2]>,
     ) -> Result<String, String> {
         if depth > 64 {
             return Err("Instance layer depth exceeded".into());
@@ -1431,6 +1469,9 @@ impl Builder<'_> {
             // A nested placement is not its effective component root. Resolve
             // references in instance() against the selected main component.
             apply_fields(&mut n, overrides.get(&path))?;
+            if let Some(parent) = sketch_parent {
+                prepare_sketch_constraints(&mut n, parent);
+            }
             if let Some(target) = overrides
                 .get(&path)
                 .and_then(|o| o.get("swapComponent"))
@@ -1448,10 +1489,14 @@ impl Builder<'_> {
                     depth,
                     modes: inherited_modes,
                 },
+                sketch_parent.is_some(),
             );
         }
         let fields = overrides.get(&path);
         let modes = self.apply_overrides(&mut n, fields, inherited_modes)?;
+        if let Some(parent) = sketch_parent {
+            prepare_sketch_constraints(&mut n, parent);
+        }
         if n.kind == "text" && !fields.is_some_and(|fields|
             ["textStyle", "textRuns", "fontSize", "width", "height", "transform", "sizing", "styleRefs"]
                 .iter().any(|field| fields.contains_key(*field)))
@@ -1470,8 +1515,16 @@ impl Builder<'_> {
         if let Some(roots) = self.slots.get(&path).cloned() {
             for child in roots { n.children.push(self.authored(&child, depth + 1, &modes)?); }
         } else {
+            let child_sketch_parent = sketch_parent.map(|_| [template.width, template.height]);
             for child in &template.children {
-                n.children.push(self.layer(child, prefix, overrides, depth + 1, &modes)?)
+                n.children.push(self.layer(
+                    child,
+                    prefix,
+                    overrides,
+                    depth + 1,
+                    &modes,
+                    child_sketch_parent,
+                )?)
             }
         }
         if n.boolean_operation.is_some() {
@@ -1485,6 +1538,90 @@ impl Builder<'_> {
         self.insert(n)
     }
 }
+
+fn prepare_sketch_constraints(node: &mut crate::scene::Node, parent: [f64; 2]) {
+    let constraints = node.constraints.get_or_insert_with(|| layout::Constraints {
+        horizontal: layout::Anchor::Scale,
+        vertical: layout::Anchor::Scale,
+        reference_width: None,
+        reference_height: None,
+        frame_scoped: None,
+    });
+    constraints.reference_width.get_or_insert(parent[0]);
+    constraints.reference_height.get_or_insert(parent[1]);
+}
+
+fn subtree_has_text(nodes: &crate::scene::DocumentNodes, id: &str, depth: usize) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    let Some(node) = nodes.get(id) else {
+        return false;
+    };
+    node.kind == "text"
+        || node
+            .children
+            .iter()
+            .any(|child| subtree_has_text(nodes, child, depth + 1))
+}
+
+/// A legacy unpinned Sketch symbol instance scales non-text geometry with the
+/// instance frame. Text keeps its font metrics: scale the position and layout
+/// box, but never leave an anisotropic transform above its glyphs (Sketch
+/// reflows text inside resized symbols instead of stretching the type).
+fn scale_unpinned_sketch_subtree(
+    nodes: &mut crate::scene::DocumentNodes,
+    id: &str,
+    sx: f64,
+    sy: f64,
+    depth: usize,
+) {
+    if depth > 64 {
+        return;
+    }
+    let Some(node) = nodes.get(id) else {
+        return;
+    };
+    let text = node.kind == "text";
+    let has_text = text
+        || node
+            .children
+            .iter()
+            .any(|child| subtree_has_text(nodes, child, depth + 1));
+    if !has_text {
+        let node = nodes.get_mut(id).expect("checked node");
+        node.transform = crate::math::Transform([sx, 0., 0., sy, 0., 0.])
+            .concat(node.transform);
+        node.width *= sx;
+        node.height *= sy;
+        return;
+    }
+    if text {
+        let node = nodes.get_mut(id).expect("checked node");
+        node.transform.0[4] *= sx;
+        node.transform.0[5] *= sy;
+        let sizing = node.sizing_value();
+        if sizing.width != layout::SizeMode::Hug {
+            node.width *= sx;
+        }
+        if sizing.height != layout::SizeMode::Hug {
+            node.height *= sy;
+        }
+        return;
+    }
+    let children = {
+        let node = nodes.get_mut(id).expect("checked node");
+        node.transform.0[4] *= sx;
+        node.transform.0[5] *= sy;
+        node.width *= sx;
+        node.height *= sy;
+        node.children.clone()
+    };
+    for child in children {
+        scale_unpinned_sketch_subtree(nodes, &child, sx, sy, depth + 1);
+    }
+}
+
 pub fn resolve(doc: &mut Document) -> Result<(), String> {
     resolve_roots(doc,None)
 }
@@ -1588,6 +1725,7 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
                 depth: 0,
                 modes: &inherited_modes[&id].inherited,
             },
+            false,
         )?;
         if let (Some(limit),Some(remaining))=(byte_limit,builder.remaining_bytes) {bytes=limit-remaining;}
         for (key, n) in builder.output {

@@ -226,6 +226,8 @@ pub(crate) fn sketch_unpinned_scale_instance(
             .layout
             .as_ref()
             .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+        || sketch_binding(doc, master, "sketchInferredGroupLayout").is_some()
+        || sketch_binding(doc, master, crate::sketch_smart_layout::MODEL_BINDING).is_some()
         || !(master.width.is_finite()
             && master.height.is_finite()
             && master.width > 0.
@@ -253,6 +255,8 @@ pub(crate) fn sketch_unpinned_scale_instance(
             if LegacyConstraintReceipt::from_node(doc, node).is_some()
                 || node.constraints.is_some()
                 || sketch_binding(doc, node, "sketchModernLayout").is_some()
+                || sketch_binding(doc, node, "sketchInferredGroupLayout").is_some()
+                || sketch_binding(doc, node, crate::sketch_smart_layout::MODEL_BINDING).is_some()
             {
                 return false;
             }
