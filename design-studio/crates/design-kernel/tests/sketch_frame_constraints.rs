@@ -1092,3 +1092,452 @@ fn only_an_explicit_modern_style_scale_changes_the_manual_symbol_radius() {
         .document;
     assert_eq!(manual.nodes["inside"].kind, "group");
 }
+
+fn find_descendant_by_name(doc: &Document, id: &str, name: &str) -> Option<String> {
+    let node = doc.nodes.get(id)?;
+    if node.name == name {
+        return Some(id.to_owned());
+    }
+    node.children
+        .iter()
+        .find_map(|child| find_descendant_by_name(doc, child, name))
+}
+
+#[test]
+fn resized_unpinned_sketch_symbol_keeps_text_metrics_and_reflows_inside_frame() {
+    let mut fonts = Fonts::new();
+    fonts
+        .load(include_bytes!(
+            "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
+        ))
+        .unwrap();
+    let text_style = json!({
+        "_class": "style",
+        "textStyle": {
+            "_class": "textStyle",
+            "encodedAttributes": {
+                "MSAttributedStringFontAttribute": {
+                    "_class": "fontDescriptor",
+                    "attributes": {"name": "SFUIText-Regular", "size": 16}
+                },
+                "paragraphStyle": {
+                    "_class": "paragraphStyle",
+                    "minimumLineHeight": 24,
+                    "maximumLineHeight": 24
+                }
+            }
+        }
+    });
+    let body = "This is dummy copy. It is not meant to be read. It has been placed here solely to demonstrate the look and feel of finished, typeset text. Only for show.";
+    let text_layer = json!({
+        "_class": "text", "do_objectID": "body-text", "name": "Body Text",
+        "frame": {"x": 14, "y": 15, "width": 270, "height": 24},
+        "textBehaviour": 1, "style": text_style,
+        "attributedString": {
+            "_class": "attributedString", "string": "Body",
+            "attributes": [{
+                "_class": "stringAttribute", "location": 0, "length": 4,
+                "attributes": {
+                    "MSAttributedStringFontAttribute": {
+                        "_class": "fontDescriptor",
+                        "attributes": {"name": "SFUIText-Regular", "size": 16}
+                    },
+                    "paragraphStyle": {
+                        "_class": "paragraphStyle",
+                        "minimumLineHeight": 24,
+                        "maximumLineHeight": 24
+                    }
+                }
+            }]
+        }
+    });
+    let body_bg = json!({
+        "_class": "shapeGroup", "do_objectID": "body-bg", "name": "Body BG",
+        "frame": {"x": 0, "y": 0, "width": 298, "height": 59},
+        "layers": [{
+            "_class": "rectangle", "do_objectID": "body-bg-path", "name": "Path",
+            "frame": {"x": 0, "y": 0, "width": 298, "height": 59}
+        }]
+    });
+    let body_group = json!({
+        "_class": "group", "do_objectID": "body-group", "name": "Body Group",
+        "frame": {"x": 1, "y": 61, "width": 298, "height": 59},
+        "layers": [body_bg, text_layer]
+    });
+    let modal_bg = json!({
+        "_class": "shapeGroup", "do_objectID": "modal-bg", "name": "Modal BG",
+        "frame": {"x": 0, "y": 0, "width": 300, "height": 189},
+        "layers": [{
+            "_class": "rectangle", "do_objectID": "modal-bg-path", "name": "Path",
+            "frame": {"x": 0, "y": 0, "width": 300, "height": 189}
+        }]
+    });
+    let master = json!({
+        "_class": "symbolMaster", "do_objectID": "modal-master", "name": "Modal",
+        "symbolID": "sym-modal", "groupLayout": {"_class": "MSImmutableFreeformGroupLayout"},
+        "frame": {"x": 0, "y": 0, "width": 300, "height": 189},
+        "layers": [modal_bg, body_group]
+    });
+    let instance = json!({
+        "_class": "symbolInstance", "do_objectID": "modal-instance",
+        "name": "Modal Regular", "symbolID": "sym-modal",
+        "frame": {"x": 20, "y": 20, "width": 300, "height": 620},
+        "overrides": {"0": {"body-text": body}}
+    });
+    let archive = sketch_archive(
+        json!({"app": "com.bohemiancoding.sketch3", "appVersion": "43.2", "version": 88}),
+        json!({
+            "_class": "artboard", "do_objectID": "page-content", "name": "Content",
+            "frame": {"x": 0, "y": 0, "width": 500, "height": 700},
+            "layers": [master, instance]
+        }),
+    );
+    let mut doc = import_sketch_report(&archive).unwrap().document;
+    components::resolve(&mut doc).unwrap();
+    layout::resolve(&mut doc, &fonts).unwrap();
+    assert_box(&doc, "modal-instance", [20., 20., 300., 620.]);
+
+    let bg = doc.nodes["modal-instance"].children[0].clone();
+    assert_box(&doc, &bg, [0., 0., 300., 620.]);
+    let group = doc.nodes["modal-instance"].children[1].clone();
+    let text = find_descendant_by_name(&doc, &group, "Body Text").expect("materialized body text");
+    let node = &doc.nodes[&text];
+    assert_eq!(node.kind, "text");
+    assert_eq!(node.text, body, "legacy instance override reaches the text layer");
+    assert_eq!(node.font_size, 16., "Sketch resizing keeps the font size");
+    assert_eq!(node.transform.0[..4], [1., 0., 0., 1.], "no anisotropic glyph transform");
+    assert_eq!(doc.nodes[&group].transform.0[..4], [1., 0., 0., 1.]);
+    assert_eq!(node.width, 270.);
+    assert!(
+        node.height > 24. && (node.height / 24.).fract().abs() < 1e-6,
+        "text reflows at the font's line height, not the instance scale: {}",
+        node.height
+    );
+    let bottom = doc.nodes[&group].transform.0[5] + node.transform.0[5] + node.height;
+    assert!(bottom <= 620., "body text stays inside the resized modal: bottom {bottom}");
+}
+
+#[test]
+fn resized_unpinned_smart_layout_symbol_instance_keeps_its_placement_size() {
+    let archive = sketch_archive(
+        json!({"app": "com.bohemiancoding.sketch3", "appVersion": "69.2", "version": 134}),
+        json!({
+            "_class": "group", "do_objectID": "page-content", "name": "Content",
+            "frame": {"x": 0, "y": 0, "width": 500, "height": 300},
+            "layers": [
+                {
+                    "_class": "symbolMaster", "do_objectID": "regular-master",
+                    "name": "Buttons/Combo/Regular", "symbolID": "sym-regular",
+                    "frame": {"x": 0, "y": 0, "width": 100, "height": 40},
+                    "groupLayout": {
+                        "_class": "MSImmutableInferredGroupLayout", "axis": 0,
+                        "layoutAnchor": 1, "minSize": 0, "maxSize": 0
+                    },
+                    "layers": [
+                        {
+                            "_class": "rectangle", "do_objectID": "price", "name": "Price",
+                            "frame": {"x": 0, "y": 0, "width": 40, "height": 40},
+                            "resizingConstraint": 63
+                        },
+                        {
+                            "_class": "rectangle", "do_objectID": "cart", "name": "Cart",
+                            "frame": {"x": 40, "y": 0, "width": 60, "height": 40},
+                            "resizingConstraint": 63
+                        }
+                    ]
+                },
+                {
+                    "_class": "symbolInstance", "do_objectID": "regular-instance",
+                    "name": "Button", "symbolID": "sym-regular",
+                    "frame": {"x": 20, "y": 10, "width": 140, "height": 40},
+                    "scale": 1, "resizingConstraint": 63
+                }
+            ]
+        }),
+    );
+    let mut doc = import_sketch_report(&archive).unwrap().document;
+    components::resolve(&mut doc).unwrap();
+    layout::resolve(&mut doc, &Fonts::new()).unwrap();
+    assert_box(&doc, "regular-instance", [20., 10., 140., 40.]);
+    let children = &doc.nodes["regular-instance"].children;
+    assert_box(&doc, &children[0], [0., 0., 56., 40.]);
+    assert_box(&doc, &children[1], [56., 0., 84., 40.]);
+}
+
+#[test]
+fn bootstrap5_example_card_instance_propagates_placement_and_nested_constraints() {
+    const CARD_INSTANCE: &str = "3A7F4362-BAAD-4045-BDFA-56DA5497BCB9";
+    const TITLE_SOURCE: &str = "F124A28E-4817-439F-B3E7-7A0992B67E49";
+    const BODY_SOURCE: &str = "542C2104-C368-409D-A361-F281A1D72A58";
+    const BUTTON_SOURCE: &str = "A0F406D8-196C-416D-85B5-FFD4E3E81B92";
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let fixture = project.join(
+        "testing/fixtures/sketch-public-20261105/free-sketch-bootstrap-ui-kit/free-sketch-bootstrap5-ui-kit.sketch",
+    );
+    let mut doc = import_sketch_report(&std::fs::read(fixture).unwrap())
+        .unwrap()
+        .document;
+    components::resolve(&mut doc).unwrap();
+    let mut fonts = Fonts::new();
+    fonts
+        .load(include_bytes!(
+            "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
+        ))
+        .unwrap();
+    layout::resolve(&mut doc, &fonts).unwrap();
+
+    let card = doc.nodes.get(CARD_INSTANCE).expect("Example card instance");
+    assert!((card.width - 380.).abs() < 1e-6, "card width {}", card.width);
+    assert!((card.height - 383.).abs() < 1e-6, "card height {}", card.height);
+
+    let group_id = card
+        .children
+        .iter()
+        .find(|id| doc.nodes[*id].name == "card")
+        .expect("card content group");
+    let group = &doc.nodes[group_id];
+    assert!((group.width - 380.).abs() < 1e-6, "group width {}", group.width);
+    assert!((group.height - 383.).abs() < 1e-6, "group height {}", group.height);
+
+    let box_for = |source: &str| {
+        let id = group
+            .children
+            .iter()
+            .find(|id| {
+                doc.nodes[*id]
+                    .instance_origin
+                    .as_ref()
+                    .is_some_and(|origin| origin.source == source)
+            })
+            .unwrap_or_else(|| panic!("missing nested instance {source}"));
+        let node = &doc.nodes[id];
+        [
+            node.transform.0[4],
+            node.transform.0[5],
+            node.width,
+            node.height,
+        ]
+    };
+    let title = box_for(TITLE_SOURCE);
+    let body = box_for(BODY_SOURCE);
+    let button = box_for(BUTTON_SOURCE);
+    for (label, b) in [("title", title), ("body", body), ("button", button)] {
+        assert!(b[2] > 1. && b[3] > 1., "{label} collapsed: {b:?}");
+        assert!(b[0] >= -1e-6 && b[0] + b[2] <= 380. + 1e-5, "{label} outside card width: {b:?}");
+        assert!(b[1] >= -1e-6 && b[1] + b[3] <= 383. + 1e-5, "{label} outside card height: {b:?}");
+    }
+    assert!(
+        title[1] + title[3] <= body[1] + 1e-5,
+        "title {title:?} overlaps body {body:?}"
+    );
+    assert!(
+        body[1] + body[3] <= button[1] + 1e-5,
+        "body {body:?} overlaps button {button:?}"
+    );
+}
+
+#[test]
+fn resized_native_constrained_symbol_scales_nested_fill_and_shadow_groups() {
+    let shape_group = |id: &str, name: &str, path: &str| {
+        json!({
+            "_class": "shapeGroup", "do_objectID": id, "name": name,
+            "frame": {"x": 0, "y": 0, "width": 127, "height": 48},
+            "resizingConstraint": 18,
+            "layers": [{
+                "_class": "rectangle", "do_objectID": path, "name": "Path",
+                "frame": {"x": 0, "y": 0, "width": 127, "height": 48}
+            }]
+        })
+    };
+    let master = json!({
+        "_class": "symbolMaster", "do_objectID": "button-master",
+        "name": "Buttons/base-rounded", "symbolID": "sym-button",
+        "frame": {"x": 0, "y": 0, "width": 127, "height": 48},
+        "groupLayout": {"_class": "MSImmutableFreeformGroupLayout"},
+        "layers": [
+            shape_group("fill", "Fill", "fill-path"),
+            shape_group("shadow", "Shadow", "shadow-path")
+        ]
+    });
+    let instance = |id: &str, x: f64, width: f64| {
+        json!({
+            "_class": "symbolInstance", "do_objectID": id, "name": id,
+            "symbolID": "sym-button", "scale": 1,
+            "frame": {"x": x, "y": 20, "width": width, "height": 48},
+            "resizingConstraint": 63
+        })
+    };
+    let archive = sketch_archive(
+        json!({"app": "com.bohemiancoding.sketch3", "appVersion": "69.2", "version": 134}),
+        json!({
+            "_class": "group", "do_objectID": "root", "name": "Root",
+            "frame": {"x": 0, "y": 0, "width": 500, "height": 200},
+            "layers": [master, instance("simple", 20., 84.), instance("wide", 140., 155.)]
+        }),
+    );
+    let mut doc = import_sketch_report(&archive).unwrap().document;
+    components::resolve(&mut doc).unwrap();
+    layout::resolve(&mut doc, &Fonts::new()).unwrap();
+    for (id, x, width) in [("simple", 20., 84.), ("wide", 140., 155.)] {
+        assert_box(&doc, id, [x, 20., width, 48.]);
+        let fill = doc.nodes[id]
+            .children
+            .iter()
+            .find(|child| doc.nodes[*child].name == "Fill")
+            .unwrap();
+        assert_box(&doc, fill, [0., 0., width, 48.]);
+        let fill_path = &doc.nodes[fill].children[0];
+        assert_box(&doc, fill_path, [0., 0., width, 48.]);
+        let shadow = doc.nodes[id]
+            .children
+            .iter()
+            .find(|child| doc.nodes[*child].name == "Shadow")
+            .unwrap();
+        assert_box(&doc, shadow, [0., 0., width, 48.]);
+        let shadow_path = &doc.nodes[shadow].children[0];
+        assert_box(&doc, shadow_path, [0., 0., width, 48.]);
+    }
+}
+
+#[test]
+fn exported_materialized_child_geometry_survives_sketch_reopen() {
+    let master = json!({
+        "_class": "symbolMaster", "do_objectID": "person-master", "name": "Person",
+        "symbolID": "sym-person",
+        "groupLayout": {"_class": "MSImmutableFreeformGroupLayout"},
+        "frame": {"x": 0, "y": 0, "width": 818, "height": 733},
+        "layers": [{
+            "_class": "rectangle", "do_objectID": "body", "name": "BODY",
+            "frame": {"x": 0, "y": 0, "width": 818, "height": 733},
+            "resizingConstraint": 63
+        }]
+    });
+    let exported_child = json!({
+        "_class": "rectangle", "do_objectID": "serialized-body", "name": "BODY",
+        "frame": {"x": 12, "y": 18, "width": 368.68, "height": 330.40},
+        "resizingConstraint": 63
+    });
+    let instance = json!({
+        "_class": "symbolInstance", "do_objectID": "person-instance", "name": "Person",
+        "symbolID": "sym-person", "scale": 1,
+        "frame": {"x": 40, "y": 50, "width": 512, "height": 691},
+        "resizingConstraint": 63,
+        "layers": [exported_child]
+    });
+    let source = sketch_archive(
+        json!({"app": "com.bohemiancoding.sketch3", "appVersion": "69.2", "version": 134}),
+        json!({
+            "_class": "group", "do_objectID": "root", "name": "Root",
+            "frame": {"x": 0, "y": 0, "width": 700, "height": 800},
+            "layers": [master, instance]
+        }),
+    );
+    let doc = import_sketch_report(&source).unwrap().document;
+    let exported = export_sketch(&doc).unwrap();
+    let files = read_zip_public(&exported).unwrap();
+    let page: Value =
+        serde_json::from_slice(files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap().1)
+            .unwrap();
+    let wire_instance = page
+        .get("layers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|layer| {
+            std::iter::once(layer).chain(
+                layer
+                    .get("layers")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+            )
+        })
+        .find(|layer| {
+            layer
+                .pointer("/userInfo/com.futureox.design-kernel/originalId")
+                .and_then(Value::as_str)
+                == Some("person-instance")
+        })
+        .expect("exported person instance");
+    assert_eq!(wire_instance["_class"], "symbolInstance");
+    assert!(
+        wire_instance.get("layers").is_none(),
+        "materialized child layers must not be serialized inside symbolInstance"
+    );
+    let mut reopened = import_sketch_report(&exported).unwrap().document;
+    components::resolve(&mut reopened).unwrap();
+    assert_box(&reopened, "person-instance", [40., 50., 512., 691.]);
+    let body = reopened.nodes["person-instance"]
+        .children
+        .iter()
+        .find(|id| reopened.nodes[*id].name == "BODY")
+        .expect("BODY child");
+    assert_box(&reopened, body, [12., 18., 368.68, 330.40]);
+}
+
+#[test]
+fn prototyping_swaps_fig_card_instances_survive_sketch_export_roundtrip() {
+    let source = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/prototyping_swaps_and_instances.fig"
+    ));
+    let mut doc = futureox_design_kernel::fig::import_fig_native(source).unwrap();
+    components::resolve(&mut doc).unwrap();
+    let exported = export_sketch(&doc).unwrap();
+    let files = read_zip_public(&exported).unwrap();
+    for (_, bytes) in files.iter().filter(|(name, _)| name.starts_with("pages/")) {
+        let page: Value = serde_json::from_slice(bytes).unwrap();
+        let mut stack = vec![page];
+        while let Some(value) = stack.pop() {
+            if value.get("_class").and_then(Value::as_str) == Some("symbolInstance") {
+                assert!(
+                    value.get("layers").is_none(),
+                    "generated children must be omitted from exported symbolInstance"
+                );
+            }
+            if let Some(children) = value.get("layers").and_then(Value::as_array) {
+                stack.extend(children.iter().cloned());
+            }
+        }
+    }
+    let mut reopened = import_sketch_report(&exported).unwrap().document;
+    components::resolve(&mut reopened).unwrap();
+    let frame3 = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Frame 3")
+        .expect("Frame 3");
+    let cards: Vec<&String> = frame3
+        .children
+        .iter()
+        .filter(|id| {
+            let node = &reopened.nodes[*id];
+            node.name == "Card" && node.instance.is_some()
+        })
+        .collect();
+    assert_eq!(cards.len(), 3, "three Card instances in Frame 3");
+    for card_id in cards {
+        let card = &reopened.nodes[card_id];
+        assert_box(&reopened, card_id, [card.transform.0[4], card.transform.0[5], 200., 300.]);
+        let names: Vec<&str> = card
+            .children
+            .iter()
+            .map(|id| reopened.nodes[id].name.as_str())
+            .collect();
+        for expected in ["Card", "Item description", "$9.99", "Card image"] {
+            assert!(
+                names.contains(&expected),
+                "Card instance is missing {expected}: {names:?}"
+            );
+        }
+        let title = card
+            .children
+            .iter()
+            .map(|id| &reopened.nodes[id])
+            .find(|node| node.name == "Card")
+            .unwrap();
+        assert_eq!(title.kind, "text");
+        assert_eq!(title.text, "Card");
+        assert!(title.width > 0. && title.height > 0.);
+    }
+}
