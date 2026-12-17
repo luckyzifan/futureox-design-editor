@@ -47,6 +47,7 @@ export type PluginDataStore = {
   gridStyles?: Record<string, StoredGridStyle>
   nodeGridStyles?: Record<string, string>
   textStyleMeta?: Record<string, StoredTextStyleMeta>
+  counterAxisSpacingLinks?: Record<string, true>
 }
 
 export type PluginDataScope = 'node' | 'page' | 'root'
@@ -252,6 +253,17 @@ export function nodeGridStyleSet(store: PluginDataStore, nodeId: string, styleId
   store.nodeGridStyles = Object.keys(next).length ? next : undefined
 }
 
+export function counterAxisSpacingLinked(store: PluginDataStore, nodeId: string): boolean {
+  return store.counterAxisSpacingLinks?.[nodeId] === true
+}
+
+export function setCounterAxisSpacingLinked(store: PluginDataStore, nodeId: string, linked: boolean) {
+  const next = { ...(store.counterAxisSpacingLinks ?? {}) }
+  if (linked) next[nodeId] = true
+  else delete next[nodeId]
+  store.counterAxisSpacingLinks = Object.keys(next).length ? next : undefined
+}
+
 export function textStyleMetaGet(store: PluginDataStore, styleId: string): StoredTextStyleMeta | undefined {
   return store.textStyleMeta?.[styleId]
 }
@@ -345,7 +357,8 @@ export function pluginDataEmpty(store: PluginDataStore) {
     !store.relaunch &&
     !store.gridStyles &&
     !store.nodeGridStyles &&
-    !store.textStyleMeta
+    !store.textStyleMeta &&
+    !store.counterAxisSpacingLinks
   )
 }
 
@@ -406,6 +419,10 @@ function dropMissing(document: DesignDocument, store: PluginDataStore): PluginDa
       Object.entries(store.textStyleMeta).filter(([styleId]) => styles[styleId]?.kind === 'text'),
     )
     if (Object.keys(kept).length) next.textStyleMeta = kept
+  }
+  if (store.counterAxisSpacingLinks) {
+    const kept = Object.fromEntries(Object.entries(store.counterAxisSpacingLinks).filter(([id]) => document.nodes[id]))
+    if (Object.keys(kept).length) next.counterAxisSpacingLinks = kept
   }
   return next
 }

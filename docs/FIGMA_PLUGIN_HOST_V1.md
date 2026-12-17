@@ -167,7 +167,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `FrameNode.paddingRight` | partial | Auto-layout padding. |
 | `FrameNode.paddingBottom` | partial | Auto-layout padding. |
 | `FrameNode.paddingLeft` | partial | Auto-layout padding. |
-| `FrameNode.primaryAxisAlignItems` | partial | MIN, CENTER, MAX, or SPACE_BETWEEN. |
+| `FrameNode.primaryAxisAlignItems` | partial | MIN, CENTER, MAX, SPACE_BETWEEN, SPACE_AROUND, or SPACE_EVENLY. |
 | `FrameNode.counterAxisAlignItems` | partial | MIN, CENTER, or MAX. BASELINE throws. |
 | `FrameNode.layoutSizingHorizontal` | partial | FIXED, HUG, or FILL. Hug still has to satisfy the editor’s text or auto-layout rule. |
 | `FrameNode.layoutSizingVertical` | partial | FIXED, HUG, or FILL. |
@@ -202,7 +202,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.viewport.center` | supported | Get and set the world point at the true visible center of the host canvas viewport. |
 | `figma.viewport.scrollAndZoomIntoView` | supported | Computes the union bounding box of the nodes and adjusts both viewport center and zoom to fit them cleanly. |
 | `figma.clientStorage` | supported | getAsync, setAsync, keysAsync, and deleteAsync. JSON values, undefined, and Uint8Array. 5 MB per plugin by the official size rule, with a host ceiling of 10000 keys. Stored in this client and not undone with the canvas. |
-| `figma.variables` | partial | Local collections and COLOR, FLOAT, STRING, and BOOLEAN variables, synchronous and asynchronous lookups, and typed local aliases. Mode ids are mode names. setBoundVariable supports width, height, opacity, characters, visible, fontSize, and itemSpacing. Remote libraries are unavailable. |
+| `figma.variables` | partial | Local collections and COLOR, FLOAT, STRING, and BOOLEAN variables, synchronous and asynchronous lookups, typed local aliases, and resolveForConsumer with consumer-inherited modes. Mode ids are mode names. setBoundVariable supports width, height, opacity, characters, visible, fontSize, and itemSpacing. Remote libraries are unavailable. |
 | `figma.variables.getVariableByIdAsync` | partial | Looks up authored variables in the open document. Invalid or absent local IDs resolve to `null`. |
 | `figma.teamLibrary` | partial | A manifest that declares the `teamlibrary` permission reads an empty local catalog; without that declaration both calls reject with `permission_denied`. There is no cloud library. |
 | `figma.payments` | partial | Read-only status is NOT_SUPPORTED. Commerce is unavailable. |
@@ -238,7 +238,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.setRelaunchData` | supported | Stores up to 20 command descriptions with the document plugin data (surviving save and undo) and renders clickable Relaunch shortcut buttons in the Inspector. An empty object clears the data. |
 | `SceneNode.reactions` | partial | Reads complete authored navigation reactions with supported transitions. Conditions, other actions, imported inert receipts, and writes are outside this projection. |
 | `SceneNode.getRelaunchData` | supported | Reads descriptions written by `setRelaunchData`. Nodes with none return an empty object. |
-| `SceneNode.boundVariables` | partial | Reads bindings written by setBoundVariable across scalar fields (width, height, opacity, characters, visible, fontSize, itemSpacing, padding, corner radii) as well as fills and strokes paint color/opacity/width. |
+| `SceneNode.boundVariables` | partial | Reads official VARIABLE_ALIAS shapes for scalar bindings written by setBoundVariable across width, height, opacity, characters, visible, fontSize, itemSpacing, padding, and corner radii, plus fills and strokes paint color/opacity/width. |
 | `TextNode.getStyledTextSegments` | partial | Reads UTF-16 ranges and groups equal adjacent styles. Supports fontSize, fontWeight, fontStyle, textDecoration, textCase, lineHeight, letterSpacing, paragraphSpacing, and paragraphIndent. |
 | `figma.currentPage.findAllWithCriteria` | partial | Filters by types only, up to 2000 nodes. pluginData criteria throws. |
 | `figma.createNodeFromSvg` | partial | Imports the SVG through the editor SVG importer and returns the created root. Scripts, external URLs, and animation are rejected. A multi-root import is grouped. The import is its own undo step. |
@@ -253,8 +253,9 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.base64Decode` | supported | Decodes base64 text up to 12 MiB to bytes. |
 | `FrameNode.primaryAxisSizingMode` | partial | FIXED or AUTO after layoutMode. AUTO preserves the authored Hug mode. Wrapped lines use the current main-axis size when laying out their children. |
 | `FrameNode.counterAxisSizingMode` | partial | FIXED or AUTO after layoutMode. AUTO hugs the counter axis. |
-| `FrameNode.layoutWrap` | partial | NONE or WRAP after layoutMode. Wrapped lines use the current main-axis size and preserve the authored sizing mode. |
-| `FrameNode.counterAxisSpacing` | partial | Wrapped-row gap. Set layoutMode first. |
+| `FrameNode.layoutWrap` | partial | NO_WRAP or WRAP after layoutMode; legacy NONE writes are accepted. Wrapped lines use the current main-axis size and preserve the authored sizing mode. |
+| `FrameNode.counterAxisSpacing` | partial | Wrapped-row gap. Set layoutMode first. null follows itemSpacing until an explicit number is written. |
+| `FrameNode.counterAxisAlignContent` | partial | AUTO or SPACE_BETWEEN on wrapped auto-layout frames. |
 | `SceneNode.layoutPositioning` | partial | AUTO or ABSOLUTE. ABSOLUTE sets sizing.absolute. |
 | `SceneNode.minWidth` | partial | minWidth, maxWidth, minHeight, and maxHeight write sizing limits. null resets the default bound. |
 | `TextNode.textAutoResize` | partial | NONE, WIDTH_AND_HEIGHT, HEIGHT, or TRUNCATE. TRUNCATE clears wrapping and does not clip glyphs. |
