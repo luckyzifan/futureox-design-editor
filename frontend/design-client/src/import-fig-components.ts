@@ -606,7 +606,10 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
         else if(key==='proportionsConstrained') warnings?.add('FIG 实例覆盖 proportionsConstrained 暂不能执行，其余覆盖已保留')
         else if(key==='textData') fields.text=(value as any)?.characters??''
         else if(key==='fillPaints') {
-          if (!resolved) {
+          // An empty source address is an instance-root override. It has
+          // no child path to resolve, but still requires a real master.
+          const explicitRoot = sourcePath.length === 0 && path === '$root' && !!target?.component
+          if (!resolved && !explicitRoot) {
             warnings?.add('FIG 实例覆盖目标已不存在，已跳过其填充覆盖')
             continue
           }
