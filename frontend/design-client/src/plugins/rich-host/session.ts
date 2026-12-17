@@ -456,7 +456,15 @@ function toFigmaEffects(effects: Effect[]) {
 export type PluginSession = ReturnType<typeof createPluginSession>
 
 export function createPluginSession(editor: Editor, options: PluginSessionOptions) {
-  const api = createEditorDesignAutomation(editor, undefined, [pluginDataExtension])
+  // Host-owned undo grouping: one plugin turn merges its committed mutations
+  // into one editor undo entry until commitUndo/closePlugin/end of turn.
+  let undoGroupOpen = false
+  const amendLastForMutation = () => undoGroupOpen
+  const noteMutationCommitted = () => { undoGroupOpen = true }
+  const api = createEditorDesignAutomation(editor, undefined, [pluginDataExtension], {
+    amendLast: amendLastForMutation,
+    onMutationCommitted: noteMutationCommitted,
+  })
   const pluginName = options.name
   const pluginId = options.pluginId
   const storageScope = options.storageScope ?? pluginId
@@ -643,7 +651,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   function ensureRoom() {
     requireDesignWrite()
-    if (pendingOpCount() >= PLUGIN_LIMITS.batchOps) flush()
+    if (pendingOpCount() >= PLUGIN_LIMITS.batchOps) flushQueued()
   }
   function hasMove(id: string) {
     return commands.some(command => command.type === 'move' && command.id === id)
@@ -1385,7 +1393,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     return ops
   }
-  function flush() {
+  function flushQueued() {
     if (flushing || (!commands.length && !pluginStoreDirty)) return
     flushing = true
     const list = commands.splice(0)
@@ -1409,6 +1417,16 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       markCommandsDirty()
       throw error
     } finally { flushing = false }
+  }
+  /** Flush the current turn and end its undo group (runtime turn boundary). */
+  function flush() {
+    try { flushQueued() } finally { undoGroupOpen = false }
+  }
+  /** Direct plugin document edits (annotations) share the same host undo group. */
+  function changeDocument(label: string, change: (draft: DesignDocument) => void) {
+    const result = editor.change(label, change, undefined, undefined, 'user', 'other', undefined, amendLastForMutation())
+    if (result.status === 'committed') noteMutationCommitted()
+    return result
   }
   function publishUi(next: PluginUiState) {
     ui = next
@@ -1960,6 +1978,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     /** Drop the queued turn after a failed run. Already flushed history stays. */
     abandonTurn() {
       commands.splice(0)
+      undoGroupOpen = false
       pluginStoreDirty = false
       workingPreview.clear()
       markCommandsDirty()
@@ -2340,7 +2359,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return null
       }
       if (op === 'viewportReveal') {
-        flush()
+        flushQueued()
         const targetIds = ids(body.ids, 'scrollAndZoomIntoView')
         const boxes = targetIds
           .map(nodeId => {
@@ -2395,7 +2414,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return sharedPluginDataKeys(stored, scope, id, body.namespace)
       }
       if (op === 'annotationsRead') {
-        flush()
+        flushQueued()
         const id = shortText(body.id, 'id', 80)
         assertDataTarget('node', id)
         return (editor.authoredDocument.reviews ?? [])
@@ -2412,7 +2431,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'annotationsWrite') {
         requireDesignWrite()
-        flush()
+        flushQueued()
         const id = shortText(body.id, 'id', 80)
         assertDataTarget('node', id)
         if (!Array.isArray(body.annotations) || body.annotations.length > 100)
@@ -2449,7 +2468,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             ...(properties.length ? { properties } : {}),
           }
         })
-        const result = editor.change('插件更新标注', draft => {
+        const result = changeDocument('插件更新标注', draft => {
           if (created.length && draft.schemaVersion < 10) draft.schemaVersion = 10
           const kept = (draft.reviews ?? []).filter(r => !(r.kind === 'annotation' && r.nodeId === id))
           draft.reviews = [...kept, ...created]
@@ -2458,18 +2477,18 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return null
       }
       if (op === 'annotationCategoriesGet') {
-        flush()
+        flushQueued()
         return (editor.authoredDocument.designSystem?.annotationCategories ?? []).map(c => ({ ...c, isPreset: false }))
       }
       if (op === 'annotationCategoryGet') {
-        flush()
+        flushQueued()
         const id = shortText(body.id, 'id', 128)
         const found = (editor.authoredDocument.designSystem?.annotationCategories ?? []).find(c => c.id === id)
         return found ? { ...found, isPreset: false } : null
       }
       if (op === 'annotationCategoryAdd') {
         requireDesignWrite()
-        flush()
+        flushQueued()
         const input = body.category as { label?: unknown; color?: unknown } | undefined
         if (!input || typeof input !== 'object') throw new PluginApiError('invalid_value', 'annotation category must be an object')
         const label = typeof input.label === 'string' ? input.label.trim() : ''
@@ -2477,7 +2496,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!label || label.length > 200 || !color || color.length > 64)
           throw new PluginApiError('invalid_value', 'annotation category requires valid label and color')
         const created = { id: uid(), label, color }
-        const result = editor.change('添加标注分类', draft => {
+        const result = changeDocument('添加标注分类', draft => {
           if (draft.schemaVersion < 10) draft.schemaVersion = 10
           draft.designSystem ??= emptySystem()
           const list = draft.designSystem.annotationCategories ??= []
@@ -2524,7 +2543,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!isVectorNode(id) || target?.connector || target?.vectorBrush)
           throw new PluginApiError('unsupported_api', 'Vector network writes require a directly editable vector')
         const fitted = op === 'writeVectorPaths' ? fitVectorPaths(body.paths) : fitVectorNetwork(body.network)
-        if (hasMove(id)) flush()
+        if (hasMove(id)) flushQueued()
         ensureRoom()
         const command: Command = { type: 'vectorNetwork', id, ...fitted }
         const candidate = op === 'writeVectorPaths' ? cloneWorking(workingForValidation(id)) : null
@@ -2544,7 +2563,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             throw error
           }
           workingPreview.set(id, candidate)
-        } else flush()
+        } else flushQueued()
         return null
       }
       if (op === 'children') {
@@ -2890,7 +2909,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'renamePage') { ensureRoom(); commands.push({ type: 'renamePage', id: shortText(body.id, 'id', 80), name: shortText(body.name, 'name', 200) }); markCommandsDirty(); return null }
       if (op === 'clone' || op === 'group' || op === 'ungroup' || op === 'component' || op === 'componentFromNode' || op === 'combineVariants' || op === 'instance' || op === 'detach' || op === 'boolean') {
-        flush()
+        flushQueued()
         if (op === 'clone') {
           const duplicated = execute('batch.apply', { operations: [{ method: 'node.duplicate', params: { ids: [shortText(body.id, 'id', 80)] } }], label: `Plugin: ${pluginName}`.slice(0, 200) }, true) as { operations?: { result?: { ids?: string[] } }[] }
           flushes += 1
@@ -2981,7 +3000,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'svg') {
         const svg = shortText(body.svg, 'svg', 1_000_000)
         if (!/<svg[\s>]/i.test(svg)) throw new PluginApiError('invalid_value', 'createNodeFromSvg requires an <svg> element')
-        flush()
+        flushQueued()
         const imported = operationResult(execute('svg.import', { format: 'svg', content: svg, name: 'SVG' }, true))
         const roots = Array.isArray(imported.rootIds) ? imported.rootIds.filter((id): id is string => typeof id === 'string') : []
         if (!roots.length) throw new PluginApiError('plugin_failed', 'SVG import did not create a node')
@@ -3135,7 +3154,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'loadAllPages') { stagedView(); return null }
       if (op === 'exportBegin') {
-        flush()
+        flushQueued()
         const id = shortText(body.id, 'id', 80)
         const format = String(body.format || 'PNG').toUpperCase()
         if (format !== 'PNG' && format !== 'JPG' && format !== 'PDF') throw new PluginApiError('unsupported_api', 'Renderer exportAsync supports PNG, JPG and PDF')
@@ -3149,7 +3168,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return { pending: jobId }
       }
       if (op === 'export') {
-        flush()
+        flushQueued()
         const id = shortText(body.id, 'id', 80)
         const format = String(body.format || 'PNG').toUpperCase()
         if (format !== 'SVG') throw new PluginApiError('unsupported_api', 'This export operation requires SVG')
@@ -3186,7 +3205,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return { id }
       }
       if (op === 'collectionRename') {
-        flush()
+        flushQueued()
         execute('collection.update', { collectionId: shortText(body.id, 'id', 128), name: shortText(body.name, 'name', 200) }, true)
         return null
       }
@@ -3217,7 +3236,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return null
       }
       if (op === 'collectionDelete') {
-        flush()
+        flushQueued()
         execute('collection.delete', { collectionId: shortText(body.id, 'id', 128) }, true)
         return null
       }
@@ -3248,7 +3267,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return { id }
       }
       if (op === 'variableRename') {
-        flush()
+        flushQueued()
         execute('variable.update', { variableId: shortText(body.id, 'id', 128), name: shortText(body.name, 'name', 200) }, true)
         return null
       }
@@ -3290,7 +3309,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return null
       }
       if (op === 'variableDelete') {
-        flush()
+        flushQueued()
         execute('variable.delete', { variableId: shortText(body.id, 'id', 128) }, true)
         return null
       }

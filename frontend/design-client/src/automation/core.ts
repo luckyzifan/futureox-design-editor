@@ -543,6 +543,13 @@ function canonicalJson(value: unknown): string {
   return chunks.join('')
 }
 type MutationIdentity = Pick<CommittedEditReceipt, 'documentId' | 'session' | 'revision'>
+/** Host-owned undo grouping policy. Never accepted from AutomationRequest or exposed in a schema. */
+export interface AutomationUndoPolicy {
+  /** Whether the next committed mutation amends the previous undo entry. */
+  amendLast?: () => boolean
+  /** Called only after a mutation commits to editor history (not unchanged or rejected). */
+  onMutationCommitted?: () => void
+}
 type MutationExecution = { result: Record<string, unknown>; identity: MutationIdentity }
 type ReceiptReservation = { owner: string; bytes: number; mutationId: string; fingerprint: string }
 const receiptIdentity = ({ documentId, session, revision }: MutationIdentity): MutationIdentity => ({ documentId, revision, session })
@@ -559,7 +566,8 @@ export class DesignAutomationApi {
   private readonly pendingReceipts = new Map<string, ReceiptReservation>()
   private readonly receipts = new Map<string, { fingerprint: string; result: Record<string, unknown> }>()
   constructor(readonly editor: Editor, extensions: AutomationExtension[] = [],
-    private readonly validators: ((document: DesignDocument) => void)[] = [], permissions?: AutomationPermissionPolicy) {
+    private readonly validators: ((document: DesignDocument) => void)[] = [], permissions?: AutomationPermissionPolicy,
+    private readonly undoPolicy?: AutomationUndoPolicy) {
     this.permissions = permissions === undefined ? undefined : new LocalAutomationPermissions(permissions)
     for (const entry of [...coreExtensions, ...granularExtensions, ...layoutSuggestionExtensions, ...extensions]) {
       if (!/^[a-z][a-zA-Z0-9]*(?:\.[a-zA-Z][a-zA-Z0-9]*)+$/.test(entry.name)) throw new Error(`Invalid automation method name: ${entry.name}`)
@@ -786,16 +794,18 @@ export class DesignAutomationApi {
     let committed = false, committedResult: unknown
     if (!equalValue(before, candidate)) {
       let admissionError: unknown
+      const amendLast = this.undoPolicy?.amendLast?.() === true
       const changeResult = this.editor.change(label, draft => {
         if (draft.id !== candidate.id) fail('document_mismatch', 'Cannot replace the document identity')
         for (const key of Object.keys(draft)) if (!Object.hasOwn(candidate, key)) delete (draft as unknown as Record<string, unknown>)[key]
         Object.assign(draft, candidate)
       }, undefined, undefined, 'automation', 'other', resolved => {
         try { admit(resolved) } catch (error) { admissionError = error; throw error }
-      })
+      }, amendLast)
       if (admissionError) throw admissionError
       if (changeResult?.status === 'rejected') fail('commit_failed', changeResult.message || this.editor.state.message)
       if (changeResult?.status === 'committed') {
+        this.undoPolicy?.onMutationCommitted?.()
         const receipt = this.editor.committedEditReceipt(changeResult)
         if (!receipt) fail('commit_receipt_unavailable', 'The edit committed but its trusted result receipt is unavailable; read state before another operation',
           { committed: true, retry: 'do-not-retry', ...receiptIdentity({ ...owner, revision: changeResult.revision }) })
@@ -969,6 +979,6 @@ export class DesignAutomationApi {
     } finally { releaseReservation() }
   }
 }
-export function createDesignAutomation(editor: Editor, extensions: AutomationExtension[] = [], validators: ((document: DesignDocument) => void)[] = [], permissions?: AutomationPermissionPolicy): DesignAutomationApi {
-  return new DesignAutomationApi(editor, extensions, validators, permissions)
+export function createDesignAutomation(editor: Editor, extensions: AutomationExtension[] = [], validators: ((document: DesignDocument) => void)[] = [], permissions?: AutomationPermissionPolicy, undoPolicy?: AutomationUndoPolicy): DesignAutomationApi {
+  return new DesignAutomationApi(editor, extensions, validators, permissions, undoPolicy)
 }
