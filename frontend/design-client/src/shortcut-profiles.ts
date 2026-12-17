@@ -547,12 +547,99 @@ function splitShortcutCombo(combo: string): { modifiers: string[]; key: string }
   const key = parts.pop() ?? ''
   return { modifiers: parts.filter(Boolean), key }
 }
-function matches(event: ShortcutKey, { combo, physicalCode, command }: ShortcutBinding, platform: ShortcutPlatform, desktop = false) {
-  const { modifiers, key } = splitShortcutCombo(combo)
-  const mod = modifiers.includes('Mod')
-  const meta = modifiers.includes('Meta') || (mod && platform === 'mac')
-  const ctrl = modifiers.includes('Ctrl') || (mod && platform !== 'mac')
-  const shift = modifiers.includes('Shift'), alt = modifiers.includes('Alt')
+/** Every combo the binding tables can produce is parsed once instead of once
+ * per keystroke per binding. The tables are static, so the cache stays bounded. */
+const parsedComboCache = new Map<string, { modifiers: string[]; key: string }>()
+function parseShortcutCombo(combo: string): { modifiers: string[]; key: string } {
+  let parsed = parsedComboCache.get(combo)
+  if (!parsed) {
+    if (parsedComboCache.size >= 512) parsedComboCache.clear()
+    parsed = splitShortcutCombo(combo)
+    parsedComboCache.set(combo, parsed)
+  }
+  return parsed
+}
+/** A binding plus the modifier state it requires. `matchesResolved` rejects on
+ * a Mod/Ctrl/Alt mismatch before any other test, so this triple partitions the
+ * catalog exactly: scanning one bucket cannot change which binding wins. */
+type ResolvedBinding = { binding: ShortcutBinding; key: string; meta: boolean; ctrl: boolean; alt: boolean; shift: boolean }
+type CommandIndex = {
+  /** First binding per command, in binding order. */
+  byCommand: Map<string, ShortcutBinding>
+  /** Every binding per command, in binding order. */
+  allByCommand: Map<string, ShortcutBinding[]>
+}
+const modifierSlot = (meta: boolean, ctrl: boolean, alt: boolean) => (meta ? 1 : 0) | (ctrl ? 2 : 0) | (alt ? 4 : 0)
+/** `shortcutBindings` returns a frozen cached array, so these identity keys stay
+ * valid for the whole session and every lookup below is built at most once. */
+const commandIndexCache = new WeakMap<readonly ShortcutBinding[], CommandIndex>()
+const modifierIndexCache = new WeakMap<readonly ShortcutBinding[], Map<ShortcutPlatform, Map<number, ResolvedBinding[]>>>()
+function commandIndexFor(bindings: readonly ShortcutBinding[]): CommandIndex {
+  let index = commandIndexCache.get(bindings)
+  if (!index) {
+    const byCommand = new Map<string, ShortcutBinding>(), allByCommand = new Map<string, ShortcutBinding[]>()
+    for (const binding of bindings) {
+      if (!byCommand.has(binding.command)) byCommand.set(binding.command, binding)
+      const all = allByCommand.get(binding.command)
+      if (all) all.push(binding); else allByCommand.set(binding.command, [binding])
+    }
+    index = { byCommand, allByCommand }
+    commandIndexCache.set(bindings, index)
+  }
+  return index
+}
+function modifierIndexFor(bindings: readonly ShortcutBinding[], platform: ShortcutPlatform): Map<number, ResolvedBinding[]> {
+  let perPlatform = modifierIndexCache.get(bindings)
+  if (!perPlatform) { perPlatform = new Map(); modifierIndexCache.set(bindings, perPlatform) }
+  let index = perPlatform.get(platform)
+  if (!index) {
+    index = new Map()
+    for (const binding of bindings) {
+      const { modifiers, key } = parseShortcutCombo(binding.combo)
+      const mod = modifiers.includes('Mod')
+      const meta = modifiers.includes('Meta') || (mod && platform === 'mac')
+      const ctrl = modifiers.includes('Ctrl') || (mod && platform !== 'mac')
+      const alt = modifiers.includes('Alt')
+      const slot = modifierSlot(meta, ctrl, alt)
+      const resolved: ResolvedBinding = { binding, key, meta, ctrl, alt, shift: modifiers.includes('Shift') }
+      const bucket = index.get(slot)
+      if (bucket) bucket.push(resolved); else index.set(slot, [resolved])
+    }
+    perPlatform.set(platform, index)
+  }
+  return index
+}
+/** First binding for a command in a binding array. Callers that would otherwise
+ * rescan the catalog per keystroke or per render use this. */
+export function shortcutBindingForCommand(bindings: readonly ShortcutBinding[], command: string): ShortcutBinding | undefined {
+  return commandIndexFor(bindings).byCommand.get(command)
+}
+const MAC_OPTION_OUTPUTS: Readonly<Record<string, readonly [string, string, boolean]>> = Object.freeze({
+  '©': ['G', 'KeyG', false], 'Å': ['A', 'KeyA', true],
+  'å': ['A', 'KeyA', false], '∫': ['B', 'KeyB', false], 'ı': ['B', 'KeyB', true],
+  'ç': ['C', 'KeyC', false], 'Ç': ['C', 'KeyC', true],
+  '∂': ['D', 'KeyD', false], 'Î': ['D', 'KeyD', true],
+  '´': ['E', 'KeyE', true], 'ƒ': ['F', 'KeyF', false], 'Ï': ['F', 'KeyF', true],
+  '˙': ['H', 'KeyH', false], 'Ó': ['H', 'KeyH', true],
+  'ˆ': ['I', 'KeyI', true], '∆': ['J', 'KeyJ', false], '˚': ['K', 'KeyK', false],
+  '¬': ['L', 'KeyL', false], 'Ò': ['L', 'KeyL', true],
+  'µ': ['M', 'KeyM', false],
+  'ø': ['O', 'KeyO', false], 'Ø': ['O', 'KeyO', true],
+  'π': ['P', 'KeyP', false], '®': ['R', 'KeyR', false],
+  'ß': ['S', 'KeyS', false], 'Í': ['S', 'KeyS', true],
+  '†': ['T', 'KeyT', false], 'ˇ': ['T', 'KeyT', true],
+  '¨': ['U', 'KeyU', true],
+  '√': ['V', 'KeyV', false], '◊': ['V', 'KeyV', true],
+  '∑': ['W', 'KeyW', false], '„': ['W', 'KeyW', true],
+  '≈': ['X', 'KeyX', false], '˛': ['X', 'KeyX', true],
+  '¥': ['Y', 'KeyY', false], 'Á': ['Y', 'KeyY', true],
+  '¡': ['1', 'Digit1', false], '⁄': ['1', 'Digit1', true],
+  '™': ['2', 'Digit2', false], '€': ['2', 'Digit2', true],
+  '“': ['[', 'BracketLeft', false], '‘': [']', 'BracketRight', false],
+  '÷': ['/', 'Slash', false],
+})
+function matchesResolved(event: ShortcutKey, { binding, key, meta, ctrl, alt, shift }: ResolvedBinding, platform: ShortcutPlatform, desktop = false) {
+  const { physicalCode, command } = binding
   // '{', '}' and '|' require Shift on US layouts even though the chord label
   // omits it; match the physical key instead of the shifted state.
   const shiftedGlyph = key === '{' ? 'BracketLeft' : key === '}' ? 'BracketRight' : key === '|' ? 'Backslash' : undefined
@@ -573,31 +660,7 @@ function matches(event: ShortcutKey, { combo, physicalCode, command }: ShortcutB
   // Explicit US/Generic Option outputs only. Preserve logical ASCII keys on
   // other layouts; never guess a base key for unknown symbols or dead keys.
   if (platform === 'mac' && alt && !/^[\x00-\x7f]+$/.test(event.key)) {
-    const optionOutputs: Record<string, readonly [string, string, boolean]> = {
-      '©': ['G', 'KeyG', false], 'Å': ['A', 'KeyA', true],
-      'å': ['A', 'KeyA', false], '∫': ['B', 'KeyB', false], 'ı': ['B', 'KeyB', true],
-      'ç': ['C', 'KeyC', false], 'Ç': ['C', 'KeyC', true],
-      '∂': ['D', 'KeyD', false], 'Î': ['D', 'KeyD', true],
-      '´': ['E', 'KeyE', true], 'ƒ': ['F', 'KeyF', false], 'Ï': ['F', 'KeyF', true],
-      '˙': ['H', 'KeyH', false], 'Ó': ['H', 'KeyH', true],
-      'ˆ': ['I', 'KeyI', true], '∆': ['J', 'KeyJ', false], '˚': ['K', 'KeyK', false],
-      '¬': ['L', 'KeyL', false], 'Ò': ['L', 'KeyL', true],
-      'µ': ['M', 'KeyM', false],
-      'ø': ['O', 'KeyO', false], 'Ø': ['O', 'KeyO', true],
-      'π': ['P', 'KeyP', false], '®': ['R', 'KeyR', false],
-      'ß': ['S', 'KeyS', false], 'Í': ['S', 'KeyS', true],
-      '†': ['T', 'KeyT', false], 'ˇ': ['T', 'KeyT', true],
-      '¨': ['U', 'KeyU', true],
-      '√': ['V', 'KeyV', false], '◊': ['V', 'KeyV', true],
-      '∑': ['W', 'KeyW', false], '„': ['W', 'KeyW', true],
-      '≈': ['X', 'KeyX', false], '˛': ['X', 'KeyX', true],
-      '¥': ['Y', 'KeyY', false], 'Á': ['Y', 'KeyY', true],
-      '¡': ['1', 'Digit1', false], '⁄': ['1', 'Digit1', true],
-      '™': ['2', 'Digit2', false], '€': ['2', 'Digit2', true],
-      '“': ['[', 'BracketLeft', false], '‘': [']', 'BracketRight', false],
-      '÷': ['/', 'Slash', false],
-    }
-    const known = optionOutputs[event.key]
+    const known = MAC_OPTION_OUTPUTS[event.key]
     return !!known && key.toUpperCase() === known[0] && (!event.code || event.code === known[1]) && event.shiftKey === known[2]
   }
   return false
@@ -615,27 +678,40 @@ export function recordSketchCommandBar(event: ShortcutKey): string | undefined {
   const bindings = shortcutBindings({ profile:'sketch-like', platform:'mac', desktop:true, uiMode:'sketch' })
   const physical = { metaKey:true, ctrlKey:event.ctrlKey, altKey:event.altKey, shiftKey:event.shiftKey,
     key, code:event.code, repeat:false, isComposing:false, defaultPrevented:false }
-  if (!bindings.some(b => b.command !== 'open-command-search' && matches(physical, b, 'mac'))) return combo
+  const index = modifierIndexFor(bindings, 'mac')
+  // The recorded chord is Mod+…, so only a Mod bucket can collide.
+  for (const resolved of index.get(modifierSlot(true, event.ctrlKey, event.altKey)) ?? []) {
+    if (resolved.binding.command !== 'open-command-search' && matchesResolved(physical, resolved, 'mac')) return
+  }
+  return combo
 }
 
 export function resolveShortcut(event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === 'Process' || event.getModifierState?.('AltGraph')) return null
-  return shortcutBindings(context).find(binding => (event.key !== 'Dead' || binding.physicalCode) && matches(event, binding, context.platform, context.desktop)) || null
+  // `matchesResolved` rejects on a Mod/Ctrl/Alt mismatch before any other test,
+  // so the bucket for the event's own modifier state holds every candidate in
+  // binding order and the first match is the one a full scan would find.
+  const bucket = modifierIndexFor(shortcutBindings(context), context.platform)
+    .get(modifierSlot(!!event.metaKey, !!event.ctrlKey, !!event.altKey))
+  if (!bucket) return null
+  const dead = event.key === 'Dead'
+  for (const resolved of bucket) {
+    if (dead && !resolved.binding.physicalCode) continue
+    if (matchesResolved(event, resolved, context.platform, context.desktop)) return resolved.binding
+  }
+  return null
 }
 function normalizedShortcutCommand(command: ShortcutAction): ShortcutAction {
   return command === 'lock-selection' || command === 'unlock-selection' ? 'toggle-lock' : command === 'hide-selection' || command === 'show-selection' ? 'toggle-visibility' : command
 }
 export function shortcutLabel(command: ShortcutAction, context: ShortcutContext): string | undefined {
-  const normalized = normalizedShortcutCommand(command)
-  const combo = shortcutBindings(context).find(binding => binding.command === normalized)?.combo
+  const combo = commandIndexFor(shortcutBindings(context)).byCommand.get(normalizedShortcutCommand(command))?.combo
   return combo ? formatShortcutCombo(combo, context.platform) : undefined
 }
 /** Every distinct label for a command, in binding order. */
 export function shortcutLabels(command: ShortcutAction, context: ShortcutContext): string {
-  const normalized = normalizedShortcutCommand(command)
   const labels: string[] = []
-  for (const binding of shortcutBindings(context)) {
-    if (binding.command !== normalized) continue
+  for (const binding of commandIndexFor(shortcutBindings(context)).allByCommand.get(normalizedShortcutCommand(command)) ?? []) {
     const label = formatShortcutCombo(binding.combo, context.platform)
     if (!labels.includes(label)) labels.push(label)
   }
@@ -644,9 +720,11 @@ export function shortcutLabels(command: ShortcutAction, context: ShortcutContext
 /** File/host commands share the same modifier presentation as editor commands. */
 const macModifierOrder = ['Ctrl', 'Alt', 'Shift', 'Mod']
 const macArrows: Record<string, string> = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Enter: '⏎' }
+const MAC_MODIFIER_NAMES: Readonly<Record<string, string>> = Object.freeze({ Mod: '⌘', Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Backspace: '⌫' })
+const OTHER_MODIFIER_NAMES: Readonly<Record<string, string>> = Object.freeze({ Mod: 'Ctrl', Backspace: 'Backspace' })
 export function formatShortcutCombo(combo: string, platform: ShortcutPlatform): string {
-  const names: Record<string, string> = platform === 'mac' ? { Mod: '⌘', Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Backspace: '⌫' } : { Mod: 'Ctrl', Backspace: 'Backspace' }
-  const { modifiers, key } = splitShortcutCombo(combo)
+  const names = platform === 'mac' ? MAC_MODIFIER_NAMES : OTHER_MODIFIER_NAMES
+  const { modifiers, key } = parseShortcutCombo(combo)
   const ordered = platform === 'mac'
     ? [...modifiers].sort((a, b) => macModifierOrder.indexOf(a) - macModifierOrder.indexOf(b))
     : modifiers
@@ -658,19 +736,24 @@ export function formatShortcutCombo(combo: string, platform: ShortcutPlatform): 
   return [...ordered, shown].map(part => names[part] || part).join(platform === 'mac' ? '' : '+')
 }
 export function formatAriaKeyShortcuts(combo: string, platform: ShortcutPlatform): string {
-  const { modifiers, key } = splitShortcutCombo(combo)
+  const { modifiers, key } = parseShortcutCombo(combo)
   const mapped = modifiers.map(part => part === 'Mod' ? (platform === 'mac' ? 'Meta' : 'Control') : part === 'Ctrl' ? 'Control' : part)
   return [...mapped, key].join('+')
 }
+/** First command id per tool, matching the previous `find` order. */
+const toolCommandIds = new Map<string, string>()
+for (const entry of TOOL_COMMANDS) if (entry.tool && !toolCommandIds.has(entry.tool)) toolCommandIds.set(entry.tool, entry.id)
 export function toolShortcutLabel(tool: string, context: ShortcutContext): string {
-  const command = TOOL_COMMANDS.find(entry => entry.tool === tool)?.id
-  if (tool === 'frame') return shortcutBindings(context).filter(binding => binding.command === command)
-    .map(binding => formatShortcutCombo(binding.combo, context.platform)).join(' / ')
+  const command = toolCommandIds.get(tool)
+  if (tool === 'frame') {
+    return (command ? commandIndexFor(shortcutBindings(context)).allByCommand.get(command) ?? [] : [])
+      .map(binding => formatShortcutCombo(binding.combo, context.platform)).join(' / ')
+  }
   return command ? shortcutLabel(command as EditorCommand, context) || '' : ''
 }
 /** Machine-readable `aria-keyshortcuts` value for a mapped tool; empty when unbound. */
 export function toolAriaShortcut(tool: string, context: ShortcutContext): string {
-  const command = TOOL_COMMANDS.find(entry => entry.tool === tool)?.id
-  const combo = command ? shortcutBindings(context).find(binding => binding.command === command)?.combo : undefined
+  const command = toolCommandIds.get(tool)
+  const combo = command ? commandIndexFor(shortcutBindings(context)).byCommand.get(command)?.combo : undefined
   return combo ? formatAriaKeyShortcuts(combo, context.platform) : ''
 }

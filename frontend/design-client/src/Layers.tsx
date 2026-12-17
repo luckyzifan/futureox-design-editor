@@ -838,13 +838,21 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     reveal.current = editor.state.selection.at(-1) || null
   }, [filterRelated])
 
+  // Row ids are unique, so one index replaces the per-render linear scans that
+  // look a row up by id. First-wins keeps `findIndex` semantics exactly. It is
+  // rebuilt only when the row list changes, which already costs a full pass.
+  const rowIndex = useMemo(() => {
+    const index = new Map<string, number>()
+    for (let i = 0; i < rows.length; i++) if (!index.has(rows[i].id)) index.set(rows[i].id, i)
+    return index
+  }, [rows])
   useEffect(() => {
     if (findOpen) return
     const host = list.current
     if (!host) return
     const id = reveal.current
     if (id) {
-      const index = rows.findIndex(row => row.id === id)
+      const index = rowIndex.get(id) ?? -1
       if (index >= 0) {
         const top = index * rowHeight, bottom = top + rowHeight
         if (top < host.scrollTop) host.scrollTop = top
@@ -855,12 +863,13 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     // The list remounts after Find closes. Adopt the fresh element's scroll so
     // the virtual window and the selected row line up again.
     setScroll(host.scrollTop)
-  }, [rows, s.selection, height, rowHeight, revealSerial, findOpen])
+  }, [rows, rowIndex, s.selection, height, rowHeight, revealSerial, findOpen])
   const start = Math.max(0, Math.floor(scroll / rowHeight) - 6),
     end = Math.min(rows.length, start + Math.ceil(height / rowHeight) + 12)
   // If virtual scrolling or filtering removes the renaming row from the rendered
   // slice, clear renamingLayer so drag-and-drop across the tree never locks up.
-  const renamingRendered = !!renaming && rows.slice(start, end).some(row => row.id === renaming)
+  const renamingAt = renaming ? rowIndex.get(renaming) : undefined
+  const renamingRendered = renamingAt !== undefined && renamingAt >= start && renamingAt < end
   const hadRenamingRendered = useRef<string | null>(null)
   useEffect(() => {
     if (!renaming) {
@@ -884,7 +893,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const lastVisibleIndex = rows.length > 0
     ? Math.min(Math.max(firstVisibleIndex, Math.ceil((scroll + Math.max(rowHeight, height)) / rowHeight) - 1), Math.max(start, end - 1))
     : -1
-  const focusedIndex = focused ? rows.findIndex(row => row.id === focused) : -1
+  const focusedIndex = focused ? rowIndex.get(focused) ?? -1 : -1
   const focusedVisible = focusedIndex >= firstVisibleIndex && focusedIndex <= lastVisibleIndex
   const tabbableRowId = focusedVisible ? focused : (firstVisibleIndex >= 0 ? rows[firstVisibleIndex]?.id ?? null : null)
   function choose(id: string, range = false, toggle = false, focus = false) {

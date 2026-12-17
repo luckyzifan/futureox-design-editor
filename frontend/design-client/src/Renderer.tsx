@@ -205,12 +205,14 @@ function colorControlValues(controls: NonNullable<Effect['colorControls']>) {
   const m = color_controls_matrix(JSON.stringify(controls))
   return [m[0],m[1],m[2],0,m[3],m[4],m[5],m[6],0,m[7],m[8],m[9],m[10],0,m[11],0,0,0,1,0].join(' ')
 }
+/** Effects rendered by the backdrop path rather than the `<Filter>` chain. */
+const BACKDROP_EFFECT_KINDS: ReadonlySet<string> = new Set(['background-blur', 'glass'])
 function Filter({ id, effects, width, height, matrix }: { id: string; effects: Effect[]; width: number; height: number; matrix: Matrix }) {
   let input = 'SourceGraphic'
   let shadowBasis = 'SourceGraphic'
   const children: React.ReactNode[] = []
   for (const [i, e] of effects
-    .filter((e) => e.visible && !['background-blur', 'glass'].includes(e.kind))
+    .filter((e) => e.visible && !BACKDROP_EFFECT_KINDS.has(e.kind))
     .entries()) {
     const out = `fx${i}`,
       alpha = `a${i}`
@@ -677,7 +679,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                   <use href={`#visual-${mask.id}`} />
                 </mask>
               )}
-              {n.effects.some(e => e.visible && !['background-blur', 'glass'].includes(e.kind)) && <Filter id={`effects-${id}`} effects={n.effects} width={n.width} height={n.height} matrix={matrix} />}
+              {n.effects.some(e => e.visible && !BACKDROP_EFFECT_KINDS.has(e.kind)) && <Filter id={`effects-${id}`} effects={n.effects} width={n.width} height={n.height} matrix={matrix} />}
               {background && (
                 <>
                   <filter
@@ -743,7 +745,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                 <g
                   filter={
                     n.effects.some(
-                      (e) => e.visible && !['background-blur', 'glass'].includes(e.kind),
+                      (e) => e.visible && !BACKDROP_EFFECT_KINDS.has(e.kind),
                     )
                       ? `url(#effects-${id})`
                       : undefined

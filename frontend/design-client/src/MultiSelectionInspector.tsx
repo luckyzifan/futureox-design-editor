@@ -111,6 +111,10 @@ function SharedTextFontControl({ editor, nodes }: { editor: Editor; nodes: Desig
   </>
 }
 
+/** Kinds that expose the shared corner-radius field. Hoisted so the selection
+ * scan below does not rebuild the list once per selected layer per render. */
+const ROUNDED_RADIUS_KINDS: ReadonlySet<string> = new Set(['rectangle', 'frame', 'section'])
+
 export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
   const { locale, tr } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
@@ -288,7 +292,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     setMultiTextDraft(sharedTextValue ?? '')
   }, [sharedTextValue, textIds.join(',')])
   const textSizing = textNodes.length === nodes.length && <TextSizingControls editor={editor} nodes={textNodes} sketch={sketch} />
-  const roundedLayers = nodes.every(node => ['rectangle', 'frame', 'section'].includes(node.kind))
+  const roundedLayers = nodes.every(node => ROUNDED_RADIUS_KINDS.has(node.kind))
   const cornerRadius = roundedLayers ? commonValue(nodes.map(node => commonValue(node.radii.map(radius => radius * readUnits(node.id).style)))) : undefined
   const fillRuleState = selectionFillRuleState(editor.state.doc, ids, parents)
   const componentOptionsControl = showComponentOptions && <>
