@@ -1,11 +1,11 @@
 import { replaceTextRange, styleTextRange } from '../../text'
 import type { DesignNode, TextCase, TextRun } from '../../model'
 import { PluginApiError } from './errors'
+import { hexToFigmaColor } from './colors'
 
 export type TextSegmentHelpers = {
   familyOf?: (fontId: string) => string
   styleNameOf?: (weight: number) => string
-  hexToFigmaSolid?: (hex: string, opacity?: number) => unknown
   nodeFills?: () => unknown[]
 }
 
@@ -29,21 +29,14 @@ function defaultStyleName(weight: number): string {
   return best[1]
 }
 
-function defaultSolidFromHex(hex: string, opacity = 1) {
-  const clean = hex.trim().replace(/^#/, '')
-  const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean.slice(0, 6)
-  const num = Number.parseInt(full || '000000', 16)
-  const alpha = clean.length === 8 ? Number.parseInt(clean.slice(6, 8), 16) / 255 : 1
+function solidTextPaint(value: string, opacity = 1) {
+  const { r, g, b, a = 1 } = hexToFigmaColor(value)
   return {
     type: 'SOLID',
     visible: true,
-    opacity: Math.min(1, opacity * alpha),
+    opacity: Math.min(1, opacity * a),
     blendMode: 'NORMAL',
-    color: {
-      r: ((num >> 16) & 255) / 255,
-      g: ((num >> 8) & 255) / 255,
-      b: (num & 255) / 255,
-    },
+    color: { r, g, b },
   }
 }
 
@@ -51,13 +44,12 @@ function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
   const style = node.textStyle
   const familyOf = helpers?.familyOf ?? (id => (id === 'default' ? 'Noto Sans SC' : id))
   const styleNameOf = helpers?.styleNameOf ?? defaultStyleName
-  const solidOf = helpers?.hexToFigmaSolid ?? defaultSolidFromHex
   const baseFills = () =>
     helpers?.nodeFills
       ? helpers.nodeFills()
       : node.fills.length
-        ? node.fills.map(f => solidOf(f.color, f.opacity))
-        : [solidOf('#000000', 1)]
+        ? node.fills.map(f => solidTextPaint(f.color, f.opacity))
+        : [solidTextPaint('#000000', 1)]
 
   return {
     fontSize: (run?: TextRun) => run?.fontSize ?? node.fontSize,
@@ -71,7 +63,7 @@ function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
         style: run?.italic ? `${styleNameOf(weight)} Italic` : styleNameOf(weight),
       }
     },
-    fills: (run?: TextRun) => (run?.color ? [solidOf(run.color, 1)] : baseFills()),
+    fills: (run?: TextRun) => (run?.color ? [solidTextPaint(run.color, 1)] : baseFills()),
     hyperlink: (run?: TextRun) => (run?.link ? { type: 'URL', value: run.link } : null),
     textDecoration: (run?: TextRun) =>
       run?.strikethrough ? 'STRIKETHROUGH' : run?.underline ? 'UNDERLINE' : 'NONE',

@@ -1989,13 +1989,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const helpers: TextSegmentHelpers = {
           familyOf: fontId => (fontId === 'default' ? 'Noto Sans SC' : families()[fontId]?.family || 'Noto Sans SC'),
           styleNameOf: styleName,
-          hexToFigmaSolid: (hex, opacity = 1) => ({
-            type: 'SOLID',
-            visible: true,
-            opacity,
-            blendMode: 'NORMAL',
-            color: hexToFigmaColor(hex),
-          }),
           nodeFills: () => toFigmaFills(node.fills, images, imageUrls),
         }
         return styledTextSegments(node, body.fields, body.start, body.end, helpers)
@@ -2007,13 +2000,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const helpers: TextSegmentHelpers = {
           familyOf: fontId => (fontId === 'default' ? 'Noto Sans SC' : families()[fontId]?.family || 'Noto Sans SC'),
           styleNameOf: styleName,
-          hexToFigmaSolid: (hex, opacity = 1) => ({
-            type: 'SOLID',
-            visible: true,
-            opacity,
-            blendMode: 'NORMAL',
-            color: hexToFigmaColor(hex),
-          }),
           nodeFills: () => toFigmaFills(node.fills, images, imageUrls),
         }
         return readTextRangeProperty(node, body.field, body.start, body.end, helpers)
@@ -2068,7 +2054,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
               throw new PluginApiError('unsupported_api', 'Range text fills currently support SOLID paints')
             }
             const visibleSolid = mapped.find(p => p.visible !== false)
-            patch.color = visibleSolid ? visibleSolid.color : undefined
+            if (visibleSolid) {
+              // Runs already persist and render explicit sRGB alpha. Keep opaque
+              // colors in their existing hex form, including on an opaque overwrite.
+              const { color, opacity } = visibleSolid
+              const { r, g, b } = hexToFigmaColor(color)
+              patch.color = opacity === 1 ? color : `color(srgb ${r} ${g} ${b} / ${opacity})`
+            } else {
+              patch.color = undefined
+            }
           } else if (field === 'textDecoration') {
             if (value !== 'NONE' && value !== 'UNDERLINE' && value !== 'STRIKETHROUGH') {
               throw new PluginApiError('unsupported_api', `Range textDecoration ${String(value)} is not available`)
