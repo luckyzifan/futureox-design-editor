@@ -108,6 +108,8 @@ export class FigmaFacade {
     if (!['read', 'write'].includes(scope)) throw new TypeError('FigmaFacade scope must be read or write')
     this.execute = execute
     this.methodNames = new Set(methods.map(method => method.name))
+    this.sourceAssetsAcceptsPageId = methods.some(method => method.name === 'raster.sourceAssets'
+      && Object.hasOwn(method.inputSchema?.properties ?? {}, 'pageId'))
     this.scope = scope
     this.pluginBridge = pluginBridge
     this.target = target
@@ -649,7 +651,7 @@ export class FigmaFacade {
     })
   }
 
-  async designContextAssets(snapshot, context, identity, pages) {
+  async designContextAssets(snapshot, context, identity, pages, pageId) {
     const nodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : []
     const catalog = new Map()
     for (const asset of Array.isArray(snapshot?.assets) ? snapshot.assets : []) {
@@ -697,7 +699,9 @@ export class FigmaFacade {
       if (!nodeIds.includes(item.nodeId) && nodeIds.length < FIGMA_ASSET_LIMIT) nodeIds.push(item.nodeId)
     }
     if (!nodeIds.length) return { ok: true, urls, downloadUrls, assets }
-    const raw = await this.call('raster.sourceAssets', { nodeIds }, context, identity)
+    const raw = await this.call('raster.sourceAssets', {
+      nodeIds, ...(pageId && this.sourceAssetsAcceptsPageId ? { pageId } : {}),
+    }, context, identity)
     if (!raw.ok) return { ...raw, method: 'get_design_context' }
     if (raw.revision !== identity.revision)
       return failure('get_design_context', 'stale_revision', 'Document changed while reading image fills.', identity)
@@ -749,9 +753,25 @@ export class FigmaFacade {
     if (resolved.error) return failure('get_design_context', 'invalid_params', resolved.error, bound.identity)
     if (!resolved.ok) return resolved
     if (resolved.missing) return failure('get_design_context', 'not_found', `Node ${normalizeNodeId(args.nodeId)} is not in this document.`, bound.identity)
+    const selection = resolved.kind === 'page' ? { pageId: resolved.localId } : { nodeIds: [resolved.localId] }
+    if (resolved.kind === 'node') {
+      const { documentId, session, revision } = bound.identity
+      const index = this.nodeIndex
+      // Keep ownership on the same fenced document revision as selection.
+      // Its active page is UI state and may be different or change during a read.
+      let owner = index?.key === `${documentId}:${session}:${revision}`
+        ? index.nodes.find(node => node.id === resolved.localId) : undefined
+      if (!owner && this.methodNames.has('node.get')) {
+        const node = await this.call('node.get', { id: resolved.localId }, context, bound.identity)
+        if (!node.ok) return node
+        owner = node.result
+      }
+      // Legacy adapters may lack an owning-page summary. Preserve their old
+      // path; the native context operation still validates page membership.
+      if (typeof owner?.pageId === 'string' && owner.pageId) selection.pageId = owner.pageId
+    }
     const contextResult = await this.call('context.get', {
-      ...(resolved.kind === 'page' ? { pageId: resolved.localId } : { nodeIds: [resolved.localId] }),
-      limit: DESIGN_CONTEXT_NODE_LIMIT,
+      ...selection, limit: DESIGN_CONTEXT_NODE_LIMIT,
     }, context, bound.identity)
     if (!contextResult.ok) return contextResult
     const identity = identityOf(contextResult)
@@ -773,7 +793,7 @@ export class FigmaFacade {
     let assetRecords = []
     let embeddedImageOmission
     if (!sparse) {
-      const images = await this.designContextAssets(contextResult.result, context, identity, resolved.pages)
+      const images = await this.designContextAssets(contextResult.result, context, identity, resolved.pages, selection.pageId)
       if (!images.ok) return images
       assetUrls = images.urls
       downloadUrls = images.downloadUrls
@@ -820,18 +840,18 @@ export class FigmaFacade {
         : `${notice}\nGenerated model text exceeds the response text budget. Narrow nodeId for code.`
     }
     if (args.excludeScreenshot !== true && this.methodNames.has('preview.capture')) {
-      const shot = await this.capturePng(resolved, context, identity, { inline: true })
+      const shot = await this.capturePng(resolved, context, identity, { inline: true, pageId: selection.pageId })
       if (shot.ok) result.screenshot = shot.shot
       else result.screenshotError = shot.error
     }
     return done('get_design_context', identity, result)
   }
 
-  async capturePng(target, context, identity, { maxDimension = 1024, contentsOnly, inline = false, tool = 'get_screenshot' } = {}) {
+  async capturePng(target, context, identity, { maxDimension = 1024, contentsOnly, inline = false, pageId, tool = 'get_screenshot' } = {}) {
     const params = {
       format: 'png', maxDimension,
       ...(contentsOnly === undefined ? {} : { contentsOnly }),
-      ...(target.kind === 'page' ? { pageId: target.localId } : { nodeIds: [target.localId] }),
+      ...(target.kind === 'page' ? { pageId: target.localId } : { nodeIds: [target.localId], ...(pageId ? { pageId } : {}) }),
     }
     const captured = await this.call('preview.capture', params, context, identity)
     if (!captured.ok) return captured

@@ -1295,7 +1295,12 @@ export function exportEmbeddedImages(document: DesignDocument, params: Record<st
   if (!Array.isArray(nodeIds) || !nodeIds.length || nodeIds.length > EMBEDDED_SOURCE_LIMITS.images ||
       nodeIds.some(id => typeof id !== 'string' || !id.trim() || id.length > 128))
     throw new AutomationError('invalid_params', 'Choose 1–20 local node IDs')
-  const selection = contextEntries(document, { pageId: context.pageId, nodeIds, maxDepth: EMBEDDED_SOURCE_LIMITS.depth })
+  // The host grants the operation for this document/session. An explicit
+  // page narrows its requested roots; contextEntries checks their membership.
+  const selection = contextEntries(document, {
+    ...contextOptions({ pageId: params.pageId, nodeIds }, context.pageId),
+    maxDepth: EMBEDDED_SOURCE_LIMITS.depth,
+  })
   const seen = new Set<string>()
   const assets: Array<{ nodeId: string; mimeType: string; base64: string }> = []
   let bytes = 0, rawImagesTruncated = Boolean(selection.omittedByDepth), unavailableImages = 0
@@ -1346,9 +1351,9 @@ export function importDesignSvg(document: DesignDocument, params: Record<string,
 }
 
 export const exportExtensions: AutomationExtension[] = [
-  { name: 'raster.sourceAssets', description: 'Read exact PNG, JPEG, GIF or WebP image bytes embedded in fills on the requested local subtrees. Up to 20 distinct sources, within the response byte budget. External or invalid image references are reported separately.', mutates: false,
+  { name: 'raster.sourceAssets', description: 'Read exact PNG, JPEG, GIF or WebP image bytes embedded in fills on the requested local subtrees. Up to 20 distinct sources, within the response byte budget. An explicit pageId narrows the roots to that page; otherwise uses the active page. External or invalid image references are reported separately.', mutates: false,
     inputSchema: { type: 'object', required: ['nodeIds'], additionalProperties: false,
-      properties: { nodeIds: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 128 } } } },
+      properties: { pageId: { type: 'string', minLength: 1, maxLength: 512 }, nodeIds: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 128 } } } },
     execute: exportEmbeddedImages },
   { name: 'svg.import', description: 'Append editable SVG text or bounded gzip SVGZ base64 through the shared SVG importer. Returns remapped node IDs and compatibility warnings; foreign format conversion is not native-lossless.', mutates: true,
     inputSchema: { type: 'object', properties: { format: { type: 'string', enum: ['svg', 'svgz'] }, content: { type: 'string' }, base64: { type: 'string' }, name: { type: 'string', maxLength: 200 }, pageId: { type: 'string' } }, additionalProperties: false }, execute: importDesignSvg },
