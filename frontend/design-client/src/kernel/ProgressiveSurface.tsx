@@ -861,11 +861,15 @@ export function ProgressiveSurfaceImpl(
     !sharpNavigation && !gestureHeadroom && !nativeVisibleTiles && !props.interaction?.active && !props.grid && !props.checkerboard && !props.pixelPreview && !hdrCompositing
   const settleAtMaximumZoom = navigationEnabled && residentDisplay && progressiveNativeRepair && filteredContent && !cameraDependent
   const commandCamera = props.commandCamera && !props.panGestureActive && !props.paused
+  const pacedFigmaZoom = cameraDependent && rasterProfile === 'figma' && !nativeNavigation &&
+    !hdrCompositing && !props.grid && !props.checkerboard && !props.pixelPreview && !props.animation &&
+    import.meta.env.VITE_DESIGN_RASTER_BACKPRESSURE !== '0' && import.meta.env.VITE_DESIGN_RASTER_QUEUE_PACING !== '0'
   const navigationGesture = useNavigationZoom(view, identity, navigationEnabled && !commandCamera,
     residentDisplay && filteredContent, props.panGestureActive === true, nativeNavigation,
     {
       adaptiveQuiet: import.meta.env.VITE_DESIGN_NAVIGATION_ADAPTIVE_QUIET!=='0' && residentDisplay &&
-        (!filteredContent || (progressiveNativeRepair && !cameraDependent ? 'filtered' : false)),
+        (!filteredContent || (progressiveNativeRepair && !cameraDependent ? 'filtered'
+          : pacedFigmaZoom ? 'camera-dependent' : false)),
       settleAtMaximumZoom,
     })
   // The navigation state already knows this camera is final. The two-frame
@@ -1858,16 +1862,17 @@ export function ProgressiveSurfaceImpl(
     const movingDetailAvailable = (navigationZoom.active && view.zoom >= 1 && residentDisplay && !nativeNavigation &&
       dpr > navigationPreviewDensity(dpr, width, height) &&
       !hdrCompositing && !props.interaction?.active && !!navigationZoom.sample) || subUnitCoveredZoomIn
+    const movingFigma = cameraDependent && rasterProfile === 'figma' && residentDisplay &&
+      navigationZoom.active && !nativeNavigation && !props.panGestureActive &&
+      !props.grid && !props.checkerboard && !props.pixelPreview &&
+      !props.interaction?.active && !props.animation && !hdrCompositing
+    const movingFigmaOut = movingFigma && navigationZoom.zoomingOut && zoomOutCoverage
+    const coveredFigmaReversal = (tiles: ReturnType<typeof validCoverage>, minimum = 0) =>
+      movingFigmaOut && syncedDoc.current === doc && coversOutwardPreview(tiles, requestedView, width, height,
+        navigationReadyDensity(requestedView.zoom, dpr, width, height), minimum)
     // An outward high-zoom gesture can already be covered by its wider
     // same-revision residents. Give exact tiles the raster turn instead of
     // starting a large filter graph for each intermediate viewport.
-    const coveredFigmaReversal = (tiles: ReturnType<typeof validCoverage>, minimum = 0) =>
-      cameraDependent && rasterProfile === 'figma' && residentDisplay &&
-      navigationZoom.active && navigationZoom.zoomingOut && zoomOutCoverage && !nativeNavigation &&
-      !props.panGestureActive && !props.grid && !props.checkerboard && !props.pixelPreview &&
-      !props.interaction?.active && !props.animation && !hdrCompositing && syncedDoc.current === doc &&
-      coversOutwardPreview(tiles, requestedView, width, height,
-        navigationReadyDensity(requestedView.zoom, dpr, width, height), minimum)
     const coveredHighZoomOut = movingDetailAvailable && zoomOutCoverage && filteredContent &&
       requestedView.zoom >= ZOOM_OUT_DETAIL_MIN_ZOOM && hasContinuityBacking()
     // After a real hand-pan displacement, an owned resident union can keep the
@@ -2773,6 +2778,16 @@ export function ProgressiveSurfaceImpl(
           const target = latestContext.current.requestedView || latestContext.current.view
           const heldAtRun = displayed?.view
           if (target.zoom < 1 && !(heldAtRun && target.zoom > heldAtRun.zoom && !previewCameraScaleWithinLimit(heldAtRun.zoom, target.zoom))) return
+          // A moving Figma camera assigns a new dither key at every step.
+          // A covered outward view already has continuity. Keep the ordinary
+          // viewport preview eligible, but don't occupy its GPU queue with a
+          // full native tile for an intermediate phase.
+          const resident = validCoverage()
+          const sameCamera = target.zoom === requestedView.zoom && target.x === requestedView.x && target.y === requestedView.y
+          const coveredMotion = movingFigma && sameCamera && syncedDoc.current === doc && filteredContent &&
+            navigationHasCoverage(resident, target, width, height)
+          if (target.zoom < ZOOM_OUT_DETAIL_MIN_ZOOM && movingFigmaOut && sameCamera &&
+              (coveredMotion || coveredFigmaReversal(resident))) return
           // Native density, unchanged four-sample/render policy and canonical
           // moving-camera phase. Final native-phase certification stays below.
           const native = canvasRasterPlan(target, dpr, width, height, { rasterProfile, exactPhase: false })
@@ -2791,13 +2806,6 @@ export function ProgressiveSurfaceImpl(
           }) : fullTiles
           const plan = candidates
             .map(tile => ({ ...tile, key: tileComputationKey(tile, native.camera, cameraDependent) }))
-          const resident = validCoverage()
-          // A short outward reversal revisits wider, already presented
-          // pixels. A speculative native tile for a moving dither phase has
-          // no consumer once the camera leaves it. Preserve inward, high
-          // zoom, exposed-edge and quiet native refinement.
-          if (target.zoom < ZOOM_OUT_DETAIL_MIN_ZOOM && target.zoom === requestedView.zoom &&
-              target.x === requestedView.x && target.y === requestedView.y && coveredFigmaReversal(resident)) return
           const missing = prioritizeTileFill(plan.filter(tile => {
             const existing = tileRef.current.get(tile.key)
             // Import-pending pixels already own this key. Do not duplicate
@@ -2807,7 +2815,9 @@ export function ProgressiveSurfaceImpl(
           const priorities = new Map<RasterTile, import('./tile-cache').TileFillPriority>()
           const ordered = prioritizeUncoveredTiles(missing, resident.filter(tile => tile.zoom >= native.scale), bounds, priorities)
           const held = displayed?.view
-          const focalPatch = held && (filteredContent || coalescedInwardRefinement) && !cameraDependent && !zoomOutCoverage && target.zoom > held.zoom
+          const focusFigma = coveredMotion && navigationZoom.zoomingIn
+          const focalPatch = held && (filteredContent || coalescedInwardRefinement) &&
+            (!cameraDependent || focusFigma) && !zoomOutCoverage && target.zoom > held.zoom
             ? (filteredContent
                 ? (() => {
                     const single = focusTileDuringZoom(ordered, target, held, { width, height })
@@ -2816,6 +2826,10 @@ export function ProgressiveSurfaceImpl(
                 : focusTilesDuringZoom(ordered, target, held, { width, height }, { maxTiles: 2, side: 256 }))
                 .filter(candidate => !tileRef.current.has(candidate.key))
             : []
+          // A precise focus crop inherits its parent camera, sample phase
+          // and gutter. Neither a cache hit nor a missing anchor should fall
+          // through to a speculative full-size tile on this covered turn.
+          if (focusFigma && !focalPatch.length) return
           // During a warm revisit the same anchor already has maximum-zoom
           // texture coverage. Keep the covering preview and let the resident
           // tiles follow the input without adding a focus render to the
@@ -2962,10 +2976,15 @@ export function ProgressiveSurfaceImpl(
             // live view. Don't start an entire page render ahead of the
             // camera's own preview. A newly exposed strip fails this proof.
             if (navigationZoom.active && zoomOutCoverage && !nativeNavigation && reusableFrame &&
-                !props.panGestureActive && syncedDoc.current === doc &&
-                (cameraDependent ? coveredFigmaReversal(validCoverage(), camera.zoom)
-                  : navigationHasCoverage(validCoverage().filter(tile => !tile.viewportPreview),
-                    requestedView, width, height, camera.zoom))) return
+                !props.panGestureActive && syncedDoc.current === doc) {
+              // The overview only supplies continuity. Preview and final
+              // detail still have their own, stricter density checks.
+              const tiles = validCoverage()
+              if (!cameraDependent || (movingFigmaOut && filteredContent)) {
+                if (navigationHasCoverage(tiles.filter(tile => !tile.viewportPreview),
+                    requestedView, width, height, camera.zoom)) return
+              } else if (coveredFigmaReversal(tiles, camera.zoom)) return
+            }
             missing = overviewWarmBatch(missing,view,width,height,tile=>tileIntersectsView(tile,view,{width,height}))
             if (!missing.length) return
           }

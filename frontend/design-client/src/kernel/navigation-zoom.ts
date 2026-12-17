@@ -24,7 +24,7 @@ const CADENCE_QUIET_MULTIPLIER = 3
 const FAST_ZOOM_QUIET_MS = 1000 / 30
 /** Filtered native repair adapts for inward/outward dense zoom and pan after zoom-out. */
 export type NavigationZoomOptions = {
-  adaptiveQuiet?: boolean | 'filtered'
+  adaptiveQuiet?: boolean | 'filtered' | 'camera-dependent'
   adaptiveSample?: boolean
   includeTranslation?: boolean
   sampleOnFrame?: boolean
@@ -138,8 +138,13 @@ export class NavigationZoom {
     // establishes a full cadence window in the current direction. Short
     // reversals keep the outward guard via interval reset; short resumes keep
     // the full guard for the entire logical gesture.
-    const filtered = this.options.adaptiveQuiet === 'filtered'
-    const outwardPan = filtered && this.direction === 'pan-after-out' && this.panning
+    // Camera-dependent filters have to reraster on each new pixel phase.
+    // At high magnification a brief pause can still be a reversal, and
+    // starting a full filter graph then would block the returning camera.
+    const smallZoom = this.options.adaptiveQuiet === 'camera-dependent' &&
+      this.target.zoom <= NAVIGATION_ZOOM_OCTAVE_RATIO
+    const filtered = this.options.adaptiveQuiet === 'filtered' || smallZoom
+    const outwardPan = this.options.adaptiveQuiet === 'filtered' && this.direction === 'pan-after-out' && this.panning
     const adaptive = this.options.adaptiveQuiet === true || outwardPan ||
       filtered && (this.direction === 'in' || this.direction === 'out')
     let quiet = NAVIGATION_ZOOM_QUIET_MS
@@ -171,7 +176,9 @@ export class NavigationZoom {
       this.sampledDirection === 'in' && this.direction === 'out' && this.target.zoom < this.sample.view.zoom ||
       this.sampledDirection === 'out' && this.direction === 'in' && this.target.zoom > this.sample.view.zoom
     if (reversed) return true
-    const adaptive = this.options.adaptiveSample ?? Boolean(this.options.adaptiveQuiet)
+    // An earlier endpoint does not retime camera-dependent moving previews.
+    const adaptive = this.options.adaptiveSample ??
+      (this.options.adaptiveQuiet === true || this.options.adaptiveQuiet === 'filtered')
     return adaptive && this.target.zoom !== this.sample.view.zoom &&
       !previewCameraScaleWithinLimit(this.sample.view.zoom, this.target.zoom)
   }

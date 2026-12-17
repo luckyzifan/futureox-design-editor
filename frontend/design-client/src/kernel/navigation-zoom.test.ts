@@ -689,3 +689,31 @@ test('a short hesitant reversal after a dense inward burst resets cadence and ke
   }
   expect(owner.frame(120 + NAVIGATION_ZOOM_QUIET_MS)).toMatchObject({ active: false, view: camera(7) })
 })
+
+test('camera-dependent dense zoom settles early at low zoom without moving the preview deadline', () => {
+  const dense = new NavigationZoom(camera(1), { adaptiveQuiet: 'camera-dependent' })
+  const original = new NavigationZoom(camera(1))
+  for (let i = 1; i <= 12; i++) {
+    const target = camera(1 + i / 16)
+    expect(dense.update(target, i * 8)).toEqual(original.update(target, i * 8))
+  }
+  expect(dense.frame(112).active).toBe(true)
+  expect(dense.frame(143).active).toBe(true)
+  expect(dense.frame(144)).toMatchObject({ active: false, view: camera(1.75) })
+  expect(original.frame(144).active).toBe(true)
+  dense.update(camera(1.72), 152)
+  expect(dense.frame(168).active).toBe(true)
+  expect(dense.frame(200).active).toBe(true)
+  expect(dense.frame(312).active).toBe(false)
+})
+
+test('camera-dependent high zoom keeps its original preview cadence and quiet guard', () => {
+  const paced = new NavigationZoom(camera(1), { adaptiveQuiet: 'camera-dependent' })
+  const control = new NavigationZoom(camera(1))
+  for (let i = 1; i <= 12; i++) {
+    const target = camera(1 + i / 2)
+    expect(paced.update(target, i * 8)).toEqual(control.update(target, i * 8))
+  }
+  for (const time of [112, 144, 192, 255, 256]) expect(paced.frame(time)).toEqual(control.frame(time))
+  expect(paced.active).toBe(false)
+})

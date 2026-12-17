@@ -2,6 +2,8 @@ import { expect, test, vi } from 'vitest'
 import { coversOutwardPreview, captureMostlyOffscreen, captureVisibleFraction, deferCoveredOutwardPreview, liveNavigationCapture, navigationCoverageTiles, navigationHasCoverage, navigationCoverageFlight, navigationReadyDensity, previewUnderlayHides, retainedPressureError, retainedPreviewStatus, viewportOverlapFraction } from './navigation-coverage'
 import { presentKernelStatus } from '../canvas-status-label'
 import { navigationPreviewDensity } from './navigation-zoom'
+import { focusTileDuringZoom } from './zoom-underlay'
+import { tileComputationKey } from './tile-computation-key'
 import { compositeDrawPlan, compositeRasterQuad } from './gpu/composite-draw-plan'
 import { physicalCoverage } from './gpu/physical-coverage'
 
@@ -265,4 +267,21 @@ test('reversal needs complete ordinary resident coverage within the preview scal
   expect(covers([left, { ...right, residentDevice: { client, key: 'other' } }])).toBe(false)
   expect(covers([left, right], 2.1)).toBe(false)
   expect(covers([left, right], NaN)).toBe(false)
+})
+
+test('a bounded moving crop keeps the Figma camera key separate from both parent and next phase', () => {
+  const view = { x: -64, y: -64, zoom: 2 }
+  const previous = { x: 0, y: 0, zoom: 1 }
+  const parent = { ...tile, x: -1, y: -1, gutter: 1, width: 514, height: 514, zoom: 4,
+    phaseX: 0.25, phaseY: 0.75 }
+  const crop = (shift: number) => {
+    const key = tileComputationKey(parent, { x: -128 + shift, y: -128, zoom: 4 }, true)
+    const focused = focusTileDuringZoom([{ ...parent, key }], view, previous, { width: 200, height: 200 })!
+    expect(focused).toMatchObject({ zoom: 4, width: 162, height: 162, phaseX: 0.25, phaseY: 0.75, gutter: 1 })
+    expect(focused.key).not.toBe(key)
+    expect(focused.key.startsWith(key + '/')).toBe(true)
+    expect(navigationHasCoverage([focused], view, 200, 200)).toBe(false)
+    return focused.key
+  }
+  expect(crop(0)).not.toBe(crop(0.25))
 })
