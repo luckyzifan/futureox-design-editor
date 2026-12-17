@@ -31,6 +31,7 @@ import {
   kernelSpatialDocument,
   kernelSpatialRasterDocument,
   requiresSpatialRaster,
+  targetRequiresSpatialRaster,
   kernelStrokeContours,
   kernelPdfVector,
 } from './kernel/picking'
@@ -190,7 +191,10 @@ function sliceVectorSnapshot(doc: DesignDocument, pageId: string, slice: Bounds,
   const roots = entries.filter((entry) => inside.has(entry.id) && !entry.ancestors.some((id) => inside.has(id)))
   const snapshot: DesignDocument = {
     ...doc,
-    pages: doc.pages.map((candidate) => candidate.id === pageId ? { ...candidate, children: roots.map((entry) => entry.id) } : candidate),
+    // Other pages are not part of this slice; keeping them would leave their
+    // children pointing at nodes pruned below, failing document validation.
+    pages: doc.pages.filter((candidate) => candidate.id === pageId)
+      .map((candidate) => ({ ...candidate, children: roots.map((entry) => entry.id) })),
     nodes: { ...doc.nodes },
   }
   closeVectorExportSnapshot(snapshot, repeatedVisual, pageId)
@@ -204,6 +208,22 @@ function projectExportAxes(doc: DesignDocument, pageId: string, transform: Matri
   return {...doc,nodes}
 }
 
+/** Nodes that actually take part in an export target. Spatial materials on
+ * other pages, outside slice bounds, or outside a group-only slice must not
+ * gate or alter this target's output (#3762 #3761). */
+function exportSpatialScope(doc: DesignDocument, pageId: string, target: ExportTarget): string[] {
+  if (target.kind === 'selection') return target.nodeIds
+  if (!doc.pages.some(page => page.id === pageId)) return []
+  const entries = scene(doc, pageId)
+  if (target.kind === 'page') return entries.map(entry => entry.id)
+  const bounds = target.transform
+    ? pointBounds(boxPoints(target.bounds).map(point => apply(target.transform!, point)))
+    : target.bounds
+  const groupId = target.exportGroupContentsOnly && target.groupNodeId ? target.groupNodeId : undefined
+  return entries
+    .filter(entry => (!groupId || entry.id === groupId || entry.ancestors.includes(groupId)) && intersectBounds(entry.bounds, bounds))
+    .map(entry => entry.id)
+}
 function exportAxes(doc: DesignDocument, pageId: string, target: ExportTarget) {
   if (target.kind === 'slice') return target
   if (target.kind !== 'selection' || target.nodeIds.length !== 1 || target.boundsMode === 'layer-box') return
@@ -737,7 +757,7 @@ function svgSourceFromAuthored(
   allowCompatibleRamps = false,
 ) {
   if (fontMode === 'embed' && (textMode !== 'editable' || !fontEmbeddingAllowed)) throw new Error('Explicit editable font redistribution permission is required')
-  if (requiresSpatialRaster(authored, target.kind === 'selection' ? target.nodeIds : []))
+  if (targetRequiresSpatialRaster(authored, exportSpatialScope(authored, pageId, target)))
     throw new Error('3D 混色和投影描边请用 PNG 或保留视觉效果的 SVG 导出')
   // Slices always keep their explicit viewport in a Sketch SVG.
   const trim = target.kind === 'selection' && target.nodeIds.length === 1 &&
@@ -1098,7 +1118,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       if (cacheKey) rasterTargetCache.set(cacheKey, resolved)
     }
     const { exportDoc, renderInput, resolvedTarget, materialView, spatialProfile, box } = resolved
-    const sliceNodeIds = !materialView && resolvedTarget.kind === 'slice' && resolvedTarget.exportGroupContentsOnly && resolvedTarget.groupNodeId
+    const sliceNodeIds = resolvedTarget.kind === 'slice' && resolvedTarget.exportGroupContentsOnly && resolvedTarget.groupNodeId
       ? resolvedTarget.groupNodeId.split('\0').filter(Boolean)
       : undefined
     const plans = scales.map((scale) => {
