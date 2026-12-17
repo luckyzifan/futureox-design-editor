@@ -35,7 +35,7 @@ pub struct Batch {
 
 impl Batch {
     pub fn new() -> Self {
-        let mut writer = Writer::with_capacity(1024, 128);
+        let mut writer = Writer::with_capacity(1024, 512);
         writer.scalar_cache = Some(Box::new([(0, 0.); 256]));
         Self {
             writer,
@@ -197,7 +197,10 @@ struct Writer {
     first_offsets: Vec<usize>,
     sequence_offset: Option<usize>,
     scalar_cache: Option<Box<[(u32, f64); 256]>>,
+    field_ids: [(usize, u32, u32); FIELD_ID_CACHE],
 }
+
+const FIELD_ID_CACHE: usize = 256;
 
 impl Writer {
     fn with_capacity(byte_cap: usize, slot_cap: usize) -> Self {
@@ -214,6 +217,7 @@ impl Writer {
             first_offsets: Vec::new(),
             sequence_offset: None,
             scalar_cache: None,
+            field_ids: [(0, 0, 0); FIELD_ID_CACHE],
         }
     }
 
@@ -222,6 +226,7 @@ impl Writer {
         self.generation = self.generation.wrapping_add(1);
         if self.generation == 0 {
             self.slots.fill(StringSlot::default());
+            self.field_ids = [(0, 0, 0); FIELD_ID_CACHE];
             self.generation = 1;
         }
         self.string_count = 0;
@@ -266,8 +271,11 @@ impl Writer {
     // strings and static field names share identical wire IDs in insertion
     // order without allocating owned `String` keys per record.
     fn text(&mut self, value: &str) -> Result<(), Error> {
+        self.text_hashed(value, hash_str(value.as_bytes()))
+    }
+
+    fn text_hashed(&mut self, value: &str, hash: u64) -> Result<(), Error> {
         let raw = value.as_bytes();
-        let hash = hash_str(raw);
         let generation = self.generation;
         let mut mask = self.slots.len() - 1;
         let mut idx = (hash as usize) & mask;
@@ -310,7 +318,25 @@ impl Writer {
 
     #[inline]
     fn field(&mut self, value: &'static str) -> Result<(), Error> {
-        self.text(value)
+        // Field names are `'static` literals, so one address identifies one
+        // exact spelling for the lifetime of the program. A record that already
+        // interned that literal in this generation can replay its wire ID
+        // directly; insertion order and every emitted byte stay identical.
+        let address = value.as_ptr() as usize;
+        let index = (address >> 3) & (FIELD_ID_CACHE - 1);
+        let cached = self.field_ids[index];
+        if cached.0 == address && cached.1 == self.generation {
+            let mut buf = [5u8; 5];
+            buf[1..].copy_from_slice(&cached.2.to_le_bytes());
+            self.bytes.extend_from_slice(&buf);
+            return Ok(());
+        }
+        let before = self.string_count;
+        self.text(value)?;
+        if self.string_count == before.wrapping_add(1) {
+            self.field_ids[index] = (address, self.generation, before);
+        }
+        Ok(())
     }
 }
 
@@ -661,6 +687,178 @@ macro_rules! structure {
 }
 structure!(SerializeStruct);
 structure!(SerializeStructVariant);
+
+#[cfg(test)]
+#[test]
+#[ignore = "isolated native CPU benchmark; run with --ignored --nocapture"]
+fn benchmark_node_resource_serialization() {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Path {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        opaque_rect: Option<[f64; 4]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        area: Option<Area>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sample_count: Option<u8>,
+        rect: [f64; 4],
+        first: u32,
+        count: u32,
+        rule: &'static str,
+    }
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Area {
+        first: u32,
+        count: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fingerprint: Option<[u32; 2]>,
+    }
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Paint {
+        kind: &'static str,
+        visible: bool,
+        opacity: f64,
+        blend: &'static str,
+        color: &'static str,
+    }
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Stroke {
+        path: Path,
+        paint: Paint,
+        align: &'static str,
+    }
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Node<'a> {
+        opaque_coverage: bool,
+        passthrough: bool,
+        backdrop_box: [f64; 4],
+        id: &'a str,
+        rect: [f64; 4],
+        matrix: [f64; 6],
+        inverse: [f64; 6],
+        size: [f64; 2],
+        fill: Path,
+        fills: Vec<Paint>,
+        strokes: Vec<Stroke>,
+        children: Vec<&'a str>,
+        mask: bool,
+        clip: bool,
+        opacity: f64,
+        blend: &'static str,
+        effects: Vec<()>,
+    }
+    let ids: Vec<String> = (0..1010).map(|i| format!("n-{i}")).collect();
+    fn node(id: &str) -> Node<'_> {
+        Node {
+                opaque_coverage: true,
+                passthrough: false,
+                backdrop_box: [0.0, 0.0, 1280.0, 800.0],
+                id,
+                rect: [0.0, 0.0, 24.0, 18.0],
+                matrix: [1.0, 0.0, 0.0, 1.0, 10.0, 10.0],
+                inverse: [1.0, 0.0, 0.0, 1.0, -10.0, -10.0],
+                size: [24.0, 18.0],
+                fill: Path {
+                opaque_rect: None,
+                area: Some(Area { first: 0, count: 40, fingerprint: Some([1, 2]) }),
+                sample_count: Some(4),
+                rect: [0.0, 0.0, 24.0, 18.0],
+                first: 0,
+                count: 12,
+                rule: "nonzero",
+                },
+                fills: vec![Paint {
+                kind: "solid",
+                visible: true,
+                opacity: 1.0,
+                blend: "normal",
+                color: "#2b59c3",
+                }],
+                strokes: vec![Stroke {
+                path: Path {
+                    opaque_rect: None,
+                    area: Some(Area { first: 40, count: 60, fingerprint: Some([3, 4]) }),
+                    sample_count: Some(4),
+                    rect: [0.0, 0.0, 26.0, 20.0],
+                    first: 12,
+                    count: 12,
+                    rule: "nonzero",
+                },
+                paint: Paint {
+                    kind: "solid",
+                    visible: true,
+                    opacity: 1.0,
+                    blend: "normal",
+                    color: "#102030",
+                },
+                align: "center",
+            }],
+            children: Vec::new(),
+                mask: false,
+                clip: false,
+                opacity: 1.0,
+                blend: "normal",
+                effects: Vec::new(),
+        }
+    }
+    let mut batch = Batch::new();
+    let mut total = 0usize;
+    let mut samples = Vec::with_capacity(200);
+    for _ in 0..200 {
+        let start = std::time::Instant::now();
+        for id in &ids {
+            let n = node(id);
+            let (encoded, offsets) = batch.begin_node_resource(&n, true).unwrap().unwrap();
+            total += encoded.len() + offsets.len();
+            total += batch.finish_node_resource(7).unwrap().len();
+        }
+        samples.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    samples.sort_by(|a, b| a.total_cmp(b));
+    eprintln!(
+        "SER 1010 nodes: median={:.3}ms p10={:.3}ms min={:.3}ms (bytes={total})",
+        samples[samples.len() / 2],
+        samples[samples.len() / 10],
+        samples[0]
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn replayed_field_ids_match_independent_encoding_when_values_collide_with_field_names() {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Record<'a> {
+        node: &'a str,
+        source_identity: &'a str,
+        nested: Inner<'a>,
+        values: Vec<&'a str>,
+    }
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Inner<'a> {
+        source_identity: &'a str,
+        first: u32,
+    }
+    let mut batch = Batch::new();
+    for round in 0..64u32 {
+        let record = Record {
+            node: "node",
+            source_identity: "sourceIdentity",
+            nested: Inner { source_identity: "first", first: round },
+            values: vec!["node", "first", "nested", "values"],
+        };
+        assert_eq!(
+            batch.encode(&record).unwrap(),
+            encode(&record).unwrap(),
+            "round {round}"
+        );
+    }
+}
 
 #[cfg(test)]
 #[test]
