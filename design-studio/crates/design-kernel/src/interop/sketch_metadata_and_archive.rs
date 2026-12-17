@@ -382,18 +382,42 @@ pub(super) fn sketch_current_page_index(doc: &Document) -> usize {
         return 0;
     };
     let containers = &system.sketch_containers;
-    if let Some(id) = containers
+    let resolved = if let Some(id) = containers
         .get("sketchCurrentPageId")
         .and_then(Value::as_str)
     {
-        return doc.pages.iter().position(|page| page.id == id).unwrap_or(0);
+        doc.pages.iter().position(|page| page.id == id).unwrap_or(0)
+    } else {
+        containers
+            .get("currentPageIndex")
+            .and_then(Value::as_u64)
+            .and_then(|index| usize::try_from(index).ok())
+            .filter(|index| *index < doc.pages.len())
+            .unwrap_or(0)
+    };
+    // A Figma internal canvas holds definitions only and is never shown in the
+    // editor. A document that resolves to it must reopen on the first user
+    // page instead of a blank canvas (#3780).
+    if let Some(internal) = containers
+        .get("figDocument")
+        .and_then(|document| document.get("internalPages"))
+        .and_then(Value::as_array)
+    {
+        let is_internal = |page: &crate::scene::Page| {
+            internal
+                .iter()
+                .any(|id| id.as_str() == Some(page.id.as_str()))
+        };
+        if doc
+            .pages
+            .get(resolved)
+            .is_some_and(|page| is_internal(page))
+            && let Some(index) = doc.pages.iter().position(|page| !is_internal(page))
+        {
+            return index;
+        }
     }
-    containers
-        .get("currentPageIndex")
-        .and_then(Value::as_u64)
-        .and_then(|index| usize::try_from(index).ok())
-        .filter(|index| *index < doc.pages.len())
-        .unwrap_or(0)
+    resolved
 }
 
 /// Variables a prototype reference needs have no native Sketch home, so the
