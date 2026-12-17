@@ -50,7 +50,7 @@ import { canSetSketchThumbnail } from './sketch-thumbnail'
 import { isSketchStackCommand, sketchStackMenuState } from './sketch-stack-commands'
 import { commitPendingEdits } from './pending-edits'
 import { componentSources } from './components'
-import { formatShortcutCombo, shortcutBindings, shortcutContextForLayout, type ShortcutBinding, type ShortcutContext } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutBindingForCommand, shortcutBindings, shortcutContextForLayout, type ShortcutContext } from './shortcut-profiles'
 import { sketchComponentAction, sketchComponentActionLabel, sketchComponentEntries } from './sketch-variants'
 import { canEditSketchPrototype, isSketchPrototypeEdit, sketchPrototypeMenuRows } from './sketch-prototype-menu'
 import { sketchWireSources } from './sketch-prototype-actions'
@@ -414,6 +414,10 @@ const TEXT_COMMANDS: ReadonlySet<EditorCommand> = new Set([
   'text-align-right', 'text-align-justify', 'text-align-top', 'text-align-middle', 'text-align-bottom', 'toggle-text-direction',
 ])
 
+/** Layer kinds that never carry a 3D transform. Hoisted so the per-node scan in
+ * `explain` does not rebuild the list for every selected layer. */
+const NON_SPATIAL_KINDS: ReadonlySet<string> = new Set(['slice', 'section'])
+
 function supportsCatalogCommand(command: EditorCommand, mode: UiMode, profile: ShortcutContext['profile'], figmaDraw = false) {
   if (command.startsWith('set-tool-')) {
     const tool = toolForCommand(command) as Tool | null
@@ -501,16 +505,8 @@ function fold(value: string) {
   return value.trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
-const shortcutBindingLookup = new WeakMap<readonly ShortcutBinding[], Map<string, ShortcutBinding>>()
 function bindingForCommand(command: string, context: ShortcutContext) {
-  const bindings = shortcutBindings(context)
-  let lookup = shortcutBindingLookup.get(bindings)
-  if (!lookup) {
-    lookup = new Map()
-    for (const binding of bindings) if (!lookup.has(binding.command)) lookup.set(binding.command, binding)
-    shortcutBindingLookup.set(bindings, lookup)
-  }
-  return lookup.get(command)
+  return shortcutBindingForCommand(shortcutBindings(context), command)
 }
 function presentedShortcut(command: string, context: ShortcutContext) {
   const normalized = command === 'lock-selection' || command === 'unlock-selection' ? 'toggle-lock'
@@ -582,7 +578,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
           return phrase(locale, '当前画框已有透视', 'Perspective is already applied')
       } else if (nodes.every(node => !!node.spatial?.pose)) {
         return phrase(locale, '当前图层已有 3D 变换', '3D transform is already applied')
-      } else if (nodes.some(node => ['slice', 'section'].includes(node.kind))) {
+      } else if (nodes.some(node => NON_SPATIAL_KINDS.has(node.kind))) {
         return phrase(locale, '此图层不支持 3D 变换', '3D transform is not available on this layer')
       }
       return undefined
@@ -1044,7 +1040,10 @@ export function commandSearchEntries(
   const layoutContext = shortcutContextForLayout({ ...context, uiMode: mode })
   const menu = new Map(canvasMenuItems(editor, layoutContext).map(item => [item.command, item]))
   const multiple = editor.state.selection.length > 1
-  const lockedParent = lockedSelectionIds(editor).some(id => !editor.state.selection.includes(id))
+  // One ancestor walk for the whole catalog: the selection cannot change while
+  // this synchronous build runs, so the three callers below share one answer.
+  const lockedIds = lockedSelectionIds(editor)
+  const lockedParent = lockedIds.some(id => !editor.state.selection.includes(id))
   const entries: CommandSearchEntry[] = []
   const push = (entry: Omit<CommandSearchEntry, 'order' | 'disabled' | 'reason'> & { action: CommandSearchAction; menuDisabled?: boolean }) => {
     const state = availability(editor, entry.action, layoutContext, locale, entry.menuDisabled)
@@ -1164,7 +1163,7 @@ export function commandSearchEntries(
     })
   }
   const selectedNodes = editor.state.selection.map(id => editor.state.doc.nodes[id]).filter(Boolean)
-  const canCombine = selectedNodes.length >= 2 && selectedNodes.every(n => !!n.component) && !lockedSelectionIds(editor).length
+  const canCombine = selectedNodes.length >= 2 && selectedNodes.every(n => !!n.component) && !lockedIds.length
   push({
     id: 'combine-as-variants',
     group: 'component',
@@ -1173,7 +1172,7 @@ export function commandSearchEntries(
     action: { kind: 'combine-variants' },
     menuDisabled: !canCombine,
   })
-  const canResetInst = selectedNodes.length === 1 && !!selectedNodes[0].instance && !lockedSelectionIds(editor).length
+  const canResetInst = selectedNodes.length === 1 && !!selectedNodes[0].instance && !lockedIds.length
   push({
     id: 'reset-instance',
     group: 'component',
