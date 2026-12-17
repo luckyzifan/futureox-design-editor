@@ -67,19 +67,20 @@ impl Cubic {
 fn unit(p: Point) -> Point {
     p * (1. / p.length().max(1e-12))
 }
-fn parameters(ps: &[Point]) -> Vec<f64> {
-    let mut values = vec![0.];
+fn parameters_into(ps: &[Point], values: &mut Vec<f64>) -> f64 {
+    values.clear();
+    values.push(0.);
     let mut at = 0.;
     for pair in ps.windows(2) {
         at += (pair[1] - pair[0]).length();
         values.push(at);
     }
-    for v in &mut values {
+    for v in values.iter_mut() {
         *v /= at.max(1e-12);
     }
-    values
+    at
 }
-fn fit(ps: &[Point], u: &[f64], start: Point, end: Point) -> Cubic {
+fn fit(ps: &[Point], u: &[f64], start: Point, end: Point, length: f64) -> Cubic {
     let a = ps[0];
     let d = ps[ps.len() - 1];
     let (mut c00, mut c01, mut c11, mut x0, mut x1) = (0., 0., 0., 0., 0.);
@@ -99,7 +100,6 @@ fn fit(ps: &[Point], u: &[f64], start: Point, end: Point) -> Cubic {
         x1 += v1.dot(residual);
     }
     let det = c00 * c11 - c01 * c01;
-    let length: f64 = ps.windows(2).map(|p| (p[1] - p[0]).length()).sum();
     let (mut alpha, mut beta) = if det.abs() > 1e-12 {
         ((x0 * c11 - x1 * c01) / det, (c00 * x1 - c01 * x0) / det)
     } else {
@@ -152,18 +152,24 @@ fn curves(ps: &[Point], tolerance: f64) -> Result<Vec<Cubic>, String> {
     }
     let mut result = Vec::new();
     let mut work = 0;
+    // Reuse the split stack and chord/Newton buffers across every corner
+    // segment and recursive refinement instead of allocating per node.
+    let mut stack = Vec::new();
+    let mut u = Vec::new();
+    let mut next = Vec::new();
     for cut in cuts.windows(2) {
-        let mut stack = vec![(
+        stack.clear();
+        stack.push((
             cut[0],
             cut[1],
             unit(ps[cut[0] + 1] - ps[cut[0]]),
             unit(ps[cut[1] - 1] - ps[cut[1]]),
             0,
-        )];
+        ));
         while let Some((lo, hi, start, end, depth)) = stack.pop() {
             let range = &ps[lo..=hi];
-            let mut u = parameters(range);
-            let mut curve = fit(range, &u, start, end);
+            let length = parameters_into(range, &mut u);
+            let mut curve = fit(range, &u, start, end, length);
             let (mut max, mut split) = error(range, &u, curve);
             for _ in 0..4 {
                 work += range.len();
@@ -173,17 +179,14 @@ fn curves(ps: &[Point], tolerance: f64) -> Result<Vec<Cubic>, String> {
                 if max <= tolerance * tolerance || range.len() == 2 {
                     break;
                 }
-                let next: Vec<f64> = range
-                    .iter()
-                    .zip(&u)
-                    .enumerate()
-                    .map(|(i, (p, t))| {
-                        if i == 0 {
-                            return 0.;
-                        }
-                        if i == range.len() - 1 {
-                            return 1.;
-                        }
+                next.clear();
+                next.reserve(range.len());
+                for (i, (p, t)) in range.iter().zip(&u).enumerate() {
+                    let value = if i == 0 {
+                        0.
+                    } else if i == range.len() - 1 {
+                        1.
+                    } else {
                         let delta = curve.at(*t) - *p;
                         let derivative = curve.derivative(*t);
                         let denom = derivative.dot(derivative) + delta.dot(curve.second(*t));
@@ -192,17 +195,18 @@ fn curves(ps: &[Point], tolerance: f64) -> Result<Vec<Cubic>, String> {
                         } else {
                             (*t - delta.dot(derivative) / denom).clamp(0., 1.)
                         }
-                    })
-                    .collect();
+                    };
+                    next.push(value);
+                }
                 if next.windows(2).any(|p| p[1] <= p[0]) {
                     break;
                 }
-                let candidate = fit(range, &next, start, end);
+                let candidate = fit(range, &next, start, end, length);
                 let (e, at) = error(range, &next, candidate);
                 if e >= max {
                     break;
                 }
-                u = next;
+                std::mem::swap(&mut u, &mut next);
                 curve = candidate;
                 max = e;
                 split = at;
@@ -230,9 +234,7 @@ fn curves(ps: &[Point], tolerance: f64) -> Result<Vec<Cubic>, String> {
     }
     Ok(result)
 }
-fn profile(samples: &[Sample], tolerance: f64) -> Result<Vec<WidthPoint>, String> {
-    let ps: Vec<Point> = samples.iter().map(|s| s.point()).collect();
-    let ts = parameters(&ps);
+fn profile(samples: &[Sample], ts: &[f64], tolerance: f64) -> Result<Vec<WidthPoint>, String> {
     let mut keep = vec![false; samples.len()];
     keep[0] = true;
     keep[samples.len() - 1] = true;
@@ -282,57 +284,51 @@ fn profile(samples: &[Sample], tolerance: f64) -> Result<Vec<WidthPoint>, String
     }
     Ok(out)
 }
-
-pub fn fit_samples(request: Request) -> Result<Fitted, String> {
-    if request.samples.is_empty()
-        || request.samples.len() > 8192
-        || !request.tolerance.is_finite()
-        || !(0.01..=20.).contains(&request.tolerance)
-        || !request.pressure_tolerance.is_finite()
-        || !(0.001..=0.2).contains(&request.pressure_tolerance)
-        || request.samples.iter().any(|s| {
-            !s.point().finite()
-                || s.x.abs() > 1e7
-                || s.y.abs() > 1e7
-                || !s.pressure.is_finite()
-                || !(0. ..=1.).contains(&s.pressure)
-        })
+fn valid_sample(s: Sample) -> bool {
+    s.point().finite()
+        && s.x.abs() <= 1e7
+        && s.y.abs() <= 1e7
+        && s.pressure.is_finite()
+        && (0. ..=1.).contains(&s.pressure)
+}
+fn push_dedup(samples: &mut Vec<Sample>, s: Sample) {
+    if let Some(last) = samples.last_mut()
+        && (last.point() - s.point()).length() < 1e-6
     {
-        return Err("Invalid freehand samples or fitting tolerance".into());
+        last.pressure = last.pressure.max(s.pressure);
+    } else {
+        samples.push(s);
     }
-    let input_samples = request.samples.len();
-    let mut samples: Vec<Sample> = Vec::new();
-    for s in request.samples {
-        if let Some(last) = samples.last_mut()
-            && (last.point() - s.point()).length() < 1e-6
-        {
-            last.pressure = last.pressure.max(s.pressure);
-        } else {
-            samples.push(s);
-        }
-    }
-    let mut network = Network {
-        vertices: Vec::new(),
-        edges: Vec::new(),
-        filled_faces: None,
-        curve_modes: None,
-        fill_rule: "nonzero".into(),
-    };
+}
+struct CoreFit {
+    curves: Vec<Cubic>,
+    origin: Point,
+    width: f64,
+    height: f64,
+    dot_pressure: Option<f64>,
+    width_profile: Vec<WidthPoint>,
+}
+fn fit_core(
+    samples: &[Sample],
+    tolerance: f64,
+    pressure_tolerance: f64,
+) -> Result<CoreFit, String> {
     if samples.len() == 1 {
-        return Ok(Fitted {
-            network,
-            width_profile: Vec::new(),
+        return Ok(CoreFit {
+            curves: Vec::new(),
             origin: samples[0].point(),
             width: 1.,
             height: 1.,
             dot_pressure: Some(samples[0].pressure),
-            input_samples,
+            width_profile: Vec::new(),
         });
     }
     let ps: Vec<Point> = samples.iter().map(|s| s.point()).collect();
-    let curves = curves(&ps, request.tolerance)?;
+    let curves = curves(&ps, tolerance)?;
+    let start = ps[0];
     let mut path = crate::path::Path::default();
-    path.commands.push(crate::path::Command::Move(ps[0]));
+    path.commands.reserve(curves.len() + 1);
+    path.commands.push(crate::path::Command::Move(start));
     path.commands.extend(
         curves
             .iter()
@@ -342,33 +338,75 @@ pub fn fit_samples(request: Request) -> Result<Fitted, String> {
         .ok_or("Empty fitted path")?;
     let min = Point::new(bounds.x, bounds.y);
     let max = Point::new(bounds.x + bounds.width, bounds.y + bounds.height);
-    network.vertices.push(Vertex {
-        id: "v0".into(),
-        x: ps[0].x - min.x,
-        y: ps[0].y - min.y,
-    });
-    for (i, c) in curves.iter().enumerate() {
-        let id = format!("v{}", i + 1);
-        network.vertices.push(Vertex {
-            id: id.clone(),
-            x: c.d.x - min.x,
-            y: c.d.y - min.y,
-        });
-        network.edges.push(Edge {
-            id: format!("e{i}"),
-            from: format!("v{i}"),
-            to: id,
-            c1: Some(c.b - min),
-            c2: Some(c.c - min),
-        });
-    }
-    Ok(Fitted {
-        network,
-        width_profile: profile(&samples, request.pressure_tolerance)?,
+    let mut ts = Vec::new();
+    parameters_into(&ps, &mut ts);
+    let width_profile = profile(samples, &ts, pressure_tolerance)?;
+    Ok(CoreFit {
+        curves,
         origin: min,
         width: (max.x - min.x).max(1.),
         height: (max.y - min.y).max(1.),
         dot_pressure: None,
+        width_profile,
+    })
+}
+
+pub fn fit_samples(request: Request) -> Result<Fitted, String> {
+    if request.samples.is_empty()
+        || request.samples.len() > 8192
+        || !request.tolerance.is_finite()
+        || !(0.01..=20.).contains(&request.tolerance)
+        || !request.pressure_tolerance.is_finite()
+        || !(0.001..=0.2).contains(&request.pressure_tolerance)
+        || request.samples.iter().any(|s| !valid_sample(*s))
+    {
+        return Err("Invalid freehand samples or fitting tolerance".into());
+    }
+    let input_samples = request.samples.len();
+    let mut samples: Vec<Sample> = Vec::with_capacity(request.samples.len());
+    for s in request.samples {
+        push_dedup(&mut samples, s);
+    }
+    let core = fit_core(&samples, request.tolerance, request.pressure_tolerance)?;
+    let mut network = Network {
+        vertices: Vec::new(),
+        edges: Vec::new(),
+        filled_faces: None,
+        curve_modes: None,
+        fill_rule: "nonzero".into(),
+    };
+    if core.dot_pressure.is_none() {
+        let start = samples[0].point();
+        network.vertices.reserve(core.curves.len() + 1);
+        network.edges.reserve(core.curves.len());
+        network.vertices.push(Vertex {
+            id: "v0".into(),
+            x: start.x - core.origin.x,
+            y: start.y - core.origin.y,
+        });
+        for (i, c) in core.curves.iter().enumerate() {
+            let id = format!("v{}", i + 1);
+            network.vertices.push(Vertex {
+                id: id.clone(),
+                x: c.d.x - core.origin.x,
+                y: c.d.y - core.origin.y,
+            });
+            network.edges.push(Edge {
+                id: format!("e{i}"),
+                from: format!("v{i}"),
+                to: id,
+                c1: Some(c.b - core.origin),
+                c2: Some(c.c - core.origin),
+            });
+        }
+    }
+    Ok(Fitted {
+        network,
+        width_profile: core.width_profile,
+        origin: core.origin,
+        width: core.width,
+        height: core.height,
+        dot_pressure: core.dot_pressure,
         input_samples,
     })
 }
@@ -395,21 +433,30 @@ pub fn fit_packed(
     if triples.is_empty() || !triples.len().is_multiple_of(3) {
         return Err("Invalid freehand samples or fitting tolerance".into());
     }
-    let samples: Vec<Sample> = triples
-        .chunks_exact(3)
-        .map(|chunk| Sample {
+    let input_samples = triples.len() / 3;
+    if input_samples > 8192
+        || !tolerance.is_finite()
+        || !(0.01..=20.).contains(&tolerance)
+        || !pressure_tolerance.is_finite()
+        || !(0.001..=0.2).contains(&pressure_tolerance)
+    {
+        return Err("Invalid freehand samples or fitting tolerance".into());
+    }
+    let mut samples = Vec::with_capacity(input_samples);
+    for chunk in triples.chunks_exact(3) {
+        let s = Sample {
             x: chunk[0],
             y: chunk[1],
             pressure: chunk[2],
-        })
-        .collect();
-    let fitted = fit_samples(Request {
-        samples,
-        tolerance,
-        pressure_tolerance,
-    })?;
-    let edge_count = fitted.network.edges.len();
-    let wp_count = fitted.width_profile.len();
+        };
+        if !valid_sample(s) {
+            return Err("Invalid freehand samples or fitting tolerance".into());
+        }
+        push_dedup(&mut samples, s);
+    }
+    let core = fit_core(&samples, tolerance, pressure_tolerance)?;
+    let edge_count = core.curves.len();
+    let wp_count = core.width_profile.len();
     let mut out = Vec::with_capacity(
         8 + if edge_count > 0 {
             2 + edge_count * 6 + wp_count * 3
@@ -418,25 +465,29 @@ pub fn fit_packed(
         },
     );
     out.extend_from_slice(&[
-        fitted.origin.x,
-        fitted.origin.y,
-        fitted.width,
-        fitted.height,
-        fitted.dot_pressure.unwrap_or(f64::NAN),
-        fitted.input_samples as f64,
+        core.origin.x,
+        core.origin.y,
+        core.width,
+        core.height,
+        core.dot_pressure.unwrap_or(f64::NAN),
+        input_samples as f64,
         edge_count as f64,
         wp_count as f64,
     ]);
     if edge_count > 0 {
-        let v0 = &fitted.network.vertices[0];
-        out.extend_from_slice(&[v0.x, v0.y]);
-        for (i, edge) in fitted.network.edges.iter().enumerate() {
-            let c1 = edge.c1.ok_or("Missing fitted cubic control point c1")?;
-            let c2 = edge.c2.ok_or("Missing fitted cubic control point c2")?;
-            let to = &fitted.network.vertices[i + 1];
-            out.extend_from_slice(&[c1.x, c1.y, c2.x, c2.y, to.x, to.y]);
+        let start = samples[0].point();
+        out.extend_from_slice(&[start.x - core.origin.x, start.y - core.origin.y]);
+        for c in &core.curves {
+            out.extend_from_slice(&[
+                c.b.x - core.origin.x,
+                c.b.y - core.origin.y,
+                c.c.x - core.origin.x,
+                c.c.y - core.origin.y,
+                c.d.x - core.origin.x,
+                c.d.y - core.origin.y,
+            ]);
         }
-        for wp in &fitted.width_profile {
+        for wp in &core.width_profile {
             out.extend_from_slice(&[wp.position, wp.left, wp.right]);
         }
     }

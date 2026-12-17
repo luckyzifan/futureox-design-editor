@@ -1,5 +1,5 @@
 use futureox_design_kernel::{
-    freehand::{Request, Sample, fit_samples},
+    freehand::{Fitted, Request, Sample, fit_packed, fit_samples},
     math::{Point, Transform},
     path::Contour,
     scene::Node,
@@ -189,5 +189,94 @@ fn translation_does_not_change_curve_or_pressure_shape() {
         assert!((a.position - b.position).abs() < 1e-12);
         assert_eq!(a.left, b.left);
         assert_eq!(a.right, b.right);
+    }
+}
+fn packed_from_fitted(fitted: &Fitted) -> Vec<f64> {
+    let edge_count = fitted.network.edges.len();
+    let wp_count = fitted.width_profile.len();
+    let mut out = Vec::with_capacity(
+        8 + if edge_count > 0 {
+            2 + edge_count * 6 + wp_count * 3
+        } else {
+            0
+        },
+    );
+    out.extend_from_slice(&[
+        fitted.origin.x,
+        fitted.origin.y,
+        fitted.width,
+        fitted.height,
+        fitted.dot_pressure.unwrap_or(f64::NAN),
+        fitted.input_samples as f64,
+        edge_count as f64,
+        wp_count as f64,
+    ]);
+    if edge_count > 0 {
+        let first = &fitted.network.vertices[0];
+        out.extend_from_slice(&[first.x, first.y]);
+        for (i, edge) in fitted.network.edges.iter().enumerate() {
+            let c1 = edge.c1.expect("fitted cubic c1");
+            let c2 = edge.c2.expect("fitted cubic c2");
+            let to = &fitted.network.vertices[i + 1];
+            out.extend_from_slice(&[c1.x, c1.y, c2.x, c2.y, to.x, to.y]);
+        }
+        for wp in &fitted.width_profile {
+            out.extend_from_slice(&[wp.position, wp.left, wp.right]);
+        }
+    }
+    out
+}
+#[test]
+fn packed_fit_matches_full_fit_bits_for_every_shape_and_rejects_the_same_inputs() {
+    let cases = vec![
+        vec![sample(4., 8., 0.2), sample(4., 8., 0.8), sample(4., 8., 0.)],
+        (0..64)
+            .map(|i| {
+                let t = i as f64 * 0.08;
+                sample(
+                    t * 18.0 + (t * 1.7).sin() * 12.0,
+                    (t * 0.9).cos() * 24.0,
+                    0.3 + 0.4 * (t * 2.1).sin().abs(),
+                )
+            })
+            .collect(),
+        vec![
+            sample(0., 0., 0.5),
+            sample(100., 0., 0.5),
+            sample(100., 100., 0.5),
+            sample(0., 100., 0.5),
+            sample(100., 100., 0.25),
+        ],
+        (0..=200)
+            .map(|i| {
+                let t = i as f64 * std::f64::consts::TAU / 200.;
+                sample(50. * t.cos(), 50. * t.sin(), 0.5)
+            })
+            .collect(),
+    ];
+    for samples in cases {
+        let triples: Vec<f64> = samples
+            .iter()
+            .flat_map(|s| [s.x, s.y, s.pressure])
+            .collect();
+        let expected = packed_from_fitted(&fit_samples(request(samples.clone())).unwrap());
+        let actual = fit_packed(&triples, 0.5, 0.01).unwrap();
+        assert_eq!(actual.len(), expected.len());
+        assert_eq!(
+            actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+    }
+    for triples in [vec![], vec![0., 0.], vec![0., 0., 0.5, f64::NAN, 0., 0.5]] {
+        let expected = fit_samples(Request {
+            samples: triples
+                .chunks_exact(3)
+                .map(|c| sample(c[0], c[1], c[2]))
+                .collect(),
+            tolerance: 0.5,
+            pressure_tolerance: 0.01,
+        });
+        let actual = fit_packed(&triples, 0.5, 0.01);
+        assert_eq!(actual.err(), expected.err());
     }
 }
