@@ -3019,7 +3019,7 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .variable-picker [role="option"][data-active="true"] { outline: 2px solid var(--workspace-accent, #4597f7); }
 .layer-variable-modes label { display: grid; gap: 2px; }
 .layer-variable-modes label > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.layer-variable-modes label > select { width: 100%; min-width: 0; max-width: 100%; }
+.layer-variable-modes label > .app-select { width: 100%; min-width: 0; max-width: 100%; }
 /* Page variable mode rows stack the collection name above a full-width select
    so a long collection name cannot squeeze the mode value (#3972 #3976). */
 .page-variable-fields > .labeled-select,

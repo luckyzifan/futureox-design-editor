@@ -80,7 +80,7 @@ for (const uiMode of ['figma', 'sketch'] as const) {
     const trigger = () => container.querySelector<HTMLButtonElement>('button[role="combobox"]')!
     expect(trigger().getAttribute('aria-label')).toBe(label)
     expect(trigger().getAttribute('aria-haspopup')).toBe('listbox')
-    expect(trigger().querySelector('.app-select-label')!.textContent).toBe('Auto')
+    expect(trigger().querySelector('.app-select-label')!.textContent).toBe('自动（跟随文档）')
 
     await act(async () => { trigger().click() })
     const menu = document.body.querySelector<HTMLElement>(`[role="listbox"][aria-label="${label}"]`)!
@@ -92,7 +92,7 @@ for (const uiMode of ['figma', 'sketch'] as const) {
       option.disabled,
       option.getAttribute('aria-selected'),
     ])).toEqual([
-      ['inherit', 'Auto', false, 'true'],
+      ['inherit', '自动（跟随文档）', false, 'true'],
       ['mode:Default', 'Default', false, 'false'],
       ['mode:Dark', 'Dark', false, 'false'],
     ])
@@ -118,7 +118,7 @@ for (const uiMode of ['figma', 'sketch'] as const) {
       option.disabled,
       option.getAttribute('aria-selected'),
     ])).toEqual([
-      ['inherit', 'Auto', false, 'false'],
+      ['inherit', '自动（跟随文档）', false, 'false'],
       ['mixed', '多种模式', true, 'true'],
       ['mode:Default', 'Default', false, 'false'],
       ['mode:Dark', 'Dark', false, 'false'],

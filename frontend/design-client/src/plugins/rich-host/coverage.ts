@@ -343,6 +343,7 @@ const PLUGIN_API_COVERAGE_NOTES_ZH: Readonly<Record<string, string>> = {
   'figma.createImageAsync': '通过已声明域名的主脚本桥接获取，并应用与 createImage 相同的图像格式和宿主 8 MiB 限制。',
   'figma.createNodeFromSvg': '通过编辑器的 SVG 导入器导入 SVG 并返回创建的根节点。拒绝脚本、外部 URL 和动画。多根导入会分组。导入本身是一个独立的撤销步骤。https://www.figma.com/plugin-docs/api/properties/figma-createnodefromsvg/',
   'figma.createVector': '在当前页面上创建一个实际可编辑的空矢量。',
+  'VectorNode.vectorPaths': '读取和编辑简单的本地三次曲线路径，支持复合路径中的孔洞和仅描边轮廓。暂不支持分支、仅用于渲染的保留几何以及独立填充的路径组。',
   'VectorNode.vectorNetwork': '读取本地可编辑顶点、三次切线和可表示的填充环。保留的仅渲染路径不可用。',
   'VectorNode.setVectorNetworkAsync': '最多写入 2048 个顶点和 2048 条线段，使用相对三次切线。支持开放网络和一个带节点绘制属性的无分支显式填充环。重新适配局部边界，并通过编辑器撤销提交。',
   'figma.viewport.zoom': '获取和设置 0.02 到 256 的相机缩放，同时保留真实的可见视口中心。',

@@ -210,5 +210,5 @@ test('panel resize gestures stay in unscaled preference units while the shell is
   rect.mockReturnValue({ width: 275 } as DOMRect)
   await pointer('pointerup', 275)
   expect(interfacePreference.getSnapshot().leftWidth).toBe(250)
-  expect(shell.style.getPropertyValue('--workspace-layers-width')).toBe('')
+  expect(shell.style.getPropertyValue('--workspace-layers-width')).toBe('min(250px, var(--workspace-panel-cap, max(260px, 26vw)))')
 })

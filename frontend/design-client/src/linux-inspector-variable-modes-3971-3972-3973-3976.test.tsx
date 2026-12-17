@@ -85,11 +85,15 @@ test('#3971/#3973 inherited layer variable mode label follows zh-CN and en in Fi
       const group = host.querySelector<HTMLElement>('.layer-variable-modes')!
       expect(group, `${uiMode}/${locale}`).not.toBeNull()
       expect(group.getAttribute('aria-label')).toBe(locale === 'en' ? 'Apply variable mode' : '应用变量模式')
-      const selects = [...group.querySelectorAll<HTMLSelectElement>('select')]
+      expect(group.querySelector('select')).toBeNull()
+      const selects = [...group.querySelectorAll<HTMLButtonElement>('button[role="combobox"]')]
       expect(selects, `${uiMode}/${locale}`).toHaveLength(2)
       for (const select of selects) {
-        const inherited = select.options[select.selectedIndex]
-        expect(inherited.value).toBe('inherit')
+        const inherited = select.querySelector<HTMLElement>('.app-select-label span')!
+        await act(async () => { select.click() })
+        const list = document.getElementById(select.getAttribute('aria-controls')!)!
+        expect(list.querySelector('[aria-selected="true"]')?.getAttribute('data-value')).toBe('inherit')
+        await act(async () => { select.click() })
         expect(inherited.textContent).toBe(locale === 'en' ? 'Auto' : '自动（跟随文档）')
         expect(inherited.title).toBe(locale === 'en' ? 'Inherit the parent or component default mode' : '继承上级或组件默认模式')
       }
