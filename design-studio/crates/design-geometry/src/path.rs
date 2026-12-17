@@ -330,28 +330,29 @@ fn offset_smooth_coverage(
     if start == 0 || parameters.len() != points.len().saturating_sub(start) {
         return;
     }
-    let original = points.to_vec();
+    // Only `start - 1 ..= last` is read back, so a long contour with many
+    // biased sections no longer copies its whole prefix per section.
+    let head = start - 1;
+    let original = points[head..].to_vec();
+    let len = points.len();
     let delta_at = |t: f64| match bias {
         SmoothCoverageBias::Arc(smoothing) => arc_coverage_bias(t, smoothing),
         SmoothCoverageBias::Shoulder(smoothing) => shoulder_coverage_bias(smoothing),
     };
-    for (k, i) in (start..original.len()).enumerate() {
-        let prev = if i == start {
-            original[start - 1]
+    for (k, i) in (start..len).enumerate() {
+        let at = i - head;
+        let prev = original[at - 1];
+        let next = if i + 1 < len {
+            original[at + 1]
         } else {
-            original[i - 1]
+            original[at]
         };
-        let next = if i + 1 < original.len() {
-            original[i + 1]
-        } else {
-            original[i]
-        };
-        let tangent = if i + 1 < original.len() {
+        let tangent = if i + 1 < len {
             next - prev
         } else {
-            original[i] - prev
+            original[at] - prev
         };
-        points[i] = offset_along_normal(original[i], tangent, delta_at(parameters[k]), center);
+        points[i] = offset_along_normal(original[at], tangent, delta_at(parameters[k]), center);
     }
 }
 pub fn flatten_cubic(
