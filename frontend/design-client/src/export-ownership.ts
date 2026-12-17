@@ -1,12 +1,13 @@
 import { desktopPet } from './desktop-pet'
 import type { DesignDocument } from './model'
+import type { OperationStatus } from './operation-status-messages'
 import { commitPendingEdits } from './pending-edits.ts'
 
 type ExportEditor = {
   readonly sessionGeneration: number
   readonly propertyPreviewActive?: boolean
   settleOwnedPropertyPreview?(boundary: 'export'): boolean
-  readonly state: { doc: DesignDocument; page: string; selection: string[]; version: number }
+  readonly state: { doc: DesignDocument; page: string; selection: string[]; version: number; messageSerial?: number }
   subscribe(listener: () => void): () => void
 }
 type Identity = { session: number; doc: DesignDocument; id: string; page: string; selection: string; version: number }
@@ -31,8 +32,9 @@ function same(a: Identity, b: Identity): boolean {
 
 /** Draft commits may advance document revision. Navigation during that commit,
  * including a page/selection ABA, must not silently change the export target. */
-export function commitExportEdits(editor: ExportEditor & { notify(message: string): void }): boolean {
+export function commitExportEdits(editor: ExportEditor & { notify(message: string, status?: OperationStatus): void }): boolean {
   const before = identity(editor)
+  const beforeSerial = editor.state.messageSerial
   let navigated = false
   const check = () => {
     const now = identity(editor)
@@ -40,7 +42,14 @@ export function commitExportEdits(editor: ExportEditor & { notify(message: strin
   }
   const unsubscribe = editor.subscribe(check)
   try {
-    if (editor.settleOwnedPropertyPreview?.('export') === false || !commitPendingEdits(editor)) return false
+    const settled = editor.settleOwnedPropertyPreview?.('export')
+    if (settled === false || !commitPendingEdits(editor)) {
+      // The editor or pending-edit boundary normally notifies the specific
+      // reason. A mocked/legacy boundary that stays silent still gets feedback.
+      if (editor.state.messageSerial === beforeSerial)
+        editor.notify('无法导出：请先完成或取消当前输入后重试', { key: 'exportBlocked' })
+      return false
+    }
     check()
     if (navigated) {
       editor.notify('导出已取消：提交输入时编辑会话或目标已切换，请重新导出')

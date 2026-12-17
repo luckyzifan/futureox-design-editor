@@ -8,6 +8,7 @@ const fonts = readFileSync(new URL('./font-management.ts', import.meta.url), 'ut
 // independently mounted workflows or twenty claimed Electron GUI operations.
 const sources: Record<OperationStatus['key'], string> = {
  exportPreviewGenerating: app, exportFileReady: app, sketchExportGenerating: app, sketchExportReadyCompatibility: app, sketchExportReadyStaticGrid: app,
+ figExportGenerating: app, figExportFailed: app, exportCancelled: app, exportDiscarded: app, exportBusy: app, exportBlocked: app, exportStaleRefusal: app,
  openBlockedActiveOperation: app, imageImportBlockedActiveOperation: app, singleDesignFileRequired: app, importedGroupsAppended: app, designImportComplete: app,
  layersMovedToPage: commands,
  imageImportFailed: app, saveFailedCanvasRetained: app, kernelStartupFailed: app, recoveryFailedAutosavePaused: app, closeFailedDocumentRetained: app, workspaceSwitchFailedDocumentRetained: app,

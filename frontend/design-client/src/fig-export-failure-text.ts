@@ -29,14 +29,129 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
     en: () => 'Cannot export native .fig: the prototype uses a “Set Visibility” action that .fig cannot write. Keep the native .fd file, or choose “Discard and continue exporting” to drop those prototype actions from the copy.',
   },
   {
+    match: /FIG export cannot preserve editable Sketch Fade/,
+    zh: () => '无法导出原生 .fig：文档里有可编辑的 Sketch 渐隐（Fade）效果，而 .fig 没有对应字段。请保留 .fd 原生文件，或先移除该效果后重试。',
+    en: () => 'Cannot export native .fig: the document uses an editable Sketch Fade effect, which .fig cannot express. Keep the native .fd file, or remove that effect and try again.',
+  },
+  {
+    match: /FIG export cannot preserve editable Sketch Data bindings or datasets/,
+    zh: () => '无法导出原生 .fig：文档里有可编辑的 Sketch 数据绑定或数据集，而 .fig 没有对应字段。请保留 .fd 原生文件，或移除数据绑定后重试。',
+    en: () => 'Cannot export native .fig: the document uses editable Sketch data bindings or datasets, which .fig cannot express. Keep the native .fd file, or remove the bindings and try again.',
+  },
+  {
+    match: /FIG export cannot preserve populated slot contents on instance `([^`]+)`/,
+    zh: m => `无法导出原生 .fig：实例 ${m[1]} 的插槽里有已填充内容，而 .fig 无法保留这些覆盖。请保留 .fd 原生文件，或清空该实例的插槽覆盖后重试。`,
+    en: m => `Cannot export native .fig: instance ${m[1]} has populated slot contents that .fig cannot preserve. Keep the native .fd file, or clear that instance’s slot overrides and try again.`,
+  },
+  {
+    match: /FIG export cannot preserve editable connector/,
+    zh: () => '无法导出原生 .fig：文档里有可编辑连接线，而 .fig 不能保留连接线的可编辑关系。请保留 .fd 原生文件，或移除连接线后重试。',
+    en: () => 'Cannot export native .fig: the document contains editable connectors whose editable relationship .fig cannot preserve. Keep the native .fd file, or remove the connectors and try again.',
+  },
+  {
+    match: /FIG export cannot preserve (?:editable vector brush|path text|repeat group) on layer `([^`]+)`/,
+    zh: m => `无法导出原生 .fig：图层 ${m[1]} 含有 .fig 无法保留的可编辑内容（矢量画笔、路径文字或重复组）。请保留 .fd 原生文件，或先移除该内容后重试。`,
+    en: m => `Cannot export native .fig: layer ${m[1]} contains editable content (vector brush, path text or repeat group) that .fig cannot preserve. Keep the native .fd file, or remove that content and try again.`,
+  },
+  {
+    match: /FIG export cannot preserve (?:editable cut corner styles|editable Sketch gradient interpolation|Sketch corner settings)/,
+    zh: () => '无法导出原生 .fig：文档里有 .fig 无法保留的 Sketch 样式细节（切角样式、渐变插值或圆角设置）。请保留 .fd 原生文件，或先简化这些样式后重试。',
+    en: () => 'Cannot export native .fig: the document carries Sketch style details (cut corners, gradient interpolation or corner settings) that .fig cannot preserve. Keep the native .fd file, or simplify those styles and try again.',
+  },
+  {
+    match: /FIG export cannot preserve (?:this )?progressive blur/,
+    zh: () => '无法导出原生 .fig：文档里有 .fig 无法保留的渐进模糊（progressive blur）效果。请保留 .fd 原生文件，或移除该效果后重试。',
+    en: () => 'Cannot export native .fig: the document uses a progressive blur effect that .fig cannot preserve. Keep the native .fd file, or remove that effect and try again.',
+  },
+  {
+    match: /FIG export cannot preserve (?:start\/end markers|two markers|a vector network with every fill face cleared)/,
+    zh: () => '无法导出原生 .fig：文档里的矢量描边标记或矢量网格无法写入 .fig（例如分支或闭合路径的端点标记、圆形/方形线帽或所有填充面已清空）。请保留 .fd 原生文件，或调整这些矢量属性后重试。',
+    en: () => 'Cannot export native .fig: vector stroke markers or network faces in this document cannot be written to .fig (for example start/end markers on a branched or closed path, round/square caps, or a network with every fill face cleared). Keep the native .fd file, or adjust those vector properties and try again.',
+  },
+  {
+    match: /FIG export cannot preserve (?:prototype expression|prototype guard: .+|this prototype end action|this key(?: trigger without a key)?|a key trigger without a key|[a-z][a-z0-9-]* trigger|[a-z][a-z0-9-]* prototype action)/,
+    zh: () => '无法导出原生 .fig：文档里的原型交互包含 .fig 无法写入的动作、触发条件或表达式。请保留 .fd 原生文件，或简化该原型交互后重试。',
+    en: () => 'Cannot export native .fig: a prototype interaction uses an action, trigger or expression that .fig cannot write. Keep the native .fd file, or simplify that prototype interaction and try again.',
+  },
+  {
+    match: /FIG export cannot preserve (?:a video paint|gradient spreadMethod)/,
+    zh: () => '无法导出原生 .fig：文档里有 .fig 无法保留的渐变或视频填充设置。请保留 .fd 原生文件，或移除该填充后重试。',
+    en: () => 'Cannot export native .fig: the document has a gradient or video paint setting that .fig cannot preserve. Keep the native .fd file, or remove that paint and try again.',
+  },
+  {
+    match: /FIG export cannot preserve (?:disabled tile settings|a custom tile size, offset or image placement|a custom pattern tile size or offset|a dynamic pattern paint without a source layer|a dynamic pattern whose source layer is missing|style reference .+|shared style kind .+|variable scope .+|missing shared style `[^`]+`|color variable `[^`]+`|shared style id `[^`]+`|stroke geometry on layer .+|stroke geometry on shared style `[^`]+`)/,
+    zh: () => '无法导出原生 .fig：文档里有 .fig 无法保留的图案、变量或共享样式设置。请保留 .fd 原生文件，或移除对应的样式/变量/图案设置后重试。',
+    en: () => 'Cannot export native .fig: the document has pattern, variable or shared-style settings that .fig cannot preserve. Keep the native .fd file, or remove those settings and try again.',
+  },
+  {
+    match: /FIG export cannot preserve (?:paint|effect|fill|stroke|text) style/,
+    zh: () => '无法导出原生 .fig：文档里的共享样式（填充、描边、效果或文字样式）无法完整写入 .fig。请保留 .fd 原生文件，或先解除或简化这些共享样式后重试。',
+    en: () => 'Cannot export native .fig: a shared style (fill, stroke, effect or text style) cannot be fully written to .fig. Keep the native .fd file, or detach or simplify those shared styles and try again.',
+  },
+  {
+    match: /FIG export cannot preserve (.+?) (paint|effect)/,
+    zh: m => `无法导出原生 .fig：文档里有 .fig 不支持的${m[2] === 'effect' ? '效果' : '填充'}（${m[1]}）。请保留 .fd 原生文件，或移除该${m[2] === 'effect' ? '效果' : '填充'}后重试。`,
+    en: m => `Cannot export native .fig: the document uses a ${m[1]} ${m[2]}, which .fig cannot preserve. Keep the native .fd file, or remove that ${m[2]} and try again.`,
+  },
+  {
+    match: /FIG cannot (?:preserve|locate) component override (.+)\.?$/,
+    zh: m => `无法导出原生 .fig：组件实例的覆盖内容（${m[1].replace(/\.$/, '')}）无法保留。请保留 .fd 原生文件，或先移除该实例覆盖后重试。`,
+    en: m => `Cannot export native .fig: a component instance override (${m[1].replace(/\.$/, '')}) cannot be preserved. Keep the native .fd file, or remove that instance override and try again.`,
+  },
+  {
+    match: /FIG export cannot preserve (.+)/,
+    zh: m => `无法导出原生 .fig：文档包含 .fig 无法保留的内容（${m[1].replace(/[;.]$/, '')}）。请保留 .fd 原生文件，或先移除该内容后重试。`,
+    en: m => `Cannot export native .fig: the document contains ${m[1].replace(/[;.]$/, '')}, which .fig cannot preserve. Keep the native .fd file, or remove that content and try again.`,
+  },
+  {
+    match: /FIG cannot preserve (.+)/,
+    zh: m => `无法导出原生 .fig：文档包含 .fig 无法保留的内容（${m[1].replace(/[;.]$/, '')}）。请保留 .fd 原生文件，或先移除该内容后重试。`,
+    en: m => `Cannot export native .fig: the document contains ${m[1].replace(/[;.]$/, '')}, which .fig cannot preserve. Keep the native .fd file, or remove that content and try again.`,
+  },
+  {
     match: /FIG page references content outside its scope: Missing main component/,
     zh: () => '无法把当前页单独导出为原生 .fig：这一页的实例引用了其他页面上的主组件。请改为导出整个文档，或先把主组件放到同一页。',
     en: () => 'Cannot export this page alone as native .fig: instances on it reference main components that live on another page. Export the whole document instead, or move the main components onto this page.',
   },
   {
+    match: /FIG page references content outside its scope: (.+)/,
+    zh: m => `无法把当前页单独导出为原生 .fig：页面引用了范围外的内容（${m[1].replace(/[;.]$/, '')}）。请改为导出整个文档，或调整引用后重试。`,
+    en: m => `Cannot export this page alone as native .fig: the page references content outside its scope (${m[1].replace(/[;.]$/, '')}). Export the whole document instead, or adjust the reference and try again.`,
+  },
+  {
     match: /FIG schema cannot encode ([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)/,
     zh: m => `无法导出原生 .fig：编码器无法写入 ${m[1]} 的 ${m[2]} 字段。请保留 .fd 原生文件。`,
     en: m => `Cannot export native .fig: the encoder cannot write field ${m[2]} of ${m[1]}. Keep the native .fd file.`,
+  },
+  {
+    match: /FIG (?:export )?page missing|FIG export page missing/,
+    zh: () => '无法导出原生 .fig：要导出的页面已经不存在。请重新选择页面后再导出。',
+    en: () => 'Cannot export native .fig: the page to export no longer exists. Select the page again and export.',
+  },
+  {
+    match: /FIG (?:image export requires a base64 image data URL|image paint needs embedded image data)|singular FIG crop transform/,
+    zh: () => '无法导出原生 .fig：文档里的图片数据或裁剪变换无法写入 .fig。请保留 .fd 原生文件，或重新置入图片后再试。',
+    en: () => 'Cannot export native .fig: image data or a crop transform in this document cannot be written to .fig. Keep the native .fd file, or place the image again and retry.',
+  },
+  {
+    match: /FIG export vertex styles do not cover the network/,
+    zh: () => '无法导出原生 .fig：矢量网格的顶点样式与网格范围不一致。请保留 .fd 原生文件，或重建该矢量后重试。',
+    en: () => 'Cannot export native .fig: the vector network’s vertex styles do not cover the network. Keep the native .fd file, or rebuild that vector and retry.',
+  },
+  {
+    match: /FIG (?:兼容)?导出 处理超过 (\d+) 秒预算/,
+    zh: m => `无法导出原生 .fig：生成时间超过 ${m[1]} 秒预算，已停止。请拆分文档或页面后重试。`,
+    en: m => `Cannot export native .fig: generation exceeded the ${m[1]}-second budget and was stopped. Split the document or page and try again.`,
+  },
+  {
+    match: /FIG (?:兼容)?导出 (?:工作进程失败|响应无法读取)/,
+    zh: () => '无法导出原生 .fig：导出进程失败或响应无法读取。请重试；如果仍然失败，请保留 .fd 原生文件并拆分文档后再试。',
+    en: () => 'Cannot export native .fig: the export worker failed or its response could not be read. Try again; if it still fails, keep the native .fd file and split the document before retrying.',
+  },
+  {
+    match: /FIG (?:兼容)?导出(?:结果无效或超过 \d+ MB|兼容报告无效|丢弃报告无效)/,
+    zh: () => '无法导出原生 .fig：导出结果或兼容报告无效，未写出任何文件。请重试；如果仍然失败，请保留 .fd 原生文件。',
+    en: () => 'Cannot export native .fig: the export result or compatibility report was invalid, so no file was written. Try again; if it still fails, keep the native .fd file.',
   },
 ]
 
@@ -70,4 +185,14 @@ export function figExportFailureText(error: unknown, locale: InterfaceLocale): s
     if (match) return (locale === 'en' ? entry.en : entry.zh)(match)
   }
   return undefined
+}
+
+/** A native `.fig` export failure must always explain itself, including
+ * worker/validation failures that do not match a kernel refusal token. */
+export function figExportFailureNotice(error: unknown, locale: InterfaceLocale): string {
+  const localized = figExportFailureText(error, locale)
+  if (localized) return localized
+  const detail = errorText(error).trim().replace(/^(?:Error:\s*)?(?:unsupported:\s*)?/i, '').trim()
+  if (locale === 'en') return detail ? `Cannot export native .fig: ${detail}` : 'Cannot export native .fig.'
+  return detail ? `无法导出原生 .fig：${detail}` : '无法导出原生 .fig。'
 }

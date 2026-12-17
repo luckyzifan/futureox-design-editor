@@ -257,8 +257,10 @@ function runFileWorker<T>(
       diagnostic?.stage(ImportStage.worker)
       finish(error)
     }
-    worker.onerror = (event) => failWorker(new Error(event.message || '文件导入进程失败'))
-    worker.onmessageerror = () => failWorker(new Error('文件导入响应无法读取'))
+    // A worker error event without a message must still settle the promise;
+    // otherwise the caller only sees the progress notice until the timeout.
+    worker.onerror = (event) => failWorker(new Error(event?.message || `${label} 工作进程失败`))
+    worker.onmessageerror = () => failWorker(new Error(`${label} 响应无法读取`))
     worker.onmessage = (event) => {
       if (settled) return
       try {
