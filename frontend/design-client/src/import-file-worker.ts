@@ -148,7 +148,12 @@ export function exportFigInWorker(document: DesignDocument, signal?: AbortSignal
     if (!Array.isArray(omittedPresetFormats) || omittedPresetFormats.length > 16 ||
         omittedPresetFormats.some(format => typeof format !== 'string' || !/^[A-Z-]{2,12}$/.test(format)))
       throw new Error('FIG 导出兼容报告无效')
-    return { bytes: new Uint8Array(message.bytes), omittedPresetFormats: omittedPresetFormats as string[] }
+    const notes = message.fidelityNotes
+    if (notes !== undefined && (!Array.isArray(notes) || notes.length > 16 ||
+        !notes.every(note => typeof note === 'string' && /^[a-z-]{1,96}$/.test(note))))
+      throw new Error('FIG 导出兼容报告无效')
+    return { bytes: new Uint8Array(message.bytes), omittedPresetFormats: omittedPresetFormats as string[],
+      ...(notes !== undefined && { fidelityNotes: notes as string[] }) }
   }, signal, undefined, 120_000)
 }
 

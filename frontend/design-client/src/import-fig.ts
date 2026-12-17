@@ -22,7 +22,7 @@ import {
   hasStrokeMarkers,
   hasLayerExports,
   hasLocalTools,
-  hasSchema20Features,
+  hasSchema18Features, hasSchema20Features,
   hasSchema21Features,
   hasSchema27Features,
   hasSchema33Features,
@@ -1866,7 +1866,10 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       }
     }
     return [{
-      ...effect(kind),
+      // The native archive carries the authored blur kind separately.
+      // Keep foreign effects and FIG progressive blur on their normal path.
+      ...effect(kind === 'blur' && x.futureoxEffectKind === 'gaussian-blur' && !progressive?.gradientBlur
+        ? 'gaussian-blur' : kind),
       color: rgb(x.color, colorSpace),
       opacity: noiseOpacity ?? (x.color?.a ?? 1),
       ...(effectBlend ? { blend: effectBlend } : {}),
@@ -3049,6 +3052,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     doc.schemaVersion = Math.max(15, doc.schemaVersion) as typeof doc.schemaVersion
   if (Object.values(doc.designSystem?.variables || {}).some(variable => variable.kind === 'timing' || variable.kind === 'easing'))
     doc.schemaVersion = Math.max(36, doc.schemaVersion) as typeof doc.schemaVersion
+  if (doc.schemaVersion < 18 && hasSchema18Features(doc)) doc.schemaVersion = 18
   if (hasSchema20Features(doc, nodeList)) doc.schemaVersion = Math.max(20, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema27Features(doc, nodeList)) doc.schemaVersion = Math.max(27, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema33Features(doc)) doc.schemaVersion = Math.max(33, doc.schemaVersion) as typeof doc.schemaVersion

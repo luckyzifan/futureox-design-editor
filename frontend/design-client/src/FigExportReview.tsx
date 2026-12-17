@@ -1,0 +1,67 @@
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+
+const warnings = {
+  'text-fixed-width-without-wrap-not-expressible-in-fig': ['固定宽度的不换行文字在 FIG 中可能换行。', 'Text set to a fixed width without wrapping may wrap in FIG.'],
+  'stack-line-group-alignment-not-expressible-in-fig': ['换行布局无法保留独立的行组对齐方式，行的位置可能变化。', 'Wrapped rows may shift because FIG cannot keep separate row group alignment.'],
+  'text-line-box-retention-truncated': ['部分文字的首行基线信息无法保留。', 'Some first-line baselines cannot be preserved.'],
+  'text-segment-and-paragraph-line-height-not-both-expressible-in-fig': ['局部行高将被段落行高替代。', 'Paragraph line height will replace line heights on individual text runs.'],
+  'text-paragraph-line-height-range-not-expressible-in-fig': ['段落行高的上下限无法保留。', 'Paragraph line height limits cannot be preserved.'],
+  'text-paragraph-list-not-expressible-in-fig': ['段落的列表格式无法保留。', 'Paragraph list formatting cannot be preserved.'],
+} as const
+
+type Review = { messages: string[]; finish: (accepted: boolean) => void }
+
+function ReviewDialog({ review, en }: { review: Review; en: boolean }) {
+  const dialog = useRef<HTMLElement>(null)
+  const cancel = useRef<HTMLButtonElement>(null)
+  useModalOwnership(dialog, cancel)
+  const title = en ? 'Review FIG export changes' : '检查 FIG 导出差异'
+  return createPortal(<div className="frame-preset-backdrop" onPointerDown={e => e.stopPropagation()}>
+    <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel"
+      role="dialog" aria-modal="true" aria-label={title} onKeyDown={e => modalKeyDown(e, () => review.finish(false))}>
+      <header><strong>{title}</strong></header>
+      <div className="frame-preset-body">
+        <ul>{review.messages.map(message => <li key={message}>{message}</li>)}</ul>
+        <div className="sketch-dialog-actions">
+          <button ref={cancel} className="dialog-btn" onClick={() => review.finish(false)}>{en ? 'Cancel' : '取消'}</button>
+          <button className="dialog-btn primary" onClick={() => review.finish(true)}>{en ? 'Export anyway' : '继续导出'}</button>
+        </div>
+      </div>
+    </section>
+  </div>, document.body)
+}
+
+export function useFigExportReview(locale: string) {
+  const [review, setReview] = useState<Review>()
+  const pending = useRef<Review | undefined>(undefined)
+  useEffect(() => () => pending.current?.finish(false), [])
+  const en = locale === 'en'
+  function approve(notes: readonly string[], signal: AbortSignal) {
+    if (signal.aborted || pending.current) return false
+    const messages = new Set<string>()
+    for (const note of notes) {
+      // Equal values stored in run styles need no loss-of-fidelity warning.
+      if (note === 'text-paragraph-line-height-reexpressed-as-segment-line-height') continue
+      messages.add(Object.hasOwn(warnings, note)
+        ? warnings[note as keyof typeof warnings][en ? 1 : 0]
+        : en ? 'Some settings cannot be preserved in FIG.' : '部分设置无法在 FIG 中保留。')
+    }
+    if (!messages.size) return true
+    return new Promise<boolean>(resolve => {
+      const abort = () => finish(false)
+      function finish(accepted: boolean) {
+        if (pending.current?.finish !== finish) return
+        signal.removeEventListener('abort', abort)
+        pending.current = undefined
+        setReview(undefined)
+        resolve(accepted && !signal.aborted)
+      }
+      pending.current = { messages: [...messages], finish }
+      signal.addEventListener('abort', abort, { once: true })
+      setReview(pending.current)
+    })
+  }
+  return { approve, dialog: review && <ReviewDialog review={review} en={en} /> }
+}

@@ -152,6 +152,7 @@ import { TiffPagePickerDialog, type MultiPageTiffImportRequest } from './TiffPag
 import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand } from './editor-commands'
 import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
+import { useFigExportReview } from './FigExportReview'
 import { figPresetOmissionMessage, fileMenuText } from './file-menu-messages'
 import { sketchExportFailureText } from './sketch-export-failure-text'
 import { figExportFailureText } from './fig-export-failure-text'
@@ -615,6 +616,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [])
   const [printDialogMode, setPrintDialogMode] = useState<PrintDialogMode | null>(null)
   const [sketchImageAppearance, setSketchImageAppearance] = useState<SketchImageAppearancePrompt | null>(null)
+  const figReview = useFigExportReview(locale)
   const [sketchImageAppearanceBusy, setSketchImageAppearanceBusy] = useState(false)
   const exportAsset = useSyncExternalStore(exports.subscribe, exports.getSnapshot)
   useEffect(() => {
@@ -788,8 +790,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setMenu(false)
     try {
       editor.notify(locale === 'en' ? 'Generating native .fig archive…' : '正在生成原生 .fig 文件…')
-      const { bytes, omittedPresetFormats } = await exportFigInWorker(request.document, request.signal)
+      const { bytes, omittedPresetFormats, fidelityNotes } = await exportFigInWorker(request.document, request.signal)
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+      if (fidelityNotes?.length) {
+        const approved = await figReview.approve(fidelityNotes, request.signal)
+        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        if (!approved) { trace.result(ActionOutcome.cancelled); editor.notify(locale === 'en' ? 'Export cancelled.' : '导出已取消'); return }
+      }
       download(`${request.document.name || 'design'}.fig`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
       trace.result(ActionOutcome.observed)
       desktopPet.event('export')
@@ -4022,6 +4029,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         available={ready && !showHome && !switching && !source?.nativeCanvas && !source?.openingPreview} />}
       {uiMode === 'sketch' && <SketchSmartLayoutDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchDetachDialog editor={editor} />}
+      {figReview.dialog}
       {sketchImageAppearance && <SketchImageAppearanceDialog prompt={sketchImageAppearance}
         busy={sketchImageAppearanceBusy} onCancel={() => setSketchImageAppearance(null)}
         onConfirm={() => void generateSketchImageAppearanceExport(sketchImageAppearance)} />}

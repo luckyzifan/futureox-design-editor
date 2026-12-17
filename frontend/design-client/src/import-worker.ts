@@ -104,9 +104,9 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
           ? await readKernelAsset('/fonts/NotoSansSC.ttf', limit, AbortSignal.timeout(5000)).catch(() => undefined)
           : new Uint8Array()
       }
-      const [archive, omittedPresetFormats] = export_fig_report_json(source, event.data.pageId, font)
+      const [archive, omittedPresetFormats, fidelityNotes] = export_fig_report_json(source, event.data.pageId, font)
       const bytes = archive.buffer
-      self.postMessage({ bytes, omittedPresetFormats }, { transfer: [bytes] })
+      self.postMessage({ bytes, omittedPresetFormats, fidelityNotes }, { transfer: [bytes] })
       return
     }
     let source: ArrayBuffer

@@ -24,6 +24,7 @@ import { translateProperty } from './property-interface-messages'
 import { scene, unionBounds } from './geometry'
 import { fitBounds } from './canvas-camera'
 import { commitExportEdits } from './export-ownership'
+import { useFigExportReview } from './FigExportReview'
 import { figPresetOmissionMessage } from './file-menu-messages'
 import { sketchExportFailureText } from './sketch-export-failure-text'
 import { kernelBudgetFailureText } from './canvas-status-label'
@@ -288,6 +289,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const [customScale, setCustomScale] = useState('')
   const [assets, setAssets] = useState<Asset[]>([])
   const [busy, setBusy] = useState(false)
+  const figReview = useFigExportReview(locale)
   const [status, setStatus] = useState('')
   const [showPresetManager, setShowPresetManager] = useState(false)
   const exportPresets = useExportPresets()
@@ -533,8 +535,17 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           label = page.name
           exportDoc=typeof snapshotExportDocument==='function'?snapshotExportDocument(committed.doc):structuredClone(committed.doc)
         }
-        const { bytes, omittedPresetFormats } = await exportFigInWorker(exportDoc, controller.signal, kind === 'page' ? committed.page : undefined)
+        const { bytes, omittedPresetFormats, fidelityNotes } = await exportFigInWorker(exportDoc, controller.signal, kind === 'page' ? committed.page : undefined)
         if(controller.signal.aborted||request.current!==controller)return
+        if (fidelityNotes?.length) {
+          const approved = await figReview.approve(fidelityNotes, controller.signal)
+          if (controller.signal.aborted || request.current !== controller) return
+          if (!approved) {
+            setStatus(tx('已取消导出', 'Export cancelled'))
+            trace.result(ActionOutcome.cancelled)
+            return
+          }
+        }
         const name=filename(label)+'.fig'
         const saved = await saveSingleExport(name, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }), {
           title: tx('导出为原生 .fig', 'Export native .fig'),
@@ -984,6 +995,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   }}/>
   return (
     <div className="feature-backdrop" onPointerDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
+      {figReview.dialog}
       <section
         className="design-tools export-panel"
         role="dialog"

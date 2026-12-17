@@ -1364,6 +1364,32 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
     n.fontName?.family === 'DINPro' && n.fontName?.style === 'Medium' && n.fontName?.postscript === 'DINPro-Medium')).toHaveLength(45)
 }, 30000)
 
+test('117.sketch isolated Image keeps the Gaussian blur and exact pixels on desktop FIG reopen (#3668)', () => {
+  const raw = readFileSync(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url))
+  const source = JSON.parse(import_sketch_json(raw)).document as ReturnType<typeof blank>
+  const reopened = importFig(geometryKernel.export_fig_json(JSON.stringify(source))).document
+  const renderImage = (d: typeof source) => {
+    const board = d.pages[0].children.map(id => d.nodes[id]).find(n => n.name === '117')!
+    const image = board.children.map(id => d.nodes[id]).find(n => n.name === 'Image')!
+    expect(image.effects[0].kind).toBe('gaussian-blur')
+    for (const id of board.children) d.nodes[id].visible = id === image.id
+    const engine = new VectorEngine()
+    try {
+      engine.load_font(readFileSync(new URL('../public/fonts/NotoSansSC.ttf', import.meta.url)))
+      engine.load_document(JSON.stringify(d))
+      const pixels = engine.render_rgba(JSON.stringify({
+        pageId: d.pages[0].id, width: 256, height: 192, transparent: true, rasterProfile: 'analytic',
+        view: { zoom: 0.09573361082206035, x: 75.25078043704474, y: 10.03121748178981 },
+      }))
+      expect(pixels.some((v, i) => i % 4 === 3 && v > 0)).toBe(true)
+      return createHash('sha256').update(pixels).digest('hex')
+    } finally {
+      engine.free()
+    }
+  }
+  expect(renderImage(reopened)).toBe(renderImage(source))
+}, 30_000)
+
 test('FIG thumbnail uses only the exported page and is optional for authoring data', () => {
   const rectangle = (id: string, color: string, width: number) => ({
     id, name: id, kind: 'rectangle', width, height: 24, fills: [{ kind: 'solid', color }],

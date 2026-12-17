@@ -313,3 +313,15 @@ test.each(['onerror', 'onmessageerror', 'read-error'] as const)('late %s cannot 
   expect(diagnostic.fail(error)).toBe(ImportFailure.cancelled)
   expect(worker.terminate).toHaveBeenCalledOnce()
 })
+
+test('FIG worker keeps compatibility notes and rejects malformed reports', async () => {
+  installWorker()
+  const notes = ['stack-line-group-alignment-not-expressible-in-fig']
+  const first = exportFigInWorker(blank())
+  ImportWorker.instances[0].reply({ bytes: new ArrayBuffer(4), omittedPresetFormats: [], fidelityNotes: notes })
+  expect((await first).fidelityNotes).toEqual(notes)
+  const second = exportFigInWorker(blank())
+  const invalid = expect(second).rejects.toThrow('FIG 导出兼容报告无效')
+  ImportWorker.instances[1].reply({ bytes: new ArrayBuffer(4), omittedPresetFormats: [], fidelityNotes: ['raw message'] })
+  await invalid
+})

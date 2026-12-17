@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { expect, test, vi } from 'vitest'
 import { gunzipSync } from 'fflate'
 import { Editor } from './engine'
-import { blank, node } from './model'
+import { blank, defaultSizing, defaultTextStyle, node } from './model'
 import { ExportPanel } from './ExportPanel'
 import { canvasActions, CanvasAction, ActionOutcome } from './canvas-action-diagnostics'
 
@@ -47,7 +47,7 @@ test('UI SVG controls generate real bounded SVGZ with selected precision and sca
 })
 
 
-test('editable FIG page export downloads only the active page and reports its omitted presets', async () => {
+test.each([false, true])('FIG exports only the active page, reporting omissions and reviewing fixed no-wrap text (%s)', async review => {
   const dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'https://design.invalid' })
   for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent']) {
     vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
@@ -58,8 +58,8 @@ test('editable FIG page export downloads only the active page and reports its om
   ])
   await picking.initializePicking()
   vi.spyOn(worker, 'exportFigInWorker').mockImplementation(async (doc, _signal, page) => {
-    const [bytes, omittedPresetFormats] = kernel.export_fig_report_json(JSON.stringify(doc), page)
-    return { bytes, omittedPresetFormats }
+    const [bytes, omittedPresetFormats, fidelityNotes] = kernel.export_fig_report_json(JSON.stringify(doc), page)
+    return { bytes, omittedPresetFormats, fidelityNotes }
   })
   const download = vi.spyOn(persistence, 'download').mockImplementation(() => {})
   const doc = blank('Two pages')
@@ -75,6 +75,15 @@ test('editable FIG page export downloads only the active page and reports its om
   ]
   doc.nodes[rectangle.id] = rectangle
   doc.pages.push({ id: 'second', name: 'Other page', children: [rectangle.id], background: '#ffffff' })
+  if (review) {
+    doc.schemaVersion = 38
+    const text = node('text', 0, 0, 78, 159)
+    text.text = 'One two three four five six seven'
+    text.textStyle = { ...defaultTextStyle(), wrap: false }
+    text.sizing = { ...defaultSizing(), width: 'fixed', height: 'fixed' }
+    doc.nodes[text.id] = text
+    doc.pages[1].children.push(text.id)
+  }
   const editor = new Editor(doc)
   editor.switchPage('second')
   const root = createRoot(document.getElementById('root')!)
@@ -87,6 +96,16 @@ test('editable FIG page export downloads only the active page and reports its om
     })
     expect(document.querySelector<HTMLButtonElement>('button[aria-label="导出图像格式"] .app-select-label')?.textContent).toBe('Figma（原生 .fig）')
     await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent === '导出为原生 .fig…')!.click())
+    if (review) {
+      const dialog = () => document.querySelector('[role="dialog"][aria-label="检查 FIG 导出差异"]')
+      expect(dialog()?.textContent).toContain('不换行文字')
+      expect(download).not.toHaveBeenCalled()
+      await act(async () => dialog()!.querySelector<HTMLButtonElement>('.dialog-btn:not(.primary)')!.click())
+      expect(download).not.toHaveBeenCalled()
+      expect(dialog()).toBeNull()
+      await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent === '导出为原生 .fig…')!.click())
+      await act(async () => dialog()!.querySelector<HTMLButtonElement>('.dialog-btn.primary')!.click())
+    }
     await act(async () => { await vi.waitFor(() => expect(download).toHaveBeenCalledOnce()) })
     const [filename, blob] = download.mock.calls[0]
     expect(filename).toBe('Other page.fig')
