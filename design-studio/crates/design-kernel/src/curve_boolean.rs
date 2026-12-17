@@ -3,8 +3,9 @@
 //! per operand, including self intersections and coincident contours.
 use crate::{
     boolean::Operation,
+    font::Fonts,
     math::{Point, Transform},
-    path::{Command, Path},
+    path::{Command, LocalPaths, Path},
     scene::{Document, Edge, Network, Node, Stroke, Vertex},
 };
 use flo_curves::{Coord2, bezier::path::*};
@@ -427,10 +428,19 @@ thread_local! {
     static RESOLUTION_MEMO: std::cell::RefCell<crate::curve_boolean_cache::Cache> = Default::default();
 }
 pub fn resolve(doc: &mut Document) -> Result<(), String> {
-    resolve_roots(doc, None)
+    let fonts = if doc.nodes.values().any(|n| n.kind == "text") {
+        Fonts::new().with_resources(&doc.fonts)?
+    } else {
+        Fonts::default()
+    };
+    resolve_roots(doc, &fonts, None)
+}
+pub fn resolve_with_fonts(doc: &mut Document, fonts: &Fonts) -> Result<(), String> {
+    resolve_roots(doc, fonts, None)
 }
 pub(crate) fn resolve_roots(
     doc: &mut Document,
+    fonts: &Fonts,
     roots: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<(), String> {
     let roots: Vec<_> = doc
@@ -440,11 +450,25 @@ pub(crate) fn resolve_roots(
         .filter(|id| roots.is_none_or(|roots| roots.contains(*id)))
         .cloned()
         .collect();
-    resolve_subtrees(doc, roots)
+    resolve_subtrees_with_fonts(doc, fonts, roots)
 }
 
 pub(crate) fn resolve_subtrees(doc: &mut Document, roots: Vec<String>) -> Result<(), String> {
-    RESOLUTION_MEMO.with(|memo| resolve_with_cache(doc, &mut memo.borrow_mut(), true, roots))
+    let fonts = if doc.nodes.values().any(|n| n.kind == "text") {
+        Fonts::new().with_resources(&doc.fonts)?
+    } else {
+        Fonts::default()
+    };
+    resolve_subtrees_with_fonts(doc, &fonts, roots)
+}
+fn resolve_subtrees_with_fonts(
+    doc: &mut Document,
+    fonts: &Fonts,
+    roots: Vec<String>,
+) -> Result<(), String> {
+    RESOLUTION_MEMO.with(|memo| {
+        resolve_with_cache(doc, fonts, &mut memo.borrow_mut(), true, roots)
+    })
 }
 #[cfg(test)]
 fn resolve_cached(doc: &mut Document, memoize: bool) -> Result<(), String> {
@@ -455,6 +479,7 @@ fn resolve_cached(doc: &mut Document, memoize: bool) -> Result<(), String> {
         .collect();
     resolve_with_cache(
         doc,
+        &Fonts::default(),
         &mut crate::curve_boolean_cache::Cache::default(),
         memoize,
         roots,
@@ -787,14 +812,133 @@ fn identical_operands(inputs: &[(Path, Transform, bool)]) -> bool {
         .all(|(next, pose, rule)| next == path && pose == transform && rule == even)
 }
 
+fn operand_local_paths(node: &Node, fonts: &Fonts) -> Result<LocalPaths, String> {
+    if node.kind == "text" {
+        Ok(LocalPaths::Text(fonts.node_path_shared(node)?))
+    } else {
+        node.local_paths()
+    }
+}
+
+fn operand_fill_even_odd(node: &Node) -> bool {
+    // Text glyph outlines are rendered with the nonzero rule regardless of
+    // their lack of a stored network fill rule.
+    node.kind != "text" && node.fill_even_odd()
+}
+
+fn union_paths(inputs: &[(Path, Transform, bool)]) -> Result<Path, String> {
+    let segments = inputs
+        .iter()
+        .try_fold(0usize, |count, (path, _, _)| {
+            source_segment_count(path).map(|segments| count + segments)
+        })
+        .map_err(|error| format!("Boolean operand: {error}"))?;
+    if segments > 8192 {
+        Ok(combine_dense(inputs, Operation::Union)?.paths()?.0)
+    } else {
+        Ok(combine(inputs, Operation::Union)?.paths()?.0)
+    }
+}
+
+/// Union the filled regions of nested container operands in the container's
+/// local coordinate space. Results are emitted with the even-odd rule used by
+/// resolved Boolean networks.
+fn union_operand_geometry(
+    mut inputs: Vec<(Path, Transform, bool)>,
+) -> Result<(Path, bool), String> {
+    while inputs.len() > 64 {
+        let mut next = Vec::with_capacity(inputs.len().div_ceil(64));
+        let mut iter = inputs.into_iter();
+        loop {
+            let chunk: Vec<_> = iter.by_ref().take(64).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            if chunk.len() == 1 {
+                next.extend(chunk);
+            } else {
+                let path = union_paths(&chunk)?;
+                next.push((path, Transform::default(), true));
+            }
+        }
+        inputs = next;
+    }
+    if inputs.len() == 1 {
+        let (path, transform, evenodd) = inputs.pop().unwrap();
+        if transform == Transform::default() {
+            return Ok((path, evenodd));
+        }
+        let path = union_paths(&[(path, transform, evenodd)])?;
+        return Ok((path, true));
+    }
+    let path = union_paths(&inputs)?;
+    Ok((path, true))
+}
+
+fn container_operand(
+    doc: &Document,
+    fonts: &Fonts,
+    node: &Node,
+    depth: usize,
+) -> Result<(Path, Transform, bool), String> {
+    if depth > 64 {
+        return Err("Boolean depth exceeded".into());
+    }
+    let mut inputs = Vec::new();
+    let (own_fill, _) = operand_local_paths(node, fonts)?.into_pair();
+    if !own_fill.commands.is_empty() {
+        inputs.push((
+            own_fill,
+            Transform::default(),
+            operand_fill_even_odd(node),
+        ));
+    }
+    for child_id in &node.children {
+        let child = doc
+            .nodes
+            .get(child_id)
+            .ok_or_else(|| format!("Missing boolean subtree node {child_id}"))?;
+        if !child.visible {
+            continue;
+        }
+        if child.boolean_operation.is_none() && !child.children.is_empty() {
+            inputs.push(container_operand(doc, fonts, child, depth + 1)?);
+        } else {
+            let (mut fill, stroke) = operand_local_paths(child, fonts)?.into_pair();
+            if fill.commands.is_empty()
+                && child.kind != "line"
+                && crate::interop::sketch_binding(doc, child, "sketchOpenPath") == Some("true")
+            {
+                append_open_fill_contours(&mut fill, &stroke);
+            }
+            inputs.push((
+                fill,
+                child.transform,
+                operand_fill_even_odd(child),
+            ));
+        }
+    }
+    if inputs.is_empty() {
+        return Ok((Path::default(), node.transform, true));
+    }
+    if inputs.len() == 1 {
+        let (path, transform, evenodd) = inputs.pop().unwrap();
+        return Ok((path, node.transform.concat(transform), evenodd));
+    }
+    let (path, evenodd) = union_operand_geometry(inputs)?;
+    Ok((path, node.transform, evenodd))
+}
+
 fn resolve_with_cache(
     doc: &mut Document,
+    fonts: &Fonts,
     cache: &mut crate::curve_boolean_cache::Cache,
     memoize: bool,
     roots: Vec<String>,
 ) -> Result<(), String> {
     fn visit(
         doc: &mut Document,
+        fonts: &Fonts,
         id: &str,
         depth: usize,
         cache: &mut crate::curve_boolean_cache::Cache,
@@ -810,7 +954,7 @@ fn resolve_with_cache(
             .children
             .clone();
         for child in &children {
-            visit(doc, child, depth + 1, cache, memoize)?;
+            visit(doc, fonts, child, depth + 1, cache, memoize)?;
         }
         if let Some(op) = doc.nodes[id].boolean_operation {
             let node = &doc.nodes[id];
@@ -850,11 +994,17 @@ fn resolve_with_cache(
                 .filter(|c| doc.nodes[*c].visible)
                 .map(|c| {
                     let n = &doc.nodes[c];
+                    if n.boolean_operation.is_none() && !n.children.is_empty() {
+                        return container_operand(doc, fonts, n, 0);
+                    }
                     if stroke_operands && !n.fills.iter().any(|p| p.visible && p.opacity > 0.)
                         && let Some(path) = stroke_operand(n)?
                     {
                         return Ok((path, n.transform, false));
                     }
+                    let local_paths = || {
+                        operand_local_paths(n, fonts).map(LocalPaths::into_pair)
+                    };
                     Ok((
                         if op.compound_rule().is_some() && n.boolean_operation.is_none() {
                             let mut closed_from_repeated = false;
@@ -877,11 +1027,11 @@ fn resolve_with_cache(
                                         closed_from_repeated = true;
                                         contour
                                     }
-                                    Err(_) => n.paths()?.0,
+                                    Err(_) => local_paths()?.0,
                                 }
-                            } else { n.paths()?.0 };
+                            } else { local_paths()?.0 };
                             if keep_open_strokes && !closed_from_repeated {
-                                let (_, stroke) = n.paths()?;
+                                let (_, stroke) = local_paths()?;
                                 if stroke.commands.chunk_by(|_, next| !matches!(next, Command::Move(_)))
                                     .any(|contour| !matches!(contour.last(), Some(Command::Close)))
                                 {
@@ -896,11 +1046,11 @@ fn resolve_with_cache(
                             if fill.commands.is_empty() && n.kind != "line"
                                 && crate::interop::sketch_binding(doc, n, "sketchOpenPath") == Some("true")
                             {
-                                append_open_fill_contours(&mut fill, &n.paths()?.1);
+                                append_open_fill_contours(&mut fill, &local_paths()?.1);
                             }
                             fill
                         } else {
-                            let (mut fill, stroke) = n.paths()?;
+                            let (mut fill, stroke) = local_paths()?;
                             let sketch_open = op == Operation::Union && n.kind != "line"
                                 && crate::interop::sketch_binding(doc, n, "sketchOpenPath") == Some("true");
                             // Network::paths already closes a chain whose last authored
@@ -931,7 +1081,7 @@ fn resolve_with_cache(
                             fill
                         },
                         n.transform,
-                        n.fill_even_odd(),
+                        operand_fill_even_odd(n),
                     ))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
@@ -1119,7 +1269,7 @@ fn resolve_with_cache(
         Ok(())
     }
     for id in roots {
-        visit(doc, &id, 0, cache, memoize)?;
+        visit(doc, fonts, &id, 0, cache, memoize)?;
     }
     Ok(())
 }
@@ -1559,5 +1709,257 @@ mod memo_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn subtract_rectangle_minus_text_uses_font_outline() {
+        let mut fonts = Fonts::new();
+        fonts
+            .load(
+                &std::fs::read(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+                ))
+                .unwrap(),
+            )
+            .unwrap();
+        let mut doc: Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 16, "id": "glass", "name": "glass",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["sub"]}],
+            "nodes": {
+                "sub": {"id": "sub", "kind": "vector", "width": 120, "height": 100,
+                    "booleanOperation": "subtract", "children": ["plate", "glyph"],
+                    "fills": [{"kind": "solid", "color": "#ffffff"}]},
+                "plate": {"id": "plate", "kind": "rectangle", "width": 120, "height": 100,
+                    "fills": [{"kind": "solid", "color": "#ffffff"}]},
+                "glyph": {"id": "glyph", "kind": "text", "text": "$", "fontSize": 64,
+                    "width": 80, "height": 80, "transform": [1, 0, 0, 1, 24, 10],
+                    "fills": [{"kind": "solid", "color": "#ffffff"}]},
+            },
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        resolve_with_fonts(&mut doc, &fonts).unwrap();
+        doc.validate().unwrap();
+        let out = &doc.nodes["sub"];
+        assert!(
+            out.network.as_ref().is_some_and(|net| !net.edges.is_empty()),
+            "text operand must supply glyph geometry to the Boolean"
+        );
+        let fill = out.paths().unwrap().0;
+        let output = fill.flatten(Transform::default(), 0.01).unwrap();
+        let glyph = fonts.node_path_shared(&doc.nodes["glyph"]).unwrap();
+        let glyph_contours = glyph
+            .flatten(doc.nodes["glyph"].transform, 0.01)
+            .unwrap();
+        let near = |p: Point, contours: &[crate::path::Contour]| {
+            contours.iter().any(|c| {
+                c.points
+                    .iter()
+                    .copied()
+                    .zip(c.points.iter().copied().cycle().skip(1))
+                    .take(c.points.len())
+                    .any(|(a, b)| {
+                        let ab = b - a;
+                        let d = ab.x * ab.x + ab.y * ab.y;
+                        let t = if d == 0. {
+                            0.
+                        } else {
+                            (((p - a).x * ab.x + (p - a).y * ab.y) / d).clamp(0., 1.)
+                        };
+                        (p - (a + ab * t)).length() <= 0.02
+                    })
+            })
+        };
+        let filled = |p: Point, contours: &[crate::path::Contour], evenodd: bool| {
+            let w = crate::path::winding(p, contours);
+            if evenodd { w.abs() % 2 != 0 } else { w != 0 }
+        };
+        let (mut removed, mut kept) = (0usize, 0usize);
+        for y in 0..50 {
+            for x in 0..60 {
+                let p = Point::new(x as f64 * 2. + 0.371, y as f64 * 2. + 0.619);
+                if near(p, &glyph_contours) || near(p, &output) {
+                    continue;
+                }
+                let expected = !filled(p, &glyph_contours, false);
+                let actual = filled(p, &output, out.fill_even_odd());
+                assert_eq!(actual, expected, "subtracted text fill at ({}, {})", p.x, p.y);
+                if expected {
+                    kept += 1;
+                } else {
+                    removed += 1;
+                }
+            }
+        }
+        assert!(kept > 100, "rectangle must remain around the glyph");
+        assert!(removed > 20, "glyph interior must cut the rectangle");
+    }
+
+    #[test]
+    fn union_with_nested_vector_group_collects_transformed_descendants() {
+        let mut nodes = serde_json::Map::new();
+        let direct: Vec<String> = (0..100).map(|i| format!("v{i}")).collect();
+        let nested: Vec<String> = (100..116).map(|i| format!("v{i}")).collect();
+        let mut group_children = direct.clone();
+        group_children.push("sub".into());
+        nodes.insert(
+            "group".into(),
+            serde_json::json!({
+                "id": "group", "kind": "group", "width": 160, "height": 140,
+                "transform": [1, 0, 0, 1, 5, 7], "children": group_children
+            }),
+        );
+        nodes.insert(
+            "sub".into(),
+            serde_json::json!({
+                "id": "sub", "kind": "group", "width": 160, "height": 140,
+                "transform": [1, 0, 0, 1, 2, 3], "children": nested
+            }),
+        );
+        for i in 0..116usize {
+            let id = format!("v{i}");
+            let x = ((i % 12) * 12) as f64;
+            let y = ((i / 12) * 12) as f64;
+            nodes.insert(
+                id.clone(),
+                serde_json::json!({
+                    "id": id, "kind": "vector", "width": 8, "height": 8,
+                    "transform": [1, 0, 0, 1, x, y],
+                    "network": {
+                        "vertices": [
+                            {"id": "a", "x": 0., "y": 0.},
+                            {"id": "b", "x": 8., "y": 0.},
+                            {"id": "c", "x": 8., "y": 8.},
+                            {"id": "d", "x": 0., "y": 8.}
+                        ],
+                        "edges": [
+                            {"id": "e1", "from": "a", "to": "b"},
+                            {"id": "e2", "from": "b", "to": "c"},
+                            {"id": "e3", "from": "c", "to": "d"},
+                            {"id": "e4", "from": "d", "to": "a"}
+                        ],
+                        "fillRule": "nonzero"
+                    }
+                }),
+            );
+        }
+        nodes.insert(
+            "union".into(),
+            serde_json::json!({
+                "id": "union", "kind": "vector", "width": 160, "height": 140,
+                "booleanOperation": "union", "children": ["group"],
+                "fills": [{"kind": "solid", "color": "#ff0000"}]
+            }),
+        );
+        let mut doc: Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 16, "id": "seal", "name": "seal",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["union"]}],
+            "nodes": nodes
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        resolve(&mut doc).unwrap();
+        doc.validate().unwrap();
+        let out = &doc.nodes["union"];
+        assert!(
+            out.network.as_ref().is_some_and(|net| !net.edges.is_empty()),
+            "nested group operands must contribute vector geometry"
+        );
+        let fill = out.paths().unwrap().0;
+        let bounds = crate::bounds::path_bounds(&fill, Transform::default()).unwrap();
+        assert!((bounds.x - 5.).abs() < 1e-3, "group translation x: {bounds:?}");
+        assert!((bounds.y - 7.).abs() < 1e-3, "group translation y: {bounds:?}");
+        assert!(
+            (bounds.x + bounds.width - 147.).abs() < 1e-3,
+            "nested group translation x: {bounds:?}"
+        );
+        assert!(
+            (bounds.y + bounds.height - 126.).abs() < 1e-3,
+            "nested group translation y: {bounds:?}"
+        );
+        let area: f64 = fill
+            .flatten(Transform::default(), 0.01)
+            .unwrap()
+            .iter()
+            .map(|c| crate::path::area(&c.points).abs())
+            .sum();
+        assert!(
+            (area - 116. * 64.).abs() < 1.,
+            "nested vector union area: {area}"
+        );
+    }
+
+    #[test]
+    fn nested_group_subtract_preserves_nonzero_hole_and_transform() {
+        let mut doc: Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 16, "id": "ring-group", "name": "ring-group",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["cut"]}],
+            "nodes": {
+                "cut": {"id": "cut", "kind": "vector", "width": 60, "height": 40,
+                    "booleanOperation": "subtract", "children": ["plate", "group"]},
+                "plate": {"id": "plate", "kind": "rectangle", "width": 60, "height": 40},
+                "group": {"id": "group", "kind": "group", "width": 60, "height": 40,
+                    "transform": [1, 0, 0, 1, 5, 5], "children": ["ring", "bar"]},
+                "ring": {"id": "ring", "kind": "vector", "width": 20, "height": 20,
+                    "network": {
+                        "vertices": [
+                            {"id": "a", "x": 0., "y": 0.}, {"id": "b", "x": 20., "y": 0.},
+                            {"id": "c", "x": 20., "y": 20.}, {"id": "d", "x": 0., "y": 20.},
+                            {"id": "e", "x": 6., "y": 6.}, {"id": "f", "x": 6., "y": 14.},
+                            {"id": "g", "x": 14., "y": 14.}, {"id": "h", "x": 14., "y": 6.}
+                        ],
+                        "edges": [
+                            {"id": "o1", "from": "a", "to": "b"},
+                            {"id": "o2", "from": "b", "to": "c"},
+                            {"id": "o3", "from": "c", "to": "d"},
+                            {"id": "o4", "from": "d", "to": "a"},
+                            {"id": "i1", "from": "e", "to": "f"},
+                            {"id": "i2", "from": "f", "to": "g"},
+                            {"id": "i3", "from": "g", "to": "h"},
+                            {"id": "i4", "from": "h", "to": "e"}
+                        ],
+                        "fillRule": "nonzero"
+                    }},
+                "bar": {"id": "bar", "kind": "vector", "width": 10, "height": 10,
+                    "transform": [1, 0, 0, 1, 25, 0],
+                    "network": {
+                        "vertices": [
+                            {"id": "a", "x": 0., "y": 0.}, {"id": "b", "x": 10., "y": 0.},
+                            {"id": "c", "x": 10., "y": 10.}, {"id": "d", "x": 0., "y": 10.}
+                        ],
+                        "edges": [
+                            {"id": "e1", "from": "a", "to": "b"},
+                            {"id": "e2", "from": "b", "to": "c"},
+                            {"id": "e3", "from": "c", "to": "d"},
+                            {"id": "e4", "from": "d", "to": "a"}
+                        ],
+                        "fillRule": "nonzero"
+                    }}
+            }
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        resolve(&mut doc).unwrap();
+        doc.validate().unwrap();
+        let out = &doc.nodes["cut"];
+        let contours = out
+            .paths()
+            .unwrap()
+            .0
+            .flatten(Transform::default(), 0.01)
+            .unwrap();
+        let filled = |x: f64, y: f64| {
+            let w = crate::path::winding(Point::new(x, y), &contours);
+            if out.fill_even_odd() {
+                w.abs() % 2 != 0
+            } else {
+                w != 0
+            }
+        };
+        assert!(!filled(8., 8.), "nonzero ring band must be subtracted");
+        assert!(filled(15., 15.), "the ring's nonzero hole must stay filled");
+        assert!(!filled(34., 10.), "sibling vector with transform must be subtracted");
+        assert!(filled(2., 2.) && filled(55., 35.), "plate remainder stays");
     }
 }

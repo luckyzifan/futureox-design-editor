@@ -4354,7 +4354,7 @@ impl Engine {
                     crate::design_system::resolve_authored(&mut base)?;
                     crate::components::resolve(&mut base)?;
                     crate::layout::resolve(&mut base, &self.fonts)?;
-                    crate::curve_boolean::resolve(&mut base)?;
+                    crate::curve_boolean::resolve_with_fonts(&mut base, &self.fonts)?;
                     Some(base)
                 } else {
                     Some(
@@ -4383,7 +4383,7 @@ impl Engine {
                     .zip(sampled.nodes.get(id))
                     .is_some_and(|(a, b)| a.same_geometry(b))
             });
-            crate::curve_boolean::resolve(&mut sampled)?;
+            crate::curve_boolean::resolve_with_fonts(&mut sampled, &self.fonts)?;
             crate::repeat::resolve(&mut sampled)?;
             crate::vector_brush::resolve_layers(&mut sampled)?;
             crate::connectors::resolve_labels(&mut sampled, Some(&self.fonts))?;
@@ -4623,7 +4623,7 @@ impl Engine {
                 crate::design_system::resolve_authored(doc)
                     .and_then(|()| crate::components::resolve(doc))
                     .and_then(|()| crate::layout::resolve(doc, &self.fonts))
-                    .and_then(|()| crate::curve_boolean::resolve(doc))
+                    .and_then(|()| crate::curve_boolean::resolve_with_fonts(doc, &self.fonts))
                     .and_then(|()| crate::components::check_budget(doc))
                     .and_then(|()| doc.validate())
             };
