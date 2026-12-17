@@ -935,15 +935,12 @@ fn encode_prepared_render(
             let (frame, mode) = render_cpu_frame(engine, options, damage)?;
             (frame, "u8", Some(mode))
         }
-        "render_linear" => (
-            engine
-                .render_linear(options)?
-                .into_iter()
-                .flat_map(|p| p.0.into_iter().flat_map(f32::to_le_bytes))
-                .collect(),
-            "f32",
-            None,
-        ),
+        "render_linear" => {
+            let pixels = engine.render_linear(options)?;
+            let mut bytes = Vec::with_capacity(pixels.len() * 16);
+            crate::native_accel::extend_pixels_le_bytes(&mut bytes, &pixels);
+            (bytes, "f32", None)
+        }
         "render_png" => (engine.render_png(options)?, "u8", None),
         "render_color_png" => (
             engine.render_color_png(

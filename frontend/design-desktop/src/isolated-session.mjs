@@ -177,18 +177,19 @@ export async function configureIsolatedSession({
 
   await isolated.protocol.handle('design-app', async request => {
     try {
-      if (isAppResource(request.url) && new URL(request.url).pathname.startsWith('/source-image/')) {
+      const appResource = isAppResource(request.url)
+      const asset = appResource ? new URL(request.url) : null
+      if (asset && asset.pathname.startsWith('/source-image/')) {
         return await serveSourceBitmap(request, bitmapOwner, recoveryDir())
       }
-      if (renderCheck && isAppResource(request.url)) {
+      if (renderCheck && asset) {
         const response = await serveRenderCheck(request)
         if (response) return response
       }
-      if (request.method !== 'GET' || !isAppResource(request.url)) {
+      if (request.method !== 'GET' || !asset) {
         onProtocolFailure()
         return new Response('Forbidden', { status: 403 })
       }
-      const asset = new URL(request.url)
       // Packaged Electron apps ship NotoSansSC.ttf once in Resources/fonts/ rather than
       // duplicating the 17.77 MiB font inside app.asar/renderer/fonts/. Slimmed packages
       // may additionally serve SHA-256-authenticated offline font extension packs.

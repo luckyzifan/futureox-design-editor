@@ -4,6 +4,7 @@ import { verifyMcp } from './mcp-bundle.mjs'
 import { verifyPackagedMcpTransport } from '../test/runtime/packaged-mcp-transport.mjs'
 import { verifyWasmIdentity } from './wasm-identity.mjs'
 import { BUNDLED_HOST_ENTRIES, buildInputs, hostBundleHashes, targetCrtContract } from './build-inputs.mjs'
+import { hashFilesNode } from '../../../scripts/fastscan.mjs'
 import { documentChildEnvironment } from '../src/document-capacity.mjs'
 import { assertCleanRendererStaging, packageRendererFilter, packageSourceFilter } from './package-source.mjs'
 import { auditReleasePackageProblems, buildComponentInventory } from './release-component-inventory.mjs'
@@ -146,11 +147,19 @@ try {
       names,
       'Packaged file inventory must match build inputs',
     )
+    const bundledSource = source === path.join(desktop, 'src')
+    const sourceFiles = bundledSource
+      ? names.filter(name => !BUNDLED_HOST_ENTRIES.includes(name))
+      : names
+    const [sourceHashes, packagedHashes] = await Promise.all([
+      hashFilesNode(source, sourceFiles),
+      hashFilesNode(packaged, names),
+    ])
     for (const name of names) {
-      const expected = source === path.join(desktop, 'src') && BUNDLED_HOST_ENTRIES.includes(name)
-        ? build.hostBundles[name] : sha(await readFile(path.join(source, name)))
+      const expected = bundledSource && BUNDLED_HOST_ENTRIES.includes(name)
+        ? build.hostBundles[name] : sourceHashes[name]
       assert.equal(
-        sha(await readFile(path.join(packaged, name))),
+        packagedHashes[name],
         expected,
         `Stale packaged file: ${name}`,
       )
@@ -293,7 +302,7 @@ try {
     `Packaged component/notice inventory failed: ${packageProblems.join('; ')}`,
   )
   manifest.checks.push('package byte component and notice inventory has zero blocking gaps or unclassified files')
-  for (const directory of [
+  const sourceDirectories = [
     'frontend/design-desktop/src',
     'frontend/design-desktop/scripts',
     'frontend/design-desktop/test',
@@ -309,21 +318,21 @@ try {
     'design-studio/crates/design-formats/src',
     'design-studio/crates/design-kernel/src',
     'design-studio/crates/design-desktop-backend/src',
-  ]) {
-    for (const name of await files(path.join(core, directory))) {
-      const relative = path.posix.join(directory, name.split(path.sep).join('/'))
-      manifest.sources[relative] = sha(await readFile(path.join(core, relative)))
-    }
-  }
-  for (const name of [
+  ]
+  const sourceEntries = (
+    await Promise.all(sourceDirectories.map(async directory =>
+      (await files(path.join(core, directory))).map(name => path.posix.join(directory, name.split(path.sep).join('/'))),
+    ))
+  ).flat()
+  sourceEntries.push(
     'frontend/design-client/bun.lock',
     'frontend/design-desktop/bun.lock',
     'frontend/design-desktop/package.json',
     'design-studio/Cargo.lock',
     'rust-toolchain.toml',
-  ]) {
-    manifest.sources[name] = sha(await readFile(path.join(core, name)))
-  }
+  )
+  const sourceHashes = await hashFilesNode(core, sourceEntries)
+  for (const relative of sourceEntries) manifest.sources[relative] = sourceHashes[relative]
   manifest.checks.push(
     'ASAR host/renderer identity',
     'native sidecar build identity and format',

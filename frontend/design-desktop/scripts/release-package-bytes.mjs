@@ -1602,8 +1602,8 @@ export function verifyPackageByteInventory(report, openAsar) {
   return { ok: mismatches.length === 0, checked: (report.census?.files?.length ?? 0) + frameworkLinks.length, mismatches: mismatches.slice(0, 20) }
 }
 
-export function verifyBundleComponentTraceability(packageReport, openAsar, { root = null } = {}) {
-  const bytesVerified = verifyPackageByteInventory(packageReport, openAsar)
+export function verifyBundleComponentTraceability(packageReport, openAsar, { root = null, bytesVerified: precomputed = null } = {}) {
+  const bytesVerified = precomputed ?? verifyPackageByteInventory(packageReport, openAsar)
   if (!bytesVerified.ok) {
     return { ok: false, reason: bytesVerified.reason ?? 'byte_verification_failed', problems: bytesVerified.mismatches }
   }

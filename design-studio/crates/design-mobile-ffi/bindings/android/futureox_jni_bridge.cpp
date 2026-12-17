@@ -29,7 +29,9 @@ typedef void* jclass;
 
 struct JNIEnv_;
 struct JNINativeInterface_ {
-    void* reserved[229];
+    // JNI has 4 reserved pointers + 226 function pointers (GetVersion through
+    // NewDirectByteBuffer) before GetDirectBufferAddress, index 230.
+    void* reserved[230];
     void* (JNICALL *GetDirectBufferAddress)(JNIEnv_* env, jobject buf);
     jlong (JNICALL *GetDirectBufferCapacity)(JNIEnv_* env, jobject buf);
 };

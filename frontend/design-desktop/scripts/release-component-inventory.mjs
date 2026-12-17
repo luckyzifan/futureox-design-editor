@@ -1164,7 +1164,7 @@ export function auditReleasePackageProblems(report, { releaseVerification = null
   }
   const verified = verifyPackageByteInventory(report.fromPackage, openAsar)
   if (!verified.ok) packageProblems.push(`package byte verification failed (${verified.mismatches?.length ?? 0})`)
-  const traceability = verifyBundleComponentTraceability(report.fromPackage, openAsar, { root })
+  const traceability = verifyBundleComponentTraceability(report.fromPackage, openAsar, { root, bytesVerified: verified })
   if (!traceability.ok) {
     packageProblems.push(`component notice traceability failed (${traceability.problems.length}): ${traceability.problems.slice(0, 8).map(item => `${item.id}:${item.reason}`).join('; ')}`)
   }

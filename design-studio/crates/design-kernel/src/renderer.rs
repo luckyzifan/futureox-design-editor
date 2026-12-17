@@ -6906,8 +6906,11 @@ impl Engine {
         let mut pixels = Vec::with_capacity((w * h) as usize);
         // The divisor is invariant per rectangle; dividing by one is the
         // identity, so the common single-surface frame skips the division.
+        // Power-of-two divisors use their exact reciprocal (same IEEE result
+        // as division) while non-power-of-two sample counts retain division.
         let divisor = (surfaces.len() as u32 * density * density) as f32;
         let identity = divisor == 1.;
+        let reciprocal = (divisor > 0. && divisor.to_bits() & 0x7fffff == 0).then(|| 1.0 / divisor);
         for ty in y..y + h {
             for tx in x..x + w {
                 let sx = (tx * density) as i32;
@@ -6920,6 +6923,10 @@ impl Engine {
                             if identity {
                                 for (c, value) in value.iter_mut().enumerate() {
                                     *value += p.0[c];
+                                }
+                            } else if let Some(reciprocal) = reciprocal {
+                                for (c, value) in value.iter_mut().enumerate() {
+                                    *value += p.0[c] * reciprocal;
                                 }
                             } else {
                                 for (c, value) in value.iter_mut().enumerate() {

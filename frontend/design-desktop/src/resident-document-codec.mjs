@@ -102,7 +102,7 @@ export class ResidentDocumentCodec {
     const nodeSet = canReuseNodeOrder ? null : validUniqueOrder(nodeOrder, 1000000)
     if (!canReuseNodeOrder && !nodeSet) throw Error('Invalid codec key order')
 
-    const buildFieldState = (previousMap, replacements, keys, allowSet) => {
+    const buildFieldState = (previousMap, replacements, keys, allowSet, prevalidated = false) => {
       if (!Array.isArray(replacements) || replacements.length > keys.length) {
         throw Error('Invalid codec replacements')
       }
@@ -118,7 +118,7 @@ export class ResidentDocumentCodec {
         ) {
           throw Error('Invalid codec replacement')
         }
-        assertDocumentSerialization(entry[1], this.limit)
+        if (!prevalidated) assertDocumentSerialization(entry[1], this.limit)
         const value = JSON.stringify(entry[1])
         if (typeof value !== 'string') throw Error('Invalid codec value')
         changes.set(entry[0], makeFragment(entry[0], value))
@@ -134,7 +134,7 @@ export class ResidentDocumentCodec {
       return result
     }
 
-    const buildNodeStateFull = (previousState, replacements, keys, allowSet) => {
+    const buildNodeStateFull = (previousState, replacements, keys, allowSet, prevalidated = false) => {
       if (!Array.isArray(replacements) || replacements.length > keys.length) {
         throw Error('Invalid codec replacements')
       }
@@ -144,7 +144,7 @@ export class ResidentDocumentCodec {
         if (!Array.isArray(entry) || entry.length !== 2 || !allowSet.has(entry[0]) || changes.has(entry[0])) {
           throw Error('Invalid codec replacement')
         }
-        assertDocumentSerialization(entry[1], this.limit)
+        if (!prevalidated) assertDocumentSerialization(entry[1], this.limit)
         const value = JSON.stringify(entry[1])
         if (typeof value !== 'string') throw Error('Invalid codec value')
         changes.set(entry[0], makeFragment(entry[0], value))
@@ -180,7 +180,6 @@ export class ResidentDocumentCodec {
         throw Error('Invalid codec prepared base')
       }
       const document = JSON.parse(request.installJson)
-      assertDocumentSerialization(document, this.limit)
       if (
         !document ||
         typeof document !== 'object' ||
@@ -197,13 +196,16 @@ export class ResidentDocumentCodec {
       const prepNodeSet = validUniqueOrder(prepNodes, 1000000)
       if (!prepFieldSet || !prepNodeSet) throw Error('Invalid codec prepared key order')
       // Stage the prepared base locally. A bad delta must retain the previously
-      // acknowledged owner/sequence and its complete encoding fragments.
-      const stagedNodes = buildNodeStateFull(undefined, Object.entries(document.nodes), prepNodes, prepNodeSet)
+      // acknowledged owner/sequence and its complete encoding fragments. JSON.parse
+      // output is plain JSON, so the exact total byte check below replaces a second
+      // full-tree serialization validation pass over the staged base.
+      const stagedNodes = buildNodeStateFull(undefined, Object.entries(document.nodes), prepNodes, prepNodeSet, true)
       const stagedFields = buildFieldState(
         undefined,
         Object.entries(document).filter(([key]) => key !== 'nodes'),
         prepFields,
         prepFieldSet,
+        true,
       )
       prior = {
         ...stagedNodes,

@@ -144,7 +144,9 @@ export class Sidecar extends EventEmitter {
       this.parts.push(part)
       this.bufferBytes += part.length
       if (newline < 0) return
-      const line = Buffer.concat(this.parts, this.bufferBytes)
+      // A complete line contained in one chunk can be decoded directly from its
+      // subarray; only a line crossing chunks needs a joined copy.
+      const line = this.parts.length === 1 ? this.parts[0] : Buffer.concat(this.parts, this.bufferBytes)
       this.parts = []
       this.bufferBytes = 0
       offset = newline + 1

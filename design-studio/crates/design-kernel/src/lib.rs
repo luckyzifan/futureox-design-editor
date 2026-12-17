@@ -2796,15 +2796,17 @@ mod wasm {
         let settings: color::ColorSettings =
             serde_json::from_str(settings).map_err(|e| JsValue::from_str(&format!("{e}")))?;
         settings.validate().map_err(|e| JsValue::from_str(&e))?;
+        validate_linear_pixels(values)?;
         let transform = settings.prepare_output(Default::default());
-        Ok(linear_pixels(values)?
-            .into_iter()
-            .flat_map(|p| {
+        let mut out = Vec::with_capacity(values.len());
+        for p in values.chunks_exact(4) {
+            out.extend(
                 transform
-                    .apply(p)
-                    .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8)
-            })
-            .collect())
+                    .apply(blend::Pixel([p[0], p[1], p[2], p[3]]))
+                    .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8),
+            );
+        }
+        Ok(out)
     }
     fn display_color_transform(
         settings: &str,
@@ -3482,7 +3484,10 @@ mod wasm {
                 .inner
                 .image_data(uri)
                 .map_err(|e| JsValue::from_str(&e))?;
-            Ok(image.pixels.iter().flat_map(|p| p.0).collect())
+            let pixels = crate::native_accel::pixels_as_f32(&image.pixels);
+            let mut out = Vec::with_capacity(pixels.len());
+            out.extend_from_slice(pixels);
+            Ok(out)
         }
         /// Premultiplied source-asset bytes, after the same Rust orientation and
         /// colour decoding used by CPU rendering. This does not render a scene.
@@ -3533,7 +3538,10 @@ mod wasm {
                 .inner
                 .image_at_selected_level(uri, level)
                 .map_err(|e| JsValue::from_str(&e))?;
-            Ok(image.pixels.iter().flat_map(|p| p.0).collect())
+            let pixels = crate::native_accel::pixels_as_f32(&image.pixels);
+            let mut out = Vec::with_capacity(pixels.len());
+            out.extend_from_slice(pixels);
+            Ok(out)
         }
         pub fn image_rgba8_at_level(&mut self, uri: &str, level: u32) -> Result<Vec<u8>, JsValue> {
             if self.inner.color_settings().is_some() {
@@ -3562,13 +3570,11 @@ mod wasm {
                 .inner
                 .parse_options(value)
                 .map_err(|e| JsValue::from_str(&e))?;
-            Ok(self
-                .inner
-                .render_linear(&opts)
-                .map_err(|e| JsValue::from_str(&e))?
-                .into_iter()
-                .flat_map(|p| p.0)
-                .collect())
+            Ok(crate::native_accel::pixels_into_f32_vec(
+                self.inner
+                    .render_linear(&opts)
+                    .map_err(|e| JsValue::from_str(&e))?,
+            ))
         }
         pub fn render_color_png(
             &mut self,

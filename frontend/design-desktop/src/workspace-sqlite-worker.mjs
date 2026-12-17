@@ -196,7 +196,9 @@ parentPort.on('message', (message) => {
   try {
     if (message.op === 'encode-request') {
       const params = { ...message.params }
-      let rawDocumentBytes = null
+      let documentBytes = null
+      let documentText = null
+      let documentLength = 0
       if (Object.hasOwn(params, 'documentDeflate')) {
         const bytes = params.documentDeflate
         delete params.documentDeflate
@@ -205,16 +207,19 @@ parentPort.on('message', (message) => {
           throw Error('Invalid compressed document')
         const inflated = inflateSync(bytes, { maxOutputLength: DOCUMENT_BYTE_LIMIT, info: true })
         if (inflated.engine.bytesWritten !== bytes.byteLength) throw Error('Invalid compressed document')
-        rawDocumentBytes = Buffer.from(inflated.buffer.buffer, inflated.buffer.byteOffset, inflated.buffer.byteLength)
-        assertValidJsonObjectBytes(rawDocumentBytes, DOCUMENT_BYTE_LIMIT)
+        documentBytes = Buffer.from(inflated.buffer.buffer, inflated.buffer.byteOffset, inflated.buffer.byteLength)
+        documentLength = documentBytes.length
+        assertValidJsonObjectBytes(documentBytes, DOCUMENT_BYTE_LIMIT)
       } else if (Object.hasOwn(params, 'documentJson')) {
         const text = params.documentJson
         delete params.documentJson
         if (typeof text !== 'string') throw Error('Document exceeds the available working-memory allowance')
-        rawDocumentBytes = Buffer.from(text, 'utf8')
-        assertValidJsonObjectBytes(rawDocumentBytes, DOCUMENT_BYTE_LIMIT)
+        const textBytes = Buffer.byteLength(text, 'utf8')
+        if (textBytes > DOCUMENT_BYTE_LIMIT) throw Error('Document exceeds the available working-memory allowance')
+        documentText = text
+        documentLength = textBytes
       }
-      if (rawDocumentBytes) {
+      if (documentBytes !== null || documentText !== null) {
         delete params.document
         const envelopeHead = { id: message.requestId, method: message.method, params, scheduling: true }
         assertDocumentSerialization(envelopeHead, DOCUMENT_TRANSFER_BYTES)
@@ -230,9 +235,22 @@ parentPort.on('message', (message) => {
         const suffixText = '},"scheduling":true}'
         const prefix = Buffer.from(prefixText, 'utf8')
         const suffix = Buffer.from(suffixText, 'utf8')
-        const total = prefix.length + rawDocumentBytes.length + suffix.length
+        const total = prefix.length + documentLength + suffix.length
         if (total > DOCUMENT_TRANSFER_BYTES) throw Error('Document exceeds the available working-memory allowance')
-        const frame = Buffer.concat([prefix, rawDocumentBytes, suffix], total)
+        const frame = Buffer.allocUnsafe(total)
+        prefix.copy(frame, 0)
+        if (documentText !== null) {
+          // Encode the document string directly into its final frame slot and
+          // validate the exact written bytes; avoid a full temporary Buffer +
+          // full-document Buffer.concat copy on every large JSON save.
+          if (frame.write(documentText, prefix.length, documentLength, 'utf8') !== documentLength) {
+            throw Error('Document exceeds the available working-memory allowance')
+          }
+          assertValidJsonObjectBytes(frame.subarray(prefix.length, prefix.length + documentLength), DOCUMENT_BYTE_LIMIT)
+        } else {
+          documentBytes.copy(frame, prefix.length)
+        }
+        suffix.copy(frame, prefix.length + documentLength)
         postOwnedFrame(message.id, total, frame)
         return
       }

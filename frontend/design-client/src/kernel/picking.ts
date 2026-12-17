@@ -741,6 +741,11 @@ export function initializePicking(resources?: { wasm: Uint8Array; font: Uint8Arr
   })
 }
 const layoutInitialization = new InitializationGate()
+/** Synchronous publication check for callers that can avoid an await/microtask
+ * when the layout engine is already installed. */
+export function kernelLayoutReady() {
+  return ready && layoutEngine !== undefined
+}
 /** First need, not startup: fetches the bounded bundled font, proves its
  * digest and installs the main-thread layout engine with it. Idempotent;
  * concurrent and later calls share one gate with the same timeout and

@@ -22,6 +22,7 @@ void* futureox_linux_dmabuf_create_memfd(
 // validate its size via `fstat` / `SEEK_END`, and map it `MAP_SHARED` read/write.
 void* futureox_linux_dmabuf_import_fd(
     int inherited_fd,
+    int* out_fd,
     size_t* out_actual_capacity
 );
 

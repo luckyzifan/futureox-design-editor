@@ -190,6 +190,7 @@ mod linux_imp {
         ) -> *mut c_void;
         fn futureox_linux_dmabuf_import_fd(
             inherited_fd: i32,
+            out_fd: *mut i32,
             out_actual_capacity: *mut usize,
         ) -> *mut c_void;
         fn futureox_linux_dmabuf_write(
@@ -240,14 +241,16 @@ mod linux_imp {
             if inherited_fd < 3 {
                 return Err("dma-buf frame slot refuses stdio file descriptors (0..=2)".into());
             }
+            let mut fd = -1_i32;
             let mut actual = 0_usize;
-            // SAFETY: `actual` is a valid stack local; C layer validates `fstat` and `dup`s FD.
-            let raw = unsafe { futureox_linux_dmabuf_import_fd(inherited_fd, &mut actual) };
+            // SAFETY: `fd` and `actual` are valid stack locals; C layer validates `fstat` and `dup`s FD.
+            let raw =
+                unsafe { futureox_linux_dmabuf_import_fd(inherited_fd, &mut fd, &mut actual) };
             let handle = NonNull::new(raw)
                 .ok_or_else(|| "Linux dma-buf frame descriptor could not be mapped".to_string())?;
             Ok(Self {
                 handle,
-                fd: inherited_fd,
+                fd,
                 capacity: actual,
             })
         }
@@ -353,6 +356,11 @@ mod tests {
     fn linux_dmabuf_memfd_slot_roundtrips_cross_fd_rgba_bytes() {
         let mut host = LinuxDmaBufSlot::create_sealed_memfd(65536).unwrap();
         let guest = LinuxDmaBufSlot::import_fd(host.raw_fd()).unwrap();
+        assert_ne!(
+            guest.raw_fd(),
+            host.raw_fd(),
+            "import must own its duplicated descriptor"
+        );
         assert_eq!(guest.capacity(), 65536);
         let payload: Vec<u8> = (0..4096).map(|i| ((i * 53 + 7) & 0xFF) as u8).collect();
         host.write_rgba8(&payload).unwrap();

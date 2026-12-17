@@ -221,7 +221,7 @@ export class NativeRenderProcess {
       }
       this.parts.push(part); this.bufferBytes += part.length
       if (newline < 0) return
-      const line = Buffer.concat(this.parts, this.bufferBytes)
+      const line = this.parts.length === 1 ? this.parts[0] : Buffer.concat(this.parts, this.bufferBytes)
       this.parts = []; this.bufferBytes = 0; offset = newline + 1
       if (!line.length) continue
       try { this.dispatch(JSON.parse(line.toString('utf8'))) }
@@ -308,7 +308,7 @@ export class NativeRenderProcess {
     }
   }
 
-  enqueueRequest(kind, msg, { supersedable = false } = {}) {
+  enqueueRequest(kind, msg, { supersedable = false, chunkBase64 = undefined } = {}) {
     if (!this.available) throw new Error('Native render process is not running')
     const full = this.queueDepth >= NATIVE_RENDER_MAX_PENDING
     let displaced
@@ -321,8 +321,32 @@ export class NativeRenderProcess {
     if (!Number.isSafeInteger(this.nextId)) return Promise.reject(new Error('Native render sequence exhausted'))
     const id = this.nextId
     const command = this.protocol === 'frb1' ? { ...msg, session: this.sessionId, id } : msg
-    const frame = JSON.stringify(command) + '\n'
-    const bytes = Buffer.byteLength(frame)
+    let frame
+    let bytes
+    let buildChunkFrame
+    if (chunkBase64 !== undefined) {
+      // loadChunk carries a large ASCII base64 payload. Build the exact JSON
+      // frame bytes without materializing a second escaped JSON string or
+      // re-encoding a multi-megabyte string through stdin.write(string).
+      const template = JSON.stringify(command)
+      const marker = '"chunk":""'
+      const at = template.indexOf(marker)
+      if (at < 0) return Promise.reject(new Error('Invalid native render chunk frame'))
+      const prefix = Buffer.from(template.slice(0, at + marker.length - 1), 'utf8')
+      const suffix = Buffer.from(template.slice(at + marker.length - 1) + '\n', 'utf8')
+      bytes = prefix.length + chunkBase64.length + suffix.length
+      buildChunkFrame = () => {
+        const buffer = Buffer.allocUnsafe(bytes)
+        prefix.copy(buffer, 0)
+        if (buffer.write(chunkBase64, prefix.length, chunkBase64.length, 'latin1') !== chunkBase64.length)
+          throw new Error('Invalid native render chunk frame')
+        suffix.copy(buffer, prefix.length + chunkBase64.length)
+        return buffer
+      }
+    } else {
+      frame = JSON.stringify(command) + '\n'
+      bytes = Buffer.byteLength(frame)
+    }
     if (bytes - 1 > MAX_FRAME_BYTES)
       return Promise.reject(Object.assign(
         new Error('Native render request exceeds the 64 MiB bridge limit; large documents stay on the WASM renderer'),
@@ -334,6 +358,10 @@ export class NativeRenderProcess {
         new Error('Native render request byte budget exceeded'),
         { code: 'NATIVE_RENDER_BUSY' },
       ))
+    if (buildChunkFrame) {
+      try { frame = buildChunkFrame() }
+      catch (error) { return Promise.reject(error) }
+    }
     // Commit the queue change only after the new request passes every budget.
     this.nextId++
     if (displaced?.length) {
@@ -446,8 +474,8 @@ export class NativeRenderProcess {
           index,
           totalChunks,
           totalBytes: docBuffer.length,
-          chunk: slice.toString('base64'),
-        })
+          chunk: '',
+        }, { chunkBase64: slice.toString('base64') })
         if (!isLast) {
           const expectedReceived = offset + slice.length
           if (reply.uploadId !== uploadId || reply.index !== index || reply.receivedBytes !== expectedReceived) {

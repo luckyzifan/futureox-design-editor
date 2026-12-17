@@ -633,6 +633,40 @@ pub fn pixel_le_bytes(pixels: &[Pixel]) -> Option<&[u8]> {
     }
 }
 
+/// Borrow a pixel slice as its contiguous `f32` components.
+#[inline]
+pub fn pixels_as_f32(pixels: &[Pixel]) -> &[f32] {
+    if pixels.is_empty() {
+        return &[];
+    }
+    // SAFETY: `Pixel` is `#[repr(transparent)]` over `[f32; 4]`, so a contiguous
+    // pixel slice is exactly `pixels.len() * 4` contiguous `f32` values.
+    unsafe { std::slice::from_raw_parts(pixels.as_ptr().cast::<f32>(), pixels.len() * 4) }
+}
+
+/// Append pixels as their exact little-endian IEEE-754 bytes in one native copy.
+#[inline]
+pub fn extend_pixels_le_bytes(out: &mut Vec<u8>, pixels: &[Pixel]) {
+    crate::gpu_buffer_simd::extend_f32_le_bytes(out, pixels_as_f32(pixels));
+}
+
+/// Move an owned pixel allocation into the layout-identical `Vec<f32>` shape
+/// without copying every component.
+#[inline]
+pub fn pixels_into_f32_vec(pixels: Vec<Pixel>) -> Vec<f32> {
+    const _: () = assert!(size_of::<Pixel>() == size_of::<[f32; 4]>());
+    const _: () = assert!(align_of::<Pixel>() == align_of::<f32>());
+    let mut pixels = std::mem::ManuallyDrop::new(pixels);
+    let pointer = pixels.as_mut_ptr().cast::<f32>();
+    let length = pixels.len() * 4;
+    let capacity = pixels.capacity() * 4;
+    // SAFETY: `Pixel` is `#[repr(transparent)]` over `[f32; 4]` with identical
+    // size/alignment; the allocation has capacity * 16 bytes, matching
+    // `Vec<f32>` with capacity `capacity * 4`, so its deallocation layout is
+    // identical. Ownership is moved exactly once via `ManuallyDrop`.
+    unsafe { Vec::from_raw_parts(pointer, length, capacity) }
+}
+
 #[inline]
 fn pixels_as_f32x4_mut(pixels: &mut [Pixel]) -> &mut [[f32; 4]] {
     // SAFETY: `Pixel` is `#[repr(transparent)] pub struct Pixel(pub [f32; 4])`.

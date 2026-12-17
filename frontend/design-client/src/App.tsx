@@ -236,7 +236,8 @@ import { ColorPanel } from './ColorPanel'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 const ExportFramesPdfDialog = lazy(() => import('./ExportFramesPdfDialog').then(m => ({ default: m.ExportFramesPdfDialog })))
 const SketchDataDialog = lazy(() => import('./SketchDataDialog').then(m => ({ default: m.SketchDataDialog })))
-import { PrintDialog, type PrintDialogMode } from './PrintDialog'
+import type { PrintDialogMode } from './PrintDialog'
+const PrintDialog = lazy(() => import('./PrintDialog').then(m => ({ default: m.PrintDialog })))
 import { bindPrintDialogRequest } from './print-request'
 import { reportDesktopProgress } from './desktop-progress'
 import { guidesLockedPreference } from './guides-preferences'
@@ -961,6 +962,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return opened
       }
       const format = mode === 'open' && desktopSession ? preparedImportFormat(f.name) : undefined
+      if (format) {
+        // The layout font is loaded on first document need instead of desktop
+        // Home startup; wait for it before generating the worker preparation
+        // runtime and parsing this file.
+        await ensureKernelLayoutEngine()
+        request.assertCurrent()
+      }
       const runtime = format ? importPreparationRuntime() : undefined
       if (format && runtime) {
         const warm = (format === 'fig' || format === 'sketch') && showHome && !enteredCanvas.current
@@ -1797,7 +1805,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     let active = true
     if(source){void ensureKernelLayoutEngine().then(()=>{if(active)setReady(true)}).catch(error=>{if(active)setStartupError(String(error))});return()=>{active=false}}
     if (desktopSession) {
-      void ensureKernelLayoutEngine().then(async () => {
+      void initializePicking().then(async () => {
         if (!active) return
         await desktopSession.start(() => {
           if (active) setShowHome(false)
@@ -3889,7 +3897,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           onClose={() => setPendingTiffImports(previous => previous.slice(1))}
         />
       )}
-      {printDialogMode && <PrintDialog editor={editor} initialMode={printDialogMode} onClose={() => setPrintDialogMode(null)} />}
+      {printDialogMode && <Suspense fallback={null}><PrintDialog editor={editor} initialMode={printDialogMode} onClose={() => setPrintDialogMode(null)} /></Suspense>}
       {findColor && uiMode==='sketch' && <SketchFindColor doc={findColor} editor={editor} close={()=>setFindColor(undefined)}/>}
       {libraryPreview && uiMode==='sketch' && <LibraryPreview {...libraryPreview} editor={editor} close={()=>setLibraryPreview(undefined)}/>}
       {showTools&&<DesignTools editor={editor} initialTab={showTools} allowPrototype={uiMode === 'figma'} onClose={()=>setShowTools(false)}

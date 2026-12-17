@@ -139,6 +139,9 @@ for (let u = 0; u < 65536; u++) {
 }
 const ucs2Scratch = Buffer.allocUnsafeSlow(STRING_SCAN_BLOCK * 2)
 const ucs2Units = new Uint16Array(ucs2Scratch.buffer, 0, STRING_SCAN_BLOCK)
+// All code units that JSON.stringify emits as one UTF-8 byte: printable ASCII
+// except the mandatory quote (0x22) and backslash (0x5c) escapes.
+const PLAIN_JSON_ASCII = /^[\x20-\x21\x23-\x5b\x5d-\x7e]*$/
 
 export function jsonStringBytes(value, limit = DOCUMENT_BYTE_LIMIT) {
   const len = value.length
@@ -156,6 +159,9 @@ export function jsonStringBytes(value, limit = DOCUMENT_BYTE_LIMIT) {
     if (count > limit) throw Error('Document exceeds the available working-memory allowance')
     return count
   }
+  // Long plain ASCII runs (base64 images, ids, paths) need no UTF-16 scratch
+  // copy or escape table: the native regex certifies every unit in one pass.
+  if (PLAIN_JSON_ASCII.test(value)) return len + 2
   let pendingHigh = false
   for (let offset = 0; offset < len; offset += STRING_SCAN_BLOCK) {
     const n = Math.min(STRING_SCAN_BLOCK, len - offset)
@@ -204,33 +210,35 @@ export function jsonStringBytes(value, limit = DOCUMENT_BYTE_LIMIT) {
 
 export function assertDocumentSerialization(value, limit = DOCUMENT_BYTE_LIMIT) {
   let bytes = 0
-  const ancestors = new Set(), stack = [{ value, inArray: false }]
+  const ancestors = new Set()
+  // Parallel value/flag stacks avoid allocating an object per visited node.
+  // Flag 0 = object value, 1 = array element, 2 = container exit marker.
+  const values = [value], flags = [0]
   const add = count => { bytes += count; if (!Number.isSafeInteger(bytes) || bytes > limit) throw Error('Document exceeds the available working-memory allowance') }
-  const stringBytes = value => jsonStringBytes(value, limit)
-  while (stack.length) {
-    const item=stack.pop(), current=item.value
-    if (item.exit) {ancestors.delete(current);continue}
-    if (current===null || (current===undefined && item.inArray)) {add(4);continue}
-    if (typeof current==='string') {add(stringBytes(current));continue}
-    if (typeof current==='number') {add(Number.isFinite(current)?String(current).length:4);continue}
-    if (typeof current==='boolean') {add(current?4:5);continue}
-    if (!current || typeof current!=='object' || ancestors.has(current)) throw Error('Invalid plain document JSON')
-    if (!Array.isArray(current) && ![Object.prototype,null].includes(Object.getPrototypeOf(current))) throw Error('Invalid plain document JSON')
-    ancestors.add(current);stack.push({value:current,exit:true});add(2)
+  while (values.length) {
+    const current = values.pop(), flag = flags.pop()
+    if (flag === 2) { ancestors.delete(current); continue }
+    if (current === null || (current === undefined && flag === 1)) { add(4); continue }
+    if (typeof current === 'string') { add(jsonStringBytes(current, limit)); continue }
+    if (typeof current === 'number') { add(Number.isFinite(current) ? String(current).length : 4); continue }
+    if (typeof current === 'boolean') { add(current ? 4 : 5); continue }
+    if (!current || typeof current !== 'object' || ancestors.has(current)) throw Error('Invalid plain document JSON')
+    if (!Array.isArray(current) && ![Object.prototype, null].includes(Object.getPrototypeOf(current))) throw Error('Invalid plain document JSON')
+    ancestors.add(current); values.push(current); flags.push(2); add(2)
     if (Array.isArray(current)) {
-      add(Math.max(0,current.length-1))
-      for(let i=current.length-1;i>=0;i--)stack.push({value:current[i],inArray:true})
+      add(Math.max(0, current.length - 1))
+      for (let i = current.length - 1; i >= 0; i--) { values.push(current[i]); flags.push(1) }
     } else {
-      const keys=Object.keys(current)
-      let count=0
-      for(let i=0;i<keys.length;i++){
-        const key=keys[i],prop=current[key]
-        if(prop===undefined)continue
+      const keys = Object.keys(current)
+      let count = 0
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i], prop = current[key]
+        if (prop === undefined) continue
         count++
-        add(stringBytes(key)+1)
-        stack.push({value:prop,inArray:false})
+        add(jsonStringBytes(key, limit) + 1)
+        values.push(prop); flags.push(0)
       }
-      if(count>1)add(count-1)
+      if (count > 1) add(count - 1)
     }
   }
   return bytes
