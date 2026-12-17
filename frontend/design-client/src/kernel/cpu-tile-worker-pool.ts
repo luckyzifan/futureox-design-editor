@@ -121,23 +121,6 @@ type WorkerSlot = {
   pending?: WorkerPendingTile
 }
 
-/** One tile submission. Built once per shape and reused across the batch; the
- * worker only ever sees the structured clone taken at postMessage time. */
-type TileSubmission = {
-  id: number
-  document?: string
-  localFonts?: string
-  baseDocumentRevision: number
-  documentRevision: number
-  channel: string
-  options: KernelOptions
-  png: boolean
-  backend: string
-  readback: boolean
-  executionPolicy: RenderPolicy
-  documentMemoryBytes: number
-}
-
 export type CpuTilePoolOptions = {
   maxWorkers: number
   executionPolicy: RenderPolicy
@@ -414,28 +397,6 @@ export class CpuTileWorkerPool {
     let nextTileIndex = 0
     let batchAbortCleanup: (() => void) | undefined
 
-    // postMessage structured-clones at the call, so the constant payload and
-    // the one-tile viewport are built once per batch and reused for every
-    // submission instead of being rebuilt per tile.
-    const tileViewport: RasterTile[] = [request.tiles[0]]
-    const tileOptions = { ...request.options, tileViewport }
-    const buildMessage = (withDocument: boolean): TileSubmission => ({
-      id: 0,
-      ...(withDocument ? { document: serialized } : {}),
-      ...(withDocument && localFonts !== undefined ? { localFonts } : {}),
-      baseDocumentRevision: 0,
-      documentRevision: revision,
-      channel: 'canvas',
-      options: tileOptions,
-      png: false,
-      backend: 'cpu',
-      readback: false,
-      executionPolicy: this.policy,
-      documentMemoryBytes: this.documentMemoryBytes,
-    })
-    let plainMessage: TileSubmission | undefined
-    let documentMessage: TileSubmission | undefined
-
     const runTileOnSlot = (slot: WorkerSlot, tile: RasterTile): Promise<void> =>
       new Promise<void>((resolve, reject) => {
         if (!isCurrent()) {
@@ -464,13 +425,23 @@ export class CpuTileWorkerPool {
           revision,
         }
         try {
-          const message = needsDocument
-            ? (documentMessage ??= buildMessage(true))
-            : (plainMessage ??= buildMessage(false))
-          message.id = id
-          message.baseDocumentRevision = slot.loadedRevision
-          tileViewport[0] = tile
-          slot.worker.postMessage(message)
+          slot.worker.postMessage({
+            id,
+            ...(needsDocument ? { document: serialized } : {}),
+            ...(needsDocument && localFonts !== undefined ? { localFonts } : {}),
+            baseDocumentRevision: slot.loadedRevision,
+            documentRevision: revision,
+            channel: 'canvas',
+            options: {
+              ...request.options,
+              tileViewport: [tile],
+            },
+            png: false,
+            backend: 'cpu',
+            readback: false,
+            executionPolicy: this.policy,
+            documentMemoryBytes: this.documentMemoryBytes,
+          })
         } catch (error) {
           clearTimeout(timer)
           slot.pending = undefined

@@ -537,6 +537,12 @@ function safeZipEntryPath(name) {
 
 /** Host-side bounded ZIP extraction that never trusts header originalSize. */
 export function extractPluginArchiveBytes(bytes) {
+  return extractPluginEntries(bytes, false)
+}
+
+// The file reader owns a private snapshot. Public callers retain their input
+// and may mutate it immediately after validation returns.
+function extractPluginEntries(bytes, owned) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength < 22) throw new Error('Plugin archive is not a valid zip')
   if (bytes.byteLength > PLUGIN_ZIP_BYTES) throw new Error('Plugin archive is too large')
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -595,9 +601,7 @@ export function extractPluginArchiveBytes(bytes) {
       if (compSize > remaining) throw new Error('Plugin archive expands too far')
       if (origSize !== compSize) throw new Error('Plugin archive header size mismatch')
       if (nodeCrc32(payload) !== crc) throw new Error('Plugin archive checksum mismatch')
-      // A stored entry is already the delivered bytes. Keep the exact view of
-      // the archive the caller owns instead of copying every stored entry.
-      inflated = payload
+      inflated = owned ? payload : Buffer.from(payload)
     } else if (method === 8) {
       try {
         inflated = inflateRawSync(payload, { maxOutputLength: remaining })
@@ -701,7 +705,7 @@ export function createPluginDirectoryHost() {
     async takeArchive(filePath) {
       const id = randomUUID()
       const { real, bytes } = await readArchiveFileBytes(filePath)
-      const entries = extractPluginArchiveBytes(bytes)
+      const entries = extractPluginEntries(bytes, true)
       const manifests = [...entries.keys()].filter(p => p === 'manifest.json' || p.endsWith('/manifest.json'))
       if (manifests.length !== 1) throw new Error('Plugin archive must contain one manifest.json')
       const manifestPath = manifests[0]

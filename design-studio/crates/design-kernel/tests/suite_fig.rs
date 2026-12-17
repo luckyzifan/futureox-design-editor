@@ -79,3 +79,6 @@ mod fig_auto_line_height_2475;
 
 #[path = "fig_sketch_archive_fidelity_3129_3149.rs"]
 mod fig_sketch_archive_fidelity_3129_3149;
+
+#[path = "fig_overlay_destination_3826.rs"]
+mod fig_overlay_destination_3826;

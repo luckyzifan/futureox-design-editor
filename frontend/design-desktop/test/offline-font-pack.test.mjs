@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -155,6 +155,30 @@ test('isolated-session serves a >1 MiB SHA-verified extension font with exact by
     assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
     assert.equal(response.headers.get('cache-control'), 'public, max-age=31536000, immutable')
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), bigBytes)
+  } finally {
+    await rm(temp, { recursive: true, force: true })
+  }
+})
+
+test('font lookup rechecks a manifest rewritten in place with reused size and timestamp', async () => {
+  const temp = await mkdtemp(path.join(tmpdir(), 'font-refresh-'))
+  try {
+    const fonts = path.join(temp, 'source')
+    const pack = path.join(temp, 'pack')
+    await mkdir(path.join(fonts, 'poppins'), { recursive: true })
+    await writeFile(path.join(fonts, 'poppins', 'Probe.ttf'), 'font bytes')
+    await stageOfflineFontPack({ publicFontsDir: fonts, outputDir: pack })
+    const target = path.join(pack, 'manifest.json')
+    const source = await readFile(target, 'utf8')
+    const options = { offlineFontPackRoot: pack, pathname: '/fonts/poppins/Probe.ttf' }
+    const stamp = new Date('2025-01-01T00:00:00Z')
+    await utimes(target, stamp, stamp)
+    assert.ok(await resolveAuthenticatedOfflineFont(options))
+    const replaced = source.replace('Probe.ttf', 'Other.ttf')
+    assert.notEqual(replaced, source)
+    await writeFile(target, replaced)
+    await utimes(target, stamp, stamp)
+    assert.equal(await resolveAuthenticatedOfflineFont(options), null)
   } finally {
     await rm(temp, { recursive: true, force: true })
   }

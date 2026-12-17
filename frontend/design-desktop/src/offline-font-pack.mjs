@@ -145,21 +145,17 @@ export async function stageOfflineFontPack({ publicFontsDir, outputDir }) {
   return manifest
 }
 
-// The manifest is re-read and re-parsed for every font request unless the
-// directory entry it came from is unchanged. One entry is retained, keyed by the
-// identity the admission lstat already produced, so a replaced manifest is
-// always re-read and memory stays bounded.
-let manifestIndex = undefined
+// Cache the parsed index for one manifest. A same-size rewrite can preserve
+// both the inode and modification time, so always verify the source bytes.
+let manifestIndex
 
-async function loadFontManifestIndex(root, manifestPath, info) {
-  const cached = manifestIndex
-  if (cached && cached.root === root && cached.dev === info.dev && cached.ino === info.ino &&
-      cached.size === info.size && cached.mtimeMs === info.mtimeMs) {
-    return cached.fonts
-  }
-  let manifest
+async function loadFontManifestIndex(manifestPath) {
+  let manifest, bytes
   try {
-    manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+    bytes = await readFile(manifestPath)
+    if (bytes.length > 4 * 1024 * 1024) return null
+    if (manifestIndex?.bytes.equals(bytes)) return manifestIndex.fonts
+    manifest = JSON.parse(bytes.toString('utf8'))
   } catch {
     return null
   }
@@ -170,7 +166,7 @@ async function loadFontManifestIndex(root, manifestPath, info) {
   for (const item of manifest.entries) {
     if (item && item.kind === 'font' && typeof item.path === 'string' && !fonts.has(item.path)) fonts.set(item.path, item)
   }
-  manifestIndex = { root, dev: info.dev, ino: info.ino, size: info.size, mtimeMs: info.mtimeMs, fonts }
+  manifestIndex = { bytes, fonts }
   return fonts
 }
 
@@ -191,7 +187,7 @@ export async function resolveAuthenticatedOfflineFont({ offlineFontPackRoot, pat
   if (!manifestStat || !manifestStat.isFile() || manifestStat.isSymbolicLink() || manifestStat.size > 4 * 1024 * 1024) {
     return null
   }
-  const fonts = await loadFontManifestIndex(root, manifestPath, manifestStat)
+  const fonts = await loadFontManifestIndex(manifestPath)
   if (!fonts) return null
   const record = fonts.get(normalized)
   if (!record || !SHA256_HEX_RE.test(String(record.sha256 ?? '')) || !Number.isSafeInteger(record.bytes) || record.bytes <= 0 || record.bytes > MAX_EXTENSION_FONT_BYTES) {

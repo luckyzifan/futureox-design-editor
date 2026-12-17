@@ -8,6 +8,7 @@ const SPAN_BYTES=64*1024*1024
 // bound and the transferred reply buffer is always a separate exact allocation.
 let rowScratch=Buffer.alloc(0)
 function scratchRow(bytes){
+ if(bytes>1024*1024)return Buffer.allocUnsafe(bytes)
  if(rowScratch.length<bytes)rowScratch=Buffer.allocUnsafe(bytes)
  return rowScratch.subarray(0,bytes)
 }
@@ -37,7 +38,9 @@ function readSpanSamples(file,iw,ih,src){
 }
 export function readBitmapSamples(file,iw,ih,body,pairs=false,span=false){
  // The message body is already an owned Uint8Array; view it instead of copying.
- const src=Buffer.from(body.buffer,body.byteOffset,body.byteLength)
+ const src=body instanceof Uint8Array && body.buffer instanceof ArrayBuffer
+  ? Buffer.from(body.buffer,body.byteOffset,body.byteLength)
+  : Buffer.from(body)
  if(span)return readSpanSamples(file,iw,ih,src)
  if(src.length<16||src.length%4||src.length>65544)throw Error('Invalid sample indices')
  const w=src.readUInt32LE(0),h=src.readUInt32LE(4)

@@ -16,7 +16,7 @@ import {
 } from '../src/plugin-package.mjs'
 import { createDesktopPluginHost } from '../src/ipc-plugin-handlers.mjs'
 import { PLUGIN_UI_CSP, createPluginUiHost, jsonPluginMessage, pluginUiSize, wrapPluginUiDocument } from '../src/plugin-ui.mjs'
-import { deflateRawSync } from 'node:zlib'
+import { crc32, deflateRawSync } from 'node:zlib'
 
 test('plugin folder reads stay inside the selected directory and manifest-declared files only', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-'))
@@ -866,4 +866,12 @@ test('#2677 desktop archive extractor rejects forged originalSize=0 STORED and D
     { name: 'code.js', method: 8, data: deflatedBomb, declaredCompressed: deflatedBomb.length, declaredUncompressed: 0 },
   ])
   assert.throws(() => extractPluginArchiveBytes(bombZip), /expands too far|exceeds|size mismatch/)
+})
+
+test('stored plugin entry is independent of the public caller’s archive buffer', () => {
+  const data = Buffer.from('original bytes')
+  const archive = buildCraftedZip([{ name: 'code.js', data, crc: crc32(data) }])
+  const entries = extractPluginArchiveBytes(archive)
+  archive.fill(0)
+  assert.deepEqual(entries.get('code.js'), data)
 })
