@@ -1,4 +1,4 @@
-import { replaceTextRange, styleTextRange } from '../../text'
+import { insertTextWithNeighborStyle, replaceTextRange, styleTextRange } from '../../text'
 import type { DesignNode, TextCase, TextRun } from '../../model'
 import { PluginApiError } from './errors'
 
@@ -271,47 +271,8 @@ export function applyPluginTextEdit(
     throw new PluginApiError('invalid_value', 'insertCharacters useStyle must be BEFORE or AFTER')
   }
   if (!secondArg.length) return
-  const beforeRun =
-    useStyle === 'BEFORE' && rawStart > 0
-      ? (node.textRuns ?? []).find(r => r.start < rawStart && rawStart <= r.end)
-      : undefined
-  const afterRun =
-    useStyle === 'BEFORE' && rawStart > 0 && !beforeRun
-      ? undefined
-      : undefined
-  void afterRun
   try {
-    replaceTextRange(node, rawStart, rawStart, secondArg)
-    if (useStyle === 'BEFORE' && rawStart > 0) {
-      if (beforeRun) {
-        const { start: _s, end: _e, ...rest } = beforeRun
-        styleTextRange(node, rawStart, rawStart + secondArg.length, rest)
-      } else {
-        // Preceding character had default style; clear any inherited right-hand run attributes.
-        styleTextRange(node, rawStart, rawStart + secondArg.length, {
-          fontId: undefined,
-          fontSize: undefined,
-          weight: undefined,
-          italic: undefined,
-          color: undefined,
-          underline: undefined,
-          strikethrough: undefined,
-          link: undefined,
-          textCase: undefined,
-          letterSpacing: undefined,
-          lineHeight: undefined,
-        })
-      }
-      if (node.textRuns) {
-        node.textRuns = node.textRuns.map(run => {
-          const cleaned = { ...run }
-          for (const [k, v] of Object.entries(cleaned)) {
-            if (v === undefined) delete (cleaned as Record<string, unknown>)[k]
-          }
-          return cleaned
-        })
-      }
-    }
+    insertTextWithNeighborStyle(node, rawStart, secondArg, useStyle ?? 'BEFORE')
   } catch (error) {
     throw new PluginApiError('invalid_value', error instanceof Error ? error.message : String(error))
   }
