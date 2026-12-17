@@ -1,3 +1,5 @@
+import { promises } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import assert from 'node:assert/strict'
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -384,6 +386,50 @@ test('folder export snapshots a mutable view before opening the staging file', a
       assert.deepEqual(await readFile(path.join(dir, 'mutable.png')), Buffer.from([2, 3]))
     }
   } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('large export readback handles short reads, corruption, truncation, and appended bytes before publish', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'export-readback-'))
+  const choice = normalizeSingleExportChoice(path.join(dir, 'data.png'), new Set(['png']), 'png')
+  const payload = Buffer.alloc(1024 * 1024 + 57, 12)
+  const original = promises.open
+  const oldBytes = Buffer.from('previous file')
+  try {
+    for (const mode of ['short', 'corrupt', 'truncate', 'append']) {
+      await writeFile(path.join(dir, 'data.png'), oldBytes)
+      let reopened = 0
+      promises.open = async (file, flags, ...args) => {
+        if (flags === 'r' && path.basename(file).startsWith('.futureox-export-')) {
+          reopened++
+          if (mode !== 'short') {
+            const mutate = await original(file, 'r+')
+            try {
+              if (mode === 'truncate') await mutate.truncate(payload.length - 4)
+              else await mutate.write(Buffer.from([55]), 0, 1, mode === 'append' ? payload.length : payload.length - 2)
+            } finally { await mutate.close() }
+          }
+          const handle = await original(file, flags, ...args)
+          const read = handle.read.bind(handle)
+          handle.read = (buffer, off, size, pos) => {
+            assert.ok(buffer.byteLength <= 1024 * 1024)
+            return read(buffer, off, Math.min(size, 131071), pos)
+          }
+          return handle
+        }
+        return original(file, flags, ...args)
+      }
+      syncBuiltinESMExports()
+      if (mode === 'short') await publishSingleExportFile(choice, payload)
+      else await assert.rejects(publishSingleExportFile(choice, payload), { code: 'EXPORT_SAVE_REJECTED', reason: 'write' })
+      assert.equal(reopened, 1)
+      assert.deepEqual(await readFile(path.join(dir, 'data.png')), mode === 'short' ? payload : oldBytes)
+      assert.deepEqual(await readdir(dir), ['data.png'])
+    }
+  } finally {
+    promises.open = original
+    syncBuiltinESMExports()
     await rm(dir, { recursive: true, force: true })
   }
 })

@@ -165,6 +165,30 @@ export function validateFolderExportFiles(files) {
   return validated
 }
 
+const EXPORT_READBACK_CHUNK_BYTES = 1024 * 1024
+
+async function verifyStagedExport(temporary, payload) {
+  if (payload.length <= EXPORT_READBACK_CHUNK_BYTES) {
+    const staged = await readFile(temporary)
+    if (!staged.equals(payload)) reject('write')
+    return
+  }
+  // Retain exact verification without allocating a second full-file Buffer.
+  const chunk = Buffer.alloc(EXPORT_READBACK_CHUNK_BYTES)
+  const staged = await open(temporary, 'r')
+  try {
+    for (let offset = 0; offset < payload.length;) {
+      const { bytesRead } = await staged.read(chunk, 0, Math.min(chunk.length, payload.length - offset), offset)
+      if (!bytesRead || !chunk.subarray(0, bytesRead).equals(payload.subarray(offset, offset + bytesRead))) reject('write')
+      offset += bytesRead
+    }
+    const { bytesRead } = await staged.read(chunk, 0, 1, payload.length)
+    if (bytesRead) reject('write')
+  } finally {
+    await staged.close()
+  }
+}
+
 async function writeAtomicExportFile(target, bytes) {
   // Keep an independent snapshot through open, write, sync and readback.
   // A caller may reuse its view while the staging file is being opened.
@@ -176,8 +200,7 @@ async function writeAtomicExportFile(target, bytes) {
     await handle.writeFile(payload)
     await handle.sync()
     await handle.close()
-    const staged = await readFile(temporary)
-    if (!staged.equals(payload)) reject('write')
+    await verifyStagedExport(temporary, payload)
     await rename(temporary, target)
   } catch (error) {
     await handle.close().catch(() => {})
