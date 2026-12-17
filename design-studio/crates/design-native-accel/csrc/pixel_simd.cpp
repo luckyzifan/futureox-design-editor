@@ -312,15 +312,51 @@ extern "C" void futureox_cpp_simd_premul_f32_to_rgba8(
         );
         const float32x4_t a_clamped =
             vbslq_f32(vcgtq_f32(a_pos, one), one, a_pos);
-        const uint32x4_t a_nonzero = vcgeq_f32(vmulq_f32(a_clamped, c255), half);
+        const float32x4_t a_scaled = vmulq_f32(a_clamped, c255);
+        const uint32x4_t a_nonzero = vcgeq_f32(a_scaled, half);
         if (vmaxvq_u32(a_nonzero) == 0u) {
             vst1q_u8(dp, vdupq_n_u8(0u));
             continue;
         }
 
-        for (size_t k = 0; k < 4; ++k) {
-            premul_pixel_to_rgba8_scalar(sp + k * 4, dp + k * 4);
+        // General translucent path: quantize all 4 lanes in parallel using exact
+        // IEEE-754 division (no reciprocal approximation) and the same
+        // round-half-up guard as `quantize_unit_scalar`. Lanes whose alpha
+        // quantizes to zero are masked off after division by a safe divisor.
+        const uint32x4_t alpha_u32 = vandq_u32(
+            vcvtq_u32_f32(vaddq_f32(a_scaled, half)),
+            a_nonzero
+        );
+        const float32x4_t denom = vbslq_f32(a_nonzero, a, one);
+        uint8x8_t out_channels[3];
+        for (int c = 0; c < 3; ++c) {
+            const float32x4_t ratio = vdivq_f32(rgba.val[c], denom);
+            const uint32x4_t gt0 = vcgtq_f32(ratio, zero);
+            const float32x4_t pos = vreinterpretq_f32_u32(
+                vandq_u32(vreinterpretq_u32_f32(ratio), gt0)
+            );
+            const float32x4_t clamped =
+                vbslq_f32(vcgtq_f32(pos, one), one, pos);
+            const float32x4_t scaled = vmulq_f32(clamped, c255);
+            const uint32x4_t ge_half = vcgeq_f32(scaled, half);
+            const uint32x4_t u32 = vandq_u32(
+                vcvtq_u32_f32(vaddq_f32(scaled, half)),
+                vandq_u32(ge_half, a_nonzero)
+            );
+            const uint16x4_t u16 = vmovn_u32(u32);
+            out_channels[c] = vmovn_u16(vcombine_u16(u16, u16));
         }
+        const uint16x4_t a16 = vmovn_u32(alpha_u32);
+        const uint8x8x4_t packed = {
+            out_channels[0],
+            out_channels[1],
+            out_channels[2],
+            vmovn_u16(vcombine_u16(a16, a16))
+        };
+        vst4_lane_u8(dp + 0, packed, 0);
+        vst4_lane_u8(dp + 4, packed, 1);
+        vst4_lane_u8(dp + 8, packed, 2);
+        vst4_lane_u8(dp + 12, packed, 3);
     }
 #elif defined(FUTUREOX_PIXEL_X86_64)
     const __m128 zero = _mm_setzero_ps();
