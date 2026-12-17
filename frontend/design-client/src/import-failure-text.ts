@@ -4,6 +4,7 @@ import type { InterfaceLocale } from './interface-preference'
 export type ImportFailureKind =
   | 'sketch-archive-damaged'
   | 'sketch-archive-unsupported'
+  | 'sketch-archive-image-budget'
   | 'pdf-encrypted'
   | 'pdf-invalid'
   | 'raster-high-precision'
@@ -18,6 +19,7 @@ export type ImportFailureKind =
   | 'file-too-large'
 
 const SKETCH_ARCHIVE = /\bSketch archive:\s+(Archive|Invalid|Unsupported|Ambiguous)\(/
+const SKETCH_ARCHIVE_IMAGE_BUDGET = /\bSketch archive:\s+(?:Unsupported|Limit)\("legacy Sketch embedded image expansion exceeds the safe import budget"\)/
 const UNSUPPORTED = /ZIP64|legacy SQLite|unsupported compression|not supported by this build/i
 const PDF_ENCRYPTED = /\bencrypted pdf\b/i
 const PDF_INVALID = /\b(?:malformed|unterminated|invalid|truncated|unexpected end of|cyclic)\s+pdf\b|\bpdf\s+(?:xref|trailer|catalog|has no pages|nesting too deep|object nesting|page tree|cross-reference)\b|\bunsupported pdf stream predictor\b/i
@@ -36,6 +38,7 @@ const FILE_TOO_LARGE = /^(?:Selected file exceeds the current working-memory all
  * their existing handling and are never reworded or interpreted as corruption. */
 export function importFailureKind(error: unknown): ImportFailureKind | undefined {
   const text = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  if (SKETCH_ARCHIVE_IMAGE_BUDGET.test(text)) return 'sketch-archive-image-budget'
   const failure = SKETCH_ARCHIVE.exec(text)?.[1]
   if (failure) {
     // Unsupported(...) is a format/feature statement, except the non-ZIP32
@@ -77,6 +80,16 @@ const messages: Record<ImportFailureKind, Record<InterfaceLocale, { home: string
     en: {
       home: 'This version cannot read this Sketch file; it may use a newer format. Save a compatible copy from Sketch and try again.',
       canvas: 'This version cannot read this Sketch file; it may use a newer format. Your current edits are retained; save a compatible copy from Sketch and try again.',
+    },
+  },
+  'sketch-archive-image-budget': {
+    'zh-CN': {
+      home: '此旧版 Sketch 文件包含大量重复引用的图片，展开后会超出安全内存配额，无法导入。请从 Sketch 中拆分文件或压缩图片后重试。',
+      canvas: '此旧版 Sketch 文件包含大量重复引用的图片，展开后会超出安全内存配额，无法导入。当前画布中的编辑已保留；请从 Sketch 中拆分文件或压缩图片后重试。',
+    },
+    en: {
+      home: 'This legacy Sketch file repeats large embedded images beyond the safe import memory budget and cannot be opened. Split the document or reduce its images in Sketch and try again.',
+      canvas: 'This legacy Sketch file repeats large embedded images beyond the safe import memory budget and cannot be opened. Your current edits are retained; split the document or reduce its images in Sketch and try again.',
     },
   },
   'pdf-encrypted': {

@@ -21,6 +21,14 @@ const MAX_BTREE_PAGES: usize = 65_536;
 const MAX_PLIST_EVENTS: usize = 2_000_000;
 const MAX_PLIST_DEPTH: usize = 96;
 const MAX_OBJECT_DEPTH: usize = 64;
+const MAX_LEGACY_EMBEDDED_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+const EMBEDDED_IMAGE_BUDGET_ERROR: &str =
+    "legacy Sketch embedded image expansion exceeds the safe import budget";
+
+fn embedded_image_budget() -> u64 {
+    (crate::capacity::memory_budget_bytes() / 16)
+        .clamp(16 * 1024 * 1024, MAX_LEGACY_EMBEDDED_IMAGE_BYTES)
+}
 
 pub fn is_sqlite_header(bytes: &[u8]) -> bool {
     bytes.len() >= 100 && &bytes[..16] == SQLITE_MAGIC
@@ -383,39 +391,76 @@ pub fn has_sketch_payload(bytes: &[u8]) -> bool {
     )
 }
 
+struct BoundedEvents<'a, R> {
+    inner: BinaryReader<R>,
+    depth: usize,
+    events: usize,
+    scalar_bytes: usize,
+    allocation_limit: usize,
+    exhausted: Option<&'a str>,
+}
+
+impl<R: std::io::Read + std::io::Seek> Iterator for BoundedEvents<'_, R> {
+    type Item = std::result::Result<Event<'static>, plist::Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.exhausted.is_some() {
+            return None;
+        }
+        let item = self.inner.next()?;
+        let event = match item {
+            Ok(event) => event,
+            Err(error) => return Some(Err(error)),
+        };
+        match &event {
+            Event::StartArray(_) | Event::StartDictionary(_) => self.depth += 1,
+            Event::EndCollection => {
+                let Some(depth) = self.depth.checked_sub(1) else {
+                    self.exhausted = Some("unbalanced");
+                    return None;
+                };
+                self.depth = depth;
+            }
+            Event::String(s) => self.scalar_bytes = self.scalar_bytes.saturating_add(s.len()),
+            Event::Data(d) => self.scalar_bytes = self.scalar_bytes.saturating_add(d.len()),
+            _ => {}
+        }
+        self.events += 1;
+        let event_bytes = self.events.saturating_mul(std::mem::size_of_val(&event));
+        if self.depth > MAX_PLIST_DEPTH
+            || self.events >= MAX_PLIST_EVENTS
+            || event_bytes.saturating_add(self.scalar_bytes) > self.allocation_limit
+        {
+            self.exhausted = Some("document bytes");
+            return None;
+        }
+        Some(Ok(event))
+    }
+}
+
 fn read_bounded_bplist(bytes: &[u8], max_bytes: usize) -> Result<Plist> {
     if bytes.len() > max_bytes || !bytes.starts_with(b"bplist00") {
         return Err(Error::Invalid(
             "legacy Sketch payload is not a valid bplist".into(),
         ));
     }
-    let mut events = Vec::new();
-    let mut depth = 0usize;
     let allocation_limit = max_bytes.min(archive::expanded_byte_limit(bytes.len()));
-    let mut scalar_bytes = 0usize;
-    for item in BinaryReader::new(Cursor::new(bytes)) {
-        let event = item.map_err(|e| Error::Invalid(format!("legacy bplist: {e}")))?;
-        match &event {
-            Event::StartArray(_) | Event::StartDictionary(_) => depth += 1,
-            Event::EndCollection => {
-                depth = depth
-                    .checked_sub(1)
-                    .ok_or_else(|| Error::Invalid("legacy bplist unbalanced".into()))?
-            }
-            Event::String(s) => scalar_bytes = scalar_bytes.saturating_add(s.len()),
-            Event::Data(d) => scalar_bytes = scalar_bytes.saturating_add(d.len()),
-            _ => {}
-        }
-        let event_bytes = (events.len() + 1).saturating_mul(std::mem::size_of_val(&event));
-        if depth > MAX_PLIST_DEPTH
-            || events.len() >= MAX_PLIST_EVENTS
-            || event_bytes.saturating_add(scalar_bytes) > allocation_limit
-        {
-            return Err(Error::Limit("document bytes"));
-        }
-        events.push(Ok(event));
+    let mut events = BoundedEvents {
+        inner: BinaryReader::new(Cursor::new(bytes)),
+        depth: 0,
+        events: 0,
+        scalar_bytes: 0,
+        allocation_limit,
+        exhausted: None,
+    };
+    let value = Plist::from_events(&mut events);
+    if events.exhausted == Some("unbalanced") {
+        return Err(Error::Invalid("legacy bplist unbalanced".into()));
     }
-    Plist::from_events(events).map_err(|e| Error::Invalid(format!("legacy bplist decode: {e}")))
+    if events.exhausted.is_some() {
+        return Err(Error::Limit("document bytes"));
+    }
+    value.map_err(|e| Error::Invalid(format!("legacy bplist decode: {e}")))
 }
 
 fn hex_bytes(bytes: &[u8]) -> String {
@@ -510,6 +555,8 @@ struct KeyedConverter<'a> {
     images: BTreeMap<String, Vec<u8>>,
     total_image_bytes: u64,
     max_total: u64,
+    embedded_image_bytes: u64,
+    max_embedded_image_bytes: u64,
     used_ids: HashSet<String>,
     next_seq: u64,
     budget: ExpansionBudget,
@@ -700,6 +747,29 @@ impl<'a> KeyedConverter<'a> {
         self.register_image_bytes_keyed(key_hint, raw)
     }
 
+    fn image_reference(&mut self, key: &str) -> Result<Value> {
+        // The editable document embeds each referenced asset as a base64 data
+        // URI, so repeated paints amplify a legacy archive far beyond its
+        // SQLite payload. Charge the projected embedded JSON bytes before the
+        // kernel conversion allocates those strings.
+        let raw = self.images.get(key).map_or(0, |bytes| bytes.len() as u64);
+        let encoded = raw.saturating_add(2) / 3 * 4;
+        let cost = encoded.saturating_add(64);
+        let next = self
+            .embedded_image_bytes
+            .checked_add(cost)
+            .ok_or_else(|| Error::Unsupported(EMBEDDED_IMAGE_BUDGET_ERROR.into()))?;
+        if next > self.max_embedded_image_bytes {
+            return Err(Error::Unsupported(EMBEDDED_IMAGE_BUDGET_ERROR.into()));
+        }
+        self.embedded_image_bytes = next;
+        Ok(json!({
+            "_class": "MSJSONFileReference",
+            "_ref_class": "MSImageData",
+            "_ref": format!("images/{key}")
+        }))
+    }
+
     fn harvest_all_images(&mut self) -> Result<()> {
         for obj in self.objects {
             let Some(d) = obj.as_dictionary() else {
@@ -780,11 +850,7 @@ impl<'a> KeyedConverter<'a> {
         };
         if let Some(key) = self.sha1_key(resolved) {
             if self.images.contains_key(&key) {
-                return Ok(Some(json!({
-                    "_class": "MSJSONFileReference",
-                    "_ref_class": "MSImageData",
-                    "_ref": format!("images/{key}")
-                })));
+                return Ok(Some(self.image_reference(&key)?));
             }
             return Ok(None);
         }
@@ -797,20 +863,12 @@ impl<'a> KeyedConverter<'a> {
             if let Some(bytes) = d.get("data").and_then(|x| self.data(x)) {
                 let sha = d.get("sha1").and_then(|x| self.data(x));
                 let key = self.register_image_bytes(sha, bytes)?;
-                return Ok(Some(json!({
-                    "_class": "MSJSONFileReference",
-                    "_ref_class": "MSImageData",
-                    "_ref": format!("images/{key}")
-                })));
+                return Ok(Some(self.image_reference(&key)?));
             }
             if let Some(key) = d.get("sha1").and_then(|x| self.sha1_key(x))
                 && self.images.contains_key(&key)
             {
-                return Ok(Some(json!({
-                    "_class": "MSJSONFileReference",
-                    "_ref_class": "MSImageData",
-                    "_ref": format!("images/{key}")
-                })));
+                return Ok(Some(self.image_reference(&key)?));
             }
         }
         Ok(None)
@@ -1025,20 +1083,12 @@ impl<'a> KeyedConverter<'a> {
             if let Some(bytes) = d.get("data").and_then(|x| self.data(x)) {
                 let sha = d.get("sha1").and_then(|x| self.data(x));
                 let key = self.register_image_bytes(sha, bytes)?;
-                return Ok(Some(json!({
-                    "_class": "MSJSONFileReference",
-                    "_ref_class": "MSImageData",
-                    "_ref": format!("images/{key}")
-                })));
+                return Ok(Some(self.image_reference(&key)?));
             }
             if let Some(key) = d.get("sha1").and_then(|x| self.sha1_key(x))
                 && self.images.contains_key(&key)
             {
-                return Ok(Some(json!({
-                    "_class": "MSJSONFileReference",
-                    "_ref_class": "MSImageData",
-                    "_ref": format!("images/{key}")
-                })));
+                return Ok(Some(self.image_reference(&key)?));
             }
             return Ok(None);
         }
@@ -1173,7 +1223,9 @@ pub fn read_sqlite_sketch(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         })?
         .ok_or_else(|| Error::Missing("legacy Sketch SQLite3 main payload".into()))?;
 
+    let main_blob_len = main_blob.len();
     let plist = read_bounded_bplist(&main_blob, max_doc)?;
+    drop(main_blob);
     let dict = plist
         .as_dictionary()
         .ok_or_else(|| Error::Invalid("legacy Sketch bplist root".into()))?;
@@ -1200,11 +1252,13 @@ pub fn read_sqlite_sketch(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         images: BTreeMap::new(),
         total_image_bytes: 0,
         max_total,
+        embedded_image_bytes: 0,
+        max_embedded_image_bytes: embedded_image_budget(),
         used_ids: HashSet::new(),
         next_seq: 0,
         budget: ExpansionBudget {
             visits: MAX_PLIST_EVENTS,
-            bytes: archive::expanded_byte_limit(main_blob.len()).min(max_doc),
+            bytes: archive::expanded_byte_limit(main_blob_len).min(max_doc),
         },
     };
     conv.harvest_all_images()?;
@@ -1229,6 +1283,9 @@ pub fn read_sqlite_sketch(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
     if raw_pages.len() + conv.images.len() + 2 > archive::MAX_ENTRIES {
         return Err(Error::Limit("archive entries"));
     }
+    let images = std::mem::take(&mut conv.images);
+    drop(conv);
+    drop(plist);
     let mut files = BTreeMap::new();
     let mut page_refs = Vec::new();
     let mut pages_and_artboards = Map::new();
@@ -1293,7 +1350,7 @@ pub fn read_sqlite_sketch(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         "document.json".into(),
         serde_json::to_vec(&Value::Object(doc_obj)).map_err(|e| Error::Invalid(e.to_string()))?,
     );
-    for (sha, img) in conv.images {
+    for (sha, img) in images {
         files.insert(format!("images/{sha}"), img);
     }
     let mut total = 0u64;
@@ -1316,6 +1373,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repeated_embedded_image_references_stop_at_the_uncompressed_budget() {
+        let objects = vec![Plist::String("$null".into())];
+        let mut converter = KeyedConverter {
+            objects: &objects,
+            images: BTreeMap::from([("img".into(), vec![0u8; 96])]),
+            used_ids: HashSet::new(),
+            total_image_bytes: 96,
+            max_total: 1024,
+            embedded_image_bytes: 0,
+            max_embedded_image_bytes: 200,
+            next_seq: 0,
+            budget: ExpansionBudget {
+                visits: 16,
+                bytes: 4096,
+            },
+        };
+        let first = converter.image_reference("img").unwrap();
+        assert_eq!(first["_ref"], "images/img");
+        assert_eq!(converter.embedded_image_bytes, 192);
+        let error = converter.image_reference("img").unwrap_err();
+        assert!(
+            matches!(&error, Error::Unsupported(message) if message == EMBEDDED_IMAGE_BUDGET_ERROR),
+            "unexpected error: {error:?}"
+        );
+        assert_eq!(converter.embedded_image_bytes, 192);
+        let budget = embedded_image_budget();
+        assert!((16 * 1024 * 1024..=MAX_LEGACY_EMBEDDED_IMAGE_BYTES).contains(&budget));
+    }
+
+    #[test]
     fn shared_strings_are_charged_per_emitted_occurrence() {
         let objects = vec![Plist::String("$null".into()), Plist::String("Label".into())];
         let field = Plist::Uid(plist::Uid::new(1));
@@ -1325,6 +1412,8 @@ mod tests {
             used_ids: HashSet::new(),
             total_image_bytes: 0,
             max_total: 1024,
+            embedded_image_bytes: 0,
+            max_embedded_image_bytes: 1024,
             next_seq: 0,
             budget: ExpansionBudget {
                 visits: 2,

@@ -80,3 +80,18 @@ test('unsupported archives give format guidance instead of corruption wording', 
   expect(importFailureText(error, 'en', false)).toContain('newer format')
   expect(importFailureText(error, 'zh-CN', true)).toContain('编辑已保留')
 })
+
+test('legacy Sketch image expansion limits localize without implying a newer format', () => {
+  const error = Error('unsupported lossless conversion: Sketch archive: Unsupported("legacy Sketch embedded image expansion exceeds the safe import budget")')
+  expect(importFailureKind(error)).toBe('sketch-archive-image-budget')
+  const zhHome = importFailureText(error, 'zh-CN', false)!
+  const zhCanvas = importFailureText(error, 'zh-CN', true)!
+  const enHome = importFailureText(error, 'en', false)!
+  const enCanvas = importFailureText(error, 'en', true)!
+  expect(zhHome).toContain('内存配额')
+  expect(zhCanvas).toContain('编辑已保留')
+  expect(enHome).toContain('memory budget')
+  expect(enCanvas).toContain('edits are retained')
+  expect(zhHome).not.toContain('Sketch archive')
+  expect(enHome).not.toContain('newer format')
+})
