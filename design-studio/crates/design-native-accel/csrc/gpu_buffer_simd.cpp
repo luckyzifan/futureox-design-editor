@@ -176,6 +176,30 @@ void unorm8_to_f32_avx2(const uint8_t* src, float* dst, size_t count) noexcept {
 size_t find_first_mismatch_bytes(const uint8_t* a, const uint8_t* b, size_t len) noexcept {
 #if defined(FUTUREOX_GPUBUF_NEON)
     size_t i = 0;
+    for (; i + 256 <= len; i += 256) {
+        uint8x16_t any = vdupq_n_u8(0u);
+        for (size_t k = 0; k < 256; k += 16) {
+            any = vorrq_u8(
+                any,
+                veorq_u8(vld1q_u8(a + i + k), vld1q_u8(b + i + k))
+            );
+        }
+        if (vmaxvq_u8(any) != 0u) {
+            for (size_t blk = 0; blk < 256; blk += 16) {
+                const uint8x16_t d = veorq_u8(
+                    vld1q_u8(a + i + blk),
+                    vld1q_u8(b + i + blk)
+                );
+                if (vmaxvq_u8(d) != 0u) {
+                    for (size_t k = 0; k < 16; ++k) {
+                        if (a[i + blk + k] != b[i + blk + k]) {
+                            return i + blk + k;
+                        }
+                    }
+                }
+            }
+        }
+    }
     for (; i + 64 <= len; i += 64) {
         const uint8x16_t d0 = veorq_u8(vld1q_u8(a + i), vld1q_u8(b + i));
         const uint8x16_t d1 = veorq_u8(vld1q_u8(a + i + 16), vld1q_u8(b + i + 16));
@@ -245,6 +269,34 @@ size_t find_last_mismatch_end_bytes(
     size_t end
 ) noexcept {
 #if defined(FUTUREOX_GPUBUF_NEON)
+    while (end - first >= 256) {
+        const size_t block = end - 256;
+        uint8x16_t any = vdupq_n_u8(0u);
+        for (size_t k = 0; k < 256; k += 16) {
+            any = vorrq_u8(
+                any,
+                veorq_u8(vld1q_u8(a + block + k), vld1q_u8(b + block + k))
+            );
+        }
+        if (vmaxvq_u8(any) != 0u) {
+            size_t hi = end;
+            while (hi > block) {
+                const size_t lo = hi - 16;
+                const uint8x16_t d = veorq_u8(
+                    vld1q_u8(a + lo),
+                    vld1q_u8(b + lo)
+                );
+                if (vmaxvq_u8(d) != 0u) {
+                    while (hi > lo && a[hi - 1] == b[hi - 1]) {
+                        --hi;
+                    }
+                    return hi;
+                }
+                hi = lo;
+            }
+        }
+        end = block;
+    }
     while (end - first >= 64) {
         const size_t block = end - 64;
         const uint8x16_t d0 = veorq_u8(vld1q_u8(a + block), vld1q_u8(b + block));
