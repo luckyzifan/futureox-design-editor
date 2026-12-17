@@ -1788,7 +1788,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                     title={`${tx('保存', 'Save')} ${asset.name}`}
                     onClick={() => void saveGeneratedAssets([asset])}
                   >
-                    {tx('保存…', 'Save…')} {asset.name}
+                    <span className="export-asset-name">{tx('保存…', 'Save…')} {asset.name}</span>
                   </button>
                 ) : (
                   <a href={asset.url} download={asset.name} title={`${tx('下载', 'Download')} ${asset.name}`}>

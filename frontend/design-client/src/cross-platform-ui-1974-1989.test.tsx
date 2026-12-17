@@ -224,6 +224,11 @@ test('inline PrototypePlayer closes on window Escape even when focus is outside 
 
 test('CSS contracts prevent left-clipped Export PNG chips, squashed Stroke Fill select, and ambiguous Ctrl+O / Ctrl+0 kbd (#1981, #1983, #1984)', () => {
   expect(modalCss).toMatch(/\.export-assets-grid a\s*\{[^}]*display:\s*block;[^}]*text-overflow:\s*ellipsis;/s)
+  // #3808: native-save buttons in the export asset grid must stay inside the
+  // card and ellipsize long filenames instead of overlapping neighbours.
+  expect(modalCss).toMatch(/\.export-assets-grid figure\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/s)
+  expect(modalCss).toMatch(/\.export-assets-grid button\s*\{[^}]*width:\s*100%;[^}]*min-width:\s*0;/s)
+  expect(modalCss).toMatch(/\.export-assets-grid \.export-asset-name\s*\{[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s)
   expect(stylesCss).toMatch(/\.field-grid\s*>\s*\.labeled-select\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;/s)
   expect(stylesCss).toMatch(/\.labeled-select select\s*\{[^}]*min-width:\s*96px;/s)
   expect(stylesCss).toMatch(/\.file-menu kbd\s*\{[^}]*font-family:\s*inherit;[^}]*font-variant-numeric:\s*slashed-zero;/s)
