@@ -424,6 +424,23 @@ function cancelComponentWarmup(){
   pendingComponentWarmup?.cancel()
   pendingComponentWarmup=undefined
 }
+/** Bounded identity walk over witnessed immutable transitions. `previous`
+ * must descend from, or precede, the exact resident snapshot; document IDs and
+ * caller node lists never establish this. The patch itself is still the
+ * complete diff from the resident model and the native receipt fences it. */
+const RESIDENT_LINEAGE_HOPS = 32
+function residentLineage(base: {document:DesignDocument;head?:DesignDocument}, previous: DesignDocument): boolean {
+  const reaches = (from: DesignDocument, target: DesignDocument) => {
+    let cursor: DesignDocument | undefined = from
+    for (let hop = 0; cursor && hop < RESIDENT_LINEAGE_HOPS; hop++) {
+      cursor = documentTransition(cursor)?.before
+      if (cursor === target) return true
+    }
+    return false
+  }
+  return reaches(previous, base.document) || (!!base.head && base.head !== base.document && reaches(previous, base.head)) ||
+    reaches(base.document, previous) || (!!base.head && base.head !== base.document && reaches(base.head, previous))
+}
 /** Sharing/history may return an equal immutable root with restored identities.
  * Only complete equality renews the already native-acknowledged result. */
 export function renewComponentResolution(document:DesignDocument){
@@ -1454,7 +1471,8 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     }
     let encoded:string
     if(previous&&componentBase&&componentBase.engine===layoutEngine&&
-        (componentBase.document===previous||componentBase.head===previous||residentDiff&&componentBase.document.id===document.id)){
+        (componentBase.document===previous||componentBase.head===previous||residentDiff&&componentBase.document.id===document.id||
+          residentLineage(componentBase,previous))){
       const base=componentBase
       // Editor-owned immutable histories can return to an older branch after
       // a pose-only preview. Diff the complete known resident model, not merely
