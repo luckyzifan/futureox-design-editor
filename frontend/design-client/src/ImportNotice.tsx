@@ -28,6 +28,7 @@ export function actionableImportWarnings(warnings: readonly string[]): string[] 
 
 const FIG_STATIC_EN: Readonly<Record<string, string>> = {
   'FIG 隐藏图片填充缺少图片资源，已跳过该隐藏填充': 'A hidden FIG image fill was missing its image asset and was skipped.',
+  'FIG 隐藏图片填充的数据无法解码，已跳过该隐藏填充': 'A hidden FIG image fill could not be decoded and was skipped.',
   'FIG 独立非均匀边描边已保留统一线宽，四边宽度尚未分别绘制': 'FIG per-side stroke weights were imported with a uniform stroke width; per-side rendering is not active yet.',
   'FIG 全零虚线参数已按实线导入': 'FIG all-zero dash patterns were imported as solid strokes.',
   '零尺寸线条已保留为精确可编辑矢量路径，逻辑包围盒使用最小正尺寸': 'Zero-sized lines remain editable vector paths and use a minimum positive selection box.',
@@ -86,6 +87,8 @@ const FIG_PATTERNS_EN: ReadonlyArray<{ pattern: RegExp; format: (match: RegExpEx
   { pattern: /^FIG 实例覆盖 (.+) 未能对应到已导入样式$/, format: m => `FIG instance override ${m[1]} did not match an imported shared style.` },
   { pattern: /^FIG 实例覆盖 (.+)$/s, format: m => `FIG instance override: ${translateFigWarningToEnglish(m[1])}` },
   { pattern: /^FIG 填充 (.+) 暂不能绘制，已保留为源元数据$/, format: m => `FIG fill ${m[1]} cannot be rendered yet and was preserved as source metadata.` },
+  { pattern: /^FIG 图片「(.+)」无法解码，已用占位填充代替$/, format: m => `FIG image “${m[1]}” could not be decoded; a placeholder fill was used.` },
+  { pattern: /^FIG 图片「(.+)」缺少图片资源，已用占位填充代替$/, format: m => `FIG image “${m[1]}” has no image asset; a placeholder fill was used.` },
   { pattern: /^FIG strokeCap=(.+) 尚不能无损表达，已按平头保留$/, format: m => `FIG strokeCap=${m[1]} cannot be represented losslessly yet and was imported with butt caps.` },
   { pattern: /^字体 (.+) 尚需匹配，已保留文字内容$/, format: m => `Font “${m[1]}” needs matching; text content was preserved.` },
   { pattern: /^字体 (.+) 需要在导入后匹配；当前使用内置字体$/, format: m => `Font “${m[1]}” needs matching after import; currently using the built-in fallback font.` },
