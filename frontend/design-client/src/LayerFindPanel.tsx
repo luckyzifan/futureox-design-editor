@@ -3,7 +3,7 @@ import { Search } from 'lucide-react'
 import type { Editor } from './engine'
 import { useInterfacePreferences, useInterfaceText } from './interface-preference'
 import {
-  adjacentLayerFindResult, canReplaceLayerFindTarget, layerFindExclusions, layerFindResults, layerFindTypes, locateLayerFindResult, replaceLayerFindText,
+  adjacentLayerFindResult, canReplaceLayerFindTarget, layerFindExclusions, layerFindResults, layerFindTypes, locateLayerFindResult, replaceLayerFindTextDetailed,
   type LayerFindScope, type LayerFindType,
 } from './layer-find'
 import { closeLayerFind } from './layer-find-session'
@@ -112,8 +112,12 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     const selected = selectedIndex >= 0 ? results[selectedIndex] : null
     const targets = which === 'all' ? results : selected?.type === 'text' ? [selected] : []
     if (!targets.length || editor.state.busy || editor.interactionActive) return
-    const changed = replaceLayerFindText(editor, targets, query, replacement, matchCase, wholeWords, which)
-    if (changed === 0) {
+    const outcome = replaceLayerFindTextDetailed(editor, targets, query, replacement, matchCase, wholeWords, which)
+    if (outcome.rejection) {
+      // A transaction rejected by grapheme protection is not a lock. Keep the
+      // editor's structured reason instead of mislabeling it as locked.
+      setReplaceNotice(outcome.rejection)
+    } else if (outcome.changed === 0) {
       setReplaceNotice(en ? 'Locked or read-only text layers cannot be replaced.' : '锁定或只读文字图层无法替换。')
     } else {
       setReplaceNotice('')
