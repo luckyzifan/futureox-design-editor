@@ -13,6 +13,10 @@ pub struct FixedGradient {
     pub bits: u32,
     /// Four exactly representable u16 words per signed coefficient, low first.
     pub words: [[u16; 4]; 3],
+    /// Decoded coefficients; pure functions of `words`, kept for per-pixel
+    /// evaluation without reassembling the wire words on every sample.
+    #[serde(skip)]
+    values: [i64; 3],
 }
 impl FixedGradient {
     pub fn new(
@@ -85,20 +89,15 @@ impl FixedGradient {
                 bits,
                 words: fixed
                     .map(|v| std::array::from_fn(|i| ((v as u64 >> (i * 16)) & 65535) as u16)),
+                values: fixed,
             }));
         }
         Ok(None)
     }
     fn numerator(&self, point: Point) -> i64 {
-        let values = self.words.map(|words| {
-            words
-                .into_iter()
-                .enumerate()
-                .fold(0_u64, |v, (i, w)| v | (u64::from(w) << (i * 16))) as i64
-        });
         let x = (point.x * 8.).round_ties_even() as i64;
         let y = (point.y * 8.).round_ties_even() as i64;
-        values[0] * x + values[1] * y + values[2] * 8
+        self.values[0] * x + self.values[1] * y + self.values[2] * 8
     }
     pub(crate) fn unclamped(&self, point: Point) -> f64 {
         self.numerator(point) as f64 / (1_i64 << (self.bits + 3)) as f64
@@ -128,5 +127,80 @@ impl FixedGradient {
             ((top as i32 - (self.bits + 3) as i32 + 127) as u32) << 23
                 | (mantissa as u32 & 0x7fffff),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::Rect;
+
+    fn paint(value: serde_json::Value) -> Paint {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn cached_coefficients_match_word_decoding_and_keep_the_wire_shape() {
+        let paints = [
+            paint(
+                serde_json::json!({"kind":"linear","color":"#000000","angle":0.,
+                "stops":[{"offset":0,"color":"#000000"},{"offset":1,"color":"#ffffff"}]}),
+            ),
+            paint(
+                serde_json::json!({"kind":"linear","color":"#000000","angle":37.5,
+                "stops":[{"offset":0,"color":"#ff0000"},{"offset":1,"color":"#0000ff"}]}),
+            ),
+            paint(serde_json::json!({"kind":"linear","color":"#000000",
+                "transform":[0.8,0.25,-0.35,1.15,12.375,-9.625],
+                "stops":[{"offset":0,"color":"#000000"},{"offset":1,"color":"#ffffff"}]})),
+        ];
+        let matrices = [
+            Transform::default(),
+            Transform([1.15, 0.2, -0.15, 0.9, 31.5, -17.25]),
+            Transform([0.75, -0.3, 0.4, 1.4, -120.125, 73.875]),
+        ];
+        let bounds = [Rect::new(0, 0, 512, 512), Rect::new(-40, 17, 300, 211)];
+        for paint in &paints {
+            for matrix in &matrices {
+                for bounds in bounds {
+                    let Some(fixed) = FixedGradient::new(
+                        paint,
+                        matrix.inverse_composed(bounds).unwrap(),
+                        [317.5, 271.25],
+                        bounds,
+                    )
+                    .unwrap() else {
+                        continue;
+                    };
+                    let decoded = fixed.words.map(|words| {
+                        words
+                            .into_iter()
+                            .enumerate()
+                            .fold(0_u64, |v, (i, w)| v | (u64::from(w) << (i * 16)))
+                            as i64
+                    });
+                    assert_eq!(fixed.values, decoded);
+                    let serialized = serde_json::to_value(&fixed).unwrap();
+                    assert!(serialized.get("values").is_none());
+                    assert!(serialized.get("words").is_some());
+                    for y in (bounds.y - 1..bounds.bottom() + 1).step_by(7) {
+                        for x in (bounds.x - 1..bounds.right() + 1).step_by(5) {
+                            for (ox, oy) in [(0., 0.), (0.125, -0.375), (0.625, 0.875)] {
+                                let point = Point::new(f64::from(x) + ox, f64::from(y) + oy);
+                                let xi = (point.x * 8.).round_ties_even() as i64;
+                                let yi = (point.y * 8.).round_ties_even() as i64;
+                                let expected = decoded[0] * xi + decoded[1] * yi + decoded[2] * 8;
+                                assert_eq!(fixed.numerator(point), expected, "{x},{y}");
+                                assert_eq!(
+                                    fixed.unclamped(point).to_bits(),
+                                    (expected as f64 / (1_i64 << (fixed.bits + 3)) as f64)
+                                        .to_bits()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
