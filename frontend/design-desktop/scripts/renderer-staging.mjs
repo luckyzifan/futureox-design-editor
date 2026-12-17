@@ -104,3 +104,16 @@ export async function stageRendererBuild(outputDir, buildIntoStaging) {
     await rm(stagingDir, { recursive: true, force: true }).catch(() => {})
   }
 }
+
+// A fast rejection must not tear down the staging directory while Vite
+// still owns it. Join both children before publishing or cleaning up.
+export function stageCheckedRenderer(outputDir, checkTypes, bundle) {
+  return stageRendererBuild(outputDir, async directory => {
+    const results = await Promise.allSettled([
+      Promise.resolve().then(checkTypes),
+      Promise.resolve().then(() => bundle(directory)),
+    ])
+    const failure = results.find(result => result.status === 'rejected')
+    if (failure) throw failure.reason
+  })
+}

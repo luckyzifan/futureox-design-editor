@@ -15,6 +15,7 @@ import {
   REQUIRED_RENDERER_ASSETS,
   assertCompleteRendererOutput,
   stageRendererBuild,
+  stageCheckedRenderer,
 } from '../scripts/renderer-staging.mjs'
 import { createPrototypeWindow } from '../src/prototype-window.mjs'
 import { APP_URL, resourcePath } from '../src/security.mjs'
@@ -254,4 +255,32 @@ test('prototype window protocol serves nested bundled fonts and rejects path tra
     const res = await protocolHandler(new Request(deniedUrl))
     assert.equal(res.status, 403, deniedUrl)
   }
+})
+
+test('a failed typecheck joins the renderer writer before cleanup and keeps the previous build', async t => {
+  const output = await mkdtemp(path.join(os.tmpdir(), 'futureox-checked-renderer-'))
+  t.after(() => rm(output, { recursive: true, force: true }))
+  await stageRendererBuild(output, dir => populateMinimalRenderer(dir, { 'index.html': 'previous' }))
+  const writing = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const failure = new Error('typecheck failed')
+  let stage, finished = false
+  const job = stageCheckedRenderer(output, async () => {
+    await writing.promise
+    throw failure
+  }, async dir => {
+    stage = dir
+    writing.resolve()
+    await release.promise
+    await populateMinimalRenderer(dir, { 'index.html': 'must not publish' })
+    finished = true
+  })
+  const rejected = assert.rejects(job, error => error === failure)
+  await writing.promise
+  await new Promise(resolve => setImmediate(resolve))
+  release.resolve()
+  await rejected
+  assert.equal(finished, true)
+  await assert.rejects(lstat(stage), { code: 'ENOENT' })
+  assert.equal(await readFile(path.join(output, 'renderer/index.html'), 'utf8'), 'previous')
 })

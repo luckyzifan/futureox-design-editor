@@ -3,7 +3,7 @@ import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirec
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar, installSidecarLink } from './install-sidecar.mjs'
 import { assertStaticMsvcCrtFile } from './pe-imports.mjs'
-import { stageRendererBuild } from './renderer-staging.mjs'
+import { stageCheckedRenderer } from './renderer-staging.mjs'
 import { runBuildCommand, runBuildCommandAsync } from './lib/run-command.mjs'
 import { mkdir, writeFile, copyFile, mkdtemp, rename, rm, readdir, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
@@ -127,30 +127,29 @@ const nativeCargoEnv = (() => {
 // stageRendererBuild so a typecheck failure still aborts before the staged
 // renderer is swapped into output/renderer.
 await Promise.all([
-  stageRendererBuild(output, async (stagedRenderer) => {
-    await Promise.all([
-      runBuildCommandAsync(bun, ['run', 'typecheck'], path.join(core, 'frontend/design-client')),
-      runBuildCommandAsync(
-        bun,
-        [
-          'run',
-          'vite',
-          'build',
-          '--base',
-          './',
-          '--outDir',
-          stagedRenderer,
-          '--emptyOutDir',
-        ],
-        path.join(core, 'frontend/design-client'),
-        { env: { ...process.env,
-          VITE_DESIGN_ADAPTIVE_PAN_TILES: experiments.includes('VITE_DESIGN_ADAPTIVE_PAN_TILES') ? '1' : '0',
-          VITE_DESIGN_RIGID_SIBLING_SELECTION: experiments.includes('VITE_DESIGN_RIGID_SIBLING_SELECTION') ? '1' : '0',
-          VITE_DESIGN_SPATIAL_SOLID_BATCH: experiments.includes('VITE_DESIGN_SPATIAL_SOLID_BATCH') ? '1' : '0',
-          ...(profile === 'release' ? {} : { VITE_SOURCEMAP: '0' }) } },
-      ),
-    ])
-  }),
+  stageCheckedRenderer(
+    output,
+    () => runBuildCommandAsync(bun, ['run', 'typecheck'], path.join(core, 'frontend/design-client')),
+    stagedRenderer => runBuildCommandAsync(
+      bun,
+      [
+        'run',
+        'vite',
+        'build',
+        '--base',
+        './',
+        '--outDir',
+        stagedRenderer,
+        '--emptyOutDir',
+      ],
+      path.join(core, 'frontend/design-client'),
+      { env: { ...process.env,
+        VITE_DESIGN_ADAPTIVE_PAN_TILES: experiments.includes('VITE_DESIGN_ADAPTIVE_PAN_TILES') ? '1' : '0',
+        VITE_DESIGN_RIGID_SIBLING_SELECTION: experiments.includes('VITE_DESIGN_RIGID_SIBLING_SELECTION') ? '1' : '0',
+        VITE_DESIGN_SPATIAL_SOLID_BATCH: experiments.includes('VITE_DESIGN_SPATIAL_SOLID_BATCH') ? '1' : '0',
+        ...(profile === 'release' ? {} : { VITE_SOURCEMAP: '0' }) } },
+    ),
+  ),
   // Single-file host startup artifacts (dist/main.mjs, dist/preload.cjs).
   // Packaging stages these over the raw entry copies; worker entries and
   // runtime-read data files keep their standalone src layout.
