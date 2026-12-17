@@ -154,6 +154,7 @@ import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
 import { figPresetOmissionMessage, fileMenuText } from './file-menu-messages'
 import { sketchExportFailureText } from './sketch-export-failure-text'
+import { figExportFailureText } from './fig-export-failure-text'
 import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { DocumentOpening, documentOpeningSuppressesCanvasLoading, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
@@ -691,7 +692,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     try {
       editor.notify('正在生成 Sketch 兼容文件…', { key: 'sketchExportGenerating' })
       const bytes = await exportSketchInWorker(sketchDocument, request.signal)
-      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
+      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
       download(`${request.document.name}.sketch`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
       trace.result(ActionOutcome.observed)
       desktopPet.event('export')
@@ -729,7 +730,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             ? `Sketch cannot save the content assigned to a slot in “${layer.name}”. Save a .fd copy to keep it.`
             : `Sketch 文件无法保存“${layer.name}”的插槽内容。请保存 .fd 副本以保留这些图层。`))
         }
-      }
+      } else notifyDiscardedExport(request.signal.aborted)
     }
     finally { exports.finish(request) }
     } finally { trace.finish() }
@@ -770,6 +771,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       trace.finish()
     }
   }
+  /** A finished or failed export whose request is no longer current must never
+   * end silently: the progress note disappears and no file is written. */
+  function notifyDiscardedExport(aborted: boolean) {
+    if (aborted) { editor.notify(locale === 'en' ? 'Export cancelled.' : '导出已取消'); return }
+    editor.notify(locale === 'en'
+      ? 'The document or selection changed while the export was running, so this result was discarded and no file was written. Export again.'
+      : '导出期间文档或选区发生变化，本次结果已丢弃，未写出任何文件。请重新导出。')
+  }
   async function generateFigExport() {
     const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 315)
     try {
@@ -780,14 +789,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     try {
       editor.notify(locale === 'en' ? 'Generating native .fig archive…' : '正在生成原生 .fig 文件…')
       const { bytes, omittedPresetFormats } = await exportFigInWorker(request.document, request.signal)
-      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
+      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
       download(`${request.document.name || 'design'}.fig`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
       trace.result(ActionOutcome.observed)
       desktopPet.event('export')
       editor.notify(omittedPresetFormats.length
         ? figPresetOmissionMessage(omittedPresetFormats, locale)
         : locale === 'en' ? 'Native .fig archive exported.' : '原生 .fig 文件已生成')
-    } catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation); if (request.isCurrent()) { desktopPet.event('error'); editor.notify(String(error)) } }
+    } catch (error) {
+      trace.result(ActionOutcome.rejected, ActionReason.validation)
+      if (request.isCurrent()) { desktopPet.event('error'); editor.notify(figExportFailureText(error, locale) ?? String(error)) }
+      else notifyDiscardedExport(request.signal.aborted)
+    }
     finally { exports.finish(request) }
     } finally { trace.finish() }
   }
@@ -838,6 +851,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const open = async (document: DesignDocument | PreparedDocument, warnings: string[]) => {
         const opened = await diagnostic.wait(ImportStage.open, () => switchDocument(document, undefined, true, request, showImportedCanvas))
         if (opened) trace.result(ActionOutcome.observed)
+        // The reading overlay closes in `finally`, so an import that resolved
+        // without adopting the document must never end without a reason.
+        // A retired request stays silent; a current one reports the refusal.
+        if (!opened && request.isCurrent() && !request.signal.aborted)
+          throw new Error(locale === 'en'
+            ? 'The imported design could not be opened. The current document is retained; finish the current operation and import again.'
+            : '导入的设计未能打开。当前文档已保留；请结束当前操作后重新导入。')
         const actionable = actionableImportWarnings(warnings)
         if (opened && request.isLatest() && editor.state.doc.id === document.id && actionable.length) {
           setImportReport({ documentId: document.id, warnings: actionable })
@@ -3290,6 +3310,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             prepareOpeningCanvas(openingToken)
             setImporting(false)
           })
+          if (!opened && request.isCurrent() && !request.signal.aborted)
+            throw new Error(locale === 'en'
+              ? 'The imported design could not be opened. The current document is retained; finish the current operation and import again.'
+              : '导入的设计未能打开。当前文档已保留；请结束当前操作后重新导入。')
           if (!opened || !request.isCurrent()) return
           setLibraryGap(null)
           setHomeImportError('')
@@ -3757,7 +3781,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         </div>
       )}
       {showExport && <DeferredPanel load={loadExportPanel} locale={locale} component="export-panel"
-        panelProps={{ editor, exportSelectedSketch: source?.exportSelectedSketch, initialTarget: exportEntry === 'merged' ? undefined : exportEntry, onOpenFramesPdf: () => setShowFramesPdf(true), onClose: () => { setShowExport(false); setExportEntry('merged') } }}
+        panelProps={{ editor, exportSelectedSketch: source?.exportSelectedSketch, initialTarget: exportEntry === 'merged' ? undefined : exportEntry, onOpenFramesPdf: () => setShowFramesPdf(true), onSketchImageAppearanceRefusal: setSketchImageAppearance, onClose: () => { setShowExport(false); setExportEntry('merged') } }}
         fallback={<div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}><p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading panel…' : '正在加载面板…'}</p></section></div>}
         renderFailure={failure => <div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}>{failure}</section></div>} />}
       {showFramesPdf && <Suspense fallback={null}><ExportFramesPdfDialog editor={editor} onClose={() => setShowFramesPdf(false)} /></Suspense>}

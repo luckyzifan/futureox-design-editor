@@ -10,3 +10,6 @@ mod gif_tiff_import;
 
 #[path = "pdf_import.rs"]
 mod pdf_import;
+
+#[path = "wave_1217_export_err.rs"]
+mod wave_1217_export_err;

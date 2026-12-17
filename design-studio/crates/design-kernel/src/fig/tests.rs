@@ -4141,3 +4141,261 @@ fn markers_with_a_round_cap_on_both_ends_stay_fail_closed() {
         "{error:?}"
     );
 }
+
+// -----------------------------------------------------------------
+// wave 1217 — Sketch/FIG layout and text fidelity
+// -----------------------------------------------------------------
+mod wave_1217 {
+    use super::*;
+    use crate::facet::sample_node;
+    use crate::fig::export::export_fig_owned;
+    use crate::font::{TextParagraph, TextRun, TextStyle};
+    use crate::layout::{Align, Flow, Layout, SizeMode, Sizing};
+    use crate::scene::{Document, Page};
+
+    fn base_doc() -> Document {
+        Document {
+            fd_compatibility: None,
+            reviews: Vec::new(),
+            design_system: None,
+            prototype: None,
+            schema_version: 38,
+            color_management: None,
+            raster_profile: None,
+            id: "doc-wave-1217".into(),
+            name: "Wave 1217".into(),
+            pages: vec![Page {
+                guides: Vec::new(),
+                id: "page-1".into(),
+                name: "Main Page".into(),
+                children: Vec::new(),
+                background: "#ffffff".into(),
+                variable_modes: Default::default(),
+            }],
+            nodes: Default::default(),
+            fonts: BTreeMap::new(),
+            animations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn wrapping_stack_keeps_its_line_group_alignment_through_fig() {
+        // #3743: a wrapping FIG stack has one cross alignment and it places
+        // the line group. The reopened document must keep it instead of
+        // pinning every line to the top edge.
+        for (align, expected) in [
+            (Align::Center, Some(Align::Center)),
+            (Align::End, Some(Align::End)),
+            (Align::Start, None),
+        ] {
+            let mut doc = base_doc();
+            let mut stack = sample_node("stack", "frame");
+            stack.width = 100.;
+            stack.height = 130.;
+            stack.layout = Some(
+                Layout {
+                    mode: Flow::Horizontal,
+                    gap: 5.,
+                    line_gap: 10.,
+                    padding: [10., 0., 10., 0.],
+                    wrap: true,
+                    justify: Align::Start,
+                    align,
+                    ..Layout::default()
+                }
+                .into(),
+            );
+            for (id, size) in [("a", (50., 20.)), ("b", (40., 10.)), ("c", (60., 20.))] {
+                let mut child = sample_node(id, "rect");
+                child.width = size.0;
+                child.height = size.1;
+                stack.children.push(id.into());
+                doc.nodes.insert(id.into(), child);
+            }
+            doc.pages[0].children.push("stack".into());
+            doc.nodes.insert("stack".into(), stack);
+
+            let reopened = import_fig_native(&export_fig(&doc).unwrap()).unwrap();
+            let layout = reopened
+                .nodes
+                .values()
+                .find(|n| n.kind == "frame" && n.layout.is_some())
+                .and_then(|n| n.layout.as_ref())
+                .expect("stack layout");
+            assert!(layout.wrap);
+            assert_eq!(layout.sketch_wrap_alignment, expected, "align {align:?}");
+        }
+    }
+
+    #[test]
+    fn fig_export_names_the_line_group_alignment_it_cannot_carry() {
+        // #3745: Sketch keeps line-group and per-item alignment apart; FIG
+        // cannot. The export must name the setting instead of silently
+        // moving every line.
+        let mut doc = base_doc();
+        let mut stack = sample_node("stack", "frame");
+        stack.width = 100.;
+        stack.height = 130.;
+        stack.layout = Some(
+            Layout {
+                mode: Flow::Horizontal,
+                wrap: true,
+                align: Align::Start,
+                sketch_wrap_alignment: Some(Align::Center),
+                ..Layout::default()
+            }
+            .into(),
+        );
+        doc.pages[0].children.push("stack".into());
+        doc.nodes.insert("stack".into(), stack);
+        let (_, _, notes) = export_fig_owned(doc, None, None).unwrap();
+        assert!(
+            notes.contains("stack-line-group-alignment-not-expressible-in-fig"),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn fig_export_names_a_fixed_width_that_does_not_wrap() {
+        // #3709: FIG has no fixed-width box that refuses to soft-wrap.
+        let mut doc = base_doc();
+        let mut text = sample_node("txt", "text");
+        text.text = "One two three four five six seven".into();
+        text.font_size = 25.;
+        text.width = 78.;
+        text.height = 159.;
+        text.sizing = Some(
+            Sizing {
+                width: SizeMode::Fixed,
+                height: SizeMode::Fixed,
+                ..Sizing::default()
+            }
+            .into(),
+        );
+        text.text_style = Some(
+            TextStyle {
+                wrap: false,
+                ..TextStyle::default()
+            }
+            .into(),
+        );
+        doc.pages[0].children.push("txt".into());
+        doc.nodes.insert("txt".into(), text.clone());
+        let (_, _, notes) = export_fig_owned(doc.clone(), None, None).unwrap();
+        assert!(
+            notes.contains("text-fixed-width-without-wrap-not-expressible-in-fig"),
+            "{notes:?}"
+        );
+        // The text and its box still round-trip unchanged.
+        let reopened = import_fig_native(&export_fig(&doc).unwrap()).unwrap();
+        let node = reopened.nodes.values().find(|n| n.kind == "text").unwrap();
+        assert_eq!(node.text, "One two three four five six seven");
+        assert_eq!((node.width, node.height), (78., 159.));
+    }
+
+    #[test]
+    fn sketch_line_box_baseline_survives_a_fig_round_trip() {
+        // #3693: the archive retains the source line box so the first
+        // baseline does not move on the first cross-format migration.
+        for baseline in ["sketch-font-leading", "sketch-fixed-advance", "nearest-point"] {
+            let mut doc = base_doc();
+            let mut text = sample_node("txt", "text");
+            text.text = "Ag 日本語\n設計語 Ag".into();
+            text.font_size = 36.;
+            text.width = 280.;
+            text.height = 190.;
+            text.text_style = Some(
+                TextStyle {
+                    line_height: 1.35,
+                    line_height_auto: false,
+                    line_height_pixels: Some(49.),
+                    line_box_baseline: baseline.into(),
+                    wrap: false,
+                    ..TextStyle::default()
+                }
+                .into(),
+            );
+            doc.pages[0].children.push("txt".into());
+            doc.nodes.insert("txt".into(), text);
+
+            let reopened = import_fig_native(&export_fig(&doc).unwrap()).unwrap();
+            let node = reopened.nodes.values().find(|n| n.kind == "text").unwrap();
+            let style = node.text_style.as_deref().expect("text style");
+            assert_eq!(style.line_box_baseline, baseline);
+            assert_eq!(style.line_height_pixels, Some(49.));
+            assert_eq!(node.text, "Ag 日本語\n設計語 Ag");
+        }
+    }
+
+    #[test]
+    fn paragraph_formatting_survives_a_fig_round_trip() {
+        // #3750: per-paragraph spacing, indent and alignment must not
+        // collapse onto the layer's uniform paragraph.
+        let mut doc = base_doc();
+        let mut text = sample_node("txt", "text");
+        text.text = "Alpha phrase\nBravo text\nCharlie line".into();
+        text.font_size = 20.;
+        text.width = 320.;
+        text.height = 260.;
+        text.text_style = Some(
+            TextStyle {
+                line_height: 1.2,
+                line_height_auto: false,
+                line_height_pixels: Some(24.),
+                wrap: true,
+                ..TextStyle::default()
+            }
+            .into(),
+        );
+        for (index, (start, end)) in [(0usize, 13usize), (13, 24), (24, 36)]
+            .into_iter()
+            .enumerate()
+        {
+            text.text_runs.push(TextRun {
+                start,
+                end,
+                paragraph: Some(TextParagraph {
+                    align: ["start", "center", "end"][index].into(),
+                    minimum_line_height: [24., 42., 32.][index],
+                    maximum_line_height: [24., 42., 32.][index],
+                    spacing: [0., 11., 0.][index],
+                    indent: [0., 25., 0.][index],
+                    ..TextParagraph::default()
+                }),
+                ..TextRun::default()
+            });
+        }
+        doc.pages[0].children.push("txt".into());
+        doc.nodes.insert("txt".into(), text);
+
+        let archive = export_fig(&doc).unwrap();
+        let reopened = import_fig_native(&archive).unwrap();
+        let node = reopened.nodes.values().find(|n| n.kind == "text").unwrap();
+        assert_eq!(node.text_runs.len(), 3, "one run per paragraph");
+        for (index, run) in node.text_runs.iter().enumerate() {
+            // The fixed paragraph height always survives as an explicit pixel
+            // line box on the segment.
+            let pixels = run
+                .line_height
+                .map(|multiplier| multiplier * node.font_size)
+                .expect("line height retained");
+            assert!((pixels - [24., 42., 32.][index]).abs() < 1e-6, "{pixels}");
+            // Spacing, indent and alignment that differ from the layer stay on
+            // the paragraph; a paragraph equal to the layer carries nothing
+            // FIG can store and is reported by the export note instead.
+            match run.paragraph.as_ref() {
+                Some(paragraph) => {
+                    assert_eq!(paragraph.align, ["start", "center", "end"][index]);
+                    assert_eq!(paragraph.spacing, [0., 11., 0.][index]);
+                    assert_eq!(paragraph.indent, [0., 25., 0.][index]);
+                }
+                None => assert_eq!(index, 0, "only the layer-default paragraph is absent"),
+            }
+        }
+        let (_, _, notes) = export_fig_owned(doc, None, None).unwrap();
+        assert!(
+            notes.contains("text-paragraph-line-height-reexpressed-as-segment-line-height"),
+            "{notes:?}"
+        );
+    }
+}

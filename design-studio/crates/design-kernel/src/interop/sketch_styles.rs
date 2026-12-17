@@ -51,6 +51,20 @@ pub(super) fn bool_at(v: &Value, key: &str) -> bool {
     sketch_bool(v.get(key)).unwrap_or(false)
 }
 
+/// 22 号字典 §1 import side: the archived point type is the author's explicit
+/// handle constraint, independent of the current tangent shape. `0` (None) and
+/// any unknown code carry no constraint the kernel can express, so they stay
+/// unclaimed and the geometry alone keeps deciding.
+pub(super) fn sketch_curve_mode(value: Option<&Value>) -> Option<crate::scene::CurveMode> {
+    match value?.as_i64()? {
+        1 => Some(crate::scene::CurveMode::Straight),
+        2 => Some(crate::scene::CurveMode::Mirrored),
+        3 => Some(crate::scene::CurveMode::Asymmetric),
+        4 => Some(crate::scene::CurveMode::Independent),
+        _ => None,
+    }
+}
+
 /// Figma Desktop paints a Sketch artboard from `hasBackgroundColor` and
 /// `backgroundColor`, and does not take the frame fill from `style.fills`.
 /// Official Sketch does paint `style.fills`. Copying the first visible normal

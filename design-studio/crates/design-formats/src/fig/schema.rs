@@ -49,6 +49,8 @@ struct ExportSchemaFeatures {
     stroke_data: bool,
     dash_offset: bool,
     cut_corners: bool,
+    handle_mirroring: bool,
+    futureox_effect_kind: bool,
 }
 
 fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
@@ -70,6 +72,8 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         stroke_data,
         dash_offset,
         cut_corners,
+        handle_mirroring,
+        futureox_effect_kind,
     } = features;
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         (
@@ -1813,6 +1817,33 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .expect("NodeChange schema");
         fields.push(("futureoxCutCorners", "FutureoxCutCorners", false));
     }
+    if handle_mirroring {
+        // The vertex style override table is a NodeChange array, and
+        // `handleMirroring` is the only archived home for an anchor's explicit
+        // handle constraint. Keep it out of the schema until a vector really
+        // needs it, exactly as the other optional fields do.
+        raw.push((
+            "HandleMirroring",
+            0,
+            vec![
+                ("NONE", "", false),
+                ("ANGLE", "", false),
+                ("ANGLE_AND_LENGTH", "", false),
+            ],
+        ));
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
+        fields.push(("handleMirroring", "HandleMirroring", false));
+    }
+    if futureox_effect_kind {
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "Effect")
+            .expect("Effect schema");
+        fields.push(("futureoxEffectKind", "string", false));
+    }
     let index: HashMap<&str, i64> = raw
         .iter()
         .enumerate()
@@ -1906,6 +1937,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "futureoxCutCorners") => 701,
                         ("NodeChange", "dashOffset") => 702,
                         ("NodeChange", "textWritingMode") => 703,
+                        ("NodeChange", "handleMirroring") => 704,
                         ("TextLineData", "sourceDirectionality") => 9,
                         ("TextLineData", "directionality") => 12,
                         ("TextLineData", "directionalityIntent") => 13,
@@ -2144,6 +2176,16 @@ pub fn encode_snapshot(
         if n.get("futureoxCutCorners").is_some() {
             features.cut_corners = true;
         }
+        if n.get("handleMirroring").is_some() {
+            features.handle_mirroring = true;
+        }
+        if n
+            .get("effects")
+            .and_then(Value::as_array)
+            .is_some_and(|effects| effects.iter().any(|e| e.get("futureoxEffectKind").is_some()))
+        {
+            features.futureox_effect_kind = true;
+        }
     });
     let types = build_export_schema(features);
     let schema_bytes = encode_schema(&types);
@@ -2185,6 +2227,8 @@ mod schema_ordinals {
             stroke_data: true,
             dash_offset: true,
             cut_corners: true,
+            handle_mirroring: true,
+            futureox_effect_kind: true,
         });
         types
             .iter()
@@ -2293,6 +2337,8 @@ mod schema_ordinals {
             stroke_data: true,
             dash_offset: true,
             cut_corners: true,
+            handle_mirroring: true,
+            futureox_effect_kind: true,
         }) {
             let mut seen_ordinals = HashSet::new();
             let mut seen_names = HashSet::new();

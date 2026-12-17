@@ -277,6 +277,10 @@ const SKETCH_DIAGNOSTIC_CATALOG: Readonly<Record<string, BilingualMessage>> = Ob
     '轮廓蒙版的填充/描边已在原生 Sketch 兼容数据中关闭，以匹配 Sketch 的蒙版语义。',
     'Outline mask fills/strokes were disabled in native Sketch data to match Sketch masking semantics.',
   ],
+  'group-pass-through-isolated-in-sketch': [
+    '该组在 Sketch 中没有「穿透」混合模式，已写成普通组：组内带混合模式的子图层不再与组外底层内容混合，重开后颜色会与原稿不同。',
+    'Sketch has no pass-through blend mode, so this group was written as a normal group: children with their own blend modes no longer blend with the content behind the group, and colors change on reopen.',
+  ],
 
   // Text & typography
   'sketch-archived-text-attributes-partially-supported': [

@@ -181,9 +181,50 @@ pub(crate) fn styled_text_runs(
                 _ => dropped.push(format!("letterSpacing={v}")),
             }
         }
-        // keys with no kernel home must not vanish
-        if let Some(v) = entry.get("textAlignHorizontal").filter(|v| !v.is_null()) {
-            dropped.push(format!("textAlignHorizontal={v}"));
+        // Paragraph formatting rides the same per-segment override record.
+        // Keeping it on the run preserves the authored paragraph instead of
+        // collapsing every segment onto the layer's uniform paragraph.
+        let paragraph_spacing = entry
+            .get("paragraphSpacing")
+            .filter(|v| !v.is_null())
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && v.abs() <= 1e5);
+        let paragraph_indent = entry
+            .get("paragraphIndent")
+            .filter(|v| !v.is_null())
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && v.abs() <= 1e5);
+        let paragraph_align = match str_of(entry, "textAlignHorizontal") {
+            None => None,
+            Some("LEFT") => Some("start"),
+            Some("CENTER") => Some("center"),
+            Some("RIGHT") => Some("end"),
+            Some("JUSTIFIED") => Some("justify"),
+            Some(other) => {
+                dropped.push(format!("textAlignHorizontal={other}"));
+                None
+            }
+        };
+        if paragraph_spacing.is_some() || paragraph_indent.is_some() || paragraph_align.is_some() {
+            run.paragraph = Some(crate::font::TextParagraph {
+                align: paragraph_align.unwrap_or("start").to_owned(),
+                spacing: paragraph_spacing.unwrap_or(0.),
+                indent: paragraph_indent.unwrap_or(0.),
+                ..crate::font::TextParagraph::default()
+            });
+        }
+        if entry.get("paragraphSpacing").is_some_and(|v| !v.is_null())
+            && paragraph_spacing.is_none()
+        {
+            dropped.push(format!(
+                "paragraphSpacing={}",
+                entry["paragraphSpacing"]
+            ));
+        }
+        if entry.get("paragraphIndent").is_some_and(|v| !v.is_null())
+            && paragraph_indent.is_none()
+        {
+            dropped.push(format!("paragraphIndent={}", entry["paragraphIndent"]));
         }
         if let Some(case) = str_of(entry, "textCase").filter(|c| !TEXT_CASES.contains(c)) {
             dropped.push(format!("textCase={case}"));

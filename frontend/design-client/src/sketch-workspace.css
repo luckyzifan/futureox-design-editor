@@ -235,6 +235,11 @@
     padding: 0 16px; min-height: 30px; height: 30px; border: 0; color: inherit; font-size: 11px; font-weight: 600;
   }
   .inspector .sketch-container-type { width: auto; background: transparent; border: 0; padding: 0; font: inherit; }
+  /* The layer-type control is an app-owned listbox (#3524): keep the header
+     row's flat, borderless look on the trigger instead of the field chrome. */
+  .inspector .app-select.sketch-container-type > .app-select-trigger {
+    width: auto; min-height: 0; padding: 0; border: 0; background: transparent; font: inherit;
+  }
   .inspector .boolean-section .app-select-trigger {
     height: var(--sketch-row); min-height: var(--sketch-row); padding: 0 7px;
     border: 0; border-radius: 8px; background: var(--workspace-field);

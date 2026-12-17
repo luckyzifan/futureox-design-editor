@@ -1867,6 +1867,13 @@ footer button {
   max-width: 11rem;
   font: inherit;
 }
+/* Brush style / direction are app-owned listboxes (#3587); keep the compact
+   toolbar width the native controls had. */
+.pencil-controls .app-select,
+.pencil-controls .app-select > .app-select-trigger {
+  max-width: 11rem;
+  font: inherit;
+}
 .pencil-controls input[type="color"],
 .pencil-controls .color-swatch-trigger {
   width: 28px;
@@ -5524,6 +5531,9 @@ html[data-reduced-motion="true"] :is(
 .app-menu-dropdown { width: max-content; max-width: min(480px, calc(100vw - 16px)); }
 .app-menu-dropdown button > span { min-width: 0; white-space: normal; overflow-wrap: anywhere; word-break: keep-all; }
 .app-menu-dropdown button > kbd { flex: none; margin-inline-start: auto; white-space: nowrap; font: inherit; }
+/* AppMenuBar adds this only when a left-aligned dropdown would run past the
+   viewport's right edge; Help/Automation otherwise open from their own label's
+   left edge like every other top menu (#3636, #3637). */
 .app-menu-dropdown--end { left: auto; right: 0; }
 .app-menu-dropdown button {
   display: flex;

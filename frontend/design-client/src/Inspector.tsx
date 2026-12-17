@@ -808,18 +808,22 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           <h2 title={`${n.name} (${layerKind})`}>{layerKind}</h2>
         </div> : (n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') &&
           !n.component && !n.componentSet && !n.instance && !n.booleanOperation && !dormant ? (
-          <select className="sketch-container-type" aria-label={locale === 'en' ? 'Layer type' : '图层类型'}
+          <AppSelect<string>
+            className="sketch-container-type"
+            ariaLabel={locale === 'en' ? 'Layer type' : '图层类型'}
             disabled={s.busy || editor.interactionActive || sketchLocked || !editor.topSelection().length}
             value={n.graphic ? 'graphic' : n.kind}
-            onChange={event => {
-              const next = event.currentTarget.value
+            options={([['frame', '画框', 'Frame'], ['graphic', '图形', 'Graphic'], ['group', '编组', 'Group'], ['section', '分区', 'Section']] as const)
+              .map(([target, zh, en]) => ({
+                value: target as string,
+                label: locale === 'en' ? en : zh,
+                disabled: !canChangeSketchContainer(s.doc, n, constraintParent, target),
+              }))}
+            onChange={next => {
               if (next === 'section' || next === 'frame' || next === 'graphic' || next === 'group')
                 void dispatchEditorCommand(editor, `sketch-container-${next}`)
-            }}>
-            {([['frame', '画框', 'Frame'], ['graphic', '图形', 'Graphic'], ['group', '编组', 'Group'], ['section', '分区', 'Section']] as const)
-              .map(([target, zh, en]) => <option key={target} value={target}
-                disabled={!canChangeSketchContainer(s.doc, n, constraintParent, target)}>{locale === 'en' ? en : zh}</option>)}
-          </select>
+            }}
+          />
         ) : <span>{n.componentSet || dormant ? (locale === 'en' ? 'Variant Set' : '变体集') : n.component ? tr('组件') : n.instance ? tr('实例') : layerKind}</span>}
         <div className="property-context-actions">
           {uiMode === 'figma' && <DesignStatusToggle editor={editor} nodes={[n]} />}

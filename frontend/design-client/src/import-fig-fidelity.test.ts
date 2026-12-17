@@ -1317,9 +1317,24 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // for 117.sketch's radial gradient (#2645). Pin the full canvas as well as those fields.
   // The hidden Sketch mask becomes an active FIG outline; vector endpoint
   // arrowheads remain native FIG vertex strokeCap styles (#2865).
-  expect(createHash('sha256').update(figArchive(bytes)['canvas.fig']).digest('hex'))
-    .toBe('485116244d2577c35fc84e152722a988fd63f46a9f95544928cf6126d9a7efa3')
+  //
+  // The canvas fingerprint moved in #3598 with no data change: only the
+  // embedded Kiwi schema grew (5271 -> 5347 bytes) when variable-bound paint
+  // stops and the EMOJI/PATTERN/FONT_WEIGHT enum values landed in #3145-#3164.
+  // The encoded node payload and all 575 blobs stayed byte-identical, so pin
+  // them separately: a future failure now says whether the schema moved or
+  // the exported data did.
+  const canvas = figArchive(bytes)['canvas.fig']
+  expect(createHash('sha256').update(canvas).digest('hex'))
+    .toBe('6a21028ac22ea1c353ad25757702cc987342e3a1388fa32eb4f142c200fabb7e')
+  const schemaLength = new DataView(canvas.buffer, canvas.byteOffset, canvas.byteLength).getUint32(12, true)
+  expect(createHash('sha256').update(canvas.slice(16 + schemaLength)).digest('hex'))
+    .toBe('6091d66195fd241d3a9724eba2f2ba7dc7366b2c39c4b263bd9f8bdbd0507808')
   const message = decodeFig(bytes).data
+  const blobDigest = createHash('sha256')
+  for (const blob of message.blobs as { bytes?: Uint8Array }[]) blobDigest.update(blob.bytes ?? new Uint8Array())
+  expect(blobDigest.digest('hex'))
+    .toBe('79d32c4b2b1940a809237fd52ec8769292aa06c0768ba3bf82f5fce7edd69e09')
   expect(message.type).toBe('NODE_CHANGES')
   expect(message.nodeChanges).toHaveLength(754)
   expect(message.blobs).toHaveLength(575)

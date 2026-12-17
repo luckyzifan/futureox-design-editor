@@ -4,6 +4,9 @@ import type { DesktopBridge, DesktopCommand } from './desktop'
 import type { UiMode } from './interface-preference'
 import { wholeRowsHeight } from './menu-rows'
 
+/** Keep an open dropdown this far inside the viewport's right edge. */
+const MENU_VIEWPORT_MARGIN = 8
+
 /** App-owned top menu bar for the Linux desktop shell (#3399).
  * The native Electron/GTK menu bar stays hidden and Alt no longer reveals it;
  * this menu dispatches the same renderer commands as the native menu. */
@@ -72,6 +75,17 @@ export function AppMenuBar({ uiMode, locale, desktop, onCommand, disabled = fals
     const element = openId ? dropdowns.current.get(openId) : undefined
     if (!element) return
     const measure = () => {
+      // Every dropdown opens from its trigger's left edge, like Plugins. Only
+      // pull it back inside the window when left alignment would run past the
+      // viewport's right edge; a wide window keeps Help under its own label
+      // instead of right-aligning it (#3636, #3637).
+      element.classList.remove('app-menu-dropdown--end')
+      const viewportWidth = window.innerWidth
+      if (viewportWidth > 0) {
+        const box = element.getBoundingClientRect()
+        if (box.width > 0 && box.right > viewportWidth - MENU_VIEWPORT_MARGIN)
+          element.classList.add('app-menu-dropdown--end')
+      }
       element.style.maxHeight = ''
       const style = window.getComputedStyle(element)
       const available = parseFloat(style.maxHeight)
@@ -90,6 +104,7 @@ export function AppMenuBar({ uiMode, locale, desktop, onCommand, disabled = fals
     return () => {
       window.removeEventListener('resize', measure)
       element.style.maxHeight = ''
+      element.classList.remove('app-menu-dropdown--end')
     }
   }, [openId, menus])
 
@@ -156,7 +171,7 @@ export function AppMenuBar({ uiMode, locale, desktop, onCommand, disabled = fals
         {open && <div
           ref={node => { if (node) dropdowns.current.set(menu.id, node); else dropdowns.current.delete(menu.id) }}
           id={dropdownId} role="menu" aria-label={label}
-          className={`app-menu-dropdown${index >= menus.length - 2 ? ' app-menu-dropdown--end' : ''}`}
+          className="app-menu-dropdown"
           onKeyDown={event => dropdownKeyDown(event, menu.id)}>
           {menu.items.map((item, itemIndex) => item.type === 'separator'
             ? <div key={`separator-${itemIndex}`} className="app-menu-separator" role="separator" />
