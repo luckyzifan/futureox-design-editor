@@ -846,7 +846,7 @@ function __createSketchRuntime(figma) {
     const pages = root.type === 'DOCUMENT' ? (figma.root.children || []) : [root]
     const out = []
     const nameMatch = /^\[name=["']?([^"'\]]+)["']?\]$/i.exec(q)
-    const idMatch = /^\[id=["']?([^"'\]]+)["']?\]$/i.exec(q)
+    const idMatch = /^\[id=["']?([^"'\]]+)["']?\]$/i.exec(q) || /^#([\w.-]+)$/.exec(q)
     for (let i = 0; i < pages.length; i++) {
       const matches = pages[i].findAll(function (node) {
         if (!q || q === '*') return true
