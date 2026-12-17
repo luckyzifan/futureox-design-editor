@@ -679,20 +679,34 @@ export function preciseHit(n: DesignNode, p: Point, tolerance: number): boolean 
     ),
   )
 }
+/** Exact cell range of `b`, or null when it must not be enumerated. The
+ * predicate checks run directly on the four numbers: this is called once per
+ * scene entry on every index rebuild and once per query, so the previous
+ * array-plus-`every` form allocated two arrays and two closures per call. */
 function boundedCellRange(b: Bounds, limit: number) {
+  const left = b.x, top = b.y, w = b.width, h = b.height
   if (
-    ![b.x, b.y, b.width, b.height].every(Number.isFinite) ||
-    b.width < 0 ||
-    b.height < 0
+    !Number.isFinite(left) ||
+    !Number.isFinite(top) ||
+    !Number.isFinite(w) ||
+    !Number.isFinite(h) ||
+    w < 0 ||
+    h < 0
   )
     return null
-  const x = Math.floor(b.x / 256),
-    right = Math.floor((b.x + b.width) / 256),
-    y = Math.floor(b.y / 256),
-    bottom = Math.floor((b.y + b.height) / 256)
+  const x = Math.floor(left / 256),
+    right = Math.floor((left + w) / 256),
+    y = Math.floor(top / 256),
+    bottom = Math.floor((top + h) / 256)
   // Finite composed transforms can exceed integer precision even when a tiny
   // shape rounds to a single cell. Iterating that world cell with x++ can stall.
-  if (![x, right, y, bottom].every(Number.isSafeInteger)) return null
+  if (
+    !Number.isSafeInteger(x) ||
+    !Number.isSafeInteger(right) ||
+    !Number.isSafeInteger(y) ||
+    !Number.isSafeInteger(bottom)
+  )
+    return null
   const width = right - x + 1,
     height = bottom - y + 1
   if (
