@@ -140,10 +140,13 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "添加标注…": "Add annotation…",
   "不支持的文件格式；支持 .fd、.sketch、.fig、.svg、.svgz、.pdf、.json 以及 PNG、JPEG、WebP、GIF、TIFF 图片": "Unsupported file format. Supported formats: .fd, .sketch, .fig, .svg, .svgz, .pdf, .json, and PNG, JPEG, WebP, GIF, TIFF images."
 })
+// One lookup for both catalogs, preserving the existing english-over-surface priority.
+const catalogLookup = new Map<string, string>([
+  ...Object.entries(surfaceEnglish),
+  ...Object.entries(english),
+])
 function catalogValue(source: string): string | undefined {
-  if (Object.prototype.hasOwnProperty.call(english, source)) return english[source]
-  if (Object.prototype.hasOwnProperty.call(surfaceEnglish, source)) return surfaceEnglish[source]
-  return undefined
+  return catalogLookup.get(source)
 }
 const dynamicPatterns: ReadonlyArray<{ pattern: RegExp; format: (groups: string[]) => string }> = [
   { pattern: /^历史版本 r(\d+) 已不存在，请刷新列表$/, format: ([revision]) => `Version r${revision} no longer exists. Refresh the list.` },

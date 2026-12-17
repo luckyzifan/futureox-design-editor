@@ -2092,6 +2092,22 @@ pub(crate) fn unpad_readback_rows(
     Ok(out)
 }
 
+fn unpad_readback_slot(mapped: &[u8], slot: &ReadbackSlot) -> Result<Vec<u8>, String> {
+    let row = slot.width as usize * slot.bytes_per_pixel as usize;
+    let stride = slot.stride as usize;
+    let start = usize::try_from(slot.offset)
+        .map_err(|_| "GPU readback offset outside the host address space".to_owned())?;
+    let len = usize::try_from(slot.bytes())
+        .map_err(|_| "GPU readback length outside the host address space".to_owned())?;
+    let end = start
+        .checked_add(len)
+        .ok_or_else(|| "GPU readback range overflow".to_owned())?;
+    let span = mapped
+        .get(start..end)
+        .ok_or_else(|| "GPU readback range outside the mapping".to_owned())?;
+    unpad_readback_rows(span, row, stride)
+}
+
 /// Split one mapped staging range into per-rectangle tightly packed bytes.
 /// Rows are unpadded exactly as [`Frame::read_surface_rect`] unpads them.
 pub(crate) fn split_mapped_rects(
@@ -2100,19 +2116,7 @@ pub(crate) fn split_mapped_rects(
 ) -> Result<Vec<Vec<u8>>, String> {
     let mut out = Vec::with_capacity(slots.len());
     for slot in slots {
-        let row = slot.width as usize * slot.bytes_per_pixel as usize;
-        let stride = slot.stride as usize;
-        let start = usize::try_from(slot.offset)
-            .map_err(|_| "GPU readback offset outside the host address space".to_owned())?;
-        let len = usize::try_from(slot.bytes())
-            .map_err(|_| "GPU readback length outside the host address space".to_owned())?;
-        let end = start
-            .checked_add(len)
-            .ok_or_else(|| "GPU readback range overflow".to_owned())?;
-        let span = mapped
-            .get(start..end)
-            .ok_or_else(|| "GPU readback range outside the mapping".to_owned())?;
-        out.push(unpad_readback_rows(span, row, stride)?);
+        out.push(unpad_readback_slot(mapped, slot)?);
     }
     Ok(out)
 }
@@ -2148,10 +2152,7 @@ impl ReadbackMapping<'_> {
             .slots
             .get(index)
             .ok_or_else(|| "GPU readback slot outside its batch".to_owned())?;
-        let mut bytes = split_mapped_rects(&self.view, std::slice::from_ref(slot))?;
-        bytes
-            .pop()
-            .ok_or_else(|| "GPU readback slot returned no bytes".to_owned())
+        unpad_readback_slot(&self.view, slot)
     }
 }
 
@@ -4494,6 +4495,31 @@ mod tests {
             assert_eq!(out.len(), row * slot.height as usize);
         }
         assert!(split_mapped_rects(&mapped[..bytes as usize - 1], &slots).is_err());
+    }
+
+    #[test]
+    fn single_slot_unpad_matches_split_and_rejects_bad_ranges() {
+        let rects = [Rect::new(0, 0, 100, 2), Rect::new(0, 0, 512, 1)];
+        let (bytes, slots) = readback_plan(&rects, 4).unwrap();
+        let mut mapped = vec![0u8; bytes as usize];
+        for (index, byte) in mapped.iter_mut().enumerate() {
+            *byte = (index % 249) as u8;
+        }
+        let split = split_mapped_rects(&mapped, &slots).unwrap();
+        for (slot, expected) in slots.iter().zip(&split) {
+            assert_eq!(&unpad_readback_slot(&mapped, slot).unwrap(), expected);
+        }
+        let mut bad = slots[0];
+        bad.offset = bytes;
+        assert_eq!(
+            unpad_readback_slot(&mapped, &bad).err().as_deref(),
+            Some("GPU readback range outside the mapping")
+        );
+        bad.offset = u64::MAX;
+        assert_eq!(
+            unpad_readback_slot(&mapped, &bad).err().as_deref(),
+            Some("GPU readback range overflow")
+        );
     }
 
     #[test]

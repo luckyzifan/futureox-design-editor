@@ -516,25 +516,31 @@ function sceneVisitor(d: DesignDocument, result: SceneEntry[], includeHidden: bo
     // for the common zero-stroke node.
     const strokes = n.strokes
     let maxStroke = 0
-    for (let i = 0; i < strokes.length; i++) {
-      const s = strokes[i]
-      if (!s.visible) continue
-      const weights = individualStrokeWeights(n, s)
-      maxStroke = Math.max(maxStroke, weights ? Math.max(...weights) : maximumStrokeWidth(s))
+    if (strokes.length) {
+      const supportsIndividual = (n.kind === 'rectangle' || n.kind === 'frame' || n.kind === 'section') && !n.network
+      for (let i = 0; i < strokes.length; i++) {
+        const s = strokes[i]
+        if (!s.visible) continue
+        const weights = supportsIndividual ? s.sideWeights ?? n.strokeWeights : undefined
+        maxStroke = Math.max(maxStroke, weights ? Math.max(...weights) : maximumStrokeWidth(s))
+      }
     }
     const padding = maxStroke * 4 * Math.hypot(wm[0], wm[1], wm[2], wm[3])
     const entry = sceneEntry(id, parent, wm, lineage, b, padding, locked || n.locked, hidden)
     result.push(entry)
     if (!n.children.length) return
     const childLineage = { id, parent: lineage, depth: entry.depth + 1, rootId: entry.rootId! }
-    const childBounds: Bounds[] = []
-    n.children.forEach((c) => {
-      const start = result.length
-      visit(c, id, wm, childLineage, locked || n.locked, hidden)
-      if (result.length > start) childBounds.push(result[start].bounds)
-    })
+    const childLocked = locked || n.locked
     if (n.kind === 'group' && !n.booleanOperation && !hasSketchSmartLayout(d, n)) {
-      if (childBounds.length) entry.bounds = unionBounds(childBounds)
+      let childBounds: Bounds[] | undefined
+      for (let i = 0; i < n.children.length; i++) {
+        const start = result.length
+        visit(n.children[i], id, wm, childLineage, childLocked, hidden)
+        if (result.length > start) (childBounds ??= []).push(result[start].bounds)
+      }
+      if (childBounds?.length) entry.bounds = unionBounds(childBounds)
+    } else {
+      for (let i = 0; i < n.children.length; i++) visit(n.children[i], id, wm, childLineage, childLocked, hidden)
     }
   }
   return visit
@@ -646,21 +652,16 @@ export function corners(d: DesignDocument, id: string, parents?: ParentMap): Poi
   const m = worldMatrix(d, id, parents)
   return boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(p => apply(m, p))
 }
-export function worldMatrix(d: DesignDocument, id: string, parents: ParentMap = allParents(d)): Matrix {
-  let node = d.nodes[id]
-  if (!node) return identity()
-  let parent = parents.get(id)
+function worldMatrixFrom(d: DesignDocument, id: string, parents: ParentMap, depth: number): Matrix {
+  const node = d.nodes[id]
+  const parent = parents.get(id)
   if (!parent || !d.nodes[parent]) return node.transform
-  const path: Matrix[] = []
-  while (parent && d.nodes[parent]) {
-    if (path.length === 64) throw new Error('Node hierarchy exceeds maximum depth')
-    path.push(node.transform)
-    node = d.nodes[parent]
-    parent = parents.get(parent)
-  }
-  let world = node.transform
-  for (let i = path.length - 1; i >= 0; i--) world = multiply(world, path[i])
-  return world
+  if (depth === 64) throw new Error('Node hierarchy exceeds maximum depth')
+  return multiply(worldMatrixFrom(d, parent, parents, depth + 1), node.transform)
+}
+export function worldMatrix(d: DesignDocument, id: string, parents: ParentMap = allParents(d)): Matrix {
+  if (!d.nodes[id]) return identity()
+  return worldMatrixFrom(d, id, parents, 0)
 }
 export function preciseHit(n: DesignNode, p: Point, tolerance: number): boolean {
   if (n.cornerStyle || n.cornerStyles || n.vectorGeometry || (n.kind === 'rectangle' && !n.network && (n.strokeWeights || n.strokes.some(s => s.sideWeights)))) return kernelHit(n, p, tolerance)
@@ -681,7 +682,10 @@ export function preciseHit(n: DesignNode, p: Point, tolerance: number): boolean 
 }
 function boundedCellRange(b: Bounds, limit: number) {
   if (
-    ![b.x, b.y, b.width, b.height].every(Number.isFinite) ||
+    !Number.isFinite(b.x) ||
+    !Number.isFinite(b.y) ||
+    !Number.isFinite(b.width) ||
+    !Number.isFinite(b.height) ||
     b.width < 0 ||
     b.height < 0
   )
@@ -692,12 +696,11 @@ function boundedCellRange(b: Bounds, limit: number) {
     bottom = Math.floor((b.y + b.height) / 256)
   // Finite composed transforms can exceed integer precision even when a tiny
   // shape rounds to a single cell. Iterating that world cell with x++ can stall.
-  if (![x, right, y, bottom].every(Number.isSafeInteger)) return null
+  if (!Number.isSafeInteger(x) || !Number.isSafeInteger(right) ||
+      !Number.isSafeInteger(y) || !Number.isSafeInteger(bottom)) return null
   const width = right - x + 1,
     height = bottom - y + 1
   if (
-    !Number.isSafeInteger(width) ||
-    !Number.isSafeInteger(height) ||
     width < 1 ||
     height < 1 ||
     width > limit ||
@@ -798,7 +801,12 @@ export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> 
         for (const entry of unchangedOrder.removed) update(entry, false)
         for (const entry of unchangedOrder.added) update(entry, true)
       } else {
-        const next = new Map(entries.map((entry, i) => { this.ranks.set(entry.id, i); return [entry.id, entry] }))
+        const next = new Map<string, T>()
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i]
+          this.ranks.set(entry.id, i)
+          next.set(entry.id, entry)
+        }
         for (const entry of previous.entries) if (next.get(entry.id) !== entry) update(entry, false)
         for (const entry of entries) if (previous.entries[previous.ranks.get(entry.id) ?? -1] !== entry) update(entry, true)
       }
@@ -814,12 +822,13 @@ export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> 
         : previous.large
       return
     }
-    entries.forEach((e, i) => {
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i]
       this.ranks.set(e.id, i)
       const range = boundedCellRange(e.hitBounds || e.bounds, 256)
       if (!range) {
         this.large.push(e)
-        return
+        continue
       }
       for (let x = 0; x < range.width; x++) {
         const cx = range.x + x
@@ -833,7 +842,7 @@ export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> 
           cell.push(e)
         }
       }
-    })
+    }
   }
   query(b: Bounds): T[] {
     const range = boundedCellRange(b, 4096)

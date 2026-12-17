@@ -1978,8 +1978,13 @@ impl SseLineParser {
             if line.is_empty() {
                 if !self.data_lines.is_empty() {
                     let ev = std::mem::take(&mut self.event_name);
-                    let data = self.data_lines.join("\n");
-                    self.data_lines.clear();
+                    let data = if self.data_lines.len() == 1 {
+                        self.data_lines.pop().unwrap()
+                    } else {
+                        let joined = self.data_lines.join("\n");
+                        self.data_lines.clear();
+                        joined
+                    };
                     events.push((ev, data));
                 } else {
                     self.event_name.clear();

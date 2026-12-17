@@ -30,6 +30,30 @@ function commandPoints(commands: readonly CurveCommand[] | undefined): Point[] {
   return points
 }
 
+function commandPointCount(commands: readonly CurveCommand[] | undefined): number {
+  if (!commands) return 0
+  let count = 0
+  for (const command of commands) {
+    if (command === 'close') continue
+    const values = 'move' in command ? command.move
+      : 'line' in command ? command.line
+        : 'quad' in command ? command.quad : command.cubic
+    count += Math.floor(values.length / 2)
+  }
+  return count
+}
+
+function forEachCommandPoint(commands: readonly CurveCommand[] | undefined, visit: (x: number, y: number) => void): void {
+  if (!commands) return
+  for (const command of commands) {
+    if (command === 'close') continue
+    const values = 'move' in command ? command.move
+      : 'line' in command ? command.line
+        : 'quad' in command ? command.quad : command.cubic
+    for (let at = 0; at + 1 < values.length; at += 2) visit(values[at], values[at + 1])
+  }
+}
+
 /** Figma's Snap to Geometry candidates: authored vertices plus the corners and
  * centre of every visible layer, mapped to world space. Control handles stay
  * out so the target is always a stable shape landmark. */
@@ -75,9 +99,40 @@ export function geometrySnapCandidates(
       if (node.vectorGeometry.cornerSource?.network)
         for (const vertex of node.vectorGeometry.cornerSource.network.vertices) push(matrix, vertex, 'vertex')
     }
+    // Once the public candidate limit is reached, no later node can contribute.
+    if (out.length >= limit) break
     stack.push(...node.children)
   }
   return out
+}
+
+const SNAP_SKIP_MARGIN = 2e-6
+/** Upper bound on candidates the full traversal could emit. Stops counting
+ * once the limit is exceeded, which selects the legacy-capped path. */
+function snapCandidatePotential(
+  doc: DesignDocument,
+  page: DesignDocument['pages'][number] | undefined,
+  excludeId: string,
+  limit: number,
+): number {
+  if (!page) return 0
+  let count = 0
+  const stack = [...page.children]
+  while (stack.length) {
+    const id = stack.pop()!
+    if (id === excludeId) continue
+    const node = doc.nodes[id]
+    if (!node || !node.visible) continue
+    count += 5
+    if (node.network) count += node.network.vertices.length
+    if (node.vectorGeometry) {
+      count += commandPointCount(node.vectorGeometry.fill) + commandPointCount(node.vectorGeometry.stroke)
+      if (node.vectorGeometry.cornerSource?.network) count += node.vectorGeometry.cornerSource.network.vertices.length
+    }
+    if (count > limit) return count
+    stack.push(...node.children)
+  }
+  return count
 }
 
 /** Nearest snap target inside the screen-space radius. Ties prefer authored
@@ -85,7 +140,65 @@ export function geometrySnapCandidates(
 export function nearestGeometrySnap(options: GeometrySnapOptions): GeometrySnap | null {
   const { doc, pageId, parents, excludeId, point, radius } = options
   if (!(radius > 0) || !Number.isFinite(radius) || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null
-  const candidates = geometrySnapCandidates(doc, pageId, excludeId, parents, options.limit)
+  const limit = options.limit ?? 20_000
+  const page = doc.pages.find(item => item.id === pageId)
+  if (!page) return null
+  if (snapCandidatePotential(doc, page, excludeId, limit) <= limit) {
+    // The candidate cap cannot truncate this document: skip dedupe-key
+    // allocation for points far outside any distance that could win. Two
+    // points sharing a six-decimal key differ by at most sqrt(2)e-6, so a
+    // point beyond radius + 2e-6 can neither win nor hide a winning duplicate.
+    let best: GeometrySnap | null = null
+    let bestDistance = radius
+    const seen = new Set<string>()
+    const nearLimit = radius + SNAP_SKIP_MARGIN
+    const push = (matrix: ReturnType<typeof worldMatrix>, px: number, py: number, kind: GeometrySnapKind) => {
+      if (!Number.isFinite(px) || !Number.isFinite(py)) return
+      const x = matrix[0] * px + matrix[2] * py + matrix[4]
+      const y = matrix[1] * px + matrix[3] * py + matrix[5]
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return
+      const distance = Math.hypot(x - point.x, y - point.y)
+      if (distance > nearLimit) return
+      const key = `${x.toFixed(6)},${y.toFixed(6)}`
+      if (seen.has(key)) return
+      seen.add(key)
+      if (distance > bestDistance + 1e-9) return
+      if (distance < bestDistance - 1e-9 || !best ||
+          (Math.abs(distance - bestDistance) <= 1e-9 && KIND_RANK[kind] < KIND_RANK[best.kind])) {
+        best = { point: { x, y }, kind }
+        bestDistance = distance
+      }
+    }
+    const stack = [...page.children]
+    while (stack.length) {
+      const id = stack.pop()!
+      if (id === excludeId) continue
+      const node = doc.nodes[id]
+      if (!node || !node.visible) continue
+      let matrix: ReturnType<typeof worldMatrix>
+      try {
+        matrix = worldMatrix(doc, id, parents)
+      } catch {
+        continue
+      }
+      const w = node.width, h = node.height
+      push(matrix, 0, 0, 'corner')
+      push(matrix, w, 0, 'corner')
+      push(matrix, w, h, 'corner')
+      push(matrix, 0, h, 'corner')
+      push(matrix, w / 2, h / 2, 'center')
+      if (node.network) for (const vertex of node.network.vertices) push(matrix, vertex.x, vertex.y, 'vertex')
+      if (node.vectorGeometry) {
+        forEachCommandPoint(node.vectorGeometry.fill, (x, y) => push(matrix, x, y, 'vertex'))
+        forEachCommandPoint(node.vectorGeometry.stroke, (x, y) => push(matrix, x, y, 'vertex'))
+        if (node.vectorGeometry.cornerSource?.network)
+          for (const vertex of node.vectorGeometry.cornerSource.network.vertices) push(matrix, vertex.x, vertex.y, 'vertex')
+      }
+      stack.push(...node.children)
+    }
+    return best
+  }
+  const candidates = geometrySnapCandidates(doc, pageId, excludeId, parents, limit)
   let best: GeometrySnap | null = null
   let bestDistance = radius
   for (const candidate of candidates) {

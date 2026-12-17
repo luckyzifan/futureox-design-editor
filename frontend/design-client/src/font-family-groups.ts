@@ -505,16 +505,19 @@ export function filterUnifiedFontFamilies(
     return tokens.every((token) => haystack.includes(token))
   })
 
-  matched.sort((a, b) => {
-    const exactA = a.key === compactQuery || a.aliases.some((al) => normalizeFamilyKey(al) === compactQuery) ? 0 : 1
-    const exactB = b.key === compactQuery || b.aliases.some((al) => normalizeFamilyKey(al) === compactQuery) ? 0 : 1
-    if (exactA !== exactB) return exactA - exactB
-    const prefixA = a.key.startsWith(compactQuery) ? 0 : 1
-    const prefixB = b.key.startsWith(compactQuery) ? 0 : 1
-    if (prefixA !== prefixB) return prefixA - prefixB
-    return a.family.localeCompare(b.family, 'en')
+  // Rank once per matched family instead of re-normalizing every alias on
+  // each comparison inside sort().
+  const ranked = matched.map((family) => ({
+    family,
+    exact: family.key === compactQuery || family.aliases.some((al) => normalizeFamilyKey(al) === compactQuery) ? 0 : 1,
+    prefix: family.key.startsWith(compactQuery) ? 0 : 1,
+  }))
+  ranked.sort((a, b) => {
+    if (a.exact !== b.exact) return a.exact - b.exact
+    if (a.prefix !== b.prefix) return a.prefix - b.prefix
+    return a.family.family.localeCompare(b.family.family, 'en')
   })
-  return matched
+  return ranked.map((entry) => entry.family)
 }
 
 export function pickBestStyleInFamily(

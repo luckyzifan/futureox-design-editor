@@ -515,13 +515,59 @@ pub fn parse(s: &str, default_space: ColorSpace) -> Result<(ColorSpace, [f64; 3]
         .strip_prefix("color(")
         .and_then(|s| s.strip_suffix(')'))
         .ok_or("Expected #RRGGBB or color(space r g b / alpha)")?;
-    let normalized = body.replace('/', " / ");
-    let parts: Vec<_> = normalized.split_whitespace().collect();
-    if parts.len() != 4 && (parts.len() != 6 || parts[4] != "/") {
+    // Tokenize like the historical `replace('/', " / ")` + `split_whitespace`
+    // without allocating the normalized string and vector.
+    let mut parts: [&str; 6] = [""; 6];
+    let mut count = 0usize;
+    let mut at = 0usize;
+    while at < body.len() {
+        let rest = &body[at..];
+        let c = rest.chars().next().expect("index on char boundary");
+        if c.is_whitespace() {
+            at += c.len_utf8();
+            continue;
+        }
+        if c == '/' {
+            if count == parts.len() {
+                return Err("Invalid color() components".into());
+            }
+            parts[count] = "/";
+            count += 1;
+            at += 1;
+            continue;
+        }
+        let start = at;
+        at += c.len_utf8();
+        while let Some(next) = body[at..].chars().next()
+            && !next.is_whitespace()
+            && next != '/'
+        {
+            at += next.len_utf8();
+        }
+        if count == parts.len() {
+            return Err("Invalid color() components".into());
+        }
+        parts[count] = &body[start..at];
+        count += 1;
+    }
+    if count != 4 && (count != 6 || parts[4] != "/") {
         return Err("Invalid color() components".into());
     }
-    let space: ColorSpace = serde_json::from_value(serde_json::Value::String(parts[0].to_owned()))
-        .map_err(|_| "Unsupported color space")?;
+    let space = match parts[0] {
+        "srgb" => ColorSpace::Srgb,
+        "srgb-linear" => ColorSpace::LinearSrgb,
+        "display-p3" => ColorSpace::DisplayP3,
+        "display-p3-linear" => ColorSpace::LinearP3,
+        "rec2020" => ColorSpace::Rec2020,
+        "rec2100-linear" => ColorSpace::LinearRec2020,
+        "rec2100-pq" => ColorSpace::Pq,
+        "rec2100-hlg" => ColorSpace::Hlg,
+        "a98-rgb" => ColorSpace::A98,
+        "prophoto-rgb" => ColorSpace::ProPhoto,
+        "xyz-d50" => ColorSpace::XyzD50,
+        "xyz-d65" => ColorSpace::XyzD65,
+        _ => return Err("Unsupported color space".into()),
+    };
     let num = |s: &str| {
         s.parse::<f64>()
             .ok()
@@ -529,7 +575,7 @@ pub fn parse(s: &str, default_space: ColorSpace) -> Result<(ColorSpace, [f64; 3]
             .ok_or_else(|| "Invalid finite color component".to_string())
     };
     let rgb = [num(parts[1])?, num(parts[2])?, num(parts[3])?];
-    let a = if parts.len() == 6 { num(parts[5])? } else { 1. };
+    let a = if count == 6 { num(parts[5])? } else { 1. };
     if !(0. ..=1.).contains(&a) || rgb.iter().any(|x| x.abs() > 65504.) {
         return Err("Color components exceed limits".into());
     }
@@ -557,6 +603,122 @@ pub fn pixel(settings: Option<ColorSettings>, s: &str, opacity: f32) -> Result<P
             let c = unmanaged_straight(s)?;
             Ok(Pixel::rgba(c[0], c[1], c[2], c[3] * opacity))
         }
+    }
+}
+
+#[cfg(test)]
+mod parse_tests {
+    use super::*;
+
+    fn reference(
+        s: &str,
+        default_space: ColorSpace,
+    ) -> Result<(ColorSpace, [f64; 3], f64), String> {
+        if s.len() > 256 {
+            return Err("Color expression too long".into());
+        }
+        if s.starts_with('#') {
+            let p = Pixel::hex(s, 1.)?;
+            return Ok((default_space, p.rgb().map(f64::from), 1.));
+        }
+        let body = s
+            .strip_prefix("color(")
+            .and_then(|s| s.strip_suffix(')'))
+            .ok_or("Expected #RRGGBB or color(space r g b / alpha)")?;
+        let normalized = body.replace('/', " / ");
+        let parts: Vec<_> = normalized.split_whitespace().collect();
+        if parts.len() != 4 && (parts.len() != 6 || parts[4] != "/") {
+            return Err("Invalid color() components".into());
+        }
+        let space: ColorSpace =
+            serde_json::from_value(serde_json::Value::String(parts[0].to_owned()))
+                .map_err(|_| "Unsupported color space")?;
+        let num = |s: &str| {
+            s.parse::<f64>()
+                .ok()
+                .filter(|x| x.is_finite())
+                .ok_or_else(|| "Invalid finite color component".to_string())
+        };
+        let rgb = [num(parts[1])?, num(parts[2])?, num(parts[3])?];
+        let a = if parts.len() == 6 { num(parts[5])? } else { 1. };
+        if !(0. ..=1.).contains(&a) || rgb.iter().any(|x| x.abs() > 65504.) {
+            return Err("Color components exceed limits".into());
+        }
+        if matches!(space, ColorSpace::Pq | ColorSpace::Hlg)
+            && rgb.iter().any(|x| !(0. ..=1.).contains(x))
+        {
+            return Err("PQ/HLG signals must be in [0, 1]".into());
+        }
+        Ok((space, rgb, a))
+    }
+
+    #[test]
+    fn tokenized_parse_matches_historical_parser() {
+        let cases = [
+            "color(srgb 1 0 0)",
+            "color(display-p3 0.1 0.2 0.3 / 0.5)",
+            "color(srgb 1 0 0/0.5)",
+            "color(srgb 1 0 0 /0.5)",
+            "color(srgb 1 0 0 / 0.5)",
+            "color(srgb\u{00a0}1\t0\n0)",
+            "color(srgb / 1 0 0)",
+            "color(srgb 1/2 3)",
+            "color(srgb 1 2 3 /?)",
+            "color(srgb 1 2 3 / 0.5 extra)",
+            "color(srgb 1 2 3 / / 0.5)",
+            "color(unknown 1 2 3)",
+            "color(unknown x y z)",
+            "color(rec2100-pq 0.5 0.5 0.5)",
+            "color(rec2100-pq 1.5 0 0)",
+            "color(rec2100-hlg 1 0 0 / 1.5)",
+            "color(xyz-d50 -1 2 3)",
+            "color(srgb 1 2 3 / .5)",
+            "color(srgb 1 2 3/)",
+            "color(srgb 1 2 3 //)",
+            "color()",
+            "color(srgb)",
+            "color(srgb 1 2 3 4 5 6)",
+            "color(srgb 1 2 3 / 0.5 ) ",
+            "color(srgb 1 2 3)",
+            "color(a98-rgb NaN 0 0)",
+            "color(prophoto-rgb inf 0 0)",
+            "#527acc",
+            "#abc",
+            "not-a-color",
+        ];
+        for input in cases {
+            let expected = reference(input, ColorSpace::Srgb)
+                .map(|(s, rgb, a)| (s, rgb.map(f64::to_bits), a.to_bits()));
+            let actual = parse(input, ColorSpace::Srgb)
+                .map(|(s, rgb, a)| (s, rgb.map(f64::to_bits), a.to_bits()));
+            assert_eq!(actual, expected, "{input}");
+        }
+        for space in [
+            ColorSpace::Srgb,
+            ColorSpace::LinearSrgb,
+            ColorSpace::DisplayP3,
+            ColorSpace::LinearP3,
+            ColorSpace::Rec2020,
+            ColorSpace::LinearRec2020,
+            ColorSpace::Pq,
+            ColorSpace::Hlg,
+            ColorSpace::A98,
+            ColorSpace::ProPhoto,
+            ColorSpace::XyzD50,
+            ColorSpace::XyzD65,
+        ] {
+            let name = serde_json::to_value(space).unwrap();
+            let input = format!("color({} 0.25 0.5 0.75)", name.as_str().unwrap());
+            assert_eq!(parse(&input, ColorSpace::Srgb).unwrap().0, space);
+        }
+        assert_eq!(
+            parse("color(srgb 1 2 3 0.5)", ColorSpace::Srgb).unwrap_err(),
+            "Invalid color() components"
+        );
+        assert_eq!(
+            parse("color(unknown 1 2 3)", ColorSpace::Srgb).unwrap_err(),
+            "Unsupported color space"
+        );
     }
 }
 

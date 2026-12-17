@@ -53,3 +53,15 @@ test('submit hints preserve tile identity and report the exact existing coverage
   priorities.clear();expect(prioritizeUncoveredTiles(tiles,planTiles(viewport,.25),viewport,priorities)).toBe(tiles)
   expect(tiles.map(t=>priorities.get(t))).toEqual([1,1,1])
 })
+
+test('tiny degenerate tile bounds retain the sweep semantics instead of the empty-resident shortcut', () => {
+  const viewport={x:0,y:0,width:10,height:10}
+  const resident={key:'resident',x:100,y:100,width:5,height:5,zoom:1,gutter:0}
+  const tinyWidth={key:'tiny-width',x:0,y:0,width:1e-10,height:1,zoom:1,gutter:0}
+  const tinyHeight={key:'tiny-height',x:0,y:0,width:1,height:1e-10,zoom:1,gutter:0}
+  const uncovered={key:'uncovered',x:0,y:0,width:5,height:5,zoom:1,gutter:0}
+  const priorities=new Map()
+  const ordered=prioritizeUncoveredTiles([tinyWidth,tinyHeight,uncovered],[resident],viewport,priorities)
+  expect(ordered.map(t=>t.key)).toEqual(['tiny-width','uncovered','tiny-height'])
+  expect(ordered.map(t=>priorities.get(t))).toEqual([0,0,2])
+})

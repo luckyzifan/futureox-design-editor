@@ -374,6 +374,33 @@ pub fn encode_owned_with_known(
     Ok(Encoded { bytes, assets })
 }
 
+pub(crate) fn has_resource_paths(document: &Value) -> bool {
+    !resource_paths(document).is_empty()
+}
+
+/// One-pass snapshot encoding for documents without extractable resources:
+/// the canonical document JSON is written exactly once inside the envelope,
+/// and its digest is computed from those same embedded bytes.
+pub(crate) fn encode_plain_with_digest(document: &Value) -> Result<(Encoded, String, usize)> {
+    let (bytes, digest, embedded_len) = crate::bounded_json_framed_with_hash(
+        b"{\"format\":\"forma-workspace-snapshot\",\"version\":2,\"document\":",
+        document,
+        b",\"resources\":[]}",
+        document_byte_limit(),
+        snapshot_byte_limit(),
+        futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+    )?;
+    crate::validate_document(document)?;
+    Ok((
+        Encoded {
+            bytes,
+            assets: BTreeMap::new(),
+        },
+        digest,
+        embedded_len,
+    ))
+}
+
 /// Encode an envelope in place without cloning or re-hashing unchanged assets.
 /// Temporarily replaces extracted asset leaves with `Value::Null` while writing
 /// the envelope JSON, then restores every leaf before returning so the caller
@@ -665,4 +692,72 @@ async fn decode_inner(
         *slot = Value::String(value);
     }
     Ok((envelope.document, verified, pointer_assets))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_pass_plain_snapshot_matches_general_encoding_and_digest() {
+        let documents = [
+            serde_json::json!({
+                "schemaVersion": 6,
+                "id": "20000000-0000-0000-0000-000000000001",
+                "name": "雪 \\\" line\\n",
+                "pages": [{
+                    "id": "20000000-0000-0000-0000-000000000002",
+                    "name": "Page",
+                    "background": "#ffffff",
+                    "children": []
+                }],
+                "nodes": {},
+                "unknown": [1.25, -0.0, true, null, "text"]
+            }),
+            serde_json::json!({
+                "schemaVersion": 6,
+                "id": "30000000-0000-0000-0000-000000000001",
+                "name": "unicode \u{1f600}",
+                "pages": [{
+                    "id": "30000000-0000-0000-0000-000000000002",
+                    "name": "P",
+                    "background": "#ffffff",
+                    "children": ["30000000-0000-0000-0000-000000000003"]
+                }],
+                "nodes": {
+                    "30000000-0000-0000-0000-000000000003": {
+                        "id": "30000000-0000-0000-0000-000000000003",
+                        "kind": "rectangle",
+                        "name": "Node",
+                        "width": 42.5,
+                        "height": 12,
+                        "fills": [{"kind": "solid", "color": "#123456"}]
+                    }
+                }
+            }),
+        ];
+        for document in documents {
+            assert!(!has_resource_paths(&document));
+            let mut general_document = document.clone();
+            let expected = encode_in_place_with_known(
+                &mut general_document,
+                &BTreeMap::new(),
+                &BTreeSet::new(),
+                |_| false,
+            )
+            .unwrap()
+            .0;
+            let (encoded, digest, embedded_len) = encode_plain_with_digest(&document).unwrap();
+            assert_eq!(encoded.bytes, expected.bytes);
+            assert!(encoded.assets.is_empty());
+            let (expected_len, expected_digest) =
+                crate::document_digest_and_bytes(&document).unwrap();
+            assert_eq!(embedded_len, expected_len);
+            assert_eq!(digest, expected_digest);
+        }
+        let with_image = serde_json::json!({
+            "nodes": {"a": {"fills": [{"image": "data:image/png;base64,AAAA"}]}}
+        });
+        assert!(has_resource_paths(&with_image));
+    }
 }

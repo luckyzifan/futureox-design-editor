@@ -3,13 +3,14 @@ import assert from 'node:assert/strict'
 import { crc32 as zlibCrc32, deflateSync } from 'node:zlib'
 import { setTimeout as delay } from 'node:timers/promises'
 import { FigmaFacade, LocalWeaveRuntime, fileKeyForDocument } from '../src/figma-facade.mjs'
-import { decodeRgbaPng, encodeRgbaPng } from '../src/figma-weave.mjs'
+import { decodeRgbaPng, resizeRgba } from '../src/figma-png-codec.mjs'
+import { decodeRgbaPng as decodeWeavePng, encodeRgbaPng } from '../src/figma-weave.mjs'
 import { startLoopbackFigmaMcp } from '../src/figma-http.mjs'
 
 const DOC_ID = 'doc-weave-local'
 const FILE_KEY = fileKeyForDocument(DOC_ID)
 
-function makeFilteredPng(width, height, rgba, filterType) {
+function makeFilteredPng(width, height, rgba, filterType, channels = 4) {
   const crc32 = buf => {
     let c = 0xffffffff
     for (const b of buf) {
@@ -30,8 +31,8 @@ function makeFilteredPng(width, height, rgba, filterType) {
   ihdr.writeUInt32BE(width, 0)
   ihdr.writeUInt32BE(height, 4)
   ihdr[8] = 8
-  ihdr[9] = 6
-  const rowBytes = width * 4
+  ihdr[9] = channels === 4 ? 6 : 2
+  const rowBytes = width * channels
   const stride = rowBytes + 1
   const raw = Buffer.alloc(stride * height)
   const paeth = (a, b, c) => {
@@ -44,9 +45,9 @@ function makeFilteredPng(width, height, rgba, filterType) {
     raw[y * stride] = filterType
     for (let i = 0; i < rowBytes; i += 1) {
       const x = rgba[y * rowBytes + i]
-      const left = i >= 4 ? rgba[y * rowBytes + i - 4] : 0
+      const left = i >= channels ? rgba[y * rowBytes + i - channels] : 0
       const up = y > 0 ? rgba[(y - 1) * rowBytes + i] : 0
-      const upLeft = y > 0 && i >= 4 ? rgba[(y - 1) * rowBytes + i - 4] : 0
+      const upLeft = y > 0 && i >= channels ? rgba[(y - 1) * rowBytes + i - channels] : 0
       let enc = x
       if (filterType === 1) enc = (x - left) & 0xff
       else if (filterType === 2) enc = (x - up) & 0xff
@@ -132,6 +133,50 @@ test('PNG codec roundtrips all five PNG scanline filter types (None, Sub, Up, Av
     assert.equal(decoded.height, 2)
     assert.deepEqual([...decoded.rgba], [...rgba], `filter ${filterType}`)
   }
+  const rgb = Buffer.from([10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120])
+  for (const filterType of [0, 1, 2, 3, 4]) {
+    const decoded = decodeRgbaPng(makeFilteredPng(2, 2, rgb, filterType, 3))
+    assert.deepEqual([...decoded.rgba], [
+      10, 20, 30, 255, 40, 50, 60, 255,
+      70, 80, 90, 255, 100, 110, 120, 255,
+    ], `RGB filter ${filterType}`)
+  }
+  assert.equal(decodeWeavePng, decodeRgbaPng)
+})
+
+test('PNG encoder writes exact chunk CRCs and nearest-neighbor resize preserves selected pixels', () => {
+  const crc32 = buf => {
+    let c = 0xffffffff
+    for (const b of buf) {
+      c ^= b
+      for (let i = 0; i < 8; i += 1) c = (c >>> 1) ^ (0xedb88320 & -(c & 1))
+    }
+    return (c ^ 0xffffffff) >>> 0
+  }
+  const rgba = Buffer.from([
+    255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255,
+    10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120,
+  ])
+  const png = encodeRgbaPng(3, 2, rgba)
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+  let offset = 8
+  const chunks = []
+  while (offset < png.length) {
+    const length = png.readUInt32BE(offset)
+    const type = png.subarray(offset + 4, offset + 8).toString('ascii')
+    const data = png.subarray(offset + 8, offset + 8 + length)
+    const expected = crc32(png.subarray(offset + 4, offset + 8 + length))
+    assert.equal(png.readUInt32BE(offset + 8 + length), expected, `${type} CRC`)
+    chunks.push(type)
+    offset += 12 + length
+  }
+  assert.deepEqual(chunks, ['IHDR', 'IDAT', 'IEND'])
+  assert.equal(offset, png.length)
+  assert.deepEqual([...decodeRgbaPng(png).rgba], [...rgba])
+
+  const resized = resizeRgba({ width: 3, height: 2, rgba }, 2, 1)
+  // x=0 picks floor(0.5*3/2)=0; x=1 picks floor(1.5*3/2)=2; y=0 picks row 1.
+  assert.deepEqual([...resized], [10, 20, 30, 40, 90, 100, 110, 120])
 })
 
 test('encoded PNG chunks match the reference CRC32 and remain byte-identical', () => {

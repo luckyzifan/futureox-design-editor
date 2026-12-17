@@ -5,7 +5,7 @@ import React, { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { CommandSearch } from './CommandSearch'
-import { commandSearchEntries, commandSearchGroupLabel, commandSearchText, filterCommandSearch, quickInsertEntries, runCommandSearch } from './command-search'
+import { commandSearchEntries, commandSearchGroupLabel, commandSearchText, commandTitleForShortcuts, filterCommandSearch, quickInsertEntries, runCommandSearch } from './command-search'
 import { recordCommandSearchUse, resetCommandSearchRecent } from './command-recent'
 import { closeCommandSearch, commandSearchSnapshot, requestCommandSearch } from './command-search-session'
 import { canvasMenuItems, sketchCommandLabel } from './canvas-menu-model'
@@ -535,4 +535,18 @@ test('search follows renamed rows, modified aliases and updated shortcuts', () =
   row.shortcut = 'Cmd+4'
   expect(filterCommandSearch([row], 'Cmd+4')).toEqual([row])
   expect(filterCommandSearch([row], 'Cmd+3')).toEqual([])
+})
+
+test('indexed command lookups keep first duplicate tool presentation and shortcut bindings', () => {
+  const editor = editorWith([])
+  const entries = commandSearchEntries(editor, figma, 'en')
+  // localizedToolCommands contains a FigJam variant of the same id; the indexed
+  // lookup must keep the first row exactly as the previous linear find did.
+  expect(entries.find(entry => entry.id === 'set-tool-default')?.aliases).toEqual(['移动'])
+  expect(commandTitleForShortcuts('undo', 'en')).toBe('Undo')
+  expect(commandTitleForShortcuts('rename', 'zh-CN')).toBe('重命名')
+  expect(commandTitleForShortcuts('not-a-command', 'en')).toBeUndefined()
+  const undo = entries.find(entry => entry.id === 'undo')!
+  expect(commandTitleForShortcuts('undo', 'en')).toBe(undo.label)
+  expect(undo.combo).toBe('Mod+Z')
 })

@@ -276,6 +276,34 @@ describe('tile fill scheduling', () => {
     expect(scheduler.counters.cutoffs.completedScreenTiles).toBe(1)
   })
 
+  test('a large off-screen queue keeps distance order and exact deferral counts across frames', async () => {
+    const manual = manualDriver()
+    const c = clock()
+    const submitted: string[] = []
+    const offScreen = Array.from({ length: 23 }, (_, i) => tile(2000 + (i % 7) * 600, Math.floor(i / 7) * 600))
+    const expected = prioritizeTileFill(offScreen, viewport).offScreen.map((item) => item.key)
+    const scheduler = new TileFillScheduler({
+      submit: (batch) => {
+        for (const item of batch) submitted.push(item.key)
+      },
+      viewport,
+      driver: manual.driver,
+      budget: { now: c.now, tileRenderBudget: 5 },
+    })
+    const done = scheduler.fill(offScreen)
+    await settleMicrotasks()
+    expect(scheduler.counters.deferredTiles).toBe(18)
+    expect(scheduler.counters.cutoffs.offscreenHitBudget).toBe(1)
+    while (manual.pendingFrames()) {
+      manual.flush()
+      await settleMicrotasks()
+    }
+    await done
+    expect(submitted).toEqual(expected)
+    expect(scheduler.counters.offScreenSubmitted).toBe(offScreen.length)
+    expect(scheduler.counters.cutoffs.completedScreenTiles).toBe(1)
+  })
+
   test('cancellation stops deferral without rejecting the fill', async () => {
     const manual = manualDriver()
     const c = clock()

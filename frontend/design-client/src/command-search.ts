@@ -50,7 +50,7 @@ import { canSetSketchThumbnail } from './sketch-thumbnail'
 import { isSketchStackCommand, sketchStackMenuState } from './sketch-stack-commands'
 import { commitPendingEdits } from './pending-edits'
 import { componentSources } from './components'
-import { formatShortcutCombo, shortcutBindings, shortcutContextForLayout, type ShortcutContext } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutBindings, shortcutContextForLayout, type ShortcutBinding, type ShortcutContext } from './shortcut-profiles'
 import { sketchComponentAction, sketchComponentActionLabel, sketchComponentEntries } from './sketch-variants'
 import { canEditSketchPrototype, isSketchPrototypeEdit, sketchPrototypeMenuRows } from './sketch-prototype-menu'
 import { sketchWireSources } from './sketch-prototype-actions'
@@ -404,6 +404,9 @@ const catalog: readonly Spec[] = [
   { command: 'eraser-or-prototype', layout: 'figma', zh: '切换橡皮或原型', en: 'Toggle eraser or prototype', group: 'view', aliases: ['原型', 'prototype', '橡皮', 'eraser'] },
 ]
 
+const catalogByCommand = new Map<string, Spec>()
+for (const spec of catalog) if (!catalogByCommand.has(spec.command)) catalogByCommand.set(spec.command, spec)
+
 const TEXT_COMMANDS: ReadonlySet<EditorCommand> = new Set([
   'text-change-typeface', 'text-bold', 'text-italic', 'text-underline', 'increase-font-size', 'decrease-font-size',
   'text-kern-default', 'decrease-letter-spacing', 'increase-letter-spacing', 'text-case-none', 'text-case-upper',
@@ -419,13 +422,13 @@ function supportsCatalogCommand(command: EditorCommand, mode: UiMode, profile: S
     if (tool === 'width' && !(mode === 'figma' && figmaDraw)) return false
     return tool != null && (mode === 'sketch' ? sketchToolbarSupportsTool(tool) : tool !== 'graphic' && tool !== 'hotspot' && tool !== 'marquee')
   }
-  const spec = catalog.find(entry => entry.command === command)
+  const spec = catalogByCommand.get(command)
   return !!spec && (!spec.layout || spec.layout === mode) &&
     (!['select-all-force', 'select-all-top-level'].includes(command) || profile === 'sketch-like')
 }
 
 export function commandTitleForShortcuts(command: string, locale: InterfaceLocale) {
-  const spec = catalog.find(item => item.command === command)
+  const spec = catalogByCommand.get(command)
   return spec ? forms(spec, locale, 'figma', false, false).label : undefined
 }
 
@@ -498,13 +501,24 @@ function fold(value: string) {
   return value.trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
+const shortcutBindingLookup = new WeakMap<readonly ShortcutBinding[], Map<string, ShortcutBinding>>()
+function bindingForCommand(command: string, context: ShortcutContext) {
+  const bindings = shortcutBindings(context)
+  let lookup = shortcutBindingLookup.get(bindings)
+  if (!lookup) {
+    lookup = new Map()
+    for (const binding of bindings) if (!lookup.has(binding.command)) lookup.set(binding.command, binding)
+    shortcutBindingLookup.set(bindings, lookup)
+  }
+  return lookup.get(command)
+}
 function presentedShortcut(command: string, context: ShortcutContext) {
   const normalized = command === 'lock-selection' || command === 'unlock-selection' ? 'toggle-lock'
     : command === 'hide-selection' || command === 'show-selection' ? 'toggle-visibility'
     : command === 'text-bold' ? 'toggle-text-bold'
     : command === 'text-italic' ? 'toggle-text-italic'
     : command === 'text-underline' ? 'toggle-text-underline' : command
-  const binding = shortcutBindings(context).find(item => item.command === normalized)
+  const binding = bindingForCommand(normalized, context)
   return binding ? { shortcut: formatShortcutCombo(binding.combo, context.platform), combo: binding.combo } : {}
 }
 
@@ -1056,11 +1070,12 @@ export function commandSearchEntries(
   }
   const seen = new Set<string>()
   const tools = localizedToolCommands(locale)
-  const otherTools = localizedToolCommands(locale === 'en' ? 'zh-CN' : 'en')
+  const otherTools = new Map<string, (typeof tools)[number]>()
+  for (const item of localizedToolCommands(locale === 'en' ? 'zh-CN' : 'en')) if (!otherTools.has(item.id)) otherTools.set(item.id, item)
   for (const tool of tools) {
     if (seen.has(tool.id) || !supportsCatalogCommand(tool.id as EditorCommand, mode, layoutContext.profile, layoutContext.figmaDraw === true)) continue
     seen.add(tool.id)
-    const other = otherTools.find(item => item.id === tool.id)?.label
+    const other = otherTools.get(tool.id)?.label
     const aliases = other && other !== tool.label ? [other] : []
     if (tool.id === 'set-tool-cut') aliases.push('Cut path', '裁切路径')
     const keys = tool.id === 'set-tool-cut' ? {} : presentedShortcut(tool.id, layoutContext)

@@ -35,11 +35,8 @@ fn mix(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-fn uniform(i: i64, j: i64, channel: u64, slot: u64) -> f64 {
-    let h = mix(mix(i as u64)
-        ^ mix(j as u64).rotate_left(21)
-        ^ mix(channel).rotate_left(42)
-        ^ mix(slot));
+fn uniform_hash(key: u64, slot: u64) -> f64 {
+    let h = mix(key ^ slot);
     ((h >> 11) as f64) * (1. / 9_007_199_254_740_992.)
 }
 
@@ -51,16 +48,21 @@ pub fn field(point: [f64; 2], channel: usize) -> f64 {
     ];
     // Envelope support plus the half-cell center jitter, in grid cells.
     let reach = ((SUPPORT * SIGMA_ALONG + SPACING) / SPACING).ceil() as i64;
+    let channel_hash = mix(channel as u64).rotate_left(42);
+    let slot_hash: [u64; 6] = std::array::from_fn(|slot| mix(slot as u64));
     let mut sum = 0.;
     for di in -reach..=reach {
+        let i = base[0] + di;
+        let i_hash = mix(i as u64);
         for dj in -reach..=reach {
-            let (i, j) = (base[0] + di, base[1] + dj);
+            let j = base[1] + dj;
+            let key = i_hash ^ mix(j as u64).rotate_left(21) ^ channel_hash;
             let c = [
-                (i as f64 + uniform(i, j, channel as u64, 0)) * SPACING,
-                (j as f64 + uniform(i, j, channel as u64, 1)) * SPACING,
+                (i as f64 + uniform_hash(key, slot_hash[0])) * SPACING,
+                (j as f64 + uniform_hash(key, slot_hash[1])) * SPACING,
             ];
             let d = [point[0] - c[0], point[1] - c[1]];
-            let theta = uniform(i, j, channel as u64, 2) * std::f64::consts::PI;
+            let theta = uniform_hash(key, slot_hash[2]) * std::f64::consts::PI;
             let (u1, u0) = theta.sin_cos();
             let along = d[0] * u0 + d[1] * u1;
             let across = d[1] * u0 - d[0] * u1;
@@ -69,12 +71,11 @@ pub fn field(point: [f64; 2], channel: usize) -> f64 {
                 continue;
             }
             let window = 0.5 * (1. + (std::f64::consts::PI * rr / SUPPORT).cos());
-            let radius =
-                (-2. * uniform(i, j, channel as u64, 3).max(f64::MIN_POSITIVE).ln()).sqrt();
+            let radius = (-2. * uniform_hash(key, slot_hash[3]).max(f64::MIN_POSITIVE).ln()).sqrt();
             let amplitude = AMPLITUDE_STD
                 * radius
-                * (std::f64::consts::TAU * uniform(i, j, channel as u64, 4)).cos();
-            let phase = std::f64::consts::TAU * uniform(i, j, channel as u64, 5);
+                * (std::f64::consts::TAU * uniform_hash(key, slot_hash[4])).cos();
+            let phase = std::f64::consts::TAU * uniform_hash(key, slot_hash[5]);
             sum += amplitude * (std::f64::consts::TAU / CARRIER * along + phase).cos() * window;
         }
     }
@@ -136,6 +137,68 @@ mod tests {
             }
         }
         sum / count as f64 / (std * std)
+    }
+
+    fn reference_uniform(i: i64, j: i64, channel: u64, slot: u64) -> f64 {
+        let h = mix(mix(i as u64)
+            ^ mix(j as u64).rotate_left(21)
+            ^ mix(channel).rotate_left(42)
+            ^ mix(slot));
+        ((h >> 11) as f64) * (1. / 9_007_199_254_740_992.)
+    }
+    fn reference_field(point: [f64; 2], channel: usize) -> f64 {
+        let base = [
+            (point[0] / SPACING).floor() as i64,
+            (point[1] / SPACING).floor() as i64,
+        ];
+        let reach = ((SUPPORT * SIGMA_ALONG + SPACING) / SPACING).ceil() as i64;
+        let mut sum = 0.;
+        for di in -reach..=reach {
+            for dj in -reach..=reach {
+                let (i, j) = (base[0] + di, base[1] + dj);
+                let c = [
+                    (i as f64 + reference_uniform(i, j, channel as u64, 0)) * SPACING,
+                    (j as f64 + reference_uniform(i, j, channel as u64, 1)) * SPACING,
+                ];
+                let d = [point[0] - c[0], point[1] - c[1]];
+                let theta = reference_uniform(i, j, channel as u64, 2) * std::f64::consts::PI;
+                let (u1, u0) = theta.sin_cos();
+                let along = d[0] * u0 + d[1] * u1;
+                let across = d[1] * u0 - d[0] * u1;
+                let rr = ((along / SIGMA_ALONG).powi(2) + (across / SIGMA_ACROSS).powi(2)).sqrt();
+                if rr >= SUPPORT {
+                    continue;
+                }
+                let window = 0.5 * (1. + (std::f64::consts::PI * rr / SUPPORT).cos());
+                let radius = (-2.
+                    * reference_uniform(i, j, channel as u64, 3)
+                        .max(f64::MIN_POSITIVE)
+                        .ln())
+                .sqrt();
+                let amplitude = AMPLITUDE_STD
+                    * radius
+                    * (std::f64::consts::TAU * reference_uniform(i, j, channel as u64, 4)).cos();
+                let phase = std::f64::consts::TAU * reference_uniform(i, j, channel as u64, 5);
+                sum += amplitude * (std::f64::consts::TAU / CARRIER * along + phase).cos() * window;
+            }
+        }
+        sum
+    }
+
+    #[test]
+    fn hoisted_kernel_hashes_match_scalar_reference_bit_for_bit() {
+        for channel in [0usize, 1, 3] {
+            for y in -4..=4 {
+                for x in -4..=4 {
+                    let point = [x as f64 * 0.3 + 0.11, y as f64 * 0.29 - 1.7];
+                    assert_eq!(
+                        field(point, channel).to_bits(),
+                        reference_field(point, channel).to_bits(),
+                        "channel={channel} point={point:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

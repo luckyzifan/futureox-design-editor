@@ -137,7 +137,7 @@ fn moving_edges(rect: WorldRect, axis: Axis) -> [f64; 3] {
 
 fn snap_axis(
     moving: WorldRect,
-    targets: &[WorldRect],
+    targets: impl Iterator<Item = WorldRect>,
     axis: Axis,
     threshold: f64,
 ) -> Option<(f64, f64, f64, f64)> {
@@ -161,7 +161,7 @@ fn snap_axis(
                 f64::from(target.x) + f64::from(target.w),
             ),
         };
-        for position in candidates(*target, axis) {
+        for position in candidates(target, axis) {
             for edge in edges {
                 let delta = position - edge;
                 if delta.abs() > threshold {
@@ -181,29 +181,39 @@ fn snap_axis(
 /// units; guides span the union of the moving rect and the matched target
 /// along the other axis.
 pub fn snap(moving: Rect, parent: Option<Rect>, siblings: &[Rect], threshold: f64) -> Snap {
-    snap_world(moving.into(),parent.map(Into::into),&siblings.iter().copied().map(Into::into).collect::<Vec<_>>(),threshold)
+    snap_world_iter(
+        moving.into(),
+        parent.map(Into::into),
+        siblings.iter().copied().map(Into::into),
+        threshold,
+    )
 }
 
 pub fn snap_world(moving: WorldRect, parent: Option<WorldRect>, siblings: &[WorldRect], threshold: f64) -> Snap {
+    snap_world_iter(moving, parent, siblings.iter().copied(), threshold)
+}
+
+fn snap_world_iter<I>(moving: WorldRect, parent: Option<WorldRect>, siblings: I, threshold: f64) -> Snap
+where
+    I: Iterator<Item = WorldRect> + Clone,
+{
     let invalid = !finite_rect(moving)
         || !threshold.is_finite()
         || threshold <= 0.
         || threshold > 1e4
         || parent.is_some_and(|p| !finite_rect(p))
-        || siblings.iter().any(|r| !finite_rect(*r));
+        || siblings.clone().any(|r| !finite_rect(r));
     if invalid {
         return Snap::default();
     }
-    let mut targets: Vec<WorldRect> = Vec::with_capacity(siblings.len() + 1);
-    if let Some(parent) = parent {
-        targets.push(parent);
-    }
-    targets.extend_from_slice(siblings);
     let mut result = Snap::default();
     for (axis, slot) in [(Axis::X, 0), (Axis::Y, 1)] {
-        if let Some((delta, position, target_lo, target_hi)) =
-            snap_axis(moving, &targets, axis, threshold)
-        {
+        if let Some((delta, position, target_lo, target_hi)) = snap_axis(
+            moving,
+            parent.into_iter().chain(siblings.clone()),
+            axis,
+            threshold,
+        ) {
             // The guide spans the union of the moving rect and the matched
             // target along the other axis.
             let (moving_lo, moving_hi) = match axis {
@@ -239,19 +249,30 @@ pub fn snap_world(moving: WorldRect, parent: Option<WorldRect>, siblings: &[Worl
 pub struct Index { axes: [Vec<(f64, usize, f64, f64)>; 2] }
 impl Index {
     pub fn new(parent: Option<Rect>, siblings: &[Rect]) -> Self {
-        Self::new_world(parent.map(Into::into),&siblings.iter().copied().map(Into::into).collect::<Vec<_>>())
+        Self::new_iter(
+            parent.map(Into::into),
+            siblings.iter().copied().map(Into::into),
+        )
     }
     pub fn new_world(parent: Option<WorldRect>, siblings: &[WorldRect]) -> Self {
-        if parent.is_some_and(|r|!finite_rect(r)) || siblings.iter().any(|r|!finite_rect(*r)) {return Self{axes:Default::default()};}
-        let targets: Vec<_> = parent.into_iter().chain(siblings.iter().copied()).collect();
+        Self::new_iter(parent, siblings.iter().copied())
+    }
+    fn new_iter<I>(parent: Option<WorldRect>, siblings: I) -> Self
+    where
+        I: Iterator<Item = WorldRect> + Clone,
+    {
+        if parent.is_some_and(|r| !finite_rect(r)) || siblings.clone().any(|r| !finite_rect(r)) {
+            return Self { axes: Default::default() };
+        }
+        let count = parent.is_some() as usize + siblings.clone().count();
         let axes = std::array::from_fn(|slot| {
             let axis = if slot==0 {Axis::X} else {Axis::Y};
-            let mut entries=Vec::with_capacity(targets.len()*3);
-            for (id,target) in targets.iter().enumerate() {
+            let mut entries=Vec::with_capacity(count*3);
+            for (id,target) in parent.into_iter().chain(siblings.clone()).enumerate() {
                 if (axis==Axis::X && target.h==0.) || (axis==Axis::Y && target.w==0.) {continue;}
                 let (lo,hi)=if slot==0 {(f64::from(target.y),f64::from(target.y)+f64::from(target.h))}
                     else {(f64::from(target.x),f64::from(target.x)+f64::from(target.w))};
-                for (edge,position) in candidates(*target,axis).into_iter().enumerate() {
+                for (edge,position) in candidates(target,axis).into_iter().enumerate() {
                     entries.push((position,id*3+edge,lo,hi));
                 }
             }

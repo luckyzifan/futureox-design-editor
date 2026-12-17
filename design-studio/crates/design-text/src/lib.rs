@@ -183,6 +183,7 @@ pub struct ShapingFace {
     has_bitmap_or_svg: bool,
     has_colr: bool,
     has_cpal: bool,
+    is_variable: bool,
 }
 
 impl ShapingFace {
@@ -201,6 +202,7 @@ impl ShapingFace {
             || has_raw(b"SVG ");
         let has_colr = has_raw(b"COLR");
         let has_cpal = has_raw(b"CPAL");
+        let is_variable = font.tables().fvar().is_ok_and(|fvar| fvar.axis_count() > 0);
         let untracked_shaper_font = if has_auto_trak {
             strip_sfnt_trak_tag(&bytes, index).and_then(|patched| {
                 parse_positioned_font(skrifa::font::Blob::from(patched), index, variations)
@@ -216,6 +218,7 @@ impl ShapingFace {
             has_bitmap_or_svg,
             has_colr,
             has_cpal,
+            is_variable,
         })
     }
 
@@ -246,10 +249,7 @@ impl ShapingFace {
 
     #[inline]
     pub fn is_variable(&self) -> bool {
-        self.font
-            .tables()
-            .fvar()
-            .is_ok_and(|fvar| fvar.axis_count() > 0)
+        self.is_variable
     }
 
     pub fn variation_axes(&self) -> Vec<VariationAxisInfo> {
@@ -881,6 +881,8 @@ mod tests {
         let gid_c = base_face.glyph_index('C').unwrap();
         let gid_o = base_face.glyph_index('O').unwrap();
         let gid_i = base_face.glyph_index('I').unwrap();
+        assert!(base_face.colr_v0_layers(gid_a).is_none());
+        assert!(!base_face.is_color_glyph(gid_a));
 
         let mut bases = vec![(gid_a.0, 0u16, 2u16), (gid_b.0, 2u16, 1u16)];
         bases.sort_by_key(|entry| entry.0);

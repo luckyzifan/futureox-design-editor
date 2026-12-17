@@ -88,11 +88,12 @@ pub fn normalize_archive_path(raw: &str, is_dir: bool) -> std::result::Result<Op
     if raw.len() > 1024 || raw.contains('\0') {
         return Err(());
     }
-    let replaced = raw.replace('\\', "/");
-    if replaced.starts_with('/') || has_drive_prefix(&replaced) {
+    let replaced = raw.contains('\\').then(|| raw.replace('\\', "/"));
+    let normalized = replaced.as_deref().unwrap_or(raw);
+    if normalized.starts_with('/') || has_drive_prefix(normalized) {
         return Err(());
     }
-    let mut trimmed = replaced.as_str();
+    let mut trimmed = normalized;
     while let Some(rest) = trimmed.strip_prefix("./") {
         trimmed = rest;
     }

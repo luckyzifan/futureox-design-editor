@@ -247,8 +247,12 @@ export const agentEnglish: Readonly<Record<string, string>> = Object.freeze({
   "拒绝": "Deny",
 })
 
+const agentEnglishLookup = new Map(Object.entries(agentEnglish))
 export function translateAgent(source: string, locale: InterfaceLocale = 'zh-CN'): string {
-  if (locale === 'en' && Object.prototype.hasOwnProperty.call(agentEnglish, source)) return agentEnglish[source]
+  if (locale === 'en') {
+    const translated = agentEnglishLookup.get(source)
+    if (translated !== undefined) return translated
+  }
   return presentChrome(source, locale)
 }
 

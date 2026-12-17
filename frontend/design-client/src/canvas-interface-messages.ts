@@ -102,11 +102,16 @@ const figmaCommandEnglish: Readonly<Record<string, string>> = {
   'select-instance': 'Select all instances of this component',
 }
 
+const figmaCommandLookup = new Map(Object.entries(figmaCommandEnglish))
+const canvasCommandLookup = new Map(Object.entries(canvasCommandEnglish))
 export function canvasCommandLabel(command: string, chinese: string, locale: InterfaceLocale, multiple: boolean, lockedParent: boolean, uiMode: UiMode = interfacePreference.getSnapshot().uiMode) {
   if (locale !== 'en') return chinese
   if (command === 'rename' && multiple) return 'Batch rename…'
   if (command === 'unlock-selection' && lockedParent) return 'Unlock layers and ancestors'
   if (command === 'mask-selection' && chinese === '移除蒙版') return 'Remove mask'
-  if (uiMode === 'figma' && Object.prototype.hasOwnProperty.call(figmaCommandEnglish, command)) return figmaCommandEnglish[command]
-  return canvasCommandEnglish[command] ?? chinese
+  if (uiMode === 'figma') {
+    const overlaid = figmaCommandLookup.get(command)
+    if (overlaid !== undefined) return overlaid
+  }
+  return canvasCommandLookup.get(command) ?? chinese
 }

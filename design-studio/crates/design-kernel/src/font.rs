@@ -2564,11 +2564,13 @@ impl Fonts {
         let Some(glyph) = face.glyph_index(c) else {
             return false;
         };
-        if face.colr_v0_layers(glyph).is_some() {
-            return true;
-        }
-        if face.is_color_glyph(glyph) {
-            return false;
+        if face.has_colr_cpal() {
+            if face.colr_v0_layers(glyph).is_some() {
+                return true;
+            }
+            if face.is_color_glyph(glyph) {
+                return false;
+            }
         }
         if c.is_whitespace() {
             return true;

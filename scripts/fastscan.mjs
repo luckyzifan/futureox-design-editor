@@ -2,7 +2,7 @@
 // caller already gets. When FUTUREOX_FASTSCAN=1 and a fastscan binary exists
 // (tools/fastscan, built with Go), hashing is delegated to the parallel Go
 // scanner; scripts/fastscan.test.mjs proves the two produce identical digests.
-import { createHash } from 'node:crypto'
+import * as nodeCrypto from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const BunCryptoHasher = globalThis.Bun?.CryptoHasher
+const nodeHash = typeof nodeCrypto.hash === 'function' ? nodeCrypto.hash : null
 
 export function sha256Hex(data) {
   if (typeof BunCryptoHasher === 'function') {
@@ -18,7 +19,8 @@ export function sha256Hex(data) {
     hasher.update(data)
     return hasher.digest('hex')
   }
-  return createHash('sha256').update(data).digest('hex')
+  if (nodeHash) return nodeHash('sha256', data, 'hex')
+  return nodeCrypto.createHash('sha256').update(data).digest('hex')
 }
 
 export async function hashFilesNode(core, files, concurrency = 32) {

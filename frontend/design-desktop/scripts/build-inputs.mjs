@@ -200,20 +200,20 @@ export function renderExperiments(env = process.env) {
 }
 
 export async function buildInputs(core) {
-  const files = []
   async function visit(relative) {
-    if (isExcludedBuildInput(relative)) return
+    if (isExcludedBuildInput(relative)) return []
     const entries = await readdir(path.join(core, relative), { withFileTypes: true })
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+    const groups = await Promise.all(entries.map(entry => {
       const name = `${relative}/${entry.name}`
-      if (entry.isDirectory()) await visit(name)
-      else if (entry.isFile()) {
-        if (!isExcludedBuildInput(name)) files.push(name)
-      } else throw new Error(`Unexpected build input: ${name}`)
-    }
+      if (entry.isDirectory()) return visit(name)
+      if (entry.isFile()) return isExcludedBuildInput(name) ? [] : [name]
+      throw new Error(`Unexpected build input: ${name}`)
+    }))
+    return groups.flat()
   }
-  for (const directory of BUILD_DIRECTORIES) await visit(directory)
-  for (const name of BUILD_FILES) files.push(name)
+  const groups = await Promise.all(BUILD_DIRECTORIES.map(visit))
+  const files = [...groups.flat(), ...BUILD_FILES]
 
   // Hash with bounded concurrency, preserving deterministic key order. The Node
   // path is the byte-identical default; FUTUREOX_FASTSCAN=1 delegates to the

@@ -12,8 +12,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -82,6 +84,36 @@ func TestFastCdcShiftResilienceAndExactReconstruction(t *testing.T) {
 	}
 	if reused < len(m1.Chunks)/2 {
 		t.Fatalf("FastCDC failed shift-resilience: reused only %d of %d chunks", reused, len(m1.Chunks))
+	}
+}
+
+func TestFastCdcStableBoundariesAcrossPartialReads(t *testing.T) {
+	rng := rand.New(rand.NewSource(20261213))
+	data := make([]byte, 1<<20)
+	if _, err := rng.Read(data); err != nil {
+		t.Fatal(err)
+	}
+	whole, err := ChunkReader(bytes.NewReader(data), 0, 0, 0)
+	if err != nil {
+		t.Fatalf("whole reader failed: %v", err)
+	}
+	partial, err := ChunkReader(iotest.OneByteReader(bytes.NewReader(data)), 0, 0, 0)
+	if err != nil {
+		t.Fatalf("partial reader failed: %v", err)
+	}
+	if !reflect.DeepEqual(whole, partial) {
+		t.Fatalf("chunk manifest changed under partial reads")
+	}
+	if len(whole.Chunks) != 57 || whole.TotalBytes != int64(len(data)) {
+		t.Fatalf("unexpected chunk boundary baseline: chunks=%d total=%d", len(whole.Chunks), whole.TotalBytes)
+	}
+	var fingerprint bytes.Buffer
+	for _, c := range whole.Chunks {
+		fmt.Fprintf(&fingerprint, "%d:%d:%s\n", c.Offset, c.Length, c.Sha256)
+	}
+	fmt.Fprintf(&fingerprint, "%d:%s\n", whole.TotalBytes, whole.RootSha256)
+	if got := fmt.Sprintf("%x", sha256.Sum256(fingerprint.Bytes())); got != "950c28b3e3bcff69b13dfcf237791c267b557db6abd7b0762e94b18fdcf60405" {
+		t.Fatalf("chunk boundary fingerprint changed: %s", got)
 	}
 }
 

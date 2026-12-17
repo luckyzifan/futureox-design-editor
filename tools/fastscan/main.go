@@ -17,13 +17,28 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
+
+const hashBufferSize = 32 * 1024
+
+var hashBufferPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, hashBufferSize)
+		return &buf
+	},
+}
+
+var sha256Pool = sync.Pool{
+	New: func() any { return sha256.New() },
+}
 
 type request struct {
 	Root  string   `json:"root"`
@@ -54,11 +69,91 @@ func hashFileSha256(absPath string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
+	h := sha256Pool.Get().(hash.Hash)
+	h.Reset()
+	bufPtr := hashBufferPool.Get().(*[]byte)
+	buf := *bufPtr
+	var copyErr error
+	for {
+		n, readErr := f.Read(buf)
+		if n > 0 {
+			_, _ = h.Write(buf[:n])
+		}
+		if readErr != nil {
+			if readErr != io.EOF {
+				copyErr = readErr
+			}
+			break
+		}
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	hashBufferPool.Put(bufPtr)
+	if copyErr != nil {
+		sha256Pool.Put(h)
+		return "", copyErr
+	}
+	var sum [sha256.Size]byte
+	digest := hex.EncodeToString(h.Sum(sum[:0]))
+	sha256Pool.Put(h)
+	return digest, nil
+}
+
+// hashFilesParallel hashes each logical file with a fixed worker pool and
+// assigns results by input slot so the output map needs no per-file lock.
+func hashFilesParallel(files []string, hash func(string) (string, error)) (map[string]string, error) {
+	out := make(map[string]string, len(files))
+	if len(files) == 0 {
+		return out, nil
+	}
+	workers := runtime.NumCPU()
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(files) {
+		workers = len(files)
+	}
+	jobs := make(chan int)
+	sums := make([]string, len(files))
+	var (
+		wg       sync.WaitGroup
+		errOnce  sync.Once
+		firstErr error
+		failed   atomic.Bool
+	)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for index := range jobs {
+				if failed.Load() {
+					continue
+				}
+				sum, err := hash(files[index])
+				if err != nil {
+					errOnce.Do(func() {
+						firstErr = err
+						failed.Store(true)
+					})
+					continue
+				}
+				sums[index] = sum
+			}
+		}()
+	}
+	for index := range files {
+		if failed.Load() {
+			break
+		}
+		jobs <- index
+	}
+	close(jobs)
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	for index, rel := range files {
+		out[rel] = sums[index]
+	}
+	return out, nil
 }
 
 func hashBatch(root string, files []string) (map[string]string, error) {
@@ -69,51 +164,16 @@ func hashBatch(root string, files []string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]string, len(files))
 	if len(files) == 0 {
-		return out, nil
+		return make(map[string]string), nil
 	}
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	workers := runtime.NumCPU()
-	if workers < 1 {
-		workers = 1
-	}
-	sem := make(chan struct{}, workers)
-	var firstErr error
-	fail := func(err error) {
-		mu.Lock()
-		if firstErr == nil {
-			firstErr = err
+	return hashFilesParallel(files, func(rel string) (string, error) {
+		target, err := resolveContainedPath(rootAbs, rel)
+		if err != nil {
+			return "", err
 		}
-		mu.Unlock()
-	}
-	for _, rel := range files {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(rel string) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			target, err := resolveContainedPath(rootAbs, rel)
-			if err != nil {
-				fail(err)
-				return
-			}
-			sum, err := hashFileSha256(target)
-			if err != nil {
-				fail(err)
-				return
-			}
-			mu.Lock()
-			out[rel] = sum
-			mu.Unlock()
-		}(rel)
-	}
-	wg.Wait()
-	if firstErr != nil {
-		return nil, firstErr
-	}
-	return out, nil
+		return hashFileSha256(target)
+	})
 }
 
 func main() {

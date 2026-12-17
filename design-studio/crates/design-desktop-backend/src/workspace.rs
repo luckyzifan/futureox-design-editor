@@ -2017,19 +2017,44 @@ impl WorkspaceStore {
                     }
                 }
                 delta.apply(&mut base.document)?;
-                let (doc_bytes, digest) = document_digest_and_bytes(&base.document)?;
-                let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
-                    &mut base.document,
-                    digest,
-                    &pointer_assets,
-                    &verified_assets,
-                    |pointer| {
-                        !pointer
-                            .strip_prefix("/nodes/")
-                            .and_then(|rest| rest.split('/').next())
-                            .is_some_and(|seg| touched_node_segments.contains(seg))
-                    },
-                )?;
+                let (staged, doc_bytes, next_pointers) =
+                    if !crate::workspace_snapshot::has_resource_paths(&base.document) {
+                        let (snapshot, digest, doc_bytes) =
+                            crate::workspace_snapshot::encode_plain_with_digest(&base.document)?;
+                        let id = base.document["id"]
+                            .as_str()
+                            .ok_or_else(|| invalid("Missing document ID"))?
+                            .into();
+                        let name = base.document["name"]
+                            .as_str()
+                            .ok_or_else(|| invalid("Missing document name"))?
+                            .into();
+                        (
+                            StagedRevision {
+                                id,
+                                name,
+                                digest,
+                                snapshot,
+                            },
+                            doc_bytes,
+                            BTreeMap::new(),
+                        )
+                    } else {
+                        let (doc_bytes, digest) = document_digest_and_bytes(&base.document)?;
+                        let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
+                            &mut base.document,
+                            digest,
+                            &pointer_assets,
+                            &verified_assets,
+                            |pointer| {
+                                !pointer
+                                    .strip_prefix("/nodes/")
+                                    .and_then(|rest| rest.split('/').next())
+                                    .is_some_and(|seg| touched_node_segments.contains(seg))
+                            },
+                        )?;
+                        (staged, doc_bytes, next_pointers)
+                    };
                 Ok::<_, BackendError>((
                     staged,
                     base.entry,

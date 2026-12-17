@@ -348,15 +348,24 @@ export class DesignMcpServer {
       const artifacts = projected.links
       const modelText = value.ok && isRecord(value.result) && typeof value.result.modelText === 'string' ? value.result.modelText : undefined
       if (modelText !== undefined) delete value.result.modelText
-      const serialized = JSON.stringify(value)
-      const text = modelText !== undefined && Buffer.byteLength(modelText) <= 65536 ? modelText : Buffer.byteLength(serialized) <= 65536 ? serialized : JSON.stringify({ ok: value.ok, method: value.method, documentId: value.documentId, session: value.session, revision: value.revision, summary: 'Inspect structuredContent metadata and resource references. File bytes are available only through explicit resources/read for saving. Prefer context.get for AI inspection.' })
+      let text
+      if (modelText !== undefined && Buffer.byteLength(modelText) <= 65536) text = modelText
+      else {
+        const serialized = JSON.stringify(value)
+        text = Buffer.byteLength(serialized) <= 65536 ? serialized : JSON.stringify({ ok: value.ok, method: value.method, documentId: value.documentId, session: value.session, revision: value.revision, summary: 'Inspect structuredContent metadata and resource references. File bytes are available only through explicit resources/read for saving. Prefer context.get for AI inspection.' })
+      }
       const response = { content: [{ type: 'text', text }, ...artifacts], structuredContent: value, isError }
+      const responseJson = JSON.stringify(response)
+      let responseBytes = Buffer.byteLength(responseJson)
       // Only one base64 copy enters model-facing output, as native image content.
       // Larger captures still succeed with exact immutable resource references.
-      const imageBudget = this.limits.toolResponseBytes - 3072 - Buffer.byteLength(JSON.stringify(response))
-      const preview = previewImage(unprojected, imageBudget)
-      if (preview) response.content.push(preview)
-      if (Buffer.byteLength(JSON.stringify(response)) > this.limits.toolResponseBytes - 2048) throw Object.assign(new Error('Tool result exceeds the 256 KiB model-context budget; narrow the selection or page the query. Large export bytes must be retrieved through resources/read. The operation may already have completed; inspect the revision before retrying a write.'), { code: 'result_too_large' })
+      const imageBudget = this.limits.toolResponseBytes - 3072 - responseBytes
+      const preview = imageBudget > 0 ? previewImage(unprojected, imageBudget) : undefined
+      if (preview) {
+        response.content.push(preview)
+        responseBytes = Buffer.byteLength(JSON.stringify(response))
+      }
+      if (responseBytes > this.limits.toolResponseBytes - 2048) throw Object.assign(new Error('Tool result exceeds the 256 KiB model-context budget; narrow the selection or page the query. Large export bytes must be retrieved through resources/read. The operation may already have completed; inspect the revision before retrying a write.'), { code: 'result_too_large' })
       return response
     } catch (error) {
       if (this.closed || context.signal.aborted) throw error

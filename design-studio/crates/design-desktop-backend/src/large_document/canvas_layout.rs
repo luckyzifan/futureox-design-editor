@@ -59,10 +59,14 @@ pub(super) fn arrange(items: &mut [Item]) -> Result<Box2> {
         if ![b.x, b.y, right, bottom].iter().all(|v| v.is_finite()) {
             return Err(issue("Canvas layout coordinates are not representable"));
         }
-        let entry = bounds.entry(item.page_id.clone()).or_insert_with(|| {
+        let entry = if let Some(entry) = bounds.get_mut(&item.page_id) {
+            entry
+        } else {
             pages.push(item.page_id.clone());
-            Box2 { width: b.width.max(1.), height: b.height.max(1.), ..b }
-        });
+            bounds.entry(item.page_id.clone()).or_insert_with(|| {
+                Box2 { width: b.width.max(1.), height: b.height.max(1.), ..b }
+            })
+        };
         let x = entry.x.min(b.x);
         let y = entry.y.min(b.y);
         entry.width = (entry.x + entry.width).max(right) - x;

@@ -176,6 +176,7 @@ export class TileFillScheduler {
   private readonly budget: TileFrameBudget
   private onScreen: RasterTile[] = []
   private offScreen: RasterTile[] = []
+  private offScreenIndex = 0
   private cancelled = false
   private cancelFrame: (() => void) | undefined
   private settle: (() => void) | undefined
@@ -191,6 +192,7 @@ export class TileFillScheduler {
     const prioritized = prioritizeTileFill(tiles, this.config.viewport)
     this.onScreen = prioritized.onScreen
     this.offScreen = prioritized.offScreen
+    this.offScreenIndex = 0
     return new Promise<void>((resolve, reject) => {
       this.settle = resolve
       this.abort = reject
@@ -206,6 +208,7 @@ export class TileFillScheduler {
     this.cancelled = true
     this.onScreen = []
     this.offScreen = []
+    this.offScreenIndex = 0
     this.cancelFrame?.()
     this.cancelFrame = undefined
     this.settle?.()
@@ -246,9 +249,8 @@ export class TileFillScheduler {
           return
         }
       }
-      while (!this.cancelled && this.offScreen.length && this.budget.permitsMoreWork()) {
-        const next = this.offScreen.shift()
-        if (!next) break
+      while (!this.cancelled && this.offScreenIndex < this.offScreen.length && this.budget.permitsMoreWork()) {
+        const next = this.offScreen[this.offScreenIndex++]
         const chunk = [next]
         this.budget.recordBatch(chunk)
         this.counters.offScreenSubmitted++
@@ -258,13 +260,15 @@ export class TileFillScheduler {
         this.settle?.()
         return
       }
-      if (this.offScreen.length) {
+      if (this.offScreenIndex < this.offScreen.length) {
         // Budget cut: record the Figma interruption reason and defer.
-        this.counters.deferredTiles += this.offScreen.length
+        this.counters.deferredTiles += this.offScreen.length - this.offScreenIndex
         this.counters.cutoffs.offscreenHitBudget++
         this.config.onCutoff?.('offscreenHitBudget_', this.counters)
         this.scheduleNextFrame()
       } else {
+        this.offScreen = []
+        this.offScreenIndex = 0
         this.counters.cutoffs.completedScreenTiles++
         this.config.onCutoff?.('completedScreenTiles_', this.counters)
         this.settle?.()
@@ -273,6 +277,7 @@ export class TileFillScheduler {
       this.cancelled = true
       this.onScreen = []
       this.offScreen = []
+      this.offScreenIndex = 0
       this.abort?.(error)
     }
   }

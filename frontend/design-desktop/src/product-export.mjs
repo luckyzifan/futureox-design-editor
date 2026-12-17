@@ -6,7 +6,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { constants } from 'node:fs'
 import { copyFile, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, rmdir } from 'node:fs/promises'
 import path from 'node:path'
-import { inflateRawSync } from 'node:zlib'
+import { crc32, inflateRawSync } from 'node:zlib'
 
 export const FD_EXPORT_BYTE_LIMIT = 512 * 1024 * 1024
 export const HTML_ZIP_BYTE_LIMIT = 8 * 1024 * 1024
@@ -27,21 +27,8 @@ const ZIP_EOCD = 0x06054b50
 const REQUIRED = ['index.html', 'styles.css', 'design-manifest.json']
 const ASSET_NAME = /^assets\/[A-Za-z0-9][A-Za-z0-9._-]*\.(png|jpg|webp|gif|avif)$/
 const CODE_POLICY = "default-src 'none'; style-src 'self'; img-src 'self' data: https: http:; script-src 'none'; object-src 'none'; base-uri 'none'"
-const CRC_TABLE = new Uint32Array(256)
-for (let index = 0; index < 256; index += 1) {
-  let value = index
-  for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1
-  CRC_TABLE[index] = value >>> 0
-}
-
 function reject(reason, extra = {}) {
   throw Object.assign(new Error(reason), { code: 'PRODUCT_EXPORT_REJECTED', reason, ...extra })
-}
-
-function crc32(bytes) {
-  let value = 0xffffffff
-  for (let index = 0; index < bytes.length; index += 1) value = CRC_TABLE[(value ^ bytes[index]) & 0xff] ^ (value >>> 8)
-  return (value ^ 0xffffffff) >>> 0
 }
 
 export function coerceExportBytes(value, limit) {

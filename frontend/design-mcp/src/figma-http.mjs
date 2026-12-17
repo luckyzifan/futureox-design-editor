@@ -76,11 +76,11 @@ class HttpMcpSession {
   }
 
   receive(chunk) {
-    this.buffer += this.decoder.write(chunk)
-    let index
-    while ((index = this.buffer.indexOf('\n')) >= 0) {
-      const line = this.buffer.slice(0, index)
-      this.buffer = this.buffer.slice(index + 1)
+    const text = this.buffer + this.decoder.write(chunk)
+    let start = 0, index
+    while ((index = text.indexOf('\n', start)) >= 0) {
+      const line = text.slice(start, index)
+      start = index + 1
       if (!line) continue
       let message
       try { message = JSON.parse(line) } catch { continue }
@@ -88,6 +88,7 @@ class HttpMcpSession {
       if (waiter) waiter.finish({ status: 200, body: message })
       else if (typeof message.method === 'string') for (const stream of this.streams) stream.event(message)
     }
+    this.buffer = start === 0 ? text : text.slice(start)
   }
 
   /** One event stream per client session; a second GET must not steal events. */

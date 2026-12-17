@@ -25,11 +25,12 @@ export function encodeRgbaPng(width, height, rgba) {
   ihdr.writeUInt32BE(height, 4)
   ihdr[8] = 8
   ihdr[9] = 6
-  const stride = width * 4 + 1
-  const raw = Buffer.alloc(stride * height)
+  const rowBytes = width * 4
+  const stride = rowBytes + 1
+  const raw = Buffer.allocUnsafe(stride * height)
   for (let row = 0; row < height; row += 1) {
     raw[row * stride] = 0
-    rgba.copy(raw, row * stride + 1, row * width * 4, (row + 1) * width * 4)
+    rgba.copy(raw, row * stride + 1, row * rowBytes, (row + 1) * rowBytes)
   }
   return Buffer.concat([PNG_MAGIC, pngChunk('IHDR', ihdr), pngChunk('IDAT', deflateSync(raw)), pngChunk('IEND', Buffer.alloc(0))])
 }
@@ -83,27 +84,54 @@ export function decodeRgbaPng(bytes) {
   const stride = rowBytes + 1
   const inflated = inflateSync(Buffer.concat(idat), { maxOutputLength: stride * height + 64 })
   if (inflated.length !== stride * height) throw new Error('Decompressed PNG scanline length mismatch')
-  const unpacked = Buffer.alloc(rowBytes * height)
+  const unpacked = Buffer.allocUnsafe(rowBytes * height)
   for (let row = 0; row < height; row += 1) {
     const filter = inflated[row * stride]
     const srcOffset = row * stride + 1
     const dstOffset = row * rowBytes
-    for (let i = 0; i < rowBytes; i += 1) {
-      const raw = inflated[srcOffset + i]
-      const left = i >= channels ? unpacked[dstOffset + i - channels] : 0
-      const up = row > 0 ? unpacked[dstOffset - rowBytes + i] : 0
-      const upLeft = row > 0 && i >= channels ? unpacked[dstOffset - rowBytes + i - channels] : 0
-      let recon = raw
-      if (filter === 1) recon = (raw + left) & 0xff
-      else if (filter === 2) recon = (raw + up) & 0xff
-      else if (filter === 3) recon = (raw + ((left + up) >> 1)) & 0xff
-      else if (filter === 4) recon = (raw + paethPredictor(left, up, upLeft)) & 0xff
-      else if (filter !== 0) throw new Error(`Unsupported PNG scanline filter ${filter}`)
-      unpacked[dstOffset + i] = recon
+    if (filter === 0) {
+      inflated.copy(unpacked, dstOffset, srcOffset, srcOffset + rowBytes)
+      continue
     }
+    if (filter === 1) {
+      for (let i = 0; i < rowBytes; i += 1) {
+        const left = i >= channels ? unpacked[dstOffset + i - channels] : 0
+        unpacked[dstOffset + i] = (inflated[srcOffset + i] + left) & 0xff
+      }
+      continue
+    }
+    if (filter === 2) {
+      if (row === 0) {
+        inflated.copy(unpacked, dstOffset, srcOffset, srcOffset + rowBytes)
+        continue
+      }
+      const priorOffset = dstOffset - rowBytes
+      for (let i = 0; i < rowBytes; i += 1) {
+        unpacked[dstOffset + i] = (inflated[srcOffset + i] + unpacked[priorOffset + i]) & 0xff
+      }
+      continue
+    }
+    if (filter === 3) {
+      for (let i = 0; i < rowBytes; i += 1) {
+        const left = i >= channels ? unpacked[dstOffset + i - channels] : 0
+        const up = row > 0 ? unpacked[dstOffset - rowBytes + i] : 0
+        unpacked[dstOffset + i] = (inflated[srcOffset + i] + ((left + up) >> 1)) & 0xff
+      }
+      continue
+    }
+    if (filter === 4) {
+      for (let i = 0; i < rowBytes; i += 1) {
+        const left = i >= channels ? unpacked[dstOffset + i - channels] : 0
+        const up = row > 0 ? unpacked[dstOffset - rowBytes + i] : 0
+        const upLeft = row > 0 && i >= channels ? unpacked[dstOffset - rowBytes + i - channels] : 0
+        unpacked[dstOffset + i] = (inflated[srcOffset + i] + paethPredictor(left, up, upLeft)) & 0xff
+      }
+      continue
+    }
+    throw new Error(`Unsupported PNG scanline filter ${filter}`)
   }
   if (channels === 4) return { width, height, rgba: unpacked }
-  const rgba = Buffer.alloc(width * height * 4)
+  const rgba = Buffer.allocUnsafe(width * height * 4)
   for (let px = 0; px < width * height; px += 1) {
     rgba[px * 4] = unpacked[px * 3]
     rgba[px * 4 + 1] = unpacked[px * 3 + 1]
@@ -114,13 +142,19 @@ export function decodeRgbaPng(bytes) {
 }
 
 export function resizeRgba(source, targetWidth, targetHeight) {
-  const out = Buffer.alloc(targetWidth * targetHeight * 4)
+  const out = Buffer.allocUnsafe(targetWidth * targetHeight * 4)
+  const columns = new Uint32Array(targetWidth)
+  for (let x = 0; x < targetWidth; x += 1) {
+    columns[x] = Math.min(source.width - 1, Math.floor((x + 0.5) * source.width / targetWidth)) * 4
+  }
+  const sourceRowBytes = source.width * 4
   for (let y = 0; y < targetHeight; y += 1) {
     const srcY = Math.min(source.height - 1, Math.floor((y + 0.5) * source.height / targetHeight))
+    const srcRow = srcY * sourceRowBytes
+    const dstRow = y * targetWidth * 4
     for (let x = 0; x < targetWidth; x += 1) {
-      const srcX = Math.min(source.width - 1, Math.floor((x + 0.5) * source.width / targetWidth))
-      const srcIdx = (srcY * source.width + srcX) * 4
-      const dstIdx = (y * targetWidth + x) * 4
+      const srcIdx = srcRow + columns[x]
+      const dstIdx = dstRow + x * 4
       out[dstIdx] = source.rgba[srcIdx]
       out[dstIdx + 1] = source.rgba[srcIdx + 1]
       out[dstIdx + 2] = source.rgba[srcIdx + 2]
@@ -134,7 +168,7 @@ export function cropRgba(source, x, y, width, height) {
   if (x < 0 || y < 0 || width < 1 || height < 1 || x + width > source.width || y + height > source.height) {
     throw new RangeError(`Crop box (${x},${y},${width},${height}) exceeds image (${source.width}x${source.height})`)
   }
-  const out = Buffer.alloc(width * height * 4)
+  const out = Buffer.allocUnsafe(width * height * 4)
   for (let row = 0; row < height; row += 1) {
     const start = ((y + row) * source.width + x) * 4
     source.rgba.copy(out, row * width * 4, start, start + width * 4)

@@ -90,6 +90,43 @@ async fn release_preserves_conflict_replay_rollback_deleted_and_unknown_fields()
     store.close().await;
 }
 #[tokio::test(flavor = "current_thread")]
+async fn delta_commit_plain_document_roundtrips_and_replays() {
+    let f = Fixture::new();
+    let store = WorkspaceStore::open(&f.db()).await.unwrap();
+    let first = document("first");
+    let entry = store.commit(&first, None, "first").await.unwrap();
+    let delta = WorkspaceDelta {
+        name: Some("delta-name".into()),
+        schema_version: None,
+        pages: None,
+        nodes: BTreeMap::new(),
+        upserted_nodes: None,
+        deleted_nodes: None,
+    };
+    let saved = store.commit_delta(ID, entry.revision, "delta-one", delta).await.unwrap();
+    assert_eq!(saved.revision, 2);
+    assert_eq!(saved.name, "delta-name");
+    let read = store.read(ID, None).await.unwrap();
+    assert_eq!(read.document["name"], "delta-name");
+    assert_eq!(read.document["lifetimeProbeExtension"], first["lifetimeProbeExtension"]);
+    assert_eq!(read.entry.hash, saved.hash);
+    let replay = WorkspaceDelta {
+        name: Some("delta-name".into()),
+        schema_version: None,
+        pages: None,
+        nodes: BTreeMap::new(),
+        upserted_nodes: None,
+        deleted_nodes: None,
+    };
+    assert_eq!(
+        store.commit_delta(ID, entry.revision, "delta-one", replay).await.unwrap(),
+        saved
+    );
+    assert_eq!(store.read(ID, None).await.unwrap().document["name"], "delta-name");
+    store.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn release_keeps_old_head_integrity_check_before_any_write() {
     let f = Fixture::new(); let store = WorkspaceStore::open(&f.db()).await.unwrap();
     store.commit(&document("first"), None, "first").await.unwrap();
