@@ -485,21 +485,6 @@ function __createSketchRuntime(figma) {
     }
   }
 
-  function layerPosition(node) {
-    const parent = node.parent
-    const siblings = parent && parent.children || []
-    return { parent: parent, index: siblings.findIndex(function (sibling) { return sibling.id === node.id }), length: siblings.length }
-  }
-
-  function reorderLayer(node, target) {
-    const position = layerPosition(node)
-    if (position.index < 0) return
-    const requested = target(position)
-    if (!Number.isSafeInteger(requested)) throw new TypeError('Layer index must be an integer')
-    const index = Math.max(0, Math.min(position.length - 1, requested))
-    if (index !== position.index) position.parent.insertChild(index, node)
-  }
-
   function wrapLayer(node) {
     if (!node) return null
     if (node.type === 'PAGE') return wrapPage(node)
@@ -533,12 +518,12 @@ function __createSketchRuntime(figma) {
         const target = unwrapParent(p)
         if (target && typeof target.appendChild === 'function') target.appendChild(node)
       },
-      get index() { return layerPosition(node).index },
-      set index(value) { reorderLayer(node, function () { return value }) },
-      moveToFront: function () { reorderLayer(node, function (p) { return p.length - 1 }); return this },
-      moveToBack: function () { reorderLayer(node, function () { return 0 }); return this },
-      moveForward: function () { reorderLayer(node, function (p) { return p.index + 1 }); return this },
-      moveBackward: function () { reorderLayer(node, function (p) { return p.index - 1 }); return this },
+      get index() { return host('readSketchLayerIndex', { id: node.id }) },
+      set index(index) { host('setSketchLayerIndex', { id: node.id, index: index }) },
+      moveToFront: function () { host('moveSketchLayer', { id: node.id, direction: 'front' }); return this },
+      moveToBack: function () { host('moveSketchLayer', { id: node.id, direction: 'back' }); return this },
+      moveForward: function () { host('moveSketchLayer', { id: node.id, direction: 'forward' }); return this },
+      moveBackward: function () { host('moveSketchLayer', { id: node.id, direction: 'backward' }); return this },
       get layers() { return Array.isArray(node.children) ? node.children.map(wrapLayer) : [] },
       get text() { return node.type === 'TEXT' ? node.characters : undefined },
       set text(v) {
