@@ -1107,6 +1107,7 @@ struct StyleParts {
 
 struct FigExporter<'a> {
     doc: &'a Document,
+    annotations: Option<Box<FigAnnotationIndex<'a>>>,
     node_guids: HashMap<String, (u32, u32)>,
     internal_canvas_guid: Option<(u32, u32)>,
     var_col_guids: HashMap<String, (u32, u32)>,
@@ -1145,6 +1146,8 @@ impl<'a> FigExporter<'a> {
     fn new(doc: &'a Document) -> Self {
         let mut exp = Self {
             doc,
+            annotations: should_index_fig_annotations(doc.reviews.len(), doc.nodes.len())
+                .then(|| Box::new(FigAnnotationIndex::new(&doc.reviews))),
             node_guids: HashMap::new(),
             internal_canvas_guid: None,
             var_col_guids: HashMap::new(),
@@ -3560,7 +3563,10 @@ impl<'a> FigExporter<'a> {
             }
         }
 
-        let annotations = encode_fig_annotations(self.doc, None, Some(node_id));
+        let annotations = self.annotations.as_deref().map_or_else(
+            || encode_fig_annotations(self.doc, None, Some(node_id)),
+            |index| index.node(node_id),
+        );
         if !annotations.is_empty() {
             m.insert("annotations".into(), Value::Array(annotations));
         }
@@ -5460,11 +5466,58 @@ fn track_size_json(track: GridTrack) -> Value {
     }
 }
 
+// Leave normal exports on the scan path. Use counts already maintained by the
+// document: counting only exported nodes here would add work to the cold path.
+fn should_index_fig_annotations(review_count: usize, node_count: usize) -> bool {
+    review_count >= 1024 && node_count >= 2048
+}
+
+/// Borrowed FIG-only index. Insertion in document order retains the wire order.
+#[derive(Default)]
+struct FigAnnotationIndex<'a> {
+    nodes: HashMap<&'a str, Vec<&'a crate::reviews::Review>>,
+    pages: HashMap<&'a str, Vec<&'a crate::reviews::Review>>,
+}
+
+impl<'a> FigAnnotationIndex<'a> {
+    fn new(reviews: &'a [crate::reviews::Review]) -> Self {
+        let mut index = Self::default();
+        for review in reviews.iter().filter(|r| r.kind == "annotation") {
+            if let Some(node) = review.node_id.as_deref() {
+                index.nodes.entry(node).or_default().push(review);
+            } else {
+                index.pages.entry(review.page_id.as_str()).or_default().push(review);
+            }
+        }
+        index
+    }
+
+    fn node(&self, id: &str) -> Vec<Value> {
+        Self::encode(&self.nodes, id)
+    }
+
+    fn page(&self, id: &str) -> Vec<Value> {
+        Self::encode(&self.pages, id)
+    }
+
+    fn encode(entries: &HashMap<&str, Vec<&crate::reviews::Review>>, id: &str) -> Vec<Value> {
+        if entries.is_empty() {
+            return Vec::new();
+        }
+        entries.get(id).map_or_else(Vec::new, |reviews| {
+            reviews.iter().copied().filter_map(encode_fig_annotation).collect()
+        })
+    }
+}
+
 fn encode_fig_annotations(
     doc: &Document,
     page_id: Option<&str>,
     node_id: Option<&str>,
 ) -> Vec<Value> {
+    if doc.reviews.is_empty() {
+        return Vec::new();
+    }
     doc.reviews
         .iter()
         .filter(|review| {
@@ -5475,40 +5528,94 @@ fn encode_fig_annotations(
                     (None, None) => false,
                 }
         })
-        .filter_map(|review| {
-            let text = review
-                .messages
-                .iter()
-                .map(|m| m.text.trim())
-                .filter(|t| !t.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            if text.is_empty() {
-                return None;
-            }
-            let mut obj = Map::new();
-            obj.insert("label".into(), json!(text));
-            obj.insert("labelMarkdown".into(), json!(text));
-            if let Some(category) = &review.category {
-                obj.insert("categoryId".into(), json!(category.id()));
-            }
-            let props = if !review.properties.is_empty() {
-                &review.properties
-            } else {
-                &review.pinned_properties
-            };
-            if !props.is_empty() {
-                obj.insert(
-                    "properties".into(),
-                    Value::Array(props.iter().map(|prop| json!({ "type": prop })).collect()),
-                );
-            }
-            if review.resolved {
-                obj.insert("resolved".into(), json!(true));
-            }
-            Some(Value::Object(obj))
-        })
+        .filter_map(encode_fig_annotation)
         .collect()
+}
+
+fn encode_fig_annotation(review: &crate::reviews::Review) -> Option<Value> {
+    let text = review
+        .messages
+        .iter()
+        .map(|m| m.text.trim())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if text.is_empty() {
+        return None;
+    }
+    let mut obj = Map::new();
+    obj.insert("label".into(), json!(text));
+    obj.insert("labelMarkdown".into(), json!(text));
+    if let Some(category) = &review.category {
+        obj.insert("categoryId".into(), json!(category.id()));
+    }
+    let props = if !review.properties.is_empty() {
+        &review.properties
+    } else {
+        &review.pinned_properties
+    };
+    if !props.is_empty() {
+        obj.insert(
+            "properties".into(),
+            Value::Array(props.iter().map(|prop| json!({ "type": prop })).collect()),
+        );
+    }
+    if review.resolved {
+        obj.insert("resolved".into(), json!(true));
+    }
+    Some(Value::Object(obj))
+}
+
+#[cfg(test)]
+#[test]
+fn fig_annotation_index_keeps_wire_order_and_distinct_node_and_page_targets() {
+    use crate::reviews::Review;
+    let fixture = |id: &str, kind: &str, node_id: Option<&str>, page_id: &str, text: &str| {
+        serde_json::from_value::<Review>(json!({
+            "id": id, "kind": kind, "position": {"x": 0, "y": 0},
+            "nodeId": node_id, "pageId": page_id, "resolved": true,
+            "pinnedProperties": ["width"],
+            "messages": [{"id": format!("{id}-m"), "author": "Fixture", "text": text, "createdAt": 1}]
+        })).unwrap()
+    };
+    let reviews = vec![
+        fixture("n1", "annotation", Some("🗎/page"), "previous-page", " First "),
+        fixture("skip", "comment", Some("🗎/page"), "🗎/page", "not an annotation"),
+        fixture("p1", "annotation", None, "🗎/page", "on page"),
+        fixture("n2", "annotation", Some("🗎/page"), "🗎/page", "second"),
+        fixture("blank", "annotation", None, "blank", "   "),
+        fixture("p2", "annotation", None, "__proto__", "other page"),
+    ];
+    let result = FigAnnotationIndex::new(&reviews);
+    let wire = |label: &str| json!({
+        "label": label, "labelMarkdown": label, "resolved": true,
+        "properties": [{"type": "width"}]
+    });
+    assert_eq!(result.node("🗎/page"), vec![wire("First"), wire("second")]);
+    assert_eq!(result.page("🗎/page"), vec![wire("on page")]);
+    assert_eq!(result.page("__proto__"), vec![wire("other page")]);
+    assert!(result.node("__proto__").is_empty());
+    assert!(result.page("blank").is_empty());
+    assert!(FigAnnotationIndex::new(&[]).page("🗎/page").is_empty());
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 39, "id": "d", "name": "Annotation regression",
+        "pages": [], "nodes": {}
+    })).unwrap();
+    doc.reviews = reviews.clone();
+    for (page, node, indexed) in [
+        (None, Some("🗎/page"), result.node("🗎/page")),
+        (Some("🗎/page"), None, result.page("🗎/page")),
+        (Some("__proto__"), None, result.page("__proto__")),
+        (Some("blank"), None, result.page("blank")),
+    ] {
+        assert_eq!(encode_fig_annotations(&doc, page, node), indexed);
+    }
+    doc.reviews.clear();
+    assert!(encode_fig_annotations(&doc, None, Some("n")).is_empty());
+    assert!(!should_index_fig_annotations(0, usize::MAX));
+    assert!(!should_index_fig_annotations(1023, usize::MAX));
+    assert!(!should_index_fig_annotations(2000, 2047));
+    assert!(should_index_fig_annotations(1024, 2048));
 }
 
 fn collect_fig_annotation_categories(doc: &Document) -> Vec<Value> {
@@ -6128,7 +6235,10 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
                 canvas.insert("flowStartingPoints".into(), Value::Array(flows));
             }
         }
-        let page_annotations = encode_fig_annotations(doc, Some(&page.id), None);
+        let page_annotations = exporter.annotations.as_deref().map_or_else(
+            || encode_fig_annotations(doc, Some(&page.id), None),
+            |index| index.page(&page.id),
+        );
         if !page_annotations.is_empty() {
             canvas.insert("annotations".into(), Value::Array(page_annotations));
         }
