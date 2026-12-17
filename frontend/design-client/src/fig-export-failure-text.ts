@@ -33,6 +33,16 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
     zh: m => `无法导出原生 .fig：编码器无法写入 ${m[1]} 的 ${m[2]} 字段。请保留 .fd 原生文件。`,
     en: m => `Cannot export native .fig: the encoder cannot write field ${m[2]} of ${m[1]}. Keep the native .fd file.`,
   },
+  {
+    match: /FIG (?:兼容)?导出 处理超过 (\d+) 秒预算/,
+    zh: m => `无法导出原生 .fig：生成时间超过 ${m[1]} 秒预算，已停止。请拆分文档或页面后重试。`,
+    en: m => `Cannot export native .fig: generation exceeded the ${m[1]}-second budget and was stopped. Split the document or page and try again.`,
+  },
+  {
+    match: /FIG (?:兼容)?导出 (?:工作进程失败|响应无法读取)/,
+    zh: () => '无法导出原生 .fig：导出进程失败或响应无法读取。请重试；如果仍然失败，请保留 .fd 原生文件并拆分文档后再试。',
+    en: () => 'Cannot export native .fig: the export worker failed or its response could not be read. Try again; if it still fails, keep the native .fd file and split the document before retrying.',
+  },
 ]
 
 /** Refusals the explicit compatibility `.fig` export resolves by discarding the

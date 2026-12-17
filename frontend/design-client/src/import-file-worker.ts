@@ -170,10 +170,16 @@ export function exportSketchImageAppearanceInWorker(document: DesignDocument, si
   }, signal, undefined, 120_000)
 }
 
+function workerCancellationFlag() {
+  if (typeof SharedArrayBuffer === 'undefined') return undefined
+  try { return new SharedArrayBuffer(4) } catch { return undefined }
+}
+
 /** Native `.fig` archive export shares the same WASM codec in both application hosts. */
 export function exportFigInWorker(document: DesignDocument, signal?: AbortSignal, pageId?: string) {
   const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
-  return runFileWorker({ format: 'fig-export', document, pageId }, [], 'FIG 导出', (message) => {
+  const cancellation = workerCancellationFlag()
+  return runFileWorker({ format: 'fig-export', document, pageId, ...(cancellation ? { cancellation } : {}) }, [], 'FIG 导出', (message) => {
     if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
       throw new Error(`FIG 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
     const omittedPresetFormats = message.omittedPresetFormats
@@ -193,7 +199,8 @@ export function exportFigInWorker(document: DesignDocument, signal?: AbortSignal
  * features are discarded from the copy and reported; the source is unchanged. */
 export function exportFigRelaxedInWorker(document: DesignDocument, signal?: AbortSignal, pageId?: string) {
   const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
-  return runFileWorker({ format: 'fig-export-relaxed', document, pageId }, [], 'FIG 兼容导出', (message) => {
+  const cancellation = workerCancellationFlag()
+  return runFileWorker({ format: 'fig-export-relaxed', document, pageId, ...(cancellation ? { cancellation } : {}) }, [], 'FIG 兼容导出', (message) => {
     if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
       throw new Error(`FIG 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
     const omittedPresetFormats = message.omittedPresetFormats
@@ -237,13 +244,25 @@ function runFileWorker<T>(
   signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./import-worker.ts', import.meta.url), { type: 'module' })
+    const rawCancellation = payload && typeof payload === 'object' && 'cancellation' in payload
+      ? (payload as { cancellation?: unknown }).cancellation : undefined
+    const cancellation = typeof SharedArrayBuffer !== 'undefined' && rawCancellation instanceof SharedArrayBuffer &&
+      rawCancellation.byteLength === 4 ? new Int32Array(rawCancellation) : undefined
     let settled = false
+    const signalCancellation = () => {
+      if (!cancellation) return
+      try {
+        Atomics.store(cancellation, 0, 1)
+        Atomics.notify(cancellation, 0)
+      } catch { /* Termination remains the fail-closed boundary. */ }
+    }
     const finish = (error?: unknown, result?: T) => {
       if (settled) return
       settled = true
+      if (error) signalCancellation()
       clearTimeout(timeout)
       signal?.removeEventListener('abort', abort)
-      worker.terminate()
+      try { worker.terminate() } catch { /* Promise settlement must not depend on terminate. */ }
       if (error) reject(error)
       else resolve(result!)
     }
@@ -257,8 +276,8 @@ function runFileWorker<T>(
       diagnostic?.stage(ImportStage.worker)
       finish(error)
     }
-    worker.onerror = (event) => failWorker(new Error(event.message || '文件导入进程失败'))
-    worker.onmessageerror = () => failWorker(new Error('文件导入响应无法读取'))
+    worker.onerror = (event) => failWorker(new Error(event?.message || `${label} 工作进程失败`))
+    worker.onmessageerror = () => failWorker(new Error(`${label} 响应无法读取`))
     worker.onmessage = (event) => {
       if (settled) return
       try {

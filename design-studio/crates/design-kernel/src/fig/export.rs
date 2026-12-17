@@ -1810,9 +1810,11 @@ impl<'a> FigExporter<'a> {
         let Some(ds) = &self.doc.design_system else {
             return Ok(());
         };
+        export_checkpoint()?;
         let opacity_percent = self.opacity_percent_variables();
         let mut version_seq = 0usize;
         for (col_id, col) in &ds.collections {
+            export_checkpoint()?;
             let Some(&col_gid) = self.var_col_guids.get(col_id) else {
                 continue;
             };
@@ -1858,6 +1860,7 @@ impl<'a> FigExporter<'a> {
             }));
         }
         for (var_id, var) in &ds.variables {
+            export_checkpoint()?;
             let Some(&v_gid) = self.var_guids.get(var_id) else {
                 continue;
             };
@@ -1998,6 +2001,7 @@ impl<'a> FigExporter<'a> {
             return Ok(());
         };
         for (id, style) in &system.styles {
+            export_checkpoint()?;
             self.plan_style(id, style)?;
         }
         Ok(())
@@ -2120,6 +2124,7 @@ impl<'a> FigExporter<'a> {
             idx
         };
         for (id, style) in &system.styles {
+            export_checkpoint()?;
             let parts = self.style_parts.get(id).cloned().unwrap_or_default();
             if let Some(gid) = parts.fill {
                 let fills: Vec<Paint> =
@@ -2765,6 +2770,7 @@ impl<'a> FigExporter<'a> {
         enclosing_component: Option<&str>,
         out: &mut Vec<Value>,
     ) -> Result<(), Error> {
+        export_checkpoint()?;
         let Some(n) = self.doc.nodes.get(node_id) else {
             return Ok(());
         };
@@ -5770,6 +5776,7 @@ fn pattern_dependencies(
 }
 
 fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
+    export_checkpoint()?;
     doc.validate().map_err(Error::Unsupported)?;
     let page = doc
         .pages
@@ -5847,6 +5854,7 @@ fn scope_page(mut doc: Document, page_id: &str) -> Result<Document, Error> {
             flows.retain(|flow| nodes.contains(&flow.start_node));
         }
     }
+    export_checkpoint()?;
     doc.validate().map_err(|e| {
         Error::Unsupported(format!(
             "FIG page references content outside its scope: {e}"
@@ -5880,6 +5888,7 @@ fn finish_fig_owned(
     // Finish all authoritative fields and image bytes before handing the
     // disposable, scoped document to the navigation renderer.
     let mut data = encode_canvas(&scoped)?;
+    export_checkpoint()?;
     let omitted_preset_formats = std::mem::take(&mut data.omitted_preset_formats);
     let fidelity_notes = std::mem::take(&mut data.fidelity_notes);
     let thumbnail = preview_font.and_then(|font| page_thumbnail(scoped, font));
@@ -6083,8 +6092,15 @@ fn has_active_mask_break(doc: &Document) -> bool {
     true
 }
 
+fn export_checkpoint() -> Result<(), Error> {
+    crate::render_cancellation::checkpoint()
+        .map_err(|_| Error::Unsupported("FIG export cancelled".into()))
+}
+
 fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
+    export_checkpoint()?;
     doc.validate().map_err(Error::Unsupported)?;
+    export_checkpoint()?;
     if doc.nodes.values().any(|n| n.sketch_fade.is_some()) {
         return Err(Error::Unsupported(
             "FIG export cannot preserve editable Sketch Fade".into(),
@@ -6195,6 +6211,7 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     let mut page_trees: Vec<((u32, u32), &crate::scene::Page)> =
         Vec::with_capacity(doc.pages.len());
     for page in &doc.pages {
+        export_checkpoint()?;
         let canvas_gid = exporter.node_guids[&page.id];
         let mut canvas = Map::new();
         canvas.insert("guid".into(), guid_json(canvas_gid));
@@ -6333,7 +6350,9 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         }
     }
 
+    export_checkpoint()?;
     let canvas_fig = encode_snapshot(node_changes, &exporter.blobs, has_internal_page)?;
+    export_checkpoint()?;
 
     let file_name = if doc.name.trim().is_empty() {
         "Untitled"

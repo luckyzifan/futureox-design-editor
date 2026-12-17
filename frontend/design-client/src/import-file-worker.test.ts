@@ -2,13 +2,14 @@ import { documentCapacity } from './document-capacity'
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank } from './model'
 import { exportFigInWorker, exportSketchInWorker, importFileInWorker, importPreparedDesignInWorker, importSketchWithLibraries } from './import-file-worker'
+import { figExportFailureText } from './fig-export-failure-text'
 import { readDesignFile } from './persistence'
 import { beginImportDiagnostic, ImportFailure, ImportStage } from './import-diagnostics'
 
 class ImportWorker {
   static instances: ImportWorker[] = []
   onmessage?: (event: { data: unknown }) => void
-  onerror?: (event: { message: string }) => void
+  onerror?: (event?: { message?: string }) => void
   onmessageerror?: () => void
   postMessage = vi.fn()
   terminate = vi.fn()
@@ -324,4 +325,49 @@ test('FIG worker keeps compatibility notes and rejects malformed reports', async
   const invalid = expect(second).rejects.toThrow('FIG 导出兼容报告无效')
   ImportWorker.instances[1].reply({ bytes: new ArrayBuffer(4), omittedPresetFormats: [], fidelityNotes: ['raw message'] })
   await invalid
+})
+
+test('FIG export timeout rejects, signals cancellation, reclaims the worker and localizes', async () => {
+  installWorker(); vi.useFakeTimers()
+  const pending = exportFigInWorker(blank())
+  const error = pending.catch((reason: unknown) => reason)
+  const worker = ImportWorker.instances[0]
+  const payload = worker.postMessage.mock.calls[0][0] as { cancellation?: SharedArrayBuffer }
+  const flag = payload.cancellation ? new Int32Array(payload.cancellation) : undefined
+  if (flag) expect(Atomics.load(flag, 0)).toBe(0)
+  await vi.advanceTimersByTimeAsync(120_000)
+  const reason = await error
+  expect(reason).toBeInstanceOf(Error)
+  expect((reason as Error).message).toContain('FIG 导出 处理超过 120 秒预算')
+  if (flag) expect(Atomics.load(flag, 0)).toBe(1)
+  expect(worker.terminate).toHaveBeenCalledOnce()
+  expect(figExportFailureText(reason, 'zh-CN')).toMatch(/^无法导出原生 \.fig：生成时间超过 120 秒预算/)
+  expect(figExportFailureText(reason, 'en')).toMatch(/^Cannot export native \.fig: generation exceeded the 120-second budget/)
+})
+
+test('FIG export timeout still rejects when worker termination throws', async () => {
+  installWorker(); vi.useFakeTimers()
+  const pending = exportFigInWorker(blank())
+  const error = pending.catch((reason: unknown) => reason)
+  ImportWorker.instances[0].terminate.mockImplementation(() => { throw new Error('terminate failed') })
+  await vi.advanceTimersByTimeAsync(120_000)
+  const reason = await error
+  expect(reason).toBeInstanceOf(Error)
+  expect((reason as Error).message).toContain('FIG 导出 处理超过 120 秒预算')
+  expect(ImportWorker.instances[0].terminate).toHaveBeenCalledOnce()
+})
+
+test.each(['onerror', 'onmessageerror'] as const)('FIG export %s without a message settles with a localized error', async kind => {
+  installWorker()
+  const pending = exportFigInWorker(blank())
+  const error = pending.catch((reason: unknown) => reason)
+  const worker = ImportWorker.instances[0]
+  if (kind === 'onerror') worker.onerror?.(undefined)
+  else worker.onmessageerror?.()
+  const reason = await error
+  expect(reason).toBeInstanceOf(Error)
+  expect((reason as Error).message).toContain(kind === 'onerror' ? 'FIG 导出 工作进程失败' : 'FIG 导出 响应无法读取')
+  expect(figExportFailureText(reason, 'zh-CN')).toContain('无法导出原生 .fig')
+  expect(figExportFailureText(reason, 'en')).toContain('Cannot export native .fig')
+  expect(worker.terminate).toHaveBeenCalledOnce()
 })
