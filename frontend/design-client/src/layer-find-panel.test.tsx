@@ -278,6 +278,23 @@ test('replace mode counts only editable results and disables replacing a locked 
   expect(document.querySelector('.layer-find-locked-notice')?.textContent).toContain('所有匹配文字图层均已锁定')
 })
 
+test('a rejected grapheme batch reports its reason instead of a false "locked" notice', async () => {
+  await renderLayers()
+  await act(async () => { editor.update([ids().pageText.id], { text: '🇯X🇵' }) })
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="搜索图层"]')!.click())
+  await typeQuery('X')
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-find-mode="replace"]')!.click())
+  expect(hits().map(hit => hit.dataset.findId)).toEqual([ids().pageText.id])
+  const before = editor.state.doc
+  const version = editor.state.version
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-find-action="replace-all"]')!.click())
+  const notice = document.querySelector('.layer-find-locked-notice')?.textContent || ''
+  expect(notice).toContain('字素')
+  expect(notice).not.toContain('锁定')
+  expect(editor.state.doc).toBe(before)
+  expect(editor.state.version).toBe(version)
+})
+
 test('Option+L collapses an expanded frame without a document edit', async () => {
   await renderLayers()
   const frame = ids().frame

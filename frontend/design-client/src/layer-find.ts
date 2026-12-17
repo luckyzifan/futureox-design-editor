@@ -3,6 +3,7 @@ import type { DesignDocument, DesignNode } from './model'
 import { displayedLayerChildren } from './layer-order'
 import { isEffectivelyLocked } from './layer-lock'
 import { replaceTextRange } from './text'
+import { graphemeBoundarySet } from './intl-text'
 import { commitPendingEdits } from './pending-edits'
 import { internalPageIds } from './fig-document'
 import { templateMap } from './components'
@@ -50,57 +51,56 @@ function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-type Matcher = (value: string, lowered: string) => boolean
+type Matcher = (value: string) => boolean
 
-function matcher(query: string, matchCase: boolean, wholeWords: boolean): Matcher | null {
-  const needle = matchCase ? query : query.toLocaleLowerCase()
-  if (!needle) return null
-  if (!wholeWords) {
-    return (value, lowered) => (matchCase ? value : lowered).includes(needle)
-  }
-  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(needle)}(?![\\p{L}\\p{N}_])`, 'u')
-  return (value, lowered) => pattern.test(matchCase ? value : lowered)
-}
-
-/** Locale lowering allocates on every keystroke; reuse it per node object while
- * the source string is unchanged (nodes can be mutated in place by previews). */
-const loweredCache = new WeakMap<DesignNode, { name: string; lowerName: string; text?: string; lowerText?: string }>()
-
-function loweredNode(node: DesignNode) {
-  const cached = loweredCache.get(node)
-  if (cached && cached.name === node.name && cached.text === node.text) return cached
-  const entry = {
-    name: node.name,
-    lowerName: node.name.toLocaleLowerCase(),
-    text: node.text,
-    lowerText: node.text === undefined ? undefined : node.text.toLocaleLowerCase(),
-  }
-  loweredCache.set(node, entry)
-  return entry
-}
-
-function nodeMatches(node: DesignNode, match: Matcher, textOnly = false) {
-  const lower = loweredNode(node)
-  if (!textOnly && match(node.name, lower.lowerName)) return true
-  // Only text layers have searchable copy. Other kinds keep a placeholder string.
-  return node.kind === 'text' && !!node.text && match(node.text, lower.lowerText ?? '')
-}
-
-/** Spans of `query` in `text`. Case-insensitive search uses the Unicode `i` flag
- * so indexes stay on the original string. */
-export function layerFindTextSpans(text: string, query: string, matchCase: boolean, wholeWords: boolean): Array<[number, number]> {
+/** One regex for both the list and the replace spans: Unicode `i`+`u` folding
+ * (e.g. Σ/ς/σ and S/s/ſ), deterministic on the original string. */
+function findPattern(query: string, matchCase: boolean, wholeWords: boolean): RegExp | null {
   const needle = query.trim()
-  if (!needle || !text) return []
+  if (!needle) return null
   const body = wholeWords
     ? `(?<![\\p{L}\\p{N}_])${escapeRegExp(needle)}(?![\\p{L}\\p{N}_])`
     : escapeRegExp(needle)
-  const pattern = new RegExp(body, matchCase ? 'gu' : 'giu')
-  const spans: Array<[number, number]> = []
+  return new RegExp(body, matchCase ? 'gu' : 'giu')
+}
+
+/** Spans of a compiled pattern that keep whole grapheme clusters. `matchAll`
+ * clones the pattern, so one compiled regex is safe to reuse across nodes. */
+function spansFromPattern(text: string, pattern: RegExp): Array<[number, number]> {
+  if (!text) return []
+  const raw: Array<[number, number]> = []
   for (const found of text.matchAll(pattern)) {
     if (found.index === undefined || !found[0]) continue
-    spans.push([found.index, found.index + found[0].length])
+    raw.push([found.index, found.index + found[0].length])
   }
-  return spans
+  if (!raw.length) return []
+  const boundaries = graphemeBoundarySet(text)
+  return raw.filter(([start, end]) => boundaries.has(start) && boundaries.has(end))
+}
+
+/** The list and the replace path must agree on one deterministic rule. Delegate
+ * to the same compiled pattern and grapheme filter as layerFindTextSpans instead
+ * of a separate `toLocaleLowerCase` + includes path. */
+function matcher(query: string, matchCase: boolean, wholeWords: boolean): Matcher | null {
+  const pattern = findPattern(query, matchCase, wholeWords)
+  if (!pattern) return null
+  return value => spansFromPattern(value, pattern).length > 0
+}
+
+function nodeMatches(node: DesignNode, match: Matcher, textOnly = false) {
+  if (!textOnly && match(node.name)) return true
+  // Only text layers have searchable copy. Other kinds keep a placeholder string.
+  return node.kind === 'text' && !!node.text && match(node.text)
+}
+
+/** Spans of `query` in `text`. Case-insensitive search uses the Unicode `i` flag
+ * so indexes stay on the original string and case folding is deterministic.
+ * A span is only replaceable when both ends are grapheme boundaries; a match
+ * that cuts a combined cluster (e.g. `か` inside `か`+U+3099, `a` inside
+ * `a`+U+0301, `👩` inside the woman-technician ZWJ sequence) is not offered. */
+export function layerFindTextSpans(text: string, query: string, matchCase: boolean, wholeWords: boolean): Array<[number, number]> {
+  const pattern = findPattern(query, matchCase, wholeWords)
+  return pattern ? spansFromPattern(text, pattern) : []
 }
 
 function hiddenPageIds(doc: DesignDocument): Set<string> {
@@ -312,10 +312,29 @@ export function canReplaceLayerFindTarget(
   return !!ownerPage && !excluded.hiddenPageIds.has(ownerPage) && !isEffectivelyLocked(doc, id, parents)
 }
 
-export function replaceLayerFindText(editor: Editor, targets: readonly { id: string }[], query: string, replacement: string, matchCase: boolean, wholeWords: boolean, mode: 'one' | 'all' = 'all'): number {
+export type LayerFindReplaceOutcome = {
+  /** Number of layers whose text actually changed. */
+  changed: number
+  /** Structured reason when a committed transaction was rolled back by the
+   * editor (e.g. the grapheme protection). Absent on success or a no-op, so a
+   * caller can tell a rejection apart from a locked/read-only target. */
+  rejection?: string
+}
+
+/** Replace with a structured outcome so a rejected transaction keeps its
+ * grapheme reason instead of being collapsed into a plain zero count. */
+export function replaceLayerFindTextDetailed(
+  editor: Editor,
+  targets: readonly { id: string }[],
+  query: string,
+  replacement: string,
+  matchCase: boolean,
+  wholeWords: boolean,
+  mode: 'one' | 'all' = 'all',
+): LayerFindReplaceOutcome {
   const needle = query.trim()
-  if (!needle || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return 0
-  if (replacement.length > 100000) return 0
+  if (!needle || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return { changed: 0 }
+  if (replacement.length > 100000) return { changed: 0 }
   const parents = editor.parentMap()
   const before = editor.state.doc
   const hidden = hiddenPageIds(before)
@@ -331,7 +350,7 @@ export function replaceLayerFindText(editor: Editor, targets: readonly { id: str
     replacements.set(id, mode === 'one' ? spans.slice(0, 1) : spans)
     if (mode === 'one') break
   }
-  if (!replacements.size) return 0
+  if (!replacements.size) return { changed: 0 }
   const directReplacements = new Map<string, ReturnType<typeof layerFindTextSpans>>()
   for (const [id, spans] of replacements) {
     let inheritedFromBatch = false
@@ -351,7 +370,7 @@ export function replaceLayerFindText(editor: Editor, targets: readonly { id: str
     }
     if (!inheritedFromBatch) directReplacements.set(id, spans)
   }
-  if (!directReplacements.size) return 0
+  if (!directReplacements.size) return { changed: 0 }
   const result = editor.change(mode === 'one' ? '替换文字' : '全部替换文字', draft => {
     for (const [id, spans] of directReplacements) {
       const node = draft.nodes[id]
@@ -361,8 +380,15 @@ export function replaceLayerFindText(editor: Editor, targets: readonly { id: str
       }
     }
   })
-  if (result?.status !== 'committed') return 0
-  return [...replacements.keys()].filter(id => editor.state.doc.nodes[id]?.text !== before.nodes[id]?.text).length
+  if (result?.status !== 'committed') {
+    return { changed: 0, rejection: result?.status === 'rejected' ? result.message : undefined }
+  }
+  return { changed: [...replacements.keys()].filter(id => editor.state.doc.nodes[id]?.text !== before.nodes[id]?.text).length }
+}
+
+/** Count-only facade retained for callers that only need the changed count. */
+export function replaceLayerFindText(editor: Editor, targets: readonly { id: string }[], query: string, replacement: string, matchCase: boolean, wholeWords: boolean, mode: 'one' | 'all' = 'all'): number {
+  return replaceLayerFindTextDetailed(editor, targets, query, replacement, matchCase, wholeWords, mode).changed
 }
 
 /** Next is direction 1, previous is -1. No current hit starts at the corresponding end. */
