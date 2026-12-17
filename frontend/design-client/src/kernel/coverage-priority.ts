@@ -28,8 +28,14 @@ export function prioritizeUncoveredTiles(tiles: RasterTile[], residents: RasterT
     if (right <= x || bottom <= y) { sharp.push(tile); priorities?.set(tile, 2); continue }
     // Reject off-region residents before the union walk. The bounded history
     // can contain many tiles elsewhere on a large page; they cannot help this
-    // candidate and must not multiply its coverage-sweep cost.
-    const local = residentBounds.filter(r => r.x < right && r.right > x && r.y < bottom && r.bottom > y).map(r => r.tile)
+    // candidate and must not multiply its coverage-sweep cost. Collect the
+    // survivors in one pass: the previous filter/map pair built two arrays
+    // per candidate tile on every refinement frame.
+    const local: RasterTile[] = []
+    for (let i = 0; i < residentBounds.length; i++) {
+      const r = residentBounds[i]
+      if (r.x < right && r.right > x && r.y < bottom && r.bottom > y) local.push(r.tile)
+    }
     if (!tilesCoverBounds(local, bounds)) { uncovered.push(tile); priorities?.set(tile, 0) }
     else if (!tilesCoverBounds(local, bounds, tile.zoom)) { coarse.push(tile); priorities?.set(tile, 1) }
     else { sharp.push(tile); priorities?.set(tile, 2) }
