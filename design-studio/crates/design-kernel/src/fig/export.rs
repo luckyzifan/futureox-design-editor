@@ -5908,8 +5908,9 @@ fn discard_actions(actions: &mut Vec<Action>, note: &mut bool) {
 
 /// Explicit compatibility copy: discard only the authored features a caller
 /// may continue without (#3717 painted outline masks, #3786 motion/zoom blur,
-/// #3760 set-visibility prototype actions). Every other unsupported feature
-/// still fails closed in `encode_canvas`, and the source is never mutated.
+/// #3760 set-visibility prototype actions, #3823 color-controls effects).
+/// Every other unsupported feature still fails closed in `encode_canvas`, and
+/// the source is never mutated.
 fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String> {
     let mut discarded = BTreeSet::new();
     for node in doc.nodes.values_mut() {
@@ -5918,15 +5919,26 @@ fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String> {
             .iter()
             .any(|effect| effect.kind == "motion-blur");
         let had_zoom = node.effects.iter().any(|effect| effect.kind == "zoom-blur");
-        if had_motion || had_zoom {
-            node.effects
-                .retain(|effect| !matches!(effect.kind.as_str(), "motion-blur" | "zoom-blur"));
+        let had_color_controls = node
+            .effects
+            .iter()
+            .any(|effect| effect.kind == "color-controls");
+        if had_motion || had_zoom || had_color_controls {
+            node.effects.retain(|effect| {
+                !matches!(
+                    effect.kind.as_str(),
+                    "motion-blur" | "zoom-blur" | "color-controls"
+                )
+            });
         }
         if had_motion {
             discarded.insert("discarded-motion-blur-effect".to_owned());
         }
         if had_zoom {
             discarded.insert("discarded-zoom-blur-effect".to_owned());
+        }
+        if had_color_controls {
+            discarded.insert("discarded-color-controls-effect".to_owned());
         }
         if node.mask
             && node.mask_type.as_deref() == Some("shape")

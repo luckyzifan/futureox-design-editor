@@ -19,6 +19,11 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
     en: m => `Cannot export native .fig: the document uses a ${m[1]} effect, which .fig cannot express. Keep the native .fd file, or choose “Discard and continue exporting” to drop that effect from the copy.`,
   },
   {
+    match: /FIG export cannot preserve color-controls effect/,
+    zh: () => '无法导出原生 .fig：文档里有颜色调整（color-controls）效果，而 .fig 没有对应字段。请保留 .fd 原生文件，或选择「丢弃后继续导出」把这一效果从副本里去掉。',
+    en: () => 'Cannot export native .fig: the document uses a color-controls effect, which .fig cannot express. Keep the native .fd file, or choose “Discard and continue exporting” to drop that effect from the copy.',
+  },
+  {
     match: /FIG export cannot preserve set-visibility prototype action/,
     zh: () => '无法导出原生 .fig：原型里有「设置可见性」动作，而 .fig 无法写入这种动作。请保留 .fd 原生文件，或选择「丢弃后继续导出」把这些原型动作从副本里去掉。',
     en: () => 'Cannot export native .fig: the prototype uses a “Set Visibility” action that .fig cannot write. Keep the native .fd file, or choose “Discard and continue exporting” to drop those prototype actions from the copy.',
@@ -39,6 +44,7 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
  * named feature. Every other refusal has no continue path and keeps refusing. */
 const DISCARDABLE: readonly RegExp[] = [
   /FIG export cannot preserve (?:motion-blur|zoom-blur) effect/,
+  /FIG export cannot preserve color-controls effect/,
   /FIG export cannot preserve set-visibility prototype action/,
   /FIG export cannot preserve a painted or hidden Sketch outline mask/,
 ]

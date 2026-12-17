@@ -21,9 +21,9 @@ pub use export::{export_fig, export_fig_page};
 pub(crate) use export::{export_fig_owned, export_fig_relaxed_owned};
 
 /// Explicit compatibility `.fig` export: drops only the documented
-/// unrepresentable features (motion/zoom blur, set-visibility prototype
-/// actions, painted outline-mask styles) and reports what was dropped.
-/// The default [`export_fig`] path stays strict.
+/// unrepresentable features (motion/zoom blur, color-controls effects,
+/// set-visibility prototype actions, painted outline-mask styles) and reports
+/// what was dropped. The default [`export_fig`] path stays strict.
 pub fn export_fig_relaxed(
     doc: &Document,
     page_id: Option<&str>,

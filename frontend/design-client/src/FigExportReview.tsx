@@ -5,6 +5,7 @@ import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 const warnings = {
   'discarded-motion-blur-effect': ['兼容副本将移除动态模糊效果。', 'The copy will omit motion blur.'],
   'discarded-zoom-blur-effect': ['兼容副本将移除缩放模糊效果。', 'The copy will omit zoom blur.'],
+  'discarded-color-controls-effect': ['兼容副本将移除颜色调整效果。', 'The copy will omit color controls.'],
   'discarded-set-visibility-action': ['兼容副本将移除设置图层可见性的原型动作。', 'The copy will omit prototype actions that change layer visibility.'],
   'discarded-outline-mask-style': ['兼容副本将隐藏轮廓蒙版自身的填充、描边和效果。', 'Fills, strokes and effects on outline masks will be hidden in the copy.'],
   'text-fixed-width-without-wrap-not-expressible-in-fig': ['固定宽度的不换行文字在 FIG 中可能换行。', 'Text set to a fixed width without wrapping may wrap in FIG.'],

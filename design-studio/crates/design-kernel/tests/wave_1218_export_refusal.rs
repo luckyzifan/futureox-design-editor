@@ -1,9 +1,10 @@
 //! Wave 1218 export-refusal regressions.
 //!
-//! * #3786 / #3760 / #3717 — FIG export keeps refusing by default, but an
-//!   explicit compatibility copy drops only the documented features (motion /
-//!   zoom blur, set-visibility prototype actions, painted outline-mask styles)
-//!   and still fails closed on every other unsupported feature.
+//! * #3786 / #3760 / #3717 / #3823 — FIG export keeps refusing by default, but
+//!   an explicit compatibility copy drops only the documented features (motion
+//!   / zoom blur, color-controls effects, set-visibility prototype actions,
+//!   painted outline-mask styles) and still fails closed on every other
+//!   unsupported feature.
 //! * #3708 — the Sketch export report surfaces the per-layer lossy notes
 //!   (`Sketch: fill-diamond->radial`) without decoding a second document.
 //! * #3707 / #3714 / #3719 / #3723 — the explicit vector-baking Sketch export
@@ -133,22 +134,70 @@ fn fig_relaxed_export_clips_outline_mask_style_where_default_refuses() {
 }
 
 #[test]
-fn fig_relaxed_export_still_refuses_unlisted_unsupported_features() {
+fn fig_relaxed_export_drops_color_controls_where_default_refuses() {
     let nodes = json!({
         "a": {"id":"a","name":"Controls","kind":"rectangle","width":40,"height":40,
-            "effects": [{
-                "id":"fx","kind":"color-controls","color":"#000000","visible":true,
-                "colorControls":{"brightness":0.0,"contrast":1.0,"saturation":1.0,"hue":0.0}
-            }]}
+            "effects": [
+                {
+                    "id":"fx","kind":"color-controls","color":"#000000","visible":true,
+                    "colorControls":{"brightness":0.0,"contrast":1.0,"saturation":1.0,"hue":0.0}
+                },
+                {"id":"shadow","kind":"shadow","color":"#000000","x":2,"y":2,"radius":4,"visible":true}
+            ]}
     });
     let doc = document(nodes, json!({}));
-    assert!(fig::export_fig(&doc).is_err());
+    let before = serde_json::to_value(&doc).unwrap();
     let error =
-        fig::export_fig_relaxed(&doc, None).expect_err("unlisted feature must keep refusing");
+        fig::export_fig(&doc).expect_err("default FIG export must keep refusing color controls");
     assert!(
         error.to_string().contains("color-controls effect"),
         "{error}"
     );
+    let (bytes, discarded) = fig::export_fig_relaxed(&doc, None).expect("compatibility copy");
+    assert!(
+        discarded.contains("discarded-color-controls-effect"),
+        "{discarded:?}"
+    );
+    assert!(!bytes.is_empty());
+    let reopened = fig::import_fig_native(&bytes).expect("compatibility archive must reopen");
+    let controls = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Controls")
+        .expect("exported layer must reopen");
+    let effects = &controls.effects;
+    assert!(
+        effects.iter().all(|effect| effect.kind != "color-controls"),
+        "{effects:?}"
+    );
+    assert!(
+        effects.iter().any(|effect| effect.kind == "shadow"),
+        "unrelated effects must stay: {effects:?}"
+    );
+    assert_eq!(
+        serde_json::to_value(&doc).unwrap(),
+        before,
+        "source document must not change"
+    );
+}
+
+#[test]
+fn fig_relaxed_export_still_refuses_unlisted_unsupported_features() {
+    let nodes = json!({
+        "a": {"id":"a","name":"Fade","kind":"rectangle","width":40,"height":40,
+            "sketchFade": {
+                "enabled": true, "radial": false,
+                "from": [0.0, 0.5], "to": [1.0, 0.5], "ellipse": 0.0,
+                "stops": [{"position": 0.0, "alpha": 1.0}, {"position": 1.0, "alpha": 1.0}]
+            }}
+    });
+    let doc = document(nodes, json!({"schemaVersion": 38}));
+    let strict =
+        fig::export_fig(&doc).expect_err("default FIG export must keep refusing Sketch Fade");
+    assert!(strict.to_string().contains("Sketch Fade"), "{strict}");
+    let error =
+        fig::export_fig_relaxed(&doc, None).expect_err("unlisted feature must keep refusing");
+    assert!(error.to_string().contains("Sketch Fade"), "{error}");
 }
 
 fn gradient_document(kind: &str) -> Document {
