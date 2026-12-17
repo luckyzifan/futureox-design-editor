@@ -15,7 +15,39 @@ export function pathNetwork(data: string): Network {
     start = ''
   for (const c of commands) {
     if (c.type === SVGPathData.CLOSE_PATH) {
-      if (pen && pen !== start) g.edges.push({ id: uid(), from: pen, to: start })
+      if (pen && pen !== start) {
+        // A segment that already returns to the subpath start immediately
+        // before Z duplicates the start anchor. Merge it so SVG closepath
+        // joins the last real segment to the first one (stroke-linejoin)
+        // instead of inserting a zero-length closing segment with no corner.
+        // Zero-length straight segments between coincident anchors carry no
+        // ink and are dropped; curved loops keep their handles on the start.
+        const first = g.vertices.find((v) => v.id === start)
+        let closing = pen
+        let merged = false
+        while (closing !== start && first) {
+          const last = g.vertices[g.vertices.length - 1]
+          if (!last || last.id !== closing || last.x !== first.x || last.y !== first.y) break
+          const edge = g.edges[g.edges.length - 1]
+          if (!edge || edge.to !== closing) break
+          const previous = g.vertices.find((v) => v.id === edge.from)
+          if (!previous) break
+          if (edge.c1 === undefined && edge.c2 === undefined &&
+              previous.x === first.x && previous.y === first.y) {
+            g.edges.pop()
+            g.vertices.pop()
+            closing = edge.from
+            merged = true
+            continue
+          }
+          edge.to = start
+          g.vertices.pop()
+          closing = start
+          merged = true
+          break
+        }
+        if (!merged && closing !== start) g.edges.push({ id: uid(), from: closing, to: start })
+      }
       pen = start
       continue
     }

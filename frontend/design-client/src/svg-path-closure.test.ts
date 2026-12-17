@@ -20,3 +20,16 @@ test('SVG relative compound paths retain independent closure and winding', () =>
   expect(n.network.vertices).toHaveLength(8)
   expect(n.network.edges).toHaveLength(8)
 })
+test('reimporting a closed exported contour keeps one corner anchor and no zero-length close edge (#3800)', () => {
+  const n = node('vector', 0, 0, 120, 100)
+  n.network = pathNetwork('M 31,95 L 76,44 L 88,80 L 110,48 Z')
+  const exported = kernelSvgPaths(n)!.fill
+  expect(exported.match(/Z/gi)).toHaveLength(1)
+  const reopened = pathNetwork(exported)
+  expect(reopened.vertices).toHaveLength(4)
+  expect(reopened.edges).toHaveLength(4)
+  const first = reopened.vertices[0]
+  expect(reopened.vertices.filter((v) => v.x === first.x && v.y === first.y)).toHaveLength(1)
+  expect(reopened.edges.at(-1)?.to).toBe(first.id)
+  expect(reopened.edges.every((e) => e.from !== e.to)).toBe(true)
+})

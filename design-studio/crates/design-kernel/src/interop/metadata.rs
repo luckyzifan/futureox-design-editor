@@ -575,15 +575,38 @@ pub(crate) fn gradient_paint(
                 }
             } else if kind == "angular" {
                 // Sketch `from` is the sweep center, `to` lies on the 0-angle ray.
-                // Paint's angular sweep is centered at (0.5, 0.5) starting along +x.
-                Transform([
+                // Paint's angular sweep is centered at (0.5, 0.5) starting along
+                // +x. Sketch measures the sweep in layer pixels, so the
+                // perpendicular basis must be built with the layer's pixel aspect
+                // ratio: on a non-square layer a normalized-space 90° turn is
+                // not a pixel-space 90° turn and rotates the visible color split.
+                // `elipseLength` stays unused here, exactly as before this fix;
+                // Sketch exports angular gradients with `elipseLength` 0.
+                let (aspect_yx, aspect_xy) = if size[0] > 1e-6 && size[1] > 1e-6 {
+                    (
+                        (size[1] / size[0]).clamp(1e-6, 1e6),
+                        (size[0] / size[1]).clamp(1e-6, 1e6),
+                    )
+                } else {
+                    (1., 1.)
+                };
+                let cross_x = -dy * aspect_yx;
+                let cross_y = dx * aspect_xy;
+                let candidate = Transform([
                     2. * dx,
                     2. * dy,
-                    -2. * dy,
-                    2. * dx,
-                    x - dx + dy,
-                    y - dy - dx,
-                ])
+                    2. * cross_x,
+                    2. * cross_y,
+                    x - dx - cross_x,
+                    y - dy - cross_y,
+                ]);
+                if candidate.0.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
+                    && candidate.inverse().is_ok()
+                {
+                    candidate
+                } else {
+                    Transform([2. * dx, 2. * dy, -2. * dy, 2. * dx, x - dx + dy, y - dy - dx])
+                }
             } else {
                 Transform([dx, dy, -dy, dx, x + dy * 0.5, y - dx * 0.5])
             };

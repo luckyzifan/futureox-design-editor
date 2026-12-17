@@ -494,6 +494,68 @@ function entryStrokeExpandedBounds(
   return value
 }
 
+/** A Sketch section without any visible paint still has an authored box, but
+ * its vector viewport shrinks to the visible content instead of keeping the
+ * surrounding transparent block. Sections with fills, strokes or effects keep
+ * their authored block. */
+function unfilledSection(node: DesignNode): boolean {
+  return node.kind === 'section' &&
+    !node.mask &&
+    !node.fills.some((fill) => fill.visible && fill.opacity > 0) &&
+    !node.strokes.some((stroke) => stroke.visible && stroke.paint.visible && stroke.width > 0) &&
+    !node.effects.some((effect) => effect.visible)
+}
+
+function unfilledSectionContentBounds(
+  doc: DesignDocument,
+  pageId: string,
+  rootId: string,
+): Bounds | undefined {
+  const root = doc.nodes[rootId]
+  if (!root || !unfilledSection(root)) return
+  const entries = scene(doc, pageId)
+  const byId = new Map(entries.map((entry) => [entry.id, entry]))
+  const cache = new Map<string, Bounds>()
+  const visit = (node: DesignNode, entry: SceneEntry): Bounds | undefined => {
+    if (!node.visible || (node.opacity <= 0 && !node.sketchFade?.enabled)) return
+    if (unfilledSection(node)) {
+      const parts: Bounds[] = []
+      for (const childId of node.children) {
+        const child = doc.nodes[childId]
+        const childEntry = byId.get(childId)
+        if (!child || !childEntry) continue
+        const part = visit(child, childEntry)
+        if (part) parts.push(part)
+      }
+      if (!parts.length) return
+      const content = unionBounds(parts)
+      if (node.clip) {
+        const box = pointBounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height })
+          .map((point) => apply(entry.matrix, point)))
+        return intersectBounds(content, box) ?? undefined
+      }
+      return content
+    }
+    const value = nodeInkBounds(doc, node, entry.matrix, cache, byId, entry.bounds)
+    return value.width > 0 && value.height > 0 ? value : undefined
+  }
+  const parts: Bounds[] = []
+  for (const childId of root.children) {
+    const child = doc.nodes[childId]
+    const childEntry = byId.get(childId)
+    if (!child || !childEntry) continue
+    const part = visit(child, childEntry)
+    if (part) parts.push(part)
+  }
+  if (!parts.length) return
+  const content = unionBounds(parts)
+  const box = pointBounds(boxPoints({ x: 0, y: 0, width: root.width, height: root.height })
+    .map((point) => apply(root.transform, point)))
+  const clipped = root.clip ? intersectBounds(content, box) : content
+  if (!clipped) return
+  return clipped.width > 0 && clipped.height > 0 ? clipped : undefined
+}
+
 function checkedExportRegion(box: Bounds): Bounds {
   if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0 ||
       Math.max(Math.abs(box.x), Math.abs(box.y), box.width, box.height) > 1e9) throw new Error('导出边界无效')
@@ -777,6 +839,10 @@ function svgSourceFromAuthored(
       const n = doc.nodes[id]
       if (n.kind === 'frame' && !isSketchFrameFillIncludedInExport(doc, n))
         doc.nodes[id] = { ...n, fills: [] }
+    }
+    if (!trim && !clip && !target.bounds && target.boundsMode !== 'layer-box' && target.nodeIds.length === 1) {
+      const content = unfilledSectionContentBounds(doc, pageId, target.nodeIds[0])
+      if (content) b = content
     }
   } else if (target.kind === 'slice') {
     if (target.exportGroupContentsOnly && target.groupNodeId) {
