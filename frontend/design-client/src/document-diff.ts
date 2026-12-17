@@ -7,12 +7,33 @@ const styleFields = new Set(['fills', 'strokes', 'effects', 'opacity', 'blend', 
 const moveFields = new Set(['transform', 'width', 'height', 'layout', 'sizing', 'constraints'])
 const labels: Record<string, string> = { name: '名称', text: '文本内容', transform: '位置 / 变换', width: '宽度', height: '高度', fills: '填充', strokes: '描边', effects: '效果', opacity: '不透明度', fontSize: '字号', textStyle: '文字样式', children: '子图层顺序', parent: '所属容器 / 顺序' }
 // Compare real values but never serialize asset payloads into the readable report.
+// Key order is immaterial: common same-order objects skip the membership probe,
+// and different-order objects fall back to an order-independent check.
 const equal = (a: unknown, b: unknown): boolean => {
   if (a === b) return true
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
   const aa = a as Record<string, unknown>, bb = b as Record<string, unknown>
-  const keys = Object.keys(aa).sort(), other = Object.keys(bb).sort()
-  return keys.length === other.length && keys.every((key, i) => key === other[i] && equal(aa[key], bb[key]))
+  const keys = Object.keys(aa), other = Object.keys(bb)
+  const length = keys.length
+  if (length !== other.length) return false
+  let ordered = true
+  for (let i = 0; i < length; i++) if (keys[i] !== other[i]) { ordered = false; break }
+  if (ordered) {
+    for (let i = 0; i < length; i++) {
+      const key = keys[i], av = aa[key], bv = bb[key]
+      if (av === bv) continue
+      if (!av || !bv || typeof av !== 'object' || typeof bv !== 'object' || !equal(av, bv)) return false
+    }
+    return true
+  }
+  for (let i = 0; i < length; i++) {
+    const key = keys[i]
+    if (!Object.hasOwn(bb, key)) return false
+    const av = aa[key], bv = bb[key]
+    if (av === bv) continue
+    if (!av || !bv || typeof av !== 'object' || typeof bv !== 'object' || !equal(av, bv)) return false
+  }
+  return true
 }
 function summary(value: unknown, field = ''): string {
   if (value === undefined) return '未设置'
@@ -32,11 +53,74 @@ function changedFields(a: unknown, b: unknown, path: string, depth = 0): { path:
   return [{ path, before: summary(a, path), after: summary(b, path) }]
 }
 
-function parents(document: DesignDocument) {
-  const result = new Map<string, string>()
-  for (const parent of [...document.pages, ...Object.values(document.nodes)])
-    parent.children.forEach((id, index) => result.set(id, `${parent.id} · ${index + 1}`))
-  return result
+// Keep parent links as id/index pairs so an unchanged node comparison never
+// allocates a display label; labels are built only for reported changes.
+type ParentIndex = { parentIds: Map<string, string>; positions: Map<string, number> }
+function parents(document: DesignDocument): ParentIndex {
+  const parentIds = new Map<string, string>(), positions = new Map<string, number>()
+  const record = (parent: { id: string; children: string[] }) => {
+    const children = parent.children
+    for (let index = 0; index < children.length; index++) {
+      const id = children[index]
+      parentIds.set(id, parent.id)
+      positions.set(id, index)
+    }
+  }
+  for (let i = 0; i < document.pages.length; i++) record(document.pages[i])
+  const nodes = document.nodes
+  for (const id in nodes) if (Object.hasOwn(nodes, id)) record(nodes[id])
+  return { parentIds, positions }
+}
+function parentLabel(parents: ParentIndex, id: string) {
+  const parent = parents.parentIds.get(id)
+  return parent === undefined ? undefined : `${parent} · ${parents.positions.get(id)! + 1}`
+}
+const nodeKeyExcluded = (key: string) => key === 'id' || key === 'children' || key === 'parent'
+/** Idempotent node check: compares the same fields as compare() without
+ * sorting a union of keys or copying unchanged node records. */
+function sameNode(
+  a: Record<string, unknown>, b: Record<string, unknown>,
+  oldParents: ParentIndex, newParents: ParentIndex, id: string,
+) {
+  if (oldParents.parentIds.get(id) !== newParents.parentIds.get(id) ||
+      oldParents.positions.get(id) !== newParents.positions.get(id)) return false
+  const left = Object.keys(a), right = Object.keys(b), length = left.length
+  if (length === right.length) {
+    let ordered = true
+    for (let i = 0; i < length; i++) if (left[i] !== right[i]) { ordered = false; break }
+    if (ordered) {
+      for (let i = 0; i < length; i++) {
+        const key = left[i]
+        if (nodeKeyExcluded(key)) continue
+        const av = a[key], bv = b[key]
+        if (av === bv) continue
+        if (!av || !bv || typeof av !== 'object' || typeof bv !== 'object' || !equal(av, bv)) return false
+      }
+      return true
+    }
+  }
+  for (let i = 0; i < length; i++) {
+    const key = left[i]
+    if (nodeKeyExcluded(key)) continue
+    const av = a[key], bv = b[key]
+    if (av === bv) continue
+    if (!Object.hasOwn(b, key) || !av || !bv || typeof av !== 'object' || typeof bv !== 'object' || !equal(av, bv)) return false
+  }
+  const rightLength = right.length
+  for (let i = 0; i < rightLength; i++) {
+    const key = right[i]
+    if (!nodeKeyExcluded(key) && !Object.hasOwn(a, key) && b[key] !== undefined) return false
+  }
+  return true
+}
+function sortedNodeIds(before: DesignDocument['nodes'], after: DesignDocument['nodes']) {
+  const left = Object.keys(before), right = Object.keys(after)
+  if (left.length === right.length) {
+    let sameKeys = true
+    for (let i = 0; i < left.length; i++) if (!Object.hasOwn(after, left[i])) { sameKeys = false; break }
+    if (sameKeys) return left.sort()
+  }
+  return [...new Set([...left, ...right])].sort()
 }
 /** Stable IDs, not names or object insertion order, identify nodes across snapshots. */
 export function diffDocuments(before: DesignDocument, after: DesignDocument): DocumentChange[] {
@@ -48,10 +132,11 @@ export function diffDocuments(before: DesignDocument, after: DesignDocument): Do
         changes.push({ id, name, kind: field === 'text' ? 'text' : moveFields.has(field) || field === 'parent' || field === 'children' ? 'move' : styleFields.has(field) ? 'style' : 'property', field: change.path.replace(field, labels[field] || field), before: change.before, after: change.after })
     }
   }
-  for (const id of [...new Set([...Object.keys(before.nodes), ...Object.keys(after.nodes)])].sort()) {
+  for (const id of sortedNodeIds(before.nodes, after.nodes)) {
     const a = before.nodes[id], b = after.nodes[id]
     if (!a || !b) { changes.push({ id, name: (b || a).name, kind: b ? 'add' : 'delete', field: '图层' }); continue }
-    compare(id, b.name, { ...a, parent: oldParents.get(id) }, { ...b, parent: newParents.get(id) }, ['id', 'children'])
+    if (sameNode(a as unknown as Record<string, unknown>, b as unknown as Record<string, unknown>, oldParents, newParents, id)) continue
+    compare(id, b.name, { ...a, parent: parentLabel(oldParents, id) }, { ...b, parent: parentLabel(newParents, id) }, ['id', 'children'])
   }
   const oldPages = new Map(before.pages.map(p => [p.id, p])), newPages = new Map(after.pages.map(p => [p.id, p]))
   for (const id of new Set([...oldPages.keys(), ...newPages.keys()])) {
