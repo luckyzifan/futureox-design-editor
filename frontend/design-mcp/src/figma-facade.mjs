@@ -12,7 +12,8 @@ import {
 import {
   ASSET_BATCH_BYTES, ASSET_MIN_SCALE, ASSET_ONE_X_MAX, EXTENSION_TOOL_NAMES, FIGMA_ASSET_LIMIT,
   FIGMA_EXTENSION_TOOLS, FIGMA_MCP_GAPS, FIGMA_MCP_INSTRUCTIONS, FIGMA_MCP_TOOLS, FIND_PAGE,
-  FUTUREOX_FIGMA_STRICT_TOOLS_ENV, METADATA_NODES_INLINE_LIMIT, METADATA_NODE_ERROR,
+  FUTUREOX_FIGMA_PRESET_FIRST_ENV, FUTUREOX_FIGMA_STRICT_TOOLS_ENV,
+  METADATA_NODES_INLINE_LIMIT, METADATA_NODE_ERROR,
   METADATA_NODE_HINT, METADATA_RESPONSE_BUDGET, NODE_INDEX_MAX_NODES, NODE_INDEX_MAX_PAGES,
   OUTLINE_LIMIT, RAW_IMAGE_FORMAT, RESOLVE_LIMIT, SELECTION_DETAIL, SVG_ASSET_ATTEMPTS,
   VARIABLE_WALK, asList, bindingRefs, bytesFromPreview, clientList, done, downloadNodeIds,
@@ -57,7 +58,7 @@ function canFitInAssetBatch(budget, bytes) {
 
 export {
   FIGMA_ASSET_LIMIT, FIGMA_EXTENSION_TOOLS, FIGMA_MCP_GAPS, FIGMA_MCP_INSTRUCTIONS,
-  FIGMA_MCP_TOOLS, FUTUREOX_FIGMA_STRICT_TOOLS_ENV, LocalWeaveRuntime, fileKeyForDocument,
+  FIGMA_MCP_TOOLS, FUTUREOX_FIGMA_PRESET_FIRST_ENV, FUTUREOX_FIGMA_STRICT_TOOLS_ENV, LocalWeaveRuntime, fileKeyForDocument,
   metadataXml, normalizeNodeId as normalizeFigmaNodeId, spokenNodeId, validateFigmaOperation,
 }
 
@@ -73,7 +74,7 @@ export function figmaPluginBridge() { return registeredBridge }
 export class FigmaFacade {
   constructor({
     execute, methods, scope = 'write', pluginBridge = undefined, target, terminalSignal,
-    localSessionId, strictFigmaTools, assets, assetBaseUrl, assetRequiresBearer,
+    localSessionId, strictFigmaTools, figmaPresetFirst, assets, assetBaseUrl, assetRequiresBearer,
     pluginRun = false, localWeave, weaveRuntime, allowIssuedSessions = false, workspaceRootHandle,
   } = {}) {
     if (typeof execute !== 'function') throw new TypeError('FigmaFacade requires the Design API execute function')
@@ -118,6 +119,11 @@ export class FigmaFacade {
     this.strictFigmaTools = strictFigmaTools === undefined
       ? process.env[FUTUREOX_FIGMA_STRICT_TOOLS_ENV] === '1' || process.env[FUTUREOX_FIGMA_STRICT_TOOLS_ENV] === 'true'
       : strictFigmaTools === true
+    // Host-owned opt-in for Figma remote download_assets precedence. Off by
+    // default so explicit defaults keep overriding authored export settings.
+    this.figmaPresetFirst = figmaPresetFirst === undefined
+      ? process.env[FUTUREOX_FIGMA_PRESET_FIRST_ENV] === '1' || process.env[FUTUREOX_FIGMA_PRESET_FIRST_ENV] === 'true'
+      : figmaPresetFirst === true
   }
 
   clearSessionState(sessionKey) {
@@ -1050,7 +1056,7 @@ export class FigmaFacade {
       if (node.revision !== bound.identity.revision) return failure('download_assets', 'stale_revision', 'Document changed during export. Start a new batch.', bound.identity)
       const nodeRecord = node.result?.node ?? node.result
       fetchedNodes.push({ target, nodeRecord })
-      const plan = exportPlan(nodeRecord, normalizedArgs)
+      const plan = exportPlan(nodeRecord, normalizedArgs, { presetFirst: this.figmaPresetFirst })
       const rendered = await this.renderAsset(target, plan, context, bound.identity)
       if (!rendered.ok) return rendered
       if (!canFitInAssetBatch(batchBudget, rendered.bytes)) {
