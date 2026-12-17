@@ -2705,10 +2705,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         return null
       }
-      if (op === 'readSketchLayerIndex' || op === 'setSketchLayerIndex') {
+      if (op === 'readSketchLayerIndex' || op === 'setSketchLayerIndex' || op === 'moveSketchLayer') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const id = shortText(body.id, 'id', 80)
-        const writeIndex = op === 'setSketchLayerIndex'
+        const writeIndex = op !== 'readSketchLayerIndex'
         if (writeIndex) requireDesignWrite()
         const resolvePosition = () => {
           const { document: doc, pageId } = stagedView()
@@ -2723,15 +2723,28 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           let root = parentId
           for (let up = parents.get(root); up; up = parents.get(root)) root = up
           if (writeIndex && root !== pageId) throw new PluginApiError('invalid_selection', 'Layer is not on the current page')
-          if (parent?.layout && parent.layout.mode !== 'none')
+          if (writeIndex && parent?.layout && parent.layout.mode !== 'none')
             throw new PluginApiError('unsupported_api', 'Layer.index is not implemented for auto-layout containers')
           return { parentId, current, length: children.length }
         }
         let position = resolvePosition()
         if (!writeIndex) return position.current
-        const index = body.index
-        if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= position.length)
-          throw new PluginApiError('invalid_value', 'Layer.index must be within the sibling list')
+        const targetIndex = (p: typeof position) => {
+          if (op === 'moveSketchLayer') {
+            switch (body.direction) {
+              case 'front': return p.length - 1
+              case 'back': return 0
+              case 'forward': return Math.min(p.length - 1, p.current + 1)
+              case 'backward': return Math.max(0, p.current - 1)
+              default: throw new PluginApiError('invalid_value', 'Invalid Sketch layer move direction')
+            }
+          }
+          const index = body.index
+          if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= p.length)
+            throw new PluginApiError('invalid_value', 'Layer.index must be within the sibling list')
+          return index
+        }
+        let index = targetIndex(position)
         if (index === position.current) return null
         const command: Command = { type: 'move', id, parentId: position.parentId, index }
         const validateMove = () => {
@@ -2744,9 +2757,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           ensureRoom()
           failIfReplaced()
           position = resolvePosition()
-          if (position.parentId !== command.parentId || index >= position.length)
+          if (position.parentId !== command.parentId)
             throw new PluginApiError('invalid_selection', 'Layer sibling list changed')
+          index = targetIndex(position)
           if (index === position.current) return null
+          command.index = index
           validateMove()
         }
         commands.push(command)

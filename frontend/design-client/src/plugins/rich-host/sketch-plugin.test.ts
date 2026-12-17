@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { Editor } from '../../engine'
 import { decodeDocumentBinary, encodeDocumentBinary } from '../../kernel/binfmt'
-import { blank, node, type DesignDocument } from '../../model'
+import { blank, defaultLayout, node, type DesignDocument } from '../../model'
 import { VectorEngine } from '../../generated/design-kernel/design_kernel'
 import { openPlugin, type PluginPromptRequest, type PluginPromptResult } from './index'
 import { memoryPluginStorage } from './client-storage'
@@ -291,7 +291,7 @@ describe('Sketch layer stacking', () => {
         const indices = () => [a.index, b.index, c.index]
         const results = [indices(), a.moveBackward() === a, c.moveForward() === c]
         b.index = 1
-        try { b.index = 1.5 } catch (e) { results.push(e.name) }
+        try { b.index = 1.5 } catch (e) { results.push(String(e).includes('within the sibling list')) }
         results.push(indices(), b.moveToFront() === b, indices(), b.moveBackward() === b, indices())
         b.index = 2
         results.push(c.moveToBack() === c, c.moveForward() === c, indices())
@@ -299,7 +299,7 @@ describe('Sketch layer stacking', () => {
       }
     `))
     try {
-      expect(JSON.parse(run.logs[0])).toEqual([[0,1,2], true, true, 'TypeError', [0,1,2],
+      expect(JSON.parse(run.logs[0])).toEqual([[0,1,2], true, true, true, [0,1,2],
         true, [0,2,1], true, [0,1,2], true, true, [0,2,1]])
       const after = ed.authoredDocument
       expect(scope === 'group' ? after.nodes[group.id].children : after.pages[0].children).toEqual([ids[0], ids[2], ids[1]])
@@ -588,4 +588,43 @@ ${callLines}
       fontSize: 40,
     })
   })
+})
+
+it('keeps strict Sketch index writes, cross-page writes, and auto-layout reorders out of history', async () => {
+  const doc = blank(), group = node('frame'), layoutChild = node('rectangle')
+  const boxes = [node('rectangle'), node('rectangle')]
+  const other = node('rectangle')
+  group.layout = { ...defaultLayout(), mode: 'horizontal' }
+  group.children = [layoutChild.id]
+  doc.pages[0].children = [...boxes.map(box => box.id), group.id]
+  doc.pages.push({ ...doc.pages[0], id: 'other-page', name: 'Other', children: [other.id] })
+  for (const item of [group, layoutChild, ...boxes, other]) doc.nodes[item.id] = item
+  const ed = new Editor(doc)
+  editors.push(ed)
+  const before = ed.authoredDocument
+  const run = await openPlugin(ed, sketchBundle(`
+    const sketch = require('sketch/dom')
+    function onRun() {
+      const d = sketch.getSelectedDocument()
+      const [layer, other, child] = ${JSON.stringify([boxes[0].id, other.id, layoutChild.id])}.map(id => d.getLayerWithID(id))
+      const reads = [other.index, child.index]
+      const errors = []
+      const check = (action, text) => {
+        try { action(); errors.push(false) } catch (e) { errors.push(String(e).includes(text)) }
+      }
+      for (const index of [-1, 3, 1.5, '1', NaN]) {
+        check(() => { layer.index = index }, 'within the sibling list')
+      }
+      check(() => { other.index = 0 }, 'not on the current page')
+      check(() => other.moveToBack(), 'not on the current page')
+      check(() => { child.index = 0 }, 'auto-layout containers')
+      check(() => child.moveToFront(), 'auto-layout containers')
+      console.log(JSON.stringify({ reads, errors }))
+    }
+  `))
+  try {
+    expect(JSON.parse(run.logs[0])).toEqual({ reads: [0, 0], errors: Array(9).fill(true) })
+    expect(ed.authoredDocument).toEqual(before)
+    expect(ed.canUndo).toBe(false)
+  } finally { run.close() }
 })
