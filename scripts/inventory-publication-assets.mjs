@@ -465,9 +465,10 @@ function readmeNotes(text, hasLicense) {
   return notes.join('; ')
 }
 
-async function loadSourceLists(root) {
-  const fidelity = path.join(root, 'frontend/design-client/public/fidelity')
-  const jsons = await filesUnder(fidelity, file => {
+async function loadSourceLists(root, fidelityFiles) {
+  // The caller already walked the fidelity tree for its file drafts; filter that
+  // list instead of walking the same directories a second time.
+  const jsons = fidelityFiles.filter(file => {
     const base = path.basename(file)
     return base === 'cases.json' || base === 'flattened-cases.json' || base.endsWith('provenance.json')
   })
@@ -674,7 +675,7 @@ export async function inventoryPublicationAssets(root = repo) {
     const batch = await Promise.all(selected.slice(i, i + concurrency).map(buildDraft))
     drafts.push(...batch)
   }
-  const lists = await loadSourceLists(root)
+  const lists = await loadSourceLists(root, fidelity)
   const bound = bindSourceLists(drafts, lists.entries, lists.dirSource)
   const grants = await loadGrants(root)
   const grantByPath = new Map()

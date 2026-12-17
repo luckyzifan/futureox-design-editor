@@ -58,19 +58,41 @@ export function checkRepoContracts(repoRoot) {
   const root = path.resolve(repoRoot)
   const violations = []
   const add = (rule, file, message) => violations.push({ rule, file, message })
+  // Every rule scans an immutable snapshot of the tree, so one walk per root
+  // serves every rule that revisits it.
+  const walks = new Map()
+  const walk = relDir => {
+    let files = walks.get(relDir)
+    if (!files) {
+      files = walkFiles(root, relDir)
+      walks.set(relDir, files)
+    }
+    return files
+  }
 
   // 1. Web/Electron shared core boundary: design-client runtime code cannot import Electron or Node builtins.
+  // 13 scans the same tree with a wider file filter, so both patterns read each
+  // file once and keep their own violation order.
   const clientImportRe = /(?:import\s+(?:[^'"]+from\s+)?|require\s*\(\s*)['"](electron|node:[^'"]+|fs|path|child_process|better-sqlite3|sqlite3)['"]/g
-  for (const rel of walkFiles(root, 'frontend/design-client/src')) {
-    if (!/\.(?:ts|tsx|js|mjs)$/.test(rel) || rel.includes('.test.') || CLIENT_NODE_ALLOWLIST.has(rel)) continue
+  const clientCollabRuntimeRe = /(?:\/api\/design\b|\bexport\s+class\s+Backend\b|\bfrom\s+['"]\.\/(?:cloud-workspace|web-workspace|desktop-cloud|workspace-patch|CloudWorkspacePanel|WebWorkspacePanel|DesktopCloudSettings|CursorChat)['"])/
+  const clientBoundaryViolations = []
+  const clientCollabViolations = []
+  for (const rel of walk('frontend/design-client/src')) {
+    if (!/\.(?:ts|tsx|js|mjs)$/.test(rel) || rel.includes('.test.')) continue
     const content = readFileSync(path.join(root, rel), 'utf8')
+    const collabHit = content.match(clientCollabRuntimeRe)
+    if (collabHit) {
+      clientCollabViolations.push({ rule: 'pure-local-desktop-only', file: rel, message: `Forbidden collaboration or Web-backend reference in pure-local desktop client: ${collabHit[0]}` })
+    }
+    if (CLIENT_NODE_ALLOWLIST.has(rel)) continue
     const hit = content.match(clientImportRe)
-    if (hit) add('client-runtime-boundary', rel, `Forbidden runtime import in shared client core: ${hit[0]}`)
+    if (hit) clientBoundaryViolations.push({ rule: 'client-runtime-boundary', file: rel, message: `Forbidden runtime import in shared client core: ${hit[0]}` })
   }
+  violations.push(...clientBoundaryViolations)
 
   // 2. MCP thin-adapter boundary: design-mcp/src cannot import design-client, React, Electron, or SQLite.
   const mcpForbiddenRe = /(?:from|import\s*\(|require\s*\()\s*['"]([^'"]*(?:design-client|react|electron|sqlite3)[^'"]*)['"]/g
-  for (const rel of walkFiles(root, 'frontend/design-mcp/src')) {
+  for (const rel of walk('frontend/design-mcp/src')) {
     if (!/\.(?:mjs|js|ts)$/.test(rel)) continue
     const content = readFileSync(path.join(root, rel), 'utf8')
     const hit = content.match(mcpForbiddenRe)
@@ -95,7 +117,7 @@ export function checkRepoContracts(repoRoot) {
   // 4. Electron runner freshness & cleanup hygiene.
   const scriptRoots = ['frontend/design-desktop/scripts', 'frontend/design-desktop/test', 'frontend/design-client/scripts']
   for (const dir of scriptRoots) {
-    for (const rel of walkFiles(root, dir)) {
+    for (const rel of walk(dir)) {
       if (!/\.(?:mjs|cjs|js|ts|tsx)$/.test(rel)) continue
       const content = readFileSync(path.join(root, rel), 'utf8')
       if (!/_electron\s*\.\s*launch\b|electron\s*\.\s*launch\b/.test(content)) continue
@@ -115,7 +137,7 @@ export function checkRepoContracts(repoRoot) {
 
   // 5. Real Electron E2E scripts and desktop tests cannot mock window.coreDesktop or fake BrowserWindow.
   for (const dir of ['frontend/design-client/scripts', 'frontend/design-desktop/test', 'frontend/design-desktop/scripts']) {
-    for (const rel of walkFiles(root, dir)) {
+    for (const rel of walk(dir)) {
       if (!/electron/i.test(path.basename(rel)) || !/\.(?:mjs|js|ts|tsx)$/.test(rel)) continue
       const content = readFileSync(path.join(root, rel), 'utf8')
       if (/(?:vi\.stubGlobal|Object\.defineProperty)\s*\([^)]*coreDesktop/.test(content) ||
@@ -142,10 +164,10 @@ export function checkRepoContracts(repoRoot) {
   const secretRe = /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\bghp_[A-Za-z0-9]{30,}\b|\bsk-[A-Za-z0-9]{24,}\b/
   const localPathRe = /(?:\/Users\/[A-Za-z0-9._-]+\/|\/home\/[A-Za-z0-9._-]+\/|[A-Z]:\\Users\\[A-Za-z0-9._-]+\\)/
   const hygieneFiles = [
-    ...walkFiles(root, '.agents'),
-    ...walkFiles(root, '.github'),
-    ...walkFiles(root, 'scripts'),
-    ...walkFiles(root, 'frontend/design-desktop/scripts'),
+    ...walk('.agents'),
+    ...walk('.github'),
+    ...walk('scripts'),
+    ...walk('frontend/design-desktop/scripts'),
   ]
   for (const name of readdirSync(root, { withFileTypes: true })) {
     if (name.isFile() && name.name.endsWith('.md')) hygieneFiles.push(name.name)
@@ -163,12 +185,12 @@ export function checkRepoContracts(repoRoot) {
   // 8. Markdown relative .md link integrity (outside historical docs/verification and vendored trees).
   const mdFiles = (tracked ?? [
     ...readdirSync(root, { withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith('.md')).map(e => e.name),
-    ...walkFiles(root, 'docs'),
-    ...walkFiles(root, '.agents'),
-    ...walkFiles(root, '.github'),
-    ...walkFiles(root, 'frontend'),
-    ...walkFiles(root, 'design-studio'),
-    ...walkFiles(root, 'testing'),
+    ...walk('docs'),
+    ...walk('.agents'),
+    ...walk('.github'),
+    ...walk('frontend'),
+    ...walk('design-studio'),
+    ...walk('testing'),
   ]).filter(rel =>
     rel.endsWith('.md') &&
     !rel.startsWith('docs/verification/') &&
@@ -189,7 +211,7 @@ export function checkRepoContracts(repoRoot) {
   }
 
   // 9. Skill frontmatter validity when .agents/skills exists.
-  for (const rel of walkFiles(root, '.agents/skills')) {
+  for (const rel of walk('.agents/skills')) {
     if (path.basename(rel) !== 'SKILL.md') continue
     const content = readFileSync(path.join(root, rel), 'utf8')
     const fm = content.match(/^---\r?\n([\s\S]*?)\r?\n---/)
@@ -256,7 +278,7 @@ export function checkRepoContracts(repoRoot) {
   const corruptedDocRe = /[\u0000\u000c\ufffd]/
   for (const rel of [
     'README.md', 'README.zh-CN.md', 'CONTRIBUTING.md',
-    ...walkFiles(root, 'docs'), ...walkFiles(root, 'testing'),
+    ...walk('docs'), ...walk('testing'),
   ]) {
     if (!rel.endsWith('.md')) continue
     const full = path.join(root, rel)
@@ -324,15 +346,7 @@ export function checkRepoContracts(repoRoot) {
       add('pure-local-desktop-only', 'frontend/design-desktop/src/main.mjs', 'Desktop main process must not register cloud collaboration or cursor-chat handlers')
     }
   }
-  const clientCollabRuntimeRe = /(?:\/api\/design\b|\bexport\s+class\s+Backend\b|\bfrom\s+['"]\.\/(?:cloud-workspace|web-workspace|desktop-cloud|workspace-patch|CloudWorkspacePanel|WebWorkspacePanel|DesktopCloudSettings|CursorChat)['"])/
-  for (const rel of walkFiles(root, 'frontend/design-client/src')) {
-    if (!/\.(?:ts|tsx|js|mjs)$/.test(rel) || rel.includes('.test.')) continue
-    const content = readFileSync(path.join(root, rel), 'utf8')
-    const hit = content.match(clientCollabRuntimeRe)
-    if (hit) {
-      add('pure-local-desktop-only', rel, `Forbidden collaboration or Web-backend reference in pure-local desktop client: ${hit[0]}`)
-    }
-  }
+  violations.push(...clientCollabViolations)
 
   return { ok: violations.length === 0, violations }
 }

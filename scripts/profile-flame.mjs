@@ -177,25 +177,34 @@ export function cpuProfileStacks(profile) {
       parent.set(child, node.id)
     }
   }
+  // A sample re-visits the same few thousand nodes thousands of times; build
+  // each node's frame once instead of re-labelling it on every visit.
+  const frameById = new Map()
   const stacks = []
+  const seen = new Set()
   let totalUs = 0
   for (let i = 0; i < samples.length; i++) {
     const weight = timeDeltas[i]
     if (!(weight > 0)) continue
     const frames = []
-    const seen = new Set()
+    seen.clear()
     let id = samples[i]
     while (id !== undefined) {
       if (seen.has(id)) throw new Error(`CPU profile parent cycle at node ${id}`)
       seen.add(id)
-      const node = byId.get(id)
-      if (!node) throw new Error(`CPU profile sample references unknown node ${id}`)
-      const callFrame = node.callFrame ?? {}
-      frames.push({
-        name: frameLabel(callFrame),
-        file: callFrame.url ? String(callFrame.url) : undefined,
-        line: Number.isInteger(callFrame.lineNumber) && callFrame.lineNumber >= 0 ? callFrame.lineNumber + 1 : undefined,
-      })
+      let frame = frameById.get(id)
+      if (frame === undefined) {
+        const node = byId.get(id)
+        if (!node) throw new Error(`CPU profile sample references unknown node ${id}`)
+        const callFrame = node.callFrame ?? {}
+        frame = {
+          name: frameLabel(callFrame),
+          file: callFrame.url ? String(callFrame.url) : undefined,
+          line: Number.isInteger(callFrame.lineNumber) && callFrame.lineNumber >= 0 ? callFrame.lineNumber + 1 : undefined,
+        }
+        frameById.set(id, frame)
+      }
+      frames.push(frame)
       id = parent.get(id)
     }
     frames.reverse()
@@ -212,17 +221,23 @@ export function cpuProfileStacks(profile) {
 export function aggregateStacks(stacks) {
   const weights = new Map()
   for (const { frames, weight } of stacks) {
-    const key = frames.map(frame => frame.name).join(';')
+    const names = frames.map(frame => frame.name)
+    const key = names.join(';')
     const entry = weights.get(key)
     if (entry) entry.weight += weight
-    else weights.set(key, { stack: frames.map(frame => frame.name), weight })
+    else weights.set(key, { stack: names, weight })
   }
   return [...weights.values()].sort((a, b) => b.weight - a.weight || (a.stack.join(';') < b.stack.join(';') ? -1 : 1))
 }
 
 /** Brendan Gregg / inferno folded stacks: `root;child;leaf <microseconds>`. */
 export function foldCpuProfile(profile) {
-  const { stacks, totalUs, sampleCount, usedSamples } = cpuProfileStacks(profile)
+  return foldStacks(cpuProfileStacks(profile))
+}
+
+/** Fold an already-expanded `cpuProfileStacks` result so a caller that needs
+ * several renderings of one profile expands the samples only once. */
+function foldStacks({ stacks, totalUs, sampleCount, usedSamples }) {
   const entries = aggregateStacks(stacks)
   const folded = entries.map(entry => `${entry.stack.join(';')} ${entry.weight}`).join('\n') + '\n'
   return { folded, entries, totalUs, sampleCount, usedSamples }
@@ -230,7 +245,10 @@ export function foldCpuProfile(profile) {
 
 /** speedscope "sampled" file format (https://www.speedscope.app/), weights in µs. */
 export function cpuProfileToSpeedscope(name, profile) {
-  const { stacks, totalUs, usedSamples, startValue, endValue } = cpuProfileStacks(profile)
+  return speedscopeFromStacks(name, cpuProfileStacks(profile))
+}
+
+function speedscopeFromStacks(name, { stacks, startValue, endValue }) {
   const frames = []
   const frameIndex = new Map()
   const samples = []
@@ -262,14 +280,23 @@ export function cpuProfileToSpeedscope(name, profile) {
 /** Build a self/total flame tree from folded entries for the HTML renderer. */
 export function flameTreeFromEntries(entries) {
   const synthetic = { id: 0, name: '(all)', self: 0, total: 0, children: [] }
+  // A frame's children are looked up by name on every stack that passes
+  // through it; index them so the lookup is not a linear scan per frame.
+  const childIndex = new Map()
   let nextId = 1
   for (const { stack, weight } of entries) {
     synthetic.total += weight
     let node = synthetic
     for (const name of stack) {
-      let child = node.children.find(candidate => candidate.name === name)
+      let byName = childIndex.get(node)
+      if (!byName) {
+        byName = new Map()
+        childIndex.set(node, byName)
+      }
+      let child = byName.get(name)
       if (!child) {
         child = { id: nextId++, name, self: 0, total: 0, children: [] }
+        byName.set(name, child)
         node.children.push(child)
       }
       child.total += weight
@@ -490,7 +517,10 @@ async function convertCdpInput(options) {
     let tag = sanitizeTargetTag(name)
     for (let suffix = 2; usedTags.has(tag); suffix++) tag = `${sanitizeTargetTag(name)}-${suffix}`
     usedTags.add(tag)
-    const foldedResult = foldCpuProfile(profile)
+    // Folded stacks, speedscope and the HTML tree all read the same expanded
+    // samples, so expand the profile once instead of once per output.
+    const stackResult = cpuProfileStacks(profile)
+    const foldedResult = foldStacks(stackResult)
     const foldedPath = path.join(outDir, `${tag}.folded`)
     const speedscopePath = path.join(outDir, `${tag}.speedscope.json`)
     const htmlPath = path.join(outDir, `${tag}.flamegraph.html`)
@@ -498,7 +528,7 @@ async function convertCdpInput(options) {
     if (options.dryRun) continue
     await mkdir(outDir, { recursive: true })
     await writeFile(foldedPath, foldedResult.folded, 'utf8')
-    await writeFile(speedscopePath, JSON.stringify(cpuProfileToSpeedscope(name, profile), null, 2) + '\n', 'utf8')
+    await writeFile(speedscopePath, JSON.stringify(speedscopeFromStacks(name, stackResult), null, 2) + '\n', 'utf8')
     await writeFile(htmlPath, flamegraphHtml(name, foldedResult), 'utf8')
   }
   return { target: 'cdp', input: inputPath, outputs }
