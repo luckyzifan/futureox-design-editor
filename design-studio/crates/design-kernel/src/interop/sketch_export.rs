@@ -4143,8 +4143,16 @@ pub(super) fn export_prepared_layer(
                         _ => -1,
                     }),
                 );
-                if let Some(preserve) = action.transition_preserve_scroll {
-                    flow.insert("maintainScrollPosition".into(), json!(preserve));
+                // Native flow has one preserve flag; the source action resets
+                // when `transitionResetScrollPosition` is true even if
+                // `transitionPreserveScroll` is also set. Mirror the effective
+                // playback behavior, not just the preserve hint.
+                let preserve_scroll = action.transition_preserve_scroll == Some(true)
+                    && action.transition_reset_scroll_position != Some(true);
+                if action.transition_preserve_scroll.is_some()
+                    || action.transition_reset_scroll_position.is_some()
+                {
+                    flow.insert("maintainScrollPosition".into(), json!(preserve_scroll));
                 }
                 if action.kind == "overlay" {
                     // Legacy explicit overlay actions may only carry a marker.
@@ -5456,6 +5464,34 @@ pub(super) fn shared_style_model(shared: &crate::design_system::SharedStyle) -> 
     json!({"value": shared.value, "strokes": shared.strokes, "effects": shared.effects})
 }
 
+/// JSON equality that ignores number notation: the host's JSON.parse/
+/// stringify round-trip rewrites `1.0` as `1`, while the stored model may
+/// still carry the typed serializer's `1.0`. Compare numbers by value so an
+/// unchanged shared style keeps its preserved adaptable/swatch payloads.
+fn same_json_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            x == y || ((x.is_f64() || y.is_f64()) && x.as_f64() == y.as_f64())
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y)
+                    .all(|(x, y)| same_json_value(x, y))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(key, value)| y.get(key).is_some_and(|other| same_json_value(value, other)))
+        }
+        _ => a == b,
+    }
+}
+
+fn shared_style_model_matches(stored: &Value, shared: &crate::design_system::SharedStyle) -> bool {
+    same_json_value(stored, &shared_style_model(shared))
+}
+
 /// Write an edited foreign layer style back into `foreignLayerStyles`.
 /// Unchanged styles keep the imported container bytes. The instance override
 /// remains a shared-style id, so the fill, stroke and effect stay one style.
@@ -5494,8 +5530,10 @@ pub(super) fn sync_foreign_paint_styles(
         if let Some(value) = entry.pointer_mut("/localSharedStyle/value") {
             shared_corners::write(value, shared.sketch_corners.as_ref(), fidelity);
         }
-        let stored = fidelity.and_then(|style| style.get("model"));
-        if stored == Some(&shared_style_model(shared)) {
+        if fidelity
+            .and_then(|style| style.get("model"))
+            .is_some_and(|stored| shared_style_model_matches(stored, shared))
+        {
             continue;
         };
         let mut paints = Vec::new();
@@ -6292,10 +6330,9 @@ fn encode_sketch(doc: &Document, source_links: Option<SketchImageLinks>) -> Resu
                     }
                     restore_fade(context, fade);
                 }
-                if fidelity.get("model")
-                    == Some(
-                        &json!({"value":shared.value,"strokes":shared.strokes,"effects":shared.effects}),
-                    )
+                if fidelity
+                    .get("model")
+                    .is_some_and(|model| shared_style_model_matches(model, shared))
                 {
                     adaptable_apply_shared_style(&mut object, fidelity);
                 }

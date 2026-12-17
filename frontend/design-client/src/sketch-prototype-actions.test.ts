@@ -254,6 +254,46 @@ test('Native Sketch menu edits are undoable and leave unrelated visibility react
   } finally { interfacePreference.reset(); editor.dispose() }
 })
 
+test('Maintain Scroll Position replaces a stale reset and playback keeps scroll', async () => {
+  const { editor, frame, other, button } = fixture()
+  const { dispatchEditorCommand } = await import('./editor-commands')
+  const { interfacePreference } = await import('./interface-preference')
+  const { initialPrototype, prototypeEvent } = await import('./prototype')
+  try {
+    interfacePreference.set({ uiMode: 'sketch' })
+    editor.reparent(button.id, frame.id)
+    editor.select([button.id])
+    editor.change('Conflicting reset', doc => {
+      doc.schemaVersion = 39
+      doc.prototype = {
+        startNode: frame.id,
+        interactions: {
+          [button.id]: [{ trigger: 'click', actions: [
+            { kind: 'navigate', target: other.id, transitionStyle: 'none', transitionResetScrollPosition: true },
+          ] }],
+        },
+      }
+    })
+    const action = () => editor.state.doc.prototype!.interactions![button.id][0].actions[0]
+    const play = () => prototypeEvent(
+      editor.state.doc, initialPrototype(editor.state.doc, frame.id, undefined, true), button.id, 'click')
+    expect(play().navigation?.preserveScroll).toBe(false)
+    await dispatchEditorCommand(editor, 'sketch-preserve-scroll')
+    expect(action()).toMatchObject({ transitionPreserveScroll: true })
+    expect(action().transitionResetScrollPosition).toBeUndefined()
+    expect(play().navigation?.preserveScroll).toBe(true)
+    editor.undo()
+    expect(action().transitionPreserveScroll).toBeUndefined()
+    expect(action().transitionResetScrollPosition).toBe(true)
+    editor.redo()
+    expect(action().transitionPreserveScroll).toBe(true)
+    await dispatchEditorCommand(editor, 'sketch-preserve-scroll')
+    expect(action().transitionPreserveScroll).toBe(false)
+    expect(action().transitionResetScrollPosition).toBeUndefined()
+    expect(play().navigation?.preserveScroll).toBe(false)
+  } finally { interfacePreference.reset(); editor.dispose() }
+})
+
 test('Prototype visibility on an instance affects only that placement and relative links use its own frame', async () => {
   const { editor, frame, other, button } = fixture()
   const { setSketchNavigation } = await import('./sketch-prototype-actions')

@@ -451,8 +451,10 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         update('修改交互动画', (_draft, event) => {
           const action = navigationAction(event)
           if (!action || action.kind !== 'navigate') return
-          if (enabled) action.transitionPreserveScroll = true
-          else delete action.transitionPreserveScroll
+          if (enabled) {
+            action.transitionPreserveScroll = true
+            delete action.transitionResetScrollPosition
+          } else delete action.transitionPreserveScroll
         })
       }} /></label>
     </>}

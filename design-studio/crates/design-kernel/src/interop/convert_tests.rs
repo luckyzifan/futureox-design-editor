@@ -4484,3 +4484,296 @@ fn sketch_2026_angular_gradient_layout_grids_and_export_options_roundtrip() {
     let native_node = native_back.nodes.values().next().unwrap();
     assert_eq!(native_node.layout_grids.len(), 2);
 }
+
+fn overlay_backdrop_position(
+    apply: impl FnOnce(&mut crate::prototype::OverlayPosition),
+) -> crate::prototype::OverlayPosition {
+    let mut position = crate::prototype::OverlayPosition {
+        origin: "manual".into(),
+        x: Some(0.),
+        y: Some(0.),
+        padding: 0.,
+        background: true,
+        background_color: None,
+        background_opacity: None,
+        close_on_outside_click: None,
+    };
+    apply(&mut position);
+    position
+}
+
+fn overlay_document(position: crate::prototype::OverlayPosition) -> Document {
+    let mut doc = sample_document();
+    // `sample_document` keeps a legacy page node for layout tests; authored
+    // documents only list real layers under the page.
+    doc.nodes.remove("p1");
+    doc.schema_version = 39;
+    doc.prototype = Some(crate::prototype::Prototype {
+        start_node: Some("n1".into()),
+        flows: None,
+        interactions: BTreeMap::from([(
+            "n2".to_string(),
+            vec![crate::prototype::Interaction {
+                trigger: "click".into(),
+                actions: vec![crate::prototype::Action {
+                    kind: "overlay".into(),
+                    target: Some("n1".into()),
+                    overlay_position: Some(position),
+                    ..Default::default()
+                }],
+                delay_ms: 0,
+                condition: None,
+                key: None,
+                end_actions: None,
+            }],
+        )]),
+    });
+    doc
+}
+
+#[test]
+fn sketch_roundtrip_restores_overlay_backdrop_schema_floor() {
+    let variants = vec![
+        (
+            "background color",
+            overlay_backdrop_position(|p| p.background_color = Some("#119933".into())),
+        ),
+        (
+            "background opacity",
+            overlay_backdrop_position(|p| p.background_opacity = Some(0.42)),
+        ),
+        (
+            "close on outside click",
+            overlay_backdrop_position(|p| p.close_on_outside_click = Some(true)),
+        ),
+        (
+            "all backdrop settings",
+            overlay_backdrop_position(|p| {
+                p.background_color = Some("#119933".into());
+                p.background_opacity = Some(0.42);
+                p.close_on_outside_click = Some(true);
+            }),
+        ),
+    ];
+    for (label, position) in variants {
+        let doc = overlay_document(position.clone());
+        assert!(doc.validate().is_ok(), "{label}: {:?}", doc.validate());
+        let bytes = export_sketch(&doc).unwrap();
+        let back = import_sketch_report(&bytes)
+            .unwrap_or_else(|e| panic!("{label}: exported archive must reopen: {e:?}"))
+            .document;
+        assert!(
+            back.schema_version >= 39,
+            "{label}: restored schema {}",
+            back.schema_version
+        );
+        let restored = &back.prototype.as_ref().unwrap().interactions["n2"][0].actions[0];
+        assert_eq!(restored.overlay_position.as_ref(), Some(&position), "{label}");
+    }
+    // Plain overlay backgrounds carry no schema-39 backdrop payload and must
+    // not inflate the restored document version.
+    let plain = overlay_backdrop_position(|_| {});
+    let back = import_sketch_report(&export_sketch(&overlay_document(plain.clone())).unwrap())
+        .unwrap()
+        .document;
+    assert_eq!(
+        back.prototype.as_ref().unwrap().interactions["n2"][0].actions[0]
+            .overlay_position
+            .as_ref(),
+        Some(&plain)
+    );
+    assert!(
+        back.schema_version < 39,
+        "plain overlay reopened at schema {}",
+        back.schema_version
+    );
+}
+
+#[test]
+fn sketch_flow_maintain_scroll_maps_effective_reset_priority() {
+    for (preserve, reset, native) in [
+        (Some(true), None, Some(true)),
+        (Some(true), Some(false), Some(true)),
+        (Some(true), Some(true), Some(false)),
+        (Some(false), None, Some(false)),
+        (None, Some(true), Some(false)),
+        (None, Some(false), Some(false)),
+        (None, None, None),
+    ] {
+        let mut doc = sample_document();
+        doc.schema_version = 39;
+        doc.prototype = Some(crate::prototype::Prototype {
+            start_node: Some("n1".into()),
+            flows: None,
+            interactions: BTreeMap::from([(
+                "n2".to_string(),
+                vec![crate::prototype::Interaction {
+                    trigger: "click".into(),
+                    actions: vec![crate::prototype::Action {
+                        kind: "navigate".into(),
+                        target: Some("n1".into()),
+                        duration_ms: 300,
+                        transition_preserve_scroll: preserve,
+                        transition_reset_scroll_position: reset,
+                        ..Default::default()
+                    }],
+                    delay_ms: 0,
+                    condition: None,
+                    key: None,
+                    end_actions: None,
+                }],
+            )]),
+        });
+        let bytes = export_sketch(&doc).unwrap();
+        let files = read_zip(&bytes).unwrap();
+        let page = first_exported_page(&files);
+        let flow = page["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|layer| layer.get("flow"))
+            .expect("navigate flow");
+        assert_eq!(
+            flow.get("maintainScrollPosition").and_then(Value::as_bool),
+            native,
+            "preserve={preserve:?} reset={reset:?}"
+        );
+        let back = import_sketch_report(&bytes).unwrap().document;
+        let action = &back.prototype.as_ref().unwrap().interactions["n2"][0].actions[0];
+        assert_eq!(
+            action.transition_preserve_scroll, preserve,
+            "roundtrip preserve={preserve:?} reset={reset:?}"
+        );
+        assert_eq!(
+            action.transition_reset_scroll_position, reset,
+            "roundtrip reset preserve={preserve:?} reset={reset:?}"
+        );
+    }
+}
+
+const SHARED_STYLE_SWATCH_ID: &str = "555FCC6F-BE4A-4673-9DC1-9298764F02FE";
+const SHARED_STYLE_WIRE_ID: &str = "11112222-3333-4444-5555-666677778888";
+
+fn shared_style_swatch_archive(stroke: Option<bool>) -> Vec<u8> {
+    let color = json!({
+        "_class": "color", "swatchID": SHARED_STYLE_SWATCH_ID,
+        "alpha": 1, "red": 0.2, "green": 0.3, "blue": 0.5
+    });
+    let mut style_value = json!({
+        "_class": "style",
+        "fills": [{"_class": "fill", "fillType": 0, "isEnabled": true, "color": color}]
+    });
+    if let Some(enabled) = stroke {
+        style_value["borders"] = json!([{
+            "_class": "border", "isEnabled": enabled, "fillType": 0, "position": 0,
+            "thickness": 1,
+            "color": {"_class": "color", "alpha": 1, "red": 0, "green": 0, "blue": 0}
+        }]);
+    }
+    let document = json!({
+        "_class": "document",
+        "do_objectID": "D1",
+        "colorSpace": 1,
+        "pages": [{"_ref": "pages/p"}],
+        "sharedSwatches": {"_class": "swatchContainer", "objects": [{
+            "_class": "swatch", "do_objectID": SHARED_STYLE_SWATCH_ID, "name": "bg-blue-70",
+            "value": {"_class": "color", "alpha": 1, "red": 0.2, "green": 0.3, "blue": 0.5}
+        }]},
+        "layerStyles": {"_class": "sharedStyleContainer", "objects": [{
+            "_class": "sharedStyle", "do_objectID": SHARED_STYLE_WIRE_ID,
+            "name": "Brand Fill", "value": style_value
+        }]},
+        "layerTextStyles": {"_class": "sharedTextStyleContainer", "objects": []}
+    });
+    let files = BTreeMap::from([
+        ("meta.json".to_owned(), br#"{"version":136}"#.to_vec()),
+        (
+            "document.json".to_owned(),
+            serde_json::to_vec(&document).unwrap(),
+        ),
+        (
+            "pages/p.json".to_owned(),
+            serde_json::to_vec(&json!({
+                "_class": "page", "do_objectID": "P1", "name": "P", "layers": []
+            }))
+            .unwrap(),
+        ),
+    ]);
+    write_zip(&files.into_iter().collect::<Vec<_>>()).unwrap()
+}
+
+fn exported_shared_style_fill(archive: &[u8]) -> Value {
+    let files = read_zip(archive).unwrap();
+    let document: Value = serde_json::from_slice(&files["document.json"]).unwrap();
+    document["layerStyles"]["objects"][0]["value"]["fills"][0].clone()
+}
+
+#[test]
+fn shared_style_swatch_reference_survives_js_number_normalization() {
+    fn js_roundtrip(doc: &Document) -> Document {
+        fn normalize(value: Value) -> Value {
+            match value {
+                Value::Number(n) => n
+                    .as_f64()
+                    .filter(|f| f.is_finite() && f.fract() == 0. && f.abs() < 9_007_199_254_740_992.)
+                    .map_or(Value::Number(n), |f| json!(f as i64)),
+                Value::Array(items) => {
+                    Value::Array(items.into_iter().map(normalize).collect())
+                }
+                Value::Object(map) => Value::Object(
+                    map.into_iter().map(|(k, v)| (k, normalize(v))).collect(),
+                ),
+                other => other,
+            }
+        }
+        let value = serde_json::to_value(doc).unwrap();
+        serde_json::from_value(normalize(value)).unwrap()
+    }
+    for stroke in [Some(true), Some(false), None] {
+        let doc = import_sketch_report(&shared_style_swatch_archive(stroke))
+            .unwrap()
+            .document;
+        assert_eq!(
+            doc.design_system.as_ref().unwrap().styles[SHARED_STYLE_WIRE_ID]
+                .strokes
+                .len(),
+            usize::from(stroke.is_some())
+        );
+        // Control: the straight WASM import→export path keeps the binding.
+        let direct = exported_shared_style_fill(&export_sketch(&doc).unwrap());
+        assert_eq!(
+            direct["color"]["swatchID"], SHARED_STYLE_SWATCH_ID,
+            "stroke={stroke:?} direct"
+        );
+        // JSON.parse/stringify turns 1.0 into 1 without changing meaning.
+        let normalized = js_roundtrip(&doc);
+        let bytes = export_sketch(&normalized).unwrap();
+        let after = exported_shared_style_fill(&bytes);
+        assert_eq!(
+            after["color"]["swatchID"], SHARED_STYLE_SWATCH_ID,
+            "stroke={stroke:?} normalized"
+        );
+        let round = import_sketch_report(&bytes).unwrap().document;
+        assert_eq!(
+            round.design_system.as_ref().unwrap().sketch_containers["sharedStyleFidelity"]
+                [SHARED_STYLE_WIRE_ID]["swatchID"]["fill.0"],
+            SHARED_STYLE_SWATCH_ID,
+            "stroke={stroke:?} reopened binding"
+        );
+        // Negative control: an edited fill must not receive the stale binding.
+        let mut edited = js_roundtrip(&doc);
+        edited
+            .design_system
+            .as_mut()
+            .unwrap()
+            .styles
+            .get_mut(SHARED_STYLE_WIRE_ID)
+            .unwrap()
+            .value[0]["color"] = json!("#445566");
+        let changed = exported_shared_style_fill(&export_sketch(&edited).unwrap());
+        assert!(
+            changed["color"].get("swatchID").is_none(),
+            "stroke={stroke:?} edited fill: {changed}"
+        );
+    }
+}
