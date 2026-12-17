@@ -7503,8 +7503,15 @@ impl Engine {
         if !off_bucket_exact {
             self.settled_off_bucket_exact = None;
         }
+        // A checkerboard is a screen-anchored backdrop whose 16px phase is
+        // defined in viewport device coordinates. Tiles are world-anchored and
+        // reused across pans, so their local target-rect coordinates cannot
+        // carry that phase: assembling them inverts the cells on a 16px pan
+        // (#3531). Every other exact display entry already rejects the
+        // checkerboard from residency; keep `render_tiled_frame` consistent
+        // by rendering a full certified viewport instead.
         if assembly != TiledAssembly::Preview
-            && (backdrop_viewport || off_bucket || fractional_phase)
+            && (backdrop_viewport || off_bucket || fractional_phase || options.checkerboard)
         {
             // The returned pixels stay on the requested lattice. Paint that
             // frame before the bucket update so tile workers cannot change

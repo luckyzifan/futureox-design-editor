@@ -2291,3 +2291,39 @@ fn offset_pan_keeps_two_partial_edge_tiles_parallel() {
         }
     }
 }
+
+#[test]
+fn checkerboard_phase_is_screen_anchored_under_integer_tile_pans_3531() {
+    let doc = serde_json::json!({
+        "schemaVersion": 1,
+        "id": "d",
+        "name": "checker-pan",
+        "pages": [{"id": "p", "name": "p", "children": ["r"], "background": "#ffffff"}],
+        "nodes": {"r": {
+            "id": "r",
+            "kind": "rectangle",
+            "transform": [1, 0, 0, 1, 140., 20.],
+            "width": 48.,
+            "height": 18.,
+            "fills": [{"kind": "solid", "color": "#115dce"}]
+        }}
+    })
+    .to_string();
+    for (width, height) in [(544u32, 64u32), (1024, 64)] {
+        for x in [0., -16., -32.] {
+            let mut full = Engine::new();
+            let mut tiled = Engine::new();
+            full.load_document(&doc).unwrap();
+            tiled.load_document(&doc).unwrap();
+            let mut options = frame(View { x, y: 0., zoom: 1. }, width, height);
+            options.checkerboard = true;
+            let expected = full.render_unretained(&options).unwrap();
+            let actual = tiled.render_tiled_frame(&options, None).unwrap();
+            // A screen-anchored checkerboard cannot be baked into world tiles:
+            // the tiled entry must certify a full viewport instead of assembling
+            // from residency, so its phase stays byte-identical under any pan.
+            assert!(actual.exact_viewport, "checkerboard stays screen-anchored");
+            assert_eq!(actual.rgba, expected, "viewport {width}x{height} x={x}");
+        }
+    }
+}
