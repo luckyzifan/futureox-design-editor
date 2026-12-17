@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DesignMcpServer } from './server.mjs'
 import { SocketDesignBackend } from './socket-backend.mjs'
+import { SketchCompatibilityBackend } from './sketch-compat.mjs'
 
 /**
  * True when this module is the process entry, including when the installed
@@ -31,11 +32,16 @@ export function redactBridgeToken(text, env = process.env) {
   return typeof secret === 'string' && secret.length > 0 ? message.split(secret).join('[redacted]') : message
 }
 
-export function parseOptions(argv, env = process.env) {
+export function parseOptions(argv, env = process.env, { allowSketchCatalog = false } = {}) {
   const options = { endpoint: env.FUTUREOX_DESIGN_SOCKET, sessionId: env.FUTUREOX_DESIGN_SESSION, token: env.FUTUREOX_DESIGN_BRIDGE_TOKEN }
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]
     if (flag === '--help' || flag === '-h') return { help: true }
+    if (allowSketchCatalog && flag === '--catalog') {
+      if (options.catalog || argv[i + 1] !== 'sketch') throw new Error('Use --catalog sketch once to select the partial Sketch catalog')
+      options.catalog = argv[++i]
+      continue
+    }
     const key = flag === '--socket' ? 'endpoint' : flag === '--session' ? 'sessionId' : undefined
     if (!key || !argv[i + 1] || argv[i + 1].startsWith('--')) throw new Error('Use --socket PATH and --session ID; supply the ephemeral token through the FUTUREOX_DESIGN_BRIDGE_TOKEN environment variable')
     options[key] = argv[++i]
@@ -45,13 +51,22 @@ export function parseOptions(argv, env = process.env) {
 }
 
 export async function main(argv = process.argv.slice(2)) {
-  const options = parseOptions(argv)
+  const options = parseOptions(argv, process.env, { allowSketchCatalog: true })
   if (options.help) {
-    process.stderr.write('Futureox Design MCP (stdio, MCP 2025-11-25)\nUsage: <packaged Electron or Node> <design-mcp>/src/cli.mjs\nThe desktop app copies the executable, this script, and the environment. Token: FUTUREOX_DESIGN_BRIDGE_TOKEN (never an argument).\nOnly connects to an explicitly enabled local desktop design session. No TCP port, rendering, shell or document storage.\n')
+    process.stderr.write('Futureox Design MCP (stdio, MCP 2025-11-25)\nUsage: <packaged Electron or Node> <design-mcp>/src/cli.mjs\nThe desktop app copies the executable, this script, and the environment. Token: FUTUREOX_DESIGN_BRIDGE_TOKEN (never an argument).\nOnly connects to an explicitly enabled local desktop design session. No TCP port, rendering, shell or document storage.\nAdd --catalog sketch to the standard desktop-issued command for only the partial local Sketch guide and document overview. Omitting it keeps the native design_* catalog.\n')
     return
   }
-  const backend = new SocketDesignBackend(options)
-  const server = new DesignMcpServer({ backend }).start()
+  const socket = new SocketDesignBackend(options)
+  const sketch = options.catalog === 'sketch'
+  const backend = sketch ? new SketchCompatibilityBackend({
+    connect: () => socket.connect(),
+    terminalSignal: socket.terminalSignal,
+    close: () => socket.close(),
+  }) : socket
+  const instructions = sketch
+    ? 'Partial read-only Sketch compatibility for an authorized local Futureox document. Only get_guide and get_document_info may be available. No Sketch screenshot, asset export, or arbitrary code execution.'
+    : undefined
+  const server = new DesignMcpServer({ backend, instructions, designPrompts: !sketch }).start()
   const stop = () => { void server.close() }
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)

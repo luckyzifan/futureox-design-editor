@@ -1,0 +1,126 @@
+import { it, expect } from 'vitest'
+import { PassThrough } from 'node:stream'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { Editor } from '../engine'
+import { blank, node, type DesignDocument } from '../model'
+import { createEditorDesignAutomation } from './index'
+import { OperationBackend } from '../../../design-mcp/src/operation-backend.mjs'
+import { DesignMcpServer } from '../../../design-mcp/src/server.mjs'
+import { SketchCompatibilityBackend } from '../../../design-mcp/src/sketch-compat.mjs'
+
+type Json = Record<string, any>
+async function connect(doc: DesignDocument, sketch: boolean, authorize = true) {
+  const editor = new Editor(doc), api = createEditorDesignAutomation(editor)
+  const dispatched: string[] = []
+  const operation = new OperationBackend({
+    capabilities: api.capabilities(), scope: 'read', target: { documentId: doc.id, session: editor.sessionGeneration },
+    execute: request => { dispatched.push(request.method); return api.execute(request) },
+  })
+  const backend = sketch ? new SketchCompatibilityBackend({ connect: async () => {
+    if (!authorize) throw Error('Authorized bridge required')
+    return operation
+  } }) : operation
+  const input = new PassThrough(), output = new PassThrough(), diagnostics = new PassThrough()
+  diagnostics.resume()
+  const server = new DesignMcpServer({ backend, input, output, diagnostics, designPrompts: !sketch }).start()
+  let id = 0, buffer = ''
+  const pending = new Map<number, (message: Json) => void>()
+  output.on('data', part => {
+    buffer += part
+    let i: number
+    while ((i = buffer.indexOf('\n')) >= 0) {
+      const packet = JSON.parse(buffer.slice(0, i))
+      buffer = buffer.slice(i + 1)
+      pending.get(packet.id)?.(packet)
+      pending.delete(packet.id)
+    }
+  })
+  const rpc = (method: string, params: Json = {}) => new Promise<Json>((resolve, reject) => {
+    const next = ++id
+    const timer = setTimeout(() => { pending.delete(next); reject(Error('fixture request timed out')) }, 10000)
+    pending.set(next, reply => { clearTimeout(timer); resolve(reply) })
+    input.write(JSON.stringify({ jsonrpc: '2.0', id: next, method, params }) + '\n')
+  })
+  try {
+    const initialized = await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'isolated-probe', version: '1' } })
+    expect(initialized.result.protocolVersion).toBe('2025-11-25')
+    input.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+    const call = (name: string, args: Json = {}) => rpc('tools/call', { name, arguments: args })
+    const close = async () => { await server.close(); api.dispose(); editor.dispose(); input.destroy(); output.destroy(); diagnostics.destroy() }
+    return { editor, rpc, call, dispatched, nativeCatalog: operation.listTools(), close }
+  } catch (e) {
+    await server.close(); api.dispose(); editor.dispose(); input.destroy(); output.destroy(); diagnostics.destroy()
+    throw e
+  }
+}
+
+it('negotiates an explicit local Sketch catalog, then inspects a real document using the same read authority', async () => {
+  const expectedKernel = process.env.FUTUREOX_EXPECT_KERNEL_SHA256
+  if (expectedKernel) {
+    const kernel = readFileSync(new URL('../generated/design-kernel/design_kernel_bg.wasm', import.meta.url))
+    expect(createHash('sha256').update(kernel).digest('hex')).toBe(expectedKernel)
+  }
+  const doc = blank('Synthetic bound doc')
+  doc.schemaVersion = 23
+  const frame = node('frame', 10, 20, 48, 28), graphic = node('frame', 200, 30, 20, 32), child = node('rectangle', 6, 8, 9, 10)
+  frame.name = graphic.name = 'Two same names'
+  graphic.graphic = true
+  frame.children = [child.id]
+  doc.nodes = { [frame.id]: frame, [graphic.id]: graphic, [child.id]: child }
+  doc.pages[0].children = [graphic.id, frame.id]
+  doc.pages.push({ ...blank().pages[0], name: 'Empty page' })
+  const native = await connect(doc, false)
+  const compat = await connect(doc, true)
+  try {
+    const before = JSON.stringify(compat.editor.authoredDocument), revision = compat.editor.state.version
+    const baselineCatalog = (await native.rpc('tools/list')).result.tools
+    expect(baselineCatalog).toEqual(native.nativeCatalog)
+    expect(baselineCatalog.every((entry: Json) => entry.name.startsWith('design_'))).toBe(true)
+    expect((await native.rpc('prompts/list')).result.prompts.length).toBeGreaterThan(0)
+    expect((await native.call('get_guide', { topic: 'mcp' })).error.code).toBe(-32602)
+
+    expect((await compat.rpc('tools/list')).result.tools.map((t: Json) => t.name)).toEqual(['get_guide', 'get_document_info'])
+    for (const topic of ['mcp', 'use']) {
+      const reply = (await compat.call('get_guide', { topic })).result
+      expect(reply.isError).toBe(false)
+      expect(reply.structuredContent.result).toMatchObject({ topic, compatibility: 'partial-local' })
+      expect(reply.content[0].text).toMatch(/Futureox|frame/)
+    }
+    expect((await compat.call('get_guide', { topic: 'assets' })).result.structuredContent.error.code).toBe('unsupported_topic')
+    expect((await compat.call('get_document_info', { targetDocumentID: 'other' })).result.structuredContent.error.code).toBe('document_mismatch')
+    for (const name of ['get_screenshot', 'get_design_assets', 'run_code', 'design_document_rename']) {
+      expect((await compat.call(name)).error.code).toBe(-32602)
+    }
+    expect((await compat.rpc('prompts/list')).result.prompts).toEqual([])
+    expect((await compat.rpc('prompts/get', { name: 'design_to_code' })).error.code).toBe(-32602)
+    expect(compat.dispatched).toEqual([])
+    for (const args of [{}, { targetDocumentID: doc.id }]) {
+      const overview = (await compat.call('get_document_info', args)).result.structuredContent
+      expect(overview).toMatchObject({ ok: true, documentId: doc.id, session: compat.editor.sessionGeneration, revision })
+      expect(overview.result.documentID).toBe(doc.id)
+      expect(overview.result.fileNameSource).toBe('authored-document-name')
+      expect(overview.result.pages).toEqual([
+        { id: doc.pages[0].id, name: doc.pages[0].name, layerCount: 3, frames: [
+          { id: graphic.id, type: 'Graphic', name: graphic.name, x: 200, y: 30, width: 20, height: 32 },
+          { id: frame.id, type: 'Frame', name: frame.name, x: 10, y: 20, width: 48, height: 28 },
+        ] },
+        { id: doc.pages[1].id, name: 'Empty page', layerCount: 0, frames: [] },
+      ])
+      expect(overview.result.nodes).toBeUndefined()
+    }
+    expect(compat.dispatched).toEqual(['document.get', 'document.get'])
+    expect(JSON.stringify(compat.editor.authoredDocument)).toBe(before)
+    expect(compat.editor.state.version).toBe(revision)
+    console.log('SKETCH_COMPAT_OBS ' + JSON.stringify({ nativeCatalogCount: baselineCatalog.length, compatibleTools: ['get_guide','get_document_info'], frameKinds: ['Graphic','Frame'], unchanged: true }))
+  } finally { await compat.close(); await native.close() }
+})
+
+it('does not expose guides or document info through an unauthenticated adapter', async () => {
+  const session = await connect(blank(), true, false)
+  try {
+    expect((await session.rpc('tools/list')).error).toBeDefined()
+    expect((await session.call('get_guide', { topic: 'mcp' })).error).toBeDefined()
+    expect(session.dispatched).toEqual([])
+  } finally { await session.close() }
+})

@@ -12,7 +12,7 @@ export interface DesignBackend {
   close?(): void | Promise<void>
 }
 export declare class DesignMcpServer {
-  constructor(options: { backend: DesignBackend; input?: Readable; output?: Writable; diagnostics?: Writable; limits?: Record<string, number> })
+  constructor(options: { backend: DesignBackend; input?: Readable; output?: Writable; diagnostics?: Writable; limits?: Record<string, number>; instructions?: string; designPrompts?: boolean })
   start(): this
   close(): Promise<void>
   done: Promise<void>
