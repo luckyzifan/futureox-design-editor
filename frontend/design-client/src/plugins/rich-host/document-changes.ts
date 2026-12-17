@@ -1,7 +1,9 @@
 import type { DesignDocument, DesignNode } from '../../model'
+import { figmaType } from './node-type'
 
 export type PluginNodeChange =
-  | { type: 'CREATE' | 'DELETE'; id: string }
+  | { type: 'CREATE'; id: string }
+  | { type: 'DELETE'; id: string; nodeType: string }
   | { type: 'PROPERTY_CHANGE'; id: string; properties: string[] }
 export type PluginDocumentChanges = { documentChanges: PluginNodeChange[]; truncated?: true }
 
@@ -64,6 +66,7 @@ export function pluginDocumentChanges(previous: DesignDocument, next: DesignDocu
     if (!next.nodes[id]) deleted.push(id)
   }
   for (const id of subtreeRoots(created, next.nodes)) record({ type: 'CREATE', id })
-  for (const id of subtreeRoots(deleted, previous.nodes)) record({ type: 'DELETE', id })
+  for (const id of subtreeRoots(deleted, previous.nodes))
+    record({ type: 'DELETE', id, nodeType: figmaType(previous.nodes[id]) })
   return truncated ? { documentChanges, truncated: true } : { documentChanges }
 }
