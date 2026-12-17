@@ -5,7 +5,7 @@ import { interfacePreference, useInterfacePreferences } from '../interface-prefe
 import { figmaDevMode, useFigmaDevMode } from '../figma-dev-mode'
 import { modalKeyDown } from '../modal-keyboard'
 import { acceptedDeclaredPlugins, PLUGIN_HOST_EDITOR_TYPES, type DeclaredPlugin } from './catalog'
-import { PLUGIN_API_COVERAGE } from './rich-host/coverage'
+import { PLUGIN_API_COVERAGE, pluginApiNotes } from './rich-host/coverage'
 import { PluginApiError } from './rich-host/errors'
 import { pluginBundleFromZip } from './rich-host/load-zip'
 import type { PluginStorageRequest } from './rich-host/client-storage'
@@ -817,10 +817,14 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             <summary>{text.coverageSummary(counts.supported, counts.partial, counts.unsupported)}</summary>
             <div className="dialog-details-body">
               <p>{text.intro}</p>
-              <div style={{ maxHeight: 180, overflow: 'auto' }}>
-                <table>
+              <div className="plugin-coverage-scroll">
+                <table className="plugin-coverage-table">
                   <tbody>
-                    {PLUGIN_API_COVERAGE.map(entry => <tr key={entry.api}><td><code>{entry.api}</code></td><td>{text.coverageStatus[entry.status]}</td><td>{entry.notes}</td></tr>)}
+                    {PLUGIN_API_COVERAGE.map(entry => <tr key={entry.api}>
+                      <td className="plugin-coverage-api"><code>{entry.api}</code></td>
+                      <td className="plugin-coverage-status">{text.coverageStatus[entry.status]}</td>
+                      <td className="plugin-coverage-notes">{pluginApiNotes(entry, locale)}</td>
+                    </tr>)}
                   </tbody>
                 </table>
               </div>
