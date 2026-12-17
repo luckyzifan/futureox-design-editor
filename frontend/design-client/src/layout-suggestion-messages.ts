@@ -20,11 +20,11 @@ const errors: Readonly<Record<string, string>> = Object.freeze({
   'Unknown or unavailable layout suggestion': '布局建议未知或不可用',
   'Unknown layout suggestion': '布局建议未知或不可用',
 })
-/** Exact known errors only. Keep unknown diagnostics and the original Error prefix verbatim. */
+/** Exact known errors only. Localized errors drop the diagnostic Error prefix; keep unknown diagnostics and English text verbatim. */
 export function layoutSuggestionError(raw: string, locale: InterfaceLocale): string {
   if (locale === 'en') return raw
   const prefix = raw.startsWith('Error: ') ? 'Error: ' : '', message = prefix ? raw.slice(prefix.length) : raw
-  return Object.prototype.hasOwnProperty.call(errors, message) ? prefix + errors[message] : raw
+  return Object.prototype.hasOwnProperty.call(errors, message) ? errors[message] : raw
 }
 /** Never infer display meaning from raw strings: they may contain author names. */
 export function layoutSuggestionText(meta: LayoutSuggestionText | undefined, raw: string, locale: InterfaceLocale): string {

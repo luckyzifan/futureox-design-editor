@@ -181,7 +181,7 @@ export function wrapPluginUiDocument(html) {
   return `<!doctype html><html><head>${csp}</head><body>${html}</body></html>`
 }
 
-export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPath, send, network = createPluginUiNetwork }) {
+export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPath, send, network = createPluginUiNetwork, platform = process.platform }) {
   let child = null
   let pluginSession = null
   let listening = false
@@ -291,6 +291,10 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
         show: visible !== false,
         title: typeof title === 'string' ? title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80) || 'Plugin' : 'Plugin',
         autoHideMenuBar: true,
+        // #3986: Plugin UI is app-owned content; avoid stacking a system native
+        // titlebar and OS window buttons on Linux, matching the other app-owned
+        // frameless windows (prototype preview and Linux file dialog).
+        ...(platform === 'linux' ? { frame: false } : {}),
         backgroundColor: '#ffffff',
         webPreferences: {
           sandbox: true,
@@ -305,6 +309,7 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
           session: pluginSession,
         },
       })
+      if (platform === 'linux') opened.setMenuBarVisibility?.(false)
       child = opened
       activeUrl = url
       scopes.set(opened, scope)

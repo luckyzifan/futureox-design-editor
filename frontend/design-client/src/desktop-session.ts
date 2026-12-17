@@ -1954,11 +1954,9 @@ export class DesktopSession {
     const previousVersion = this.editor.state.version, previousSession = this.editor.sessionGeneration
     const previousGeneration = this.generation
     this.suppressObservation = true
-    const restoreSketchTab = !!this.bridge.workspace && interfacePreference.getSnapshot().uiMode === 'sketch'
+    const restoreWorkspaceTab = !!this.bridge.workspace
     try {
-      if (!documentStage(DocumentStage.adoption, () => restoreSketchTab
-        ? this.editor.load(document, preserveView, true, restoreHistory)
-        : this.editor.load(document, preserveView, false, restoreHistory))) return false
+      if (!documentStage(DocumentStage.adoption, () => this.editor.load(document, preserveView, restoreWorkspaceTab, restoreHistory))) return false
     } finally { this.suppressObservation = false }
     if (!preserveView && this.editor.preservedViewSession !== this.editor.sessionGeneration) {
       this.editor.requestInitialFit?.()

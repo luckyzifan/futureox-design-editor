@@ -71,10 +71,14 @@ function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
       const value = run?.textCase ?? style?.textCase
       return value === 'upper' ? 'UPPER' : value === 'lower' ? 'LOWER' : value === 'title' ? 'TITLE' : 'ORIGINAL'
     },
-    lineHeight: (run?: TextRun) =>
-      run?.lineHeight === undefined && style?.lineHeightAuto
-        ? { unit: 'AUTO' }
-        : { unit: 'PERCENT', value: Math.round((run?.lineHeight ?? style?.lineHeight ?? 1.35) * 1000) / 10 },
+    lineHeight: (run?: TextRun) => {
+      if (run?.lineHeight !== undefined)
+        return { unit: 'PERCENT', value: Math.round(run.lineHeight * 1000) / 10 }
+      if (style?.lineHeightAuto) return { unit: 'AUTO' }
+      if (style?.lineHeightPixels !== undefined)
+        return { unit: 'PIXELS', value: Math.round(style.lineHeightPixels * 1000) / 1000 }
+      return { unit: 'PERCENT', value: Math.round((style?.lineHeight ?? 1.35) * 1000) / 10 }
+    },
     letterSpacing: (run?: TextRun) => ({
       unit: 'PIXELS',
       value: run?.letterSpacing ?? style?.letterSpacing ?? 0,

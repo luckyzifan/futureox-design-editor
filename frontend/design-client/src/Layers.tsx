@@ -104,6 +104,21 @@ export type LayerDisclosures = {
   session: number
   document: string
   byLayout: Record<UiMode, ReadonlyMap<string, boolean>>
+  /** Per-document disclosure maps so workspace tab switches restore the expanded tree (#3969). */
+  documents?: Map<string, Record<UiMode, ReadonlyMap<string, boolean>>>
+}
+type DisclosureState = { session: number; document: string; byLayout: LayerDisclosures['byLayout'] }
+function emptyDisclosures(): LayerDisclosures['byLayout'] {
+  return { figma: new Map<string, boolean>(), sketch: new Map<string, boolean>() }
+}
+function pruneDisclosures(doc: DesignDocument, byLayout: LayerDisclosures['byLayout']): LayerDisclosures['byLayout'] {
+  const prune = (layout: ReadonlyMap<string, boolean>) => {
+    const next = new Map<string, boolean>()
+    for (const [id, expanded] of layout) if (doc.nodes[id]) next.set(id, expanded)
+    return next.size === layout.size ? layout : next
+  }
+  const figma = prune(byLayout.figma), sketch = prune(byLayout.sketch)
+  return figma === byLayout.figma && sketch === byLayout.sketch ? byLayout : { figma, sketch }
 }
 
 export type SketchLayerFilter = 'frame' | 'text' | 'shape' | 'image' | 'group' | 'symbol' | 'prototyping' | 'exportable'
@@ -261,13 +276,29 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     setLocalTab(next)
     return true
   }
-  const readDisclosure = () => {
+  const readDisclosure = (restoreDocument = true): DisclosureState => {
     const saved = rememberDisclosures?.current
-    return saved && saved.document === s.doc.id && saved.session === renderSession
-      ? saved.byLayout : { figma: new Map<string, boolean>(), sketch: new Map<string, boolean>() }
+    let byLayout: LayerDisclosures['byLayout'] | undefined
+    if (saved && saved.document === s.doc.id && saved.session === renderSession) byLayout = saved.byLayout
+    else if (restoreDocument && saved?.document !== s.doc.id) byLayout = saved?.documents?.get(s.doc.id)
+    return {
+      session: renderSession,
+      document: s.doc.id,
+      byLayout: byLayout ? pruneDisclosures(s.doc, byLayout) : emptyDisclosures(),
+    }
   }
-  const [disclosure, setDisclosure] = useState<LayerDisclosures['byLayout']>(readDisclosure),
-    [search, setSearch] = useState(''),
+  const [disclosureState, setDisclosureState] = useState<DisclosureState>(() => readDisclosure())
+  const disclosure = disclosureState.byLayout
+  const updateDisclosure = (update: (old: LayerDisclosures['byLayout']) => LayerDisclosures['byLayout']) => {
+    setDisclosureState(current => {
+      const owner = current.document === s.doc.id && current.session === renderSession
+        ? current
+        : readDisclosure(current.document !== s.doc.id)
+      const next = update(owner.byLayout)
+      return next === owner.byLayout ? owner : { ...owner, byLayout: next }
+    })
+  }
+  const [search, setSearch] = useState(''),
     [typeFilters, setTypeFilters] = useState<ReadonlySet<SketchLayerFilter>>(() => new Set()),
     [scroll, setScroll] = useState(0),
     [height, setHeight] = useState(500)
@@ -284,7 +315,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const maskCrops = useMemo(() => uiMode === 'figma' ? maskCropBySibling(s.doc) : undefined, [uiMode, s.doc])
   const setLayerExpanded = (id: string, expanded: boolean, includeDescendants = false) => {
     const ids = includeDescendants ? visibleLayerBranch(s.doc, id) : [id]
-    setDisclosure(old => {
+    updateDisclosure(old => {
       const overrides = new Map(old[uiMode])
       for (const target of ids) overrides.set(target, expanded)
       return { ...old, [uiMode]: overrides }
@@ -633,10 +664,21 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     setSearch(''); setTypeFilters(new Set()); setScroll(0)
     if (list.current) list.current.scrollTop = 0
   }, [editor, renderSession, s.doc.id, s.page])
-  useEffect(() => { setDisclosure(readDisclosure()) }, [editor, renderSession, s.doc.id])
   useEffect(() => {
-    if (rememberDisclosures) rememberDisclosures.current = { session: renderSession, document: s.doc.id, byLayout: disclosure }
-  }, [rememberDisclosures, disclosure, renderSession, s.doc.id])
+    setDisclosureState(current => current.document === s.doc.id && current.session === renderSession
+      ? current : readDisclosure(current.document !== s.doc.id))
+  }, [editor, renderSession, s.doc.id])
+  useEffect(() => {
+    if (!rememberDisclosures) return
+    if (disclosureState.document !== s.doc.id || disclosureState.session !== renderSession) return
+    const saved = rememberDisclosures.current
+    const documents = new Map(saved?.documents ?? [])
+    if (saved && !saved.documents) documents.set(saved.document, saved.byLayout)
+    documents.delete(s.doc.id)
+    documents.set(s.doc.id, disclosure)
+    while (documents.size > 16) documents.delete(documents.keys().next().value!)
+    rememberDisclosures.current = { session: renderSession, document: s.doc.id, byLayout: disclosure, documents }
+  }, [rememberDisclosures, disclosureState, disclosure, renderSession, s.doc.id])
   useEffect(() => {
     const previous = findDocument.current
     findDocument.current = { editor, session: renderSession, id: s.doc.id, uiMode }
@@ -702,7 +744,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     const parents = editor.parentMap(s.doc), ancestors = new Set<string>()
     for (const selected of s.selection)
       for (let id = parents.get(selected); id && s.doc.nodes[id]; id = parents.get(id)) ancestors.add(id)
-    setDisclosure(old => {
+    updateDisclosure(old => {
       if ([...ancestors].every(id => old[uiMode].get(id) === true)) return old
       const next = new Map(old[uiMode])
       for (const id of ancestors) next.set(id, true)
@@ -1119,7 +1161,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   function collapseAllLayers() {
     const next = new Map<string, boolean>()
     for (const id of s.doc.pages.find(page => page.id === s.page)?.children || []) next.set(id, false)
-    setDisclosure(old => ({ ...old, [uiMode]: next }))
+    updateDisclosure(old => ({ ...old, [uiMode]: next }))
   }
   const collapseLayers = useRef(collapseAllLayers)
   collapseLayers.current = collapseAllLayers

@@ -33,6 +33,15 @@
 .plugin-panel table { width: 100%; border-collapse: collapse; font-size: 11px; }
 .plugin-panel th, .plugin-panel td { border-top: 1px solid var(--workspace-border); padding: 5px 6px; text-align: left; vertical-align: top; }
 .plugin-panel code { font-size: 11px; }
+/* #3983/#3982: coverage rows wrap complete notes and keep the localized
+   status on one line without a horizontal scrollbar. */
+.plugin-panel .plugin-coverage-scroll { max-height: 180px; overflow-y: auto; overflow-x: hidden; }
+.plugin-panel .plugin-coverage-table { width: 100%; table-layout: fixed; }
+.plugin-panel .plugin-coverage-table td { box-sizing: border-box; min-width: 0; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
+.plugin-panel .plugin-coverage-table .plugin-coverage-api { width: 34%; }
+.plugin-panel .plugin-coverage-table .plugin-coverage-api code { overflow-wrap: anywhere; word-break: break-word; }
+.plugin-panel .plugin-coverage-table .plugin-coverage-status { width: 84px; white-space: nowrap; overflow-wrap: normal; word-break: normal; }
+.plugin-panel .plugin-coverage-table .plugin-coverage-notes { width: auto; white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
 .plugin-empty-state { display: grid; gap: 8px; }
 .plugin-empty-state p { margin: 0; }
 .plugin-empty-actions, .widget-catalog-empty { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

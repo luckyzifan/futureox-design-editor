@@ -56,6 +56,11 @@
   top: 12px;
   left: 12px;
   width: min(var(--import-notice-width), calc(100% - 24px));
+  max-width: calc(100% - 24px);
+  max-height: calc(100% - 24px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   padding: 10px 12px;
   border: 1px solid var(--workspace-border);
   border-radius: 8px;
@@ -64,10 +69,12 @@
   color: var(--workspace-text);
   font-size: 11px;
 }
-.import-notice-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.import-notice-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; }
 .import-notice-summary button { padding: 2px 6px; font-size: 16px; }
-.import-notice summary { margin-top: 4px; color: var(--workspace-muted); cursor: pointer; }
-.import-notice ul { margin: 10px 0 0; padding-left: 16px; max-height: 240px; overflow: auto; line-height: 1.65; }
+.import-notice summary { margin-top: 4px; color: var(--workspace-muted); cursor: pointer; flex: none; }
+.import-notice details { min-height: 0; }
+.import-notice details[open] { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; }
+.import-notice ul { flex: 0 1 auto; min-height: 0; margin: 10px 0 0; padding-left: 16px; max-height: 240px; overflow: auto; line-height: 1.65; }
 .import-notice li + li { margin-top: 6px; }
 .document-transition {
   position: fixed;
@@ -216,6 +223,16 @@
 }
 * {
   box-sizing: border-box;
+}
+/* The shell owns all app scrolling, including the custom canvas scrollbars.
+   Clip document-level overflow so a portaled menu or overlay can never add a
+   second horizontal window scrollbar (#3949). */
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
 }
 body {
   margin: 0;
@@ -3001,6 +3018,32 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .variable-picker [role="option"] { justify-content: flex-start; text-align: left; }
 .variable-picker [role="option"][data-active="true"] { outline: 2px solid var(--workspace-accent, #4597f7); }
 .layer-variable-modes label { display: grid; gap: 2px; }
+.layer-variable-modes label > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.layer-variable-modes label > select { width: 100%; min-width: 0; max-width: 100%; }
+/* Page variable mode rows stack the collection name above a full-width select
+   so a long collection name cannot squeeze the mode value (#3972 #3976). */
+.page-variable-fields > .labeled-select,
+.page-variable-modes > .labeled-select {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  min-width: 0;
+  white-space: normal;
+}
+.page-variable-fields > .labeled-select > span,
+.page-variable-modes > .labeled-select > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.page-variable-fields > .labeled-select > select,
+.page-variable-modes > .labeled-select > select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  justify-self: stretch;
+}
 .geometry-position { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .geometry-rotation { grid-template-columns: minmax(0, 1fr) auto; }
 .geometry-primitive-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
@@ -5588,4 +5631,30 @@ html[data-reduced-motion="true"] :is(
   .editor-shell.app-shell[data-app-menu][data-ui-mode="sketch"] .editor-header .sketch-window-zoom .view-menu-body {
     top: calc(52px + var(--editor-app-menu-row));
   }
+}
+
+/* Interface scale (#3981): zoom the shell's chrome (menus, toolbars, side
+   panels and UI text) as one unit. The shell fills the viewport through its
+   zoomed coordinate space, while the canvas surface is inverse-zoomed so the
+   kernel viewport, camera zoom, document content, pointer coordinates and
+   custom canvas scrollbars keep their unscaled coordinate system. */
+:root[data-interface-scale] .app-shell.editor-shell {
+  zoom: var(--workspace-ui-scale, 1);
+  height: calc(100dvh / var(--workspace-ui-scale, 1));
+}
+:root[data-interface-scale] .app-shell.editor-shell .canvas-workspace > .canvas {
+  zoom: calc(1 / var(--workspace-ui-scale, 1));
+}
+/* Body-portaled menus/popovers sit outside the zoomed shell. Scale them around
+   their anchor (top-left) without changing their fixed left/top coordinates. */
+:root[data-interface-scale] body > :is(.canvas-context-menu, .tool-popover-content, .page-menu,
+  .gradient-stop-context-menu, .property-color-popover, .figma-font-popover,
+  .figma-shared-style-popover, .sketch-fade-popup, .multi-boolean-menu,
+  .local-window-popover, .app-select-menu) {
+  scale: var(--workspace-ui-scale, 1);
+  transform-origin: top left;
+}
+:root[data-interface-scale] .file-menu-layer > .file-menu {
+  scale: var(--workspace-ui-scale, 1);
+  transform-origin: top left;
 }

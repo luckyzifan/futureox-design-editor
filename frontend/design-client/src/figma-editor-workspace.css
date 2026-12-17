@@ -615,6 +615,37 @@
   opacity: 0;
   pointer-events: none;
 }
+/* Keep the import compatibility notice inside the canvas column and clear of
+   the bottom floating tool pill and narrow overlay inspector (#3978). */
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .import-notice {
+  max-height: calc(100% - 12px - max(68px, var(--floating-toolbar-status-clearance, 68px)));
+}
+@media (max-width: 900px) {
+  .editor-shell[data-ui-mode="figma"]:not([data-side-panels-docked]) .canvas-workspace > .import-notice {
+    max-width: calc(100% - 24px);
+  }
+  .editor-shell[data-ui-mode="figma"]:not([data-side-panels-docked]):not(.chrome-hide-inspector) .canvas-workspace > .import-notice {
+    width: min(var(--import-notice-width), calc(100% - var(--workspace-inspector-width, 241px) - 24px));
+    max-width: calc(100% - var(--workspace-inspector-width, 241px) - 24px);
+  }
+}
+/* EditorChrome writes the toolbar's left offset from measured visual pixels.
+   While the shell is zoomed, let the CSS track geometry center it instead of
+   scaling that pixel value a second time (#3981). */
+:root[data-interface-scale] .editor-shell[data-ui-mode="figma"] .canvas-workspace > .floating-toolbar.figma-workspace-tools {
+  left: 50% !important;
+}
+@media (max-width: 900px) {
+  :root[data-interface-scale] .editor-shell[data-ui-mode="figma"]:not(.chrome-hide-inspector) .canvas-workspace > .floating-toolbar.figma-workspace-tools {
+    left: calc((100% - var(--workspace-inspector-width)) / 2) !important;
+  }
+  :root[data-interface-scale] .editor-shell[data-ui-mode="figma"]:not(.chrome-hide-layers).chrome-hide-inspector .canvas-workspace > .floating-toolbar.figma-workspace-tools {
+    left: calc(var(--workspace-layers-width) + (100% - var(--workspace-layers-width)) / 2) !important;
+  }
+  :root[data-interface-scale] .editor-shell[data-ui-mode="figma"]:not(.chrome-hide-layers):not(.chrome-hide-inspector) .canvas-workspace > .floating-toolbar.figma-workspace-tools {
+    left: calc(var(--workspace-layers-width) + (100% - var(--workspace-layers-width) - var(--workspace-inspector-width)) / 2) !important;
+  }
+}
 .editor-shell[data-ui-mode="figma"] .figma-help-trigger {
   position: absolute;
   right: 12px;
