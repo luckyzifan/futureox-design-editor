@@ -1184,6 +1184,48 @@ fn backdrop_pan_retains_the_start_until_release_without_adding_a_cache_slot() {
 }
 
 #[test]
+fn required_regional_glass_extent_keeps_exact_tile_allocation() {
+    let mut engine = Engine::new();
+    engine
+        .load_document(
+            &json!({"schemaVersion": 5, "id": "d", "name": "Required glass",
+                "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["lens"]}],
+                "nodes": {"lens": {"id": "lens", "kind": "rectangle", "width": 1920, "height": 1080,
+                    "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 0.1}],
+                    "effects": [{"kind": "glass", "radius": 8, "color": "#000000", "glass": {
+                        "depth": 8, "refraction": 0.5, "dispersion": 0.3,
+                        "lightAngle": 45, "lightIntensity": 0.5}}]}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let options: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 1920, "height": 1080, "transparent": true,
+        "view": {"x": 0, "y": 0, "zoom": 1}, "rasterProfile": "analytic"
+    }))
+    .unwrap();
+    let viewport = Rect::new(0, 0, 1920, 256);
+    // The admitted dependency rectangle is larger than the four-surface ledger.
+    // The certified regional glass painter still allocates only the tile and its
+    // exact capture instead of rejecting the export before that proof runs.
+    let required = Rect::new(0, 0, 4096, 2048);
+    let result = engine.render_surfaces_planned(
+        &options,
+        false,
+        viewport,
+        ExportPadding::Required(required),
+        Budget::new(COMPOSITING_BYTES),
+        true,
+        None,
+        false,
+    );
+    assert!(result.is_ok(), "{:?}", result.err());
+    let ledger = engine.compositing_ledger();
+    assert_eq!(ledger.budget_rejections, 0, "{ledger:?}");
+    assert!(ledger.scene_peak_bytes <= COMPOSITING_BYTES);
+}
+
+#[test]
 fn deep_nested_regional_planner_matches_full_extent_pixels() {
     let depth = 40;
     let mut nodes = serde_json::Map::new();

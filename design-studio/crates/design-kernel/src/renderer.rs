@@ -6179,15 +6179,15 @@ impl Engine {
             && zoom_guard.is_none()
             && clipped_export_target.is_none()
             && pixels.saturating_mul(slot).saturating_mul(4) > COMPOSITING_BYTES as u64;
-        if oversized && required.is_some() {
-            return Err("Compositing memory budget exceeded".into());
-        }
         let regional_glass = oversized
             && !coverage_compatible
             && !synchronized
             && !self.display_degrade
             && doc.color_management.is_none()
             && regional_glass_page(doc, &page.children);
+        if oversized && required.is_some() && !regional_glass {
+            return Err("Compositing memory budget exceeded".into());
+        }
         if oversized && !regional_glass {
             used_halo = fitted_display_halo(viewport, used_halo);
             extent = viewport.expand(used_halo);

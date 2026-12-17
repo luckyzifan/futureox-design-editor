@@ -407,6 +407,129 @@ fn fill_less_glass_composite_is_deterministic_and_contained() {
     assert_eq!(isolated, bytes, "isolated glass export is deterministic");
 }
 
+/// #3676: a selected 1920×1080 Figma frame with pass-through blending and
+/// several glass backdrops must export at 1x instead of exhausting the fixed
+/// compositing padding while the tiled export splits toward 32×32.
+#[test]
+fn glass_effect_1920x1080_png_export_fits_compositing_budget() {
+    use futureox_design_kernel::export::{ExportBounds, RegionRequest};
+    let glass = json!({"kind": "glass", "radius": 64, "color": "#ffffff", "opacity": 0.2,
+        "amount": 10, "glass": {"depth": 8, "refraction": 0.5, "dispersion": 0.3,
+            "lightAngle": 45, "lightIntensity": 0.5}});
+    let card = |id: &str, x: i32, y: i32, width: i32, height: i32| {
+        json!({"id": id, "kind": "rectangle", "width": width, "height": height,
+            "transform": [1, 0, 0, 1, x, y], "radii": [32, 32, 32, 32],
+            "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 0.12}],
+            "effects": [glass.clone()]})
+    };
+    let doc = json!({
+        "schemaVersion": 25, "id": "glass-3676", "name": "Glass effect",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["frame"]}],
+        "nodes": {
+            "frame": {"id": "frame", "kind": "frame", "width": 1920, "height": 1080, "clip": true,
+                "blend": "pass-through", "fills": [{"kind": "solid", "color": "#151a24"}],
+                "children": ["bg", "blob1", "blob2", "card1", "card2", "card3"]},
+            "bg": {"id": "bg", "kind": "rectangle", "width": 1920, "height": 1080,
+                "fills": [{"kind": "linear", "color": "#000000", "angle": 35, "stops": [
+                    {"offset": 0, "color": "#241b4d"}, {"offset": 1, "color": "#0b6a7a"}]}]},
+            "blob1": {"id": "blob1", "kind": "ellipse", "width": 720, "height": 720,
+                "transform": [1, 0, 0, 1, 80, 120], "fills": [{"kind": "solid", "color": "#ff4d8d"}],
+                "effects": [{"kind": "blur", "radius": 140, "color": "#000000"}]},
+            "blob2": {"id": "blob2", "kind": "ellipse", "width": 720, "height": 720,
+                "transform": [1, 0, 0, 1, 1000, 480], "fills": [{"kind": "solid", "color": "#4d8dff"}],
+                "effects": [{"kind": "blur", "radius": 140, "color": "#000000"}]},
+            "card1": card("card1", 320, 220, 640, 400),
+            "card2": card("card2", 760, 420, 560, 360),
+            "card3": card("card3", 1140, 640, 420, 240)
+        },
+        // Retained FIG export preset fields disable the automatic Figma sampler
+        // exactly as they do for the reported selected-frame export.
+        "designSystem": {"sketchContainers": {"nodeMetadata": {
+            "frame": {"bindings": {"sketchExportFormatFields": "[]"}}
+        }}}
+    });
+    let options = |x: f64, y: f64, width: f64, height: f64| RegionRequest {
+        page_id: "p".into(),
+        bounds: ExportBounds { x, y, width, height },
+        scale: 1.,
+        node_ids: Some(vec!["frame".into()]),
+        raster_profile: None,
+        color_output: None,
+    };
+    let mut engine = Engine::new();
+    engine.load_document(&doc.to_string()).unwrap();
+    let png = engine.render_region_png(&options(0., 0., 1920., 1080.)).unwrap();
+    let ledger = engine.compositing_ledger();
+    assert_eq!(ledger.budget_rejections, 0, "{ledger:?}");
+    assert!(
+        ledger.scene_peak_bytes <= futureox_design_kernel::memory::COMPOSITING_BYTES,
+        "peak {}",
+        ledger.scene_peak_bytes
+    );
+    let full = image::load_from_memory(&png).unwrap().into_rgba8();
+    assert_eq!(full.dimensions(), (1920, 1080));
+
+    let crop = engine.render_region_png(&options(320., 220., 640., 400.)).unwrap();
+    let crop = image::load_from_memory(&crop).unwrap().into_rgba8();
+    assert_eq!(crop.dimensions(), (640, 400));
+    for y in 0..400 {
+        for x in 0..640 {
+            assert_eq!(
+                crop.get_pixel(x, y),
+                full.get_pixel(x + 320, y + 220),
+                "crop ({x}, {y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn glass_effect_figma_auto_png_export_fits_compositing_budget() {
+    use futureox_design_kernel::export::{ExportBounds, RegionRequest};
+    let doc = json!({
+        "schemaVersion": 25, "id": "glass-figma-auto", "name": "Glass auto",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["frame"]}],
+        "nodes": {
+            "frame": {"id": "frame", "kind": "frame", "width": 640, "height": 360, "clip": true,
+                "blend": "pass-through", "fills": [{"kind": "solid", "color": "#151a24"}],
+                "children": ["bg", "blob", "card"]},
+            "bg": {"id": "bg", "kind": "rectangle", "width": 640, "height": 360,
+                "fills": [{"kind": "linear", "color": "#000000", "angle": 35, "stops": [
+                    {"offset": 0, "color": "#241b4d"}, {"offset": 1, "color": "#0b6a7a"}]}]},
+            "blob": {"id": "blob", "kind": "ellipse", "width": 300, "height": 300,
+                "transform": [1, 0, 0, 1, 40, 30], "fills": [{"kind": "solid", "color": "#ff4d8d"}],
+                "effects": [{"kind": "blur", "radius": 60, "color": "#000000"}]},
+            "card": {"id": "card", "kind": "rectangle", "width": 240, "height": 140,
+                "transform": [1, 0, 0, 1, 190, 110], "radii": [24, 24, 24, 24],
+                "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 0.12}],
+                "effects": [{"kind": "glass", "radius": 32, "color": "#ffffff", "opacity": 0.2,
+                    "amount": 10, "glass": {"depth": 8, "refraction": 0.5, "dispersion": 0.3,
+                        "lightAngle": 45, "lightIntensity": 0.5}}]}
+        },
+        "designSystem": {"sketchContainers": {"figDocument": {"source": "figma"}}}
+    });
+    let mut engine = Engine::new();
+    engine.load_document(&doc.to_string()).unwrap();
+    let request = RegionRequest {
+        page_id: "p".into(),
+        bounds: ExportBounds { x: 0., y: 0., width: 640., height: 360. },
+        scale: 1.,
+        node_ids: Some(vec!["frame".into()]),
+        raster_profile: None,
+        color_output: None,
+    };
+    let png = engine.render_region_png(&request).unwrap();
+    let image = image::load_from_memory(&png).unwrap().into_rgba8();
+    assert_eq!(image.dimensions(), (640, 360));
+    let ledger = engine.compositing_ledger();
+    assert_eq!(ledger.budget_rejections, 0, "{ledger:?}");
+    assert!(
+        ledger.scene_peak_bytes <= futureox_design_kernel::memory::COMPOSITING_BYTES,
+        "peak {}",
+        ledger.scene_peak_bytes
+    );
+}
+
 #[test]
 fn sketch_glass_tone_matches_native_flat_srgb_samples() {
     let mut doc = glass_2676_document();
