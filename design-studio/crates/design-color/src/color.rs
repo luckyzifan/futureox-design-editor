@@ -498,7 +498,11 @@ impl FromWorkingTransform {
                 c * self.settings.reference_white_nits / self.settings.peak_luminance_nits
             });
             let y = mul(REC2020, v)[1].max(0.);
-            let gain = if y > 0. { y.powf(1. / self.hlg_gamma - 1.) } else { 0. };
+            let gain = if y > 0. {
+                y.powf(1. / self.hlg_gamma - 1.)
+            } else {
+                0.
+            };
             v = v.map(|c| c * gain);
         }
         v.map(|c| encode(c, space))

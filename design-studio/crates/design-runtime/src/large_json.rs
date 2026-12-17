@@ -88,21 +88,43 @@ impl FragmentKeyBudget {
 }
 
 struct ObjectFrame {
-    depth: usize, owner: Option<usize>, label: String, start: u64,
-    member_start: Option<u64>, ordinal: usize, entry: Option<Entry>, select: bool,
+    depth: usize,
+    owner: Option<usize>,
+    label: String,
+    start: u64,
+    member_start: Option<u64>,
+    ordinal: usize,
+    entry: Option<Entry>,
+    select: bool,
     /// Whether this object's keys must be decoded in full. Constant for the
     /// lifetime of the frame, so it is derived once instead of per field.
     keep_keys: bool,
-    common_keys: u64, keys: HashSet<[u8; 32]>, fragment_keys: BTreeSet<Box<str>>,
-    fragment_key_bytes: usize, field_bytes: usize, first: bool,
+    common_keys: u64,
+    keys: HashSet<[u8; 32]>,
+    fragment_keys: BTreeSet<Box<str>>,
+    fragment_key_bytes: usize,
+    field_bytes: usize,
+    first: bool,
 }
 struct ValueFrame {
-    depth: usize, parent: Option<usize>, select: bool, label: String,
-    array_children: bool, member_start: Option<u64>,
+    depth: usize,
+    parent: Option<usize>,
+    select: bool,
+    label: String,
+    array_children: bool,
+    member_start: Option<u64>,
 }
-struct ArrayFrame { depth: usize, parent: Option<usize>, select: bool, count: u64 }
+struct ArrayFrame {
+    depth: usize,
+    parent: Option<usize>,
+    select: bool,
+    count: u64,
+}
 enum ScanWork {
-    Value(ValueFrame), Object(ObjectFrame), Field(ObjectFrame, Field), Array(ArrayFrame),
+    Value(ValueFrame),
+    Object(ObjectFrame),
+    Field(ObjectFrame, Field),
+    Array(ArrayFrame),
 }
 
 struct Scanner<R, F> {
@@ -113,7 +135,7 @@ struct Scanner<R, F> {
     entries: usize,
     fragment_keys: Option<FragmentKeyBudget>,
     compact_keys: bool,
-    short_names: HashMap<String,u8>,
+    short_names: HashMap<String, u8>,
 }
 impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
     fn peek(&mut self) -> io::Result<Option<u8>> {
@@ -253,7 +275,8 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
                 if out.len() + character.len_utf8() > max {
                     return Err(invalid("JSON indexed string/key limit exceeded"));
                 }
-                out.try_reserve(character.len_utf8()).map_err(io::Error::other)?;
+                out.try_reserve(character.len_utf8())
+                    .map_err(io::Error::other)?;
                 out.push(character);
             }
         }
@@ -297,21 +320,27 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
     /// Opaque nested objects have no field table. Keep only keys that can
     /// introduce indexed descendants, while still validating every source byte.
     /// Escapes, UTF-8 and buffer boundaries retain the original string parser.
-    fn object_key(&mut self,keep:bool,max:usize)->io::Result<String>{
-        if self.compact_keys&&!keep {
-            let bytes=self.input.fill_buf()?;
-            if bytes.first()==Some(&b'"') {
-                let tail=&bytes[1..];
+    fn object_key(&mut self, keep: bool, max: usize) -> io::Result<String> {
+        if self.compact_keys && !keep {
+            let bytes = self.input.fill_buf()?;
+            if bytes.first() == Some(&b'"') {
+                let tail = &bytes[1..];
                 let end = futureox_design_native_accel::json_plain_ascii_prefix(tail);
                 if end < tail.len() {
-                    if tail[end]==b'"' {
-                        let key=match &tail[..end] {b"layers"=>"layers",b"nodes"=>"nodes",_=>""};
-                        let key=key.to_owned();self.advance(end+2)?;return Ok(key)
+                    if tail[end] == b'"' {
+                        let key = match &tail[..end] {
+                            b"layers" => "layers",
+                            b"nodes" => "nodes",
+                            _ => "",
+                        };
+                        let key = key.to_owned();
+                        self.advance(end + 2)?;
+                        return Ok(key);
                     }
                 }
             }
         }
-        self.string(true,max).map(|key|key.unwrap())
+        self.string(true, max).map(|key| key.unwrap())
     }
     fn finish_field(&mut self, object: &mut ObjectFrame, mut field: Field, text: Option<String>) {
         if let Some(item) = &mut object.entry {
@@ -325,9 +354,12 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
             }
             // This is a metadata cache window, not a source-content quota.
             // Cold fields remain in their original source byte ranges.
-            if item.fields.len() < 4096 && object.field_bytes.saturating_add(96 + field.key.len()) <= 512 * 1024 {
+            if item.fields.len() < 4096
+                && object.field_bytes.saturating_add(96 + field.key.len()) <= 512 * 1024
+            {
                 object.field_bytes += 96 + field.key.len();
-                field.member.end = self.at; field.value.end = self.at;
+                field.member.end = self.at;
+                field.value.end = self.at;
                 item.fields.push(field);
             }
         } else if self.fragment_keys.is_some() {
@@ -341,29 +373,63 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
             budget.release(object.fragment_key_bytes, object.fragment_keys.len())?;
         }
         if let Some(mut item) = object.entry {
-            item.span = Span { start: object.start, end: self.at };
-            item.member = Span { start: object.member_start.unwrap_or(object.start), end: self.at };
+            item.span = Span {
+                start: object.start,
+                end: self.at,
+            };
+            item.member = Span {
+                start: object.member_start.unwrap_or(object.start),
+                end: self.at,
+            };
             (self.sink)(object.ordinal, item)?;
         }
         Ok(())
     }
     fn scalar(&mut self, token: Option<u8>) -> io::Result<()> {
         match token {
-            Some(b'"') => { self.string(false, 0)?; }
-            Some(b't') => { for b in b"true" { self.expect(*b)?; } }
-            Some(b'f') => { for b in b"false" { self.expect(*b)?; } }
-            Some(b'n') => { for b in b"null" { self.expect(*b)?; } }
+            Some(b'"') => {
+                self.string(false, 0)?;
+            }
+            Some(b't') => {
+                for b in b"true" {
+                    self.expect(*b)?;
+                }
+            }
+            Some(b'f') => {
+                for b in b"false" {
+                    self.expect(*b)?;
+                }
+            }
+            Some(b'n') => {
+                for b in b"null" {
+                    self.expect(*b)?;
+                }
+            }
             Some(b'-' | b'0'..=b'9') => self.number()?,
             _ => return Err(invalid("Invalid JSON value")),
         }
         Ok(())
     }
-    fn value(&mut self, depth: usize, parent: Option<usize>, select: bool, label: &str,
-        array_children: bool, member_start: Option<u64>) -> io::Result<Span> {
+    fn value(
+        &mut self,
+        depth: usize,
+        parent: Option<usize>,
+        select: bool,
+        label: &str,
+        array_children: bool,
+        member_start: Option<u64>,
+    ) -> io::Result<Span> {
         self.whitespace()?;
         let start = self.at;
         let string_limit = usize::try_from(self.limit).unwrap_or(usize::MAX);
-        let mut work = vec![ScanWork::Value(ValueFrame { depth, parent, select, label: label.into(), array_children, member_start })];
+        let mut work = vec![ScanWork::Value(ValueFrame {
+            depth,
+            parent,
+            select,
+            label: label.into(),
+            array_children,
+            member_start,
+        })];
         // Explicit heap frames make source nesting independent of the native
         // thread stack. No document-size/depth/count quota is used here.
         while let Some(task) = work.pop() {
@@ -377,97 +443,209 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
                             self.byte()?;
                             let ordinal = self.entries;
                             let entry = if value.select {
-                                self.entries = self.entries.checked_add(1).ok_or_else(|| invalid("JSON index address overflow"))?;
+                                self.entries = self
+                                    .entries
+                                    .checked_add(1)
+                                    .ok_or_else(|| invalid("JSON index address overflow"))?;
                                 self.fragment_keys.is_none().then(|| Entry {
-                                    member: Span::default(), id: format!("json:{start}"), name: value.label.clone(), kind: "object".into(),
-                                    parent: value.parent, depth: value.depth, span: Span::default(), fields: Vec::new(),
+                                    member: Span::default(),
+                                    id: format!("json:{start}"),
+                                    name: value.label.clone(),
+                                    kind: "object".into(),
+                                    parent: value.parent,
+                                    depth: value.depth,
+                                    span: Span::default(),
+                                    fields: Vec::new(),
                                 })
-                            } else { None };
-                            let keep_keys = entry.is_some()||self.fragment_keys.is_some()||value.depth==0||value.label=="nodes";
-                            work.push(ScanWork::Object(ObjectFrame { depth: value.depth,
-                                owner: if value.select { Some(ordinal) } else { value.parent },
-                                label: value.label, start, member_start: value.member_start, ordinal, entry, select: value.select,
+                            } else {
+                                None
+                            };
+                            let keep_keys = entry.is_some()
+                                || self.fragment_keys.is_some()
+                                || value.depth == 0
+                                || value.label == "nodes";
+                            work.push(ScanWork::Object(ObjectFrame {
+                                depth: value.depth,
+                                owner: if value.select {
+                                    Some(ordinal)
+                                } else {
+                                    value.parent
+                                },
+                                label: value.label,
+                                start,
+                                member_start: value.member_start,
+                                ordinal,
+                                entry,
+                                select: value.select,
                                 keep_keys,
-                                common_keys:0, keys: HashSet::new(), fragment_keys: BTreeSet::new(), fragment_key_bytes: 0, field_bytes: 0, first: true }));
+                                common_keys: 0,
+                                keys: HashSet::new(),
+                                fragment_keys: BTreeSet::new(),
+                                fragment_key_bytes: 0,
+                                field_bytes: 0,
+                                first: true,
+                            }));
                         }
                         Some(b'[') => {
                             self.byte()?;
-                            work.push(ScanWork::Array(ArrayFrame { depth: value.depth, parent: value.parent, select: value.array_children, count: 0 }));
+                            work.push(ScanWork::Array(ArrayFrame {
+                                depth: value.depth,
+                                parent: value.parent,
+                                select: value.array_children,
+                                count: 0,
+                            }));
                         }
                         scalar => self.scalar(scalar)?,
                     }
                 }
-                ScanWork::Array(mut array) => {
-                    loop {
-                        self.whitespace()?;
-                        if self.peek()? == Some(b']') { self.byte()?; break; }
-                        if array.count > 0 { self.expect(b',')?; self.whitespace()?; }
-                        let token = self.peek()?;
-                        if !matches!(token, Some(b'{' | b'[')) {
-                            array.count = array.count.checked_add(1).ok_or_else(|| invalid("JSON array address overflow"))?;
-                            self.scalar(token)?;
-                            continue;
-                        }
-                        let value = ValueFrame { depth: array.depth.checked_add(1).ok_or_else(|| invalid("JSON depth address overflow"))?,
-                            parent: array.parent, select: array.select, label: if array.select||!self.compact_keys {array.count.to_string()}else{String::new()}, array_children: false, member_start: None };
-                        array.count = array.count.checked_add(1).ok_or_else(|| invalid("JSON array address overflow"))?;
-                        work.push(ScanWork::Array(array)); work.push(ScanWork::Value(value));
+                ScanWork::Array(mut array) => loop {
+                    self.whitespace()?;
+                    if self.peek()? == Some(b']') {
+                        self.byte()?;
                         break;
                     }
-                }
+                    if array.count > 0 {
+                        self.expect(b',')?;
+                        self.whitespace()?;
+                    }
+                    let token = self.peek()?;
+                    if !matches!(token, Some(b'{' | b'[')) {
+                        array.count = array
+                            .count
+                            .checked_add(1)
+                            .ok_or_else(|| invalid("JSON array address overflow"))?;
+                        self.scalar(token)?;
+                        continue;
+                    }
+                    let value = ValueFrame {
+                        depth: array
+                            .depth
+                            .checked_add(1)
+                            .ok_or_else(|| invalid("JSON depth address overflow"))?,
+                        parent: array.parent,
+                        select: array.select,
+                        label: if array.select || !self.compact_keys {
+                            array.count.to_string()
+                        } else {
+                            String::new()
+                        },
+                        array_children: false,
+                        member_start: None,
+                    };
+                    array.count = array
+                        .count
+                        .checked_add(1)
+                        .ok_or_else(|| invalid("JSON array address overflow"))?;
+                    work.push(ScanWork::Array(array));
+                    work.push(ScanWork::Value(value));
+                    break;
+                },
                 ScanWork::Object(mut object) => {
                     loop {
                         self.whitespace()?;
-                        if self.peek()? == Some(b'}') { self.close_object(object)?; break; }
-                        if !object.first { self.expect(b',')?; self.whitespace()?; }
+                        if self.peek()? == Some(b'}') {
+                            self.close_object(object)?;
+                            break;
+                        }
+                        if !object.first {
+                            self.expect(b',')?;
+                            self.whitespace()?;
+                        }
                         let field_start = self.at;
-                        let key = self.object_key(object.keep_keys,string_limit)?;
+                        let key = self.object_key(object.keep_keys, string_limit)?;
                         if let Some(budget) = &mut self.fragment_keys {
-                            if object.fragment_keys.contains(key.as_str()) { return Err(invalid("Duplicate JSON object key in edit fragment")); }
+                            if object.fragment_keys.contains(key.as_str()) {
+                                return Err(invalid("Duplicate JSON object key in edit fragment"));
+                            }
                             budget.retain(key.len())?;
-                            object.fragment_key_bytes = object.fragment_key_bytes.checked_add(key.len()).ok_or_else(|| invalid("JSON fragment key byte overflow"))?;
+                            object.fragment_key_bytes = object
+                                .fragment_key_bytes
+                                .checked_add(key.len())
+                                .ok_or_else(|| invalid("JSON fragment key byte overflow"))?;
                         }
                         if object.entry.is_some() {
                             // Slots never move or expire within this scan, including while
                             // a parent object is suspended. Other names retain the old guard.
-                            let slot=if let Some(slot)=self.short_names.get(&key) {Some(*slot)}
-                                else if self.short_names.len()<u64::BITS as usize && key.len()<=64 {
-                                    let slot=self.short_names.len() as u8;
-                                    self.short_names.try_reserve(1).map_err(io::Error::other)?;
-                                    self.short_names.insert(key.clone(),slot);Some(slot)
-                                } else {None};
-                            let duplicate=if let Some(slot)=slot {
-                                let bit=1u64<<slot;
-                                let present=object.common_keys&bit!=0;object.common_keys|=bit;present
+                            let slot = if let Some(slot) = self.short_names.get(&key) {
+                                Some(*slot)
+                            } else if self.short_names.len() < u64::BITS as usize && key.len() <= 64
+                            {
+                                let slot = self.short_names.len() as u8;
+                                self.short_names.try_reserve(1).map_err(io::Error::other)?;
+                                self.short_names.insert(key.clone(), slot);
+                                Some(slot)
                             } else {
-                                object.keys.try_reserve(1).map_err(io::Error::other)?;
-                                !object.keys.insert(futureox_design_native_accel::sha256_digest(key.as_bytes()))
+                                None
                             };
-                            if duplicate { return Err(invalid("Duplicate indexed JSON object key")); }
+                            let duplicate =
+                                if let Some(slot) = slot {
+                                    let bit = 1u64 << slot;
+                                    let present = object.common_keys & bit != 0;
+                                    object.common_keys |= bit;
+                                    present
+                                } else {
+                                    object.keys.try_reserve(1).map_err(io::Error::other)?;
+                                    !object.keys.insert(
+                                        futureox_design_native_accel::sha256_digest(key.as_bytes()),
+                                    )
+                                };
+                            if duplicate {
+                                return Err(invalid("Duplicate indexed JSON object key"));
+                            }
                         }
-                        self.whitespace()?; self.expect(b':')?; self.whitespace()?;
-                        let field = Field { key, member: Span { start: field_start, end: 0 }, value: Span { start: self.at, end: 0 } };
-                        let metadata = object.select && matches!(field.key.as_str(), "do_objectID" | "id" | "name" | "_class" | "kind");
+                        self.whitespace()?;
+                        self.expect(b':')?;
+                        self.whitespace()?;
+                        let field = Field {
+                            key,
+                            member: Span {
+                                start: field_start,
+                                end: 0,
+                            },
+                            value: Span {
+                                start: self.at,
+                                end: 0,
+                            },
+                        };
+                        let metadata = object.select
+                            && matches!(
+                                field.key.as_str(),
+                                "do_objectID" | "id" | "name" | "_class" | "kind"
+                            );
                         if metadata && self.peek()? == Some(b'"') {
                             let text = self.string(true, string_limit)?;
                             self.finish_field(&mut object, field, text);
                             continue;
-                        } else if !matches!(self.peek()?,Some(b'{'|b'[')) {
-                            let token=self.peek()?;
+                        } else if !matches!(self.peek()?, Some(b'{' | b'[')) {
+                            let token = self.peek()?;
                             self.scalar(token)?;
-                            self.finish_field(&mut object,field,None);
+                            self.finish_field(&mut object, field, None);
                             continue;
                         } else {
-                            let nested = (object.depth == 0 || object.label == "nodes") && self.peek()? == Some(b'{');
+                            let nested = (object.depth == 0 || object.label == "nodes")
+                                && self.peek()? == Some(b'{');
                             // Only a selected child keeps the key as its indexed
                             // name, and only a `nodes` child can select its own
                             // descendants. Every other nested value drops the key
                             // here instead of allocating a label it never reads.
-                            let label = if nested || field.key == "nodes" { field.key.clone() } else { String::new() };
-                            let value = ValueFrame { depth: object.depth.checked_add(1).ok_or_else(|| invalid("JSON depth address overflow"))?,
-                                parent: object.owner, select: nested, label,
-                                array_children: field.key == "layers" || object.depth == 0, member_start: Some(field_start) };
-                            work.push(ScanWork::Field(object, field)); work.push(ScanWork::Value(value));
+                            let label = if nested || field.key == "nodes" {
+                                field.key.clone()
+                            } else {
+                                String::new()
+                            };
+                            let value = ValueFrame {
+                                depth: object
+                                    .depth
+                                    .checked_add(1)
+                                    .ok_or_else(|| invalid("JSON depth address overflow"))?,
+                                parent: object.owner,
+                                select: nested,
+                                label,
+                                array_children: field.key == "layers" || object.depth == 0,
+                                member_start: Some(field_start),
+                            };
+                            work.push(ScanWork::Field(object, field));
+                            work.push(ScanWork::Value(value));
                             break;
                         }
                     }
@@ -478,9 +656,11 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
                 }
             }
         }
-        Ok(Span { start, end: self.at })
+        Ok(Span {
+            start,
+            end: self.at,
+        })
     }
-
 }
 
 #[derive(Debug)]
@@ -511,7 +691,8 @@ fn scan_at<R: Read, F: FnMut(usize, Entry) -> io::Result<()>>(
         sink,
         entries: 0,
         fragment_keys: None,
-        compact_keys:true,short_names:HashMap::new(),
+        compact_keys: true,
+        short_names: HashMap::new(),
     };
     scanner.value(depth, None, true, "JSON", true, None)?;
     scanner.whitespace()?;
@@ -540,7 +721,8 @@ pub fn validate_fragment(bytes: &[u8]) -> io::Result<()> {
         limit: MAX_FRAGMENT_BYTES,
         sink: |_, _| Ok(()),
         entries: 0,
-        compact_keys:false,short_names:HashMap::new(),
+        compact_keys: false,
+        short_names: HashMap::new(),
         fragment_keys: Some(FragmentKeyBudget {
             limit: bytes.len(),
             bytes: 0,
@@ -619,7 +801,9 @@ pub struct Addition {
     pub sha256: String,
 }
 impl Changes {
-    pub fn is_pristine(&self) -> bool { self.pieces.is_none() }
+    pub fn is_pristine(&self) -> bool {
+        self.pieces.is_none()
+    }
     fn pieces(&self, source_bytes: u64) -> Vec<Piece> {
         self.pieces.clone().unwrap_or_else(|| {
             vec![Piece {
@@ -637,29 +821,48 @@ impl Changes {
         let mut ends = Vec::with_capacity(old.len());
         let mut end = 0u64;
         for piece in &old {
-            end = end.checked_add(piece.length).ok_or_else(|| invalid("JSON piece overflow"))?;
+            end = end
+                .checked_add(piece.length)
+                .ok_or_else(|| invalid("JSON piece overflow"))?;
             ends.push(end);
         }
         let comma = Arc::new(",".to_owned());
         let mut output = Vec::new();
         for range in ranges {
             let Some(span) = range else {
-                output.push(Piece { start:0, length:1, added:Some(comma.clone()) });
+                output.push(Piece {
+                    start: 0,
+                    length: 1,
+                    added: Some(comma.clone()),
+                });
                 continue;
             };
-            if span.start > span.end || span.end > end { return Err(invalid("Invalid source composition span")); }
+            if span.start > span.end || span.end > end {
+                return Err(invalid("Invalid source composition span"));
+            }
             let mut at = span.start;
             let mut i = ends.partition_point(|v| *v <= at);
             while at < span.end {
                 let piece = &old[i];
                 let start = ends[i] - piece.length;
                 let length = span.end.min(ends[i]) - at;
-                if length != 0 { output.push(Piece { start:piece.start + (at-start), length, added:piece.added.clone() }); }
-                at += length; i += 1;
+                if length != 0 {
+                    output.push(Piece {
+                        start: piece.start + (at - start),
+                        length,
+                        added: piece.added.clone(),
+                    });
+                }
+                at += length;
+                i += 1;
             }
         }
-        let next = Self { pieces:Some(output) };
-        if next.output_bytes(source_bytes)? > MAX_SOURCE_OFFSET {return Err(invalid("JSON piece budget exceeded"));}
+        let next = Self {
+            pieces: Some(output),
+        };
+        if next.output_bytes(source_bytes)? > MAX_SOURCE_OFFSET {
+            return Err(invalid("JSON piece budget exceeded"));
+        }
         Ok(next)
     }
     pub fn retained_bytes(&self) -> usize {
@@ -904,12 +1107,25 @@ mod tests {
     const MAX_EXPANDED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
     use super::*;
     use std::io::Cursor;
-    fn indexed_with_keys(source:&[u8],compact_keys:bool,capacity:usize)->serde_json::Value {
-        let mut entries=std::collections::BTreeMap::new();
+    fn indexed_with_keys(source: &[u8], compact_keys: bool, capacity: usize) -> serde_json::Value {
+        let mut entries = std::collections::BTreeMap::new();
         {
-            let mut scanner=Scanner{input:BufReader::with_capacity(capacity,source),at:0,limit:MAX_EXPANDED_BYTES,
-                sink:|ordinal,entry|{entries.insert(ordinal,entry);Ok(())},entries:0,fragment_keys:None,compact_keys,short_names:HashMap::new()};
-            scanner.value(0,None,true,"JSON",true,None).unwrap();scanner.whitespace().unwrap();assert!(scanner.peek().unwrap().is_none());
+            let mut scanner = Scanner {
+                input: BufReader::with_capacity(capacity, source),
+                at: 0,
+                limit: MAX_EXPANDED_BYTES,
+                sink: |ordinal, entry| {
+                    entries.insert(ordinal, entry);
+                    Ok(())
+                },
+                entries: 0,
+                fragment_keys: None,
+                compact_keys,
+                short_names: HashMap::new(),
+            };
+            scanner.value(0, None, true, "JSON", true, None).unwrap();
+            scanner.whitespace().unwrap();
+            assert!(scanner.peek().unwrap().is_none());
         }
         serde_json::to_value(entries).unwrap()
     }
@@ -920,8 +1136,15 @@ mod tests {
         assert_eq!(indexed.entries.len(), 3);
         assert_eq!(indexed.entries[1].name, "A");
         assert_eq!(indexed.entries[2].name, "B");
-        let point = indexed.entries[1].fields.iter().find(|f| f.key == "points").unwrap();
-        assert_eq!(&source[point.value.start as usize..point.value.end as usize], b"[[1,2],[3,4]]");
+        let point = indexed.entries[1]
+            .fields
+            .iter()
+            .find(|f| f.key == "points")
+            .unwrap();
+        assert_eq!(
+            &source[point.value.start as usize..point.value.end as usize],
+            b"[[1,2],[3,4]]"
+        );
         for bad in [
             b"[1,2,]".as_slice(),
             b"[1,2",
@@ -939,22 +1162,48 @@ mod tests {
         assert!(validate_fragment(br#"{"a":[1,2],"a":3}"#).is_err());
     }
     #[test]
-    fn compact_opaque_keys_preserve_every_indexed_name_field_and_byte_range(){
+    fn compact_opaque_keys_preserve_every_indexed_name_field_and_byte_range() {
         let source=br#"{"layers":[{"id":"a","name":"a","style":{"ordinary":{"numbers":[0,1,2.25,-0.0],"no\u0064es":{"named":{"kind":"rect"},"other":{"style":{"layers":[{"id":"deep"}]}}}},"escaped\u006bey":{"layers":[{"name":"unicode-\u96ea"}]}},"points":[{"x":1,"y":2,"nested":{"nodes":{"unnamed":{"foo":true}}}},{"x":3,"y":4}]}]}"#;
-        let reference=indexed_with_keys(source,false,65536);
-        for capacity in [1,2,3,7,16,64,1024,65536] {assert_eq!(indexed_with_keys(source,true,capacity),reference,"buffer={capacity}");}
-        let names=reference.as_object().unwrap().values().filter_map(|v|v["name"].as_str()).collect::<Vec<_>>();
-        assert!(names.contains(&"named")&&names.contains(&"unnamed")&&names.contains(&"unicode-雪"));
+        let reference = indexed_with_keys(source, false, 65536);
+        for capacity in [1, 2, 3, 7, 16, 64, 1024, 65536] {
+            assert_eq!(
+                indexed_with_keys(source, true, capacity),
+                reference,
+                "buffer={capacity}"
+            );
+        }
+        let names = reference
+            .as_object()
+            .unwrap()
+            .values()
+            .filter_map(|v| v["name"].as_str())
+            .collect::<Vec<_>>();
+        assert!(
+            names.contains(&"named") && names.contains(&"unnamed") && names.contains(&"unicode-雪")
+        );
     }
     #[test]
     fn duplicate_index_keys_still_reject_after_short_name_slots_fill() {
-        let entries=(0..80).map(|i|format!(r#""field{i}":null"#)).collect::<Vec<_>>().join(",");
+        let entries = (0..80)
+            .map(|i| format!(r#""field{i}":null"#))
+            .collect::<Vec<_>>()
+            .join(",");
         for repeated in [r#""field0":1"#, r#""field79":2"#, r#""\u0066ield1":false"#] {
-            let source=format!("{{{entries},{repeated}}}");
-            assert!(index(source.as_bytes(),MAX_EXPANDED_BYTES).unwrap_err().to_string().contains("Duplicate"));
+            let source = format!("{{{entries},{repeated}}}");
+            assert!(
+                index(source.as_bytes(), MAX_EXPANDED_BYTES)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Duplicate")
+            );
         }
-        let nested=format!(r#"{{"id":"outer","layers":[{{{entries}}}],"\u0069d":"again"}}"#);
-        assert!(index(nested.as_bytes(),MAX_EXPANDED_BYTES).unwrap_err().to_string().contains("Duplicate"));
+        let nested = format!(r#"{{"id":"outer","layers":[{{{entries}}}],"\u0069d":"again"}}"#);
+        assert!(
+            index(nested.as_bytes(), MAX_EXPANDED_BYTES)
+                .unwrap_err()
+                .to_string()
+                .contains("Duplicate")
+        );
     }
     #[test]
     fn nested_subtree_index_keeps_source_context() {
@@ -1027,7 +1276,12 @@ mod tests {
         assert!(index(b"[0] ".as_slice(), 3).is_err());
         // A host policy above the former 4 GiB ceiling is accepted; actual
         // bytes remain bounded by the passed policy, not by a wasm allocation.
-        assert_eq!(index(b"null".as_slice(), 5 * 1024 * 1024 * 1024).unwrap().bytes, 4);
+        assert_eq!(
+            index(b"null".as_slice(), 5 * 1024 * 1024 * 1024)
+                .unwrap()
+                .bytes,
+            4
+        );
         assert!(index(b"null".as_slice(), MAX_SOURCE_OFFSET + 1).is_err());
         assert!(
             read_fragment(

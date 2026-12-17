@@ -68,10 +68,17 @@ pub fn workers() -> usize {
         // performance cores (`hw.perflevel0.physicalcpu` -> `hw.physicalcpu`), avoiding
         // E-core stragglers while unlocking 8-12 P-core desktops. Windows and Linux
         // scale up to 16 independent row workers.
-        #[cfg(all(not(target_arch = "wasm32"), any(target_os = "macos", target_os = "ios")))]
+        #[cfg(all(
+            not(target_arch = "wasm32"),
+            any(target_os = "macos", target_os = "ios")
+        ))]
         {
             futureox_design_native_accel::host_perf_core_count()
-                .or_else(|| std::thread::available_parallelism().ok().map(|count| count.get()))
+                .or_else(|| {
+                    std::thread::available_parallelism()
+                        .ok()
+                        .map(|count| count.get())
+                })
                 .unwrap_or(1)
                 .clamp(1, 12)
         }
@@ -230,7 +237,10 @@ mod tests {
         assert!(count >= 1);
         #[cfg(target_arch = "wasm32")]
         assert_eq!(count, 1);
-        #[cfg(all(not(target_arch = "wasm32"), any(target_os = "macos", target_os = "ios")))]
+        #[cfg(all(
+            not(target_arch = "wasm32"),
+            any(target_os = "macos", target_os = "ios")
+        ))]
         assert!(count <= 12);
         #[cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "ios")))]
         assert!(count <= 16);

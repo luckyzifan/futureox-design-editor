@@ -307,9 +307,12 @@ pub fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         // `size` already passed the entry, ratio and total gates above, so
         // reserving it stays inside the admitted budget and avoids regrowing
         // the buffer repeatedly while inflating.
-        let mut data = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+        let mut data = Vec::new();
+        let reserve = usize::try_from(size).map_err(|_| Error::Limit("entry bytes"))?;
+        data.try_reserve_exact(reserve)
+            .map_err(|_| Error::Limit("entry bytes"))?;
         file.by_ref()
-            .take(limit + 1)
+            .take(size + 1)
             .read_to_end(&mut data)
             .map_err(|e| Error::Archive(e.to_string()))?;
         if data.len() as u64 != size {

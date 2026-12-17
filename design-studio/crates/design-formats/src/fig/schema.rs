@@ -1356,17 +1356,29 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         raw.push((
             "FontVariantNumericFigure",
             0,
-            vec![("NORMAL", "", false), ("LINING", "", false), ("OLDSTYLE", "", false)],
+            vec![
+                ("NORMAL", "", false),
+                ("LINING", "", false),
+                ("OLDSTYLE", "", false),
+            ],
         ));
         raw.push((
             "FontVariantNumericSpacing",
             0,
-            vec![("NORMAL", "", false), ("PROPORTIONAL", "", false), ("TABULAR", "", false)],
+            vec![
+                ("NORMAL", "", false),
+                ("PROPORTIONAL", "", false),
+                ("TABULAR", "", false),
+            ],
         ));
         raw.push((
             "FontVariantNumericFraction",
             0,
-            vec![("NORMAL", "", false), ("DIAGONAL", "", false), ("STACKED", "", false)],
+            vec![
+                ("NORMAL", "", false),
+                ("DIAGONAL", "", false),
+                ("STACKED", "", false),
+            ],
         ));
         raw.push((
             "FontVariantCaps",
@@ -1384,7 +1396,11 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         raw.push((
             "FontVariantPosition",
             0,
-            vec![("NORMAL", "", false), ("SUB", "", false), ("SUPER", "", false)],
+            vec![
+                ("NORMAL", "", false),
+                ("SUB", "", false),
+                ("SUPER", "", false),
+            ],
         ));
         raw.push((
             "OpenTypeFeature",
@@ -1399,9 +1415,21 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .find(|t| t.0 == "NodeChange")
             .expect("NodeChange schema");
         fields.extend([
-            ("fontVariantNumericFigure", "FontVariantNumericFigure", false),
-            ("fontVariantNumericSpacing", "FontVariantNumericSpacing", false),
-            ("fontVariantNumericFraction", "FontVariantNumericFraction", false),
+            (
+                "fontVariantNumericFigure",
+                "FontVariantNumericFigure",
+                false,
+            ),
+            (
+                "fontVariantNumericSpacing",
+                "FontVariantNumericSpacing",
+                false,
+            ),
+            (
+                "fontVariantNumericFraction",
+                "FontVariantNumericFraction",
+                false,
+            ),
             ("fontVariantCaps", "FontVariantCaps", false),
             ("fontVariantPosition", "FontVariantPosition", false),
             ("toggledOnOTFeatures", "OpenTypeFeature", true),
@@ -2126,8 +2154,7 @@ pub fn encode_snapshot(
             || entry.get("fontVariantCaps").is_some()
             || entry.get("fontVariantPosition").is_some()
     };
-    let paint_has_interpolation =
-        |paint: &Value| paint.get("interpolationColorSpace").is_some();
+    let paint_has_interpolation = |paint: &Value| paint.get("interpolationColorSpace").is_some();
     visit_node_changes(&node_changes, &mut |n| {
         if n.get("overlayPositionType").is_some()
             || n.get("overlayBackgroundInteraction").is_some()
@@ -2246,10 +2273,13 @@ pub fn encode_snapshot(
         if n.get("handleMirroring").is_some() {
             features.handle_mirroring = true;
         }
-        if n
-            .get("effects")
+        if n.get("effects")
             .and_then(Value::as_array)
-            .is_some_and(|effects| effects.iter().any(|e| e.get("futureoxEffectKind").is_some()))
+            .is_some_and(|effects| {
+                effects
+                    .iter()
+                    .any(|e| e.get("futureoxEffectKind").is_some())
+            })
         {
             features.futureox_effect_kind = true;
         }

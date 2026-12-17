@@ -1406,13 +1406,15 @@ fn patch_damage_impl(
         return full("doc-level:animations-changed");
     }
     let mut page_reordered_roots: Vec<String> = Vec::new();
+    let mut final_page_stroke = false;
     for k in patch.fields.keys() {
         match k.as_str() {
             "name" | "reviews" => {}
             "pages" => {
                 // patch.nodes already identifies the stroke. Keep the usual
-                // bounds, dependency, backdrop, and tile-budget checks below.
+                // bounds, dependency, and tile-budget checks below.
                 if isolated_page_stroke(before, after, patch) {
+                    final_page_stroke = true;
                     continue;
                 }
                 if before.pages.len() != after.pages.len() {
@@ -1759,6 +1761,14 @@ fn patch_damage_impl(
     } else {
         None
     };
+    // A single stroke appended above every existing layer (or undo of that
+    // append) cannot be an input to any earlier backdrop. The frame proof
+    // also requires a sole page root with an unchanged, plain child stack.
+    // Consumer expansion, including pattern fills, must still run first.
+    let final_stroke = !same_document
+        && !resolved_material
+        && edited.len() == 1
+        && (final_page_stroke || stroke_parent.is_some());
     let region = dirty_region_prepared(
         before,
         after,
@@ -1770,7 +1780,7 @@ fn patch_damage_impl(
         &after_map,
         scoped_pages.as_ref(),
         backdrop_write,
-        facts.no_background_blurs,
+        facts.no_background_blurs || final_stroke,
     );
     if region.full {
         return full(region.reason.unwrap_or("dirty-region:unbounded"));
@@ -3859,6 +3869,55 @@ mod tests {
         );
         doc.nodes.get_mut("far").unwrap().effects[0].sketch_backdrop = false;
         assert!(analytic_display_damage(&doc, &parents, "a", moved, 1., &fonts).is_none());
+    }
+
+    #[test]
+    fn last_stroke_does_not_repaint_an_earlier_blur_but_mixed_edits_do() {
+        let mut before = document(json!(["a", "b"]));
+        let layer = before.nodes.get_mut("a").unwrap();
+        layer.width = 440.;
+        layer.height = 220.;
+        layer.effects = vec![
+            serde_json::from_value(json!({
+                "kind":"background-blur","radius":24.,"visible":true,"color":"#000000"
+            }))
+            .unwrap(),
+        ];
+        let mut after = before.clone();
+        after.nodes.insert(
+            "ink".into(),
+            serde_json::from_value(json!({
+                "id":"ink","kind":"vector","width":24.,"height":20.,
+                "transform":[1.,0.,0.,1.,200.,100.],
+                "network":{"vertices":[{"id":"s","x":0.,"y":0.},{"id":"e","x":24.,"y":20.}],
+                    "edges":[{"id":"edge","from":"s","to":"e"}]},
+                "strokes":[{"paint":{"kind":"solid","color":"#000000"},"width":4.,
+                    "cap":"round","align":"center","join":"round"}]
+            }))
+            .unwrap(),
+        );
+        after.pages[0].children.push("ink".into());
+        for (old, new) in [(&before, &after), (&after, &before)] {
+            let delta = patch(old, new);
+            assert!(isolated_page_stroke(old, new, &delta));
+            let damage = patch_damage(old, new, &delta);
+            assert!(!damage.full);
+            let [x, y, w, h] = damage.bounds.unwrap();
+            assert!(x <= 200. && y <= 100. && x + w >= 224. && y + h >= 120.);
+            assert!(w < 100. && h < 100., "{damage:?}");
+        }
+        // A stroke below the reader is not the same paint-order proof.
+        after.pages[0].children.rotate_right(1);
+        let delta = patch(&before, &after);
+        assert!(!isolated_page_stroke(&before, &after, &delta));
+        let damage = patch_damage(&before, &after, &delta);
+        assert!(damage.full || damage.bounds.unwrap()[2] >= 100.);
+        after.pages[0].children.rotate_left(1);
+        after.nodes.get_mut("b").unwrap().opacity = 0.25;
+        let delta = patch(&before, &after);
+        assert!(!isolated_page_stroke(&before, &after, &delta));
+        let damage = patch_damage(&before, &after, &delta);
+        assert!(damage.full || damage.bounds.unwrap()[2] >= 200.);
     }
 
     #[test]

@@ -237,7 +237,10 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (None, None) => a.cmp(b),
     });
-    let order = keyed_order.into_iter().map(|(_, id)| id).collect::<Vec<_>>();
+    let order = keyed_order
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect::<Vec<_>>();
     for &id in &order {
         let n = &nodes[id];
         for child in n.children {
@@ -569,7 +572,10 @@ impl GpuScene {
 
     /// Return a cached immutable `ScenePlan` built once per compiled `GpuScene`.
     pub fn cached_scene_plan(&self) -> Arc<ScenePlan> {
-        Arc::clone(self.cached_plan.get_or_init(|| Arc::new(self.build_scene_plan())))
+        Arc::clone(
+            self.cached_plan
+                .get_or_init(|| Arc::new(self.build_scene_plan())),
+        )
     }
 
     pub fn scene_plan(&self) -> ScenePlan {
@@ -911,8 +917,15 @@ mod sample_plan_tests {
             .unwrap();
         let first = scene.cached_scene_plan();
         let second = scene.cached_scene_plan();
-        assert!(Arc::ptr_eq(&first, &second), "second cached_scene_plan must reuse the OnceLock Arc");
-        assert_eq!(*first, scene.build_scene_plan(), "cached ScenePlan must match uncached build bit-for-bit");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "second cached_scene_plan must reuse the OnceLock Arc"
+        );
+        assert_eq!(
+            *first,
+            scene.build_scene_plan(),
+            "cached ScenePlan must match uncached build bit-for-bit"
+        );
         assert_eq!(scene.scene_plan(), *first);
     }
 }

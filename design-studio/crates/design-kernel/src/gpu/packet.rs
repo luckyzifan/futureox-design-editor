@@ -4161,9 +4161,10 @@ mod perf_bench {
             let out = ctx.encode(scene, None, iter as u64 + 1).unwrap();
             cold_ms.push(start.elapsed().as_secs_f64() * 1000.0);
             cold_len = out.len();
-            cold_digest = cold_digest.wrapping_add(out.iter().enumerate().fold(0u64, |a, (i, b)| {
-                a.wrapping_add((*b as u64).wrapping_mul(i as u64 + 1))
-            }));
+            cold_digest =
+                cold_digest.wrapping_add(out.iter().enumerate().fold(0u64, |a, (i, b)| {
+                    a.wrapping_add((*b as u64).wrapping_mul(i as u64 + 1))
+                }));
         }
         cold_ms.sort_by(|a, b| a.total_cmp(b));
 
@@ -4183,12 +4184,15 @@ mod perf_bench {
         for iter in 0..rounds {
             let scene = engine.compile_gpu_request(&options).unwrap();
             let start = std::time::Instant::now();
-            let out = warm_ctx.encode(scene, Some(&ack), iter as u64 + 10).unwrap();
+            let out = warm_ctx
+                .encode(scene, Some(&ack), iter as u64 + 10)
+                .unwrap();
             warm_ms.push(start.elapsed().as_secs_f64() * 1000.0);
             warm_len = out.len();
-            warm_digest = warm_digest.wrapping_add(out.iter().enumerate().fold(0u64, |a, (i, b)| {
-                a.wrapping_add((*b as u64).wrapping_mul(i as u64 + 1))
-            }));
+            warm_digest =
+                warm_digest.wrapping_add(out.iter().enumerate().fold(0u64, |a, (i, b)| {
+                    a.wrapping_add((*b as u64).wrapping_mul(i as u64 + 1))
+                }));
         }
         warm_ms.sort_by(|a, b| a.total_cmp(b));
         assert!(warm_len < first.len());

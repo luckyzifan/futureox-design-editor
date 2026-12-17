@@ -2,11 +2,11 @@
 //! fixed per-frame limit; assembly owns one resource-bounded request at a time.
 #[cfg(test)]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+#[cfg(test)]
+use futureox_design_native_accel::{base64_encode, canonical_base64_decoded_len};
 use futureox_design_native_accel::{
     base64_encode_slice, base64_encoded_len, canonical_base64_decode_slice,
 };
-#[cfg(test)]
-use futureox_design_native_accel::{base64_encode, canonical_base64_decoded_len};
 use serde::Deserialize;
 #[cfg(test)]
 use serde::Serialize;

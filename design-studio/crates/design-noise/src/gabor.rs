@@ -70,8 +70,12 @@ pub fn field(point: [f64; 2], channel: usize) -> f64 {
             // cell bounds alone bound the distance to `point`. Cells whose
             // whole reachable range clears the support disc cannot contribute
             // and are skipped before any hash, sine, cosine or square root.
-            let dx = (point[0] - (i + 1) as f64 * SPACING).max(i as f64 * SPACING - point[0]).max(0.);
-            let dy = (point[1] - (j + 1) as f64 * SPACING).max(j as f64 * SPACING - point[1]).max(0.);
+            let dx = (point[0] - (i + 1) as f64 * SPACING)
+                .max(i as f64 * SPACING - point[0])
+                .max(0.);
+            let dy = (point[1] - (j + 1) as f64 * SPACING)
+                .max(j as f64 * SPACING - point[1])
+                .max(0.);
             if dx * dx + dy * dy > CELL_REACH * CELL_REACH {
                 continue;
             }
