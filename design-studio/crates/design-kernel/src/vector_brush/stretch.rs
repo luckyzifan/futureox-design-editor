@@ -967,7 +967,11 @@ impl Mapper {
     }
 
     fn interval_length(
-        &self, segment: usize, path: u64, curve: Curve, work: &mut usize,
+        &self,
+        segment: usize,
+        path: u64,
+        curve: Curve,
+        work: &mut usize,
     ) -> Result<(f64, f64), String> {
         // Nearby samples share the upper levels. A collision only evicts
         // an entry. Charge its original work even on hits so admission,
@@ -975,7 +979,8 @@ impl Mapper {
         let key = (segment as u64).wrapping_mul(0x9e3779b97f4a7c15) ^ path;
         let slot = &self.lengths[(key.wrapping_mul(0x517cc1b727220a95) >> 55) as usize];
         if let Some(hit) = slot.get()
-            && hit.segment == segment && hit.path == path
+            && hit.segment == segment
+            && hit.path == path
         {
             *work += hit.work;
             if *work > WORK_LIMIT {
@@ -985,13 +990,24 @@ impl Mapper {
         }
         let before = *work;
         let bounds = curve.bounds(ARC_ERROR / 64., 0, work)?;
-        slot.set(Some(LengthEntry { segment, path, bounds, work: *work - before }));
+        slot.set(Some(LengthEntry {
+            segment,
+            path,
+            bounds,
+            work: *work - before,
+        }));
         Ok(bounds)
     }
 
     /// Parameter whose certified arc length is `distance`, bracketed inside the
     /// published inverse-length budget.
-    fn parameter_at(&self, index: usize, p: [Point; 4], distance: f64, work: &mut usize) -> Result<f64, String> {
+    fn parameter_at(
+        &self,
+        index: usize,
+        p: [Point; 4],
+        distance: f64,
+        work: &mut usize,
+    ) -> Result<f64, String> {
         if distance <= 0. {
             return Ok(0.);
         }

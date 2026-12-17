@@ -12,7 +12,12 @@ fn sketch_shadow_offset_flag_uses_the_wire_name_and_stays_shadow_only() {
     assert!(wire.get("sketch_shadow_offset").is_none());
     let mut local = effect.clone();
     local.sketch_shadow_offset = false;
-    assert!(serde_json::to_value(&local).unwrap().get("sketchShadowOffset").is_none());
+    assert!(
+        serde_json::to_value(&local)
+            .unwrap()
+            .get("sketchShadowOffset")
+            .is_none()
+    );
     let mut wrong: Effect =
         serde_json::from_value(json!({"kind": "blur", "color": "#000000"})).unwrap();
     wrong.sketch_shadow_offset = true;
@@ -1527,7 +1532,11 @@ fn curve_modes_map_all_values_and_corner_radii_round_trip() {
         .iter()
         .map(|p| p["curveMode"].as_i64().unwrap())
         .collect();
-    assert_eq!(modes, vec![1, 2, 4, 3], "the source curveMode values survive");
+    assert_eq!(
+        modes,
+        vec![1, 2, 4, 3],
+        "the source curveMode values survive"
+    );
     assert_eq!(points[0]["cornerRadius"], 2.0);
     assert_eq!(points[0]["hasCurveFrom"], true);
     assert_eq!(points[0]["hasCurveTo"], true);
@@ -3749,7 +3758,13 @@ fn sketch_tile_cells_ceil_to_native_whole_pixels_and_round_trip() {
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let row: Vec<u8> = (0..16)
-            .flat_map(|x| if x % 2 == 0 { [255u8, 0, 0, 255] } else { [0u8, 0, 255, 255] })
+            .flat_map(|x| {
+                if x % 2 == 0 {
+                    [255u8, 0, 0, 255]
+                } else {
+                    [0u8, 0, 255, 255]
+                }
+            })
             .collect();
         encoder
             .write_header()
@@ -3785,7 +3800,11 @@ fn sketch_tile_cells_ceil_to_native_whole_pixels_and_round_trip() {
     );
     let reopened = import_sketch_report(&exported).unwrap().document;
     assert_eq!(
-        reopened.nodes["pattern"].fills[0].tile.as_ref().unwrap().size,
+        reopened.nodes["pattern"].fills[0]
+            .tile
+            .as_ref()
+            .unwrap()
+            .size,
         [4., 3.]
     );
 
@@ -3795,7 +3814,11 @@ fn sketch_tile_cells_ceil_to_native_whole_pixels_and_round_trip() {
         let mut encoder = png::Encoder::new(&mut larger, 32, 18);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
-        encoder.write_header().unwrap().write_image_data(&[255; 32 * 18 * 4]).unwrap();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[255; 32 * 18 * 4])
+            .unwrap();
     }
     let mut replaced = doc.clone();
     use base64::Engine as _;
@@ -3804,7 +3827,14 @@ fn sketch_tile_cells_ceil_to_native_whole_pixels_and_round_trip() {
         Some(format!("data:image/png;base64,{data}").into());
     let exported = export_sketch(&replaced).unwrap();
     let reopened = import_sketch_report(&exported).unwrap().document;
-    assert_eq!(reopened.nodes["pattern"].fills[0].tile.as_ref().unwrap().size, [4., 3.]);
+    assert_eq!(
+        reopened.nodes["pattern"].fills[0]
+            .tile
+            .as_ref()
+            .unwrap()
+            .size,
+        [4., 3.]
+    );
 
     // An edited cell keeps the derived scale instead of replaying a stale one.
     let mut edited = doc.clone();
@@ -3821,7 +3851,11 @@ fn sketch_tile_cells_ceil_to_native_whole_pixels_and_round_trip() {
     assert!(scale > 0.44 && scale < 0.5, "derived ceil scale {scale}");
     let reopened = import_sketch_report(&exported).unwrap().document;
     assert_eq!(
-        reopened.nodes["pattern"].fills[0].tile.as_ref().unwrap().size,
+        reopened.nodes["pattern"].fills[0]
+            .tile
+            .as_ref()
+            .unwrap()
+            .size,
         [8., 5.]
     );
 }
@@ -3867,8 +3901,8 @@ fn explicit_whole_pixel_tile_round_trips_through_ceil_scale() {
         }
     }))
     .unwrap();
-    let scale = super::sketch_pattern_scale(&paint, Some([7., 21.]))
-        .expect("expressible whole-pixel tile");
+    let scale =
+        super::sketch_pattern_scale(&paint, Some([7., 21.])).expect("expressible whole-pixel tile");
     let cell = [7. * scale, 21. * scale].map(f64::ceil);
     assert_eq!(cell, [9., 27.], "scale {scale} drifted to {cell:?}");
 }
@@ -4568,7 +4602,11 @@ fn sketch_roundtrip_restores_overlay_backdrop_schema_floor() {
             back.schema_version
         );
         let restored = &back.prototype.as_ref().unwrap().interactions["n2"][0].actions[0];
-        assert_eq!(restored.overlay_position.as_ref(), Some(&position), "{label}");
+        assert_eq!(
+            restored.overlay_position.as_ref(),
+            Some(&position),
+            "{label}"
+        );
     }
     // Plain overlay backgrounds carry no schema-39 backdrop payload and must
     // not inflate the restored document version.
@@ -4715,14 +4753,14 @@ fn shared_style_swatch_reference_survives_js_number_normalization() {
             match value {
                 Value::Number(n) => n
                     .as_f64()
-                    .filter(|f| f.is_finite() && f.fract() == 0. && f.abs() < 9_007_199_254_740_992.)
+                    .filter(|f| {
+                        f.is_finite() && f.fract() == 0. && f.abs() < 9_007_199_254_740_992.
+                    })
                     .map_or(Value::Number(n), |f| json!(f as i64)),
-                Value::Array(items) => {
-                    Value::Array(items.into_iter().map(normalize).collect())
+                Value::Array(items) => Value::Array(items.into_iter().map(normalize).collect()),
+                Value::Object(map) => {
+                    Value::Object(map.into_iter().map(|(k, v)| (k, normalize(v))).collect())
                 }
-                Value::Object(map) => Value::Object(
-                    map.into_iter().map(|(k, v)| (k, normalize(v))).collect(),
-                ),
                 other => other,
             }
         }

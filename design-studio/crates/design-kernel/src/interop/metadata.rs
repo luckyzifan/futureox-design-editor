@@ -605,7 +605,14 @@ pub(crate) fn gradient_paint(
                 {
                     candidate
                 } else {
-                    Transform([2. * dx, 2. * dy, -2. * dy, 2. * dx, x - dx + dy, y - dy - dx])
+                    Transform([
+                        2. * dx,
+                        2. * dy,
+                        -2. * dy,
+                        2. * dx,
+                        x - dx + dy,
+                        y - dy - dx,
+                    ])
                 }
             } else {
                 Transform([dx, dy, -dy, dx, x + dy * 0.5, y - dx * 0.5])

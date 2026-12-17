@@ -16,9 +16,9 @@ mod singular;
 mod spatial;
 mod text_indices;
 pub(crate) mod weight;
+pub use export::{export_fig, export_fig_page};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use export::{export_fig_owned, export_fig_relaxed_owned};
-pub use export::{export_fig, export_fig_page};
 
 /// Explicit compatibility `.fig` export: drops only the documented
 /// unrepresentable features (motion/zoom blur, set-visibility prototype
@@ -230,7 +230,9 @@ fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
                 .as_ref()
                 .and_then(|meta| meta["generator"].as_str().map(str::to_owned));
             let baselines = if generator.as_deref() == Some("futureox-design") {
-                meta.as_ref().map(retained_line_box_baselines).unwrap_or_default()
+                meta.as_ref()
+                    .map(retained_line_box_baselines)
+                    .unwrap_or_default()
             } else {
                 BTreeMap::new()
             };

@@ -5486,7 +5486,11 @@ impl<'a> FigAnnotationIndex<'a> {
             if let Some(node) = review.node_id.as_deref() {
                 index.nodes.entry(node).or_default().push(review);
             } else {
-                index.pages.entry(review.page_id.as_str()).or_default().push(review);
+                index
+                    .pages
+                    .entry(review.page_id.as_str())
+                    .or_default()
+                    .push(review);
             }
         }
         index
@@ -5505,7 +5509,11 @@ impl<'a> FigAnnotationIndex<'a> {
             return Vec::new();
         }
         entries.get(id).map_or_else(Vec::new, |reviews| {
-            reviews.iter().copied().filter_map(encode_fig_annotation).collect()
+            reviews
+                .iter()
+                .copied()
+                .filter_map(encode_fig_annotation)
+                .collect()
         })
     }
 }
@@ -5579,18 +5587,32 @@ fn fig_annotation_index_keeps_wire_order_and_distinct_node_and_page_targets() {
         })).unwrap()
     };
     let reviews = vec![
-        fixture("n1", "annotation", Some("🗎/page"), "previous-page", " First "),
-        fixture("skip", "comment", Some("🗎/page"), "🗎/page", "not an annotation"),
+        fixture(
+            "n1",
+            "annotation",
+            Some("🗎/page"),
+            "previous-page",
+            " First ",
+        ),
+        fixture(
+            "skip",
+            "comment",
+            Some("🗎/page"),
+            "🗎/page",
+            "not an annotation",
+        ),
         fixture("p1", "annotation", None, "🗎/page", "on page"),
         fixture("n2", "annotation", Some("🗎/page"), "🗎/page", "second"),
         fixture("blank", "annotation", None, "blank", "   "),
         fixture("p2", "annotation", None, "__proto__", "other page"),
     ];
     let result = FigAnnotationIndex::new(&reviews);
-    let wire = |label: &str| json!({
-        "label": label, "labelMarkdown": label, "resolved": true,
-        "properties": [{"type": "width"}]
-    });
+    let wire = |label: &str| {
+        json!({
+            "label": label, "labelMarkdown": label, "resolved": true,
+            "properties": [{"type": "width"}]
+        })
+    };
     assert_eq!(result.node("🗎/page"), vec![wire("First"), wire("second")]);
     assert_eq!(result.page("🗎/page"), vec![wire("on page")]);
     assert_eq!(result.page("__proto__"), vec![wire("other page")]);
@@ -5600,7 +5622,8 @@ fn fig_annotation_index_keeps_wire_order_and_distinct_node_and_page_targets() {
     let mut doc: Document = serde_json::from_value(json!({
         "schemaVersion": 39, "id": "d", "name": "Annotation regression",
         "pages": [], "nodes": {}
-    })).unwrap();
+    }))
+    .unwrap();
     doc.reviews = reviews.clone();
     for (page, node, indexed) in [
         (None, Some("🗎/page"), result.node("🗎/page")),
@@ -5888,10 +5911,7 @@ fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String> {
             .effects
             .iter()
             .any(|effect| effect.kind == "motion-blur");
-        let had_zoom = node
-            .effects
-            .iter()
-            .any(|effect| effect.kind == "zoom-blur");
+        let had_zoom = node.effects.iter().any(|effect| effect.kind == "zoom-blur");
         if had_motion || had_zoom {
             node.effects
                 .retain(|effect| !matches!(effect.kind.as_str(), "motion-blur" | "zoom-blur"));
@@ -5963,7 +5983,15 @@ pub(crate) fn export_fig_relaxed_owned(
     doc: Document,
     page_id: Option<&str>,
     preview_font: Option<&[u8]>,
-) -> Result<(Vec<u8>, BTreeSet<String>, BTreeSet<String>, BTreeSet<String>), Error> {
+) -> Result<
+    (
+        Vec<u8>,
+        BTreeSet<String>,
+        BTreeSet<String>,
+        BTreeSet<String>,
+    ),
+    Error,
+> {
     let mut scoped = if let Some(id) = page_id {
         scope_page(doc, id)?
     } else {

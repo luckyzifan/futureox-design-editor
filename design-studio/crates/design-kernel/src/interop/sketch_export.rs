@@ -3981,7 +3981,10 @@ pub(super) fn export_prepared_layer(
                     Align::UnsafeCenter | Align::UnsafeEnd => l.align,
                     _ => Align::Start,
                 };
-                let alignment = l.align_content.or(l.sketch_wrap_alignment).unwrap_or(inherited);
+                let alignment = l
+                    .align_content
+                    .or(l.sketch_wrap_alignment)
+                    .unwrap_or(inherited);
                 group["alignContent"] = json!(flex_justify(alignment, &mut lossy));
             }
             if l.borders_affect_layout {
@@ -4400,7 +4403,9 @@ pub(super) fn export_prepared_layer(
                 || matches!(l.align, UnsafeCenter | UnsafeEnd)
             {
                 let mut saved = json!({"align":l.align,"justify":l.justify});
-                if l.wrap && l.align_content.is_none() && l.sketch_wrap_alignment.is_none()
+                if l.wrap
+                    && l.align_content.is_none()
+                    && l.sketch_wrap_alignment.is_none()
                     && matches!(l.align, UnsafeCenter | UnsafeEnd)
                 {
                     saved["linkedLines"] = json!(true);
@@ -5495,15 +5500,14 @@ fn same_json_value(a: &Value, b: &Value) -> bool {
             x == y || ((x.is_f64() || y.is_f64()) && x.as_f64() == y.as_f64())
         }
         (Value::Array(x), Value::Array(y)) => {
-            x.len() == y.len()
-                && x.iter()
-                    .zip(y)
-                    .all(|(x, y)| same_json_value(x, y))
+            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_json_value(x, y))
         }
         (Value::Object(x), Value::Object(y)) => {
             x.len() == y.len()
-                && x.iter()
-                    .all(|(key, value)| y.get(key).is_some_and(|other| same_json_value(value, other)))
+                && x.iter().all(|(key, value)| {
+                    y.get(key)
+                        .is_some_and(|other| same_json_value(value, other))
+                })
         }
         _ => a == b,
     }
@@ -5649,14 +5653,20 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
 }
 
 fn collect_sketch_export_lossy(layer: &Value, notes: &mut BTreeSet<String>) {
-    if let Some(entries) = layer.pointer("/userInfo/com.futureox.design-kernel/lossy").and_then(Value::as_array) {
+    if let Some(entries) = layer
+        .pointer("/userInfo/com.futureox.design-kernel/lossy")
+        .and_then(Value::as_array)
+    {
         for note in entries.iter().filter_map(Value::as_str) {
             // Reserve one slot for the diamond conversion even on pages
             // with many different compatibility notes.
             if notes.len() < super::sketch_symbols::MAX_IMPORT_WARNINGS - 1
                 || note == "fill-diamond->radial"
             {
-                notes.insert(format!("Sketch: {}", note.chars().take(160).collect::<String>()));
+                notes.insert(format!(
+                    "Sketch: {}",
+                    note.chars().take(160).collect::<String>()
+                ));
             }
         }
     }
@@ -5861,7 +5871,8 @@ fn prototype_variables_payload(doc: &Document) -> Result<Option<Value>> {
         }
         if resolved.len() > 4096 {
             return Err(Error::Unsupported(
-                "Sketch export cannot preserve more than 4096 prototype-referenced variables".into(),
+                "Sketch export cannot preserve more than 4096 prototype-referenced variables"
+                    .into(),
             ));
         }
         let Some(variable) = system.variables.get(&id) else {
@@ -6403,9 +6414,7 @@ fn encode_sketch(
                     fidelity,
                 );
             }
-            if shared.kind == "paint"
-                && shared.effects.iter().any(effect_needs_legacy_model)
-            {
+            if shared.kind == "paint" && shared.effects.iter().any(effect_needs_legacy_model) {
                 object["userInfo"] = json!({"com.futureox.design-kernel": {"legacyEffectModel": {
                     "native": native_effect_projection(&object["value"]), "effects": shared.effects
                 }}});

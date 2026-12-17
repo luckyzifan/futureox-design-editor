@@ -426,8 +426,7 @@ pub(super) fn sketch_current_page_index(doc: &Document) -> usize {
 /// variables this editor cannot resolve. A malformed or oversized payload is a
 /// hard error: silently skipping it would reproduce an unopenable file.
 fn restore_prototype_variables(doc: &mut Document, document: &Value) -> Result<()> {
-    let Some(payload) =
-        document.pointer("/userInfo/com.futureox.design-kernel/prototypeVariables")
+    let Some(payload) = document.pointer("/userInfo/com.futureox.design-kernel/prototypeVariables")
     else {
         return Ok(());
     };

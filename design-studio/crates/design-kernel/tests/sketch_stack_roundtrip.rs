@@ -24,12 +24,16 @@ fn wrapping_stack(gap: f64) -> Document {
             "b": {"id": "b", "kind": "rectangle", "width": 50, "height": 20},
             "c": {"id": "c", "kind": "rectangle", "width": 50, "height": 20}
         }
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
 fn first_sketch_page(bytes: &[u8]) -> Value {
     let files = read_zip_public(bytes).unwrap();
-    let (_, page) = files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap();
+    let (_, page) = files
+        .iter()
+        .find(|(name, _)| name.starts_with("pages/"))
+        .unwrap();
     serde_json::from_slice(page).unwrap()
 }
 
@@ -39,13 +43,18 @@ fn first_sketch_layer(bytes: &[u8]) -> Value {
 
 fn with_first_sketch_layer(bytes: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
     let mut files = read_zip_public(bytes).unwrap();
-    let (_, page) = files.iter_mut().find(|(name, _)| name.starts_with("pages/")).unwrap();
+    let (_, page) = files
+        .iter_mut()
+        .find(|(name, _)| name.starts_with("pages/"))
+        .unwrap();
     let mut contents: Value = serde_json::from_slice(page).unwrap();
     edit(&mut contents["layers"][0]);
     *page = serde_json::to_vec(&contents).unwrap();
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, contents) in files {
-        archive.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        archive
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
         archive.write_all(&contents).unwrap();
     }
     archive.finish().unwrap().into_inner()
@@ -55,12 +64,20 @@ fn layer_named<'a>(layer: &'a Value, name: &str) -> Option<&'a Value> {
     if layer["name"] == name {
         return Some(layer);
     }
-    layer["layers"].as_array()?.iter().find_map(|child| layer_named(child, name))
+    layer["layers"]
+        .as_array()?
+        .iter()
+        .find_map(|child| layer_named(child, name))
 }
 
 fn box_at(doc: &Document, id: &str) -> [f64; 4] {
     let node = &doc.nodes[id];
-    [node.transform.0[4], node.transform.0[5], node.width, node.height]
+    [
+        node.transform.0[4],
+        node.transform.0[5],
+        node.width,
+        node.height,
+    ]
 }
 
 #[test]
@@ -77,10 +94,19 @@ fn wrap_and_cross_axis_gap_survive_sketch_without_omission_notes() {
         assert_eq!(layer["groupLayout"]["wrappingEnabled"], true);
         assert_eq!(layer["groupLayout"]["crossAxisGutterGap"], gap);
         let notes = layer["userInfo"]["com.futureox.design-kernel"]["lossy"].as_array();
-        assert!(!notes.is_some_and(|notes| notes.iter().any(|note| note == WRAP_NOTE || note == LINE_GAP_NOTE)));
+        assert!(!notes.is_some_and(|notes| {
+            notes
+                .iter()
+                .any(|note| note == WRAP_NOTE || note == LINE_GAP_NOTE)
+        }));
 
         let reopened = import_sketch_report(&archive).unwrap();
-        assert!(!reopened.warnings.iter().any(|warning| warning.contains(WRAP_NOTE) || warning.contains(LINE_GAP_NOTE)));
+        assert!(
+            !reopened
+                .warnings
+                .iter()
+                .any(|warning| warning.contains(WRAP_NOTE) || warning.contains(LINE_GAP_NOTE))
+        );
         let mut doc = reopened.document;
         let stack = doc.nodes["stack"].layout.as_ref().unwrap();
         assert!(stack.wrap);
@@ -105,7 +131,12 @@ fn old_omission_notes_are_filtered_only_for_restored_stack_fields() {
             }
         });
         let report = import_sketch_report(&archive).unwrap();
-        let warns = |note| report.warnings.iter().any(|warning| warning == &format!("Sketch: {note}"));
+        let warns = |note| {
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning == &format!("Sketch: {note}"))
+        };
         assert_eq!(warns(WRAP_NOTE), !restored);
         assert_eq!(warns(LINE_GAP_NOTE), !restored);
         assert!(warns("stack-align-not-supported"));
@@ -135,7 +166,10 @@ fn authored_fill_and_hug_resize_after_sketch_reopen() {
     layout::resolve(&mut doc, &fonts).unwrap();
     // The authored Hug container keeps its mode even while the same-axis Fill
     // child forces this pass to resolve the cycle against the authored height.
-    assert_eq!(doc.nodes["stack"].sizing_value().height, layout::SizeMode::Hug);
+    assert_eq!(
+        doc.nodes["stack"].sizing_value().height,
+        layout::SizeMode::Hug
+    );
     assert_eq!(box_at(&doc, "fill"), [10., 10., 105., 60.]);
     let mut resized = doc.clone();
     resized.nodes.get_mut("stack").unwrap().width = 260.;
@@ -144,15 +178,29 @@ fn authored_fill_and_hug_resize_after_sketch_reopen() {
 
     let archive = export_sketch(&doc).unwrap();
     let layer = first_sketch_layer(&archive);
-    for (name, x, y) in [("stack", 0, 1), ("fill", 2, 2), ("hug", 1, 0), ("fixed", 0, 0)] {
+    for (name, x, y) in [
+        ("stack", 0, 1),
+        ("fill", 2, 2),
+        ("hug", 1, 0),
+        ("fixed", 0, 0),
+    ] {
         let layer = layer_named(&layer, name).unwrap();
         assert_eq!(layer["horizontalSizing"], x, "{name} horizontal sizing");
         assert_eq!(layer["verticalSizing"], y, "{name} vertical sizing");
     }
     let mut reopened = import_sketch_report(&archive).unwrap().document;
-    assert_eq!(reopened.nodes["fill"].sizing_value().height, layout::SizeMode::Fill);
-    assert_eq!(reopened.nodes["hug"].sizing_value().width, layout::SizeMode::Hug);
-    assert_eq!(reopened.nodes["stack"].sizing_value().height, layout::SizeMode::Hug);
+    assert_eq!(
+        reopened.nodes["fill"].sizing_value().height,
+        layout::SizeMode::Fill
+    );
+    assert_eq!(
+        reopened.nodes["hug"].sizing_value().width,
+        layout::SizeMode::Hug
+    );
+    assert_eq!(
+        reopened.nodes["stack"].sizing_value().height,
+        layout::SizeMode::Hug
+    );
     reopened.nodes.get_mut("stack").unwrap().width = 260.;
     layout::resolve(&mut reopened, &fonts).unwrap();
     for id in ["stack", "fill", "hug", "fixed"] {
@@ -161,8 +209,14 @@ fn authored_fill_and_hug_resize_after_sketch_reopen() {
     // Re-export keeps the authored Hug code instead of rewriting it to Fixed.
     let reexported = first_sketch_layer(&export_sketch(&reopened).unwrap());
     assert_eq!(reexported["verticalSizing"], 1);
-    assert_eq!(layer_named(&reexported, "fill").unwrap()["horizontalSizing"], 2);
-    assert_eq!(layer_named(&reexported, "fill").unwrap()["verticalSizing"], 2);
+    assert_eq!(
+        layer_named(&reexported, "fill").unwrap()["horizontalSizing"],
+        2
+    );
+    assert_eq!(
+        layer_named(&reexported, "fill").unwrap()["verticalSizing"],
+        2
+    );
 }
 
 #[test]
@@ -174,7 +228,10 @@ fn independent_stack_hug_axis_still_fits_edited_content_after_reopen() {
     let archive = export_sketch(&doc).unwrap();
     assert_eq!(first_sketch_layer(&archive)["verticalSizing"], 1);
     let mut reopened = import_sketch_report(&archive).unwrap().document;
-    assert_eq!(reopened.nodes["stack"].sizing_value().height, layout::SizeMode::Hug);
+    assert_eq!(
+        reopened.nodes["stack"].sizing_value().height,
+        layout::SizeMode::Hug
+    );
     reopened.nodes.get_mut("c").unwrap().height = 24.;
     layout::resolve(&mut reopened, &fonts).unwrap();
     assert_eq!(reopened.nodes["stack"].height, 50.);
@@ -183,13 +240,34 @@ fn independent_stack_hug_axis_still_fits_edited_content_after_reopen() {
 #[test]
 fn imported_sketch_fixture_fill_resizes_and_exports_with_its_existing_code() {
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let fixture = std::fs::read(project.join("testing/fixtures/regression/sketch-text-layout-flow.sketch")).unwrap();
+    let fixture =
+        std::fs::read(project.join("testing/fixtures/regression/sketch-text-layout-flow.sketch"))
+            .unwrap();
     let mut doc = import_sketch_report(&fixture).unwrap().document;
     let mut engine = Engine::new();
-    engine.load_font(&std::fs::read(project.join("frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap()).unwrap();
-    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
-    let id = doc.nodes.values().find(|node| node.name == "stack-32").unwrap().id.clone();
-    let parent = doc.nodes.values().find(|node| node.children.contains(&id)).unwrap().id.clone();
+    engine
+        .load_font(
+            &std::fs::read(project.join("frontend/design-client/public/fonts/NotoSansSC.ttf"))
+                .unwrap(),
+        )
+        .unwrap();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let id = doc
+        .nodes
+        .values()
+        .find(|node| node.name == "stack-32")
+        .unwrap()
+        .id
+        .clone();
+    let parent = doc
+        .nodes
+        .values()
+        .find(|node| node.children.contains(&id))
+        .unwrap()
+        .id
+        .clone();
     assert_eq!(doc.nodes[&id].sizing_value().width, layout::SizeMode::Fill);
     assert_eq!(doc.nodes[&parent].width, 240.);
     layout::resolve(&mut doc, &engine.fonts).unwrap();
@@ -205,12 +283,16 @@ fn imported_sketch_fixture_fill_resizes_and_exports_with_its_existing_code() {
 
     let mut reopened = import_sketch_report(&archive).unwrap().document;
     layout::resolve(&mut reopened, &engine.fonts).unwrap();
-    assert_eq!(reopened.nodes[&id].sizing_value().width, layout::SizeMode::Fill);
+    assert_eq!(
+        reopened.nodes[&id].sizing_value().width,
+        layout::SizeMode::Fill
+    );
     assert_eq!(box_at(&reopened, &id), [66., 16., 218., 40.]);
 }
 
 fn frame_with_pins(pins: Option<[&str; 2]>) -> Document {
-    let constraints = pins.map(|[horizontal, vertical]| json!({"horizontal":horizontal,"vertical":vertical}));
+    let constraints =
+        pins.map(|[horizontal, vertical]| json!({"horizontal":horizontal,"vertical":vertical}));
     serde_json::from_value(json!({
         "schemaVersion": 29, "id": "d", "name": "Frame pins",
         "pages": [{"id":"p","name":"Page","background":"#ffffff","children":["frame"]}],
@@ -219,7 +301,8 @@ fn frame_with_pins(pins: Option<[&str; 2]>) -> Document {
             "child": {"id":"child","kind":"rectangle","width":40,"height":50,
                 "transform":[1,0,0,1,20,30],"constraints":constraints}
         }
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
 #[test]
@@ -227,9 +310,21 @@ fn authored_sketch_pins_write_modern_fields_and_resize_after_reopen() {
     let fonts = Fonts::new();
     for (pins, horizontal, vertical, legacy, resized) in [
         (None, 0, 0, 63, None),
-        (Some(["start", "start"]), 1, 1, 9, Some([20.,30.,40.,50.])),
-        (Some(["end", "end"]), 4, 4, 36, Some([120.,130.,40.,50.])),
-        (Some(["stretch", "stretch"]), 5, 5, 18, Some([20.,30.,140.,150.])),
+        (
+            Some(["start", "start"]),
+            1,
+            1,
+            9,
+            Some([20., 30., 40., 50.]),
+        ),
+        (Some(["end", "end"]), 4, 4, 36, Some([120., 130., 40., 50.])),
+        (
+            Some(["stretch", "stretch"]),
+            5,
+            5,
+            18,
+            Some([20., 30., 140., 150.]),
+        ),
         (Some(["end", "center"]), 4, 0, 60, None),
     ] {
         let mut doc = frame_with_pins(pins);
@@ -241,7 +336,12 @@ fn authored_sketch_pins_write_modern_fields_and_resize_after_reopen() {
         assert_eq!(child["resizingConstraint"], legacy, "{pins:?}");
         let report = import_sketch_report(&archive).unwrap();
         if pins == Some(["end", "center"]) {
-            assert!(report.warnings.iter().any(|note| note.contains("constraint-center->scale")));
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .any(|note| note.contains("constraint-center->scale"))
+            );
         }
         let mut doc = report.document;
         if pins.is_none() {
@@ -278,7 +378,13 @@ fn reexport_preserves_legacy_pins_and_the_native_spelling_of_modeled_fields() {
         layer["layers"][0]["__verticalPins"] = json!(6);
     });
     let mut doc = import_sketch_report(&modern).unwrap().document;
-    let constraints = doc.nodes.get_mut("child").unwrap().constraints.as_mut().unwrap();
+    let constraints = doc
+        .nodes
+        .get_mut("child")
+        .unwrap()
+        .constraints
+        .as_mut()
+        .unwrap();
     assert_eq!(constraints.horizontal, layout::Anchor::End);
     constraints.horizontal = layout::Anchor::Stretch;
     let child = first_sketch_layer(&export_sketch(&doc).unwrap())["layers"][0].clone();
@@ -332,7 +438,8 @@ fn aligned_stack(align: &str, justify: &str, wrap: bool) -> Document {
             "a": {"id":"a","kind":"rectangle","width":40,"height":20},
             "b": {"id":"b","kind":"rectangle","width":30,"height":50}
         }
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
 #[test]
@@ -340,18 +447,23 @@ fn unwrapped_native_sketch_stretch_preserves_cross_axis_layout_after_reopen() {
     let fonts = Fonts::new();
     let mut doc = aligned_stack("stretch", "start", false);
     layout::resolve(&mut doc, &fonts).unwrap();
-    assert_eq!(box_at(&doc, "a"), [0.,0.,40.,80.]);
-    assert_eq!(box_at(&doc, "b"), [50.,0.,30.,80.]);
+    assert_eq!(box_at(&doc, "a"), [0., 0., 40., 80.]);
+    assert_eq!(box_at(&doc, "b"), [50., 0., 30., 80.]);
     let archive = export_sketch(&doc).unwrap();
     assert_eq!(first_sketch_layer(&archive)["groupLayout"]["alignItems"], 3);
     let report = import_sketch_report(&archive).unwrap();
-    assert!(!report.warnings.iter().any(|warning| warning.contains("stack-align-not-supported")));
+    assert!(
+        !report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("stack-align-not-supported"))
+    );
     let mut doc = report.document;
     doc.nodes.get_mut("a").unwrap().height = 20.;
     doc.nodes.get_mut("b").unwrap().height = 50.;
     layout::resolve(&mut doc, &fonts).unwrap();
-    assert_eq!(box_at(&doc, "a"), [0.,0.,40.,80.]);
-    assert_eq!(box_at(&doc, "b"), [50.,0.,30.,80.]);
+    assert_eq!(box_at(&doc, "a"), [0., 0., 40., 80.]);
+    assert_eq!(box_at(&doc, "b"), [50., 0., 30., 80.]);
 }
 
 #[test]
@@ -362,8 +474,18 @@ fn wrapped_stretch_retains_the_native_fallback_warning_and_wrap_settings() {
     assert_eq!(layer["groupLayout"]["wrappingEnabled"], true);
     assert_eq!(layer["groupLayout"]["crossAxisGutterGap"], 6.);
     let report = import_sketch_report(&archive).unwrap();
-    assert!(report.warnings.iter().any(|warning| warning.contains("stack-align-not-supported")));
-    assert!(!report.warnings.iter().any(|warning| warning.contains(WRAP_NOTE) || warning.contains(LINE_GAP_NOTE)));
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("stack-align-not-supported"))
+    );
+    assert!(
+        !report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains(WRAP_NOTE) || warning.contains(LINE_GAP_NOTE))
+    );
     let layout = report.document.nodes["stack"].layout.as_ref().unwrap();
     assert_eq!(layout.align, layout::Align::Start);
     assert!(layout.wrap);
@@ -382,14 +504,25 @@ fn wrapped_stretch_retains_the_native_fallback_warning_and_wrap_settings() {
 fn sketch_start_center_end_and_distribution_keep_their_geometry() {
     let fonts = Fonts::new();
     for align in ["start", "center", "end"] {
-        for justify in ["start", "center", "end", "space-between", "space-around", "space-evenly"] {
+        for justify in [
+            "start",
+            "center",
+            "end",
+            "space-between",
+            "space-around",
+            "space-evenly",
+        ] {
             let mut before = aligned_stack(align, justify, false);
             layout::resolve(&mut before, &fonts).unwrap();
             let archive = export_sketch(&before).unwrap();
             let mut after = import_sketch_report(&archive).unwrap().document;
             layout::resolve(&mut after, &fonts).unwrap();
             for child in ["a", "b"] {
-                assert_eq!(box_at(&before, child), box_at(&after, child), "{align}/{justify}/{child}");
+                assert_eq!(
+                    box_at(&before, child),
+                    box_at(&after, child),
+                    "{align}/{justify}/{child}"
+                );
             }
         }
     }
@@ -434,7 +567,10 @@ fn sketch_overflow_center_and_end_stay_on_the_leading_edge() {
     );
     let mut reopened = import_sketch_report(&archive).unwrap().document;
     layout::resolve(&mut reopened, &fonts).unwrap();
-    assert_eq!(reopened.nodes["stack"].layout.as_ref().unwrap().justify, layout::Align::Center);
+    assert_eq!(
+        reopened.nodes["stack"].layout.as_ref().unwrap().justify,
+        layout::Align::Center
+    );
     assert_eq!(box_at(&reopened, "a"), [0., 0., 80., 10.]);
     assert_eq!(box_at(&reopened, "b"), [80., 0., 80., 10.]);
 
@@ -450,17 +586,23 @@ fn sketch_overflow_center_and_end_stay_on_the_leading_edge() {
                 "a": {"id":"a","kind":"rectangle","width":80,"height":60},
                 "b": {"id":"b","kind":"rectangle","width":80,"height":60}
             }
-        })).unwrap();
+        }))
+        .unwrap();
         layout::resolve(&mut cross_overflow, &fonts).unwrap();
         assert_eq!(box_at(&cross_overflow, "a"), [15., 0., 80., 60.], "{align}");
-        assert_eq!(box_at(&cross_overflow, "b"), [105., 0., 80., 60.], "{align}");
+        assert_eq!(
+            box_at(&cross_overflow, "b"),
+            [105., 0., 80., 60.],
+            "{align}"
+        );
     }
 }
 
 #[test]
 fn wrapped_sketch_center_and_end_keep_overflow_on_the_leading_edge() {
     let fonts = Fonts::new();
-    let oversized = |justify: &str| serde_json::from_value(json!({
+    let oversized = |justify: &str| {
+        serde_json::from_value(json!({
         "schemaVersion": 29, "id": "d", "name": "Wrapped overflow",
         "pages": [{"id":"p","name":"Page","background":"#ffffff","children":["stack"]}],
         "nodes": {
@@ -469,17 +611,28 @@ fn wrapped_sketch_center_and_end_keep_overflow_on_the_leading_edge() {
                     "justify":justify,"align":"center"}},
             "a": {"id":"a","kind":"rectangle","width":160,"height":80}
         }
-    })).unwrap();
+    })).unwrap()
+    };
     for justify in ["center", "end"] {
         let doc: Document = oversized(justify);
         let archive = export_sketch(&doc).unwrap();
         let native = with_first_sketch_layer(&archive, |layer| {
-            layer["userInfo"]["com.futureox.design-kernel"].as_object_mut().unwrap().remove("stackAlignment");
+            layer["userInfo"]["com.futureox.design-kernel"]
+                .as_object_mut()
+                .unwrap()
+                .remove("stackAlignment");
         });
         let mut reopened = import_sketch_report(&native).unwrap().document;
         let layout = reopened.nodes["stack"].layout.as_ref().unwrap();
         assert!(layout.wrap, "{justify}");
-        assert_eq!(layout.justify, if justify == "center" { layout::Align::Center } else { layout::Align::End });
+        assert_eq!(
+            layout.justify,
+            if justify == "center" {
+                layout::Align::Center
+            } else {
+                layout::Align::End
+            }
+        );
         assert_eq!(layout.align, layout::Align::Center);
         layout::resolve(&mut reopened, &fonts).unwrap();
         // 160×80 inside 100×40 used to center on both axes and leave the frame.
@@ -500,7 +653,8 @@ fn sketch_stack_receipt_restores_overflow_only_while_native_alignment_matches() 
             "a": {"id":"a","kind":"rectangle","width":80,"height":10},
             "b": {"id":"b","kind":"rectangle","width":80,"height":10}
         }
-    })).unwrap();
+    }))
+    .unwrap();
     layout::resolve(&mut doc, &fonts).unwrap();
     // Keep the signed source geometry while the native alignment still matches.
     let original = [box_at(&doc, "a"), box_at(&doc, "b")];
@@ -509,21 +663,41 @@ fn sketch_stack_receipt_restores_overflow_only_while_native_alignment_matches() 
     let layer = first_sketch_layer(&archive);
     assert_eq!(layer["groupLayout"]["justifyContent"], 1);
     assert_eq!(layer["groupLayout"]["alignItems"], 1);
-    assert_eq!(layer["userInfo"]["com.futureox.design-kernel"]["stackAlignment"]["justify"], "unsafe-center");
+    assert_eq!(
+        layer["userInfo"]["com.futureox.design-kernel"]["stackAlignment"]["justify"],
+        "unsafe-center"
+    );
     let mut reopened = import_sketch_report(&archive).unwrap();
-    assert!(!reopened.warnings.iter().any(|warning| warning.contains("stack-align-not-supported")));
+    assert!(
+        !reopened
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("stack-align-not-supported"))
+    );
     let layout = reopened.document.nodes["stack"].layout.as_ref().unwrap();
     assert_eq!(layout.justify, layout::Align::UnsafeCenter);
     assert_eq!(layout.align, layout::Align::UnsafeCenter);
     layout::resolve(&mut reopened.document, &fonts).unwrap();
-    assert_eq!([box_at(&reopened.document, "a"), box_at(&reopened.document, "b")], original);
+    assert_eq!(
+        [
+            box_at(&reopened.document, "a"),
+            box_at(&reopened.document, "b")
+        ],
+        original
+    );
 
     // A native archive without the receipt still clamps at the leading edge.
     let native = with_first_sketch_layer(&archive, |layer| {
-        layer["userInfo"]["com.futureox.design-kernel"].as_object_mut().unwrap().remove("stackAlignment");
+        layer["userInfo"]["com.futureox.design-kernel"]
+            .as_object_mut()
+            .unwrap()
+            .remove("stackAlignment");
     });
     let mut plain = import_sketch_report(&native).unwrap().document;
-    assert_eq!(plain.nodes["stack"].layout.as_ref().unwrap().justify, layout::Align::Center);
+    assert_eq!(
+        plain.nodes["stack"].layout.as_ref().unwrap().justify,
+        layout::Align::Center
+    );
     layout::resolve(&mut plain, &fonts).unwrap();
     assert_eq!(box_at(&plain, "a"), [0., 15., 80., 10.]);
     assert_eq!(box_at(&plain, "b"), [90., 15., 80., 10.]);
@@ -532,7 +706,10 @@ fn sketch_stack_receipt_restores_overflow_only_while_native_alignment_matches() 
         layer["groupLayout"]["justifyContent"] = json!(2);
     });
     let changed = import_sketch_report(&edited).unwrap().document;
-    assert_eq!(changed.nodes["stack"].layout.as_ref().unwrap().justify, layout::Align::End);
+    assert_eq!(
+        changed.nodes["stack"].layout.as_ref().unwrap().justify,
+        layout::Align::End
+    );
 
     reopened.document.nodes.get_mut("stack").unwrap().width = 200.;
     layout::resolve(&mut reopened.document, &fonts).unwrap();
@@ -546,10 +723,13 @@ fn native_unwrapped_archive_stretch_code_executes_without_an_export_receipt() {
     let archive = export_sketch(&aligned_stack("start", "start", false)).unwrap();
     let native = with_first_sketch_layer(&archive, |layer| {
         layer["groupLayout"]["alignItems"] = json!(3);
-        layer["userInfo"]["com.futureox.design-kernel"].as_object_mut().unwrap().remove("stackAlignment");
+        layer["userInfo"]["com.futureox.design-kernel"]
+            .as_object_mut()
+            .unwrap()
+            .remove("stackAlignment");
     });
     let mut reopened = import_sketch_report(&native).unwrap().document;
     layout::resolve(&mut reopened, &fonts).unwrap();
-    assert_eq!(box_at(&reopened, "a"), [0.,0.,40.,80.]);
-    assert_eq!(box_at(&reopened, "b"), [50.,0.,30.,80.]);
+    assert_eq!(box_at(&reopened, "a"), [0., 0., 40., 80.]);
+    assert_eq!(box_at(&reopened, "b"), [50., 0., 30., 80.]);
 }

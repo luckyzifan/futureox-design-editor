@@ -74,33 +74,62 @@ fn fig_relaxed_export_drops_motion_blur_where_default_refuses() {
     });
     let doc = document(nodes, json!({}));
     let before = serde_json::to_value(&doc).unwrap();
-    let error = fig::export_fig(&doc).expect_err("default FIG export must keep refusing motion blur");
+    let error =
+        fig::export_fig(&doc).expect_err("default FIG export must keep refusing motion blur");
     assert!(error.to_string().contains("motion-blur effect"), "{error}");
     let (bytes, discarded) = fig::export_fig_relaxed(&doc, None).expect("compatibility copy");
-    assert!(discarded.contains("discarded-motion-blur-effect"), "{discarded:?}");
+    assert!(
+        discarded.contains("discarded-motion-blur-effect"),
+        "{discarded:?}"
+    );
     assert!(!bytes.is_empty());
-    assert!(fig::import_fig_native(&bytes).is_ok(), "compatibility archive must reopen");
-    assert_eq!(serde_json::to_value(&doc).unwrap(), before, "source document must not change");
+    assert!(
+        fig::import_fig_native(&bytes).is_ok(),
+        "compatibility archive must reopen"
+    );
+    assert_eq!(
+        serde_json::to_value(&doc).unwrap(),
+        before,
+        "source document must not change"
+    );
 }
 
 #[test]
 fn fig_relaxed_export_drops_set_visibility_actions_where_default_refuses() {
     let doc = set_visibility_document();
     let error = fig::export_fig(&doc).expect_err("default FIG export must refuse set-visibility");
-    assert!(error.to_string().contains("set-visibility prototype action"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("set-visibility prototype action"),
+        "{error}"
+    );
     let (bytes, discarded) = fig::export_fig_relaxed(&doc, None).expect("compatibility copy");
-    assert!(discarded.contains("discarded-set-visibility-action"), "{discarded:?}");
-    assert!(fig::import_fig_native(&bytes).is_ok(), "compatibility archive must reopen");
+    assert!(
+        discarded.contains("discarded-set-visibility-action"),
+        "{discarded:?}"
+    );
+    assert!(
+        fig::import_fig_native(&bytes).is_ok(),
+        "compatibility archive must reopen"
+    );
 }
 
 #[test]
 fn fig_relaxed_export_clips_outline_mask_style_where_default_refuses() {
     let doc = outline_mask_document();
-    let error = fig::export_fig(&doc).expect_err("default FIG export must refuse painted outline mask");
+    let error =
+        fig::export_fig(&doc).expect_err("default FIG export must refuse painted outline mask");
     assert!(error.to_string().contains("outline mask"), "{error}");
     let (bytes, discarded) = fig::export_fig_relaxed(&doc, None).expect("compatibility copy");
-    assert!(discarded.contains("discarded-outline-mask-style"), "{discarded:?}");
-    assert!(fig::import_fig_native(&bytes).is_ok(), "compatibility archive must reopen");
+    assert!(
+        discarded.contains("discarded-outline-mask-style"),
+        "{discarded:?}"
+    );
+    assert!(
+        fig::import_fig_native(&bytes).is_ok(),
+        "compatibility archive must reopen"
+    );
 }
 
 #[test]
@@ -114,8 +143,12 @@ fn fig_relaxed_export_still_refuses_unlisted_unsupported_features() {
     });
     let doc = document(nodes, json!({}));
     assert!(fig::export_fig(&doc).is_err());
-    let error = fig::export_fig_relaxed(&doc, None).expect_err("unlisted feature must keep refusing");
-    assert!(error.to_string().contains("color-controls effect"), "{error}");
+    let error =
+        fig::export_fig_relaxed(&doc, None).expect_err("unlisted feature must keep refusing");
+    assert!(
+        error.to_string().contains("color-controls effect"),
+        "{error}"
+    );
 }
 
 fn gradient_document(kind: &str) -> Document {
@@ -134,14 +167,18 @@ fn sketch_export_report_reports_diamond_only_for_diamond_gradient() {
     let diamond = gradient_document("diamond");
     let (_, notes) = interop::export_sketch_report(&diamond).expect("diamond export");
     assert!(
-        notes.iter().any(|note| note == "Sketch: fill-diamond->radial"),
+        notes
+            .iter()
+            .any(|note| note == "Sketch: fill-diamond->radial"),
         "diamond gradient must report its radial approximation: {notes:?}"
     );
     for kind in ["linear", "radial", "angular"] {
         let doc = gradient_document(kind);
         let (_, notes) = interop::export_sketch_report(&doc).expect("gradient export");
         assert!(
-            !notes.iter().any(|note| note.contains("fill-diamond->radial")),
+            !notes
+                .iter()
+                .any(|note| note.contains("fill-diamond->radial")),
             "{kind} gradient must not report the diamond notice: {notes:?}"
         );
     }
@@ -162,21 +199,32 @@ fn sketch_baked_export_accepts_parametric_arc_where_default_refuses() {
         Some(json!({"innerRadius":0.0,"startAngle":0.118,"sweepAngle":-4.126})),
         0.0,
     );
-    let error = interop::export_sketch(&doc).expect_err("default export keeps refusing parametric arcs");
+    let error =
+        interop::export_sketch(&doc).expect_err("default export keeps refusing parametric arcs");
     assert!(error.to_string().contains("parametric arc"), "{error}");
     let (bytes, baked) = interop::export_sketch_baked(&doc).expect("explicit vector baking");
     assert!(baked >= 1);
-    assert!(interop::import_sketch_report(&bytes).is_ok(), "baked archive must reopen");
+    assert!(
+        interop::import_sketch_report(&bytes).is_ok(),
+        "baked archive must reopen"
+    );
 }
 
 #[test]
 fn sketch_baked_export_accepts_rounded_oval_where_default_refuses() {
-    let doc = ellipse_document(Some(json!({"innerRadius":0.0,"startAngle":0.0,"sweepAngle":std::f64::consts::TAU})), 2.48);
-    let error = interop::export_sketch(&doc).expect_err("default export keeps refusing rounded ovals");
+    let doc = ellipse_document(
+        Some(json!({"innerRadius":0.0,"startAngle":0.0,"sweepAngle":std::f64::consts::TAU})),
+        2.48,
+    );
+    let error =
+        interop::export_sketch(&doc).expect_err("default export keeps refusing rounded ovals");
     assert!(error.to_string().contains("rounded oval"), "{error}");
     let (bytes, baked) = interop::export_sketch_baked(&doc).expect("explicit vector baking");
     assert!(baked >= 1);
-    assert!(interop::import_sketch_report(&bytes).is_ok(), "baked archive must reopen");
+    assert!(
+        interop::import_sketch_report(&bytes).is_ok(),
+        "baked archive must reopen"
+    );
 }
 
 #[test]
@@ -187,9 +235,13 @@ fn sketch_baked_export_accepts_scaled_placement_where_default_refuses() {
             "fills": [{"kind":"solid","color":"#00aa00"}]}
     });
     let doc = document(nodes, json!({}));
-    let error = interop::export_sketch(&doc).expect_err("default export keeps refusing scaled placement");
+    let error =
+        interop::export_sketch(&doc).expect_err("default export keeps refusing scaled placement");
     assert!(error.to_string().contains("scaled or sheared"), "{error}");
     let (bytes, baked) = interop::export_sketch_baked(&doc).expect("explicit affine baking");
     assert!(baked >= 1);
-    assert!(interop::import_sketch_report(&bytes).is_ok(), "baked archive must reopen");
+    assert!(
+        interop::import_sketch_report(&bytes).is_ok(),
+        "baked archive must reopen"
+    );
 }

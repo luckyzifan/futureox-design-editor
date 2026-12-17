@@ -60,7 +60,8 @@ fn angular_layer(width: f64, height: f64, rotation: f64) -> Value {
 
 fn imported_angular(width: f64, height: f64, rotation: f64) -> (Document, Value) {
     let files = sketch_files(angular_layer(width, height, rotation));
-    let layer = serde_json::from_slice::<Value>(&files["pages/p.json"]).unwrap()["layers"][0].clone();
+    let layer =
+        serde_json::from_slice::<Value>(&files["pages/p.json"]).unwrap()["layers"][0].clone();
     (import_sketch_source_window(&files).unwrap().document, layer)
 }
 
@@ -75,15 +76,24 @@ fn sketch_angular_gradient_transform_is_conformal_in_layer_pixels() {
     assert_eq!(node.fills[0].kind, "angular");
     let t = node.fills[0].transform.expect("angular paint transform");
     let center = t.point(Point::new(0.5, 0.5));
-    assert!((center.x - 1.).abs() < 1e-9 && center.y.abs() < 1e-9, "center={center:?}");
+    assert!(
+        (center.x - 1.).abs() < 1e-9 && center.y.abs() < 1e-9,
+        "center={center:?}"
+    );
     // Paint axes converted to layer pixels: (x,y) normalized times (w,h).
     let u = (t.0[0] * 200., t.0[1] * 100.);
     let v = (t.0[2] * 200., t.0[3] * 100.);
     let u_len = u.0.hypot(u.1);
     let v_len = v.0.hypot(v.1);
-    assert!((u_len - v_len).abs() <= 1e-9 * u_len.max(v_len), "u={u:?} v={v:?}");
+    assert!(
+        (u_len - v_len).abs() <= 1e-9 * u_len.max(v_len),
+        "u={u:?} v={v:?}"
+    );
     let dot = u.0 * v.0 + u.1 * v.1;
-    assert!(dot.abs() <= 1e-9 * u_len * v_len, "not perpendicular in pixels: u={u:?} v={v:?} dot={dot}");
+    assert!(
+        dot.abs() <= 1e-9 * u_len * v_len,
+        "not perpendicular in pixels: u={u:?} v={v:?} dot={dot}"
+    );
     // The zero-angle ray follows from -> to in pixels: (-200, 100).
     let cross = u.0 * 100. - u.1 * (-200.);
     assert!(cross.abs() <= 1e-9 * u_len * 200., "ray rotated: u={u:?}");
@@ -102,7 +112,10 @@ fn sketch_angular_gradient_export_round_trips_the_ray() {
     let (doc, _) = imported_angular(200., 100., 90.);
     let bytes = export_sketch(&doc).expect("export");
     let files = read_zip_public(&bytes).expect("zip");
-    let (_, page) = files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap();
+    let (_, page) = files
+        .iter()
+        .find(|(name, _)| name.starts_with("pages/"))
+        .unwrap();
     let page: Value = serde_json::from_slice(page).unwrap();
     let layer = &page["layers"][0];
     let gradient = &layer["style"]["fills"][0]["gradient"];

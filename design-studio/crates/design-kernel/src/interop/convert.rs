@@ -314,17 +314,16 @@ fn sketch_pattern_scale(paint: &Paint, extent: Option<[f64; 2]>) -> Option<f64> 
     };
     let x = size[0] / extent[0];
     let y = size[1] / extent[1];
-    let uniform = x.is_finite()
-        && x > 0.
-        && (x - y).abs() <= x.abs().max(y.abs()) * 8. * f64::EPSILON;
+    let uniform =
+        x.is_finite() && x > 0. && (x - y).abs() <= x.abs().max(y.abs()) * 8. * f64::EPSILON;
     // Imported Sketch tiles store their native whole-pixel cell
     // (`ceil(extent * scale)`), which is not a uniform ratio of the image
     // extent. Recover a scale inside the ceil interval that re-imports to the
     // same cell. This also covers a uniform ratio whose binary representation
     // drifts past the cell boundary on multiplication (issue #3752).
     if size.iter().all(|v| *v >= 1. && v.fract() == 0.) {
-        let exact_round_trips = (extent[0] * x).ceil() == size[0]
-            && (extent[1] * x).ceil() == size[1];
+        let exact_round_trips =
+            (extent[0] * x).ceil() == size[0] && (extent[1] * x).ceil() == size[1];
         if !(uniform && exact_round_trips) {
             let lo = ((size[0] - 1.) / extent[0]).max((size[1] - 1.) / extent[1]);
             let hi = x.min(y);
@@ -1888,18 +1887,16 @@ impl<'a> Importer<'a> {
                 layer.pointer("/userInfo/com.futureox.design-kernel/stackAlignment")
                 && let Some(layout) = node.layout.as_mut()
             {
-                let restore = |code: i64, value: Option<&Value>| {
-                    match value.and_then(|value| {
-                        serde_json::from_value::<crate::layout::Align>(value.clone()).ok()
-                    }) {
-                        Some(crate::layout::Align::UnsafeCenter) if code == 1 => {
-                            Some(crate::layout::Align::UnsafeCenter)
-                        }
-                        Some(crate::layout::Align::UnsafeEnd) if code == 2 => {
-                            Some(crate::layout::Align::UnsafeEnd)
-                        }
-                        _ => None,
+                let restore = |code: i64, value: Option<&Value>| match value.and_then(|value| {
+                    serde_json::from_value::<crate::layout::Align>(value.clone()).ok()
+                }) {
+                    Some(crate::layout::Align::UnsafeCenter) if code == 1 => {
+                        Some(crate::layout::Align::UnsafeCenter)
                     }
+                    Some(crate::layout::Align::UnsafeEnd) if code == 2 => {
+                        Some(crate::layout::Align::UnsafeEnd)
+                    }
+                    _ => None,
                 };
                 if let Some(next) = restore(
                     f64_at(group_layout, "justifyContent") as i64,
@@ -1913,7 +1910,8 @@ impl<'a> Importer<'a> {
                     // precedence over an archived shared alignment.
                     if layout.wrap
                         && saved.get("linkedLines").and_then(Value::as_bool) == Some(true)
-                        && group_layout.get("alignContent").and_then(Value::as_f64) == Some(align_code)
+                        && group_layout.get("alignContent").and_then(Value::as_f64)
+                            == Some(align_code)
                     {
                         layout.sketch_wrap_alignment = None;
                     }
