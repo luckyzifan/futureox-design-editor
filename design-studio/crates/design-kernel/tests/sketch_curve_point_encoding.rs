@@ -652,7 +652,11 @@ fn expanded_curved_scatter_stamp_keeps_its_cubic_and_a_multi_stamp_is_reported()
         let points = contour["points"].as_array().unwrap();
         // Four source corners; an explicit line back to the start may repeat
         // the first anchor as a fifth point.
-        assert!(matches!(points.len(), 4 | 5), "contour points {}", points.len());
+        assert!(
+            matches!(points.len(), 4 | 5),
+            "contour points {}",
+            points.len()
+        );
         for point in points {
             assert_curve_point_schema(point);
         }

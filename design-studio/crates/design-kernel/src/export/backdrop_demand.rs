@@ -20,23 +20,40 @@ pub(super) struct BackdropDemand {
 
 impl BackdropDemand {
     pub(super) fn new(engine: &Engine, options: &RenderOptions) -> Result<Option<Self>, String> {
-        let Some(doc) = &engine.doc else { return Ok(None) };
-        if options.animation.is_some() || doc.color_management.is_some()
-            || doc.nodes.values().any(|n| n.visible && n.effects.iter().any(|e| e.visible && e.kind == "zoom-blur"))
+        let Some(doc) = &engine.doc else {
+            return Ok(None);
+        };
+        if options.animation.is_some()
+            || doc.color_management.is_some()
+            || doc
+                .nodes
+                .values()
+                .any(|n| n.visible && n.effects.iter().any(|e| e.visible && e.kind == "zoom-blur"))
         {
             return Ok(None);
         }
-        let density = if options.raster_profile.is_export() { 2 } else { 1 };
+        let density = if options.raster_profile.is_export() {
+            2
+        } else {
+            1
+        };
         let compatible = options.raster_profile != RasterProfile::Analytic;
-        doc.pages.iter().find(|p| p.id == options.page_id).ok_or("Page not found")?;
+        doc.pages
+            .iter()
+            .find(|p| p.id == options.page_id)
+            .ok_or("Page not found")?;
         if !doc.nodes.values().any(|n| {
             n.visible
                 && n.effects.iter().any(|e| {
                     e.visible
                         && matches!(
                             e.kind.as_str(),
-                            "blur" | "gaussian-blur" | "shadow" | "inner-shadow"
-                                | "background-blur" | "glass"
+                            "blur"
+                                | "gaussian-blur"
+                                | "shadow"
+                                | "inner-shadow"
+                                | "background-blur"
+                                | "glass"
                         )
                 })
         }) {
@@ -45,27 +62,55 @@ impl BackdropDemand {
         let view = options.view;
         let scale = view.zoom * f64::from(density);
         let camera = Transform([
-            scale, 0., 0., scale,
+            scale,
+            0.,
+            0.,
+            scale,
             view.x * f64::from(density),
             view.y * f64::from(density),
         ]);
-        Ok(Some(Self { camera, density, compatible, prepared: None }))
+        Ok(Some(Self {
+            camera,
+            density,
+            compatible,
+            prepared: None,
+        }))
     }
 
-    pub(super) fn padding(&mut self, engine: &mut Engine, options: &RenderOptions, tile: Rect) -> Result<ExportPadding, String> {
-        let doc = engine.doc.as_ref().ok_or("Load a document before exporting")?;
-        let page = doc.pages.iter().find(|p| p.id == options.page_id).ok_or("Page not found")?;
+    pub(super) fn padding(
+        &mut self,
+        engine: &mut Engine,
+        options: &RenderOptions,
+        tile: Rect,
+    ) -> Result<ExportPadding, String> {
+        let doc = engine
+            .doc
+            .as_ref()
+            .ok_or("Load a document before exporting")?;
+        let page = doc
+            .pages
+            .iter()
+            .find(|p| p.id == options.page_id)
+            .ok_or("Page not found")?;
         if self.prepared.is_none() {
             // Only dependencies inside this existing limit can be admitted.
             // The full export guard includes them with the same path flattening,
             // stroke and clip bounds the actual CPU painter already uses.
             let density = self.density as u32;
-            let guard = Rect::new(0, 0, options.width * density, options.height * density).expand(2048);
+            let guard =
+                Rect::new(0, 0, options.width * density, options.height * density).expand(2048);
             let mut prepared = HashMap::new();
             let mut segments = 0;
             for root in &page.children {
-                prepare_node_geometry(root, self.camera, (doc, &engine.fonts, guard, self.compatible),
-                    &mut engine.paths, &mut engine.local_strokes, &mut prepared, &mut segments)?;
+                prepare_node_geometry(
+                    root,
+                    self.camera,
+                    (doc, &engine.fonts, guard, self.compatible),
+                    &mut engine.paths,
+                    &mut engine.local_strokes,
+                    &mut prepared,
+                    &mut segments,
+                )?;
             }
             self.prepared = Some(prepared);
         }
@@ -83,12 +128,28 @@ impl BackdropDemand {
         };
         let search = device_tile.expand(2048);
         let mut input = device_tile;
-        if demand(doc, prepared, &page.children, device_tile, search, &mut input, self.compatible)?.is_none() {
+        if demand(
+            doc,
+            prepared,
+            &page.children,
+            device_tile,
+            search,
+            &mut input,
+            self.compatible,
+        )?
+        .is_none()
+        {
             return backdrop_padding(engine, options, tile).map(ExportPadding::Extra);
         }
-        let margin = [device_tile.x - input.x, device_tile.y - input.y,
-            input.right() - device_tile.right(), input.bottom() - device_tile.bottom()]
-            .into_iter().max().unwrap();
+        let margin = [
+            device_tile.x - input.x,
+            device_tile.y - input.y,
+            input.right() - device_tile.right(),
+            input.bottom() - device_tile.bottom(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap();
         checked_backdrop_padding(f64::from(margin), 1.)?;
         // This rectangle already includes both the foreground and backdrop
         // reads. Keep its actual four edges instead of expanding it again.
@@ -103,9 +164,7 @@ fn valid_backdrop(fx: &Effect, n: &Node) -> bool {
     if fx.kind == "background-blur" {
         return true;
     }
-    fx.kind == "glass"
-        && fx.glass.is_some()
-        && crate::optics::GlassShape::from_node(n).is_some()
+    fx.kind == "glass" && fx.glass.is_some() && crate::optics::GlassShape::from_node(n).is_some()
 }
 
 fn backdrop_reads(fx: &Effect, n: &Node, p: &Prepared, covered: Rect) -> Result<Rect, String> {
@@ -117,7 +176,9 @@ fn backdrop_reads(fx: &Effect, n: &Node, p: &Prepared, covered: Rect) -> Result<
         covered
     };
     let sigma = fx.backdrop_radius() * p.matrix.max_scale() / 2.;
-    let reach = crate::effects::gaussian_box_radii(sigma)?.into_iter().sum::<u32>() as i32;
+    let reach = crate::effects::gaussian_box_radii(sigma)?
+        .into_iter()
+        .sum::<u32>() as i32;
     Ok(samples.expand(reach + 2).intersect(p.bounds))
 }
 
@@ -127,7 +188,9 @@ fn blur_reach(fx: &Effect, scale: f64, compatible: bool) -> Result<i32, String> 
         return Ok(radius.ceil() as i32);
     }
     let sigma = radius / 2.;
-    Ok(crate::effects::gaussian_box_radii(sigma)?.into_iter().sum::<u32>() as i32)
+    Ok(crate::effects::gaussian_box_radii(sigma)?
+        .into_iter()
+        .sum::<u32>() as i32)
 }
 
 /// Walk each isolated group in reverse paint order. A backdrop grows the
@@ -135,17 +198,30 @@ fn blur_reach(fx: &Effect, scale: f64, compatible: bool) -> Result<i32, String> 
 /// filter grows its own source extent. It cannot make unrelated backdrops
 /// cumulative. The caller still renders the original scene and effects.
 fn demand(
-    doc: &Document, prepared: &HashMap<String, Prepared>, children: &[String],
-    mut needed: Rect, domain: Rect, input: &mut Rect, compatible: bool,
+    doc: &Document,
+    prepared: &HashMap<String, Prepared>,
+    children: &[String],
+    mut needed: Rect,
+    domain: Rect,
+    input: &mut Rect,
+    compatible: bool,
 ) -> Result<Option<Rect>, String> {
     for (i, id) in children.iter().rev().enumerate() {
-        if i % 64 == 0 { crate::render_cancellation::checkpoint()?; }
+        if i % 64 == 0 {
+            crate::render_cancellation::checkpoint()?;
+        }
         let n = &doc.nodes[id];
         let Some(p) = prepared.get(id) else { continue };
-        if !n.visible || n.opacity <= 0. { continue; }
+        if !n.visible || n.opacity <= 0. {
+            continue;
+        }
         let output = needed.intersect(p.bounds);
-        if output.empty() { continue; }
-        if n.mask || n.boolean_operation.is_some() || doc.mask_child(n).is_some()
+        if output.empty() {
+            continue;
+        }
+        if n.mask
+            || n.boolean_operation.is_some()
+            || doc.mask_child(n).is_some()
             || p.matrix.inverse().is_err()
         {
             return Ok(None);
@@ -153,14 +229,21 @@ fn demand(
         let mut visible = n.effects.iter().filter(|e| e.visible);
         if !n.render_children().is_empty() {
             let backdrop = n.backdrop_effect();
-            if !visible.all(|other| backdrop.is_some_and(|fx| {
-                std::ptr::eq(fx, other) && valid_backdrop(fx, n)
-            })) {
+            if !visible.all(|other| {
+                backdrop.is_some_and(|fx| std::ptr::eq(fx, other) && valid_backdrop(fx, n))
+            }) {
                 return Ok(None);
             }
             let Some(child_needed) = demand(
-                doc, prepared, n.render_children(), output, p.bounds, input, compatible,
-            )? else {
+                doc,
+                prepared,
+                n.render_children(),
+                output,
+                p.bounds,
+                input,
+                compatible,
+            )?
+            else {
                 return Ok(None);
             };
             if n.passes_backdrop() {
@@ -168,7 +251,9 @@ fn demand(
             }
             if let Some(fx) = backdrop {
                 let covered = child_needed.intersect(p.fill_program_bounds);
-                if covered.empty() { continue; }
+                if covered.empty() {
+                    continue;
+                }
                 let reads = backdrop_reads(fx, n, p, covered)?;
                 *input = input.union(reads);
                 needed = needed.union(reads.intersect(domain));
@@ -178,14 +263,20 @@ fn demand(
                 return Ok(None);
             }
             let covered = output.intersect(p.fill_program_bounds);
-            if covered.empty() { continue; }
+            if covered.empty() {
+                continue;
+            }
             let reads = backdrop_reads(fx, n, p, covered)?;
             *input = input.union(reads);
             needed = needed.union(reads.intersect(domain));
         } else {
-            if visible.any(|effect| effect.gradient_blur.is_some()
-                || !matches!(effect.kind.as_str(), "blur" | "gaussian-blur" | "shadow" | "inner-shadow"))
-            {
+            if visible.any(|effect| {
+                effect.gradient_blur.is_some()
+                    || !matches!(
+                        effect.kind.as_str(),
+                        "blur" | "gaussian-blur" | "shadow" | "inner-shadow"
+                    )
+            }) {
                 return Ok(None);
             }
             let mut blur_only = true;

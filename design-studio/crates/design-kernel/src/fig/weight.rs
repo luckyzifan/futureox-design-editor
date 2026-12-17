@@ -159,7 +159,11 @@ impl WeightSlots {
     pub fn from_receipt(receipt: &serde_json::Value) -> Option<Self> {
         let raw = receipt.get("weightSlots")?;
         let ranges = raw.get("ranges")?.as_array()?;
-        if ranges.len() > 4096 || raw["names"]["ranges"].as_array().is_some_and(|r| r.len() > 4096) {
+        if ranges.len() > 4096
+            || raw["names"]["ranges"]
+                .as_array()
+                .is_some_and(|r| r.len() > 4096)
+        {
             return None;
         }
         Self::deserialize(raw).ok().filter(Self::valid)

@@ -38,8 +38,14 @@ impl GlassShape {
             return None;
         }
         let radii = if node.kind == "vector" {
-            if node.path_offset != 0. { return None; }
-            node.vector_geometry.as_ref()?.corner_source.as_ref()?.rectangle_radii(node.width, node.height)?
+            if node.path_offset != 0. {
+                return None;
+            }
+            node.vector_geometry
+                .as_ref()?
+                .corner_source
+                .as_ref()?
+                .rectangle_radii(node.width, node.height)?
         } else if matches!(node.kind.as_str(), "rectangle" | "frame" | "section") {
             node.radii
         } else {
@@ -114,10 +120,30 @@ impl GlassShape {
             }
         }
         let corners = [
-            (radii[0], -hw + radii[0], -hh + radii[0], x < -hw + radii[0] && y < -hh + radii[0]),
-            (radii[1], hw - radii[1], -hh + radii[1], x > hw - radii[1] && y < -hh + radii[1]),
-            (radii[2], hw - radii[2], hh - radii[2], x > hw - radii[2] && y > hh - radii[2]),
-            (radii[3], -hw + radii[3], hh - radii[3], x < -hw + radii[3] && y > hh - radii[3]),
+            (
+                radii[0],
+                -hw + radii[0],
+                -hh + radii[0],
+                x < -hw + radii[0] && y < -hh + radii[0],
+            ),
+            (
+                radii[1],
+                hw - radii[1],
+                -hh + radii[1],
+                x > hw - radii[1] && y < -hh + radii[1],
+            ),
+            (
+                radii[2],
+                hw - radii[2],
+                hh - radii[2],
+                x > hw - radii[2] && y > hh - radii[2],
+            ),
+            (
+                radii[3],
+                -hw + radii[3],
+                hh - radii[3],
+                x < -hw + radii[3] && y > hh - radii[3],
+            ),
         ];
         for (r, cx, cy, active) in corners {
             if r <= 0. || !active {
@@ -129,7 +155,11 @@ impl GlassShape {
             let d = len - r;
             if d > best_d || (d == best_d && !in_corner) {
                 best_d = d;
-                best_n = if len > 0. { [dx / len, dy / len] } else { [0., 0.] };
+                best_n = if len > 0. {
+                    [dx / len, dy / len]
+                } else {
+                    [0., 0.]
+                };
                 edge_tie = false;
                 in_corner = true;
             }
@@ -142,7 +172,13 @@ impl GlassShape {
     fn geometry(self, point: [f64; 2], radius: f64, bevel: f64) -> (f64, [f64; 2]) {
         self.rounded(point, radius, bevel, true)
     }
-    fn rounded(self, point: [f64; 2], radius: f64, bevel: f64, clamp_half: bool) -> (f64, [f64; 2]) {
+    fn rounded(
+        self,
+        point: [f64; 2],
+        radius: f64,
+        bevel: f64,
+        clamp_half: bool,
+    ) -> (f64, [f64; 2]) {
         let radius = if clamp_half {
             radius.min(self.size[0].min(self.size[1]) * 0.5)
         } else {
@@ -173,27 +209,52 @@ impl GlassShape {
 /// Its read must include the rear lens's ordinary paints and strokes, while
 /// excluding the optical effect. Outside this common mask the rear lens
 /// contributes no optics. Other stack arrangements need a separate prefix.
-pub(crate) fn next_glass_consumer<'a>(doc: &'a crate::scene::Document, lower: &Node, next: Option<&String>) -> Option<&'a Node> {
-    if lower.effects.is_empty() || lower.mask || !lower.visible || lower.opacity != 1. || lower.blend!="normal" ||
-        !lower.render_children().is_empty() ||
-        !lower.backdrop_effect().is_some_and(|e| e.evaluated_glass().is_some()) ||
-        lower.effects.iter().filter(|e| e.visible).count()!=1 ||
-        crate::interop::sketch_binding(doc,lower,"sketchSourceBlur").is_some() { return None; }
-    let upper=doc.nodes.get(next?)?;
-    (!upper.mask && upper.visible && upper.opacity==1. && upper.blend=="normal" && upper.render_children().is_empty() &&
-        upper.backdrop_effect().is_some_and(|e| e.kind=="background-blur" || e.evaluated_glass().is_some()) &&
-        crate::interop::sketch_binding(doc,upper,"sketchSourceBlur").is_none() &&
-        upper.effects.iter().filter(|e|e.visible).count()==1 &&
-        GlassShape::from_node(lower).is_some() && GlassShape::from_node(upper).is_some()).then_some(upper)
+pub(crate) fn next_glass_consumer<'a>(
+    doc: &'a crate::scene::Document,
+    lower: &Node,
+    next: Option<&String>,
+) -> Option<&'a Node> {
+    if lower.effects.is_empty()
+        || lower.mask
+        || !lower.visible
+        || lower.opacity != 1.
+        || lower.blend != "normal"
+        || !lower.render_children().is_empty()
+        || !lower
+            .backdrop_effect()
+            .is_some_and(|e| e.evaluated_glass().is_some())
+        || lower.effects.iter().filter(|e| e.visible).count() != 1
+        || crate::interop::sketch_binding(doc, lower, "sketchSourceBlur").is_some()
+    {
+        return None;
+    }
+    let upper = doc.nodes.get(next?)?;
+    (!upper.mask
+        && upper.visible
+        && upper.opacity == 1.
+        && upper.blend == "normal"
+        && upper.render_children().is_empty()
+        && upper
+            .backdrop_effect()
+            .is_some_and(|e| e.kind == "background-blur" || e.evaluated_glass().is_some())
+        && crate::interop::sketch_binding(doc, upper, "sketchSourceBlur").is_none()
+        && upper.effects.iter().filter(|e| e.visible).count() == 1
+        && GlassShape::from_node(lower).is_some()
+        && GlassShape::from_node(upper).is_some())
+    .then_some(upper)
 }
 
 pub(crate) fn same_glass_coverage(lower: &Node, upper: &Node) -> bool {
-    lower.same_geometry(upper) && lower.transform.0.map(f64::to_bits)==upper.transform.0.map(f64::to_bits)
+    lower.same_geometry(upper)
+        && lower.transform.0.map(f64::to_bits) == upper.transform.0.map(f64::to_bits)
 }
 
 pub(crate) fn unpainted_lens(n: &Node) -> bool {
-    !n.fills.iter().any(|p|p.visible && p.opacity>0.) &&
-        !n.strokes.iter().any(|s|s.visible && s.width>0. && s.paint.visible && s.paint.opacity>0.)
+    !n.fills.iter().any(|p| p.visible && p.opacity > 0.)
+        && !n
+            .strokes
+            .iter()
+            .any(|s| s.visible && s.width > 0. && s.paint.visible && s.paint.opacity > 0.)
 }
 
 fn ramp(start: f64, end: f64, value: f64) -> f64 {
@@ -244,13 +305,22 @@ pub struct GlassFieldInterior {
 /// along the tangent. Keep a representative on each side of zero so the
 /// original normal and displacement retain even the sign of zero.
 #[derive(Clone, Copy, Default)]
-struct AxisFold { start: u32, split: u32, end: u32, removed: u32 }
+struct AxisFold {
+    start: u32,
+    split: u32,
+    end: u32,
+    removed: u32,
+}
 
 impl AxisFold {
     fn source(self, index: u32) -> u32 {
-        if index <= self.start { index }
-        else if index == self.start + 1 && self.split < self.end { self.split }
-        else { index + self.removed }
+        if index <= self.start {
+            index
+        } else if index == self.start + 1 && self.split < self.end {
+            self.split
+        } else {
+            index + self.removed
+        }
     }
 }
 
@@ -262,21 +332,39 @@ pub struct GlassFieldProgram {
 }
 
 impl GlassFieldProgram {
-    pub fn new(basis: Rect, rect: Rect, shape: GlassShape, matrix: Transform, glass: GlassParameters,
-        sample: Option<usize>) -> Result<Option<Self>, String> {
+    pub fn new(
+        basis: Rect,
+        rect: Rect,
+        shape: GlassShape,
+        matrix: Transform,
+        glass: GlassParameters,
+        sample: Option<usize>,
+    ) -> Result<Option<Self>, String> {
         let geometry = Geometry::new(basis, shape, matrix, &glass, sample)?;
-        if rect.checked_intersect(basis) != Some(rect) || rect.empty() || matrix.0[1] != 0. || matrix.0[2] != 0.
-            || u64::from(rect.w) * u64::from(rect.h) > 4_194_304 || rect.w.max(rect.h) > 16_384
-            || shape.size.iter().any(|v| *v > 1_048_576.) {
+        if rect.checked_intersect(basis) != Some(rect)
+            || rect.empty()
+            || matrix.0[1] != 0.
+            || matrix.0[2] != 0.
+            || u64::from(rect.w) * u64::from(rect.h) > 4_194_304
+            || rect.w.max(rect.h) > 16_384
+            || shape.size.iter().any(|v| *v > 1_048_576.)
+        {
             return Ok(None);
         }
         // In this range the other coordinate either takes the exact interior
         // shortcut, or dominates both rounded-box distances by at least one
         // local unit. Its normal, ramps, and light then depend on it alone.
-        let margin = shape.radius.max(glass.depth).max(glass.bevel_size()) + glass.depth + glass.bevel_size() + 3.;
+        let margin = shape.radius.max(glass.depth).max(glass.bevel_size())
+            + glass.depth
+            + glass.bevel_size()
+            + 3.;
         let axes = std::array::from_fn(|axis| {
             let size = shape.size[axis];
-            let (origin, count) = if axis == 0 { (rect.x, rect.w) } else { (rect.y, rect.h) };
+            let (origin, count) = if axis == 0 {
+                (rect.x, rect.w)
+            } else {
+                (rect.y, rect.h)
+            };
             let coordinate = |i: u32| {
                 let p = f64::from(origin) + f64::from(i) + 0.5 + f64::from(geometry.offset[axis]);
                 let m = geometry.inverse.0;
@@ -284,78 +372,160 @@ impl GlassFieldProgram {
             };
             let sign = geometry.inverse.0[axis * 3].signum();
             let bound = size * 0.5 - margin;
-            if bound <= 0. { return AxisFold::default(); }
+            if bound <= 0. {
+                return AxisFold::default();
+            }
             // The signed coordinate is monotone even on mirrored axes.
             let first = |predicate: &dyn Fn(f64) -> bool| {
                 let (mut lo, mut hi) = (0, count);
                 while lo < hi {
                     let mid = lo + (hi - lo) / 2;
-                    if predicate(coordinate(mid) * sign) { hi = mid; } else { lo = mid + 1; }
+                    if predicate(coordinate(mid) * sign) {
+                        hi = mid;
+                    } else {
+                        lo = mid + 1;
+                    }
                 }
                 lo
             };
             let start = first(&|x| x > -bound);
             let end = first(&|x| x >= bound);
-            if end.saturating_sub(start) < 3 { return AxisFold::default(); }
+            if end.saturating_sub(start) < 3 {
+                return AxisFold::default();
+            }
             // A zero centred coordinate uses signum(+0) in the full kernel.
-            let middle = if sign > 0. { first(&|x| x >= 0.) } else { first(&|x| x > 0.) };
-            let split = if middle > start && middle < end { middle } else { end };
+            let middle = if sign > 0. {
+                first(&|x| x >= 0.)
+            } else {
+                first(&|x| x > 0.)
+            };
+            let split = if middle > start && middle < end {
+                middle
+            } else {
+                end
+            };
             let removed = end - start - 1 - u32::from(split < end);
-            AxisFold { start, split, end, removed }
+            AxisFold {
+                start,
+                split,
+                end,
+                removed,
+            }
         });
         let packed = u64::from(rect.w - axes[0].removed) * u64::from(rect.h - axes[1].removed);
-        Ok((packed * 2 <= u64::from(rect.w) * u64::from(rect.h)).then_some(Self { geometry, glass, rect, axes }))
+        Ok(
+            (packed * 2 <= u64::from(rect.w) * u64::from(rect.h)).then_some(Self {
+                geometry,
+                glass,
+                rect,
+                axes,
+            }),
+        )
     }
 
     pub fn layout(&self) -> Vec<u32> {
-        self.axes.iter().flat_map(|a| [a.start, a.split, a.end, a.removed]).collect()
+        self.axes
+            .iter()
+            .flat_map(|a| [a.start, a.split, a.end, a.removed])
+            .collect()
     }
 
     pub fn field(&self) -> Result<Vec<f32>, String> {
         let [x, y] = self.axes;
         let packed = Rect::new(0, 0, self.rect.w - x.removed, self.rect.h - y.removed);
-        crate::sampling::parameter_grid(packed, |col, row| Ok(self.geometry.at(
-            self.rect.x + x.source(col as u32) as i32, self.rect.y + y.source(row as u32) as i32, &self.glass)))
+        crate::sampling::parameter_grid(packed, |col, row| {
+            Ok(self.geometry.at(
+                self.rect.x + x.source(col as u32) as i32,
+                self.rect.y + y.source(row as u32) as i32,
+                &self.glass,
+            ))
+        })
     }
 }
 
 /// Exact constant interior in device coordinates. Only this proved
 /// region may omit per-pixel evaluation; the border still uses the original
 /// binary64 geometry, sample phase, and inverse validation domain.
-pub fn field_interior(basis: Rect, region: Rect, shape: GlassShape, matrix: Transform,
-    glass: &GlassParameters, sample: Option<usize>, software: bool) -> Result<Option<GlassFieldInterior>, String> {
-    if region.x < basis.x || region.y < basis.y || i64::from(region.x)+i64::from(region.w)>i64::from(basis.x)+i64::from(basis.w)
-        || i64::from(region.y)+i64::from(region.h)>i64::from(basis.y)+i64::from(basis.h) {return Err("Glass field region exceeds original geometry domain".into());}
-    let g=Geometry::with_raster(basis,shape,matrix,glass,sample,software)?;
-    if region.empty() { return Ok(None); }
-    let margin=shape.radius.max(glass.depth).max(glass.bevel_size()) + glass.depth + glass.bevel_size() + 2.;
-    if shape.size.iter().any(|v|*v<=margin*2.) {return Ok(None);}
-    let corners=if matrix.0[1]==0. && matrix.0[2]==0. {
-        [Point::new(margin,margin),Point::new(shape.size[0]-margin,shape.size[1]-margin)].map(|p|matrix.point(p))
+pub fn field_interior(
+    basis: Rect,
+    region: Rect,
+    shape: GlassShape,
+    matrix: Transform,
+    glass: &GlassParameters,
+    sample: Option<usize>,
+    software: bool,
+) -> Result<Option<GlassFieldInterior>, String> {
+    if region.x < basis.x
+        || region.y < basis.y
+        || i64::from(region.x) + i64::from(region.w) > i64::from(basis.x) + i64::from(basis.w)
+        || i64::from(region.y) + i64::from(region.h) > i64::from(basis.y) + i64::from(basis.h)
+    {
+        return Err("Glass field region exceeds original geometry domain".into());
+    }
+    let g = Geometry::with_raster(basis, shape, matrix, glass, sample, software)?;
+    if region.empty() {
+        return Ok(None);
+    }
+    let margin = shape.radius.max(glass.depth).max(glass.bevel_size())
+        + glass.depth
+        + glass.bevel_size()
+        + 2.;
+    if shape.size.iter().any(|v| *v <= margin * 2.) {
+        return Ok(None);
+    }
+    let corners = if matrix.0[1] == 0. && matrix.0[2] == 0. {
+        [
+            Point::new(margin, margin),
+            Point::new(shape.size[0] - margin, shape.size[1] - margin),
+        ]
+        .map(|p| matrix.point(p))
     } else {
         // Inscribe a device-axis rectangle in the transformed centre. The
         // inverse maps each axis into both local axes. Check its four actual
         // sample centres below before certifying even a single pixel.
-        let half=shape.size.map(|s|s*0.5-margin);
-        let m=matrix.0;
-        let center=matrix.point(Point::new(shape.size[0]*0.5,shape.size[1]*0.5));
-        let x=m[0].abs()*half[0]+m[2].abs()*half[1];
-        let y=m[1].abs()*half[0]+m[3].abs()*half[1];
-        let inv=g.inverse.0;
-        let k=(half[0]/(inv[0].abs()*x+inv[2].abs()*y)).min(half[1]/(inv[1].abs()*x+inv[3].abs()*y));
-        if !k.is_finite() || k<=0. { return Ok(None); }
-        [Point::new(center.x-k*x,center.y-k*y),Point::new(center.x+k*x,center.y+k*y)]
+        let half = shape.size.map(|s| s * 0.5 - margin);
+        let m = matrix.0;
+        let center = matrix.point(Point::new(shape.size[0] * 0.5, shape.size[1] * 0.5));
+        let x = m[0].abs() * half[0] + m[2].abs() * half[1];
+        let y = m[1].abs() * half[0] + m[3].abs() * half[1];
+        let inv = g.inverse.0;
+        let k = (half[0] / (inv[0].abs() * x + inv[2].abs() * y))
+            .min(half[1] / (inv[1].abs() * x + inv[3].abs() * y));
+        if !k.is_finite() || k <= 0. {
+            return Ok(None);
+        }
+        [
+            Point::new(center.x - k * x, center.y - k * y),
+            Point::new(center.x + k * x, center.y + k * y),
+        ]
     };
-    let interior=Rect::from_points(corners.into_iter()).expand(-2).intersect(region);
-    if interior.empty() {return Ok(None);}
-    for (x,y) in [(interior.x,interior.y),(interior.right()-1,interior.y),
-        (interior.x,interior.bottom()-1),(interior.right()-1,interior.bottom()-1)] {
-        let p=g.inverse.point(Point::new(f64::from(x)+0.5+f64::from(g.offset[0]),f64::from(y)+0.5+f64::from(g.offset[1])));
-        let m=margin-1.;
-        if (p.x-shape.size[0]*0.5).abs()+m>=shape.size[0]*0.5 ||
-            (p.y-shape.size[1]*0.5).abs()+m>=shape.size[1]*0.5 {return Ok(None);}
+    let interior = Rect::from_points(corners.into_iter())
+        .expand(-2)
+        .intersect(region);
+    if interior.empty() {
+        return Ok(None);
     }
-    Ok(Some(GlassFieldInterior {interior,value:g.at(interior.x,interior.y,glass)}))
+    for (x, y) in [
+        (interior.x, interior.y),
+        (interior.right() - 1, interior.y),
+        (interior.x, interior.bottom() - 1),
+        (interior.right() - 1, interior.bottom() - 1),
+    ] {
+        let p = g.inverse.point(Point::new(
+            f64::from(x) + 0.5 + f64::from(g.offset[0]),
+            f64::from(y) + 0.5 + f64::from(g.offset[1]),
+        ));
+        let m = margin - 1.;
+        if (p.x - shape.size[0] * 0.5).abs() + m >= shape.size[0] * 0.5
+            || (p.y - shape.size[1] * 0.5).abs() + m >= shape.size[1] * 0.5
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(GlassFieldInterior {
+        interior,
+        value: g.at(interior.x, interior.y, glass),
+    }))
 }
 impl Geometry {
     fn new(
@@ -443,7 +613,13 @@ impl Geometry {
     fn at(&self, x: i32, y: i32, glass: &GlassParameters) -> [f32; 4] {
         self.at_impl(x, y, glass, true)
     }
-    fn at_impl(&self, x: i32, y: i32, glass: &GlassParameters, interior_shortcut: bool) -> [f32; 4] {
+    fn at_impl(
+        &self,
+        x: i32,
+        y: i32,
+        glass: &GlassParameters,
+        interior_shortcut: bool,
+    ) -> [f32; 4] {
         let local = self.inverse.point(Point::new(
             f64::from(x) + 0.5 + f64::from(self.offset[0]),
             f64::from(y) + 0.5 + f64::from(self.offset[1]),
@@ -456,10 +632,18 @@ impl Geometry {
         // every optical ramp, both normals and all ramps are exactly zero.
         // Preserve the signed-zero matrix arithmetic of the full expression.
         let margin = self.margin;
-        if interior_shortcut && centered[0].abs()+margin < self.shape.size[0]*0.5 &&
-            centered[1].abs()+margin < self.shape.size[1]*0.5 {
-            let m=self.matrix.0; let z=-0.0_f64;
-            return [(m[0]*z+m[2]*z) as f32,(m[1]*z+m[3]*z) as f32,(glass.light_intensity*0.) as f32,0.];
+        if interior_shortcut
+            && centered[0].abs() + margin < self.shape.size[0] * 0.5
+            && centered[1].abs() + margin < self.shape.size[1] * 0.5
+        {
+            let m = self.matrix.0;
+            let z = -0.0_f64;
+            return [
+                (m[0] * z + m[2] * z) as f32,
+                (m[1] * z + m[3] * z) as f32,
+                (glass.light_intensity * 0.) as f32,
+                0.,
+            ];
         }
         let (distance, normal, bend_normal) = if let Some(radii) = self.shape.radii {
             let bevel = self.bevel;
@@ -470,11 +654,7 @@ impl Geometry {
         } else {
             let bevel = self.bevel;
             let (distance, normal) = self.shape.geometry(centered, self.shape.radius, bevel);
-            let (_, bend_normal) = self.shape.geometry(
-                centered,
-                self.bend_radius,
-                bevel,
-            );
+            let (_, bend_normal) = self.shape.geometry(centered, self.bend_radius, bevel);
             (distance, normal, bend_normal)
         };
         let depth = self.depth;
@@ -517,7 +697,9 @@ impl Geometry {
             let broad = ramp(-depth, -bevel + 0.0001, distance);
             let light_start = self.light_start;
             let light = glass.light_intensity
-                * (edge * (smooth(light_start, 1., -alignment) + 0.6 * smooth(light_start, 1., alignment))
+                * (edge
+                    * (smooth(light_start, 1., -alignment)
+                        + 0.6 * smooth(light_start, 1., alignment))
                     + (dot(bend_normal) * broad * broad) * 0.05);
             (magnitude, light)
         };
@@ -526,7 +708,10 @@ impl Geometry {
             // coincide with the boundary normal, corners stay radial.
             let length = centered[0].hypot(centered[1]);
             if length > 0. && magnitude != 0. {
-                [-centered[0] / length * magnitude, -centered[1] / length * magnitude]
+                [
+                    -centered[0] / length * magnitude,
+                    -centered[1] / length * magnitude,
+                ]
             } else {
                 [0.; 2]
             }
@@ -568,12 +753,19 @@ pub fn field_with_raster(
 /// Crop parameter evaluation, retaining the original inverse validation domain
 /// and absolute pixel centres. Cropping must not rebase floating-point math.
 pub fn field_region_with_raster(
-    basis: Rect, rect: Rect, shape: GlassShape, matrix: Transform,
-    glass: &GlassParameters, sample: Option<usize>, software: bool,
+    basis: Rect,
+    rect: Rect,
+    shape: GlassShape,
+    matrix: Transform,
+    glass: &GlassParameters,
+    sample: Option<usize>,
+    software: bool,
 ) -> Result<Vec<f32>, String> {
-    if rect.x < basis.x || rect.y < basis.y ||
-        i64::from(rect.x)+i64::from(rect.w) > i64::from(basis.x)+i64::from(basis.w) ||
-        i64::from(rect.y)+i64::from(rect.h) > i64::from(basis.y)+i64::from(basis.h) {
+    if rect.x < basis.x
+        || rect.y < basis.y
+        || i64::from(rect.x) + i64::from(rect.w) > i64::from(basis.x) + i64::from(basis.w)
+        || i64::from(rect.y) + i64::from(rect.h) > i64::from(basis.y) + i64::from(basis.h)
+    {
         return Err("Glass field region exceeds original geometry domain".into());
     }
     let geometry = Geometry::with_raster(basis, shape, matrix, glass, sample, software)?;
@@ -612,7 +804,10 @@ fn dispersion_factors(phase: f32, dispersion: f32) -> [f32; 3] {
 #[inline]
 fn dispersion_tap(tap: usize, dispersion: f32, captured_sdr: bool) -> (f32, [f32; 3]) {
     let phase = dispersion_phase(tap, captured_sdr);
-    (1. - (phase * 2.).abs(), dispersion_factors(phase, dispersion))
+    (
+        1. - (phase * 2.).abs(),
+        dispersion_factors(phase, dispersion),
+    )
 }
 
 // A spectral ray contributes one color channel and alpha. Keep the
@@ -787,12 +982,8 @@ fn sample_q8_channel(
     software: bool,
 ) -> f32 {
     if software {
-        let top = crate::software_raster::lerp_byte(
-            pixels[0][channel], pixels[1][channel], wx,
-        );
-        let bottom = crate::software_raster::lerp_byte(
-            pixels[2][channel], pixels[3][channel], wx,
-        );
+        let top = crate::software_raster::lerp_byte(pixels[0][channel], pixels[1][channel], wx);
+        let bottom = crate::software_raster::lerp_byte(pixels[2][channel], pixels[3][channel], wx);
         return crate::software_raster::normalize_byte(crate::software_raster::lerp_byte(
             top, bottom, wy,
         ));
@@ -901,15 +1092,31 @@ pub fn render_with_raster(
     linear: bool,
     software: bool,
 ) -> Result<Surface, String> {
-    render_region_with_raster(backdrop, backdrop.rect, backdrop.rect, shape, matrix, glass, sample, linear, software)
+    render_region_with_raster(
+        backdrop,
+        backdrop.rect,
+        backdrop.rect,
+        shape,
+        matrix,
+        glass,
+        sample,
+        linear,
+        software,
+    )
 }
 
 /// Evaluate only requested output, keeping the uncropped geometry domain.
 /// `backdrop` may contain only the rays' certified input region.
 pub(crate) fn render_region_with_raster(
-    backdrop: &Surface, basis: Rect, output: Rect, shape: GlassShape,
-    matrix: Transform, glass: &GlassParameters, sample: Option<usize>,
-    linear: bool, software: bool,
+    backdrop: &Surface,
+    basis: Rect,
+    output: Rect,
+    shape: GlassShape,
+    matrix: Transform,
+    glass: &GlassParameters,
+    sample: Option<usize>,
+    linear: bool,
+    software: bool,
 ) -> Result<Surface, String> {
     let software = software && !linear;
     let geometry = Geometry::with_raster(basis, shape, matrix, glass, sample, software)?;
@@ -932,13 +1139,21 @@ pub(crate) fn render_region_with_raster(
         (0..2).all(|i| {
             let at = |factor: f32| geometry.offset[i] + params[i] * factor;
             let center = at(1.);
-            at(1. - span).to_bits() == center.to_bits() && at(1. + span).to_bits() == center.to_bits()
+            at(1. - span).to_bits() == center.to_bits()
+                && at(1. + span).to_bits() == center.to_bits()
         })
     });
     for y in output.y..output.bottom() {
         for x in output.x..output.right() {
-            let inside = reuse_interior && certified.as_ref().is_some_and(|field| field.interior.index(x, y).is_some());
-            let params = if inside { certified.as_ref().expect("certified interior").value } else { geometry.at(x, y, glass) };
+            let inside = reuse_interior
+                && certified
+                    .as_ref()
+                    .is_some_and(|field| field.interior.index(x, y).is_some());
+            let params = if inside {
+                certified.as_ref().expect("certified interior").value
+            } else {
+                geometry.at(x, y, glass)
+            };
             let ray = |factor: f32| {
                 let delta = ray_delta(geometry.offset, params, factor);
                 if linear {
@@ -986,11 +1201,22 @@ pub(crate) fn render_region_with_raster(
                         let delta = ray_delta(geometry.offset, params, factor);
                         if linear {
                             sample_linear_spectral_ray(
-                                backdrop, x, y, delta, channel, opaque_backdrop,
+                                backdrop,
+                                x,
+                                y,
+                                delta,
+                                channel,
+                                opaque_backdrop,
                             )
                         } else {
                             sample_q8_spectral_ray(
-                                backdrop, x, y, delta, channel, software, opaque_backdrop,
+                                backdrop,
+                                x,
+                                y,
+                                delta,
+                                channel,
+                                software,
+                                opaque_backdrop,
                             )
                         }
                     },
@@ -1015,10 +1241,7 @@ pub(crate) fn render_region_with_raster(
 // When an endpoint misses the domain, the intermediate intersections are
 // required because clipping a diagonal's full bounds can invent pixels.
 #[inline]
-fn dispersion_input_bounds(
-    factors: &[[f32; 3]; 8],
-    ray_bounds: impl Fn(f32) -> Rect,
-) -> Rect {
+fn dispersion_input_bounds(factors: &[[f32; 3]; 8], ray_bounds: impl Fn(f32) -> Rect) -> Rect {
     let first = ray_bounds(factors[0][2]);
     let last = ray_bounds(factors[7][0]);
     if !first.empty() && !last.empty() {
@@ -1045,9 +1268,8 @@ pub(crate) fn input_region(
     let geometry = Geometry::with_raster(basis, shape, matrix, glass, sample, false)?;
     let mut bounds = Rect::default();
     let dispersion = glass.chromatic_aberration();
-    let factors = std::array::from_fn(|tap| {
-        dispersion_factors(dispersion_phase(tap, false), dispersion)
-    });
+    let factors =
+        std::array::from_fn(|tap| dispersion_factors(dispersion_phase(tap, false), dispersion));
     for y in output.y..output.bottom() {
         for x in output.x..output.right() {
             let params = geometry.at(x, y, glass);
@@ -1080,7 +1302,13 @@ mod spectral_ray_tests {
             let factors = std::array::from_fn(|tap| {
                 dispersion_factors(dispersion_phase(tap, false), dispersion)
             });
-            for [dx, dy] in [[0., 0.], [8.25, -3.5], [-15.7, 8.9], [29.1, -16.6], [-25.2, -36.]] {
+            for [dx, dy] in [
+                [0., 0.],
+                [8.25, -3.5],
+                [-15.7, 8.9],
+                [29.1, -16.6],
+                [-25.2, -36.],
+            ] {
                 for y in -40..35 {
                     for x in -42..36 {
                         let ray_bounds = |factor| {
@@ -1088,9 +1316,12 @@ mod spectral_ray_tests {
                             Rect::new(x + dx.floor() as i32, y + dy.floor() as i32, 2, 2)
                                 .intersect(basis)
                         };
-                        let reference = factors.iter().flatten().fold(Rect::default(), |bounds, factor| {
-                            bounds.union(ray_bounds(*factor))
-                        });
+                        let reference = factors
+                            .iter()
+                            .flatten()
+                            .fold(Rect::default(), |bounds, factor| {
+                                bounds.union(ray_bounds(*factor))
+                            });
                         if ray_bounds(factors[0][2]).empty()
                             && ray_bounds(factors[7][0]).empty()
                             && !reference.empty()
@@ -1106,7 +1337,10 @@ mod spectral_ray_tests {
                 }
             }
         }
-        assert!(crossed_domain, "an intermediate ray must be able to enter the capture");
+        assert!(
+            crossed_domain,
+            "an intermediate ray must be able to enter the capture"
+        );
     }
 
     #[test]
@@ -1152,11 +1386,21 @@ mod spectral_ray_tests {
         backdrop.pixels[3] = backdrop.pixels[2];
         for y in rect.y - 1..=rect.bottom() {
             for x in rect.x - 1..=rect.right() {
-                for delta in [[0., -0.], [0.125, 0.75], [-0.375, 1.], [4.5, -2.25], [f32::NAN, 0.]] {
+                for delta in [
+                    [0., -0.],
+                    [0.125, 0.75],
+                    [-0.375, 1.],
+                    [4.5, -2.25],
+                    [f32::NAN, 0.],
+                ] {
                     let reference = crate::material::sample(&backdrop, x, y, delta, true).0;
                     for channel in 0..3 {
-                        let actual = sample_linear_spectral_ray(&backdrop, x, y, delta, channel, false);
-                        assert_eq!(actual.map(f32::to_bits), [reference[channel], reference[3]].map(f32::to_bits));
+                        let actual =
+                            sample_linear_spectral_ray(&backdrop, x, y, delta, channel, false);
+                        assert_eq!(
+                            actual.map(f32::to_bits),
+                            [reference[channel], reference[3]].map(f32::to_bits)
+                        );
                     }
                 }
             }
@@ -1240,59 +1484,138 @@ mod spectral_tests {
     #[test]
     fn folded_glass_shader_addresses_reproduce_dense_field_words() {
         use super::*;
-        let shape = GlassShape { size: [135., 89.], radius: 8., radii: None };
+        let shape = GlassShape {
+            size: [135., 89.],
+            radius: 8.,
+            radii: None,
+        };
         let basis = Rect::new(-250, -190, 530, 390);
         let glass: GlassParameters = serde_json::from_value(serde_json::json!({
             "depth":5., "bevelSize":2., "refraction":0.9, "dispersion":1., "lightAngle":11., "lightIntensity":0.8
         })).unwrap();
-        for matrix in [Transform([1.,0.,0.,1.,-32.375,2.125]), Transform([-0.75,0.,0.,1.5,84.5,-21.]),
-                       Transform([1.,0.,0.,-1.,-3.,68.])] {
-            for sample in [None,Some(0),Some(1),Some(2),Some(3)] {
-                for region in [Rect::new(-20,-10,104,71),Rect::new(6,8,37,29)] {
-                    let p = GlassFieldProgram::new(basis,region,shape,matrix,glass.clone(),sample).unwrap().unwrap();
+        for matrix in [
+            Transform([1., 0., 0., 1., -32.375, 2.125]),
+            Transform([-0.75, 0., 0., 1.5, 84.5, -21.]),
+            Transform([1., 0., 0., -1., -3., 68.]),
+        ] {
+            for sample in [None, Some(0), Some(1), Some(2), Some(3)] {
+                for region in [Rect::new(-20, -10, 104, 71), Rect::new(6, 8, 37, 29)] {
+                    let p =
+                        GlassFieldProgram::new(basis, region, shape, matrix, glass.clone(), sample)
+                            .unwrap()
+                            .unwrap();
                     let field = p.field().unwrap();
-                    let [ax,ay] = p.axes;
-                    let address = |i: u32,a: AxisFold| if i<a.start {i} else if i<a.split {a.start}
-                        else if i<a.end {a.start+1} else {i-a.removed};
-                    let dense = field_region_with_raster(basis,region,shape,matrix,&glass,sample,false).unwrap();
-                    for y in 0..region.h { for x in 0..region.w {
-                        let slot = ((region.w-ax.removed)*address(y,ay)+address(x,ax)) as usize*4;
-                        let original=(y*region.w+x) as usize*4;
-                        for c in 0..4 { assert_eq!(field[slot+c].to_bits(),dense[original+c].to_bits()); }
-                    }}
+                    let [ax, ay] = p.axes;
+                    let address = |i: u32, a: AxisFold| {
+                        if i < a.start {
+                            i
+                        } else if i < a.split {
+                            a.start
+                        } else if i < a.end {
+                            a.start + 1
+                        } else {
+                            i - a.removed
+                        }
+                    };
+                    let dense = field_region_with_raster(
+                        basis, region, shape, matrix, &glass, sample, false,
+                    )
+                    .unwrap();
+                    for y in 0..region.h {
+                        for x in 0..region.w {
+                            let slot = ((region.w - ax.removed) * address(y, ay) + address(x, ax))
+                                as usize
+                                * 4;
+                            let original = (y * region.w + x) as usize * 4;
+                            for c in 0..4 {
+                                assert_eq!(
+                                    field[slot + c].to_bits(),
+                                    dense[original + c].to_bits()
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }
-        assert!(GlassFieldProgram::new(basis,basis,shape,Transform([1.,0.1,0.,1.,0.,0.]),glass,None).unwrap().is_none());
+        assert!(
+            GlassFieldProgram::new(
+                basis,
+                basis,
+                shape,
+                Transform([1., 0.1, 0., 1., 0., 0.]),
+                glass,
+                None
+            )
+            .unwrap()
+            .is_none()
+        );
     }
 
     #[test]
     fn constant_interior_is_bit_exact_for_every_proved_pixel_and_sample() {
         use super::*;
-        let shape=GlassShape{size:[120.,96.],radius:7.,radii:None};
+        let shape = GlassShape {
+            size: [120., 96.],
+            radius: 7.,
+            radii: None,
+        };
         let mut glass:GlassParameters=serde_json::from_value(serde_json::json!({"depth":3.,"bevelSize":2.,"refraction":0.5,"dispersion":0.3,"lightAngle":225.,"lightIntensity":0.5})).unwrap();
-        let mut proved=0;
-        for sx in [0.6,1.,1.2,-1.2] {for tx in [-20.375,0.125,51.75] {for sample in [None,Some(0),Some(1),Some(2),Some(3)] {
-            let matrix=Transform([sx,0.,0.,1.2,tx,-13.375]);
-            let basis=Rect::new(-200,-100,512,512);
-            let geometry=Geometry::with_raster(basis,shape,matrix,&glass,sample,false).unwrap();
-            let plan=field_interior(basis,basis,shape,matrix,&glass,sample,false).unwrap().unwrap();
-            for y in plan.interior.y..plan.interior.bottom(){for x in plan.interior.x..plan.interior.right(){
-                assert_eq!(plan.value.map(f32::to_bits),geometry.at_impl(x,y,&glass,false).map(f32::to_bits));proved+=1;
-            }}
-        }}}
-        assert!(proved>100000);
-        glass.light_intensity=-0.;
-        let basis=Rect::new(-100,-100,300,300);
-        let plan=field_interior(basis,basis,shape,Transform::default(),&glass,None,false).unwrap().unwrap();
-        assert_eq!(plan.value[2].to_bits(),(-0_f32).to_bits());
-        for matrix in [Transform([1.,0.1,0.,1.,0.,0.]),Transform([-0.71,0.71,0.71,0.71,46.25,-17.375])] {
+        let mut proved = 0;
+        for sx in [0.6, 1., 1.2, -1.2] {
+            for tx in [-20.375, 0.125, 51.75] {
+                for sample in [None, Some(0), Some(1), Some(2), Some(3)] {
+                    let matrix = Transform([sx, 0., 0., 1.2, tx, -13.375]);
+                    let basis = Rect::new(-200, -100, 512, 512);
+                    let geometry =
+                        Geometry::with_raster(basis, shape, matrix, &glass, sample, false).unwrap();
+                    let plan = field_interior(basis, basis, shape, matrix, &glass, sample, false)
+                        .unwrap()
+                        .unwrap();
+                    for y in plan.interior.y..plan.interior.bottom() {
+                        for x in plan.interior.x..plan.interior.right() {
+                            assert_eq!(
+                                plan.value.map(f32::to_bits),
+                                geometry.at_impl(x, y, &glass, false).map(f32::to_bits)
+                            );
+                            proved += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(proved > 100000);
+        glass.light_intensity = -0.;
+        let basis = Rect::new(-100, -100, 300, 300);
+        let plan = field_interior(
+            basis,
+            basis,
+            shape,
+            Transform::default(),
+            &glass,
+            None,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan.value[2].to_bits(), (-0_f32).to_bits());
+        for matrix in [
+            Transform([1., 0.1, 0., 1., 0., 0.]),
+            Transform([-0.71, 0.71, 0.71, 0.71, 46.25, -17.375]),
+        ] {
             for sample in 0..4 {
-                let plan=field_interior(basis,basis,shape,matrix,&glass,Some(sample),false).unwrap().unwrap();
-                let g=Geometry::new(basis,shape,matrix,&glass,Some(sample)).unwrap();
-                for y in plan.interior.y..plan.interior.bottom(){for x in plan.interior.x..plan.interior.right(){
-                    assert_eq!(plan.value.map(f32::to_bits),g.at_impl(x,y,&glass,false).map(f32::to_bits));
-                }}
+                let plan = field_interior(basis, basis, shape, matrix, &glass, Some(sample), false)
+                    .unwrap()
+                    .unwrap();
+                let g = Geometry::new(basis, shape, matrix, &glass, Some(sample)).unwrap();
+                for y in plan.interior.y..plan.interior.bottom() {
+                    for x in plan.interior.x..plan.interior.right() {
+                        assert_eq!(
+                            plan.value.map(f32::to_bits),
+                            g.at_impl(x, y, &glass, false).map(f32::to_bits)
+                        );
+                    }
+                }
             }
         }
     }
@@ -1300,42 +1623,105 @@ mod spectral_tests {
     #[test]
     fn optical_interior_shortcut_matches_full_arithmetic_including_zero_signs() {
         use super::*;
-        let rect=Rect{x:-80,y:-70,w:180,h:160};
-        let shape=GlassShape{size:[140.,120.],radius:8.,radii:None};
-        let glass:GlassParameters=serde_json::from_value(serde_json::json!({
+        let rect = Rect {
+            x: -80,
+            y: -70,
+            w: 180,
+            h: 160,
+        };
+        let shape = GlassShape {
+            size: [140., 120.],
+            radius: 8.,
+            radii: None,
+        };
+        let glass: GlassParameters = serde_json::from_value(serde_json::json!({
             "depth":8.,"refraction":0.5,"dispersion":0.3,"lightAngle":225.,"lightIntensity":0.5
-        })).unwrap();
-        let mut signed=glass.clone(); signed.light_intensity=-0.;
-        let g=Geometry::with_raster(rect,shape,Transform([1.,0.,0.,1.,-60.125,-50.375]),&signed,None,false).unwrap();
-        assert_eq!(g.at_impl(10,10,&signed,true).map(f32::to_bits),g.at_impl(10,10,&signed,false).map(f32::to_bits));
-        for m in [Transform([1.,0.,0.,1.,-60.125,-50.375]),Transform([-1.,0.125,0.25,-0.95,70.25,60.125])] {
-            for software in [false,true] { for sample in [None,Some(0),Some(1),Some(2),Some(3)] {
-                let g=Geometry::with_raster(rect,shape,m,&glass,sample,software).unwrap();
-                for y in rect.y..rect.y+rect.h as i32 { for x in rect.x..rect.x+rect.w as i32 {
-                    assert_eq!(g.at_impl(x,y,&glass,true).map(f32::to_bits),g.at_impl(x,y,&glass,false).map(f32::to_bits));
-                }}
-            }}
+        }))
+        .unwrap();
+        let mut signed = glass.clone();
+        signed.light_intensity = -0.;
+        let g = Geometry::with_raster(
+            rect,
+            shape,
+            Transform([1., 0., 0., 1., -60.125, -50.375]),
+            &signed,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            g.at_impl(10, 10, &signed, true).map(f32::to_bits),
+            g.at_impl(10, 10, &signed, false).map(f32::to_bits)
+        );
+        for m in [
+            Transform([1., 0., 0., 1., -60.125, -50.375]),
+            Transform([-1., 0.125, 0.25, -0.95, 70.25, 60.125]),
+        ] {
+            for software in [false, true] {
+                for sample in [None, Some(0), Some(1), Some(2), Some(3)] {
+                    let g =
+                        Geometry::with_raster(rect, shape, m, &glass, sample, software).unwrap();
+                    for y in rect.y..rect.y + rect.h as i32 {
+                        for x in rect.x..rect.x + rect.w as i32 {
+                            assert_eq!(
+                                g.at_impl(x, y, &glass, true).map(f32::to_bits),
+                                g.at_impl(x, y, &glass, false).map(f32::to_bits)
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
     #[test]
     fn cropped_fields_preserve_every_bit_of_the_original_sampling_domain() {
         use super::*;
-        let basis=Rect{x:-37,y:19,w:83,h:71};
-        let crop=Rect{x:-21,y:28,w:27,h:39};
-        let shape=GlassShape{size:[58.,47.],radius:6.,radii:None};
-        let glass:GlassParameters=serde_json::from_value(serde_json::json!({
+        let basis = Rect {
+            x: -37,
+            y: 19,
+            w: 83,
+            h: 71,
+        };
+        let crop = Rect {
+            x: -21,
+            y: 28,
+            w: 27,
+            h: 39,
+        };
+        let shape = GlassShape {
+            size: [58., 47.],
+            radius: 6.,
+            radii: None,
+        };
+        let glass: GlassParameters = serde_json::from_value(serde_json::json!({
             "depth":12.,"refraction":1.2,"dispersion":0.3,"lightAngle":37.,"lightIntensity":0.6,
             "bevelSize":4.
-        })).unwrap();
-        for software in [false,true] { for sample in [None,Some(0),Some(1),Some(2),Some(3)] {
-            let m=Transform([1.2,0.125,-0.25,0.95,-30.375,24.125]);
-            let all=field_with_raster(basis,shape,m,&glass,sample,software).unwrap();
-            let part=field_region_with_raster(basis,crop,shape,m,&glass,sample,software).unwrap();
-            for y in 0..crop.h as usize { for x in 0..crop.w as usize { for c in 0..4 {
-                let old=(((y+(crop.y-basis.y) as usize)*basis.w as usize)+x+(crop.x-basis.x) as usize)*4+c;
-                assert_eq!(all[old].to_bits(),part[(y*crop.w as usize+x)*4+c].to_bits());
-            }}}
-        }}
+        }))
+        .unwrap();
+        for software in [false, true] {
+            for sample in [None, Some(0), Some(1), Some(2), Some(3)] {
+                let m = Transform([1.2, 0.125, -0.25, 0.95, -30.375, 24.125]);
+                let all = field_with_raster(basis, shape, m, &glass, sample, software).unwrap();
+                let part =
+                    field_region_with_raster(basis, crop, shape, m, &glass, sample, software)
+                        .unwrap();
+                for y in 0..crop.h as usize {
+                    for x in 0..crop.w as usize {
+                        for c in 0..4 {
+                            let old = (((y + (crop.y - basis.y) as usize) * basis.w as usize)
+                                + x
+                                + (crop.x - basis.x) as usize)
+                                * 4
+                                + c;
+                            assert_eq!(
+                                all[old].to_bits(),
+                                part[(y * crop.w as usize + x) * 4 + c].to_bits()
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1429,7 +1815,8 @@ mod spectral_tests {
     }
 
     #[test]
-    fn styled_corners_route_to_contour_optics_mixed_radii_stay_smooth_and_mirrored_light_preserves_direction() {
+    fn styled_corners_route_to_contour_optics_mixed_radii_stay_smooth_and_mirrored_light_preserves_direction()
+     {
         use super::*;
         // 1. corner_style and corner_styles must bypass analytic rounded-rect GlassShape.
         let styled: Node = serde_json::from_value(serde_json::json!({
@@ -1469,7 +1856,11 @@ mod spectral_tests {
         );
 
         // 3. Horizontally mirrored glass (scaleX = -1) must keep specular highlight at screen top-right.
-        let sq = GlassShape { size: [100., 100.], radius: 20., radii: None };
+        let sq = GlassShape {
+            size: [100., 100.],
+            radius: 20.,
+            radii: None,
+        };
         let rect_sq = Rect::new(0, 0, 100, 100);
         let normal_g = Geometry::new(rect_sq, sq, Transform::default(), &glass, None).unwrap();
         let mirrored_g = Geometry::new(

@@ -2330,23 +2330,15 @@ fn constrain(doc: &mut Document, parent: &str) {
         }
         let (in_flow, is_transparent_group) = {
             let child_ref = &doc.nodes[&id];
-            let out_of_flow_mask = child_ref.mask && child_ref.mask_type.as_deref() != Some("shape");
+            let out_of_flow_mask =
+                child_ref.mask && child_ref.mask_type.as_deref() != Some("shape");
             let in_flow = flow && !child_ref.sizing_value().absolute && !out_of_flow_mask;
-            let is_transparent_group = parent_is_frame
-                && !in_flow
-                && is_transparent_constraint_group(doc, child_ref);
+            let is_transparent_group =
+                parent_is_frame && !in_flow && is_transparent_constraint_group(doc, child_ref);
             (in_flow, is_transparent_group)
         };
         if is_transparent_group
-            && constrain_transparent_group_members(
-                doc,
-                &id,
-                0.,
-                0.,
-                w,
-                h,
-                use_master_source,
-            )
+            && constrain_transparent_group_members(doc, &id, 0., 0., w, h, use_master_source)
         {
             continue;
         }

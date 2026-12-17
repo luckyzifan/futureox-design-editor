@@ -3349,10 +3349,8 @@ impl<'a> Importer<'a> {
             .and_then(Value::as_bool)
             == Some(true)
         {
-            node.bindings.insert(
-                SKETCH_MATERIALIZED_INSTANCE_GEOMETRY.into(),
-                "true".into(),
-            );
+            node.bindings
+                .insert(SKETCH_MATERIALIZED_INSTANCE_GEOMETRY.into(), "true".into());
         }
         if let Some(stale_val) = user_ns.get("staleOverrides").filter(|v| v.is_array()) {
             let mut stale_rehydrated = stale_val.clone();

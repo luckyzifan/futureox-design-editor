@@ -257,10 +257,7 @@ const MATERIALIZED_OVERRIDE_FIELDS: &[&str] = &[
 ];
 
 fn materialized_path(prefix: &str, template: &crate::scene::Node) -> String {
-    let key = template
-        .component_key
-        .as_deref()
-        .unwrap_or(&template.id);
+    let key = template.component_key.as_deref().unwrap_or(&template.id);
     if prefix.is_empty() {
         key.to_owned()
     } else {
@@ -288,9 +285,7 @@ fn derive_materialized_children(
         let (path, template_id) = if let Some(origin) = &child.instance_origin {
             (
                 origin.key.clone(),
-                doc.nodes
-                    .get(&origin.source)
-                    .map(|_| origin.source.clone()),
+                doc.nodes.get(&origin.source).map(|_| origin.source.clone()),
             )
         } else {
             let child_key = child.component_key.as_deref().unwrap_or(&child.id);
@@ -302,13 +297,8 @@ fn derive_materialized_children(
                 let Some(template) = doc.nodes.get(template_id) else {
                     continue;
                 };
-                let template_key = template
-                    .component_key
-                    .as_deref()
-                    .unwrap_or(&template.id);
-                if template_key == child_key
-                    || template.id == child.id
-                    || template_key == child.id
+                let template_key = template.component_key.as_deref().unwrap_or(&template.id);
+                if template_key == child_key || template.id == child.id || template_key == child.id
                 {
                     matched = Some(i);
                     break;
@@ -329,10 +319,7 @@ fn derive_materialized_children(
                     }
                 }
             }
-            if matched.is_none()
-                && index < template_children.len()
-                && !used.contains(&index)
-            {
+            if matched.is_none() && index < template_children.len() && !used.contains(&index) {
                 matched = Some(index);
             }
             if let Some(i) = matched {
@@ -1051,10 +1038,7 @@ fn pass_through_group_name(name: &str) -> String {
     let mut count = 0usize;
     for ch in name.trim_start().chars() {
         if ch.is_control() {
-            if !out.is_empty()
-                && !out.ends_with(' ')
-                && count < MAX_PASS_THROUGH_GROUP_NAME_CHARS
-            {
+            if !out.is_empty() && !out.ends_with(' ') && count < MAX_PASS_THROUGH_GROUP_NAME_CHARS {
                 out.push(' ');
                 count += 1;
             }
@@ -1073,10 +1057,8 @@ fn pass_through_group_name(name: &str) -> String {
 /// appearance change is attributable before the user relies on the archive.
 fn pass_through_group_note(name: &str, modes: &BTreeSet<String>) -> String {
     let group = pass_through_group_name(name);
-    let overhead = PASS_THROUGH_GROUP_NOTE.len()
-        + ":blends=".len()
-        + ":group=".len()
-        + group.chars().count();
+    let overhead =
+        PASS_THROUGH_GROUP_NOTE.len() + ":blends=".len() + ":group=".len() + group.chars().count();
     let budget = MAX_EXPORT_LOSSY_NOTE_CHARS.saturating_sub(overhead);
     let modes: Vec<&str> = modes.iter().map(String::as_str).collect();
     let mut listed: Vec<&str> = Vec::new();
@@ -3979,8 +3961,7 @@ pub(super) fn export_prepared_layer(
                 // Boolean groups: winding rides in bindings when even-odd
                 // (the kernel boolean group itself carries no winding slot).
                 // A split multi-contour vector carries its fill rule directly.
-                let even_odd = contour_split.is_some()
-                    && n.fill_even_odd()
+                let even_odd = contour_split.is_some() && n.fill_even_odd()
                     || n.bindings.get("sketchWindingRule").map(String::as_str) == Some("evenodd");
                 layer.insert("windingRule".into(), json!(if even_odd { 1 } else { 0 }));
             }

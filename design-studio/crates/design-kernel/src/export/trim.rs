@@ -204,17 +204,33 @@ mod tests {
             });
             let fitted = engine.render_region_png_json(&request.to_string()).unwrap();
             let image = decode(&fitted).unwrap();
-            assert_eq!((image.info().width,image.info().height,image.info().bit_depth),
-                       (w,h,png::BitDepth::Sixteen));
+            assert_eq!(
+                (
+                    image.info().width,
+                    image.info().height,
+                    image.info().bit_depth
+                ),
+                (w, h, png::BitDepth::Sixteen)
+            );
             request["bitDepth"] = 8.into();
             let legacy = engine.render_region_png_json(&request.to_string()).unwrap();
             let image = decode(&legacy).unwrap();
-            assert_eq!((image.info().width,image.info().height,image.info().bit_depth),
-                       (128,128,png::BitDepth::Eight));
+            assert_eq!(
+                (
+                    image.info().width,
+                    image.info().height,
+                    image.info().bit_depth
+                ),
+                (128, 128, png::BitDepth::Eight)
+            );
             request["bitDepth"] = 16.into();
-            request["fitTrimmed"]["remainingPixels"] = (w*h-1).into();
-            assert!(engine.render_region_png_json(&request.to_string()).unwrap_err()
-                .contains("pixel budget"));
+            request["fitTrimmed"]["remainingPixels"] = (w * h - 1).into();
+            assert!(
+                engine
+                    .render_region_png_json(&request.to_string())
+                    .unwrap_err()
+                    .contains("pixel budget")
+            );
             let object = request.as_object_mut().unwrap();
             object.remove("fitTrimmed");
             object.remove("trimTransparentPixels");

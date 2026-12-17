@@ -363,14 +363,8 @@ fn channel(b: f32, s: f32, mode: BlendMode) -> f32 {
     }
 }
 fn blend_rgb(b: [f32; 3], s: [f32; 3], mode: BlendMode) -> [f32; 3] {
-    let lo = b
-        .into_iter()
-        .chain(s)
-        .fold(0.0_f32, f32::min);
-    let hi = b
-        .into_iter()
-        .chain(s)
-        .fold(1.0_f32, f32::max);
+    let lo = b.into_iter().chain(s).fold(0.0_f32, f32::min);
+    let hi = b.into_iter().chain(s).fold(1.0_f32, f32::max);
     match mode {
         BlendMode::Hue => set_lum_bounded(set_sat(s, sat(b)), lum(b), lo, hi),
         BlendMode::Saturation => set_lum_bounded(set_sat(b, sat(s)), lum(b), lo, hi),
@@ -388,9 +382,21 @@ fn blend_rgb(b: [f32; 3], s: [f32; 3], mode: BlendMode) -> [f32; 3] {
             (b[2] + s[2] - 1.).max(b[2].min(s[2]).min(0.)),
         ],
         BlendMode::LinearDodge => [
-            if b[0] > 1. || s[0] > 1. { b[0] + s[0] } else { (b[0] + s[0]).min(1.) },
-            if b[1] > 1. || s[1] > 1. { b[1] + s[1] } else { (b[1] + s[1]).min(1.) },
-            if b[2] > 1. || s[2] > 1. { b[2] + s[2] } else { (b[2] + s[2]).min(1.) },
+            if b[0] > 1. || s[0] > 1. {
+                b[0] + s[0]
+            } else {
+                (b[0] + s[0]).min(1.)
+            },
+            if b[1] > 1. || s[1] > 1. {
+                b[1] + s[1]
+            } else {
+                (b[1] + s[1]).min(1.)
+            },
+            if b[2] > 1. || s[2] > 1. {
+                b[2] + s[2]
+            } else {
+                (b[2] + s[2]).min(1.)
+            },
         ],
         _ => [
             channel(b[0], s[0], mode),
@@ -415,9 +421,21 @@ pub fn over_mode(dst: Pixel, src: Pixel, mode: BlendMode) -> Pixel {
     }
     if mode == BlendMode::PlusLighter {
         return Pixel([
-            if src.0[0] > 1. || dst.0[0] > 1. { src.0[0] + dst.0[0] } else { (src.0[0] + dst.0[0]).min(1.) },
-            if src.0[1] > 1. || dst.0[1] > 1. { src.0[1] + dst.0[1] } else { (src.0[1] + dst.0[1]).min(1.) },
-            if src.0[2] > 1. || dst.0[2] > 1. { src.0[2] + dst.0[2] } else { (src.0[2] + dst.0[2]).min(1.) },
+            if src.0[0] > 1. || dst.0[0] > 1. {
+                src.0[0] + dst.0[0]
+            } else {
+                (src.0[0] + dst.0[0]).min(1.)
+            },
+            if src.0[1] > 1. || dst.0[1] > 1. {
+                src.0[1] + dst.0[1]
+            } else {
+                (src.0[1] + dst.0[1]).min(1.)
+            },
+            if src.0[2] > 1. || dst.0[2] > 1. {
+                src.0[2] + dst.0[2]
+            } else {
+                (src.0[2] + dst.0[2]).min(1.)
+            },
             (src.0[3] + dst.0[3]).min(1.),
         ]);
     }

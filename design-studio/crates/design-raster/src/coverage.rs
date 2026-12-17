@@ -105,7 +105,9 @@ pub fn rectangle_pixel([x0, y0, x1, y1]: [f64; 4], x: f64, y: f64) -> f64 {
 /// reduced Sketch PNG. Each axis attenuates a fractional edge over one
 /// authored pixel, then the two weights are resolved into byte coverage.
 pub fn sketch_reduced_rectangle_edges(
-    mask: &mut crate::raster::Mask, [x0, y0, x1, y1]: [f64; 4], scale: f64,
+    mask: &mut crate::raster::Mask,
+    [x0, y0, x1, y1]: [f64; 4],
+    scale: f64,
 ) {
     let weight = |lo: f64, hi: f64, coordinate: i32| {
         let pixel = f64::from(coordinate);

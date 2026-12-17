@@ -601,8 +601,8 @@ impl ShapingFace {
         let data = match glyph.data {
             skrifa::bitmap::BitmapData::Png(bytes) => RasterGlyphData::Png(bytes.to_vec()),
             skrifa::bitmap::BitmapData::Bgra(bytes) => {
-                let len = usize::try_from(u64::from(glyph.width) * u64::from(glyph.height) * 4)
-                    .ok()?;
+                let len =
+                    usize::try_from(u64::from(glyph.width) * u64::from(glyph.height) * 4).ok()?;
                 RasterGlyphData::Bgra(bytes.get(..len)?.to_vec())
             }
             skrifa::bitmap::BitmapData::Mask(_) => return None,
@@ -1117,10 +1117,10 @@ mod tests {
     }
 
     const TEST_ROCKET_PNG: [u8; 75] = [
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 4, 8,
-        6, 0, 0, 0, 169, 241, 158, 126, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 248, 175, 160,
-        240, 31, 25, 51, 144, 46, 0, 0, 196, 64, 35, 225, 82, 142, 101, 116, 0, 0, 0, 0, 73, 69,
-        78, 68, 174, 66, 96, 130,
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 4, 8, 6,
+        0, 0, 0, 169, 241, 158, 126, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 248, 175, 160, 240,
+        31, 25, 51, 144, 46, 0, 0, 196, 64, 35, 225, 82, 142, 101, 116, 0, 0, 0, 0, 73, 69, 78, 68,
+        174, 66, 96, 130,
     ];
 
     fn sfnt_num_glyphs(font: &[u8]) -> u16 {
@@ -1258,7 +1258,10 @@ mod tests {
         let sbix = build_sbix(target.0, num_glyphs, *b"png ", &TEST_ROCKET_PNG);
         let patched = rebuild_sfnt_with_tables(
             &raw,
-            &[(*b"cmap", build_cmap_format12_rocket(target.0)), (*b"sbix", sbix)],
+            &[
+                (*b"cmap", build_cmap_format12_rocket(target.0)),
+                (*b"sbix", sbix),
+            ],
             &[],
         );
         let face = ShapingFace::parse(Arc::new(patched), 0, &[]).expect("valid sbix face");
@@ -1272,7 +1275,10 @@ mod tests {
         let unsupported = build_sbix(target.0, num_glyphs, *b"jpg ", &TEST_ROCKET_PNG);
         let patched = rebuild_sfnt_with_tables(
             &raw,
-            &[(*b"cmap", build_cmap_format12_rocket(target.0)), (*b"sbix", unsupported)],
+            &[
+                (*b"cmap", build_cmap_format12_rocket(target.0)),
+                (*b"sbix", unsupported),
+            ],
             &[],
         );
         let face = ShapingFace::parse(Arc::new(patched), 0, &[]).expect("sbix face");

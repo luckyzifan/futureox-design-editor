@@ -44,9 +44,9 @@ fn sketch_backdrop_flag_uses_the_gpu_wire_name_and_reads_older_documents() {
 
 #[test]
 fn reopened_materials_fixture_keeps_authored_backdrop_blur_model_and_pixels() {
+    use crate::Engine;
     use crate::export::{ExportBounds, RegionRequest};
     use crate::fidelity::RasterProfile;
-    use crate::Engine;
 
     let bytes = include_bytes!(
         "../../../../../testing/fixtures/design/figma-materials-native-2026-10-08.fig"
@@ -1499,8 +1499,7 @@ fn branched_network_exports_as_compound_contours_without_topology_loss() {
         .unwrap()
         .iter()
         .find(|layer| {
-            layer.pointer("/userInfo/com.futureox.design-kernel/originalId")
-                == Some(&json!("n3"))
+            layer.pointer("/userInfo/com.futureox.design-kernel/originalId") == Some(&json!("n3"))
         })
         .expect("exported layer");
     assert_eq!(layer["_class"], "shapeGroup");

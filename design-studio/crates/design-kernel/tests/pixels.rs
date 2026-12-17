@@ -171,7 +171,7 @@ fn gpu_packet_carries_unrounded_rect_edges_and_pixel_guard() {
             animation: None,
             raster_profile: futureox_design_kernel::fidelity::RasterProfile::Analytic,
             interactive_effects: false,
-        checkerboard: false,
+            checkerboard: false,
         })
         .unwrap();
     let path = &plan.nodes["n"].fill;

@@ -827,7 +827,11 @@ fn document_json_id(json: &str) -> Option<&str> {
                 while after < bytes.len() && bytes[after].is_ascii_whitespace() {
                     after += 1;
                 }
-                if depth == 1 && expect_key && &json[start..end] == "id" && bytes.get(after) == Some(&b':') {
+                if depth == 1
+                    && expect_key
+                    && &json[start..end] == "id"
+                    && bytes.get(after) == Some(&b':')
+                {
                     let mut value = after + 1;
                     while value < bytes.len() && bytes[value].is_ascii_whitespace() {
                         value += 1;
@@ -1025,8 +1029,7 @@ pub(crate) fn resolve_pattern_paint(
     info.color_type = png::ColorType::Rgba;
     info.bit_depth = png::BitDepth::Eight;
     info.srgb = Some(png::SrgbRenderingIntent::Perceptual);
-    let encoder =
-        png::Encoder::with_info(&mut png_bytes, info).map_err(|e| e.to_string())?;
+    let encoder = png::Encoder::with_info(&mut png_bytes, info).map_err(|e| e.to_string())?;
     encoder
         .write_header()
         .and_then(|mut w| w.write_image_data(&rgba))
@@ -7702,9 +7705,9 @@ impl Engine {
                 } else {
                     let candidate =
                         ExactViewportKey::from_options(self.content_revision(), options);
-                    let repeated = candidate.as_ref().is_some_and(|key| {
-                        self.settled_off_bucket_exact.as_ref() == Some(key)
-                    });
+                    let repeated = candidate
+                        .as_ref()
+                        .is_some_and(|key| self.settled_off_bucket_exact.as_ref() == Some(key));
                     if repeated {
                         // The second consecutive miss is the only admission
                         // point that copies this camera's whole frame.
@@ -9855,9 +9858,13 @@ impl Painter<'_> {
                                         }
                                         // MCP uses its own sine and UNORM rounding. Preserve the
                                         // previous ties-to-even byte conversion for all other profiles.
-                                        if self.profile == crate::fidelity::RasterProfile::FigmaMcp {
+                                        if self.profile == crate::fidelity::RasterProfile::FigmaMcp
+                                        {
                                             *pixel = crate::effects::figma_dithered_pixel(
-                                                *pixel, x0 + x as i32, y0 + y as i32, self.profile,
+                                                *pixel,
+                                                x0 + x as i32,
+                                                y0 + y as i32,
+                                                self.profile,
                                             )?;
                                             continue;
                                         }
@@ -12767,9 +12774,8 @@ impl Painter<'_> {
                 render_child(self, child, &mut content, child_mask)?;
             }
             // Resolve the mask mode once, not with a node lookup per pixel.
-            let luminance = mask_id.is_some_and(|id| {
-                self.doc.nodes[id].mask_type.as_deref() == Some("luminance")
-            });
+            let luminance = mask_id
+                .is_some_and(|id| self.doc.nodes[id].mask_type.as_deref() == Some("luminance"));
             if passthrough {
                 layer.interpolate(
                     &content,
@@ -13703,7 +13709,8 @@ mod document_load_release_tests {
 
     #[test]
     fn document_json_id_ignores_nested_ids_and_reads_the_top_level_string() {
-        let nested = r#"{"reviews":[{"id":"review"}],"design_system":{"id":"style"},"id":"top","pages":[]}"#;
+        let nested =
+            r#"{"reviews":[{"id":"review"}],"design_system":{"id":"style"},"id":"top","pages":[]}"#;
         assert_eq!(document_json_id(nested), Some("top"));
         assert_eq!(
             document_json_id(r#" { "id" : "top" , "pages" : [ ] } "#),
@@ -13718,11 +13725,13 @@ mod document_load_release_tests {
     fn rejected_document_switch_keeps_the_installed_scene_and_revision() {
         let mut engine = Engine::new();
         engine.load_document(&doc("original", "a-node")).unwrap();
-        engine.tiled_renderer_mut().set_flags(crate::tiled_renderer::RenderFeatureFlags {
-            single_threaded_content_rendering: true,
-            worker_limit: Some(1),
-            ..Default::default()
-        });
+        engine
+            .tiled_renderer_mut()
+            .set_flags(crate::tiled_renderer::RenderFeatureFlags {
+                single_threaded_content_rendering: true,
+                worker_limit: Some(1),
+                ..Default::default()
+            });
         let first = render(&mut engine, "p", "analytic");
         let revision = engine.content_revision();
         let mut broken: serde_json::Value = serde_json::from_str(&doc("new", "b-node")).unwrap();
@@ -13731,10 +13740,15 @@ mod document_load_release_tests {
             assert!(engine.load_document(value).is_err());
             assert_eq!(engine.doc.as_ref().unwrap().id, "original");
             assert_eq!(engine.content_revision(), revision);
-            assert_eq!(engine.tiled_renderer().unwrap().flags().worker_limit, Some(1));
+            assert_eq!(
+                engine.tiled_renderer().unwrap().flags().worker_limit,
+                Some(1)
+            );
             assert_eq!(render(&mut engine, "p", "analytic"), first);
         }
-        engine.load_document(&doc("replacement", "new-node")).unwrap();
+        engine
+            .load_document(&doc("replacement", "new-node"))
+            .unwrap();
         let tiles = engine.tiled_renderer().unwrap();
         assert_eq!(tiles.flags().worker_limit, Some(1));
         assert!(tiles.flags().single_threaded_content_rendering);

@@ -4335,7 +4335,11 @@ mod wave_1217 {
     fn sketch_line_box_baseline_survives_a_fig_round_trip() {
         // #3693: the archive retains the source line box so the first
         // baseline does not move on the first cross-format migration.
-        for baseline in ["sketch-font-leading", "sketch-fixed-advance", "nearest-point"] {
+        for baseline in [
+            "sketch-font-leading",
+            "sketch-fixed-advance",
+            "nearest-point",
+        ] {
             let mut doc = base_doc();
             let mut text = sample_node("txt", "text");
             text.text = "Ag 日本語\n設計語 Ag".into();

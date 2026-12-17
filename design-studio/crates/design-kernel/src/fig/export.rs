@@ -1311,21 +1311,18 @@ impl<'a> FigExporter<'a> {
         let sets = crate::components::component_set_index(doc);
         for cid in &sorted_ids {
             if doc.nodes[*cid].component.is_some() {
-                let effective = crate::components::effective_properties_indexed(
-                    doc,
-                    &sets,
-                    cid.as_str(),
-                )
-                .ok();
-                exp.component_properties
-                    .insert(cid.as_str(), effective);
+                let effective =
+                    crate::components::effective_properties_indexed(doc, &sets, cid.as_str()).ok();
+                exp.component_properties.insert(cid.as_str(), effective);
                 exp.component_templates
                     .insert(cid.as_str(), build_template_lookup(doc, cid.as_str()));
             }
         }
         for parent in doc.nodes.values() {
             for child in &parent.children {
-                exp.component_parents.entry(child.as_str()).or_insert(parent);
+                exp.component_parents
+                    .entry(child.as_str())
+                    .or_insert(parent);
             }
         }
         for cid in sorted_ids {
@@ -2953,7 +2950,10 @@ impl<'a> FigExporter<'a> {
         } else if fig_type == "GROUP"
             && n.clip
             && n.children.iter().any(|id| {
-                self.doc.nodes.get(id).is_some_and(|child| child.instance_origin.is_none())
+                self.doc
+                    .nodes
+                    .get(id)
+                    .is_some_and(|child| child.instance_origin.is_none())
             })
         {
             // The emitted GROUP has no frame clipping carrier. Keep its
@@ -3583,14 +3583,12 @@ impl<'a> FigExporter<'a> {
                 && let Some(Some(properties)) =
                     self.component_properties.get(inst.component_id.as_str())
             {
-                for (path, fields) in
-                    crate::components::property_text_export_overrides_with(
-                        properties,
-                        &inst.property_values,
-                        &inst.overrides,
-                        |key| self.template_layer_text(&inst.component_id, key),
-                    )
-                {
+                for (path, fields) in crate::components::property_text_export_overrides_with(
+                    properties,
+                    &inst.property_values,
+                    &inst.overrides,
+                    |key| self.template_layer_text(&inst.component_id, key),
+                ) {
                     export_overrides.entry(path).or_default().extend(fields);
                 }
             }

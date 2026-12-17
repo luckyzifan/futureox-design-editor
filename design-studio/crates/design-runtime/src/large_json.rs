@@ -1301,9 +1301,7 @@ mod tests {
             seeks: 0,
         };
         let changes = Changes::default();
-        let mut piece_reader = changes
-            .reader(&mut reader, source.len() as u64)
-            .unwrap();
+        let mut piece_reader = changes.reader(&mut reader, source.len() as u64).unwrap();
         let mut output = Vec::new();
         let mut chunk = [0_u8; 1024];
         loop {

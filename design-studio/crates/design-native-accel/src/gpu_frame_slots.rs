@@ -114,8 +114,9 @@ mod win_imp {
             let mut actual = 0_usize;
             // SAFETY: `wide` is NUL-terminated UTF-16 and `actual` is a valid stack local.
             let raw = unsafe { futureox_win_dxgi_shm_open(wide.as_ptr(), &mut actual) };
-            let handle = NonNull::new(raw)
-                .ok_or_else(|| "Windows DXGI shared frame section could not be opened".to_string())?;
+            let handle = NonNull::new(raw).ok_or_else(|| {
+                "Windows DXGI shared frame section could not be opened".to_string()
+            })?;
             Ok(Self {
                 handle,
                 name: name.to_owned(),
@@ -225,9 +226,8 @@ mod linux_imp {
             let mut fd = -1_i32;
             let mut actual = 0_usize;
             // SAFETY: `fd` and `actual` are valid stack locals.
-            let raw = unsafe {
-                futureox_linux_dmabuf_create_memfd(byte_capacity, &mut fd, &mut actual)
-            };
+            let raw =
+                unsafe { futureox_linux_dmabuf_create_memfd(byte_capacity, &mut fd, &mut actual) };
             let handle = NonNull::new(raw)
                 .ok_or_else(|| "Failed to allocate Linux sealed memfd frame slot".to_string())?;
             Ok(Self {

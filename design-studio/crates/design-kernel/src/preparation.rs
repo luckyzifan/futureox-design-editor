@@ -2450,27 +2450,57 @@ mod tests {
         let mut full_session = session();
         let before: crate::scene::Document = serde_json::from_value(document()).unwrap();
         let mut after = before.clone();
-        after.nodes.get_mut("r").unwrap().transform = crate::math::Transform([1.0, 0.0, 0.0, 1.0, 24.0, 14.0]);
+        after.nodes.get_mut("r").unwrap().transform =
+            crate::math::Transform([1.0, 0.0, 0.0, 1.0, 24.0, 14.0]);
         let full_patch = crate::editing::DocumentPatch::between(&before, &after).unwrap();
 
         let compact_reply = compact_session
-            .request("canvas", "apply_document_patch_with_damage", &[json!(r#"{"transforms":{"r":[1,0,0,1,24,14]}}"#)])
+            .request(
+                "canvas",
+                "apply_document_patch_with_damage",
+                &[json!(r#"{"transforms":{"r":[1,0,0,1,24,14]}}"#)],
+            )
             .unwrap();
         let full_reply = full_session
-            .request("canvas", "apply_document_patch_with_damage", &[json!(serde_json::to_string(&full_patch).unwrap())])
+            .request(
+                "canvas",
+                "apply_document_patch_with_damage",
+                &[json!(serde_json::to_string(&full_patch).unwrap())],
+            )
             .unwrap();
-        assert_eq!(compact_reply.metadata["value"], full_reply.metadata["value"]);
+        assert_eq!(
+            compact_reply.metadata["value"],
+            full_reply.metadata["value"]
+        );
 
         let opts = options().to_string();
         assert_eq!(
-            compact_session.request("canvas", "render_cpu_frame", &[json!(&opts), Value::Null]).unwrap().bytes,
-            full_session.request("canvas", "render_cpu_frame", &[json!(&opts), Value::Null]).unwrap().bytes,
+            compact_session
+                .request("canvas", "render_cpu_frame", &[json!(&opts), Value::Null])
+                .unwrap()
+                .bytes,
+            full_session
+                .request("canvas", "render_cpu_frame", &[json!(&opts), Value::Null])
+                .unwrap()
+                .bytes,
         );
-        assert!(compact_session
-            .request("canvas", "apply_document_patch_with_damage", &[json!(r#"{"transforms":{}}"#)])
-            .is_err());
-        assert!(compact_session
-            .request("canvas", "apply_document_patch_with_damage", &[json!(r#"{"transforms":{"missing":[1,0,0,1,0,0]}}"#)])
-            .is_err());
+        assert!(
+            compact_session
+                .request(
+                    "canvas",
+                    "apply_document_patch_with_damage",
+                    &[json!(r#"{"transforms":{}}"#)]
+                )
+                .is_err()
+        );
+        assert!(
+            compact_session
+                .request(
+                    "canvas",
+                    "apply_document_patch_with_damage",
+                    &[json!(r#"{"transforms":{"missing":[1,0,0,1,0,0]}}"#)]
+                )
+                .is_err()
+        );
     }
 }

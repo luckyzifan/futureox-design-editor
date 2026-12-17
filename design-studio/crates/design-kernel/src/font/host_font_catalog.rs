@@ -88,17 +88,16 @@ impl Fonts {
     }
     pub fn load(&mut self, data: &[u8]) -> Result<(), String> {
         check_font(data)?;
-        let (is_variable, noto, pingfang, has_color) =
-            ttf_parser::Face::parse(data, 0)
-                .ok()
-                .map_or((false, false, false, false), |face| {
-                    (
-                        face.is_variable(),
-                        is_noto_sans_sc(&face),
-                        is_pingfang_sc(&face),
-                        face_has_color_tables(&face),
-                    )
-                });
+        let (is_variable, noto, pingfang, has_color) = ttf_parser::Face::parse(data, 0)
+            .ok()
+            .map_or((false, false, false, false), |face| {
+                (
+                    face.is_variable(),
+                    is_noto_sans_sc(&face),
+                    is_pingfang_sc(&face),
+                    face_has_color_tables(&face),
+                )
+            });
         self.data = Arc::new(data.to_vec());
         self.data_digest = futureox_design_native_accel::sha256_digest(data);
         self.default_is_variable = is_variable;

@@ -450,7 +450,12 @@ fn glass_effect_1920x1080_png_export_fits_compositing_budget() {
     });
     let options = |x: f64, y: f64, width: f64, height: f64| RegionRequest {
         page_id: "p".into(),
-        bounds: ExportBounds { x, y, width, height },
+        bounds: ExportBounds {
+            x,
+            y,
+            width,
+            height,
+        },
         scale: 1.,
         node_ids: Some(vec!["frame".into()]),
         raster_profile: None,
@@ -458,7 +463,9 @@ fn glass_effect_1920x1080_png_export_fits_compositing_budget() {
     };
     let mut engine = Engine::new();
     engine.load_document(&doc.to_string()).unwrap();
-    let png = engine.render_region_png(&options(0., 0., 1920., 1080.)).unwrap();
+    let png = engine
+        .render_region_png(&options(0., 0., 1920., 1080.))
+        .unwrap();
     let ledger = engine.compositing_ledger();
     assert_eq!(ledger.budget_rejections, 0, "{ledger:?}");
     assert!(
@@ -469,7 +476,9 @@ fn glass_effect_1920x1080_png_export_fits_compositing_budget() {
     let full = image::load_from_memory(&png).unwrap().into_rgba8();
     assert_eq!(full.dimensions(), (1920, 1080));
 
-    let crop = engine.render_region_png(&options(320., 220., 640., 400.)).unwrap();
+    let crop = engine
+        .render_region_png(&options(320., 220., 640., 400.))
+        .unwrap();
     let crop = image::load_from_memory(&crop).unwrap().into_rgba8();
     assert_eq!(crop.dimensions(), (640, 400));
     for y in 0..400 {
@@ -512,7 +521,12 @@ fn glass_effect_figma_auto_png_export_fits_compositing_budget() {
     engine.load_document(&doc.to_string()).unwrap();
     let request = RegionRequest {
         page_id: "p".into(),
-        bounds: ExportBounds { x: 0., y: 0., width: 640., height: 360. },
+        bounds: ExportBounds {
+            x: 0.,
+            y: 0.,
+            width: 640.,
+            height: 360.,
+        },
         scale: 1.,
         node_ids: Some(vec!["frame".into()]),
         raster_profile: None,
@@ -597,7 +611,11 @@ fn sketch_glass_frost_uses_the_lens_aperture_at_one_and_two_x() {
             .unwrap();
             let rgba = engine.render(&opts).unwrap();
             let index = (70 * zoom * width + 51 * zoom) * 4;
-            assert_eq!(rgba[index] > 0, strip_x == 48, "zoom {zoom}, strip at {strip_x}");
+            assert_eq!(
+                rgba[index] > 0,
+                strip_x == 48,
+                "zoom {zoom}, strip at {strip_x}"
+            );
             assert_eq!(&rgba[index + 1..index + 4], &[0, 0, 255]);
         }
     }
@@ -667,10 +685,23 @@ fn sketch_glass_2676_refraction_matches_native_sketch_samples() {
             .unwrap();
         if delta > max {
             max = delta;
-            worst = Some((x, y, expected, [rgba[index], rgba[index + 1], rgba[index + 2], rgba[index + 3]]));
+            worst = Some((
+                x,
+                y,
+                expected,
+                [
+                    rgba[index],
+                    rgba[index + 1],
+                    rgba[index + 2],
+                    rgba[index + 3],
+                ],
+            ));
         }
     }
-    assert!(max <= 24, "native Sketch glass sample differs by {max}: {worst:?}");
+    assert!(
+        max <= 24,
+        "native Sketch glass sample differs by {max}: {worst:?}"
+    );
     // Remaining #2676 gap: the rounded-corner arc still diverges from native
     // Sketch's corner refraction direction (5,004 -> 4,940 differing pixels
     // overall; straight edges and interior are within 13 codes).

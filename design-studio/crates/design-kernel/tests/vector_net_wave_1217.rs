@@ -128,8 +128,8 @@ fn native_sketch(points: Value) -> Vec<u8> {
     let mut sink = std::io::Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut sink);
-        let options =
-            zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
         for (name, data) in entries {
             zip.start_file(name, options).unwrap();
             std::io::Write::write_all(&mut zip, &data).unwrap();
@@ -243,7 +243,10 @@ fn fig_export_round_trips_the_explicit_anchor_handle_mode() {
             .values()
             .find(|n| n.name == "Curve")
             .expect("curve layer");
-        let modes = node.network.as_ref().and_then(|net| net.curve_modes.as_ref());
+        let modes = node
+            .network
+            .as_ref()
+            .and_then(|net| net.curve_modes.as_ref());
         let label = format!("{} with zero handles {zero}", curve_mode_name(mode));
         if archived {
             assert_eq!(
@@ -277,8 +280,14 @@ fn fig_export_still_writes_endpoint_markers_next_to_handle_mirroring() {
         .find(|n| n.name == "Curve")
         .expect("curve layer");
     let stroke = node.strokes.first().expect("stroke");
-    assert_eq!(stroke.start_marker, futureox_design_kernel::stroke::Marker::Arrow);
-    assert_eq!(stroke.end_marker, futureox_design_kernel::stroke::Marker::Circle);
+    assert_eq!(
+        stroke.start_marker,
+        futureox_design_kernel::stroke::Marker::Arrow
+    );
+    assert_eq!(
+        stroke.end_marker,
+        futureox_design_kernel::stroke::Marker::Circle
+    );
     let modes = node
         .network
         .as_ref()
@@ -458,9 +467,7 @@ fn sketch_export_split_strokes_preserve_handles_and_contours() {
 
 fn find_layer_by_original_id<'a>(layers: &'a Value, id: &str) -> Option<&'a Value> {
     layers.as_array().into_iter().flatten().find_map(|layer| {
-        if layer.pointer("/userInfo/com.futureox.design-kernel/originalId")
-            == Some(&json!(id))
-        {
+        if layer.pointer("/userInfo/com.futureox.design-kernel/originalId") == Some(&json!(id)) {
             return Some(layer);
         }
         find_layer_by_original_id(&layer["layers"], id)
@@ -519,9 +526,9 @@ fn sketch_export_from_actual_fig_vector_preserves_each_contour_and_curve() {
             .pointer("/userInfo/com.futureox.design-kernel/lossy")
             .and_then(Value::as_array);
         assert!(
-            lossy.is_none_or(|notes| !notes
-                .iter()
-                .any(|note| note.as_str().is_some_and(|text| text.contains("network-topology")))),
+            lossy.is_none_or(|notes| !notes.iter().any(|note| note
+                .as_str()
+                .is_some_and(|text| text.contains("network-topology")))),
             "layer {id} flattened topology: {lossy:?}"
         );
         if contours.len() > 1 {
@@ -657,12 +664,14 @@ fn sketch_export_still_writes_a_component_set_directly_under_a_page() {
            "componentSet": true, "children": ["a", "b"]});
     set["children"] = json!(["a", "b"]);
     let mut source = component_set_doc(set, None);
-    source
-        .nodes
-        .insert("a".into(), serde_json::from_value(master("a", "Off")).unwrap());
-    source
-        .nodes
-        .insert("b".into(), serde_json::from_value(master("b", "On")).unwrap());
+    source.nodes.insert(
+        "a".into(),
+        serde_json::from_value(master("a", "Off")).unwrap(),
+    );
+    source.nodes.insert(
+        "b".into(),
+        serde_json::from_value(master("b", "On")).unwrap(),
+    );
     let bytes = export_sketch(&source).expect("a legal section still exports");
     let page = page_json(&bytes);
     let layer = find_layer(&page["layers"], "Buttons").expect("section layer");
@@ -691,8 +700,9 @@ fn fig_export_keeps_a_gaussian_blur_and_still_writes_a_layer_blur() {
     };
     // FIG has one layer blur, so the archive type alone cannot carry the
     // distinction; the reopened document must still own the authored kind.
-    let reopened = import_fig(&export_fig(&blurred("gaussian-blur")).expect("gaussian blur exports"))
-        .expect("fig import");
+    let reopened =
+        import_fig(&export_fig(&blurred("gaussian-blur")).expect("gaussian blur exports"))
+            .expect("fig import");
     let node = reopened
         .nodes
         .values()
@@ -701,14 +711,17 @@ fn fig_export_keeps_a_gaussian_blur_and_still_writes_a_layer_blur() {
     assert_eq!(node.effects[0].kind, "gaussian-blur");
     assert!((node.effects[0].radius - 9.564871788024902).abs() < 1e-9);
 
-    let reopened = import_fig(&export_fig(&blurred("blur")).expect("layer blur exports"))
-        .expect("fig import");
+    let reopened =
+        import_fig(&export_fig(&blurred("blur")).expect("layer blur exports")).expect("fig import");
     let node = reopened
         .nodes
         .values()
         .find(|n| n.name == "Image")
         .expect("node");
-    assert_eq!(node.effects[0].kind, "blur", "the kernel layer blur is unchanged");
+    assert_eq!(
+        node.effects[0].kind, "blur",
+        "the kernel layer blur is unchanged"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -727,7 +740,11 @@ fn adjusted_image_doc(mask: bool, mask_type: Option<&str>) -> Document {
                 rgba.extend([32 + x * 48, 24 + y * 56, 80 + (x + y) * 16, 255]);
             }
         }
-        encoder.write_header().unwrap().write_image_data(&rgba).unwrap();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&rgba)
+            .unwrap();
     }
     let image = futureox_design_kernel::interop::image_data_uri_public(&bytes);
     let mut node = json!({
@@ -750,8 +767,9 @@ fn adjusted_image_doc(mask: bool, mask_type: Option<&str>) -> Document {
 
 #[test]
 fn preserve_appearance_admits_an_inert_mask_type_and_still_refuses_a_real_mask() {
-    let (_, diagnostics) = export_sketch_preserve_image_appearance(&adjusted_image_doc(false, Some("alpha")))
-        .expect("a non-mask layer with an inert maskType bakes");
+    let (_, diagnostics) =
+        export_sketch_preserve_image_appearance(&adjusted_image_doc(false, Some("alpha")))
+            .expect("a non-mask layer with an inert maskType bakes");
     assert_eq!(diagnostics.len(), 1, "one rasterized diagnostic");
     assert_eq!(diagnostics[0].size, [64, 64]);
 
@@ -861,9 +879,7 @@ fn sketch_export_report_bounds_nested_pass_through_group_diagnostics() {
     assert!(outer.chars().count() <= "Sketch: ".len() + 160, "{outer}");
     assert!(!outer.chars().any(char::is_control), "{outer}");
     assert!(
-        notes
-            .iter()
-            .any(|note| note.ends_with(":group=Inner")),
+        notes.iter().any(|note| note.ends_with(":group=Inner")),
         "nested pass-through group keeps its own name: {notes:?}"
     );
 

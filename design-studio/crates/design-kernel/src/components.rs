@@ -16,10 +16,12 @@ pub type Overrides = BTreeMap<String, BTreeMap<String, Value>>;
 #[cfg(test)]
 thread_local! { static COMPONENT_BYTE_MEASUREMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(test)]
-pub(crate) fn byte_measurements() -> usize { COMPONENT_BYTE_MEASUREMENTS.with(std::cell::Cell::get) }
+pub(crate) fn byte_measurements() -> usize {
+    COMPONENT_BYTE_MEASUREMENTS.with(std::cell::Cell::get)
+}
 fn encoded_len(value: &impl Serialize, limit: usize) -> Result<usize, String> {
     #[cfg(test)]
-    COMPONENT_BYTE_MEASUREMENTS.with(|count| count.set(count.get()+1));
+    COMPONENT_BYTE_MEASUREMENTS.with(|count| count.set(count.get() + 1));
     struct Counter {
         bytes: usize,
         limit: usize,
@@ -41,7 +43,11 @@ fn encoded_len(value: &impl Serialize, limit: usize) -> Result<usize, String> {
             Ok(())
         }
     }
-    let mut counter = Counter { bytes: 0, limit, exceeded: false };
+    let mut counter = Counter {
+        bytes: 0,
+        limit,
+        exceeded: false,
+    };
     // A non-finite number or other serializer fault must not be reported as a
     // capacity rejection. Only the byte counter's own overflow is the allowance.
     let result = {
@@ -74,7 +80,10 @@ struct ResolvedDocument<'a, 'node> {
 }
 impl Serialize for ResolvedDocument<'_, '_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.document.serialize(NodeMapSerializer { serializer, nodes: self.nodes })
+        self.document.serialize(NodeMapSerializer {
+            serializer,
+            nodes: self.nodes,
+        })
     }
 }
 struct NodeMapSerializer<'a, 'node, S> {
@@ -88,7 +97,11 @@ struct NodeMapStruct<'a, 'node, S> {
 impl<S: serde::ser::SerializeStruct> serde::ser::SerializeStruct for NodeMapStruct<'_, '_, S> {
     type Ok = S::Ok;
     type Error = S::Error;
-    fn serialize_field<T: ?Sized + Serialize>(&mut self, key: &'static str, value: &T) -> Result<(), S::Error> {
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), S::Error> {
         if key == "nodes" {
             self.serializer.serialize_field(key, self.nodes)
         } else {
@@ -98,7 +111,9 @@ impl<S: serde::ser::SerializeStruct> serde::ser::SerializeStruct for NodeMapStru
     fn skip_field(&mut self, key: &'static str) -> Result<(), S::Error> {
         self.serializer.skip_field(key)
     }
-    fn end(self) -> Result<S::Ok, S::Error> { self.serializer.end() }
+    fn end(self) -> Result<S::Ok, S::Error> {
+        self.serializer.end()
+    }
 }
 macro_rules! delegate_scalar_serializers {
     ($($name:ident($value:ty)),* $(,)?) => {
@@ -118,40 +133,109 @@ impl<'a, 'node, S: serde::Serializer> serde::Serializer for NodeMapSerializer<'a
     type SerializeStruct = NodeMapStruct<'a, 'node, S::SerializeStruct>;
     type SerializeStructVariant = S::SerializeStructVariant;
     delegate_scalar_serializers!(
-        serialize_bool(bool), serialize_i8(i8), serialize_i16(i16), serialize_i32(i32),
-        serialize_i64(i64), serialize_i128(i128), serialize_u8(u8), serialize_u16(u16),
-        serialize_u32(u32), serialize_u64(u64), serialize_u128(u128), serialize_f32(f32),
-        serialize_f64(f64), serialize_char(char), serialize_str(&str), serialize_bytes(&[u8]),
+        serialize_bool(bool),
+        serialize_i8(i8),
+        serialize_i16(i16),
+        serialize_i32(i32),
+        serialize_i64(i64),
+        serialize_i128(i128),
+        serialize_u8(u8),
+        serialize_u16(u16),
+        serialize_u32(u32),
+        serialize_u64(u64),
+        serialize_u128(u128),
+        serialize_f32(f32),
+        serialize_f64(f64),
+        serialize_char(char),
+        serialize_str(&str),
+        serialize_bytes(&[u8]),
     );
-    fn serialize_none(self) -> Result<S::Ok, S::Error> { self.serializer.serialize_none() }
-    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<S::Ok, S::Error> { self.serializer.serialize_some(value) }
-    fn serialize_unit(self) -> Result<S::Ok, S::Error> { self.serializer.serialize_unit() }
-    fn serialize_unit_struct(self, name: &'static str) -> Result<S::Ok, S::Error> { self.serializer.serialize_unit_struct(name) }
-    fn serialize_unit_variant(self, name: &'static str, index: u32, variant: &'static str) -> Result<S::Ok, S::Error> {
+    fn serialize_none(self) -> Result<S::Ok, S::Error> {
+        self.serializer.serialize_none()
+    }
+    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<S::Ok, S::Error> {
+        self.serializer.serialize_some(value)
+    }
+    fn serialize_unit(self) -> Result<S::Ok, S::Error> {
+        self.serializer.serialize_unit()
+    }
+    fn serialize_unit_struct(self, name: &'static str) -> Result<S::Ok, S::Error> {
+        self.serializer.serialize_unit_struct(name)
+    }
+    fn serialize_unit_variant(
+        self,
+        name: &'static str,
+        index: u32,
+        variant: &'static str,
+    ) -> Result<S::Ok, S::Error> {
         self.serializer.serialize_unit_variant(name, index, variant)
     }
-    fn serialize_newtype_struct<T: ?Sized + Serialize>(self, name: &'static str, value: &T) -> Result<S::Ok, S::Error> {
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        name: &'static str,
+        value: &T,
+    ) -> Result<S::Ok, S::Error> {
         self.serializer.serialize_newtype_struct(name, value)
     }
-    fn serialize_newtype_variant<T: ?Sized + Serialize>(self, name: &'static str, index: u32, variant: &'static str, value: &T) -> Result<S::Ok, S::Error> {
-        self.serializer.serialize_newtype_variant(name, index, variant, value)
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        name: &'static str,
+        index: u32,
+        variant: &'static str,
+        value: &T,
+    ) -> Result<S::Ok, S::Error> {
+        self.serializer
+            .serialize_newtype_variant(name, index, variant, value)
     }
-    fn serialize_seq(self, len: Option<usize>) -> Result<S::SerializeSeq, S::Error> { self.serializer.serialize_seq(len) }
-    fn serialize_tuple(self, len: usize) -> Result<S::SerializeTuple, S::Error> { self.serializer.serialize_tuple(len) }
-    fn serialize_tuple_struct(self, name: &'static str, len: usize) -> Result<S::SerializeTupleStruct, S::Error> {
+    fn serialize_seq(self, len: Option<usize>) -> Result<S::SerializeSeq, S::Error> {
+        self.serializer.serialize_seq(len)
+    }
+    fn serialize_tuple(self, len: usize) -> Result<S::SerializeTuple, S::Error> {
+        self.serializer.serialize_tuple(len)
+    }
+    fn serialize_tuple_struct(
+        self,
+        name: &'static str,
+        len: usize,
+    ) -> Result<S::SerializeTupleStruct, S::Error> {
         self.serializer.serialize_tuple_struct(name, len)
     }
-    fn serialize_tuple_variant(self, name: &'static str, index: u32, variant: &'static str, len: usize) -> Result<S::SerializeTupleVariant, S::Error> {
-        self.serializer.serialize_tuple_variant(name, index, variant, len)
+    fn serialize_tuple_variant(
+        self,
+        name: &'static str,
+        index: u32,
+        variant: &'static str,
+        len: usize,
+    ) -> Result<S::SerializeTupleVariant, S::Error> {
+        self.serializer
+            .serialize_tuple_variant(name, index, variant, len)
     }
-    fn serialize_map(self, len: Option<usize>) -> Result<S::SerializeMap, S::Error> { self.serializer.serialize_map(len) }
-    fn serialize_struct(self, name: &'static str, len: usize) -> Result<Self::SerializeStruct, S::Error> {
-        Ok(NodeMapStruct { serializer: self.serializer.serialize_struct(name, len)?, nodes: self.nodes })
+    fn serialize_map(self, len: Option<usize>) -> Result<S::SerializeMap, S::Error> {
+        self.serializer.serialize_map(len)
     }
-    fn serialize_struct_variant(self, name: &'static str, index: u32, variant: &'static str, len: usize) -> Result<S::SerializeStructVariant, S::Error> {
-        self.serializer.serialize_struct_variant(name, index, variant, len)
+    fn serialize_struct(
+        self,
+        name: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeStruct, S::Error> {
+        Ok(NodeMapStruct {
+            serializer: self.serializer.serialize_struct(name, len)?,
+            nodes: self.nodes,
+        })
     }
-    fn is_human_readable(&self) -> bool { self.serializer.is_human_readable() }
+    fn serialize_struct_variant(
+        self,
+        name: &'static str,
+        index: u32,
+        variant: &'static str,
+        len: usize,
+    ) -> Result<S::SerializeStructVariant, S::Error> {
+        self.serializer
+            .serialize_struct_variant(name, index, variant, len)
+    }
+    fn is_human_readable(&self) -> bool {
+        self.serializer.is_human_readable()
+    }
 }
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -205,11 +289,23 @@ pub struct Component {
     pub properties: BTreeMap<String, Property>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "documentationLinks")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        rename = "documentationLinks"
+    )]
     pub documentation_links: Vec<DocumentationLink>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "exposedInstances")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        rename = "exposedInstances"
+    )]
     pub exposed_instances: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "disabledOverrides")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        rename = "disabledOverrides"
+    )]
     pub disabled_overrides: Vec<String>,
 }
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -299,15 +395,23 @@ pub(crate) fn variant_members<'a>(doc: &'a Document, set: &Node) -> Result<Vec<&
     let mut seen = BTreeSet::new();
     let mut members = Vec::new();
     while let Some(id) = ids.pop() {
-        if !seen.insert(id) { return Err("Repeated variant set member".into()); }
+        if !seen.insert(id) {
+            return Err("Repeated variant set member".into());
+        }
         let child = doc.nodes.get(id).ok_or("Missing variant set member")?;
         if child.component.is_some() {
             members.push(child);
-        } else if set.kind == "section" && child.kind == "section" && !child.component_set
-            && child.instance.is_none() && child.instance_origin.is_none() {
+        } else if set.kind == "section"
+            && child.kind == "section"
+            && !child.component_set
+            && child.instance.is_none()
+            && child.instance_origin.is_none()
+        {
             ids.extend(child.children.iter().rev().map(String::as_str));
         } else {
-            return Err("Component sets may contain only main components and nested sections".into());
+            return Err(
+                "Component sets may contain only main components and nested sections".into(),
+            );
         }
     }
     Ok(members)
@@ -350,8 +454,7 @@ fn template_nodes<'a>(d: &'a Document, root: &'a str) -> Result<TemplateNodes<'a
             return Err("Use an instance when nesting components".into());
         }
         let k = if is_root { "$root" } else { key(n) };
-        if !valid_key(k) || (!is_root && k == "$root") || keys.insert(k, id).is_some()
-        {
+        if !valid_key(k) || (!is_root && k == "$root") || keys.insert(k, id).is_some() {
             return Err("Duplicate or invalid component layer key".into());
         }
         if n.instance.is_none() {
@@ -466,13 +569,14 @@ fn effective_properties_in<'a>(
                 .filter(|key| {
                     !key.is_empty()
                         && key.as_str() != "$root"
-                        && template.get(key.as_str()).and_then(|id| d.nodes.get(*id)).is_some_and(
-                            |target| match set_prop.kind {
+                        && template
+                            .get(key.as_str())
+                            .and_then(|id| d.nodes.get(*id))
+                            .is_some_and(|target| match set_prop.kind {
                                 PropertyKind::Text => target.kind == "text",
                                 PropertyKind::InstanceSwap => target.instance.is_some(),
                                 PropertyKind::Boolean => true,
-                            },
-                        )
+                            })
                 })
                 .cloned()
                 .collect();
@@ -560,32 +664,75 @@ fn validate_instance(d: &Document, sets: &ComponentSets<'_>, i: &Instance) -> Re
 }
 /// Slot content remains an authored, uniquely owned part of the visible layer tree.
 fn slot_owned_nodes(d: &Document) -> Result<BTreeSet<String>, String> {
-    let parents: BTreeMap<_, _> = d.nodes.values().flat_map(|n| n.children.iter().map(move |id| (id.as_str(), n.id.as_str()))).collect();
+    let parents: BTreeMap<_, _> = d
+        .nodes
+        .values()
+        .flat_map(|n| {
+            n.children
+                .iter()
+                .map(move |id| (id.as_str(), n.id.as_str()))
+        })
+        .collect();
     let mut owned = BTreeSet::new();
-    fn walk(d: &Document, id: &str, owned: &mut BTreeSet<String>, depth: usize) -> Result<(), String> {
-        if depth > 64 || !owned.insert(id.into()) { return Err("Cyclic, overlapping, or oversized slot content".into()); }
+    fn walk(
+        d: &Document,
+        id: &str,
+        owned: &mut BTreeSet<String>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 64 || !owned.insert(id.into()) {
+            return Err("Cyclic, overlapping, or oversized slot content".into());
+        }
         let n = d.nodes.get(id).ok_or("Missing slot content node")?;
-        if n.component.is_some() || n.component_set { return Err("Slot content cannot own main components".into()); }
-        for child in &n.children { walk(d, child, owned, depth + 1)?; }
+        if n.component.is_some() || n.component_set {
+            return Err("Slot content cannot own main components".into());
+        }
+        for child in &n.children {
+            walk(d, child, owned, depth + 1)?;
+        }
         Ok(())
     }
-    for n in d.nodes.values().filter(|n| n.instance.as_ref().is_some_and(|i| !i.slot_contents.is_empty())) {
+    for n in d.nodes.values().filter(|n| {
+        n.instance
+            .as_ref()
+            .is_some_and(|i| !i.slot_contents.is_empty())
+    }) {
         let spec = n.instance.as_ref().unwrap();
-        if n.instance_origin.is_some() || spec.slot_contents.len() > 128 { return Err("Invalid slot content owner".into()); }
+        if n.instance_origin.is_some() || spec.slot_contents.len() > 128 {
+            return Err("Invalid slot content owner".into());
+        }
         let mut ancestor = parents.get(n.id.as_str()).copied();
         let mut ancestry = BTreeSet::new();
         while let Some(id) = ancestor {
-            if ancestry.len() >= 64 || !ancestry.insert(id) { return Err("Cyclic slot ancestry".into()); }
-            if d.nodes[id].component.is_some() { return Err("Authored slot assignments inside definitions are unsupported".into()); }
+            if ancestry.len() >= 64 || !ancestry.insert(id) {
+                return Err("Cyclic slot ancestry".into());
+            }
+            if d.nodes[id].component.is_some() {
+                return Err("Authored slot assignments inside definitions are unsupported".into());
+            }
             ancestor = parents.get(id).copied();
         }
-        let c = d.nodes.get(&spec.component_id).and_then(|n| n.component.as_ref()).ok_or("Missing slot component")?;
+        let c = d
+            .nodes
+            .get(&spec.component_id)
+            .and_then(|n| n.component.as_ref())
+            .ok_or("Missing slot component")?;
         for (slot_id, roots) in &spec.slot_contents {
-            let slot = c.slots.get(slot_id).ok_or("Assigned slot was removed; reset or detach before removing it")?;
+            let slot = c
+                .slots
+                .get(slot_id)
+                .ok_or("Assigned slot was removed; reset or detach before removing it")?;
             for id in roots {
                 let content = d.nodes.get(id).ok_or("Missing slot content node")?;
-                let host = parents.get(id.as_str()).and_then(|p| d.nodes.get(*p)).and_then(|p| p.instance_origin.as_ref());
-                if content.instance_origin.is_some() || host.is_none_or(|o| o.owner != n.id || o.key != slot.target_key) { return Err("Slot content escaped its owning instance".into()); }
+                let host = parents
+                    .get(id.as_str())
+                    .and_then(|p| d.nodes.get(*p))
+                    .and_then(|p| p.instance_origin.as_ref());
+                if content.instance_origin.is_some()
+                    || host.is_none_or(|o| o.owner != n.id || o.key != slot.target_key)
+                {
+                    return Err("Slot content escaped its owning instance".into());
+                }
                 walk(d, id, &mut owned, 0)?;
             }
         }
@@ -646,34 +793,56 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
                         || uri.len() > 2048
                         || uri.chars().any(char::is_control)
                         || !(uri.starts_with("https://") || uri.starts_with("http://"))
-                        || link.label.as_deref().is_some_and(|l| {
-                            l.len() > 256 || l.chars().any(char::is_control)
-                        })
+                        || link
+                            .label
+                            .as_deref()
+                            .is_some_and(|l| l.len() > 256 || l.chars().any(char::is_control))
                 })
                 || c.exposed_instances.len() > 128
-                || c.exposed_instances.iter().any(|k| !valid_key(k) || k.len() > 256)
+                || c.exposed_instances
+                    .iter()
+                    .any(|k| !valid_key(k) || k.len() > 256)
                 || c.disabled_overrides.len() > 256
-                || c.disabled_overrides.iter().any(|k| !valid_key(k) || k.len() > 256)
-                || c.variants.iter().any(|(k, v)| {
-                    !valid_variant_axis(k)
-                        || v.trim().is_empty()
-                        || v.len() > 128
-                })
+                || c.disabled_overrides
+                    .iter()
+                    .any(|k| !valid_key(k) || k.len() > 256)
+                || c.variants
+                    .iter()
+                    .any(|(k, v)| !valid_variant_axis(k) || v.trim().is_empty() || v.len() > 128)
             {
                 return Err("Invalid component properties".into());
             }
             let keys = template_nodes(d, &n.id)?;
-            if c.slots.len() > 128 { return Err("Slot declaration budget exceeded".into()); }
+            if c.slots.len() > 128 {
+                return Err("Slot declaration budget exceeded".into());
+            }
             let mut slot_names = BTreeSet::new();
             let mut slot_targets = BTreeSet::new();
             for (id, slot) in &c.slots {
-                let target = keys.get(slot.target_key.as_str()).and_then(|id| d.nodes.get(id)).ok_or("Missing slot target")?;
-                if !valid_key(id) || id.len() > 128 || !valid_key(&slot.name) || slot.name.trim().is_empty() || slot.name.len() > 128 || slot.target_key == "$root" || !slot_names.insert(&slot.name) || !slot_targets.insert(&slot.target_key) || !matches!(target.kind.as_str(), "frame" | "group" | "section") || target.instance.is_some() { return Err("Invalid content slot declaration".into()); }
+                let target = keys
+                    .get(slot.target_key.as_str())
+                    .and_then(|id| d.nodes.get(id))
+                    .ok_or("Missing slot target")?;
+                if !valid_key(id)
+                    || id.len() > 128
+                    || !valid_key(&slot.name)
+                    || slot.name.trim().is_empty()
+                    || slot.name.len() > 128
+                    || slot.target_key == "$root"
+                    || !slot_names.insert(&slot.name)
+                    || !slot_targets.insert(&slot.target_key)
+                    || !matches!(target.kind.as_str(), "frame" | "group" | "section")
+                    || target.instance.is_some()
+                {
+                    return Err("Invalid content slot declaration".into());
+                }
             }
             for target in &slot_targets {
                 let mut parent = parents.get(keys[target.as_str()]).copied();
                 while let Some(id) = parent {
-                    if slot_targets.contains(&key(&d.nodes[id]).to_string()) { return Err("Nested slot declarations are not supported".into()); }
+                    if slot_targets.contains(&key(&d.nodes[id]).to_string()) {
+                        return Err("Nested slot declarations are not supported".into());
+                    }
                     parent = parents.get(id).copied();
                 }
             }
@@ -687,7 +856,9 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
                     || !property_value(d, p, &p.default_value)
                     || p.also_targets.len() > 32
                     || p.preferred_values.len() > 128
-                    || p.preferred_values.iter().any(|v| v.is_empty() || v.len() > 256)
+                    || p.preferred_values
+                        .iter()
+                        .any(|v| v.is_empty() || v.len() > 256)
                 {
                     return Err("Invalid component property binding".into());
                 }
@@ -703,7 +874,9 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
                         .get(target_key.as_str())
                         .and_then(|id| d.nodes.get(id))
                         .ok_or("Property target is missing from component")?;
-                    if !bindings.insert((target_key, format!("{:?}", p.kind))) || target_key == "$root" {
+                    if !bindings.insert((target_key, format!("{:?}", p.kind)))
+                        || target_key == "$root"
+                    {
                         return Err("Invalid component property binding".into());
                     }
                     if (p.kind == PropertyKind::Text && target.kind != "text")
@@ -746,7 +919,9 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
                     || !property_value(d, p, &p.default_value)
                     || p.also_targets.len() > 32
                     || p.preferred_values.len() > 128
-                    || p.preferred_values.iter().any(|v| v.is_empty() || v.len() > 256)
+                    || p.preferred_values
+                        .iter()
+                        .any(|v| v.is_empty() || v.len() > 256)
                 {
                     return Err("Invalid component set property binding".into());
                 }
@@ -821,7 +996,14 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
         }
         for p in effective_properties_indexed(d, sets, id)?.values() {
             if p.kind == PropertyKind::InstanceSwap {
-                visit(d, sets, templates, p.default_value.as_str().unwrap(), visiting, done)?
+                visit(
+                    d,
+                    sets,
+                    templates,
+                    p.default_value.as_str().unwrap(),
+                    visiting,
+                    done,
+                )?
             }
         }
         visiting.remove(id);
@@ -898,9 +1080,9 @@ fn merge(into: &mut Overrides, from: &Overrides) {
         {
             if let (Some(old_text), Some(old_runs)) = (
                 entry.get("text").and_then(Value::as_str),
-                entry
-                    .get("textRuns")
-                    .and_then(|r| serde_json::from_value::<Vec<crate::font::TextRun>>(r.clone()).ok()),
+                entry.get("textRuns").and_then(|r| {
+                    serde_json::from_value::<Vec<crate::font::TextRun>>(r.clone()).ok()
+                }),
             ) {
                 let mut probe = crate::facet::sample_node("probe", "text");
                 probe.text = old_text.to_owned();
@@ -981,7 +1163,7 @@ fn full_bleed_rectangle_content<'a>(source: &'a Document, template: &Node) -> Op
         && child.sketch_fade.is_none()
         && child.arc.is_none()
         && !child.fills.is_empty())
-        .then_some(child)
+    .then_some(child)
 }
 
 /// Keep the wrapper's painted corner shape identical to the wrapped rectangle
@@ -1015,7 +1197,9 @@ fn bound_overrides(
             PropertyKind::Boolean => "visible",
             PropertyKind::InstanceSwap => "swapComponent",
         };
-        if p.unbound { continue; }
+        if p.unbound {
+            continue;
+        }
         for target in std::iter::once(&p.target_key).chain(&p.also_targets) {
             // A FIG property may name the layer by node id while the template
             // expansion keys it by its authored component key (or the reverse).
@@ -1142,17 +1326,35 @@ struct Builder<'a> {
 }
 impl Builder<'_> {
     fn authored(&mut self, id: &str, depth: usize, modes: &Modes) -> Result<String, String> {
-        if depth > 64 { return Err("Slot content depth exceeded".into()); }
-        let mut n = self.source.nodes.get(id).ok_or("Missing slot content")?.clone();
+        if depth > 64 {
+            return Err("Slot content depth exceeded".into());
+        }
+        let mut n = self
+            .source
+            .nodes
+            .get(id)
+            .ok_or("Missing slot content")?
+            .clone();
         if let Some(spec) = n.instance.clone() {
             let previous_owner = std::mem::replace(&mut self.owner, id.into());
-            let result = self.instance(&n, &spec, "", &Overrides::new(), (id.into(), None), LayerContext {depth, modes}, false);
+            let result = self.instance(
+                &n,
+                &spec,
+                "",
+                &Overrides::new(),
+                (id.into(), None),
+                LayerContext { depth, modes },
+                false,
+            );
             self.owner = previous_owner;
             return result;
         }
         let effective = self.apply_overrides(&mut n, None, modes)?;
         n.children.clear();
-        for child in &self.source.nodes[id].children { n.children.push(self.authored(child, depth + 1, &effective)?); }
+        for child in &self.source.nodes[id].children {
+            n.children
+                .push(self.authored(child, depth + 1, &effective)?);
+        }
         self.insert(n)
     }
     fn apply_overrides(
@@ -1175,10 +1377,12 @@ impl Builder<'_> {
         Ok(modes)
     }
     fn insert(&mut self, n: Node) -> Result<String, String> {
-        if let Some(remaining)=self.remaining_bytes {
-            let bytes=encoded_len(&n,remaining)?.saturating_add(n.id.len()+4);
-            self.remaining_bytes=Some(remaining.checked_sub(bytes)
-                .ok_or("Expanded component document exceeds this session's resource allowance")?);
+        if let Some(remaining) = self.remaining_bytes {
+            let bytes = encoded_len(&n, remaining)?.saturating_add(n.id.len() + 4);
+            self.remaining_bytes =
+                Some(remaining.checked_sub(bytes).ok_or(
+                    "Expanded component document exceeds this session's resource allowance",
+                )?);
         }
         if self.output.len() >= self.budget || self.output.insert(n.id.clone(), n.clone()).is_some()
         {
@@ -1209,7 +1413,8 @@ impl Builder<'_> {
             .nodes
             .get(&spec.component_id)
             .ok_or("Missing main component")?;
-        let sketch_symbol = crate::interop::sketch_binding(self.source, placement, "instanceOf").is_some();
+        let sketch_symbol =
+            crate::interop::sketch_binding(self.source, placement, "instanceOf").is_some();
         let materialized_geometry = crate::interop::sketch_binding(
             self.source,
             placement,
@@ -1242,18 +1447,15 @@ impl Builder<'_> {
             && !responsive_sketch
             && !inherited_sketch_constraints
             && crate::interop::sketch_unpinned_scale_instance(self.source, placement, template);
-        let smart_master = crate::interop::sketch_binding(
-            self.source,
-            template,
-            "sketchInferredGroupLayout",
-        )
-        .is_some()
-            || crate::interop::sketch_binding(
-                self.source,
-                template,
-                crate::sketch_smart_layout::MODEL_BINDING,
-            )
-            .is_some();
+        let smart_master =
+            crate::interop::sketch_binding(self.source, template, "sketchInferredGroupLayout")
+                .is_some()
+                || crate::interop::sketch_binding(
+                    self.source,
+                    template,
+                    crate::sketch_smart_layout::MODEL_BINDING,
+                )
+                .is_some();
         let constrained_sketch = sketch_symbol
             && !materialized_geometry
             && !responsive_sketch
@@ -1263,8 +1465,8 @@ impl Builder<'_> {
             && (inherited_sketch_constraints
                 || (placement_differs
                     && (origin.is_some() || smart_master || (!futureox_compat && !legacy_scaled))));
-        let propagate_sketch_constraints = sketch_symbol
-            && (constrained_sketch || inherited_sketch_constraints);
+        let propagate_sketch_constraints =
+            sketch_symbol && (constrained_sketch || inherited_sketch_constraints);
         let component = template
             .component
             .as_ref()
@@ -1295,20 +1497,23 @@ impl Builder<'_> {
         merge(&mut overrides, outer);
         for (id, roots) in &actual.slot_contents {
             let slot = component.slots.get(id).ok_or("Unknown content slot")?;
-            self.slots.insert(qualify(prefix, &slot.target_key), roots.clone());
+            self.slots
+                .insert(qualify(prefix, &slot.target_key), roots.clone());
         }
         let mut n = template.clone();
         n.variable_modes.extend(placement.variable_modes.clone());
         let root_overrides = overrides.get(&qualify(prefix, "$root"));
-        let modes = self.apply_overrides(
-            &mut n,
-            root_overrides,
-            inherited_modes,
-        )?;
+        let modes = self.apply_overrides(&mut n, root_overrides, inherited_modes)?;
         // The master background is a Sketch artboard color, not symbol content.
         // Format metadata keeps the include flag off the executable bindings.
-        if crate::interop::sketch_binding(self.source, template, "sketchIncludeBackgroundInInstance") == Some("false") {
-            n.fills.retain(|paint| paint.id != crate::interop::SKETCH_SYMBOL_BACKGROUND);
+        if crate::interop::sketch_binding(
+            self.source,
+            template,
+            "sketchIncludeBackgroundInInstance",
+        ) == Some("false")
+        {
+            n.fills
+                .retain(|paint| paint.id != crate::interop::SKETCH_SYMBOL_BACKGROUND);
         }
         if crate::interop::sketch_binding(self.source, placement, "instanceOf").is_some() {
             if !root_overrides.is_some_and(|f| f.contains_key("fills")) {
@@ -1353,9 +1558,16 @@ impl Builder<'_> {
             });
         if suppress_wrapped_fill {
             let explicit_corners = root_overrides.is_some_and(|fields| {
-                ["radii", "cornerStyle", "cornerStyles", "autoCorners", "smoothing", "cornerRadius"]
-                    .iter()
-                    .any(|field| fields.contains_key(*field))
+                [
+                    "radii",
+                    "cornerStyle",
+                    "cornerStyles",
+                    "autoCorners",
+                    "smoothing",
+                    "cornerRadius",
+                ]
+                .iter()
+                .any(|field| fields.contains_key(*field))
             });
             if !explicit_corners && let Some(child) = wrapped_rectangle {
                 adopt_wrapped_rectangle_corners(&mut n, child);
@@ -1369,9 +1581,17 @@ impl Builder<'_> {
         }
         // Delivery status belongs to the authored placement, not the main component.
         // Generated copies inside an instance do not inherit or publish it.
-        n.dev_status = if origin.is_none() { placement.dev_status.clone() } else { None };
+        n.dev_status = if origin.is_none() {
+            placement.dev_status.clone()
+        } else {
+            None
+        };
         // Refresh targets the selected instance, independently of its master.
-        n.sketch_data = if origin.is_none() { placement.sketch_data.clone() } else { None };
+        n.sketch_data = if origin.is_none() {
+            placement.sketch_data.clone()
+        } else {
+            None
+        };
         // Sibling mask-chain boundaries belong to each instance's own parent list,
         // never to the main component definition's page siblings.
         n.mask_chain = placement.mask_chain;
@@ -1380,7 +1600,11 @@ impl Builder<'_> {
             .get(&qualify(prefix, "$root"))
             .and_then(|f| f.get("name"))
             .and_then(Value::as_str)
-            .unwrap_or(if responsive_sketch { &placement.name } else { &template.name })
+            .unwrap_or(if responsive_sketch {
+                &placement.name
+            } else {
+                &template.name
+            })
             .into();
         n.transform = placement.transform;
         if responsive_sketch || unpinned_scaled_sketch || constrained_sketch {
@@ -1388,16 +1612,21 @@ impl Builder<'_> {
             n.height = placement.height;
             if responsive_sketch {
                 n.sizing = placement.sizing.clone();
-                if !n.auto_corners && !root_overrides.is_some_and(|f| f.contains_key("radii"))
+                if !n.auto_corners
+                    && !root_overrides.is_some_and(|f| f.contains_key("radii"))
                     && let Some(scale) = crate::interop::sketch_symbol_scale(self.source, placement)
                 {
                     // Start from the master on each rebuild. Child Auto
                     // radii then follow the independently resized frame.
                     for r in &mut n.radii {
-                        if *r == crate::interop::MAX_SKETCH_RADIUS { continue; }
+                        if *r == crate::interop::MAX_SKETCH_RADIUS {
+                            continue;
+                        }
                         let scaled = *r * scale;
                         if !scaled.is_finite() || scaled >= crate::interop::MAX_SKETCH_RADIUS {
-                            return Err("Scaled Sketch symbol radius exceeds the editable range".into());
+                            return Err(
+                                "Scaled Sketch symbol radius exceeds the editable range".into()
+                            );
                         }
                         *r = scaled;
                     }
@@ -1451,14 +1680,10 @@ impl Builder<'_> {
                 &modes,
                 propagate_sketch_constraints.then_some([template.width, template.height]),
             )?;
-            if suppress_wrapped_fill
-                && let Some(node) = self.output.get_mut(&child)
-            {
+            if suppress_wrapped_fill && let Some(node) = self.output.get_mut(&child) {
                 node.fills.clear();
             }
-            if responsive_sketch
-                && let Some(node) = self.output.get_mut(&child)
-            {
+            if responsive_sketch && let Some(node) = self.output.get_mut(&child) {
                 let constraints = node.constraints.get_or_insert_with(|| layout::Constraints {
                     horizontal: layout::Anchor::Scale,
                     vertical: layout::Anchor::Scale,
@@ -1535,9 +1760,21 @@ impl Builder<'_> {
         if let Some(parent) = sketch_parent {
             prepare_sketch_constraints(&mut n, parent);
         }
-        if n.kind == "text" && !fields.is_some_and(|fields|
-            ["textStyle", "textRuns", "fontSize", "width", "height", "transform", "sizing", "styleRefs"]
-                .iter().any(|field| fields.contains_key(*field)))
+        if n.kind == "text"
+            && !fields.is_some_and(|fields| {
+                [
+                    "textStyle",
+                    "textRuns",
+                    "fontSize",
+                    "width",
+                    "height",
+                    "transform",
+                    "sizing",
+                    "styleRefs",
+                ]
+                .iter()
+                .any(|field| fields.contains_key(*field))
+            })
         {
             crate::interop::restore_fig_instance_text_layout(self.source, &mut n, &origin);
         }
@@ -1551,7 +1788,9 @@ impl Builder<'_> {
         n.sketch_data = None;
         n.children.clear();
         if let Some(roots) = self.slots.get(&path).cloned() {
-            for child in roots { n.children.push(self.authored(&child, depth + 1, &modes)?); }
+            for child in roots {
+                n.children.push(self.authored(&child, depth + 1, &modes)?);
+            }
         } else {
             let child_sketch_parent = sketch_parent.map(|_| [template.width, template.height]);
             for child in &template.children {
@@ -1628,8 +1867,7 @@ fn scale_unpinned_sketch_subtree(
             .any(|child| subtree_has_text(nodes, child, depth + 1));
     if !has_text {
         let node = nodes.get_mut(id).expect("checked node");
-        node.transform = crate::math::Transform([sx, 0., 0., sy, 0., 0.])
-            .concat(node.transform);
+        node.transform = crate::math::Transform([sx, 0., 0., sy, 0., 0.]).concat(node.transform);
         node.width *= sx;
         node.height *= sy;
         return;
@@ -1661,15 +1899,22 @@ fn scale_unpinned_sketch_subtree(
 }
 
 pub fn resolve(doc: &mut Document) -> Result<(), String> {
-    resolve_roots(doc,None)
+    resolve_roots(doc, None)
 }
-pub(crate) fn resolve_roots(doc:&mut Document, selected:Option<&BTreeSet<String>>)->Result<(),String>{
-    resolve_roots_budgeted(doc,selected,None)
+pub(crate) fn resolve_roots(
+    doc: &mut Document,
+    selected: Option<&BTreeSet<String>>,
+) -> Result<(), String> {
+    resolve_roots_budgeted(doc, selected, None)
 }
 /// `source_bytes` is supplied only by the resident component receipt's exact
 /// ledger, immediately after patch admission. It is never an imported hint.
 /// Definition defaults may change the source; that case revokes the shortcut.
-pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSet<String>>,source_bytes:Option<usize>)->Result<(),String>{
+pub(crate) fn resolve_roots_budgeted(
+    doc: &mut Document,
+    selected: Option<&BTreeSet<String>>,
+    source_bytes: Option<usize>,
+) -> Result<(), String> {
     if !has_components(doc) {
         return Ok(());
     }
@@ -1680,7 +1925,11 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
     let definitions: Vec<_> = source
         .nodes
         .values()
-        .filter(|n| n.component.as_ref().is_some_and(|c| !c.properties.is_empty()))
+        .filter(|n| {
+            n.component
+                .as_ref()
+                .is_some_and(|c| !c.properties.is_empty())
+        })
         .map(|n| n.id.clone())
         .collect();
     for id in definitions {
@@ -1692,42 +1941,67 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
             .properties
             .clone();
         for p in properties.values() {
-            if p.unbound { continue; }
-            let targets: Vec<_> = std::iter::once(&p.target_key).chain(&p.also_targets).cloned().collect();
-            for target in targets {
-            let n = source.to_mut().nodes.get_mut(keys[target.as_str()]).unwrap();
-            match p.kind {
-                PropertyKind::Text => {
-                    crate::mutation::replace_text(n, p.default_value.as_str().unwrap().into())
-                }
-                PropertyKind::Boolean => n.visible = p.default_value.as_bool().unwrap(),
-                PropertyKind::InstanceSwap => {
-                    n.instance.as_mut().unwrap().component_id =
-                        p.default_value.as_str().unwrap().into()
-                }
+            if p.unbound {
+                continue;
             }
+            let targets: Vec<_> = std::iter::once(&p.target_key)
+                .chain(&p.also_targets)
+                .cloned()
+                .collect();
+            for target in targets {
+                let n = source
+                    .to_mut()
+                    .nodes
+                    .get_mut(keys[target.as_str()])
+                    .unwrap();
+                match p.kind {
+                    PropertyKind::Text => {
+                        crate::mutation::replace_text(n, p.default_value.as_str().unwrap().into())
+                    }
+                    PropertyKind::Boolean => n.visible = p.default_value.as_bool().unwrap(),
+                    PropertyKind::InstanceSwap => {
+                        n.instance.as_mut().unwrap().component_id =
+                            p.default_value.as_str().unwrap().into()
+                    }
+                }
             }
         }
     }
     drop(templates);
-    if matches!(source, Cow::Owned(_)) { validate(&source)?; }
+    if matches!(source, Cow::Owned(_)) {
+        validate(&source)?;
+    }
     let owned = slot_owned_nodes(&source)?;
     let roots: Vec<_> = source
         .nodes
         .values()
         .filter(|n| n.instance.is_some() && n.instance_origin.is_none() && !owned.contains(&n.id))
-        .filter(|n|selected.is_none_or(|ids|ids.contains(&n.id)))
+        .filter(|n| selected.is_none_or(|ids| ids.contains(&n.id)))
         .map(|n| n.id.clone())
         .collect();
     let inherited_modes = crate::design_system::node_mode_contexts(&source)?;
-    let byte_limit=(!crate::capacity::native_source_storage()).then(crate::capacity::document_byte_limit);
-    let known_bytes=source_bytes.filter(|_|selected.is_some()&&matches!(source,Cow::Borrowed(_)));
-    let mut bytes=if let Some(limit)=byte_limit {if let Some(bytes)=known_bytes {crate::capacity::check_document_bytes(bytes)?;bytes}else{encoded_len(source.as_ref(),limit)?}}else{0};
+    let byte_limit =
+        (!crate::capacity::native_source_storage()).then(crate::capacity::document_byte_limit);
+    let known_bytes =
+        source_bytes.filter(|_| selected.is_some() && matches!(source, Cow::Borrowed(_)));
+    let mut bytes = if let Some(limit) = byte_limit {
+        if let Some(bytes) = known_bytes {
+            crate::capacity::check_document_bytes(bytes)?;
+            bytes
+        } else {
+            encoded_len(source.as_ref(), limit)?
+        }
+    } else {
+        0
+    };
     // Builders always read the immutable source. The result owns only rebuilt
     // nodes, so unrelated images, paths, text and metadata are never deep-cloned.
     // Do not publish either removals or replacements until every check succeeds.
-    let mut result: BTreeMap<_, _> = source.nodes.iter()
-        .map(|(id, node)| (id.clone(), Cow::Borrowed(node))).collect();
+    let mut result: BTreeMap<_, _> = source
+        .nodes
+        .iter()
+        .map(|(id, node)| (id.clone(), Cow::Borrowed(node)))
+        .collect();
     for id in roots {
         let mut removed = Vec::new();
         fn descendants(nodes: &BTreeMap<String, Cow<'_, Node>>, id: &str, out: &mut Vec<String>) {
@@ -1739,18 +2013,24 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
         descendants(&result, &id, &mut removed);
         for child in removed {
             if let Some(n) = result.remove(&child) {
-                if let Some(limit)=byte_limit {bytes=bytes.saturating_sub(encoded_len(&n,limit)?+child.len()+4);}
+                if let Some(limit) = byte_limit {
+                    bytes = bytes.saturating_sub(encoded_len(&n, limit)? + child.len() + 4);
+                }
             }
         }
         let placement = &source.nodes[&id];
-        if let Some(limit)=byte_limit {bytes=bytes.saturating_sub(encoded_len(&result[&id],limit)?+id.len()+4);}
+        if let Some(limit) = byte_limit {
+            bytes = bytes.saturating_sub(encoded_len(&result[&id], limit)? + id.len() + 4);
+        }
         let mut builder = Builder {
             source: &source,
             output: Default::default(),
             owner: id.clone(),
             stack: Vec::new(),
-            budget: crate::capacity::node_limit().saturating_add(1).saturating_sub(result.len()),
-            remaining_bytes: byte_limit.map(|limit|limit.saturating_sub(bytes)),
+            budget: crate::capacity::node_limit()
+                .saturating_add(1)
+                .saturating_sub(result.len()),
+            remaining_bytes: byte_limit.map(|limit| limit.saturating_sub(bytes)),
             slots: BTreeMap::new(),
         };
         builder.instance(
@@ -1765,7 +2045,9 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
             },
             false,
         )?;
-        if let (Some(limit),Some(remaining))=(byte_limit,builder.remaining_bytes) {bytes=limit-remaining;}
+        if let (Some(limit), Some(remaining)) = (byte_limit, builder.remaining_bytes) {
+            bytes = limit - remaining;
+        }
         for (key, n) in builder.output {
             if key != id && result.contains_key(&key) {
                 return Err("Generated instance layer collides with an authored layer".into());
@@ -1773,31 +2055,70 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
             result.insert(key, Cow::Owned(n));
         }
     }
-    if let Some(limit)=byte_limit {
-        if let Some(before)=known_bytes {
+    if let Some(limit) = byte_limit {
+        if let Some(before) = known_bytes {
             // Only replacement/removal entries differ. Keep JSON's escaped key
             // lengths and map commas exact; no unchanged node is serialized.
-            let entry=|id:&String,node:&Node|->Result<usize,String>{
-                let key=encoded_len(id,limit)?;let value=encoded_len(node,limit)?;
-                key.checked_add(1).and_then(|n|n.checked_add(value)).ok_or_else(||"component byte budget".into())
+            let entry = |id: &String, node: &Node| -> Result<usize, String> {
+                let key = encoded_len(id, limit)?;
+                let value = encoded_len(node, limit)?;
+                key.checked_add(1)
+                    .and_then(|n| n.checked_add(value))
+                    .ok_or_else(|| "component byte budget".into())
             };
-            let mut exact=before.checked_sub(source.nodes.len().saturating_sub(1)).ok_or("component byte budget")?;
-            for (id,node) in &source.nodes {if !result.contains_key(id)||matches!(result.get(id),Some(Cow::Owned(_))){exact=exact.checked_sub(entry(id,node)?).ok_or("component byte budget")?;}}
-            for (id,node) in &result {if let Cow::Owned(node)=node{exact=exact.checked_add(entry(id,node)?).ok_or("component byte budget")?;}}
-            exact=exact.checked_add(result.len().saturating_sub(1)).ok_or("component byte budget")?;
+            let mut exact = before
+                .checked_sub(source.nodes.len().saturating_sub(1))
+                .ok_or("component byte budget")?;
+            for (id, node) in &source.nodes {
+                if !result.contains_key(id) || matches!(result.get(id), Some(Cow::Owned(_))) {
+                    exact = exact
+                        .checked_sub(entry(id, node)?)
+                        .ok_or("component byte budget")?;
+                }
+            }
+            for (id, node) in &result {
+                if let Cow::Owned(node) = node {
+                    exact = exact
+                        .checked_add(entry(id, node)?)
+                        .ok_or("component byte budget")?;
+                }
+            }
+            exact = exact
+                .checked_add(result.len().saturating_sub(1))
+                .ok_or("component byte budget")?;
             crate::capacity::check_document_bytes(exact)?;
-        }else{encoded_len(&ResolvedDocument { document: &source, nodes: &result },limit)?;}
+        } else {
+            encoded_len(
+                &ResolvedDocument {
+                    document: &source,
+                    nodes: &result,
+                },
+                limit,
+            )?;
+        }
     }
-    let removed: Vec<_> = source.nodes.keys().filter(|id| !result.contains_key(*id)).cloned().collect();
-    let replacements: Vec<_> = result.into_iter().filter_map(|(id, node)| match node {
-        Cow::Owned(node) => Some((id, node)),
-        Cow::Borrowed(_) => None,
-    }).collect();
+    let removed: Vec<_> = source
+        .nodes
+        .keys()
+        .filter(|id| !result.contains_key(*id))
+        .cloned()
+        .collect();
+    let replacements: Vec<_> = result
+        .into_iter()
+        .filter_map(|(id, node)| match node {
+            Cow::Owned(node) => Some((id, node)),
+            Cow::Borrowed(_) => None,
+        })
+        .collect();
     // Definition defaults can own a modified source; ordinary documents keep
     // their original allocation. All remaining operations are infallible map
     // publication, after the source/result read borrows have ended.
-    if let Cow::Owned(source) = source { *doc = source; }
-    for id in removed { doc.nodes.remove(&id); }
+    if let Cow::Owned(source) = source {
+        *doc = source;
+    }
+    for id in removed {
+        doc.nodes.remove(&id);
+    }
     doc.nodes.extend(replacements);
     Ok(())
 }
@@ -1810,7 +2131,11 @@ pub fn changes(json: &str, fonts: &Fonts) -> Result<String, String> {
     changes_with_smart_layout(json, fonts, true)
 }
 
-pub(crate) fn changes_with_smart_layout(json: &str, fonts: &Fonts, reflow_smart: bool) -> Result<String, String> {
+pub(crate) fn changes_with_smart_layout(
+    json: &str,
+    fonts: &Fonts,
+    reflow_smart: bool,
+) -> Result<String, String> {
     crate::capacity::check_document_bytes(json.len())?;
     let mut doc: Document = serde_json::from_str(json).map_err(|e| e.to_string())?;
     doc.validate()?;
@@ -1936,7 +2261,10 @@ mod resolved_document_tests {
         doc.validate().unwrap();
         let instance = &doc.nodes["instance"];
         assert!(
-            instance.fills.iter().any(|paint| paint.visible && paint.kind == "linear"),
+            instance
+                .fills
+                .iter()
+                .any(|paint| paint.visible && paint.kind == "linear"),
             "the enabled root gradient remains the instance paint"
         );
         assert!(
@@ -1974,48 +2302,103 @@ mod resolved_document_tests {
         doc.validate().unwrap();
         resolve(&mut doc).unwrap();
         let child = resolved_instance_child(&doc);
-        assert_eq!(child.fills.len(), 1, "a rectangle that is not full-bleed keeps its own fill");
+        assert_eq!(
+            child.fills.len(),
+            1,
+            "a rectangle that is not full-bleed keeps its own fill"
+        );
     }
 
     #[test]
-    fn resident_budget_matches_full_serialization_for_instance_replacements(){
-        let mut source=component_document();
-        for text in ["override text","中文 \" \\ 😀","a much longer replacement value"] {
-            source.nodes.get_mut("instance").unwrap().instance.as_mut().unwrap().overrides
-                .get_mut("label").unwrap().insert("text".into(),serde_json::json!(text));
-            let mut reference=source.clone();resolve(&mut reference).unwrap();
-            let mut actual=source.clone();let bytes=crate::editing::serialized_size(&actual).unwrap();
-            resolve_roots_budgeted(&mut actual,Some(&BTreeSet::from(["instance".into()])),Some(bytes)).unwrap();
-            assert_eq!(serde_json::to_vec(&actual).unwrap(),serde_json::to_vec(&reference).unwrap());
-            source=actual;
+    fn resident_budget_matches_full_serialization_for_instance_replacements() {
+        let mut source = component_document();
+        for text in [
+            "override text",
+            "中文 \" \\ 😀",
+            "a much longer replacement value",
+        ] {
+            source
+                .nodes
+                .get_mut("instance")
+                .unwrap()
+                .instance
+                .as_mut()
+                .unwrap()
+                .overrides
+                .get_mut("label")
+                .unwrap()
+                .insert("text".into(), serde_json::json!(text));
+            let mut reference = source.clone();
+            resolve(&mut reference).unwrap();
+            let mut actual = source.clone();
+            let bytes = crate::editing::serialized_size(&actual).unwrap();
+            resolve_roots_budgeted(
+                &mut actual,
+                Some(&BTreeSet::from(["instance".into()])),
+                Some(bytes),
+            )
+            .unwrap();
+            assert_eq!(
+                serde_json::to_vec(&actual).unwrap(),
+                serde_json::to_vec(&reference).unwrap()
+            );
+            source = actual;
         }
     }
 
     #[test]
     fn native_source_component_policy_avoids_unbounded_byte_measurement_with_exact_output() {
-        let source=component_document();source.validate().unwrap();
-        let mut ordinary=source.clone();
-        COMPONENT_BYTE_MEASUREMENTS.with(|count|count.set(0));
-        resolve(&mut ordinary).unwrap();check_budget(&ordinary).unwrap();
-        assert!(COMPONENT_BYTE_MEASUREMENTS.with(|count|count.get())>0,"ordinary byte admission remains active");
-        let mut native=source.clone();
-        crate::capacity::with_source_storage_scope(true,||{
-            COMPONENT_BYTE_MEASUREMENTS.with(|count|count.set(0));
-            resolve(&mut native).unwrap();check_budget(&native).unwrap();
-            assert_eq!(COMPONENT_BYTE_MEASUREMENTS.with(|count|count.get()),0,"an already-unbounded private source policy must not serialize the document just to measure it");
+        let source = component_document();
+        source.validate().unwrap();
+        let mut ordinary = source.clone();
+        COMPONENT_BYTE_MEASUREMENTS.with(|count| count.set(0));
+        resolve(&mut ordinary).unwrap();
+        check_budget(&ordinary).unwrap();
+        assert!(
+            COMPONENT_BYTE_MEASUREMENTS.with(|count| count.get()) > 0,
+            "ordinary byte admission remains active"
+        );
+        let mut native = source.clone();
+        crate::capacity::with_source_storage_scope(true, || {
+            COMPONENT_BYTE_MEASUREMENTS.with(|count| count.set(0));
+            resolve(&mut native).unwrap();
+            check_budget(&native).unwrap();
+            assert_eq!(
+                COMPONENT_BYTE_MEASUREMENTS.with(|count| count.get()),
+                0,
+                "an already-unbounded private source policy must not serialize the document just to measure it"
+            );
         });
-        assert_eq!(native,ordinary);
-        assert_eq!(serde_json::to_vec(&native).unwrap(),serde_json::to_vec(&ordinary).unwrap());
-        assert!(native.nodes.values().any(|n|n.instance_origin.is_some()&&n.text=="override text"));
-        assert_eq!(native.fd_compatibility,source.fd_compatibility);
+        assert_eq!(native, ordinary);
+        assert_eq!(
+            serde_json::to_vec(&native).unwrap(),
+            serde_json::to_vec(&ordinary).unwrap()
+        );
+        assert!(
+            native
+                .nodes
+                .values()
+                .any(|n| n.instance_origin.is_some() && n.text == "override text")
+        );
+        assert_eq!(native.fd_compatibility, source.fd_compatibility);
     }
 
     #[test]
     fn native_source_component_policy_keeps_validation_and_atomic_failure() {
-        let mut invalid=component_document();invalid.nodes.get_mut("instance").unwrap().instance.as_mut().unwrap().component_id="missing".into();
-        let before=invalid.clone();
-        crate::capacity::with_source_storage_scope(true,||assert!(resolve(&mut invalid).is_err()));
-        assert_eq!(invalid,before);
+        let mut invalid = component_document();
+        invalid
+            .nodes
+            .get_mut("instance")
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .component_id = "missing".into();
+        let before = invalid.clone();
+        crate::capacity::with_source_storage_scope(true, || {
+            assert!(resolve(&mut invalid).is_err())
+        });
+        assert_eq!(invalid, before);
         assert!(!crate::capacity::native_source_storage());
     }
 
@@ -2035,8 +2418,11 @@ mod resolved_document_tests {
             }
         })).unwrap();
         let before = source.clone();
-        let mut nodes: BTreeMap<_, _> = source.nodes.iter()
-            .map(|(id, node)| (id.clone(), Cow::Borrowed(node))).collect();
+        let mut nodes: BTreeMap<_, _> = source
+            .nodes
+            .iter()
+            .map(|(id, node)| (id.clone(), Cow::Borrowed(node)))
+            .collect();
         nodes.remove("old");
         let mut changed = source.nodes["replace"].clone();
         changed.text = "new text, with \\ \" and 中文".into();
@@ -2045,39 +2431,69 @@ mod resolved_document_tests {
         added.id = "new\\\"😀".into();
         nodes.insert(added.id.clone(), Cow::Owned(added));
         for empty in [false, true] {
-            if empty { nodes.clear(); }
-            let view = ResolvedDocument { document: &source, nodes: &nodes };
+            if empty {
+                nodes.clear();
+            }
+            let view = ResolvedDocument {
+                document: &source,
+                nodes: &nodes,
+            };
             let mut materialized = source.clone();
-            materialized.nodes = nodes.iter().map(|(id, node)| (id.clone(), node.as_ref().clone())).collect();
+            materialized.nodes = nodes
+                .iter()
+                .map(|(id, node)| (id.clone(), node.as_ref().clone()))
+                .collect();
             let expected = serde_json::to_vec(&materialized).unwrap();
             assert_eq!(serde_json::to_vec(&view).unwrap(), expected);
             assert_eq!(encoded_len(&view, expected.len()).unwrap(), expected.len());
             assert!(encoded_len(&view, expected.len() - 1).is_err());
         }
-        assert_eq!(source, before, "serializing staged replacements never modifies the read source");
+        assert_eq!(
+            source, before,
+            "serializing staged replacements never modifies the read source"
+        );
     }
 
     #[test]
     fn dev_status_stays_on_the_authored_frame_and_round_trips() {
         let mut doc = component_document();
         doc.nodes.get_mut("label").unwrap().dev_status = Some("ready".into());
-        assert!(doc.validate().is_err(), "text cannot carry a delivery status");
+        assert!(
+            doc.validate().is_err(),
+            "text cannot carry a delivery status"
+        );
         doc.nodes.get_mut("label").unwrap().dev_status = None;
         doc.nodes.get_mut("master").unwrap().dev_status = Some("ready".into());
-        assert!(doc.validate().is_err(), "schema 15 cannot store a delivery status");
+        assert!(
+            doc.validate().is_err(),
+            "schema 15 cannot store a delivery status"
+        );
         doc.schema_version = 37;
         doc.nodes.get_mut("master").unwrap().dev_status = Some("later".into());
-        assert!(doc.validate().is_err(), "unknown delivery status is rejected");
+        assert!(
+            doc.validate().is_err(),
+            "unknown delivery status is rejected"
+        );
         doc.nodes.get_mut("master").unwrap().dev_status = Some("ready".into());
         doc.nodes.get_mut("instance").unwrap().dev_status = Some("completed".into());
         doc.validate().unwrap();
         resolve(&mut doc).unwrap();
         doc.validate().unwrap();
         assert_eq!(doc.nodes["master"].dev_status.as_deref(), Some("ready"));
-        assert_eq!(doc.nodes["instance"].dev_status.as_deref(), Some("completed"));
-        assert!(doc.nodes.values().filter(|node| node.instance_origin.is_some()).all(|node| node.dev_status.is_none()));
-        let bytes = crate::binfmt::encode_authored_json(&serde_json::to_string(&doc).unwrap()).unwrap();
-        let restored: serde_json::Value = serde_json::from_str(&crate::binfmt::decode_authored_json(&bytes).unwrap()).unwrap();
+        assert_eq!(
+            doc.nodes["instance"].dev_status.as_deref(),
+            Some("completed")
+        );
+        assert!(
+            doc.nodes
+                .values()
+                .filter(|node| node.instance_origin.is_some())
+                .all(|node| node.dev_status.is_none())
+        );
+        let bytes =
+            crate::binfmt::encode_authored_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+        let restored: serde_json::Value =
+            serde_json::from_str(&crate::binfmt::decode_authored_json(&bytes).unwrap()).unwrap();
         assert_eq!(restored["schemaVersion"], 37);
         assert_eq!(restored["nodes"]["master"]["devStatus"], "ready");
         assert_eq!(restored["nodes"]["instance"]["devStatus"], "completed");
@@ -2104,7 +2520,10 @@ mod resolved_document_tests {
             Some(bytes),
         )
         .unwrap();
-        assert_eq!(master_chained.nodes["master"].mask_chain, Some(MaskChain::Break));
+        assert_eq!(
+            master_chained.nodes["master"].mask_chain,
+            Some(MaskChain::Break)
+        );
         assert_eq!(master_chained.nodes["instance"].mask_chain, None);
     }
 
@@ -2131,7 +2550,10 @@ mod resolved_document_tests {
             .insert("repeat".into(), rep.clone());
         resolve(&mut doc).unwrap();
         doc.validate().unwrap();
-        assert_eq!(doc.nodes["instance"].repeat.as_ref().map(|r| r.count), Some(3));
+        assert_eq!(
+            doc.nodes["instance"].repeat.as_ref().map(|r| r.count),
+            Some(3)
+        );
         assert!(doc.nodes["master"].repeat.is_none());
 
         // Master has repeat(count=3), instance clears it with `$root.repeat = null`.
@@ -2152,7 +2574,13 @@ mod resolved_document_tests {
             .insert("repeat".into(), Value::Null);
         resolve(&mut master_rep_doc).unwrap();
         master_rep_doc.validate().unwrap();
-        assert_eq!(master_rep_doc.nodes["master"].repeat.as_ref().map(|r| r.count), Some(3));
+        assert_eq!(
+            master_rep_doc.nodes["master"]
+                .repeat
+                .as_ref()
+                .map(|r| r.count),
+            Some(3)
+        );
         assert!(master_rep_doc.nodes["instance"].repeat.is_none());
     }
 }

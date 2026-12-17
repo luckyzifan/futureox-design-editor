@@ -4,19 +4,25 @@ use futureox_design_kernel::{
     interop::{export_sketch, export_sketch_layer_fields, import_sketch_report, read_zip_public},
     layout,
     scene::Document,
-    sketch::{
-        geometry::layer_transform, Document as SketchDocument, Size,
-    },
+    sketch::{Document as SketchDocument, Size, geometry::layer_transform},
 };
 use serde_json::{Value, json};
-use std::{io::{Cursor, Write}, path::Path};
+use std::{
+    io::{Cursor, Write},
+    path::Path,
+};
 
 fn sketch_archive(meta: Value, layer: Value) -> Vec<u8> {
     let document = json!({"_class": "document", "pages": [{"_ref": "pages/p"}]});
     let page = json!({"_class": "page", "do_objectID": "p", "name": "Page", "layers": [layer]});
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, value) in [("meta.json", meta), ("document.json", document), ("pages/p.json", page)] {
-        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+    for (name, value) in [
+        ("meta.json", meta),
+        ("document.json", document),
+        ("pages/p.json", page),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
         zip.write_all(&serde_json::to_vec(&value).unwrap()).unwrap();
     }
     zip.finish().unwrap().into_inner()
@@ -39,9 +45,17 @@ fn legacy_frame(mask: u64) -> Vec<u8> {
 
 fn assert_box(doc: &Document, id: &str, expected: [f64; 4]) {
     let node = &doc.nodes[id];
-    let actual = [node.transform.0[4], node.transform.0[5], node.width, node.height];
+    let actual = [
+        node.transform.0[4],
+        node.transform.0[5],
+        node.width,
+        node.height,
+    ];
     for (actual_axis, expected_axis) in actual.into_iter().zip(expected) {
-        assert!((actual_axis - expected_axis).abs() < 1e-9, "{id}: {actual:?} != {expected:?}");
+        assert!(
+            (actual_axis - expected_axis).abs() < 1e-9,
+            "{id}: {actual:?} != {expected:?}"
+        );
     }
 }
 
@@ -55,23 +69,61 @@ fn resize_parent(doc: &mut Document, id: &str, size: Size, fonts: &Fonts) {
 #[test]
 fn legacy_fixed_and_flexible_axes_match_native_and_retain_the_mask() {
     let fonts = Fonts::new();
-    let old = Size { width: 100., height: 80. };
-    let new = Size { width: 200., height: 140. };
+    let old = Size {
+        width: 100.,
+        height: 80.,
+    };
+    let new = Size {
+        width: 200.,
+        height: 140.,
+    };
     for (mask, anchors, expected) in [
-        (45, [layout::Anchor::Scale, layout::Anchor::Scale], [60., 56.25, 40., 10.]),
-        (47, [layout::Anchor::Scale, layout::Anchor::Scale], [40., 56.25, 80., 10.]),
+        (
+            45,
+            [layout::Anchor::Scale, layout::Anchor::Scale],
+            [60., 56.25, 40., 10.],
+        ),
+        (
+            47,
+            [layout::Anchor::Scale, layout::Anchor::Scale],
+            [40., 56.25, 80., 10.],
+        ),
         // Masks 3/6 pin one margin and let the size follow the parent's
         // proportion. The pinned edge stays, the opposite edge moves, and the
         // imported constraints expose the pinned edge rather than whole-axis Scale.
-        (27, [layout::Anchor::Start, layout::Anchor::Start], [20., 30., 80., 17.5]),
-        (11, [layout::Anchor::Start, layout::Anchor::Start], [20., 30., 80., 10.]),
-        (54, [layout::Anchor::End, layout::Anchor::End], [80., 82.5, 80., 17.5]),
-        (30, [layout::Anchor::End, layout::Anchor::Start], [80., 30., 80., 17.5]),
-        (51, [layout::Anchor::Start, layout::Anchor::End], [20., 82.5, 80., 17.5]),
+        (
+            27,
+            [layout::Anchor::Start, layout::Anchor::Start],
+            [20., 30., 80., 17.5],
+        ),
+        (
+            11,
+            [layout::Anchor::Start, layout::Anchor::Start],
+            [20., 30., 80., 10.],
+        ),
+        (
+            54,
+            [layout::Anchor::End, layout::Anchor::End],
+            [80., 82.5, 80., 17.5],
+        ),
+        (
+            30,
+            [layout::Anchor::End, layout::Anchor::Start],
+            [80., 30., 80., 17.5],
+        ),
+        (
+            51,
+            [layout::Anchor::Start, layout::Anchor::End],
+            [20., 82.5, 80., 17.5],
+        ),
     ] {
         let archive = legacy_frame(mask);
         let native = SketchDocument::from_sketch(&archive).unwrap();
-        let proposal = native.layer("child").unwrap().frame_for_parent_resize(old, new).unwrap();
+        let proposal = native
+            .layer("child")
+            .unwrap()
+            .frame_for_parent_resize(old, new)
+            .unwrap();
         let native_frame = [proposal.x, proposal.y, proposal.width, proposal.height];
         for (actual, expected) in native_frame.into_iter().zip(expected) {
             assert!((actual - expected).abs() < 1e-9);
@@ -79,7 +131,10 @@ fn legacy_fixed_and_flexible_axes_match_native_and_retain_the_mask() {
         let mut document = import_sketch_report(&archive).unwrap().document;
         let imported_constraints = document.nodes["child"].constraints.as_ref().unwrap();
         assert_eq!(
-            [imported_constraints.horizontal, imported_constraints.vertical],
+            [
+                imported_constraints.horizontal,
+                imported_constraints.vertical
+            ],
             anchors,
             "mask {mask} imported anchors"
         );
@@ -87,9 +142,14 @@ fn legacy_fixed_and_flexible_axes_match_native_and_retain_the_mask() {
         assert_box(&document, "child", [20., 30., 40., 10.]);
         resize_parent(&mut document, "frame", new, &fonts);
         assert_box(&document, "child", expected);
-        assert_eq!(export_sketch_layer_fields(&document, "child").unwrap()["resizingConstraint"], mask);
+        assert_eq!(
+            export_sketch_layer_fields(&document, "child").unwrap()["resizingConstraint"],
+            mask
+        );
 
-        let mut reopened = import_sketch_report(&export_sketch(&document).unwrap()).unwrap().document;
+        let mut reopened = import_sketch_report(&export_sketch(&document).unwrap())
+            .unwrap()
+            .document;
         layout::resolve(&mut reopened, &fonts).unwrap();
         resize_parent(&mut reopened, "frame", old, &fonts);
         assert_box(&reopened, "child", [20., 30., 40., 10.]);
@@ -110,10 +170,21 @@ fn one_edge_flexible_size_keeps_the_pinned_edge_outside_the_parent() {
         child.height = 20.;
     }
     layout::resolve(&mut document, &fonts).unwrap();
-    resize_parent(&mut document, "frame", Size { width: 50., height: 40. }, &fonts);
+    resize_parent(
+        &mut document,
+        "frame",
+        Size {
+            width: 50.,
+            height: 40.,
+        },
+        &fonts,
+    );
     // Both axes are bit 3: leading edges stay, sizes halve.
     assert_box(&document, "child", [60., 10., 15., 10.]);
-    assert_eq!(export_sketch_layer_fields(&document, "child").unwrap()["resizingConstraint"], 27);
+    assert_eq!(
+        export_sketch_layer_fields(&document, "child").unwrap()["resizingConstraint"],
+        27
+    );
 
     let mut end = import_sketch_report(&legacy_frame(54)).unwrap().document;
     {
@@ -124,41 +195,79 @@ fn one_edge_flexible_size_keeps_the_pinned_edge_outside_the_parent() {
         child.height = 20.;
     }
     layout::resolve(&mut end, &fonts).unwrap();
-    resize_parent(&mut end, "frame", Size { width: 40., height: 30. }, &fonts);
+    resize_parent(
+        &mut end,
+        "frame",
+        Size {
+            width: 40.,
+            height: 30.,
+        },
+        &fonts,
+    );
     // Trailing margins stay 70 and 50. Scaled sizes sit outside the parent.
     assert_box(&end, "child", [-38., -27.5, 8., 7.5]);
-    assert_eq!(export_sketch_layer_fields(&end, "child").unwrap()["resizingConstraint"], 54);
+    assert_eq!(
+        export_sketch_layer_fields(&end, "child").unwrap()["resizingConstraint"],
+        54
+    );
 }
 
 #[test]
 fn relative_sizing_keeps_a_single_pinned_edge() {
     let fonts = Fonts::new();
-    let archive = |mask: u64| sketch_archive(
-        json!({"app": "com.bohemiancoding.sketch3", "appVersion": "2026.3.1", "version": 188}),
-        json!({
-            "_class": "group", "groupBehavior": 1, "do_objectID": "frame", "name": "Frame",
-            "frame": {"x": 0, "y": 0, "width": 100, "height": 80},
-            "layers": [{
-                "_class": "rectangle", "do_objectID": "child", "name": "Child",
-                "frame": {"x": 20, "y": 30, "width": 40, "height": 10},
-                "resizingConstraint": mask, "hasExplicitConstraints": true,
-                "horizontalSizing": 3, "verticalSizing": 3
-            }]
-        }),
-    );
+    let archive = |mask: u64| {
+        sketch_archive(
+            json!({"app": "com.bohemiancoding.sketch3", "appVersion": "2026.3.1", "version": 188}),
+            json!({
+                "_class": "group", "groupBehavior": 1, "do_objectID": "frame", "name": "Frame",
+                "frame": {"x": 0, "y": 0, "width": 100, "height": 80},
+                "layers": [{
+                    "_class": "rectangle", "do_objectID": "child", "name": "Child",
+                    "frame": {"x": 20, "y": 30, "width": 40, "height": 10},
+                    "resizingConstraint": mask, "hasExplicitConstraints": true,
+                    "horizontalSizing": 3, "verticalSizing": 3
+                }]
+            }),
+        )
+    };
     let mut leading = import_sketch_report(&archive(27)).unwrap().document;
-    assert_eq!(leading.nodes["child"].sizing_value().width, layout::SizeMode::Relative);
+    assert_eq!(
+        leading.nodes["child"].sizing_value().width,
+        layout::SizeMode::Relative
+    );
     layout::resolve(&mut leading, &fonts).unwrap();
-    resize_parent(&mut leading, "frame", Size { width: 200., height: 140. }, &fonts);
+    resize_parent(
+        &mut leading,
+        "frame",
+        Size {
+            width: 200.,
+            height: 140.,
+        },
+        &fonts,
+    );
     // Flexible size follows the parent. The pinned start edges stay at 20 and 30.
     assert_box(&leading, "child", [20., 30., 80., 17.5]);
-    assert_eq!(export_sketch_layer_fields(&leading, "child").unwrap()["resizingConstraint"], 27);
+    assert_eq!(
+        export_sketch_layer_fields(&leading, "child").unwrap()["resizingConstraint"],
+        27
+    );
 
     let mut trailing = import_sketch_report(&archive(54)).unwrap().document;
     layout::resolve(&mut trailing, &fonts).unwrap();
-    resize_parent(&mut trailing, "frame", Size { width: 200., height: 140. }, &fonts);
+    resize_parent(
+        &mut trailing,
+        "frame",
+        Size {
+            width: 200.,
+            height: 140.,
+        },
+        &fonts,
+    );
     assert_box(&trailing, "child", [80., 82.5, 80., 17.5]);
-    assert_eq!(export_sketch_layer_fields(&trailing, "child").unwrap()["resizingConstraint"], 54);
+    assert_eq!(
+        export_sketch_layer_fields(&trailing, "child").unwrap()["resizingConstraint"],
+        54
+    );
 }
 
 #[test]
@@ -166,8 +275,22 @@ fn editing_one_pin_keeps_the_other_imported_legacy_axis() {
     let fonts = Fonts::new();
     let mut doc = import_sketch_report(&legacy_frame(27)).unwrap().document;
     layout::resolve(&mut doc, &fonts).unwrap();
-    doc.nodes.get_mut("child").unwrap().constraints.as_mut().unwrap().horizontal = layout::Anchor::End;
-    resize_parent(&mut doc, "frame", Size { width: 200., height: 140. }, &fonts);
+    doc.nodes
+        .get_mut("child")
+        .unwrap()
+        .constraints
+        .as_mut()
+        .unwrap()
+        .horizontal = layout::Anchor::End;
+    resize_parent(
+        &mut doc,
+        "frame",
+        Size {
+            width: 200.,
+            height: 140.,
+        },
+        &fonts,
+    );
     // The untouched vertical legacy bits stay 3, so its size follows the
     // parent's 100->140 ratio while the leading edge stays at 30.
     assert_box(&doc, "child", [120., 30., 40., 17.5]);
@@ -180,7 +303,10 @@ fn find_source_layer<'a>(layer: &'a Value, id: &str) -> Option<&'a Value> {
     if layer["do_objectID"] == id {
         return Some(layer);
     }
-    layer["layers"].as_array()?.iter().find_map(|child| find_source_layer(child, id))
+    layer["layers"]
+        .as_array()?
+        .iter()
+        .find_map(|child| find_source_layer(child, id))
 }
 
 #[test]
@@ -188,25 +314,49 @@ fn real_wfp_checkbox_retains_its_fixed_size_when_the_master_grows() {
     const MASTER: &str = "CC3A07A3-603B-4397-8F50-D00A98F4C886";
     const CHILD: &str = "7264DD81-48ED-4FC3-98F4-F3B9D4136FC1";
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let fixture = project.join("testing/fixtures/sketch-public-20261105/ui-design-kit/[Legacy] WFP UI Kit.sketch");
+    let fixture = project
+        .join("testing/fixtures/sketch-public-20261105/ui-design-kit/[Legacy] WFP UI Kit.sketch");
     let files = read_zip_public(&std::fs::read(fixture).unwrap()).unwrap();
     let meta: Value = serde_json::from_slice(&files["meta.json"]).unwrap();
-    let layer = files.iter().filter(|(name, _)| name.starts_with("pages/")).find_map(|(_, bytes)| {
-        let page: Value = serde_json::from_slice(bytes).unwrap();
-        find_source_layer(&page, MASTER).cloned()
-    }).unwrap();
+    let layer = files
+        .iter()
+        .filter(|(name, _)| name.starts_with("pages/"))
+        .find_map(|(_, bytes)| {
+            let page: Value = serde_json::from_slice(bytes).unwrap();
+            find_source_layer(&page, MASTER).cloned()
+        })
+        .unwrap();
     let archive = sketch_archive(meta, layer);
     let native = SketchDocument::from_sketch(&archive).unwrap();
-    let new = Size { width: 44., height: 44. };
-    let proposal = native.layer(CHILD).unwrap().frame_for_parent_resize(Size { width: 22., height: 22. }, new).unwrap();
-    assert_eq!([proposal.x, proposal.y, proposal.width, proposal.height], [13., 13., 18., 18.]);
+    let new = Size {
+        width: 44.,
+        height: 44.,
+    };
+    let proposal = native
+        .layer(CHILD)
+        .unwrap()
+        .frame_for_parent_resize(
+            Size {
+                width: 22.,
+                height: 22.,
+            },
+            new,
+        )
+        .unwrap();
+    assert_eq!(
+        [proposal.x, proposal.y, proposal.width, proposal.height],
+        [13., 13., 18., 18.]
+    );
     let fonts = Fonts::new();
     let mut doc = import_sketch_report(&archive).unwrap().document;
     layout::resolve(&mut doc, &fonts).unwrap();
     assert_box(&doc, CHILD, [2., 2., 18., 18.]);
     resize_parent(&mut doc, MASTER, new, &fonts);
     assert_box(&doc, CHILD, [13., 13., 18., 18.]);
-    assert_eq!(export_sketch_layer_fields(&doc, CHILD).unwrap()["resizingConstraint"], 45);
+    assert_eq!(
+        export_sketch_layer_fields(&doc, CHILD).unwrap()["resizingConstraint"],
+        45
+    );
 }
 
 fn modern_frame(child: Value) -> Vec<u8> {
@@ -222,8 +372,14 @@ fn modern_frame(child: Value) -> Vec<u8> {
 #[test]
 fn modern_frame_relative_size_keeps_the_archived_pins_and_round_trips() {
     let fonts = Fonts::new();
-    let old = Size { width: 100., height: 80. };
-    let new = Size { width: 200., height: 140. };
+    let old = Size {
+        width: 100.,
+        height: 80.,
+    };
+    let new = Size {
+        width: 200.,
+        height: 140.,
+    };
     for (pins, expected) in [(1, [20., 30., 80., 17.5]), (0, [40., 52.5, 80., 17.5])] {
         let archive = modern_frame(json!({
             "_class": "rectangle", "do_objectID": "child", "name": "Child",
@@ -233,8 +389,14 @@ fn modern_frame_relative_size_keeps_the_archived_pins_and_round_trips() {
             "horizontalSizing": 3, "verticalSizing": 3,
         }));
         let mut doc = import_sketch_report(&archive).unwrap().document;
-        assert_eq!(doc.nodes["child"].sizing_value().width, layout::SizeMode::Relative);
-        assert_eq!(doc.nodes["child"].sizing_value().height, layout::SizeMode::Relative);
+        assert_eq!(
+            doc.nodes["child"].sizing_value().width,
+            layout::SizeMode::Relative
+        );
+        assert_eq!(
+            doc.nodes["child"].sizing_value().height,
+            layout::SizeMode::Relative
+        );
         assert_eq!(doc.nodes["child"].sizing_value().width_ratio, Some(0.4));
         assert_eq!(doc.nodes["child"].sizing_value().height_ratio, Some(0.125));
         layout::resolve(&mut doc, &fonts).unwrap();
@@ -247,7 +409,9 @@ fn modern_frame_relative_size_keeps_the_archived_pins_and_round_trips() {
         assert_eq!(fields["verticalSizing"], 3);
         assert_eq!(fields["horizontalPins"], pins);
         assert_eq!(fields["verticalPins"], pins);
-        let mut reopened = import_sketch_report(&export_sketch(&doc).unwrap()).unwrap().document;
+        let mut reopened = import_sketch_report(&export_sketch(&doc).unwrap())
+            .unwrap()
+            .document;
         layout::resolve(&mut reopened, &fonts).unwrap();
         resize_parent(&mut reopened, "frame", old, &fonts);
         assert_box(&reopened, "child", [20., 30., 40., 10.]);
@@ -266,22 +430,51 @@ fn unchanged_modeled_pins_keep_the_archived_mixed_legacy_mask() {
     let fonts = Fonts::new();
     let mut doc = import_sketch_report(&archive).unwrap().document;
     layout::resolve(&mut doc, &fonts).unwrap();
-    resize_parent(&mut doc, "frame", Size { width: 200., height: 140. }, &fonts);
+    resize_parent(
+        &mut doc,
+        "frame",
+        Size {
+            width: 200.,
+            height: 140.,
+        },
+        &fonts,
+    );
     assert_box(&doc, "child", [20., 30., 80., 17.5]);
 
     let fields = export_sketch_layer_fields(&doc, "child").unwrap();
     assert_eq!(fields["resizingConstraint"], 27);
-    assert_eq!([&fields["horizontalPins"], &fields["verticalPins"]], [&json!(1), &json!(1)]);
-    assert_eq!([&fields["horizontalSizing"], &fields["verticalSizing"]], [&json!(3), &json!(3)]);
+    assert_eq!(
+        [&fields["horizontalPins"], &fields["verticalPins"]],
+        [&json!(1), &json!(1)]
+    );
+    assert_eq!(
+        [&fields["horizontalSizing"], &fields["verticalSizing"]],
+        [&json!(3), &json!(3)]
+    );
 
     // A previously imported document also retains the original comparison
     // baseline. Editing just one pin updates only that axis of the mask.
-    let mut reopened = import_sketch_report(&export_sketch(&doc).unwrap()).unwrap().document;
-    reopened.nodes.get_mut("child").unwrap().constraints.as_mut().unwrap().horizontal = layout::Anchor::End;
+    let mut reopened = import_sketch_report(&export_sketch(&doc).unwrap())
+        .unwrap()
+        .document;
+    reopened
+        .nodes
+        .get_mut("child")
+        .unwrap()
+        .constraints
+        .as_mut()
+        .unwrap()
+        .horizontal = layout::Anchor::End;
     let fields = export_sketch_layer_fields(&reopened, "child").unwrap();
     assert_eq!(fields["resizingConstraint"], 28);
-    assert_eq!([&fields["horizontalPins"], &fields["verticalPins"]], [&json!(4), &json!(1)]);
-    assert_eq!([&fields["horizontalSizing"], &fields["verticalSizing"]], [&json!(3), &json!(3)]);
+    assert_eq!(
+        [&fields["horizontalPins"], &fields["verticalPins"]],
+        [&json!(4), &json!(1)]
+    );
+    assert_eq!(
+        [&fields["horizontalSizing"], &fields["verticalSizing"]],
+        [&json!(3), &json!(3)]
+    );
 }
 
 #[test]
@@ -289,13 +482,18 @@ fn unchanged_modeled_pins_keep_the_archived_mixed_legacy_mask() {
 fn actual_sketch_frame_infers_nonstack_ratios_from_the_saved_geometry() {
     const FRAME: &str = "71AD6CBC-2C77-467C-9C3A-CBD8F9D8BAB5";
     const CHILD: &str = "3C42BEBA-8C1C-4378-B313-C54F9ED55144";
-    let fixture = std::env::var_os("FUTUREOX_TEST_RELATIVE_SKETCH").expect("provide the original test.sketch");
+    let fixture = std::env::var_os("FUTUREOX_TEST_RELATIVE_SKETCH")
+        .expect("provide the original test.sketch");
     let files = read_zip_public(&std::fs::read(fixture).unwrap()).unwrap();
     let meta: Value = serde_json::from_slice(&files["meta.json"]).unwrap();
-    let mut frame = files.iter().filter(|(name, _)| name.starts_with("pages/")).find_map(|(_, bytes)| {
-        let page: Value = serde_json::from_slice(bytes).unwrap();
-        find_source_layer(&page, FRAME).cloned()
-    }).unwrap();
+    let mut frame = files
+        .iter()
+        .filter(|(name, _)| name.starts_with("pages/"))
+        .find_map(|(_, bytes)| {
+            let page: Value = serde_json::from_slice(bytes).unwrap();
+            find_source_layer(&page, FRAME).cloned()
+        })
+        .unwrap();
     let mut child = find_source_layer(&frame, CHILD).unwrap().clone();
     assert!(child["percentageSize"].is_null());
     assert_eq!(child["horizontalSizing"], 3);
@@ -305,19 +503,48 @@ fn actual_sketch_frame_infers_nonstack_ratios_from_the_saved_geometry() {
     child["layers"] = json!([]);
     frame["layers"] = json!([child]);
     let fonts = Fonts::new();
-    let mut doc = import_sketch_report(&sketch_archive(meta, frame)).unwrap().document;
-    assert_eq!(doc.nodes[CHILD].sizing_value().width_ratio, Some(380. / 1920.));
-    assert_eq!(doc.nodes[CHILD].sizing_value().height_ratio, Some(750. / 12084.));
+    let mut doc = import_sketch_report(&sketch_archive(meta, frame))
+        .unwrap()
+        .document;
+    assert_eq!(
+        doc.nodes[CHILD].sizing_value().width_ratio,
+        Some(380. / 1920.)
+    );
+    assert_eq!(
+        doc.nodes[CHILD].sizing_value().height_ratio,
+        Some(750. / 12084.)
+    );
     layout::resolve(&mut doc, &fonts).unwrap();
     assert_box(&doc, CHILD, [1301., 7416., 380., 750.]);
     let mut pinned = doc.clone();
-    let constraints = pinned.nodes.get_mut(CHILD).unwrap().constraints.get_or_insert_with(Default::default);
+    let constraints = pinned
+        .nodes
+        .get_mut(CHILD)
+        .unwrap()
+        .constraints
+        .get_or_insert_with(Default::default);
     constraints.horizontal = layout::Anchor::Start;
     constraints.vertical = layout::Anchor::Start;
     layout::resolve(&mut pinned, &fonts).unwrap();
-    resize_parent(&mut pinned, FRAME, Size { width: 3840., height: 24168. }, &fonts);
+    resize_parent(
+        &mut pinned,
+        FRAME,
+        Size {
+            width: 3840.,
+            height: 24168.,
+        },
+        &fonts,
+    );
     assert_box(&pinned, CHILD, [1301., 7416., 760., 1500.]);
-    resize_parent(&mut doc, FRAME, Size { width: 3840., height: 24168. }, &fonts);
+    resize_parent(
+        &mut doc,
+        FRAME,
+        Size {
+            width: 3840.,
+            height: 24168.,
+        },
+        &fonts,
+    );
     assert_box(&doc, CHILD, [2602., 14832., 760., 1500.]);
 }
 
@@ -341,8 +568,14 @@ fn unpinned_fixed_frame(producer: &str, vertical_pins: u64, mask: u64) -> Vec<u8
 #[test]
 fn native_unpinned_fixed_frame_axes_keep_size_and_move_their_center() {
     let fonts = Fonts::new();
-    let old = Size { width: 100., height: 80. };
-    let new = Size { width: 200., height: 140. };
+    let old = Size {
+        width: 100.,
+        height: 80.,
+    };
+    let new = Size {
+        width: 200.,
+        height: 140.,
+    };
     for (vertical_pin, expected, expected_mask) in [
         (0, [60., 56.25, 40., 10.], 45),
         (4, [60., 90., 40., 10.], 37),
@@ -363,7 +596,9 @@ fn native_unpinned_fixed_frame_axes_keep_size_and_move_their_center() {
         assert_eq!(fields["verticalPins"], vertical_pin);
         assert_eq!(fields["resizingConstraint"], expected_mask);
 
-        let mut reopened = import_sketch_report(&export_sketch(&doc).unwrap()).unwrap().document;
+        let mut reopened = import_sketch_report(&export_sketch(&doc).unwrap())
+            .unwrap()
+            .document;
         layout::resolve(&mut reopened, &fonts).unwrap();
         resize_parent(&mut reopened, "frame", old, &fonts);
         assert_box(&reopened, "child", [20., 30., 40., 10.]);
@@ -375,7 +610,10 @@ fn native_unpinned_fixed_frame_axes_keep_size_and_move_their_center() {
 #[test]
 fn default_futureox_pins_and_a_nondefault_saved_sketch_mask_keep_their_behavior() {
     let fonts = Fonts::new();
-    let new = Size { width: 200., height: 140. };
+    let new = Size {
+        width: 200.,
+        height: 140.,
+    };
     for (producer, mask, expected) in [
         ("com.futureox.design-kernel", 63, [20., 30., 40., 10.]),
         ("", 63, [20., 30., 40., 10.]),
@@ -386,32 +624,36 @@ fn default_futureox_pins_and_a_nondefault_saved_sketch_mask_keep_their_behavior(
         layout::resolve(&mut doc, &fonts).unwrap();
         resize_parent(&mut doc, "frame", new, &fonts);
         assert_box(&doc, "child", expected);
-        assert_eq!(export_sketch_layer_fields(&doc, "child").unwrap()["resizingConstraint"], mask);
+        assert_eq!(
+            export_sketch_layer_fields(&doc, "child").unwrap()["resizingConstraint"],
+            mask
+        );
     }
 }
 
 #[test]
 fn resized_native_symbol_reflows_its_fixed_master_child() {
-    let native_meta = json!({"app": "com.bohemiancoding.sketch3", "appVersion": "69.2", "version": 134});
+    let native_meta =
+        json!({"app": "com.bohemiancoding.sketch3", "appVersion": "69.2", "version": 134});
     let source = json!({
-            "_class": "artboard", "do_objectID": "page-content", "name": "Content",
-            "frame": {"x": 0, "y": 0, "width": 500, "height": 280},
+        "_class": "artboard", "do_objectID": "page-content", "name": "Content",
+        "frame": {"x": 0, "y": 0, "width": 500, "height": 280},
+        "layers": [{
+            "_class": "symbolMaster", "do_objectID": "master", "name": "Master",
+            "frame": {"x": 240, "y": 20, "width": 100, "height": 80}, "symbolID": "symbol",
+            "groupLayout": {"_class": "MSImmutableFreeformGroupLayout"}, "resizesContent": true, "clippingBehavior": 1,
             "layers": [{
-                "_class": "symbolMaster", "do_objectID": "master", "name": "Master",
-                "frame": {"x": 240, "y": 20, "width": 100, "height": 80}, "symbolID": "symbol",
-                "groupLayout": {"_class": "MSImmutableFreeformGroupLayout"}, "resizesContent": true, "clippingBehavior": 1,
-                "layers": [{
-                    "_class": "rectangle", "do_objectID": "child", "name": "Child",
-                    "frame": {"x": 20, "y": 30, "width": 40, "height": 10},
-                    "resizingConstraint": 45
-                }]
-            }, {
-                "_class": "symbolInstance", "do_objectID": "instance", "name": "Instance",
-                "frame": {"x": 5, "y": 5, "width": 200, "height": 140}, "symbolID": "symbol",
-                "resizingConstraint": 9, "scale": 1,
-                "overrideValues": [{"_class": "overrideValue", "overrideName": "child_isVisible", "value": false}]
+                "_class": "rectangle", "do_objectID": "child", "name": "Child",
+                "frame": {"x": 20, "y": 30, "width": 40, "height": 10},
+                "resizingConstraint": 45
             }]
-        });
+        }, {
+            "_class": "symbolInstance", "do_objectID": "instance", "name": "Instance",
+            "frame": {"x": 5, "y": 5, "width": 200, "height": 140}, "symbolID": "symbol",
+            "resizingConstraint": 9, "scale": 1,
+            "overrideValues": [{"_class": "overrideValue", "overrideName": "child_isVisible", "value": false}]
+        }]
+    });
     let archive = sketch_archive(native_meta.clone(), source.clone());
     let font = Fonts::new();
     let decoded = import_sketch_report(&archive).unwrap().document;
@@ -425,11 +667,26 @@ fn resized_native_symbol_reflows_its_fixed_master_child() {
     let child = resolved.nodes["instance"].children[0].clone();
     assert_box(&resolved, &child, [60., 56.25, 40., 10.]);
     assert!(!resolved.nodes[&child].visible);
-    assert_eq!(resolved.nodes[&child].instance_origin.as_ref().unwrap().source, "child");
+    assert_eq!(
+        resolved.nodes[&child]
+            .instance_origin
+            .as_ref()
+            .unwrap()
+            .source,
+        "child"
+    );
     assert_box(&resolved, "child", [20., 30., 40., 10.]);
     assert!(resolved.nodes["child"].visible);
 
-    resize_parent(&mut resolved, "page-content", Size { width: 700., height: 440. }, &font);
+    resize_parent(
+        &mut resolved,
+        "page-content",
+        Size {
+            width: 700.,
+            height: 440.,
+        },
+        &font,
+    );
     assert_box(&resolved, "instance", [5., 5., 200., 140.]);
     assert_box(&resolved, &child, [60., 56.25, 40., 10.]);
 
@@ -441,7 +698,11 @@ fn resized_native_symbol_reflows_its_fixed_master_child() {
     components::resolve(&mut edited).unwrap();
     layout::resolve(&mut edited, &font).unwrap();
     assert_box(&edited, "instance", [5., 5., 220., 160.]);
-    assert_box(&edited, &edited.nodes["instance"].children[0], [68., 65., 40., 10.]);
+    assert_box(
+        &edited,
+        &edited.nodes["instance"].children[0],
+        [68., 65., 40., 10.],
+    );
     let fields = export_sketch_layer_fields(&authored, "instance").unwrap();
     assert_eq!(fields["_class"], "symbolInstance");
     assert_eq!(fields["resizingConstraint"], 9);
@@ -449,12 +710,24 @@ fn resized_native_symbol_reflows_its_fixed_master_child() {
     // The real File menu exports the resolved editor snapshot.
     let exported = export_sketch(&edited).unwrap();
     let entries = read_zip_public(&exported).unwrap();
-    let exported_page: Value = serde_json::from_slice(entries.iter()
-        .find(|(name, _)| name.starts_with("pages/")).unwrap().1).unwrap();
+    let exported_page: Value = serde_json::from_slice(
+        entries
+            .iter()
+            .find(|(name, _)| name.starts_with("pages/"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
     let wire = &exported_page["layers"][0]["layers"][1];
     assert_eq!(wire["_class"], "symbolInstance");
-    assert_eq!(wire["userInfo"]["com.futureox.design-kernel"]["originalId"], "instance");
-    assert!(wire.get("layers").is_none(), "generated child must not be written inside the symbol instance");
+    assert_eq!(
+        wire["userInfo"]["com.futureox.design-kernel"]["originalId"],
+        "instance"
+    );
+    assert!(
+        wire.get("layers").is_none(),
+        "generated child must not be written inside the symbol instance"
+    );
     let mut reopened = import_sketch_report(&exported).unwrap().document;
     components::resolve(&mut reopened).unwrap();
     layout::resolve(&mut reopened, &font).unwrap();
@@ -473,10 +746,25 @@ fn resized_native_symbol_reflows_its_fixed_master_child() {
     let mut responsive = import_sketch_report(&relative).unwrap().document;
     components::resolve(&mut responsive).unwrap();
     layout::resolve(&mut responsive, &font).unwrap();
-    assert_eq!(responsive.nodes["instance"].sizing_value().width_ratio, Some(0.4));
-    resize_parent(&mut responsive, "page-content", Size { width: 700., height: 280. }, &font);
+    assert_eq!(
+        responsive.nodes["instance"].sizing_value().width_ratio,
+        Some(0.4)
+    );
+    resize_parent(
+        &mut responsive,
+        "page-content",
+        Size {
+            width: 700.,
+            height: 280.,
+        },
+        &font,
+    );
     assert_box(&responsive, "instance", [5., 5., 280., 140.]);
-    assert_box(&responsive, &responsive.nodes["instance"].children[0], [92., 56.25, 40., 10.]);
+    assert_box(
+        &responsive,
+        &responsive.nodes["instance"].children[0],
+        [92., 56.25, 40., 10.],
+    );
 
     relative_source["layers"][1]["rotation"] = json!(17.);
     let rotated = sketch_archive(native_meta.clone(), relative_source);
@@ -490,7 +778,10 @@ fn resized_native_symbol_reflows_its_fixed_master_child() {
     futureox_meta["app"] = json!("com.futureox.design-kernel");
     let mut scaled = source.clone();
     scaled["layers"][1]["scale"] = json!(2);
-    for archive in [sketch_archive(futureox_meta, source), sketch_archive(native_meta, scaled)] {
+    for archive in [
+        sketch_archive(futureox_meta, source),
+        sketch_archive(native_meta, scaled),
+    ] {
         let mut other = import_sketch_report(&archive).unwrap().document;
         assert_eq!(other.nodes["instance"].kind, "group");
         components::resolve(&mut other).unwrap();
@@ -512,19 +803,41 @@ fn real_sketch_bootstrap_symbol_keeps_its_archived_instance_dimensions() {
     let page: Value = serde_json::from_slice(&files[SOURCE_PAGE]).unwrap();
     let master = find_source_layer(&page, MASTER).unwrap();
     let instance = find_source_layer(&page, INSTANCE).unwrap();
-    let archive = sketch_archive(meta, json!({
-        "_class": "group", "do_objectID": "witness", "name": "Source layers",
-        "frame": {"width": 2000, "height": 2000}, "layers": [master, instance]
-    }));
+    let archive = sketch_archive(
+        meta,
+        json!({
+            "_class": "group", "do_objectID": "witness", "name": "Source layers",
+            "frame": {"width": 2000, "height": 2000}, "layers": [master, instance]
+        }),
+    );
     let native = SketchDocument::from_sketch(&archive).unwrap();
-    let reduced = native.layer(CHILD).unwrap().frame_for_parent_resize(
-        Size { width: 190., height: 90. }, Size { width: 97., height: 38. }).unwrap();
-    assert_eq!([reduced.x, reduced.y, reduced.width, reduced.height], [0., 0., 97., 38.]);
+    let reduced = native
+        .layer(CHILD)
+        .unwrap()
+        .frame_for_parent_resize(
+            Size {
+                width: 190.,
+                height: 90.,
+            },
+            Size {
+                width: 97.,
+                height: 38.,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        [reduced.x, reduced.y, reduced.width, reduced.height],
+        [0., 0., 97., 38.]
+    );
     let mut resolved = import_sketch_report(&archive).unwrap().document;
     components::resolve(&mut resolved).unwrap();
     layout::resolve(&mut resolved, &Fonts::new()).unwrap();
     assert_box(&resolved, INSTANCE, [0., 0., 97., 38.]);
-    assert_box(&resolved, &resolved.nodes[INSTANCE].children[0], [0., 0., 97., 38.]);
+    assert_box(
+        &resolved,
+        &resolved.nodes[INSTANCE].children[0],
+        [0., 0., 97., 38.],
+    );
     assert_box(&resolved, CHILD, [0., 0., 190., 90.]);
 }
 
@@ -548,10 +861,20 @@ fn an_unpinned_regular_group_follows_its_native_frame_before_its_child_pins() {
         }]
     });
     let meta = |app| json!({"app": app, "appVersion": "2026.3.1", "version": 188});
-    let decode = |producer, layer| import_sketch_report(&sketch_archive(meta(producer), layer)).unwrap().document;
+    let decode = |producer, layer| {
+        import_sketch_report(&sketch_archive(meta(producer), layer))
+            .unwrap()
+            .document
+    };
     let fonts = Fonts::new();
-    let original = Size { width: 100., height: 80. };
-    let expanded = Size { width: 200., height: 140. };
+    let original = Size {
+        width: 100.,
+        height: 80.,
+    };
+    let expanded = Size {
+        width: 200.,
+        height: 140.,
+    };
     let mut doc = decode("com.bohemiancoding.sketch3", source.clone());
     layout::resolve(&mut doc, &fonts).unwrap();
     assert_box(&doc, "group", [10., 10., 70., 50.]);
@@ -559,14 +882,20 @@ fn an_unpinned_regular_group_follows_its_native_frame_before_its_child_pins() {
     resize_parent(&mut doc, "frame", expanded, &fonts);
     assert_box(&doc, "group", [20., 17.5, 140., 87.5]);
     assert_box(&doc, "child", [90., 8., 30., 12.]);
-    assert_eq!(doc.nodes["group"].transform.point(doc.nodes["child"].transform.point(Default::default())),
-        futureox_design_kernel::math::Point::new(110., 25.5));
+    assert_eq!(
+        doc.nodes["group"]
+            .transform
+            .point(doc.nodes["child"].transform.point(Default::default())),
+        futureox_design_kernel::math::Point::new(110., 25.5)
+    );
     let child = export_sketch_layer_fields(&doc, "child").unwrap();
     assert_eq!(child["horizontalPins"], 4);
     assert_eq!(child["verticalPins"], 1);
     assert_eq!(child["resizingConstraint"], 12);
 
-    let mut reopened = import_sketch_report(&export_sketch(&doc).unwrap()).unwrap().document;
+    let mut reopened = import_sketch_report(&export_sketch(&doc).unwrap())
+        .unwrap()
+        .document;
     layout::resolve(&mut reopened, &fonts).unwrap();
     resize_parent(&mut reopened, "frame", original, &fonts);
     assert_box(&reopened, "group", [10., 10., 70., 50.]);
@@ -604,18 +933,33 @@ fn placed_frame(child: Value) -> Vec<u8> {
 fn assert_pinned_frame(doc: &Document, frame: [f64; 4], rotation: f64, flip: [bool; 2], mask: u64) {
     let fields = export_sketch_layer_fields(doc, "child").unwrap();
     let exported = &fields["frame"];
-    for (key, expected) in [("x", frame[0]), ("y", frame[1]), ("width", frame[2]), ("height", frame[3])] {
+    for (key, expected) in [
+        ("x", frame[0]),
+        ("y", frame[1]),
+        ("width", frame[2]),
+        ("height", frame[3]),
+    ] {
         let actual = exported[key].as_f64().unwrap();
-        assert!((actual - expected).abs() < 1e-5, "{key}: {actual} != {expected}");
+        assert!(
+            (actual - expected).abs() < 1e-5,
+            "{key}: {actual} != {expected}"
+        );
     }
     assert_eq!(fields["resizingConstraint"], mask);
-    assert!((fields["rotation"].as_f64().unwrap() - rotation).abs() < 1e-5, "rotation: {} != {rotation}", fields["rotation"]);
+    assert!(
+        (fields["rotation"].as_f64().unwrap() - rotation).abs() < 1e-5,
+        "rotation: {} != {rotation}",
+        fields["rotation"]
+    );
     assert_eq!(fields["isFlippedHorizontal"], flip[0]);
     assert_eq!(fields["isFlippedVertical"], flip[1]);
     let expected_transform = layer_transform(frame, rotation, flip).0;
     let actual = doc.nodes["child"].transform.0;
     for (actual, expected) in actual.into_iter().zip(expected_transform) {
-        assert!((actual - expected).abs() < 1e-5, "transform {actual:?} != {expected_transform:?}");
+        assert!(
+            (actual - expected).abs() < 1e-5,
+            "transform {actual:?} != {expected_transform:?}"
+        );
     }
 }
 
@@ -648,32 +992,75 @@ fn rotated_and_flipped_one_edge_pins_keep_the_frame_edge() {
         (54, 30., [true, true], json!({}), [80., 82.5, 80., 17.5]),
         (54, 15., [false, false], json!({}), [80., 82.5, 80., 17.5]),
         (11, 30., [false, false], json!({}), [20., 30., 80., 10.]),
-        (27, 30., [false, false], json!({
-            "horizontalPins": 1, "verticalPins": 1,
-            "horizontalSizing": 3, "verticalSizing": 3,
-        }), [20., 30., 80., 17.5]),
-        (54, 20., [false, false], json!({
-            "horizontalPins": 4, "verticalPins": 4,
-            "horizontalSizing": 3, "verticalSizing": 3,
-        }), [80., 82.5, 80., 17.5]),
+        (
+            27,
+            30.,
+            [false, false],
+            json!({
+                "horizontalPins": 1, "verticalPins": 1,
+                "horizontalSizing": 3, "verticalSizing": 3,
+            }),
+            [20., 30., 80., 17.5],
+        ),
+        (
+            54,
+            20.,
+            [false, false],
+            json!({
+                "horizontalPins": 4, "verticalPins": 4,
+                "horizontalSizing": 3, "verticalSizing": 3,
+            }),
+            [80., 82.5, 80., 17.5],
+        ),
     ] {
-        let mut document = import_sketch_report(&placed_frame(child(mask, rotation, flip, extra))).unwrap().document;
+        let mut document = import_sketch_report(&placed_frame(child(mask, rotation, flip, extra)))
+            .unwrap()
+            .document;
         layout::resolve(&mut document, &fonts).unwrap();
         assert_pinned_frame(&document, [20., 30., 40., 10.], rotation, flip, mask);
-        resize_parent(&mut document, "frame", Size { width: 200., height: 140. }, &fonts);
+        resize_parent(
+            &mut document,
+            "frame",
+            Size {
+                width: 200.,
+                height: 140.,
+            },
+            &fonts,
+        );
         assert_pinned_frame(&document, expected, rotation, flip, mask);
         layout::resolve(&mut document, &fonts).unwrap();
         assert_pinned_frame(&document, expected, rotation, flip, mask);
     }
 
-    let mut shrunk = import_sketch_report(&placed_frame(child(27, 30., [false, false], json!({})))).unwrap().document;
+    let mut shrunk = import_sketch_report(&placed_frame(child(27, 30., [false, false], json!({}))))
+        .unwrap()
+        .document;
     layout::resolve(&mut shrunk, &fonts).unwrap();
-    resize_parent(&mut shrunk, "frame", Size { width: 50., height: 40. }, &fonts);
+    resize_parent(
+        &mut shrunk,
+        "frame",
+        Size {
+            width: 50.,
+            height: 40.,
+        },
+        &fonts,
+    );
     assert_pinned_frame(&shrunk, [20., 30., 20., 5.], 30., [false, false], 27);
 
-    let mut width_only = import_sketch_report(&placed_frame(child(27, 30., [false, false], json!({})))).unwrap().document;
+    let mut width_only =
+        import_sketch_report(&placed_frame(child(27, 30., [false, false], json!({}))))
+            .unwrap()
+            .document;
     layout::resolve(&mut width_only, &fonts).unwrap();
-    resize_parent(&mut width_only, "frame", Size { width: 200., height: 80. }, &fonts);
+    resize_parent(
+        &mut width_only,
+        "frame",
+        Size {
+            width: 200.,
+            height: 80.,
+        },
+        &fonts,
+    );
     assert_pinned_frame(&width_only, [20., 30., 80., 10.], 30., [false, false], 27);
 }
 
@@ -695,9 +1082,20 @@ fn group_parent_one_edge_pin_keeps_the_start() {
     );
     let mut document = import_sketch_report(&archive).unwrap().document;
     layout::resolve(&mut document, &fonts).unwrap();
-    resize_parent(&mut document, "group", Size { width: 200., height: 140. }, &fonts);
+    resize_parent(
+        &mut document,
+        "group",
+        Size {
+            width: 200.,
+            height: 140.,
+        },
+        &fonts,
+    );
     assert_box(&document, "child", [20., 30., 80., 17.5]);
-    assert_eq!(export_sketch_layer_fields(&document, "child").unwrap()["resizingConstraint"], 27);
+    assert_eq!(
+        export_sketch_layer_fields(&document, "child").unwrap()["resizingConstraint"],
+        27
+    );
 }
 
 #[test]
@@ -756,7 +1154,10 @@ fn freeform_sketch_symbols_with_resizes_content_false_text_rc63_and_nested_insta
     );
     let authored = import_sketch_report(&archive).unwrap().document;
     assert_eq!(authored.nodes["card-inst"].kind, "frame");
-    assert!(authored.nodes["bg"].constraints.is_none(), "master default rc=63 stays untouched");
+    assert!(
+        authored.nodes["bg"].constraints.is_none(),
+        "master default rc=63 stays untouched"
+    );
     let mut resolved = authored.clone();
     components::resolve(&mut resolved).unwrap();
     layout::resolve(&mut resolved, &fonts).unwrap();
@@ -768,7 +1169,10 @@ fn freeform_sketch_symbols_with_resizes_content_false_text_rc63_and_nested_insta
     assert_box(&resolved, &kids[3], [120., 10., 20., 20.]);
     // Master stays at authored 100x100 geometry.
     assert_box(&resolved, "bg", [0., 0., 100., 100.]);
-    assert_eq!(export_sketch_layer_fields(&authored, "bg").unwrap()["resizingConstraint"], 63);
+    assert_eq!(
+        export_sketch_layer_fields(&authored, "bg").unwrap()["resizingConstraint"],
+        63
+    );
 }
 
 #[test]
@@ -834,7 +1238,9 @@ fn semantic_ui_resolved_symbol_exports_its_master_and_rebuilds_scaled_children()
     let fixture = project.join(
         "testing/fixtures/sketch-public-20261105/semantic-ui-kit-for-sketch/semantic-ui-kit.sketch",
     );
-    let mut doc = import_sketch_report(&std::fs::read(fixture).unwrap()).unwrap().document;
+    let mut doc = import_sketch_report(&std::fs::read(fixture).unwrap())
+        .unwrap()
+        .document;
     components::resolve(&mut doc).unwrap();
     let child = &doc.nodes[&doc.nodes[INSTANCE].children[0]];
     let transform = child.transform;
@@ -842,10 +1248,14 @@ fn semantic_ui_resolved_symbol_exports_its_master_and_rebuilds_scaled_children()
     assert!((transform.0[3] - 0.9732620320855617).abs() < 1e-9);
     let exported = export_sketch(&doc).expect("export the resolved native symbol");
     let files = read_zip_public(&exported).unwrap();
-    let instance = files.iter().filter(|(name, _)| name.starts_with("pages/")).find_map(|(_, bytes)| {
-        let page: Value = serde_json::from_slice(bytes).unwrap();
-        find_source_layer(&page, INSTANCE).cloned()
-    }).unwrap();
+    let instance = files
+        .iter()
+        .filter(|(name, _)| name.starts_with("pages/"))
+        .find_map(|(_, bytes)| {
+            let page: Value = serde_json::from_slice(bytes).unwrap();
+            find_source_layer(&page, INSTANCE).cloned()
+        })
+        .unwrap();
     assert_eq!(instance["_class"], "symbolInstance");
     assert!(instance["symbolID"].is_string());
     assert!(instance.get("layers").is_none());
@@ -856,7 +1266,8 @@ fn semantic_ui_resolved_symbol_exports_its_master_and_rebuilds_scaled_children()
     assert_eq!(regenerated.transform, transform);
 
     doc.nodes.get_mut(&source).unwrap().transform.0[2] += 0.25;
-    let error = export_sketch(&doc).expect_err("an authored shear still needs a lossless representation");
+    let error =
+        export_sketch(&doc).expect_err("an authored shear still needs a lossless representation");
     assert!(error.to_string().contains(&source), "{error}");
 }
 
@@ -888,7 +1299,10 @@ fn page_island_without_design_system_solves_injected_sketch_pin_receipts() {
             .insert("sketchLegacyConstraints".into(), receipt);
         doc.nodes.get_mut("frame").unwrap().width = 200.;
         doc.nodes.get_mut("frame").unwrap().height = 140.;
-        let patches: Value = serde_json::from_str(&layout::changes(&serde_json::to_string(&doc).unwrap(), &fonts).unwrap()).unwrap();
+        let patches: Value = serde_json::from_str(
+            &layout::changes(&serde_json::to_string(&doc).unwrap(), &fonts).unwrap(),
+        )
+        .unwrap();
         let child_patch = &patches["child"];
         let actual = [
             child_patch["transform"][4].as_f64().unwrap(),
@@ -897,7 +1311,10 @@ fn page_island_without_design_system_solves_injected_sketch_pin_receipts() {
             child_patch["height"].as_f64().unwrap(),
         ];
         for (a, e) in actual.into_iter().zip(expected) {
-            assert!((a - e).abs() < 1e-9, "mask {mask}: {actual:?} != {expected:?}");
+            assert!(
+                (a - e).abs() < 1e-9,
+                "mask {mask}: {actual:?} != {expected:?}"
+            );
         }
     }
 }
@@ -1203,9 +1620,16 @@ fn resized_unpinned_sketch_symbol_keeps_text_metrics_and_reflows_inside_frame() 
     let text = find_descendant_by_name(&doc, &group, "Body Text").expect("materialized body text");
     let node = &doc.nodes[&text];
     assert_eq!(node.kind, "text");
-    assert_eq!(node.text, body, "legacy instance override reaches the text layer");
+    assert_eq!(
+        node.text, body,
+        "legacy instance override reaches the text layer"
+    );
     assert_eq!(node.font_size, 16., "Sketch resizing keeps the font size");
-    assert_eq!(node.transform.0[..4], [1., 0., 0., 1.], "no anisotropic glyph transform");
+    assert_eq!(
+        node.transform.0[..4],
+        [1., 0., 0., 1.],
+        "no anisotropic glyph transform"
+    );
     assert_eq!(doc.nodes[&group].transform.0[..4], [1., 0., 0., 1.]);
     assert_eq!(node.width, 270.);
     assert!(
@@ -1214,7 +1638,10 @@ fn resized_unpinned_sketch_symbol_keeps_text_metrics_and_reflows_inside_frame() 
         node.height
     );
     let bottom = doc.nodes[&group].transform.0[5] + node.transform.0[5] + node.height;
-    assert!(bottom <= 620., "body text stays inside the resized modal: bottom {bottom}");
+    assert!(
+        bottom <= 620.,
+        "body text stays inside the resized modal: bottom {bottom}"
+    );
 }
 
 #[test]
@@ -1287,8 +1714,16 @@ fn bootstrap5_example_card_instance_propagates_placement_and_nested_constraints(
     layout::resolve(&mut doc, &fonts).unwrap();
 
     let card = doc.nodes.get(CARD_INSTANCE).expect("Example card instance");
-    assert!((card.width - 380.).abs() < 1e-6, "card width {}", card.width);
-    assert!((card.height - 383.).abs() < 1e-6, "card height {}", card.height);
+    assert!(
+        (card.width - 380.).abs() < 1e-6,
+        "card width {}",
+        card.width
+    );
+    assert!(
+        (card.height - 383.).abs() < 1e-6,
+        "card height {}",
+        card.height
+    );
 
     let group_id = card
         .children
@@ -1296,8 +1731,16 @@ fn bootstrap5_example_card_instance_propagates_placement_and_nested_constraints(
         .find(|id| doc.nodes[*id].name == "card")
         .expect("card content group");
     let group = &doc.nodes[group_id];
-    assert!((group.width - 380.).abs() < 1e-6, "group width {}", group.width);
-    assert!((group.height - 383.).abs() < 1e-6, "group height {}", group.height);
+    assert!(
+        (group.width - 380.).abs() < 1e-6,
+        "group width {}",
+        group.width
+    );
+    assert!(
+        (group.height - 383.).abs() < 1e-6,
+        "group height {}",
+        group.height
+    );
 
     let box_for = |source: &str| {
         let id = group
@@ -1323,8 +1766,14 @@ fn bootstrap5_example_card_instance_propagates_placement_and_nested_constraints(
     let button = box_for(BUTTON_SOURCE);
     for (label, b) in [("title", title), ("body", body), ("button", button)] {
         assert!(b[2] > 1. && b[3] > 1., "{label} collapsed: {b:?}");
-        assert!(b[0] >= -1e-6 && b[0] + b[2] <= 380. + 1e-5, "{label} outside card width: {b:?}");
-        assert!(b[1] >= -1e-6 && b[1] + b[3] <= 383. + 1e-5, "{label} outside card height: {b:?}");
+        assert!(
+            b[0] >= -1e-6 && b[0] + b[2] <= 380. + 1e-5,
+            "{label} outside card width: {b:?}"
+        );
+        assert!(
+            b[1] >= -1e-6 && b[1] + b[3] <= 383. + 1e-5,
+            "{label} outside card height: {b:?}"
+        );
     }
     assert!(
         title[1] + title[3] <= body[1] + 1e-5,
@@ -1435,9 +1884,14 @@ fn exported_materialized_child_geometry_survives_sketch_reopen() {
     let doc = import_sketch_report(&source).unwrap().document;
     let exported = export_sketch(&doc).unwrap();
     let files = read_zip_public(&exported).unwrap();
-    let page: Value =
-        serde_json::from_slice(files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap().1)
-            .unwrap();
+    let page: Value = serde_json::from_slice(
+        files
+            .iter()
+            .find(|(name, _)| name.starts_with("pages/"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
     let wire_instance = page
         .get("layers")
         .and_then(Value::as_array)
@@ -1518,7 +1972,11 @@ fn prototyping_swaps_fig_card_instances_survive_sketch_export_roundtrip() {
     assert_eq!(cards.len(), 3, "three Card instances in Frame 3");
     for card_id in cards {
         let card = &reopened.nodes[card_id];
-        assert_box(&reopened, card_id, [card.transform.0[4], card.transform.0[5], 200., 300.]);
+        assert_box(
+            &reopened,
+            card_id,
+            [card.transform.0[4], card.transform.0[5], 200., 300.],
+        );
         let names: Vec<&str> = card
             .children
             .iter()

@@ -76,7 +76,10 @@ fn carbon_like_document(
         child_override.insert("name".into(), json!(format!("Child {i}")));
         child_override.insert("width".into(), json!(120.0));
         child_override.insert("height".into(), json!(24.0));
-        overrides.insert(format!("child-{}", 1 % children_each.max(1)), Value::Object(child_override));
+        overrides.insert(
+            format!("child-{}", 1 % children_each.max(1)),
+            Value::Object(child_override),
+        );
         if i % 5 == 0 {
             overrides.insert(
                 format!("child-{}", 0),
@@ -191,12 +194,11 @@ fn carbon_like_components_instances_and_overrides_export_within_bounded_timeout(
 fn unsupported_whiteboard_content_still_surfaces_an_error() {
     let mut doc = carbon_like_document(4, 2, 8, 16);
     let board_id = "whiteboard-control".to_string();
-    let mut board: futureox_design_kernel::scene::Node =
-        serde_json::from_value(json!({
-            "id": board_id, "name": "Sticky", "kind": "frame",
-            "width": 120.0, "height": 80.0, "children": []
-        }))
-        .expect("whiteboard control node");
+    let mut board: futureox_design_kernel::scene::Node = serde_json::from_value(json!({
+        "id": board_id, "name": "Sticky", "kind": "frame",
+        "width": 120.0, "height": 80.0, "children": []
+    }))
+    .expect("whiteboard control node");
     board.board = Some(Box::new(BoardContent {
         language: None,
         kind: "sticky".into(),

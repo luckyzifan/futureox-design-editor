@@ -2589,7 +2589,10 @@ fn has_interior_hard_stop(paint: &Paint) -> bool {
     // Normal ordered ramps take an allocation-free linear scan. For authored
     // unsorted stops, preserve source order within each run as the CPU does.
     if paint.stops.is_sorted_by(|a, b| a.offset <= b.offset) {
-        paint.stops.windows(2).any(|pair| is_step(&pair[0], &pair[1]))
+        paint
+            .stops
+            .windows(2)
+            .any(|pair| is_step(&pair[0], &pair[1]))
     } else {
         crate::gradient_color::sorted_stops(&paint.stops)
             .windows(2)
@@ -2600,20 +2603,20 @@ fn has_interior_hard_stop(paint: &Paint) -> bool {
 // Only this ordinary transformed linear fill path is known to share its
 // axial t=local x with the CPU sampler. Other callers keep existing admission.
 fn has_ordinary_axial_endpoint_pad(paint: &Paint) -> Result<bool, String> {
-    if paint.kind != "linear"
-        || paint.transform.is_none()
-        || paint.color_interpolation.is_some()
-    {
+    if paint.kind != "linear" || paint.transform.is_none() || paint.color_interpolation.is_some() {
         return Ok(false);
     }
     let changing_endpoint = [0., 1.].into_iter().any(|offset| {
         let mut run = paint.stops.iter().filter(|s| s.offset == offset);
-        run.next().is_some_and(|first| run.any(|s| s.color != first.color))
+        run.next()
+            .is_some_and(|first| run.any(|s| s.color != first.color))
     });
     if !changing_endpoint {
         return Ok(false);
     }
-    let Some(first) = paint.stops.first() else { return Ok(false) };
+    let Some(first) = paint.stops.first() else {
+        return Ok(false);
+    };
     let alpha = crate::color::unmanaged_straight(&first.color)?[3];
     for stop in &paint.stops[1..] {
         if crate::color::unmanaged_straight(&stop.color)?[3] != alpha {
@@ -2627,7 +2630,11 @@ fn ordinary_axial_endpoint_function(paint: &Paint) -> Result<String, String> {
     let sorted = crate::gradient_color::sorted_stops(&paint.stops);
     let mut stops = Vec::with_capacity(sorted.len() + 4);
     let first = sorted[0];
-    let last = sorted.iter().find(|s| s.offset == 1.).copied().unwrap_or(sorted[sorted.len() - 1]);
+    let last = sorted
+        .iter()
+        .find(|s| s.offset == 1.)
+        .copied()
+        .unwrap_or(sorted[sorted.len() - 1]);
     let lower = color(None, &first.color, 1.)?.0;
     let upper = color(None, &last.color, 1.)?.0;
     // Outside the authored range the CPU clamps its parameter, then selects
@@ -2657,8 +2664,13 @@ fn plain_rgb_segment(lo: [f32; 3], hi: [f32; 3]) -> Result<String, String> {
 }
 
 /// A repeated offset changes sided limits: keep both bordering colors.
-fn plain_hard_stop_function(settings: Option<ColorSettings>, paint: &Paint) -> Result<String, String> {
-    let stops = paint.stops.iter()
+fn plain_hard_stop_function(
+    settings: Option<ColorSettings>,
+    paint: &Paint,
+) -> Result<String, String> {
+    let stops = paint
+        .stops
+        .iter()
         .map(|s| Ok::<_, String>((s.offset + 0.0, color(settings, &s.color, 1.)?.0)))
         .collect::<Result<Vec<_>, _>>()?;
     fade::segmented(stops, plain_rgb_segment)
@@ -4077,37 +4089,54 @@ mod tests {
             for input in [
                 stops.clone(),
                 json!([stops[1].clone(), stops[2].clone()]),
-                json!([stops[1].clone(), stops[3].clone(), stops[0].clone(), stops[2].clone()]),
+                json!([
+                    stops[1].clone(),
+                    stops[3].clone(),
+                    stops[0].clone(),
+                    stops[2].clone()
+                ]),
             ] {
                 let bytes = encode_pdf_vector(&source(kind, input), "p", 40., 8., None).unwrap();
                 assert_xref_offsets(&bytes);
                 let pdf = String::from_utf8_lossy(&bytes);
-                assert!(pdf.contains(shading) && pdf.contains("/Bounds [0.5]"), "{pdf}");
+                assert!(
+                    pdf.contains(shading) && pdf.contains("/Bounds [0.5]"),
+                    "{pdf}"
+                );
                 assert!(pdf.contains("/C0 [0 0 0] /C1 [0 0 0]"), "{pdf}");
                 assert!(pdf.contains("/C0 [1 1 1] /C1 [1 1 1]"), "{pdf}");
                 assert!(!pdf.contains("/Subtype /Image"), "{pdf}");
             }
         }
-        let three = source("linear", json!([
-            {"offset":0.3,"color":"#000000"}, {"offset":0.3,"color":"#ff0000"},
-            {"offset":0.7,"color":"#ff0000"}, {"offset":0.7,"color":"#ffffff"}
-        ]));
+        let three = source(
+            "linear",
+            json!([
+                {"offset":0.3,"color":"#000000"}, {"offset":0.3,"color":"#ff0000"},
+                {"offset":0.7,"color":"#ff0000"}, {"offset":0.7,"color":"#ffffff"}
+            ]),
+        );
         let pdf = encode_pdf_vector(&three, "p", 40., 8., None).unwrap();
         let pdf = String::from_utf8_lossy(&pdf);
         assert!(pdf.contains("/Bounds [0.3 0.7]"), "{pdf}");
-        let endpoint = source("linear", json!([
-          {"offset":0.,"color":"#000000"}, {"offset":0.,"color":"#ffffff"},
-          {"offset":1.,"color":"#ffffff"}
-        ]));
+        let endpoint = source(
+            "linear",
+            json!([
+              {"offset":0.,"color":"#000000"}, {"offset":0.,"color":"#ffffff"},
+              {"offset":1.,"color":"#ffffff"}
+            ]),
+        );
         // Offset 0/1 is outside this repair: keep the existing admitted path.
         assert!(encode_pdf_vector(&endpoint, "p", 40., 8., None).is_ok());
 
         // The existing opacity route still owns a varying-alpha step, even
         // where the old single-offset solid fallback used to short-circuit it.
-        let fade = source("linear", json!([
-            {"offset":0.5,"color":"color(srgb 1 0 0 / 0.25)"},
-            {"offset":0.5,"color":"color(srgb 1 0 0 / 0.75)"}
-        ]));
+        let fade = source(
+            "linear",
+            json!([
+                {"offset":0.5,"color":"color(srgb 1 0 0 / 0.25)"},
+                {"offset":0.5,"color":"color(srgb 1 0 0 / 0.75)"}
+            ]),
+        );
         let pdf = encode_pdf_vector(&fade, "p", 40., 8., None).unwrap();
         let pdf = String::from_utf8_lossy(&pdf);
         assert!(pdf.contains("/SMask << /S /Luminosity"), "{pdf}");
@@ -4116,31 +4145,51 @@ mod tests {
 
     #[test]
     fn vector_pdf_ordinary_axial_endpoint_padding_3916() {
-        let make = |transform: serde_json::Value, stops: serde_json::Value, explicit|
-            document(json!({
-                "r": {"id":"r","kind":"rectangle","width":40.,"height":16.,"opacity":0.5,
-                    "fills":[{"kind":"linear","color":"#000000","transform":transform,
-                              "colorInterpolation":explicit,"stops":stops}]}
-            }), &["r"]);
+        let make = |transform: serde_json::Value, stops: serde_json::Value, explicit| {
+            document(
+                json!({
+                    "r": {"id":"r","kind":"rectangle","width":40.,"height":16.,"opacity":0.5,
+                        "fills":[{"kind":"linear","color":"#000000","transform":transform,
+                                  "colorInterpolation":explicit,"stops":stops}]}
+                }),
+                &["r"],
+            )
+        };
         let both = json!([
             {"offset":0.,"color":"#000000"},{"offset":0.,"color":"#ff0000"},
             {"offset":0.5,"color":"#ff0000"},{"offset":0.5,"color":"#000000"},
             {"offset":1.,"color":"#000000"},{"offset":1.,"color":"#ffffff"}
         ]);
         let default_interpolation = serde_json::Value::Null;
-        for matrix in [json!([0.5,0.,0.,1.,0.25,0.]), json!([-0.5,0.15,0.1,1.,0.7,0.])] {
+        for matrix in [
+            json!([0.5, 0., 0., 1., 0.25, 0.]),
+            json!([-0.5, 0.15, 0.1, 1., 0.7, 0.]),
+        ] {
             let data = encode_pdf_vector(
-                &make(matrix.clone(), both.clone(), default_interpolation.clone()), "p", 40., 16., None
-            ).unwrap();
+                &make(matrix.clone(), both.clone(), default_interpolation.clone()),
+                "p",
+                40.,
+                16.,
+                None,
+            )
+            .unwrap();
             assert_xref_offsets(&data);
             let text = String::from_utf8_lossy(&data);
             assert!(text.contains("/Coords [-1 0 2 0] /Domain [-1 2]"), "{text}");
             assert!(text.contains("/Bounds [0 0.5 1]"), "{text}");
             assert!(text.contains("/ca 0.5"), "{text}");
-            assert!(!text.contains("/SMask") && !text.contains("/Subtype /Image"), "{text}");
+            assert!(
+                !text.contains("/SMask") && !text.contains("/Subtype /Image"),
+                "{text}"
+            );
             let explicit = encode_pdf_vector(
-                &make(matrix, both.clone(), json!("rgb")), "p", 40., 16., None
-            ).unwrap();
+                &make(matrix, both.clone(), json!("rgb")),
+                "p",
+                40.,
+                16.,
+                None,
+            )
+            .unwrap();
             let explicit = String::from_utf8_lossy(&explicit);
             assert!(!explicit.contains("/Domain [-1 2]"), "{explicit}");
             assert!(explicit.contains("/SMask << /S /Luminosity"), "{explicit}");
@@ -4150,9 +4199,17 @@ mod tests {
             json!([{"offset":0.,"color":"#ff0000"},{"offset":0.,"color":"#ff0000"}]),
         ] {
             let data = encode_pdf_vector(
-                &make(json!([0.5,0.,0.,1.,0.25,0.]), stops, default_interpolation.clone()),
-                "p", 40., 16., None
-            ).unwrap();
+                &make(
+                    json!([0.5, 0., 0., 1., 0.25, 0.]),
+                    stops,
+                    default_interpolation.clone(),
+                ),
+                "p",
+                40.,
+                16.,
+                None,
+            )
+            .unwrap();
             assert!(!String::from_utf8_lossy(&data).contains("/Domain [-1 2]"));
         }
     }

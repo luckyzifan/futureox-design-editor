@@ -466,9 +466,7 @@ fn resolve_subtrees_with_fonts(
     fonts: &Fonts,
     roots: Vec<String>,
 ) -> Result<(), String> {
-    RESOLUTION_MEMO.with(|memo| {
-        resolve_with_cache(doc, fonts, &mut memo.borrow_mut(), true, roots)
-    })
+    RESOLUTION_MEMO.with(|memo| resolve_with_cache(doc, fonts, &mut memo.borrow_mut(), true, roots))
 }
 #[cfg(test)]
 fn resolve_cached(doc: &mut Document, memoize: bool) -> Result<(), String> {
@@ -887,11 +885,7 @@ fn container_operand(
     let mut inputs = Vec::new();
     let (own_fill, _) = operand_local_paths(node, fonts)?.into_pair();
     if !own_fill.commands.is_empty() {
-        inputs.push((
-            own_fill,
-            Transform::default(),
-            operand_fill_even_odd(node),
-        ));
+        inputs.push((own_fill, Transform::default(), operand_fill_even_odd(node)));
     }
     for child_id in &node.children {
         let child = doc
@@ -911,11 +905,7 @@ fn container_operand(
             {
                 append_open_fill_contours(&mut fill, &stroke);
             }
-            inputs.push((
-                fill,
-                child.transform,
-                operand_fill_even_odd(child),
-            ));
+            inputs.push((fill, child.transform, operand_fill_even_odd(child)));
         }
     }
     if inputs.is_empty() {
@@ -1743,15 +1733,15 @@ mod memo_tests {
         doc.validate().unwrap();
         let out = &doc.nodes["sub"];
         assert!(
-            out.network.as_ref().is_some_and(|net| !net.edges.is_empty()),
+            out.network
+                .as_ref()
+                .is_some_and(|net| !net.edges.is_empty()),
             "text operand must supply glyph geometry to the Boolean"
         );
         let fill = out.paths().unwrap().0;
         let output = fill.flatten(Transform::default(), 0.01).unwrap();
         let glyph = fonts.node_path_shared(&doc.nodes["glyph"]).unwrap();
-        let glyph_contours = glyph
-            .flatten(doc.nodes["glyph"].transform, 0.01)
-            .unwrap();
+        let glyph_contours = glyph.flatten(doc.nodes["glyph"].transform, 0.01).unwrap();
         let near = |p: Point, contours: &[crate::path::Contour]| {
             contours.iter().any(|c| {
                 c.points
@@ -1784,7 +1774,11 @@ mod memo_tests {
                 }
                 let expected = !filled(p, &glyph_contours, false);
                 let actual = filled(p, &output, out.fill_even_odd());
-                assert_eq!(actual, expected, "subtracted text fill at ({}, {})", p.x, p.y);
+                assert_eq!(
+                    actual, expected,
+                    "subtracted text fill at ({}, {})",
+                    p.x, p.y
+                );
                 if expected {
                     kept += 1;
                 } else {
@@ -1863,13 +1857,21 @@ mod memo_tests {
         doc.validate().unwrap();
         let out = &doc.nodes["union"];
         assert!(
-            out.network.as_ref().is_some_and(|net| !net.edges.is_empty()),
+            out.network
+                .as_ref()
+                .is_some_and(|net| !net.edges.is_empty()),
             "nested group operands must contribute vector geometry"
         );
         let fill = out.paths().unwrap().0;
         let bounds = crate::bounds::path_bounds(&fill, Transform::default()).unwrap();
-        assert!((bounds.x - 5.).abs() < 1e-3, "group translation x: {bounds:?}");
-        assert!((bounds.y - 7.).abs() < 1e-3, "group translation y: {bounds:?}");
+        assert!(
+            (bounds.x - 5.).abs() < 1e-3,
+            "group translation x: {bounds:?}"
+        );
+        assert!(
+            (bounds.y - 7.).abs() < 1e-3,
+            "group translation y: {bounds:?}"
+        );
         assert!(
             (bounds.x + bounds.width - 147.).abs() < 1e-3,
             "nested group translation x: {bounds:?}"
@@ -1959,7 +1961,10 @@ mod memo_tests {
         };
         assert!(!filled(8., 8.), "nonzero ring band must be subtracted");
         assert!(filled(15., 15.), "the ring's nonzero hole must stay filled");
-        assert!(!filled(34., 10.), "sibling vector with transform must be subtracted");
+        assert!(
+            !filled(34., 10.),
+            "sibling vector with transform must be subtracted"
+        );
         assert!(filled(2., 2.) && filled(55., 35.), "plate remainder stays");
     }
 }

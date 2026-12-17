@@ -137,11 +137,9 @@ struct FontData {
 }
 fn face_has_color_tables(face: &ttf_parser::Face<'_>) -> bool {
     let raw = face.raw_face();
-    [
-        *b"COLR", *b"sbix", *b"CBDT", *b"CBLC", *b"EBDT", *b"EBLC",
-    ]
-    .into_iter()
-    .any(|tag| raw.table(ttf_parser::Tag::from_bytes(&tag)).is_some())
+    [*b"COLR", *b"sbix", *b"CBDT", *b"CBLC", *b"EBDT", *b"EBLC"]
+        .into_iter()
+        .any(|tag| raw.table(ttf_parser::Tag::from_bytes(&tag)).is_some())
 }
 impl FontData {
     fn new(
@@ -1355,21 +1353,20 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
                 OutlineOutput::MotionSpans,
             )?;
             let placements = sample.group_placements(&original.text, &layout.lines);
-            let mut groups: Vec<(Option<String>, Path, Option<RasterSpan>, [f64; 3])> =
-                Vec::new();
+            let mut groups: Vec<(Option<String>, Path, Option<RasterSpan>, [f64; 3])> = Vec::new();
             for span in layout.spans {
                 let placement =
                     crate::animation_text::placement(&placements, span.motion_cluster.unwrap_or(0));
-                if (span.raster.is_none() && span.outline.commands.is_empty())
-                    || placement[0] == 0.
+                if (span.raster.is_none() && span.outline.commands.is_empty()) || placement[0] == 0.
                 {
                     continue;
                 }
                 if let Some(raster) = span.raster {
                     groups.push((span.color, Path::default(), Some(raster), placement));
-                } else if let Some(last) = groups.last_mut().filter(|last| {
-                    last.2.is_none() && last.0 == span.color && last.3 == placement
-                }) {
+                } else if let Some(last) = groups
+                    .last_mut()
+                    .filter(|last| last.2.is_none() && last.0 == span.color && last.3 == placement)
+                {
                     last.1.commands.extend(span.outline.commands);
                 } else {
                     groups.push((span.color, span.outline, None, placement));
@@ -2264,8 +2261,7 @@ impl Fonts {
             } else {
                 face.outline_glyph(futureox_design_text::GlyphId16(glyph), &mut outline);
                 if outline.commands.is_empty()
-                    && let Some(raster) =
-                        face.raster_glyph(futureox_design_text::GlyphId16(glyph))
+                    && let Some(raster) = face.raster_glyph(futureox_design_text::GlyphId16(glyph))
                 {
                     outline.raster = materialize_raster_glyph(raster);
                 }
@@ -2541,9 +2537,8 @@ impl Fonts {
             .as_ref()
             .map_or("default", |style| style.font_id.as_str());
         let base_weight = node.text_style.as_ref().map_or(400., |style| style.weight);
-        let missing_face = |id: &str, weight: f32| {
-            id != "default" && self.face(id, weight).is_err()
-        };
+        let missing_face =
+            |id: &str, weight: f32| id != "default" && self.face(id, weight).is_err();
         if missing_face(base_id, base_weight) {
             return true;
         }
@@ -2563,12 +2558,7 @@ impl Fonts {
             return false;
         };
         let unresolved = |name: &str| self.local_face_id(name).is_none();
-        if base_id == "default"
-            && source
-                .style
-                .as_deref()
-                .is_some_and(|name| unresolved(name))
-        {
+        if base_id == "default" && source.style.as_deref().is_some_and(|name| unresolved(name)) {
             return true;
         }
         source.runs.iter().any(|(index, name)| {
@@ -4704,8 +4694,10 @@ impl Fonts {
                     if output != OutlineOutput::Geometry {
                         let x = base_x + f64::from(glyph_raster.x_min) * glyph_scale;
                         let y = base_y - f64::from(glyph_raster.y_max) * glyph_scale;
-                        let width = f64::from(glyph_raster.x_max - glyph_raster.x_min) * glyph_scale;
-                        let height = f64::from(glyph_raster.y_max - glyph_raster.y_min) * glyph_scale;
+                        let width =
+                            f64::from(glyph_raster.x_max - glyph_raster.x_min) * glyph_scale;
+                        let height =
+                            f64::from(glyph_raster.y_max - glyph_raster.y_min) * glyph_scale;
                         if width > 0.
                             && height > 0.
                             && width.is_finite()

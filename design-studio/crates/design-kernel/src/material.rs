@@ -253,9 +253,8 @@ pub(crate) fn sample_linear_opaque(input: &Surface, x: i32, y: i32, d: [f32; 2])
             input.pixels[bottom],
             input.pixels[bottom + 1],
         ];
-        let rgb: [f32; 3] = std::array::from_fn(|c| {
-            crate::sampling::bilinear(p.map(|p| p.0[c]), k[0], k[1])
-        });
+        let rgb: [f32; 3] =
+            std::array::from_fn(|c| crate::sampling::bilinear(p.map(|p| p.0[c]), k[0], k[1]));
         return Pixel([rgb[0], rgb[1], rgb[2], 1.]);
     }
     sample(input, x, y, d, true)
@@ -412,10 +411,15 @@ pub(crate) fn glass_pixel(
     };
     // Match Figma's analytic specular + splay lighting model.
     let alignment = nx * m.direction[0] + ny * m.direction[1];
-    let edge = smoothstep_f32(0., 1., ((bevel + 0.001 - d_in) / (bevel * 0.8 + 0.001)).clamp(0., 1.));
+    let edge = smoothstep_f32(
+        0.,
+        1.,
+        ((bevel + 0.001 - d_in) / (bevel * 0.8 + 0.001)).clamp(0., 1.),
+    );
     let broad = ((depth - d_in) / (depth - bevel + 0.0001).max(1e-4)).clamp(0., 1.);
     let light_start = 0.35 * (1. - m.splay.clamp(0., 1.));
-    let spec = smoothstep_f32(light_start, 1., -alignment) + 0.6 * smoothstep_f32(light_start, 1., alignment);
+    let spec = smoothstep_f32(light_start, 1., -alignment)
+        + 0.6 * smoothstep_f32(light_start, 1., alignment);
     let light_amt = m.light * (edge * spec + alignment * broad * broad * 0.05);
     let lift = light_amt.clamp(0., 1.);
     let alpha_lift = if lift > 0. && p.0[3] < 1. {

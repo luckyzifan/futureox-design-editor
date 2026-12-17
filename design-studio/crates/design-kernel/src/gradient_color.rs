@@ -72,8 +72,8 @@ impl Ramp {
             return Ok(None);
         }
         let polar = mode == GradientInterpolation::Oklch;
-        let linear_transform = space
-            .map(|settings| settings.prepare_from_working(ColorSpace::LinearSrgb));
+        let linear_transform =
+            space.map(|settings| settings.prepare_from_working(ColorSpace::LinearSrgb));
         let stops = sorted_stops(&paint.stops);
         let colors = stops
             .iter()

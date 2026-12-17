@@ -1,5 +1,6 @@
 use futureox_design_kernel::{
-    Engine, RenderOptions, components, fig, font::Fonts,
+    Engine, RenderOptions, components, fig,
+    font::Fonts,
     interop::{export_sketch, import_sketch_report},
     layout,
     scene::Document,
@@ -190,7 +191,11 @@ fn fig_instance_keeps_linked_content_and_overrides_after_sketch_export_reopen() 
     let reopened_image = child_named(&reopened, "fig-1-6", "Card image");
     let image = &reopened.nodes[reopened_image];
     assert_eq!(image.kind, "frame");
-    assert_eq!(image.fills.len(), 1, "gray image area keeps one editable fill");
+    assert_eq!(
+        image.fills.len(),
+        1,
+        "gray image area keeps one editable fill"
+    );
     assert_box(&reopened, reopened_image, source_image_box);
     assert_box(&reopened, "fig-1-6", [300., 50., 200., 300.]);
 
@@ -294,10 +299,16 @@ fn ordinary_non_instance_frame_keeps_background_and_children_after_sketch_roundt
     assert_eq!(frame.kind, "frame");
     assert!(frame.instance.is_none() && frame.component.is_none());
     assert_eq!(frame.fills.len(), 1);
-    assert_eq!(frame.fills[0].color, source.nodes["fig-1-10"].fills[0].color);
+    assert_eq!(
+        frame.fills[0].color,
+        source.nodes["fig-1-10"].fills[0].color
+    );
     assert_box(&reopened, "fig-1-10", [20., 200., 120., 80.]);
     assert_box(&reopened, "fig-1-11", [10., 15., 40., 20.]);
-    assert_eq!(reopened.nodes["fig-1-11"].fills[0].color, source.nodes["fig-1-11"].fills[0].color);
+    assert_eq!(
+        reopened.nodes["fig-1-11"].fills[0].color,
+        source.nodes["fig-1-11"].fills[0].color
+    );
     assert_eq!(reopened.nodes["fig-1-12"].kind, "text");
     assert_eq!(reopened.nodes["fig-1-12"].text, "Hello");
     let background = render_pixel(&reopened, 25, 205);
