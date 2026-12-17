@@ -1,3 +1,5 @@
+import { retryableIndexedDbOpen } from './retryable-indexeddb'
+
 type Kind = 'preview' | 'fig'
 type Entry = { key: string; bytes: number; revision?: number }
 const limits = {
@@ -5,24 +7,14 @@ const limits = {
   fig: { entries: 4, bytes: 32 * 1024 ** 2 },
 }
 
-let database: Promise<IDBDatabase> | undefined
-
-function openDatabase() {
-  return database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('futureox-startup-artifacts', 1)
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore('payloads')
-      request.result.createObjectStore('index')
-    }
-    request.onsuccess = () => {
-      const db = request.result
-      db.onversionchange = () => { db.close(); database = undefined }
-      resolve(db)
-    }
-    request.onerror = () => reject(request.error)
-    request.onblocked = () => reject(new Error('Startup artifact cache is busy'))
-  })
-}
+const openDatabase = retryableIndexedDbOpen(
+  'futureox-startup-artifacts', 1,
+  request => {
+    request.result.createObjectStore('payloads')
+    request.result.createObjectStore('index')
+  },
+  'Startup artifact cache is busy',
+)
 
 export async function readStartupArtifact(kind: Kind, key: string): Promise<unknown> {
   if (typeof indexedDB === 'undefined') return
