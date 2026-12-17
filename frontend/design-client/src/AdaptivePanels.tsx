@@ -108,6 +108,9 @@ export function useAdaptivePanels(macDesktop = false) {
   return { preferences, density, dockedSketch, dockedSidePanels, leftOpen, rightOpen, setLeftOpen: (value: boolean | ((current: boolean) => boolean)) => setter('left', value), setRightOpen: (value: boolean | ((current: boolean) => boolean)) => setter('right', value),
     style: { '--workspace-layers-width': `min(${preferences.leftWidths[preferences.uiMode]}px, var(--workspace-panel-cap, max(260px, 26vw)))`, '--workspace-inspector-width': `min(${preferences.rightWidth}px, var(--workspace-panel-cap, max(260px, 26vw)))` } as CSSProperties }
 }
+function setShellWidthProperty(shell: HTMLElement | null | undefined, side: 'left' | 'right', value: number) {
+  shell?.style.setProperty(side === 'left' ? '--workspace-layers-width' : '--workspace-inspector-width', `min(${value}px, var(--workspace-panel-cap, max(260px, 26vw)))`)
+}
 export function PanelResizeHandle({ side, blocked = false, canResize = () => true, onCollapse }: { side: 'left' | 'right'; blocked?: boolean; canResize?: () => boolean; onCollapse?: () => void }) {
   const preferences = useInterfacePreferences(), text = interfaceText[preferences.locale], width = side === 'left' ? preferences.leftWidth : preferences.rightWidth
   const drag = useRef<{ id: number; x: number; width: number; visibleWidth: number; next: number; raw: number } | null>(null)
@@ -139,30 +142,31 @@ export function PanelResizeHandle({ side, blocked = false, canResize = () => tru
     window.addEventListener('resize', update); update()
     return () => { observer?.disconnect(); window.removeEventListener('resize', update) }
   }, [side, width])
-  useEffect(() => { const shell = handle.current?.closest<HTMLElement>('.editor-shell'); return () => { if (drag.current) shell?.style.setProperty(side === 'left' ? '--workspace-layers-width' : '--workspace-inspector-width', `min(${drag.current.width}px, var(--workspace-panel-cap, max(260px, 26vw)))`); drag.current = null } }, [side])
+  useEffect(() => { const shell = handle.current?.closest<HTMLElement>('.editor-shell'); return () => { if (drag.current) setShellWidthProperty(shell, side, drag.current.width); drag.current = null } }, [side])
   const commit = (value: number) => interfacePreference.set(side === 'left' ? { leftWidth: value } : { rightWidth: value })
   return <div ref={handle} className={`panel-resize-handle panel-resize-${side}`} role="separator" tabIndex={blocked ? -1 : 0} aria-disabled={blocked || undefined}
     aria-label={`${text.resize}: ${text[side]}`} aria-orientation="vertical" aria-valuemin={side === 'left' ? 208 : RIGHT_PANEL_MIN} aria-valuemax={480} aria-valuenow={Math.round(preview ?? measuredWidth ?? width)}
     onPointerDown={event => { if (blocked || !canResize() || event.button !== 0) return; event.preventDefault(); event.stopPropagation(); event.currentTarget.setPointerCapture?.(event.pointerId); drag.current = { id: event.pointerId, x: event.clientX, width, visibleWidth: visibleWidth(), next: width, raw: width } }}
-    onPointerMove={event => { const start = drag.current; if (!start || start.id !== event.pointerId) return; start.raw = start.visibleWidth + (event.clientX - start.x) * (side === 'left' ? 1 : -1); start.next = panelWidth(start.raw, side); event.currentTarget.setAttribute('aria-valuenow', String(Math.round(start.raw < PANEL_COLLAPSE_AT && onCollapse ? 0 : start.next))); const shell = event.currentTarget.closest<HTMLElement>('.editor-shell'); shell?.style.setProperty(side === 'left' ? '--workspace-layers-width' : '--workspace-inspector-width', `min(${start.next}px, var(--workspace-panel-cap, max(260px, 26vw)))`) }}
+    onPointerMove={event => { const start = drag.current; if (!start || start.id !== event.pointerId) return; start.raw = start.visibleWidth + (event.clientX - start.x) * (side === 'left' ? 1 : -1); start.next = panelWidth(start.raw, side); event.currentTarget.setAttribute('aria-valuenow', String(Math.round(start.raw < PANEL_COLLAPSE_AT && onCollapse ? 0 : start.next))); setShellWidthProperty(event.currentTarget.closest<HTMLElement>('.editor-shell'), side, start.next) }}
     onPointerUp={event => { const start = drag.current; if (!start || start.id !== event.pointerId) return; drag.current = null; setPreview(null); event.currentTarget.releasePointerCapture?.(event.pointerId)
+      const shell = event.currentTarget.closest<HTMLElement>('.editor-shell')
       if (onCollapse && start.raw < PANEL_COLLAPSE_AT) {
         // Restore the default width so reopening starts from the standard panel size.
-        commit(defaultWidth()); onCollapse(); setMeasuredWidth(null); return
+        const restored = defaultWidth()
+        commit(restored); setShellWidthProperty(shell, side, restored); onCollapse(); setMeasuredWidth(null); return
       }
-      // Persist what the viewport cap actually allowed, not the raw pointer
-      // delta. Removing the live min() lets the CSS cap resolve, and the
-      // layout read below clamps the stored preference to it. Headless test
+      // Read the panel while the live preview is applied so the persisted width
+      // reflects the CSS-capped visual width. Never remove the React-owned custom
+      // property: doing so invalidates the Sketch toolbar grid, and React skips
+      // restoring a style value that did not change on commit. Headless test
       // layouts report a zero box; fall back to the drag result there.
-      const shell = event.currentTarget.closest<HTMLElement>('.editor-shell')
-      shell?.style.removeProperty(side === 'left' ? '--workspace-layers-width' : '--workspace-inspector-width')
       const panel = event.currentTarget.closest<HTMLElement>(side === 'left' ? '.adaptive-layers-shell' : '.properties-workspace')
       const measured = panel?.getBoundingClientRect().width ?? 0
       const actual = measured > 0 ? panelWidth(Math.round(Math.min(start.next, measured)), side) : start.next
-      setMeasuredWidth(actual); commit(actual) }}
+      setMeasuredWidth(actual); commit(actual); setShellWidthProperty(shell, side, actual) }}
     onDoubleClick={() => { if (blocked || !canResize()) return; commit(defaultWidth()); setPreview(null); setMeasuredWidth(null) }}
-    onLostPointerCapture={event => { if (!drag.current) return; drag.current = null; setPreview(null); event.currentTarget.closest<HTMLElement>('.editor-shell')?.style.setProperty(side === 'left' ? '--workspace-layers-width' : '--workspace-inspector-width', `min(${width}px, var(--workspace-panel-cap, max(260px, 26vw)))`) }}
-    onPointerCancel={event => { drag.current = null; setPreview(null); event.currentTarget.closest<HTMLElement>('.editor-shell')?.style.setProperty(side === 'left' ? '--workspace-layers-width' : '--workspace-inspector-width', `min(${width}px, var(--workspace-panel-cap, max(260px, 26vw)))`) }}
+    onLostPointerCapture={event => { if (!drag.current) return; drag.current = null; setPreview(null); setShellWidthProperty(event.currentTarget.closest<HTMLElement>('.editor-shell'), side, width) }}
+    onPointerCancel={event => { drag.current = null; setPreview(null); setShellWidthProperty(event.currentTarget.closest<HTMLElement>('.editor-shell'), side, width) }}
     onKeyDown={event => { if (blocked || !canResize() || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); event.stopPropagation(); commit(event.key === 'Home' ? (side === 'left' ? 208 : RIGHT_PANEL_MIN) : event.key === 'End' ? 480 : panelWidth(visibleWidth() + (event.key === 'ArrowRight' ? 1 : -1) * (side === 'left' ? 1 : -1) * (event.shiftKey ? 32 : 8), side)) }} />
 }
 export function InterfaceSettings() {

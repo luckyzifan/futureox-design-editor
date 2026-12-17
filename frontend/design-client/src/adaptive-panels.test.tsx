@@ -57,6 +57,46 @@ test('drag writes once on release; cancellation restores session width', async (
   await pointer(handle, 'pointerdown', 250); await pointer(handle, 'pointermove', 400); await pointer(handle, 'pointerup', 400)
   expect(createInterfacePreference(() => localStorage).getSnapshot().leftWidth).toBe(FIGMA_LAYERS_WIDTH + 150)
 })
+test('drag keeps React-owned width custom properties and commits the clamped visual width in Figma and Sketch', async () => {
+  function ResizableShell() {
+    const panels = useAdaptivePanels()
+    return <div className="editor-shell" data-ui-mode={panels.preferences.uiMode} style={panels.style}>
+      <header className="editor-header sketch-window-toolbar">Tools</header>
+      <div className="adaptive-layers-shell"><PanelResizeHandle side="left" /></div>
+      <div className="properties-workspace"><PanelResizeHandle side="right" /></div>
+    </div>
+  }
+  let cap = 480
+  const trackPanelWidth = (shell: HTMLElement, panel: HTMLElement, property: string, fallback: number) => {
+    vi.spyOn(panel, 'getBoundingClientRect').mockImplementation(() => {
+      const match = shell.style.getPropertyValue(property).match(/min\(([\d.]+)px/)
+      return { width: match ? Math.min(Number(match[1]), cap) : fallback, height: 600 } as DOMRect
+    })
+  }
+  await render(<ResizableShell />)
+  const shell = document.querySelector<HTMLElement>('.editor-shell')!
+  const leftPanel = document.querySelector<HTMLElement>('.adaptive-layers-shell')!
+  const rightPanel = document.querySelector<HTMLElement>('.properties-workspace')!
+  const leftHandle = document.querySelector<HTMLElement>('.panel-resize-left')!
+  const rightHandle = document.querySelector<HTMLElement>('.panel-resize-right')!
+  const sketchHeader = document.querySelector<HTMLElement>('.sketch-window-toolbar')!
+  trackPanelWidth(shell, leftPanel, '--workspace-layers-width', FIGMA_LAYERS_WIDTH)
+  trackPanelWidth(shell, rightPanel, '--workspace-inspector-width', FIGMA_INSPECTOR_WIDTH)
+  await pointer(leftHandle, 'pointerdown', 240); await pointer(leftHandle, 'pointermove', 340); await pointer(leftHandle, 'pointerup', 340)
+  expect(interfacePreference.getSnapshot().leftWidth).toBe(340)
+  expect(shell.style.getPropertyValue('--workspace-layers-width')).toMatch(/^min\(340px, var\(--workspace-panel-cap, max\(260px, 26vw\)\)\)$/)
+  await pointer(rightHandle, 'pointerdown', 500); await pointer(rightHandle, 'pointermove', 441); await pointer(rightHandle, 'pointerup', 441)
+  expect(interfacePreference.getSnapshot().rightWidth).toBe(300)
+  expect(shell.style.getPropertyValue('--workspace-inspector-width')).toMatch(/^min\(300px, var\(--workspace-panel-cap, max\(260px, 26vw\)\)\)$/)
+  await act(async () => { interfacePreference.set({ uiMode: 'sketch' }); cap = 300 })
+  expect(shell.style.getPropertyValue('--workspace-layers-width')).toMatch(/^min\(230px, /)
+  await pointer(leftHandle, 'pointerdown', 230); await pointer(leftHandle, 'pointermove', 340); await pointer(leftHandle, 'pointerup', 340)
+  expect(interfacePreference.getSnapshot().leftWidth).toBe(300)
+  expect(shell.style.getPropertyValue('--workspace-layers-width')).toMatch(/^min\(300px, var\(--workspace-panel-cap, max\(260px, 26vw\)\)\)$/)
+  expect(document.querySelector('.sketch-window-toolbar')).toBe(sketchHeader)
+  const sketchCss = readFileSync(new URL('./sketch-workspace.css', import.meta.url), 'utf8')
+  expect(sketchCss).toContain('grid-template-columns: var(--workspace-layers-width) minmax(0, 1fr) auto var(--workspace-inspector-width);')
+})
 test('disabled separator preserves a mounted pending input and its draft', async () => {
   const owner = {}, unregister = registerPendingEdit(owner, { dirty: () => document.querySelector('input')?.value !== 'pending draft', commit: () => false })
   await render(<div><input defaultValue="pending draft" /><PanelResizeHandle side="right" canResize={() => !hasPendingEdits(owner)} /></div>)
