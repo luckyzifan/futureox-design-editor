@@ -4623,6 +4623,17 @@ pub(super) fn export_prepared_layer(
             sections::export(doc, n, &mut layer, &mut children)?;
         }
         if !children.is_empty() {
+            if class == "group"
+                && n.kind == "group"
+                && n.clip
+                && !n.graphic
+                && !n.component_set
+                && !layer.contains_key("clippingBehavior")
+            {
+                // A native ordinary group cannot carry editable clip-contents.
+                // Keep the layer intact and report the loss through userInfo.
+                note_lossy(&mut lossy, "group-clip-not-expressible-in-sketch");
+            }
             layer.insert("layers".into(), Value::Array(children));
         } else if class == "shapeGroup" {
             layer.insert("layers".into(), json!([]));
