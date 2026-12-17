@@ -2368,6 +2368,9 @@ export function ProgressiveSurfaceImpl(
         // rejections land here too and are absorbed once the superseding plan
         // has already cancelled this scheduler.
         const prefetchOnly = chunk.length > 0 && chunk.every((t) => t.prefetch === true)
+        // A long offscreen preparation can occupy the sole WASM lane past
+        // pointer-up. Only forgo speculative work while wet ink is active.
+        if (prefetchOnly && props.hasLiveStroke?.()) return
         const repair = !prefetchOnly && repairCurrent() && !sequentialRepair.current!.owner ? sequentialRepair.current : undefined
         const repairOwner = repair ? {} : undefined
         if (repair) repair.owner = repairOwner

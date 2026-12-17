@@ -87,6 +87,8 @@ export type SurfaceProps = {
   subscribeHistoryChanges?: (listener: () => void) => () => void
   /** Idle worker hint only. Carries no document, revision or render request. */
   prepareStroke?: { current: ((geometry: string) => void) | null }
+  /** Sampled by the scheduled rim job, without a React render on each input. */
+  hasLiveStroke?: () => boolean
   /** Synchronous post-commit notification for preflight canvas synchronization. */
   subscribeDocumentCommits?: (listener: (event: {
     kind: 'edit' | 'undo' | 'redo'

@@ -1,3 +1,4 @@
+import { canScanByteBox, createByteBoxScan } from './byte-box-scan'
 import { displayTextureBudget } from './display-budget'
 import {DENSE_PAINT_MODE,densePaintWgsl} from './dense-paint-shader'
 import {sourceLayerWgsl,sourceImageLayerWgsl} from './source-layer-shader'
@@ -466,6 +467,9 @@ export class WebGpuDriver implements Driver {
   boundedDisplayFilterPasses = 0
   private displayFilterPipeline?: GPURenderPipeline
   private pairedDisplay?: GPURenderPipeline
+  private byteBoxScan?: Awaited<ReturnType<typeof createByteBoxScan>>
+  private byteBoxRequested = false
+  private byteBoxFailed = false
   private variableFilterRequested = false
   private variableFilter?: { layout: GPUBindGroupLayout; pipeline: GPUComputePipeline }
   private variableFilterFailed = false
@@ -1711,6 +1715,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.gaussianPrefixRequested = this.fullDensityRegionalGaussian ||
       this.gaussianAutoEnabled && this.canvasBlurRequested && scan.hasGaussianPrefixDemand
     this.requiresExactBoxFilters = scan.hasVisibleGaussianBlur
+    this.byteBoxRequested = displayOnly && !this.managed && !this.hdr && !this.displayMath &&
+      !scene.softwareRaster && scan.hasVisibleGaussianBlur && this.layerFormat === 'rgba8unorm'
     this.canvasGaussianRequested = import.meta.env.VITE_DESIGN_CANVAS_GAUSSIAN_2PASS === '1' && !scene.integratedBlur &&
       this.canvasBlurRequested && scan.hasCanvasGaussianNode
     this.canvasTextureRequested = import.meta.env.VITE_DESIGN_CANVAS_TEXTURE_PROCEDURAL === '1' &&
@@ -1774,6 +1780,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // groups cannot interleave device error scopes.
     await Promise.all([
       this.pipelines.prepare(required),
+      this.byteBoxRequested && !this.byteBoxScan && !this.byteBoxFailed ? this.prepareByteBoxScan() : undefined,
       this.sampleOnlyRequested && required.has('area')
         ? this.prepareSampleOnlyCoverage().then(() => {
             if (this.sampleOnlyScalarPipeline) this.sampleOnlyCoverageEligibleScenes++
@@ -2780,7 +2787,19 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       this.curveShrink = { frames: 0, maxDemand: 0 }
     }
   }
+  private async prepareByteBoxScan() {
+    const device = this.device
+    try {
+      const scan = await createByteBoxScan(device)
+      this.assertPipelinePublicationOwner(device)
+      this.byteBoxScan = scan
+    } catch {
+      // Optional pipeline. The original exact fragment pass remains available.
+      if (this.device === device && !this.lost && !this.disposed) this.byteBoxFailed = true
+    }
+  }
   variableFilterMode(mode: number) {
+    if (mode === 22) return !this.lost && !this.disposed && this.byteBoxRequested && !!this.byteBoxScan
     return !this.lost && !this.disposed && this.variableFilterRequested && !!this.variableFilter &&
       (mode === 64 || mode === 65 && !this.managed)
   }
@@ -4090,7 +4109,29 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.invalidateTextureCertificates(target)
     this.closeOver()
     if (inputs.includes(target)) throw new Error('GPU texture feedback loop')
-    if (!region && !sourceWindow && channels === 15 && target.variableFilterStorage &&
+    // Use the same command encoder, per-pass uniform accounting and texture
+    // retirement as the fragment filter. Never scan a regional or masked write.
+    if (!region && !sourceWindow && channels === 15 && target.variableFilterStorage && u[16] === 22 &&
+        this.byteBoxScan && this.variableFilterMode(22) && inputs.length === 2 && this.textures.has(inputs[0]) &&
+        this.textures.has(target) && canScanByteBox(u, inputs[0], target)) {
+      const { pipeline, layout } = this.byteBoxScan
+      const uniform = this.uniform(u)
+      const group = this.device.createBindGroup({ layout, entries: [
+        { binding: 0, resource: uniform },
+        { binding: 1, resource: this.bindingCache.view(inputs[0].resource as GPUTexture) },
+        { binding: 2, resource: this.bindingCache.view(target.resource as GPUTexture) },
+      ] })
+      const pass = this.encoder.beginComputePass()
+      pass.setPipeline(pipeline)
+      pass.setBindGroup(0, group)
+      const horizontal = u[37] === 0
+      pass.dispatchWorkgroups(Math.ceil((horizontal ? target.height : target.width) / 32),
+        Math.ceil((horizontal ? target.width : target.height) / 32))
+      pass.end()
+      this.noteDraw(22, 1, target.width * target.height)
+      return
+    }
+    if (!region && !sourceWindow && channels === 15 && target.variableFilterStorage && u[16] !== 22 &&
         this.encodeVariableFilter(target, u, inputs))
       return
     const wideBound=filter?this.wideKernelBoundBits(inputs[1],filter.radius):0,wideRational=wideBound>0

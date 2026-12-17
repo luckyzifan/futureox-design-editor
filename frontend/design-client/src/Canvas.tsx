@@ -1086,6 +1086,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   } | null>(null)
   /** Recent stylus activity: finger contacts inside the window are palms. */
   const penPriority = useRef<PenPriority | null>(null)
+  const hasLiveStroke = useCallback(() => pencil.current?.localPreview === true, [])
   const penContact = useRef<number | null>(null)
   const touchContacts = useRef<TouchContacts | null>(null)
   const pinch = useRef<{
@@ -6754,6 +6755,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         releaseRetainedSource={releaseRetainedSource}
         navigationInputOwner={editor}
         subscribeHistoryChanges={subscribeHistoryChanges}
+        hasLiveStroke={hasLiveStroke}
         prepareStroke={prepareStroke}
         subscribeDocumentCommits={import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' ? subscribeDocumentCommits : undefined}
         commandCamera={editor.isCommandView(camera)}

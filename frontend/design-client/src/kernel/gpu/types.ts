@@ -273,7 +273,7 @@ export type Texture = {
   /** Immutable transparent input. Its logical bounds live on Surface; drivers
    * advertising zeroTextureSampling return +0 before loading any texel. */
   transparentZero?: true
-  /** Ordinary colour texture allocated with usage for the variable filter. */
+  /** Ordinary colour texture allocated for compute filter output. */
   variableFilterStorage?: true
   /** A one-texel immutable color, sampled within Surface's original bounds. */
   uniformColor?: true
