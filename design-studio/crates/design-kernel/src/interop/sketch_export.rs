@@ -2409,6 +2409,20 @@ pub(super) fn export_prepared_layer(
                 fills.insert(at, part.clone());
             }
         }
+        // Native image patterns can carry one scale, but not an inter-cell
+        // gap or a separate rotation. Record each loss once for cold import.
+        for paint in n.fills.iter().chain(n.strokes.iter().map(|s| &s.paint)) {
+            if paint.kind == "image"
+                && let Some(tile) = paint.tile.as_ref().filter(|t| t.is_active())
+            {
+                if tile.spacing != [0., 0.] {
+                    note_lossy(&mut lossy, "pattern-tile-spacing-omitted");
+                }
+                if tile.rotation != 0. {
+                    note_lossy(&mut lossy, "pattern-tile-rotation-omitted");
+                }
+            }
+        }
         for paint in &n.fills {
             if let Some(tile) = &paint.tile
                 && tile.is_active()

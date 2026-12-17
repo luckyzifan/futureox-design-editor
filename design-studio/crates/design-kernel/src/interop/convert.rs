@@ -304,7 +304,14 @@ fn sketch_pattern_scale(paint: &Paint, extent: Option<[f64; 2]>) -> Option<f64> 
     if extent.iter().any(|v| !v.is_finite() || *v <= 0.) {
         return None;
     }
-    let size = tile.resolve(extent);
+    // Spacing is a transparent gap, not additional image scale.
+    let size = if tile.spacing == [0., 0.] {
+        tile.resolve(extent)
+    } else {
+        let mut content = tile.clone();
+        content.spacing = [0., 0.];
+        content.resolve(extent)
+    };
     let x = size[0] / extent[0];
     let y = size[1] / extent[1];
     let uniform = x.is_finite()
@@ -317,7 +324,7 @@ fn sketch_pattern_scale(paint: &Paint, extent: Option<[f64; 2]>) -> Option<f64> 
     // drifts past the cell boundary on multiplication (issue #3752).
     if size.iter().all(|v| *v >= 1. && v.fract() == 0.) {
         let exact_round_trips = (extent[0] * x).ceil() == size[0]
-            && (extent[1] * y).ceil() == size[1];
+            && (extent[1] * x).ceil() == size[1];
         if !(uniform && exact_round_trips) {
             let lo = ((size[0] - 1.) / extent[0]).max((size[1] - 1.) / extent[1]);
             let hi = x.min(y);

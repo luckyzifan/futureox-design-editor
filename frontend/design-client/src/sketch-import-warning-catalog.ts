@@ -181,6 +181,14 @@ const SKETCH_DIAGNOSTIC_CATALOG: Readonly<Record<string, BilingualMessage>> = Ob
     'Sketch 噪点填充（Noise Fill）暂不支持直接渲染，原始填充参数已保留，建议保留原文件。',
     'Sketch noise fills cannot be rendered directly yet; original fill settings were preserved—keep the source file.',
   ],
+  'pattern-tile-spacing-omitted': [
+    '导出到 Sketch 时未保留图片平铺间距。请保留原始 FD 文件。',
+    'Sketch export omitted the image tile spacing. Keep the original FD file.',
+  ],
+  'pattern-tile-rotation-omitted': [
+    '导出到 Sketch 时未保留图片平铺旋转角度。请保留原始 FD 文件。',
+    'Sketch export omitted the image tile rotation. Keep the original FD file.',
+  ],
   'pattern-tile-scale-not-modeled;source-retained': [
     '图案平铺填充的缩放比例暂未完全应用，原始填充参数已保留。',
     'Pattern tile fill scaling is not fully modeled yet; original fill parameters were preserved.',
