@@ -1,7 +1,7 @@
 import { createEditorDesignAutomation } from '../../automation'
 import { capturePluginRegion } from '../../automation/export'
 import { emptySystem, variableValue as resolveVariableValue, type DesignSystem } from '../../design-system'
-import { allParents, apply, bounds, multiply, translate, unionBounds, worldMatrix } from '../../geometry'
+import { allParents, apply, bounds, boxPoints, inverse, multiply, translate, unionBounds, worldMatrix } from '../../geometry'
 import { fitBounds } from '../../canvas-camera'
 import { selectionParentBounds } from '../../canvas-view'
 import { frameCropPatches } from '../../selection-properties'
@@ -49,6 +49,7 @@ import {
 type Assignment = { key: string; value: unknown }
 type GroupFitPatch = Pick<Partial<DesignNode>, 'transform' | 'width' | 'height' | 'constraints'>
 type Command =
+  | { type: 'sketchSection'; id: string; parentId: string; name: string; box: { x: number; y: number; width: number; height: number }; childTransforms: Map<string, Matrix> }
   | { type: 'create'; id: string; kind: Kind; assignments: Assignment[] }
   | { type: 'update'; id: string; assignments: Assignment[] }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
@@ -632,9 +633,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (typeof id !== 'string' || !id) throw new PluginApiError('plugin_failed', 'The editor did not return a new node id')
     return id
   }
+  function pendingOpCount() {
+    return commands.length + (options.sketchCompatibility
+      ? commands.filter(command => command.type === 'sketchSection' && command.childTransforms.size > 0).length
+      : 0)
+  }
   function ensureRoom() {
     requireDesignWrite()
-    if (commands.length >= PLUGIN_LIMITS.batchOps) flush()
+    if (pendingOpCount() >= PLUGIN_LIMITS.batchOps) flush()
   }
   function hasMove(id: string) {
     return commands.some(command => command.type === 'move' && command.id === id)
@@ -1271,6 +1277,24 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           method: 'node.create',
           params: { id: command.id, kind: command.kind, parentId: page, x: working.transform[4], y: working.transform[5], width: working.width, height: working.height, ...(Object.keys(patch).length ? { patch } : {}) },
         })
+      } else if (command.type === 'sketchSection') {
+        const { id, parentId, name, box, childTransforms } = command
+        parentById.set(id, parentId)
+        const section = defaults('section', id)
+        section.transform = translate(box.x, box.y)
+        section.width = box.width
+        section.height = box.height
+        synthetic.set(id, section)
+        ops.push({ method: 'node.create', params: { id, kind: 'section', parentId, ...box, patch: { name } } })
+        if (childTransforms.size) {
+          ops.push({ method: 'node.move', params: { ids: [...childTransforms.keys()], parentId: id, preserveWorld: true } })
+          for (const [childId, transform] of childTransforms) {
+            parentById.set(childId, id)
+            const working = synthetic.get(childId) ?? fromDocument(childId)
+            working.transform = [...transform] as Matrix
+            synthetic.set(childId, working)
+          }
+        }
       } else if (command.type === 'update') {
         const working = synthetic.get(command.id) ?? fromDocument(command.id)
         const patch = compileAssignments(working, command.assignments, command.id, parentLayoutModeOf(command.id))
@@ -2486,6 +2510,80 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           return { pending: id }
         }
         throw new PluginApiError('font_unavailable', `Font ${family} is not loaded in this document`)
+      }
+      if (op === 'sketchSectionAttach') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Sketch Section requires a Sketch plugin bundle')
+        requireDesignWrite()
+        const parentId = shortText(body.parentId, 'parentId', 80)
+        const name = shortText(body.name, 'name', 200)
+        if (!Array.isArray(body.layerIds) || body.layerIds.length > PLUGIN_LIMITS.batchOps)
+          throw new PluginApiError('invalid_value', 'Section layers must be a bounded list')
+        const ids = body.layerIds.map(value => shortText(value, 'layerId', 80))
+        const chosen = new Set(ids)
+        if (chosen.size !== ids.length || chosen.has(parentId))
+          throw new PluginApiError('invalid_value', 'Section layers must be distinct and exclude the parent')
+        if (compile(commands, editor.state.page).length + Number(pluginStoreDirty) + (ids.length ? 2 : 1) > PLUGIN_LIMITS.batchOps)
+          throw new PluginApiError('plugin_limit', 'Section attachment exceeds the atomic plugin batch budget')
+
+        const { document } = stagedView()
+        const parents = allParents(document)
+        const parentNode = document.nodes[parentId]
+        if (!document.pages.some(page => page.id === parentId) && parentNode?.kind !== 'section')
+          throw new PluginApiError('invalid_value', 'Section parent must be an attached Page or Section')
+        // No implicit writes through a locked or active auto-layout ancestor.
+        const checkAncestry = (id: string, rejectSelected: boolean) => {
+          for (let cur: string | undefined = id; cur; cur = parents.get(cur)) {
+            const node = document.nodes[cur]
+            if (node?.locked) throw new PluginApiError('invalid_value', 'Section attachment cannot move a locked layer')
+            if (node?.layout) throw new PluginApiError('unsupported_api', 'Section attachment does not support auto-layout ancestry')
+            const ancestor = parents.get(cur)
+            if (rejectSelected && ancestor && chosen.has(ancestor))
+              throw new PluginApiError('invalid_value', 'Section layers cannot contain another selected layer or the target')
+          }
+        }
+        checkAncestry(parentId, true)
+        const parentWorld = parentNode ? worldMatrix(document, parentId, parents) : translate(0, 0)
+        const toParent = inverse(parentWorld)
+        const expectedWorld = new Map<string, Matrix>()
+        const points = ids.flatMap(id => {
+          const node = document.nodes[id]
+          if (!node) throw new PluginApiError('not_found', 'Section layer does not exist')
+          checkAncestry(id, true)
+          const world = worldMatrix(document, id, parents)
+          expectedWorld.set(id, world)
+          const local = multiply(toParent, world)
+          return boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(local, point))
+        })
+        const box = points.length ? bounds(points) : { x: 0, y: 0, width: 100, height: 100 }
+        if (Object.values(box).some(value => !Number.isFinite(value)))
+          throw new PluginApiError('invalid_value', 'Section bounds must be finite')
+        box.width = Math.max(0.01, box.width)
+        box.height = Math.max(0.01, box.height)
+        const toSection = inverse(multiply(parentWorld, translate(box.x, box.y)))
+        const childTransforms = new Map(ids.map(id => [id, multiply(toSection, expectedWorld.get(id)!)]))
+        const id = crypto.randomUUID()
+        commands.push({ type: 'sketchSection', id, parentId, name, box, childTransforms })
+        markCommandsDirty()
+        let next: DesignDocument
+        try {
+          next = stagedView().document
+          const afterParents = allParents(next)
+          if (next.nodes[id]?.kind !== 'section' || afterParents.get(id) !== parentId)
+            throw new PluginApiError('plugin_failed', 'The Section could not be attached to its target')
+          for (const childId of ids) {
+            const before = expectedWorld.get(childId)!
+            const after = worldMatrix(next, childId, afterParents)
+            if (afterParents.get(childId) !== id || after.some((value, i) =>
+              !Number.isFinite(value) || !Number.isFinite(before[i]) || Math.abs(value - before[i]) > 1e-7 + Math.abs(before[i]) * 1e-12))
+              throw new PluginApiError('plugin_failed', 'Section attachment would change child ownership or placement')
+          }
+        } catch (error) {
+          commands.pop()
+          markCommandsDirty()
+          throw error
+        }
+        for (const nodeId of [id, ...ids]) workingPreview.set(nodeId, workingFromNode(nodeId, next.nodes[nodeId]!))
+        return { id }
       }
       if (op === 'create') {
         const kind = body.kind

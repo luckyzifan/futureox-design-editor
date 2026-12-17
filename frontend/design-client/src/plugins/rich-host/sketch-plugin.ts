@@ -460,7 +460,7 @@ function __createSketchRuntime(figma) {
     if (node.type === 'TEXT') return 'Text'
     if (node.type === 'COMPONENT') return 'SymbolMaster'
     if (node.type === 'INSTANCE') return 'SymbolInstance'
-    if (node.type === 'GROUP') return 'Group'
+    if (node.type === 'GROUP' || node.type === 'SECTION') return 'Group'
     if (node.type === 'SLICE') return 'Slice'
     if (node.type === 'FRAME') {
       if (sketchGroupIds[node.id]) return 'Group'
@@ -492,6 +492,7 @@ function __createSketchRuntime(figma) {
       _figmaNode: node,
       get id() { return node.id },
       get type() { return sketchTypeOf(node) },
+      get isSection() { return node.type === 'SECTION' },
       get name() { return node.name },
       set name(v) { node.name = String(v) },
       get hidden() { return !node.visible },
@@ -532,7 +533,7 @@ function __createSketchRuntime(figma) {
         return wrapLayer(node.createInstance())
       },
       adjustToFit: function () {
-        if (sketchTypeOf(node) === 'Group') host('fitSketchGroup', { id: node.id })
+        if (node.type !== 'SECTION' && sketchTypeOf(node) === 'Group') host('fitSketchGroup', { id: node.id })
         return this
       },
       duplicate: function () { return wrapLayer(node.clone()) },
@@ -646,6 +647,38 @@ function __createSketchRuntime(figma) {
     f.fills = []
     f.clipsContent = false
     return attachCommon(f, opts)
+  }
+
+  // Unlike createFrame, constructing a Section must not write to the page.
+  Group.Section = function Section(opts) {
+    let live = null
+    let name = opts && typeof opts.name === 'string' ? opts.name : 'Section'
+    const children = opts && Array.isArray(opts.layers) ? opts.layers.slice() : []
+    const result = {
+      get _figmaNode() { return live && live._figmaNode },
+      get id() { return live ? live.id : null },
+      get type() { return 'Group' },
+      get isSection() { return true },
+      get name() { return live ? live.name : name },
+      set name(value) { if (live) live.name = value; else name = String(value) },
+      get layers() { return live ? live.layers : children.slice() },
+      get parent() { return live ? live.parent : null },
+      set parent(value) {
+        if (live) throw new Error('unsupported_api: moving an attached Section is not supported')
+        const parent = value && value._figmaNode
+        if (!parent || (parent.type !== 'PAGE' && parent.type !== 'SECTION')) {
+          throw new Error('invalid_value: Section parent must be an attached Page or Section')
+        }
+        const layerIds = children.map(function (layer) {
+          if (!layer || !layer._figmaNode || !layer.id) throw new Error('invalid_value: Section layers must be attached layers')
+          return layer.id
+        })
+        const created = host('sketchSectionAttach', { parentId: parent.id, name: name, layerIds: layerIds })
+        live = wrapLayer(figma.getNodeById(created.id))
+      },
+    }
+    if (opts && opts.parent != null) result.parent = opts.parent
+    return result
   }
 
   function ShapePath(opts) {
@@ -1098,5 +1131,6 @@ export function buildSketchPluginBundle(
     manifest,
     main,
     ui: null,
+    sketchAdapter: true,
   }
 }
