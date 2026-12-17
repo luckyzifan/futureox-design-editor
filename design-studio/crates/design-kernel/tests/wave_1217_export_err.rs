@@ -73,6 +73,20 @@ fn fig_export_accepts_an_inert_ignore_underlying_mask_flag() {
 }
 
 #[test]
+fn fig_export_accepts_an_artboard_level_mask_break_with_child_masks() {
+    let mut doc = mask_chain_document("board");
+    let below = doc.nodes.get_mut("below").unwrap();
+    below.mask = true;
+    below.mask_type = Some("alpha".into());
+    assert!(below.mask_chain.is_none());
+    doc.validate().expect("fixture document must validate");
+    let archive = fig::export_fig(&doc).unwrap_or_else(|error| {
+        panic!("an artboard-level Ignore Underlying Mask flag must not refuse FIG export: {error}")
+    });
+    assert!(!archive.is_empty());
+}
+
+#[test]
 fn fig_export_still_refuses_a_break_that_ignores_a_real_mask() {
     let mut doc = mask_chain_document("above");
     doc.nodes.get_mut("below").unwrap().mask = true;
