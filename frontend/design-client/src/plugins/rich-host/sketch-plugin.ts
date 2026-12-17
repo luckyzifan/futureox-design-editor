@@ -462,6 +462,120 @@ function __createSketchRuntime(figma) {
     return figma.currentPage
   }
 
+  const SCALE_ORIGIN_AXES = {
+    topleft: [0, 0],
+    top: [0.5, 0],
+    topright: [1, 0],
+    left: [0, 0.5],
+    center: [0.5, 0.5],
+    centre: [0.5, 0.5],
+    right: [1, 0.5],
+    bottomleft: [0, 1],
+    bottom: [0.5, 1],
+    bottomright: [1, 1],
+  }
+
+  function normalizeScaleOrigin(raw) {
+    if (raw === undefined) return { x: 0, y: 0 }
+    if (typeof raw !== 'string') {
+      throw new Error('invalid_value: Layer.scale origin must be a ScaleOrigin or string')
+    }
+    const key = raw.replace(/[\s_-]+/g, '').toLowerCase()
+    const axes = SCALE_ORIGIN_AXES[key]
+    if (!axes) throw new Error('invalid_value: Unknown Layer.scale origin "' + raw + '"')
+    return { x: axes[0], y: axes[1] }
+  }
+
+  function collectSketchScalePlan(node, factor, isRoot, origin, depth, plan) {
+    if (!node || depth > 64) throw new Error('invalid_value: Layer hierarchy is too deep to scale')
+    const rt = node.relativeTransform
+    let a = 1, b = 0, c = 0, d = 1, tx = Number(node.x), ty = Number(node.y)
+    if (
+      Array.isArray(rt) && rt.length >= 2 &&
+      Array.isArray(rt[0]) && Array.isArray(rt[1]) &&
+      rt[0].length >= 3 && rt[1].length >= 3
+    ) {
+      a = Number(rt[0][0]); c = Number(rt[0][1]); tx = Number(rt[0][2])
+      b = Number(rt[1][0]); d = Number(rt[1][1]); ty = Number(rt[1][2])
+    }
+    const width = Number(node.width)
+    const height = Number(node.height)
+    if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c) || !Number.isFinite(d) ||
+        !Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(width) || !Number.isFinite(height)) {
+      throw new Error('invalid_value: Layer geometry is not finite')
+    }
+    const newWidth = Math.max(0.01, width * factor)
+    const newHeight = Math.max(0.01, height * factor)
+    let newTx = tx
+    let newTy = ty
+    if (isRoot) {
+      const localX = origin.x * width
+      const localY = origin.y * height
+      newTx = tx - (factor - 1) * (a * localX + c * localY)
+      newTy = ty - (factor - 1) * (b * localX + d * localY)
+    } else {
+      newTx = tx * factor
+      newTy = ty * factor
+    }
+    if (!Number.isFinite(newWidth) || !Number.isFinite(newHeight) || !Number.isFinite(newTx) || !Number.isFinite(newTy) ||
+        newWidth > 1e7 || newHeight > 1e7 || newTx < -1e7 || newTx > 1e7 || newTy < -1e7 || newTy > 1e7) {
+      throw new Error('invalid_value: Layer.scale result is outside supported bounds')
+    }
+    const entry = { node: node, x: newTx, y: newTy, width: newWidth, height: newHeight }
+    const strokes = node.strokes
+    if (Array.isArray(strokes) && strokes.length > 0) {
+      const weight = Number(node.strokeWeight)
+      if (Number.isFinite(weight)) {
+        const scaledWeight = weight * factor
+        if (!Number.isFinite(scaledWeight) || scaledWeight < 0 || scaledWeight > 10000) {
+          throw new Error('invalid_value: Layer.scale stroke thickness is outside supported bounds')
+        }
+        entry.strokeWeight = scaledWeight
+      }
+    }
+    const radii = [node.topLeftRadius, node.topRightRadius, node.bottomRightRadius, node.bottomLeftRadius].map(Number)
+    if (radii.some(function (value) { return Number.isFinite(value) && value > 0 })) {
+      const scaledRadii = radii.map(function (value) { return Number.isFinite(value) ? value * factor : 0 })
+      if (scaledRadii.some(function (value) { return !Number.isFinite(value) || value < 0 || value > 1e7 })) {
+        throw new Error('invalid_value: Layer.scale corner radii are outside supported bounds')
+      }
+      entry.radii = scaledRadii
+    }
+    if (node.type === 'TEXT') {
+      const size = Number(node.fontSize)
+      if (Number.isFinite(size) && size > 0) {
+        const scaledSize = size * factor
+        if (!Number.isFinite(scaledSize) || scaledSize < 1 || scaledSize > 4096) {
+          throw new Error('invalid_value: Layer.scale font size is outside supported bounds')
+        }
+        entry.fontSize = scaledSize
+      }
+    }
+    plan.push(entry)
+    const children = Array.isArray(node.children) ? node.children : []
+    for (let i = 0; i < children.length; i++) {
+      collectSketchScalePlan(children[i], factor, false, origin, depth + 1, plan)
+    }
+  }
+
+  function applySketchScalePlan(plan) {
+    for (let i = 0; i < plan.length; i++) {
+      const item = plan[i]
+      const target = item.node
+      target.resize(item.width, item.height)
+      target.x = item.x
+      target.y = item.y
+      if (item.strokeWeight !== undefined) target.strokeWeight = item.strokeWeight
+      if (item.fontSize !== undefined) target.fontSize = item.fontSize
+      if (item.radii !== undefined) {
+        target.topLeftRadius = item.radii[0]
+        target.topRightRadius = item.radii[1]
+        target.bottomRightRadius = item.radii[2]
+        target.bottomLeftRadius = item.radii[3]
+      }
+    }
+  }
+
   function sketchTypeOf(node) {
     if (!node) return 'Layer'
     if (node.type === 'PAGE') return 'Page'
@@ -570,6 +684,21 @@ function __createSketchRuntime(figma) {
       },
       adjustToFit: function () {
         if (node.type !== 'SECTION' && sketchTypeOf(node) === 'Group') host('fitSketchGroup', { id: node.id })
+        return this
+      },
+      scale: function (factor, options) {
+        if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0) {
+          throw new Error('invalid_value: Layer.scale factor must be a finite number greater than 0')
+        }
+        if (options !== undefined && options !== null && (typeof options !== 'object' || Array.isArray(options))) {
+          throw new Error('invalid_value: Layer.scale options must be an object')
+        }
+        const rawOrigin = options && typeof options === 'object' ? options.origin : undefined
+        const origin = normalizeScaleOrigin(rawOrigin)
+        if (factor === 1) return this
+        const plan = []
+        collectSketchScalePlan(node, factor, true, origin, 0, plan)
+        applySketchScalePlan(plan)
         return this
       },
       duplicate: function () { return wrapLayer(node.clone()) },
@@ -830,6 +959,18 @@ function __createSketchRuntime(figma) {
     PatternFillType: { Fill: 'Fill', Fit: 'Fit', Stretch: 'Stretch', Tile: 'Tile' },
   }
 
+  const ScaleOrigin = {
+    TopLeft: 'TopLeft',
+    TopRight: 'TopRight',
+    BottomLeft: 'BottomLeft',
+    BottomRight: 'BottomRight',
+    Top: 'Top',
+    Left: 'Left',
+    Right: 'Right',
+    Bottom: 'Bottom',
+    Center: 'Center',
+  }
+
   const UI = {
     INPUT_TYPE: { string: 'string', selection: 'selection' },
     message: function (msg) { figma.notify(String(msg ?? '')) },
@@ -1004,6 +1145,7 @@ function __createSketchRuntime(figma) {
     SymbolMaster: SymbolMaster,
     SymbolInstance: SymbolInstance,
     Style: Style,
+    ScaleOrigin: ScaleOrigin,
     find: findLayers,
     export: exportLayers,
     getSelectedDocument: makeDocument,

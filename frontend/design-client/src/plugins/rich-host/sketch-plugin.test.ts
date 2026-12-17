@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { Editor } from '../../engine'
-import { blank, node } from '../../model'
+import { decodeDocumentBinary, encodeDocumentBinary } from '../../kernel/binfmt'
+import { blank, node, type DesignDocument } from '../../model'
+import { VectorEngine } from '../../generated/design-kernel/design_kernel'
 import { openPlugin, type PluginPromptRequest, type PluginPromptResult } from './index'
 import { memoryPluginStorage } from './client-storage'
 import { buildSketchPluginBundle } from './sketch-plugin'
@@ -328,5 +330,262 @@ describe('Sketch layer stacking', () => {
       expect(ed.authoredDocument).toEqual(before)
       expect(ed.canUndo).toBe(false)
     } finally { run.close() }
+  })
+})
+
+function renderSketchFixture(document: DesignDocument) {
+  const engine = new VectorEngine()
+  try {
+    engine.load_document(JSON.stringify(document))
+    return engine.render_rgba(JSON.stringify({
+      pageId: document.pages[0].id,
+      width: 80,
+      height: 60,
+      view: { x: 0, y: 0, zoom: 1 },
+      transparent: true,
+      grid: false,
+      rasterProfile: 'figma',
+    }))
+  } finally {
+    engine.free()
+  }
+}
+
+async function createScaleFixture(editor: Editor, shapeType: 'Rectangle' | 'Oval') {
+  const run = await openPlugin(
+    editor,
+    sketchBundle(`
+      const sketch = require('sketch')
+      function onRun() {
+        const page = sketch.getSelectedDocument().selectedPage
+        const layer = new sketch.ShapePath({
+          parent: page,
+          name: 'Scale Fixture',
+          shapeType: ${JSON.stringify(shapeType)},
+          frame: { x: 12, y: 20, width: 24, height: 16 },
+          style: {
+            fills: [{ color: '#336699' }],
+            borders: [{ color: '#000000', thickness: 2 }],
+          },
+        })
+        console.log(JSON.stringify({ id: layer.id }))
+      }
+    `),
+  )
+  const id = JSON.parse(run.logs[0]).id as string
+  run.close()
+  return id
+}
+
+describe('Sketch plugin Layer.scale (#3988)', () => {
+  afterEach(() => {
+    for (const ed of editors.splice(0)) ed.dispose()
+  })
+
+  const cases = [
+    {
+      name: 'default TopLeft 1.5x uniform scale',
+      shapeType: 'Rectangle' as const,
+      calls: [{ factor: 1.5 }],
+      expected: { x: 12, y: 20, width: 36, height: 24, stroke: 3 },
+    },
+    {
+      name: 'TopLeft 0.5x uniform scale on an Oval',
+      shapeType: 'Oval' as const,
+      calls: [{ factor: 0.5, options: { origin: 'TopLeft' } }],
+      expected: { x: 12, y: 20, width: 12, height: 8, stroke: 1 },
+    },
+    {
+      name: 'Center 1.5x keeps the center fixed',
+      shapeType: 'Rectangle' as const,
+      calls: [{ factor: 1.5, options: { origin: 'Center' } }],
+      expected: { x: 6, y: 16, width: 36, height: 24, stroke: 3 },
+    },
+    {
+      name: 'chained scale calls return the same layer',
+      shapeType: 'Rectangle' as const,
+      calls: [{ factor: 1.5 }, { factor: 0.5, options: { origin: 'Center' } }],
+      expected: { x: 21, y: 26, width: 18, height: 12, stroke: 1.5 },
+    },
+  ]
+
+  it.each(cases)('$name updates live model, serialized reopen and rendered pixels', async ({ shapeType, calls, expected }) => {
+    const editor = makeEditor()
+    const id = await createScaleFixture(editor, shapeType)
+    const before = editor.authoredDocument
+    const beforePixels = renderSketchFixture(before)
+
+    const callLines = calls.map(call => {
+      const args = String(call.factor) + (call.options ? ', ' + JSON.stringify(call.options) : '')
+      return `          result = result.scale(${args})\n          if (result !== target) same = false`
+    }).join('\n')
+    const run = await openPlugin(
+      editor,
+      sketchBundle(`
+        const sketch = require('sketch')
+        const dom = require('sketch/dom')
+        function onRun() {
+          const doc = sketch.getSelectedDocument()
+          const target = doc.getLayerWithID(${JSON.stringify(id)})
+          let result = target
+          let same = true
+${callLines}
+          const after = result.frame
+          const originKeys = Object.keys(dom.ScaleOrigin)
+          console.log(JSON.stringify({
+            hasScale: typeof target.scale,
+            center: dom.ScaleOrigin.Center,
+            topLeft: sketch.ScaleOrigin.TopLeft,
+            originKeys: originKeys.join(','),
+            originValuesOk: originKeys.every(key => dom.ScaleOrigin[key] === key && sketch.ScaleOrigin[key] === key),
+            same,
+          }))
+          console.log(JSON.stringify({
+            frame: { x: after.x, y: after.y, width: after.width, height: after.height },
+            border: result.style.borders[0].thickness,
+          }))
+        }
+      `),
+    )
+    const metadata = JSON.parse(run.logs[0])
+    const observed = JSON.parse(run.logs[1])
+    run.close()
+
+    expect(metadata).toEqual({
+      hasScale: 'function',
+      center: 'Center',
+      topLeft: 'TopLeft',
+      originKeys: 'TopLeft,TopRight,BottomLeft,BottomRight,Top,Left,Right,Bottom,Center',
+      originValuesOk: true,
+      same: true,
+    })
+    expect(observed.frame).toEqual({ x: expected.x, y: expected.y, width: expected.width, height: expected.height })
+    expect(observed.border).toBeCloseTo(expected.stroke, 6)
+
+    const live = editor.state.doc.nodes[id]
+    expect(live.transform[4]).toBeCloseTo(expected.x, 6)
+    expect(live.transform[5]).toBeCloseTo(expected.y, 6)
+    expect(live.width).toBeCloseTo(expected.width, 6)
+    expect(live.height).toBeCloseTo(expected.height, 6)
+    expect(live.strokes[0].width).toBeCloseTo(expected.stroke, 6)
+
+    const after = editor.authoredDocument
+    const reopened = new Editor(decodeDocumentBinary(encodeDocumentBinary(after)) as DesignDocument)
+    editors.push(reopened)
+    const cold = reopened.state.doc.nodes[id]
+    expect(cold.transform[4]).toBeCloseTo(expected.x, 6)
+    expect(cold.transform[5]).toBeCloseTo(expected.y, 6)
+    expect(cold.width).toBeCloseTo(expected.width, 6)
+    expect(cold.height).toBeCloseTo(expected.height, 6)
+    expect(cold.strokes[0].width).toBeCloseTo(expected.stroke, 6)
+
+    const afterPixels = renderSketchFixture(after)
+    expect(afterPixels.some(value => value !== 0)).toBe(true)
+    expect(Buffer.compare(afterPixels, beforePixels)).not.toBe(0)
+  })
+
+  it('rejects invalid factors and origins without mutating the document', async () => {
+    const editor = makeEditor()
+    const id = await createScaleFixture(editor, 'Rectangle')
+    const before = editor.authoredDocument
+    const version = editor.state.version
+    const run = await openPlugin(
+      editor,
+      sketchBundle(`
+        const sketch = require('sketch')
+        function onRun() {
+          const target = sketch.getSelectedDocument().getLayerWithID(${JSON.stringify(id)})
+          const attempts = [
+            () => target.scale(0),
+            () => target.scale(-1),
+            () => target.scale(NaN),
+            () => target.scale(Infinity),
+            () => target.scale('1.5'),
+            () => target.scale(1.5, { origin: 'NotAnOrigin' }),
+            () => target.scale(1.5, { origin: 42 }),
+            () => target.scale(1.5, 'Center'),
+          ]
+          const errors = []
+          for (const attempt of attempts) {
+            try { attempt(); errors.push('accepted') }
+            catch (error) { errors.push(String(error.message || error)) }
+          }
+          target.scale(1, { origin: 'TopLeft' })
+          const frame = target.frame
+          console.log(JSON.stringify({
+            count: errors.length,
+            allInvalid: errors.every(message => message.indexOf('invalid_value:') === 0),
+            frame: { x: frame.x, y: frame.y, width: frame.width, height: frame.height },
+            border: target.style.borders[0].thickness,
+          }))
+        }
+      `),
+    )
+    const observed = JSON.parse(run.logs[0])
+    run.close()
+
+    expect(observed).toMatchObject({
+      count: 8,
+      allInvalid: true,
+      frame: { x: 12, y: 20, width: 24, height: 16 },
+      border: 2,
+    })
+    expect(editor.authoredDocument).toBe(before)
+    expect(editor.state.version).toBe(version)
+  })
+
+  it('scales nested child geometry, borders and text font size from the root origin', async () => {
+    const editor = makeEditor()
+    const run = await openPlugin(
+      editor,
+      sketchBundle(`
+        const sketch = require('sketch')
+        function onRun() {
+          const page = sketch.getSelectedDocument().selectedPage
+          const group = new sketch.Group({
+            parent: page,
+            name: 'Scaled Group',
+            frame: { x: 10, y: 20, width: 100, height: 80 },
+          })
+          const rect = new sketch.ShapePath({
+            parent: group,
+            name: 'Child Rect',
+            frame: { x: 5, y: 6, width: 10, height: 8 },
+            style: { borders: [{ color: '#000000', thickness: 2 }] },
+          })
+          const text = new sketch.Text({
+            parent: group,
+            name: 'Child Text',
+            text: 'Hi',
+            frame: { x: 2, y: 3, width: 40, height: 20 },
+            style: { fontSize: 20 },
+          })
+          const result = group.scale(2, { origin: sketch.ScaleOrigin.Center })
+          const rectFrame = rect.frame
+          const textFrame = text.frame
+          console.log(JSON.stringify({ group: result.frame, same: result === group }))
+          console.log(JSON.stringify({
+            rect: { x: rectFrame.x, y: rectFrame.y, width: rectFrame.width, height: rectFrame.height },
+            border: rect.style.borders[0].thickness,
+            text: { x: textFrame.x, y: textFrame.y, width: textFrame.width, height: textFrame.height },
+            fontSize: text.style.fontSize,
+          }))
+        }
+      `),
+    )
+    const groupObserved = JSON.parse(run.logs[0])
+    const childObserved = JSON.parse(run.logs[1])
+    run.close()
+
+    expect(groupObserved).toEqual({
+      group: { x: -40, y: -20, width: 200, height: 160 },
+      same: true,
+    })
+    expect(childObserved).toEqual({
+      rect: { x: 10, y: 12, width: 20, height: 16 },
+      border: 4,
+      text: { x: 4, y: 6, width: 80, height: 40 },
+      fontSize: 40,
+    })
   })
 })

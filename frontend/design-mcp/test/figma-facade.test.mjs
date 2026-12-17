@@ -18,7 +18,7 @@ const METHODS = ['document.get', 'page.list', 'node.find', 'node.get', 'selectio
 
 const FILE_KEY = fileKeyForDocument('doc-1')
 
-function facade(handlers, { scope = 'write', pluginBridge, pluginRun = false, methods = METHODS } = {}) {
+function facade(handlers, { scope = 'write', pluginBridge, pluginRun = false, methods = METHODS, figmaPresetFirst } = {}) {
   const calls = []
   const defaults = {
     'document.get': () => ({}),
@@ -35,7 +35,7 @@ function facade(handlers, { scope = 'write', pluginBridge, pluginRun = false, me
   return {
     calls,
     api: new FigmaFacade({
-      execute, scope, pluginBridge, pluginRun, assetBaseUrl: 'http://127.0.0.1:9',
+      execute, scope, pluginBridge, pluginRun, figmaPresetFirst, assetBaseUrl: 'http://127.0.0.1:9',
       methods: methods.map(name => ({ name, description: name, inputSchema: { type: 'object' }, mutates: name === 'batch.apply' || name === 'workspace.open' || name === 'plugin.run' })),
       target: { documentId: 'doc-1', session: 3 },
     }),
@@ -709,6 +709,54 @@ test('download_assets follows explicit overrides and returns local vector SVG ur
   const plain = ok(await unavailable.api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:2' })).result
   assert.equal(plain.svgAssetsStatus, 'method_unavailable')
   assert.deepEqual(plain.svgAssets, [])
+})
+
+test('download_assets preset-first precedence is an explicit host opt-in', async () => {
+  const png = makePng(1, 1, Buffer.from([9, 8, 7, 255]))
+  const base64 = png.toString('base64')
+  const settings = { '1:2': [{ format: 'svg', scale: 2 }] }
+  const handlers = {
+    'node.find': () => ({ nodes: [{ id: '1:2' }, { id: '1:3' }], nextCursor: null }),
+    'node.get': request => ({ node: { id: request.params.id, exportSettings: settings[request.params.id] ?? [] } }),
+    'preview.capture': request => {
+      const mime = request.params.format === 'jpeg' ? 'image/jpeg' : 'image/png'
+      return { mimeType: mime, width: 8, height: 4, naturalWidth: 40, naturalHeight: 20, dataUrl: `data:${mime};base64,${base64}` }
+    },
+    'vector.export': request => ({ content: `<svg data-scale="${request.params.scale}"/>` }),
+    'raster.sourceAssets': () => ({ assets: [], rawImagesTruncated: false }),
+  }
+  const gap = FIGMA_MCP_GAPS.find(entry => entry.id === 'download_assets_urls_pdf_raw')
+  assert.match(gap.detail, /defaultFormat and defaultScale each override node export settings/)
+  assert.match(gap.detail, /FUTUREOX_FIGMA_PRESET_FIRST=1/)
+  assert.match(FIGMA_MCP_TOOLS.find(tool => tool.name === 'download_assets').description, /FUTUREOX_FIGMA_PRESET_FIRST=1/)
+  assert.match(FIGMA_MCP_INSTRUCTIONS, /FUTUREOX_FIGMA_PRESET_FIRST=1/)
+
+  const standard = facade(handlers).api
+  const standardBoth = ok(await standard.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:2', defaultFormat: 'png', defaultScale: 3 })).result
+  assert.deepEqual([standardBoth.exports[0].format, standardBoth.exports[0].scale], ['png', 3])
+
+  const preset = facade(handlers, { figmaPresetFirst: true }).api
+  const presetBoth = ok(await preset.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:2', defaultFormat: 'png', defaultScale: 3 })).result
+  assert.deepEqual([presetBoth.exports[0].format, presetBoth.exports[0].scale], ['svg', 2])
+  assert.equal(presetBoth.exports[0].authoredScaleIgnored, undefined)
+  const presetScaleOnly = ok(await preset.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:2', defaultScale: 3 })).result
+  assert.deepEqual([presetScaleOnly.exports[0].format, presetScaleOnly.exports[0].scale], ['svg', 2])
+  const presetFallback = ok(await preset.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:3', defaultFormat: 'jpg', defaultScale: 3 })).result
+  assert.deepEqual([presetFallback.exports[0].format, presetFallback.exports[0].scale], ['jpg', 3])
+  const presetNoDefaults = ok(await preset.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:3' })).result
+  assert.deepEqual([presetNoDefaults.exports[0].format, presetNoDefaults.exports[0].scale], ['png', 1])
+
+  const previous = process.env.FUTUREOX_FIGMA_PRESET_FIRST
+  process.env.FUTUREOX_FIGMA_PRESET_FIRST = '1'
+  try {
+    const viaEnvironment = ok(await facade(handlers).api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:2', defaultFormat: 'png', defaultScale: 3 })).result
+    assert.deepEqual([viaEnvironment.exports[0].format, viaEnvironment.exports[0].scale], ['svg', 2])
+    const overrideOff = ok(await facade(handlers, { figmaPresetFirst: false }).api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:2', defaultFormat: 'png', defaultScale: 3 })).result
+    assert.deepEqual([overrideOff.exports[0].format, overrideOff.exports[0].scale], ['png', 3])
+  } finally {
+    if (previous === undefined) delete process.env.FUTUREOX_FIGMA_PRESET_FIRST
+    else process.env.FUTUREOX_FIGMA_PRESET_FIRST = previous
+  }
 })
 
 test('get_variable_defs requires a node and attributes installed libraries', async () => {
