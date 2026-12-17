@@ -13,6 +13,20 @@ export type WorkerImportFormat = 'fig' | 'sketch' | 'sketch-library' | 'pdf' | '
 export type PreparedImportFormat = Exclude<WorkerImportFormat, 'sketch-library'> | StructuredImportFormat
 export type PreparedImportResult = ImportedDesign & { validatedJson: string; runtime: DocumentPreparationRuntime; figCacheKey?: string; figCacheHit?: boolean }
 
+const IMPORT_WORKER_MIB = 1024 * 1024
+const IMPORT_WORKER_BASE_MS = 30_000
+const IMPORT_WORKER_HEAVY_BASE_MS = 120_000
+const IMPORT_WORKER_SCALE_STEP_MS = 10_000
+const IMPORT_WORKER_HEAVY_FORMATS = new Set(['fig', 'sketch', 'sketch-with-libraries', 'fd', 'json'])
+/** Host-owned worker time policy: large encoded inputs get a bounded extra
+ * allowance. Progress resets the phase deadline but never past this cap. */
+export const IMPORT_WORKER_MAX_BUDGET_MS = 10 * 60_000
+export function importWorkerBudgetMs(format: string, inputBytes: number) {
+  const base = IMPORT_WORKER_HEAVY_FORMATS.has(format) ? IMPORT_WORKER_HEAVY_BASE_MS : IMPORT_WORKER_BASE_MS
+  const wholeMiB = Number.isSafeInteger(inputBytes) && inputBytes > 0 ? Math.floor(inputBytes / IMPORT_WORKER_MIB) : 0
+  return Math.min(base + wholeMiB * IMPORT_WORKER_SCALE_STEP_MS, IMPORT_WORKER_MAX_BUDGET_MS)
+}
+
 export function preparedImportFormat(name: string): PreparedImportFormat | undefined {
   const ext = /\.(fig|jam|deck|sketch|pdf|fd|json|svg|svgz)$/i.exec(name)?.[1].toLowerCase()
   if (ext === 'jam' || ext === 'deck') return 'fig'
@@ -44,7 +58,8 @@ export function importFileInWorker(
   diagnostic?: ImportDiagnostic,
 ): Promise<ImportedDesign> {
   const isBuffer = 'byteLength' in input
-  assertImportInputBytes(isBuffer ? input.byteLength : input.size)
+  const inputBytes = isBuffer ? input.byteLength : input.size
+  assertImportInputBytes(inputBytes)
   // A selected File is structured-cloned as a Blob, not eagerly read in the UI.
   // The owned worker's termination also cancels adoption after a pending read.
   // This does not promise zero-copy browser internals or streaming decoding.
@@ -55,7 +70,7 @@ export function importFileInWorker(
     validateDocument(result.document)
     checkImportWarnings(result, format === 'fig')
     return result
-  }, signal, diagnostic)
+  }, signal, diagnostic, importWorkerBudgetMs(format, inputBytes))
 }
 
 /** The same owned worker imports and prepares the complete design. Only the
@@ -75,7 +90,7 @@ export function importPreparedDesignInWorker(file: File, format: PreparedImportF
         throw new Error(`${format.toUpperCase()} 文档准备响应无效`)
       checkImportWarnings(result, format === 'fig')
       return result
-    }, signal, diagnostic, format === 'fig' || format === 'sketch' || format === 'fd' || format === 'json' ? 120_000 : 30_000)
+    }, signal, diagnostic, importWorkerBudgetMs(format, file.size))
 }
 
 export const SKETCH_LIBRARY_COUNT_MESSAGE = '打开前请附上 1 到 8 个本地 .sketch 库'
@@ -90,7 +105,12 @@ export function importSketchWithLibraries(
 ): Promise<ImportedDesign> {
   if (libraries.length < 1 || libraries.length > 8) throw new Error(SKETCH_LIBRARY_COUNT_MESSAGE)
   const inputs = [project, ...libraries]
-  for (const input of inputs) assertImportInputBytes(input instanceof ArrayBuffer ? input.byteLength : input.size)
+  let totalBytes = 0
+  for (const input of inputs) {
+    const bytes = input instanceof ArrayBuffer ? input.byteLength : input.size
+    assertImportInputBytes(bytes)
+    totalBytes += bytes
+  }
   const transfer = inputs.filter((input): input is ArrayBuffer => input instanceof ArrayBuffer)
   return runFileWorker({ format: 'sketch-with-libraries', project, libraries, name }, transfer, 'SKETCH', (message) => {
     const result = message.result as ImportedDesign
@@ -99,7 +119,7 @@ export function importSketchWithLibraries(
     if (!Array.isArray(result.warnings) || result.warnings.some(warning => typeof warning !== 'string'))
       throw new Error('文件导入兼容报告无效')
     return result
-  }, signal, diagnostic)
+  }, signal, diagnostic, importWorkerBudgetMs('sketch-with-libraries', totalBytes))
 }
 
 /** Compatibility export shares the same WASM codec in both application hosts. */
@@ -238,6 +258,11 @@ function runFileWorker<T>(
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./import-worker.ts', import.meta.url), { type: 'module' })
     let settled = false
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    const startedAt = Date.now()
+    const maximumDeadline = startedAt + Math.max(timeoutMs, IMPORT_WORKER_MAX_BUDGET_MS)
+    let deadline = Math.min(startedAt + timeoutMs, maximumDeadline)
+    const timeoutError = () => new Error(`${label} 处理超过 ${Math.max(1, Math.ceil((deadline - startedAt) / 1000))} 秒预算；请拆分文件`)
     const finish = (error?: unknown, result?: T) => {
       if (settled) return
       settled = true
@@ -248,7 +273,15 @@ function runFileWorker<T>(
       else resolve(result!)
     }
     const abort = () => finish(signal?.reason || new DOMException('文件导入已取消', 'AbortError'))
-    const timeout = setTimeout(() => finish(new Error(`${label} 处理超过 ${timeoutMs / 1000} 秒预算；请拆分文件`)), timeoutMs)
+    const armTimeout = () => {
+      clearTimeout(timeout)
+      timeout = setTimeout(() => finish(timeoutError()), Math.max(0, deadline - Date.now()))
+    }
+    const extendDeadline = () => {
+      deadline = Math.min(Date.now() + timeoutMs, maximumDeadline)
+      armTimeout()
+    }
+    armTimeout()
     signal?.addEventListener('abort', abort, { once: true })
     const failWorker = (error: Error) => {
       if (settled) return
@@ -266,6 +299,7 @@ function runFileWorker<T>(
           if (![ImportStage.read, ImportStage.initialize].includes(event.data.importStage))
             throw new Error('文件导入阶段响应无效')
           diagnostic?.stage(event.data.importStage)
+          extendDeadline()
           return
         }
         if (typeof event.data?.error === 'string') {

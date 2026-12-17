@@ -1,7 +1,7 @@
 import { documentCapacity } from './document-capacity'
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank } from './model'
-import { exportFigInWorker, exportSketchInWorker, importFileInWorker, importPreparedDesignInWorker, importSketchWithLibraries } from './import-file-worker'
+import { exportFigInWorker, exportSketchInWorker, IMPORT_WORKER_MAX_BUDGET_MS, importFileInWorker, importPreparedDesignInWorker, importSketchWithLibraries, importWorkerBudgetMs } from './import-file-worker'
 import { readDesignFile } from './persistence'
 import { beginImportDiagnostic, ImportFailure, ImportStage } from './import-diagnostics'
 
@@ -85,11 +85,69 @@ test.each([
 test('timed out import reclaims its worker without a retry', async () => {
   installWorker(); vi.useFakeTimers()
   const result = importFileInWorker(new ArrayBuffer(1), 'slow', 'sketch')
-  const rejected = expect(result).rejects.toThrow('30 秒预算')
-  await vi.advanceTimersByTimeAsync(30_000)
+  const rejected = expect(result).rejects.toThrow('120 秒预算')
+  await vi.advanceTimersByTimeAsync(120_000)
   await rejected
   expect(ImportWorker.instances).toHaveLength(1)
   expect(ImportWorker.instances[0].terminate).toHaveBeenCalledOnce()
+})
+
+test('large prepared FIG import uses its size-scaled budget and rejects without adopting a document', async () => {
+  installWorker(); vi.useFakeTimers()
+  const file = new File([new Uint8Array([1])], 'large.fig')
+  Object.defineProperty(file, 'size', { value: 24.5 * 1024 * 1024 })
+  const runtime = { build: { sourceSha256: 'a'.repeat(64), wasmInputSha256: 'b'.repeat(64) },
+    wasmSha256: 'b'.repeat(64), fontSha256: 'c'.repeat(64) }
+  const promise = importPreparedDesignInWorker(file, 'fig', runtime, new AbortController().signal)
+  const rejected = expect(promise).rejects.toThrow('360 秒预算')
+  const worker = ImportWorker.instances[0]
+  await vi.advanceTimersByTimeAsync(359_999)
+  expect(worker.terminate).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  await rejected
+  expect(worker.terminate).toHaveBeenCalledOnce()
+})
+
+test('worker budgets scale with encoded MiB and stay bounded by the host cap', () => {
+  expect(importWorkerBudgetMs('fig', 1)).toBe(120_000)
+  expect(importWorkerBudgetMs('fig', 24.5 * 1024 * 1024)).toBe(360_000)
+  expect(importWorkerBudgetMs('fig', 60 * 1024 * 1024)).toBe(IMPORT_WORKER_MAX_BUDGET_MS)
+  expect(importWorkerBudgetMs('fig', 1024 ** 3)).toBe(IMPORT_WORKER_MAX_BUDGET_MS)
+  expect(importWorkerBudgetMs('pdf', 1)).toBe(30_000)
+  expect(importWorkerBudgetMs('pdf', 10 * 1024 * 1024)).toBe(130_000)
+  expect(importWorkerBudgetMs('sketch-with-libraries', 60 * 1024 * 1024)).toBe(IMPORT_WORKER_MAX_BUDGET_MS)
+})
+
+test('valid worker progress resets the deadline within the bounded maximum', async () => {
+  installWorker(); vi.useFakeTimers()
+  const result = importFileInWorker(new ArrayBuffer(1), 'progress', 'pdf')
+  const outcome = result.then(() => 'resolved', error => (error as Error).message)
+  const worker = ImportWorker.instances[0]
+  let settled = false
+  void outcome.then(() => { settled = true })
+  await vi.advanceTimersByTimeAsync(20_000)
+  worker.reply({ kind: 'import-stage', importStage: ImportStage.read })
+  await vi.advanceTimersByTimeAsync(29_999)
+  await Promise.resolve()
+  expect(settled).toBe(false)
+  expect(worker.terminate).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(await outcome).toContain('50 秒预算')
+  expect(worker.terminate).toHaveBeenCalledOnce()
+})
+
+test('repeated progress cannot extend a worker beyond the host maximum budget', async () => {
+  installWorker(); vi.useFakeTimers()
+  const result = importFileInWorker(new ArrayBuffer(1), 'unbounded-progress', 'pdf')
+  const outcome = result.then(() => 'resolved', error => (error as Error).message)
+  const worker = ImportWorker.instances[0]
+  for (let elapsed = 20_000; elapsed < IMPORT_WORKER_MAX_BUDGET_MS; elapsed += 20_000) {
+    await vi.advanceTimersByTimeAsync(20_000)
+    worker.reply({ kind: 'import-stage', importStage: ImportStage.read })
+  }
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(await outcome).toBe(`PDF 处理超过 ${IMPORT_WORKER_MAX_BUDGET_MS / 1000} 秒预算；请拆分文件`)
+  expect(worker.terminate).toHaveBeenCalledOnce()
 })
 
 test('oversized Sketch input is rejected before reading or creating a worker', async () => {
@@ -186,7 +244,7 @@ test.each(['cancel', 'timeout'] as const)('late FIG response after %s is not dec
   const result = importFileInWorker(new ArrayBuffer(1), 'late', 'fig', controller.signal)
   const rejected = expect(result).rejects.toThrow()
   if (reason === 'cancel') controller.abort()
-  else await vi.advanceTimersByTimeAsync(30_000)
+  else await vi.advanceTimersByTimeAsync(120_000)
   await rejected
   const read = vi.fn(() => { throw new Error('Late payload must never be inspected') })
   ImportWorker.instances[0].reply(Object.defineProperty({}, 'error', { get: read }))
@@ -263,7 +321,7 @@ test.each(['cancel', 'timeout'] as const)('a selected File waiting to read is re
   const worker = ImportWorker.instances[0]
   worker.reply({ kind: 'import-stage', importStage: 231 })
   if (reason === 'cancel') controller.abort()
-  else await vi.advanceTimersByTimeAsync(30_000)
+  else await vi.advanceTimersByTimeAsync(120_000)
   await rejected
   worker.reply({ result: { document: blank('late'), warnings: [] } })
   expect(read).not.toHaveBeenCalled()
