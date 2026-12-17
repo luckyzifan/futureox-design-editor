@@ -249,6 +249,40 @@ test('#3566-#3569 #3572 SVG text mode, coordinate precision and compression are 
   }
 })
 
+test('#3727 page export format is an in-app AppSelect listbox in both layouts and disables Sketch without a selection', async () => {
+  mountEditor()
+  editor!.select([])
+
+  for (const uiMode of ['figma', 'sketch'] as const) {
+    interfacePreference.set({ locale: 'zh-CN', uiMode })
+    await act(async () => root!.render(<ExportPanel key={`page-${uiMode}`} editor={editor!} onClose={() => {}} />))
+    await flush()
+
+    // The page target has no native <select> for the format control.
+    expect(dialog().querySelectorAll('select')).toHaveLength(0)
+    expect(dialog().querySelector('select[aria-label="导出图像格式"]')).toBeNull()
+    expect(dialog().querySelector<HTMLInputElement>('input[name="export-target"]:checked')?.closest('label')?.textContent).toContain('整页')
+    expect(dialog().querySelector('input[aria-label="页面留白"]')).not.toBeNull()
+    expect(labelOf('导出图像格式')).toBe('PNG')
+
+    const formatMenu = await openMenu('导出图像格式')
+    expect(formatMenu.className).toContain('app-select-menu')
+    expect(formatMenu.closest('[role="dialog"]')).toBe(dialog())
+    expect(options(formatMenu).map(option => option.dataset.value)).toEqual([
+      'png', 'jpeg', 'webp', 'avif', 'svg', 'pdf-vector', 'pdf', 'tiff', 'heic', 'fig', 'sketch',
+    ])
+    expect(options(formatMenu).map(option => option.textContent)).toEqual([
+      'PNG', 'JPEG', 'WebP（无损 / 有损）', 'AVIF', 'SVG / SVGZ（矢量）', 'PDF（矢量）',
+      'PDF（精确位图）', 'TIFF', 'HEIC', 'Figma（原生 .fig）', 'Sketch（可编辑）',
+    ])
+    expect(options(formatMenu)[0].getAttribute('aria-selected')).toBe('true')
+    expect(options(formatMenu).find(option => option.dataset.value === 'sketch')?.disabled).toBe(true)
+    await act(async () => { options(formatMenu).find(option => option.dataset.value === 'jpeg')!.click() })
+    expect(dialog().querySelector('[role="listbox"][aria-label="导出图像格式"]')).toBeNull()
+    expect(labelOf('导出图像格式')).toBe('JPEG')
+  }
+})
+
 test('English export-image listbox labels and option order stay intact', async () => {
   mountEditor()
   interfacePreference.set({ locale: 'en', uiMode: 'figma' })
