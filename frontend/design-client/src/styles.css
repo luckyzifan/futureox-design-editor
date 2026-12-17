@@ -1867,6 +1867,13 @@ footer button {
   max-width: 11rem;
   font: inherit;
 }
+/* Brush style / direction are app-owned listboxes (#3587); keep the compact
+   toolbar width the native controls had. */
+.pencil-controls .app-select,
+.pencil-controls .app-select > .app-select-trigger {
+  max-width: 11rem;
+  font: inherit;
+}
 .pencil-controls input[type="color"],
 .pencil-controls .color-swatch-trigger {
   width: 28px;

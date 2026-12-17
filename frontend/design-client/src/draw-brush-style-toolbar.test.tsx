@@ -78,10 +78,33 @@ afterEach(async () => {
 
 const host = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')!
 function styleSelect() {
-  return document.querySelector<HTMLSelectElement>('select[aria-label="笔触样式"], select[aria-label="Brush style"]')
+  return document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="笔触样式"], button[role="combobox"][aria-label="Brush style"]')
 }
 function directionSelect() {
-  return document.querySelector<HTMLSelectElement>('select[aria-label="笔刷方向"], select[aria-label="Brush direction"]')
+  return document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="笔刷方向"], button[role="combobox"][aria-label="Brush direction"]')
+}
+function listbox(label: string) {
+  return document.body.querySelector<HTMLElement>(`[role="listbox"][aria-label="${label}"]`)
+}
+function menuRows(menu: HTMLElement) {
+  return [...menu.children].map(child => (
+    child.classList.contains('app-select-group')
+      ? ['group', child.textContent]
+      : ['option', (child as HTMLElement).dataset.value, child.textContent]
+  ))
+}
+async function openListbox(trigger: HTMLButtonElement) {
+  await act(async () => { trigger.click() })
+  const menu = listbox(trigger.getAttribute('aria-label')!)
+  expect(menu).not.toBeNull()
+  return menu!
+}
+async function chooseOption(trigger: HTMLButtonElement, value: string) {
+  const menu = await openListbox(trigger)
+  const option = menu.querySelector<HTMLButtonElement>(`[role="option"][data-value="${value}"]`)
+  expect(option).not.toBeNull()
+  await act(async () => { option!.click() })
+  expect(listbox(trigger.getAttribute('aria-label')!)).toBeNull()
 }
 async function show() {
   await act(async () => { root.render(<Canvas editor={editor} />); for (let i = 0; i < 8; i++) await Promise.resolve() })
@@ -92,10 +115,7 @@ async function choose(value: '' | import('./draw-brush-style').DrawBrushStyle) {
   expect(select).not.toBeNull()
   const doc = editor.state.doc
   const undo = editor.canUndo
-  await act(async () => {
-    select!.value = value
-    select!.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-  })
+  await chooseOption(select!, value)
   expect(editor.state.brush.style ?? '').toBe(value)
   expect(editor.state.doc).toBe(doc)
   expect(editor.canUndo).toBe(undo)
@@ -125,36 +145,39 @@ test('Figma brush toolbar lists measured Stretch and Scatter presets plus direct
   const select = styleSelect()
   expect(select).not.toBeNull()
   expect(directionSelect()).toBeNull()
-  expect([...select!.options].map(option => [option.value, option.text])).toEqual([
-    ['', '基本'],
-    ['heist', 'Heist'],
-    ['noir', 'Noir'],
-    ['slasher', 'Slasher'],
-    ['blockbuster', 'Blockbuster'],
-    ['bubblegum', 'Bubblegum'],
-    ['shoegaze', 'Shoegaze'],
-    ['honky-tonk', 'Honky Tonk'],
-    ['screamo', 'Screamo'],
+  // #3587: the brush style list is an app-owned listbox, never a native <select>.
+  expect(document.querySelector('select[aria-label="笔触样式"], select[aria-label="Brush style"]')).toBeNull()
+  expect(select!.getAttribute('aria-haspopup')).toBe('listbox')
+  expect(select!.getAttribute('aria-expanded')).toBe('false')
+  const menu = await openListbox(select!)
+  expect(menuRows(menu)).toEqual([
+    ['option', '', '基本'],
+    ['group', 'Stretch 笔触'],
+    ['option', 'heist', 'Heist'],
+    ['option', 'noir', 'Noir'],
+    ['option', 'slasher', 'Slasher'],
+    ['option', 'blockbuster', 'Blockbuster'],
+    ['group', 'Scatter 笔触'],
+    ['option', 'bubblegum', 'Bubblegum'],
+    ['option', 'shoegaze', 'Shoegaze'],
+    ['option', 'honky-tonk', 'Honky Tonk'],
+    ['option', 'screamo', 'Screamo'],
   ])
-  expect([...select!.querySelectorAll('optgroup')].map(group => [group.label, [...group.querySelectorAll('option')].map(option => option.value)])).toEqual([
-    ['Stretch 笔触', ['heist', 'noir', 'slasher', 'blockbuster']],
-    ['Scatter 笔触', ['bubblegum', 'shoegaze', 'honky-tonk', 'screamo']],
-  ])
-  expect(select!.value).toBe('')
+  expect(menu.querySelector('[role="option"][aria-selected="true"]')?.getAttribute('data-value')).toBe('')
+  await act(async () => { select!.click() })
+  expect(listbox('笔触样式')).toBeNull()
+  expect(select!.querySelector('.app-select-label')!.textContent).toBe('基本')
   await act(async () => { interfacePreference.set({ locale: 'en' }) })
   expect(styleSelect()!.getAttribute('aria-label')).toBe('Brush style')
-  expect([...styleSelect()!.querySelectorAll('optgroup')].map(group => group.label)).toEqual(['Stretch brushes', 'Scatter brushes'])
+  expect(menuRows(await openListbox(styleSelect()!)).filter(row => row[0] === 'group').map(row => row[1]))
+    .toEqual(['Stretch brushes', 'Scatter brushes'])
+  await act(async () => { styleSelect()!.click() })
   await choose('heist')
   expect(directionSelect()!.getAttribute('aria-label')).toBe('Brush direction')
-  await act(async () => {
-    directionSelect()!.value = 'backward'
-    directionSelect()!.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-  })
+  expect(document.querySelector('select[aria-label="笔刷方向"], select[aria-label="Brush direction"]')).toBeNull()
+  await chooseOption(directionSelect()!, 'backward')
   expect(editor.state.brush.direction).toBe('backward')
-  await act(async () => {
-    directionSelect()!.value = 'forward'
-    directionSelect()!.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-  })
+  await chooseOption(directionSelect()!, 'forward')
   expect(editor.state.brush.direction).toBeUndefined()
   await act(async () => { interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' }) })
   expect(styleSelect()).toBeNull()
@@ -270,7 +293,7 @@ test('pointer strokes use the style chosen before drawing, preview stays a cente
   expect(sketchStroke.network!.edges.length).toBeGreaterThan(0)
   expect(editor.state.brush.style).toBe('heist')
   await act(async () => { interfacePreference.set({ uiMode: 'figma' }) })
-  expect(styleSelect()!.value).toBe('heist')
+  expect(styleSelect()!.querySelector('.app-select-label')!.textContent).toBe('Heist')
   await act(async () => editor.set({ brush: { ...editor.state.brush, color: '#00aa00', width: 3 } }))
   expect(editor.state.brush.style).toBe('heist')
   const beforeSample = editor.state.doc

@@ -1,4 +1,5 @@
 import React from 'react'
+import { AppSelect } from './AppSelect'
 import { ColorSwatchPicker } from './ColorInput'
 import { freehandToolIds } from './app-tool-catalog'
 import { DRAW_BRUSH_SCATTER_PRESETS, DRAW_BRUSH_STRETCH_PRESETS, isDrawBrushStyle } from './draw-brush-style'
@@ -31,48 +32,46 @@ export function CanvasFreehandToolbar({
     >
       {state.tool === 'brush' && uiMode === 'figma' && (
         <>
-          <select
-            aria-label={chromeCopy.brushStyle}
+          <AppSelect
+            ariaLabel={chromeCopy.brushStyle}
             value={state.brush.style ?? ''}
-            onChange={(event) => {
+            minMenuWidth={180}
+            options={[
+              { value: '', label: chromeCopy.brushStyleBasic },
+              ...DRAW_BRUSH_STRETCH_PRESETS.map(preset => ({
+                value: preset.id,
+                label: preset.label,
+                group: chromeCopy.brushStyleStretch,
+              })),
+              ...DRAW_BRUSH_SCATTER_PRESETS.map(preset => ({
+                value: preset.id,
+                label: preset.label,
+                group: chromeCopy.brushStyleScatter,
+              })),
+            ]}
+            onChange={(value) => {
               const brush = { ...state.brush }
-              const value = event.target.value
               if (isDrawBrushStyle(value)) brush.style = value
               else delete brush.style
               editor.set({ brush })
             }}
-          >
-            <option value="">{chromeCopy.brushStyleBasic}</option>
-            <optgroup label={chromeCopy.brushStyleStretch}>
-              {DRAW_BRUSH_STRETCH_PRESETS.map((preset) => (
-                <option key={preset.id} value={preset.id}>
-                  {preset.label}
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label={chromeCopy.brushStyleScatter}>
-              {DRAW_BRUSH_SCATTER_PRESETS.map((preset) => (
-                <option key={preset.id} value={preset.id}>
-                  {preset.label}
-                </option>
-              ))}
-            </optgroup>
-          </select>
+          />
           {state.brush.style && (
-            <select
-              aria-label={chromeCopy.brushDirection}
+            <AppSelect
+              ariaLabel={chromeCopy.brushDirection}
               value={state.brush.direction ?? 'forward'}
-              onChange={(event) => {
+              minMenuWidth={120}
+              options={[
+                { value: 'forward', label: chromeCopy.brushDirectionForward },
+                { value: 'backward', label: chromeCopy.brushDirectionBackward },
+              ]}
+              onChange={(value) => {
                 const brush = { ...state.brush }
-                const value = event.target.value
                 if (value === 'backward') brush.direction = 'backward'
                 else delete brush.direction
                 editor.set({ brush })
               }}
-            >
-              <option value="forward">{chromeCopy.brushDirectionForward}</option>
-              <option value="backward">{chromeCopy.brushDirectionBackward}</option>
-            </select>
+            />
           )}
         </>
       )}

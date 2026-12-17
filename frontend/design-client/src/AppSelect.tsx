@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useId,
@@ -15,6 +16,8 @@ export type AppSelectOption<T extends string = string> = {
   value: T
   label: ReactNode
   disabled?: boolean
+  /** Optional heading rendered once before the first option of the group. */
+  group?: string
 }
 
 type Placement = { left: number; top: number; width: number; maxHeight: number }
@@ -265,23 +268,27 @@ export function AppSelect<T extends string>({
           onMouseDown={event => event.preventDefault()}
         >
           {options.map((option, index) => (
-            <button
-              key={option.value}
-              id={`${menuId}-option-${index}`}
-              type="button"
-              role="option"
-              aria-selected={option.value === value}
-              aria-disabled={option.disabled || undefined}
-              disabled={option.disabled}
-              tabIndex={-1}
-              data-option-index={index}
-              data-value={option.value}
-              className={`app-select-option${index === active ? ' is-active' : ''}${option.value === value ? ' is-selected' : ''}`}
-              onMouseEnter={() => { if (!option.disabled) setActive(index) }}
-              onClick={() => { if (!option.disabled) choose(option.value) }}
-            >
-              {option.label}
-            </button>
+            <Fragment key={option.value}>
+              {option.group && option.group !== options[index - 1]?.group && (
+                <div className="app-select-group" role="presentation">{option.group}</div>
+              )}
+              <button
+                id={`${menuId}-option-${index}`}
+                type="button"
+                role="option"
+                aria-selected={option.value === value}
+                aria-disabled={option.disabled || undefined}
+                disabled={option.disabled}
+                tabIndex={-1}
+                data-option-index={index}
+                data-value={option.value}
+                className={`app-select-option${index === active ? ' is-active' : ''}${option.value === value ? ' is-selected' : ''}`}
+                onMouseEnter={() => { if (!option.disabled) setActive(index) }}
+                onClick={() => { if (!option.disabled) choose(option.value) }}
+              >
+                {option.label}
+              </button>
+            </Fragment>
           ))}
         </div>,
         portal,
