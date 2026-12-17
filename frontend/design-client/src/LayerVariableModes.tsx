@@ -22,7 +22,7 @@ export function LayerVariableModes({ editor, ids }: { editor: Editor; ids: strin
             for (const nodeId of ids) setEffectiveNodeVariableMode(draft, nodeId, id, mode)
           })
         }}>
-        <option value="inherit" title={tr('继承上级或组件默认模式')}>Auto</option>
+        <option value="inherit" title={tr('继承上级或组件默认模式')}>{locale === 'en' ? 'Auto' : '自动（跟随文档）'}</option>
         {value === 'mixed' && <option value="mixed" disabled>{tr('多种模式')}</option>}
         {collection.modes.map(mode => <option key={mode} value={`mode:${mode}`}>{mode}</option>)}
       </select></label>

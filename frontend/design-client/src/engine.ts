@@ -2205,8 +2205,8 @@ export class Editor {
   private get pausesSmartLayout() {
     return !!this.state.sketchSmartLayoutPaused && interfacePreference.getSnapshot().uiMode === 'sketch'
   }
-  private readonly sketchTabViews = new Map<string, { page: string; selection: string[]; view: View }>()
-  load(value: unknown, preserveView=false, restoreSketchTab=false, restoreHistory=false) {
+  private readonly workspaceTabViews = new Map<string, { page: string; selection: string[]; view: View }>()
+  load(value: unknown, preserveView=false, restoreTabView=false, restoreHistory=false) {
     if (this.disposed) return false
     this.clearDeferredPanelCommit()
     if (!this.settleOwnedPropertyPreview('navigation') || !commitPendingEdits(this)) return false
@@ -2215,20 +2215,20 @@ export class Editor {
     const previousView = this.temporaryZoom?.view ?? this.effectiveView()
     const prepared = ensurePreparedDocument(value), encoding = preparedDocumentEncoding(prepared)
     const doc = takePreparedDocument(prepared)!
-    if (!restoreSketchTab && !(preserveView && previous.doc.id === doc.id)) this.pausedSketchTabs.clear()
+    if (!restoreTabView && !(preserveView && previous.doc.id === doc.id)) this.pausedSketchTabs.clear()
     this.cameraState.remember(previous.doc.id, previous.page, previousView)
-    if (restoreSketchTab && previous.doc.id !== doc.id) {
-      this.sketchTabViews.delete(previous.doc.id)
-      this.sketchTabViews.set(previous.doc.id, { page: previous.page, selection: [...previous.selection], view: previousView })
-      if (this.sketchTabViews.size > 16) {
-        const oldest = this.sketchTabViews.keys().next().value
-        if (oldest !== undefined) this.sketchTabViews.delete(oldest)
+    if (restoreTabView && previous.doc.id !== doc.id) {
+      this.workspaceTabViews.delete(previous.doc.id)
+      this.workspaceTabViews.set(previous.doc.id, { page: previous.page, selection: [...previous.selection], view: previousView })
+      if (this.workspaceTabViews.size > 16) {
+        const oldest = this.workspaceTabViews.keys().next().value
+        if (oldest !== undefined) this.workspaceTabViews.delete(oldest)
       }
     }
     const visiblePages = userPages(doc)
     const visiblePage = (id: unknown) =>
       typeof id === 'string' && visiblePages.some(page => page.id === id) ? id : undefined
-    const tabView = restoreSketchTab && !preserveView ? this.sketchTabViews.get(doc.id) : undefined
+    const tabView = restoreTabView && !preserveView ? this.workspaceTabViews.get(doc.id) : undefined
     const tabPage = visiblePage(tabView?.page)
     const tabParents = tabPage && tabView!.selection.length ? allParents(doc) : undefined
     const tabSelection = tabPage && tabParents

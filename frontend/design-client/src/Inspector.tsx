@@ -246,7 +246,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       const currentMode = page.variableModes?.[collectionId]
       return (
         <label key={collectionId} className="labeled-select">
-          <span>{collection.name}</span>
+          <span title={collection.name}>{collection.name}</span>
           <select
             aria-label={locale === 'en' ? `Page variable mode ${collection.name}` : `页面变量模式 ${collection.name}`}
             value={currentMode ? `mode:${currentMode}` : 'inherit'}
