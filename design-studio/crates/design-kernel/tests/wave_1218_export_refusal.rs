@@ -494,3 +494,241 @@ fn fig_relaxed_export_reports_dropped_explicit_p3_compositing_space() {
     assert!(!plain_discarded.contains("discarded-display-p3-compositing-space"));
     assert!(!plain_bytes.is_empty());
 }
+
+fn cross_page_components_document() -> Document {
+    serde_json::from_value(json!({
+        "schemaVersion": 38,
+        "id": "pages-3718",
+        "name": "Cross-page components",
+        "pages": [
+            {"id": "page-a", "name": "Page A", "background": "#ffffff",
+             "children": ["inst-b", "inst-standalone"]},
+            {"id": "page-symbols", "name": "Symbols", "background": "#ffffff",
+             "children": ["buttons", "standalone-master", "symbol-unrelated"]},
+            {"id": "page-c", "name": "Icons", "background": "#ffffff",
+             "children": ["base-icon", "alt-icon", "prop-icon", "unrelated-icon"]}
+        ],
+        "nodes": {
+            "inst-b": {
+                "id": "inst-b", "kind": "frame", "name": "Button Instance",
+                "width": 120, "height": 40,
+                "instance": {
+                    "componentId": "var-b",
+                    "overrides": {"nested": {"swapComponent": "alt-icon"}},
+                    "propertyValues": {"prop-label": "Checkout", "prop-icon": "prop-icon"}
+                }
+            },
+            "inst-standalone": {
+                "id": "inst-standalone", "kind": "frame", "name": "Standalone Instance",
+                "width": 32, "height": 32,
+                "instance": {"componentId": "standalone-master", "overrides": {}, "propertyValues": {}}
+            },
+            "buttons": {
+                "id": "buttons", "kind": "section", "name": "Button Set",
+                "width": 300, "height": 120, "componentSet": true,
+                "children": ["var-a", "var-b"],
+                "componentSetProperties": {
+                    "prop-label": {
+                        "name": "Label", "kind": "text", "targetKey": "lbl-a",
+                        "variantTargets": {"var-a": ["lbl-a"], "var-b": ["lbl-b"]},
+                        "defaultValue": "Default CTA"
+                    }
+                }
+            },
+            "var-a": {
+                "id": "var-a", "kind": "frame", "name": "State=Primary",
+                "width": 120, "height": 40,
+                "component": {"variants": {"State": "Primary"}, "properties": {}},
+                "children": ["lbl-a"]
+            },
+            "lbl-a": {
+                "id": "lbl-a", "kind": "text", "name": "Label", "componentKey": "lbl-a",
+                "width": 100, "height": 20, "text": "Primary"
+            },
+            "var-b": {
+                "id": "var-b", "kind": "frame", "name": "State=Secondary",
+                "width": 120, "height": 40,
+                "component": {
+                    "variants": {"State": "Secondary"},
+                    "properties": {
+                        "prop-icon": {
+                            "name": "Icon", "kind": "instance-swap",
+                            "targetKey": "nested", "defaultValue": "base-icon"
+                        }
+                    }
+                },
+                "children": ["lbl-b", "nested"]
+            },
+            "lbl-b": {
+                "id": "lbl-b", "kind": "text", "name": "Label", "componentKey": "lbl-b",
+                "width": 100, "height": 20, "text": "Secondary"
+            },
+            "nested": {
+                "id": "nested", "kind": "frame", "name": "Nested icon", "componentKey": "nested",
+                "width": 24, "height": 24,
+                "instance": {"componentId": "base-icon", "overrides": {}, "propertyValues": {}}
+            },
+            "standalone-master": {
+                "id": "standalone-master", "kind": "frame", "name": "standalone-master",
+                "width": 32, "height": 32,
+                "component": {"variants": {}, "properties": {}},
+                "children": ["standalone-shape"]
+            },
+            "standalone-shape": {
+                "id": "standalone-shape", "kind": "rectangle", "name": "Standalone Shape",
+                "width": 32, "height": 32
+            },
+            "symbol-unrelated": {
+                "id": "symbol-unrelated", "kind": "rectangle", "name": "Symbol unrelated",
+                "width": 10, "height": 10
+            },
+            "base-icon": {
+                "id": "base-icon", "kind": "frame", "name": "base-icon",
+                "width": 24, "height": 24,
+                "component": {"variants": {}, "properties": {}}, "children": ["base-shape"]
+            },
+            "base-shape": {
+                "id": "base-shape", "kind": "rectangle", "name": "Base Shape",
+                "width": 24, "height": 24
+            },
+            "alt-icon": {
+                "id": "alt-icon", "kind": "frame", "name": "alt-icon",
+                "width": 24, "height": 24,
+                "component": {"variants": {}, "properties": {}}
+            },
+            "prop-icon": {
+                "id": "prop-icon", "kind": "frame", "name": "prop-icon",
+                "width": 24, "height": 24,
+                "component": {"variants": {}, "properties": {}}
+            },
+            "unrelated-icon": {
+                "id": "unrelated-icon", "kind": "frame", "name": "unrelated-icon",
+                "width": 24, "height": 24,
+                "component": {"variants": {}, "properties": {}}
+            }
+        }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn fig_page_export_carries_cross_page_component_definitions() {
+    // #3718: an instance on the exported page may reference a main component
+    // on another page, including component sets, nested instances, swap
+    // targets and instance-swap property values. The scoped archive keeps the
+    // dependency closure and omits unrelated layers from those pages.
+    let doc = cross_page_components_document();
+    doc.validate().expect("fixture document must validate");
+    let before = serde_json::to_value(&doc).unwrap();
+    let bytes = fig::export_fig_page(doc.clone(), "page-a")
+        .expect("single-page export must carry cross-page component definitions");
+    assert_eq!(
+        serde_json::to_value(&doc).unwrap(),
+        before,
+        "source document must not be mutated"
+    );
+    let reopened = fig::import_fig_native(&bytes).expect("archive must reopen");
+    reopened
+        .validate()
+        .expect("reopened scoped document must validate");
+
+    let instance = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Button Instance")
+        .expect("instance on the exported page must reopen");
+    let spec = instance.instance.as_ref().expect("instance payload");
+    let master = reopened
+        .nodes
+        .get(&spec.component_id)
+        .expect("instance must keep its main component");
+    assert_eq!(master.name, "State=Secondary");
+    let set = reopened
+        .nodes
+        .values()
+        .find(|node| node.component_set)
+        .expect("owning component set must be included");
+    assert_eq!(set.name, "Button Set");
+    assert!(
+        reopened
+            .nodes
+            .values()
+            .any(|node| node.name == "State=Primary"),
+        "unused sibling variants stay with the owning component set"
+    );
+    for name in [
+        "base-icon",
+        "alt-icon",
+        "prop-icon",
+        "standalone-master",
+        "Button Set",
+        "State=Secondary",
+    ] {
+        assert!(
+            reopened.nodes.values().any(|node| node.name == name),
+            "missing dependency `{name}` after reopen"
+        );
+    }
+    for name in ["Symbol unrelated", "unrelated-icon"] {
+        assert!(
+            reopened.nodes.values().all(|node| node.name != name),
+            "unrelated node `{name}` must stay out of the page scope"
+        );
+    }
+    let standalone = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Standalone Instance")
+        .expect("direct standalone instance must reopen");
+    let standalone_master = reopened
+        .nodes
+        .get(
+            &standalone
+                .instance
+                .as_ref()
+                .expect("standalone instance payload")
+                .component_id,
+        )
+        .expect("standalone master");
+    assert_eq!(standalone_master.name, "standalone-master");
+
+    assert_eq!(reopened.pages[0].name, "Page A");
+    let internal_pages = reopened
+        .design_system
+        .as_ref()
+        .and_then(|system| system.sketch_containers.get("figDocument"))
+        .and_then(|receipt| receipt.get("internalPages"))
+        .and_then(Value::as_array)
+        .expect("dependency page must stay marked internal");
+    let visible_pages: Vec<_> = reopened
+        .pages
+        .iter()
+        .filter(|page| {
+            !internal_pages
+                .iter()
+                .any(|id| id.as_str() == Some(page.id.as_str()))
+        })
+        .map(|page| page.name.as_str())
+        .collect();
+    assert_eq!(visible_pages, ["Page A"]);
+}
+
+#[test]
+fn fig_page_export_still_refuses_a_missing_main_component() {
+    let mut doc = cross_page_components_document();
+    doc.validate().expect("fixture document must validate");
+    doc.nodes
+        .get_mut("inst-b")
+        .unwrap()
+        .instance
+        .as_mut()
+        .unwrap()
+        .component_id = "removed-master".into();
+    let error = fig::export_fig_page(doc, "page-a")
+        .err()
+        .expect("a missing main component must still fail closed");
+    assert!(
+        error.to_string().contains("Missing main component"),
+        "unexpected refusal: {error}"
+    );
+}
