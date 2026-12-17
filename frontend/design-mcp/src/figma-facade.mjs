@@ -639,14 +639,19 @@ export class FigmaFacade {
     if (invalid) return failure('get_selection', 'invalid_params', invalid)
     const selected = await this.call('selection.get', {}, context)
     if (!selected.ok) return selected
+    const identity = identityOf(selected)
     const ids = Array.isArray(selected.result?.ids) ? selected.result.ids : []
     const detailed = []
     for (const id of ids.slice(0, SELECTION_DETAIL)) {
-      const node = await this.call('node.get', { id }, context)
-      if (!node.ok) return node
+      const node = await this.call('node.get', { id }, context, identity)
+      if (!node.ok) {
+        if (node.error?.code === 'stale_revision')
+          return failure('get_selection', 'stale_revision', 'The document changed while reading the selection. Retry get_selection.', identityOf(node), node.error.details)
+        return node
+      }
       detailed.push(summarize(node.result))
     }
-    return done('get_selection', identityOf(selected), {
+    return done('get_selection', identity, {
       pageId: selected.result?.pageId, ids, nodes: detailed, truncated: ids.length > SELECTION_DETAIL,
     })
   }
