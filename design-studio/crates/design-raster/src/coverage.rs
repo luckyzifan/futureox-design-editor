@@ -35,10 +35,23 @@ pub fn rectangle(cs: &[Contour]) -> Option<[f64; 4]> {
     if cs.len() != 1 || !cs[0].closed {
         return None;
     }
+    // A mathematically axis-aligned edge can differ by a few ulps between
+    // corners after transform composition, and that rounding changes with
+    // integer camera translation. Classify edges with an ulp-scaled
+    // tolerance so both renders use the same analytic rectangle coverage.
+    let mut magnitude = 1.0_f64;
     let mut points = [crate::math::Point::default(); 5];
     let mut count = 0;
     for &p in &cs[0].points {
-        if count > 0 && points[count - 1] == p {
+        if p.x.is_finite() {
+            magnitude = magnitude.max(p.x.abs());
+        }
+        if p.y.is_finite() {
+            magnitude = magnitude.max(p.y.abs());
+        }
+        let tolerance = 128. * f64::EPSILON * magnitude;
+        let near = |a: f64, b: f64| (a - b).abs() <= tolerance;
+        if count > 0 && near(points[count - 1].x, p.x) && near(points[count - 1].y, p.y) {
             continue;
         }
         if count == 5 {
@@ -47,7 +60,9 @@ pub fn rectangle(cs: &[Contour]) -> Option<[f64; 4]> {
         points[count] = p;
         count += 1;
     }
-    if count == 5 && points[0] == points[4] {
+    let tolerance = 128. * f64::EPSILON * magnitude;
+    let near = |a: f64, b: f64| (a - b).abs() <= tolerance;
+    if count == 5 && near(points[0].x, points[4].x) && near(points[0].y, points[4].y) {
         count = 4;
     }
     let ps = &points[..count];
@@ -64,13 +79,26 @@ pub fn rectangle(cs: &[Contour]) -> Option<[f64; 4]> {
     let mut corners = 0u8;
     for (i, a) in ps.iter().enumerate() {
         let b = ps[(i + 1) % 4];
-        if (a.x != b.x && a.y != b.y) || *a == b {
+        let horizontal = near(a.y, b.y);
+        let vertical = near(a.x, b.x);
+        if horizontal == vertical {
             return None;
         }
-        if (a.x != x0 && a.x != x1) || (a.y != y0 && a.y != y1) {
+        let right = if near(a.x, x0) {
+            false
+        } else if near(a.x, x1) {
+            true
+        } else {
             return None;
-        }
-        corners |= 1 << ((u8::from(a.x == x1)) + 2 * u8::from(a.y == y1));
+        };
+        let bottom = if near(a.y, y0) {
+            false
+        } else if near(a.y, y1) {
+            true
+        } else {
+            return None;
+        };
+        corners |= 1 << (u8::from(right) + 2 * u8::from(bottom));
     }
     (corners == 15).then_some([x0, y0, x1, y1])
 }

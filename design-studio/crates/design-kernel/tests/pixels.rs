@@ -52,6 +52,13 @@ fn rectangle_recognition_rejects_rotations_holes_and_bow_ties() {
     let mut skew = c;
     skew.points[1].y += 1e-10;
     assert!(coverage::rectangle(&[skew]).is_none());
+    let mut ulp_tilt = contour(0., 0., 4., 5.);
+    ulp_tilt.points[2].y = ulp_tilt.points[2].y.next_down();
+    assert_eq!(
+        coverage::rectangle(&[ulp_tilt]),
+        Some([0., 0., 4., 5.]),
+        "a one-ulp transform rounding tilt is still an axis-aligned rectangle"
+    );
 }
 #[test]
 fn primitive_rectangle_and_butt_stroke_keep_fractional_bounds() {
@@ -72,6 +79,72 @@ fn primitive_rectangle_and_butt_stroke_keep_fractional_bounds() {
     .unwrap();
     assert_eq!(coverage::rectangle(&outlines), Some([8., 8., 40., 9.]));
 }
+#[test]
+fn integer_pan_preserves_nearly_axis_aligned_thin_rectangle_at_four_percent() {
+    // A Sketch 90-degree group rotation leaves cos(90deg) = 6.12e-17 in the
+    // transform. At 4% zoom the grid bars are 0.4 device pixels thick, and
+    // camera translation changes which corner the f64 transform rounds by
+    // one ulp. Both cameras must still use the same coverage.
+    let document = json!({
+        "schemaVersion": 1, "id": "issue-3817", "name": "issue-3817",
+        "pages": [{"id": "p", "name": "p", "children": ["bar"], "background": "#ffffff"}],
+        "nodes": {
+            "bar": {
+                "id": "bar", "kind": "rectangle", "name": "thin bar",
+                "transform": [
+                    6.123233995736766e-17, -1.0, 1.0, 6.123233995736766e-17,
+                    4072.5, 3494.0
+                ],
+                "width": 10.0, "height": 769.0,
+                "fills": [{"kind": "solid", "color": "#747474", "opacity": 0.5}]
+            }
+        }
+    })
+    .to_string();
+    let render = |x: f64, y: f64| -> Vec<u8> {
+        let mut engine = Engine::new();
+        engine.load_document(&document).unwrap();
+        let options = engine
+            .parse_options(json!({
+                "pageId": "p", "width": 224, "height": 168,
+                "view": {"x": x, "y": y, "zoom": 0.04},
+                "transparent": false, "rasterProfile": "analytic"
+            }))
+            .unwrap();
+        engine.render(&options).unwrap()
+    };
+    let width = 224i32;
+    let height = 168i32;
+    let margin = 24i32;
+    for origin_x in [1.6, 2.0] {
+        let base = render(origin_x, -16.0);
+        for (dx, dy) in [(17i32, -11i32), (-13i32, 9i32)] {
+            let panned = render(origin_x + f64::from(dx), -16.0 + f64::from(dy));
+            assert_eq!(base.len(), (width * height * 4) as usize);
+            assert_eq!(panned.len(), base.len());
+            let mut differing = 0usize;
+            for y in margin..height - margin {
+                for x in margin..width - margin {
+                    let px = x + dx;
+                    let py = y + dy;
+                    if px < margin || px >= width - margin || py < margin || py >= height - margin {
+                        continue;
+                    }
+                    let base_index = ((y * width + x) * 4) as usize;
+                    let panned_index = ((py * width + px) * 4) as usize;
+                    if base[base_index..base_index + 4] != panned[panned_index..panned_index + 4] {
+                        differing += 1;
+                    }
+                }
+            }
+            assert_eq!(
+                differing, 0,
+                "origin x={origin_x}, pan ({dx},{dy}) changed overlap pixels"
+            );
+        }
+    }
+}
+
 #[test]
 fn gpu_packet_carries_unrounded_rect_edges_and_pixel_guard() {
     let n = json!({"id":"n","kind":"rectangle","width":20.4,"height":12.6,"transform":[1,0,0,1,8.1,8.3],"fills":[{"kind":"solid","color":"#000000"}]});
