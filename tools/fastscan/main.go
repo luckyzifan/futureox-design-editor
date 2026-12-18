@@ -27,7 +27,14 @@ import (
 	"sync/atomic"
 )
 
-const hashBufferSize = 32 * 1024
+const (
+	// smallFileHashLimit is the largest file hashed directly from the pooled
+	// read buffer. Larger files continue streaming with the same buffer.
+	smallFileHashLimit = 256 * 1024
+	// hashBufferSize holds smallFileHashLimit plus one byte, so a single read
+	// window decides whether the whole file fits without a stat syscall.
+	hashBufferSize = smallFileHashLimit + 1
+)
 
 var hashBufferPool = sync.Pool{
 	New: func() any {
@@ -63,33 +70,44 @@ func resolveContainedPath(rootAbs string, rel string) (string, error) {
 	return joined, nil
 }
 
+// hashFileSha256 hashes one file with bounded memory. The first read fills a
+// pooled buffer of smallFileHashLimit+1 bytes: a file that ends inside that
+// window (the common build-input case) is hashed directly with sha256.Sum256,
+// skipping the pooled hash.Hash interface. Larger files hash that prefix and
+// keep streaming with the same buffer and a pooled hash.Hash.
 func hashFileSha256(absPath string) (string, error) {
 	f, err := os.Open(absPath)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	h := sha256Pool.Get().(hash.Hash)
-	h.Reset()
 	bufPtr := hashBufferPool.Get().(*[]byte)
 	buf := *bufPtr
-	var copyErr error
+	defer hashBufferPool.Put(bufPtr)
+
+	n, readErr := io.ReadFull(f, buf)
+	if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
+		sum := sha256.Sum256(buf[:n])
+		return hex.EncodeToString(sum[:]), nil
+	}
+	if readErr != nil {
+		return "", readErr
+	}
+	h := sha256Pool.Get().(hash.Hash)
+	h.Reset()
+	_, _ = h.Write(buf[:n])
 	for {
-		n, readErr := f.Read(buf)
+		n, readErr = f.Read(buf)
 		if n > 0 {
 			_, _ = h.Write(buf[:n])
 		}
 		if readErr != nil {
-			if readErr != io.EOF {
-				copyErr = readErr
+			if readErr == io.EOF {
+				break
 			}
-			break
+			sha256Pool.Put(h)
+			return "", readErr
 		}
-	}
-	hashBufferPool.Put(bufPtr)
-	if copyErr != nil {
-		sha256Pool.Put(h)
-		return "", copyErr
 	}
 	var sum [sha256.Size]byte
 	digest := hex.EncodeToString(h.Sum(sum[:0]))
@@ -99,6 +117,8 @@ func hashFileSha256(absPath string) (string, error) {
 
 // hashFilesParallel hashes each logical file with a fixed worker pool and
 // assigns results by input slot so the output map needs no per-file lock.
+// Workers claim slots through an atomic counter instead of a per-file channel
+// handoff.
 func hashFilesParallel(files []string, hash func(string) (string, error)) (map[string]string, error) {
 	out := make(map[string]string, len(files))
 	if len(files) == 0 {
@@ -111,21 +131,25 @@ func hashFilesParallel(files []string, hash func(string) (string, error)) (map[s
 	if workers > len(files) {
 		workers = len(files)
 	}
-	jobs := make(chan int)
 	sums := make([]string, len(files))
 	var (
 		wg       sync.WaitGroup
 		errOnce  sync.Once
 		firstErr error
 		failed   atomic.Bool
+		next     atomic.Int64
 	)
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for index := range jobs {
+			for {
 				if failed.Load() {
-					continue
+					return
+				}
+				index := int(next.Add(1) - 1)
+				if index >= len(files) {
+					return
 				}
 				sum, err := hash(files[index])
 				if err != nil {
@@ -139,13 +163,6 @@ func hashFilesParallel(files []string, hash func(string) (string, error)) (map[s
 			}
 		}()
 	}
-	for index := range files {
-		if failed.Load() {
-			break
-		}
-		jobs <- index
-	}
-	close(jobs)
 	wg.Wait()
 	if firstErr != nil {
 		return nil, firstErr
