@@ -259,10 +259,11 @@ pub(super) fn write_gradient(
     {
         stop_list.split_last().and_then(|(last, earlier)| {
             let &(offset, (rgb, alpha)) = last;
+            let interior = earlier.iter().rev().take_while(|s| s.0 == 1.).last();
             (offset == 1.
-                && earlier.iter().all(|(_, (_, a))| *a == alpha)
-                && earlier.iter().rev().take_while(|s| s.0 == 1.)
-                    .any(|(_, (other, _))| *other != rgb))
+                && interior.is_some_and(|(_, (other, other_alpha))| {
+                    *other != rgb || *other_alpha != alpha
+                }))
                 .then_some((rgb, alpha))
         })
     } else {
