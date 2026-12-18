@@ -63,22 +63,30 @@ class FutureoxMobileEngine(
     maxFramePixels: Long = 16L * 1024L * 1024L,
     private val maxTouchBatch: Int = 256,
 ) : Closeable {
-    private var handle: Long = FutureoxNative.nativeCreateSession(
-        maxDocumentBytes,
-        maxFramePixels,
-        maxTouchBatch,
-    )
-
-    private val touchRing: ByteBuffer = ByteBuffer
-        .allocateDirect(maxTouchBatch * TOUCH_SAMPLE_BYTES)
-        .order(ByteOrder.nativeOrder())
+    // Allocate host-side direct buffers BEFORE creating the native session:
+    // if either allocation or validation throws, no opaque Rust session handle
+    // has been created yet and nothing can leak during constructor failure.
+    private val touchRing: ByteBuffer = run {
+        require(maxTouchBatch in 1..4096) { "maxTouchBatch must be within 1..4096" }
+        ByteBuffer
+            .allocateDirect(maxTouchBatch * TOUCH_SAMPLE_BYTES)
+            .order(ByteOrder.nativeOrder())
+    }
 
     private val touchMetrics: ByteBuffer = ByteBuffer
         .allocateDirect(24)
         .order(ByteOrder.nativeOrder())
 
+    private var handle: Long = 0L
+
     init {
-        require(handle != 0L) { "Failed to initialize FutureoxMobileSession" }
+        val created = FutureoxNative.nativeCreateSession(
+            maxDocumentBytes,
+            maxFramePixels,
+            maxTouchBatch,
+        )
+        require(created != 0L) { "Failed to initialize FutureoxMobileSession" }
+        handle = created
     }
 
     fun loadDocument(directUtf8: ByteBuffer, byteLength: Int) {
@@ -109,6 +117,8 @@ class FutureoxMobileEngine(
         radiusY: Float = 0f,
     ) {
         require(slotIndex in 0 until maxTouchBatch) { "Touch slot out of bounds" }
+        // Field offsets mirror the compile-time ABI assertions in
+        // include/futureox_mobile_ffi.h (64-byte, 8-byte-aligned sample).
         val base = slotIndex * TOUCH_SAMPLE_BYTES
         touchRing.putDouble(base + 0, x)
         touchRing.putDouble(base + 8, y)
@@ -126,8 +136,31 @@ class FutureoxMobileEngine(
         touchRing.putLong(base + 56, 0L)
     }
 
+    /**
+     * Allocation-free touch flush for 120/240 Hz Android MotionEvent batches.
+     * Writes `[committedArcLength, predictedTipX, predictedTipY]` into the
+     * caller's array without boxing a `Triple<Double, Double, Double>`.
+     */
+    fun flushTouchesInto(sampleCount: Int, outMetrics3: DoubleArray) {
+        check(handle != 0L) { "FutureoxMobileEngine already closed" }
+        require(sampleCount in 0..maxTouchBatch) { "Touch sample count out of bounds" }
+        require(outMetrics3.size >= 3) { "outMetrics3 must hold at least 3 doubles" }
+        checkStatus(
+            FutureoxNative.nativeIngestTouchesDirect(
+                handle,
+                touchRing,
+                sampleCount,
+                touchMetrics,
+            ),
+        )
+        outMetrics3[0] = touchMetrics.getDouble(0)
+        outMetrics3[1] = touchMetrics.getDouble(8)
+        outMetrics3[2] = touchMetrics.getDouble(16)
+    }
+
     fun flushTouches(sampleCount: Int): Triple<Double, Double, Double> {
         check(handle != 0L) { "FutureoxMobileEngine already closed" }
+        require(sampleCount in 0..maxTouchBatch) { "Touch sample count out of bounds" }
         checkStatus(
             FutureoxNative.nativeIngestTouchesDirect(
                 handle,

@@ -1,3 +1,4 @@
+#include "cpu_features.h"
 #include "sha256_hw.h"
 #include <string.h>
 
@@ -294,57 +295,17 @@ static void sha256_blocks_shani(uint32_t state[8], const uint8_t* data, size_t n
 #endif
 
 int futureox_sha256_hw_supported(void) {
-    static int cached = -1;
-    int state = __atomic_load_n(&cached, __ATOMIC_RELAXED);
-    if (state >= 0) {
-        return state;
-    }
-    int supported = 0;
-#if defined(FUTUREOX_SHA256_ARM64) && (defined(__GNUC__) || defined(__clang__))
-#if defined(__APPLE__)
-    int val = 0;
-    size_t sz = sizeof(val);
-    if (sysctlbyname("hw.optional.arm.FEAT_SHA256", &val, &sz, NULL, 0) == 0 && val != 0) {
-        supported = 1;
-    } else {
-        // Every Apple Silicon macOS chip implements ARMv8 SHA-256.
-        supported = 1;
-    }
-#elif defined(__linux__)
-    supported = (getauxval(AT_HWCAP) & HWCAP_SHA2) != 0 ? 1 : 0;
-#elif defined(_WIN32)
-    supported = IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE) ? 1 : 0;
-#endif
+    const uint32_t features = futureox_cpu_features();
+#if defined(FUTUREOX_SHA256_ARM64)
+    return (features & FUTUREOX_CPU_ARM_SHA2) != 0u ? 1 : 0;
 #elif defined(FUTUREOX_SHA256_X86_64)
-#if defined(__GNUC__) || defined(__clang__)
-    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
-    if (__get_cpuid(1, &eax, &ebx, &ecx, &edx)) {
-        const int ssse3 = (ecx & (1u << 9)) != 0u;
-        const int sse41 = (ecx & (1u << 19)) != 0u;
-        if (ssse3 && sse41) {
-            unsigned int eax7 = 0, ebx7 = 0, ecx7 = 0, edx7 = 0;
-            if (__get_cpuid_count(7, 0, &eax7, &ebx7, &ecx7, &edx7)) {
-                supported = (ebx7 & (1u << 29)) != 0u ? 1 : 0;
-            }
-        }
-    }
-#elif defined(_MSC_VER)
-    int info[4] = {0, 0, 0, 0};
-    __cpuid(info, 0);
-    if (info[0] >= 7) {
-        __cpuid(info, 1);
-        const int ssse3 = (info[2] & (1 << 9)) != 0;
-        const int sse41 = (info[2] & (1 << 19)) != 0;
-        if (ssse3 && sse41) {
-            int info7[4] = {0, 0, 0, 0};
-            __cpuidex(info7, 7, 0);
-            supported = (info7[1] & (1 << 29)) != 0 ? 1 : 0;
-        }
-    }
+    const uint32_t required =
+        FUTUREOX_CPU_X86_SHA | FUTUREOX_CPU_X86_SSSE3 | FUTUREOX_CPU_X86_SSE41;
+    return (features & required) == required ? 1 : 0;
+#else
+    (void)features;
+    return 0;
 #endif
-#endif
-    __atomic_store_n(&cached, supported, __ATOMIC_RELAXED);
-    return supported;
 }
 
 // Single block dispatch shared by the one-shot digest and the streaming state

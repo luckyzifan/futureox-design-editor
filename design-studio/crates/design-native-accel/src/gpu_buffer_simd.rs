@@ -390,9 +390,27 @@ pub fn unorm8_to_f32_slice(src: &[u8], dst: &mut [f32]) {
 /// Allocate a `Vec<f32>` containing exact 0-ULP `f32::from(b) / 255.0` values.
 #[inline]
 pub fn unorm8_to_f32_vec(src: &[u8]) -> Vec<f32> {
-    let mut out = vec![0.0_f32; src.len()];
-    unorm8_to_f32_slice(src, &mut out);
-    out
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if src.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<f32> = Vec::with_capacity(src.len());
+        // SAFETY: `out` has capacity for `src.len()` `f32`s and the C kernel
+        // writes every element before `set_len`. No allocation or panic occurs
+        // between the write and length publication.
+        unsafe {
+            futureox_simd_unorm8_to_f32(src.as_ptr(), out.as_mut_ptr(), src.len());
+            out.set_len(src.len());
+        }
+        out
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut out = vec![0.0_f32; src.len()];
+        unorm8_to_f32_slice(src, &mut out);
+        out
+    }
 }
 
 /// Append `rows` strided rows (`row_bytes` bytes from each `src_stride`-byte row in `src`)
@@ -420,34 +438,51 @@ pub fn append_strided_rows(
         .checked_mul(row_bytes)
         .ok_or_else(|| "GPU readback output size overflow".to_string())?;
     let base = out.len();
+    let new_len = base
+        .checked_add(total_out)
+        .ok_or_else(|| "GPU readback output length overflow".to_string())?;
     out.try_reserve(total_out)
         .map_err(|_| "Cannot allocate GPU readback output".to_string())?;
     if row_bytes == src_stride {
         out.extend_from_slice(&src[..total_out]);
         return Ok(());
     }
-    out.resize(base + total_out, 0);
+    // Reserve once and pack directly into uninitialized tail capacity: the
+    // previous `resize(..., 0)` zero-filled every output byte only for the
+    // native copy kernel to overwrite all of it immediately.
+    let dst = unsafe { out.as_mut_ptr().add(base) };
     #[cfg(not(target_arch = "wasm32"))]
     {
         // SAFETY: `src` has at least `rows * src_stride` readable bytes and
-        // `out[base..base + total_out]` has `rows * row_bytes` writable bytes.
+        // `out` has `total_out` spare bytes at `dst`; the kernel fills them all.
         unsafe {
             futureox_simd_pack_strided_rows(
                 src.as_ptr(),
                 src_stride,
                 row_bytes,
                 rows,
-                out.as_mut_ptr().add(base),
+                dst,
             );
         }
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let dst = &mut out[base..base + total_out];
-        for r in 0..rows {
-            dst[r * row_bytes..(r + 1) * row_bytes]
-                .copy_from_slice(&src[r * src_stride..r * src_stride + row_bytes]);
+        // SAFETY: both regions are valid for `rows * row_bytes` bytes and do
+        // not overlap (`src` and `out` are distinct borrows); each row writes
+        // exactly `row_bytes` initialized bytes.
+        unsafe {
+            for r in 0..rows {
+                core::ptr::copy_nonoverlapping(
+                    src.as_ptr().add(r * src_stride),
+                    dst.add(r * row_bytes),
+                    row_bytes,
+                );
+            }
         }
+    }
+    // SAFETY: the branches above initialized exactly `total_out` bytes.
+    unsafe {
+        out.set_len(new_len);
     }
     Ok(())
 }

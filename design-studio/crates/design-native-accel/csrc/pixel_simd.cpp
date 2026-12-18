@@ -2,6 +2,7 @@
 #pragma clang fp contract(off)
 #endif
 
+#include "cpu_features.h"
 #include "pixel_simd.hpp"
 #include <math.h>
 #include <string.h>
@@ -125,70 +126,114 @@ inline float32x4_t select_over_neon(
 #endif
 
 #if defined(FUTUREOX_PIXEL_X86_64)
-inline int atomic_load_relaxed_int(volatile long* slot) noexcept {
-#if defined(_MSC_VER) && !defined(__clang__)
-    return static_cast<int>(_InterlockedCompareExchange(slot, 0L, 0L));
-#else
-    return static_cast<int>(__atomic_load_n(slot, __ATOMIC_RELAXED));
-#endif
-}
-
-inline void atomic_store_relaxed_int(volatile long* slot, int value) noexcept {
-#if defined(_MSC_VER) && !defined(__clang__)
-    _InterlockedExchange(slot, static_cast<long>(value));
-#else
-    __atomic_store_n(slot, static_cast<long>(value), __ATOMIC_RELAXED);
-#endif
-}
-
-inline bool cpu_has_avx2_and_sse41() noexcept {
-    static volatile long cached = -1L;
-    const int state = atomic_load_relaxed_int(&cached);
-    if (state >= 0) {
-        return state != 0;
-    }
-    bool supported = false;
 #if defined(__GNUC__) || defined(__clang__)
-    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
-    if (__get_cpuid(1, &eax, &ebx, &ecx, &edx)) {
-        const bool sse41 = (ecx & (1u << 19)) != 0u;
-        const bool osxsave = (ecx & (1u << 27)) != 0u;
-        const bool avx = (ecx & (1u << 28)) != 0u;
-        if (sse41 && osxsave && avx) {
-            unsigned int xcr0_lo = 0, xcr0_hi = 0;
-            __asm__ volatile("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0));
-            if ((xcr0_lo & 0x6u) == 0x6u) {
-                unsigned int eax7 = 0, ebx7 = 0, ecx7 = 0, edx7 = 0;
-                if (__get_cpuid_count(7, 0, &eax7, &ebx7, &ecx7, &edx7)) {
-                    supported = (ebx7 & (1u << 5)) != 0u;
-                }
-            }
-        }
-    }
-#elif defined(_MSC_VER)
-    int info[4] = {0, 0, 0, 0};
-    __cpuid(info, 0);
-    if (info[0] >= 7) {
-        __cpuid(info, 1);
-        const bool sse41 = (info[2] & (1 << 19)) != 0;
-        const bool osxsave = (info[2] & (1 << 27)) != 0;
-        const bool avx = (info[2] & (1 << 28)) != 0;
-        if (sse41 && osxsave && avx && ((_xgetbv(0) & 0x6) == 0x6)) {
-            int info7[4] = {0, 0, 0, 0};
-            __cpuidex(info7, 7, 0);
-            supported = (info7[1] & (1 << 5)) != 0;
-        }
-    }
-#endif
-    atomic_store_relaxed_int(&cached, supported ? 1 : 0);
-    return supported;
-}
-
-#if defined(__GNUC__) || defined(__clang__)
+#define FUTUREOX_TARGET_SSSE3 __attribute__((target("ssse3")))
 #define FUTUREOX_TARGET_AVX2 __attribute__((target("avx2,sse4.1")))
 #else
+#define FUTUREOX_TARGET_SSSE3
 #define FUTUREOX_TARGET_AVX2
 #endif
+
+inline __m128i pack4_u32_to_low_bytes(__m128i v) noexcept {
+    const __m128i words = _mm_packs_epi32(v, v);
+    return _mm_packus_epi16(words, words);
+}
+
+inline __m128 x86_select_ps(__m128 mask, __m128 keep, __m128 replace) noexcept {
+    return _mm_or_ps(_mm_and_ps(mask, keep), _mm_andnot_ps(mask, replace));
+}
+
+FUTUREOX_TARGET_SSSE3
+void rgba8_to_premul_f32_ssse3(const uint8_t* src, float* dst, size_t pixel_count) noexcept {
+    const __m128 denom = _mm_set1_ps(255.0f);
+    const __m128i r_shuf = _mm_setr_epi8(0, -1, -1, -1, 4, -1, -1, -1, 8, -1, -1, -1, 12, -1, -1, -1);
+    const __m128i g_shuf = _mm_setr_epi8(1, -1, -1, -1, 5, -1, -1, -1, 9, -1, -1, -1, 13, -1, -1, -1);
+    const __m128i b_shuf = _mm_setr_epi8(2, -1, -1, -1, 6, -1, -1, -1, 10, -1, -1, -1, 14, -1, -1, -1);
+    const __m128i a_shuf = _mm_setr_epi8(3, -1, -1, -1, 7, -1, -1, -1, 11, -1, -1, -1, 15, -1, -1, -1);
+    auto unorm = [&](__m128i u32) -> __m128 {
+        return _mm_div_ps(_mm_cvtepi32_ps(u32), denom);
+    };
+    size_t i = 0;
+    for (; i + 4 <= pixel_count; i += 4) {
+        const __m128i raw = _mm_loadu_si128(
+            reinterpret_cast<const __m128i*>(src + i * 4));
+        // Zero-extending pshufb de-interleaves 4 RGBA pixels into 4 u32 lanes.
+        const __m128i r_u32 = _mm_shuffle_epi8(raw, r_shuf);
+        const __m128i g_u32 = _mm_shuffle_epi8(raw, g_shuf);
+        const __m128i b_u32 = _mm_shuffle_epi8(raw, b_shuf);
+        const __m128i a_u32 = _mm_shuffle_epi8(raw, a_shuf);
+        const __m128 a = unorm(a_u32);
+        // Matches scalar special cases: alpha=0 -> +0, alpha=255 -> unit alpha.
+        __m128 r = _mm_mul_ps(unorm(r_u32), a);
+        __m128 g = _mm_mul_ps(unorm(g_u32), a);
+        __m128 b = _mm_mul_ps(unorm(b_u32), a);
+        __m128 av = a;
+        _MM_TRANSPOSE4_PS(r, g, b, av);
+        _mm_storeu_ps(dst + i * 4 + 0, r);
+        _mm_storeu_ps(dst + i * 4 + 4, g);
+        _mm_storeu_ps(dst + i * 4 + 8, b);
+        _mm_storeu_ps(dst + i * 4 + 12, av);
+    }
+    for (; i < pixel_count; ++i) {
+        const uint8_t* s = src + i * 4;
+        float* d = dst + i * 4;
+        const float a = static_cast<float>(s[3]) / 255.0f;
+        d[0] = (static_cast<float>(s[0]) / 255.0f) * a;
+        d[1] = (static_cast<float>(s[1]) / 255.0f) * a;
+        d[2] = (static_cast<float>(s[2]) / 255.0f) * a;
+        d[3] = a;
+    }
+}
+
+FUTUREOX_TARGET_AVX2
+void rgba8_to_premul_f32_avx2(const uint8_t* src, float* dst, size_t pixel_count) noexcept {
+    const __m256 denom = _mm256_set1_ps(255.0f);
+    const __m128i r_shuf128 = _mm_setr_epi8(0, -1, -1, -1, 4, -1, -1, -1, 8, -1, -1, -1, 12, -1, -1, -1);
+    const __m128i g_shuf128 = _mm_setr_epi8(1, -1, -1, -1, 5, -1, -1, -1, 9, -1, -1, -1, 13, -1, -1, -1);
+    const __m128i b_shuf128 = _mm_setr_epi8(2, -1, -1, -1, 6, -1, -1, -1, 10, -1, -1, -1, 14, -1, -1, -1);
+    const __m128i a_shuf128 = _mm_setr_epi8(3, -1, -1, -1, 7, -1, -1, -1, 11, -1, -1, -1, 15, -1, -1, -1);
+    const __m256i r_shuf = _mm256_broadcastsi128_si256(r_shuf128);
+    const __m256i g_shuf = _mm256_broadcastsi128_si256(g_shuf128);
+    const __m256i b_shuf = _mm256_broadcastsi128_si256(b_shuf128);
+    const __m256i a_shuf = _mm256_broadcastsi128_si256(a_shuf128);
+    size_t i = 0;
+    for (; i + 8 <= pixel_count; i += 8) {
+        const __m256i raw = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(src + i * 4));
+        // Each 128-bit lane holds four RGBA pixels; one broadcast pshufb mask
+        // de-interleaves 8 pixels into 8 u32 lanes per channel.
+        const __m256i r_u32 = _mm256_shuffle_epi8(raw, r_shuf);
+        const __m256i g_u32 = _mm256_shuffle_epi8(raw, g_shuf);
+        const __m256i b_u32 = _mm256_shuffle_epi8(raw, b_shuf);
+        const __m256i a_u32 = _mm256_shuffle_epi8(raw, a_shuf);
+        const __m256 a = _mm256_div_ps(_mm256_cvtepi32_ps(a_u32), denom);
+        const __m256 r = _mm256_mul_ps(_mm256_div_ps(_mm256_cvtepi32_ps(r_u32), denom), a);
+        const __m256 g = _mm256_mul_ps(_mm256_div_ps(_mm256_cvtepi32_ps(g_u32), denom), a);
+        const __m256 b = _mm256_mul_ps(_mm256_div_ps(_mm256_cvtepi32_ps(b_u32), denom), a);
+        __m128 r0 = _mm256_castps256_ps128(r);
+        __m128 g0 = _mm256_castps256_ps128(g);
+        __m128 b0 = _mm256_castps256_ps128(b);
+        __m128 a0 = _mm256_castps256_ps128(a);
+        _MM_TRANSPOSE4_PS(r0, g0, b0, a0);
+        _mm_storeu_ps(dst + i * 4 + 0, r0);
+        _mm_storeu_ps(dst + i * 4 + 4, g0);
+        _mm_storeu_ps(dst + i * 4 + 8, b0);
+        _mm_storeu_ps(dst + i * 4 + 12, a0);
+        __m128 r1 = _mm256_extractf128_ps(r, 1);
+        __m128 g1 = _mm256_extractf128_ps(g, 1);
+        __m128 b1 = _mm256_extractf128_ps(b, 1);
+        __m128 a1 = _mm256_extractf128_ps(a, 1);
+        _MM_TRANSPOSE4_PS(r1, g1, b1, a1);
+        _mm_storeu_ps(dst + (i + 4) * 4 + 0, r1);
+        _mm_storeu_ps(dst + (i + 4) * 4 + 4, g1);
+        _mm_storeu_ps(dst + (i + 4) * 4 + 8, b1);
+        _mm_storeu_ps(dst + (i + 4) * 4 + 12, a1);
+    }
+    if (i < pixel_count) {
+        rgba8_to_premul_f32_ssse3(
+            src + i * 4, dst + i * 4, pixel_count - i);
+    }
+}
 
 FUTUREOX_TARGET_AVX2
 void quantize_rgba8_avx2(float* rgba, size_t pixel_count) noexcept {
@@ -270,7 +315,9 @@ extern "C" void futureox_cpp_simd_quantize_rgba8_f32x4(
         vst1q_f32(ptr, vdivq_f32(rounded, c255));
     }
 #elif defined(FUTUREOX_PIXEL_X86_64)
-    if (cpu_has_avx2_and_sse41()) {
+    if ((futureox_cpu_features() &
+         (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_SSE41)) ==
+        (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_SSE41)) {
         quantize_rgba8_avx2(rgba_f32, pixel_count);
         return;
     }
@@ -406,30 +453,47 @@ extern "C" void futureox_cpp_simd_premul_f32_to_rgba8(
     const __m128 one = _mm_set1_ps(1.0f);
     const __m128 c255 = _mm_set1_ps(255.0f);
     const __m128 half = _mm_set1_ps(0.5f);
-    for (; i < pixel_count; ++i) {
+    for (; i + 4 <= pixel_count; i += 4) {
         const float* sp = src_f32x4 + i * 4;
         uint8_t* dp = dst_rgba8 + i * 4;
-        const float a = sp[3];
-        if (a == 1.0f) {
-            const __m128 v = _mm_loadu_ps(sp);
+        __m128 r = _mm_loadu_ps(sp + 0);
+        __m128 g = _mm_loadu_ps(sp + 4);
+        __m128 b = _mm_loadu_ps(sp + 8);
+        __m128 a = _mm_loadu_ps(sp + 12);
+        _MM_TRANSPOSE4_PS(r, g, b, a);
+        const __m128 a_gt0 = _mm_cmpgt_ps(a, zero);
+        const __m128 a_pos = _mm_and_ps(a, a_gt0);
+        const __m128 a_clamped = x86_select_ps(_mm_cmpgt_ps(a_pos, one), one, a_pos);
+        const __m128 a_scaled = _mm_mul_ps(a_clamped, c255);
+        const __m128 a_nonzero_ps = _mm_cmpge_ps(a_scaled, half);
+        const __m128i a_nonzero = _mm_castps_si128(a_nonzero_ps);
+        const __m128i alpha_i = _mm_and_si128(
+            _mm_cvttps_epi32(_mm_add_ps(a_scaled, half)),
+            a_nonzero);
+        const __m128 denom = x86_select_ps(a_nonzero_ps, a, one);
+        const __m128 qmask = _mm_castsi128_ps(a_nonzero);
+        auto quantize = [&](__m128 v) -> __m128i {
             const __m128 gt0 = _mm_cmpgt_ps(v, zero);
             const __m128 pos = _mm_and_ps(v, gt0);
-            const __m128 gt1 = _mm_cmpgt_ps(pos, one);
-            const __m128 clamped =
-                _mm_or_ps(_mm_and_ps(gt1, one), _mm_andnot_ps(gt1, pos));
+            const __m128 clamped = x86_select_ps(_mm_cmpgt_ps(pos, one), one, pos);
             const __m128 scaled = _mm_mul_ps(clamped, c255);
             const __m128 ge_half = _mm_cmpge_ps(scaled, half);
-            const __m128i ints =
-                _mm_cvttps_epi32(_mm_and_ps(_mm_add_ps(scaled, half), ge_half));
-            alignas(16) int32_t lanes[4];
-            _mm_store_si128(reinterpret_cast<__m128i*>(lanes), ints);
-            dp[0] = static_cast<uint8_t>(lanes[0]);
-            dp[1] = static_cast<uint8_t>(lanes[1]);
-            dp[2] = static_cast<uint8_t>(lanes[2]);
-            dp[3] = 255u;
-        } else {
-            premul_pixel_to_rgba8_scalar(sp, dp);
-        }
+            return _mm_and_si128(
+                _mm_and_si128(_mm_cvttps_epi32(_mm_add_ps(scaled, half)), qmask),
+                _mm_castps_si128(ge_half));
+        };
+        const __m128i rq = quantize(_mm_div_ps(r, denom));
+        const __m128i gq = quantize(_mm_div_ps(g, denom));
+        const __m128i bq = quantize(_mm_div_ps(b, denom));
+        const __m128i rb = pack4_u32_to_low_bytes(rq);
+        const __m128i gb = pack4_u32_to_low_bytes(gq);
+        const __m128i bb = pack4_u32_to_low_bytes(bq);
+        const __m128i ab = pack4_u32_to_low_bytes(alpha_i);
+        const __m128i rg = _mm_unpacklo_epi8(rb, gb);
+        const __m128i ba = _mm_unpacklo_epi8(bb, ab);
+        _mm_storeu_si128(
+            reinterpret_cast<__m128i*>(dp),
+            _mm_unpacklo_epi16(rg, ba));
     }
 #endif
     for (; i < pixel_count; ++i) {
@@ -447,48 +511,59 @@ extern "C" void futureox_cpp_simd_rgba8_to_premul_f32(
     }
     size_t i = 0;
 #if defined(FUTUREOX_PIXEL_NEON)
-    const float32x4_t c255 = vdupq_n_f32(255.0f);
-    for (; i < pixel_count; ++i) {
-        const uint8_t* s = src_rgba8 + i * 4;
-        float* d = dst_f32x4 + i * 4;
-        if (s[3] == 0u) {
-            vst1q_f32(d, vdupq_n_f32(0.0f));
-        } else if (s[3] == 255u) {
-            const uint32_t raw[4] = {s[0], s[1], s[2], 255u};
-            const float32x4_t f = vcvtq_f32_u32(vld1q_u32(raw));
-            float32x4_t unit = vdivq_f32(f, c255);
-            unit = vsetq_lane_f32(1.0f, unit, 3);
-            vst1q_f32(d, unit);
-        } else {
-            const float a = static_cast<float>(s[3]) / 255.0f;
-            d[0] = (static_cast<float>(s[0]) / 255.0f) * a;
-            d[1] = (static_cast<float>(s[1]) / 255.0f) * a;
-            d[2] = (static_cast<float>(s[2]) / 255.0f) * a;
-            d[3] = a;
+    const float32x4_t denom = vdupq_n_f32(255.0f);
+    auto unorm = [&](uint32x4_t u32) -> float32x4_t {
+        return vdivq_f32(vcvtq_f32_u32(u32), denom);
+    };
+    // `vld4_u8` de-interleaves 8 RGBA pixels at once. Exact IEEE division
+    // preserves correctly rounded UNORM conversion for every byte value.
+    for (; i + 8 <= pixel_count; i += 8) {
+        const uint8x8x4_t bytes = vld4_u8(src_rgba8 + i * 4);
+        uint16x8_t r16 = vmovl_u8(bytes.val[0]);
+        uint16x8_t g16 = vmovl_u8(bytes.val[1]);
+        uint16x8_t b16 = vmovl_u8(bytes.val[2]);
+        uint16x8_t a16 = vmovl_u8(bytes.val[3]);
+        {
+            const float32x4_t a = unorm(vmovl_u16(vget_low_u16(a16)));
+            const float32x4_t r = vmulq_f32(unorm(vmovl_u16(vget_low_u16(r16))), a);
+            const float32x4_t g = vmulq_f32(unorm(vmovl_u16(vget_low_u16(g16))), a);
+            const float32x4_t b = vmulq_f32(unorm(vmovl_u16(vget_low_u16(b16))), a);
+            const float32x4x4_t out = {r, g, b, a};
+            vst4q_f32(dst_f32x4 + i * 4, out);
+        }
+        {
+            const float32x4_t a = unorm(vmovl_u16(vget_high_u16(a16)));
+            const float32x4_t r = vmulq_f32(unorm(vmovl_u16(vget_high_u16(r16))), a);
+            const float32x4_t g = vmulq_f32(unorm(vmovl_u16(vget_high_u16(g16))), a);
+            const float32x4_t b = vmulq_f32(unorm(vmovl_u16(vget_high_u16(b16))), a);
+            const float32x4x4_t out = {r, g, b, a};
+            vst4q_f32(dst_f32x4 + (i + 4) * 4, out);
         }
     }
-    return;
+#elif defined(FUTUREOX_PIXEL_X86_64)
+    const uint32_t x86_features = futureox_cpu_features();
+    if (pixel_count >= 8 &&
+        (x86_features &
+         (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_SSSE3)) ==
+        (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_SSSE3)) {
+        rgba8_to_premul_f32_avx2(src_rgba8, dst_f32x4, pixel_count);
+        return;
+    }
+    if (pixel_count >= 4 && (x86_features & FUTUREOX_CPU_X86_SSSE3) != 0u) {
+        rgba8_to_premul_f32_ssse3(src_rgba8, dst_f32x4, pixel_count);
+        return;
+    }
 #endif
     for (; i < pixel_count; ++i) {
         const uint8_t* s = src_rgba8 + i * 4;
         float* d = dst_f32x4 + i * 4;
-        if (s[3] == 0u) {
-            d[0] = 0.0f;
-            d[1] = 0.0f;
-            d[2] = 0.0f;
-            d[3] = 0.0f;
-        } else if (s[3] == 255u) {
-            d[0] = static_cast<float>(s[0]) / 255.0f;
-            d[1] = static_cast<float>(s[1]) / 255.0f;
-            d[2] = static_cast<float>(s[2]) / 255.0f;
-            d[3] = 1.0f;
-        } else {
-            const float a = static_cast<float>(s[3]) / 255.0f;
-            d[0] = (static_cast<float>(s[0]) / 255.0f) * a;
-            d[1] = (static_cast<float>(s[1]) / 255.0f) * a;
-            d[2] = (static_cast<float>(s[2]) / 255.0f) * a;
-            d[3] = a;
-        }
+        // The branch-free general formula matches both special cases bit-for-bit:
+        // alpha=0 yields `(c/255)*+0 = +0`, and alpha=255 yields `(c/255)*1`.
+        const float a = static_cast<float>(s[3]) / 255.0f;
+        d[0] = (static_cast<float>(s[0]) / 255.0f) * a;
+        d[1] = (static_cast<float>(s[1]) / 255.0f) * a;
+        d[2] = (static_cast<float>(s[2]) / 255.0f) * a;
+        d[3] = a;
     }
 }
 
@@ -1014,7 +1089,9 @@ extern "C" void futureox_cpp_simd_scale_f32x4(
         vst1q_f32(p, vmulq_f32(vld1q_f32(p), f));
     }
 #elif defined(FUTUREOX_PIXEL_X86_64)
-    if (cpu_has_avx2_and_sse41()) {
+    if ((futureox_cpu_features() &
+         (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_SSE41)) ==
+        (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_SSE41)) {
         scale_f32x4_avx2(pixels_f32x4, pixel_count, factor);
         return;
     }

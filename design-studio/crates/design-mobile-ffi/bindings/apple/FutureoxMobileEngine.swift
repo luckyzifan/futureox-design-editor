@@ -130,9 +130,13 @@ public final class FutureoxMobileEngine {
     public func ingestTouches(_ samples: [FutureoxTouchSample]) throws -> FutureoxTouchBatchResult {
         guard let live = handle else { throw FutureoxMobileError.nullPointer }
         var arcLen: Double = 0.0
-        var tip = [Double](repeating: 0.0, count: 2)
-        let status = samples.withUnsafeBufferPointer { buf in
-            tip.withUnsafeMutableBufferPointer { tipBuf in
+        var tipX: Double = 0.0
+        var tipY: Double = 0.0
+        // Stack-scoped C scratch instead of a heap `[Double]` allocation per
+        // 120/240 Hz touch batch.
+        let status = withUnsafeTemporaryAllocation(of: Double.self, capacity: 2) { tipBuf in
+            tipBuf.initialize(repeating: 0.0)
+            let callStatus = samples.withUnsafeBufferPointer { buf in
                 futureox_mobile_session_ingest_touches(
                     live,
                     buf.baseAddress,
@@ -141,12 +145,15 @@ public final class FutureoxMobileEngine {
                     tipBuf.baseAddress
                 )
             }
+            tipX = tipBuf[0]
+            tipY = tipBuf[1]
+            return callStatus
         }
         try FutureoxMobileError.check(status)
         return FutureoxTouchBatchResult(
             committedArcLength: arcLen,
-            predictedTipX: tip[0],
-            predictedTipY: tip[1]
+            predictedTipX: tipX,
+            predictedTipY: tipY
         )
     }
 

@@ -37,17 +37,59 @@ static FIELD_STD: std::sync::LazyLock<f64> = std::sync::LazyLock::new(field_std)
 /// the rounding in the exact `rr >= SUPPORT` test it replaces, so a rejected
 /// cell is one the exact test rejects too.
 const CELL_REACH: f64 = SUPPORT * SIGMA_ALONG * (1. + 1e-9);
+const CELL_REACH_SQ: f64 = CELL_REACH * CELL_REACH;
 
-fn mix(mut x: u64) -> u64 {
+const fn mix(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^ (x >> 31)
 }
 
+const SLOT_HASH: [u64; 6] = [mix(0), mix(1), mix(2), mix(3), mix(4), mix(5)];
+
 fn uniform_hash(key: u64, slot: u64) -> f64 {
     let h = mix(key ^ slot);
     ((h >> 11) as f64) * (1. / 9_007_199_254_740_992.)
+}
+
+/// A kernel's point-independent parameters depend only on the lattice cell and
+/// channel. Recomputing the hash, orientation, log/sqrt and three cosines for
+/// every sample was the dominant cost of the dense field; caching the exact
+/// same evaluated f64 bits keeps every sum bit-identical.
+#[derive(Clone, Copy)]
+struct Kernel {
+    channel: u64,
+    i: i64,
+    j: i64,
+    valid: bool,
+    center: [f64; 2],
+    u0: f64,
+    u1: f64,
+    amplitude: f64,
+    phase: f64,
+}
+
+impl Kernel {
+    const EMPTY: Self = Self {
+        channel: 0,
+        i: 0,
+        j: 0,
+        valid: false,
+        center: [0.; 2],
+        u0: 0.,
+        u1: 0.,
+        amplitude: 0.,
+        phase: 0.,
+    };
+}
+
+const KERNEL_CACHE_SLOTS: usize = 4096;
+type KernelCache = [Kernel; KERNEL_CACHE_SLOTS];
+
+thread_local! {
+    static KERNEL_CACHE: std::cell::RefCell<KernelCache> =
+        const { std::cell::RefCell::new([Kernel::EMPTY; KERNEL_CACHE_SLOTS]) };
 }
 
 /// Raw field in noise-size units; std is `field_std()` in expectation.
@@ -58,51 +100,84 @@ pub fn field(point: [f64; 2], channel: usize) -> f64 {
     ];
     // Envelope support plus the half-cell center jitter, in grid cells.
     let reach = ((SUPPORT * SIGMA_ALONG + SPACING) / SPACING).ceil() as i64;
-    let channel_hash = mix(channel as u64).rotate_left(42);
-    let slot_hash: [u64; 6] = std::array::from_fn(|slot| mix(slot as u64));
-    let mut sum = 0.;
-    for di in -reach..=reach {
-        let i = base[0] + di;
-        let i_hash = mix(i as u64);
-        for dj in -reach..=reach {
-            let j = base[1] + dj;
-            // A kernel centre is jittered anywhere inside its own cell, so the
-            // cell bounds alone bound the distance to `point`. Cells whose
-            // whole reachable range clears the support disc cannot contribute
-            // and are skipped before any hash, sine, cosine or square root.
-            let dx = (point[0] - (i + 1) as f64 * SPACING)
-                .max(i as f64 * SPACING - point[0])
-                .max(0.);
-            let dy = (point[1] - (j + 1) as f64 * SPACING)
-                .max(j as f64 * SPACING - point[1])
-                .max(0.);
-            if dx * dx + dy * dy > CELL_REACH * CELL_REACH {
-                continue;
+    let channel_key = channel as u64;
+    let channel_hash = mix(channel_key).rotate_left(42);
+    KERNEL_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let mut sum = 0.;
+        for di in -reach..=reach {
+            let i = base[0] + di;
+            let i_hash = mix(i as u64);
+            for dj in -reach..=reach {
+                let j = base[1] + dj;
+                // A kernel centre is jittered anywhere inside its own cell, so the
+                // cell bounds alone bound the distance to `point`. Cells whose
+                // whole reachable range clears the support disc cannot contribute
+                // and are skipped before any hash, sine, cosine or square root.
+                let dx = (point[0] - (i + 1) as f64 * SPACING)
+                    .max(i as f64 * SPACING - point[0])
+                    .max(0.);
+                let dy = (point[1] - (j + 1) as f64 * SPACING)
+                    .max(j as f64 * SPACING - point[1])
+                    .max(0.);
+                if dx * dx + dy * dy > CELL_REACH_SQ {
+                    continue;
+                }
+                let slot = (i_hash.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    ^ (j as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+                    ^ channel_key.wrapping_mul(0x1656_67B1_9E37_79F9))
+                    as usize;
+                let slot = (slot ^ (slot >> 32)) & (KERNEL_CACHE_SLOTS - 1);
+                let cached = cache[slot];
+                let kernel = if cached.valid
+                    && cached.channel == channel_key
+                    && cached.i == i
+                    && cached.j == j
+                {
+                    cached
+                } else {
+                    let key = i_hash ^ mix(j as u64).rotate_left(21) ^ channel_hash;
+                    let center = [
+                        (i as f64 + uniform_hash(key, SLOT_HASH[0])) * SPACING,
+                        (j as f64 + uniform_hash(key, SLOT_HASH[1])) * SPACING,
+                    ];
+                    let theta = uniform_hash(key, SLOT_HASH[2]) * std::f64::consts::PI;
+                    let (u1, u0) = theta.sin_cos();
+                    let radius =
+                        (-2. * uniform_hash(key, SLOT_HASH[3]).max(f64::MIN_POSITIVE).ln()).sqrt();
+                    let amplitude = AMPLITUDE_STD
+                        * radius
+                        * (std::f64::consts::TAU * uniform_hash(key, SLOT_HASH[4])).cos();
+                    let phase = std::f64::consts::TAU * uniform_hash(key, SLOT_HASH[5]);
+                    let kernel = Kernel {
+                        channel: channel_key,
+                        i,
+                        j,
+                        valid: true,
+                        center,
+                        u0,
+                        u1,
+                        amplitude,
+                        phase,
+                    };
+                    cache[slot] = kernel;
+                    kernel
+                };
+                let d = [point[0] - kernel.center[0], point[1] - kernel.center[1]];
+                let along = d[0] * kernel.u0 + d[1] * kernel.u1;
+                let across = d[1] * kernel.u0 - d[0] * kernel.u1;
+                let rr = ((along / SIGMA_ALONG).powi(2) + (across / SIGMA_ACROSS).powi(2)).sqrt();
+                if rr >= SUPPORT {
+                    continue;
+                }
+                let window = 0.5 * (1. + (std::f64::consts::PI * rr / SUPPORT).cos());
+                sum += kernel.amplitude
+                    * (std::f64::consts::TAU / CARRIER * along + kernel.phase).cos()
+                    * window;
             }
-            let key = i_hash ^ mix(j as u64).rotate_left(21) ^ channel_hash;
-            let c = [
-                (i as f64 + uniform_hash(key, slot_hash[0])) * SPACING,
-                (j as f64 + uniform_hash(key, slot_hash[1])) * SPACING,
-            ];
-            let d = [point[0] - c[0], point[1] - c[1]];
-            let theta = uniform_hash(key, slot_hash[2]) * std::f64::consts::PI;
-            let (u1, u0) = theta.sin_cos();
-            let along = d[0] * u0 + d[1] * u1;
-            let across = d[1] * u0 - d[0] * u1;
-            let rr = ((along / SIGMA_ALONG).powi(2) + (across / SIGMA_ACROSS).powi(2)).sqrt();
-            if rr >= SUPPORT {
-                continue;
-            }
-            let window = 0.5 * (1. + (std::f64::consts::PI * rr / SUPPORT).cos());
-            let radius = (-2. * uniform_hash(key, slot_hash[3]).max(f64::MIN_POSITIVE).ln()).sqrt();
-            let amplitude = AMPLITUDE_STD
-                * radius
-                * (std::f64::consts::TAU * uniform_hash(key, slot_hash[4])).cos();
-            let phase = std::f64::consts::TAU * uniform_hash(key, slot_hash[5]);
-            sum += amplitude * (std::f64::consts::TAU / CARRIER * along + phase).cos() * window;
         }
-    }
-    sum
+        sum
+    })
 }
 
 /// GRAIN displacement in node units for the node-centered coordinate `q`.
@@ -220,6 +295,39 @@ mod tests {
                         "channel={channel} point={point:?}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn cached_kernels_match_scalar_reference_after_eviction_and_channel_switches() {
+        let mut points = Vec::new();
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..80 {
+            seed = mix(seed);
+            let x = (seed >> 11) as f64 / (1u64 << 53) as f64 * 200. - 100.;
+            seed = mix(seed);
+            let y = (seed >> 11) as f64 / (1u64 << 53) as f64 * 200. - 100.;
+            points.push([x, y]);
+        }
+        // Spread over far more than the cache capacity, then revisit in the
+        // opposite channel order so both misses and reused entries are checked.
+        for channel in [0usize, 1] {
+            for &point in &points {
+                assert_eq!(
+                    field(point, channel).to_bits(),
+                    reference_field(point, channel).to_bits(),
+                    "channel={channel} point={point:?}"
+                );
+            }
+        }
+        for &point in points.iter().step_by(7) {
+            for channel in [1usize, 0] {
+                assert_eq!(
+                    field(point, channel).to_bits(),
+                    reference_field(point, channel).to_bits(),
+                    "channel={channel} point={point:?}"
+                );
             }
         }
     }

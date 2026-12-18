@@ -1128,6 +1128,66 @@ mod tests {
     }
 
     #[test]
+    fn cpp_simd_rgba8_conversions_match_scalar_for_all_alpha_and_special_floats() {
+        // Every 8-bit alpha value across representative RGB corners exercises the
+        // NEON vld4/vdiv path and the SSSE3 pshufb path with block tails.
+        let mut bytes = Vec::new();
+        for alpha in 0u16..=255 {
+            for rgb in [[0u8, 0, 0], [255, 255, 255], [1, 127, 254], [255, 0, 128], [73, 19, 201]] {
+                bytes.extend_from_slice(&[rgb[0], rgb[1], rgb[2], alpha as u8]);
+            }
+        }
+        let pixels_len = bytes.len() / 4;
+        let mut simd = vec![[0.0_f32; 4]; pixels_len];
+        let mut scalar = vec![[0.0_f32; 4]; pixels_len];
+        rgba8_to_premul_f32(&bytes, &mut simd);
+        scalar_rgba8_to_premul_f32(&bytes, &mut scalar);
+        assert_f32x4_bits_eq(&simd, &scalar, "rgba8->premul exhaustive alpha");
+
+        // NaN payloads, infinities, signed zero, subnormals and out-of-range
+        // alpha values must keep the exact scalar branch semantics.
+        let vals = [
+            0.0_f32,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            f32::from_bits(0x7fc0_0001),
+            f32::from_bits(0xffc0_1234),
+            f32::from_bits(1),
+            1e-11,
+            0.49 / 255.0,
+            1.0 / 255.0,
+            255.0,
+        ];
+        let mut special = Vec::new();
+        for (ai, &a) in vals.iter().enumerate() {
+            for (vi, &v) in vals.iter().enumerate() {
+                special.push([
+                    v,
+                    vals[(vi + ai + 1) % vals.len()],
+                    vals[(vi * 3 + 2) % vals.len()],
+                    a,
+                ]);
+            }
+        }
+        let mut out_simd = vec![0_u8; special.len() * 4];
+        let mut out_scalar = vec![0_u8; special.len() * 4];
+        premul_f32_to_rgba8(&special, &mut out_simd);
+        scalar_premul_f32_to_rgba8(&special, &mut out_scalar);
+        assert_eq!(out_simd, out_scalar, "premul->rgba8 special float parity");
+
+        let mut back_simd = vec![[0.0_f32; 4]; special.len()];
+        let mut back_scalar = vec![[0.0_f32; 4]; special.len()];
+        rgba8_to_premul_f32(&out_simd, &mut back_simd);
+        scalar_rgba8_to_premul_f32(&out_scalar, &mut back_scalar);
+        assert_f32x4_bits_eq(&back_simd, &back_scalar, "special roundtrip parity");
+    }
+
+    #[test]
     fn cpp_simd_composite_scale_and_color_matrix_match_scalar_zero_ulp() {
         let mut dst_simd = Vec::with_capacity(67);
         let mut src = Vec::with_capacity(67);

@@ -116,10 +116,42 @@ pub struct FutureoxTouchSample {
     pub reserved: [u32; 2],
 }
 
-const _: () = assert!(
-    core::mem::size_of::<FutureoxTouchSample>() == 64,
-    "FutureoxTouchSample must stay exactly one 64-byte CPU cache line"
-);
+// Cross-language ABI layout contract mirrored by `futureox_mobile_ffi.h`
+// static assertions and the JNI/Swift wrappers. Compile-time checks catch
+// alignment/padding drift on arm64, x86_64 and 32-bit targets.
+const _: () = {
+    assert!(core::mem::size_of::<FutureoxMobileHostPolicy>() == 24);
+    assert!(core::mem::align_of::<FutureoxMobileHostPolicy>() == 8);
+    assert!(core::mem::offset_of!(FutureoxMobileHostPolicy, max_document_bytes) == 0);
+    assert!(core::mem::offset_of!(FutureoxMobileHostPolicy, max_frame_pixels) == 8);
+    assert!(core::mem::offset_of!(FutureoxMobileHostPolicy, max_touch_batch) == 16);
+    assert!(core::mem::offset_of!(FutureoxMobileHostPolicy, flags) == 20);
+
+    assert!(core::mem::size_of::<FutureoxMobileCamera>() == 32);
+    assert!(core::mem::align_of::<FutureoxMobileCamera>() == 8);
+    assert!(core::mem::offset_of!(FutureoxMobileCamera, x) == 0);
+    assert!(core::mem::offset_of!(FutureoxMobileCamera, y) == 8);
+    assert!(core::mem::offset_of!(FutureoxMobileCamera, zoom) == 16);
+    assert!(core::mem::offset_of!(FutureoxMobileCamera, viewport_width) == 24);
+    assert!(core::mem::offset_of!(FutureoxMobileCamera, viewport_height) == 28);
+
+    assert!(core::mem::size_of::<FutureoxTouchSample>() == 64);
+    assert!(core::mem::align_of::<FutureoxTouchSample>() == 8);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, x) == 0);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, y) == 8);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, timestamp_ms) == 16);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, pressure) == 24);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, altitude_rad) == 28);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, azimuth_rad) == 32);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, roll_rad) == 36);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, pointer_id) == 40);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, phase) == 44);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, tool_kind) == 45);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, modifiers) == 46);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, radius_x) == 48);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, radius_y) == 52);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, reserved) == 56);
+};
 
 impl FutureoxTouchSample {
     fn valid(&self) -> bool {
@@ -497,14 +529,20 @@ pub unsafe extern "C" fn futureox_mobile_snap_guides_f64(
             };
             Some(p_rect)
         };
-        let targets: Vec<smart_guides::WorldRect> = if sibling_rect_count == 0 {
-            Vec::new()
+        // Stream valid rectangles straight from the caller-owned f64 buffer:
+        // 120/240 Hz gesture snap queries no longer allocate a temporary
+        // `Vec<WorldRect>` proportional to the sibling count.
+        let sib_slice: &[f64] = if sibling_rect_count == 0 {
+            &[]
         } else {
-            let sib_slice =
-                unsafe { core::slice::from_raw_parts(sibling_rects4, sibling_rect_count * 4) };
-            sib_slice.chunks_exact(4).filter_map(rect_from_slice4).collect()
+            unsafe { core::slice::from_raw_parts(sibling_rects4, sibling_rect_count * 4) }
         };
-        let snap = smart_guides::snap_world(moving, parent, &targets, threshold);
+        let snap = smart_guides::snap_world_iter(
+            moving,
+            parent,
+            sib_slice.chunks_exact(4).filter_map(rect_from_slice4),
+            threshold,
+        );
         let packet = smart_guides::encode_snap_packet30(&snap, None);
         unsafe {
             core::ptr::copy_nonoverlapping(packet.as_ptr(), out_packet30, 30);
@@ -1055,6 +1093,88 @@ mod tests {
             );
             assert_eq!(packet[0], -1.5); // snaps X from 101.5 -> 100.0
             assert_eq!(packet[2], 1.0); // X-axis guide present
+
+            // Invalid sibling rectangles are skipped without allocating a
+            // filtered copy; the packet is identical to passing only valid rows.
+            let mixed = [
+                100.0_f64,
+                120.0,
+                f64::NAN,
+                30.0,
+                100.0,
+                120.0,
+                40.0,
+                30.0,
+                -5.0,
+                10.0,
+                -1.0,
+                20.0,
+            ];
+            let mut mixed_packet = [0.0_f64; 30];
+            assert_eq!(
+                futureox_mobile_snap_guides_f64(
+                    moving.as_ptr(),
+                    core::ptr::null(),
+                    mixed.as_ptr(),
+                    3,
+                    6.0,
+                    mixed_packet.as_mut_ptr()
+                ),
+                FUTUREOX_MOBILE_OK
+            );
+            assert_eq!(
+                mixed_packet.map(f64::to_bits),
+                packet.map(f64::to_bits)
+            );
+        }
+    }
+
+    #[test]
+    fn mobile_session_create_load_render_destroy_churn_keeps_lifecycle_balanced() {
+        unsafe {
+            let cam = FutureoxMobileCamera {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+                viewport_width: 16,
+                viewport_height: 12,
+            };
+            for _ in 0..12 {
+                let session = futureox_mobile_session_create(core::ptr::null());
+                assert!(!session.is_null());
+                assert_eq!(
+                    futureox_mobile_session_load_document(
+                        session,
+                        SAMPLE_DOC.as_ptr(),
+                        SAMPLE_DOC.len()
+                    ),
+                    FUTUREOX_MOBILE_OK
+                );
+                assert_eq!(
+                    futureox_mobile_session_set_camera(session, &cam),
+                    FUTUREOX_MOBILE_OK
+                );
+                let mut frame = vec![0_u8; 16 * 12 * 4];
+                assert_eq!(
+                    futureox_mobile_session_render_rgba8(
+                        session,
+                        frame.as_mut_ptr(),
+                        frame.len()
+                    ),
+                    FUTUREOX_MOBILE_OK
+                );
+                // Rejected replacement keeps the session usable, then destroy
+                // must release the engine, cached document and frame storage.
+                assert_eq!(
+                    futureox_mobile_session_load_document(
+                        session,
+                        INVALID_DOC.as_ptr(),
+                        INVALID_DOC.len()
+                    ),
+                    FUTUREOX_MOBILE_ERR_DOCUMENT_INVALID
+                );
+                futureox_mobile_session_destroy(session);
+            }
         }
     }
 }

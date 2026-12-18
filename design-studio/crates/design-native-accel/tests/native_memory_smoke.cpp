@@ -1,0 +1,297 @@
+// ASan/UBSan native smoke harness for the C11/C++17 kernels and platform
+// bridges. Compiled and run by `scripts/check-native-memory-safety.mjs`.
+// Exercises every native boundary with heap allocations, block tails, invalid
+// inputs and repeated create/lookup/destroy ownership cycles so sanitizer runs
+// cover more than happy-path unit tests.
+
+#include "android_font_ndk.h"
+#include "cpu_features.h"
+#include "gpu_buffer_simd.hpp"
+#include "pixel_simd.hpp"
+#include "platform_shm.h"
+#include "sha256_hw.h"
+#include "spatial_simd.hpp"
+
+#if defined(__APPLE__)
+#include "apple_iosurface.h"
+#endif
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <vector>
+
+extern "C" {
+size_t futureox_simd_json_plain_ascii_prefix(const uint8_t* buf, size_t len);
+int64_t futureox_simd_base64_decoded_len(const uint8_t* buf, size_t len);
+int64_t futureox_simd_base64_decode(
+    const uint8_t* src,
+    size_t src_len,
+    uint8_t* dst,
+    size_t dst_cap
+);
+size_t futureox_simd_base64_encode(const uint8_t* src, size_t src_len, uint8_t* dst);
+int32_t futureox_simd_rgba8_is_fully_opaque(const uint8_t* rgba, size_t byte_len);
+}
+
+static int failures = 0;
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        if (!(cond)) {                                                           \
+            std::fprintf(stderr, "CHECK failed at line %d: %s\n", __LINE__, #cond); \
+            ++failures;                                                          \
+        }                                                                        \
+    } while (0)
+
+static void exercise_cpu_feature_detector() {
+    const uint32_t features = futureox_cpu_features();
+    CHECK((features & FUTUREOX_CPU_READY) != 0u);
+    CHECK(features == futureox_cpu_features());
+    const char* arch = futureox_cpu_architecture();
+    CHECK(arch != nullptr);
+#if defined(__x86_64__) || defined(_M_X64)
+    CHECK(std::strcmp(arch, "x86_64") == 0);
+    CHECK((features & FUTUREOX_CPU_X86_SSE2) != 0u);
+    if ((features & FUTUREOX_CPU_X86_AVX2) != 0u) {
+        CHECK((features & FUTUREOX_CPU_X86_AVX) != 0u);
+        CHECK((features & FUTUREOX_CPU_X86_SSSE3) != 0u);
+        CHECK((features & FUTUREOX_CPU_X86_SSE41) != 0u);
+    }
+    if ((features & FUTUREOX_CPU_X86_AVX512F) != 0u) {
+        CHECK((features & FUTUREOX_CPU_X86_AVX) != 0u);
+        CHECK((features & FUTUREOX_CPU_X86_AVX2) != 0u);
+    }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    CHECK(std::strcmp(arch, "arm64") == 0);
+    CHECK((features & FUTUREOX_CPU_ARM_NEON) != 0u);
+    if ((features & FUTUREOX_CPU_ARM_SVE2) != 0u) {
+        CHECK((features & FUTUREOX_CPU_ARM_SVE) != 0u);
+    }
+#else
+    CHECK(std::strcmp(arch, "generic") == 0);
+#endif
+}
+
+static void exercise_pixel_and_buffer_kernels() {
+    const size_t pixels = 4099; // deliberately non-multiple-of-4/8/16 tail
+    std::vector<uint8_t> rgba(pixels * 4);
+    for (size_t i = 0; i < rgba.size(); ++i) {
+        rgba[i] = static_cast<uint8_t>(i * 73u + 19u);
+    }
+    std::vector<float> f32(pixels * 4, 0.0f);
+    futureox_cpp_simd_rgba8_to_premul_f32(rgba.data(), f32.data(), pixels);
+    CHECK(f32[0] == static_cast<float>(rgba[0]) / 255.0f *
+                        (static_cast<float>(rgba[3]) / 255.0f));
+    CHECK(f32[3] == static_cast<float>(rgba[3]) / 255.0f);
+    CHECK(f32[(pixels - 1) * 4 + 3] ==
+          static_cast<float>(rgba[(pixels - 1) * 4 + 3]) / 255.0f);
+
+    // Opaque, transparent and special float alpha regimes.
+    std::vector<float> special(pixels * 4, 0.0f);
+    for (size_t i = 0; i < pixels; ++i) {
+        const float a = (i % 5 == 0) ? 0.0f
+                        : (i % 5 == 1) ? 1.0f
+                        : (i % 5 == 2) ? std::numeric_limits<float>::quiet_NaN()
+                        : (i % 5 == 3) ? std::numeric_limits<float>::infinity()
+                                       : 0.375f;
+        special[i * 4 + 0] = 0.5f * a;
+        special[i * 4 + 1] = -0.0f;
+        special[i * 4 + 2] = std::numeric_limits<float>::quiet_NaN();
+        special[i * 4 + 3] = a;
+    }
+    std::vector<uint8_t> straight(pixels * 4, 0xAA);
+    futureox_cpp_simd_premul_f32_to_rgba8(special.data(), straight.data(), pixels);
+    CHECK(straight[3] == 0u); // alpha NaN quantizes to zero
+
+    std::vector<float> composite(pixels * 4, 0.25f);
+    std::vector<float> masks(pixels, 0.5f);
+    futureox_cpp_simd_composite_over_normal_f32x4(composite.data(), f32.data(), pixels);
+    futureox_cpp_simd_composite_over_normal_opacity_f32x4(
+        composite.data(), f32.data(), pixels, 0.75f);
+    futureox_cpp_simd_composite_over_normal_masked_f32x4(
+        composite.data(), f32.data(), masks.data(), pixels, 0.5f);
+    futureox_cpp_simd_scale_f32x4(composite.data(), pixels, 0.5f);
+    const float matrix[9] = {
+        0.822462f, 0.177538f, 0.0f,
+        0.033194f, 0.966806f, 0.0f,
+        0.017083f, 0.072397f, 0.910520f,
+    };
+    futureox_cpp_simd_color_matrix_3x3_f32x4(composite.data(), pixels, matrix);
+    futureox_cpp_simd_quantize_rgba8_f32x4(composite.data(), pixels);
+    CHECK(std::isfinite(composite[0]) || std::isnan(composite[0]));
+
+    // Dirty-span diff and exact unorm conversion.
+    std::vector<uint8_t> old_buf(8193, 0x5A), new_buf(8193, 0x5A);
+    new_buf[4097] ^= 0x80u;
+    size_t start = 0, end = 0;
+    CHECK(futureox_simd_diff_span_4b(
+              old_buf.data(), old_buf.size(), new_buf.data(), new_buf.size(), &start, &end) == 1);
+    CHECK(start <= 4097 && end > 4097);
+    std::vector<float> unorm(pixels);
+    futureox_simd_unorm8_to_f32(rgba.data(), unorm.data(), pixels);
+    CHECK(unorm[255] == static_cast<float>(rgba[255]) / 255.0f);
+    CHECK(futureox_simd_diff_span_4b(nullptr, 0, new_buf.data(), new_buf.size(), &start, &end) == 1);
+
+    // Strided row packing.
+    const size_t rows = 37, row_bytes = 37, stride = 64;
+    std::vector<uint8_t> padded(rows * stride, 0xCC), packed(rows * row_bytes, 0);
+    futureox_simd_pack_strided_rows(padded.data(), stride, row_bytes, rows, packed.data());
+    CHECK(packed[0] == padded[0]);
+    CHECK(packed[(rows - 1) * row_bytes + row_bytes - 1] ==
+          padded[(rows - 1) * stride + row_bytes - 1]);
+}
+
+static void exercise_scanners_and_sha() {
+    // JSON plain ASCII prefix stops at quote/backslash/control/non-ASCII.
+    std::vector<uint8_t> json(257, 'a');
+    json[129] = '"';
+    CHECK(futureox_simd_json_plain_ascii_prefix(json.data(), json.size()) == 129);
+
+    // Base64 encode/decode roundtrip across block and tail lengths; invalid input fails closed.
+    for (size_t len : {0u, 1u, 2u, 3u, 11u, 12u, 23u, 24u, 47u, 48u, 49u, 255u, 1024u, 4099u}) {
+        std::vector<uint8_t> raw(len);
+        for (size_t i = 0; i < len; ++i) raw[i] = static_cast<uint8_t>(i * 37u + 11u);
+        const size_t encoded_cap = ((len + 2u) / 3u) * 4u;
+        std::vector<uint8_t> encoded(encoded_cap + 4, 0xEE);
+        const size_t written = futureox_simd_base64_encode(raw.data(), raw.size(), encoded.data());
+        CHECK(written == encoded_cap);
+        if (len > 0) {
+            CHECK(encoded[written - 1] == '=' || written % 4 == 0);
+        }
+        if (len > 0) {
+            const int64_t decoded_len = futureox_simd_base64_decoded_len(encoded.data(), written);
+            CHECK(decoded_len >= 0);
+            std::vector<uint8_t> decoded(static_cast<size_t>(decoded_len) + 4, 0xDD);
+            const int64_t got = futureox_simd_base64_decode(
+                encoded.data(), written, decoded.data(), static_cast<size_t>(decoded_len));
+            CHECK(got == static_cast<int64_t>(len));
+            CHECK(std::memcmp(decoded.data(), raw.data(), len) == 0);
+            if (decoded_len > 0) {
+                CHECK(futureox_simd_base64_decode(
+                          encoded.data(), written, decoded.data(),
+                          static_cast<size_t>(decoded_len) - 1) < 0);
+            }
+        }
+    }
+    const uint8_t invalid_b64[4] = {'!', '!', '!', '!'};
+    CHECK(futureox_simd_base64_decoded_len(invalid_b64, 4) < 0);
+    uint8_t tiny_out[8];
+    CHECK(futureox_simd_base64_decode(invalid_b64, 4, tiny_out, sizeof(tiny_out)) < 0);
+
+    // RGBA opaque scan.
+    std::vector<uint8_t> opaque(4096, 0xFF);
+    for (size_t i = 0; i < opaque.size(); i += 4) opaque[i] = static_cast<uint8_t>(i);
+    CHECK(futureox_simd_rgba8_is_fully_opaque(opaque.data(), opaque.size()) == 1);
+    opaque[opaque.size() - 1] = 0xFE;
+    CHECK(futureox_simd_rgba8_is_fully_opaque(opaque.data(), opaque.size()) == 0);
+    CHECK(futureox_simd_rgba8_is_fully_opaque(opaque.data(), opaque.size() - 1) == 0);
+
+    // SHA-256 hardware vs portable C11 parity and NIST "abc" vector.
+    const uint8_t abc[3] = {'a', 'b', 'c'};
+    static const uint8_t abc_digest[32] = {
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea,
+        0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+        0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c,
+        0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
+    };
+    uint8_t hw_digest[32], scalar_digest[32];
+    futureox_sha256_digest(abc, sizeof(abc), hw_digest);
+    futureox_sha256_scalar(abc, sizeof(abc), scalar_digest);
+    CHECK(std::memcmp(hw_digest, abc_digest, 32) == 0);
+    CHECK(std::memcmp(hw_digest, scalar_digest, 32) == 0);
+    for (size_t len : {0u, 1u, 55u, 56u, 63u, 64u, 65u, 129u, 257u, 4099u}) {
+        std::vector<uint8_t> msg(len);
+        for (size_t i = 0; i < len; ++i) msg[i] = static_cast<uint8_t>(i * 19u + 5u);
+        futureox_sha256_digest(msg.empty() ? nullptr : msg.data(), len, hw_digest);
+        futureox_sha256_scalar(msg.empty() ? nullptr : msg.data(), len, scalar_digest);
+        CHECK(std::memcmp(hw_digest, scalar_digest, 32) == 0);
+    }
+    uint32_t state[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
+    };
+    uint8_t block[64] = {0};
+    futureox_sha256_blocks(state, block, 1, 1);
+    futureox_sha256_blocks(state, block, 1, 0);
+    CHECK(state[0] != 0u);
+}
+
+static void exercise_platform_bridges() {
+    // Shared-memory bounds and fences.
+    uint8_t shm[256] = {};
+    const uint8_t payload[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    CHECK(futureox_shm_write_bytes(shm, sizeof(shm), 16, payload, sizeof(payload)) == 1);
+    uint8_t read_back[8] = {};
+    CHECK(futureox_shm_read_bytes(shm, sizeof(shm), 16, read_back, sizeof(read_back)) == 1);
+    CHECK(std::memcmp(payload, read_back, sizeof(payload)) == 0);
+    CHECK(futureox_shm_write_bytes(shm, sizeof(shm), 253, payload, sizeof(payload)) == 0);
+    CHECK(futureox_shm_read_bytes(shm, sizeof(shm), 300, read_back, sizeof(read_back)) == 0);
+    CHECK(futureox_os_page_size() >= 4096u);
+
+    // Android NDK font bridge cleanly returns 0 on non-Android hosts.
+    const uint16_t sample[1] = {'A'};
+    char path[64] = {};
+    uint32_t ttc = 0;
+    CHECK(futureox_android_match_system_font(
+              "sans-serif", 400u, 0, sample, 1, path, sizeof(path), &ttc) == 0u);
+
+#if defined(__APPLE__)
+    // Repeated IOSurface create/lookup/write/read/destroy cycles: every
+    // retained CoreFoundation handle must be balanced on success and failure.
+    for (uint32_t round = 0; round < 24; ++round) {
+        uint32_t surface_id = 0;
+        size_t bytes_per_row = 0;
+        size_t alloc_size = 0;
+        void* producer = futureox_iosurface_create_rgba8(
+            37u, 19u, &surface_id, &bytes_per_row, &alloc_size);
+        CHECK(producer != nullptr);
+        if (producer == nullptr) continue;
+        CHECK(surface_id != 0u);
+        CHECK(bytes_per_row % 64u == 0u);
+        CHECK(alloc_size >= bytes_per_row * 19u);
+        std::vector<uint8_t> frame(37u * 19u * 4u);
+        for (size_t i = 0; i < frame.size(); ++i) {
+            frame[i] = static_cast<uint8_t>(i * 73u + round);
+        }
+        for (int lookup_round = 0; lookup_round < 4; ++lookup_round) {
+            uint32_t width = 0, height = 0;
+            size_t bpr = 0, alloc = 0;
+            void* consumer = futureox_iosurface_lookup_rgba8(
+                surface_id, &width, &height, &bpr, &alloc);
+            CHECK(consumer != nullptr);
+            if (consumer == nullptr) continue;
+            CHECK(width == 37u && height == 19u);
+            CHECK(futureox_iosurface_write_linear_rgba8(
+                      consumer, frame.data(), frame.size()) == 0);
+            std::vector<uint8_t> out(frame.size(), 0);
+            CHECK(futureox_iosurface_read_linear_rgba8(
+                      consumer, out.data(), out.size()) == 0);
+            CHECK(out == frame);
+            CHECK(futureox_iosurface_write_linear_rgba8(
+                      consumer, frame.data(), frame.size() + 4u) != 0);
+            futureox_iosurface_destroy(consumer);
+        }
+        // Invalid lookup must release internally and return null.
+        uint32_t w = 0, h = 0;
+        size_t bpr = 0, alloc = 0;
+        CHECK(futureox_iosurface_lookup_rgba8(
+                  0xFFFFFFFFu, &w, &h, &bpr, &alloc) == nullptr);
+        futureox_iosurface_destroy(producer);
+    }
+#endif
+}
+
+int main() {
+    exercise_cpu_feature_detector();
+    exercise_pixel_and_buffer_kernels();
+    exercise_scanners_and_sha();
+    exercise_platform_bridges();
+    if (failures != 0) {
+        std::fprintf(stderr, "native memory smoke failed: %d check(s)\n", failures);
+        return 1;
+    }
+    std::printf("native memory smoke passed\n");
+    return 0;
+}

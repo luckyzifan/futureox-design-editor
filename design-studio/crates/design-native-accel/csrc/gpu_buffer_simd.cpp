@@ -2,6 +2,7 @@
 #pragma clang fp contract(off)
 #endif
 
+#include "cpu_features.h"
 #include "gpu_buffer_simd.hpp"
 #include <string.h>
 
@@ -22,68 +23,94 @@
 namespace {
 
 #if defined(FUTUREOX_GPUBUF_X86_64)
-inline int atomic_load_relaxed_int(volatile long* slot) noexcept {
-#if defined(_MSC_VER) && !defined(__clang__)
-    return static_cast<int>(_InterlockedCompareExchange(slot, 0L, 0L));
-#else
-    return static_cast<int>(__atomic_load_n(slot, __ATOMIC_RELAXED));
-#endif
-}
-
-inline void atomic_store_relaxed_int(volatile long* slot, int value) noexcept {
-#if defined(_MSC_VER) && !defined(__clang__)
-    _InterlockedExchange(slot, static_cast<long>(value));
-#else
-    __atomic_store_n(slot, static_cast<long>(value), __ATOMIC_RELAXED);
-#endif
-}
-
-inline bool cpu_has_avx2() noexcept {
-    static volatile long cached = -1L;
-    const int state = atomic_load_relaxed_int(&cached);
-    if (state >= 0) {
-        return state != 0;
-    }
-    bool supported = false;
-#if defined(__GNUC__) || defined(__clang__)
-    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
-    if (__get_cpuid(1, &eax, &ebx, &ecx, &edx)) {
-        const bool osxsave = (ecx & (1u << 27)) != 0u;
-        const bool avx = (ecx & (1u << 28)) != 0u;
-        if (osxsave && avx) {
-            unsigned int xcr0_lo = 0, xcr0_hi = 0;
-            __asm__ volatile("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0));
-            if ((xcr0_lo & 0x6u) == 0x6u) {
-                unsigned int eax7 = 0, ebx7 = 0, ecx7 = 0, edx7 = 0;
-                if (__get_cpuid_count(7, 0, &eax7, &ebx7, &ecx7, &edx7)) {
-                    supported = (ebx7 & (1u << 5)) != 0u;
-                }
-            }
-        }
-    }
-#elif defined(_MSC_VER)
-    int info[4] = {0, 0, 0, 0};
-    __cpuid(info, 0);
-    if (info[0] >= 7) {
-        __cpuid(info, 1);
-        const bool osxsave = (info[2] & (1 << 27)) != 0;
-        const bool avx = (info[2] & (1 << 28)) != 0;
-        if (osxsave && avx && ((_xgetbv(0) & 0x6) == 0x6)) {
-            int info7[4] = {0, 0, 0, 0};
-            __cpuidex(info7, 7, 0);
-            supported = (info7[1] & (1 << 5)) != 0;
-        }
-    }
-#endif
-    atomic_store_relaxed_int(&cached, supported ? 1 : 0);
-    return supported;
-}
-
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(__clang__)
 #define FUTUREOX_TARGET_AVX2 __attribute__((target("avx2")))
+#define FUTUREOX_TARGET_AVX512F __attribute__((target("avx512f,evex512")))
+#define FUTUREOX_TARGET_AVX512BW __attribute__((target("avx512f,avx512bw,evex512")))
+#elif defined(__GNUC__)
+#define FUTUREOX_TARGET_AVX2 __attribute__((target("avx2")))
+#define FUTUREOX_TARGET_AVX512F __attribute__((target("avx512f")))
+#define FUTUREOX_TARGET_AVX512BW __attribute__((target("avx512f,avx512bw")))
 #else
 #define FUTUREOX_TARGET_AVX2
+#define FUTUREOX_TARGET_AVX512F
+#define FUTUREOX_TARGET_AVX512BW
 #endif
+
+inline unsigned clz32_nonzero(uint32_t mask) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    unsigned long index = 0;
+    _BitScanReverse(&index, static_cast<unsigned long>(mask));
+    return 31u - static_cast<unsigned>(index);
+#else
+    return static_cast<unsigned>(__builtin_clz(mask));
+#endif
+}
+
+inline unsigned ctz64_nonzero(uint64_t mask) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    unsigned long index = 0;
+    _BitScanForward64(&index, mask);
+    return static_cast<unsigned>(index);
+#else
+    return static_cast<unsigned>(__builtin_ctzll(mask));
+#endif
+}
+
+inline unsigned clz64_nonzero(uint64_t mask) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    unsigned long index = 0;
+    _BitScanReverse64(&index, mask);
+    return 63u - static_cast<unsigned>(index);
+#else
+    return static_cast<unsigned>(__builtin_clzll(mask));
+#endif
+}
+
+FUTUREOX_TARGET_AVX512BW
+size_t find_first_mismatch_avx512bw(const uint8_t* a, const uint8_t* b, size_t len) noexcept {
+    size_t i = 0;
+    for (; i + 64 <= len; i += 64) {
+        const __m512i va = _mm512_loadu_si512(reinterpret_cast<const void*>(a + i));
+        const __m512i vb = _mm512_loadu_si512(reinterpret_cast<const void*>(b + i));
+        const __mmask64 eq = _mm512_cmpeq_epi8_mask(va, vb);
+        if (eq != ~static_cast<__mmask64>(0)) {
+            const uint64_t diff = ~static_cast<uint64_t>(eq);
+            return i + static_cast<size_t>(ctz64_nonzero(diff));
+        }
+    }
+    for (; i < len; ++i) {
+        if (a[i] != b[i]) {
+            return i;
+        }
+    }
+    return len;
+}
+
+FUTUREOX_TARGET_AVX512BW
+size_t find_last_mismatch_end_avx512bw(
+    const uint8_t* a,
+    const uint8_t* b,
+    size_t first,
+    size_t end
+) noexcept {
+    while (end - first >= 64) {
+        const size_t block = end - 64;
+        const __m512i va = _mm512_loadu_si512(reinterpret_cast<const void*>(a + block));
+        const __m512i vb = _mm512_loadu_si512(reinterpret_cast<const void*>(b + block));
+        const __mmask64 eq = _mm512_cmpeq_epi8_mask(va, vb);
+        if (eq != ~static_cast<__mmask64>(0)) {
+            const uint64_t diff = ~static_cast<uint64_t>(eq);
+            const unsigned highest = 63u - clz64_nonzero(diff);
+            return block + static_cast<size_t>(highest) + 1u;
+        }
+        end = block;
+    }
+    while (end > first && a[end - 1] == b[end - 1]) {
+        --end;
+    }
+    return end;
+}
 
 FUTUREOX_TARGET_AVX2
 size_t find_first_mismatch_avx2(const uint8_t* a, const uint8_t* b, size_t len) noexcept {
@@ -171,19 +198,38 @@ void unorm8_to_f32_avx2(const uint8_t* src, float* dst, size_t count) noexcept {
         dst[i] = static_cast<float>(src[i]) / 255.0f;
     }
 }
+
+FUTUREOX_TARGET_AVX512F
+void unorm8_to_f32_avx512(const uint8_t* src, float* dst, size_t count) noexcept {
+    const __m512 denom = _mm512_set1_ps(255.0f);
+    size_t i = 0;
+    for (; i + 16 <= count; i += 16) {
+        const __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i));
+        const __m512i values = _mm512_cvtepu8_epi32(bytes);
+        const __m512 floats = _mm512_div_ps(_mm512_cvtepi32_ps(values), denom);
+        _mm512_storeu_ps(dst + i, floats);
+    }
+    for (; i < count; ++i) {
+        dst[i] = static_cast<float>(src[i]) / 255.0f;
+    }
+}
 #endif // FUTUREOX_GPUBUF_X86_64
 
 size_t find_first_mismatch_bytes(const uint8_t* a, const uint8_t* b, size_t len) noexcept {
 #if defined(FUTUREOX_GPUBUF_NEON)
     size_t i = 0;
     for (; i + 256 <= len; i += 256) {
-        uint8x16_t any = vdupq_n_u8(0u);
-        for (size_t k = 0; k < 256; k += 16) {
-            any = vorrq_u8(
-                any,
-                veorq_u8(vld1q_u8(a + i + k), vld1q_u8(b + i + k))
-            );
+        uint8x16_t acc0 = vdupq_n_u8(0u);
+        uint8x16_t acc1 = vdupq_n_u8(0u);
+        uint8x16_t acc2 = vdupq_n_u8(0u);
+        uint8x16_t acc3 = vdupq_n_u8(0u);
+        for (size_t k = 0; k < 256; k += 64) {
+            acc0 = vorrq_u8(acc0, veorq_u8(vld1q_u8(a + i + k), vld1q_u8(b + i + k)));
+            acc1 = vorrq_u8(acc1, veorq_u8(vld1q_u8(a + i + k + 16), vld1q_u8(b + i + k + 16)));
+            acc2 = vorrq_u8(acc2, veorq_u8(vld1q_u8(a + i + k + 32), vld1q_u8(b + i + k + 32)));
+            acc3 = vorrq_u8(acc3, veorq_u8(vld1q_u8(a + i + k + 48), vld1q_u8(b + i + k + 48)));
         }
+        const uint8x16_t any = vorrq_u8(vorrq_u8(acc0, acc1), vorrq_u8(acc2, acc3));
         if (vmaxvq_u8(any) != 0u) {
             for (size_t blk = 0; blk < 256; blk += 16) {
                 const uint8x16_t d = veorq_u8(
@@ -231,7 +277,13 @@ size_t find_first_mismatch_bytes(const uint8_t* a, const uint8_t* b, size_t len)
     }
     return len;
 #elif defined(FUTUREOX_GPUBUF_X86_64)
-    if (len >= 64 && cpu_has_avx2()) {
+    const uint32_t x86_features = futureox_cpu_features();
+    if (len >= 64 &&
+        (x86_features & (FUTUREOX_CPU_X86_AVX512F | FUTUREOX_CPU_X86_AVX512BW)) ==
+        (FUTUREOX_CPU_X86_AVX512F | FUTUREOX_CPU_X86_AVX512BW)) {
+        return find_first_mismatch_avx512bw(a, b, len);
+    }
+    if (len >= 64 && (x86_features & FUTUREOX_CPU_X86_AVX2) != 0u) {
         return find_first_mismatch_avx2(a, b, len);
     }
     size_t i = 0;
@@ -271,13 +323,17 @@ size_t find_last_mismatch_end_bytes(
 #if defined(FUTUREOX_GPUBUF_NEON)
     while (end - first >= 256) {
         const size_t block = end - 256;
-        uint8x16_t any = vdupq_n_u8(0u);
-        for (size_t k = 0; k < 256; k += 16) {
-            any = vorrq_u8(
-                any,
-                veorq_u8(vld1q_u8(a + block + k), vld1q_u8(b + block + k))
-            );
+        uint8x16_t acc0 = vdupq_n_u8(0u);
+        uint8x16_t acc1 = vdupq_n_u8(0u);
+        uint8x16_t acc2 = vdupq_n_u8(0u);
+        uint8x16_t acc3 = vdupq_n_u8(0u);
+        for (size_t k = 0; k < 256; k += 64) {
+            acc0 = vorrq_u8(acc0, veorq_u8(vld1q_u8(a + block + k), vld1q_u8(b + block + k)));
+            acc1 = vorrq_u8(acc1, veorq_u8(vld1q_u8(a + block + k + 16), vld1q_u8(b + block + k + 16)));
+            acc2 = vorrq_u8(acc2, veorq_u8(vld1q_u8(a + block + k + 32), vld1q_u8(b + block + k + 32)));
+            acc3 = vorrq_u8(acc3, veorq_u8(vld1q_u8(a + block + k + 48), vld1q_u8(b + block + k + 48)));
         }
+        const uint8x16_t any = vorrq_u8(vorrq_u8(acc0, acc1), vorrq_u8(acc2, acc3));
         if (vmaxvq_u8(any) != 0u) {
             size_t hi = end;
             while (hi > block) {
@@ -328,18 +384,23 @@ size_t find_last_mismatch_end_bytes(
     }
     return end;
 #elif defined(FUTUREOX_GPUBUF_X86_64)
-    if (end - first >= 64 && cpu_has_avx2()) {
+    const uint32_t x86_features = futureox_cpu_features();
+    if (end - first >= 64 &&
+        (x86_features & (FUTUREOX_CPU_X86_AVX512F | FUTUREOX_CPU_X86_AVX512BW)) ==
+        (FUTUREOX_CPU_X86_AVX512F | FUTUREOX_CPU_X86_AVX512BW)) {
+        return find_last_mismatch_end_avx512bw(a, b, first, end);
+    }
+    if (end - first >= 64 && (x86_features & FUTUREOX_CPU_X86_AVX2) != 0u) {
         return find_last_mismatch_end_avx2(a, b, first, end);
     }
     while (end - first >= 16) {
         const size_t block = end - 16;
         const __m128i va = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + block));
         const __m128i vb = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + block));
-        if (_mm_movemask_epi8(_mm_cmpeq_epi8(va, vb)) != 0xFFFF) {
-            while (end > block && a[end - 1] == b[end - 1]) {
-                --end;
-            }
-            return end;
+        const uint32_t eq = static_cast<uint32_t>(
+            _mm_movemask_epi8(_mm_cmpeq_epi8(va, vb))) & 0xFFFFu;
+        if (eq != 0xFFFFu) {
+            return block + 32u - clz32_nonzero((~eq) & 0xFFFFu);
         }
         end = block;
     }
@@ -445,7 +506,12 @@ extern "C" void futureox_simd_unorm8_to_f32(const uint8_t* src, float* dst, size
         dst[i] = static_cast<float>(src[i]) / 255.0f;
     }
 #elif defined(FUTUREOX_GPUBUF_X86_64)
-    if (count >= 16 && cpu_has_avx2()) {
+    const uint32_t x86_features = futureox_cpu_features();
+    if (count >= 16 && (x86_features & FUTUREOX_CPU_X86_AVX512F) != 0u) {
+        unorm8_to_f32_avx512(src, dst, count);
+        return;
+    }
+    if (count >= 16 && (x86_features & FUTUREOX_CPU_X86_AVX2) != 0u) {
         unorm8_to_f32_avx2(src, dst, count);
         return;
     }
