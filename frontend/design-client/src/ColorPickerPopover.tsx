@@ -1,3 +1,4 @@
+import { rasterUri } from './raster-assets'
 import { blendModeLabel, usePropertyText } from './property-interface-messages'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
@@ -270,7 +271,9 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
   const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
   const valid = validColor(draft.color, managed) && opacityOk(draft.opacity)
   const isSolid = !kind || kind === 'solid'
-  const summarySwatch = paintSummarySwatch(paintValue, color, editor?.state.doc.colorManagement?.documentSpace)
+  const previewPaint = paintValue?.image && editor
+    ? { ...paintValue, image: rasterUri(editor.state.doc, paintValue.image) } : paintValue
+  const summarySwatch = paintSummarySwatch(previewPaint, color, editor?.state.doc.colorManagement?.documentSpace)
   const summaryText = paintSummaryLabel(kind, isVideo, hex, tr)
   return <>
     <button ref={swatch} type="button" className="color-swatch-trigger" aria-label={label} aria-haspopup="dialog" aria-expanded={!!open && !open.focusOpacity}

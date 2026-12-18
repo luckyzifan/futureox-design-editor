@@ -1358,6 +1358,7 @@ pub struct Engine {
     /// Cold, unmanaged single-page render projection. The authoritative
     /// authored/source documents stay untouched; this is derived render state.
     page_projection: Option<Box<PageProjection>>,
+    resolved_asset_page: Option<String>,
     pub(crate) doc: Option<SharedDocument>,
     pub fonts: Fonts,
     images: Images,
@@ -1480,6 +1481,7 @@ impl Engine {
             layout_dirty: true,
             layout_noop_verified: false,
             page_projection: None,
+            resolved_asset_page: None,
             doc: None,
             fonts,
             images: Images::default(),
@@ -4230,6 +4232,7 @@ impl Engine {
         self.animation_sample = None;
         self.layout_dirty = true;
         self.layout_noop_verified = false;
+        self.resolved_asset_page = None;
         self.page_projection = None;
         self.geo_revision += 1;
         self.camera_prepare = None;
@@ -4699,10 +4702,31 @@ impl Engine {
         Ok(Some(bytes))
     }
     pub(crate) fn resolve_layout(&mut self) -> Result<(), String> {
+        self.resolve_requested_layout(None)
+    }
+    pub(crate) fn resolve_layout_for_page(&mut self, page: &str) -> Result<(), String> {
+        self.resolve_requested_layout(Some(page))
+    }
+    fn resolve_requested_layout(&mut self, page: Option<&str>) -> Result<(), String> {
+        if self.resolved_asset_page.is_some()
+            && (self.layout_dirty || self.resolved_asset_page.as_deref() != page)
+        {
+            let source = self
+                .source_doc
+                .as_deref()
+                .ok_or("Missing authored document")?
+                .clone();
+            self.resolved_asset_page = None;
+            self.install_document(source)?;
+            self.layout_dirty = true;
+            self.layout_noop_verified = false;
+        }
         if !self.layout_dirty {
             return Ok(());
         }
-        if self.layout_noop_verified {
+        if self.layout_noop_verified
+            && !self.doc.as_deref().is_some_and(Document::has_raster_assets)
+        {
             self.layout_noop_verified = false;
             self.layout_dirty = false;
             return Ok(());
@@ -4711,6 +4735,7 @@ impl Engine {
             (Some(before), Some(after)) => crate::component_updates::plan(before, after)?,
             _ => None,
         };
+        let mut prepared_page = None;
         let sketch_masks = self.has_sketch_masks();
         let any_color = self.fonts.has_any_color_face();
         if let Some(doc) = &mut self.doc {
@@ -4751,7 +4776,11 @@ impl Engine {
                 return Ok(());
             }
             let before = doc.clone();
-            let resolved = if let Some(scope) = &scope {
+            let asset_scope = page.and_then(|p| crate::page_scope::for_shared_document(doc, p));
+            let resolved = if let Some(active) = &asset_scope {
+                prepared_page = Some(active.page_id.clone());
+                crate::page_scope::prepare(doc, &self.fonts, active)
+            } else if let Some(scope) = &scope {
                 crate::component_updates::resolve_plan(doc, &self.fonts, scope)
             } else {
                 crate::design_system::resolve_authored(doc)
@@ -4842,6 +4871,7 @@ impl Engine {
                     .is_some_and(|(a, b)| a.same_geometry(b))
             });
         }
+        self.resolved_asset_page = prepared_page;
         self.layout_dirty = false;
         self.pending_layout = None;
         self.restore_resolved_camera();
@@ -5356,7 +5386,7 @@ impl Engine {
             return Ok(false);
         }
         self.prepare_frame(options)?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         self.page_has_backdrop_effects(&options.page_id)
     }
     fn remember_exact_viewport(
@@ -5861,7 +5891,7 @@ impl Engine {
             return Ok(bytes);
         }
         self.prepare_frame(options)?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         if options.pixel_preview.is_some() {
             let plan = crate::preview::plan(options)?;
             let source = self.render_unretained(&plan.source)?;
@@ -6055,7 +6085,7 @@ impl Engine {
                 .doc
                 .as_ref()
                 .is_none_or(|d| d.color_management.is_none());
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         if options.width == 0
             || options.height == 0
             || options.width > 8192
@@ -6695,7 +6725,7 @@ impl Engine {
             return self.render_linear(options);
         }
         self.prepare_frame(options)?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         if self.color_settings().is_none() {
             return Err("Float rendering requires document color management".into());
         }
@@ -7003,7 +7033,7 @@ impl Engine {
         h: u32,
     ) -> Result<Vec<u8>, String> {
         self.prepare_frame(options)?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         if options.pixel_preview.is_some() {
             return Err("Pixel preview presents a resampled frame".into());
         }
@@ -7880,6 +7910,7 @@ impl Engine {
             layout_dirty: self.layout_dirty,
             layout_noop_verified: self.layout_noop_verified,
             page_projection: None,
+            resolved_asset_page: self.resolved_asset_page.clone(),
             doc: self.doc.clone(),
             fonts: self.fonts.clone(),
             images: self.images.clone(),
@@ -8625,7 +8656,7 @@ impl crate::tiled_renderer::TileRasterSource for Engine {
 
     fn prepare(&mut self, options: &RenderOptions) -> Result<(), String> {
         self.prepare_frame(options)?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         Ok(())
     }
 

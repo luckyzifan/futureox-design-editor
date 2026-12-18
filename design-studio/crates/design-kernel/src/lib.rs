@@ -108,6 +108,7 @@ pub mod gradient_blur;
 pub mod graph_api;
 mod margin_index;
 mod page_projection;
+mod page_scope;
 mod render_index;
 mod resident_strokes;
 #[cfg(test)]
@@ -3658,6 +3659,15 @@ mod wasm {
         }
         pub fn resolve_layout(&self, document: &str) -> Result<String, JsValue> {
             layout::changes(document, &self.inner.fonts).map_err(|e| JsValue::from_str(&e))
+        }
+        pub fn resolve_components_page(
+            &mut self,
+            document: &str,
+            page: &str,
+        ) -> Result<String, JsValue> {
+            self.component_updates
+                .full_for_page(document, &self.inner.fonts, Some(page))
+                .map_err(|e| JsValue::from_str(&e))
         }
         pub fn resolve_components_full(&mut self, document: &str) -> Result<String, JsValue> {
             self.component_updates

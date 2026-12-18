@@ -1,3 +1,4 @@
+import { rasterUri } from './raster-assets'
 import {
   effectivePrototypeInteractions,
   endPrototypeMaintainedTrigger,
@@ -1804,7 +1805,7 @@ export function PrototypePlayer({
                     <img
                       key={`gif-${e.id}`}
                       data-testid={`prototype-gif-${e.id}`}
-                      src={fill.image!}
+                      src={rasterUri(doc, fill.image!)}
                       alt=""
                       aria-hidden="true"
                       style={{

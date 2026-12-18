@@ -1,3 +1,4 @@
+import { userPages } from '../fig-document'
 import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
 import { isKernelErrorCode, KERNEL_ERROR_CODES } from './error-codes'
 import { documentPatch, documentPosePatch, documentTransition, documentTransitionNodeIds, equalValue, peekChangedNodes, rememberDocumentTransition } from '../document-patch'
@@ -849,7 +850,7 @@ export function warmPreparedComponents(input: DesignDocument, currentJson: () =>
   if (!ready || !layoutEngine || loadedFonts !== input.fonts) return
   if (componentBase && componentBase.engine === layoutEngine &&
       (componentBase.document === input || componentBase.head === input)) return
-  if (pendingComponentWarmup?.document === input) return
+  if (pendingComponentWarmup?.document === input || input.designSystem?.rasterAssets) return
   cancelComponentWarmup()
   if (!documentHasComponents(input)) return
   const targetEngine = layoutEngine
@@ -1213,13 +1214,18 @@ export function booleanPoseUnchanged(doc:DesignDocument,roots:ReadonlySet<string
   } catch { return false }
 }
 
-export function kernelLayout(input: DesignDocument, previous?: DesignDocument, residentDiff=false, pauseSmartLayout=false): DesignDocument {
+export function kernelLayout(input: DesignDocument, previous?: DesignDocument, residentDiff=false, pauseSmartLayout=false, activePage?: string): DesignDocument {
   const paused = pauseSmartLayout && Object.values(input.nodes).some(node => hasSketchSmartLayout(input, node))
   // Cached receipts and layout islands use the live policy. A paused solve is stateless.
   // Moving a plain child or editing its ancestor's radius can change the
   // child's local paths. Pose-only and layout-size-only deltas cannot carry it.
   const autoCorners = hasAutoCorners(input)
-  if (paused || autoCorners) previous = undefined
+  // A page-specific projection cannot reuse a receipt for a different
+  // dependency closure. Navigation itself must not create an undo entry.
+  const pageScope = input.designSystem?.rasterAssets && input.pages.length > 1
+    ? input.pages.find(page => page.id === activePage)?.id ?? userPages(input)[0]?.id
+    : undefined
+  if (paused || autoCorners || pageScope) previous = undefined
   if(import.meta.env.VITE_DESIGN_COMPONENT_POSE!=='0'&&previous&&ready&&layoutEngine&&componentBase?.engine===layoutEngine&&
       (componentBase.document===previous||componentBase.head===previous||residentDiff&&componentBase.document.id===input.id)){
     const base=componentBase
@@ -1481,6 +1487,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       admittedJson = json
       return measureCpuStage(CpuStage.resolveComponents, () => paused
         ? layoutEngine!.resolve_with_smart_layout_paused(json)
+        : pageScope ? layoutEngine!.resolve_components_page(json, pageScope)
         : layoutEngine!.resolve_components_full(json))
     }
     let encoded:string

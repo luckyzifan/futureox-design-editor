@@ -467,13 +467,25 @@ impl State {
         Ok(encoded)
     }
     pub fn full(&mut self, json: &str, fonts: &Fonts) -> Result<String, String> {
+        self.full_for_page(json, fonts, None)
+    }
+    pub fn full_for_page(
+        &mut self,
+        json: &str,
+        fonts: &Fonts,
+        page: Option<&str>,
+    ) -> Result<String, String> {
         crate::capacity::check_document_bytes(json.len())?;
         let mut doc: Document = serde_json::from_str(json).map_err(|e| e.to_string())?;
         doc.validate()?;
         let stamp = fonts.source_stamp();
         let before = doc.clone();
         let fonts = fonts.with_resources(&doc.fonts)?;
-        resolve_full(&mut doc, &fonts)?;
+        if let Some(scope) = page.and_then(|p| crate::page_scope::for_shared_document(&doc, p)) {
+            crate::page_scope::prepare(&mut doc, &fonts, &scope)?;
+        } else {
+            resolve_full(&mut doc, &fonts)?;
+        }
         let result = self.finish(&before, doc, None);
         if result.is_ok() {
             self.font_stamp = Some(stamp)

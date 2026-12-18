@@ -1550,7 +1550,7 @@ export class Editor {
         if (!skipDeletedScan) prunePrototypeReferences(before.doc, draft as DesignDocument)
       }))
       const paused = this.pausesSmartLayout
-      const resolvedLayout = local || certifiedPose || (scope && !scope.layout) ? d : kernelLayout(d, before.doc, false, paused)
+      const resolvedLayout = local || certifiedPose || (scope && !scope.layout) ? d : kernelLayout(d, before.doc, false, paused, this.state.page)
       const laid = paused ? rebasePausedSmartLayouts(before.doc, resolvedLayout) : resolvedLayout
       const hinted = pageLimitedEditIds(laid)
       const validationIds = !scope ? undefined : hinted ?? (!scope.layout || local ? scope.ids : undefined)
@@ -1873,7 +1873,7 @@ export class Editor {
     }
     // The cross-frame exception requires containment of the current pose.
     if (multiple && !rigid && !this.canvasMovePreservesParents(move.ids, move.point, move.force, move.preserveParent, candidate, move.allowOversize)) return false
-    const resolved=pose ?? kernelLayout(candidate,base,true)
+    const resolved=pose ?? kernelLayout(candidate,base,true,false,this.state.page)
     const published = performance.now()
     this.set({ doc: resolved })
     if (this.transaction === previewOwner && previewOwner && this.state.doc === resolved) {
@@ -2010,7 +2010,7 @@ export class Editor {
         return move ? this.movePreviewDocument(candidate, move, true) : candidate
       })
       const layoutStarted = performance.now()
-      const resolvedLayout = measureCpuStage(CpuStage.previewLayout, () => kernelLayout(visible, this.state.doc, true, paused))
+      const resolvedLayout = measureCpuStage(CpuStage.previewLayout, () => kernelLayout(visible, this.state.doc, true, paused, this.state.page))
       const resolved = paused ? rebasePausedSmartLayouts(base, resolvedLayout) : resolvedLayout
       this.admitSpatial(resolved)
       const resolvedEpoch=pickingGeometryEpoch()
