@@ -1,4 +1,5 @@
 import importlib.util
+import os
 from pathlib import Path
 import unittest
 import tempfile
@@ -314,6 +315,58 @@ class BuildWebTests(unittest.TestCase):
                 rebuilt = build_web.build(SimpleNamespace(simd=True, wasm_opt=False, output_dir=worktree_c, profile='desktop-dev', keep_names=False, if_stale=True))
                 self.assertFalse(rebuilt['reused'])
                 self.assertEqual(calls, ['cargo', 'binder', 'cargo', 'binder'])
+
+    def test_shared_cache_keeps_only_the_most_recently_used_complete_entries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache_dir = root / 'cache'
+            slots = cache_dir / 'wasm'
+            fingerprints = [character * 64 for character in 'abcdef']
+            wasm = b'\0asm\1\0\0\0' + custom(b'target_features', b'+simd128')
+
+            def run(command, **_):
+                if command[0] == 'binder':
+                    staged = Path(command[command.index('--out-dir') + 1])
+                    for name in ['design_kernel.js', 'design_kernel.d.ts', 'design_kernel_bg.wasm.d.ts']:
+                        (staged / name).write_text('binding')
+                    (staged / 'design_kernel_bg.wasm').write_bytes(wasm)
+
+            def build(fingerprint, output, keep='3'):
+                with patch.dict(build_web.os.environ, {'FUTUREOX_BUILD_CACHE_DIR': str(cache_dir),
+                                                       'FUTUREOX_WASM_CACHE_ENTRIES': keep}), \
+                     patch.object(build_web, '_tool', return_value='binder'), \
+                     patch.object(build_web, 'kernel_input_fingerprint', return_value=fingerprint), \
+                     patch.object(build_web.subprocess, 'run', side_effect=run):
+                    return build_web.build(SimpleNamespace(simd=True, wasm_opt=False, output_dir=output,
+                                                           profile='desktop-dev', keep_names=False, if_stale=True))
+
+            a, b, c, d, e, f = fingerprints
+            self.assertFalse(build(a, root / 'wt-a')['reused'])
+            self.assertFalse(build(b, root / 'wt-b')['reused'])
+            self.assertFalse(build(c, root / 'wt-c')['reused'])
+            self.assertEqual(build(d, root / 'wt-d')['prunedCacheEntries'], 1)
+            self.assertFalse((slots / a).exists())
+            self.assertTrue(all((slots / fingerprint / build_web.STAMP_NAME).is_file() for fingerprint in (b, c, d)))
+
+            # Hydration counts as use: b becomes the newest entry and survives the next prune.
+            for offset, fingerprint in enumerate((b, c, d)):
+                os.utime(slots / fingerprint / build_web.STAMP_NAME, (1000 + offset, 1000 + offset))
+            hydrated = build(b, root / 'wt-b-again')
+            self.assertTrue(hydrated['reused'] and hydrated['cacheHit'])
+            # Foreign directories and an entry that never received its stamp are not candidates.
+            (slots / 'not-a-fingerprint').mkdir()
+            (slots / ('0' * 64)).mkdir()
+            self.assertFalse(build(e, root / 'wt-e')['reused'])
+            self.assertFalse((slots / c).exists())
+            self.assertTrue(all((slots / fingerprint).exists() for fingerprint in (b, d, e)))
+            self.assertTrue((slots / 'not-a-fingerprint').is_dir() and (slots / ('0' * 64)).is_dir())
+
+            self.assertFalse(build(f, root / 'wt-f', keep='0')['reused'])
+            self.assertTrue(all((slots / fingerprint).exists() for fingerprint in (b, d, e, f)))
+            self.assertEqual(build_web.shared_cache_entries({}), build_web.SHARED_CACHE_ENTRIES)
+            self.assertEqual(build_web.shared_cache_entries({'FUTUREOX_WASM_CACHE_ENTRIES': '0'}), 0)
+            with self.assertRaises(ValueError):
+                build_web.shared_cache_entries({'FUTUREOX_WASM_CACHE_ENTRIES': '-1'})
 
 
 if __name__ == '__main__':
