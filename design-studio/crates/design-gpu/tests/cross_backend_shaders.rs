@@ -685,7 +685,7 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
 
     for horizontal in [true, false] {
         for clamp_edges in [false, true] {
-            for radius in [1_i32, 7, 16, 56] {
+            for radius in [1_i32, 7, 12, 16, 17, 32, 55, 56] {
                 let denom = (radius * 2 + 1) as u32;
                 let fixed_limit = if horizontal { src_h } else { src_w };
                 let var_limit = if horizontal { src_w } else { src_h };
@@ -743,6 +743,28 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
                             }
                         }
 
+                        let blocks = apron_len / 16;
+                        let mut block_sums = vec![[0_u32; 4]; 128];
+                        if radius >= 12 {
+                            for flat in 0..256_usize {
+                                if flat >= 128 || flat % 8 >= blocks {
+                                    continue;
+                                }
+                                let block_line = flat / 8;
+                                let block_start = (flat % 8) * 16;
+                                let mut block_sum = [0_u32; 4];
+                                for k in 0..16 {
+                                    let tap = unpack_u32(
+                                        shared_rgba8[block_line * 132 + block_start + k],
+                                    );
+                                    for c in 0..4 {
+                                        block_sum[c] += tap[c];
+                                    }
+                                }
+                                block_sums[flat] = block_sum;
+                            }
+                        }
+
                         for ly in 0..16_u32 {
                             for lx in 0..16_u32 {
                                 let gx = wg_x * 16 + lx;
@@ -752,12 +774,40 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
                                 }
                                 let my_line_slot = if horizontal { ly } else { lx } as usize;
                                 let my_var_offset = if horizontal { lx } else { ly } as usize;
-                                let base_slot = my_line_slot * 132 + my_var_offset;
+                                let line_base = my_line_slot * 132;
                                 let mut sum = [0_u32; 4];
-                                for k in 0..(denom as usize) {
-                                    let tap = unpack_u32(shared_rgba8[base_slot + k]);
-                                    for c in 0..4 {
-                                        sum[c] += tap[c];
+                                if radius >= 12 {
+                                    let start = my_var_offset;
+                                    let end = start + denom as usize;
+                                    let first_full = start.div_ceil(16);
+                                    let end_full = end / 16;
+                                    let head_end = end.min(first_full * 16);
+                                    for k in start..head_end {
+                                        let tap = unpack_u32(shared_rgba8[line_base + k]);
+                                        for c in 0..4 {
+                                            sum[c] += tap[c];
+                                        }
+                                    }
+                                    for b in first_full..end_full {
+                                        let block = block_sums[my_line_slot * 8 + b];
+                                        for c in 0..4 {
+                                            sum[c] += block[c];
+                                        }
+                                    }
+                                    let tail_start = head_end.max(end_full * 16);
+                                    for k in tail_start..end {
+                                        let tap = unpack_u32(shared_rgba8[line_base + k]);
+                                        for c in 0..4 {
+                                            sum[c] += tap[c];
+                                        }
+                                    }
+                                } else {
+                                    let base_slot = line_base + my_var_offset;
+                                    for k in 0..(denom as usize) {
+                                        let tap = unpack_u32(shared_rgba8[base_slot + k]);
+                                        for c in 0..4 {
+                                            sum[c] += tap[c];
+                                        }
                                     }
                                 }
                                 let tiled_q: [u32; 4] =
