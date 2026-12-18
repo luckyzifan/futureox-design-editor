@@ -2,7 +2,6 @@
 // Membership is the files inside that directory. Lockfiles and cargo metadata
 // only attach version, source, and license to a file or to a binary that is
 // actually in the package. A missing signature stays not_run.
-import { createHash } from 'node:crypto'
 import { closeSync, constants, existsSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { ELECTRON_ATTRIBUTION_FILES, MAC_ELECTRON_NOTICES, hashPackageIdentity, hashReadonlyFile } from './release-package-resources.mjs'

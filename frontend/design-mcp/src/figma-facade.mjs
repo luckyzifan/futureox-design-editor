@@ -6,7 +6,7 @@ import { REMOTE_FIGMA_TOOL_NAMES, REMOTE_FIGMA_TOOLS, callRemoteFigmaTool } from
 import { TemporaryAssetStore, curlForAsset, startTemporaryAssetServer } from './figma-assets.mjs'
 import { LocalWeaveRuntime, inspectMediaBytes } from './figma-weave.mjs'
 import {
-  FILE_KEY_PATTERN, SIMPLE_NODE_ID, fileKeyForDocument, isMetadataNodeId, isSimpleNodeId,
+  FILE_KEY_PATTERN, fileKeyForDocument, isMetadataNodeId, isSimpleNodeId,
   metadataXml, normalizeNodeId, pageIdMap, spokenNodeId,
 } from './figma-ids.mjs'
 import {

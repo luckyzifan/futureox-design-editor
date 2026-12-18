@@ -9,7 +9,6 @@ import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { JsonLineReader } from '../src/framing.mjs'
 import { SocketDesignBackend, validateEndpoint } from '../src/socket-backend.mjs'
-import { parseOptions } from '../src/cli.mjs'
 import { startLoopbackFigmaMcp } from '../src/figma-http.mjs'
 
 const capabilities = { version: 1, methods: [
