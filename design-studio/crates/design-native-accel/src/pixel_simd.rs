@@ -232,9 +232,146 @@ pub fn scalar_color_matrix_3x3_f32x4(pixels: &mut [[f32; 4]], m: &[[f32; 3]; 3])
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod wasm_pixel_simd {
     use core::arch::wasm32::{
-        f32x4, f32x4_add, f32x4_div, f32x4_gt, f32x4_lt, f32x4_mul, f32x4_nearest,
-        f32x4_replace_lane, f32x4_splat, v128_bitselect, v128_load, v128_store,
+        f32x4, f32x4_add, f32x4_convert_u32x4, f32x4_div, f32x4_eq, f32x4_gt, f32x4_le, f32x4_lt,
+        f32x4_mul, f32x4_nearest, f32x4_replace_lane, f32x4_splat, f32x4_sub, i32x4_all_true,
+        i32x4_shuffle, u32x4_shr, u32x4_splat, v128, v128_and, v128_any_true, v128_bitselect,
+        v128_load, v128_not, v128_or, v128_store,
     };
+
+    /// Load four consecutive `[r, g, b, a]` pixels and transpose them into
+    /// planar `r`, `g`, `b`, `a` vectors (lane `k` holds pixel `k`'s channel).
+    ///
+    /// # Safety
+    /// `base` must be readable for four `[f32; 4]` values.
+    #[inline(always)]
+    unsafe fn load_planar(base: *const [f32; 4]) -> (v128, v128, v128, v128) {
+        let (p0, p1, p2, p3) = unsafe {
+            (
+                v128_load(base.cast()),
+                v128_load(base.add(1).cast()),
+                v128_load(base.add(2).cast()),
+                v128_load(base.add(3).cast()),
+            )
+        };
+        let rg01 = i32x4_shuffle::<0, 4, 1, 5>(p0, p1);
+        let rg23 = i32x4_shuffle::<0, 4, 1, 5>(p2, p3);
+        let ba01 = i32x4_shuffle::<2, 6, 3, 7>(p0, p1);
+        let ba23 = i32x4_shuffle::<2, 6, 3, 7>(p2, p3);
+        (
+            i32x4_shuffle::<0, 1, 4, 5>(rg01, rg23),
+            i32x4_shuffle::<2, 3, 6, 7>(rg01, rg23),
+            i32x4_shuffle::<0, 1, 4, 5>(ba01, ba23),
+            i32x4_shuffle::<2, 3, 6, 7>(ba01, ba23),
+        )
+    }
+
+    /// Transpose planar `r`, `g`, `b`, `a` vectors back into four consecutive
+    /// `[r, g, b, a]` pixels (the exact inverse of [`load_planar`]).
+    ///
+    /// # Safety
+    /// `base` must be writable for four `[f32; 4]` values.
+    #[inline(always)]
+    unsafe fn store_planar(base: *mut [f32; 4], r: v128, g: v128, b: v128, a: v128) {
+        let rg01 = i32x4_shuffle::<0, 4, 1, 5>(r, g);
+        let rg23 = i32x4_shuffle::<2, 6, 3, 7>(r, g);
+        let ba01 = i32x4_shuffle::<0, 4, 1, 5>(b, a);
+        let ba23 = i32x4_shuffle::<2, 6, 3, 7>(b, a);
+        // SAFETY: the caller guarantees `base` is writable for four pixels.
+        unsafe {
+            v128_store(base.cast(), i32x4_shuffle::<0, 1, 4, 5>(rg01, ba01));
+            v128_store(base.add(1).cast(), i32x4_shuffle::<2, 3, 6, 7>(rg01, ba01));
+            v128_store(base.add(2).cast(), i32x4_shuffle::<0, 1, 4, 5>(rg23, ba23));
+            v128_store(base.add(3).cast(), i32x4_shuffle::<2, 3, 6, 7>(rg23, ba23));
+        }
+    }
+
+    /// Branchlessly apply one 4-pixel Source-Over block in planar layout.
+    ///
+    /// `s` is the (possibly opacity/mask-scaled) source block and `d` is the
+    /// destination block. `keep` marks lanes whose source alpha is `<= 0`
+    /// (destination is left bit-identical); `copy` marks lanes that take the
+    /// scaled source as-is (destination alpha `<= 0`, plus source alpha `== 1`
+    /// where the scalar reference has that shortcut). Comparison masks are
+    /// all-ones/all-zeros per lane, so `v128_bitselect` preserves NaN payloads,
+    /// `-0.0` and infinities exactly like the scalar branches.
+    ///
+    /// `inv` is the already-computed `1.0 - s[3]`; the blend uses a separate
+    /// `f32x4_mul` and `f32x4_add` for `s + d * inv` (never fused), the same
+    /// IEEE-754 sequence as the scalar reference.
+    #[inline(always)]
+    fn over_planar(
+        (sr, sg, sb, sa): (v128, v128, v128, v128),
+        (dr, dg, db, da): (v128, v128, v128, v128),
+        keep: v128,
+        copy: v128,
+        inv: v128,
+    ) -> (v128, v128, v128, v128) {
+        let select = |s: v128, d: v128| {
+            let blended = f32x4_add(s, f32x4_mul(d, inv));
+            v128_bitselect(d, v128_bitselect(s, blended, copy), keep)
+        };
+        (
+            select(sr, dr),
+            select(sg, dg),
+            select(sb, db),
+            select(sa, da),
+        )
+    }
+
+    /// Composite one 4-pixel planar source block `s` over the destination
+    /// pixels at `dst`, in place.
+    ///
+    /// Per-lane decisions are branchless bitselects, but whole blocks that are
+    /// entirely transparent (all lanes keep the destination), entirely copied
+    /// (no lane keeps the destination and every lane copies the source), or
+    /// entirely blended (no lane keeps or copies) take cheap fast paths. This
+    /// keeps uniform spans (opaque fills, empty mask regions, flat translucent
+    /// fills) from paying for selection work while mixed edges still vectorize.
+    ///
+    /// `copy_extra` carries the caller's extra copy condition (`sa == 1.0` for
+    /// the opacity-free variant); the destination-alpha copy condition is
+    /// added here.
+    ///
+    /// # Safety
+    /// `dst` must be writable for four `[f32; 4]` pixels.
+    #[inline(always)]
+    unsafe fn composite_block(dst: *mut [f32; 4], s: (v128, v128, v128, v128), copy_extra: v128) {
+        let keep = f32x4_le(s.3, f32x4_splat(0.0));
+        if i32x4_all_true(keep) {
+            return;
+        }
+        // SAFETY: the caller guarantees `dst` is writable for four pixels.
+        let d = unsafe { load_planar(dst) };
+        // Keep lanes win over copy lanes, so clear them before the all-copy test.
+        let copy = v128_and(
+            v128_or(copy_extra, f32x4_le(d.3, f32x4_splat(0.0))),
+            v128_not(keep),
+        );
+        if i32x4_all_true(copy) {
+            // SAFETY: the caller guarantees `dst` is writable for four pixels.
+            unsafe { store_planar(dst, s.0, s.1, s.2, s.3) };
+            return;
+        }
+        let inv = f32x4_sub(f32x4_splat(1.0), s.3);
+        if !v128_any_true(keep) && !v128_any_true(copy) {
+            // Every lane blends: skip the per-lane bitselects entirely.
+            let blend = |s: v128, d: v128| f32x4_add(s, f32x4_mul(d, inv));
+            // SAFETY: the caller guarantees `dst` is writable for four pixels.
+            unsafe {
+                store_planar(
+                    dst,
+                    blend(s.0, d.0),
+                    blend(s.1, d.1),
+                    blend(s.2, d.2),
+                    blend(s.3, d.3),
+                );
+            }
+            return;
+        }
+        let (r, g, b, a) = over_planar(s, d, keep, copy, inv);
+        // SAFETY: the caller guarantees `dst` is writable for four pixels.
+        unsafe { store_planar(dst, r, g, b, a) };
+    }
 
     pub fn quantize_rgba8_f32x4(pixels: &mut [[f32; 4]]) {
         let zero = f32x4_splat(0.0);
@@ -253,23 +390,18 @@ mod wasm_pixel_simd {
 
     pub fn composite_over_normal_f32x4(dst: &mut [[f32; 4]], src: &[[f32; 4]]) {
         let count = dst.len().min(src.len());
-        for (d, s) in dst[..count].iter_mut().zip(&src[..count]) {
-            let sa = s[3];
-            if sa <= 0.0 {
-                continue;
-            }
-            if sa == 1.0 || d[3] <= 0.0 {
-                *d = *s;
-                continue;
-            }
-            // SAFETY: `s` and `d` are valid 16-byte `[f32; 4]` values.
+        let one = f32x4_splat(1.0);
+        let mut i = 0;
+        while i + 4 <= count {
+            // SAFETY: `i + 4 <= count` guarantees four readable `src` pixels
+            // and four writable `dst` pixels at `i`.
             unsafe {
-                let sv = v128_load(s.as_ptr().cast());
-                let dv = v128_load(d.as_ptr().cast());
-                let out = f32x4_add(sv, f32x4_mul(dv, f32x4_splat(1.0 - sa)));
-                v128_store(d.as_mut_ptr().cast(), out);
+                let s = load_planar(src.as_ptr().add(i));
+                composite_block(dst.as_mut_ptr().add(i), s, f32x4_eq(s.3, one));
             }
+            i += 4;
         }
+        super::scalar_composite_over_normal_f32x4(&mut dst[i..count], &src[i..count]);
     }
 
     pub fn composite_over_normal_opacity_f32x4(
@@ -278,24 +410,31 @@ mod wasm_pixel_simd {
         opacity: f32,
     ) {
         let count = dst.len().min(src.len());
-        let op_v = f32x4_splat(opacity);
-        for (d, s) in dst[..count].iter_mut().zip(&src[..count]) {
-            let sa = s[3] * opacity;
-            if sa <= 0.0 {
-                continue;
-            }
-            // SAFETY: `s` and `d` are valid 16-byte `[f32; 4]` values.
+        let op = f32x4_splat(opacity);
+        // The opacity variant's scalar reference has no `sa == 1.0` copy shortcut.
+        let no_extra_copy = f32x4_splat(0.0);
+        let mut i = 0;
+        while i + 4 <= count {
+            // SAFETY: `i + 4 <= count` guarantees four readable `src` pixels
+            // and four writable `dst` pixels at `i`.
             unsafe {
-                let sv = f32x4_mul(v128_load(s.as_ptr().cast()), op_v);
-                if d[3] <= 0.0 {
-                    v128_store(d.as_mut_ptr().cast(), sv);
-                    continue;
-                }
-                let dv = v128_load(d.as_ptr().cast());
-                let out = f32x4_add(sv, f32x4_mul(dv, f32x4_splat(1.0 - sa)));
-                v128_store(d.as_mut_ptr().cast(), out);
+                let (sr, sg, sb, sa) = load_planar(src.as_ptr().add(i));
+                // Same multiply order as the scalar reference: `sp[i] = s[i] * opacity`.
+                let s = (
+                    f32x4_mul(sr, op),
+                    f32x4_mul(sg, op),
+                    f32x4_mul(sb, op),
+                    f32x4_mul(sa, op),
+                );
+                composite_block(dst.as_mut_ptr().add(i), s, no_extra_copy);
             }
+            i += 4;
         }
+        super::scalar_composite_over_normal_opacity_f32x4(
+            &mut dst[i..count],
+            &src[i..count],
+            opacity,
+        );
     }
 
     pub fn composite_over_normal_masked_f32x4(
@@ -305,28 +444,79 @@ mod wasm_pixel_simd {
         opacity: f32,
     ) {
         let count = dst.len().min(src.len()).min(masks.len());
-        for ((d, s), &m) in dst[..count]
-            .iter_mut()
-            .zip(&src[..count])
-            .zip(&masks[..count])
-        {
-            let alpha = opacity * m;
-            let sa = s[3] * alpha;
-            if sa <= 0.0 {
-                continue;
-            }
-            // SAFETY: `s` and `d` are valid 16-byte `[f32; 4]` values.
+        let op = f32x4_splat(opacity);
+        // The masked variant's scalar reference has no `sa == 1.0` copy shortcut.
+        let no_extra_copy = f32x4_splat(0.0);
+        let mut i = 0;
+        while i + 4 <= count {
+            // SAFETY: `i + 4 <= count` guarantees four readable `src` pixels,
+            // four readable masks and four writable `dst` pixels at `i`.
             unsafe {
-                let sv = f32x4_mul(v128_load(s.as_ptr().cast()), f32x4_splat(alpha));
-                if d[3] <= 0.0 {
-                    v128_store(d.as_mut_ptr().cast(), sv);
-                    continue;
-                }
-                let dv = v128_load(d.as_ptr().cast());
-                let out = f32x4_add(sv, f32x4_mul(dv, f32x4_splat(1.0 - sa)));
-                v128_store(d.as_mut_ptr().cast(), out);
+                let mask = v128_load(masks.as_ptr().add(i).cast());
+                // Same multiply order as the scalar reference:
+                // `alpha = opacity * m`, then `sp[i] = s[i] * alpha`.
+                let alpha = f32x4_mul(op, mask);
+                let (sr, sg, sb, sa) = load_planar(src.as_ptr().add(i));
+                let s = (
+                    f32x4_mul(sr, alpha),
+                    f32x4_mul(sg, alpha),
+                    f32x4_mul(sb, alpha),
+                    f32x4_mul(sa, alpha),
+                );
+                composite_block(dst.as_mut_ptr().add(i), s, no_extra_copy);
             }
+            i += 4;
         }
+        super::scalar_composite_over_normal_masked_f32x4(
+            &mut dst[i..count],
+            &src[i..count],
+            &masks[i..count],
+            opacity,
+        );
+    }
+
+    /// Decode four straight `RGBA8` pixels into premultiplied `f32x4` pixels.
+    ///
+    /// The scalar reference's `s[3] == 0` and `s[3] == 255` fast paths are
+    /// algebraically identical to the generic formula for every `u8` input
+    /// (`x / 255.0 * 0.0` is `+0.0`, and `x / 255.0 * 1.0` is exact), so the
+    /// branchless form below is bit-for-bit identical while decoding four
+    /// pixels per iteration.
+    pub fn rgba8_to_premul_f32(src: &[u8], dst: &mut [[f32; 4]]) {
+        let count = dst.len().min(src.len() / 4);
+        let c255 = f32x4_splat(255.0);
+        let byte_mask = u32x4_splat(0xFF);
+        let mut i = 0;
+        while i + 4 <= count {
+            // SAFETY: `i + 4 <= count` guarantees 16 readable `src` bytes and
+            // four writable `dst` pixels at `i`.
+            unsafe {
+                // Little-endian: a 4-byte pixel is `r | g << 8 | b << 16 | a << 24`.
+                let words = v128_load(src.as_ptr().add(i * 4).cast());
+                let r = f32x4_div(f32x4_convert_u32x4(v128_and(words, byte_mask)), c255);
+                let g = f32x4_div(
+                    f32x4_convert_u32x4(v128_and(u32x4_shr(words, 8), byte_mask)),
+                    c255,
+                );
+                let b = f32x4_div(
+                    f32x4_convert_u32x4(v128_and(u32x4_shr(words, 16), byte_mask)),
+                    c255,
+                );
+                let a = f32x4_div(
+                    f32x4_convert_u32x4(v128_and(u32x4_shr(words, 24), byte_mask)),
+                    c255,
+                );
+                store_planar(
+                    dst.as_mut_ptr().add(i),
+                    f32x4_mul(r, a),
+                    f32x4_mul(g, a),
+                    f32x4_mul(b, a),
+                    a,
+                );
+            }
+            i += 4;
+        }
+        super::scalar_rgba8_to_premul_f32(&src[i * 4..count * 4], &mut dst[i..count]);
     }
 
     pub fn scale_f32x4(pixels: &mut [[f32; 4]], factor: f32) {
@@ -420,6 +610,13 @@ pub fn rgba8_to_premul_f32(src: &[u8], dst: &mut [[f32; 4]]) {
             unsafe {
                 futureox_cpp_simd_rgba8_to_premul_f32(src.as_ptr(), dst.as_mut_ptr().cast(), count);
             }
+            return;
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        if count >= 4 {
+            wasm_pixel_simd::rgba8_to_premul_f32(&src[..count * 4], &mut dst[..count]);
             return;
         }
     }
