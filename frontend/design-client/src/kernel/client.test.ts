@@ -70,6 +70,51 @@ test('GPU contention parks an idle device while preserving its worker document r
     WorkerStub.instances[0].reply(2); await resumed
   } finally { clients.forEach(client => client.dispose()) }
 })
+test('cancelled queued GPU permits are removed and never block later waiters', async () => {
+  const clients = Array.from({ length: 4 }, () => new KernelClient())
+  try {
+    for (const holder of clients.slice(0, 2)) {
+      (holder as unknown as { presentationAttached: boolean }).presentationAttached = true
+      expect((holder as unknown as { acquireGpuPermit(): unknown }).acquireGpuPermit()).toBeUndefined()
+    }
+    const doc = blank(), options = { pageId: doc.pages[0].id, width: 20, height: 20,
+      view: { x: 0, y: 0, zoom: 1 }, transparent: false, grid: false }
+    const controller = new AbortController()
+    const cancelled = clients[2].render(doc,
+      { ...options, livePreview: true, renderIntent: 'preview' }, false, 'webgpu',
+      false, false, undefined, undefined, controller.signal)
+    expect(WorkerStub.instances[2].messages).toHaveLength(0)
+    controller.abort()
+    await expect(cancelled).rejects.toThrow('PREVIEW_CANCELLED')
+    expect(WorkerStub.instances[2].messages).toHaveLength(0)
+
+    const next = clients[3].render(doc, options, false, 'webgpu')
+    expect(WorkerStub.instances[3].messages).toHaveLength(0)
+    clients[0].dispose()
+    await vi.waitFor(() => expect(WorkerStub.instances[3].messages).toHaveLength(1))
+    WorkerStub.instances[3].reply(0)
+    await next
+  } finally { clients.forEach(client => client.dispose()) }
+})
+
+test('a queued GPU permit wait is bounded by a structured timeout', async () => {
+  vi.useFakeTimers()
+  const clients = Array.from({ length: 3 }, () => new KernelClient())
+  try {
+    for (const holder of clients.slice(0, 2)) {
+      (holder as unknown as { presentationAttached: boolean }).presentationAttached = true
+      expect((holder as unknown as { acquireGpuPermit(): unknown }).acquireGpuPermit()).toBeUndefined()
+    }
+    const doc = blank(), options = { pageId: doc.pages[0].id, width: 20, height: 20,
+      view: { x: 0, y: 0, zoom: 1 }, transparent: false, grid: false }
+    const timedOut = clients[2].render(doc, options, false, 'webgpu')
+    const rejected = expect(timedOut).rejects.toThrow('GPU 显示队列等待超时')
+    await vi.advanceTimersByTimeAsync(30_000)
+    await rejected
+    expect(WorkerStub.instances[2].messages).toHaveLength(0)
+  } finally { clients.forEach(client => client.dispose()) }
+})
+
 beforeEach(() => {
   WorkerStub.instances = []
   vi.stubGlobal('Worker', WorkerStub)

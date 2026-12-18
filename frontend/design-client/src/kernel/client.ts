@@ -203,6 +203,7 @@ export const gpuColdStartPrograms = launchGpuColdStartPrograms(desktopHost)
  * CPU-only requests never queue. Every queue transition is traced at
  * console.debug level so starvation is observable. */
 const MAX_ACTIVE_GPU_CLIENTS = 2
+const GPU_PERMIT_QUEUE_TIMEOUT_MS = 30_000
 type GpuPermitWaiter = { resolve: () => void; reject: (error: Error) => void }
 let activeGpuClients = 0
 const gpuClientQueue: GpuPermitWaiter[] = []
@@ -1093,30 +1094,55 @@ export class KernelClient {
   /** Acquire the page GPU slot, or return a promise that resolves once a
    * holder releases. Returns undefined when the slot is already held or was
    * granted immediately, so the common path stays fully synchronous. */
-  private acquireGpuPermit(): Promise<void> | undefined {
-    if (this.parkingGpu) return this.parkingGpu.then(() => this.acquireGpuPermit())
+  private acquireGpuPermit(signal?: AbortSignal): Promise<void> | undefined {
+    if (signal?.aborted) return Promise.reject(new Error('PREVIEW_CANCELLED'))
+    if (this.parkingGpu) return this.parkingGpu.then(() => this.acquireGpuPermit(signal))
     if (this.gpuPermit === 'held') return undefined
     if (this.gpuPermit === 'pending') return this.gpuPermitPromise
     if (this.disposed) return Promise.reject(new Error('渲染器已关闭'))
     if (activeGpuClients >= MAX_ACTIVE_GPU_CLIENTS) {
       this.gpuPermit = 'pending'
       this.gpuPermitPromise = new Promise<void>((resolve, reject) => {
-        this.gpuPermitWaiter = {
+        let settled = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        let waiter: GpuPermitWaiter
+        const cleanup = () => {
+          if (timer !== undefined) clearTimeout(timer)
+          if (signal) signal.removeEventListener('abort', onAbort)
+          const index = gpuClientQueue.indexOf(waiter)
+          if (index >= 0) gpuClientQueue.splice(index, 1)
+        }
+        const fail = (error: Error) => {
+          if (settled) return
+          settled = true
+          cleanup()
+          this.gpuPermitWaiter = undefined
+          this.gpuPermitPromise = undefined
+          this.gpuPermit = 'none'
+          reject(error)
+        }
+        const onAbort = () => fail(new Error('PREVIEW_CANCELLED'))
+        waiter = {
           resolve: () => {
+            if (settled) return
+            settled = true
+            cleanup()
             this.gpuPermitWaiter = undefined
             this.gpuPermitPromise = undefined
             this.gpuPermit = 'held'
             activeGpuClients++
             resolve()
           },
-          reject: (error: Error) => {
-            this.gpuPermitWaiter = undefined
-            this.gpuPermitPromise = undefined
-            this.gpuPermit = 'none'
-            reject(error)
-          },
+          reject: (error: Error) => fail(error),
         }
-        gpuClientQueue.push(this.gpuPermitWaiter)
+        this.gpuPermitWaiter = waiter
+        gpuClientQueue.push(waiter)
+        if (signal) signal.addEventListener('abort', onAbort, { once: true })
+        timer = setTimeout(
+          () => fail(new Error('GPU 显示队列等待超时，请重试')),
+          GPU_PERMIT_QUEUE_TIMEOUT_MS,
+        )
+        timer.unref?.()
         // A warmed interaction may keep its WASM document/fonts while idle.
         // Reclaim only its GPU device when another consumer needs the slot.
         for (const owner of activeClients) if (owner !== this) {
@@ -1264,7 +1290,7 @@ export class KernelClient {
     // page GPU slot first. CPU-only requests never queue, and the
     // immediately-granted path stays synchronous so message order (and thus
     // document revisions) is preserved exactly as before.
-    const gpuSlot = backend !== 'cpu' ? this.acquireGpuPermit() : undefined
+    const gpuSlot = backend !== 'cpu' ? this.acquireGpuPermit(signal) : undefined
     const submit = (): Promise<KernelResult> => {
       if (this.disposed) return Promise.reject(new Error('渲染器已关闭'))
       if (cancelled()) return Promise.reject(new Error('PREVIEW_CANCELLED'))
@@ -1505,7 +1531,7 @@ export class KernelClient {
       // physical admission cannot leave a later camera request without a model.
       return this.request({sourceSnapshot:source,documentRevision:this.documentRevision,channel:'canvas',options,backend,png:false,readback:false},progress,[],signal)
     }
-    const permit=backend!=='cpu'?this.acquireGpuPermit():undefined
+    const permit=backend!=='cpu'?this.acquireGpuPermit(signal):undefined
     return permit?permit.then(submit):submit()
   }
   /** Debug snapshot from the worker that owns the live engine and GPU device:
