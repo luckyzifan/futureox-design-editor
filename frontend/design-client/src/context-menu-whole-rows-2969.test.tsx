@@ -72,8 +72,11 @@ const contentHeight = (element: Element) => 2 * (PAD + BORDER) + ROW * element.c
 
 test('a menu taller than the window ends on the bottom edge of its last whole row', async () => {
   const element = await openAt(316)
-  // The Figma object menu: 25 commands and three separators.
-  expect(element.children.length).toBe(28)
+  // The mock pitch applies to top-level children. Separators inside a
+  // command wrapper do not contribute a separate row.
+  expect(element.querySelectorAll('[role="menuitem"]')).toHaveLength(25)
+  expect(element.querySelectorAll(':scope > [role="separator"]')).toHaveLength(2)
+  expect(contentHeight(element)).toBeGreaterThan(316)
   // 316 px window: the box is pinned 8 px from the top, leaving 300 px of room.
   expect(element.style.top).toBe('8px')
   // Rows end at 36, 66, …; the ninth ends at 276 and the tenth would need 306.
