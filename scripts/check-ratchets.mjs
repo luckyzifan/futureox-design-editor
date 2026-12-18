@@ -2,7 +2,8 @@
 // Ratchet checks. scripts/ratchet-baseline.json records how much of each kind
 // of debt the tree carries. A recorded count may fall but must never rise, and
 // no shipped source file may cross the line budget or grow past its recorded
-// size. Only tracked files are measured, and test code is left out: what sits
+// size. The working tree as git sees it is measured, untracked files included
+// until they are ignored, and test code is left out: what sits
 // under tests/ or carries a test name, a client helper that imports the test
 // runner, a Rust file that the module tree mounts only under cfg(test), and
 // the inline `#[cfg(test)] mod … { … }` blocks of any other Rust file. Examples
@@ -119,11 +120,12 @@ function walkFiles(root, relDir = '') {
   return out.sort()
 }
 
-// Tracked files when the tree is a git repository, and every file that is not
-// a build or dependency output otherwise.
+// What git sees of the working tree, so a new file counts before it is
+// committed: tracked files plus untracked ones that are not ignored. Without a
+// repository, every file that is not a build or dependency output.
 function listFiles(root) {
   try {
-    const out = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 28 })
+    const out = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 28 })
     return out.split('\0').filter(Boolean).sort()
   } catch {
     return walkFiles(root)

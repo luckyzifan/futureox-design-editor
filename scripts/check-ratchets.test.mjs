@@ -347,6 +347,20 @@ test('test code is left out of the line budget and the shipped-code ratchets', a
   assert.equal(checkRatchets(dir, { baseline }).ok, true)
 })
 
+test('an untracked file is measured until it is ignored', async t => {
+  const dir = await createTempRepo(t, { [ERROR_CODES]: CODES_SOURCE })
+  const git = (...args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' })
+  git('init', '-q')
+  git('add', '.')
+  git('-c', 'user.name=ratchets', '-c', 'user.email=ratchets@example.invalid', 'commit', '-q', '-m', 'fixture')
+  const count = () => measureRatchets(dir).counts['client-quoted-kernel-error-code']
+  const committed = count()
+  await writeFile(path.join(dir, `${CLIENT}fresh.ts`), "export const code = 'PREVIEW_CANCELLED'\n")
+  assert.equal(count(), committed + 1, 'a new file counts before it is committed')
+  await writeFile(path.join(dir, '.gitignore'), `${CLIENT}fresh.ts\n`)
+  assert.equal(count(), committed, 'an ignored file is not measured')
+})
+
 test('the CLI reports, fails closed, and lowers the baseline only', async t => {
   const dir = await createTempRepo(t, {
     [ERROR_CODES]: CODES_SOURCE,
