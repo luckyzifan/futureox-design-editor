@@ -1089,7 +1089,7 @@ fn issue_3679_legacy_sqlite_oversized_plist_object_table_is_rejected_with_bounde
     let mut trailer = [0u8; 32];
     trailer[6] = 1;
     trailer[7] = 1;
-    trailer[8..16].copy_from_slice(&1_000_000u64.to_be_bytes());
+    trailer[8..16].copy_from_slice(&u64::MAX.to_be_bytes());
     trailer[24..32].copy_from_slice(&8u64.to_be_bytes());
     bplist.extend_from_slice(&trailer);
     let sqlite = build_sqlite_payload_db(&bplist);

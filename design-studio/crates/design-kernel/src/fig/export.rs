@@ -6396,7 +6396,12 @@ pub(crate) fn export_fig_relaxed_owned(
         doc
     };
     let discarded = discard_fig_compat_features(&mut scoped);
-    let (bytes, omitted, notes) = finish_fig_owned(scoped, preview_font)?;
+    let (bytes, omitted, mut notes) = finish_fig_owned(scoped, preview_font)?;
+    // Strict export rejects the loss. Only a user-approved compatibility
+    // copy drops the blend space and needs the explicit visual warning.
+    if discarded.contains("discarded-display-p3-compositing-space") && notes.len() < 256 {
+        notes.insert("display-p3-compositing-space-not-expressible-in-fig".into());
+    }
     Ok((bytes, omitted, notes, discarded))
 }
 
@@ -6562,11 +6567,6 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     }
 
     let mut exporter = FigExporter::new(doc);
-    // FIG stores the document color profile, not the encoded compositing space.
-    // Keep the editable archive unchanged and report the visual fidelity risk.
-    if doc.color_management.is_some_and(|settings| settings.uses_encoded_p3()) {
-        exporter.note_fidelity("display-p3-compositing-space-not-expressible-in-fig");
-    }
     exporter.prepare_styles()?;
     let mut node_changes: Vec<Value> = Vec::new();
     let mut document_node = json!({

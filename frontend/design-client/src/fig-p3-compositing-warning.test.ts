@@ -34,17 +34,16 @@ function render(doc: DesignDocument) {
   } finally { engine.free() }
 }
 
-test('FIG reports unsupported encoded Display P3 compositing without changing the exported artwork', () => {
+test('strict FIG refuses encoded Display P3 and the explicit compatible copy reports it', () => {
   const doc = fixture(), source = JSON.stringify(doc)
-  const [strict, omitted, notes] = export_fig_report_json(source)
+  expect(() => export_fig_report_json(source)).toThrow(/Display P3/)
+  expect(() => export_fig_json(source)).toThrow(/Display P3/)
+  expect(() => export_fig_report_json(source, doc.pages[0].id)).toThrow(/Display P3/)
+  const [relaxed, omitted, relaxedNotes, discarded] = export_fig_relaxed_report_json(source)
   expect(omitted).toEqual([])
-  expect(notes).toEqual([warning])
-  expect(strict).toEqual(export_fig_json(source))
-  expect(export_fig_report_json(source, doc.pages[0].id)[2]).toEqual([warning])
-  const [relaxed, , relaxedNotes, discarded] = export_fig_relaxed_report_json(source)
-  expect(relaxed).toEqual(strict)
   expect(relaxedNotes).toEqual([warning])
-  expect(discarded).toEqual([])
+  expect(discarded).toEqual(['discarded-display-p3-compositing-space'])
+  expect(export_fig_relaxed_report_json(source, doc.pages[0].id)[2]).toEqual([warning])
 
   const implicit = structuredClone(doc)
   delete implicit.colorManagement!.compositingSpace
@@ -56,7 +55,7 @@ test('FIG reports unsupported encoded Display P3 compositing without changing th
   defaultSrgb.colorManagement = defaultColorSettings()
   expect(export_fig_report_json(JSON.stringify(defaultSrgb))[2]).toEqual([])
 
-  const reopened = importFig(strict).document
+  const reopened = importFig(relaxed).document
   expect(reopened.colorManagement?.documentSpace).toBe('display-p3')
   expect(reopened.colorManagement?.compositingSpace).toBeUndefined()
   const original = render(doc)

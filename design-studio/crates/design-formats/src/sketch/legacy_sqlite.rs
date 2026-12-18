@@ -17,17 +17,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::Cursor;
 
 const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
-const MIB: u64 = 1024 * 1024;
 const MAX_BTREE_PAGES: usize = 65_536;
 const MAX_PLIST_DEPTH: usize = 96;
 const MAX_OBJECT_DEPTH: usize = 64;
-/// Legacy monolithic Sketch archives expand a keyed binary plist into JSON in
-/// the renderer worker. Keep every stage well below the worker's address space
-/// instead of allowing a 48 MiB archive to grow WASM memory by gigabytes.
-const LEGACY_MAX_PAYLOAD_BYTES: u64 = 48 * MIB;
-const LEGACY_MAX_EXPANSION_BYTES: u64 = 32 * MIB;
-const LEGACY_MAX_PLIST_OBJECTS: u64 = 300_000;
-const LEGACY_MAX_PLIST_EVENTS: usize = 750_000;
 /// Stable, content-free label understood by the frontend failure text mapping.
 const LEGACY_LIMIT: &str = "legacy SQLite archive";
 
@@ -43,28 +35,22 @@ struct LegacyAdmission {
 }
 
 impl LegacyAdmission {
-    /// Host-owned policy derived from the trusted process memory budget, with
-    /// hard ceilings for the legacy monolith decoder.
+    // The SQLite row, plist events and expanded objects coexist. Allocate
+    // against the same pinned host envelope as the standard Sketch reader.
+    // Do not impose a second fixed file-size ceiling on the legacy container.
     fn from_host() -> Self {
         let memory = crate::capacity::memory_budget_bytes();
-        let max_doc = archive::max_document_bytes();
-        let payload = (memory / 16)
-            .clamp(8 * MIB, LEGACY_MAX_PAYLOAD_BYTES)
-            .min(max_doc);
-        let expansion = (memory / 32)
-            .clamp(4 * MIB, LEGACY_MAX_EXPANSION_BYTES)
-            .min(max_doc);
-        let max_plist_events = LEGACY_MAX_PLIST_EVENTS;
-        let event_bytes =
-            (max_plist_events as u64).saturating_mul(std::mem::size_of::<Event>() as u64);
-        let plist_allocation = payload.saturating_add(event_bytes).min(96 * MIB);
-        let total = payload
-            .saturating_add(expansion)
-            .min(archive::max_total_bytes());
+        let payload = (memory / 8).min(archive::max_document_bytes());
+        let expansion = payload;
+        let plist_allocation = (memory / 4).min(archive::max_total_bytes());
+        let items = |stride: usize| usize::try_from(payload / stride as u64).unwrap_or(usize::MAX);
+        let max_plist_events = items(std::mem::size_of::<Event>());
+        let max_plist_objects = items(std::mem::size_of::<Plist>());
+        let total = payload.saturating_add(expansion).min(archive::max_total_bytes());
         Self {
             payload_bytes: usize::try_from(payload).unwrap_or(usize::MAX),
             plist_allocation_bytes: usize::try_from(plist_allocation).unwrap_or(usize::MAX),
-            max_plist_objects: usize::try_from(LEGACY_MAX_PLIST_OBJECTS).unwrap_or(usize::MAX),
+            max_plist_objects,
             max_plist_events,
             expansion_bytes: usize::try_from(expansion).unwrap_or(usize::MAX),
             images_bytes: payload,
@@ -1448,10 +1434,11 @@ mod tests {
     #[test]
     fn legacy_admission_bounds_decoder_work_below_host_budget() {
         let admission = LegacyAdmission::from_host();
-        assert!(admission.payload_bytes <= LEGACY_MAX_PAYLOAD_BYTES as usize);
-        assert!(admission.expansion_bytes <= LEGACY_MAX_EXPANSION_BYTES as usize);
-        assert!(admission.max_plist_objects <= LEGACY_MAX_PLIST_OBJECTS as usize);
-        assert!(admission.total_bytes <= (LEGACY_MAX_PAYLOAD_BYTES + LEGACY_MAX_EXPANSION_BYTES));
+        let budget = crate::capacity::memory_budget_bytes();
+        assert!(admission.payload_bytes as u64 <= budget / 8);
+        assert!(admission.expansion_bytes as u64 <= budget / 8);
+        assert!(admission.plist_allocation_bytes as u64 <= budget / 4);
+        assert!(admission.total_bytes <= archive::max_total_bytes());
         let mut budget = ExpansionBudget {
             visits: admission.max_plist_events,
             bytes: admission.expansion_bytes,
@@ -1468,7 +1455,7 @@ mod tests {
         let mut trailer = [0u8; 32];
         trailer[6] = 1;
         trailer[7] = 1;
-        trailer[8..16].copy_from_slice(&(LEGACY_MAX_PLIST_OBJECTS + 1).to_be_bytes());
+        trailer[8..16].copy_from_slice(&(LegacyAdmission::from_host().max_plist_objects as u64 + 1).to_be_bytes());
         trailer[24..32].copy_from_slice(&8u64.to_be_bytes());
         bytes.extend_from_slice(&trailer);
         let admission = LegacyAdmission::from_host();
