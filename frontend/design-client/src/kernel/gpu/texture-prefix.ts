@@ -15,6 +15,7 @@ export type PrefixPassTiming = (
   width: number, height: number, radius: number, channel: number,
 ) => GPUComputePassTimestampWrites | undefined
 export class TexturePrefix {
+  private views?: WeakMap<GPUTexture, GPUTextureView>
   private prefix?: GPUBuffer
   private results?: GPUBuffer
   private metadata?: GPUBuffer
@@ -38,13 +39,18 @@ export class TexturePrefix {
     private device: GPUDevice,
     private uniform: (data: Float32Array) => GPUBufferBinding,
     private measure?: PrefixPassTiming,
+    private readonly dynamicUniform = false,
   ) {
     this.sourceLayout = device.createBindGroupLayout({
       entries: [
         {
           binding: 0,
           visibility: GPUShaderStage.COMPUTE | GPUShaderStage.FRAGMENT | GPUShaderStage.VERTEX,
-          buffer: { type: 'uniform', minBindingSize: 1024 },
+          buffer: {
+            type: 'uniform',
+            minBindingSize: 1024,
+            hasDynamicOffset: dynamicUniform,
+          },
         },
         ...[1, 2, 3].map((binding) => ({
           binding,
@@ -107,8 +113,9 @@ export class TexturePrefix {
     source: string,
     reserve = true,
     measure?: PrefixPassTiming,
+    dynamicUniform = false,
   ) {
-    const candidate = new TexturePrefix(device, uniform, measure)
+    const candidate = new TexturePrefix(device, uniform, measure, dynamicUniform)
     try {
       await candidate.initialize(source)
       if (reserve) candidate.reserveScratch()
@@ -219,6 +226,47 @@ export class TexturePrefix {
       this.resolveAlpha = resolveAlpha as GPUComputePipeline
       this.storageTargetLayout = storageTargetLayout
     }
+  }
+  private viewFor(texture: GPUTexture): GPUTextureView {
+    const views = (this.views ??= new WeakMap())
+    let view = views.get(texture)
+    if (!view) {
+      view = texture.createView()
+      views.set(texture, view)
+    }
+    return view
+  }
+  private sourceGroup(
+    inputViews: GPUTextureView[],
+    data: Float32Array,
+    cache?: { buffer?: GPUBuffer; group?: GPUBindGroup },
+  ) {
+    const binding = this.uniform(data)
+    const offsets = this.dynamicUniform ? [binding.offset ?? 0] : []
+    let group: GPUBindGroup
+    if (this.dynamicUniform && cache && cache.group && cache.buffer === binding.buffer) {
+      group = cache.group
+    } else {
+      group = this.device.createBindGroup({
+        layout: this.sourceLayout,
+        entries: [
+          {
+            binding: 0,
+            resource: this.dynamicUniform
+              ? { buffer: binding.buffer, size: 1024 }
+              : binding,
+          },
+          { binding: 1, resource: inputViews[0] },
+          { binding: 2, resource: inputViews[1] },
+          { binding: 3, resource: inputViews[2] },
+        ],
+      })
+      if (this.dynamicUniform && cache) {
+        cache.buffer = binding.buffer
+        cache.group = group
+      }
+    }
+    return { group, offsets }
   }
   resetCounters(encoder: GPUCommandEncoder) {
     if (this.metadata) encoder.clearBuffer(this.metadata, 0, 16)
@@ -364,8 +412,8 @@ export class TexturePrefix {
     // A regional box can write past its source on the filtered axis. The
     // result plane is indexed by the output length in both solve and resolve.
     const bandSize = prefixBandSize(length, maxBandLines, box ? outputLength : length)
-    const targetView = target.createView()
-    const inputViews = [0, 1, 2].map((i) => (inputs[i] || inputs[0]).createView())
+    const targetView = this.viewFor(target)
+    const inputViews = [0, 1, 2].map((i) => this.viewFor(inputs[i] || inputs[0]))
     const useComputeAlpha = channels === 8 && !!this.resolveAlpha && !!this.storageTargetLayout &&
       typeof GPUTextureUsage !== 'undefined' && ((target.usage ?? 0) & GPUTextureUsage.STORAGE_BINDING) !== 0
     const storageTargetGroup = useComputeAlpha ? this.device.createBindGroup({
@@ -373,6 +421,7 @@ export class TexturePrefix {
       entries: [{ binding: 0, resource: targetView }],
     }) : undefined
     const u = new Float32Array(base.length)
+    const bindCache: { buffer?: GPUBuffer; group?: GPUBindGroup } = {}
     let drawn = false
     for (let channel = 0; channel < 4; channel++) {
       if (!(channels & (1 << channel))) continue
@@ -383,22 +432,14 @@ export class TexturePrefix {
         u.set([channel, box ? originalRadius : rational||certifiedTent||wideRational ? Math.floor(originalRadius) - 1 : originalRadius,
           box ? 4 : wideRational?3:certifiedTent?2:rational ? 1 : 0, boundBits], 196)
         u.set([offset, outputLength, crossOffset, geometry.padding], 200)
-        const group = this.device.createBindGroup({
-          layout: this.sourceLayout,
-          entries: [
-            { binding: 0, resource: this.uniform(u) },
-            { binding: 1, resource: inputViews[0] },
-            { binding: 2, resource: inputViews[1] },
-            { binding: 3, resource: inputViews[2] },
-          ],
-        })
+        const { group, offsets: groupOffsets } = this.sourceGroup(inputViews, u, bindCache)
         // uniform() may submit and replace the caller's bounded command encoder.
         const encoder = getEncoder()
         const scan = encoder.beginComputePass({
           timestampWrites: this.measure?.('prefix-scan', length, count, originalRadius, channel),
         })
         scan.setPipeline(this.scan)
-        scan.setBindGroup(0, group)
+        scan.setBindGroup(0, group, groupOffsets)
         scan.setBindGroup(1, this.scratchGroup)
         scan.dispatchWorkgroups(count)
         scan.end()
@@ -406,7 +447,7 @@ export class TexturePrefix {
           timestampWrites: this.measure?.('prefix-solve', outputLength, count, originalRadius, channel),
         })
         solve.setPipeline(this.solve)
-        solve.setBindGroup(0, group)
+        solve.setBindGroup(0, group, groupOffsets)
         solve.setBindGroup(1, this.scratchGroup)
         solve.dispatchWorkgroups(Math.ceil(outputLength / 64), count)
         solve.end()
@@ -415,7 +456,7 @@ export class TexturePrefix {
             timestampWrites: this.measure?.('prefix-resolve', outputLength, count, originalRadius, channel),
           })
           resolve.setPipeline(this.resolveAlpha!)
-          resolve.setBindGroup(0, group)
+          resolve.setBindGroup(0, group, groupOffsets)
           resolve.setBindGroup(1, this.scratchGroup)
           resolve.setBindGroup(2, storageTargetGroup)
           resolve.dispatchWorkgroups(Math.ceil(outputLength / 64), count)
@@ -435,7 +476,7 @@ export class TexturePrefix {
             ],
           })
           resolve.setPipeline(this.resolve[channel])
-          resolve.setBindGroup(0, group)
+          resolve.setBindGroup(0, group, groupOffsets)
           resolve.setBindGroup(1, this.scratchGroup)
           if (axis === 0) resolve.setScissorRect(0, first, rect.w, count)
           else resolve.setScissorRect(first, 0, count, rect.h)
@@ -462,30 +503,29 @@ export class TexturePrefix {
     const offset = geometry.offset
     const crossOffset = geometry.crossOffset
     const rational = !Number.isInteger(radius) || radius > 512
-    const targetView = target.createView()
-    const inputViews = [0, 1, 2].map(i => (inputs[i] || inputs[0]).createView())
+    const targetView = this.viewFor(target)
+    const inputViews = [0, 1, 2].map(i => this.viewFor(inputs[i] || inputs[0]))
     const u = new Float32Array(base.length)
+    const bindCache: { buffer?: GPUBuffer; group?: GPUBindGroup } = {}
     let drawn = false
     for (let first = 0; first < lineCount; first += bandSize) {
       const count = Math.min(bandSize, lineCount - first)
       let lastGroup!: GPUBindGroup
+      let lastGroupOffsets: number[] = []
       for (let channel = 0; channel < 3; channel++) {
         u.set(base)
         u.set([length, first, count, axis], 192)
         u.set([channel, rational||certifiedTent||wideRational ? Math.floor(radius) - 1 : radius, wideRational?3:certifiedTent?2:rational ? 1 : 0, rationalBoundBits], 196)
         u.set([offset, outputLength, crossOffset, geometry.padding], 200)
-        lastGroup = this.device.createBindGroup({ layout: this.sourceLayout, entries: [
-          { binding: 0, resource: this.uniform(u) },
-          { binding: 1, resource: inputViews[0] },
-          { binding: 2, resource: inputViews[1] },
-          { binding: 3, resource: inputViews[2] },
-        ] })
+        const bound = this.sourceGroup(inputViews, u, bindCache)
+        lastGroup = bound.group
+        lastGroupOffsets = bound.offsets
         const encoder = getEncoder()
         const scan = encoder.beginComputePass({ timestampWrites: this.measure?.('prefix-scan', length, count, radius, channel) })
-        scan.setPipeline(this.scan); scan.setBindGroup(0, lastGroup); scan.setBindGroup(1, this.scratchGroup!)
+        scan.setPipeline(this.scan); scan.setBindGroup(0, lastGroup, lastGroupOffsets); scan.setBindGroup(1, this.scratchGroup!)
         scan.dispatchWorkgroups(count); scan.end()
         const solve = encoder.beginComputePass({ timestampWrites: this.measure?.('prefix-solve', outputLength, count, radius, channel) })
-        solve.setPipeline(this.solveRgb!); solve.setBindGroup(0, lastGroup); solve.setBindGroup(1, this.scratchGroup!)
+        solve.setPipeline(this.solveRgb!); solve.setBindGroup(0, lastGroup, lastGroupOffsets); solve.setBindGroup(1, this.scratchGroup!)
         solve.dispatchWorkgroups(Math.ceil(outputLength / 64), count); solve.end()
         this.lastComputePasses += 2
       }
@@ -494,7 +534,7 @@ export class TexturePrefix {
         colorAttachments: [{ view: targetView, loadOp: drawn ? 'load' : 'clear',
           storeOp: 'store', clearValue: [0, 0, 0, 1] }],
       })
-      resolve.setPipeline(this.resolveRgb!); resolve.setBindGroup(0, lastGroup); resolve.setBindGroup(1, this.scratchGroup!)
+      resolve.setPipeline(this.resolveRgb!); resolve.setBindGroup(0, lastGroup, lastGroupOffsets); resolve.setBindGroup(1, this.scratchGroup!)
       if (axis === 0) resolve.setScissorRect(0, first, rect.w, count)
       else resolve.setScissorRect(first, 0, count, rect.h)
       resolve.draw(3); resolve.end(); drawn = true; this.lastRenderPasses++

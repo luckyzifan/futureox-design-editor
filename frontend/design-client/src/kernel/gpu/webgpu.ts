@@ -2344,7 +2344,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.prefixEnabled && prefixUseful && !this.prefix)
       this.prefix = await TexturePrefix.create(this.device, (u) => this.uniform(u), prefixModule(this.certifiedFilter), false,
         this.timingQueries ? (stage, width, height, radius, channel) =>
-          this.timestampWrites({ stage, mode: 22, width, height, radius, channel }) : undefined)
+          this.timestampWrites({ stage, mode: 22, width, height, radius, channel }) : undefined,
+        this.dynamicUniformBindings)
   }
   private byteTentEnabled() {
     return import.meta.env.VITE_DESIGN_BYTE_TENT_PREFIX === '1' &&
