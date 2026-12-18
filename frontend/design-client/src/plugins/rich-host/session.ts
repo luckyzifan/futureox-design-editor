@@ -6,7 +6,7 @@ import { allParents, apply, bounds, boxPoints, inverse, multiply, translate, uni
 import { fitBounds } from '../../canvas-camera'
 import { selectionParentBounds } from '../../canvas-view'
 import { frameCropPatches } from '../../selection-properties'
-import type { Editor } from '../../engine'
+import type { CommittedEditReceipt, Editor } from '../../engine'
 import { hasSchema38Features } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
 import {
@@ -458,9 +458,9 @@ export type PluginSession = ReturnType<typeof createPluginSession>
 export function createPluginSession(editor: Editor, options: PluginSessionOptions) {
   // Host-owned undo grouping: one plugin turn merges its committed mutations
   // into one editor undo entry until commitUndo/closePlugin/end of turn.
-  let undoGroupOpen = false
-  const amendLastForMutation = () => undoGroupOpen
-  const noteMutationCommitted = () => { undoGroupOpen = true }
+  let undoGroupTail: CommittedEditReceipt | undefined
+  const amendLastForMutation = () => undoGroupTail
+  const noteMutationCommitted = (receipt: CommittedEditReceipt | undefined) => { undoGroupTail = receipt }
   const api = createEditorDesignAutomation(editor, undefined, [pluginDataExtension], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
@@ -1420,12 +1420,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   /** Flush the current turn and end its undo group (runtime turn boundary). */
   function flush() {
-    try { flushQueued() } finally { undoGroupOpen = false }
+    try { flushQueued() } finally { undoGroupTail = undefined }
   }
   /** Direct plugin document edits (annotations) share the same host undo group. */
   function changeDocument(label: string, change: (draft: DesignDocument) => void) {
-    const result = editor.change(label, change, undefined, undefined, 'user', 'other', undefined, amendLastForMutation())
-    if (result.status === 'committed') noteMutationCommitted()
+    const result = editor.change(label, change, undefined, undefined, 'user', 'other', undefined, amendLastForMutation() ?? false)
+    if (result.status === 'committed') noteMutationCommitted(editor.committedEditReceipt(result))
     return result
   }
   function publishUi(next: PluginUiState) {
@@ -1978,7 +1978,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     /** Drop the queued turn after a failed run. Already flushed history stays. */
     abandonTurn() {
       commands.splice(0)
-      undoGroupOpen = false
+      undoGroupTail = undefined
       pluginStoreDirty = false
       workingPreview.clear()
       markCommandsDirty()

@@ -670,6 +670,7 @@ export class Editor {
     }
   }
   private committedEditReceipts = new WeakMap<object, CommittedEditReceipt>()
+  private amendableHistoryEntries = new WeakMap<CommittedEditReceipt, HistoryEntry>()
   /** Result of the most recent change() call; used by deferred input fields to
    * distinguish a legal layout/clamp no-op from a rejected or blocked edit. */
   lastChangeOutcome: 'idle' | 'committed' | 'unchanged' | 'rejected' = 'idle'
@@ -1224,9 +1225,15 @@ export class Editor {
       label,
     }
   }
-  private push(h: History, after: DesignDocument, source: EditorEditEvent['source'] = 'user', amendLast = false): EditResult | undefined {
+  private push(h: History, after: DesignDocument, source: EditorEditEvent['source'] = 'user', amendLast: boolean | CommittedEditReceipt = false): EditResult | undefined {
     if (!this.historyCore) this.historyCore = createEditingHistory(h.doc)
-    const previous = amendLast && this.undoStack.length > 0 ? this.undoStack.at(-1) : undefined
+    const latest = this.undoStack.at(-1)
+    // A trusted receipt can amend only the editor entry that issued it. A
+    // different edit, undo/redo or document switch starts a new undo entry.
+    const previous = amendLast === true || (amendLast && latest &&
+      this.amendableHistoryEntries.get(amendLast) === latest &&
+      amendLast.document === h.doc && amendLast.session === this.sessionGeneration &&
+      amendLast.revision === this.state.version) ? latest : undefined
     const revision = this.historyCore.revision, amend = previous !== undefined
     // Provenance is supplied by the trusted editor route, never document data.
     // Rust calls the automation source "ai"; the UI/audit contract calls it
@@ -1267,7 +1274,7 @@ export class Editor {
     diagnosticCategory: OperationCategory = 'other',
     // Trusted local admission after materialization, before history/publication.
     admitResolved?: (document: DesignDocument) => void,
-    amendLast = false,
+    amendLast: boolean | CommittedEditReceipt = false,
     // Sketch records the selection its own undo should restore. Omitting it
     // keeps the existing pre-change selection for every other command.
     historySelection?: readonly string[],
@@ -1589,8 +1596,10 @@ export class Editor {
       const committedSelection = selection ?? this.state.selection.filter((id) => !!committed.document.nodes[id])
       const entry = this.undoStack.at(-1)
       if (entry) { entry.afterPage = committedPage; entry.afterSelection = [...committedSelection] }
-      this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: committed.document, pageId: committedPage,
-        selection: Object.freeze([...committedSelection]), canUndo: this.canUndo, canRedo: this.canRedo }))
+      const receipt = Object.freeze({ ...editIdentity, document: committed.document, pageId: committedPage,
+        selection: Object.freeze([...committedSelection]), canUndo: this.canUndo, canRedo: this.canRedo })
+      this.committedEditReceipts.set(result, receipt)
+      if (entry) this.amendableHistoryEntries.set(receipt, entry)
       const notificationFailure = this.publishCommittedState({
         doc: committed.document,
         selection: committedSelection,
