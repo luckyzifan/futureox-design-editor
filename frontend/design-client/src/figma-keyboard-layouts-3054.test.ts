@@ -117,7 +117,11 @@ test('#3054 layout remapping preserves Sketch-specific shortcuts when Sketch exp
       .toBe('toggle-pixel-snapping')
     expect(shortcutLabel('toggle-pixel-snapping', context), `keyboardLayout=${String(keyboardLayout)}`).toBe('⌃⌘X')
     // Other Sketch-specific macOS and boolean chords stay intact alongside Figma layout bindings.
-    expect(bindings).toContainEqual({ command: 'create-component', combo: 'Mod+Y' })
+    // The explicit Figma profile keeps Mod+Y for outlines, so create-component stays on its
+    // non-conflicting common chord (#4030).
+    expect(bindings).not.toContainEqual({ command: 'create-component', combo: 'Mod+Y' })
+    expect(bindings).toContainEqual({ command: 'create-component', combo: 'Mod+Alt+K' })
+    expect(bindings.filter(binding => binding.combo === 'Mod+Y').map(binding => binding.command)).toEqual(['toggle-outlines'])
     expect(bindings).toContainEqual({ command: 'section-selection', combo: 'Ctrl+S' })
     expect(bindings).toContainEqual({ command: 'round-to-pixel', combo: 'Mod+Shift+P' })
     expect(bindings).toContainEqual({ command: 'boolean-add', combo: 'Mod+Alt+A', physicalCode: 'KeyA' })
