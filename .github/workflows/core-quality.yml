@@ -204,11 +204,15 @@ jobs:
           test -f frontend/design-client/public/kernel/design_kernel_bg.wasm
       - name: Install the locked client dependencies
         run: bun install --cwd frontend/design-client --frozen-lockfile
-      - name: Run the render and renderer contract suites
+      - name: Run the render, renderer and Node entry contract suites
         if: matrix.shard == 1
+        # The vitest shards only pick up `*.test.ts(x)`. The `.test.mjs` suites
+        # under design-client run through Node's test runner and have no other
+        # workflow that executes them.
         run: |
           bun run --cwd frontend/design-client test:render-contracts
           bun run --cwd frontend/design-client test:renderer-contracts
+          bun run --cwd frontend/design-client test:node-entries
       - name: Run the renderer suites (shard ${{ matrix.shard }} of 4)
         working-directory: frontend/design-client
         env:
