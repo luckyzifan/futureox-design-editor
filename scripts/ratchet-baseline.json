@@ -45,9 +45,9 @@
     "test-jsdom-construction": 280,
     "test-jsdom-type-suppression": 366,
     "kernel-use-super-glob": 27,
-    "rust-allow-too-many-arguments": 47,
+    "rust-allow-too-many-arguments": 45,
     "rust-stringly-error": 589,
-    "rust-quoted-kernel-error-code": 19,
+    "rust-quoted-kernel-error-code": 18,
     "rust-sketch-binding-key-literal": 359
   }
 }

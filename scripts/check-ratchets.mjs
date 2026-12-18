@@ -5,7 +5,8 @@
 // size. Only tracked files are measured, and test code is left out: what sits
 // under tests/ or carries a test name, a client helper that imports the test
 // runner, a Rust file that the module tree mounts only under cfg(test), and
-// the inline `#[cfg(test)] mod … { … }` blocks of any other Rust file.
+// the inline `#[cfg(test)] mod … { … }` blocks of any other Rust file. Examples
+// and benches are left out as well: they are compiled for development only.
 //
 //   node scripts/check-ratchets.mjs                    check against the baseline
 //   node scripts/check-ratchets.mjs --json             machine-readable result
@@ -88,13 +89,16 @@ export function testOnlyFiles(files, textOf) {
   return out
 }
 
+// Examples and benches are compiled for development, not shipped.
+const NOT_SHIPPED = /\/(examples|benches)\//
+
 const sourcePredicates = testOnly => {
   const clientSource = rel => CLIENT_FILE(rel) && !isTestName(rel) && !testOnly.has(rel)
   const clientTest = rel => CLIENT_TEST(rel) || testOnly.has(rel)
   const hostSource = rel => HOST_FILE(rel) && !isTestName(rel)
-  const rustSource = rel => RUST_FILE(rel) && !isTestName(rel) && !testOnly.has(rel)
+  const rustSource = rel => RUST_FILE(rel) && !isTestName(rel) && !testOnly.has(rel) && !NOT_SHIPPED.test(rel)
   const kernelSource = rel => rel.startsWith(KERNEL) && rustSource(rel)
-  const sizedSource = rel => (clientSource(rel) || hostSource(rel) || rustSource(rel)) && !/\/(examples|benches)\//.test(rel)
+  const sizedSource = rel => (clientSource(rel) || hostSource(rel) || rustSource(rel)) && !NOT_SHIPPED.test(rel)
   return { clientSource, clientTest, hostSource, rustSource, kernelSource, sizedSource }
 }
 

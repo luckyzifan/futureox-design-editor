@@ -247,6 +247,8 @@ test('Rust ratchets skip the inline test modules of shipped files', async t => {
       '}',
       '',
     ].join('\n'),
+    // An example is compiled for development only, so it is not shipped debt.
+    [`${KERNEL_CRATE}examples/probe.rs`]: '#[allow(clippy::too_many_arguments)]\nconst CODE: &str = "PREVIEW_CANCELLED";\nfn main() {}\n',
   })
   const { counts } = measureRatchets(dir)
   assert.equal(counts['rust-quoted-kernel-error-code'], 1, 'the shipped literal counts; the one in the test module does not')
@@ -264,6 +266,7 @@ test('ratchets leave the definition files and the engine out of their own counts
   assert.equal(def('test-vi-stub-global').select(`${CLIENT}a.test.ts`), true)
   assert.equal(def('rust-quoted-kernel-error-code').select('design-studio/crates/design-foundation/src/error_codes.rs'), false)
   assert.equal(def('rust-quoted-kernel-error-code').select(`${CRATE}src/lib.rs`), true)
+  assert.equal(def('rust-quoted-kernel-error-code').select(`${CRATE}examples/probe.rs`), false)
 })
 
 test('lowerBaseline only ever records less debt', () => {
