@@ -5,6 +5,7 @@
 // cover more than happy-path unit tests.
 
 #include "android_font_ndk.h"
+#include "cpu_features.h"
 #include "gpu_buffer_simd.hpp"
 #include "pixel_simd.hpp"
 #include "platform_shm.h"
@@ -43,6 +44,35 @@ static int failures = 0;
             ++failures;                                                          \
         }                                                                        \
     } while (0)
+
+static void exercise_cpu_feature_detector() {
+    const uint32_t features = futureox_cpu_features();
+    CHECK((features & FUTUREOX_CPU_READY) != 0u);
+    CHECK(features == futureox_cpu_features());
+    const char* arch = futureox_cpu_architecture();
+    CHECK(arch != nullptr);
+#if defined(__x86_64__) || defined(_M_X64)
+    CHECK(std::strcmp(arch, "x86_64") == 0);
+    CHECK((features & FUTUREOX_CPU_X86_SSE2) != 0u);
+    if ((features & FUTUREOX_CPU_X86_AVX2) != 0u) {
+        CHECK((features & FUTUREOX_CPU_X86_AVX) != 0u);
+        CHECK((features & FUTUREOX_CPU_X86_SSSE3) != 0u);
+        CHECK((features & FUTUREOX_CPU_X86_SSE41) != 0u);
+    }
+    if ((features & FUTUREOX_CPU_X86_AVX512F) != 0u) {
+        CHECK((features & FUTUREOX_CPU_X86_AVX) != 0u);
+        CHECK((features & FUTUREOX_CPU_X86_AVX2) != 0u);
+    }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    CHECK(std::strcmp(arch, "arm64") == 0);
+    CHECK((features & FUTUREOX_CPU_ARM_NEON) != 0u);
+    if ((features & FUTUREOX_CPU_ARM_SVE2) != 0u) {
+        CHECK((features & FUTUREOX_CPU_ARM_SVE) != 0u);
+    }
+#else
+    CHECK(std::strcmp(arch, "generic") == 0);
+#endif
+}
 
 static void exercise_pixel_and_buffer_kernels() {
     const size_t pixels = 4099; // deliberately non-multiple-of-4/8/16 tail
@@ -254,6 +284,7 @@ static void exercise_platform_bridges() {
 }
 
 int main() {
+    exercise_cpu_feature_detector();
     exercise_pixel_and_buffer_kernels();
     exercise_scanners_and_sha();
     exercise_platform_bridges();

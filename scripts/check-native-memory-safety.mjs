@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 const repoRootDefault = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 export const NATIVE_SAFETY_C_UNITS = Object.freeze([
+  'cpu_features.c',
   'simd_scan.c',
   'sha256_hw.c',
   'platform_shm.c',

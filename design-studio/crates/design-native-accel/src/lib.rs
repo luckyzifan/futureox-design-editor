@@ -9,6 +9,8 @@
 
 pub mod android_font;
 pub mod apple_iosurface;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod cpu_features;
 pub mod gpu_buffer_simd;
 pub mod gpu_frame_slots;
 pub mod pixel_simd;
@@ -19,6 +21,8 @@ pub mod spatial_simd;
 pub use android_font::android_match_system_font_file;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use apple_iosurface::AppleIoSurfaceSlot;
+#[cfg(not(target_arch = "wasm32"))]
+pub use cpu_features::{CpuFeatures, SimdBackend};
 pub use gpu_buffer_simd::{
     append_strided_rows, copy_f32_bits_to_u32, diff_f32_words, diff_span_4b, extend_f32_le_bytes,
     f32_le_bytes, f32_le_slice, scalar_diff_f32_words, scalar_diff_span_4b, unorm8_to_f32_slice,

@@ -14,6 +14,8 @@ fn main() {
     // Mirror the files actually selected for the target below, including
     // every checked-in header referenced by the active translation units.
     for file in [
+        "csrc/cpu_features.h",
+        "csrc/cpu_features.c",
         "csrc/simd_scan.c",
         "csrc/sha256_hw.h",
         "csrc/sha256_hw.c",
@@ -57,6 +59,7 @@ fn main() {
     let mut c_build = cc::Build::new();
     c_build
         .include("csrc")
+        .file("csrc/cpu_features.c")
         .file("csrc/simd_scan.c")
         .file("csrc/sha256_hw.c")
         .file("csrc/platform_shm.c")

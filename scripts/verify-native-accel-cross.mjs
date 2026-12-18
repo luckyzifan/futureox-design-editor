@@ -23,6 +23,7 @@ export const CROSS_ZIG_TARGETS = Object.freeze([
 export const SIMD_SCAN_ZIG_TARGETS = CROSS_ZIG_TARGETS
 
 export const PORTABLE_C11_UNITS = Object.freeze([
+  'cpu_features.c',
   'simd_scan.c',
   'sha256_hw.c',
   'platform_shm.c',
@@ -32,6 +33,7 @@ export const PORTABLE_C11_UNITS = Object.freeze([
 export const PORTABLE_CPP17_UNITS = Object.freeze([
   'pixel_simd.cpp',
   'gpu_buffer_simd.cpp',
+  'spatial_simd.cpp',
 ])
 
 export const DWRITE_ZIG_TARGETS = Object.freeze([
@@ -108,8 +110,10 @@ export function verifyNativeAccelCross({
   const requiredFiles = [
     ...PORTABLE_C11_UNITS.map(u => path.join(csrcDir, u)),
     ...PORTABLE_CPP17_UNITS.map(u => path.join(csrcDir, u)),
+    path.join(csrcDir, 'cpu_features.h'),
     path.join(csrcDir, 'pixel_simd.hpp'),
     path.join(csrcDir, 'gpu_buffer_simd.hpp'),
+    path.join(csrcDir, 'spatial_simd.hpp'),
     path.join(csrcDir, 'sha256_hw.h'),
     path.join(csrcDir, 'platform_shm.h'),
     path.join(csrcDir, 'android_font_ndk.h'),
