@@ -1386,20 +1386,6 @@ impl WorkspaceStore {
             .map_err(db)?;
         Ok(())
     }
-    async fn fold_wal_commit(&self) -> Result<()> {
-        let wal_path = PathBuf::from(format!("{}-wal", self.database.display()));
-        let wal_bytes = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
-        let sql = if wal_bytes >= 64 * 1024 * 1024 {
-            "PRAGMA wal_checkpoint(TRUNCATE)"
-        } else {
-            "PRAGMA wal_checkpoint(PASSIVE)"
-        };
-        sqlx::query(sql)
-            .execute(&self.sqlite().await)
-            .await
-            .map_err(db)?;
-        Ok(())
-    }
     /// A durable mutation is acknowledged only when a crash can still reach it.
     /// The held reserve is that crash space. Creating it is filesystem work, so
     /// it stays off the Tokio worker.
@@ -2132,7 +2118,6 @@ impl WorkspaceStore {
         Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy())
             .await?;
         tx.commit().await.map_err(db)?;
-        let _ = self.fold_wal_commit().await;
         Ok(entry)
     }
     /// Attach, update, or clear (when title is blank) a named milestone label on an existing revision.
@@ -2167,7 +2152,6 @@ impl WorkspaceStore {
                 .await
                 .map_err(db)?;
             tx.commit().await.map_err(db)?;
-            let _ = self.fold_wal_commit().await;
             return Ok(json!({
                 "id": id,
                 "revision": revision,
@@ -2213,7 +2197,6 @@ impl WorkspaceStore {
         .await
         .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        let _ = self.fold_wal_commit().await;
         Ok(json!({
             "id": id,
             "revision": revision,
@@ -2325,7 +2308,6 @@ impl WorkspaceStore {
         .map_err(db)?;
         Self::prune_excess_revisions(&mut tx, &committed.id, committed.revision, policy).await?;
         tx.commit().await.map_err(db)?;
-        let _ = self.fold_wal_commit().await;
         Ok(committed)
     }
     /// Branch any historical revision into a brand-new independent document without modifying the source.
@@ -2453,7 +2435,6 @@ impl WorkspaceStore {
         Self::prune_excess_revisions(&mut tx, &entry.id, entry.revision, self.retention_policy())
             .await?;
         tx.commit().await.map_err(db)?;
-        let _ = self.fold_wal_commit().await;
         Ok(entry)
     }
     /// Permanently remove a trashed document, every revision, its mutation
