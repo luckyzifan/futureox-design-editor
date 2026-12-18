@@ -504,13 +504,19 @@ export function ReferenceSurface(
             if (!pending.current && (request.budgetAttempts || 0) < 1)
               pending.current = { ...request, budgetAttempts: (request.budgetAttempts || 0) + 1 }
             if (pending.current) continue
-            const previous = displayedRef.current
-            if (previous?.request.document === request.document && previous.request.options.pageId === request.options.pageId) {
-              setSurfaceStatus(current => current.scope === requestScope
-                ? { ...current, status: retainedPreviewStatus(message) }
-                : current)
-              continue
-            }
+            // Retainable display pressure is not a render failure: the canvas
+            // keeps its last picture and the notice belongs to this request's
+            // scope. Do not require a same-scope displayed frame here. A first
+            // high-zoom frame (3200% halo on CPU Electron), or one after an
+            // immutable document refresh, has no previous request identity to
+            // match, and must not fall through to the raw engine message.
+            setSurfaceStatus(current => ({
+              scope: requestScope,
+              status: retainedPreviewStatus(message),
+              detail: current.scope === requestScope ? current.detail : '',
+              error: false,
+            }))
+            continue
           }
           setSurfaceStatus({ scope: requestScope, status: message, detail: '', error: true })
           latest.current.onRenderFailure?.()
