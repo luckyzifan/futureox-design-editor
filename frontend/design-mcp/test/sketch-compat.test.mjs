@@ -112,7 +112,7 @@ test('Frame template inventory augments only an existing read-only asset catalog
   for (const [methods, expected] of [
     [[method], []], [[styleRead], []], [[componentRead], []],
     [[method, componentRead], ['symbol', 'frame-template', 'graphic-template', 'color-swatch']],
-    [[method, styleRead], ['text-style', 'frame-template', 'graphic-template', 'color-swatch']],
+    [[method, styleRead], ['text-style', 'frame-template', 'graphic-template', 'color-swatch', 'layer-style']],
   ]) {
     const { backend, requests } = native(full, methods)
     const facade = new SketchCompatibilityBackend({ connect: async () => backend })
@@ -229,4 +229,44 @@ test('Sketch swatches use an exact local admission receipt and no node request',
   } } })
   assert.equal(invalid.error.code, 'invalid_assets_snapshot')
   assert.equal((await read({ ...fixture, revision: 8 })).error.code, 'invalid_assets_snapshot')
+})
+
+test('layer assets report only native Sketch-exportable owned shared styles', async () => {
+  const styleRead = { name: 'style.list', inputSchema: { type: 'object' }, description: 'Styles', mutates: false }
+  const componentRead = { name: 'component.list', inputSchema: { type: 'object' }, description: 'Components', mutates: false }
+  const params = { kind: 'layer-style', targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9 }
+  const paint = name => ({kind:'paint',name,value:[]})
+  const packet={...success,result:{id:doc.id,designSystem:{styles:{local:paint('Line'),second:paint('Line'),wire:paint('Foreign wire'),
+    mapped:paint('Foreign mapped'),fx:{kind:'effect',name:'Standalone Effect'},txt:{kind:'text',name:'Text'}},
+    sketchContainers:{foreignLayerStyles:[{localSharedStyle:{do_objectID:'wire'}}],sharedStyleIds:{wire:'mapped'}}}}}
+  for (const methods of [[method],[styleRead],[method,componentRead],[method,styleRead]]) {
+    const {backend,requests}=native(packet,methods)
+    const f=new SketchCompatibilityBackend({connect:async()=>backend})
+    const found=(await f.listTools()).find(t=>t.name==='get_design_assets')?.inputSchema.properties.kind.enum.includes('layer-style')??false
+    assert.equal(found,methods.includes(method)&&methods.includes(styleRead))
+    const got=await f.callTool('get_design_assets',params)
+    if(!found){assert.equal(got.error.code,'asset_kind_unavailable');assert.deepEqual(requests,[]);continue}
+    assert.deepEqual(got.result.items,[{id:'local',name:'Line'},{id:'second',name:'Line'}])
+    assert.deepEqual(requests,[{method:'document.get',params:{},documentId:doc.id,session:5,expectedRevision:9}])
+  }
+})
+
+test('layer style metadata is all-or-nothing at output and scan limits', async () => {
+  const styleRead = { name: 'style.list', inputSchema: { type: 'object' }, description: 'Styles', mutates: false }
+  const params = { kind: 'layer-style', targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9 }
+  const ask=reply=>new SketchCompatibilityBackend({connect:async()=>native(reply,[method,styleRead]).backend}).callTool('get_design_assets',params)
+  const styles=(n,name='Style')=>Object.fromEntries(Array.from({length:n},(_,i)=>['p'+i,{kind:'paint',name}]))
+  const packet=(data,fields={})=>({...success,...fields,result:{id:doc.id,...data}})
+  assert.deepEqual((await ask(packet({}))).result.items,[])
+  assert.equal((await ask(packet({designSystem:{styles:styles(128)}}))).result.items.length,128)
+  for(const [reply,code] of [
+    [packet({designSystem:{styles:styles(129)}}),'asset_limit'],
+    [packet({designSystem:{styles:styles(10001)}}),'asset_limit'],
+    [packet({designSystem:{styles:styles(128,'长'.repeat(300))}}),'asset_limit'],
+    [packet({designSystem:{styles:{},sketchContainers:{foreignLayerStyles:{}}}}),'invalid_assets_snapshot'],
+    [packet({designSystem:{styles:{}}},{session:6}),'invalid_assets_snapshot'],
+    [packet({designSystem:{styles:{}}},{revision:8}),'invalid_assets_snapshot'],
+  ]) {
+    const r=await ask(reply);assert.equal(r.error.code,code);assert.equal(r.result,undefined)
+  }
 })
