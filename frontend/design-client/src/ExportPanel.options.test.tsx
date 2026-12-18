@@ -111,34 +111,38 @@ test.each([false, true, 'lossy', 'p3'] as const)('FIG exports only the active pa
     })
     expect(document.querySelector<HTMLButtonElement>('button[aria-label="导出图像格式"] .app-select-label')?.textContent).toBe('Figma（原生 .fig）')
     await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent === '导出为原生 .fig…')!.click())
+    // Export and compatibility-copy clicks start async work. Flush React
+    // between bounded polls for the specific dialog, not just any overlay.
+    const dialog = (label: string) => document.querySelector(`[role="dialog"][aria-label="${label}"]`)
+    const waitForDialog = (label: string) => vi.waitFor(async () => {
+      await act(async () => {})
+      const rendered = dialog(label)
+      expect(rendered).not.toBeNull()
+      return rendered!
+    })
+    const reviewLabel = '检查 FIG 导出差异'
     const chooseCopy = async () => {
-      // The click starts an async export (including dynamic imports). Flush
-      // React between polls until the real refusal dialog has been rendered.
-      const dialog = '[role="dialog"][aria-label="原生 .fig 导出已被拒绝"]'
-      const refusal = await vi.waitFor(async () => {
-        await act(async () => {})
-        const rendered = document.querySelector(dialog)
-        expect(rendered).not.toBeNull()
-        return rendered
-      })
-      await act(async () => refusal!.querySelector<HTMLButtonElement>('.dialog-btn.primary')!.click())
-      const report = document.querySelector('[role="dialog"][aria-label="检查 FIG 导出差异"]')
-      if (review === 'p3') return
-      expect(report?.textContent).toContain('动态模糊')
-      expect(report?.textContent).toContain('缩放模糊')
-      expect(download).not.toHaveBeenCalled()
+      const refusal = await waitForDialog('原生 .fig 导出已被拒绝')
+      await act(async () => refusal.querySelector<HTMLButtonElement>('.dialog-btn.primary')!.click())
+      const report = await waitForDialog(reviewLabel)
+      if (review !== 'p3') {
+        expect(report.textContent).toContain('动态模糊')
+        expect(report.textContent).toContain('缩放模糊')
+        expect(download).not.toHaveBeenCalled()
+      }
+      return report
     }
-    if (review === 'lossy' || review === 'p3') await chooseCopy()
+    const startReview = () => review === 'lossy' || review === 'p3' ? chooseCopy() : waitForDialog(reviewLabel)
     if (review) {
-      const dialog = () => document.querySelector('[role="dialog"][aria-label="检查 FIG 导出差异"]')
-      expect(dialog()?.textContent).toContain(review === 'p3' ? '重叠的半透明颜色可能变化' : '不换行文字')
+      const report = await startReview()
+      expect(report.textContent).toContain(review === 'p3' ? '重叠的半透明颜色可能变化' : '不换行文字')
       expect(download).not.toHaveBeenCalled()
-      await act(async () => dialog()!.querySelector<HTMLButtonElement>('.dialog-btn:not(.primary)')!.click())
+      await act(async () => report.querySelector<HTMLButtonElement>('.dialog-btn:not(.primary)')!.click())
       expect(download).not.toHaveBeenCalled()
-      expect(dialog()).toBeNull()
+      expect(dialog(reviewLabel)).toBeNull()
       await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent === '导出为原生 .fig…')!.click())
-      if (review === 'lossy' || review === 'p3') await chooseCopy()
-      await act(async () => dialog()!.querySelector<HTMLButtonElement>('.dialog-btn.primary')!.click())
+      const retryReport = await startReview()
+      await act(async () => retryReport.querySelector<HTMLButtonElement>('.dialog-btn.primary')!.click())
     }
     await act(async () => { await vi.waitFor(() => expect(download).toHaveBeenCalledOnce()) })
     const [filename, blob] = download.mock.calls[0]
