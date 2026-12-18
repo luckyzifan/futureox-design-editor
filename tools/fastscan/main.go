@@ -87,7 +87,7 @@ func hashFileSha256(absPath string) (string, error) {
 	n, readErr := io.ReadFull(f, buf)
 	if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
 		sum := sha256.Sum256(buf[:n])
-		return hex.EncodeToString(sum[:]), nil
+		return sumSha256Hex(sum[:]), nil
 	}
 	if readErr != nil {
 		return "", readErr

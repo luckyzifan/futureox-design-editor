@@ -986,11 +986,7 @@ fn visit_body(
         for paint in node.fills.iter().filter(|p| p.visible && p.opacity > 0.) {
             if matches!(paint.kind.as_str(), "linear" | "radial")
                 && !paint.stops.is_empty()
-                && gradient_solid(settings, paint)?.is_none()
-                && (paint.color_interpolation.is_some()
-                    || pdf.in_mask
-                    || pdf.encoded_p3
-                    || paint_has_varying_alpha(settings, paint)?)
+                && fade::requires_gradient_fill(pdf, settings, paint)?
             {
                 fade::write_gradient(
                     pdf,
@@ -2676,7 +2672,7 @@ fn plain_hard_stop_function(
     fade::segmented(stops, plain_rgb_segment)
 }
 
-/// Sorted stop list with the final color retained at duplicate offsets; the
+/// Sorted stop list with the final color retained at duplicate offsets.
 /// This legacy fallback keeps PDF output stable outside the extended axial
 /// endpoint and interior hard-stop paths.
 fn unique_stops(

@@ -198,6 +198,42 @@ fn shaded_form(
     ))
 }
 
+fn explicit_rgb_pad(pdf: &Pdf, settings: Option<ColorSettings>, paint: &Paint) -> bool {
+    paint.color_interpolation == Some(crate::scene::GradientInterpolation::Rgb)
+        && paint.kind == "linear"
+        && paint.transform.is_some()
+        && paint
+            .spread_method
+            .is_none_or(|s| s == crate::scene::GradientSpread::Pad)
+        && settings.is_none()
+        && !pdf.in_mask
+        && !pdf.encoded_p3
+}
+
+pub(super) fn requires_gradient_fill(
+    pdf: &Pdf,
+    settings: Option<ColorSettings>,
+    paint: &Paint,
+) -> Result<bool, String> {
+    // An entire run at t=1 has two visible sides. Do not collapse it to
+    // its last color before the color and opacity shadings are constructed.
+    if explicit_rgb_pad(pdf, settings, paint)
+        && paint.stops.iter().all(|s| s.offset == 1.)
+        && paint
+            .stops
+            .first()
+            .zip(paint.stops.last())
+            .is_some_and(|(a, b)| a.color != b.color)
+    {
+        return Ok(true);
+    }
+    Ok(super::gradient_solid(settings, paint)?.is_none()
+        && (paint.color_interpolation.is_some()
+            || pdf.in_mask
+            || pdf.encoded_p3
+            || super::paint_has_varying_alpha(settings, paint)?))
+}
+
 pub(super) enum GradientClip<'a> {
     Fill(&'a super::Path, bool),
     Border(&'a super::Path, f64),
@@ -250,12 +286,7 @@ pub(super) fn write_gradient(
     // color outside the domain. Extend the color and mask together while
     // preserving the first 1 stop for the interior interval.
     let right_pad_endpoint = if matches!(&geometry, GradientClip::Fill(..))
-        && paint.color_interpolation == Some(GradientInterpolation::Rgb)
-        && paint.kind == "linear"
-        && paint.transform.is_some()
-        && doc.color_management.is_none()
-        && !pdf.in_mask
-        && !pdf.encoded_p3
+        && explicit_rgb_pad(pdf, doc.color_management, paint)
     {
         stop_list.split_last().and_then(|(last, earlier)| {
             let &(offset, (rgb, alpha)) = last;
@@ -264,15 +295,14 @@ pub(super) fn write_gradient(
                 && interior.is_some_and(|(_, (other, other_alpha))| {
                     *other != rgb || *other_alpha != alpha
                 }))
-                .then_some((rgb, alpha))
+            .then_some((rgb, alpha))
         })
     } else {
         None
     };
     let mut colors: Vec<(f64, [f64; 3])> =
         stop_list.iter().map(|(o, (rgb, _))| (*o, *rgb)).collect();
-    let mut alphas: Vec<(f64, [f64; 1])> =
-        stop_list.iter().map(|(o, (_, a))| (*o, [*a])).collect();
+    let mut alphas: Vec<(f64, [f64; 1])> = stop_list.iter().map(|(o, (_, a))| (*o, [*a])).collect();
     let domain = if let Some((rgb, a)) = right_pad_endpoint {
         colors.push((2., rgb));
         alphas.push((2., [a]));

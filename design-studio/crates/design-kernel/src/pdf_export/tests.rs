@@ -1648,3 +1648,26 @@ fn extgstate_emits_iso_pascal_case_blend_modes_never_lowercase_normal_2771() {
         "must never emit kebab-case /BM /color-dodge"
     );
 }
+
+#[test]
+fn explicit_rgb_right_pad_keeps_interior_and_exterior_even_when_all_stops_are_at_one() {
+    for last in [
+        "#ff0000",
+        "color(srgb 0 0 0 / 0.25)",
+        "color(srgb 1 0 0 / 0)",
+    ] {
+        let source = document(
+            json!({"r": {"id":"r", "kind":"rectangle", "width":40., "height":16.,
+                "fills":[{"kind":"linear","color":"#000000", "colorInterpolation":"rgb",
+                    "transform":[0.5,0.,0.,1.,0.25,0.],
+                    "stops":[{"offset":1., "color":"#000000"}, {"offset":1., "color":last}]}]}}),
+            &["r"],
+        );
+        let bytes = encode_pdf_vector(&source, "p", 40., 16., None).unwrap();
+        assert_xref_offsets(&bytes);
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert_eq!(pdf.matches("/Coords [0 0 2 0] /Domain [0 2]").count(), 2);
+        assert_eq!(pdf.matches("/Bounds [1]").count(), 2);
+        assert!(!pdf.contains("/Subtype /Image"));
+    }
+}
