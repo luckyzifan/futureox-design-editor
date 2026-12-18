@@ -1092,20 +1092,34 @@ export class FigmaFacade {
       if (typeof entry.libraryKey === 'string' && !usedLibraries.some(library => library.key === entry.libraryKey)) usedLibraries.push({ key: entry.libraryKey, name: entry.libraryName })
     }
     const variableDefs = {}
+    const idsByProjectionKey = new Map()
     for (const entry of selectedVariables) {
       const key = typeof entry.name === 'string' && entry.name ? entry.name : entry.id
+      const ids = idsByProjectionKey.get(key) ?? new Set()
+      ids.add(entry.id)
+      idsByProjectionKey.set(key, ids)
       if (entry.resolvedValue !== undefined) variableDefs[key] = entry.resolvedValue
       else if (isRecord(entry.values)) {
         const firstVal = Object.values(entry.values)[0]
         if (firstVal !== undefined) variableDefs[key] = firstVal
       }
     }
+    // Keep the historical projection intact; only the typed variables can
+    // distinguish all entries sharing a key. Sort independent of document order.
+    const collisions = [...idsByProjectionKey.keys()].filter(key => idsByProjectionKey.get(key).size > 1).sort()
+      .map(key => ({ key, variableIds: [...idsByProjectionKey.get(key)].sort() }))
     return done('get_variable_defs', identityOf(styles), {
       format: 'futureox.variable-defs.v1',
       provenance: 'local-document-design-system',
       nodeId: located.figmaId, fileKey: bound.fileKey,
       variables: selectedVariables, styles: selectedStyles, libraries: usedLibraries,
       variableDefs,
+      ...(collisions.length ? {
+        variableDefsAmbiguities: {
+          collisions,
+          guidance: 'The listed variableDefs keys are ambiguous. Use variables by collection and ID for these keys; variableDefs retains its legacy single value.',
+        },
+      } : {}),
       teamLibraries: false,
       truncated: ids.length > walked.length,
       ...(parsedLists.clientFrameworks !== undefined ? { clientFrameworks: parsedLists.clientFrameworks } : {}),
