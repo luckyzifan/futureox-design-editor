@@ -71,18 +71,17 @@ fn native_frame_worker_limit() -> usize {
     }
 }
 
-/// Inline only the measured two-strip pan case. When both edge tiles
-/// are clipped on both axes their unfinished regions can grow together
-/// on each step, and the two workers still help even at low pixel counts.
+/// Inline only the measured two-strip pan case. Two partly visible
+/// edges keep the existing parallel policy.
 fn small_pan_pair(requests: &[TileRequest]) -> bool {
     const HALF_TILE: u64 = TILE_SIZE as u64 * TILE_SIZE as u64 / 2;
     let [first, second] = requests else {
         return false;
     };
     let spans_tile = |request: &TileRequest| {
-        request.clip.is_some_and(|(_, _, w, h)| {
-            w == TILE_SIZE as u32 || h == TILE_SIZE as u32
-        })
+        request
+            .clip
+            .is_some_and(|(_, _, w, h)| w == TILE_SIZE as u32 || h == TILE_SIZE as u32)
     };
     first.band
         && second.band

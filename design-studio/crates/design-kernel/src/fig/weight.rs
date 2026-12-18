@@ -1,9 +1,6 @@
 //! Only the positions of explicit variable weights are preserved. Values
 //! come from the editable styles. A named Bold face alone is not an axis.
-use crate::{
-    design_system::FontSource,
-    scene::{Document, Node},
-};
+use crate::scene::Node;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -169,7 +166,9 @@ impl WeightSlots {
         Self::deserialize(raw).ok().filter(Self::valid)
     }
 
-    pub fn read(doc: &Document, node: &Node) -> Self {
+    #[cfg(any(feature = "document-interop", target_arch = "wasm32", test))]
+    pub fn read(doc: &crate::scene::Document, node: &Node) -> Self {
+        use crate::design_system::FontSource;
         let Some(Bound {
             mut slots,
             face,

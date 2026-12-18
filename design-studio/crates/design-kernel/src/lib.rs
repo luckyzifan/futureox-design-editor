@@ -62,6 +62,13 @@ pub mod facet;
 pub mod fidelity;
 #[cfg(any(feature = "document-interop", target_arch = "wasm32", test))]
 pub mod fig;
+// Render-only hosts still need the retained font names to make the same
+// line-breaking decisions as the editor. Keep the file codecs disabled.
+#[cfg(not(any(feature = "document-interop", target_arch = "wasm32", test)))]
+mod fig {
+    pub(crate) mod face;
+    pub(crate) mod weight;
+}
 #[cfg(test)]
 mod fig_open_capacity;
 #[cfg(any(feature = "document-interop", target_arch = "wasm32", test))]

@@ -2087,7 +2087,8 @@ fn partially_visible_band_stays_at_the_exposed_strip_on_each_pan_step() {
             "pill": {"id": "pill", "kind": "ellipse", "transform": [1, 0, 0, 1, 460., 140.],
                 "width": 240., "height": 120., "fills": [{"kind": "solid", "color": "#ee7733"}]}
         }
-    }).to_string();
+    })
+    .to_string();
     let frame = |x: f64| {
         serde_json::from_value::<RenderOptions>(json!({
             "pageId": "p", "width": 1024, "height": 600,
@@ -2122,6 +2123,16 @@ fn partially_visible_band_stays_at_the_exposed_strip_on_each_pan_step() {
             8 * 512 + 8 * 88,
             "step {step} must paint only the exposed strip, not the whole visible span"
         );
+        previous_pixels = shown.telemetry.rasterisation_pixel_count;
+    }
+
+    // Retrace the covered area before revealing the opposite edge.
+    for x in [24., 8., 0., -8., -16., -24.] {
+        let options = frame(x);
+        let shown = engine.render_tiled_frame(&options, None).unwrap();
+        assert_eq!(shown.rgba, oracle.render_unretained(&options).unwrap());
+        let painted = shown.telemetry.rasterisation_pixel_count - previous_pixels;
+        assert_eq!(painted, if x < 0. { 8 * 600 } else { 0 }, "x={x}");
         previous_pixels = shown.telemetry.rasterisation_pixel_count;
     }
 }
@@ -2332,14 +2343,24 @@ fn offset_pan_keeps_two_partial_edge_tiles_parallel() {
     });
     renderer.set_viewport_band_paint(true);
 
-    // After the view crosses x=0 both visible clips grow in both dimensions.
-    // Neither edge spans a tile, unlike a pan aligned along the other axis.
+    // Neither visible edge spans a tile. Clipping to the newly exposed
+    // columns must keep the parallel policy for this offset viewport.
     for x in [-81., 7., 15., 23., 31.] {
-        let options = frame(View { x, y: -93., zoom: 1. }, 1024, 768);
+        let options = frame(
+            View {
+                x,
+                y: -93.,
+                zoom: 1.,
+            },
+            1024,
+            768,
+        );
         let next = instruction(&source.engine, [-x, 93., 1024., 768.], 1.);
         let spawned = source.spawned();
         let direct = source.direct();
-        renderer.update_with_instruction(&mut source, &options, &next, None).unwrap();
+        renderer
+            .update_with_instruction(&mut source, &options, &next, None)
+            .unwrap();
         if x > 0. {
             assert_eq!(renderer.last_committed().len(), 2);
             assert_eq!(source.spawned() - spawned, 2);
