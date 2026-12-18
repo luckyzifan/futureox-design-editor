@@ -378,24 +378,7 @@ impl TileMipLevel {
     /// Bounding rectangle of the tile's unfinished pixels, in tile-local
     /// device coordinates. `None` means every pixel of the tile is valid.
     pub fn unfinished_region(&self, address: &[i32; 2]) -> Option<(u32, u32, u32, u32)> {
-        let tile = self.tile_device_rect(*address);
-        let mut bounds: Option<(i64, i64, i64, i64)> = None;
-        for rect in self.dirty.rects() {
-            let Some(hit) = intersect(*rect, tile) else {
-                continue;
-            };
-            bounds = Some(match bounds {
-                Some(previous) => union(previous, hit),
-                None => hit,
-            });
-        }
-        let bounds = bounds?;
-        Some((
-            (bounds.0 - tile.0) as u32,
-            (bounds.1 - tile.1) as u32,
-            bounds.2 as u32,
-            bounds.3 as u32,
-        ))
+        self.unfinished_region_within(address, self.tile_device_rect(*address))
     }
 
     /// True when no unfinished pixel remains in the tile: its surface can be

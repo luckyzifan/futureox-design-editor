@@ -154,3 +154,28 @@ fn loading_a_different_document_releases_previous_scene_caches_and_keeps_frames_
     direct.load_document(&a).unwrap();
     assert_eq!(frame_a, render(&mut direct, "p", "analytic"));
 }
+
+#[test]
+fn rejected_switch_keeps_resolved_rich_text_and_its_editable_base() {
+    let mut value: serde_json::Value = serde_json::from_str(&doc("original", "t")).unwrap();
+    value["nodes"]["t"] = json!({
+        "id": "t", "kind": "text", "text": "Hi", "fontSize": 16.0,
+        "width": 52.0, "height": 32.0,
+        "transform": [1.0, 0.0, 0.0, 1.0, 4.0, 6.0],
+        "fills": [{"kind": "solid", "color": "#000000"}],
+        "textRuns": [{"start": 0, "end": 1, "color": "#ff0000", "underline": true}]
+    });
+    let mut engine = Engine::new();
+    engine
+        .load_font(include_bytes!("../../tests/RobotoMono-Regular.ttf"))
+        .unwrap();
+    engine.load_document(&value.to_string()).unwrap();
+    let first = render(&mut engine, "p", "analytic");
+    assert!(first.chunks_exact(4).any(|px| px[1] < 255));
+    assert!(engine.doc.as_ref().unwrap().nodes["t"].derived_text_paint);
+    assert_eq!(engine.text_base.as_ref().unwrap().nodes["t"].kind, "text");
+    assert!(engine.load_document(r#"{"id":"other","#).is_err());
+    assert!(!engine.layout_dirty);
+    assert_eq!(engine.text_base.as_ref().unwrap().nodes["t"].kind, "text");
+    assert_eq!(render(&mut engine, "p", "analytic"), first);
+}

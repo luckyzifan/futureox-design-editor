@@ -1724,11 +1724,9 @@ impl Engine {
         measure_size: bool,
     ) -> Result<LoadedDocumentSummary, String> {
         crate::capacity::check_document_bytes(json.len())?;
-        // A foreign ID is only a cache hint. Release every large derivation of
-        // the installed document before parsing the next one so two scenes'
-        // caches never share the parse peak in the grow-only WASM heap. The
-        // document, its source, compact render index and revision stay until
-        // the replacement passes every fallible step.
+        // A foreign ID is only a cache hint. Release rebuildable caches
+        // before parsing to limit peak memory in the grow-only WASM heap.
+        // Keep the installed scene intact until admission succeeds.
         if self.doc.as_ref().is_some_and(|current| {
             document_json_id(json).is_some_and(|id| !id.is_empty() && id != current.id)
         }) {
@@ -1754,6 +1752,12 @@ impl Engine {
         self.retained_source_size = None;
         self.animation_base = None;
         self.animation_sample = None;
+        self.text_base = None;
+        self.pending_layout = None;
+        self.layout_dirty = true;
+        self.layout_noop_verified = false;
+        self.resolved_asset_page = None;
+        self.interaction_transform_revision = None;
         self.render_index = None;
         self.evict_document_caches();
     }
@@ -1782,18 +1786,10 @@ impl Engine {
         self.scene_features = None;
         self.plain_root_cache = None;
         self.image_planes = crate::image_plane::ImagePlaneCache::default();
-        // Disposable document derivations that can be as large as the scene
-        // itself. They are released before a different document parses and
-        // rebuilt lazily, so a rejected load still renders the installed
-        // document byte-for-byte. The compact render index stays because a
-        // rejected switch must leave the installed scene usable for edits.
-        self.text_base = None;
-        self.pending_layout = None;
-        self.layout_dirty = true;
-        self.layout_noop_verified = false;
+        // Page projections own a separate engine. Unlike the installed
+        // layout and its editable text pre-image, they can be recreated
+        // from the source even when the incoming document is rejected.
         self.page_projection = None;
-        self.resolved_asset_page = None;
-        self.interaction_transform_revision = None;
         self.degrade_frame = None;
         self.degrade_prepared = None;
         self.false_half_fixes.clear();

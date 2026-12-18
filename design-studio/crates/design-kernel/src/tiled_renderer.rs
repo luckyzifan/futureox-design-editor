@@ -1232,10 +1232,10 @@ impl TiledRenderer {
                             side,
                             side,
                         );
-                        let shown = intersect_rect(view, tile)?;
                         let wanted = if resident {
                             let level = level?;
                             if level.tile(&address)?.content_revision < revision {
+                                intersect_rect(view, tile)?;
                                 return Some(TileRequest {
                                     level: level_index,
                                     address,
@@ -1246,7 +1246,7 @@ impl TiledRenderer {
                                     band: false,
                                 });
                             }
-                            let unfinished = level.unfinished_region_within(&address, shown)?;
+                            let unfinished = level.unfinished_region_within(&address, view)?;
                             (
                                 i64::from(unfinished.0),
                                 i64::from(unfinished.1),
@@ -1254,6 +1254,7 @@ impl TiledRenderer {
                                 i64::from(unfinished.3),
                             )
                         } else {
+                            let shown = intersect_rect(view, tile)?;
                             (shown.0 - tile.0, shown.1 - tile.1, shown.2, shown.3)
                         };
                         band_paint = true;
