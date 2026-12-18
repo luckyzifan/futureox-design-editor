@@ -1,6 +1,5 @@
 // Real DOM controls and real Editor/WASM; no native dialogs, socket or GPU claims.
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom } from './test-dom'
 import React, { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -14,8 +13,7 @@ import { formatShortcutCombo, shortcutLabel } from './shortcut-profiles'
 
 let dom: any, root: Root, editor: Editor, mount: HTMLElement
 beforeEach(async () => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'Node', 'Event', 'KeyboardEvent', 'localStorage']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'Node', 'Event', 'KeyboardEvent', 'localStorage'])
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   nudgePreference.reset(); mount = document.createElement('div'); document.body.append(mount); root = (await import('react-dom/client')).createRoot(mount)
   editor = new Editor(blank('Operation preferences'))

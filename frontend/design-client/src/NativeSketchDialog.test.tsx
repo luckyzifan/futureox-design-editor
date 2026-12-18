@@ -1,7 +1,6 @@
 // Actual React portal/focus flows; bridge responses are deterministic. This does
 // not substitute for an operating-system file-dialog or native file round trip.
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom } from './test-dom'
 import React, { act, StrictMode, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -13,8 +12,7 @@ import type { DesktopBridge, SketchSessionBridge } from './desktop'
 
 let dom: any, root: Root, mount: HTMLElement, trigger: HTMLButtonElement
 beforeEach(() => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent'])
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
   trigger = document.createElement('button'); document.body.append(trigger); trigger.focus()

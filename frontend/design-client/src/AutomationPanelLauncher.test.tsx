@@ -1,7 +1,6 @@
 // Actual React/DOM lifecycle under controlled module-load latency. This is not
 // a browser/network/GPU startup measurement.
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom } from './test-dom'
 import { readFileSync } from 'node:fs'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -23,8 +22,7 @@ const disabled = { enabled: false, connectedClients: 0, pendingRequests: 0, jour
 let status: ReturnType<typeof vi.fn>, subscribe: ReturnType<typeof vi.fn>, unsubscribe: ReturnType<typeof vi.fn>, enable: ReturnType<typeof vi.fn>
 let desktop: DesktopBridge
 beforeEach(async () => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'KeyboardEvent']) vi.stubGlobal(key, key === 'window' ? dom.window : dom.window[key])
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'KeyboardEvent'])
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
   editor = new Editor(blank('Lazy dialog'))

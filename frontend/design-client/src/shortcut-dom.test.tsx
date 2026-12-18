@@ -1,6 +1,5 @@
 // Real DOM events, React components and Editor/WASM. No Chromium/OS/GPU claim.
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom } from './test-dom'
 import React, { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -16,8 +15,7 @@ import { interfacePreference, INTERFACE_PREFERENCE_KEY } from './interface-prefe
 let root: Root, mount: HTMLDivElement, editor: Editor, canvas: HTMLDivElement, dom: any
 const cleanups: (() => void)[] = []
 beforeEach(() => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLInputElement', 'Node', 'Event', 'KeyboardEvent', 'StorageEvent', 'localStorage']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLInputElement', 'Node', 'Event', 'KeyboardEvent', 'StorageEvent', 'localStorage'])
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   localStorage.clear(); interfacePreference.reset(); shortcutPreference.reset()
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)

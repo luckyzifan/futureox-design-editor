@@ -4,8 +4,7 @@ import { interfacePreference } from './interface-preference'
 import { desktopPet } from './desktop-pet'
 import { pageMemoryPreference, PAGE_MEMORY_PREFERENCE_KEY } from './page-memory-preference'
 // Real React/DOM events and Editor/WASM. jsdom does not claim browser layout/GPU validation.
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom } from './test-dom'
 import React, { act, StrictMode, useState, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -21,8 +20,7 @@ import { wheelCamera } from './canvas-camera'
 let root: Root, mount: HTMLDivElement, canvas: HTMLDivElement, trigger: HTMLButtonElement, dom: any, editor: Editor
 const cleanups: (() => void)[] = []
 beforeEach(() => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLInputElement', 'Node', 'Event', 'KeyboardEvent', 'StorageEvent', 'localStorage']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLInputElement', 'Node', 'Event', 'KeyboardEvent', 'StorageEvent', 'localStorage'])
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   ;(window as any).coreDesktop = { renderDiagnostics: true, renderDiagnosticsDetail: true }
   vi.spyOn(console, 'log').mockImplementation(() => {})

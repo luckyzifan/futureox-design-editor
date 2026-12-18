@@ -1,6 +1,5 @@
 // Exercise the footer's status pipeline and live preference subscription.
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom } from './test-dom'
 import React, { act, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, test, vi } from 'vitest'
@@ -11,8 +10,7 @@ import { canvasStatusLabel } from './canvas-status-label'
 import { operationStatusText } from './operation-status-messages'
 import { translateProfessional } from './professional-dialog-messages'
 test('mounted footer status changes language without remount/focus/state/lifetime changes', async () => {
- const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'https://design.invalid/' })
- for (const name of ['window','document','navigator','HTMLElement','Element','Node','localStorage']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+ const dom = installDom(['window','document','navigator','HTMLElement','Element','Node','localStorage'], '<!doctype html><html><body><div id="root"></div></body></html>')
  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
  const editor = new Editor(blank()), root = createRoot(document.getElementById('root')!)
  const previousLocale = interfacePreference.getSnapshot().locale

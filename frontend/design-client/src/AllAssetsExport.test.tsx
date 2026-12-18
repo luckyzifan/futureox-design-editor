@@ -1,5 +1,4 @@
-// @ts-expect-error jsdom is a test-only dependency
-import { JSDOM } from 'jsdom'
+import { installDom } from './test-dom'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
@@ -54,8 +53,7 @@ class ExportCpuWorker {
 
 const blobs: Blob[] = []
 function mountDom() {
-  const dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'https://design.invalid' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent', 'Document']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  const dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent', 'Document'], '<html><body><div id="root"></div></body></html>', 'https://design.invalid')
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('Worker', ExportCpuWorker)
   blobs.length = 0
