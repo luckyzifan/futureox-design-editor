@@ -2347,6 +2347,32 @@ export class GpuRenderer {
       let region = intersect(src.rect, dst.rect)
       if (mask) region = intersect(region, mask.rect)
       if (!region.w || !region.h || opacity <= 0) return dst
+      // A small scissored render pass would load and store the entire
+      // attachment. Shade the intersection in the same RGBA8 lattice and
+      // blit it back once. Preserve the existing order and rounding point.
+      if (this.optimized && import.meta.env.VITE_DESIGN_REGIONAL_BLEND !== '0' && this.driver.name === 'webgpu' && this.driver.copyColorRegion &&
+          this.outputFrame?.present === true && this.outputFrame.readback !== true &&
+          !this.driver.hdr && !this.driver.displayMath && !this.drawRegion(region) &&
+          !dst.logicalBounds && !dst.texture.uniformColor && !dst.texture.transparentZero &&
+          !dst.texture.scalarCoverage && !dst.texture.binaryCoverage &&
+          dst.rect.w === dst.texture.width && dst.rect.h === dst.texture.height &&
+          (dst.texture.resource as {format?: string} | undefined)?.format === 'rgba8unorm' &&
+          region.w * region.h * 4 <= dst.rect.w * dst.rect.h &&
+          exactBlendLattice([dst.rect, region, src.rect, ...(mask ? [mask.rect] : [])]) && containsRect(dst.rect, region)) {
+        const tile = this.acquire(region, false, false, SurfaceAllocationSite.passOutput, 29)
+        try {
+          const update = parameters(region, src.rect, dst.rect, mask?.rect)
+          update.set([29, 0, opacity, mask ? 1 : 0], 16)
+          this.driver.pass(tile.texture, update,
+            mask ? [src.texture, dst.texture, mask.texture] : [src.texture, dst.texture])
+          this.driver.copyColorRegion(dst.texture, tile.texture, rect(0, 0, region.w, region.h),
+            [region.x - dst.rect.x, region.y - dst.rect.y])
+          this.passPixels += 2 * region.w * region.h
+          return dst
+        } finally {
+          this.release(tile)
+        }
+      }
       const before = this.copy(dst, region)
       const u = parameters(dst.rect, src.rect, before.rect, mask?.rect)
       u.set([29, 0, opacity, mask ? 1 : 0], 16)

@@ -315,3 +315,51 @@ export function pageEditScope(before: DesignDocument, after: DesignDocument): Pa
   for (const id of ids) if (!changed[id]) return
   return scopeFrom(before, after, ids, undefined)
 }
+
+/** An appended plain stroke cannot reposition existing siblings in a fixed
+ * top-level frame. Verify the finished immutable delta, including every root
+ * field and unchanged node. This bypasses layout only. Admission, bounds,
+ * undo and render damage still see the complete structural edit. */
+export function independentStrokeAppend(before: DesignDocument, after: DesignDocument, id: string): boolean {
+  const added = after.nodes[id]
+  if (!added || Object.hasOwn(before.nodes, id) || added.id !== id || added.children.length ||
+      !(added.kind === 'vector' && added.network || added.kind === 'ellipse') ||
+      before.id !== after.id || before.name !== after.name || rootFieldsChanged(before, after) ||
+      before.animations?.length || before.pages.length !== after.pages.length) return false
+  const index = editIndex(before)
+  if (index.hasPoseDisqualifiers || index.externalRefs.has(id)) return false
+  const fixed = (n: DesignNode) => !crossNode(n) && !needsLayout(after, n) && !n.spatial &&
+    !n.variableModes && !n.styleRefs && !n.bindings && !n.board && !n.graphic && !n.componentKey
+  if (!fixed(added) || added.mask || added.layout || added.textStyle || added.pathOffset) return false
+  const sameOwner = (a: object, b: object) => {
+    const changed = new Set([...Object.keys(a), ...Object.keys(b)])
+    changed.delete('children')
+    for (const k of changed) if (Reflect.get(a, k) !== Reflect.get(b, k)) return false
+    return true
+  }
+  const appended = (a: { children: string[] }, b: { children: string[] }) =>
+    sameOwner(a, b) && b.children.length === a.children.length + 1 && b.children.at(-1) === id &&
+      a.children.every((v, i) => b.children[i] === v)
+  let owner = false
+  const pages = new Set(before.pages.map(page => page.id))
+  for (let i = 0; i < before.pages.length; i++) {
+    const a = before.pages[i], b = after.pages[i]
+    if (a === b) continue
+    if (a.children.length === b.children.length && a.children.every((v, j) => b.children[j] === v) &&
+        sameOwner(a, b)) continue
+    if (owner || !appended(a, b)) return false
+    owner = true
+  }
+  let count = 0
+  for (const key in before.nodes) {
+    count++
+    const a = before.nodes[key], b = after.nodes[key]
+    if (a === b) continue
+    if (owner || !b || a.kind !== 'frame' || !pages.has(index.parents.get(key) ?? '') ||
+        index.externalRefs.has(key) || !fixed(a) || !appended(a, b)) return false
+    const metadata = before.designSystem?.sketchContainers?.nodeMetadata as Record<string, {bindings?: Record<string, unknown>}> | undefined
+    if (metadata?.[key]?.bindings?.sketchInferredGroupLayout) return false
+    owner = true
+  }
+  return owner && Object.keys(after.nodes).length === count + 1
+}

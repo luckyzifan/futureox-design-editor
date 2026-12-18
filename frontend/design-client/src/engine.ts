@@ -158,7 +158,7 @@ import {
 } from './kernel/picking'
 import { proveLocalEdit } from './local-edit-proof'
 import { stackOrder } from './layer-order'
-import { documentForSchema, hasAutoCorners, pageEditScope, singlePageScope } from './page-edit-scope'
+import { documentForSchema, hasAutoCorners, independentStrokeAppend, pageEditScope, singlePageScope } from './page-edit-scope'
 import { shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, produceNodeTransformsDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
 import { documentCodeBlockIds, documentFreeConnectorIds, documentHasSpatial } from './document-derived'
 import { createEditingHistory } from './kernel/graph-history'
@@ -1550,7 +1550,10 @@ export class Editor {
         if (!skipDeletedScan) prunePrototypeReferences(before.doc, draft as DesignDocument)
       }))
       const paused = this.pausesSmartLayout
-      const resolvedLayout = local || certifiedPose || (scope && !scope.layout) ? d : kernelLayout(d, before.doc, false, paused, this.state.page)
+      const strokeAppend = !paused && !local && !scope && !certifiedPose && selection?.length === 1 &&
+        this.publicationValid(before.doc) && independentStrokeAppend(before.doc, d, selection[0])
+      const resolvedLayout = local || certifiedPose || strokeAppend || (scope && !scope.layout)
+        ? d : kernelLayout(d, before.doc, false, paused, this.state.page)
       const laid = paused ? rebasePausedSmartLayouts(before.doc, resolvedLayout) : resolvedLayout
       const hinted = pageLimitedEditIds(laid)
       const validationIds = !scope ? undefined : hinted ?? (!scope.layout || local ? scope.ids : undefined)
@@ -1562,7 +1565,7 @@ export class Editor {
       for (const n of inspect)
         if (n !== before.doc.nodes[n.id]) invalidateGeometry(n)
       // Layout-independent edits still restore the correct native font owner.
-      if (local || certifiedPose || (scope && !scope.layout)) activateDocumentFonts(laid)
+      if (local || certifiedPose || strokeAppend || (scope && !scope.layout)) activateDocumentFonts(laid)
       let resolved = certifiedPose ?? shareDocument(before.doc, laid)
       for (const n of inspect)
         if ((n.pathOffset || n.vectorBrush) && n !== before.doc.nodes[n.id]) kernelBounds(n)

@@ -43,3 +43,37 @@ test.each(['readback', 'export', 'fractional', 'outside', 'hdr', 'float', 'sciss
     expect(renderer.run).toHaveBeenCalledExactlyOnceWith(0, region, [source])
     if (scenario === 'format mismatch') expect(renderer.release).toHaveBeenCalledWith(saved)
   })
+
+test('a small integer byte blend reads the original destination and copies the affected area once', () => {
+  const {driver, renderer, source: dst, saved: tile} = fixture()
+  const area = {x: -10, y: 13, w: 7, h: 5}
+  const src = {rect: area, texture: {width: 7, height: 5}}
+  const pass = vi.fn()
+  Object.assign(driver, {pass})
+  tile.rect = area
+  expect(renderer.merge(src,dst,'normal',.8)).toBe(dst)
+  expect(pass).toHaveBeenCalledTimes(1)
+  expect(pass.mock.calls[0][0]).toBe(tile.texture)
+  expect(pass.mock.calls[0][1][16]).toBe(29)
+  expect(pass.mock.calls[0][2]).toEqual([src.texture,dst.texture])
+  expect(driver.copyColorRegion).toHaveBeenCalledExactlyOnceWith(dst.texture,tile.texture,
+    {x:0,y:0,w:7,h:5},[3,4])
+  expect(renderer.release).toHaveBeenCalledWith(tile)
+})
+
+test.each(['readback', 'fractional', 'large', 'off'])('retain the original painter for %s', scenario => {
+  const { driver, renderer, source: dst, saved } = fixture()
+  const src = { rect: {x:-10,y:13,w:7,h:5}, texture: {width:7,height:5} }
+  if (scenario === 'readback') renderer.outputFrame.readback = true
+  if (scenario === 'fractional') src.rect.x += 0.25
+  if (scenario === 'large') src.rect = {...dst.rect}
+  if (scenario === 'off') vi.stubEnv('VITE_DESIGN_REGIONAL_BLEND','0')
+  const pass = vi.fn()
+  Object.assign(driver, {pass})
+  renderer.copy = vi.fn(() => saved)
+  try {
+    renderer.merge(src,dst)
+    expect(pass.mock.calls[0][0]).toBe(dst.texture)
+    expect(driver.copyColorRegion).not.toHaveBeenCalled()
+  } finally { vi.unstubAllEnvs() }
+})
