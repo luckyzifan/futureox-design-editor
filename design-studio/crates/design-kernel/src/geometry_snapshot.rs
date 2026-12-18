@@ -102,9 +102,19 @@ pub(crate) struct Prepared {
 }
 impl Prepared {
     pub(crate) fn culled(matrix: Transform, fill: Arc<Vec<Contour>>) -> Self {
+        Self::without_geometry(matrix, false, fill)
+    }
+
+    /// No geometry is shaped for this node. Only its pose, the given fill and
+    /// the subtree cullability observed so far are kept.
+    fn without_geometry(
+        matrix: Transform,
+        subtree_cullable: bool,
+        fill: Arc<Vec<Contour>>,
+    ) -> Self {
         Self {
             support_culled: false,
-            subtree_cullable: false,
+            subtree_cullable,
             leaf_guard_bounds: None,
             fill_bounds: None,
             matrix,
@@ -526,21 +536,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
                         }
                         prepared.insert(
                             id.to_owned(),
-                            Prepared {
-                                support_culled: false,
-                                subtree_cullable: own_cullable,
-                                leaf_guard_bounds: None,
-                                fill_bounds: None,
-                                matrix,
-                                fill: Arc::new(Vec::new()),
-                                fill_program_bounds: Rect::default(),
-                                strokes: Vec::new(),
-                                open_strokes: Vec::new(),
-                                stroke_program_bounds: Vec::new(),
-                                bounds: Rect::default(),
-                                halo: 0,
-                                segments: 0,
-                            },
+                            Prepared::without_geometry(matrix, own_cullable, Arc::new(Vec::new())),
                         );
                         return Ok(Rect::default());
                     }
@@ -578,21 +574,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
             }
             prepared.insert(
                 id.to_owned(),
-                Prepared {
-                    support_culled: false,
-                    subtree_cullable: own_cullable,
-                    leaf_guard_bounds: None,
-                    fill_bounds: None,
-                    matrix,
-                    fill: Arc::new(Vec::new()),
-                    fill_program_bounds: Rect::default(),
-                    strokes: Vec::new(),
-                    open_strokes: Vec::new(),
-                    stroke_program_bounds: Vec::new(),
-                    bounds: Rect::default(),
-                    halo: 0,
-                    segments: 0,
-                },
+                Prepared::without_geometry(matrix, own_cullable, Arc::new(Vec::new())),
             );
             return Ok(Rect::default());
         }

@@ -613,6 +613,33 @@ pub struct Stop {
     pub color: String,
 }
 impl Paint {
+    /// A paint of `kind` with every other member at its authored default.
+    /// Image and gradient paints still carry a valid fallback color under the
+    /// shared scene admission contract.
+    pub(crate) fn blank(kind: &str) -> Paint {
+        Paint {
+            transform: None,
+            id: String::new(),
+            kind: kind.into(),
+            color: "#000000".into(),
+            opacity: 1.,
+            visible: true,
+            angle: 0.,
+            stops: Vec::new(),
+            image: None,
+            video: None,
+            video_settings: None,
+            fit: "cover".into(),
+            blend: "normal".into(),
+            adjust: None,
+            tile: None,
+            color_interpolation: None,
+            spread_method: None,
+            source_node_id: None,
+            mesh: None,
+        }
+    }
+
     pub(crate) fn validate_media_fill(&self, version: u32) -> Result<(), String> {
         #[cfg(not(feature = "heic-decode"))]
         crate::heic_decode::require_decoder_for_uri(self.image.as_deref())?;

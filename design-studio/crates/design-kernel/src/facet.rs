@@ -564,27 +564,7 @@ pub fn apply_facet(node: &mut Node, kind: FacetKind, facet: &Facet) -> Result<()
 }
 
 fn solid_default() -> crate::scene::Paint {
-    crate::scene::Paint {
-        transform: None,
-        id: String::new(),
-        kind: "solid".into(),
-        color: "#000000".into(),
-        opacity: 1.,
-        visible: true,
-        angle: 0.,
-        stops: Vec::new(),
-        image: None,
-        video: None,
-        video_settings: None,
-        fit: "cover".into(),
-        blend: "normal".into(),
-        adjust: None,
-        tile: None,
-        color_interpolation: None,
-        spread_method: None,
-        source_node_id: None,
-        mesh: None,
-    }
+    crate::scene::Paint::blank("solid")
 }
 
 /// Test and tooling helper: a fully defaulted node of the given kind.

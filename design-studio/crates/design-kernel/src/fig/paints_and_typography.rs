@@ -519,27 +519,7 @@ pub(super) fn alpha_of(color: Option<&Value>) -> f64 {
 }
 
 pub(super) fn blank_paint(kind: &str) -> Paint {
-    crate::scene::Paint {
-        transform: None,
-        id: String::new(),
-        kind: kind.into(),
-        color: "#000000".into(),
-        opacity: 1.,
-        visible: true,
-        angle: 0.,
-        stops: Vec::new(),
-        image: None,
-        video: None,
-        video_settings: None,
-        fit: "cover".into(),
-        blend: "normal".into(),
-        adjust: None,
-        tile: None,
-        color_interpolation: None,
-        spread_method: None,
-        source_node_id: None,
-        mesh: None,
-    }
+    Paint::blank(kind)
 }
 
 /// Whether a fig `FontName.style` or PostScript font name denotes an italic/oblique cut.

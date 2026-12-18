@@ -458,29 +458,7 @@ pub(crate) fn adaptable_resolved(color: &Value) -> &Value {
 }
 
 pub(crate) fn blank_paint(kind: &str) -> Paint {
-    Paint {
-        transform: None,
-        id: String::new(),
-        kind: kind.into(),
-        // Image and gradient paints still carry a valid fallback color under
-        // the shared scene admission contract.
-        color: "#000000".into(),
-        opacity: 1.,
-        visible: true,
-        angle: 0.,
-        stops: Vec::new(),
-        image: None,
-        video: None,
-        video_settings: None,
-        fit: "cover".into(),
-        blend: "normal".into(),
-        adjust: None,
-        tile: None,
-        color_interpolation: None,
-        spread_method: None,
-        source_node_id: None,
-        mesh: None,
-    }
+    Paint::blank(kind)
 }
 
 pub(crate) fn sketch_point(value: &Value) -> Option<[f64; 2]> {

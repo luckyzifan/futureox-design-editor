@@ -151,6 +151,41 @@ pub(super) fn read_zip_bounded_filtered(
     read_zip_bounded_filtered_inner(bytes, limits, only, false)
 }
 
+/// Admission shared by every archive walk: a member may not be a symlink, its
+/// path must normalize to one safe identity, and that identity may not repeat.
+/// `Ok(None)` skips a directory entry or one the path normalizer drops; the
+/// admitted name is returned with the raw archive spelling for name filters.
+fn admitted_member(
+    file: &mut zip::read::ZipFile<'_, std::io::Cursor<&[u8]>>,
+    names: &mut BTreeSet<String>,
+) -> Result<Option<(String, String)>> {
+    let raw_name = file
+        .name()
+        .map_err(|e| Error::Io(e.to_string()))?
+        .into_owned();
+    let is_dir = file.is_dir() || raw_name.ends_with('/') || raw_name.ends_with('\\');
+    if file
+        .unix_mode()
+        .is_some_and(|mode| mode & 0o170000 == 0o120000)
+    {
+        return Err(Error::NotAZip("archive symlink".into()));
+    }
+    let Some(name) = crate::sketch::archive::normalize_archive_path(&raw_name, is_dir)
+        .map_err(|()| Error::NotAZip(format!("unsafe/duplicate archive path: {raw_name}")))?
+    else {
+        return Ok(None);
+    };
+    if !names.insert(name.clone()) {
+        return Err(Error::NotAZip(format!(
+            "unsafe/duplicate archive path: {raw_name}"
+        )));
+    }
+    if is_dir {
+        return Ok(None);
+    }
+    Ok(Some((name, raw_name)))
+}
+
 fn read_zip_bounded_filtered_inner(
     bytes: &[u8],
     limits: ArchiveLimits,
@@ -163,30 +198,9 @@ fn read_zip_bounded_filtered_inner(
     let mut total = 0u64;
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| Error::Io(e.to_string()))?;
-        let raw_name = file
-            .name()
-            .map_err(|e| Error::Io(e.to_string()))?
-            .into_owned();
-        let is_dir = file.is_dir() || raw_name.ends_with('/') || raw_name.ends_with('\\');
-        if file
-            .unix_mode()
-            .is_some_and(|mode| mode & 0o170000 == 0o120000)
-        {
-            return Err(Error::NotAZip("archive symlink".into()));
-        }
-        let Some(name) = crate::sketch::archive::normalize_archive_path(&raw_name, is_dir)
-            .map_err(|()| Error::NotAZip(format!("unsafe/duplicate archive path: {raw_name}")))?
-        else {
+        let Some((name, raw_name)) = admitted_member(&mut file, &mut names)? else {
             continue;
         };
-        if !names.insert(name.clone()) {
-            return Err(Error::NotAZip(format!(
-                "unsafe/duplicate archive path: {raw_name}"
-            )));
-        }
-        if is_dir {
-            continue;
-        }
         if only.is_some_and(|wanted| !wanted.contains(&name) && !wanted.contains(&raw_name)) {
             continue;
         }
@@ -241,31 +255,10 @@ pub(super) fn sketch_zip_members(bytes: &[u8], limits: ArchiveLimits) -> Result<
     let mut members = Vec::new();
     let mut names = BTreeSet::new();
     for i in 0..archive.len() {
-        let file = archive.by_index(i).map_err(|e| Error::Io(e.to_string()))?;
-        let raw_name = file
-            .name()
-            .map_err(|e| Error::Io(e.to_string()))?
-            .into_owned();
-        let is_dir = file.is_dir() || raw_name.ends_with('/') || raw_name.ends_with('\\');
-        if file
-            .unix_mode()
-            .is_some_and(|mode| mode & 0o170000 == 0o120000)
-        {
-            return Err(Error::NotAZip("archive symlink".into()));
-        }
-        let Some(name) = crate::sketch::archive::normalize_archive_path(&raw_name, is_dir)
-            .map_err(|()| Error::NotAZip(format!("unsafe/duplicate archive path: {raw_name}")))?
-        else {
+        let mut file = archive.by_index(i).map_err(|e| Error::Io(e.to_string()))?;
+        let Some((name, _)) = admitted_member(&mut file, &mut names)? else {
             continue;
         };
-        if !names.insert(name.clone()) {
-            return Err(Error::NotAZip(format!(
-                "unsafe/duplicate archive path: {raw_name}"
-            )));
-        }
-        if is_dir {
-            continue;
-        }
         members.push(ZipMember {
             name,
             size: file.size(),

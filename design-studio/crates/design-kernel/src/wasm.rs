@@ -899,6 +899,68 @@ pub fn gradient_sampling_grid_region(
     };
     parse().map_err(|e| JsValue::from_str(&e))
 }
+/// Everything an image sampling binding decodes from its arguments. The decode
+/// order is part of the binding contract: geometry, then an atlas origin when
+/// present, then paint and sample, so every entry point rejects the same
+/// malformed argument first.
+struct ImageSamplingArgs {
+    rect: math::Rect,
+    matrix: math::Transform,
+    size: [f64; 2],
+    image: [u32; 2],
+    origin: [i32; 2],
+    paint: scene::Paint,
+    /// `None` when the binding takes no sample index or the index selects no
+    /// supersample; `parse` only validates an index the binding supplied.
+    sample: Option<usize>,
+}
+
+impl ImageSamplingArgs {
+    fn parse(
+        rect: &str,
+        matrix: &[f64],
+        size: &[f64],
+        image: &[u32],
+        origin: Option<&[i32]>,
+        paint: &str,
+        sample: Option<u32>,
+    ) -> Result<Self, JsValue> {
+        let rect = serde_json::from_str(rect).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let matrix: [f64; 6] = matrix
+            .try_into()
+            .map_err(|_| JsValue::from_str("Invalid image transform"))?;
+        let size: [f64; 2] = size
+            .try_into()
+            .map_err(|_| JsValue::from_str("Invalid image node dimensions"))?;
+        let image: [u32; 2] = image
+            .try_into()
+            .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
+        let origin: [i32; 2] = match origin {
+            Some(origin) => origin
+                .try_into()
+                .map_err(|_| JsValue::from_str("Invalid image atlas origin"))?,
+            None => [0, 0],
+        };
+        let (paint, _projection) =
+            crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
+        let sample = match sample {
+            Some(sample) if sample > 4 => {
+                return Err(JsValue::from_str("Invalid image sample index"));
+            }
+            Some(sample) => (sample < 4).then_some(sample as usize),
+            None => None,
+        };
+        Ok(Self {
+            rect,
+            matrix: math::Transform(matrix),
+            size,
+            image,
+            origin,
+            paint,
+            sample,
+        })
+    }
+}
 #[wasm_bindgen]
 pub fn image_sampling_grid(
     rect: &str,
@@ -908,30 +970,9 @@ pub fn image_sampling_grid(
     paint: &str,
     sample: u32,
 ) -> Result<Vec<f32>, JsValue> {
-    let rect = serde_json::from_str(rect).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-    let matrix: [f64; 6] = matrix
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image transform"))?;
-    let size: [f64; 2] = size
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image node dimensions"))?;
-    let image: [u32; 2] = image
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-    let (paint, _projection) =
-        crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
-    if sample > 4 {
-        return Err(JsValue::from_str("Invalid image sample index"));
-    }
-    crate::paint::image_sampling_grid(
-        rect,
-        math::Transform(matrix),
-        size,
-        image,
-        &paint,
-        (sample < 4).then_some(sample as usize),
-    )
-    .map_err(|e| JsValue::from_str(&e))
+    let a = ImageSamplingArgs::parse(rect, matrix, size, image, None, paint, Some(sample))?;
+    crate::paint::image_sampling_grid(a.rect, a.matrix, a.size, a.image, &a.paint, a.sample)
+        .map_err(|e| JsValue::from_str(&e))
 }
 #[wasm_bindgen]
 pub fn wide_image_gaussian_source_window(
@@ -1006,30 +1047,9 @@ pub fn image_byte_sampling_grid(
     paint: &str,
     sample: u32,
 ) -> Result<Vec<f32>, JsValue> {
-    let rect = serde_json::from_str(rect).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-    let matrix: [f64; 6] = matrix
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image transform"))?;
-    let size: [f64; 2] = size
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image node dimensions"))?;
-    let image: [u32; 2] = image
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-    let (paint, _projection) =
-        crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
-    if sample > 4 {
-        return Err(JsValue::from_str("Invalid image sample index"));
-    }
-    crate::paint::image_byte_sampling_grid(
-        rect,
-        math::Transform(matrix),
-        size,
-        image,
-        &paint,
-        (sample < 4).then_some(sample as usize),
-    )
-    .map_err(|e| JsValue::from_str(&e))
+    let a = ImageSamplingArgs::parse(rect, matrix, size, image, None, paint, Some(sample))?;
+    crate::paint::image_byte_sampling_grid(a.rect, a.matrix, a.size, a.image, &a.paint, a.sample)
+        .map_err(|e| JsValue::from_str(&e))
 }
 #[wasm_bindgen]
 pub fn image_byte_sampling_field(
@@ -1040,30 +1060,9 @@ pub fn image_byte_sampling_field(
     paint: &str,
     sample: u32,
 ) -> Result<Vec<f32>, JsValue> {
-    let rect = serde_json::from_str(rect).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-    let matrix: [f64; 6] = matrix
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image transform"))?;
-    let size: [f64; 2] = size
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image node dimensions"))?;
-    let image: [u32; 2] = image
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-    let (paint, _projection) =
-        crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
-    if sample > 4 {
-        return Err(JsValue::from_str("Invalid image sample index"));
-    }
-    crate::paint::image_byte_sampling_field(
-        rect,
-        math::Transform(matrix),
-        size,
-        image,
-        &paint,
-        (sample < 4).then_some(sample as usize),
-    )
-    .map_err(|e| JsValue::from_str(&e))
+    let a = ImageSamplingArgs::parse(rect, matrix, size, image, None, paint, Some(sample))?;
+    crate::paint::image_byte_sampling_field(a.rect, a.matrix, a.size, a.image, &a.paint, a.sample)
+        .map_err(|e| JsValue::from_str(&e))
 }
 #[wasm_bindgen]
 pub fn image_mip_level(
@@ -1074,24 +1073,13 @@ pub fn image_mip_level(
     paint: &str,
     sketch_bitmap: Option<bool>,
 ) -> Result<u32, JsValue> {
-    let rect = serde_json::from_str(rect).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-    let matrix: [f64; 6] = matrix
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image transform"))?;
-    let size: [f64; 2] = size
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image node dimensions"))?;
-    let image: [u32; 2] = image
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-    let (paint, _projection) =
-        crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
+    let a = ImageSamplingArgs::parse(rect, matrix, size, image, None, paint, None)?;
     let select = if sketch_bitmap == Some(true) {
         crate::paint::sketch_bitmap_mip_level
     } else {
         crate::paint::image_mip_level
     };
-    select(rect, math::Transform(matrix), size, image, &paint).map_err(|e| JsValue::from_str(&e))
+    select(a.rect, a.matrix, a.size, a.image, &a.paint).map_err(|e| JsValue::from_str(&e))
 }
 #[wasm_bindgen]
 pub fn image_sampling_grid_at_level(
@@ -1103,29 +1091,9 @@ pub fn image_sampling_grid_at_level(
     sample: u32,
     level: u32,
 ) -> Result<Vec<f32>, JsValue> {
-    let rect = serde_json::from_str(rect).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-    let matrix: [f64; 6] = matrix
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image transform"))?;
-    let size: [f64; 2] = size
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image node dimensions"))?;
-    let image: [u32; 2] = image
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-    let (paint, _projection) =
-        crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
-    if sample > 4 {
-        return Err(JsValue::from_str("Invalid image sample index"));
-    }
+    let a = ImageSamplingArgs::parse(rect, matrix, size, image, None, paint, Some(sample))?;
     crate::paint::image_sampling_grid_at_level(
-        rect,
-        math::Transform(matrix),
-        size,
-        image,
-        &paint,
-        (sample < 4).then_some(sample as usize),
-        level,
+        a.rect, a.matrix, a.size, a.image, &a.paint, a.sample, level,
     )
     .map_err(|e| JsValue::from_str(&e))
 }
@@ -1142,33 +1110,16 @@ pub fn image_sampling_grid_placed(
     sketch_bitmap: Option<bool>,
     motion_axis: Option<u8>,
 ) -> Result<Vec<f32>, JsValue> {
-    let rect = serde_json::from_str(rect).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-    let matrix: [f64; 6] = matrix
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image transform"))?;
-    let size: [f64; 2] = size
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image node dimensions"))?;
-    let image: [u32; 2] = image
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-    let origin: [i32; 2] = origin
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image atlas origin"))?;
-    let (paint, _projection) =
-        crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
-    if sample > 4 {
-        return Err(JsValue::from_str("Invalid image sample index"));
-    }
+    let a = ImageSamplingArgs::parse(rect, matrix, size, image, Some(origin), paint, Some(sample))?;
     crate::paint::image_sampling_grid_with_sketch_sampling(
-        rect,
-        math::Transform(matrix),
-        size,
-        image,
-        &paint,
-        (sample < 4).then_some(sample as usize),
+        a.rect,
+        a.matrix,
+        a.size,
+        a.image,
+        &a.paint,
+        a.sample,
         level,
-        origin,
+        a.origin,
         sketch_bitmap == Some(true),
         motion_axis,
     )
@@ -1187,33 +1138,16 @@ pub fn image_sampling_axes_placed(
     sketch_bitmap: Option<bool>,
     motion_axis: Option<u8>,
 ) -> Result<Vec<f32>, JsValue> {
-    let rect = serde_json::from_str(rect).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-    let matrix: [f64; 6] = matrix
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image transform"))?;
-    let size: [f64; 2] = size
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image node dimensions"))?;
-    let image: [u32; 2] = image
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-    let origin: [i32; 2] = origin
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image atlas origin"))?;
-    let (paint, _projection) =
-        crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
-    if sample > 4 {
-        return Err(JsValue::from_str("Invalid image sample index"));
-    }
+    let a = ImageSamplingArgs::parse(rect, matrix, size, image, Some(origin), paint, Some(sample))?;
     crate::paint::image_sampling_axes_with_sketch_sampling(
-        rect,
-        math::Transform(matrix),
-        size,
-        image,
-        &paint,
-        (sample < 4).then_some(sample as usize),
+        a.rect,
+        a.matrix,
+        a.size,
+        a.image,
+        &a.paint,
+        a.sample,
         level,
-        origin,
+        a.origin,
         sketch_bitmap == Some(true),
         motion_axis,
     )
@@ -1229,29 +1163,9 @@ pub fn image_byte_sampling_grid_at_level(
     sample: u32,
     level: u32,
 ) -> Result<Vec<f32>, JsValue> {
-    let rect = serde_json::from_str(rect).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-    let matrix: [f64; 6] = matrix
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image transform"))?;
-    let size: [f64; 2] = size
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image node dimensions"))?;
-    let image: [u32; 2] = image
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-    let (paint, _projection) =
-        crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
-    if sample > 4 {
-        return Err(JsValue::from_str("Invalid image sample index"));
-    }
+    let a = ImageSamplingArgs::parse(rect, matrix, size, image, None, paint, Some(sample))?;
     crate::paint::image_byte_sampling_grid_at_level(
-        rect,
-        math::Transform(matrix),
-        size,
-        image,
-        &paint,
-        (sample < 4).then_some(sample as usize),
-        level,
+        a.rect, a.matrix, a.size, a.image, &a.paint, a.sample, level,
     )
     .map_err(|e| JsValue::from_str(&e))
 }
@@ -1265,29 +1179,9 @@ pub fn image_byte_sampling_field_at_level(
     sample: u32,
     level: u32,
 ) -> Result<Vec<f32>, JsValue> {
-    let rect = serde_json::from_str(rect).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-    let matrix: [f64; 6] = matrix
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image transform"))?;
-    let size: [f64; 2] = size
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image node dimensions"))?;
-    let image: [u32; 2] = image
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-    let (paint, _projection) =
-        crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
-    if sample > 4 {
-        return Err(JsValue::from_str("Invalid image sample index"));
-    }
+    let a = ImageSamplingArgs::parse(rect, matrix, size, image, None, paint, Some(sample))?;
     crate::paint::image_byte_sampling_field_at_level(
-        rect,
-        math::Transform(matrix),
-        size,
-        image,
-        &paint,
-        (sample < 4).then_some(sample as usize),
-        level,
+        a.rect, a.matrix, a.size, a.image, &a.paint, a.sample, level,
     )
     .map_err(|e| JsValue::from_str(&e))
 }
@@ -1302,33 +1196,9 @@ pub fn image_byte_sampling_field_placed(
     level: u32,
     origin: &[i32],
 ) -> Result<Vec<f32>, JsValue> {
-    let rect = serde_json::from_str(rect).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-    let matrix: [f64; 6] = matrix
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image transform"))?;
-    let size: [f64; 2] = size
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image node dimensions"))?;
-    let image: [u32; 2] = image
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-    let origin: [i32; 2] = origin
-        .try_into()
-        .map_err(|_| JsValue::from_str("Invalid image atlas origin"))?;
-    let (paint, _projection) =
-        crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
-    if sample > 4 {
-        return Err(JsValue::from_str("Invalid image sample index"));
-    }
+    let a = ImageSamplingArgs::parse(rect, matrix, size, image, Some(origin), paint, Some(sample))?;
     crate::paint::image_byte_sampling_field_placed(
-        rect,
-        math::Transform(matrix),
-        size,
-        image,
-        &paint,
-        (sample < 4).then_some(sample as usize),
-        level,
-        origin,
+        a.rect, a.matrix, a.size, a.image, &a.paint, a.sample, level, a.origin,
     )
     .map_err(|e| JsValue::from_str(&e))
 }
