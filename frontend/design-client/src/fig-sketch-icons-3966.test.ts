@@ -4,7 +4,7 @@ import { VectorEngine, import_sketch_json, export_fig_report_json } from './gene
 import { importFig } from './import-fig'
 import type { DesignDocument } from './model'
 
-test('FIG keeps Sketch-only master backgrounds out of icon instances, including resized symbols', () => {
+test('FIG keeps Sketch-only master backgrounds out of icon instances, including resized symbols, and reports nonzero compound Booleans as union', () => {
   const file = new URL('../../../testing/fixtures/sketch-public-20261105/ui-design-kit/WFP Favicons.sketch', import.meta.url)
   const doc: DesignDocument = JSON.parse(import_sketch_json(readFileSync(file))).document
   const font = readFileSync(new URL('../public/fonts/inter/Inter-Regular.ttf', import.meta.url))
@@ -29,6 +29,7 @@ test('FIG keeps Sketch-only master backgrounds out of icon instances, including 
   for (let i = 1; i < boards.length; i++) expect(after[i]).toEqual(before[i])
   const sample = (34 * 192 + 114) * 4
   expect(Array.from(after[0].slice(sample, sample + 4))).toEqual([10,110,180,255])
+  const antialiasedEdgeResidualBudget = 3
   const residual = after[0].reduce((sum,b,i) => sum + Math.abs(b - before[0][i]), 0)
-  expect(residual).toBeLessThanOrEqual(3)
+  expect(residual).toBeLessThanOrEqual(antialiasedEdgeResidualBudget)
 }, 30000)
