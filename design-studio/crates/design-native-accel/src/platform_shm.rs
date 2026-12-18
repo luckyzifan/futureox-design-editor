@@ -49,16 +49,35 @@ pub fn os_page_size() -> usize {
     }
 }
 
-/// Physical performance-core count on Apple Silicon (`hw.perflevel0.physicalcpu`,
-/// falling back to `hw.physicalcpu` on Intel Macs) or online CPU count on other
-/// native hosts. Returns `None` on `wasm32` or if the OS query returns `0`.
+/// Highest-performance physical core count on heterogeneous hosts, used to
+/// size native worker pools without oversubscribing efficiency cores:
+/// - macOS/iOS: Apple Silicon P-cores (`hw.perflevel0.physicalcpu`, falling
+///   back to `hw.physicalcpu` then online logical processors).
+/// - Linux: unique physical cores at the highest positive `cpu_capacity` from
+///   sysfs (`cpu_capacity` + `topology/core_id`/`physical_package_id`),
+///   honoring `sched_getaffinity` and falling back to online logical CPUs when
+///   sysfs topology is unavailable.
+/// - Windows: physical cores at the highest `EfficiencyClass` from
+///   `GetLogicalProcessorInformationEx`, falling back to logical processors.
+///
+/// The result is bounded by [`std::thread::available_parallelism`] so affinity
+/// or cgroup quotas are never exceeded. Returns `None` on `wasm32` or if the
+/// OS query returns `0`. The scanline pool caches the resolved worker count
+/// once per process; this helper itself performs a read-only topology query.
 #[inline]
 pub fn host_perf_core_count() -> Option<usize> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         // SAFETY: Thread-safe read-only OS CPU topology query with no pointer arguments.
-        let n = unsafe { futureox_host_perf_core_count() };
-        (n > 0).then_some(n)
+        let detected = unsafe { futureox_host_perf_core_count() };
+        if detected == 0 {
+            None
+        } else {
+            let available = std::thread::available_parallelism()
+                .ok()
+                .map(|count| count.get());
+            Some(available.map_or(detected, |cap| detected.min(cap)))
+        }
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -172,6 +191,23 @@ mod tests {
     use std::fs::OpenOptions;
     use std::io::{Read, Seek, SeekFrom};
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn host_perf_core_count_is_positive_bounded_and_stable() {
+        let perf =
+            host_perf_core_count().expect("native host must report a performance-core count");
+        assert!(perf > 0);
+        let available = std::thread::available_parallelism()
+            .expect("native host must report available parallelism")
+            .get();
+        assert!(
+            perf <= available,
+            "perf core count {perf} must not exceed available parallelism {available}"
+        );
+        assert_eq!(host_perf_core_count(), Some(perf));
+        assert!(os_page_size() >= 4096);
+    }
 
     #[test]
     fn mapped_frame_buffer_roundtrips_with_file_cache_and_enforces_bounds() {
