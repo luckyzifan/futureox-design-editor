@@ -73,7 +73,10 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn byte(&mut self) -> Result<u8, Error> {
-        let v = *self.b.get(self.p).ok_or(Error::Malformed("eof".into()))?;
+        let v = *self
+            .b
+            .get(self.p)
+            .ok_or_else(|| Error::Malformed("eof".into()))?;
         self.p += 1;
         Ok(v)
     }
@@ -144,7 +147,7 @@ impl<'a> Reader<'a> {
             .iter()
             .position(|&c| c == 0)
             .map(|i| self.p + i)
-            .ok_or(Error::Malformed("unterminated string".into()))?;
+            .ok_or_else(|| Error::Malformed("unterminated string".into()))?;
         let s = String::from_utf8(self.b[self.p..end].to_vec())
             .map_err(|_| Error::Malformed("bad utf8".into()))?;
         self.p = end + 1;
@@ -458,6 +461,7 @@ fn decode_message(
     depth: u32,
 ) -> Result<Value, Error> {
     let mut map = serde_json::Map::new();
+    let is_node_change = ty.name == "NodeChange";
     loop {
         let tag_at = r.p;
         let spent = budget.work;
@@ -469,7 +473,7 @@ fn decode_message(
             return Err(Error::Malformed(format!("field {fid} not in {}", ty.name)));
         };
         let child_depth = depth.saturating_add(1);
-        let spacing = ty.name == "NodeChange"
+        let spacing = is_node_change
             && field.name == "stackCounterSpacing"
             && field.type_id == -5
             && !field.array;
@@ -559,12 +563,12 @@ pub fn decode_canvas(data: &[u8]) -> Result<Value, Error> {
         let size = u32::from_le_bytes(
             data.get(*p..*p + 4)
                 .and_then(|s| s.try_into().ok())
-                .ok_or(Error::Malformed("segment header".into()))?,
+                .ok_or_else(|| Error::Malformed("segment header".into()))?,
         ) as usize;
         *p += 4;
         let raw = data
             .get(*p..*p + size)
-            .ok_or(Error::Malformed("segment body".into()))?;
+            .ok_or_else(|| Error::Malformed("segment body".into()))?;
         *p += size;
         if is_zstd_stream(raw) {
             zstd_decompress(raw)
@@ -741,28 +745,38 @@ impl Writer {
         self.0.push(b);
     }
     fn uint(&mut self, mut v: u64) {
+        let mut buf = [0u8; 10];
+        let mut len = 0;
         loop {
             let b = (v & 0x7f) as u8;
             v >>= 7;
             if v == 0 {
-                self.byte(b);
-                return;
+                buf[len] = b;
+                len += 1;
+                break;
             }
-            self.byte(b | 0x80);
+            buf[len] = b | 0x80;
+            len += 1;
         }
+        self.0.extend_from_slice(&buf[..len]);
     }
     fn int(&mut self, v: i64) {
         self.uint(((v << 1) ^ (v >> 63)) as u64);
     }
     fn uint64(&mut self, mut v: u64) {
+        let mut buf = [0u8; 9];
+        let mut len = 0;
         for _ in 0..8 {
             if v <= 0x7f {
                 break;
             }
-            self.byte(((v as u8) & 0x7f) | 0x80);
+            buf[len] = ((v as u8) & 0x7f) | 0x80;
+            len += 1;
             v >>= 7;
         }
-        self.byte(v as u8);
+        buf[len] = v as u8;
+        len += 1;
+        self.0.extend_from_slice(&buf[..len]);
     }
     fn int64(&mut self, v: i64) {
         self.uint64(((v << 1) ^ (v >> 63)) as u64);
@@ -779,10 +793,7 @@ impl Writer {
             self.byte(0);
             return;
         }
-        self.byte((rotated & 0xff) as u8);
-        self.byte(((rotated >> 8) & 0xff) as u8);
-        self.byte(((rotated >> 16) & 0xff) as u8);
-        self.byte(((rotated >> 24) & 0xff) as u8);
+        self.0.extend_from_slice(&rotated.to_le_bytes());
     }
     fn string(&mut self, s: &str) {
         self.0.extend_from_slice(s.as_bytes());
@@ -937,10 +948,13 @@ fn encode_value(
             // order. Indexing by the value's own keys avoids one lookup per
             // schema field for every node in the tree.
             if let (Some(index), Some(fields)) = (type_plan.message_index.as_ref(), v.as_object()) {
-                let mut present: Vec<(usize, &Value)> = fields
-                    .iter()
-                    .filter_map(|(key, value)| index.get(key.as_str()).map(|&at| (at, value)))
-                    .collect();
+                let mut present: Vec<(usize, &Value)> =
+                    Vec::with_capacity(fields.len().min(type_plan.ordered.len()));
+                present.extend(
+                    fields
+                        .iter()
+                        .filter_map(|(key, value)| index.get(key.as_str()).map(|&at| (at, value))),
+                );
                 // Distinct schema positions, so this reproduces the ordered walk.
                 present.sort_unstable_by_key(|&(at, _)| at);
                 for (at, value) in present {

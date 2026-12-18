@@ -162,16 +162,19 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
     }
     fn whitespace(&mut self) -> io::Result<()> {
         loop {
-            let n = self
-                .input
-                .fill_buf()?
+            let bytes = self.input.fill_buf()?;
+            let n = bytes
                 .iter()
                 .take_while(|b| matches!(b, b' ' | b'\n' | b'\r' | b'\t'))
                 .count();
             if n == 0 {
                 return Ok(());
             }
+            let full = n == bytes.len();
             self.advance(n)?;
+            if !full {
+                return Ok(());
+            }
         }
     }
     fn hex4(&mut self) -> io::Result<u32> {
@@ -185,13 +188,37 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
         Ok(n)
     }
     fn string(&mut self, capture: bool, max: usize) -> io::Result<Option<String>> {
-        self.expect(b'"')?;
+        let bytes = self.input.fill_buf()?;
+        if bytes.first() == Some(&b'"') {
+            let tail = &bytes[1..];
+            let n = futureox_design_native_accel::json_plain_ascii_prefix(tail);
+            if tail.get(n) == Some(&b'"') {
+                let mut result = capture.then(String::new);
+                if let Some(out) = &mut result {
+                    if n > max {
+                        return Err(invalid("JSON indexed string/key limit exceeded"));
+                    }
+                    if n > 0 {
+                        out.try_reserve(n).map_err(io::Error::other)?;
+                        out.push_str(std::str::from_utf8(&tail[..n]).expect("ASCII run"));
+                    }
+                }
+                self.advance(n + 2)?;
+                return Ok(result);
+            }
+        }
+        if self.input.fill_buf()?.first() == Some(&b'"') {
+            self.advance(1)?;
+        } else {
+            self.expect(b'"')?;
+        }
         let mut result = capture.then(String::new);
         loop {
             // The common ASCII run is consumed directly from the input buffer.
             // A multi-gigabyte string does not become a multi-gigabyte allocation.
             let bytes = self.input.fill_buf()?;
             let n = futureox_design_native_accel::json_plain_ascii_prefix(bytes);
+            let closes = bytes.get(n) == Some(&b'"');
             if n > 0 {
                 if let Some(out) = &mut result {
                     if out.len().saturating_add(n) > max {
@@ -200,7 +227,14 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
                     out.try_reserve(n).map_err(io::Error::other)?;
                     out.push_str(std::str::from_utf8(&bytes[..n]).expect("ASCII run"));
                 }
+                if closes {
+                    self.advance(n + 1)?;
+                    return Ok(result);
+                }
                 self.advance(n)?;
+            } else if closes {
+                self.advance(1)?;
+                return Ok(result);
             }
             let b = self.byte()?;
             let character = match b {
@@ -281,41 +315,125 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
             }
         }
     }
-    fn digits(&mut self) -> io::Result<usize> {
-        let mut count = 0;
-        while self.peek()?.is_some_and(|b| b.is_ascii_digit()) {
-            self.byte()?;
-            count += 1;
-        }
-        Ok(count)
-    }
     fn number(&mut self) -> io::Result<()> {
-        if self.peek()? == Some(b'-') {
-            self.byte()?;
+        #[derive(Clone, Copy)]
+        enum NumberState {
+            Start,
+            Minus,
+            IntZero,
+            IntDigits,
+            FracStart,
+            FracDigits,
+            ExpStart,
+            ExpSign,
+            ExpDigits,
         }
-        match self.byte()? {
-            b'0' => {}
-            b'1'..=b'9' => {
-                self.digits()?;
+        let mut state = NumberState::Start;
+        loop {
+            let bytes = self.input.fill_buf()?;
+            let mut i = 0usize;
+            let mut finished = false;
+            while i < bytes.len() {
+                let b = bytes[i];
+                match state {
+                    NumberState::Start => match b {
+                        b'-' => {
+                            state = NumberState::Minus;
+                            i += 1;
+                        }
+                        b'0' => {
+                            state = NumberState::IntZero;
+                            i += 1;
+                        }
+                        b'1'..=b'9' => {
+                            state = NumberState::IntDigits;
+                            i += 1;
+                        }
+                        _ => return Err(invalid("Invalid JSON number")),
+                    },
+                    NumberState::Minus => match b {
+                        b'0' => {
+                            state = NumberState::IntZero;
+                            i += 1;
+                        }
+                        b'1'..=b'9' => {
+                            state = NumberState::IntDigits;
+                            i += 1;
+                        }
+                        _ => return Err(invalid("Invalid JSON number")),
+                    },
+                    NumberState::IntZero | NumberState::IntDigits | NumberState::FracDigits => {
+                        match b {
+                            b'0'..=b'9' if !matches!(state, NumberState::IntZero) => i += 1,
+                            b'.' if !matches!(state, NumberState::FracDigits) => {
+                                state = NumberState::FracStart;
+                                i += 1;
+                            }
+                            b'e' | b'E' => {
+                                state = NumberState::ExpStart;
+                                i += 1;
+                            }
+                            _ => {
+                                finished = true;
+                                break;
+                            }
+                        }
+                    }
+                    NumberState::FracStart => match b {
+                        b'0'..=b'9' => {
+                            state = NumberState::FracDigits;
+                            i += 1;
+                        }
+                        _ => return Err(invalid("Invalid JSON fraction")),
+                    },
+                    NumberState::ExpStart => match b {
+                        b'+' | b'-' => {
+                            state = NumberState::ExpSign;
+                            i += 1;
+                        }
+                        b'0'..=b'9' => {
+                            state = NumberState::ExpDigits;
+                            i += 1;
+                        }
+                        _ => return Err(invalid("Invalid JSON exponent")),
+                    },
+                    NumberState::ExpSign => match b {
+                        b'0'..=b'9' => {
+                            state = NumberState::ExpDigits;
+                            i += 1;
+                        }
+                        _ => return Err(invalid("Invalid JSON exponent")),
+                    },
+                    NumberState::ExpDigits => match b {
+                        b'0'..=b'9' => i += 1,
+                        _ => {
+                            finished = true;
+                            break;
+                        }
+                    },
+                }
             }
-            _ => return Err(invalid("Invalid JSON number")),
+            let empty = bytes.is_empty();
+            if i > 0 {
+                self.advance(i)?;
+            }
+            if finished {
+                return Ok(());
+            }
+            if empty {
+                return match state {
+                    NumberState::IntZero
+                    | NumberState::IntDigits
+                    | NumberState::FracDigits
+                    | NumberState::ExpDigits => Ok(()),
+                    NumberState::Start | NumberState::Minus => Err(invalid("Unexpected JSON EOF")),
+                    NumberState::FracStart => Err(invalid("Invalid JSON fraction")),
+                    NumberState::ExpStart | NumberState::ExpSign => {
+                        Err(invalid("Invalid JSON exponent"))
+                    }
+                };
+            }
         }
-        if self.peek()? == Some(b'.') {
-            self.byte()?;
-            if self.digits()? == 0 {
-                return Err(invalid("Invalid JSON fraction"));
-            }
-        }
-        if matches!(self.peek()?, Some(b'e' | b'E')) {
-            self.byte()?;
-            if matches!(self.peek()?, Some(b'+' | b'-')) {
-                self.byte()?;
-            }
-            if self.digits()? == 0 {
-                return Err(invalid("Invalid JSON exponent"));
-            }
-        }
-        Ok(())
     }
     /// Opaque nested objects have no field table. Keep only keys that can
     /// introduce indexed descendants, while still validating every source byte.
@@ -385,26 +503,25 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
         }
         Ok(())
     }
+    fn literal(&mut self, token: &[u8]) -> io::Result<()> {
+        let bytes = self.input.fill_buf()?;
+        if bytes.len() >= token.len() && &bytes[..token.len()] == token {
+            self.advance(token.len())?;
+            return Ok(());
+        }
+        for b in token {
+            self.expect(*b)?;
+        }
+        Ok(())
+    }
     fn scalar(&mut self, token: Option<u8>) -> io::Result<()> {
         match token {
             Some(b'"') => {
                 self.string(false, 0)?;
             }
-            Some(b't') => {
-                for b in b"true" {
-                    self.expect(*b)?;
-                }
-            }
-            Some(b'f') => {
-                for b in b"false" {
-                    self.expect(*b)?;
-                }
-            }
-            Some(b'n') => {
-                for b in b"null" {
-                    self.expect(*b)?;
-                }
-            }
+            Some(b't') => self.literal(b"true")?,
+            Some(b'f') => self.literal(b"false")?,
+            Some(b'n') => self.literal(b"null")?,
             Some(b'-' | b'0'..=b'9') => self.number()?,
             _ => return Err(invalid("Invalid JSON value")),
         }
@@ -1277,6 +1394,52 @@ mod tests {
             .replace(Span { start: 1, end: 2 }, b"22".to_vec(), 10)
             .unwrap();
         assert_eq!(changes.output_bytes(10).unwrap(), 10);
+    }
+    #[test]
+    fn number_lexemes_keep_spans_and_grammar_across_buffer_boundaries() {
+        let source = br#"{"layers":[{"id":"n","values":[0,-0,1,-12,1234567890,1.5,-0.25,1e3,1E+3,1e-3,2.5e10,1844674407370955161600000]}],"plain":null,"flag":true,"off":false}"#;
+        let reference = indexed_with_keys(source, true, 65536);
+        for capacity in [1, 2, 3, 4, 5, 7, 8, 11, 16, 32, 64, 128] {
+            assert_eq!(
+                indexed_with_keys(source, true, capacity),
+                reference,
+                "buffer={capacity}"
+            );
+        }
+        for bad in [
+            b"[01]".as_slice(),
+            b"[-01]",
+            b"[1.]",
+            b"[1e]",
+            b"[1e+]",
+            b"[-]",
+            b"[1.a]",
+            b"[1e1.2]",
+        ] {
+            for capacity in [1, 2, 3, 4, 5, 7, 16] {
+                let mut scanner = Scanner {
+                    input: BufReader::with_capacity(capacity, bad),
+                    at: 0,
+                    limit: MAX_EXPANDED_BYTES,
+                    sink: |_, _| Ok(()),
+                    entries: 0,
+                    fragment_keys: None,
+                    compact_keys: true,
+                    short_names: HashMap::new(),
+                };
+                let result = scanner
+                    .value(0, None, true, "JSON", true, None)
+                    .and_then(|_| {
+                        scanner.whitespace()?;
+                        if scanner.peek()?.is_some() {
+                            Err(invalid("Trailing JSON content"))
+                        } else {
+                            Ok(())
+                        }
+                    });
+                assert!(result.is_err(), "{bad:?} buffer={capacity}");
+            }
+        }
     }
     #[test]
     fn sequential_piece_reader_reads_skip_redundant_source_seeks() {
