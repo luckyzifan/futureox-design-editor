@@ -3,6 +3,7 @@
 // When an Electron packager directory is supplied, the distributed inventory is
 // read from those bytes. Lockfiles only attribute version, source, and license.
 // A missing signed installer stays not_closed.
+import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, copyFileSync, writeFileSync } from 'node:fs'
@@ -1280,7 +1281,7 @@ export function runComponentInventoryCli(argv = process.argv) {
   return { exitCode: broken.length || packageProblems.length ? 1 : 0, report, output }
 }
 
-const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const invoked = isMainScript(import.meta.url)
 if (invoked) {
   const { exitCode } = runComponentInventoryCli(process.argv)
   process.exit(exitCode)

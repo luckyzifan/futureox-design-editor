@@ -2,6 +2,7 @@
 // Uses `zig cc` and `zig c++` (when installed) to prove zero-warning `-Werror`
 // portability across macOS, Linux, and Windows on both x86_64 and ARM64, plus
 // host `cc` / `c++` verification for platform-native translation units.
+import { isMainScript } from './lib/invoked.mjs'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -281,7 +282,7 @@ export function verifyNativeAccelCross({
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainScript(import.meta.url)) {
   const requireZig = process.argv.includes('--require-zig')
   const jsonMode = process.argv.includes('--json')
   try {

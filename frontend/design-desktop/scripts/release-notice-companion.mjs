@@ -1,4 +1,5 @@
 // Generate detached notices for the actual installers described by one published release.
+import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import {
@@ -406,7 +407,7 @@ export function writePublishedNoticeSet({
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainScript(import.meta.url)) {
   const args = process.argv.slice(2),
     value = (name) => args.find((arg) => arg.startsWith('--' + name + '='))?.slice(name.length + 3)
   const releaseDirs = args

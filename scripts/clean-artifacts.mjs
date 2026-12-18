@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { lstat, realpath, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isMainScript } from './lib/invoked.mjs'
 
 export const DEFAULT_ARTIFACT_PATHS = Object.freeze([
   'test-results',
@@ -117,20 +118,7 @@ export async function cleanRepositoryArtifacts(
   return { root, dryRun, removed, cargoCleaned }
 }
 
-const isDirectEntry = async () => {
-  if (!process.argv[1]) return false
-  try {
-    const [argPath, selfPath] = await Promise.all([
-      realpath(process.argv[1]),
-      realpath(fileURLToPath(import.meta.url)),
-    ])
-    return argPath === selfPath
-  } catch {
-    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-  }
-}
-
-if (await isDirectEntry()) {
+if (isMainScript(import.meta.url)) {
   const args = process.argv.slice(2)
   for (const arg of args) {
     if (!ALLOWED_CLI_FLAGS.has(arg)) {

@@ -2,6 +2,7 @@
 // package that was just built out of the current checkout. The digests below are
 // computed from the artifact on this machine; nothing is downloaded and no
 // previously published hash is trusted. Fail closed on any inconsistency.
+import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
@@ -129,7 +130,7 @@ export async function buildWindowsReleaseRecord({
   return { archivePath, verificationPath, record, triple }
 }
 
-const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const invoked = isMainScript(import.meta.url)
 if (invoked) {
   const options = parseArgs(process.argv.slice(2))
   try {

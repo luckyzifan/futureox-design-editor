@@ -2,6 +2,7 @@
 // A passing simulated report is not a signed macOS or Windows installer result.
 // The optional Linux sidecar signature covers release-binary fault recovery on
 // this host only. It does not close formal release acceptance or issue 86.
+import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -278,7 +279,7 @@ function publishedSidecar(args) {
   }
 }
 
-const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const invoked = isMainScript(import.meta.url)
 if (invoked) {
   const args = process.argv.slice(2)
   const signedArgs = signedRequest(args)

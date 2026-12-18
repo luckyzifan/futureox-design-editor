@@ -3,6 +3,7 @@
 // vendor/ffmpeg/win32-x64/source.json; a changed upstream is a hard error, not a
 // silent upgrade. The binary is never committed: this script writes it into the
 // vendor directory on demand so the working tree stays small.
+import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
@@ -128,7 +129,7 @@ export function ffmpegResolution({ vendorDir = VENDOR_DIR } = {}) {
   }
 }
 
-const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const invoked = isMainScript(import.meta.url)
 if (invoked) {
   const download = process.argv.includes('--download')
   try {

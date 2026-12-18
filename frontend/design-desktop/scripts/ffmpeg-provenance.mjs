@@ -1,6 +1,7 @@
 // Check the vendored linux-x64 FFmpeg against the sources that built it.
 // The binary, rebuild script, source tarballs, license texts, and banner
 // must describe one build. Spawning this program does not license the app.
+import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -95,7 +96,7 @@ export function ffmpegProvenance({ runBinary = process.platform === 'linux' && p
   }
 }
 
-const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const invoked = isMainScript(import.meta.url)
 if (invoked) {
   const report = ffmpegProvenance()
   console.log(JSON.stringify(report, null, 2))

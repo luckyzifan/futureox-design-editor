@@ -1,3 +1,4 @@
+import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { desktopProductName } from '../src/app-identity.mjs'
 // Build a same-target Electron bundle and run the packaged MCP entries.
 // External AI clients are recorded, not launched. Tokens are not printed.
@@ -114,7 +115,7 @@ export async function verifySameTargetPackagedMcp() {
   }
 }
 
-const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const invoked = isMainScript(import.meta.url)
 if (invoked) {
   verifySameTargetPackagedMcp().then(report => {
     process.stdout.write(JSON.stringify(report, null, 2) + '\n')

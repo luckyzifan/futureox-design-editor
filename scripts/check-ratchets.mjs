@@ -17,9 +17,10 @@
 // and a new ratchet starts from zero until its baseline entry is added by hand.
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isMainScript } from './lib/invoked.mjs'
 import { matchDelimited, rustModuleDeclarations, scanSource, stripRustTestModules } from './lib/source-scan.mjs'
 
 export const BASELINE_FILE = 'scripts/ratchet-baseline.json'
@@ -427,18 +428,7 @@ export function lowerBaseline(baseline, measured) {
   return next
 }
 
-// `process.argv[1]` keeps the spelling the caller used while the module URL is
-// the real path, so an absolute path through a symlinked directory must not
-// make the script fall through as if it were only imported.
-const realPath = file => {
-  try {
-    return realpathSync(file)
-  } catch {
-    return ''
-  }
-}
-
-if (process.argv[1] && realPath(process.argv[1]) === realPath(fileURLToPath(import.meta.url))) {
+if (isMainScript(import.meta.url)) {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
   const recorded = readBaseline(repoRoot)
   const measured = measureRatchets(repoRoot)
