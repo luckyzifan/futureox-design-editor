@@ -6562,6 +6562,11 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     }
 
     let mut exporter = FigExporter::new(doc);
+    // FIG stores the document color profile, not the encoded compositing space.
+    // Keep the editable archive unchanged and report the visual fidelity risk.
+    if doc.color_management.is_some_and(|settings| settings.uses_encoded_p3()) {
+        exporter.note_fidelity("display-p3-compositing-space-not-expressible-in-fig");
+    }
     exporter.prepare_styles()?;
     let mut node_changes: Vec<Value> = Vec::new();
     let mut document_node = json!({

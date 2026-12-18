@@ -6,7 +6,8 @@ import { createRoot } from 'react-dom/client'
 import { expect, test, vi } from 'vitest'
 import { gunzipSync } from 'fflate'
 import { Editor } from './engine'
-import { blank, defaultSizing, defaultTextStyle, effect, node } from './model'
+import { blank, defaultSizing, defaultTextStyle, effect, node, paint } from './model'
+import { defaultColorSettings } from './color'
 import { ExportPanel } from './ExportPanel'
 import { canvasActions, CanvasAction, ActionOutcome } from './canvas-action-diagnostics'
 
@@ -47,7 +48,7 @@ test('UI SVG controls generate real bounded SVGZ with selected precision and sca
 })
 
 
-test.each([false, true, 'lossy'] as const)('FIG exports only the active page, reporting omissions and reviewing fixed no-wrap text (%s)', async review => {
+test.each([false, true, 'lossy', 'p3'] as const)('FIG exports only the active page and reviews format fidelity (%s)', async review => {
   const dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'https://design.invalid' })
   for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent']) {
     vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
@@ -79,7 +80,16 @@ test.each([false, true, 'lossy'] as const)('FIG exports only the active page, re
   ]
   doc.nodes[rectangle.id] = rectangle
   doc.pages.push({ id: 'second', name: 'Other page', children: [rectangle.id], background: '#ffffff' })
-  if (review) {
+  if (review === 'p3') {
+    doc.rasterProfile = 'figma'
+    doc.colorManagement = { ...defaultColorSettings(), documentSpace: 'display-p3', compositingSpace: 'display-p3' }
+    rectangle.fills = [paint('color(display-p3 .79 .34 .26 / .66)')]
+    const overlay = node('rectangle', 24, 0, 26, 40)
+    overlay.fills = [paint('color(display-p3 .33 .52 .78 / .58)')]
+    doc.nodes[overlay.id] = overlay
+    doc.pages[1].children.push(overlay.id)
+  }
+  if (review && review !== 'p3') {
     doc.schemaVersion = 38
     const text = node('text', 0, 0, 78, 159)
     text.text = 'One two three four five six seven'
@@ -113,7 +123,7 @@ test.each([false, true, 'lossy'] as const)('FIG exports only the active page, re
     if (review === 'lossy') await chooseCopy()
     if (review) {
       const dialog = () => document.querySelector('[role="dialog"][aria-label="检查 FIG 导出差异"]')
-      expect(dialog()?.textContent).toContain('不换行文字')
+      expect(dialog()?.textContent).toContain(review === 'p3' ? '重叠的半透明颜色可能变化' : '不换行文字')
       expect(download).not.toHaveBeenCalled()
       await act(async () => dialog()!.querySelector<HTMLButtonElement>('.dialog-btn:not(.primary)')!.click())
       expect(download).not.toHaveBeenCalled()
@@ -128,7 +138,7 @@ test.each([false, true, 'lossy'] as const)('FIG exports only the active page, re
     const { importFig } = await import('./import-fig')
     const reopened = importFig(new Uint8Array(await blob.arrayBuffer()), 'Reopened')
     expect(reopened.document.pages.map(page => page.name)).toEqual(['Other page'])
-    const exported = Object.values(reopened.document.nodes).find(layer => layer.kind === 'rectangle')
+    const exported = Object.values(reopened.document.nodes).find(layer => layer.kind === 'rectangle' && layer.exportSettings?.length)
     expect(exported?.exportSettings).toEqual([{ id: 'fig-export-0', format: 'png', scale: 2, suffix: '@2x' }])
     expect(document.querySelector('[role="status"]')?.textContent).toContain('省略了 WEBP 导出预设')
     expect(document.querySelector('[role="status"]')?.textContent).not.toContain('HEIC')
