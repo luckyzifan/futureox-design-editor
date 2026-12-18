@@ -5,6 +5,7 @@ import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 const warnings = {
   'discarded-motion-blur-effect': ['兼容副本将移除动态模糊效果。', 'The copy will omit motion blur.'],
   'discarded-zoom-blur-effect': ['兼容副本将移除缩放模糊效果。', 'The copy will omit zoom blur.'],
+  'discarded-color-controls-effect': ['兼容副本将移除颜色调整效果。', 'The copy will omit color controls.'],
   'discarded-set-visibility-action': ['兼容副本将移除设置图层可见性的原型动作。', 'The copy will omit prototype actions that change layer visibility.'],
   'discarded-outline-mask-style': ['兼容副本将隐藏轮廓蒙版自身的填充、描边和效果。', 'Fills, strokes and effects on outline masks will be hidden in the copy.'],
   'discarded-unresolved-component-override': ['兼容副本将移除指向不存在图层的组件覆盖。', 'Component overrides whose target layer is missing will be removed from the copy.'],
@@ -20,6 +21,12 @@ const warnings = {
 } as const
 
 type Review = { messages: string[]; finish: (accepted: boolean) => void }
+
+export function figExportReviewMessage(note: string, en: boolean) {
+  return Object.hasOwn(warnings, note)
+    ? warnings[note as keyof typeof warnings][en ? 1 : 0]
+    : en ? 'Some settings cannot be preserved in FIG.' : '部分设置无法在 FIG 中保留。'
+}
 
 function ReviewDialog({ review, en }: { review: Review; en: boolean }) {
   const dialog = useRef<HTMLElement>(null)
@@ -52,9 +59,7 @@ export function useFigExportReview(locale: string) {
     for (const note of notes) {
       // Equal values stored in run styles need no loss-of-fidelity warning.
       if (note === 'text-paragraph-line-height-reexpressed-as-segment-line-height') continue
-      messages.add(Object.hasOwn(warnings, note)
-        ? warnings[note as keyof typeof warnings][en ? 1 : 0]
-        : en ? 'Some settings cannot be preserved in FIG.' : '部分设置无法在 FIG 中保留。')
+      messages.add(figExportReviewMessage(note, en))
     }
     if (!messages.size) return true
     return new Promise<boolean>(resolve => {
