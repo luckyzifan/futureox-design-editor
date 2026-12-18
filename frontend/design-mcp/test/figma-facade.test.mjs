@@ -1198,3 +1198,25 @@ test('synthetic spoken node ids are stable across repeated lookups', () => {
   assert.notEqual(spokenNodeId('local-node-cache-2', pages), first)
   assert.match(first, /^\d+:\d+$/)
 })
+
+test('get_screenshot passes the node owner page under the same document revision', async t => {
+  const png = makePng(1, 1, Buffer.from([17, 39, 235, 255]))
+  const nodes = [{ id: '1:2', kind: 'frame', name: 'Same', pageId: 'page-1' },
+    { id: '4:2', kind: 'frame', name: 'Same', pageId: 'page-2' }]
+  const { api, calls } = facade({
+    'page.list': () => ({ pages: [{ id: 'page-1', name: 'Active' }, { id: 'page-2', name: 'Inactive' }] }),
+    'node.find': () => ({ nodes, total: nodes.length, nextCursor: null }),
+    'preview.capture': request => ({
+      format: 'futureox.design-preview.v1', mimeType: 'image/png', width: 1, height: 1,
+      dataUrl: `data:image/png;base64,${png.toString('base64')}`,
+    }),
+  }, { scope: 'read' })
+  t.after(() => api.close())
+  const shot = ok(await api.callTool('get_screenshot', { fileKey: FILE_KEY, nodeId: '4:2', maxDimension: 128, enableBase64Response: true })).result
+  const req = calls.find(x => x.method === 'preview.capture')
+  assert.deepEqual(req.params, {format: 'png', maxDimension: 128, contentsOnly: false, nodeIds: ['4:2'], pageId: 'page-2'})
+  assert.equal(req.documentId, 'doc-1')
+  assert.equal(req.session, 3)
+  assert.equal(req.expectedRevision, 4)
+  assert.equal(shot.dataUrl, `data:image/png;base64,${png.toString('base64')}`)
+})
