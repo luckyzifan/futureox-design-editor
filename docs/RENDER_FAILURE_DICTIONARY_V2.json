@@ -1,7 +1,7 @@
 {
   "version": 2,
   "source": "frontend/design-client/src/kernel/render-failure-telemetry.ts",
-  "sourceSha256": "acdd8411c3b215f7acd2b4f6dfa2cd0f1e2f259427f5202b2600a95321ba0a27",
+  "sourceSha256": "af344c6cc1accb0cc76f2dc9392e9b2c0df061ba9ac4dbddac39ad337362af99",
   "categories": {
     "0": "unknown",
     "1": "cancellation",
@@ -634,5 +634,5 @@
     "60": "SyntaxError fallback when exact known message is absent",
     "200": "generic allocation rejection source tag; exact known inherited code20/21 remains authoritative"
   },
-  "knownAdditionsEvidence": "Exact static literals from frontend/design-client/src/kernel/render-failure-telemetry.ts. sourceSha256 binds that file. Matching is exact and never a prefix."
+  "knownAdditionsEvidence": "Exact static messages including canonical error codes from frontend/design-client/src/kernel/render-failure-telemetry.ts. sourceSha256 binds that file. Matching is exact and never a prefix."
 }

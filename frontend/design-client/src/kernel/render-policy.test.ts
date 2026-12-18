@@ -1,6 +1,7 @@
 // Standalone Node tests: no Vitest config/setup, WASM, browser, graphics driver,
 // presenter, or adapter stub is imported or executed by this file.
 import { test } from 'node:test'
+import { KERNEL_ERROR_CODES } from './error-codes.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
@@ -315,8 +316,8 @@ test('the actual original viewport scene selector preserves analytic sampling an
   const source = readFileSync(new URL('./render-worker.ts', import.meta.url), 'utf8')
   const start = source.indexOf('scene!.sequentialDisplay ='), end = source.indexOf('const floating =', start)
   assert.ok(start >= 0 && end > start)
-  const select = new Function('scene', 'canvasSequentialDisplay', 'canvasViewportCapture', 'backend',
-    source.slice(start, end).replaceAll('scene!', 'scene') + '\nreturn scene;')
+  const select = new Function('KERNEL_ERROR_CODES', 'scene', 'canvasSequentialDisplay', 'canvasViewportCapture', 'backend',
+    source.slice(start, end).replaceAll('scene!', 'scene') + '\nreturn scene;').bind(null, KERNEL_ERROR_CODES)
   for (const coherentSamples of [false, true]) {
     const nodes = { first: { effects: [{ kind: 'blur', radius: 38.25 }] }, second: { effects: [{ kind: 'shadow', radius: 19.125 }] } }
     const scene = { coherentSamples, nodes, floatCompositing: true }

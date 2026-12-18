@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { KERNEL_ERROR_CODES } from './error-codes.ts'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
@@ -28,7 +29,11 @@ test('V2 dictionary binds actual source and every static literal matches without
   assert.equal(dictionary.version,2);assert.equal(dictionary.sourceSha256,createHash('sha256').update(source).digest('hex'))
   const text=source.toString()
   const known=text.slice(text.indexOf('const known:'), text.indexOf('const codes'))
-  const literals=[...known.matchAll(/\[\s*(['"])((?:\\.|(?!\1).)*)\1\s*,\s*(\d+)\s*,\s*(\d+)\s*\]/g)].map(match=>({
+  const resolved = known.replace(/KERNEL_ERROR_CODES\.([A-Z_]+)/g, (_, key) => {
+    assert.ok(Object.hasOwn(KERNEL_ERROR_CODES, key), key)
+    return JSON.stringify(KERNEL_ERROR_CODES[key])
+  })
+  const literals=[...resolved.matchAll(/\[\s*(['"])((?:\\.|(?!\1).)*)\1\s*,\s*(\d+)\s*,\s*(\d+)\s*\]/g)].map(match=>({
     exactMessage:match[2], category:Number(match[3]), code:Number(match[4]) }))
   assert.ok(literals.length>0)
   const byMessage=new Map(dictionary.exactMessages.map(item=>[item.exactMessage, item]))
