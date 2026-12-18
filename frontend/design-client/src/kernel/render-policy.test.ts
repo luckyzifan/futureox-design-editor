@@ -250,6 +250,10 @@ test('presentation source has one guarded lazy presenter construction and closes
   assert.match(source, /if \(!current\(\)\) created\.dispose\(\)/)
   assert.match(source, /finally\s*\{\s*bitmap\?\.close\(\)/)
   assert.match(source, /colorSpace: 'srgb'/)
+  // The two reference double-buffer slots share one presenter root/device.
+  assert.match(source, /presenterRoot = useRef<ColorPresenter \| null>\(null\)/)
+  assert.match(source, /root\.fork\(canvas\)/)
+  assert.match(source, /presenterRoot\.current = null/)
 })
 
 test('worker source pins policy before guarded display prewarm and raster candidates', () => {
