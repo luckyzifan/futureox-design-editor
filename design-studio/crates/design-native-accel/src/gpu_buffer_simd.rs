@@ -33,6 +33,18 @@ unsafe extern "C" {
     );
 }
 
+// Mirrors the static assertions in `csrc/gpu_buffer_simd.cpp`: byte views may
+// be 1-byte aligned, while f32/u32 zero-copy casts require matching size and
+// natural 4-byte alignment.
+const _: () = {
+    assert!(core::mem::size_of::<f32>() == 4);
+    assert!(core::mem::align_of::<f32>() == 4);
+    assert!(core::mem::size_of::<u32>() == 4);
+    assert!(core::mem::align_of::<u32>() == 4);
+    assert!(core::mem::size_of::<f32>() == core::mem::size_of::<u32>());
+    assert!(core::mem::align_of::<f32>() == core::mem::align_of::<u32>());
+};
+
 /// Scalar reference oracle for `diff_span_4b`.
 pub fn scalar_diff_span_4b(gpu: &[u8], next: &[u8]) -> Option<(usize, usize)> {
     let shared = gpu.len().min(next.len());
@@ -610,6 +622,34 @@ mod tests {
                 }
                 None => assert!(cfg!(not(target_endian = "little"))),
             }
+        }
+    }
+
+    #[test]
+    fn f32_le_slice_validates_length_and_f32_alignment() {
+        let _ = (size_of::<f32>(), align_of::<f32>());
+        assert_eq!(size_of::<f32>(), size_of::<u32>());
+        assert_eq!(align_of::<f32>(), align_of::<u32>());
+        assert_eq!(size_of::<f32>(), 4);
+        assert_eq!(align_of::<f32>(), 4);
+
+        #[cfg(target_endian = "little")]
+        {
+            #[repr(align(16))]
+            struct AlignedBytes([u8; 64]);
+            let mut buf = AlignedBytes([0_u8; 64]);
+            for (i, b) in buf.0.iter_mut().enumerate() {
+                *b = i as u8;
+            }
+            let view = f32_le_slice(&buf.0[..16]).expect("aligned 16-byte view");
+            assert_eq!(view.len(), 4);
+            assert_eq!(view[0].to_bits(), u32::from_le_bytes([0, 1, 2, 3]));
+            assert!(f32_le_slice(&buf.0[..15]).is_none());
+            assert!(f32_le_slice(&buf.0[1..17]).is_none());
+            assert!(f32_le_slice(&buf.0[2..18]).is_none());
+            assert!(f32_le_slice(&buf.0[3..19]).is_none());
+            // 4-byte alignment is sufficient; 16-byte alignment is not required.
+            assert_eq!(f32_le_slice(&buf.0[4..20]).unwrap().len(), 4);
         }
     }
 }

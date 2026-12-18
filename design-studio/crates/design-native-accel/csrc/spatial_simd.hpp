@@ -11,6 +11,11 @@
 extern "C" {
 #endif
 
+// Alignment contract: input columns and output index/word buffers follow their
+// natural Rust element alignment (4 bytes for `uint32_t`/`float`, 8 bytes for
+// `uint64_t`). SIMD paths use unaligned-safe loads/stores and impose no
+// 16/32-byte alignment precondition on callers.
+//
 // Batch-encode `count` 32-bit `(xs[i], ys[i])` grid coordinates into 64-bit
 // Z-order Morton codes (`x` in even bits `0, 2, 4, ...`, `y` in odd bits
 // `1, 3, 5, ...`). Dispatches to x86_64 `BMI2` `_pdep_u64` when supported at

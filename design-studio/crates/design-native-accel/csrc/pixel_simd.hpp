@@ -8,6 +8,17 @@
 //   0 ULP / 0 byte difference across ARM64 NEON, x86_64 AVX2/SSE4.1/SSE2, and
 //   portable C++17 scalar fallback.
 // - Zero C++ standard library runtime allocations, exceptions, or RTTI.
+//
+// Cross-language memory layout & alignment contract:
+// - Rust `Pixel` is `#[repr(transparent)]` over `[f32; 4]`: 16 bytes with
+//   4-byte alignment (`align_of::<Pixel>() == alignof(float) == 4`), mirrored
+//   by the static assertions in `pixel_simd.cpp`.
+// - `f32x4` pointers below therefore promise only 4-byte alignment, and
+//   `rgba8`/mask pointers promise only 1-byte alignment. Kernels must never
+//   issue alignment-requiring x86 moves (`_mm_load_ps`/`_mm256_load_ps`); they
+//   use unaligned-safe `_mm*_loadu_*`/`_mm*_storeu_*` and AArch64
+//   `vld1q_*`/`vst1q_*`/`vld4q_*`/`vst4q_*` loads/stores, which tolerate
+//   natural element alignment.
 #ifndef FUTUREOX_PIXEL_SIMD_HPP
 #define FUTUREOX_PIXEL_SIMD_HPP
 

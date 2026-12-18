@@ -6,6 +6,15 @@
 #include "gpu_buffer_simd.hpp"
 #include <string.h>
 
+// Buffer byte views may be only 1-byte aligned; `f32`/`u32` word views are
+// 4-byte aligned. x86 uses unaligned `_mm*_loadu_*`/`_mm*_storeu_*` and NEON
+// `vld1q_u8`/`vst1q_f32` tolerate natural alignment. Mirror the Rust
+// `gpu_buffer_simd::f32_le_slice`/`copy_f32_bits_to_u32` casts.
+static_assert(sizeof(float) == 4 && alignof(float) == 4, "GPU buffer kernels require 32-bit float");
+static_assert(sizeof(uint32_t) == 4 && alignof(uint32_t) == 4, "GPU buffer kernels require 32-bit uint32_t");
+static_assert(sizeof(float) == sizeof(uint32_t) && alignof(float) == alignof(uint32_t),
+              "f32/u32 bit casts require identical size and alignment");
+
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #define FUTUREOX_GPUBUF_NEON 1

@@ -19,6 +19,18 @@
 extern "C" {
 #endif
 
+// ABI layout & pointer alignment contract:
+// - Every struct pointer and `double*` buffer passed across this ABI must
+//   satisfy the natural C alignment of the pointed-to type (`alignof(T)` in
+//   C/C++, `align_of::<T>()` in Rust). Misaligned pointers are rejected
+//   fail-closed with FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT
+//   (futureox_mobile_session_create returns NULL for a misaligned policy).
+// - The static assertions below pin struct sizes, alignments and offsets;
+//   Rust `#[repr(C)]` const assertions in src/lib.rs and runtime pointer
+//   checks mirror them, and the JNI bridge validates direct-buffer alignment
+//   before calling into Rust.
+// - NATIVE-ACCEL shared outline command ABI lives in futureox-design-native-accel.
+
 // Canonical status codes returned by all `futureox_mobile_*` C-ABI functions.
 // Fail-closed: negative codes indicate rejected inputs, policy bounds, or panics;
 // no partial mutation occurs when status != FUTUREOX_MOBILE_OK.
@@ -161,6 +173,8 @@ int32_t futureox_mobile_pinch_camera(
 );
 
 // Ingest a batch of 120Hz/240Hz coalesced & predicted touch/stylus samples.
+// `samples` must be aligned to `alignof(FutureoxTouchSample)`; optional output
+// pointers must be NULL or aligned to `alignof(double)`.
 // Committed samples (`BEGAN`/`MOVED`/`ENDED`) advance stroke length; `PREDICTED`
 // samples update transient preview tip only without mutating committed state.
 int32_t futureox_mobile_session_ingest_touches(
@@ -172,6 +186,7 @@ int32_t futureox_mobile_session_ingest_touches(
 );
 
 // Zero-JSON binary smart-guide world snap over `[x, y, w, h]` `f64` rectangles.
+// All non-NULL `double*` inputs/output must be aligned to `alignof(double)`.
 // Writes 30 IEEE-754 `f64` words into `out_packet30` matching the Web TypedArray ABI.
 int32_t futureox_mobile_snap_guides_f64(
     const double* moving_rect4,

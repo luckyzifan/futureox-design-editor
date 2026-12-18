@@ -7,6 +7,14 @@
 #include <math.h>
 #include <string.h>
 
+// Mirrors Rust `Pixel` (`#[repr(transparent)] struct Pixel([f32; 4])`):
+// 16-byte stride and 4-byte alignment (NOT 16-byte alignment). Keep these
+// assertions in sync with the const assertions in `src/pixel_simd.rs`.
+static_assert(sizeof(float) == 4, "Futureox pixel kernels require 32-bit float");
+static_assert(alignof(float) == 4, "Futureox pixel kernels require 4-byte float alignment");
+static_assert(sizeof(float[4]) == 16, "Pixel stride must be 16 bytes");
+static_assert(alignof(float[4]) == 4, "Pixel alignment must be 4 bytes, matching Rust Pixel");
+
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #define FUTUREOX_PIXEL_NEON 1
@@ -787,9 +795,9 @@ extern "C" void futureox_cpp_simd_color_matrix_3x3_f32x4(
     // Column vectors `{m0c, m1c, m2c, 0}` with alpha column `{0, 0, 0, 1}`
     // compute `(col0 * r + col1 * g) + col2 * b + col3 * a` with exact non-FMA
     // left-to-right IEEE-754 order.
-    const float c0_arr[4] = {m[0], m[3], m[6], 0.0f};
-    const float c1_arr[4] = {m[1], m[4], m[7], 0.0f};
-    const float c2_arr[4] = {m[2], m[5], m[8], 0.0f};
+    alignas(16) const float c0_arr[4] = {m[0], m[3], m[6], 0.0f};
+    alignas(16) const float c1_arr[4] = {m[1], m[4], m[7], 0.0f};
+    alignas(16) const float c2_arr[4] = {m[2], m[5], m[8], 0.0f};
     const float32x4_t col0 = vld1q_f32(c0_arr);
     const float32x4_t col1 = vld1q_f32(c1_arr);
     const float32x4_t col2 = vld1q_f32(c2_arr);

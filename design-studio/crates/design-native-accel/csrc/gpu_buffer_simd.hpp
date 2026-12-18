@@ -8,6 +8,10 @@
 extern "C" {
 #endif
 
+// Alignment contract: byte buffers may be 1-byte aligned, and `float`/`uint32_t`
+// word buffers are naturally 4-byte aligned (Rust slice guarantees). SIMD loops
+// use unaligned-safe loads/stores, so callers never need 16/32-byte alignment.
+//
 // Find the minimal 4-byte-aligned dirty byte range `[out_start, out_end)` within
 // `new_buf[0..new_len]` that differs from `old_buf[0..old_len]`, matching
 // `design_gpu::device::resident_upload_span` bit-for-bit.
