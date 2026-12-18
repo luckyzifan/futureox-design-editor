@@ -101,6 +101,7 @@ function __createSketchRuntime(figma) {
   const sketchGroupIds = Object.create(null)
   const sketchArtboardIds = Object.create(null)
   const selectionLayerNodes = new WeakMap()
+  const frameProxies = new WeakMap()
   const pendingSettingWrites = []
   const SETTING_PREFIX = 'sketchSetting:'
   let pendingPrompts = 0
@@ -332,8 +333,11 @@ function __createSketchRuntime(figma) {
   }
 
   function makeFrameProxy(node) {
-    return new Proxy(new Rectangle(node.x, node.y, node.width, node.height), {
-      get: function (_t, prop, frame) {
+    const cached = frameProxies.get(node)
+    if (cached) return cached
+    let frame
+    frame = new Proxy(new Rectangle(node.x, node.y, node.width, node.height), {
+      get: function (_t, prop) {
         if (prop === 'x') return node.x
         if (prop === 'y') return node.y
         if (prop === 'width') return node.width
@@ -357,6 +361,8 @@ function __createSketchRuntime(figma) {
         return true
       },
     })
+    frameProxies.set(node, frame)
+    return frame
   }
 
   function applyStyleObject(node, styleObj) {
