@@ -5,8 +5,8 @@
 // - Every operation uses exact IEEE-754 single-precision operations without
 //   FMA contraction or approximate reciprocal instructions (`vrecpeq_f32` /
 //   `_mm_rcp_ps` are forbidden), matching the pure-Rust reference pipeline to
-//   0 ULP / 0 byte difference across ARM64 NEON, x86_64 AVX2/SSE4.1/SSE2, and
-//   portable C++17 scalar fallback.
+//   0 ULP / 0 byte difference across ARM64 NEON, x86_64 AVX-512/AVX2/SSE4.1/SSE2,
+//   and portable C++17 scalar fallback.
 // - Zero C++ standard library runtime allocations, exceptions, or RTTI.
 #ifndef FUTUREOX_PIXEL_SIMD_HPP
 #define FUTUREOX_PIXEL_SIMD_HPP
@@ -80,8 +80,11 @@ void futureox_cpp_simd_scale_f32x4(
 );
 
 // Apply a row-major 3x3 color-space matrix `m[9]` to RGB channels of
-// `pixel_count` float32 RGBA pixels in-place while leaving alpha untouched:
-// `r' = (m[0]*r + m[1]*g) + m[2]*b`, matching left-to-right IEEE-754 addition.
+// `pixel_count` float32 RGBA pixels in-place while leaving alpha bit-identical:
+// `r' = (m[0]*r + m[1]*g) + m[2]*b`, matching left-to-right IEEE-754 addition
+// with no FMA contraction. Processes 4 pixels/iteration on NEON, 2 pixels on
+// AVX2, and 4 pixels on AVX-512 (runtime CPU-feature dispatch); tails and
+// scalar fallbacks use the exact per-pixel IEEE-754 sequence.
 void futureox_cpp_simd_color_matrix_3x3_f32x4(
     float* pixels_f32x4,
     size_t pixel_count,

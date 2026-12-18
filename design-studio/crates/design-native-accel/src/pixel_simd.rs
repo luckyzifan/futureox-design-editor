@@ -1170,4 +1170,204 @@ mod tests {
             assert_f32x4_bits_eq(&m_simd, &m_oracle, "composite_over_normal_masked_f32x4");
         }
     }
+
+    #[test]
+    fn cpp_simd_color_matrix_matches_scalar_across_blocks_offsets_and_special_values() {
+        // All leaf shapes, signed zeros, subnormals, HDR out-of-range values,
+        // infinities and multiple quiet-NaN payloads. `assert_f32x4_bits_eq`
+        // compares every non-NaN channel bit-for-bit (including -0.0) and
+        // requires both sides to be NaN where a NaN is produced.
+        let pixel_specials: [f32; 24] = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            -0.5,
+            3.5,
+            -2.25,
+            f32::MAX,
+            f32::MIN,
+            f32::MIN_POSITIVE,
+            -f32::MIN_POSITIVE,
+            f32::from_bits(1),
+            -f32::from_bits(1),
+            1e-30,
+            -1e-30,
+            1e30,
+            -1e30,
+            1e10,
+            -1e20,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            f32::from_bits(0xffc0_1234),
+        ];
+        let matrix_specials: [f32; 27] = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            -0.5,
+            3.75,
+            -2.25,
+            0.25,
+            f32::MAX,
+            f32::MIN,
+            f32::MIN_POSITIVE,
+            -f32::MIN_POSITIVE,
+            f32::from_bits(1),
+            -f32::from_bits(1),
+            1e30,
+            -1e30,
+            1e-30,
+            -1e-30,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            f32::from_bits(0x7fc0_0001),
+            f32::from_bits(0xffc0_1234),
+            0.822462,
+            0.177538,
+            0.910520,
+        ];
+        let srgb_to_p3: [[f32; 3]; 3] = [
+            [0.822462, 0.177538, 0.0],
+            [0.033194, 0.966806, 0.0],
+            [0.017083, 0.072397, 0.910520],
+        ];
+        let mut matrices = vec![
+            srgb_to_p3,
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [
+                [f32::MAX, -f32::MAX, 1e30],
+                [f32::MIN_POSITIVE, f32::from_bits(1), -0.0],
+                [f32::INFINITY, f32::NEG_INFINITY, 2.5],
+            ],
+        ];
+        // Cover every special value in every matrix position, both alone
+        // against finite coefficients and repeated across the whole matrix.
+        for (index, &value) in matrix_specials.iter().enumerate() {
+            matrices.push([[value; 3]; 3]);
+            let mut m = [
+                [0.37, -0.21, 1.125],
+                [0.15, -0.875, 1.25],
+                [-0.75, 0.5, 0.910520],
+            ];
+            let position = index % 9;
+            m[position / 3][position % 3] = value;
+            matrices.push(m);
+        }
+        // Mixed extreme/NaN matrices in every row/column role.
+        for seed in 0..12usize {
+            let mut m = [[0.0_f32; 3]; 3];
+            for (r, row) in m.iter_mut().enumerate() {
+                for (c, cell) in row.iter_mut().enumerate() {
+                    let idx = (seed * 11 + r * 5 + c * 7 + seed * r * c) % matrix_specials.len();
+                    *cell = matrix_specials[idx];
+                }
+            }
+            matrices.push(m);
+        }
+
+        let lengths = [
+            1usize, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 23, 31, 32, 33, 37, 63, 64,
+            65, 127, 129, 257,
+        ];
+        let mut state = 0x9e37_79b9u32;
+        let mut next_u32 = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let make_channel = |seed: u32, shift: u32| -> f32 {
+            if (seed >> shift) & 3 == 0 {
+                pixel_specials[((seed >> (shift + 4)) as usize) % pixel_specials.len()]
+            } else {
+                let mantissa = ((seed >> shift) & 0xffff) as f32 / 65535.0;
+                (mantissa * 8.0 - 4.0) + pixel_specials[8 + (seed as usize >> (shift % 16)) % 2]
+            }
+        };
+
+        let mut checked_pixels = 0usize;
+        for (matrix_index, matrix) in matrices.iter().enumerate() {
+            for (row, &len) in lengths.iter().enumerate() {
+                let offset = (matrix_index + row * 3) % 8;
+                let guard = 5;
+                let total = offset + len + guard;
+                let mut initial = Vec::with_capacity(total);
+                for i in 0..total {
+                    let px = if i % 3 == 0 {
+                        let s = next_u32();
+                        [
+                            pixel_specials[s as usize % pixel_specials.len()],
+                            pixel_specials[(s >> 7) as usize % pixel_specials.len()],
+                            pixel_specials[(s >> 13) as usize % pixel_specials.len()],
+                            pixel_specials[(s >> 19) as usize % pixel_specials.len()],
+                        ]
+                    } else {
+                        let seed = next_u32();
+                        [
+                            make_channel(seed, 0),
+                            make_channel(seed, 5),
+                            make_channel(seed, 11),
+                            pixel_specials[seed as usize % pixel_specials.len()],
+                        ]
+                    };
+                    initial.push(px);
+                }
+                let mut actual = initial.clone();
+                let mut expected = initial;
+                let span = offset..offset + len;
+                let original = actual[span.clone()].to_vec();
+                color_matrix_3x3_f32x4(&mut actual[span.clone()], matrix);
+                scalar_color_matrix_3x3_f32x4(&mut expected[span], matrix);
+                assert_f32x4_bits_eq(
+                    &actual,
+                    &expected,
+                    &format!("matrix {matrix_index} row {row} len {len} offset {offset}"),
+                );
+                for (px, before) in actual[offset..offset + len].iter().zip(&original) {
+                    assert_eq!(
+                        px[3].to_bits(),
+                        before[3].to_bits(),
+                        "matrix {matrix_index} row {row} len {len}: alpha bits changed"
+                    );
+                }
+                checked_pixels += len;
+            }
+        }
+        assert!(checked_pixels > 50_000);
+
+        // Misaligned (4-byte-offset) flat buffer proves unaligned vector
+        // load/store paths never assume 16/32/64-byte pixel alignment.
+        const UNALIGNED_LEN: usize = 37;
+        let mut flat = vec![0.0_f32; 1 + UNALIGNED_LEN * 4 + 3];
+        flat[0] = 123.25;
+        for (i, slot) in flat[1..1 + UNALIGNED_LEN * 4].iter_mut().enumerate() {
+            let s = next_u32();
+            *slot = pixel_specials[(s as usize + i) % pixel_specials.len()];
+        }
+        let suffix = flat[1 + UNALIGNED_LEN * 4..].to_vec();
+        let aligned: Vec<[f32; 4]> = flat[1..1 + UNALIGNED_LEN * 4]
+            .chunks_exact(4)
+            .map(|c| [c[0], c[1], c[2], c[3]])
+            .collect();
+        let mut expected = aligned;
+        scalar_color_matrix_3x3_f32x4(&mut expected, &srgb_to_p3);
+        {
+            // SAFETY: `flat` has at least `1 + UNALIGNED_LEN * 4` elements.
+            let ptr = unsafe { flat.as_mut_ptr().add(1) }.cast::<[f32; 4]>();
+            // SAFETY: `flat` holds `1 + UNALIGNED_LEN * 4 + 3` f32 values, so
+            // `ptr` is valid for `UNALIGNED_LEN` `[f32; 4]` values and is
+            // 4-byte aligned (the alignment of `[f32; 4]`).
+            let unaligned = unsafe { std::slice::from_raw_parts_mut(ptr, UNALIGNED_LEN) };
+            color_matrix_3x3_f32x4(unaligned, &srgb_to_p3);
+            assert_f32x4_bits_eq(unaligned, &expected, "unaligned color_matrix");
+        }
+        assert_eq!(flat[0].to_bits(), 123.25_f32.to_bits());
+        assert_eq!(flat[1 + UNALIGNED_LEN * 4..], suffix[..]);
+    }
 }
