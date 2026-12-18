@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Editor } from '../engine'
 import { desktopBridge, type DesktopBridge, type PluginStorageOrigin } from '../desktop'
 import { interfacePreference, useInterfacePreferences } from '../interface-preference'
@@ -108,6 +108,22 @@ function formatPluginError(message: string, locale: 'zh-CN' | 'en'): string {
     'Plugin source compilation cancelled': '已取消插件源码编译',
   }
   return zh[message] ?? message
+}
+
+/**
+ * #4011/#4013: expose wrap points at identifier boundaries (after a dot and
+ * before a camelCase word) so long API names never break mid-identifier with
+ * a single trailing letter on the next line. `<wbr>` adds no visible text, so
+ * `textContent` stays exactly the API name.
+ */
+function pluginApiIdentifier(api: string): ReactNode[] {
+  const parts = api.split(/(?<=\.)|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/)
+  const nodes: ReactNode[] = []
+  parts.forEach((part, index) => {
+    if (index > 0) nodes.push(<wbr key={`wbr-${index}`} />)
+    nodes.push(part)
+  })
+  return nodes
 }
 
 export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, open = true, onClose, returnFocus = null }: {
@@ -821,7 +837,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                 <table className="plugin-coverage-table">
                   <tbody>
                     {PLUGIN_API_COVERAGE.map(entry => <tr key={entry.api}>
-                      <td className="plugin-coverage-api"><code>{entry.api}</code></td>
+                      <td className="plugin-coverage-api"><code>{pluginApiIdentifier(entry.api)}</code></td>
                       <td className="plugin-coverage-status">{text.coverageStatus[entry.status]}</td>
                       <td className="plugin-coverage-notes">{pluginApiNotes(entry, locale)}</td>
                     </tr>)}
