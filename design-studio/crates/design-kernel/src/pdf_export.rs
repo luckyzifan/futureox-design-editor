@@ -4144,6 +4144,28 @@ mod tests {
     }
 
     #[test]
+    fn vector_pdf_single_sided_coincident_endpoint_3916() {
+        for stops in [
+            json!([{"offset":0.,"color":"#000000"},{"offset":0.,"color":"#ff0000"},{"offset":1.,"color":"#ff0000"}]),
+            json!([{"offset":0.,"color":"#000000"},{"offset":1.,"color":"#000000"},{"offset":1.,"color":"#ff0000"}]),
+        ] {
+            let source = document(
+                json!({
+                    "r": {"id":"r","kind":"rectangle","width":40.,"height":16.,
+                        "fills":[{"kind":"linear","color":"#000000","transform":[0.5,0.,0.,1.,0.25,0.],"stops":stops}]}
+                }),
+                &["r"],
+            );
+            let data = encode_pdf_vector(&source, "p", 40., 16., None).unwrap();
+            assert_xref_offsets(&data);
+            let text = String::from_utf8_lossy(&data);
+            assert!(text.contains("/ShadingType 2"));
+            assert!(text.contains("/Domain [-1 2]"));
+            assert!(!text.contains("/Subtype /Image"));
+        }
+    }
+
+    #[test]
     fn vector_pdf_ordinary_axial_endpoint_padding_3916() {
         let make = |transform: serde_json::Value, stops: serde_json::Value, explicit| {
             document(

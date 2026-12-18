@@ -2329,7 +2329,7 @@ impl GradientCoordinates {
         } else if index == self.offsets.len() {
             Some((index - 1, index - 1, 0.))
         } else {
-            // partition_point gives left <= t < right, hence a strictly
+            // partition_point gives left < t <= right, hence a strictly
             // positive denominator even when duplicate stops exist. An
             // epsilon here stretches valid adjacent binary64 stop intervals.
             Some((
@@ -4739,6 +4739,94 @@ mod tests {
             diagonal[0] <= 5 && diagonal[2] >= 250,
             "diagonal (75,75) must reach end stop under L1 diamond metric, got {diagonal:?}"
         );
+    }
+
+    #[test]
+    fn coincident_inner_gradient_stops_choose_later_stop_exactly_3881() {
+        fn render(width: u32, height: u32, paint: serde_json::Value) -> Vec<u8> {
+            let document = serde_json::json!({
+                "schemaVersion": 25,
+                "id": "coincident-3881",
+                "name": "coincident-3881",
+                "pages": [{
+                    "id": "p", "name": "p", "children": ["r"], "background": "#ffffff"
+                }],
+                "nodes": {
+                    "r": {
+                        "id": "r", "kind": "rectangle",
+                        "width": width, "height": height,
+                        "fills": [paint]
+                    }
+                }
+            })
+            .to_string();
+            let mut engine = crate::Engine::new();
+            engine.load_document(&document).unwrap();
+            let opts = serde_json::from_value(serde_json::json!({
+                "pageId": "p",
+                "width": width,
+                "height": height,
+                "view": { "x": 0.0, "y": 0.0, "zoom": 1.0 },
+                "transparent": true,
+                "grid": false,
+                "rasterProfile": "analytic"
+            }))
+            .unwrap();
+            engine.render(&opts).unwrap()
+        }
+        fn pixel(rgba: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
+            let i = (y * width + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        }
+        let stops = |second: &str| {
+            serde_json::json!([
+                {"offset": 0, "color": "#224488"},
+                {"offset": 0.5, "color": "#224488"},
+                {"offset": 0.5, "color": second},
+                {"offset": 1, "color": second}
+            ])
+        };
+
+        // Linear: 21 px wide puts pixel 10's center exactly at u = 0.5.
+        let linear = render(
+            21,
+            8,
+            serde_json::json!({
+                "kind": "linear", "color": "#000000", "angle": 0.0,
+                "stops": stops("#ee9911")
+            }),
+        );
+        assert_eq!(pixel(&linear, 21, 10, 4), [238, 153, 17, 255]);
+        assert_eq!(pixel(&linear, 21, 4, 4), [34, 68, 136, 255]);
+        assert_eq!(pixel(&linear, 21, 16, 4), [238, 153, 17, 255]);
+
+        // Radial: center (5, 3.5) and pixel (7, 3) center (7.5, 3.5) make
+        // r = 0.5 exactly.
+        let radial = render(
+            10,
+            7,
+            serde_json::json!({
+                "kind": "radial", "color": "#000000", "angle": 0.0,
+                "stops": stops("#ee9911")
+            }),
+        );
+        assert_eq!(pixel(&radial, 10, 7, 3), [238, 153, 17, 255]);
+        assert_eq!(pixel(&radial, 10, 4, 3), [34, 68, 136, 255]);
+        assert_eq!(pixel(&radial, 10, 8, 3), [238, 153, 17, 255]);
+
+        // Semi-transparent following stop preserves straight RGB and alpha at
+        // the exact boundary and on both interior sides.
+        let alpha = render(
+            21,
+            8,
+            serde_json::json!({
+                "kind": "linear", "color": "#000000", "angle": 0.0,
+                "stops": stops("color(srgb 0.9333333333333333 0.6 0.06666666666666667 / 0.5)")
+            }),
+        );
+        assert_eq!(pixel(&alpha, 21, 10, 4), [238, 153, 17, 128]);
+        assert_eq!(pixel(&alpha, 21, 4, 4), [34, 68, 136, 255]);
+        assert_eq!(pixel(&alpha, 21, 16, 4), [238, 153, 17, 128]);
     }
 
     #[test]

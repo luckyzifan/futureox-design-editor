@@ -125,6 +125,30 @@ fn sketch_angular_gradient_transform_squares_pixels_and_ignores_ends() {
     );
 }
 
+/// #3876: the easing-gradient demo card stores `{1,0}` -> `{0,1}` on a
+/// rotation-90 square layer. Sketch still centers the sweep and starts at +x;
+/// the layer rotation then makes the seam vertical (local +x maps to page up).
+#[test]
+fn sketch_angular_gradient_ignores_authored_ends_and_rotates_with_layer() {
+    let (doc, _) = imported_angular(320., 320., 90.);
+    let node = doc.nodes.values().find(|n| n.name == "Angular").unwrap();
+    let t = node.fills[0].transform.expect("angular paint transform");
+    let center = t.point(Point::new(0.5, 0.5));
+    assert!((center.x - 0.5).abs() < 1e-12 && (center.y - 0.5).abs() < 1e-12);
+    // Difference between the +x unit point and center in layer pixels.
+    let edge = t.point(Point::new(1.0, 0.5));
+    let local = [(edge.x - center.x) * 320., (edge.y - center.y) * 320.];
+    let m = node.transform.0;
+    let page = [
+        m[0] * local[0] + m[2] * local[1],
+        m[1] * local[0] + m[3] * local[1],
+    ];
+    assert!(
+        page[0].abs() < 1e-9 && page[1] < -1.,
+        "layer rotation must turn the +x sweep ray vertical: {page:?}"
+    );
+}
+
 #[test]
 fn sketch_angular_gradient_export_round_trips_the_ray() {
     let (doc, _) = imported_angular(200., 100., 90.);
