@@ -111,8 +111,8 @@ test('Frame template inventory augments only an existing read-only asset catalog
   const full = { ...success, result: { ...doc, nodeCount: Object.keys(rows).length, nodes: rows } }
   for (const [methods, expected] of [
     [[method], []], [[styleRead], []], [[componentRead], []],
-    [[method, componentRead], ['symbol', 'frame-template']],
-    [[method, styleRead], ['text-style', 'frame-template']],
+    [[method, componentRead], ['symbol', 'frame-template', 'graphic-template']],
+    [[method, styleRead], ['text-style', 'frame-template', 'graphic-template']],
   ]) {
     const { backend, requests } = native(full, methods)
     const facade = new SketchCompatibilityBackend({ connect: async () => backend })
@@ -121,11 +121,18 @@ test('Frame template inventory augments only an existing read-only asset catalog
     const result = await facade.callTool('get_design_assets', args)
     if (!expected.length) {
       assert.equal(result.error.code, 'asset_kind_unavailable')
+      const graphic = await facade.callTool('get_design_assets', { ...args, kind: 'graphic-template' })
+      assert.equal(graphic.error.code, 'asset_kind_unavailable')
       assert.deepEqual(requests, [])
     } else {
       assert.equal(result.ok, true)
       assert.deepEqual(result.result.items, [{ id: 'frame', name: 'frame' }])
       assert.deepEqual(requests, [{ method: 'document.get', params: { includeNodes: true }, documentId: doc.id, session: 5, expectedRevision: 9 }])
+      const graphic = await facade.callTool('get_design_assets', { ...args, kind: 'graphic-template' })
+      assert.equal(graphic.ok, true)
+      assert.deepEqual(graphic.result.items, [{ id: 'graphic', name: 'graphic' }])
+      assert.deepEqual(requests[1], requests[0])
+
     }
   }
 })
@@ -159,5 +166,27 @@ test('Frame template inventory keeps fenced and complete result limits', async (
     const v = await call(reply, override)
     assert.equal(v.error.code, code)
     assert.equal(v.result, undefined)
+  }
+})
+
+test('Graphic templates share the same no-prefix result budget as Frame templates', async () => {
+  const componentRead = { name: 'component.list', inputSchema: { type: 'object' }, description: 'Components', mutates: false }
+  for (const count of [128, 129]) {
+    const nodes = Object.fromEntries(Array.from({ length: count }, (_, i) => {
+      const id = 'g' + i
+      return [id, { id, name: id, kind: 'frame', sketchTemplate: true, graphic: true }]
+    }))
+    const { backend } = native({ ...success, result: { ...doc, nodes, nodeCount: count } }, [method, componentRead])
+    const facade = new SketchCompatibilityBackend({ connect: async () => backend })
+    const result = await facade.callTool('get_design_assets', {
+      kind: 'graphic-template', targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9,
+    })
+    if (count === 128) {
+      assert.equal(result.ok, true)
+      assert.equal(result.result.items.length, 128)
+    } else {
+      assert.equal(result.error.code, 'asset_limit')
+      assert.equal(result.result, undefined)
+    }
   }
 })
