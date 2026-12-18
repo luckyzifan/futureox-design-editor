@@ -270,7 +270,11 @@ def _read_verified_artifacts(directory, expected_fingerprint):
         target = directory / name
         if not target.is_file():
             return None
-        data = target.read_bytes()
+        try:
+            data = target.read_bytes()
+        except OSError:
+            # A concurrent build may prune this entry while it is being read.
+            return None
         if _sha256_bytes(data) != expected_outputs.get(name):
             return None
         contents[name] = data
@@ -326,18 +330,64 @@ def _hydrate_from_shared_cache(slot, output, public, expected_fingerprint):
         for name in ['design_kernel.js', 'design_kernel.d.ts', 'design_kernel_bg.wasm.d.ts']:
             (public / name).unlink(missing_ok=True)
     _atomic_write(output / STAMP_NAME, (json.dumps(stamp, indent=2) + '\n').encode('utf-8'))
+    _touch(slot / STAMP_NAME)
     return stamp
 
 
 def _populate_shared_cache(slot, contents, stamp_bytes):
+    """Store one build and return the entries pruned to keep the cache bounded."""
     if slot is None:
-        return
+        return []
     try:
         for name, data in contents.items():
             _atomic_write(slot / name, data)
         _atomic_write(slot / STAMP_NAME, stamp_bytes)
+        _touch(slot / STAMP_NAME)
+        return _prune_shared_cache(slot.parent, shared_cache_entries())
+    except OSError:
+        return []
+
+
+# Complete entries kept in the shared WASM cache (about 32 MB each).
+SHARED_CACHE_ENTRIES = 24
+_CACHE_ENTRY = re.compile(r'[0-9a-f]{64}')
+
+
+def shared_cache_entries(source=None):
+    """Bound on complete shared WASM cache entries; 0 keeps every entry."""
+    raw = (os.environ if source is None else source).get('FUTUREOX_WASM_CACHE_ENTRIES')
+    if raw is None:
+        return SHARED_CACHE_ENTRIES
+    if not raw.isdecimal():
+        raise ValueError('FUTUREOX_WASM_CACHE_ENTRIES must be a non-negative integer')
+    return int(raw)
+
+
+def _touch(path):
+    try:
+        os.utime(path, None)
     except OSError:
         pass
+
+
+def _prune_shared_cache(root, keep):
+    """Delete the least recently used complete entries beyond `keep`. Only
+    fingerprint-named directories that hold a stamp are candidates, so an entry
+    another build is still writing is left alone; a build that loses its slot
+    while hydrating verifies the bytes and falls back to compiling."""
+    if keep <= 0 or not root.is_dir():
+        return []
+    entries = []
+    for entry in root.iterdir():
+        stamp = entry / STAMP_NAME
+        if entry.is_dir() and _CACHE_ENTRY.fullmatch(entry.name) and stamp.is_file():
+            entries.append((stamp.stat().st_mtime, entry))
+    entries.sort(key=lambda item: item[0], reverse=True)
+    removed = []
+    for _, entry in entries[keep:]:
+        shutil.rmtree(entry, ignore_errors=True)
+        removed.append(entry.name)
+    return removed
 
 
 def build(args):
@@ -418,9 +468,10 @@ def build(args):
         }
         stamp_bytes = (json.dumps(stamp, indent=2) + '\n').encode('utf-8')
         _atomic_write(output / STAMP_NAME, stamp_bytes)
-        _populate_shared_cache(_shared_cache_slot(fingerprint, isolated), contents, stamp_bytes)
+        pruned = _populate_shared_cache(_shared_cache_slot(fingerprint, isolated), contents, stamp_bytes)
         return {'profile': args.profile, 'simd': args.simd, 'wasmOpt': bool(optimizer),
-                'reused': False, 'originalBytes': original_bytes, 'bytes': wasm.stat().st_size, 'output': str(output)}
+                'reused': False, 'originalBytes': original_bytes, 'bytes': wasm.stat().st_size, 'output': str(output),
+                **({'prunedCacheEntries': len(pruned)} if pruned else {})}
 
 
 def argument_parser():
