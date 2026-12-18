@@ -1084,6 +1084,28 @@ fn build_sqlite_payload_db(bplist: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn issue_3679_legacy_sqlite_oversized_plist_object_table_is_rejected_with_bounded_limit() {
+    let mut bplist = b"bplist00".to_vec();
+    let mut trailer = [0u8; 32];
+    trailer[6] = 1;
+    trailer[7] = 1;
+    trailer[8..16].copy_from_slice(&1_000_000u64.to_be_bytes());
+    trailer[24..32].copy_from_slice(&8u64.to_be_bytes());
+    bplist.extend_from_slice(&trailer);
+    let sqlite = build_sqlite_payload_db(&bplist);
+
+    assert!(is_sketch_file(&sqlite));
+    let message = match import_sketch_report(&sqlite) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("oversized legacy object table must be rejected"),
+    };
+    assert!(
+        message.contains("Sketch archive: Limit(\"legacy SQLite archive\")"),
+        "expected bounded legacy SQLite limit, got {message}"
+    );
+}
+
+#[test]
 fn issue_2824_legacy_sqlite_nsdata_rich_text_sha1_bitmaps_and_int_overrides() {
     use plist::{Dictionary, Uid, Value as Plist};
     // 1. Nested bplist00 NSAttributedString stored inside NSData.

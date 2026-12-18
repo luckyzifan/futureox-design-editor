@@ -1025,7 +1025,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const cancelled = diagnostic.fail(error, retired) === ImportFailure.cancelled
       trace.result(cancelled ? ActionOutcome.cancelled : ActionOutcome.rejected, cancelled ? ActionReason.superseded : ActionReason.validation)
       if (!cancelled && request.isCurrent()) {
-        if(mode==='open'&&desktopBridge()?.largeDocument&&/\.(json|sketch)$/i.test(f.name)&&(isDocumentCapacityError(error)||/Sketch archive: Limit|archive resource limit:/.test(String(error)))){
+        if(mode==='open'&&desktopBridge()?.largeDocument&&/\.(json|sketch)$/i.test(f.name)&&(isDocumentCapacityError(error)||/archive resource limit:|Sketch archive: Limit(?!\("legacy SQLite archive"\))/.test(String(error)))){
           openingSourceFile = true
           setLargeDocument({ file: f, openingToken });return true
         }
