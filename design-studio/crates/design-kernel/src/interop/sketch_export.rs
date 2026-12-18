@@ -4774,10 +4774,6 @@ pub(super) fn export_prepared_layer(
         }
         // Sketch reconstructs a symbol instance's layers from its master and
         // overrides, including the scale used to display a resized instance.
-        // Never serialize materialized instance children inside symbolInstance:
-        // selection exports can omit the imported `instanceOf` receipt while
-        // retaining the resolved component children, and re-importing those
-        // nested layer records would treat generated instances as authored roots.
         let has_instance = n
             .instance
             .as_ref()

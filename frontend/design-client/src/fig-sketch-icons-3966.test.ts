@@ -24,14 +24,11 @@ test('FIG keeps Sketch-only master backgrounds out of icon instances, including 
     } finally { engine.free() }
   }
   const [fig,,notes] = export_fig_report_json(JSON.stringify(doc), page.id)
-  // External FIG readers only know union. Keep the compatibility notice.
   expect(notes).toContain('compound-nonzero-exported-as-union-in-fig')
   const before = pixels(doc), after = pixels(importFig(fig).document)
   for (let i = 1; i < boards.length; i++) expect(after[i]).toEqual(before[i])
   const sample = (34 * 192 + 114) * 4
   expect(Array.from(after[0].slice(sample, sample + 4))).toEqual([10,110,180,255])
-  // One antialiased edge still differs by one byte at 192 px. Track the
-  // full residual instead of certifying this board as an exact round trip.
   const residual = after[0].reduce((sum,b,i) => sum + Math.abs(b - before[0][i]), 0)
   expect(residual).toBeLessThanOrEqual(3)
 }, 30000)

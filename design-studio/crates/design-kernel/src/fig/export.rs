@@ -3584,8 +3584,6 @@ impl<'a> FigExporter<'a> {
                 if crate::interop::sketch_unpinned_scale_instance(self.doc, n, master) {
                     m.insert("futureoxScaleSymbol".into(), json!(true));
                 }
-                // A Sketch symbol background belongs to the master only.
-                // Express that directly as a native root paint override.
                 if crate::interop::sketch_binding(
                     self.doc,
                     master,
@@ -3831,8 +3829,6 @@ impl<'a> FigExporter<'a> {
             .as_ref()
             .and_then(|s| s.font_sources.get(&n.id))
             .or(retained_source.as_ref());
-        // Keep the source face for native FIG readers. For an unresolved
-        // single-face Sketch style remember the actual local fallback metrics.
         if retained_source.is_some()
             && style.font_id == "default"
             && style.line_height_auto
@@ -6316,8 +6312,6 @@ fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String> {
     {
         discarded.insert("discarded-display-p3-compositing-space".to_owned());
     }
-    // Linked styles can reintroduce an effect that was removed from a
-    // layer. Only strip the explicitly reviewed kinds, from this copy.
     let mut discard_effects = |effects: &mut Vec<crate::scene::Effect>| {
         effects.retain(|effect| {
             let note = match effect.kind.as_str() {
@@ -6451,8 +6445,6 @@ pub(crate) fn export_fig_relaxed_owned(
     };
     let discarded = discard_fig_compat_features(&mut scoped);
     let (bytes, omitted, mut notes) = finish_fig_owned(scoped, preview_font)?;
-    // Strict export rejects the loss. Only a user-approved compatibility
-    // copy drops the blend space and needs the explicit visual warning.
     if discarded.contains("discarded-display-p3-compositing-space") && notes.len() < 256 {
         notes.insert("display-p3-compositing-space-not-expressible-in-fig".into());
     }

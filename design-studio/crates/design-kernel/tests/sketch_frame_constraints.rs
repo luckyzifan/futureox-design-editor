@@ -2050,8 +2050,6 @@ fn resolved_instance_without_native_receipt_exports_no_nested_layers_and_reopens
         .document;
     components::resolve(&mut doc).unwrap();
     assert!(doc.nodes["outer-instance"].children.len() >= 2);
-    // selectedSketchDocument preserves only export bindings, not `instanceOf`,
-    // while the resolved instance keeps its materialized component children.
     for node in doc.nodes.values_mut() {
         node.bindings.remove("instanceOf");
     }

@@ -4549,13 +4549,10 @@ mod tests {
             let i = (y * width + x) * 4;
             [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
         };
-        // Linear pixel centre (10.5, 2.5) on a 21x5 layer has t = 0.5 exactly.
         let linear = render("linear", 21, 5, "#ee9911");
         assert_eq!(pixel(&linear, 21, 10, 2), [238, 153, 17, 255]);
-        // Radial pixel centre (4.5, 2.5) on a 6x5 layer has t = 0.5 exactly.
         let radial = render("radial", 6, 5, "#ee9911");
         assert_eq!(pixel(&radial, 6, 4, 2), [238, 153, 17, 255]);
-        // Translucent later stop must win the same exact boundary.
         let translucent = render(
             "linear",
             21,
@@ -4787,7 +4784,6 @@ mod tests {
             ])
         };
 
-        // Linear: 21 px wide puts pixel 10's center exactly at u = 0.5.
         let linear = render(
             21,
             8,
@@ -4800,8 +4796,6 @@ mod tests {
         assert_eq!(pixel(&linear, 21, 4, 4), [34, 68, 136, 255]);
         assert_eq!(pixel(&linear, 21, 16, 4), [238, 153, 17, 255]);
 
-        // Radial: center (5, 3.5) and pixel (7, 3) center (7.5, 3.5) make
-        // r = 0.5 exactly.
         let radial = render(
             10,
             7,
@@ -4814,8 +4808,6 @@ mod tests {
         assert_eq!(pixel(&radial, 10, 4, 3), [34, 68, 136, 255]);
         assert_eq!(pixel(&radial, 10, 8, 3), [238, 153, 17, 255]);
 
-        // Semi-transparent following stop preserves straight RGB and alpha at
-        // the exact boundary and on both interior sides.
         let alpha = render(
             21,
             8,

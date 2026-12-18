@@ -1822,8 +1822,6 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         fields.push(("dashOffset", "float", false));
     }
     if sketch_semantics {
-        // Optional, typed editor hints. Native readers keep the standard
-        // Boolean, instance and font records even if they ignore these fields.
         let (_, _, fields) = raw
             .iter_mut()
             .find(|t| t.0 == "NodeChange")

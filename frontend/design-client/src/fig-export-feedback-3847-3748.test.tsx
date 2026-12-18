@@ -1,5 +1,3 @@
-// Linux File > Export Figma feedback (#3847 #3748). jsdom + real Editor/App;
-// host dialogs and export codec workers are controlled boundaries, no GUI claim.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
@@ -236,7 +234,6 @@ test('a superseded FIG export result is discarded with a notice and writes nothi
   await activate('文件', '导出 Figma（原生 .fig）')
   await vi.waitFor(() => expect(footerText()).toContain('正在生成原生 .fig 文件…'))
 
-  // Simulate a host-owned identity change that did not abort the request signal.
   await act(async () => { (editor!.state as { version: number }).version += 1 })
   await act(async () => { resolveWorker({ bytes: new Uint8Array([1]), omittedPresetFormats: [] }) })
   await vi.waitFor(() => expect(footerText()).toContain('本次结果已丢弃'))
@@ -258,7 +255,6 @@ test('a second FIG export click while one is pending reports busy instead of doi
   expect(editor?.state.messagePresentation?.status?.key).toBe('exportBusy')
   expect(exportState.figCalls).toBe(1)
 
-  // Retire the still-pending request so the test ends without a dangling promise.
   await act(async () => { editor!.set({ version: editor!.state.version + 1 }) })
   await vi.waitFor(() => expect(footerText()).toContain('导出已取消'))
 })

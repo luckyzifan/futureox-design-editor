@@ -135,7 +135,6 @@ fn sketch_angular_gradient_ignores_authored_ends_and_rotates_with_layer() {
     let t = node.fills[0].transform.expect("angular paint transform");
     let center = t.point(Point::new(0.5, 0.5));
     assert!((center.x - 0.5).abs() < 1e-12 && (center.y - 0.5).abs() < 1e-12);
-    // Difference between the +x unit point and center in layer pixels.
     let edge = t.point(Point::new(1.0, 0.5));
     let local = [(edge.x - center.x) * 320., (edge.y - center.y) * 320.];
     let m = node.transform.0;

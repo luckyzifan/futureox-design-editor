@@ -1,7 +1,5 @@
 import type { InterfaceLocale } from './interface-preference'
 
-/** Kernel refusals a native `.fig` export can return. Each entry matches one
- * refusal so an unrelated failure keeps its existing handling. */
 const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en: (m: RegExpExecArray) => string }[] = [
   {
     match: /FIG export cannot preserve Sketch Ignore Underlying Mask/,
@@ -165,8 +163,6 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
   },
 ]
 
-/** Refusals the explicit compatibility `.fig` export resolves by discarding the
- * named feature. Every other refusal has no continue path and keeps refusing. */
 const DISCARDABLE: readonly RegExp[] = [
   /FIG export cannot preserve explicit Display P3 compositing space/,
   /FIG export cannot preserve (?:motion-blur|zoom-blur) effect/,
