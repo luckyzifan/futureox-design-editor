@@ -765,22 +765,9 @@ export class FigmaFacade {
     if (!resolved.ok) return resolved
     if (resolved.missing) return failure('get_design_context', 'not_found', `Node ${normalizeNodeId(args.nodeId)} is not in this document.`, bound.identity)
     const selection = resolved.kind === 'page' ? { pageId: resolved.localId } : { nodeIds: [resolved.localId] }
-    if (resolved.kind === 'node') {
-      const { documentId, session, revision } = bound.identity
-      const index = this.nodeIndex
-      // Keep ownership on the same fenced document revision as selection.
-      // Its active page is UI state and may be different or change during a read.
-      let owner = index?.key === `${documentId}:${session}:${revision}`
-        ? index.nodes.find(node => node.id === resolved.localId) : undefined
-      if (!owner && this.methodNames.has('node.get')) {
-        const node = await this.call('node.get', { id: resolved.localId }, context, bound.identity)
-        if (!node.ok) return node
-        owner = node.result
-      }
-      // Legacy adapters may lack an owning-page summary. Preserve their old
-      // path; the native context operation still validates page membership.
-      if (typeof owner?.pageId === 'string' && owner.pageId) selection.pageId = owner.pageId
-    }
+    const owner = await this.resolvePreviewPage(resolved, context, bound.identity)
+    if (!owner.ok) return owner
+    if (owner.pageId) selection.pageId = owner.pageId
     const contextResult = await this.call('context.get', {
       ...selection, limit: DESIGN_CONTEXT_NODE_LIMIT,
     }, context, bound.identity)
@@ -858,6 +845,22 @@ export class FigmaFacade {
     return done('get_design_context', identity, result)
   }
 
+  async resolvePreviewPage(resolved, context, identity) {
+    if (resolved.kind !== 'node') return { ok: true }
+    const { documentId, session, revision } = identity
+    const index = this.nodeIndex
+    // Resolve ownership on the same fenced revision as the node lookup.
+    let owner = index?.key === `${documentId}:${session}:${revision}`
+      ? index.nodes.find(node => node.id === resolved.localId) : undefined
+    if (!owner && this.methodNames.has('node.get')) {
+      const node = await this.call('node.get', { id: resolved.localId }, context, identity)
+      if (!node.ok) return node
+      owner = node.result
+    }
+    // Legacy adapters without an owner retain their existing native validation.
+    return { ok: true, pageId: typeof owner?.pageId === 'string' && owner.pageId ? owner.pageId : undefined }
+  }
+
   async capturePng(target, context, identity, { maxDimension = 1024, contentsOnly, inline = false, pageId, tool = 'get_screenshot' } = {}) {
     const params = {
       format: 'png', maxDimension,
@@ -918,8 +921,10 @@ export class FigmaFacade {
     if (resolved.error) return failure('get_screenshot', 'invalid_params', resolved.error, bound.identity)
     if (!resolved.ok) return resolved
     if (resolved.missing) return failure('get_screenshot', 'not_found', `Node ${normalizeNodeId(args.nodeId)} is not in this document.`, bound.identity)
+    const owner = await this.resolvePreviewPage(resolved, context, bound.identity)
+    if (!owner.ok) return owner
     const shot = await this.capturePng(resolved, context, bound.identity, {
-      maxDimension: maxDimension ?? 1024, contentsOnly: contentsOnly === true, inline: enableBase64Response === true,
+      maxDimension: maxDimension ?? 1024, contentsOnly: contentsOnly === true, inline: enableBase64Response === true, pageId: owner.pageId,
     })
     if (!shot.ok) return shot
     const { url, curl, width, height, original_width, original_height } = shot.shot
