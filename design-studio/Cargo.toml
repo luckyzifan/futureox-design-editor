@@ -70,6 +70,10 @@ wgpu = { version = "=30.0.1", default-features = false, features = ["std", "park
 
 [profile.dev]
 debug = 0
+# Skip slow dsymutil archive bundling on macOS debuginfo builds. A profile
+# key merges idempotently when Cargo also reads an ancestor checkout's config;
+# the same flag in `[target.*] rustflags` would be applied twice there.
+split-debuginfo = "unpacked"
 
 [profile.dev.build-override]
 opt-level = 3
@@ -77,6 +81,9 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 1
+# Inherited by desktop-dev and profiling; Apple targets only, and only where
+# debuginfo is enabled (profiling).
+split-debuginfo = "unpacked"
 
 [profile.release.build-override]
 opt-level = 3

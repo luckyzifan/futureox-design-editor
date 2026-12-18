@@ -21,12 +21,11 @@ git-fetch-with-cli = true
 # require a Homebrew or system FreeType installation.
 FREETYPE2_NO_PKG_CONFIG = { value = "1", force = true }
 
-# Skip slow dsymutil archive bundling on macOS iterative and profiling builds.
-[target.aarch64-apple-darwin]
-rustflags = ["-C", "split-debuginfo=unpacked"]
-
-[target.x86_64-apple-darwin]
-rustflags = ["-C", "split-debuginfo=unpacked"]
+# macOS split-debuginfo lives in [profile.dev] / [profile.release]
+# (design-studio/Cargo.toml), not here: Cargo merges this file with every
+# ancestor checkout's copy for a worktree nested in another checkout, and
+# array values such as `rustflags` are concatenated, so each flag would be
+# applied twice and every seeded fingerprint would be rebuilt.
 
 # Link the MSVC C/C++ runtime statically into Windows native executables so
 # sidecar, design-render, design-prepare, and futureox-design-agent start on
