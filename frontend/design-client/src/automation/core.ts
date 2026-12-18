@@ -27,7 +27,7 @@ import {
   validateStructure, LAYOUT_GAP_LIMIT,
   type DesignDocument, type DesignNode, type Kind, type Matrix, type Page,
 } from '../model'
-import { allParents, inverse, multiply, worldMatrix, bounds, boxPoints, apply } from '../geometry'
+import { allParents, worldMatrix, bounds, boxPoints, apply } from '../geometry'
 import { duplicateGraph, type GraphCopy } from '../duplicate-graph'
 import { canDeletePage, userPages } from '../fig-document'
 import { equalValue } from '../document-patch'

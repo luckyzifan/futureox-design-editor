@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { blank, effect, node, type DesignDocument, type Effect } from '../model'
+import { blank, effect, node, type Effect } from '../model'
 import { captureImmutable } from '../immutable-document'
 import { isZoomSourceHaloAdmission, zoomSourceFilterHaloDevicePixels, zoomSourcePreviewExceedsDeviceHalo } from './zoom-source-preview'
 

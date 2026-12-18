@@ -2,22 +2,20 @@
 // boundary is replaced; no native browser, GPU, or pixel-quality claim.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
-import { blank, node, uid, defaultSizing, defaultLayout, validateDocument, type DesignNode } from './model'
+import { blank, node, uid, type DesignNode } from './model'
 import { shortcutPreference } from './shortcut-preference'
 import { scene, apply } from './geometry'
 import { dispatchEditorCommand } from './editor-commands'
 import { selectionMetric } from './selection-properties'
-import { selectionLocalBounds } from './canvas-view'
 import { interfacePreference } from './interface-preference'
 import { nudgePreference } from './nudge-preference'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { PendingEditContext } from './pending-edit-context'
-import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
 
 vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
@@ -97,14 +95,6 @@ function key(value: string, options: KeyboardEventInit = {}, type = 'keydown', t
   const event = new KeyboardEvent(type, { key: value, code: value.length === 1 ? `Key${value.toUpperCase()}` : value, bubbles: true, cancelable: true, ...options })
   target.dispatchEvent(event); return event
 }
-async function marquee(from: number[], to: number[], options: MouseEventInit = {}, downOptions = options) {
-  await act(async () => pointer('pointerdown', from[0], from[1], downOptions))
-  await act(async () => pointer('pointermove', to[0] - 20, to[1] - 20, downOptions))
-  await act(async () => pointer('pointerup', to[0], to[1], options))
-}
-function unchanged(doc: typeof editor.state.doc) {
-  expect(editor.state.doc).toBe(doc); expect(editor.canUndo).toBe(false); expect(editor.canRedo).toBe(false)
-}
 const ordered = (values: string[]) => [...values].sort()
 
 // These are risk partitions R02–R04/T02–T04, not every possible modifier/UI/device combination.
@@ -117,20 +107,6 @@ async function history(before: typeof editor.state.doc) {
   await act(async()=>editor.redo()); expect(editor.state.doc).toEqual(after)
 }
 async function camera(zoom: number) { await act(async()=>editor.set({view:{x:37,y:29,zoom}})) }
-function autoFrame(x=100,y=100) {
-  const n=node('frame',x,y,100,80), child=node('rectangle',0,0,100,80)
-  n.children=[child.id]; n.layout={...defaultLayout(),padding:[0,0,0,0]}; n.sizing={...defaultSizing(),width:'hug',height:'hug'}
-  return {n,child}
-}
-async function field(label: string, value: string, finish='Enter') {
-  const container=document.createElement('div'); document.body.append(container); const r=createRoot(container)
-  try {
-    await act(async()=>r.render(<PendingEditContext.Provider value={editor}><MultiSelectionInspector editor={editor} nodes={editor.state.selection.map(id=>editor.state.doc.nodes[id])}/></PendingEditContext.Provider>))
-    const input=container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!; expect(input).not.toBeNull()
-    await act(async()=>{input.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}))})
-    await act(async()=>key(finish,{},'keydown',input))
-  } finally {await act(async()=>r.unmount());container.remove();host().focus()}
-}
 function turn(p:{x:number;y:number},center:{x:number;y:number},degrees:number){const t=degrees*Math.PI/180,c=Math.cos(t),s=Math.sin(t);return{x:center.x+(p.x-center.x)*c-(p.y-center.y)*s,y:center.y+(p.x-center.x)*s+(p.y-center.y)*c}}
 async function rotateGesture(center:{x:number;y:number},degrees:number,finish='pointerup') {
  const h=mount.querySelector('[data-testid="rotate-corner-1"]')!;expect(h).not.toBeNull()

@@ -1,5 +1,5 @@
 import type { Bounds, DesignDocument, Matrix } from './model'
-import { intersects, scene, sceneRootId, unionBounds } from './geometry'
+import { intersects, scene, sceneRootId } from './geometry'
 import type { CanvasSceneBorrow } from './canvas-scene-snapshots'
 
 /** Only isolated page roots may be lifted out of a completed frame. A crop

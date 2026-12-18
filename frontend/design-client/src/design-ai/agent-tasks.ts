@@ -103,10 +103,6 @@ export const AGENT_TASK_GROUPS: readonly AgentTaskGroup[] = Object.freeze([
   },
 ])
 
-export function agentTaskGroup(id: string): AgentTaskGroup | undefined {
-  return AGENT_TASK_GROUPS.find(group => group.id === id)
-}
-
 export type PageSummary = {
   pageName: string
   pageCount: number

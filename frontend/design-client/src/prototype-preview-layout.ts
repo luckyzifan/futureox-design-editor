@@ -7,8 +7,6 @@ import { sketchOverlay } from './sketch-overlay'
 
 export type FigmaScaleMode = 'fit' | 'width' | 'fill' | 'actual'
 
-export const FIGMA_SCALE_MODES: readonly FigmaScaleMode[] = ['actual', 'fit', 'width', 'fill'] as const
-
 const FIGMA_SCALE_CYCLE: readonly FigmaScaleMode[] = ['fit', 'width', 'actual', 'fill'] as const
 
 export function nextFigmaScaleMode(current: FigmaScaleMode): FigmaScaleMode {

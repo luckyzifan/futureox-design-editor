@@ -4,7 +4,7 @@ Futureox Design can run a documented subset of the Figma Plugin API against the 
 
 The Plugins panel runs the QuickJS rich host. Its matrix is `frontend/design-client/src/plugins/rich-host/coverage.ts` (`PLUGIN_API_COVERAGE`) and [FIGMA_PLUGIN_HOST_V1.md](FIGMA_PLUGIN_HOST_V1.md). The panel summary counts that list. Calling an unsupported API there throws `PluginApiError` with `code: "unsupported_api"`.
 
-This file's table is the snapshot worker in `frontend/design-client/src/plugins/coverage.ts`. Counts in this build: 49 supported, 38 partial, 13 unsupported. Calling an unsupported API throws `PluginApiError` with `code: "unsupported"`. Partial APIs do the documented subset and throw when a plugin asks for the rest. A thrown read or write leaves the previous paints on the node.
+This file's table is the snapshot worker in `frontend/design-client/src/plugins/rich-host/coverage.ts`. Counts in this build: 49 supported, 38 partial, 13 unsupported. Calling an unsupported API throws `PluginApiError` with `code: "unsupported"`. Partial APIs do the documented subset and throw when a plugin asks for the rest. A thrown read or write leaves the previous paints on the node.
 
 ## What a plugin can change
 

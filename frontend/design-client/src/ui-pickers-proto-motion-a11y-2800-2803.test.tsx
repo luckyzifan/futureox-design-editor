@@ -14,7 +14,7 @@ import { pathNetwork } from './path-network'
 import { emptySystem } from './design-system'
 import { interfacePreference } from './interface-preference'
 import { PendingEditContext } from './pending-edit-context'
-import { ColorPickerPopover, SolidFillColorInput } from './ColorPickerPopover'
+import { SolidFillColorInput } from './ColorPickerPopover'
 import { PaintEditor } from './PaintEditor'
 import { MeshGradientEditor } from './MeshGradientEditor'
 import { StrokeProfilePanel } from './StrokeProfilePanel'
@@ -24,8 +24,8 @@ import { hasCanvasColorPicker, useCanvasColorPicker } from './canvas-color-picke
 import { PrototypePlayer } from './PrototypePlayer'
 import { PrototypeLogicBuilder } from './PrototypeLogicBuilder'
 import { MotionAudioControls, clampMotionAudioMenuPosition } from './MotionAudioControls'
-import { AnimationPanel, Timeline } from './AnimationPanel'
-import { createClip, easeInOut, type AnimationClip } from './animation'
+import { AnimationPanel } from './AnimationPanel'
+import { createClip, type AnimationClip } from './animation'
 import { DevInspector, formatDevTokenPath } from './DevInspector'
 import { SketchAssetInspector } from './SketchAssetInspector'
 import { SketchComponentsView } from './SketchComponentsView'
@@ -455,7 +455,7 @@ describe('Issue #2800: ColorPickerPopover & FigmaFontPicker popovers', () => {
   test('#2800.6 FigmaFontPicker keyboard navigation works after clicking filter tabs and clamps to 430px height on 1024x700', async () => {
     setViewport(1024, 700)
     await act(async () => { interfacePreference.set({ locale: 'en', uiMode: 'figma' }) })
-    const { doc, rectId } = makeDocWithRect()
+    const { doc } = makeDocWithRect()
     const editor = makeEditor(doc)
     const selected: string[] = []
 

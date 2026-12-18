@@ -1,6 +1,6 @@
 import { userPages } from '../fig-document'
 import { import_sketch_json } from '../generated/design-kernel/design_kernel'
-import type { DesignDocument, DesignNode } from '../model'
+import type { DesignDocument } from '../model'
 import { exportSketchDocument } from '../automation/sketch'
 import { base64ToBytes } from '../shared/encoding'
 
@@ -76,6 +76,3 @@ function clip(value: string) {
   return value.length > 48 ? `${value.slice(0, 48)}…` : value
 }
 
-export function nodeText(node: DesignNode | undefined) {
-  return node?.kind === 'text' ? node.text : ''
-}

@@ -1,6 +1,6 @@
 // @ts-expect-error jsdom is a test runtime dependency
 import { JSDOM } from 'jsdom'
-import React, { act, useSyncExternalStore } from 'react'
+import { act, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'

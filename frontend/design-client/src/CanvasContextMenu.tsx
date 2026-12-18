@@ -1,5 +1,5 @@
 import { useInterfacePreferences } from './interface-preference'
-import { canvasPhrase, canvasText } from './canvas-interface-messages'
+import { canvasText } from './canvas-interface-messages'
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronRight, Lock } from 'lucide-react'

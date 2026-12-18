@@ -9,7 +9,7 @@ import { individualStrokeWeights } from './stroke-profile'
 import { shadowFilterOffset } from './shadow-offset'
 import { outlineMaskForRendering, sketchMaskScene } from './render-outline-mask'
 import { svgImageTile } from './svg-image-tile'
-import type { DesignDocument, DesignNode, Paint, Effect, Matrix, Bounds, Point, Stroke } from './model'
+import type { DesignDocument, DesignNode, Paint, Effect, Matrix, Bounds, Stroke } from './model'
 import {
   shapeD as approximateShapeD,
   matrixString,

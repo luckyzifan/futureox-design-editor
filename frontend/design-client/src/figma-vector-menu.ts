@@ -141,16 +141,6 @@ function joinEndpoints(network: Network, first: string, second: string): boolean
   return true
 }
 
-/** Join selected endpoints or smooth interior anchors. With no selected anchor,
- * smooth the interior joins of the open path. */
-export function canSmoothJoinSelection(editor: Editor): boolean {
-  const node = vectorNode(editor)
-  if (!node?.network) return false
-  const chosen = selectedVertices(editor)
-  if (chosen.length === 2) return true
-  return smoothTargets(editor, node).some(id => (degree(node.network!).get(id) ?? 0) >= 2)
-}
-
 export function smoothJoinSelection(editor: Editor): boolean {
   const node = vectorNode(editor)
   if (!node?.network) return false

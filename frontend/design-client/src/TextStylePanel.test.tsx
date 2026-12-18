@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, test } from 'vitest'
 import React from 'react'
 import { readFile } from 'node:fs/promises'
 import { Editor } from './engine'

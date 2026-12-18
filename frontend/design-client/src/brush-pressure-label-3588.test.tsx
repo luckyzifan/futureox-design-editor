@@ -5,10 +5,10 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { URL as FileURL } from 'node:url'
-import postcss, { type Rule } from 'postcss'
+import postcss from 'postcss'
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { CanvasFreehandToolbar } from './CanvasFreehandToolbar'
 import { canvasText } from './canvas-interface-messages'

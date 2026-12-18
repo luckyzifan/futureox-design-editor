@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { emptySystem } from './design-system'
-import { blank, node, defaultLayout, type DesignDocument } from './model'
+import { blank, node, defaultLayout } from './model'
 import { applyDocumentPatch, documentPatch, produceDocumentDraft, shareDocument } from './document-patch'
 import { proveLocalEdit } from './local-edit-proof'
 import { compileEditOps, augmentedDocumentJson } from './kernel/op-sync'

@@ -14,7 +14,6 @@ export type HomeSortKey = 'updated' | 'name'
 export type HomeSortDirection = 'asc' | 'desc'
 
 export const HOME_ORGANIZATION_KEY = 'futureox.home.organization.v1'
-export const EMPTY_HOME_ORGANIZATION: HomeOrganization = { folders: [], membership: {}, starred: [] }
 const MAX_FOLDERS = 32
 const MAX_NAME = 80
 const MAX_STARRED = 500
@@ -100,12 +99,6 @@ export function createHomeFolder(organization: HomeOrganization, name: string, i
   if (!clean || !folderId) return organization
   if (organization.folders.length >= MAX_FOLDERS || organization.folders.some(folder => folder.id === folderId)) return organization
   return { ...organization, folders: [...organization.folders, { id: folderId, name: clean }] }
-}
-
-export function renameHomeFolder(organization: HomeOrganization, id: string, name: string): HomeOrganization {
-  const clean = cleanName(name)
-  if (!clean) return organization
-  return { ...organization, folders: organization.folders.map(folder => folder.id === id ? { ...folder, name: clean } : folder) }
 }
 
 /** Deleting a folder returns its designs to Drafts. It does not delete designs. */

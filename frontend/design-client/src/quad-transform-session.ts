@@ -32,11 +32,6 @@ export function quadTransformSnapshot() {
   return state
 }
 
-export function quadTransformActive(editor: Editor) {
-  return !!state && state.session === editor.sessionGeneration &&
-    state.document === editor.state.doc.id && state.page === editor.state.page
-}
-
 function live(editor: Editor) {
   if (!state || state.session !== editor.sessionGeneration || state.document !== editor.state.doc.id || state.page !== editor.state.page) {
     state = null

@@ -10,7 +10,7 @@
 //   and Sketch Insert menu Place images (⇧⌘K) batch queue trigger
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act, useRef, useSyncExternalStore } from 'react'
+import { act, useRef, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { AnimationPanel } from './AnimationPanel'

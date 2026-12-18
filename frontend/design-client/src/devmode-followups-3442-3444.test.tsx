@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 // Regression tests for the Linux dev-mode follow-ups #3442, #3443 and #3444.
 // The layout rules are pinned as CSS contracts; no real Linux Electron window was run.
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
 import postcss from 'postcss'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { CommandSearch } from './CommandSearch'
 import { commandSearchEntries, filterCommandSearch, runCommandSearch } from './command-search'
-import { figmaDevMode, resetFigmaDevMode } from './figma-dev-mode'
+import { resetFigmaDevMode } from './figma-dev-mode'
 import { DevInspector } from './DevInspector'
 import { devHandoffCode } from './dev-handoff'
 import { Editor } from './engine'

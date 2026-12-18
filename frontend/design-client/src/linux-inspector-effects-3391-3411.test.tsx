@@ -13,7 +13,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { DesignTools } from './DesignTools'
 import { Editor } from './engine'
 import { Inspector } from './Inspector'
-import { interfacePreference, type UiMode } from './interface-preference'
+import { interfacePreference } from './interface-preference'
 import { blank, effect, node, paint } from './model'
 import { PendingEditContext } from './pending-edit-context'
 

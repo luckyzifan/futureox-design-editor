@@ -2,7 +2,7 @@
 // boundary is replaced; no native browser, GPU, or pixel-quality claim.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
@@ -11,9 +11,8 @@ import { blank, node, uid, stroke, type DesignNode } from './model'
 import { shortcutPreference } from './shortcut-preference'
 import { interfacePreference } from './interface-preference'
 import { setPrototypeTab } from './prototype-chrome'
-import { scene, worldMatrix, apply } from './geometry'
+import { worldMatrix, apply } from './geometry'
 import { dispatchEditorCommand } from './editor-commands'
-import { AlignmentControls } from './AlignmentControls'
 
 // React must detect DOM input event support before its module is evaluated.
 // Match the existing real-text integration harness without suppressing errors.
@@ -84,11 +83,6 @@ function pointer(type: string, x: number, y: number, options: MouseEventInit = {
 function key(value: string, options: KeyboardEventInit = {}, type = 'keydown', target: EventTarget = host()) {
   const event = new KeyboardEvent(type, { key: value, code: value.length === 1 ? `Key${value.toUpperCase()}` : value, bubbles: true, cancelable: true, ...options })
   target.dispatchEvent(event); return event
-}
-async function marquee(from: number[], to: number[], options: MouseEventInit = {}, downOptions = options) {
-  await act(async () => pointer('pointerdown', from[0], from[1], downOptions))
-  await act(async () => pointer('pointermove', to[0] - 20, to[1] - 20, downOptions))
-  await act(async () => pointer('pointerup', to[0], to[1], options))
 }
 function unchanged(doc: typeof editor.state.doc) {
   expect(editor.state.doc).toBe(doc); expect(editor.canUndo).toBe(false); expect(editor.canRedo).toBe(false)

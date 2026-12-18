@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Unit & mounted regression tests for #2661 (Figma Specs #2547); no Electron/GPU claim.
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { Editor } from './engine'

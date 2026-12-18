@@ -451,9 +451,6 @@ export function leaveBody(name: string, reason: string, locale: InterfaceLocale)
 export function localWindowTitle(count: number, locale: InterfaceLocale) {
   return locale === 'en' ? `Local windows: ${count}` : `本机窗口：${count}`
 }
-export function followLabel(name: string, following: boolean, locale: InterfaceLocale) {
-  return `${name} · ${translateProfessional(following ? '停止跟随' : '跟随视图', locale)}`
-}
 export function stripInternalErrorPrefix(message: string): string {
   let clean = message.trim()
   while (/^(?:Error:\s*|本机联动[：:]\s*|Local windows[：:]\s*)/i.test(clean)) {

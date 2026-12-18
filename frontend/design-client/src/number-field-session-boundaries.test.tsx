@@ -2,7 +2,7 @@
 // mocked finish/commit or OS keyboard/IME claim. Native load admission stays real.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act, useSyncExternalStore } from 'react'
+import { act, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { beforeEach, afterEach, test, expect, vi } from 'vitest'
 import { NumberField } from './fields'

@@ -11,10 +11,6 @@ export const MASK_OUTLINE_GREEN = '#1bc47d'
 export const CANVAS_CHROME_FONT = 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif'
 let frameTitleMeasure: OffscreenCanvasRenderingContext2D | null | undefined
 
-export function cornerRadiusKind(node: DesignNode | undefined): boolean {
-  return !!node && (node.kind === 'rectangle' || node.kind === 'frame' || node.kind === 'section') && !node.network
-}
-
 export function frameTitleShown(entry: SceneEntry, node: DesignNode, selected: ReadonlySet<string>, parent?: DesignNode, uiMode?: UiMode): boolean {
   if (node.kind !== 'frame' && node.kind !== 'section') return false
   if ((node.instance || node.instanceOrigin) && !selected.has(entry.id)) return false

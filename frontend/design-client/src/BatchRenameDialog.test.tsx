@@ -2,7 +2,7 @@
 // jsdom is not evidence of real browser layout or native clipboard access.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act, StrictMode } from 'react'
+import { act, StrictMode } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'

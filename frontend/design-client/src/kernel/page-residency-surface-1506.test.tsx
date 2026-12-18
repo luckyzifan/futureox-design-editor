@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import React, { act, useLayoutEffect } from 'react'
+import { act, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { blank, node } from '../model'

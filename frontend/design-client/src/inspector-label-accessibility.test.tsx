@@ -1,7 +1,7 @@
 // Mounted accessibility contract, not a GUI/pixel-layout test.
 // @ts-expect-error jsdom runtime dependency
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, test, vi } from 'vitest'
 import { NumberField } from './fields'

@@ -2,7 +2,7 @@
 // jsdom + Editor/WASM. Not an Electron, macOS, or window-geometry result.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { AnimationPanel } from './AnimationPanel'
@@ -12,7 +12,7 @@ import { ReviewsPanel } from './ReviewsPanel'
 import { StrokeProfilePanel } from './StrokeProfilePanel'
 import { VectorBrushPanel } from './VectorBrushPanel'
 import { Editor } from './engine'
-import { interfacePreference, type UiMode } from './interface-preference'
+import { interfacePreference } from './interface-preference'
 import { blank, node, paint, stroke } from './model'
 import { pathNetwork } from './path-network'
 import { defaultVectorBrush } from './vector-brush'

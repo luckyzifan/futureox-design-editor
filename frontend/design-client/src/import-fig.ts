@@ -9,7 +9,6 @@ import { boundedImportWarnings } from './import-warnings'
 import { ByteBuffer, decodeBinarySchema, type Definition, type Schema } from 'kiwi-schema'
 import {
   blank,
-  blendModes,
   container,
   node,
   paint,

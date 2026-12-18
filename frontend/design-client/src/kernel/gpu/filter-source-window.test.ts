@@ -4,7 +4,7 @@ import { TexturePrefix, PREFIX_SCRATCH_BYTES } from './texture-prefix'
 import { exactFilterWgsl } from './exact-filter'
 import prefixShader from './texture-prefix.wgsl?raw'
 import { filterSourceWindowUniforms, snapshotFilterSourceWindow } from './filter-source-window'
-import { parameters, type Texture } from './types'
+import { parameters } from './types'
 
 afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();vi.restoreAllMocks()})
 const radius=38.25948715209961

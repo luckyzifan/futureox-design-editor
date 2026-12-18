@@ -1,7 +1,7 @@
 // Regression tests for Linux CPU English UI & defaults issues #1968, #1969, #1970, #1971, #1987, #1990.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'

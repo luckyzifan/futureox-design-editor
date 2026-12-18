@@ -35,7 +35,6 @@ export const CRITIQUE_WEIGHTS: Readonly<Record<PanelistRole, number>> = Object.f
 
 export const DEFAULT_CRITIQUE_THRESHOLD = 8.0
 export const DEFAULT_MAX_CRITIQUE_ROUNDS = 3
-export const DEFAULT_MAX_JURY_TURNS = 24
 const MAX_PARSE_INPUT_CHARS = 256 * 1024
 
 export interface PanelistEntry {

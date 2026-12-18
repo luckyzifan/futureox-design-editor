@@ -1,7 +1,7 @@
 import { createEditorDesignAutomation } from '../../automation'
 import { capturePluginRegion } from '../../automation/export'
 import { AutomationError } from '../../automation/types'
-import { emptySystem, variableValue as resolveVariableValue, type DesignSystem } from '../../design-system'
+import { emptySystem, variableValue as resolveVariableValue } from '../../design-system'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, translate, unionBounds, worldMatrix } from '../../geometry'
 import { fitBounds } from '../../canvas-camera'
 import { selectionParentBounds } from '../../canvas-view'

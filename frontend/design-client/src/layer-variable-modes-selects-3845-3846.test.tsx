@@ -5,7 +5,7 @@
 // DOM contracts only: no real Linux Electron window or pixel/visual run.
 import { readFileSync } from 'node:fs'
 import { URL as FileURL } from 'node:url'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { emptySystem } from './design-system'

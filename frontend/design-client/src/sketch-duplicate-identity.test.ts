@@ -45,7 +45,7 @@ function withSketchDuplicate(behind: boolean, removeAlias = false) {
 
 test('Sketch duplicate aliases import under both interface layouts with unique native identities', () => {
   for (const behind of [false, true]) {
-    const { bytes, doc, panel } = withSketchDuplicate(behind)
+    const { bytes, panel } = withSketchDuplicate(behind)
     for (const uiMode of ['sketch', 'figma'] as const) {
       interfacePreference.set({ uiMode })
       const imported = JSON.parse(import_sketch_json(bytes)).document as DesignDocument

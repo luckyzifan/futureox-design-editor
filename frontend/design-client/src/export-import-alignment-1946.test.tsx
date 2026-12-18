@@ -1,6 +1,6 @@
 // @ts-expect-error jsdom is a test-only runtime dependency
 import { JSDOM } from 'jsdom'
-import React, { act, createElement } from 'react'
+import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'

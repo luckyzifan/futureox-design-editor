@@ -28,7 +28,7 @@ import { consumeDocumentPreparationSourceFailure } from './document-preparation-
 import { documentPreparationRuntime } from './document-preparation-identity'
 import { ensureKernelLayoutEngine, kernelLayoutReady } from './kernel/picking'
 import { AUTOSAVE_IDLE_MS, BufferedAutosave } from './buffered-autosave'
-import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopPendingFile, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
+import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
 export type LeaveReason = 'open' | 'new' | 'recover' | 'revert' | 'close' | 'tab'

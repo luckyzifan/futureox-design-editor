@@ -64,7 +64,6 @@ export function createShortcutPreference(storage: () => Pick<Storage, 'getItem' 
   }
 }
 export const shortcutPreference = createShortcutPreference(() => typeof localStorage === 'undefined' ? undefined : localStorage)
-export function getShortcutProfileMode(): ShortcutProfileMode { return shortcutPreference.getMode() }
 export function isShortcutProfileExplicit(): boolean { return shortcutPreference.getMode() !== 'follow-layout' }
 export function getShortcutProfile(): ShortcutProfile {
   const mode = shortcutPreference.getMode()

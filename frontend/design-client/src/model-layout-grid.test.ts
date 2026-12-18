@@ -19,10 +19,10 @@ test('layout grids validate on schema-12 frames and are detected', () => {
 })
 
 test('layout grids reject older schemas, non-frames and open ranges', () => {
-  const { d, frame } = frameWithGrid()
+  const { d } = frameWithGrid()
   d.schemaVersion = 11
   expect(() => validateDocument(d)).toThrow('布局网格')
-  const { d: d2, frame: frame2 } = frameWithGrid()
+  const { d: d2 } = frameWithGrid()
   const text = node('text', 0, 0, 100, 20)
   text.layoutGrid = defaultLayoutGrid()
   d2.nodes[text.id] = text

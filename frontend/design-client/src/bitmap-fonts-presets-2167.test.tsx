@@ -1,7 +1,7 @@
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
 import { readFileSync } from 'node:fs'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
@@ -77,11 +77,6 @@ function setInputValue(input: HTMLInputElement, value: string) {
   input.focus()
   Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, value)
   input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
-}
-
-function setSelectValue(select: HTMLSelectElement, value: string) {
-  Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')!.set!.call(select, value)
-  select.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
 }
 
 beforeEach(() => {

@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ImagePlus, Trash2 } from 'lucide-react'
 import { usePropertyText, blendModeLabel } from './property-interface-messages'
 import { PendingEditContext } from './pending-edit-context'
@@ -883,7 +883,7 @@ function PatternFillControls({
   editor?: Editor | null
   nodeId?: string
 }) {
-  const { locale, tr } = usePropertyText()
+  const { locale } = usePropertyText()
   const en = locale === 'en'
   const pickSession = useSyncExternalStore(subscribePatternSourcePick, patternSourcePickSession)
   const isPicking = !!pickSession && pickSession.paintId === p.id

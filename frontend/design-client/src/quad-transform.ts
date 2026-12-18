@@ -1,5 +1,5 @@
 import { editableNetwork } from './editable-network'
-import { apply, bounds, inverse } from './geometry'
+import { bounds } from './geometry'
 import type { DesignNode, Matrix, Network, Point } from './model'
 
 export type Quad = readonly [Point, Point, Point, Point]
@@ -132,32 +132,7 @@ export function nodeQuad(node: DesignNode): Quad {
   return [point(0, 0), point(node.width, 0), point(node.width, node.height), point(0, node.height)]
 }
 
-/** World corners and the world→parent inverse used by the drag surface. */
-export function quadTransformFrame(doc: { nodes: Record<string, DesignNode> }, id: string,
-  parents: ReadonlyMap<string, string>, worldMatrix: (id: string) => Matrix) {
-  const node = doc.nodes[id]
-  if (!node) return null
-  const parent = parents.get(id)
-  const parentMatrix = parent && doc.nodes[parent] ? worldMatrix(parent) : [1, 0, 0, 1, 0, 0] as Matrix
-  const inverseParent = inverse(parentMatrix)
-  const toParent = (point: Point) => apply(inverseParent, point)
-  const toWorld = (point: Point) => apply(parentMatrix, point)
-  return { node, parentMatrix, toParent, toWorld, corners: nodeQuad(node).map(toParent) as unknown as Quad }
-}
-
-export function quadContains(quad: Quad, point: Point) {
-  const inside = bounds([...quad])
-  return point.x >= inside.x && point.y >= inside.y && point.x <= inside.x + inside.width && point.y <= inside.y + inside.height
-}
-
 export function movedQuad(quad: Quad, index: number, point: Point): Quad {
   return quad.map((corner, at) => at === index ? point : corner) as unknown as Quad
-}
-
-export function quadCentroid(quad: Quad): Point {
-  return {
-    x: quad.reduce((sum, point) => sum + point.x, 0) / 4,
-    y: quad.reduce((sum, point) => sum + point.y, 0) / 4,
-  }
 }
 

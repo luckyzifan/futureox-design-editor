@@ -1,7 +1,7 @@
 // Real React/jsdom, Editor, and the current WASM: no browser/GPU/pixel claim.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act, useEffect, useState, useSyncExternalStore } from 'react'
+import { act, useEffect, useState, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { appendFileSync } from 'node:fs'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'

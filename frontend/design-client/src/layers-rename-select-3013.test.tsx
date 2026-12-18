@@ -2,7 +2,7 @@
 // and no native selection: the test reads the input's selection range and
 // replays what typing does to it (typed text replaces the selection, or lands
 // at the caret). It does not run Electron.
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 // @ts-expect-error jsdom is a test-only runtime dependency.

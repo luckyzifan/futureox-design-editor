@@ -2,7 +2,7 @@
 // not a browser, GPU, frame-rate, or pixel-quality benchmark.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { appendFileSync } from 'node:fs'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'

@@ -5,7 +5,7 @@
 // raw English kernel error. Cancelling keeps the export fail-closed.
 //
 // jsdom/DOM and a mocked codec worker boundary only: no Linux Electron GUI run.
-import React, { act, useState } from 'react'
+import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'

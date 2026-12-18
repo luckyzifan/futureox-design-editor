@@ -2,7 +2,7 @@
 // boundary is replaced; no native browser, GPU, or pixel-quality claim.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act, useSyncExternalStore } from 'react'
+import { act, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
@@ -14,7 +14,6 @@ import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { PendingEditContext } from './pending-edit-context'
 import { interfacePreference } from './interface-preference'
 import { nudgePreference } from './nudge-preference'
-import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
 
 // React must detect DOM input event support before its module is evaluated.
@@ -87,14 +86,6 @@ function key(value: string, options: KeyboardEventInit = {}, type = 'keydown', t
   const event = new KeyboardEvent(type, { key: value, code: value.length === 1 ? `Key${value.toUpperCase()}` : value, bubbles: true, cancelable: true, ...options })
   target.dispatchEvent(event); return event
 }
-async function marquee(from: number[], to: number[], options: MouseEventInit = {}, downOptions = options) {
-  await act(async () => pointer('pointerdown', from[0], from[1], downOptions))
-  await act(async () => pointer('pointermove', to[0] - 20, to[1] - 20, downOptions))
-  await act(async () => pointer('pointerup', to[0], to[1], options))
-}
-function unchanged(doc: typeof editor.state.doc) {
-  expect(editor.state.doc).toBe(doc); expect(editor.canUndo).toBe(false); expect(editor.canRedo).toBe(false)
-}
 const ordered = (values: string[]) => [...values].sort()
 
 // Native event routing and real Editor/WASM; Surface presentation only is doubled.
@@ -118,7 +109,6 @@ function delta(before: typeof editor.state.doc, id: string, x: number, y: number
   for (let i = 0; i < 4; i++) expect(b[i]).toBeCloseTo(a[i], 8)
   expect(b[4]).toBeCloseTo(a[4] + x, 7); expect(b[5]).toBeCloseTo(a[5] + y, 7)
 }
-function rotate(n: DesignNode, degrees: number) { const r = degrees * Math.PI / 180; n.transform = [Math.cos(r), Math.sin(r), -Math.sin(r), Math.cos(r), n.transform[4], n.transform[5]] }
 async function oneHistory(before: typeof editor.state.doc) {
   const after = editor.state.doc
   await act(async () => editor.undo()); expect(editor.state.doc).toEqual(before); expect(editor.canUndo).toBe(false)
@@ -127,17 +117,6 @@ async function oneHistory(before: typeof editor.state.doc) {
 async function redoSeed(id: string) {
   await act(async () => { editor.updateProperties([id], { name: 'Redo survives navigation' }); editor.undo() })
   expect(editor.canRedo).toBe(true); return editor.state.doc
-}
-async function menuAction(label: string) {
-  await act(async () => { host().focus(); key('ContextMenu') })
-  if (label === '反选') {
-    const submenu = document.querySelector<HTMLButtonElement>('[role="menuitem"][data-menu-group="selection"]')
-    expect(submenu).not.toBeNull(); await act(async () => submenu!.click())
-  }
-  const button = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item =>
-    item.getAttribute('aria-label') === label || item.querySelector('.context-label')?.textContent === label)
-  expect(button).toBeDefined(); expect(button!.disabled).toBe(false)
-  await act(async () => button!.click()); expect(document.querySelector('[role="menu"]')).toBeNull()
 }
 
 // DRAFT_NOT_RUN. New Figma-observed partition, not replacement for pending M01.
@@ -225,7 +204,7 @@ test('placement negative: overlapping original frames stay on existing pointer p
  await drag(a.id,5,5);delta(before,a.id,5,5);delta(before,b.id,5,5);expect(parent(a.id)).toBe(p.id);expect(parent(b.id)).toBe(p.id);await oneHistory(before)
 })
 test('placement: ordinary multi-selection drag keeps a nested group member in its group',async()=>{
- const {p,a,b,group}=await freeFixture('nested'),before=editor.state.doc
+ const {a,b,group}=await freeFixture('nested'),before=editor.state.doc
  await drag(a.id,5,5);delta(before,a.id,5,5);delta(before,b.id,5,5);expect(parent(b.id)).toBe(group!.id);expect(editor.state.doc.nodes[group!.id].children).toEqual([b.id]);await oneHistory(before)
 })
 test('placement negative: auto-layout original parent keeps existing sizing-restoration path',async()=>{

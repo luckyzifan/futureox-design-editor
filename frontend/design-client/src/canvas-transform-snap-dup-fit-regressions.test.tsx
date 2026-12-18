@@ -3,7 +3,7 @@
 // Only the render-device surface boundary is mocked; no real-GPU Electron claim.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
@@ -12,7 +12,7 @@ import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { PendingEditContext } from './pending-edit-context'
 import { Editor } from './engine'
 import { blank, node, paint, type DesignDocument, type DesignNode, type Point } from './model'
-import { apply, bounds, multiply, rotate, around, scene } from './geometry'
+import { apply, bounds, rotate, around, scene } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { shortcutPreference } from './shortcut-preference'
 import { nudgePreference } from './nudge-preference'

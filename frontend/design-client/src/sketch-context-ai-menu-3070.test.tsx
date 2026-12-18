@@ -3,7 +3,7 @@
 // Sketch selection menu had none, even though ⌘K registered the same AI rows in
 // both layouts. The Sketch menu must expose the mode-neutral AI actions and
 // dispatch them through the same assistant gateway.
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import CanvasContextMenu from './CanvasContextMenu'

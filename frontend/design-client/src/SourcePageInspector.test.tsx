@@ -1,6 +1,6 @@
 // @ts-expect-error jsdom runtime dependency
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'

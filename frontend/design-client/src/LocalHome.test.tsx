@@ -2,7 +2,7 @@
 // are controlled; not an OS file-dialog, browser layout or Electron runtime claim.
 // @ts-expect-error jsdom is a test dependency.
 import { JSDOM } from 'jsdom'
-import React,{act,useState} from 'react'
+import { act, useState } from 'react'
 import type { Root } from 'react-dom/client'
 import { beforeEach,afterEach,expect,test,vi } from 'vitest'
 import { Editor } from './engine'

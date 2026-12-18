@@ -51,10 +51,6 @@ export function bundledCjkFaceForFamily(family: string): BundledCjkFace | undefi
   return BY_FAMILY.get(family.normalize('NFKC').toLowerCase())
 }
 
-export function isBundledCjkFontId(id: string): boolean {
-  return BY_ID.has(id)
-}
-
 /** Mirrors the kernel's document font resource policy in
  * `design-studio/crates/design-kernel/src/font.rs` (`with_resources`):
  * at most 32 resources, at most 20 MiB per decoded file, 24 MiB in total.

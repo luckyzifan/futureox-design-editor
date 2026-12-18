@@ -26,7 +26,7 @@ const { ensureDom } = vi.hoisted(() => {
   return { ensureDom: () => dom }
 })
 
-import React, { act, useSyncExternalStore } from 'react'
+import { act, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { strToU8, zipSync } from 'fflate'
 import { export_sketch_json, validate_document_json } from './generated/design-kernel/design_kernel'

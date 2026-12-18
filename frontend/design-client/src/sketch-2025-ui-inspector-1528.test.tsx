@@ -1,7 +1,7 @@
 // Real React/jsdom + Editor + WASM .fd & .sketch roundtrip covering Issue #1528 Sketch 2025.1.3 UI parity.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act, createRef } from 'react'
+import { act, createRef } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { Inspector } from './Inspector'
@@ -23,7 +23,7 @@ import {
 } from './generated/design-kernel/design_kernel'
 import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
-import { blank, defaultTextStyle, effect, node, paint, stroke, uid, validateDocument, type DesignDocument } from './model'
+import { blank, defaultTextStyle, node, paint, stroke, uid, validateDocument, type DesignDocument } from './model'
 import { isSketchRoundedRectangleMode, isSketchTriangleMode } from './editor-commands'
 import { PendingEditContext } from './pending-edit-context'
 import { shortcutPreference } from './shortcut-preference'
@@ -64,13 +64,6 @@ function press(target: EventTarget, key: string, init: KeyboardEventInit & { cod
   if (init.keyCode !== undefined) Object.defineProperty(event, 'keyCode', { value: init.keyCode })
   target.dispatchEvent(event)
   return event
-}
-
-async function setSelect(el: HTMLSelectElement, value: string) {
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')!.set!.call(el, value)
-    el.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-  })
 }
 
 async function chooseMenu(el: HTMLButtonElement, value: string) {

@@ -87,10 +87,6 @@ export function hasAutoCorners(doc: DesignDocument): boolean {
   return doc.schemaVersion >= 38 && editIndex(doc).autoCorners
 }
 
-export function hasPoseDisqualifierNodes(doc: DesignDocument): boolean {
-  return editIndex(doc).hasPoseDisqualifiers
-}
-
 /** Parent of a node in an immutable snapshot. Used by the op compiler. */
 export function snapshotParent(doc: DesignDocument, id: string): string | undefined {
   return editIndex(doc).parents.get(id)

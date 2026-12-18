@@ -26,7 +26,7 @@ async function fixture() {
   return { native, client, worker, document, render, next, ack, finish }
 }
 
-import { NavigationIntentOwner, optionalNavigation } from './navigation-intent-owner'
+import { NavigationIntentOwner } from './navigation-intent-owner'
 const scope = { livePreview: true, renderIntent: 'preview' }
 test('ownership composes caller cancellation and rejects non-navigation/session paths', () => {
   const session={}, owner=new NavigationIntentOwner(session), caller=new AbortController()

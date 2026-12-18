@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
-import { blank, node, defaultSizing, defaultLayout } from './model'
+import { blank, node, defaultSizing } from './model'
 import { allParents, worldMatrix } from './geometry'
 const editors:Editor[]=[]
 afterEach(()=>editors.splice(0).forEach(e=>e.dispose()))

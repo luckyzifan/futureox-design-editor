@@ -1,7 +1,7 @@
 // Real mounted dialogs and Editor; does not certify native GUI layout.
 // @ts-expect-error jsdom runtime dependency
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { beforeEach, afterEach, test, expect, vi } from 'vitest'
 import { Editor } from './engine'

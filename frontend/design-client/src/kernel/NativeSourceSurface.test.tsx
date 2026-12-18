@@ -1,7 +1,7 @@
 // Controller lifetime regression; real native/GPU work is measured separately.
 // @ts-expect-error jsdom runtime dependency
 import {JSDOM} from 'jsdom'
-import React,{act}from'react'
+import { act } from 'react'
 import{createRoot}from'react-dom/client'
 import{expect,test,vi}from'vitest'
 const calls=vi.hoisted(()=>({requests:0,disposed:0,defer:false,holdAdmission:false,admit:undefined as (()=>void)|undefined,error:'Scene path budget exceeded',scales:[] as number[],jobs:[] as {zoom:number;signal?:AbortSignal;keys:string[]}[]}))

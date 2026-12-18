@@ -1,4 +1,3 @@
-import React from 'react'
 import { AppSelect } from './AppSelect'
 import { ColorSwatchPicker } from './ColorInput'
 import { freehandToolIds } from './app-tool-catalog'

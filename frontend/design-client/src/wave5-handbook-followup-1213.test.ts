@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { blank, node, paint, stroke, type Bounds } from './model'
+import { blank, node, paint, type Bounds } from './model'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { emptySystem } from './design-system'

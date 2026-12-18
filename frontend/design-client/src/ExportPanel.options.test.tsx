@@ -1,7 +1,7 @@
 // Headless React/DOM events plus real WASM; no GPU, GUI, server or sockets.
 // @ts-expect-error jsdom is a test-only dependency
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, test, vi } from 'vitest'
 import { gunzipSync } from 'fflate'

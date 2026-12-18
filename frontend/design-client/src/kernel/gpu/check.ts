@@ -1,23 +1,14 @@
 import { fixture, parityFixtures } from '../../parity-fixtures'
 import { strokeFixture } from '../../stroke-fixtures'
-import { freehandFixture } from '../../freehand-fixtures'
 import { ensureKernelLayoutEngine } from '../picking'
 import { figmaFixture } from '../../figma-fixtures'
-import { precisionFixtures } from '../../kernel-regression-fixtures'
 // Explicit development harness: all render calls use the same public worker client as the editor.
 import { KernelClient, type KernelResult } from '../client'
 import {
-  blank,
   node,
   paint,
-  stroke,
   effect,
-  demo,
-  type DesignDocument,
-  type DesignNode,
-  type Blend,
 } from '../../model'
-import { blends } from './types'
 await ensureKernelLayoutEngine()
 const fixtures = parityFixtures()
 function compare(a: Uint8Array, b: Uint8Array) {

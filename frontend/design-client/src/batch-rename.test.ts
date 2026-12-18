@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Editor } from './engine'
 import { blank, node } from './model'
 import { applyBatchRename, planBatchRename } from './batch-rename'
-import { applyLastBatchRename, batchRenameIsCurrent, batchRenameSnapshot, closeBatchRename, lastBatchRenameFormat, recordBatchRenameFormat, requestBatchRename } from './batch-rename-session'
+import { batchRenameIsCurrent, batchRenameSnapshot, closeBatchRename, lastBatchRenameFormat, recordBatchRenameFormat, requestBatchRename } from './batch-rename-session'
 import { dispatchEditorCommand } from './editor-commands'
 import { canvasMenuItems } from './canvas-menu-model'
 const editors: Editor[] = []

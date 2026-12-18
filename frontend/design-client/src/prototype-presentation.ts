@@ -432,9 +432,3 @@ export function writePrototypeDevicePreset(
 
 export type PresentationBackdropId = 'dark' | 'slate' | 'light' | 'white'
 
-export const PRESENTATION_BACKDROPS: readonly { id: PresentationBackdropId; color: string; zh: string; en: string }[] = [
-  { id: 'dark', color: '#141519', zh: '深邃黑', en: 'Dark' },
-  { id: 'slate', color: '#262933', zh: '石墨灰', en: 'Slate' },
-  { id: 'light', color: '#eceef2', zh: '浅灰白', en: 'Light' },
-  { id: 'white', color: '#ffffff', zh: '纯白', en: 'White' },
-]

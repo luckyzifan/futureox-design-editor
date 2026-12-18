@@ -5,7 +5,7 @@
 //          cleared search across Templates/Libraries, Shift-select reset, narrow wrap & localized timestamps.
 // @ts-expect-error jsdom is a test-only dependency.
 import { JSDOM } from 'jsdom'
-import React, { act, useRef } from 'react'
+import { act, useRef } from 'react'
 import type { Root } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'

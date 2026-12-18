@@ -21,7 +21,7 @@ import { rasterUri, validateRasterAssets } from './raster-assets'
 import { validate_sketch_srgb_png } from './generated/design-kernel/design_kernel'
 import { MAX_FIG_IMAGE_URI_BYTES, validateFigImageBytes } from './import-fig-image'
 import { isLocalVideoData } from './local-video-fill'
-import { defaultMeshGradient, validMeshGradient, type MeshGradient, type MeshPoint } from './mesh-gradient'
+import { defaultMeshGradient, validMeshGradient, type MeshGradient } from './mesh-gradient'
 export { defaultMeshGradient, validMeshGradient, type MeshGradient, type MeshPoint } from './mesh-gradient'
 export const MAX_GRADIENT_STOPS = 64
 export type Point = { x: number; y: number }

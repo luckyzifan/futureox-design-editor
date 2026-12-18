@@ -4,7 +4,7 @@
 // never native <select> popups, keep their labels/groups/disabled states, and
 // still drive the same editor commands. jsdom DOM contracts only: no Linux
 // Electron visual acceptance was run.
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'

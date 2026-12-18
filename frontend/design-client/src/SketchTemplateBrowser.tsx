@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { Editor } from './engine'
-import { createPresetFrame, filterFramePresets, sketchFrameCategories, type FrameCategory } from './frame-presets'
+import { createPresetFrame, filterFramePresets, sketchFrameCategories } from './frame-presets'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { usePropertyText } from './property-interface-messages'
 import { placeSketchTemplate, sketchTemplates } from './sketch-templates'

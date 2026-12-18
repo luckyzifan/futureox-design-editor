@@ -74,7 +74,7 @@ import type { Driver, GpuAdmissionDiagnostic, Texture, Rect, GpuNode, GpuScene, 
 import { parameters, shaderBlendIndex, rect, intersect } from './types'
 import { opaquePainterStart, sourcePainterOrder } from './opaque-painter-prefix'
 import { ANALYTIC_GRADIENT_FIELD_TEXELS, ANALYTIC_SOLID_FLOATS, ANALYTIC_SOLID_LIMIT, ANALYTIC_SOLID_TARGET_PIXELS, analyticGradientFieldFromSamples, analyticGradientFloats, analyticGradientLeaf, analyticSolidBrushes, analyticSolidLeaf, packAnalyticGradients, packAnalyticSolids, planAnalyticSolidBatches, planSpatialSolidBatches, type AnalyticSolid } from './analytic-solid-batch'
-import type { Paint, Effect, ImageAdjust } from '../../model'
+import type { Effect, ImageAdjust } from '../../model'
 import { CoverageCache } from './coverage-cache'
 import { ImmutableKernelCache, immutableKernelKey } from './immutable-kernel-cache'
 import { exactFilterPacketLayout, exactFilterPacketTexels } from './exact-filter-packet-layout'

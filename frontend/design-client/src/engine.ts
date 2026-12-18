@@ -25,7 +25,7 @@ import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
 import { validColor } from './color'
 import { clearWholeTextRunColor } from './text'
-import type { PaintColorTarget, SolidFillTarget, SolidFillDraft, PropertyPreviewLease, PropertyPreviewResult, PropertyPreviewBoundary } from './property-preview'
+import type { PaintColorTarget, SolidFillDraft, PropertyPreviewLease, PropertyPreviewResult, PropertyPreviewBoundary } from './property-preview'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason, closeCanvasActions } from './canvas-action-diagnostics'
 import { gestureCategory, patchCategory, type OperationCategory } from './canvas-operation-diagnostics'
@@ -50,7 +50,7 @@ import { hasGradientBlur,hasLocalTools,hasRulerGuides,hasSchema12FrameProperties
 import { canDeletePage, userPages } from './fig-document'
 import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
-import { prepareSelectionScale, prepareSelectionScaleBake } from './selection-scale'
+import { prepareSelectionScaleBake } from './selection-scale'
 import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
 import { duplicateGraph, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
 import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
@@ -74,7 +74,7 @@ import { wrappedInsertion } from './layout-order'
 import { sketchMaskScene } from './render-outline-mask'
 import { breakOpenPageMaskChain, creationToolStaysArmed } from './shape-creation'
 import { isEmptyLeafAlphaMask } from './mask-coverage'
-import { deeperSelectionHit, interactivePath, marqueeScope, navigateSelection, shallowSelectionHit, sketchDeleteSuccessor } from './selection-hierarchy'
+import { deeperSelectionHit, interactivePath, navigateSelection, shallowSelectionHit, sketchDeleteSuccessor } from './selection-hierarchy'
 import * as Components from './components'
 import type { ComponentProperty } from './model'
 import {
@@ -84,9 +84,6 @@ import {
   type Point,
   type Matrix,
   type Network,
-  type Effect,
-  type Paint,
-  type Stroke,
   uid,
   node,
   copyName,
@@ -118,7 +115,6 @@ import {
 } from './model'
 import {
   allParents,
-  lockedInHierarchy,
   worldMatrix,
   multiply,
   inverse,
@@ -134,7 +130,6 @@ import {
   SpatialIndex,
   type SceneEntry,
   type ParentMap,
-  preciseHit,
   contains,
   pointInContours,
   strokeWalks,

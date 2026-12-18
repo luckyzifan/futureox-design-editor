@@ -254,7 +254,7 @@ export function CanvasTextEditor({
   onPrimaryEnter?: () => void
 }) {
   const { tr } = useProfessionalDialogText()
-  const { uiMode, locale } = useInterfacePreferences()
+  const { locale } = useInterfacePreferences()
   const diagnostic = useMemo(() => createInputDiagnostics(editor, InputFamily.richText, ActionSource.keyboard), [editor])
   useEffect(() => () => diagnostic.dispose(), [diagnostic])
   const [draft, setDraft] = useState(() => structuredClone(node)),

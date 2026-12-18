@@ -38,10 +38,6 @@ export function canvasGridSettings(): CanvasGridSettings {
   if (!initialized) read()
   return snapshot
 }
-export function subscribeCanvasGridSettings(listener: () => void) {
-  listeners.add(listener)
-  return () => { listeners.delete(listener) }
-}
 export function updateCanvasGridSettings(patch: Partial<CanvasGridSettings>) {
   const current = canvasGridSettings()
   snapshot = sanitize({ ...current, ...patch }, current)

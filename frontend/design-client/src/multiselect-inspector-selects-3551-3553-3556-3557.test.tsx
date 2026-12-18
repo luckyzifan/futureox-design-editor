@@ -6,7 +6,7 @@
 // values, order, labels, mixed-state semantics and zh-CN/en copy, and state
 // updates plus Escape/repeated-trigger dismissal still work.
 // jsdom DOM contracts only: no Linux Electron window or visual acceptance.
-import React, { act, useSyncExternalStore } from 'react'
+import { act, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'

@@ -1,25 +1,18 @@
-import { canvasActions, CanvasAction, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
-import { bindNavigationInput } from './kernel/navigation-input'
+import { canvasActions } from './canvas-action-diagnostics'
 // Actual mounted Canvas/event propagation + Editor/WASM. The render-device
 // boundary alone is replaced. Deterministic 60 Hz delivery does not claim
 // browser/GPU FPS, compositor latency, or pixel quality.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { PageList } from './PageList'
-import { Layers } from './Layers'
 import { Editor } from './engine'
 import { blank, node, uid, type DesignNode } from './model'
 import { shortcutPreference } from './shortcut-preference'
-import { apply, inverse, worldMatrix } from './geometry'
-import { appendFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
-import { paint, stroke } from './model'
-import { PencilInput } from './freehand'
-import * as handles from './selection-handles'
+import { paint } from './model'
 
 const previewControl=vi.hoisted(()=>({supported:false,gpu:false}))
 vi.mock('./kernel/NativeSourceSurface',()=>({NativeSourceSurface:()=> <div data-testid="native-source-boundary"/>}))
@@ -44,7 +37,6 @@ vi.mock('./kernel/Surface', async () => {
 })
 let dom: any, root: Root, mount: HTMLDivElement, editor: Editor, errors: unknown[][]
 let frames: Map<number, FrameRequestCallback>, frameId: number
-const baseline = process.env.CANVAS_EVENT_BASELINE === '1'
 beforeEach(() => {
   previewControl.supported=false;previewControl.gpu=false
   presentationControl.hold = false; presentationControl.lastDocument = undefined;presentationControl.requests=[];presentationControl.presenters=[]
@@ -93,10 +85,6 @@ function pointer(type: string, x: number, y: number, options: MouseEventInit = {
   Object.defineProperties(event, { pointerId: { value: pointerId }, isPrimary: { value: true }, pointerType: { value: 'mouse' } })
   target.dispatchEvent(event); return event
 }
-function key(value: string, options: KeyboardEventInit = {}, type = 'keydown', target: EventTarget = host()) {
-  const event = new KeyboardEvent(type, { key: value, code: value.length === 1 ? `Key${value.toUpperCase()}` : value, bubbles: true, cancelable: true, ...options })
-  target.dispatchEvent(event); return event
-}
 
 test('the source canvas mounts in the real workspace and double-click opens its world point without editing',async()=>{
  await render([])
@@ -113,24 +101,6 @@ test('the source canvas mounts in the real workspace and double-click opens its 
  expect(mount.querySelector('[data-testid="surface-boundary"]')).not.toBeNull()
 })
 
-async function flushFrames(at = 0) {
-  await act(async () => { for (const [id, fn] of [...frames]) { frames.delete(id); fn(at) } })
-}
-function vector() {
-  const n = node('vector', 100, 100, 180, 120); n.id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-  n.network = { fillRule: 'nonzero', vertices: [
-    { id: 'a', x: 0, y: 0 }, { id: 'b', x: 180, y: 0 }, { id: 'c', x: 180, y: 120 }, { id: 'd', x: 0, y: 120 },
-  ], edges: [
-    { id: 'ab', from: 'a', to: 'b', c1: { x: 60, y: 30 }, c2: { x: 120, y: 30 } },
-    { id: 'bc', from: 'b', to: 'c' }, { id: 'cd', from: 'c', to: 'd' }, { id: 'da', from: 'd', to: 'a' },
-  ] }
-  n.strokes = [{ ...stroke('#123456', 12), widthProfile: [
-    { position: 0, left: 1, right: 1 }, { position: .5, left: 1, right: 1 }, { position: 1, left: 1, right: 1 },
-  ] }]
-  n.strokes[0].id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
-  n.strokes[0].paint.id = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
-  return n
-}
 
 test('unsupported fallback publishes current document to Surface without running timers',async()=>{
  const n=node('rectangle',100,100,100,100);await render([n]);vi.useFakeTimers()

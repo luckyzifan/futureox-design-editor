@@ -187,19 +187,6 @@ export function parseSvgStylesheet(css: string, target: SvgStylesheet = createSv
   return target
 }
 
-/** Backwards-compatible wrapper returning a flat class map for pure class rules. */
-export function parseSvgClassStylesheet(css: string): Map<string, SvgStyle> {
-  const sheet = parseSvgStylesheet(css)
-  const result = new Map<string, SvgStyle>()
-  for (const rule of sheet.rules) {
-    if (!rule.id && !rule.tag && rule.classes.length === 1) {
-      const name = rule.classes[0]
-      result.set(name, { ...(result.get(name) || {}), ...rule.declarations })
-    }
-  }
-  return result
-}
-
 function isStylesheet(value: SvgStylesheet | ReadonlyMap<string, SvgStyle> | undefined): value is SvgStylesheet {
   return !!value && !(value instanceof Map) && 'rules' in value
 }

@@ -1,14 +1,14 @@
 // Issue #1915 canvas chrome: component-set purple dash, mask crop cue, prototype arrow.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Layers } from './Layers'
 import { PrototypePlayer } from './PrototypePlayer'
 import { Editor } from './engine'
-import { blank, node, type DesignDocument, type DesignNode } from './model'
+import { blank, node, type DesignNode } from './model'
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
 import { setPrototypeTab } from './prototype-chrome'
 import { interfacePreference } from './interface-preference'

@@ -1,5 +1,5 @@
 import { ExportLivePreview } from './ExportLivePreview'
-import { modalKeyDown, modalTabStops, useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
+import { modalKeyDown, useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
 import { ExportRegionPicker } from './ExportRegionPicker'
 import { defaultExportRegion, exportPixelSize, sketchExportArtboards } from './export-pixel-size'
 import { beginEditorAction } from './editor-action-route'
@@ -54,7 +54,6 @@ import {
   exportDesignHtmlZip,
   fitHtmlPreview,
   HTML_PREVIEW_FALLBACK_WIDTH,
-  HTML_PREVIEW_VIEWPORT_HEIGHT,
   sandboxedCodePreview,
 } from './html-handoff'
 import { exportDesignCode, type CodeExportOptions } from './automation/export'

@@ -6,7 +6,6 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { ResidentPresenter, type ResidentFrame } from './resident-presenter'
 import { registerDeviceDiagnosticOwner } from './device-lifecycle-diagnostics'
 afterEach(() => vi.unstubAllGlobals())
-const MiB=1024*1024
 class Resource {
   destroyed=false; destroyCalls=0; lastUse=0
   constructor(readonly model: QueueModel, readonly bytes:number, public owner:string, readonly width=0, readonly height=0){model.resources.push(this)}

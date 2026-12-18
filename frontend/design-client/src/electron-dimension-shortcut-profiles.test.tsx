@@ -2,22 +2,21 @@
 // boundary is replaced; no native browser, GPU, or pixel-quality claim.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act, useSyncExternalStore } from 'react'
+import { act, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
-import { blank, node, uid, paint, defaultLayout, defaultSizing, type DesignNode } from './model'
+import { blank, node, uid, defaultLayout, defaultSizing, type DesignNode } from './model'
 import { shortcutPreference } from './shortcut-preference'
 import { shortcutBindings, resolveShortcut, type ShortcutProfile } from './shortcut-profiles'
 import { resolveEditorShortcut } from './editor-shortcuts'
-import { worldMatrix, apply, allParents } from './geometry'
+import { worldMatrix } from './geometry'
 import { panelRotationDegrees } from './rotation-field'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { PendingEditContext } from './pending-edit-context'
 import { interfacePreference } from './interface-preference'
 import { nudgePreference } from './nudge-preference'
-import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
 
 // React must detect DOM input event support before its module is evaluated.
 // Match the existing real-text integration harness without suppressing errors.
@@ -81,22 +80,9 @@ async function render(nodes: DesignNode[], roots = nodes.map(n => n.id), otherRo
   await act(async () => { root.render(<Harness />); for (let i = 0; i < 6; i++) await Promise.resolve() })
   host().focus(); return editor.state.doc
 }
-function pointer(type: string, x: number, y: number, options: MouseEventInit = {}, target: Element = host(), pointerId = 7) {
-  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, ...options })
-  Object.defineProperties(event, { pointerId: { value: pointerId }, isPrimary: { value: true }, pointerType: { value: 'mouse' } })
-  target.dispatchEvent(event); return event
-}
 function key(value: string, options: KeyboardEventInit = {}, type = 'keydown', target: EventTarget = host()) {
   const event = new KeyboardEvent(type, { key: value, code: value.length === 1 ? `Key${value.toUpperCase()}` : value, bubbles: true, cancelable: true, ...options })
   target.dispatchEvent(event); return event
-}
-async function marquee(from: number[], to: number[], options: MouseEventInit = {}, downOptions = options) {
-  await act(async () => pointer('pointerdown', from[0], from[1], downOptions))
-  await act(async () => pointer('pointermove', to[0] - 20, to[1] - 20, downOptions))
-  await act(async () => pointer('pointerup', to[0], to[1], options))
-}
-function unchanged(doc: typeof editor.state.doc) {
-  expect(editor.state.doc).toBe(doc); expect(editor.canUndo).toBe(false); expect(editor.canRedo).toBe(false)
 }
 const ordered = (values: string[]) => [...values].sort()
 
@@ -107,14 +93,6 @@ function Harness() {
   return <><Canvas editor={editor} /><PendingEditContext.Provider value={editor}>
     <MultiSelectionInspector editor={editor} nodes={state.selection.map(id => state.doc.nodes[id])} />
   </PendingEditContext.Provider></>
-}
-function screen(x: number, y: number) { const v = editor.state.view; return [x * v.zoom + v.x, y * v.zoom + v.y] }
-function center(id: string) { const n = editor.state.doc.nodes[id]; return apply(worldMatrix(editor.state.doc, id), { x: n.width / 2, y: n.height / 2 }) }
-async function drag(id: string, dx: number, dy: number, end: 'pointerup' | 'pointercancel' | 'Escape' = 'pointerup') {
-  const p = center(id), from = screen(p.x, p.y), to = screen(p.x + dx, p.y + dy)
-  await act(async () => pointer('pointerdown', from[0], from[1]))
-  await act(async () => pointer('pointermove', to[0], to[1]))
-  await act(async () => end === 'Escape' ? key('Escape') : pointer(end, to[0], to[1]))
 }
 function delta(before: typeof editor.state.doc, id: string, x: number, y: number) {
   const a = worldMatrix(before, id), b = worldMatrix(editor.state.doc, id)
@@ -130,17 +108,6 @@ async function oneHistory(before: typeof editor.state.doc) {
 async function redoSeed(id: string) {
   await act(async () => { editor.updateProperties([id], { name: 'Redo survives navigation' }); editor.undo() })
   expect(editor.canRedo).toBe(true); return editor.state.doc
-}
-async function menuAction(label: string) {
-  await act(async () => { host().focus(); key('ContextMenu') })
-  if (label === '反选') {
-    const submenu = document.querySelector<HTMLButtonElement>('[role="menuitem"][data-menu-group="selection"]')
-    expect(submenu).not.toBeNull(); await act(async () => submenu!.click())
-  }
-  const button = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item =>
-    item.getAttribute('aria-label') === label || item.querySelector('.context-label')?.textContent === label)
-  expect(button).toBeDefined(); expect(button!.disabled).toBe(false)
-  await act(async () => button!.click()); expect(document.querySelector('[role="menu"]')).toBeNull()
 }
 
 

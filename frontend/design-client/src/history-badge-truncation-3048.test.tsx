@@ -5,7 +5,6 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
 import postcss from 'postcss'
-import { blank } from './model'
 import { interfacePreference } from './interface-preference'
 import { DocumentHistoryDialog } from './DocumentHistoryDialog'
 

@@ -64,17 +64,6 @@ function trigger(label: '宽度模式' | '高度模式') {
   return document.querySelector<HTMLButtonElement>(`.layout-panel button[aria-label="${label}"]`)!
 }
 
-function choose(label: '宽度模式' | '高度模式', value: string) {
-  const control = trigger(label)
-  expect(control).not.toBeNull()
-  click(control)
-  const option = document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="${label}"] [role="option"][data-value="${value}"]`)!
-  expect(option, `${label}=${value}`).not.toBeNull()
-  expect(option.disabled, `${label}=${value}`).toBe(false)
-  click(option)
-  expect(document.querySelector(`[role="listbox"][aria-label="${label}"]`)).toBeNull()
-}
-
 test('#3486 Figma artboard sizing dropdowns render as app listboxes instead of native selects', async () => {
   interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
   const doc = blank('3486 artboard')

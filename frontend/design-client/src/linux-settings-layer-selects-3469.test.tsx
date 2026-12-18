@@ -2,7 +2,7 @@
 // Focused regression contract for Linux Sketch settings → Layers dropdowns (#3469).
 // The production fix landed with the in-app listbox conversion in #3457; this
 // pins the two controls named in #3469 specifically (jsdom DOM contract only).
-import React, { act, type ReactNode } from 'react'
+import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'

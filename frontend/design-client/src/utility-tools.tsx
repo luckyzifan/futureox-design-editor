@@ -527,8 +527,7 @@ export function useUtilityTools(
         updateConnectorSnap(toEnd)
         setPreview(g.preview)
       } else if (g.board) {
-        const moved = Math.hypot(p.x - g.start.x, p.y - g.start.y) * g.scale >= 3,
-          root = g.board.nodes[0]
+        const moved = Math.hypot(p.x - g.start.x, p.y - g.start.y) * g.scale >= 3
         g.preview = moved
           ? resizeBoardObjects(g.board, {
               x: Math.min(p.x, g.start.x),
