@@ -17,7 +17,14 @@ fn alpha_function(paint: &Paint) -> Result<String, String> {
 }
 
 fn function<const N: usize>(stops: Vec<(f64, [f64; N])>) -> Result<String, String> {
-    segmented(stops, |lo, hi| {
+    function_on_domain(stops, [0., 1.])
+}
+
+fn function_on_domain<const N: usize>(
+    stops: Vec<(f64, [f64; N])>,
+    domain: [f64; 2],
+) -> Result<String, String> {
+    segmented_domain(stops, domain, |lo, hi| {
         if !lo.into_iter().chain(hi).all(|v| (0. ..=1.).contains(&v)) {
             return Err("Invalid PDF gradient stops".into());
         }
@@ -128,7 +135,7 @@ pub(super) fn write(
         pdf,
         &bounds,
         "/DeviceGray",
-        paint,
+        (paint.kind.as_str(), false),
         matrix,
         alpha_function(paint)?,
         String::new(),
@@ -166,18 +173,19 @@ fn shaded_form(
     pdf: &mut Pdf,
     bounds: &str,
     space: &str,
-    paint: &Paint,
+    geometry: (&str, bool),
     matrix: Transform,
     function: String,
     mut body: String,
 ) -> Result<usize, String> {
-    let (kind, coords) = match paint.kind.as_str() {
-        "linear" => (2, "0 0 1 0"),
-        "radial" => (3, "0.5 0.5 0 0.5 0.5 0.5"),
+    let (kind, coords, domain) = match geometry {
+        ("linear", false) => (2, "0 0 1 0", ""),
+        ("linear", true) => (2, "0 0 2 0", " /Domain [0 2]"),
+        ("radial", false) => (3, "0.5 0.5 0 0.5 0.5 0.5", ""),
         _ => return Err("Unsupported PDF shading".into()),
     };
     let shading = pdf.add_object(format!(
-        "<< /ShadingType {kind} /ColorSpace {space} /Coords [{coords}] /Function {function} /Extend [true true] >>"
+        "<< /ShadingType {kind} /ColorSpace {space} /Coords [{coords}]{domain} /Function {function} /Extend [true true] >>"
     ).into_bytes());
     write_transform(&mut body, matrix)?;
     body.push_str("/Fade sh\n");
@@ -237,8 +245,40 @@ pub(super) fn write_gradient(
         stop_list.push((stop.offset, (rgb.map(f64::from), f64::from(alpha))));
     }
     stop_list.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let colors: Vec<(f64, [f64; 3])> = stop_list.iter().map(|(o, (rgb, _))| (*o, *rgb)).collect();
-    let alphas: Vec<(f64, [f64; 1])> = stop_list.iter().map(|(o, (_, a))| (*o, [*a])).collect();
+    // Explicit RGB's old /Extend uses the last positive-width segment's
+    // interior limit. A repeated stop at 1 instead needs the final authored
+    // color outside the domain. Extend the color and mask together while
+    // preserving the first 1 stop for the interior interval.
+    let right_pad_endpoint = if matches!(&geometry, GradientClip::Fill(..))
+        && paint.color_interpolation == Some(GradientInterpolation::Rgb)
+        && paint.kind == "linear"
+        && paint.transform.is_some()
+        && doc.color_management.is_none()
+        && !pdf.in_mask
+        && !pdf.encoded_p3
+    {
+        stop_list.split_last().and_then(|(last, earlier)| {
+            let &(offset, (rgb, alpha)) = last;
+            (offset == 1.
+                && earlier.iter().all(|(_, (_, a))| *a == alpha)
+                && earlier.iter().rev().take_while(|s| s.0 == 1.)
+                    .any(|(_, (other, _))| *other != rgb))
+                .then_some((rgb, alpha))
+        })
+    } else {
+        None
+    };
+    let mut colors: Vec<(f64, [f64; 3])> =
+        stop_list.iter().map(|(o, (rgb, _))| (*o, *rgb)).collect();
+    let mut alphas: Vec<(f64, [f64; 1])> =
+        stop_list.iter().map(|(o, (_, a))| (*o, [*a])).collect();
+    let domain = if let Some((rgb, a)) = right_pad_endpoint {
+        colors.push((2., rgb));
+        alphas.push((2., [a]));
+        [0., 2.]
+    } else {
+        [0., 1.]
+    };
     let unit = paint.transform.unwrap_or_else(|| {
         if paint.kind == "radial" {
             return Transform::default();
@@ -342,16 +382,17 @@ pub(super) fn write_gradient(
             ))
         })?
     } else {
-        function(colors)?
+        function_on_domain(colors, domain)?
     };
-    let source = shaded_form(pdf, &bounds, &space, paint, matrix, ramp, clip)?;
+    let shading = (paint.kind.as_str(), right_pad_endpoint.is_some());
+    let source = shaded_form(pdf, &bounds, &space, shading, matrix, ramp, clip)?;
     let alpha = shaded_form(
         pdf,
         &bounds,
         "/DeviceGray",
-        paint,
+        shading,
         matrix,
-        function(alphas)?,
+        function_on_domain(alphas, domain)?,
         prefix,
     )?;
     // visit_body already installed the node's transform.
