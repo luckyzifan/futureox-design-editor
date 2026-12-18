@@ -398,12 +398,21 @@ pub fn emit(
     }
     let envelope = envelope(&mut reply, correlation)?;
     let rgba = reply.rgba.as_deref().unwrap_or_default();
+    write_framed(out, FRB1, &envelope.metadata, rgba)
+}
+
+fn write_framed(
+    out: &mut impl Write,
+    tag: &[u8; 4],
+    metadata: &[u8],
+    rgba: &[u8],
+) -> Result<(), String> {
     let mut header = [0_u8; 12];
-    header[..4].copy_from_slice(FRB1);
-    header[4..8].copy_from_slice(&(envelope.metadata.len() as u32).to_le_bytes());
+    header[..4].copy_from_slice(tag);
+    header[4..8].copy_from_slice(&(metadata.len() as u32).to_le_bytes());
     header[8..12].copy_from_slice(&(rgba.len() as u32).to_le_bytes());
     out.write_all(&header)
-        .and_then(|()| out.write_all(&envelope.metadata))
+        .and_then(|()| out.write_all(metadata))
         .and_then(|()| out.write_all(rgba))
         .and_then(|()| out.flush())
         .map_err(|e| e.to_string())
@@ -434,14 +443,8 @@ pub fn emit_with_shm(
         // slot is never concurrent; the write completes before stdout.
         shm.write_frame(rgba)?;
     }
-    let mut header = [0_u8; 12];
-    header[..4].copy_from_slice(if envelope.frame { FRS1 } else { FRB1 });
-    header[4..8].copy_from_slice(&(envelope.metadata.len() as u32).to_le_bytes());
-    header[8..12].copy_from_slice(&(rgba.len() as u32).to_le_bytes());
-    out.write_all(&header)
-        .and_then(|()| out.write_all(&envelope.metadata))
-        .and_then(|()| out.flush())
-        .map_err(|e| e.to_string())
+    let tag = if envelope.frame { FRS1 } else { FRB1 };
+    write_framed(out, tag, &envelope.metadata, &[])
 }
 #[cfg(test)]
 mod tests {

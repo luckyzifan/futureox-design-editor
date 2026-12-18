@@ -24,14 +24,7 @@ fn properties<'a>(doc: &'a Document, id: &str) -> Option<&'a Value> {
 }
 
 fn uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
+    futureox_design_foundation::id::is_uuid_shaped(id)
 }
 fn named(obj: &Value, class: &str, seen: &mut HashSet<String>) -> bool {
     obj.as_object()

@@ -404,34 +404,6 @@ pub(super) fn kind_of(fig_type: &str) -> Option<&'static str> {
         .map(|(_, k)| *k)
 }
 
-pub(super) fn blend_name(v: &Value) -> String {
-    match v.as_str().unwrap_or("PASS_THROUGH") {
-        "PASS_THROUGH" => "pass-through",
-        "UNSET" => "normal",
-        "LINEAR_BURN" => "linear-burn",
-        "PLUS_DARKER" => "plus-darker",
-        "LINEAR_DODGE" => "linear-dodge",
-        "PLUS_LIGHTER" => "plus-lighter",
-        "MULTIPLY" => "multiply",
-        "DARKEN" => "darken",
-        "COLOR_BURN" => "color-burn",
-        "LIGHTEN" => "lighten",
-        "SCREEN" => "screen",
-        "COLOR_DODGE" => "color-dodge",
-        "OVERLAY" => "overlay",
-        "SOFT_LIGHT" => "soft-light",
-        "HARD_LIGHT" => "hard-light",
-        "DIFFERENCE" => "difference",
-        "EXCLUSION" => "exclusion",
-        "HUE" => "hue",
-        "SATURATION" => "saturation",
-        "COLOR" => "color",
-        "LUMINOSITY" => "luminosity",
-        _ => "normal",
-    }
-    .into()
-}
-
 pub(super) fn effect_blend_name(mode: Option<&str>, untranslated: &mut Vec<String>) -> String {
     let Some(raw) = mode else {
         return "normal".into();
@@ -439,7 +411,7 @@ pub(super) fn effect_blend_name(mode: Option<&str>, untranslated: &mut Vec<Strin
     if matches!(raw, "NORMAL" | "PASS_THROUGH") {
         return "normal".into();
     }
-    let mapped = blend_name(&Value::String(raw.to_owned()));
+    let mapped = super::blend::blend_name(&Value::String(raw.to_owned()));
     if mapped == "normal" {
         untranslated.push(format!("effectBlendMode={raw}"));
     }

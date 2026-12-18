@@ -11,14 +11,7 @@ pub(crate) struct Key {
     pub weight: u32,
     pub axes: Vec<([u8; 4], u32)>,
 }
-#[derive(Clone, Copy)]
-pub(crate) enum Command {
-    Move(f32, f32),
-    Line(f32, f32),
-    Quad(f32, f32, f32, f32),
-    Cubic(f32, f32, f32, f32, f32, f32),
-    Close,
-}
+pub(crate) use futureox_design_native_accel::OutlineSegment as Command;
 
 #[cfg(test)]
 mod tests {

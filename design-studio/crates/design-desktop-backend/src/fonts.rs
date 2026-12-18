@@ -419,27 +419,15 @@ fn describe(bytes: &[u8], id: String, source_index: u32) -> Result<Font> {
         ],
     )
     .ok_or_else(|| error("FONT_INVALID", "The font has no supported family name"))?;
-    let mut axes = Vec::new();
-    for axis in face.variation_axes() {
-        if axes.len() >= 16 {
-            break;
-        }
-        let tag = axis.tag.to_string();
-        if tag.len() != 4
-            || !tag.chars().all(|c| c.is_ascii_alphanumeric())
-            || ![axis.min_value, axis.def_value, axis.max_value]
-                .iter()
-                .all(|value| value.is_finite())
-        {
-            continue;
-        }
-        axes.push(FontAxis {
-            tag,
-            min: axis.min_value,
-            default: axis.def_value,
-            max: axis.max_value,
-        });
-    }
+    let axes = futureox_design_kernel::font::sfnt::variation_axes(&face)
+        .into_iter()
+        .map(|axis| FontAxis {
+            tag: axis.tag,
+            min: axis.min,
+            default: axis.default,
+            max: axis.max,
+        })
+        .collect();
     Ok(Font {
         id,
         family,

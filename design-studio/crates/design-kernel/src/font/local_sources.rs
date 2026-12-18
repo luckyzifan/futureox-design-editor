@@ -7,6 +7,7 @@
 //! as `AlibabaPuHuiTi-2-65-Medium`, or `wqy-microhei.ttc` for WenQuanYi —
 //! then read only the `name` table. That read is cached on the index, so a
 //! later document does not open the same file again. Stem hits never read it.
+use super::compact_font_name;
 use std::{
     collections::{BTreeSet, HashSet},
     fs::File,
@@ -28,14 +29,6 @@ const MAX_CANDIDATES_PER_NAME: usize = 8;
 const MAX_NAME_TABLE_BYTES: usize = 256 * 1024;
 const MAX_SFNT_TABLES: usize = 64;
 const MAX_COLLECTION_FACES: usize = 64;
-
-pub(super) fn compact_name(value: &str) -> String {
-    value
-        .chars()
-        .filter(|c| !matches!(c, ' ' | '_' | '-' | '\u{00a0}'))
-        .flat_map(|c| c.to_lowercase())
-        .collect()
-}
 
 pub(super) struct IndexedFont {
     pub path: PathBuf,
@@ -59,7 +52,7 @@ impl Index {
     ) -> Vec<(String, PathBuf)> {
         let mut output = Vec::new();
         for name in names {
-            let key = compact_name(name);
+            let key = compact_font_name(name);
             if key.chars().count() < 4 {
                 continue;
             }
@@ -91,7 +84,7 @@ impl Index {
         let wanted: Vec<(String, String)> = names
             .iter()
             .filter_map(|name| {
-                let key = compact_name(name);
+                let key = compact_font_name(name);
                 (key.chars().count() >= 4).then(|| (name.clone(), key))
             })
             .collect();
@@ -142,7 +135,7 @@ fn name_candidate_rank(path: &Path) -> u8 {
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
-        .map(compact_name)
+        .map(compact_font_name)
         .unwrap_or_default();
     let slanted = stem.contains("italic")
         || stem.contains("oblique")
@@ -578,7 +571,7 @@ pub(super) fn index(roots: &[PathBuf]) -> Index {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            let stem = compact_name(stem);
+            let stem = compact_font_name(stem);
             if stem.is_empty() {
                 continue;
             }

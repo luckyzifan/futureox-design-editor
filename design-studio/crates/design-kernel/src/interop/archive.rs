@@ -29,6 +29,12 @@ pub(super) fn archive_limit(message: &str) -> Error {
     Error::Unsupported(format!("archive resource limit: {message}"))
 }
 
+fn malformed_zip64() -> Error {
+    Error::Unsupported(
+        "ZIP64 archives with malformed or unsupported trailers are not supported".into(),
+    )
+}
+
 fn checked_archive(
     bytes: &[u8],
     limits: ArchiveLimits,
@@ -36,21 +42,13 @@ fn checked_archive(
     if bytes.len() > limits.input {
         return Err(archive_limit("input bytes"));
     }
-    let has_zip64_pre_eocd = |limit: usize| {
-        let start = limit.saturating_sub(4096);
-        bytes[start..limit]
-            .windows(4)
-            .any(|sig| sig == b"PK\x06\x06" || sig == b"PK\x06\x07")
-    };
-    let end = crate::sketch::archive::find_zip_eocd(bytes);
-    let archive = match zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
+    use crate::sketch::archive;
+    let end = archive::find_zip_eocd(bytes);
+    let zip_archive = match zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
         Ok(archive) => archive,
         Err(e) => {
-            if has_zip64_pre_eocd(end.unwrap_or(bytes.len())) {
-                return Err(Error::Unsupported(
-                    "ZIP64 archives with malformed or unsupported trailers are not supported"
-                        .into(),
-                ));
+            if archive::has_zip64_pre_eocd(bytes, end) {
+                return Err(malformed_zip64());
             }
             return Err(Error::NotAZip(e.to_string()));
         }
@@ -58,58 +56,46 @@ fn checked_archive(
     let end = match end {
         Some(pos) => pos,
         None => {
-            return Err(if has_zip64_pre_eocd(bytes.len()) {
-                Error::Unsupported(
-                    "ZIP64 archives with malformed or unsupported trailers are not supported"
-                        .into(),
-                )
+            return Err(if archive::has_zip64_pre_eocd(bytes, None) {
+                malformed_zip64()
             } else {
                 Error::NotAZip("missing ZIP end record".into())
             });
         }
     };
-    let directory_start = usize::try_from(archive.central_directory_start())
-        .map_err(|_| Error::NotAZip("invalid central directory offset".into()))?;
-    let mut at = directory_start;
     // zip deduplicates central-directory names. Count original records so
     // ambiguous duplicates cannot silently overwrite each other. Both ZIP32
     // and valid bounded ZIP64 archives are admitted; never extract to disk.
-    let mut records = 0;
-    while bytes.get(at..at.saturating_add(4)) == Some(b"PK\x01\x02") {
-        let header = bytes
-            .get(at..at.saturating_add(46))
-            .ok_or_else(|| Error::NotAZip("truncated central directory".into()))?;
-        let length = |offset| u16::from_le_bytes([header[offset], header[offset + 1]]) as usize;
-        at = at
-            .checked_add(46 + length(28) + length(30) + length(32))
-            .filter(|end_pos| *end_pos <= bytes.len())
-            .ok_or_else(|| Error::NotAZip("truncated central entry".into()))?;
-        records += 1;
-        if records > limits.entries {
-            return Err(archive_limit("entry count"));
-        }
-    }
+    let archive::CentralDirectory { at, count: records } =
+        archive::count_central_directory_records(
+            bytes,
+            zip_archive.central_directory_start(),
+            limits.entries,
+        )
+        .map_err(|error| match error {
+            archive::CentralDirectoryError::OffsetOverflow => {
+                Error::NotAZip("invalid central directory offset".into())
+            }
+            archive::CentralDirectoryError::SizeOverflow
+            | archive::CentralDirectoryError::TruncatedEntry => {
+                Error::NotAZip("truncated central entry".into())
+            }
+            archive::CentralDirectoryError::TruncatedDirectory => {
+                Error::NotAZip("truncated central directory".into())
+            }
+            archive::CentralDirectoryError::TooMany => archive_limit("entry count"),
+        })?;
     if at == end && bytes.get(at..at.saturating_add(4)) == Some(b"PK\x05\x06") {
-        if records == 0 && end > 0 && has_zip64_pre_eocd(end) {
-            return Err(Error::Unsupported(
-                "ZIP64 archives with malformed or unsupported trailers are not supported".into(),
-            ));
+        if records == 0 && end > 0 && archive::has_zip64_pre_eocd(bytes, Some(end)) {
+            return Err(malformed_zip64());
         }
     } else {
-        match crate::sketch::archive::verify_zip64_trailer(bytes, at, end, records) {
+        match archive::verify_zip64_trailer(bytes, at, end, records) {
             Ok(true) => {}
-            Err(()) => {
-                return Err(Error::Unsupported(
-                    "ZIP64 archives with malformed or unsupported trailers are not supported"
-                        .into(),
-                ));
-            }
+            Err(()) => return Err(malformed_zip64()),
             Ok(false) => {
-                if has_zip64_pre_eocd(end) {
-                    return Err(Error::Unsupported(
-                        "ZIP64 archives with malformed or unsupported trailers are not supported"
-                            .into(),
-                    ));
+                if archive::has_zip64_pre_eocd(bytes, Some(end)) {
+                    return Err(malformed_zip64());
                 }
                 return Err(Error::Unsupported(
                     "non-ZIP32 or unsupported central directory trailer".into(),
@@ -117,12 +103,12 @@ fn checked_archive(
             }
         }
     }
-    if records != archive.len() {
+    if records != zip_archive.len() {
         return Err(Error::NotAZip(
             "duplicate central directory identity".into(),
         ));
     }
-    Ok(archive)
+    Ok(zip_archive)
 }
 
 pub(super) fn read_zip(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {

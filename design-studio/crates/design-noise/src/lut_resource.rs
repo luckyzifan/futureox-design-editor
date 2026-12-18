@@ -111,12 +111,7 @@ fn expected_sha256(index: usize) -> &'static str {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+    futureox_design_foundation::hex::encode_lower(bytes)
 }
 
 /// Parse and verify the resource manifest. Pure over the mapped bytes so the

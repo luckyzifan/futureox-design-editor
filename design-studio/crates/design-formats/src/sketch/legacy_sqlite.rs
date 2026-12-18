@@ -494,12 +494,7 @@ fn read_bounded_bplist(bytes: &[u8], admission: &LegacyAdmission) -> Result<Plis
 }
 
 fn hex_bytes(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
+    futureox_design_foundation::hex::encode_lower(bytes)
 }
 
 fn sha1_hex(bytes: &[u8]) -> String {

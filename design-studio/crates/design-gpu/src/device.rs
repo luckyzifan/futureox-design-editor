@@ -371,11 +371,7 @@ fn pipeline_cache_filename(
         hasher.update(part.as_bytes());
     }
     let digest = hasher.finalize();
-    let mut hex = String::with_capacity(16);
-    for byte in &digest[..8] {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
+    let hex = futureox_design_foundation::hex::encode_lower(&digest[..8]);
     format!("pipeline-cache-{hex}.json")
 }
 

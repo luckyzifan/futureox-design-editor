@@ -999,7 +999,7 @@ fn visit_body(
                     node,
                     paint,
                     layer_opacity,
-                    effective_blend(node_blend, paint),
+                    paint.effective_blend(node_blend),
                     fade::GradientClip::Fill(&fill, evenodd),
                 )?;
                 continue;
@@ -1043,7 +1043,7 @@ fn visit_body(
             node,
             &s.paint,
             layer_opacity,
-            effective_blend(node_blend, &s.paint),
+            s.paint.effective_blend(node_blend),
             fade::GradientClip::Border(&band, s.width),
         )?;
     } else if !stroke.commands.is_empty() {
@@ -1188,7 +1188,7 @@ fn write_text_operators(
     for paint in node.fills.iter().filter(|p| p.visible && p.opacity > 0.) {
         let (rgb, _) = color(settings, &paint.color, 1.)?;
         let alpha = coverage_alpha(settings, layer_opacity, paint)?;
-        let gs = pdf.gstate(alpha, effective_blend(node_blend, paint))?;
+        let gs = pdf.gstate(alpha, paint.effective_blend(node_blend))?;
         let isolated = !gs.is_empty();
         if isolated {
             pdf.content.push_str("q\n");
@@ -1276,14 +1276,6 @@ fn coverage_alpha(
     )
 }
 
-fn effective_blend<'a>(node_blend: &'a str, paint: &'a Paint) -> &'a str {
-    if paint.blend != "normal" {
-        &paint.blend
-    } else {
-        node_blend
-    }
-}
-
 /// ISO 32000-1 Table 136/137 standard PDF blend mode names (PascalCase).
 /// Unsupported blend modes return `None` so vector PDF export fails closed.
 pub(super) fn pdf_blend_mode(blend: &str) -> Option<&'static str> {
@@ -1316,7 +1308,7 @@ fn write_fill(
     {
         return Err("Use a raster PDF to preserve gradient spreadMethod".into());
     }
-    let blend = effective_blend(node_blend, paint);
+    let blend = paint.effective_blend(node_blend);
     let endpoint_pad = allow_endpoint_pad
         && settings.is_none()
         && !node.mask
@@ -1448,7 +1440,7 @@ fn write_native_center_stroke(
     node_blend: &str,
 ) -> Result<(), String> {
     let alpha = coverage_alpha(settings, layer_opacity, &s.paint)?;
-    let gs = pdf.gstate(alpha, effective_blend(node_blend, &s.paint))?;
+    let gs = pdf.gstate(alpha, s.paint.effective_blend(node_blend))?;
     let dash_pattern = dash(s)?;
     let emit_miter = s.join == "miter" && (s.miter_limit - 10.).abs() > 1e-6;
     let isolated = !gs.is_empty() || dash_pattern.is_some() || emit_miter;
@@ -1531,7 +1523,7 @@ fn write_stroke(
                 node,
                 &s.paint,
                 layer_opacity,
-                effective_blend(node_blend, &s.paint),
+                s.paint.effective_blend(node_blend),
                 fade::GradientClip::Contours(outlines),
             );
         }

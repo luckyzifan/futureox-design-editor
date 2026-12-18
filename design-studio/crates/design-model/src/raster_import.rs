@@ -6,6 +6,7 @@
 //! of silently showing another page. Orientation tag 274 is applied with the
 //! same 1–8 rule as EXIF; invalid values fail closed. Neither path resamples
 //! or re-encodes the stored bytes.
+use futureox_design_foundation::bytes::Endian;
 use image::metadata::Orientation;
 
 pub const EMBEDDED_IMAGE_PREFIXES: [&str; 6] = [
@@ -191,30 +192,20 @@ pub fn tiff_pages(bytes: &[u8]) -> Result<Vec<TiffPageHeader>, String> {
     if !is_classic_tiff(bytes) {
         return Err("TIFF bytes do not match the declared image type".into());
     }
-    let little = bytes.starts_with(b"II*\x00");
+    let endian = if bytes.starts_with(b"II*\x00") {
+        Endian::Little
+    } else {
+        Endian::Big
+    };
     let u16_at = |at: usize| -> Result<u16, String> {
-        let raw: [u8; 2] = bytes
-            .get(at..at + 2)
-            .ok_or("Truncated TIFF directory")?
-            .try_into()
-            .unwrap();
-        Ok(if little {
-            u16::from_le_bytes(raw)
-        } else {
-            u16::from_be_bytes(raw)
-        })
+        endian
+            .u16(bytes, at)
+            .ok_or_else(|| "Truncated TIFF directory".into())
     };
     let u32_at = |at: usize| -> Result<u32, String> {
-        let raw: [u8; 4] = bytes
-            .get(at..at + 4)
-            .ok_or("Truncated TIFF directory")?
-            .try_into()
-            .unwrap();
-        Ok(if little {
-            u32::from_le_bytes(raw)
-        } else {
-            u32::from_be_bytes(raw)
-        })
+        endian
+            .u32(bytes, at)
+            .ok_or_else(|| "Truncated TIFF directory".into())
     };
     let read_dim = |at: usize| -> Result<u32, String> {
         let field_type = u16_at(at + 2)?;
@@ -241,7 +232,9 @@ pub fn tiff_pages(bytes: &[u8]) -> Result<Vec<TiffPageHeader>, String> {
         if pages.len() >= bytes.len() / 30 {
             return Err("TIFF directories exceed the source extent".into());
         }
-        pages.try_reserve(1).map_err(|_| "Not enough memory for TIFF directory")?;
+        pages
+            .try_reserve(1)
+            .map_err(|_| "Not enough memory for TIFF directory")?;
         if offset < 8 || !visited.insert(offset) {
             return Err("Invalid or cyclic TIFF directory offset".into());
         }
@@ -263,18 +256,11 @@ pub fn tiff_pages(bytes: &[u8]) -> Result<Vec<TiffPageHeader>, String> {
                 256 => width = Some(read_dim(at)?),
                 257 => height = Some(read_dim(at)?),
                 274 => {
-                    if u16_at(at + 2)? != 3 || u32_at(at + 4)? != 1 {
-                        return Err("Invalid TIFF orientation type or count".into());
-                    }
-                    let value = u16_at(at + 8)?;
-                    let current = u8::try_from(value)
-                        .ok()
-                        .and_then(Orientation::from_exif)
-                        .ok_or("Invalid TIFF orientation value (expected 1 through 8)")?;
-                    if orientation.is_some_and(|previous| previous != current) {
-                        return Err("Conflicting TIFF orientation values".into());
-                    }
-                    orientation = Some(current);
+                    use futureox_design_foundation::tiff;
+                    tiff::validate_orientation_type(u16_at(at + 2)?, u32_at(at + 4)?)
+                        .map_err(|e| e.message("TIFF"))?;
+                    tiff::record_orientation_value(u16_at(at + 8)?, &mut orientation)
+                        .map_err(|e| e.message("TIFF"))?;
                 }
                 _ => {}
             }
@@ -285,7 +271,9 @@ pub fn tiff_pages(bytes: &[u8]) -> Result<Vec<TiffPageHeader>, String> {
         if raw_w == 0 || raw_h == 0 {
             return Err("TIFF page has zero dimensions".into());
         }
-        let resolved_orientation = orientation.unwrap_or(Orientation::NoTransforms);
+        let resolved_orientation = orientation
+            .and_then(Orientation::from_exif)
+            .unwrap_or(Orientation::NoTransforms);
         let (w, h) = match resolved_orientation {
             Orientation::Rotate90
             | Orientation::Rotate270
@@ -317,9 +305,12 @@ pub fn extract_tiff_single_page_bytes(
     page_index: usize,
 ) -> Result<(Vec<u8>, TiffPageHeader), String> {
     let pages = tiff_pages(bytes)?;
-    let page = *pages
-        .get(page_index)
-        .ok_or_else(|| format!("TIFF page index {page_index} out of range ({} pages)", pages.len()))?;
+    let page = *pages.get(page_index).ok_or_else(|| {
+        format!(
+            "TIFF page index {page_index} out of range ({} pages)",
+            pages.len()
+        )
+    })?;
     let little = bytes.starts_with(b"II*\x00");
     let mut out = bytes.to_vec();
     let ifd_offset_u32 = u32::try_from(page.ifd_offset)
@@ -345,30 +336,20 @@ pub fn tiff_single_page(bytes: &[u8]) -> Result<Orientation, String> {
     if !is_classic_tiff(bytes) {
         return Err("TIFF bytes do not match the declared image type".into());
     }
-    let little = bytes.starts_with(b"II*\x00");
+    let endian = if bytes.starts_with(b"II*\x00") {
+        Endian::Little
+    } else {
+        Endian::Big
+    };
     let u16_at = |at: usize| -> Result<u16, String> {
-        let raw: [u8; 2] = bytes
-            .get(at..at + 2)
-            .ok_or("Truncated TIFF directory")?
-            .try_into()
-            .unwrap();
-        Ok(if little {
-            u16::from_le_bytes(raw)
-        } else {
-            u16::from_be_bytes(raw)
-        })
+        endian
+            .u16(bytes, at)
+            .ok_or_else(|| "Truncated TIFF directory".into())
     };
     let u32_at = |at: usize| -> Result<u32, String> {
-        let raw: [u8; 4] = bytes
-            .get(at..at + 4)
-            .ok_or("Truncated TIFF directory")?
-            .try_into()
-            .unwrap();
-        Ok(if little {
-            u32::from_le_bytes(raw)
-        } else {
-            u32::from_be_bytes(raw)
-        })
+        endian
+            .u32(bytes, at)
+            .ok_or_else(|| "Truncated TIFF directory".into())
     };
     let offset = u32_at(4)? as usize;
     if offset < 8 {
@@ -392,20 +373,15 @@ pub fn tiff_single_page(bytes: &[u8]) -> Result<Orientation, String> {
         if u16_at(at)? != 274 {
             continue;
         }
-        if u16_at(at + 2)? != 3 || u32_at(at + 4)? != 1 {
-            return Err("Invalid TIFF orientation type or count".into());
-        }
-        let value = u16_at(at + 8)?;
-        let current = u8::try_from(value)
-            .ok()
-            .and_then(Orientation::from_exif)
-            .ok_or("Invalid TIFF orientation value (expected 1 through 8)")?;
-        if orientation.is_some_and(|previous| previous != current) {
-            return Err("Conflicting TIFF orientation values".into());
-        }
-        orientation = Some(current);
+        use futureox_design_foundation::tiff;
+        tiff::validate_orientation_type(u16_at(at + 2)?, u32_at(at + 4)?)
+            .map_err(|e| e.message("TIFF"))?;
+        tiff::record_orientation_value(u16_at(at + 8)?, &mut orientation)
+            .map_err(|e| e.message("TIFF"))?;
     }
-    Ok(orientation.unwrap_or(Orientation::NoTransforms))
+    Ok(orientation
+        .and_then(Orientation::from_exif)
+        .unwrap_or(Orientation::NoTransforms))
 }
 
 #[cfg(test)]

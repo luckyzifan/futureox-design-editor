@@ -2,7 +2,10 @@
 //! Missing cuts stay on the fallback font and are diagnosed by name.
 //! The import receipt records line breaks and text-box measurements for a
 //! single pinned face used by the Sketch node.
-use crate::{font::Fonts, scene::Document};
+use crate::{
+    font::{Fonts, compact_font_name},
+    scene::Document,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -30,13 +33,6 @@ pub(crate) struct PinnedAbeezee {
     pub unembedded_remain: bool,
 }
 
-fn compact(name: &str) -> String {
-    name.chars()
-        .filter(|c| !matches!(c, ' ' | '_' | '-' | '\u{00a0}'))
-        .flat_map(|c| c.to_lowercase())
-        .collect()
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Cut {
     Regular,
@@ -60,7 +56,7 @@ impl Cut {
 }
 
 fn requested_cut(name: &str) -> Option<Cut> {
-    match compact(name).as_str() {
+    match compact_font_name(name).as_str() {
         "abeezee" | "abeezeeregular" | "abeezeenormal" | "abeezeeroman" => Some(Cut::Regular),
         "abeezeeitalic" => Some(Cut::Italic),
         _ => None,
@@ -76,7 +72,7 @@ fn postscript_cut(postscript: &str) -> Option<Cut> {
 }
 
 pub fn absent_abeezee_diagnosis(name: &str) -> Option<String> {
-    if !compact(name).starts_with("abeezee") || requested_cut(name).is_some() {
+    if !compact_font_name(name).starts_with("abeezee") || requested_cut(name).is_some() {
         return None;
     }
     Some(format!(
@@ -85,10 +81,7 @@ pub fn absent_abeezee_diagnosis(name: &str) -> Option<String> {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    futureox_design_foundation::hex::encode_lower(&Sha256::digest(bytes))
 }
 
 fn decode_font(data: &str) -> Option<Vec<u8>> {
@@ -122,7 +115,7 @@ fn face_family(bytes: &[u8], index: u32) -> Option<String> {
 }
 
 fn mentions(value: &str) -> bool {
-    compact(value).contains("abeezee")
+    compact_font_name(value).contains("abeezee")
 }
 
 struct SourceFonts {
@@ -331,7 +324,8 @@ pub(crate) fn exported_absent_face(
         .iter()
         .filter_map(|entry| entry.get("name").and_then(Value::as_str).map(str::to_owned))
         .filter(|name| {
-            compact(name).starts_with("abeezee") && requested_cut(name) != Some(Cut::Regular)
+            compact_font_name(name).starts_with("abeezee")
+                && requested_cut(name) != Some(Cut::Regular)
         })
         .collect();
     names.sort();

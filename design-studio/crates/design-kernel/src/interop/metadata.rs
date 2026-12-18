@@ -675,19 +675,11 @@ pub(crate) fn is_embedded_raster_mime(mime: &str) -> bool {
 }
 
 pub(crate) fn try_image_data_uri(bytes: &[u8]) -> Option<String> {
-    use base64::Engine;
     let mime = try_sniff_image_mime(bytes)?;
-    Some(format!(
-        "data:{mime};base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    ))
+    Some(crate::data_uri::encode_base64(mime, bytes))
 }
 
 pub(crate) fn image_data_uri(bytes: &[u8]) -> String {
-    use base64::Engine;
     let mime = sniff_image_mime(bytes);
-    format!(
-        "data:{mime};base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    )
+    crate::data_uri::encode_base64(mime, bytes)
 }

@@ -332,34 +332,14 @@ fn color_hex(rgb: [f64; 3]) -> String {
 
 fn solid_paint(color: [f64; 3], opacity: f64) -> Paint {
     Paint {
-        transform: None,
-        id: String::new(),
-        kind: "solid".into(),
         color: color_hex(color),
         opacity: clamp_unit(opacity),
-        visible: true,
-        angle: 0.,
-        stops: Vec::new(),
-        image: None,
-        video: None,
-        video_settings: None,
-        fit: "cover".into(),
-        blend: "normal".into(),
-        adjust: None,
-        tile: None,
-        color_interpolation: None,
-        spread_method: None,
-        source_node_id: None,
-        mesh: None,
+        ..Paint::blank("solid")
     }
 }
 
 fn data_uri(mime: &str, bytes: &[u8]) -> String {
-    use base64::Engine;
-    format!(
-        "data:{mime};base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    )
+    crate::data_uri::encode_base64(mime, bytes)
 }
 
 fn bytes_to_u32(bytes: &[u8]) -> u32 {
@@ -3548,27 +3528,12 @@ impl<'a, 'f> Runner<'a, 'f> {
             {
                 Paint {
                     transform: Some(paint_transform),
-                    id: String::new(),
-                    kind: kind.into(),
                     color: paint_stops
                         .first()
                         .map(|s| s.color.clone())
                         .unwrap_or_else(|| "#000000".into()),
-                    opacity: 1.,
-                    visible: true,
-                    angle: 0.,
                     stops: paint_stops,
-                    image: None,
-                    video: None,
-                    video_settings: None,
-                    fit: "cover".into(),
-                    blend: "normal".into(),
-                    adjust: None,
-                    tile: None,
-                    color_interpolation: None,
-                    spread_method: None,
-                    source_node_id: None,
-                    mesh: None,
+                    ..Paint::blank(kind)
                 }
             } else {
                 self.builder.warnings.insert(GRAPHICS_UNSUPPORTED);
@@ -4108,26 +4073,9 @@ impl<'a, 'f> Runner<'a, 'f> {
         node.blend = self.state.blend_mode.into();
         node.transform = total.concat(Transform([1. / node_w, 0., 0., 1. / node_h, 0., 0.]));
         node.fills.push(Paint {
-            transform: None,
-            id: String::new(),
-            kind: "image".into(),
-            // Placeholder base color: authored image paints always carry one.
-            color: "#000000".into(),
-            opacity: 1.,
-            visible: true,
-            angle: 0.,
-            stops: Vec::new(),
             image: Some(uri.into()),
-            video: None,
-            video_settings: None,
             fit: "stretch".into(),
-            blend: "normal".into(),
-            adjust: None,
-            tile: None,
-            color_interpolation: None,
-            spread_method: None,
-            source_node_id: None,
-            mesh: None,
+            ..Paint::blank("image")
         });
         self.builder.nodes.insert(id.clone(), node);
         let clips = self.state.clips.clone();

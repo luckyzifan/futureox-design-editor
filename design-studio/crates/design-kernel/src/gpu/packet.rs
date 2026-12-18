@@ -138,23 +138,23 @@ fn packet_request_key(
     ))
     .map_err(|e| e.to_string())
 }
-fn curve_programs_requested(request: Option<&serde_json::Value>) -> bool {
+fn frame_resource_requested(request: Option<&serde_json::Value>, key: &str) -> bool {
     request
         .and_then(|value| value.get("frameResources"))
-        .and_then(|value| value.get("curvePrograms"))
+        .and_then(|value| value.get(key))
         .and_then(serde_json::Value::as_bool)
         == Some(true)
+}
+
+fn curve_programs_requested(request: Option<&serde_json::Value>) -> bool {
+    frame_resource_requested(request, "curvePrograms")
 }
 
 const CURVE_RESOURCE: u8 = 4;
 const CHILD_LIST_RESOURCE: u8 = 5;
 
 fn child_lists_requested(request: Option<&serde_json::Value>) -> bool {
-    request
-        .and_then(|r| r.get("frameResources"))
-        .and_then(|r| r.get("childLists"))
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
+    frame_resource_requested(request, "childLists")
 }
 const MAX_CURVE_WORDS: usize = 8_000_000;
 const MAX_CURVE_SPANS: usize = 8192;
@@ -357,27 +357,15 @@ fn curve_partition(scene: &GpuScene) -> Option<Vec<(usize, usize)>> {
 }
 
 fn curve_resources_requested(request: Option<&serde_json::Value>) -> bool {
-    request
-        .and_then(|value| value.get("frameResources"))
-        .and_then(|value| value.get("curvePrograms"))
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
+    frame_resource_requested(request, "curvePrograms")
 }
 
 fn scene_lz4_requested(request: Option<&serde_json::Value>) -> bool {
-    request
-        .and_then(|value| value.get("frameResources"))
-        .and_then(|value| value.get("sceneLz4"))
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
+    frame_resource_requested(request, "sceneLz4")
 }
 
 fn curve_u16_requested(request: Option<&serde_json::Value>) -> bool {
-    request
-        .and_then(|value| value.get("frameResources"))
-        .and_then(|value| value.get("curveU16"))
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
+    frame_resource_requested(request, "curveU16")
 }
 
 /// Exact integers in `0..=65535` become little-endian `u16`s. Any other word,

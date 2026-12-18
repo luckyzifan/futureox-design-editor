@@ -1,5 +1,7 @@
 //! Resolve native component GUIDs only after the complete template tree exists.
-use super::{Error, FigImporter, authored_miter_limit, bool_of, f64_of, guid_string, str_of};
+use super::{
+    Error, FigImporter, authored_miter_limit, bool_of, f64_of, guid_string, reference_guid, str_of,
+};
 use crate::components::{Component, Instance, Overrides, Property, PropertyKind};
 use crate::math::Transform;
 use crate::scene::{Document, Node, Stroke};
@@ -552,14 +554,6 @@ fn variables_from(records: &BTreeMap<String, Value>) -> Variables {
         }
     }
     out
-}
-
-fn reference_guid(value: &Value) -> String {
-    if value.get("guid").is_some() {
-        guid_string(&value["guid"])
-    } else {
-        guid_string(value)
-    }
 }
 
 fn alias_target(value: &Value, vars: &Variables) -> Option<String> {
@@ -2049,7 +2043,7 @@ fn apply_consumption(
                     .or_else(|| vars.collection_by_set.get(&reference_guid(set)));
                 let name = entry
                     .get("variableModeID")
-                    .map(super::reference_guid)
+                    .map(reference_guid)
                     .and_then(|id| vars.mode_name.get(&id));
                 match (collection, name) {
                     (Some(collection), Some(name))
@@ -3370,13 +3364,7 @@ pub(super) fn import(
                     }
                     "blendMode" => match value.as_str() {
                         Some(mode) => {
-                            let mapped = match mode {
-                                "PASS_THROUGH" => "pass-through".to_string(),
-                                "UNSET" => "normal".to_string(),
-                                "PLUS_DARKER" => "plus-darker".to_string(),
-                                "PLUS_LIGHTER" => "plus-lighter".to_string(),
-                                _ => mode.to_ascii_lowercase().replace('_', "-"),
-                            };
+                            let mapped = super::blend::decode_blend_mode(mode);
                             if mapped == "pass-through" || crate::blend::valid_mode(&mapped) {
                                 fields.insert("blend".into(), Value::String(mapped));
                             } else {

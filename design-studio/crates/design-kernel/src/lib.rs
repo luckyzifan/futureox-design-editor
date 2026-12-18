@@ -31,6 +31,7 @@ pub mod component_updates;
 pub mod components;
 pub mod connectors;
 pub mod constraint_projection;
+mod data_uri;
 pub use futureox_design_raster::coverage;
 pub mod curve_boolean;
 mod curve_boolean_cache;

@@ -82,27 +82,17 @@ pub fn faces_json(bytes: &[u8]) -> Result<String, String> {
         // current identity. Typographic names, OS/2 weight and fvar axes are
         // additive: a variable file can be matched by wght instead of a static
         // style sibling. At most 16 axes are reported.
-        let mut axes = Vec::new();
-        for axis in face.variation_axes() {
-            if axes.len() >= 16 {
-                break;
-            }
-            let tag = axis.tag.to_string();
-            if tag.len() != 4
-                || !tag.chars().all(|c| c.is_ascii_alphanumeric())
-                || ![axis.min_value, axis.def_value, axis.max_value]
-                    .iter()
-                    .all(|value| value.is_finite())
-            {
-                continue;
-            }
-            axes.push(serde_json::json!({
-                "tag": tag,
-                "min": axis.min_value,
-                "default": axis.def_value,
-                "max": axis.max_value,
-            }));
-        }
+        let axes = sfnt::variation_axes(&face)
+            .into_iter()
+            .map(|axis| {
+                serde_json::json!({
+                    "tag": axis.tag,
+                    "min": axis.min,
+                    "default": axis.default,
+                    "max": axis.max,
+                })
+            })
+            .collect::<Vec<_>>();
         faces.push(serde_json::json!({
             "index": index,
             "family": name(ttf_parser::name_id::FAMILY),
@@ -301,29 +291,18 @@ impl LocalFonts {
 }
 
 fn host_font_id(digest: [u8; 32], index: u32) -> String {
-    let hex = digest
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let hex = futureox_design_foundation::hex::encode_lower(&digest);
     format!("{HOST_FONT_ID_PREFIX}{hex}-{index}")
 }
 
 /// Hex SHA-256 carried by a shared host font payload entry. Exactly 64 hex
 /// digits, nothing else.
 fn parse_hex_digest(value: &str) -> Option<[u8; 32]> {
-    if value.len() != 64 {
-        return None;
-    }
-    let mut digest = [0u8; 32];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
-        let high = (pair[0] as char).to_digit(16)?;
-        let low = (pair[1] as char).to_digit(16)?;
-        digest[index] = (high * 16 + low) as u8;
-    }
-    Some(digest)
+    futureox_design_foundation::hex::decode_exact::<32>(value)
 }
 
-fn compact_font_name(value: &str) -> String {
+/// Normalize family and style names for portable font matching.
+pub(crate) fn compact_font_name(value: &str) -> String {
     value
         .chars()
         .filter(|c| !matches!(c, ' ' | '_' | '-' | '\u{00a0}'))
@@ -1472,25 +1451,9 @@ fn encode_bgra_png(width: u32, height: u32, bytes: &[u8]) -> Option<Vec<u8>> {
 
 fn text_span_image_paint(image: &Arc<str>) -> crate::scene::Paint {
     crate::scene::Paint {
-        id: String::new(),
-        kind: "image".into(),
-        color: "#000000".into(),
-        opacity: 1.,
-        visible: true,
-        angle: 0.,
-        stops: vec![],
         image: Some(Arc::clone(image)),
-        video: None,
-        video_settings: None,
         fit: "stretch".into(),
-        blend: "normal".into(),
-        adjust: None,
-        tile: None,
-        color_interpolation: None,
-        spread_method: None,
-        source_node_id: None,
-        mesh: None,
-        transform: None,
+        ..crate::scene::Paint::blank("image")
     }
 }
 
@@ -1547,25 +1510,8 @@ fn materialize_text_spans(
             n.derived_path = Some(outline);
             if let Some(color) = color {
                 n.fills = vec![crate::scene::Paint {
-                    id: String::new(),
-                    kind: "solid".into(),
                     color,
-                    opacity: 1.,
-                    visible: true,
-                    angle: 0.,
-                    stops: vec![],
-                    image: None,
-                    video: None,
-                    video_settings: None,
-                    fit: "cover".into(),
-                    blend: "normal".into(),
-                    adjust: None,
-                    tile: None,
-                    color_interpolation: None,
-                    spread_method: None,
-                    source_node_id: None,
-                    mesh: None,
-                    transform: None,
+                    ..crate::scene::Paint::blank("solid")
                 }];
             }
         }

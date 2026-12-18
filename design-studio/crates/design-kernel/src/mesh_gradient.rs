@@ -94,15 +94,15 @@ impl MeshGradient {
                 let f = p01 - p00;
                 let df_bot = p11 - p01;
                 let g = p00 - p10 + p11 - p01;
-                let quad_a = -cross(f, g);
-                let cross_fe = cross(f, e);
-                let quad_a_s = -cross(e, g);
-                let cross_ef = cross(e, f);
+                let quad_a = -f.cross(g);
+                let cross_fe = f.cross(e);
+                let quad_a_s = -e.cross(g);
+                let cross_ef = e.cross(f);
                 let dc_top = std::array::from_fn(|i| c10.0[i] - c00.0[i]);
                 let dc_bot = std::array::from_fn(|i| c11.0[i] - c01.0[i]);
                 let edge = |a: Point, b: Point| {
                     let d = b - a;
-                    (a, d, dot(d, d))
+                    (a, d, d.dot(d))
                 };
                 let edges = [
                     edge(p00, p10),
@@ -288,16 +288,6 @@ struct Patch {
 }
 
 #[inline]
-fn cross(a: Point, b: Point) -> f64 {
-    a.x * b.y - a.y * b.x
-}
-
-#[inline]
-fn dot(a: Point, b: Point) -> f64 {
-    a.x * b.x + a.y * b.y
-}
-
-#[inline]
 fn smoothstep(t: f64) -> f32 {
     let t = t.clamp(0.0, 1.0);
     (t * t * (3.0 - 2.0 * t)) as f32
@@ -340,8 +330,8 @@ impl Patch {
 
         // Solve cross(h - t * f, e + t * g) == 0 => a * t^2 + b * t + c == 0
         let a = self.quad_a;
-        let b = cross(h, g) - self.cross_fe;
-        let c = cross(h, e);
+        let b = h.cross(g) - self.cross_fe;
+        let c = h.cross(e);
 
         let mut candidates = [f64::NAN; 2];
         let mut count = 0usize;
@@ -352,14 +342,14 @@ impl Patch {
             } else {
                 // Degenerate row height; try solving along s first:
                 let a_s = self.quad_a_s;
-                let b_s = cross(h, g) - self.cross_ef;
-                let c_s = cross(h, f);
+                let b_s = h.cross(g) - self.cross_ef;
+                let c_s = h.cross(f);
                 if a_s.abs() < 1e-10 && b_s.abs() > 1e-12 {
                     let s = -c_s / b_s;
                     let col = f + g * s;
-                    let denom = dot(col, col);
+                    let denom = col.dot(col);
                     if denom > 1e-12 {
-                        let t = dot(q - (self.p00 + e * s), col) / denom;
+                        let t = (q - (self.p00 + e * s)).dot(col) / denom;
                         if (-EPS..=1.0 + EPS).contains(&s) && (-EPS..=1.0 + EPS).contains(&t) {
                             return Some((s.clamp(0.0, 1.0), t.clamp(0.0, 1.0)));
                         }
@@ -386,9 +376,9 @@ impl Patch {
                 continue;
             }
             let row_vec = e + g * t;
-            let denom = dot(row_vec, row_vec);
+            let denom = row_vec.dot(row_vec);
             let s = if denom > 1e-12 {
-                dot(q - (self.p00 + f * t), row_vec) / denom
+                (q - (self.p00 + f * t)).dot(row_vec) / denom
             } else {
                 0.5
             };
@@ -398,7 +388,7 @@ impl Patch {
             let sc = s.clamp(0.0, 1.0);
             let tc = t.clamp(0.0, 1.0);
             let diff = self.eval_pos(sc, tc) - q;
-            let err = dot(diff, diff);
+            let err = diff.dot(diff);
             if err <= 1e-6 && best.is_none_or(|b| err < b.2) {
                 best = Some((sc, tc, err));
             }
@@ -416,10 +406,10 @@ impl Patch {
             let r = q - pos;
             let ds = self.p00.lerp(self.p01, t) * -1.0 + self.p10.lerp(self.p11, t);
             let dt = self.p00.lerp(self.p10, s) * -1.0 + self.p01.lerp(self.p11, s);
-            let det = cross(ds, dt);
+            let det = ds.cross(dt);
             if det.abs() > 1e-10 {
-                let step_s = cross(r, dt) / det;
-                let step_t = cross(ds, r) / det;
+                let step_s = r.cross(dt) / det;
+                let step_t = ds.cross(r) / det;
                 s = (s + step_s).clamp(0.0, 1.0);
                 t = (t + step_t).clamp(0.0, 1.0);
             } else {
@@ -429,7 +419,7 @@ impl Patch {
         let mut best_s = s;
         let mut best_t = t;
         let d0 = self.eval_pos(s, t) - q;
-        let mut best_d2 = dot(d0, d0);
+        let mut best_d2 = d0.dot(d0);
 
         let check_seg = |(a, ab, denom): (Point, Point, f64),
                          map: fn(f64) -> (f64, f64),
@@ -437,13 +427,13 @@ impl Patch {
                          best_t: &mut f64,
                          best_d2: &mut f64| {
             let u = if denom > 1e-12 {
-                (dot(q - a, ab) / denom).clamp(0.0, 1.0)
+                ((q - a).dot(ab) / denom).clamp(0.0, 1.0)
             } else {
                 0.0
             };
             let (cs, ct) = map(u);
             let diff = a + ab * u - q;
-            let d2 = dot(diff, diff);
+            let d2 = diff.dot(diff);
             if d2 < *best_d2 {
                 *best_s = cs;
                 *best_t = ct;

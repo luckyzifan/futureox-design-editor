@@ -31,13 +31,7 @@ fn standard_png(uri: &str) -> bool {
     false
 }
 fn colour(s: &str) -> Option<f64> {
-    let (space, rgb, alpha) = crate::color::parse(s, crate::color::ColorSpace::Srgb).ok()?;
-    (matches!(
-        space,
-        crate::color::ColorSpace::Srgb | crate::color::ColorSpace::LinearSrgb
-    ) && rgb.iter().all(|v| (0. ..=1.).contains(v))
-        && (0. ..=1.).contains(&alpha))
-    .then_some(alpha)
+    super::paint_bound::bounded_srgb_alpha(s)
 }
 fn bounded_paint(p: &Paint) -> bool {
     !p.visible

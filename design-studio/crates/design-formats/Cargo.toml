@@ -14,6 +14,7 @@ sketch-legacy-plist = ["dep:plist", "dep:sha1", "dep:base64", "dep:unicode-segme
 pdf-interop = []
 
 [dependencies]
+futureox-design-foundation = { path = "../design-foundation" }
 futureox-design-runtime = { path = "../design-runtime", default-features = false }
 futureox-design-color = { path = "../design-color", default-features = false, optional = true }
 serde.workspace = true

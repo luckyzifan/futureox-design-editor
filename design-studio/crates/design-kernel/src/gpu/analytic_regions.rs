@@ -82,11 +82,7 @@ pub(super) struct Plan {
 }
 
 fn bounded(r: Rect) -> bool {
-    r.pixels() <= MAX_SURFACE_PIXELS
-        && r.w.max(r.h) <= 16_384
-        && [r.x, r.y, r.right(), r.bottom()]
-            .iter()
-            .all(|v| i64::from(*v).abs() <= MAX_LATTICE)
+    r.pixels() <= MAX_SURFACE_PIXELS && r.w.max(r.h) <= 16_384 && super::bounded_rect(r)
 }
 
 fn expand_axis(r: Rect, radius: i32, axis: usize) -> Rect {
@@ -163,13 +159,7 @@ fn shift(r: Rect, x: f64, y: f64) -> Rect {
 }
 
 fn bounded_color(value: &str) -> bool {
-    crate::color::parse(value, crate::color::ColorSpace::Srgb).is_ok_and(|(space, rgb, alpha)| {
-        matches!(
-            space,
-            crate::color::ColorSpace::Srgb | crate::color::ColorSpace::LinearSrgb
-        ) && rgb.iter().all(|v| (0. ..=1.).contains(v))
-            && (0. ..=1.).contains(&alpha)
-    })
+    super::paint_bound::bounded_srgb(value)
 }
 
 fn bounded_paint(paint: &crate::scene::Paint) -> bool {

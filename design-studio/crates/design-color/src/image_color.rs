@@ -69,34 +69,20 @@ pub fn exif_orientation(bytes: &[u8]) -> Result<image::metadata::Orientation, St
         return Err("Image EXIF metadata exceeds 4 MiB".into());
     }
     let bytes = bytes.strip_prefix(b"Exif\0\0").unwrap_or(bytes);
-    let little = match bytes.get(..4) {
-        Some(b"II\x2a\0") => true,
-        Some(b"MM\0\x2a") => false,
+    let endian = match bytes.get(..4) {
+        Some(b"II\x2a\0") => futureox_design_foundation::bytes::Endian::Little,
+        Some(b"MM\0\x2a") => futureox_design_foundation::bytes::Endian::Big,
         _ => return Err("Invalid EXIF TIFF header".into()),
     };
     let u16_at = |at: usize| -> Result<u16, String> {
-        let raw: [u8; 2] = bytes
-            .get(at..at + 2)
-            .ok_or("Truncated EXIF directory")?
-            .try_into()
-            .unwrap();
-        Ok(if little {
-            u16::from_le_bytes(raw)
-        } else {
-            u16::from_be_bytes(raw)
-        })
+        endian
+            .u16(bytes, at)
+            .ok_or_else(|| "Truncated EXIF directory".into())
     };
     let u32_at = |at: usize| -> Result<u32, String> {
-        let raw: [u8; 4] = bytes
-            .get(at..at + 4)
-            .ok_or("Truncated EXIF directory")?
-            .try_into()
-            .unwrap();
-        Ok(if little {
-            u32::from_le_bytes(raw)
-        } else {
-            u32::from_be_bytes(raw)
-        })
+        endian
+            .u32(bytes, at)
+            .ok_or_else(|| "Truncated EXIF directory".into())
     };
     let offset = u32_at(4)? as usize;
     // A null first-IFD pointer denotes no directory, hence no orientation.
@@ -119,20 +105,15 @@ pub fn exif_orientation(bytes: &[u8]) -> Result<image::metadata::Orientation, St
         if u16_at(at)? != 0x0112 {
             continue;
         }
-        if u16_at(at + 2)? != 3 || u32_at(at + 4)? != 1 {
-            return Err("Invalid EXIF orientation type or count".into());
-        }
-        let value = u16_at(at + 8)?;
-        let current = u8::try_from(value)
-            .ok()
-            .and_then(Orientation::from_exif)
-            .ok_or("Invalid EXIF orientation value (expected 1 through 8)")?;
-        if orientation.is_some_and(|previous| previous != current) {
-            return Err("Conflicting EXIF orientation values".into());
-        }
-        orientation = Some(current);
+        use futureox_design_foundation::tiff;
+        tiff::validate_orientation_type(u16_at(at + 2)?, u32_at(at + 4)?)
+            .map_err(|e| e.message("EXIF"))?;
+        tiff::record_orientation_value(u16_at(at + 8)?, &mut orientation)
+            .map_err(|e| e.message("EXIF"))?;
     }
-    Ok(orientation.unwrap_or(Orientation::NoTransforms))
+    Ok(orientation
+        .and_then(Orientation::from_exif)
+        .unwrap_or(Orientation::NoTransforms))
 }
 
 enum IccTransform {

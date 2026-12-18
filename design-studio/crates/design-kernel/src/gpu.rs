@@ -14,6 +14,7 @@ mod dense_paint;
 mod fragments;
 #[cfg(test)]
 mod page_dependency_tests;
+mod paint_bound;
 pub mod scene_plan;
 mod scratch;
 mod source_filter;
@@ -47,6 +48,14 @@ type CameraPrepareKey = (
     Option<crate::animation::Sample>,
 );
 type PreparedGeometry = HashMap<String, crate::geometry_snapshot::Prepared>;
+
+/// Conservative analytic device-coordinate bound shared by GPU region walks.
+pub(super) fn bounded_rect(r: Rect) -> bool {
+    !r.empty()
+        && [r.x, r.y, r.right(), r.bottom()]
+            .iter()
+            .all(|v| i64::from(*v).abs() <= 1_048_576)
+}
 
 fn prepared_bytes(prepared: &PreparedGeometry) -> usize {
     let contours = |cs: &Vec<crate::path::Contour>| {
@@ -2938,12 +2947,6 @@ fn painter_support_extent(
     coherent: bool,
     capture_stages: Option<&PainterStages>,
 ) -> Option<PainterSupport> {
-    fn bounded(r: Rect) -> bool {
-        !r.empty()
-            && [r.x, r.y, r.right(), r.bottom()]
-                .iter()
-                .all(|v| i64::from(*v).abs() <= 1_048_576)
-    }
     fn contains(outer: Rect, inner: Rect) -> bool {
         outer.intersect(inner) == inner
     }
@@ -2981,7 +2984,7 @@ fn painter_support_extent(
     }
     impl Walk<'_> {
         fn include(&mut self, r: Rect) -> Option<()> {
-            if !bounded(r) {
+            if !bounded_rect(r) {
                 return None;
             }
             self.extent = self.extent.union(r);
@@ -3149,11 +3152,11 @@ fn painter_support_extent(
     let managed = doc.color_management.is_some();
     // Unmanaged analytic rendering uses three Gaussian boxes. Its support
     // differs from the integrated tent, so this certificate cannot apply.
-    if !managed && !coherent || !bounded(output) {
+    if !managed && !coherent || !bounded_rect(output) {
         return None;
     }
     let guarded = output.expand(2);
-    if !bounded(guarded) {
+    if !bounded_rect(guarded) {
         return None;
     }
     let mut walk = Walk {

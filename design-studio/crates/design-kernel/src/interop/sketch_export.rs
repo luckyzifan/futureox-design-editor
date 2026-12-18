@@ -133,12 +133,7 @@ pub(super) fn hex_to_rgba(value: &str, alpha: f64, settings: ColorSettings) -> R
 }
 
 pub(super) fn data_uri_bytes(uri: &str) -> Option<(String, Vec<u8>)> {
-    let payload = uri.strip_prefix("data:")?;
-    let (meta, data64) = payload.split_once(',')?;
-    let mime = meta.split(';').next().unwrap_or("image/png").to_string();
-    let bytes =
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data64.trim()).ok()?;
-    Some((mime, bytes))
+    crate::data_uri::decode_base64(uri)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -191,22 +186,14 @@ pub(super) fn sha1_hex(bytes: &[u8]) -> String {
 }
 
 pub(super) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    futureox_design_foundation::hex::encode_lower(bytes)
 }
 
 /// Sketch readers expect UUID-shaped object IDs; derive one deterministically
 /// from our node id so re-exports stay stable, and stash the original id in
 /// userInfo for loss-free round-trips.
 pub(super) fn sketch_shared_style_id(id: &str) -> String {
-    if id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
-    {
+    if futureox_design_foundation::id::is_uuid_shaped(id) {
         id.to_owned()
     } else {
         sketch_id(id)
@@ -214,15 +201,7 @@ pub(super) fn sketch_shared_style_id(id: &str) -> String {
 }
 
 pub(super) fn sketch_id(id: &str) -> String {
-    if id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
-    {
+    if futureox_design_foundation::id::is_uuid_shaped(id) {
         return id.to_owned();
     }
     use sha2::Digest;

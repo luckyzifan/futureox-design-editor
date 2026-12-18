@@ -944,31 +944,63 @@ fn check_directory(backend: &Backend, id: Option<&str>, path: &std::path::Path) 
     }
     Ok(())
 }
+/// State machine shared by the blocking and async frame readers.
+pub(crate) struct FrameBuffer {
+    bytes: Vec<u8>,
+    oversized: bool,
+    saw_data: bool,
+    limit: usize,
+}
+
+impl FrameBuffer {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            oversized: false,
+            saw_data: false,
+            limit,
+        }
+    }
+
+    /// Process one `fill_buf` chunk. Returns the bytes to consume and whether
+    /// the newline-terminated frame is complete.
+    pub(crate) fn feed(&mut self, available: &[u8]) -> (usize, bool) {
+        self.saw_data = true;
+        let newline = available.iter().position(|&c| c == b'\n');
+        let length = newline.unwrap_or(available.len());
+        if !self.oversized {
+            if length > self.limit.saturating_sub(self.bytes.len()) {
+                self.oversized = true;
+                self.bytes.clear();
+            } else {
+                self.bytes.extend_from_slice(&available[..length]);
+            }
+        }
+        (length + usize::from(newline.is_some()), newline.is_some())
+    }
+
+    pub(crate) fn finish(self) -> Option<(Vec<u8>, bool)> {
+        self.saw_data.then_some((self.bytes, self.oversized))
+    }
+
+    pub(crate) fn into_frame(self) -> (Vec<u8>, bool) {
+        (self.bytes, self.oversized)
+    }
+}
+
 /// Reads at most limit bytes into memory. An oversized line is drained without
 /// allocating it, then one error is emitted and the next request remains usable.
 fn read_frame(reader: &mut impl BufRead, limit: usize) -> io::Result<Option<(Vec<u8>, bool)>> {
-    let mut frame = Vec::new();
-    let mut oversized = false;
-    let mut saw_data = false;
+    let mut frame = FrameBuffer::new(limit);
     loop {
         let available = reader.fill_buf()?;
         if available.is_empty() {
-            return Ok(saw_data.then_some((frame, oversized)));
+            return Ok(frame.finish());
         }
-        saw_data = true;
-        let newline = available.iter().position(|&c| c == b'\n');
-        let length = newline.unwrap_or(available.len());
-        if !oversized {
-            if length > limit.saturating_sub(frame.len()) {
-                oversized = true;
-                frame.clear();
-            } else {
-                frame.extend_from_slice(&available[..length]);
-            }
-        }
-        reader.consume(length + usize::from(newline.is_some()));
-        if newline.is_some() {
-            return Ok(Some((frame, oversized)));
+        let (consumed, complete) = frame.feed(available);
+        reader.consume(consumed);
+        if complete {
+            return Ok(Some(frame.into_frame()));
         }
     }
 }
