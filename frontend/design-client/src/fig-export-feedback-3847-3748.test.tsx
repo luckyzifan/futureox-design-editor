@@ -3,6 +3,7 @@ import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import App from './App'
 import { Editor } from './engine'
 import { registerPendingEdit } from './pending-edits'
 import { download } from './persistence'
@@ -137,7 +138,6 @@ async function flush() {
   await act(async () => { for (let i = 0; i < 30; i++) await Promise.resolve() })
 }
 async function renderApp() {
-  const { default: App } = await import('./App')
   Object.defineProperty(window, 'coreDesktop', { configurable: true, value: bridge() })
   await act(async () => {
     root.render(<App />)
