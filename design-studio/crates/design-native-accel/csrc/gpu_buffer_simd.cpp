@@ -85,6 +85,16 @@ inline bool cpu_has_avx2() noexcept {
 #define FUTUREOX_TARGET_AVX2
 #endif
 
+inline unsigned clz32_nonzero(uint32_t mask) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    unsigned long index = 0;
+    _BitScanReverse(&index, static_cast<unsigned long>(mask));
+    return 31u - static_cast<unsigned>(index);
+#else
+    return static_cast<unsigned>(__builtin_clz(mask));
+#endif
+}
+
 FUTUREOX_TARGET_AVX2
 size_t find_first_mismatch_avx2(const uint8_t* a, const uint8_t* b, size_t len) noexcept {
     size_t i = 0;
@@ -177,13 +187,17 @@ size_t find_first_mismatch_bytes(const uint8_t* a, const uint8_t* b, size_t len)
 #if defined(FUTUREOX_GPUBUF_NEON)
     size_t i = 0;
     for (; i + 256 <= len; i += 256) {
-        uint8x16_t any = vdupq_n_u8(0u);
-        for (size_t k = 0; k < 256; k += 16) {
-            any = vorrq_u8(
-                any,
-                veorq_u8(vld1q_u8(a + i + k), vld1q_u8(b + i + k))
-            );
+        uint8x16_t acc0 = vdupq_n_u8(0u);
+        uint8x16_t acc1 = vdupq_n_u8(0u);
+        uint8x16_t acc2 = vdupq_n_u8(0u);
+        uint8x16_t acc3 = vdupq_n_u8(0u);
+        for (size_t k = 0; k < 256; k += 64) {
+            acc0 = vorrq_u8(acc0, veorq_u8(vld1q_u8(a + i + k), vld1q_u8(b + i + k)));
+            acc1 = vorrq_u8(acc1, veorq_u8(vld1q_u8(a + i + k + 16), vld1q_u8(b + i + k + 16)));
+            acc2 = vorrq_u8(acc2, veorq_u8(vld1q_u8(a + i + k + 32), vld1q_u8(b + i + k + 32)));
+            acc3 = vorrq_u8(acc3, veorq_u8(vld1q_u8(a + i + k + 48), vld1q_u8(b + i + k + 48)));
         }
+        const uint8x16_t any = vorrq_u8(vorrq_u8(acc0, acc1), vorrq_u8(acc2, acc3));
         if (vmaxvq_u8(any) != 0u) {
             for (size_t blk = 0; blk < 256; blk += 16) {
                 const uint8x16_t d = veorq_u8(
@@ -271,13 +285,17 @@ size_t find_last_mismatch_end_bytes(
 #if defined(FUTUREOX_GPUBUF_NEON)
     while (end - first >= 256) {
         const size_t block = end - 256;
-        uint8x16_t any = vdupq_n_u8(0u);
-        for (size_t k = 0; k < 256; k += 16) {
-            any = vorrq_u8(
-                any,
-                veorq_u8(vld1q_u8(a + block + k), vld1q_u8(b + block + k))
-            );
+        uint8x16_t acc0 = vdupq_n_u8(0u);
+        uint8x16_t acc1 = vdupq_n_u8(0u);
+        uint8x16_t acc2 = vdupq_n_u8(0u);
+        uint8x16_t acc3 = vdupq_n_u8(0u);
+        for (size_t k = 0; k < 256; k += 64) {
+            acc0 = vorrq_u8(acc0, veorq_u8(vld1q_u8(a + block + k), vld1q_u8(b + block + k)));
+            acc1 = vorrq_u8(acc1, veorq_u8(vld1q_u8(a + block + k + 16), vld1q_u8(b + block + k + 16)));
+            acc2 = vorrq_u8(acc2, veorq_u8(vld1q_u8(a + block + k + 32), vld1q_u8(b + block + k + 32)));
+            acc3 = vorrq_u8(acc3, veorq_u8(vld1q_u8(a + block + k + 48), vld1q_u8(b + block + k + 48)));
         }
+        const uint8x16_t any = vorrq_u8(vorrq_u8(acc0, acc1), vorrq_u8(acc2, acc3));
         if (vmaxvq_u8(any) != 0u) {
             size_t hi = end;
             while (hi > block) {
@@ -335,11 +353,10 @@ size_t find_last_mismatch_end_bytes(
         const size_t block = end - 16;
         const __m128i va = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + block));
         const __m128i vb = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + block));
-        if (_mm_movemask_epi8(_mm_cmpeq_epi8(va, vb)) != 0xFFFF) {
-            while (end > block && a[end - 1] == b[end - 1]) {
-                --end;
-            }
-            return end;
+        const uint32_t eq = static_cast<uint32_t>(
+            _mm_movemask_epi8(_mm_cmpeq_epi8(va, vb))) & 0xFFFFu;
+        if (eq != 0xFFFFu) {
+            return block + 32u - clz32_nonzero((~eq) & 0xFFFFu);
         }
         end = block;
     }
