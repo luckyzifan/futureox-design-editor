@@ -123,11 +123,11 @@ pub fn field(point: [f64; 2], channel: usize) -> f64 {
                 if dx * dx + dy * dy > CELL_REACH_SQ {
                     continue;
                 }
-                let slot = (i_hash.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                let hash = i_hash.wrapping_mul(0x9E37_79B9_7F4A_7C15)
                     ^ (j as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
-                    ^ channel_key.wrapping_mul(0x1656_67B1_9E37_79F9))
-                    as usize;
-                let slot = (slot ^ (slot >> 32)) & (KERNEL_CACHE_SLOTS - 1);
+                    ^ channel_key.wrapping_mul(0x1656_67B1_9E37_79F9);
+                // Fold before narrowing to a 32-bit wasm address.
+                let slot = (hash ^ (hash >> 32)) as usize & (KERNEL_CACHE_SLOTS - 1);
                 let cached = cache[slot];
                 let kernel = if cached.valid
                     && cached.channel == channel_key
