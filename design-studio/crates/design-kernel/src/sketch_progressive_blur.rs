@@ -905,11 +905,23 @@ impl Field {
         })
     }
 
-    fn strength(&self, x: f32, y: f32) -> f32 {
-        let project = |[a, b, c]: [f32; 3]| a.mul_add(x, b.mul_add(y, c));
-        let along = project(self.along);
+    #[inline]
+    fn row_bases(&self, y: f32) -> [f32; 2] {
+        [
+            self.along[1].mul_add(y, self.along[2]),
+            if self.radial {
+                self.across[1].mul_add(y, self.across[2])
+            } else {
+                0.
+            },
+        ]
+    }
+
+    #[inline]
+    fn strength_with_bases(&self, x: f32, [along_base, across_base]: [f32; 2]) -> f32 {
+        let along = self.along[0].mul_add(x, along_base);
         let position = if self.radial {
-            let across = project(self.across);
+            let across = self.across[0].mul_add(x, across_base);
             (along * along + across * across).sqrt()
         } else {
             along
@@ -924,6 +936,10 @@ impl Field {
             return strength;
         };
         strength + (end - strength) * ((position - low) / (high - low))
+    }
+
+    fn strength(&self, x: f32, y: f32) -> f32 {
+        self.strength_with_bases(x, self.row_bases(y))
     }
 }
 
@@ -1334,49 +1350,131 @@ fn apply_optical_plates(
         .max()
         .unwrap_or(0);
     let _weights = output.reserve_scratch::<f32>(filter_words)?;
+    // The local field strength is level-independent. Cache it once when the
+    // scratch ledger admits the allocation; otherwise keep the per-level loop.
+    let mut _cache_allocation = None;
+    let mut locals = Vec::new();
+    let mut max_local = f32::NEG_INFINITY;
+    let mut cached = false;
+    let can_cache = levels.len() > 1 && w > 0 && h > 0;
+    #[cfg(not(target_arch = "wasm32"))]
+    let cache_admitted = can_cache && output.admits_scratch(w * h * std::mem::size_of::<f32>());
+    #[cfg(target_arch = "wasm32")]
+    let cache_admitted = can_cache;
+    if cache_admitted {
+        if let Ok(allocation) = output.reserve_scratch::<f32>(w * h) {
+            _cache_allocation = allocation;
+            locals.reserve_exact(w * h);
+            let (rect_x, rect_y) = (output.rect.x as f32, output.rect.y as f32);
+            let (origin_x, origin_y) = (origin.x as f32, origin.y as f32);
+            for y in 0..h {
+                let wy = rect_y + y as f32 + 0.5 + origin_y;
+                let bases = field.row_bases(wy);
+                for x in 0..w {
+                    let wx = rect_x + x as f32 + 0.5 + origin_x;
+                    let local = sigma * field.strength_with_bases(wx, bases);
+                    max_local = max_local.max(local);
+                    locals.push(local);
+                }
+            }
+            cached = true;
+        }
+    }
     let mut prev_sigma = 0f32;
-    for &level in levels.iter().skip(1) {
-        blur_uniform_plate(
-            original,
-            &mut current,
-            &mut scratch,
-            level,
-            clamp_edges,
-            byte,
-        )?;
-        let lo = if prev_sigma > 0. {
-            prev_sigma
-        } else {
-            level * (0.7 / 1.5)
-        };
-        let interval = if prev_sigma > 0. {
-            (level / lo).log2()
-        } else {
-            level - lo
-        };
-        for y in 0..h {
-            crate::render_cancellation::checkpoint()?;
-            for x in 0..w {
-                let wx = output.rect.x as f32 + x as f32 + 0.5 + origin.x as f32;
-                let wy = output.rect.y as f32 + y as f32 + 0.5 + origin.y as f32;
-                let local = sigma * field.strength(wx, wy);
-                if local > lo {
-                    let index = y * w + x;
-                    if local >= level {
-                        output.pixels[index] = current.pixels[index];
-                    } else {
-                        let t = if prev_sigma > 0. {
-                            ((local / lo).log2() / interval).clamp(0., 1.)
+    if cached {
+        for &level in levels.iter().skip(1) {
+            let lo = if prev_sigma > 0. {
+                prev_sigma
+            } else {
+                level * (0.7 / 1.5)
+            };
+            // The plate at this level is only read by pixels whose local
+            // radius reaches past the previous plate boundary.
+            if max_local <= lo {
+                crate::render_cancellation::checkpoint()?;
+                prev_sigma = level;
+                continue;
+            }
+            blur_uniform_plate(
+                original,
+                &mut current,
+                &mut scratch,
+                level,
+                clamp_edges,
+                byte,
+            )?;
+            let interval = if prev_sigma > 0. {
+                (level / lo).log2()
+            } else {
+                level - lo
+            };
+            for y in 0..h {
+                crate::render_cancellation::checkpoint()?;
+                let row = &locals[y * w..(y + 1) * w];
+                for x in 0..w {
+                    let local = row[x];
+                    if local > lo {
+                        let index = y * w + x;
+                        if local >= level {
+                            output.pixels[index] = current.pixels[index];
                         } else {
-                            ((local - lo) / interval).clamp(0., 1.)
-                        };
-                        output.pixels[index] =
-                            Pixel(lerp4(output.pixels[index].0, current.pixels[index].0, t));
+                            let t = if prev_sigma > 0. {
+                                ((local / lo).log2() / interval).clamp(0., 1.)
+                            } else {
+                                ((local - lo) / interval).clamp(0., 1.)
+                            };
+                            output.pixels[index] =
+                                Pixel(lerp4(output.pixels[index].0, current.pixels[index].0, t));
+                        }
                     }
                 }
             }
+            prev_sigma = level;
         }
-        prev_sigma = level;
+    } else {
+        for &level in levels.iter().skip(1) {
+            blur_uniform_plate(
+                original,
+                &mut current,
+                &mut scratch,
+                level,
+                clamp_edges,
+                byte,
+            )?;
+            let lo = if prev_sigma > 0. {
+                prev_sigma
+            } else {
+                level * (0.7 / 1.5)
+            };
+            let interval = if prev_sigma > 0. {
+                (level / lo).log2()
+            } else {
+                level - lo
+            };
+            for y in 0..h {
+                crate::render_cancellation::checkpoint()?;
+                for x in 0..w {
+                    let wx = output.rect.x as f32 + x as f32 + 0.5 + origin.x as f32;
+                    let wy = output.rect.y as f32 + y as f32 + 0.5 + origin.y as f32;
+                    let local = sigma * field.strength(wx, wy);
+                    if local > lo {
+                        let index = y * w + x;
+                        if local >= level {
+                            output.pixels[index] = current.pixels[index];
+                        } else {
+                            let t = if prev_sigma > 0. {
+                                ((local / lo).log2() / interval).clamp(0., 1.)
+                            } else {
+                                ((local - lo) / interval).clamp(0., 1.)
+                            };
+                            output.pixels[index] =
+                                Pixel(lerp4(output.pixels[index].0, current.pixels[index].0, t));
+                        }
+                    }
+                }
+            }
+            prev_sigma = level;
+        }
     }
     if byte {
         output.quantize_rgba8();
