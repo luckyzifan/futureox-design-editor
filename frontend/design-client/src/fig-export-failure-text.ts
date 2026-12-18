@@ -99,6 +99,11 @@ const REFUSALS: readonly RefusalText[] = [
     en: m => `Cannot export native .fig: the document uses a ${m[1]} ${m[2]}, which .fig cannot preserve. Keep the native .fd file, or remove that ${m[2]} and try again.`,
   },
   {
+    match: /FIG cannot locate component override/,
+    zh: () => '无法导出原生 .fig：某个组件实例的覆盖指向主组件中不存在的图层。请保留 .fd 原生文件，或选择「丢弃后继续导出」把无法定位的覆盖从副本中去掉。',
+    en: () => 'Cannot export native .fig: a component instance has an override that points to a layer missing from its main component. Keep the native .fd file, or choose “Discard and continue exporting” to drop the unresolvable override from the copy.',
+  },
+  {
     match: /FIG cannot (?:preserve|locate) component override (.+)\.?$/,
     zh: m => `无法导出原生 .fig：组件实例的覆盖内容（${m[1].replace(/\.$/, '')}）无法保留。请保留 .fd 原生文件，或先移除该实例覆盖后重试。`,
     en: m => `Cannot export native .fig: a component instance override (${m[1].replace(/\.$/, '')}) cannot be preserved. Keep the native .fd file, or remove that instance override and try again.`,
@@ -107,11 +112,6 @@ const REFUSALS: readonly RefusalText[] = [
     match: /FIG page references content outside its scope: Missing main component/,
     zh: () => '无法把当前页单独导出为原生 .fig：这一页的实例引用了其他页面上的主组件。请改为导出整个文档，或先把主组件放到同一页。',
     en: () => 'Cannot export this page alone as native .fig: instances on it reference main components that live on another page. Export the whole document instead, or move the main components onto this page.',
-  },
-  {
-    match: /FIG cannot locate component override/,
-    zh: () => '无法导出原生 .fig：某个组件实例的覆盖指向主组件中不存在的图层。请保留 .fd 原生文件，或选择「丢弃后继续导出」把无法定位的覆盖从副本中去掉。',
-    en: () => 'Cannot export native .fig: a component instance has an override that points to a layer missing from its main component. Keep the native .fd file, or choose “Discard and continue exporting” to drop the unresolvable override from the copy.',
   },
   {
     match: /FIG page references content outside its scope: (.+)/,
