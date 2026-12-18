@@ -14,6 +14,7 @@
 // Electron GPU visual acceptance (Metal/DX12/Vulkan) runs separately via
 // `scripts/run-desktop-review.mjs` and `frontend/design-desktop/scripts/release-desktop-session.mjs`.
 
+import { isMainScript } from './lib/invoked.mjs'
 import { execFile, spawn } from 'node:child_process'
 import { lstat, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -79,6 +80,7 @@ export function buildAcceptancePlan({
             '--test',
             'scripts/repo-contracts.test.mjs',
             'scripts/check-ratchets.test.mjs',
+            'scripts/invoked.test.mjs',
             'scripts/test-entrypoints.test.mjs',
             'scripts/run-platform-matrix.test.mjs',
             'scripts/capture-perf-report.test.mjs',
@@ -429,7 +431,7 @@ async function main() {
   if (!report.passed) process.exitCode = 1
 }
 
-const isEntry = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const isEntry = isMainScript(import.meta.url)
 if (isEntry) {
   await main()
 }

@@ -1,6 +1,7 @@
 // Unified repository regression pipeline orchestrating static contracts, Rust kernel/backend
 // suites, client Vitest domain suites, desktop/MCP host contracts, and real Electron BrowserWindow
 // hardware WebGPU end-to-end verification with explicit PASS / FAIL / NOT_RUN boundaries.
+import { isMainScript } from './lib/invoked.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
@@ -42,6 +43,7 @@ export const REGRESSION_STAGES = [
           '--test',
           'scripts/repo-contracts.test.mjs',
           'scripts/check-ratchets.test.mjs',
+          'scripts/invoked.test.mjs',
           'scripts/test-entrypoints.test.mjs',
           'scripts/opensource-prep.test.mjs',
           'scripts/run-regression-suite.test.mjs',
@@ -480,7 +482,7 @@ export async function runRegressionSuite(rawArgs = process.argv.slice(2), option
   return exitCode
 }
 
-const invokedDirectly = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const invokedDirectly = isMainScript(import.meta.url)
 if (invokedDirectly) {
   process.exitCode = await runRegressionSuite()
 }
