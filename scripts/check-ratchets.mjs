@@ -4,7 +4,8 @@
 // no shipped source file may cross the line budget or grow past its recorded
 // size. Only tracked files are measured, and test code is left out: what sits
 // under tests/ or carries a test name, a client helper that imports the test
-// runner, and a Rust file that the module tree mounts only under cfg(test).
+// runner, a Rust file that the module tree mounts only under cfg(test), and
+// the inline `#[cfg(test)] mod … { … }` blocks of any other Rust file.
 //
 //   node scripts/check-ratchets.mjs                    check against the baseline
 //   node scripts/check-ratchets.mjs --json             machine-readable result
@@ -132,6 +133,8 @@ const countMatches = (text, regex) => {
 }
 
 const countLines = text => text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
+const INLINE_TEST_MODULE = /#\[cfg\(\s*(?:all\(\s*)?test\b/
+const PARENT_GLOB = /^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+super::\*\s*;/gm
 
 function emptyBlocks(masked, pattern, openAt) {
   let total = 0
@@ -270,8 +273,7 @@ export function ratchets(codes, testOnly = new Set()) {
       select: kernelSource,
       lang: 'rust',
       needle: 'use super::*',
-      count: ({ noLiterals }, text) =>
-        countMatches(stripRustTestModules(text, noLiterals), /^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+super::\*\s*;/gm),
+      count: ({ noLiterals }) => countMatches(noLiterals, PARENT_GLOB),
     },
     {
       id: 'rust-allow-too-many-arguments',
@@ -343,11 +345,17 @@ export function measureRatchets(repoRoot) {
     const text = textOf(rel)
     if (sized) fileLines[rel] = countLines(text)
     const views = {}
+    const shipped = {}
     for (const def of needed) {
       const possible = def.needle === undefined || (typeof def.needle === 'string' ? text.includes(def.needle) : def.needle.test(text))
       if (!possible) continue
       views[def.lang] ??= scanSource(text, def.lang)
-      const contribution = def.count(views[def.lang], text)
+      // The inline `#[cfg(test)] mod … { … }` blocks of a Rust file are test code.
+      let view = views[def.lang]
+      if (def.lang === 'rust' && INLINE_TEST_MODULE.test(text)) {
+        view = shipped.rust ??= scanSource(stripRustTestModules(text, views.rust.noLiterals), 'rust')
+      }
+      const contribution = def.count(view, text)
       if (contribution > 0) perFile.get(def.id).push([rel, contribution])
     }
   }

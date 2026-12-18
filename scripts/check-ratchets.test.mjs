@@ -226,9 +226,32 @@ test('counters count the debt and skip the acceptable forms', () => {
   assert.equal(counted('client-notify-without-status', ["editor.notify('Saved')", "editor.notify(text, { key: 'save.done' })", 'editor.notify(text, status)', "// editor.notify('old')"].join('\n')), 2)
   assert.equal(counted('client-inline-locale-branch', ["locale === 'en' ? 'Yes' : '是'", 'locale === other ? a : b', "// locale === 'en' ? 'x' : 'y'"].join('\n')), 1)
   assert.equal(
-    counted('kernel-use-super-glob', ['use super::*;', '#[cfg(test)]', 'mod tests { use super::*; }', 'pub(crate) use super::*;', '// use super::*;'].join('\n')),
+    counted('kernel-use-super-glob', ['use super::*;', 'pub(crate) use super::*;', '// use super::*;'].join('\n')),
     2,
   )
+})
+
+test('Rust ratchets skip the inline test modules of shipped files', async t => {
+  const KERNEL_CRATE = 'design-studio/crates/design-kernel/'
+  const dir = await createTempRepo(t, {
+    [ERROR_CODES]: CODES_SOURCE,
+    [`${KERNEL_CRATE}src/lib.rs`]: [
+      'pub fn work() -> Result<(), String> {',
+      '    #[cfg(test)]',
+      '    mod tests {',
+      '        use super::*;',
+      '        #[allow(clippy::too_many_arguments)]',
+      '        fn helper() { assert_eq!(work().unwrap_err(), "PREVIEW_CANCELLED"); }',
+      '    }',
+      '    Err("PREVIEW_CANCELLED".into())',
+      '}',
+      '',
+    ].join('\n'),
+  })
+  const { counts } = measureRatchets(dir)
+  assert.equal(counts['rust-quoted-kernel-error-code'], 1, 'the shipped literal counts; the one in the test module does not')
+  assert.equal(counts['rust-allow-too-many-arguments'], 0)
+  assert.equal(counts['kernel-use-super-glob'], 0)
 })
 
 test('ratchets leave the definition files and the engine out of their own counts', () => {
