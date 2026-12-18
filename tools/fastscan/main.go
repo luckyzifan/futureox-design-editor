@@ -12,7 +12,6 @@ package main
 
 import (
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -92,7 +91,7 @@ func hashFileSha256(absPath string) (string, error) {
 		return "", copyErr
 	}
 	var sum [sha256.Size]byte
-	digest := hex.EncodeToString(h.Sum(sum[:0]))
+	digest := sumSha256Hex(h.Sum(sum[:0]))
 	sha256Pool.Put(h)
 	return digest, nil
 }
