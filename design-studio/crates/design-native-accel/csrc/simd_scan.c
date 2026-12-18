@@ -1,3 +1,4 @@
+#include "cpu_features.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -45,11 +46,31 @@ static const uint8_t FUTUREOX_B64_LO_NIBBLE[16] = {
     0x2A, 0x3E, 0x3E, 0x3E, 0x3E, 0x3E, 0x3E, 0x3E, 0x3E, 0x3E, 0x3C, 0x15, 0x14, 0x14, 0x14, 0x15
 };
 #endif
+#if defined(__clang__)
+#define FUTUREOX_SCAN_TARGET_AVX512 __attribute__((target("avx512f,evex512")))
+#else
+#define FUTUREOX_SCAN_TARGET_AVX512 __attribute__((target("avx512f")))
+#endif
+
 #if defined(FUTUREOX_HAVE_AVX2_DISPATCH)
 /* roll adds the per-high-nibble ASCII -> sextet offset; '+' needs +3 extra. */
 static const uint8_t FUTUREOX_B64_ROLL_NIBBLE[16] = {
     0x00, 0x00, 0x10, 0x04, 0xBF, 0xBF, 0xB9, 0xB9, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
+#endif
+
+#if defined(FUTUREOX_HAVE_AVX2_DISPATCH)
+static inline int cpu_has_avx2(void) {
+    return (futureox_cpu_features() & FUTUREOX_CPU_X86_AVX2) != 0u;
+}
+
+static inline int cpu_has_ssse3(void) {
+    return (futureox_cpu_features() & FUTUREOX_CPU_X86_SSSE3) != 0u;
+}
+
+static inline int cpu_has_avx512f(void) {
+    return (futureox_cpu_features() & FUTUREOX_CPU_X86_AVX512F) != 0u;
+}
 #endif
 
 static inline int is_plain_json_ascii(uint8_t b) {
@@ -399,6 +420,41 @@ static int32_t rgba8_is_fully_opaque_avx2(const uint8_t *rgba, size_t byte_len) 
     }
     return 1;
 }
+
+FUTUREOX_SCAN_TARGET_AVX512
+static int32_t rgba8_is_fully_opaque_avx512(const uint8_t *rgba, size_t byte_len) {
+    size_t i = 0;
+    const __m512i alpha_mask = _mm512_set1_epi32((int)0xFF000000u);
+    while (i + 256 <= byte_len) {
+        const __m512i v0 = _mm512_loadu_si512((const void *)(rgba + i));
+        const __m512i v1 = _mm512_loadu_si512((const void *)(rgba + i + 64));
+        const __m512i v2 = _mm512_loadu_si512((const void *)(rgba + i + 128));
+        const __m512i v3 = _mm512_loadu_si512((const void *)(rgba + i + 192));
+        const __m512i combined = _mm512_and_si512(
+            _mm512_and_si512(v0, v1), _mm512_and_si512(v2, v3));
+        const __mmask16 eq = _mm512_cmpeq_epi32_mask(
+            _mm512_and_si512(combined, alpha_mask), alpha_mask);
+        if (eq != 0xFFFFu) {
+            return 0;
+        }
+        i += 256;
+    }
+    while (i + 64 <= byte_len) {
+        const __m512i v = _mm512_loadu_si512((const void *)(rgba + i));
+        const __mmask16 eq = _mm512_cmpeq_epi32_mask(
+            _mm512_and_si512(v, alpha_mask), alpha_mask);
+        if (eq != 0xFFFFu) {
+            return 0;
+        }
+        i += 64;
+    }
+    for (; i < byte_len; i += 4) {
+        if (rgba[i + 3] != 0xFFu) {
+            return 0;
+        }
+    }
+    return 1;
+}
 #endif
 
 #if defined(FUTUREOX_HAVE_NEON)
@@ -466,7 +522,7 @@ size_t futureox_simd_json_plain_ascii_prefix(const uint8_t *buf, size_t len) {
     }
 #elif defined(FUTUREOX_HAVE_SSE2)
 #if defined(FUTUREOX_HAVE_AVX2_DISPATCH)
-    if (len >= 32 && __builtin_cpu_supports("avx2")) {
+    if (len >= 32 && cpu_has_avx2()) {
         return json_plain_ascii_prefix_avx2(buf, len);
     }
 #endif
@@ -562,14 +618,14 @@ int64_t futureox_simd_base64_decoded_len(const uint8_t *buf, size_t len) {
     }
 #elif defined(FUTUREOX_HAVE_SSE2)
 #if defined(FUTUREOX_HAVE_AVX2_DISPATCH)
-    if (body >= 32 && __builtin_cpu_supports("avx2")) {
+    if (body >= 32 && cpu_has_avx2()) {
         int64_t advanced = base64_body_valid_avx2(buf, body);
         if (advanced < 0) {
             return -1;
         }
         i = (size_t)advanced;
     }
-    if (i + 16 <= body && __builtin_cpu_supports("ssse3")) {
+    if (i + 16 <= body && cpu_has_ssse3()) {
         int64_t advanced = base64_body_valid_ssse3(buf + i, body - i);
         if (advanced < 0) {
             return -1;
@@ -669,14 +725,14 @@ int64_t futureox_simd_base64_decode(
 
 #elif defined(FUTUREOX_HAVE_SSE2)
 #if defined(FUTUREOX_HAVE_AVX2_DISPATCH)
-    if (full_quads_end >= 32 && __builtin_cpu_supports("avx2")) {
+    if (full_quads_end >= 32 && cpu_has_avx2()) {
         int64_t advanced = base64_decode_quads_avx2(src, full_quads_end, dst, &out);
         if (advanced < 0) {
             return -1;
         }
         i = (size_t)advanced;
     }
-    if (i + 16 <= full_quads_end && __builtin_cpu_supports("ssse3")) {
+    if (i + 16 <= full_quads_end && cpu_has_ssse3()) {
         size_t written = 0;
         int64_t advanced = base64_decode_quads_ssse3(
             src + i, full_quads_end - i, dst + out, &written);
@@ -811,14 +867,14 @@ size_t futureox_simd_base64_encode(const uint8_t *src, size_t src_len, uint8_t *
         }
     }
 #elif defined(FUTUREOX_HAVE_AVX2_DISPATCH)
-    if (src_len >= 24 && __builtin_cpu_supports("avx2")) {
+    if (src_len >= 24 && cpu_has_avx2()) {
         i = base64_encode_blocks_avx2(src, src_len, dst, &out);
         if (src_len - i >= 12) {
             size_t written = 0;
             i += base64_encode_blocks_ssse3(src + i, src_len - i, dst + out, &written);
             out += written;
         }
-    } else if (src_len >= 12 && __builtin_cpu_supports("ssse3")) {
+    } else if (src_len >= 12 && cpu_has_ssse3()) {
         i = base64_encode_blocks_ssse3(src, src_len, dst, &out);
     }
 #endif
@@ -879,7 +935,10 @@ int32_t futureox_simd_rgba8_is_fully_opaque(const uint8_t *rgba, size_t byte_len
     }
 #elif defined(FUTUREOX_HAVE_SSE2) && (defined(_WIN32) || defined(__x86_64__) || defined(_M_X64))
 #if defined(FUTUREOX_HAVE_AVX2_DISPATCH)
-    if (byte_len >= 32 && __builtin_cpu_supports("avx2")) {
+    if (byte_len >= 64 && cpu_has_avx512f()) {
+        return rgba8_is_fully_opaque_avx512(rgba, byte_len);
+    }
+    if (byte_len >= 32 && cpu_has_avx2()) {
         return rgba8_is_fully_opaque_avx2(rgba, byte_len);
     }
 #endif

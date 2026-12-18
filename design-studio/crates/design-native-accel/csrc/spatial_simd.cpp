@@ -2,6 +2,7 @@
 #pragma clang fp contract(off)
 #endif
 
+#include "cpu_features.h"
 #include "spatial_simd.hpp"
 
 #if defined(__aarch64__) || defined(_M_ARM64)
@@ -48,73 +49,31 @@ inline bool aabb_overlaps_scalar(
 }
 
 #if defined(FUTUREOX_SPATIAL_X86_64)
-inline int atomic_load_relaxed(volatile long* slot) noexcept {
-#if defined(_MSC_VER) && !defined(__clang__)
-    return static_cast<int>(_InterlockedCompareExchange(slot, 0L, 0L));
+#if defined(__clang__)
+#define FUTUREOX_SPATIAL_TARGET_BMI2 __attribute__((target("bmi2")))
+#define FUTUREOX_SPATIAL_TARGET_AVX2 __attribute__((target("avx2")))
+#define FUTUREOX_SPATIAL_TARGET_AVX512 __attribute__((target("avx512f,evex512")))
+#elif defined(__GNUC__)
+#define FUTUREOX_SPATIAL_TARGET_BMI2 __attribute__((target("bmi2")))
+#define FUTUREOX_SPATIAL_TARGET_AVX2 __attribute__((target("avx2")))
+#define FUTUREOX_SPATIAL_TARGET_AVX512 __attribute__((target("avx512f")))
 #else
-    return static_cast<int>(__atomic_load_n(slot, __ATOMIC_RELAXED));
+#define FUTUREOX_SPATIAL_TARGET_BMI2
+#define FUTUREOX_SPATIAL_TARGET_AVX2
+#define FUTUREOX_SPATIAL_TARGET_AVX512
 #endif
-}
 
-inline void atomic_store_relaxed(volatile long* slot, int val) noexcept {
+inline unsigned ctz32_nonzero(uint32_t mask) noexcept {
 #if defined(_MSC_VER) && !defined(__clang__)
-    _InterlockedExchange(slot, static_cast<long>(val));
+    unsigned long lane = 0;
+    _BitScanForward(&lane, static_cast<unsigned long>(mask));
+    return static_cast<unsigned>(lane);
 #else
-    __atomic_store_n(slot, static_cast<long>(val), __ATOMIC_RELAXED);
+    return static_cast<unsigned>(__builtin_ctz(mask));
 #endif
 }
 
-// Returns bitmask: bit 0 = AVX2, bit 1 = BMI2.
-inline int x86_spatial_isa_flags() noexcept {
-    static volatile long cached = -1L;
-    const int state = atomic_load_relaxed(&cached);
-    if (state >= 0) {
-        return state;
-    }
-    int flags = 0;
-#if defined(__GNUC__) || defined(__clang__)
-    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
-    if (__get_cpuid(1, &eax, &ebx, &ecx, &edx)) {
-        const bool osxsave = (ecx & (1u << 27)) != 0u;
-        const bool avx = (ecx & (1u << 28)) != 0u;
-        unsigned int eax7 = 0, ebx7 = 0, ecx7 = 0, edx7 = 0;
-        if (__get_cpuid_count(7, 0, &eax7, &ebx7, &ecx7, &edx7)) {
-            if ((ebx7 & (1u << 8)) != 0u) {
-                flags |= 2; // BMI2
-            }
-            if (osxsave && avx) {
-                unsigned int xcr0_lo = 0, xcr0_hi = 0;
-                __asm__ volatile("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0));
-                if ((xcr0_lo & 0x6u) == 0x6u && (ebx7 & (1u << 5)) != 0u) {
-                    flags |= 1; // AVX2
-                }
-            }
-        }
-    }
-#elif defined(_MSC_VER)
-    int info[4] = {0, 0, 0, 0};
-    __cpuid(info, 0);
-    if (info[0] >= 7) {
-        __cpuid(info, 1);
-        const bool osxsave = (info[2] & (1 << 27)) != 0;
-        const bool avx = (info[2] & (1 << 28)) != 0;
-        int info7[4] = {0, 0, 0, 0};
-        __cpuidex(info7, 7, 0);
-        if ((info7[1] & (1 << 8)) != 0) {
-            flags |= 2;
-        }
-        if (osxsave && avx && ((_xgetbv(0) & 0x6) == 0x6) && (info7[1] & (1 << 5)) != 0) {
-            flags |= 1;
-        }
-    }
-#endif
-    atomic_store_relaxed(&cached, flags);
-    return flags;
-}
-
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((target("bmi2")))
-#endif
+FUTUREOX_SPATIAL_TARGET_BMI2
 void morton_encode_2d_bmi2(
     const uint32_t* xs,
     const uint32_t* ys,
@@ -130,9 +89,7 @@ void morton_encode_2d_bmi2(
     }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((target("avx2")))
-#endif
+FUTUREOX_SPATIAL_TARGET_AVX2
 size_t aabb_intersect_avx2(
     const float* min_x,
     const float* min_y,
@@ -186,6 +143,51 @@ size_t aabb_intersect_avx2(
     }
     return written;
 }
+
+FUTUREOX_SPATIAL_TARGET_AVX512
+size_t aabb_intersect_avx512(
+    const float* min_x,
+    const float* min_y,
+    const float* max_x,
+    const float* max_y,
+    size_t count,
+    float q_min_x,
+    float q_min_y,
+    float q_max_x,
+    float q_max_y,
+    uint32_t* out_indices
+) noexcept {
+    const __m512 qx0 = _mm512_set1_ps(q_min_x);
+    const __m512 qy0 = _mm512_set1_ps(q_min_y);
+    const __m512 qx1 = _mm512_set1_ps(q_max_x);
+    const __m512 qy1 = _mm512_set1_ps(q_max_y);
+    size_t written = 0;
+    size_t i = 0;
+    for (; i + 16 <= count; i += 16) {
+        const __m512 x0 = _mm512_loadu_ps(min_x + i);
+        const __m512 y0 = _mm512_loadu_ps(min_y + i);
+        const __m512 x1 = _mm512_loadu_ps(max_x + i);
+        const __m512 y1 = _mm512_loadu_ps(max_y + i);
+        const __mmask16 disj =
+            _mm512_cmp_ps_mask(x1, qx0, _CMP_LT_OQ) |
+            _mm512_cmp_ps_mask(x0, qx1, _CMP_GT_OQ) |
+            _mm512_cmp_ps_mask(y1, qy0, _CMP_LT_OQ) |
+            _mm512_cmp_ps_mask(y0, qy1, _CMP_GT_OQ);
+        unsigned int hit_mask = static_cast<unsigned int>((~disj) & 0xFFFFu);
+        while (hit_mask != 0u) {
+            const unsigned int lane = ctz32_nonzero(hit_mask);
+            out_indices[written++] = static_cast<uint32_t>(i + lane);
+            hit_mask &= (hit_mask - 1u);
+        }
+    }
+    for (; i < count; ++i) {
+        if (aabb_overlaps_scalar(
+                min_x[i], min_y[i], max_x[i], max_y[i], q_min_x, q_min_y, q_max_x, q_max_y)) {
+            out_indices[written++] = static_cast<uint32_t>(i);
+        }
+    }
+    return written;
+}
 #endif // FUTUREOX_SPATIAL_X86_64
 
 } // namespace
@@ -200,7 +202,7 @@ extern "C" void futureox_cpp_morton_encode_2d_batch(
         return;
     }
 #if defined(FUTUREOX_SPATIAL_X86_64)
-    if ((x86_spatial_isa_flags() & 2) != 0) {
+    if ((futureox_cpu_features() & FUTUREOX_CPU_X86_BMI2) != 0u) {
         morton_encode_2d_bmi2(xs, ys, out_codes, count);
         return;
     }
@@ -261,7 +263,12 @@ extern "C" size_t futureox_cpp_simd_aabb_intersect_soa(
     }
     return written;
 #elif defined(FUTUREOX_SPATIAL_X86_64)
-    if ((x86_spatial_isa_flags() & 1) != 0) {
+    const uint32_t x86_features = futureox_cpu_features();
+    if (count >= 16 && (x86_features & FUTUREOX_CPU_X86_AVX512F) != 0u) {
+        return aabb_intersect_avx512(
+            min_x, min_y, max_x, max_y, count, q_min_x, q_min_y, q_max_x, q_max_y, out_indices);
+    }
+    if ((x86_features & FUTUREOX_CPU_X86_AVX2) != 0u) {
         return aabb_intersect_avx2(
             min_x, min_y, max_x, max_y, count, q_min_x, q_min_y, q_max_x, q_max_y, out_indices);
     }
