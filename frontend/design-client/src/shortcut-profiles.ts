@@ -221,7 +221,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     bindings.push({ command, combo: `Mod+Alt+${letter}`, physicalCode: `Key${letter}` })
   }
   if (uiMode === 'sketch' && platform === 'mac') bindings.unshift(
-    { command: 'create-component', combo: 'Mod+Y' },
+    // An explicit Figma shortcut profile keeps Mod+Y for outline view, so
+    // Sketch's native Mod+Y create-component chord applies only to Sketch.
+    ...(profile === 'sketch-like' ? [{ command: 'create-component' as const, combo: 'Mod+Y' }] : []),
     { command: 'section-selection', combo: 'Ctrl+S' },
     { command: 'toggle-pixel-snapping', combo: 'Ctrl+Mod+X' },
     { command: 'round-to-pixel', combo: 'Mod+Shift+P' },
