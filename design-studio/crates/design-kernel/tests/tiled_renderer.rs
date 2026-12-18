@@ -2070,6 +2070,62 @@ fn settled_integer_pan_band_paints_only_exposed_strip_and_completes_on_payload_f
     assert!(level_after.tile_is_complete(&[2, 0]));
 }
 
+/// A pan whose viewport ends partway through a tile row must keep painting
+/// only the newly exposed strip. The bottom tile's offscreen remainder makes
+/// its dirty rectangles span the whole tile; intersecting them with the
+/// visible rectangle first prevents the band from widening on every step.
+/// This asserts deterministic rasterised pixel counts and byte parity, not
+/// wall-clock timing.
+#[test]
+fn partially_visible_band_stays_at_the_exposed_strip_on_each_pan_step() {
+    let doc = json!({
+        "schemaVersion": 1, "id": "d-band-height", "name": "band-height",
+        "pages": [{"id": "p", "name": "p", "background": "#f8f9fa", "children": ["card", "pill"]}],
+        "nodes": {
+            "card": {"id": "card", "kind": "rectangle", "transform": [1, 0, 0, 1, 120., 80.],
+                "width": 720., "height": 600., "fills": [{"kind": "solid", "color": "#2255aa"}]},
+            "pill": {"id": "pill", "kind": "ellipse", "transform": [1, 0, 0, 1, 460., 140.],
+                "width": 240., "height": 120., "fills": [{"kind": "solid", "color": "#ee7733"}]}
+        }
+    }).to_string();
+    let frame = |x: f64| {
+        serde_json::from_value::<RenderOptions>(json!({
+            "pageId": "p", "width": 1024, "height": 600,
+            "view": { "x": x, "y": 0., "zoom": 1. },
+            "transparent": false, "grid": false, "rasterProfile": "analytic"
+        }))
+        .unwrap()
+    };
+    let mut engine = Engine::new();
+    engine.load_document(&doc).unwrap();
+    let mut oracle = Engine::new();
+    oracle.load_document(&doc).unwrap();
+
+    let cold = frame(0.);
+    let first = engine.render_tiled_frame(&cold, None).unwrap();
+    assert_eq!(first.rgba, oracle.render_unretained(&cold).unwrap());
+    let mut previous_pixels = first.telemetry.rasterisation_pixel_count;
+
+    // The viewport is 600 px high: row 0 shows a full 512 px tile and row 1
+    // only its top 88 px. Each 8 px pan exposes 8 x 512 + 8 x 88 = 4,800 px.
+    for step in 1..=4 {
+        let options = frame(8.0 * step as f64);
+        let shown = engine.render_tiled_frame(&options, None).unwrap();
+        assert_eq!(
+            shown.rgba,
+            oracle.render_unretained(&options).unwrap(),
+            "step {step} must stay byte-identical to a full render"
+        );
+        let painted = shown.telemetry.rasterisation_pixel_count - previous_pixels;
+        assert_eq!(
+            painted,
+            8 * 512 + 8 * 88,
+            "step {step} must paint only the exposed strip, not the whole visible span"
+        );
+        previous_pixels = shown.telemetry.rasterisation_pixel_count;
+    }
+}
+
 /// A small multi-tile band batch rasterises on the calling source instead of
 /// spawning worker snapshots. The selection is deterministic: no snapshot
 /// dispatch, calling-thread rasterisation, request-order commits, and bytes
