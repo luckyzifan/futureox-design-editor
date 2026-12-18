@@ -313,6 +313,47 @@ test('channel backpressure keeps only the latest frame of a lane and counts cont
   channel.dispose()
 })
 
+test('queued replacements defer their copy until dispatch and superseded frames are never copied', async () => {
+  import.meta.env.VITE_DESIGN_HDR_WORKER_ENCODE = '1'
+  const release: Array<() => void> = []
+  const worker = fakeWorkerClass((request) =>
+    new Promise((resolve) => {
+      release.push(() => resolve(handleDisplayEncodeRequest(request)))
+    }),
+  )
+  vi.stubGlobal('Worker', worker.klass)
+  const channel = DisplayEncodeChannel.create()
+  const lane = {}
+  const firstSource = frame()
+  const secondSource = frame(2)
+  const thirdSource = frame(3)
+  const slice = vi.spyOn(Float32Array.prototype, 'slice')
+  try {
+    const first = channel.encode(lane, firstSource, settingsJson, 'srgb')
+    const second = channel.encode(lane, secondSource, settingsJson, 'srgb')
+    expect(slice).toHaveBeenCalledTimes(1)
+    expect(secondSource.buffer.byteLength).toBeGreaterThan(0)
+    await expect(first).rejects.toMatchObject({ code: 'encode-superseded' })
+    expect(slice).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(release).toHaveLength(1))
+    // Replacing the queued frame rejects it without ever copying its buffer.
+    const third = channel.encode(lane, thirdSource, settingsJson, 'srgb')
+    await expect(second).rejects.toMatchObject({ code: 'encode-superseded' })
+    expect(slice).toHaveBeenCalledTimes(1)
+    expect(secondSource.buffer.byteLength).toBeGreaterThan(0)
+    release[0]()
+    await vi.waitFor(() => expect(release).toHaveLength(2))
+    expect(slice).toHaveBeenCalledTimes(2)
+    expect(worker.instances[0].posted.map(({ id }) => id)).toEqual([1, 3])
+    expect(worker.instances[0].posted[1].linear).not.toBe(thirdSource)
+    release[1]()
+    await expect(third).resolves.toBeInstanceOf(Uint16Array)
+  } finally {
+    slice.mockRestore()
+    channel.dispose()
+  }
+})
+
 test('concurrent lanes on one worker never supersede each other', async () => {
   import.meta.env.VITE_DESIGN_HDR_WORKER_ENCODE = '1'
   const worker = fakeWorkerClass()

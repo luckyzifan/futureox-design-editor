@@ -16,7 +16,10 @@ export type DisplayEncodeCounters = Readonly<{
 export type DisplayEncodeLane = object
 
 type Pending = {
-  request: DisplayEncodeRequest
+  id: number
+  source: Float32Array
+  settingsJson: string
+  space: DisplayEncodeSpace
   resolve: (half: Uint16Array) => void
   reject: (error: unknown) => void
 }
@@ -58,8 +61,10 @@ export class DisplayEncodeChannel {
   ): Promise<Uint16Array> {
     if (this.dead) return Promise.reject(this.dead)
     return new Promise<Uint16Array>((resolve, reject) => {
-      const request = { id: ++this.nextId, linear: linear.slice(), settingsJson, space }
-      const pending = { request, resolve, reject }
+      // The source stays caller-owned until this request actually dispatches.
+      // A queued frame replaced before dispatch is rejected without copying
+      // or detaching its pixel buffer.
+      const pending = { id: ++this.nextId, source: linear, settingsJson, space, resolve, reject }
       const flight = this.lanes.get(lane)
       if (!flight) {
         this.send(lane, pending)
@@ -81,7 +86,12 @@ export class DisplayEncodeChannel {
   }
 
   private send(lane: DisplayEncodeLane, pending: Pending) {
-    const { request } = pending
+    const request: DisplayEncodeRequest = {
+      id: pending.id,
+      linear: pending.source.slice(),
+      settingsJson: pending.settingsJson,
+      space: pending.space,
+    }
     this.lanes.set(lane, { id: request.id, current: pending })
     this.posted.set(request.id, lane)
     try {
