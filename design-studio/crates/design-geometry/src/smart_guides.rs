@@ -135,45 +135,42 @@ fn moving_edges(rect: WorldRect, axis: Axis) -> [f64; 3] {
     }
 }
 
-fn snap_axis(
-    moving: WorldRect,
-    targets: impl Iterator<Item = WorldRect>,
+fn consider_axis(
+    edges: [f64; 3],
     axis: Axis,
+    target: WorldRect,
     threshold: f64,
-) -> Option<(f64, f64, f64, f64)> {
-    // (delta, guide position, extent start, extent end) of the best snap;
-    // the smallest |delta| wins, including an already aligned edge.
-    let edges = moving_edges(moving, axis);
-    let mut best: Option<(f64, f64, f64, f64)> = None;
-    for target in targets {
-        // A ruler guide is a zero-area line: its synthetic extent along the
-        // line must not inject edge/centre candidates on the other axis.
-        if (axis == Axis::X && target.h == 0.) || (axis == Axis::Y && target.w == 0.) {
-            continue;
-        }
-        let (lo, hi) = match axis {
-            Axis::X => (
-                f64::from(target.y),
-                f64::from(target.y) + f64::from(target.h),
-            ),
-            Axis::Y => (
-                f64::from(target.x),
-                f64::from(target.x) + f64::from(target.w),
-            ),
-        };
-        for position in candidates(target, axis) {
-            for edge in edges {
-                let delta = position - edge;
-                if delta.abs() > threshold {
-                    continue;
-                }
-                if best.is_none_or(|(b, ..)| delta.abs() < b.abs()) {
-                    best = Some((delta, position, lo, hi));
-                }
+    best: &mut Option<(f64, f64, f64, f64)>,
+) {
+    // A ruler guide is a zero-area line: its synthetic extent along the
+    // line must not inject edge/centre candidates on the other axis.
+    if (axis == Axis::X && target.h == 0.) || (axis == Axis::Y && target.w == 0.) {
+        return;
+    }
+    let (lo, hi) = match axis {
+        Axis::X => (
+            f64::from(target.y),
+            f64::from(target.y) + f64::from(target.h),
+        ),
+        Axis::Y => (
+            f64::from(target.x),
+            f64::from(target.x) + f64::from(target.w),
+        ),
+    };
+    for position in candidates(target, axis) {
+        for edge in edges {
+            let delta = position - edge;
+            if delta.abs() > threshold {
+                continue;
+            }
+            if best.is_none_or(|(b, ..)| delta.abs() < b.abs()) {
+                // (delta, guide position, extent start, extent end) of the
+                // best snap; smallest |delta| wins, ties keep the earlier
+                // target/candidate/edge exactly like the original scan.
+                *best = Some((delta, position, lo, hi));
             }
         }
     }
-    best
 }
 
 /// Compute the snap for `moving` against `parent` (checked first) and
@@ -193,27 +190,48 @@ pub fn snap_world(moving: WorldRect, parent: Option<WorldRect>, siblings: &[Worl
     snap_world_iter(moving, parent, siblings.iter().copied(), threshold)
 }
 
-fn snap_world_iter<I>(moving: WorldRect, parent: Option<WorldRect>, siblings: I, threshold: f64) -> Snap
+/// Allocation-free single-pass variant of [`snap_world`].
+///
+/// Each sibling is validated and evaluated for both axes in one traversal, so
+/// zero-allocation callers (for example the mobile C ABI decoding raw `f64`
+/// rectangle chunks) can pass a `filter_map` over borrowed input without
+/// materializing a `Vec<WorldRect>` or scanning it three times. An invalid
+/// sibling still fails closed with `Snap::default()`, preserving [`snap_world`].
+pub fn snap_world_iter<I>(moving: WorldRect, parent: Option<WorldRect>, siblings: I, threshold: f64) -> Snap
 where
-    I: Iterator<Item = WorldRect> + Clone,
+    I: Iterator<Item = WorldRect>,
 {
-    let invalid = !finite_rect(moving)
+    if !finite_rect(moving)
         || !threshold.is_finite()
         || threshold <= 0.
         || threshold > 1e4
         || parent.is_some_and(|p| !finite_rect(p))
-        || siblings.clone().any(|r| !finite_rect(r));
-    if invalid {
+    {
         return Snap::default();
     }
+    let edges_x = moving_edges(moving, Axis::X);
+    let edges_y = moving_edges(moving, Axis::Y);
+    let mut best_x: Option<(f64, f64, f64, f64)> = None;
+    let mut best_y: Option<(f64, f64, f64, f64)> = None;
+    let mut consider = |target: WorldRect| {
+        if !finite_rect(target) {
+            return false;
+        }
+        consider_axis(edges_x, Axis::X, target, threshold, &mut best_x);
+        consider_axis(edges_y, Axis::Y, target, threshold, &mut best_y);
+        true
+    };
+    if parent.is_some_and(|target| !consider(target)) {
+        return Snap::default();
+    }
+    for target in siblings {
+        if !consider(target) {
+            return Snap::default();
+        }
+    }
     let mut result = Snap::default();
-    for (axis, slot) in [(Axis::X, 0), (Axis::Y, 1)] {
-        if let Some((delta, position, target_lo, target_hi)) = snap_axis(
-            moving,
-            parent.into_iter().chain(siblings.clone()),
-            axis,
-            threshold,
-        ) {
+    for (axis, slot, best) in [(Axis::X, 0, best_x), (Axis::Y, 1, best_y)] {
+        if let Some((delta, position, target_lo, target_hi)) = best {
             // The guide spans the union of the moving rect and the matched
             // target along the other axis.
             let (moving_lo, moving_hi) = match axis {
