@@ -4511,6 +4511,16 @@ mod tests {
         pixel.0.map(f32::to_bits)
     }
 
+    fn linear_column_at_half_offset(width: usize) -> usize {
+        (width - 1) / 2
+    }
+    fn radial_column_at_half_offset(width: usize) -> usize {
+        width / 2 + width / 4
+    }
+    fn centre_row(height: usize) -> usize {
+        (height - 1) / 2
+    }
+
     #[test]
     fn equal_offset_gradient_stops_select_later_stop_at_exact_boundary() {
         let render = |kind: &str, width: usize, height: usize, later: &str| {
@@ -4550,16 +4560,30 @@ mod tests {
             [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
         };
         let linear = render("linear", 21, 5, "#ee9911");
-        assert_eq!(pixel(&linear, 21, 10, 2), [238, 153, 17, 255]);
+        assert_eq!(
+            pixel(&linear, 21, linear_column_at_half_offset(21), centre_row(5)),
+            [238, 153, 17, 255],
+        );
         let radial = render("radial", 6, 5, "#ee9911");
-        assert_eq!(pixel(&radial, 6, 4, 2), [238, 153, 17, 255]);
+        assert_eq!(
+            pixel(&radial, 6, radial_column_at_half_offset(6), centre_row(5)),
+            [238, 153, 17, 255],
+        );
         let translucent = render(
             "linear",
             21,
             5,
             "color(srgb 0.9333333333333333 0.6 0.06666666666666667 / 0.5)",
         );
-        assert_eq!(pixel(&translucent, 21, 10, 2), [238, 153, 17, 128]);
+        assert_eq!(
+            pixel(
+                &translucent,
+                21,
+                linear_column_at_half_offset(21),
+                centre_row(5)
+            ),
+            [238, 153, 17, 128],
+        );
     }
 
     fn plain_matches_at(fit: &str, zoom: f64, tx: f64, ty: f64, opacity: f32, offset: (f64, f64)) {
@@ -4792,7 +4816,10 @@ mod tests {
                 "stops": stops("#ee9911")
             }),
         );
-        assert_eq!(pixel(&linear, 21, 10, 4), [238, 153, 17, 255]);
+        assert_eq!(
+            pixel(&linear, 21, linear_column_at_half_offset(21), 4),
+            [238, 153, 17, 255]
+        );
         assert_eq!(pixel(&linear, 21, 4, 4), [34, 68, 136, 255]);
         assert_eq!(pixel(&linear, 21, 16, 4), [238, 153, 17, 255]);
 
@@ -4804,7 +4831,10 @@ mod tests {
                 "stops": stops("#ee9911")
             }),
         );
-        assert_eq!(pixel(&radial, 10, 7, 3), [238, 153, 17, 255]);
+        assert_eq!(
+            pixel(&radial, 10, radial_column_at_half_offset(10), centre_row(7)),
+            [238, 153, 17, 255],
+        );
         assert_eq!(pixel(&radial, 10, 4, 3), [34, 68, 136, 255]);
         assert_eq!(pixel(&radial, 10, 8, 3), [238, 153, 17, 255]);
 
@@ -4816,7 +4846,10 @@ mod tests {
                 "stops": stops("color(srgb 0.9333333333333333 0.6 0.06666666666666667 / 0.5)")
             }),
         );
-        assert_eq!(pixel(&alpha, 21, 10, 4), [238, 153, 17, 128]);
+        assert_eq!(
+            pixel(&alpha, 21, linear_column_at_half_offset(21), 4),
+            [238, 153, 17, 128]
+        );
         assert_eq!(pixel(&alpha, 21, 4, 4), [34, 68, 136, 255]);
         assert_eq!(pixel(&alpha, 21, 16, 4), [238, 153, 17, 128]);
     }
