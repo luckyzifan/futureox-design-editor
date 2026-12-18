@@ -76,6 +76,3 @@ function clip(value: string) {
   return value.length > 48 ? `${value.slice(0, 48)}…` : value
 }
 
-export function nodeText(node: DesignNode | undefined) {
-  return node?.kind === 'text' ? node.text : ''
-}

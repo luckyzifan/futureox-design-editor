@@ -149,16 +149,6 @@ export function styledTextSegments(
   }))
 }
 
-export type RangeReadField =
-  | 'fontSize'
-  | 'fontName'
-  | 'fills'
-  | 'textDecoration'
-  | 'textCase'
-  | 'letterSpacing'
-  | 'lineHeight'
-  | 'hyperlink'
-
 export function readTextRangeProperty(
   node: DesignNode,
   field: unknown,

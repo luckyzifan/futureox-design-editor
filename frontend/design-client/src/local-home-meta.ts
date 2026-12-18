@@ -26,14 +26,6 @@ export function isSafeHomeThumbnail(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= MAX_THUMBNAIL_BYTES && SAFE_THUMBNAIL_URL.test(value.trim())
 }
 
-export function inferHomeEntryFormat(entry: { name: string; format?: string }): HomeDesignFormat {
-  if (entry.format === 'fig' || entry.format === 'sketch' || entry.format === 'fd') return entry.format
-  const lower = entry.name.trim().toLowerCase()
-  if (lower.endsWith('.fig') || lower.endsWith('.jam') || lower.endsWith('.deck')) return 'fig'
-  if (lower.endsWith('.sketch')) return 'sketch'
-  return 'fd'
-}
-
 export function isSupportedHomeDropFile(file: Pick<File, 'name'>): boolean {
   return /\.(?:fd|fig|jam|deck|sketch|svg|svgz|pdf|json)$/i.test(file.name.trim())
 }

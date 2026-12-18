@@ -34,40 +34,6 @@ export const LINEAR_SRGB_TO_DISPLAY_P3_MAT3: readonly [
   0.017082630721121614, 0.0723974406639822, 0.9105199286148962,
 ])
 
-/** WGSL fragment helper converting premultiplied extended-linear sRGB working
- * values into premultiplied extended-sRGB or Display-P3 `rgba16float` output
- * without clamping HDR highlights above `1.0`. */
-export const RESIDENT_HDR_PRESENT_WGSL = `
-fn srgbTransferExtended(linear: vec3<f32>) -> vec3<f32> {
-  let signBits = sign(linear);
-  let mag = abs(linear);
-  let encoded = select(
-    1.055 * pow(mag, vec3<f32>(1.0 / 2.4)) - 0.055,
-    12.92 * mag,
-    mag <= vec3<f32>(0.0031308)
-  );
-  return signBits * encoded;
-}
-
-fn linearSrgbToDisplayP3(rgb: vec3<f32>) -> vec3<f32> {
-  return vec3<f32>(
-    (0.82246197 * rgb.r + 0.17753803 * rgb.g),
-    (0.03319420 * rgb.r + 0.96680580 * rgb.g),
-    (0.01708263 * rgb.r + 0.07239744 * rgb.g) + 0.91051993 * rgb.b
-  );
-}
-
-fn encodeResidentHdrPremul(premulLinearSrgb: vec4<f32>, targetP3: bool) -> vec4<f32> {
-  if (premulLinearSrgb.a <= 0.0) {
-    return vec4<f32>(0.0);
-  }
-  let straightLinear = premulLinearSrgb.rgb / premulLinearSrgb.a;
-  let primaries = select(straightLinear, linearSrgbToDisplayP3(straightLinear), targetP3);
-  let encoded = srgbTransferExtended(primaries);
-  return vec4<f32>(encoded * premulLinearSrgb.a, premulLinearSrgb.a);
-}
-`
-
 export type ResidentHdrSwapchainPlan = Readonly<{
   format: 'rgba16float'
   colorSpace: HostDisplayColorSpace

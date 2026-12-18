@@ -123,12 +123,6 @@ export function setEditablePointCorners(node: DesignNode, corners: readonly Poin
   node.vectorGeometry = geometry
 }
 
-/** Edit only the selected points. Other vertices keep their smoothing and
- * therefore their exact curve control points. */
-export function setEditablePointSmoothing(node: DesignNode, corner: PointCorner, smoothing: number): void {
-  setEditablePointSmoothings(node, [corner], smoothing)
-}
-
 export function setEditablePointSmoothings(node: DesignNode, corners: readonly PointCorner[], smoothing: number): void {
   if (!Number.isFinite(smoothing) || smoothing < 0 || smoothing > 1) throw Error('矢量圆角平滑度无效')
   const first = corners[0]
@@ -152,12 +146,6 @@ export function setEditablePointSmoothings(node: DesignNode, corners: readonly P
   node.kind = 'vector'
   delete node.network
   node.vectorGeometry = geometry
-}
-
-/** Maximum is the largest admitted radius. The existing corner kernel fits it
- * to each adjacent edge, matching the rectangle Max sentinel. */
-export function toggleEditablePointMaxCorner(node: DesignNode, corner: PointCorner): void {
-  toggleEditablePointMaxCorners(node, [corner])
 }
 
 export function toggleEditablePointMaxCorners(node: DesignNode, corners: readonly PointCorner[]): void {

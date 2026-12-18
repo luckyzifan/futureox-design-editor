@@ -12,8 +12,6 @@ export const homeTemplates = [
   { id: 'icon-grid', name: 'Icon grid', sizes: [16, 32, 64, 128, 256, 512, 1024] as const },
 ] as const
 
-export type HomeTemplateId = typeof homeTemplates[number]['id']
-
 export function homeTemplate(id: string) {
   return homeTemplates.find(template => template.id === id)
 }

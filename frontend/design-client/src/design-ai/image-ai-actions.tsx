@@ -32,10 +32,6 @@ const PROMPTS: Readonly<Record<DesignImageAiAction, string>> = {
   'boost-resolution': '提升分辨率：在不改变构图、文字与内容的前提下增强清晰度与细节，输出更高分辨率的版本。',
 }
 
-export function designImageAiLabel(action: DesignImageAiAction, locale: InterfaceLocale): string {
-  return LABELS[action][locale === 'en' ? 1 : 0]
-}
-
 export function designImageAiText(action: DesignImageAiAction): string {
   return LABELS[action][0]
 }

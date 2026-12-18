@@ -48,11 +48,6 @@ export function nodeDegreesForPanelAngle(fieldDegrees: number, uiMode: UiMode): 
   return Object.is(degrees, -0) ? 0 : degrees
 }
 
-/** rotateNode stores clockwise-positive degrees. Kept for direct callers. */
-export function nodeDegreesForFigmaAngle(fieldDegrees: number) {
-  return fieldDegrees
-}
-
 /** At most two decimal places with trailing zeros omitted. The static field
  * and the live drag readout share this text. */
 export function formatFigmaAngle(degrees: number): string {

@@ -1,7 +1,5 @@
 import { MAX_BLUR_STOPS, type BlurStop, type Effect, type GradientBlur, type SketchBlurRamp } from './model'
 
-export const progressiveBlurKinds = ['blur', 'background-blur'] as const
-
 export function radToDeg(radians: number): number {
   const degrees = (radians * 180) / Math.PI
   const rounded = Math.round(degrees * 100) / 100
@@ -75,7 +73,6 @@ export function setProgressiveRadius(effect: Effect, endpoint: 'startCount' | 'e
   ramp.startCount = Math.min(start / base, 64)
   ramp.endCount = Math.min(end / base, 64)
 }
-
 
 export function isSketchProgressiveBlur(kind: Effect['kind']) {
   return kind === 'gaussian-blur' || kind === 'background-blur'

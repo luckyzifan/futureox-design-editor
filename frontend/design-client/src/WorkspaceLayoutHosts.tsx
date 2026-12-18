@@ -51,25 +51,6 @@ function PropertyTabContent({ tab, children }: { tab: PropertiesTab; children: R
   </div>
 }
 
-export function FigmaPropertiesWorkspace({ panelRef, label, resize, children, agent, tab, onTab, titles, zoom, actions, inactive, inspect }: RightPanel & InspectorTabs & {
-  zoom: ReactNode
-  actions: ReactNode
-  inactive?: boolean
-  inspect?: string
-}) {
-  return <div ref={panelRef} className="properties-workspace" data-workspace-host="figma-inspector" inert={inactive}>
-    {resize}
-    {actions && <div className="figma-properties-actions">{actions}</div>}
-    <div className="properties-tabs">
-      {inspect ? <h2 className="dev-inspector-title">{inspect}</h2> : <PropertyTabs label={label} tab={tab} onTab={onTab} titles={titles} />}
-      {zoom}
-    </div>
-    {inspect ? <div className="properties-content" aria-label={inspect}>{children}</div>
-      : <PropertyTabContent tab={tab}>{children}</PropertyTabContent>}
-    {agent}
-  </div>
-}
-
 export function SketchPropertiesWorkspace({ panelRef, label, resize, children, agent, titles, documentView, tab = 'design', onTab, prototype }:
   RightPanel & Pick<InspectorTabs, 'titles'> & { documentView: boolean; tab?: PropertiesTab; onTab?: InspectorTabs['onTab']; prototype?: ReactNode }) {
   const layered = !documentView && !!onTab

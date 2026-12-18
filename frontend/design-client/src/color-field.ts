@@ -408,11 +408,6 @@ export function reencodeParsed(parsed: PickerColor, space: PickerSpace, depth: C
   return { color: formatPickerColor(space, rgb, depth, parsed.alpha, documentSpace), clipped }
 }
 
-export function reencodePickerColor(color: string, space: PickerSpace, depth: ChannelDepth) {
-  const parsed = parsePickerColor(color)
-  return parsed ? reencodeParsed(parsed, space, depth) : null
-}
-
 export function rgbChannelText(channel: number, depth: ChannelDepth) {
   return depth === 8 ? String(Math.round(Math.min(1, Math.max(0, channel)) * 255)) : formatUnit(Math.min(1, Math.max(0, channel)))
 }

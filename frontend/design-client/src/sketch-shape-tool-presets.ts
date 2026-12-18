@@ -7,10 +7,6 @@ export type SketchShapeToolPreset = 'triangle' | 'rounded-rectangle'
 
 const presets = new WeakMap<Editor, SketchShapeToolPreset>()
 
-export function sketchShapeToolPreset(editor: Editor): SketchShapeToolPreset | undefined {
-  return presets.get(editor)
-}
-
 export function isSketchShapeToolPreset(editor: Editor, preset: SketchShapeToolPreset): boolean {
   return presets.get(editor) === preset
 }

@@ -27,10 +27,6 @@ export function selectionAiLabel(action: SelectionAiAction, locale: InterfaceLoc
   return LABELS[action][locale === 'en' ? 1 : 0]
 }
 
-export function selectionAiText(action: SelectionAiAction): string {
-  return LABELS[action][0]
-}
-
 /** Shared admission for ⌘K rows and context-menu rows. Busy/interaction gates
  * are handled by the hosts before this runs. */
 export function selectionAiReason(editor: Editor, action: SelectionAiAction, locale: InterfaceLocale): string | undefined {
