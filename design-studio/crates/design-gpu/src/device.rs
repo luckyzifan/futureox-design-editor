@@ -104,8 +104,7 @@ pub struct NativeGpu {
     plane_fusion: std::cell::Cell<bool>,
     slide_layout: wgpu::BindGroupLayout,
     slide_box: wgpu::ComputePipeline,
-    slide_box_tiled: wgpu::ComputePipeline,
-    slide_box_blocks: wgpu::ComputePipeline,
+    slide_box_tiled: [wgpu::ComputePipeline; 2],
     compile_journal: Option<PipelineCompileJournal>,
     errors: Arc<Mutex<Vec<String>>>,
     device_lost: Arc<AtomicBool>,
@@ -1238,8 +1237,10 @@ impl NativeGpu {
             })
         };
         let slide_box = slide_pipeline("Sliding box", "slideBox");
-        let slide_box_tiled = slide_pipeline("Sliding box 16x16 shared", "slideBoxTiled");
-        let slide_box_blocks = slide_pipeline("Sliding box 16-tap sums", "slideBoxTiledBlocks");
+        let slide_box_tiled = [
+            slide_pipeline("Sliding box 16x16 shared", "slideBoxTiled"),
+            slide_pipeline("Sliding box 16-tap sums", "slideBoxTiledBlocks"),
+        ];
         if let Some(error) = scope.pop().await {
             return Err(format!("Native vector pipeline: {error}"));
         }
@@ -1276,7 +1277,6 @@ impl NativeGpu {
             slide_layout,
             slide_box,
             slide_box_tiled,
-            slide_box_blocks,
             compile_journal,
             errors,
             device_lost,
@@ -3663,11 +3663,8 @@ impl<'a> Frame<'a> {
                 });
         let radius_i = radius as i32;
         if (1..=56).contains(&radius_i) && output_rect.w > 0 && output_rect.h > 0 {
-            pass.set_pipeline(if radius_i >= 24 {
-                &self.gpu.slide_box_blocks
-            } else {
-                &self.gpu.slide_box_tiled
-            });
+            let use_blocks = usize::from(radius_i >= 24);
+            pass.set_pipeline(&self.gpu.slide_box_tiled[use_blocks]);
             pass.set_bind_group(0, &bind, &[]);
             pass.dispatch_workgroups(output_rect.w.div_ceil(16), output_rect.h.div_ceil(16), 1);
         } else {
