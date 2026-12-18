@@ -1,5 +1,4 @@
-// @ts-expect-error jsdom is a test-only dependency
-import { JSDOM } from 'jsdom'
+import { installDom } from './test-dom'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, test, vi } from 'vitest'
@@ -10,8 +9,7 @@ import { canvasActions, CanvasAction, ActionOutcome } from './canvas-action-diag
 const exporter = vi.hoisted(() => ({ run: vi.fn() }))
 vi.mock('./export', () => ({ exportRasterBatch: (...args: unknown[]) => exporter.run(...args) }))
 test('the top export offers TIFF and explains bit depth and transparency', async () => {
-  const dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'https://design.invalid' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  const dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent'], '<html><body><div id="root"></div></body></html>', 'https://design.invalid')
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const editor = new Editor(blank())
   const root = createRoot(document.getElementById('root')!)
@@ -47,8 +45,7 @@ test('the top export offers TIFF and explains bit depth and transparency', async
   } finally { await act(async () => root.unmount()); editor.dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals(); dom.window.close() }
 })
 test('changing export target, scale or range drops the previous download links (#2433)', async () => {
-  const dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'https://design.invalid' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  const dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent'], '<html><body><div id="root"></div></body></html>', 'https://design.invalid')
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1 })
   vi.stubGlobal('cancelAnimationFrame', () => {})
@@ -104,8 +101,7 @@ test('changing export target, scale or range drops the previous download links (
   }
 })
 test('an awaited export reports generation, not an unrelated concurrent document commit', async () => {
-  const dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'https://design.invalid' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  const dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent'], '<html><body><div id="root"></div></body></html>', 'https://design.invalid')
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   ;(window as any).coreDesktop = { renderDiagnostics: true, renderDiagnosticsDetail: true }
   vi.spyOn(console, 'log').mockImplementation(() => {})

@@ -1,6 +1,5 @@
 // Mounted React/jsdom with real Editor/WASM; mocked rectangles are not GUI layout acceptance.
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom } from './test-dom'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -21,8 +20,7 @@ import * as toolRegistry from './tool-registry'
 
 let dom: any, root: Root, editor: Editor, authoredId: string
 beforeEach(async () => {
-  dom = new JSDOM('<!doctype html><html><body><div id="mount"></div></body></html>', { url: 'https://design.invalid/' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'Node', 'Event', 'KeyboardEvent', 'localStorage']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'Node', 'Event', 'KeyboardEvent', 'localStorage'], '<!doctype html><html><body><div id="mount"></div></body></html>')
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   interfacePreference.reset()
   const doc = blank('用户文档 English'), shape = node('rectangle', 0, 0, 100, 100)

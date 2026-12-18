@@ -1,7 +1,6 @@
 // Real React/DOM input, modal, Editor transaction and WASM admission tests.
 // jsdom is not evidence of real browser layout or native clipboard access.
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom } from './test-dom'
 import { act, StrictMode } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -12,8 +11,7 @@ import { batchRenameSnapshot, closeBatchRename, lastBatchRenameFormat } from './
 import { dispatchEditorCommand } from './editor-commands'
 let root: Root, mount: HTMLDivElement, canvas: HTMLDivElement, dom: any, editor: Editor, a: string, b: string
 beforeEach(async () => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'Node', 'Event', 'KeyboardEvent']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'Node', 'Event', 'KeyboardEvent'])
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const { createRoot } = await import('react-dom/client')
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
