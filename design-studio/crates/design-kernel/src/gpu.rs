@@ -1160,7 +1160,7 @@ fn warm_pose_area_programs(
                 ))
             });
             if let Err(ref error) = outcome {
-                if !soft_errors || error == "PREVIEW_CANCELLED" {
+                if !soft_errors || error == crate::error_codes::PREVIEW_CANCELLED {
                     cancel_flag.store(true, std::sync::atomic::Ordering::Release);
                 }
             }
@@ -1194,7 +1194,7 @@ fn warm_pose_area_programs(
             return Err(error);
         }
         if cancel.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("PREVIEW_CANCELLED".into());
+            return Err(crate::error_codes::PREVIEW_CANCELLED.into());
         }
         Ok(())
     }
@@ -1248,7 +1248,7 @@ fn parallel_root_map<T: Send + 'static, F: Fn(&Document, &str) -> T + Send + Syn
             }
         })?;
         if cancel.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("PREVIEW_CANCELLED".into());
+            return Err(crate::error_codes::PREVIEW_CANCELLED.into());
         }
         let mut collected = match Arc::try_unwrap(slots) {
             Ok(mutex) => mutex
@@ -1263,7 +1263,7 @@ fn parallel_root_map<T: Send + 'static, F: Fn(&Document, &str) -> T + Send + Syn
         let mut result = Vec::with_capacity(root_len);
         for slot in collected.drain(..) {
             let Some(mut values) = slot else {
-                return Err("PREVIEW_CANCELLED".into());
+                return Err(crate::error_codes::PREVIEW_CANCELLED.into());
             };
             result.append(&mut values);
         }

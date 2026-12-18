@@ -1,3 +1,4 @@
+import { KERNEL_ERROR_CODES } from './error-codes'
 type RasterJob = {
   current: () => boolean
   work: () => Promise<unknown>
@@ -45,7 +46,7 @@ export class RenderMailbox {
   private admit(job: RasterJob) {
     try {
       if (job.current()) return true
-      job.reject(new Error('PREVIEW_CANCELLED'))
+      job.reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
     } catch (error) { job.reject(error) }
     return false
   }

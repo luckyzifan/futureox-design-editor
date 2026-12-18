@@ -1,4 +1,5 @@
 // Owned validation page: actual production kernels/drivers, no GPU mocks.
+import {KERNEL_ERROR_CODES} from '../error-codes'
 import {ensureKernelLayoutEngine} from '../picking'
 import {VectorEngine} from '../../generated/design-kernel/design_kernel'
 import {createGpu} from './factory'
@@ -64,7 +65,7 @@ try{
     return chunked?original(n,p,m):internal.paint(n,p,m,undefined,true)
    }
    let cancelled=false
-   try{await gpu.render(scene,true,false,()=>current)}catch(error){if(!String(error).includes('PREVIEW_CANCELLED'))throw error;cancelled=true}
+   try{await gpu.render(scene,true,false,()=>current)}catch(error){if(!String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))throw error;cancelled=true}
    finally{queue.writeTexture=writeTexture;gpu.dispose()}
    const fullUploads=denseTextures.size
    report.cases.push({name:'cancel-at-first-yield',chunked,calls,fullUploads,cancelled});await publish()

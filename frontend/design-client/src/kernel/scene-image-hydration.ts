@@ -1,3 +1,4 @@
+import {KERNEL_ERROR_CODES} from './error-codes'
 import {sourceBitmapPayload} from './source-bitmap-loader'
 import {source_jpeg_srgb8, srgb8_band_window} from '../generated/design-kernel/design_kernel'
 import { DecodedImageCache, decodedImageScope, validDecodedImage, type DecodedImage, type DecodedImageOwner } from './decoded-image-cache'
@@ -51,7 +52,7 @@ export function imageLoaderResidencyOwner(loader: unknown): ImageResidencyOwner 
 const PNG_ROW_FALLBACK_RE = /unrotated|orientation|noninterlaced still image|expanded 8-bit or 16-bit|Invalid PNG signature|do not match the declared|High-precision bitmap requires a color-managed document/i
 function isPngRowFallbackError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : String(error)
-  return message !== 'PREVIEW_CANCELLED' && PNG_ROW_FALLBACK_RE.test(message)
+  return message !== KERNEL_ERROR_CODES.PREVIEW_CANCELLED && PNG_ROW_FALLBACK_RE.test(message)
 }
 
 /** The renderer is shared between document lanes. Resolve its decoder from the
@@ -64,15 +65,15 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
     const current = !next.current || next.current()
     if (next.ownerCurrent && (revokedRequests.has(next) || !current)) {
       revokedRequests.add(next)
-      throw Error('PREVIEW_CANCELLED')
+      throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
     }
-    if (!current) throw Error('PREVIEW_CANCELLED')
+    if (!current) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
   }
   const load = (uri: string, byte = false, level = 0) => {
     const next = context()
     checkRequest(next)
     if (next.ownerCurrent && !next.ownerCurrent()) {
-      revokeOwner(retained?.owner); retained = undefined; throw Error('PREVIEW_CANCELLED')
+      revokeOwner(retained?.owner); retained = undefined; throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
     }
     uri=sourceBitmapPayload(uri)
     const { kernel, scope, settings } = next
@@ -87,7 +88,7 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
       // full-image cache entry or a persistent decoded-pixel receipt.
       return {...nativeImageRows(uri, settings, () => {
         checkRequest(next)
-        if(next.ownerCurrent&&!next.ownerCurrent())throw Error('PREVIEW_CANCELLED')
+        if(next.ownerCurrent&&!next.ownerCurrent())throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
       }),linearRowReason:reason}
     }
     let rowFallbackDeclined = false
@@ -140,7 +141,7 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
         revokeOwner(retained?.owner); retained = undefined; return
       }
       if (!next.ownerCurrent()) {
-        revokeOwner(retained?.owner); retained = undefined; throw Error('PREVIEW_CANCELLED')
+        revokeOwner(retained?.owner); retained = undefined; throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
       }
     } catch (error) { revokeOwner(retained?.owner); retained = undefined; throw error }
     // An obsolete request cannot borrow pixels, but does not revoke its still
@@ -191,7 +192,7 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
     const next = context()
     const current = () => {
       checkRequest(next)
-      if (next.ownerCurrent && !next.ownerCurrent()) throw Error('PREVIEW_CANCELLED')
+      if (next.ownerCurrent && !next.ownerCurrent()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
     }
     current()
     // Only the canonical decoded pixels of this worker-owned source can
@@ -213,7 +214,7 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
     return data
   }
   return Object.assign(load,{projectGaussian,straightSrgb8:(uri:string)=>{
-    const next=context(),current=()=>{checkRequest(next);if(next.ownerCurrent&&!next.ownerCurrent())throw Error('PREVIEW_CANCELLED')}
+    const next=context(),current=()=>{checkRequest(next);if(next.ownerCurrent&&!next.ownerCurrent())throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)}
     current();cache.begin(next.scope);uri=sourceBitmapPayload(uri)
     const key='straight-srgb8:'+uri,hit=cache.get(next.scope,key)
     if(hit?.data instanceof Uint8Array)return {width:hit.width,height:hit.height,bytes:hit.data}
@@ -237,7 +238,7 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
     }catch(e){if(!isPngRowFallbackError(e))throw e}
   },sampleWindow:(uri:string,dims:readonly number[],window:Rect)=>{
     const next=context()
-    const current=()=>{checkRequest(next);if(next.ownerCurrent&&!next.ownerCurrent())throw Error('PREVIEW_CANCELLED')}
+    const current=()=>{checkRequest(next);if(next.ownerCurrent&&!next.ownerCurrent())throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)}
     current();cache.begin(next.scope);uri=sourceBitmapPayload(uri)
     const uriId=scopeUriId(next.scope,uri)
     let keys=windows.get(uri)
@@ -324,7 +325,7 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
     return pixels
   },sampleGrid:(uri:string,dims:readonly number[],xs:readonly number[],ys:readonly number[])=>{
     const next=context()
-    const current=()=>{checkRequest(next);if(next.ownerCurrent&&!next.ownerCurrent())throw Error('PREVIEW_CANCELLED')}
+    const current=()=>{checkRequest(next);if(next.ownerCurrent&&!next.ownerCurrent())throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)}
     current();cache.begin(next.scope);uri=sourceBitmapPayload(uri)
     const width=dims[0],height=dims[1],gw=xs.length,gh=ys.length
     if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<1||height<1||
@@ -393,7 +394,7 @@ export class SceneImageHydration {
   }
   private async run(scene: GpuScene, current: () => boolean, uploaded?: (uri: string) => boolean) {
     const check = () => {
-      if (!this.ownerCurrent() || !current()) throw Error('PREVIEW_CANCELLED')
+      if (!this.ownerCurrent() || !current()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
     }
     check()
     const { scope, settings } = this.context

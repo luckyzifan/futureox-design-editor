@@ -281,7 +281,7 @@ pub fn main_with_args(
         if request.method == "compile_gpu_packet" && cancelled.load(Ordering::Acquire) {
             // The canceled consumer never acknowledges this reply. Complete
             // the physical job without sending the abandoned geometry body.
-            metadata = json!({"error":"PREVIEW_CANCELLED"});
+            metadata = json!({"error":crate::error_codes::PREVIEW_CANCELLED});
             bytes.clear();
         }
         if detailed_diagnostics

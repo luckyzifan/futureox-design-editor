@@ -591,7 +591,7 @@ function sceneImageHydration(kernel: RenderKernel, current: () => boolean) {
   const hydration = new SceneImageHydration(diskImageCache, context, imagePersistence, ownerCurrent, current)
   return async (scene: GpuScene, isCurrent = current) => {
     const requestCurrent=()=>activeLane===lane&&laneState===state&&ownerCurrent()&&isCurrent()
-    if(!requestCurrent())throw Error('PREVIEW_CANCELLED')
+    if(!requestCurrent())throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
     const hydrationStarted=terminalDiagnostics.enabled?performance.now():0
     terminalDiagnostics.record('hydrate-start',{requestId:diagnosticRequestId})
     // This render owns the GPU queue across hydration. Bind its exact source
@@ -603,7 +603,7 @@ function sceneImageHydration(kernel: RenderKernel, current: () => boolean) {
     // RenderWorkQueue owns the entire gpu.render promise. Its only priority
     // yield is after completed tile delivery, so another lane cannot rebind
     // this decoder while a GPU render is awaiting driver work.
-    if(!requestCurrent())throw Error('PREVIEW_CANCELLED')
+    if(!requestCurrent())throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
     renderingImages = { ...context, current: requestCurrent }
   }
 }
@@ -1477,7 +1477,7 @@ terminalMaySupersede ||= fullNativePose || viewportPatch || clippedTranslation
             catch(error) {
               releasePoseArena(currentAdvance.arena); currentAdvance.arena = undefined
               if (motion?.signal.aborted && !session.controller.signal.aborted &&
-                  String(error).includes('PREVIEW_CANCELLED')) continue
+                  String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) continue
               throw error
             } finally {
               if (motion) prioritizeTerminalPose = undefined
@@ -1877,7 +1877,7 @@ if(session.patch)session.patch.accept(next,renderTransforms)
             signature:displayFrame?residentFrameSignature(displayFrame):undefined}})
         }catch(error){
           const ending = latestPendingPose()
-          if (poseSession === session && !session.stopped && String(error).includes('PREVIEW_CANCELLED') &&
+          if (poseSession === session && !session.stopped && String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED) &&
               (advance && ending === advance.pose || clippedTranslation &&
                 (capturedClippedPose(session, ending) || terminalPoseDisposition(pose, ending) === 'changed')))
             continue
@@ -2519,7 +2519,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
       // must still be applied in order even when their requested pixels are old.
       if (packetWait?.controller.signal.aborted && request.document === undefined && request.documentPatch === undefined && request.deriveFrom === undefined && request.sourceSnapshot===undefined) {
         terminalDiagnostics.record('skip', { requestId: request.id, reasonCode: 1, skipped: 1, generation, fillGeneration })
-        throw Error('PREVIEW_CANCELLED')
+        throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
       }
       selectLane(request.channel === 'interaction' ? 'interaction' : 'canvas')
       if(channel==='interaction'){
@@ -3104,7 +3104,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
       // Camera-only cancellation must still apply the ordered document above,
       // but need not initialize GPU pipelines or hydrate a stale raster batch.
       // Page coverage is useful across cameras and keeps its explicit exemption.
-      if ((livePreview || tileViewport) && !previewCurrent()) throw Error('PREVIEW_CANCELLED')
+      if ((livePreview || tileViewport) && !previewCurrent()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
       if (laneState.deferredInteractionDocument && translated?.options !== options && laneState.compiledScene?.options !== options) await synchronizeDeferred()
       const hydrateImages = sceneImageHydration(kernel, () => !(livePreview || tileViewport) || previewCurrent())
       const settingsJson = kernel.color_settings()
@@ -3208,7 +3208,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
               // task boundary. Only the presenter's actual accepted backing,
               // never that requested frame, may certify the following copy.
               await yieldPreviewTask()
-              if (admitAction(liveChoice(false)) === 'cancel') throw Error('PREVIEW_CANCELLED')
+              if (admitAction(liveChoice(false)) === 'cancel') throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
               let snapshot:ReturnType<NonNullable<typeof gpu.driver.snapshotPageTranslation>>
               try{snapshot=gpu.driver.snapshotPageTranslation(translatedPageCommit.sourceOwner,translatedPageCommit.targetOwner,
                 translatedPageCommit.offset,renderOptions.width,renderOptions.height,renderOptions.view.zoom,pixelSourceContract(renderOptions))}
@@ -3229,7 +3229,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
               // Otherwise a harmless scheduling race triggers a full tile refill.
               await queue.yieldToHigherPriority(0)
               selectLane('canvas')
-              if (admitAction(liveChoice(false)) === 'cancel') throw Error('PREVIEW_CANCELLED')
+              if (admitAction(liveChoice(false)) === 'cancel') throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
             }
             const settledPose = poseSession
 const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsReducedSampling(displayFrame.view.zoom)
@@ -3315,7 +3315,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   driver.waitForQueuedFrame?.(frame, packetWait?.controller.signal ?? settledPose.controller.signal)
                 if (waiting) {
                   await waiting
-                  if (admitAction(liveChoice(false)) === 'cancel') throw Error('PREVIEW_CANCELLED')
+                  if (admitAction(liveChoice(false)) === 'cancel') throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                 }
                 if (gpu?.driver === driver && poseSession === settledPose && !settledPose.stopped && settledPose.input === input) {
                   try { snapshot = driver.snapshotPresented?.() }
@@ -3460,13 +3460,13 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                         }
                       }
                       compileMs=performance.now()-at
-                      if(!previewCurrent())throw Error('PREVIEW_CANCELLED')
+                      if(!previewCurrent())throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                       captured=await renderTiledPreview(kernel,renderOptions,backend,color,settingsJson,Math.max(region.w,region.h),
                         {x:captureViewport.x,y:captureViewport.y,width:region.w,height:region.h},
                         {...scene, repairOutput:true, ...(basis && {progressiveBlurRepair:{node:basis.node,lease:basis.lease,prepared}})},false,undefined,true,
                         false,false,reportRasterProgress,previewCurrent,hydrateImages,undefined,false,undefined,false,false,undefined,displayBackpressure,
                         false, false, rigidRepair ? repairWait.controller.signal : undefined, { singlePassResidentOnly: !!rigidRepair })
-                      if(!previewCurrent())throw Error('PREVIEW_CANCELLED')
+                      if(!previewCurrent())throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                       if(captured.gpuTile && gpu?.driver===driver && owner===kernel.contentIdentity && sameView()){
                         driver.tagExactTile?.(captured.gpuTile,owner,contract,0)
                         output=repair.finish(captured.gpuTile)
@@ -3548,7 +3548,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 const current = () => previewCurrent() && owner === kernel.contentIdentity
                 const ahead = new PrepareAhead<{ packet: ScenePacket; compileMs: number }>()
                 const prepare = async (region: typeof crop) => {
-                  if (!current()) throw Error('PREVIEW_CANCELLED')
+                  if (!current()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                   const at = performance.now()
                   const packet = await compilePacket(kernel, JSON.stringify({
                     ...renderOptions,
@@ -3564,7 +3564,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     const region = regions[index]
                     const prepared = await ahead.take(index) ?? await prepare(region)
                     compileMs += prepared.compileMs
-                    if (!current()) throw Error('PREVIEW_CANCELLED')
+                    if (!current()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                     reportWorkProgress(1)
                     const next = regions[index + 1]
                     if (next && kernel.canPrepareConcurrently) ahead.start(index + 1, () => prepare(next))
@@ -3575,7 +3575,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                       reportRasterProgress, previewCurrent, hydrateImages, undefined, false, undefined, false, false, undefined, displayBackpressure,
                       false, false, packetWait?.controller.signal, { singlePassResidentOnly: wholeViewportCapture })
                     rendered.push({ region, result, driver: gpu?.driver })
-                    if (!current()) throw Error('PREVIEW_CANCELLED')
+                    if (!current()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                     if (!result.gpuTile || rendered[0].driver !== gpu?.driver) throw Error('Exact commit capture unavailable')
                     graphMs += result.graphMs ?? 0
                     finishMs += result.finishMs ?? 0
@@ -3597,7 +3597,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     retainedCommit: true, graphMs, finishMs, checkpointMs, drawCalls, peakTextureBytes })
                   return
                 } catch (error) {
-                  if (!previewCurrent() || String(error).includes('PREVIEW_CANCELLED')) throw error
+                  if (!previewCurrent() || String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) throw error
                   const budgetFallback = isDisplayBudgetError(error) || isCompilerSpatialBudget(error) || isSamplingFieldBudget(error) ||
                     /GPU surface budget exceeded|GPU.*预算超限|Invalid GPU tile viewport|Exact commit capture unavailable|Invalid native capture/.test(String(error))
                   if (!budgetFallback) throw error
@@ -3639,7 +3639,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   typeof t.key === 'string' && t.key.length <= 256)) {
               const repairPlan = canonicalTileRepair, repairDriver = gpu.driver
               for (let tileIndex = 0; tileIndex < canonicalRepairTiles.length; tileIndex++) {
-                if (admitAction(liveChoice(false)) === 'cancel') throw new Error('PREVIEW_CANCELLED')
+                if (admitAction(liveChoice(false)) === 'cancel') throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                 const tile = canonicalRepairTiles[tileIndex]
                 const tileOptions = { ...renderOptions, view: { ...renderOptions.view, zoom: tile.zoom } }
                 const crop = { x: tile.x + Math.floor(renderOptions.view.x), y: tile.y + Math.floor(renderOptions.view.y), width: tile.width, height: tile.height }
@@ -3791,7 +3791,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               import.meta.env.VITE_DESIGN_CANONICAL_TILE_COMPILE_PARTS !== '0' && parts?.length === 2
                 ? parts.map(part=>guardedPixelWindow({...part,x:part.x+origin.x,y:part.y+origin.y})) : undefined
             const compileTile = async (tile: RasterTile, demand?: Rect, parts?: Rect[]) => {
-              if (abandonStaleBatch(tile)) throw Error('PREVIEW_CANCELLED')
+              if (abandonStaleBatch(tile)) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
               const at = performance.now()
               // Only the CPU packet preparation can be interrupted. The
               // batch still owns synchronization and previously drawn tiles.
@@ -3871,7 +3871,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 // A camera-wide preparation window is optional reuse, not
                 // admission for a bounded tile. Retry this exact crop once.
                 prepareViewport = undefined
-                if (abandonStaleBatch(tile)) throw Error('PREVIEW_CANCELLED')
+                if (abandonStaleBatch(tile)) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                 bytes = await compile()
               }
               finally { if (tilePreparation) canvasTilePreparations.delete(tilePreparation) }
@@ -3884,7 +3884,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               let nextColumnPlan: { index: number | undefined; changed: boolean; deltaY: number } | undefined
               let repair: ReturnType<NonNullable<Driver['beginViewportRepair']>>
               try {
-              if (abandonStaleBatch(tile)) throw new Error('PREVIEW_CANCELLED')
+              if (abandonStaleBatch(tile)) throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
               // World slots retain the computation camera for measured byte
               // dithering, grids and pixel preview. Those established paths
               // cannot certify a translated hit from world address alone.
@@ -4046,7 +4046,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                         packet: rawScene, expiry: setTimeout(() => { unusedCanvasPacket = undefined }, 1000) }
                     }
                   }
-                  throw Error('PREVIEW_CANCELLED')
+                  throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                 }
                 // Optional page backing yields to a new viewport. Only an
                 // already prepared visible tile may supply useful pixels.
@@ -4150,7 +4150,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     !canvasImageSource && !canvasMaterialSource && !renderOptions.animation && !renderOptions.grid && !renderOptions.checkerboard && !renderOptions.pixelPreview)
                   gpu?.driver.tagExactTile?.(result.gpuTile,kernel.contentIdentity,pixelSourceContract(tileOptions),tile.gutter??1)
                 undelivered = result
-                if (tileFence(false) === 'cancel') throw new Error('PREVIEW_CANCELLED')
+                if (tileFence(false) === 'cancel') throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                 // Only the exact scene actually rendered once certifies these pixels.
                 // Budget-subdivided assemblies have no accepted single-scene witness.
                 if (!disableExactCache && witness && result.previewTiles === 1 && ownsExactTileBytes(result) && cacheOwner.current(cacheTicket)) {
@@ -4182,7 +4182,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 tileDrawCalls += result.drawCalls
                 tileTriangles += result.triangles
               }
-              if (tileFence(false) === 'cancel') throw new Error('PREVIEW_CANCELLED')
+              if (tileFence(false) === 'cancel') throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
               // Cached or fresh, the tile posts back: the surface rebuilds its
               // resident map from deliveries, so a cached hit must still arrive
               // (the historical resident-skip here was unreachable dead code —
@@ -4219,7 +4219,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 }
                 if (tileFence(false) === 'cancel') {
                   bitmap?.close()
-                  throw new Error('PREVIEW_CANCELLED')
+                  throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                 }
               }
               if (bitmap && displayCanvas && gpu?.driver.importPresented && !linearBuffer && !sendSdr) {
@@ -4293,7 +4293,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               // The next queued tile may still be the uncovered pan strip.
               const following = order.indexAt(tileOrderIndex + 1)
               if (abandonStaleBatch(following === undefined ? undefined : tileViewport[following] as RasterTile))
-                throw new Error('PREVIEW_CANCELLED')
+                throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
               selectLane(channel)
               if (settingsJson !== colorKey || preference !== requestPreference || referenceGpu !== wantsReference || solidBatchGpu !== wantsBatch) {
                 noteRetiredDevice(gpu); gpu?.dispose(); gpu = undefined; invalidateTileCache(); unavailable.clear()
@@ -4398,7 +4398,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           }
           // A compile can outlive the camera request while the preparation
           // worker is busy. Do not initialize/encode its superseded graph.
-          if ((livePreview || tileViewport) && !previewCurrent()) throw Error('PREVIEW_CANCELLED')
+          if ((livePreview || tileViewport) && !previewCurrent()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
           if (retainInteraction && interactionSelection !== undefined) {
             if (!Array.isArray(interactionSelection) || interactionSelection.length > MAX_LIVE_SELECTION ||
                 interactionSelection.some(id => typeof id !== 'string')) throw Error('Invalid interaction selection')
@@ -4440,7 +4440,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             _interactionBranch===1&&(!!renderOptions.gpuRoots||!!renderOptions.gpuSiblingInterval||!!renderOptions.gpuNestedSplit)&&!request.png&&!request.readback&&!exportFormat&&!renderOptions.exportRegion&&!renderOptions.pixelPreview
           stampDisplayTentRadius(scene!, canvasTentRadius, backend)
           scene!.sequentialDisplay = canvasSequentialDisplay && backend === 'webgpu'
-          if (canvasViewportCapture && backend !== 'webgpu') throw Error('SEQUENTIAL_DISPLAY_UNSUPPORTED')
+          if (canvasViewportCapture && backend !== 'webgpu') throw Error(KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED)
           const floating = scene!.floatCompositing
           const displayMath = canvasMath && backend === 'webgpu' && floating && !scene!.softwareRaster
           const arithmeticKey = JSON.stringify([floating, displayMath])
@@ -4489,7 +4489,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               throw error
             }
           }
-          if ((livePreview || tileViewport) && !previewCurrent()) throw Error('PREVIEW_CANCELLED')
+          if ((livePreview || tileViewport) && !previewCurrent()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
           const poseDriver = gpu.driver
           const registerPoseSlot = (slot: number | undefined, gestureBlurPixels: number, canvasOwner?: object) => {
             if(channel==='interaction'&&retainInteraction&&laneState.interactionDocument&&slot&&interactionWindow&&
@@ -4594,7 +4594,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           // A first-input bootstrap may borrow only existing exact pixels.
           // Claiming this lease must never enqueue another authored raster.
           if (interactionColdBootstrap) throw Error('LOCAL_BOOTSTRAP_UNAVAILABLE')
-          if (interactionRetainedBoardStandby) throw Error('PREVIEW_CANCELLED')
+          if (interactionRetainedBoardStandby) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
           // Draw the consumed first move directly on the exact local lattice.
           // The cold gesture still owes no cache fill or unchanged capture.
           if (firstMovedCapture) scene!.skipInteractionCacheFill = true
@@ -4604,7 +4604,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           const canvasOwner=retainInteraction && (scene!.interactionLocalFootprint ||
             (scene!.nativeInteraction && renderOptions.rasterProfile==='analytic' && !!renderOptions.captureViewport))
             ? (await lanes.get('canvas').enginePromise)?.contentIdentity : undefined
-          if (retainInteraction && !previewCurrent()) throw Error('PREVIEW_CANCELLED')
+          if (retainInteraction && !previewCurrent()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
           const t = performance.now(),
             result = await failureAttempt(12, () => gpu!.render(scene!, previewReadback, true, (livePreview || tileViewport) ? previewCurrent : undefined,
               (livePreview||tileViewport)?draws=>reportWorkProgress(2,draws):undefined,displayBackpressure))
@@ -4612,7 +4612,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           if ((livePreview || tileViewport) && !previewCurrent()) {
             result.bitmap?.close()
             if (result.gpuTile) gpu.driver.releasePresented?.([result.gpuTile])
-            throw Error('PREVIEW_CANCELLED')
+            throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
           }
           const rgba =
             result.straightRgba ??
@@ -4832,7 +4832,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               )
               return
             } catch (tileError) {
-              if (String(tileError).includes('PREVIEW_CANCELLED')) throw tileError
+              if (String(tileError).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) throw tileError
               throw renderErrorWithBudget(tileError, `PREVIEW_BUDGET: ${String(tileError)}`)
             }
           }
@@ -4863,7 +4863,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           await synchronizeDeferred()
           const tileStarted = performance.now()
           for (let index = 0; index < tileViewport.length; index++) {
-            if (admitAction(liveChoice(false)) === 'cancel') throw new Error('PREVIEW_CANCELLED')
+            if (admitAction(liveChoice(false)) === 'cancel') throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
             const tile = tileViewport[index]
             if (!tile || typeof tile.key !== 'string' || tile.key.length > 256 ||
                 ![tile.x, tile.y, tile.width, tile.height].every(Number.isSafeInteger) ||
@@ -4883,7 +4883,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             }
             if (admitAction(liveChoice(false)) === 'cancel') {
               bitmap?.close()
-              throw new Error('PREVIEW_CANCELLED')
+              throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
             }
             const transfer: Transferable[] = []
             let buffer: ArrayBuffer | undefined
@@ -5069,7 +5069,7 @@ async function renderTiledPreview(
   const regionChannel=activeLane
   const tileCost = createTileCostDiagnostics(terminalDiagnostics.enabled)
   const checkCurrent = () => {
-    if (isCurrent && !isCurrent()) throw new Error('PREVIEW_CANCELLED')
+    if (isCurrent && !isCurrent()) throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
   }
   const checkpoint = isCurrent ? async () => {
     checkCurrent()
@@ -5224,7 +5224,7 @@ async function renderTiledPreview(
         presented = undefined
         if (residentTile) gpu?.driver.releasePresented?.([residentTile])
         residentTile = undefined
-        if (String(error).includes('PREVIEW_CANCELLED') || isDisplayBudgetError(error)) throw error
+        if (String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED) || isDisplayBudgetError(error)) throw error
         const deviceLost = gpu?.driver.lost || /device lost|GPU device|has been lost|设备已丢失/i.test(String(error))
         if (singlePassResidentOnly) {
           if (deviceLost) await recoverTileFailure(error)
@@ -5417,7 +5417,7 @@ async function renderTiledPreview(
       } catch (error) {
         // Cancellation is not an allocation failure. A finished stale frame
         // can be discarded without destroying the displayed GPU resources.
-        if (String(error).includes('PREVIEW_CANCELLED')) throw error
+        if (String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) throw error
         // A pure CPU compiler admission failure never touched the GPU device
         // or command encoder; keep the live device, resident textures, and cache.
         if (!compiled && !gpu?.driver.lost && isCompilerSpatialBudget(error)) throw error

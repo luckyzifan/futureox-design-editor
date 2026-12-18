@@ -1,3 +1,4 @@
+import { KERNEL_ERROR_CODES } from './error-codes'
 import { KernelClient, type TileResult } from './client'
 import { sameBytes } from './exact-tile-cache'
 import { blank, node, paint, type DesignDocument } from '../model'
@@ -374,7 +375,7 @@ try {
       delivered++;result.bitmap?.close();owner!.cancelTileFill()
     })
     throw Error('Obsolete batch was not cancelled')
-  } catch(error) { if(!String(error).includes('PREVIEW_CANCELLED'))throw error }
+  } catch(error) { if(!String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))throw error }
   if(delivered>=tilePlan.length)throw Error('Cancellation did not stop remaining tiles')
   await owner.render(doc,{...tileOptions,tileViewport:[tilePlan[3]]},false,'webgpu',true,false,{disableExactTileCache:true},result=>{
     if(!sameBytes(sequential.get(result.key)!,tilePixels(result)))throw Error('Cancelled batch corrupted the next request')

@@ -184,7 +184,7 @@ impl WorkerPool {
             for index in 0..total {
                 if crate::render_cancellation::checkpoint().is_err() {
                     cancel.store(true, Ordering::Release);
-                    return Err("PREVIEW_CANCELLED".into());
+                    return Err(crate::error_codes::PREVIEW_CANCELLED.into());
                 }
                 if cancel.load(Ordering::Acquire) {
                     break;

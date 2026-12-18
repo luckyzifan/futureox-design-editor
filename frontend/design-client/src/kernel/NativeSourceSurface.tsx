@@ -1,3 +1,4 @@
+import {KERNEL_ERROR_CODES} from './error-codes'
 import {incompleteWideBandCohort} from './source-display-band'
 import {materialRegions,completeMaterialRegions,orderMaterialTiles,focalMaterialTiles,retainsVisibleMaterials} from './source-material-refinement'
 import {sourcePageClip} from '../source-opening-preview'
@@ -804,7 +805,7 @@ export function NativeSourceSurface(props:Props){
             if (!work.pending.size) recordMeasuredBatch()
           }catch(error){
             if (batchDelivered>0) recordMeasuredBatch()
-            if(work.controller.signal.aborted||String(error).includes('PREVIEW_CANCELLED'))continue
+            if(work.controller.signal.aborted||String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))continue
             if(nativeRenderRequestSuperseded(error)){
               // A newer interactive request replaced this queued preview. The
               // pixels are stale on purpose; the plan keeps every tile.

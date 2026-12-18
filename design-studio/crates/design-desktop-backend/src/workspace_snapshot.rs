@@ -527,7 +527,7 @@ pub async fn checked_asset(
     let stored_kind: String = row.try_get("kind").map_err(db)?;
     let declared: i64 = row.try_get("byte_length").map_err(db)?;
     let bytes: Option<Vec<u8>> = row.try_get("value").map_err(db)?;
-    let bytes = bytes.ok_or_else(|| BackendError::new("DOCUMENT_RESOURCE_LIMIT", "Workspace resource exceeds this session's working-memory allowance; stored bytes retained"))?;
+    let bytes = bytes.ok_or_else(|| BackendError::new(futureox_design_foundation::error_codes::DOCUMENT_RESOURCE_LIMIT, "Workspace resource exceeds this session's working-memory allowance; stored bytes retained"))?;
     if stored_kind != kind.label()
         || declared != bytes.len() as i64
         || asset_hash(kind, &bytes) != digest
