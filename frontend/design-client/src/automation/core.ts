@@ -546,9 +546,9 @@ type MutationIdentity = Pick<CommittedEditReceipt, 'documentId' | 'session' | 'r
 /** Host-owned undo grouping policy. Never accepted from AutomationRequest or exposed in a schema. */
 export interface AutomationUndoPolicy {
   /** Whether the next committed mutation amends the previous undo entry. */
-  amendLast?: () => boolean
+  amendLast?: () => CommittedEditReceipt | undefined
   /** Called only after a mutation commits to editor history (not unchanged or rejected). */
-  onMutationCommitted?: () => void
+  onMutationCommitted?: (receipt: CommittedEditReceipt) => void
 }
 type MutationExecution = { result: Record<string, unknown>; identity: MutationIdentity }
 type ReceiptReservation = { owner: string; bytes: number; mutationId: string; fingerprint: string }
@@ -794,7 +794,7 @@ export class DesignAutomationApi {
     let committed = false, committedResult: unknown
     if (!equalValue(before, candidate)) {
       let admissionError: unknown
-      const amendLast = this.undoPolicy?.amendLast?.() === true
+      const amendLast = this.undoPolicy?.amendLast?.() ?? false
       const changeResult = this.editor.change(label, draft => {
         if (draft.id !== candidate.id) fail('document_mismatch', 'Cannot replace the document identity')
         for (const key of Object.keys(draft)) if (!Object.hasOwn(candidate, key)) delete (draft as unknown as Record<string, unknown>)[key]
@@ -805,10 +805,10 @@ export class DesignAutomationApi {
       if (admissionError) throw admissionError
       if (changeResult?.status === 'rejected') fail('commit_failed', changeResult.message || this.editor.state.message)
       if (changeResult?.status === 'committed') {
-        this.undoPolicy?.onMutationCommitted?.()
         const receipt = this.editor.committedEditReceipt(changeResult)
         if (!receipt) fail('commit_receipt_unavailable', 'The edit committed but its trusted result receipt is unavailable; read state before another operation',
           { committed: true, retry: 'do-not-retry', ...receiptIdentity({ ...owner, revision: changeResult.revision }) })
+        this.undoPolicy?.onMutationCommitted?.(receipt)
         owner = receipt; committed = true; committedResult = changeResult; observeCommit(receipt)
       } else if (changeResult?.status !== 'unchanged') fail('commit_failed', 'The editor did not commit the automation edit')
     } else admit(candidate)

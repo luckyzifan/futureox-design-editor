@@ -2564,3 +2564,58 @@ describe('Figma Plugin API surface', () => {
     run.close()
   })
 })
+
+it.each(['rename', 'delete', 'undo-redo', 'explicit', 'uninterrupted'] as const)(
+  'plugin undo groups never amend an intervening %s history entry',
+  async scenario => {
+    const current = editor()
+    const original = node('rectangle', 5, 5, 20, 20)
+    original.name = 'Original'
+    current.change('Fixture', draft => {
+      draft.nodes[original.id] = original
+      draft.pages[0].children.push(original.id)
+    })
+    const names = () => current.authoredDocument.pages[0].children.map(id => current.authoredDocument.nodes[id].name)
+    let resume!: () => void
+    const gate = new Promise<void>(resolve => { resume = resolve })
+    let entered!: () => void
+    const paused = new Promise<void>(resolve => { entered = resolve })
+    const opening = openPlugin(current, bundle('Undo probe', `
+      (async () => {
+        const a = figma.createRectangle(); a.name = 'A'
+        await a.exportAsync({format:'SVG_STRING'})
+        ${scenario === 'explicit' ? 'figma.commitUndo()' : ''}
+        await figma.clientStorage.getAsync('pause')
+        const b = figma.createRectangle(); b.name = 'B'
+      })()
+    `), { storageRequest: async operation => {
+      expect(operation.kind).toBe('get')
+      entered()
+      await gate
+      return null
+    } })
+    try {
+      await Promise.race([paused, opening.then(() => { throw new Error('Expected storage to pause the plugin') })])
+      expect(names()).toEqual(['Original', 'A'])
+      if (scenario === 'delete') current.change('Delete original', draft => {
+        delete draft.nodes[original.id]
+        draft.pages[0].children = draft.pages[0].children.filter(id => id !== original.id)
+      })
+      else if (scenario !== 'uninterrupted') current.change('Rename original', draft => { draft.nodes[original.id].name = 'Renamed' })
+      if (scenario === 'undo-redo') { current.undo(); current.redo() }
+      const interleaved = names()
+      resume()
+      await opening
+      expect(names()).toEqual([...interleaved, 'B'])
+      current.undo()
+      expect(names()).toEqual(scenario === 'uninterrupted' ? ['Original'] : interleaved)
+      if (scenario !== 'uninterrupted') {
+        current.undo(); expect(names()).toEqual(['Original', 'A'])
+        current.undo(); expect(names()).toEqual(['Original'])
+      }
+    } finally {
+      resume()
+      await opening.then(run => run.close(), () => {})
+    }
+  },
+)
