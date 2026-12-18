@@ -7,6 +7,7 @@ import type { CanvasSceneBorrow } from './canvas-scene-snapshots'
 import { PreviewLayout } from './kernel/preview-layout'
 import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './kernel/translation-preview'
 import type { OperationStatus, MessagePresentation } from './operation-status-messages'
+import { selectionErrorNotice } from './selection-error-messages'
 import { prepareBooleanCreate, applyBooleanCreate } from './commands/boolean-command'
 import { applyDuplication, prepareDuplication, canContinueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
@@ -3492,7 +3493,7 @@ export class Editor {
       }, [group.id])
     } catch (error) {
       action.result(ActionOutcome.rejected, ActionReason.validation)
-      if (error instanceof SelectionCommandError) { this.notify(error.message); return { status: 'rejected' as const, code: error.code, revision: this.state.version } }
+      if (error instanceof SelectionCommandError) { this.notify(selectionErrorNotice(error.message, interfacePreference.getSnapshot().locale)); return { status: 'rejected' as const, code: error.code, revision: this.state.version } }
       throw error
     } finally { action.finish() }
   }
@@ -3510,7 +3511,7 @@ export class Editor {
       }, selection)
     } catch (error) {
       action.result(ActionOutcome.rejected, ActionReason.validation)
-      if (error instanceof SelectionCommandError) { this.notify(error.message); return { status: 'rejected' as const, code: error.code, revision: this.state.version } }
+      if (error instanceof SelectionCommandError) { this.notify(selectionErrorNotice(error.message, interfacePreference.getSnapshot().locale)); return { status: 'rejected' as const, code: error.code, revision: this.state.version } }
       throw error
     } finally { action.finish() }
   }
@@ -4596,7 +4597,7 @@ export class Editor {
       return result
     } catch (error) {
       action.result(ActionOutcome.rejected, ActionReason.validation)
-      if (error instanceof SelectionCommandError) { this.notify(error.message); return { status: 'rejected' as const, code: error.code, revision: this.state.version } }
+      if (error instanceof SelectionCommandError) { this.notify(selectionErrorNotice(error.message, interfacePreference.getSnapshot().locale)); return { status: 'rejected' as const, code: error.code, revision: this.state.version } }
       throw error
     } finally { action.finish() }
   }
@@ -4687,7 +4688,7 @@ export class Editor {
       }
       return commit(plan.patches)
     } catch (error) {
-      if (error instanceof SelectionCommandError) { this.notify(error.message); return { status: 'rejected' as const, code: error.code, revision: this.state.version } }
+      if (error instanceof SelectionCommandError) { this.notify(selectionErrorNotice(error.message, interfacePreference.getSnapshot().locale)); return { status: 'rejected' as const, code: error.code, revision: this.state.version } }
       throw error
     }
   }
