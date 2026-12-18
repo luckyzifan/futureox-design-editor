@@ -13,6 +13,14 @@ use std::collections::HashMap;
 const MAX_SURFACE_PIXELS: usize = 16_777_216;
 const MAX_LATTICE: i64 = 1_048_576;
 
+/// Conservative analytic device-coordinate bound shared by GPU region walks.
+pub(super) fn bounded_rect(r: Rect) -> bool {
+    !r.empty()
+        && [r.x, r.y, r.right(), r.bottom()]
+            .iter()
+            .all(|v| i64::from(*v).abs() <= MAX_LATTICE)
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoxAxis {
@@ -82,7 +90,7 @@ pub(super) struct Plan {
 }
 
 fn bounded(r: Rect) -> bool {
-    r.pixels() <= MAX_SURFACE_PIXELS && r.w.max(r.h) <= 16_384 && super::bounded_rect(r)
+    r.pixels() <= MAX_SURFACE_PIXELS && r.w.max(r.h) <= 16_384 && bounded_rect(r)
 }
 
 fn expand_axis(r: Rect, radius: i32, axis: usize) -> Rect {

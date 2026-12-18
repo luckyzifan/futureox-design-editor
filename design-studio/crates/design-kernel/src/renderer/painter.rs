@@ -2366,10 +2366,9 @@ impl Painter<'_> {
             _ => None,
         };
         let width = area.w as usize;
-        let mut columns = Vec::with_capacity(width);
-        for x in area.x..area.right() {
-            columns.push(plain.x_sample(x as f64 + sx));
-        }
+        let columns: Vec<_> = (area.x..area.right())
+            .map(|x| plain.x_sample(x as f64 + sx))
+            .collect();
         let image = Arc::clone(plain.surface());
         self.image_planes.prune();
         let reuse_plane = key

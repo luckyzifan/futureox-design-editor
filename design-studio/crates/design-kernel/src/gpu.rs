@@ -49,13 +49,7 @@ type CameraPrepareKey = (
 );
 type PreparedGeometry = HashMap<String, crate::geometry_snapshot::Prepared>;
 
-/// Conservative analytic device-coordinate bound shared by GPU region walks.
-pub(super) fn bounded_rect(r: Rect) -> bool {
-    !r.empty()
-        && [r.x, r.y, r.right(), r.bottom()]
-            .iter()
-            .all(|v| i64::from(*v).abs() <= 1_048_576)
-}
+use analytic_regions::bounded_rect;
 
 fn prepared_bytes(prepared: &PreparedGeometry) -> usize {
     let contours = |cs: &Vec<crate::path::Contour>| {

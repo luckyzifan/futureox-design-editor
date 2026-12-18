@@ -1683,16 +1683,13 @@ impl Engine {
         if self.image_mips() != mips {
             self.pose_prefix = None;
             self.clear_settled_cuts();
-            // Mip selection changes image samples without bumping the content
-            // revision, so cached viewport bytes cannot be recalled across it.
+            // Mip changes invalidate sampled pixels without changing the revision.
             self.exact_viewports.clear();
             self.pan_tiles.clear();
             self.settled_off_bucket_exact = None;
             self.tiled = None;
             self.page_projection = None;
-            self.linear_tiles.clear();
-            self.linear_tiles_order.clear();
-            self.linear_tiles_options = None;
+            self.clear_linear_tiles();
             self.image_planes = crate::image_plane::ImagePlaneCache::default();
         }
         self.images.set_mip_enabled(mips);
@@ -1764,6 +1761,11 @@ impl Engine {
         self.render_index = None;
         self.evict_document_caches();
     }
+    fn clear_linear_tiles(&mut self) {
+        self.linear_tiles.clear();
+        self.linear_tiles_order.clear();
+        self.linear_tiles_options = None;
+    }
     fn evict_document_caches(&mut self) {
         self.paths.clear();
         self.local_strokes.clear();
@@ -1779,9 +1781,7 @@ impl Engine {
         self.exact_viewports.clear();
         self.pan_tiles.clear();
         self.settled_off_bucket_exact = None;
-        self.linear_tiles.clear();
-        self.linear_tiles_order.clear();
-        self.linear_tiles_options = None;
+        self.clear_linear_tiles();
         self.pose_prefix = None;
         self.clear_settled_cuts();
         self.display_budget_cache = None;
@@ -1865,9 +1865,7 @@ impl Engine {
         self.pending_layout = None;
         self.render_index = None;
         self.tiled = None;
-        self.linear_tiles.clear();
-        self.linear_tiles_order.clear();
-        self.linear_tiles_options = None;
+        self.clear_linear_tiles();
         self.release_source_compile_caches();
     }
     /// A private render working set, only after an authenticated archive has
@@ -6763,8 +6761,7 @@ impl Engine {
             instruction.color_space.clone(),
         );
         if self.linear_tiles_options.as_ref() != Some(&identity) {
-            self.linear_tiles.clear();
-            self.linear_tiles_order.clear();
+            self.clear_linear_tiles();
             self.linear_tiles_options = Some(identity);
         }
         let side = 512usize;
