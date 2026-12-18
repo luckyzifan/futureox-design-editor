@@ -2,8 +2,8 @@
 //!
 //! `composite_over_normal_f32x4`, `..._opacity_f32x4` and `..._masked_f32x4`
 //! are compared against their pure-Rust scalar references on large mixed rows
-//! that exercise every four-pixel vector group, the four-pixel tail and the
-//! scalar tail. Inputs cover opaque, transparent, translucent and out-of-range
+//! that exercise the native implementation and short scalar tails.
+//! Inputs cover opaque, transparent, translucent and out-of-range
 //! alphas, NaN, -0.0, +/-Infinity, subnormals, masks 0/1/-0, several opacities
 //! and lengths that are not multiples of four. The assertion is zero-ULP bit
 //! equality; NaN payload bits are skipped exactly like the crate's existing
