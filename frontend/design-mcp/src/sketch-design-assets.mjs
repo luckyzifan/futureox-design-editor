@@ -85,6 +85,10 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
       return failure('invalid_assets_snapshot', 'The native document is not a bound swatch snapshot.')
     }
     const system = snapshot.designSystem
+    if (system != null && (!isRecord(system) ||
+        (system.sketchContainers !== undefined && !isRecord(system.sketchContainers)))) {
+      return failure('invalid_assets_snapshot', 'The native swatch metadata is invalid.')
+    }
     const receipt = system?.sketchContainers?.sketchSwatchVariables
     if (receipt === undefined) rows = []
     else {
@@ -118,6 +122,7 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
       if (entries.length > limits.nodes) return overLimit()
       const bag = system.sketchContainers ?? {}
       const idMap = bag.sharedStyleIds
+      if (idMap !== undefined && !isRecord(idMap)) return invalid()
       const foreign = new Set()
       // Match the native export ownership exclusion, without exposing archive
       // data or opening a linked library.
@@ -128,12 +133,15 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
         if (group.length > limits.nodes) return overLimit()
         for (const entry of group) {
           const wire = entry?.localSharedStyle?.do_objectID
-          if (typeof wire !== 'string') continue
+          if (!id(wire)) return invalid()
           foreign.add(wire)
-          if (isRecord(idMap) && Object.hasOwn(idMap, wire) && typeof idMap[wire] === 'string') foreign.add(idMap[wire])
+          if (idMap && Object.hasOwn(idMap, wire)) {
+            if (!id(idMap[wire])) return invalid()
+            foreign.add(idMap[wire])
+          }
         }
       }
-      if (entries.some(([, style]) => !isRecord(style) || !['paint', 'text', 'effect'].includes(style.kind))) return invalid()
+      if (entries.some(([, style]) => !isRecord(style) || !['paint', 'text', 'effect', 'grid'].includes(style.kind))) return invalid()
       rows = entries.filter(([key, style]) => style.kind === 'paint' && !foreign.has(key))
         .map(([id, style]) => ({id, name: style.name, kind: style.kind}))
     }

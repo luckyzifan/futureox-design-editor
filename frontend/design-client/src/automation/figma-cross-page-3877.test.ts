@@ -370,3 +370,50 @@ it('same-page design context does not require the optional native asset argument
   expect(f.editor.state.page).toBe(x.beta.id)
   announce('legacy-advertised-same-page',{ownerUnchanged:true,pageIdOptional:true,exactImage:true})
 })
+
+it('screenshots and mixed PNG/SVG downloads follow each layer owner without switching pages', async () => {
+  const x = embeddedDoc()
+  const f = await connect(x, 'figma', undefined, true)
+  const before = f.editor.authoredDocument
+  const revision = f.editor.state.version
+  const ids = [f.id(x.b.id), f.id(x.a.id)]
+  const get = async (url: string) => {
+    expect(new URL(url).origin).toBe(new URL(f.url).origin)
+    const response = await fetch(url, { headers: { authorization: `Bearer ${f.token}` } })
+    expect(response.status).toBe(200)
+    return Buffer.from(await response.arrayBuffer())
+  }
+  const shot = await f.call('get_screenshot', { fileKey: f.fileKey, nodeId: ids[0], contentsOnly: true })
+  expect(shot.isError, JSON.stringify(shot.structuredContent.error)).toBe(false)
+  const reference = await get(shot.structuredContent.result.url)
+  expect([reference.readUInt32BE(16), reference.readUInt32BE(20)]).toEqual([160, 120])
+  for (const defaultFormat of ['png', 'svg']) {
+    const start = f.operations.length
+    const wire = await f.call('download_assets', {
+      fileKey: f.fileKey, nodeId: ids.join(','), defaultFormat, defaultScale: 1,
+    })
+    expect(wire.isError, JSON.stringify(wire.structuredContent.error)).toBe(false)
+    const result = wire.structuredContent.result
+    expect(result.exports.map((item: Json) => item.nodeId)).toEqual(ids)
+    const requests = f.operations.slice(start)
+    for (const method of [defaultFormat === 'png' ? 'preview.capture' : 'vector.export', 'raster.sourceAssets']) {
+      const calls = requests.filter(item => item.method === method)
+      expect(calls.slice(0, 2).map(item => item.params.pageId)).toEqual([x.beta.id, x.alpha.id])
+      expect(calls.every(item => item.expectedRevision === revision)).toBe(true)
+    }
+    expect(await get(result.rawImages[0].url)).toEqual(imagePng)
+    const beta = await get(result.exports[0].url)
+    const alpha = await get(result.exports[1].url)
+    if (defaultFormat === 'png') {
+      expect(beta).toEqual(reference)
+      expect([alpha.readUInt32BE(16), alpha.readUInt32BE(20)]).toEqual([120, 100])
+    } else {
+      expect(beta.toString()).toContain('<svg')
+      expect(alpha.toString()).toContain('<svg')
+      expect(beta.equals(alpha)).toBe(false)
+    }
+    expect(f.editor.authoredDocument).toBe(before)
+    expect(f.editor.state.page).toBe(x.alpha.id)
+    expect(f.editor.state.version).toBe(revision)
+  }
+})

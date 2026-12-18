@@ -826,6 +826,10 @@ test('get_variable_defs flags ambiguous keys without changing the legacy project
   assert.deepEqual(forward.variableDefsAmbiguities?.collisions, [{ key: 'Tone', variableIds: ['tone-a', 'tone-b'] }])
   assert.match(forward.variableDefsAmbiguities.guidance, /collection and ID/)
   assert.deepEqual(reverse.variableDefsAmbiguities, forward.variableDefsAmbiguities)
+  const reserved = await call(entries.map(entry => ({ ...entry, name: '__proto__' })), bindings)
+  assert.equal(Object.hasOwn(reserved.variableDefs, '__proto__'), true)
+  assert.equal(reserved.variableDefs['__proto__'], 2)
+  assert.deepEqual(reserved.variableDefsAmbiguities.collisions, [{ key: '__proto__', variableIds: ['scale', 'tone-a', 'tone-b'] }])
   const one = await call(entries, { 'fills.0.color': 'tone-a', 'radii.0': 'scale' })
   assert.deepEqual(one.variableDefs, { Tone: '#aabbcc', Scale: 2 })
   assert.equal(Object.hasOwn(one, 'variableDefsAmbiguities'), false)
@@ -1298,4 +1302,19 @@ test('download_assets raw reads use contiguous owner pages and aggregate encoded
     .downloadSourceAssets(targets, {}, identity)
   assert.deepEqual(legacyRequests, [{ nodeIds: ['one', 'two', 'three'] }])
   assert.equal(legacy.error.code, 'invalid_params')
+})
+
+test('get_screenshot refuses stale captures before publishing the image', async t => {
+  const png = makePng(1, 1, Buffer.from([17, 39, 235, 255]))
+  const { api } = facade({
+    'node.find': () => ({ nodes: [{ id: '4:2', pageId: 'page-2' }], total: 1 }),
+    'preview.capture': () => ({ revision: 5, mimeType: 'image/png', dataUrl: `data:image/png;base64,${png.toString('base64')}` }),
+  }, { scope: 'read' })
+  t.after(() => api.close())
+  let published = false
+  api.publishAsset = () => { published = true }
+  const shot = await api.callTool('get_screenshot', { fileKey: FILE_KEY, nodeId: '4:2' })
+  assert.equal(shot.error.code, 'stale_revision')
+  assert.equal(shot.result, undefined)
+  assert.equal(published, false)
 })

@@ -124,3 +124,42 @@ it('does not expose guides or document info through an unauthenticated adapter',
     expect(session.dispatched).toEqual([])
   } finally { await session.close() }
 })
+
+it('reads only the granted local Sketch templates, color swatches and layer styles', async () => {
+  const doc = blank('Local inventory')
+  doc.schemaVersion = 32
+  const frame = node('frame', 0, 0, 80, 60)
+  const graphic = node('frame', 100, 0, 80, 60)
+  const ordinary = node('frame', 200, 0, 80, 60)
+  frame.name = graphic.name = ordinary.name = 'Card'
+  frame.sketchTemplate = graphic.sketchTemplate = true
+  graphic.graphic = true
+  doc.pages[0].children = [frame.id, graphic.id, ordinary.id]
+  doc.nodes = { [frame.id]: frame, [graphic.id]: graphic, [ordinary.id]: ordinary }
+  const swatch = '10000000-0000-4000-8000-000000000001'
+  const color = { kind: 'color' as const, collection: 'palette', name: 'Azure', values: { Day: '#0088ff' } }
+  doc.designSystem = {
+    collections: { palette: { name: 'Palette', modes: ['Day'], defaultMode: 'Day' } },
+    variables: { [swatch]: color, plain: { ...color } }, activeModes: {}, libraries: {},
+    sketchContainers: { sketchSwatchVariables: { [swatch]: swatch } },
+    styles: { card: { kind: 'paint', name: 'Card', value: [] }, grid: { kind: 'grid', name: 'Grid', value: [] } },
+  }
+  const client = await connect(doc, true)
+  try {
+    const revision = client.editor.state.version
+    const before = client.editor.authoredDocument
+    for (const [kind, id, name] of [
+      ['frame-template', frame.id, 'Card'], ['graphic-template', graphic.id, 'Card'],
+      ['color-swatch', swatch, 'Azure'], ['layer-style', 'card', 'Card'],
+    ]) {
+      const response = (await client.call('get_design_assets', {
+        kind, targetDocumentID: doc.id, expectedRevision: revision, expectedSession: client.editor.sessionGeneration,
+      })).result.structuredContent
+      expect(response.ok, JSON.stringify(response.error)).toBe(true)
+      expect(response.result.items).toEqual([{ id, name }])
+    }
+    expect(client.dispatched).toEqual(Array(4).fill('document.get'))
+    expect(client.editor.authoredDocument).toBe(before)
+    expect(client.editor.state.version).toBe(revision)
+  } finally { await client.close() }
+})

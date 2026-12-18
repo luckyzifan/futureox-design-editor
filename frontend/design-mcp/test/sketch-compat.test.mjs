@@ -264,6 +264,8 @@ test('layer style metadata is all-or-nothing at output and scan limits', async (
     [packet({designSystem:{styles:styles(10001)}}),'asset_limit'],
     [packet({designSystem:{styles:styles(128,'长'.repeat(300))}}),'asset_limit'],
     [packet({designSystem:{styles:{},sketchContainers:{foreignLayerStyles:{}}}}),'invalid_assets_snapshot'],
+    [packet({designSystem:{styles:styles(1),sketchContainers:{foreignLayerStyles:[{}]}}}),'invalid_assets_snapshot'],
+    [packet({designSystem:{styles:styles(1),sketchContainers:{sharedStyleIds:[]}}}),'invalid_assets_snapshot'],
     [packet({designSystem:{styles:{}}},{session:6}),'invalid_assets_snapshot'],
     [packet({designSystem:{styles:{}}},{revision:8}),'invalid_assets_snapshot'],
   ]) {

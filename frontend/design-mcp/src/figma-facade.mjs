@@ -857,6 +857,9 @@ export class FigmaFacade {
     if (!owner && this.methodNames.has('node.get')) {
       const node = await this.call('node.get', { id: resolved.localId }, context, identity)
       if (!node.ok) return node
+      if (node.documentId !== documentId || node.session !== session || node.revision !== revision) {
+        return failure('node.get', 'stale_revision', 'The document changed while resolving the owner page.', identity)
+      }
       owner = node.result
     }
     // Legacy adapters without an owner retain their existing native validation.
@@ -871,6 +874,9 @@ export class FigmaFacade {
     }
     const captured = await this.call('preview.capture', params, context, identity)
     if (!captured.ok) return captured
+    if (captured.documentId !== identity.documentId || captured.session !== identity.session || captured.revision !== identity.revision) {
+      return failure(tool, 'stale_revision', 'The document changed during capture. Request a new preview.', identity)
+    }
     const bytes = bytesFromPreview(captured.result, 'image/png')
     if (!bytes) return failure(tool, 'invalid_backend', 'The export did not return PNG bytes', identity)
     await this.ensureAssetBase()
@@ -1098,17 +1104,17 @@ export class FigmaFacade {
     for (const entry of [...selectedVariables, ...selectedStyles]) {
       if (typeof entry.libraryKey === 'string' && !usedLibraries.some(library => library.key === entry.libraryKey)) usedLibraries.push({ key: entry.libraryKey, name: entry.libraryName })
     }
-    const variableDefs = {}
+    const projection = new Map()
     const idsByProjectionKey = new Map()
     for (const entry of selectedVariables) {
       const key = typeof entry.name === 'string' && entry.name ? entry.name : entry.id
       const ids = idsByProjectionKey.get(key) ?? new Set()
       ids.add(entry.id)
       idsByProjectionKey.set(key, ids)
-      if (entry.resolvedValue !== undefined) variableDefs[key] = entry.resolvedValue
+      if (entry.resolvedValue !== undefined) projection.set(key, entry.resolvedValue)
       else if (isRecord(entry.values)) {
         const firstVal = Object.values(entry.values)[0]
-        if (firstVal !== undefined) variableDefs[key] = firstVal
+        if (firstVal !== undefined) projection.set(key, firstVal)
       }
     }
     // Keep the historical projection intact; only the typed variables can
@@ -1120,7 +1126,7 @@ export class FigmaFacade {
       provenance: 'local-document-design-system',
       nodeId: located.figmaId, fileKey: bound.fileKey,
       variables: selectedVariables, styles: selectedStyles, libraries: usedLibraries,
-      variableDefs,
+      variableDefs: Object.fromEntries(projection),
       ...(collisions.length ? {
         variableDefsAmbiguities: {
           collisions,
