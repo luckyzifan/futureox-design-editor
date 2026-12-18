@@ -112,8 +112,15 @@ test.each([false, true, 'lossy', 'p3'] as const)('FIG exports only the active pa
     expect(document.querySelector<HTMLButtonElement>('button[aria-label="导出图像格式"] .app-select-label')?.textContent).toBe('Figma（原生 .fig）')
     await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent === '导出为原生 .fig…')!.click())
     const chooseCopy = async () => {
-      const refusal = document.querySelector('[role="dialog"][aria-label="原生 .fig 导出已被拒绝"]')
-      expect(refusal).not.toBeNull()
+      // The click starts an async export (including dynamic imports). Flush
+      // React between polls until the real refusal dialog has been rendered.
+      const dialog = '[role="dialog"][aria-label="原生 .fig 导出已被拒绝"]'
+      const refusal = await vi.waitFor(async () => {
+        await act(async () => {})
+        const rendered = document.querySelector(dialog)
+        expect(rendered).not.toBeNull()
+        return rendered
+      })
       await act(async () => refusal!.querySelector<HTMLButtonElement>('.dialog-btn.primary')!.click())
       const report = document.querySelector('[role="dialog"][aria-label="检查 FIG 导出差异"]')
       if (review === 'p3') return
