@@ -14,13 +14,42 @@
 extern "C" {
 #endif
 
+// Opaque read/write mapped frame slot. The C object owns the mapping, its
+// capacity and unmapping; Rust callers hold only a lifetime-checked handle.
+typedef struct FutureoxMappedFrame FutureoxMappedFrame;
+
 #if defined(_WIN32)
-void* futureox_shm_map_handle_rw(intptr_t os_file_handle, size_t length);
+FutureoxMappedFrame* futureox_mapped_frame_map_handle_rw(
+    intptr_t os_file_handle,
+    size_t length
+);
 #else
-void* futureox_shm_map_fd_rw(int fd, size_t length);
+FutureoxMappedFrame* futureox_mapped_frame_map_fd_rw(int fd, size_t length);
 #endif
 
-void futureox_shm_unmap_rw(void* addr, size_t length);
+void futureox_mapped_frame_destroy(FutureoxMappedFrame* frame);
+size_t futureox_mapped_frame_capacity(const FutureoxMappedFrame* frame);
+int futureox_mapped_frame_write(
+    FutureoxMappedFrame* frame,
+    size_t offset,
+    const uint8_t* src,
+    size_t len
+);
+int futureox_mapped_frame_read(
+    const FutureoxMappedFrame* frame,
+    size_t offset,
+    uint8_t* dst,
+    size_t len
+);
+
+// Read-only immutable file mapping. Returns NULL on failure with the OS error
+// preserved for `io::Error::last_os_error`.
+#if defined(_WIN32)
+void* futureox_readonly_map_handle(intptr_t os_file_handle, size_t length);
+#else
+void* futureox_readonly_map_fd(int fd, size_t length);
+#endif
+void futureox_readonly_unmap(void* addr, size_t length);
 
 // Bounds-checked shared-memory write with release fence. Returns 1 on success,
 // 0 if arguments or bounds are invalid.

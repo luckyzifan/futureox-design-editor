@@ -5,7 +5,17 @@
 #include <IOSurface/IOSurfaceRef.h>
 #include <mach/kern_return.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
+
+struct FutureoxIoSurfaceSlot {
+    IOSurfaceRef surface;
+    uint32_t surface_id;
+    uint32_t width;
+    uint32_t height;
+    size_t bytes_per_row;
+    size_t alloc_size;
+};
 
 static size_t align64(size_t value) {
     return (value + 63u) & ~(size_t)63u;
@@ -15,15 +25,11 @@ static CFNumberRef make_cf_i64(int64_t val) {
     return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &val);
 }
 
-void* futureox_iosurface_create_rgba8(
+FutureoxIoSurfaceSlot* futureox_iosurface_slot_create_rgba8(
     uint32_t width,
-    uint32_t height,
-    uint32_t* out_surface_id,
-    size_t* out_bytes_per_row,
-    size_t* out_alloc_size
+    uint32_t height
 ) {
-    if (width == 0u || height == 0u || width > 16384u || height > 16384u ||
-        out_surface_id == NULL || out_bytes_per_row == NULL || out_alloc_size == NULL) {
+    if (width == 0u || height == 0u || width > 16384u || height > 16384u) {
         return NULL;
     }
     const size_t row_raw = (size_t)width * 4u;
@@ -84,21 +90,23 @@ void* futureox_iosurface_create_rgba8(
         CFRelease(surface);
         return NULL;
     }
-    *out_surface_id = (uint32_t)sid;
-    *out_bytes_per_row = IOSurfaceGetBytesPerRow(surface);
-    *out_alloc_size = IOSurfaceGetAllocSize(surface);
-    return (void*)surface;
+    FutureoxIoSurfaceSlot* slot =
+        (FutureoxIoSurfaceSlot*)malloc(sizeof(FutureoxIoSurfaceSlot));
+    if (slot == NULL) {
+        CFRelease(surface);
+        return NULL;
+    }
+    slot->surface = surface;
+    slot->surface_id = (uint32_t)sid;
+    slot->width = width;
+    slot->height = height;
+    slot->bytes_per_row = IOSurfaceGetBytesPerRow(surface);
+    slot->alloc_size = IOSurfaceGetAllocSize(surface);
+    return slot;
 }
 
-void* futureox_iosurface_lookup_rgba8(
-    uint32_t surface_id,
-    uint32_t* out_width,
-    uint32_t* out_height,
-    size_t* out_bytes_per_row,
-    size_t* out_alloc_size
-) {
-    if (surface_id == 0u || out_width == NULL || out_height == NULL ||
-        out_bytes_per_row == NULL || out_alloc_size == NULL) {
+FutureoxIoSurfaceSlot* futureox_iosurface_slot_lookup_rgba8(uint32_t surface_id) {
+    if (surface_id == 0u) {
         return NULL;
     }
     IOSurfaceRef surface = IOSurfaceLookup((IOSurfaceID)surface_id);
@@ -118,28 +126,53 @@ void* futureox_iosurface_lookup_rgba8(
         CFRelease(surface);
         return NULL;
     }
-    *out_width = (uint32_t)w;
-    *out_height = (uint32_t)h;
-    *out_bytes_per_row = bpr;
-    *out_alloc_size = alloc_sz;
-    return (void*)surface;
+    FutureoxIoSurfaceSlot* slot =
+        (FutureoxIoSurfaceSlot*)malloc(sizeof(FutureoxIoSurfaceSlot));
+    if (slot == NULL) {
+        CFRelease(surface);
+        return NULL;
+    }
+    slot->surface = surface;
+    slot->surface_id = surface_id;
+    slot->width = (uint32_t)w;
+    slot->height = (uint32_t)h;
+    slot->bytes_per_row = bpr;
+    slot->alloc_size = alloc_sz;
+    return slot;
 }
 
-int futureox_iosurface_write_linear_rgba8(
-    void* surface_handle,
+uint32_t futureox_iosurface_slot_surface_id(const FutureoxIoSurfaceSlot* slot) {
+    return slot == NULL ? 0u : slot->surface_id;
+}
+
+uint32_t futureox_iosurface_slot_width(const FutureoxIoSurfaceSlot* slot) {
+    return slot == NULL ? 0u : slot->width;
+}
+
+uint32_t futureox_iosurface_slot_height(const FutureoxIoSurfaceSlot* slot) {
+    return slot == NULL ? 0u : slot->height;
+}
+
+size_t futureox_iosurface_slot_bytes_per_row(const FutureoxIoSurfaceSlot* slot) {
+    return slot == NULL ? 0u : slot->bytes_per_row;
+}
+
+size_t futureox_iosurface_slot_alloc_size(const FutureoxIoSurfaceSlot* slot) {
+    return slot == NULL ? 0u : slot->alloc_size;
+}
+
+int futureox_iosurface_slot_write_linear_rgba8(
+    FutureoxIoSurfaceSlot* slot,
     const uint8_t* src_rgba,
     size_t byte_len
 ) {
-    if (surface_handle == NULL || src_rgba == NULL || byte_len == 0u) {
+    if (slot == NULL || src_rgba == NULL || byte_len == 0u) {
         return -1;
     }
-    IOSurfaceRef surface = (IOSurfaceRef)surface_handle;
-    const size_t w = IOSurfaceGetWidth(surface);
-    const size_t h = IOSurfaceGetHeight(surface);
-    const size_t bpr = IOSurfaceGetBytesPerRow(surface);
-    const size_t row_bytes = w * 4u;
-    const size_t logical_cap = row_bytes * h;
-    if (row_bytes == 0u || bpr < row_bytes || byte_len > logical_cap) {
+    IOSurfaceRef surface = slot->surface;
+    const size_t row_bytes = (size_t)slot->width * 4u;
+    const size_t logical_cap = row_bytes * (size_t)slot->height;
+    if (row_bytes == 0u || slot->bytes_per_row < row_bytes || byte_len > logical_cap) {
         return -1;
     }
     uint32_t seed = 0u;
@@ -151,16 +184,20 @@ int futureox_iosurface_write_linear_rgba8(
         IOSurfaceUnlock(surface, 0, &seed);
         return -2;
     }
-    if (bpr == row_bytes) {
+    if (slot->bytes_per_row == row_bytes) {
         memcpy(base, src_rgba, byte_len);
     } else {
         const size_t full_rows = byte_len / row_bytes;
         const size_t rem = byte_len % row_bytes;
         for (size_t r = 0; r < full_rows; ++r) {
-            memcpy(base + r * bpr, src_rgba + r * row_bytes, row_bytes);
+            memcpy(base + r * slot->bytes_per_row, src_rgba + r * row_bytes, row_bytes);
         }
         if (rem > 0u) {
-            memcpy(base + full_rows * bpr, src_rgba + full_rows * row_bytes, rem);
+            memcpy(
+                base + full_rows * slot->bytes_per_row,
+                src_rgba + full_rows * row_bytes,
+                rem
+            );
         }
     }
     atomic_thread_fence(memory_order_release);
@@ -170,21 +207,18 @@ int futureox_iosurface_write_linear_rgba8(
     return 0;
 }
 
-int futureox_iosurface_read_linear_rgba8(
-    void* surface_handle,
+int futureox_iosurface_slot_read_linear_rgba8(
+    const FutureoxIoSurfaceSlot* slot,
     uint8_t* dst_rgba,
     size_t byte_len
 ) {
-    if (surface_handle == NULL || dst_rgba == NULL || byte_len == 0u) {
+    if (slot == NULL || dst_rgba == NULL || byte_len == 0u) {
         return -1;
     }
-    IOSurfaceRef surface = (IOSurfaceRef)surface_handle;
-    const size_t w = IOSurfaceGetWidth(surface);
-    const size_t h = IOSurfaceGetHeight(surface);
-    const size_t bpr = IOSurfaceGetBytesPerRow(surface);
-    const size_t row_bytes = w * 4u;
-    const size_t logical_cap = row_bytes * h;
-    if (row_bytes == 0u || bpr < row_bytes || byte_len > logical_cap) {
+    IOSurfaceRef surface = slot->surface;
+    const size_t row_bytes = (size_t)slot->width * 4u;
+    const size_t logical_cap = row_bytes * (size_t)slot->height;
+    if (row_bytes == 0u || slot->bytes_per_row < row_bytes || byte_len > logical_cap) {
         return -1;
     }
     uint32_t seed = 0u;
@@ -197,16 +231,20 @@ int futureox_iosurface_read_linear_rgba8(
         IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, &seed);
         return -2;
     }
-    if (bpr == row_bytes) {
+    if (slot->bytes_per_row == row_bytes) {
         memcpy(dst_rgba, base, byte_len);
     } else {
         const size_t full_rows = byte_len / row_bytes;
         const size_t rem = byte_len % row_bytes;
         for (size_t r = 0; r < full_rows; ++r) {
-            memcpy(dst_rgba + r * row_bytes, base + r * bpr, row_bytes);
+            memcpy(dst_rgba + r * row_bytes, base + r * slot->bytes_per_row, row_bytes);
         }
         if (rem > 0u) {
-            memcpy(dst_rgba + full_rows * row_bytes, base + full_rows * bpr, rem);
+            memcpy(
+                dst_rgba + full_rows * row_bytes,
+                base + full_rows * slot->bytes_per_row,
+                rem
+            );
         }
     }
     if (IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, &seed) != KERN_SUCCESS) {
@@ -215,9 +253,11 @@ int futureox_iosurface_read_linear_rgba8(
     return 0;
 }
 
-void futureox_iosurface_destroy(void* surface_handle) {
-    if (surface_handle != NULL) {
-        CFRelease((IOSurfaceRef)surface_handle);
+void futureox_iosurface_slot_destroy(FutureoxIoSurfaceSlot* slot) {
+    if (slot == NULL) {
+        return;
     }
+    CFRelease(slot->surface);
+    free(slot);
 }
 #endif // __APPLE__

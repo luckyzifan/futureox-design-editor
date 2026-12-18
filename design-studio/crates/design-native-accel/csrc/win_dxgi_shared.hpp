@@ -16,14 +16,12 @@ extern "C" {
 
 void* futureox_win_dxgi_shm_create(
     const uint16_t* wide_name,
-    size_t byte_capacity,
-    size_t* out_actual_capacity
+    size_t byte_capacity
 );
 
-void* futureox_win_dxgi_shm_open(
-    const uint16_t* wide_name,
-    size_t* out_actual_capacity
-);
+void* futureox_win_dxgi_shm_open(const uint16_t* wide_name);
+
+size_t futureox_win_dxgi_shm_capacity(const void* slot_handle);
 
 int futureox_win_dxgi_shm_write(
     void* slot_handle,

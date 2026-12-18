@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
+  AARCH64_ASM_ZIG_TARGETS,
   CHECKED_UNITS,
   CROSS_ZIG_TARGETS,
   DWRITE_ZIG_TARGETS,
@@ -52,6 +53,7 @@ test('Zig cross-compiles all C11 SIMD/Crypto/SHM and C++17 Pixel/DirectWrite uni
     ['dwrite_outline.cpp', DWRITE_ZIG_TARGETS],
     ['linux_dmabuf.c', LINUX_DMABUF_ZIG_TARGETS],
     ['win_dxgi_shared.cpp', WIN_DXGI_ZIG_TARGETS],
+    ['aarch64_kernels.S', AARCH64_ASM_ZIG_TARGETS],
   ]) {
     assert.deepEqual(
       result.checked.filter(entry => entry.unit === unit).map(entry => entry.target),

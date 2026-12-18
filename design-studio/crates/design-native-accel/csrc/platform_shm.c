@@ -1,4 +1,5 @@
 #include "platform_shm.h"
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
@@ -6,21 +7,31 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+#endif
 
-void* futureox_shm_map_handle_rw(intptr_t os_file_handle, size_t length) {
-    if (length == 0 || os_file_handle == 0 ||
-        (HANDLE)os_file_handle == INVALID_HANDLE_VALUE) {
+struct FutureoxMappedFrame {
+    void* base;
+    size_t capacity;
+};
+
+static void* futureox_shm_map_platform(intptr_t os_handle, size_t length) {
+#if defined(_WIN32)
+    if (length == 0 || os_handle == 0 || (HANDLE)os_handle == INVALID_HANDLE_VALUE) {
         return NULL;
     }
     const uint64_t len64 = (uint64_t)length;
-    const DWORD max_high = (DWORD)(len64 >> 32);
-    const DWORD max_low = (DWORD)(len64 & 0xFFFFFFFFULL);
     HANDLE mapping = CreateFileMappingW(
-        (HANDLE)os_file_handle,
+        (HANDLE)os_handle,
         NULL,
         PAGE_READWRITE,
-        max_high,
-        max_low,
+        (DWORD)(len64 >> 32),
+        (DWORD)(len64 & 0xFFFFFFFFULL),
         NULL
     );
     if (mapping == NULL) {
@@ -30,15 +41,150 @@ void* futureox_shm_map_handle_rw(intptr_t os_file_handle, size_t length) {
     // Win32 retains the section reference until UnmapViewOfFile.
     CloseHandle(mapping);
     return view;
+#else
+    if (os_handle < 0 || length == 0) {
+        return NULL;
+    }
+    void* mapped = mmap(
+        NULL,
+        length,
+        PROT_READ | PROT_WRITE,
+        MAP_SHARED,
+        (int)os_handle,
+        0
+    );
+    return mapped == MAP_FAILED ? NULL : mapped;
+#endif
 }
 
-void futureox_shm_unmap_rw(void* addr, size_t length) {
+static void futureox_shm_unmap_platform(void* base, size_t length) {
+#if defined(_WIN32)
+    (void)length;
+    if (base != NULL) {
+        UnmapViewOfFile(base);
+    }
+#else
+    if (base != NULL && length > 0) {
+        (void)munmap(base, length);
+    }
+#endif
+}
+
+#if defined(_WIN32)
+void* futureox_readonly_map_handle(intptr_t os_file_handle, size_t length) {
+    if (os_file_handle == 0 || (HANDLE)os_file_handle == INVALID_HANDLE_VALUE) {
+        return NULL;
+    }
+    const uint64_t len64 = (uint64_t)length;
+    HANDLE mapping = CreateFileMappingW(
+        (HANDLE)os_file_handle,
+        NULL,
+        PAGE_READONLY,
+        (DWORD)(len64 >> 32),
+        (DWORD)(len64 & 0xFFFFFFFFULL),
+        NULL
+    );
+    if (mapping == NULL) {
+        return NULL;
+    }
+    void* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, length);
+    const DWORD saved_error = view == NULL ? GetLastError() : 0u;
+    CloseHandle(mapping);
+    if (view == NULL) {
+        SetLastError(saved_error);
+    }
+    return view;
+}
+
+void futureox_readonly_unmap(void* addr, size_t length) {
     (void)length;
     if (addr != NULL) {
         UnmapViewOfFile(addr);
     }
 }
+#else
+void* futureox_readonly_map_fd(int fd, size_t length) {
+    if (fd < 0) {
+        return NULL;
+    }
+    void* mapped = mmap(NULL, length, PROT_READ, MAP_PRIVATE, fd, 0);
+    return mapped == MAP_FAILED ? NULL : mapped;
+}
 
+void futureox_readonly_unmap(void* addr, size_t length) {
+    if (addr != NULL && length > 0) {
+        (void)munmap(addr, length);
+    }
+}
+#endif
+
+static FutureoxMappedFrame* futureox_mapped_frame_wrap(void* base, size_t length) {
+    if (base == NULL) {
+        return NULL;
+    }
+    FutureoxMappedFrame* frame = (FutureoxMappedFrame*)malloc(sizeof(FutureoxMappedFrame));
+    if (frame == NULL) {
+        futureox_shm_unmap_platform(base, length);
+        return NULL;
+    }
+    frame->base = base;
+    frame->capacity = length;
+    return frame;
+}
+
+#if defined(_WIN32)
+FutureoxMappedFrame* futureox_mapped_frame_map_handle_rw(
+    intptr_t os_file_handle,
+    size_t length
+) {
+    return futureox_mapped_frame_wrap(
+        futureox_shm_map_platform(os_file_handle, length),
+        length
+    );
+}
+#else
+FutureoxMappedFrame* futureox_mapped_frame_map_fd_rw(int fd, size_t length) {
+    return futureox_mapped_frame_wrap(futureox_shm_map_platform(fd, length), length);
+}
+#endif
+
+void futureox_mapped_frame_destroy(FutureoxMappedFrame* frame) {
+    if (frame == NULL) {
+        return;
+    }
+    futureox_shm_unmap_platform(frame->base, frame->capacity);
+    free(frame);
+}
+
+size_t futureox_mapped_frame_capacity(const FutureoxMappedFrame* frame) {
+    return frame == NULL ? 0u : frame->capacity;
+}
+
+int futureox_mapped_frame_write(
+    FutureoxMappedFrame* frame,
+    size_t offset,
+    const uint8_t* src,
+    size_t len
+) {
+    if (frame == NULL) {
+        return 0;
+    }
+    return futureox_shm_write_bytes(frame->base, frame->capacity, offset, src, len);
+}
+
+int futureox_mapped_frame_read(
+    const FutureoxMappedFrame* frame,
+    size_t offset,
+    uint8_t* dst,
+    size_t len
+) {
+    if (frame == NULL) {
+        return 0;
+    }
+    return futureox_shm_read_bytes(frame->base, frame->capacity, offset, dst, len);
+}
+
+#if defined(_WIN32)
 size_t futureox_os_page_size(void) {
     SYSTEM_INFO info;
     GetSystemInfo(&info);
@@ -52,29 +198,6 @@ size_t futureox_host_perf_core_count(void) {
 }
 
 #else // POSIX (macOS / Linux)
-
-#include <sys/mman.h>
-#include <unistd.h>
-#if defined(__APPLE__)
-#include <sys/sysctl.h>
-#endif
-
-void* futureox_shm_map_fd_rw(int fd, size_t length) {
-    if (fd < 0 || length == 0) {
-        return NULL;
-    }
-    void* mapped = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (mapped == MAP_FAILED) {
-        return NULL;
-    }
-    return mapped;
-}
-
-void futureox_shm_unmap_rw(void* addr, size_t length) {
-    if (addr != NULL && length > 0) {
-        (void)munmap(addr, length);
-    }
-}
 
 size_t futureox_os_page_size(void) {
     const long ps = sysconf(_SC_PAGESIZE);

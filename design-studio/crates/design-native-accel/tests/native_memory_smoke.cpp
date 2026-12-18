@@ -241,13 +241,12 @@ static void exercise_platform_bridges() {
     // Repeated IOSurface create/lookup/write/read/destroy cycles: every
     // retained CoreFoundation handle must be balanced on success and failure.
     for (uint32_t round = 0; round < 24; ++round) {
-        uint32_t surface_id = 0;
-        size_t bytes_per_row = 0;
-        size_t alloc_size = 0;
-        void* producer = futureox_iosurface_create_rgba8(
-            37u, 19u, &surface_id, &bytes_per_row, &alloc_size);
+        FutureoxIoSurfaceSlot* producer = futureox_iosurface_slot_create_rgba8(37u, 19u);
         CHECK(producer != nullptr);
         if (producer == nullptr) continue;
+        const uint32_t surface_id = futureox_iosurface_slot_surface_id(producer);
+        const size_t bytes_per_row = futureox_iosurface_slot_bytes_per_row(producer);
+        const size_t alloc_size = futureox_iosurface_slot_alloc_size(producer);
         CHECK(surface_id != 0u);
         CHECK(bytes_per_row % 64u == 0u);
         CHECK(alloc_size >= bytes_per_row * 19u);
@@ -256,29 +255,24 @@ static void exercise_platform_bridges() {
             frame[i] = static_cast<uint8_t>(i * 73u + round);
         }
         for (int lookup_round = 0; lookup_round < 4; ++lookup_round) {
-            uint32_t width = 0, height = 0;
-            size_t bpr = 0, alloc = 0;
-            void* consumer = futureox_iosurface_lookup_rgba8(
-                surface_id, &width, &height, &bpr, &alloc);
+            FutureoxIoSurfaceSlot* consumer = futureox_iosurface_slot_lookup_rgba8(surface_id);
             CHECK(consumer != nullptr);
             if (consumer == nullptr) continue;
-            CHECK(width == 37u && height == 19u);
-            CHECK(futureox_iosurface_write_linear_rgba8(
+            CHECK(futureox_iosurface_slot_width(consumer) == 37u);
+            CHECK(futureox_iosurface_slot_height(consumer) == 19u);
+            CHECK(futureox_iosurface_slot_write_linear_rgba8(
                       consumer, frame.data(), frame.size()) == 0);
             std::vector<uint8_t> out(frame.size(), 0);
-            CHECK(futureox_iosurface_read_linear_rgba8(
+            CHECK(futureox_iosurface_slot_read_linear_rgba8(
                       consumer, out.data(), out.size()) == 0);
             CHECK(out == frame);
-            CHECK(futureox_iosurface_write_linear_rgba8(
+            CHECK(futureox_iosurface_slot_write_linear_rgba8(
                       consumer, frame.data(), frame.size() + 4u) != 0);
-            futureox_iosurface_destroy(consumer);
+            futureox_iosurface_slot_destroy(consumer);
         }
         // Invalid lookup must release internally and return null.
-        uint32_t w = 0, h = 0;
-        size_t bpr = 0, alloc = 0;
-        CHECK(futureox_iosurface_lookup_rgba8(
-                  0xFFFFFFFFu, &w, &h, &bpr, &alloc) == nullptr);
-        futureox_iosurface_destroy(producer);
+        CHECK(futureox_iosurface_slot_lookup_rgba8(0xFFFFFFFFu) == nullptr);
+        futureox_iosurface_slot_destroy(producer);
     }
 #endif
 }

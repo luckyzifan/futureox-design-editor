@@ -820,7 +820,6 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "futureox-design-foundation",
- "memmap2",
  "sha2",
 ]
 

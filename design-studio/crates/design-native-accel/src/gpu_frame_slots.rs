@@ -50,15 +50,10 @@ mod win_imp {
     use std::ptr::NonNull;
 
     unsafe extern "C" {
-        fn futureox_win_dxgi_shm_create(
-            wide_name: *const u16,
-            byte_capacity: usize,
-            out_actual_capacity: *mut usize,
-        ) -> *mut c_void;
-        fn futureox_win_dxgi_shm_open(
-            wide_name: *const u16,
-            out_actual_capacity: *mut usize,
-        ) -> *mut c_void;
+        fn futureox_win_dxgi_shm_create(wide_name: *const u16, byte_capacity: usize)
+        -> *mut c_void;
+        fn futureox_win_dxgi_shm_open(wide_name: *const u16) -> *mut c_void;
+        fn futureox_win_dxgi_shm_capacity(slot_handle: *const c_void) -> usize;
         fn futureox_win_dxgi_shm_write(
             slot_handle: *mut c_void,
             src_rgba: *const u8,
@@ -75,7 +70,6 @@ mod win_imp {
     pub struct WinDxgiSharedSlot {
         handle: NonNull<c_void>,
         name: String,
-        capacity: usize,
     }
 
     // SAFETY: Owns an independent `MapViewOfFile` address range and section handle;
@@ -96,31 +90,26 @@ mod win_imp {
                 return Err("DXGI shared frame slot capacity must be non-zero".into());
             }
             let wide = Self::encode_wide(name)?;
-            let mut actual = 0_usize;
-            // SAFETY: `wide` is NUL-terminated UTF-16 and `actual` is a valid stack local.
-            let raw =
-                unsafe { futureox_win_dxgi_shm_create(wide.as_ptr(), byte_capacity, &mut actual) };
+            // SAFETY: `wide` is NUL-terminated UTF-16; the C bridge returns an owned slot.
+            let raw = unsafe { futureox_win_dxgi_shm_create(wide.as_ptr(), byte_capacity) };
             let handle = NonNull::new(raw)
                 .ok_or_else(|| "Failed to create Windows DXGI shared frame section".to_string())?;
             Ok(Self {
                 handle,
                 name: name.to_owned(),
-                capacity: actual,
             })
         }
 
         pub fn open(name: &str) -> Result<Self, String> {
             let wide = Self::encode_wide(name)?;
-            let mut actual = 0_usize;
-            // SAFETY: `wide` is NUL-terminated UTF-16 and `actual` is a valid stack local.
-            let raw = unsafe { futureox_win_dxgi_shm_open(wide.as_ptr(), &mut actual) };
+            // SAFETY: `wide` is NUL-terminated UTF-16; the C bridge returns an owned slot.
+            let raw = unsafe { futureox_win_dxgi_shm_open(wide.as_ptr()) };
             let handle = NonNull::new(raw).ok_or_else(|| {
                 "Windows DXGI shared frame section could not be opened".to_string()
             })?;
             Ok(Self {
                 handle,
                 name: name.to_owned(),
-                capacity: actual,
             })
         }
 
@@ -131,11 +120,12 @@ mod win_imp {
 
         #[inline]
         pub fn capacity(&self) -> usize {
-            self.capacity
+            // SAFETY: `self.handle` is a live owned DXGI slot.
+            unsafe { futureox_win_dxgi_shm_capacity(self.handle.as_ptr()) }
         }
 
         pub fn write_rgba8(&mut self, rgba: &[u8]) -> Result<(), String> {
-            if rgba.is_empty() || rgba.len() > self.capacity {
+            if rgba.is_empty() || rgba.len() > self.capacity() {
                 return Err("RGBA frame exceeds Windows DXGI shared slot capacity".into());
             }
             // SAFETY: `self.handle` is live and `rgba` is valid for `rgba.len()` reads.
@@ -150,7 +140,7 @@ mod win_imp {
         }
 
         pub fn read_rgba8(&self, dst: &mut [u8]) -> Result<(), String> {
-            if dst.is_empty() || dst.len() > self.capacity {
+            if dst.is_empty() || dst.len() > self.capacity() {
                 return Err("Destination slice exceeds Windows DXGI shared slot capacity".into());
             }
             // SAFETY: `self.handle` is live and `dst` is valid for `dst.len()` writes.
@@ -184,16 +174,10 @@ mod linux_imp {
     use std::ptr::NonNull;
 
     unsafe extern "C" {
-        fn futureox_linux_dmabuf_create_memfd(
-            byte_capacity: usize,
-            out_fd: *mut i32,
-            out_actual_capacity: *mut usize,
-        ) -> *mut c_void;
-        fn futureox_linux_dmabuf_import_fd(
-            inherited_fd: i32,
-            out_fd: *mut i32,
-            out_actual_capacity: *mut usize,
-        ) -> *mut c_void;
+        fn futureox_linux_dmabuf_create_memfd(byte_capacity: usize) -> *mut c_void;
+        fn futureox_linux_dmabuf_import_fd(inherited_fd: i32) -> *mut c_void;
+        fn futureox_linux_dmabuf_capacity(slot_handle: *const c_void) -> usize;
+        fn futureox_linux_dmabuf_fd(slot_handle: *const c_void) -> i32;
         fn futureox_linux_dmabuf_write(
             slot_handle: *mut c_void,
             src_rgba: *const u8,
@@ -209,8 +193,6 @@ mod linux_imp {
 
     pub struct LinuxDmaBufSlot {
         handle: NonNull<c_void>,
-        fd: i32,
-        capacity: usize,
     }
 
     // SAFETY: Owns a duplicated `CLOEXEC` descriptor and private `MAP_SHARED` VMA;
@@ -223,50 +205,38 @@ mod linux_imp {
             if byte_capacity == 0 {
                 return Err("dma-buf/memfd slot capacity must be non-zero".into());
             }
-            let mut fd = -1_i32;
-            let mut actual = 0_usize;
-            // SAFETY: `fd` and `actual` are valid stack locals.
-            let raw =
-                unsafe { futureox_linux_dmabuf_create_memfd(byte_capacity, &mut fd, &mut actual) };
+            // SAFETY: The C bridge creates, sizes and maps the sealed memfd slot.
+            let raw = unsafe { futureox_linux_dmabuf_create_memfd(byte_capacity) };
             let handle = NonNull::new(raw)
                 .ok_or_else(|| "Failed to allocate Linux sealed memfd frame slot".to_string())?;
-            Ok(Self {
-                handle,
-                fd,
-                capacity: actual,
-            })
+            Ok(Self { handle })
         }
 
         pub fn import_fd(inherited_fd: i32) -> Result<Self, String> {
             if inherited_fd < 3 {
                 return Err("dma-buf frame slot refuses stdio file descriptors (0..=2)".into());
             }
-            let mut fd = -1_i32;
-            let mut actual = 0_usize;
-            // SAFETY: `fd` and `actual` are valid stack locals; C layer validates `fstat` and `dup`s FD.
-            let raw =
-                unsafe { futureox_linux_dmabuf_import_fd(inherited_fd, &mut fd, &mut actual) };
+            // SAFETY: The C layer validates `fstat`, duplicates the FD and maps the slot.
+            let raw = unsafe { futureox_linux_dmabuf_import_fd(inherited_fd) };
             let handle = NonNull::new(raw)
                 .ok_or_else(|| "Linux dma-buf frame descriptor could not be mapped".to_string())?;
-            Ok(Self {
-                handle,
-                fd,
-                capacity: actual,
-            })
+            Ok(Self { handle })
         }
 
         #[inline]
         pub fn raw_fd(&self) -> i32 {
-            self.fd
+            // SAFETY: `self.handle` is a live owned dma-buf slot.
+            unsafe { futureox_linux_dmabuf_fd(self.handle.as_ptr()) }
         }
 
         #[inline]
         pub fn capacity(&self) -> usize {
-            self.capacity
+            // SAFETY: `self.handle` is a live owned dma-buf slot.
+            unsafe { futureox_linux_dmabuf_capacity(self.handle.as_ptr()) }
         }
 
         pub fn write_rgba8(&mut self, rgba: &[u8]) -> Result<(), String> {
-            if rgba.is_empty() || rgba.len() > self.capacity {
+            if rgba.is_empty() || rgba.len() > self.capacity() {
                 return Err("RGBA frame exceeds Linux dma-buf slot capacity".into());
             }
             // SAFETY: `self.handle` is live and `rgba` is valid for `rgba.len()` reads.
@@ -281,7 +251,7 @@ mod linux_imp {
         }
 
         pub fn read_rgba8(&self, dst: &mut [u8]) -> Result<(), String> {
-            if dst.is_empty() || dst.len() > self.capacity {
+            if dst.is_empty() || dst.len() > self.capacity() {
                 return Err("Destination slice exceeds Linux dma-buf slot capacity".into());
             }
             // SAFETY: `self.handle` is live and `dst` is valid for `dst.len()` writes.

@@ -12,19 +12,14 @@ extern "C" {
 
 // Create a shrink-sealed anonymous `memfd` frame slot of `byte_capacity` bytes
 // for host allocation & roundtrip verification.
-void* futureox_linux_dmabuf_create_memfd(
-    size_t byte_capacity,
-    int* out_fd,
-    size_t* out_actual_capacity
-);
+void* futureox_linux_dmabuf_create_memfd(size_t byte_capacity);
 
 // Import an inherited `dma-buf` or `memfd` file descriptor (`fd >= 3`),
 // validate its size via `fstat` / `SEEK_END`, and map it `MAP_SHARED` read/write.
-void* futureox_linux_dmabuf_import_fd(
-    int inherited_fd,
-    int* out_fd,
-    size_t* out_actual_capacity
-);
+void* futureox_linux_dmabuf_import_fd(int inherited_fd);
+
+size_t futureox_linux_dmabuf_capacity(const void* slot_handle);
+int futureox_linux_dmabuf_fd(const void* slot_handle);
 
 int futureox_linux_dmabuf_write(
     void* slot_handle,

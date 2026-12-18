@@ -42,12 +42,8 @@ static void dmabuf_cpu_sync(int fd, int is_dmabuf, uint64_t flags) {
     (void)ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync_args);
 }
 
-void* futureox_linux_dmabuf_create_memfd(
-    size_t byte_capacity,
-    int* out_fd,
-    size_t* out_actual_capacity
-) {
-    if (byte_capacity == 0 || out_fd == NULL || out_actual_capacity == NULL) {
+void* futureox_linux_dmabuf_create_memfd(size_t byte_capacity) {
+    if (byte_capacity == 0) {
         return NULL;
     }
     int fd = (int)syscall(
@@ -78,18 +74,12 @@ void* futureox_linux_dmabuf_create_memfd(
     slot->is_dmabuf = 0;
     slot->mapped = mapped;
     slot->capacity = byte_capacity;
-    *out_fd = fd;
-    *out_actual_capacity = byte_capacity;
     return slot;
 }
 
-void* futureox_linux_dmabuf_import_fd(
-    int inherited_fd,
-    int* out_fd,
-    size_t* out_actual_capacity
-) {
+void* futureox_linux_dmabuf_import_fd(int inherited_fd) {
     // Refuse stdio descriptors (0, 1, 2) fail-closed.
-    if (inherited_fd < 3 || out_fd == NULL || out_actual_capacity == NULL) {
+    if (inherited_fd < 3) {
         return NULL;
     }
     struct stat st;
@@ -135,9 +125,23 @@ void* futureox_linux_dmabuf_import_fd(
     slot->is_dmabuf = is_dma;
     slot->mapped = mapped;
     slot->capacity = cap;
-    *out_fd = dup_fd;
-    *out_actual_capacity = cap;
     return slot;
+}
+
+size_t futureox_linux_dmabuf_capacity(const void* slot_handle) {
+    if (slot_handle == NULL) {
+        return 0u;
+    }
+    const LinuxDmaBufHandle* slot = (const LinuxDmaBufHandle*)slot_handle;
+    return slot->capacity;
+}
+
+int futureox_linux_dmabuf_fd(const void* slot_handle) {
+    if (slot_handle == NULL) {
+        return -1;
+    }
+    const LinuxDmaBufHandle* slot = (const LinuxDmaBufHandle*)slot_handle;
+    return slot->owned_fd;
 }
 
 int futureox_linux_dmabuf_write(

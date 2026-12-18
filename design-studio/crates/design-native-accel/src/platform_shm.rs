@@ -12,21 +12,20 @@ use std::{ffi::c_void, fs::File, ptr::NonNull};
 #[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" {
     #[cfg(windows)]
-    fn futureox_shm_map_handle_rw(os_file_handle: isize, length: usize) -> *mut c_void;
+    fn futureox_mapped_frame_map_handle_rw(os_file_handle: isize, length: usize) -> *mut c_void;
     #[cfg(not(windows))]
-    fn futureox_shm_map_fd_rw(fd: i32, length: usize) -> *mut c_void;
+    fn futureox_mapped_frame_map_fd_rw(fd: i32, length: usize) -> *mut c_void;
 
-    fn futureox_shm_unmap_rw(addr: *mut c_void, length: usize);
-    fn futureox_shm_write_bytes(
-        base: *mut c_void,
-        capacity: usize,
+    fn futureox_mapped_frame_destroy(frame: *mut c_void);
+    fn futureox_mapped_frame_capacity(frame: *const c_void) -> usize;
+    fn futureox_mapped_frame_write(
+        frame: *mut c_void,
         offset: usize,
         src: *const u8,
         len: usize,
     ) -> i32;
-    fn futureox_shm_read_bytes(
-        base: *const c_void,
-        capacity: usize,
+    fn futureox_mapped_frame_read(
+        frame: *const c_void,
         offset: usize,
         dst: *mut u8,
         len: usize,
@@ -69,11 +68,10 @@ pub fn host_perf_core_count() -> Option<usize> {
 /// Persistent read/write shared memory mapping over a host-preallocated frame slot file.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct MappedFrameBuffer {
-    base: NonNull<c_void>,
-    capacity: usize,
+    handle: NonNull<c_void>,
 }
 
-// SAFETY: `MappedFrameBuffer` owns its `MAP_SHARED` / `MapViewOfFile` virtual
+// SAFETY: The C mapping object owns its `MAP_SHARED` / `MapViewOfFile` virtual
 // address range until `Drop`. Mutable writes require `&mut self` (exclusive
 // Rust borrow), preventing data races within this process, and C11 release /
 // acquire fences order cross-process visibility around the control pipe header.
@@ -90,44 +88,33 @@ impl MappedFrameBuffer {
             return Err("Shared frame mapping length must be non-zero".into());
         }
         #[cfg(unix)]
-        let raw_ptr = {
+        let raw = {
             use std::os::fd::AsRawFd as _;
-            // SAFETY: `file` is open for at least the duration of `mmap`; POSIX
-            // retains the underlying vnode reference until `munmap`.
-            unsafe { futureox_shm_map_fd_rw(file.as_raw_fd(), len) }
+            // SAFETY: `file` stays open for the mapping call; the C object retains the mapping.
+            unsafe { futureox_mapped_frame_map_fd_rw(file.as_raw_fd(), len) }
         };
         #[cfg(windows)]
-        let raw_ptr = {
+        let raw = {
             use std::os::windows::io::AsRawHandle as _;
-            // SAFETY: `file` is open for `CreateFileMappingW` + `MapViewOfFile`.
-            unsafe { futureox_shm_map_handle_rw(file.as_raw_handle() as isize, len) }
+            // SAFETY: `file` stays open for the mapping call; the C object retains the mapping.
+            unsafe { futureox_mapped_frame_map_handle_rw(file.as_raw_handle() as isize, len) }
         };
-
-        let Some(base) = NonNull::new(raw_ptr) else {
-            return Err("Shared frame memory mapping failed".into());
-        };
-        Ok(Self {
-            base,
-            capacity: len,
-        })
+        let handle =
+            NonNull::new(raw).ok_or_else(|| "Shared frame memory mapping failed".to_string())?;
+        Ok(Self { handle })
     }
 
     #[inline]
     pub fn capacity(&self) -> usize {
-        self.capacity
+        // SAFETY: `self.handle` is a live mapping object returned by the C bridge.
+        unsafe { futureox_mapped_frame_capacity(self.handle.as_ptr()) }
     }
 
     /// Write `src` at `offset` inside the mapped slot with a release memory fence.
     pub fn write_at(&mut self, offset: usize, src: &[u8]) -> Result<(), String> {
-        // SAFETY: `self.base` is mapped for `self.capacity` writable bytes and `src` is valid.
+        // SAFETY: `self.handle` owns a writable mapping and `src` is valid for its length.
         let ok = unsafe {
-            futureox_shm_write_bytes(
-                self.base.as_ptr(),
-                self.capacity,
-                offset,
-                src.as_ptr(),
-                src.len(),
-            )
+            futureox_mapped_frame_write(self.handle.as_ptr(), offset, src.as_ptr(), src.len())
         };
         if ok != 0 {
             Ok(())
@@ -138,15 +125,9 @@ impl MappedFrameBuffer {
 
     /// Read `dst.len()` bytes starting at `offset` with an acquire memory fence.
     pub fn read_at(&self, offset: usize, dst: &mut [u8]) -> Result<(), String> {
-        // SAFETY: `self.base` is mapped for `self.capacity` readable bytes and `dst` is valid.
+        // SAFETY: `self.handle` owns a readable mapping and `dst` is valid for its length.
         let ok = unsafe {
-            futureox_shm_read_bytes(
-                self.base.as_ptr(),
-                self.capacity,
-                offset,
-                dst.as_mut_ptr(),
-                dst.len(),
-            )
+            futureox_mapped_frame_read(self.handle.as_ptr(), offset, dst.as_mut_ptr(), dst.len())
         };
         if ok != 0 {
             Ok(())
@@ -159,9 +140,9 @@ impl MappedFrameBuffer {
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for MappedFrameBuffer {
     fn drop(&mut self) {
-        // SAFETY: `self.base` was returned by `futureox_shm_map_*_rw` with `self.capacity`.
+        // SAFETY: `self.handle` was returned by `futureox_mapped_frame_map_*_rw`.
         unsafe {
-            futureox_shm_unmap_rw(self.base.as_ptr(), self.capacity);
+            futureox_mapped_frame_destroy(self.handle.as_ptr());
         }
     }
 }

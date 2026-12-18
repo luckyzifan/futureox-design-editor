@@ -6,6 +6,10 @@
 #include "gpu_buffer_simd.hpp"
 #include <string.h>
 
+#if defined(FUTUREOX_HAVE_AARCH64_ASM)
+extern "C" void futureox_asm_aarch64_unorm8_to_f32(const uint8_t* src, float* dst, size_t count);
+#endif
+
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #define FUTUREOX_GPUBUF_NEON 1
@@ -486,7 +490,9 @@ extern "C" void futureox_simd_unorm8_to_f32(const uint8_t* src, float* dst, size
     if (count == 0 || src == nullptr || dst == nullptr) {
         return;
     }
-#if defined(FUTUREOX_GPUBUF_NEON)
+#if defined(FUTUREOX_HAVE_AARCH64_ASM)
+    futureox_asm_aarch64_unorm8_to_f32(src, dst, count);
+#elif defined(FUTUREOX_GPUBUF_NEON)
     const float32x4_t denom = vdupq_n_f32(255.0f);
     size_t i = 0;
     for (; i + 16 <= count; i += 16) {
