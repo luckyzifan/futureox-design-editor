@@ -89,6 +89,28 @@ describe('bounded preview tile assembly', () => {
       }),
     ).rejects.toThrow('预算超限')
   })
+  for (const float of [false, true])
+    it(`adopts an owned full-frame readback without copying (${float ? 'float HDR' : 'SDR'})`, async () => {
+      let source: Uint8Array | Float32Array | undefined
+      const result = await renderPreviewTiles(256, 128, async (tile) => {
+        source = pixels(tile, float)
+        return source
+      })
+      expect(result.tiles).toBe(1)
+      expect(result.pixels).toBe(source)
+      expect(result.pixels.buffer).toBe(source!.buffer)
+    })
+  it('copies full-frame readbacks that are subviews or share oversized backing storage', async () => {
+    const view = new Uint8Array(256 * 128 * 4 + 32).subarray(32)
+    const result = await renderPreviewTiles(256, 128, async () => view)
+    expect(result.pixels).not.toBe(view)
+    expect(result.pixels.buffer).not.toBe(view.buffer)
+    expect(result.pixels.length).toBe(view.length)
+    const aligned = new Uint8Array(256 * 128 * 4 + 16).subarray(0, 256 * 128 * 4)
+    const second = await renderPreviewTiles(256, 128, async () => aligned)
+    expect(second.pixels).not.toBe(aligned)
+    expect(second.pixels.buffer.byteLength).toBe(aligned.byteLength)
+  })
   it('rejects malformed readbacks and excessive allocations', async () => {
     await expect(renderPreviewTiles(64, 64, async () => new Uint8Array(1))).rejects.toThrow(
       'readback',
