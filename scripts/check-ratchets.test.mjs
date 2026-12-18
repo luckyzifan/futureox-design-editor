@@ -367,8 +367,10 @@ test('the CLI reports, fails closed, and lowers the baseline only', async t => {
     [`${CLIENT}a.ts`]: "export const a = 'PREVIEW_CANCELLED'\n",
   })
   await mkdir(path.join(dir, 'scripts', 'lib'), { recursive: true })
-  await copyFile(path.join(REPO_ROOT, 'scripts/check-ratchets.mjs'), path.join(dir, 'scripts/check-ratchets.mjs'))
-  await copyFile(path.join(REPO_ROOT, 'scripts/lib/source-scan.mjs'), path.join(dir, 'scripts/lib/source-scan.mjs'))
+  // The checker and every module under scripts/lib that it imports.
+  for (const part of ['check-ratchets.mjs', 'lib/source-scan.mjs', 'lib/invoked.mjs']) {
+    await copyFile(path.join(REPO_ROOT, 'scripts', part), path.join(dir, 'scripts', part))
+  }
   const ids = ratchets(['PREVIEW_CANCELLED']).map(def => def.id)
   await writeFiles(dir, {
     [BASELINE_FILE]: JSON.stringify({ lineBudget: DEFAULT_LINE_BUDGET, fileLines: {}, counts: { ...Object.fromEntries(ids.map(id => [id, 0])), 'client-quoted-kernel-error-code': 2 } }),

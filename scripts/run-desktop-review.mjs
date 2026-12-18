@@ -1,3 +1,4 @@
+import { isMainScript } from './lib/invoked.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -234,7 +235,7 @@ export async function runDesktopReview(args = process.argv.slice(2)) {
   return result.status === 'PASSED' ? 0 : 1
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainScript(import.meta.url)) {
   try { process.exitCode = await runDesktopReview() }
   catch (error) {
     console.error(error.code === 'EEXIST' ? 'REPORT_ALREADY_EXISTS' : failureCode(error, 'REVIEW_RUNNER_FAILED'))

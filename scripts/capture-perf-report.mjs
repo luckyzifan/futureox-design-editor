@@ -5,6 +5,7 @@
 // Supports `--check` (absolute ceilings + algorithmic bounds) and `--baseline=<path>`
 // (relative regression detection failing closed with PERFORMANCE_REGRESSION).
 
+import { isMainScript } from './lib/invoked.mjs'
 import { execFile } from 'node:child_process'
 import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -325,7 +326,7 @@ async function main() {
   }
 }
 
-const isEntry = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const isEntry = isMainScript(import.meta.url)
 if (isEntry) {
   await main()
 }

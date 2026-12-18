@@ -1,6 +1,7 @@
 // Launch an installed release-profile bundle and record issue #85's desktop flow.
 // A source tree, desktop-dev profile, or hashed-but-unopened installer cannot pass.
 // A Linux DEB uses dpkg. A macOS DMG supplies a verified app from a read-only mount.
+import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { createHash } from 'node:crypto'
 import { execFile, spawnSync } from 'node:child_process'
 import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
@@ -1069,7 +1070,7 @@ async function main() {
   }
 }
 
-const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const invoked = isMainScript(import.meta.url)
 if (invoked) {
   main().catch(error => {
     console.error(error)

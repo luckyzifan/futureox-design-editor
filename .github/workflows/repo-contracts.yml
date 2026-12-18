@@ -29,7 +29,7 @@ jobs:
       - name: Check that recorded debt only falls and files respect their line budgets
         run: node scripts/check-ratchets.mjs
       - name: Run repository contract and script hygiene tests
-        run: node --test scripts/repo-contracts.test.mjs scripts/check-ratchets.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs scripts/run-platform-matrix.test.mjs scripts/capture-perf-metrics.test.mjs
+        run: node --test scripts/repo-contracts.test.mjs scripts/check-ratchets.test.mjs scripts/invoked.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs scripts/run-platform-matrix.test.mjs scripts/capture-perf-metrics.test.mjs
       - name: Run zero-dependency kernel policy and diagnostics contracts
         working-directory: frontend/design-client
         run: node --import ./scripts/node-ts-local-resolver.mjs --test src/kernel/render-flag-policy.test.mjs src/kernel/render-diagnostics.test.mjs scripts/node-ts-local-resolver.test.mjs
@@ -84,7 +84,7 @@ jobs:
       - name: Check that recorded debt only falls and files respect their line budgets
         run: node scripts/check-ratchets.mjs
       - name: Run repository contract and script hygiene tests
-        run: node --test scripts/repo-contracts.test.mjs scripts/check-ratchets.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs scripts/run-platform-matrix.test.mjs scripts/capture-perf-metrics.test.mjs
+        run: node --test scripts/repo-contracts.test.mjs scripts/check-ratchets.test.mjs scripts/invoked.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs scripts/run-platform-matrix.test.mjs scripts/capture-perf-metrics.test.mjs
       - name: Install the locked desktop dependencies
         shell: pwsh
         run: bun install --cwd frontend/design-desktop --frozen-lockfile
@@ -163,7 +163,7 @@ jobs:
       - name: Check that recorded debt only falls and files respect their line budgets
         run: node scripts/check-ratchets.mjs
       - name: Run repository contract and script hygiene tests
-        run: node --test scripts/repo-contracts.test.mjs scripts/check-ratchets.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs scripts/run-platform-matrix.test.mjs scripts/capture-perf-metrics.test.mjs
+        run: node --test scripts/repo-contracts.test.mjs scripts/check-ratchets.test.mjs scripts/invoked.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs scripts/run-platform-matrix.test.mjs scripts/capture-perf-metrics.test.mjs
       - name: Install the locked desktop dependencies
         shell: pwsh
         run: bun install --cwd frontend/design-desktop --frozen-lockfile

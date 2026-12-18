@@ -4,11 +4,11 @@
 // registration all come from constants in this module plus the packaged
 // package.json. Compilation is fail-closed: without makensis the only accepted
 // outcome is an explicitly reported script-only artifact.
+import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { parseKeyValueArgs } from './lib/cli-args.mjs'
 import { sha256File } from './lib/hash-file.mjs'
 import { readAsarJson } from './release-deb-install.mjs'
@@ -235,7 +235,7 @@ export function parseInstallerArgs(argv) {
   return parseKeyValueArgs(argv)
 }
 
-const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const invoked = isMainScript(import.meta.url)
 if (invoked) {
   const args = parseInstallerArgs(process.argv.slice(2))
   try {

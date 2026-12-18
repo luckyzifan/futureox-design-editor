@@ -1,8 +1,7 @@
 // Cloud checklist for external AI clients against a packaged MCP adapter.
 // This process does not launch Claude, Codex, Kimi, or DSH, and it does not
 // treat a development tools/list as an installed-package pass.
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { probeExternalClients } from '../test/runtime/external-mcp-clients.mjs'
 
 export function buildReport({ env = process.env, lookup, platform = process.platform, arch = process.arch } = {}) {
@@ -30,7 +29,7 @@ export function buildReport({ env = process.env, lookup, platform = process.plat
   }
 }
 
-const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const invoked = isMainScript(import.meta.url)
 if (invoked) {
   const report = buildReport()
   console.log(JSON.stringify(report, null, 2))

@@ -2,8 +2,8 @@
 // not_run. Hashing and resource listing are preparation evidence, not formal
 // acceptance. release-desktop-session.mjs is the launcher that can record an
 // installed release-profile bundle; a desktop-dev tree still cannot close it.
+import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { describePackage, recordReadonlyOriginals, releaseEvidenceFailed } from './release-package-resources.mjs'
 
 export const DESKTOP_FLOW = [
@@ -86,7 +86,7 @@ export function buildDesktopFlowReport({
   return report
 }
 
-const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const invoked = isMainScript(import.meta.url)
 if (invoked) {
   const report = buildDesktopFlowReport()
   console.log(JSON.stringify(report, null, 2))

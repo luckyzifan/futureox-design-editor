@@ -40,6 +40,7 @@
 //
 // Pure conversion/planning functions are exported for scripts/profile-flame.test.mjs.
 
+import { isMainScript } from './lib/invoked.mjs'
 import { spawnSync } from 'node:child_process'
 import { cp, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -674,7 +675,7 @@ async function main() {
   }
 }
 
-const isEntry = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const isEntry = isMainScript(import.meta.url)
 if (isEntry) {
   await main()
 }

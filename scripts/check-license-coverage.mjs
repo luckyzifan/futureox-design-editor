@@ -1,6 +1,7 @@
 // Audit the project MIT text, workspace crate metadata, frontend packages,
 // and the licenses already written on vendored crates. This does not relicense
 // third-party code or change repository visibility.
+import { isMainScript } from './lib/invoked.mjs'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -73,7 +74,7 @@ export function inspectLicenseCoverage(root) {
   }
 }
 
-const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const invoked = isMainScript(import.meta.url)
 if (invoked) {
   const report = inspectLicenseCoverage(repo)
   console.log(JSON.stringify(report, null, 2))

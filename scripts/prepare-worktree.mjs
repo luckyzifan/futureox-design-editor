@@ -5,10 +5,10 @@
 // (0 extra physical disk blocks, 0 .cargo-lock contention), and CoW-hydrates fresh WASM bindings
 // from the primary repository so isolated branches start warm in <2 seconds.
 
+import { isMainScript } from './lib/invoked.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { discoverWarmTarget, seedCargoTarget } from './seed-cargo-target.mjs'
 
 const FRONTEND_PACKAGES = Object.freeze(['design-client', 'design-desktop', 'design-mcp'])
@@ -126,7 +126,7 @@ export function prepareIsolatedWorktree({
   }
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const isMain = isMainScript(import.meta.url)
 if (isMain) {
   const opts = parsePrepareWorktreeArgs(process.argv.slice(2))
   if (opts.help) {

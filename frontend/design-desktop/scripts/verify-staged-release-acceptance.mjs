@@ -9,6 +9,7 @@
 // while proving read-only immutability (SHA-256) of original .sketch, .fig,
 // and .fd source fixtures. It explicitly labels `releaseAcceptance: "not_closed"`
 // and never claims a signed/notarized OS installer or real-GPU GUI acceptance.
+import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
@@ -677,7 +678,7 @@ export async function runStagedReleaseAcceptanceCli(argv = process.argv.slice(2)
   return report
 }
 
-const isDirect = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const isDirect = isMainScript(import.meta.url)
 if (isDirect) {
   runStagedReleaseAcceptanceCli().catch(error => {
     process.stderr.write(`[verify-staged-release-acceptance] ${error?.message ?? String(error)}\n`)

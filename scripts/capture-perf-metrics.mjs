@@ -8,6 +8,7 @@
 //
 // Every measurement runs with an isolated TMPDIR and removes it in `finally`;
 // the report is content-free (sizes, durations, statuses, versions only).
+import { isMainScript } from './lib/invoked.mjs'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { lstat, readdir, readFile, stat, writeFile } from 'node:fs/promises'
@@ -175,7 +176,7 @@ function requestedFailure(report) {
     Object.values(report.benchmarks ?? {}).some(item => item.status !== 'passed')
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainScript(import.meta.url)) {
   const args = process.argv.slice(2)
   if (args.includes('--help') || args.includes('-h')) {
     console.log('Usage: node scripts/capture-perf-metrics.mjs [--run-benchmarks] [--skip-startup] [--output=FILE]')

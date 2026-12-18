@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { isMainScript } from './lib/invoked.mjs'
 import {
   locateStagedArtifacts,
   runStagedReleaseAcceptance,
@@ -15,7 +14,7 @@ export {
   verifySourceFixturesImmutable,
 }
 
-const isDirect = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const isDirect = isMainScript(import.meta.url)
 if (isDirect) {
   runStagedReleaseAcceptanceCli().catch(error => {
     process.stderr.write(`[verify-staged-release-acceptance] ${error?.message ?? String(error)}\n`)

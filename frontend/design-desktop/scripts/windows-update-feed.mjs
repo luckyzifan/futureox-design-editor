@@ -3,10 +3,10 @@
 // host flag and an HTTPS feed, and the emitted configuration is disabled by
 // default so an installed app makes no outbound update request unless someone
 // turned it on. The runtime consumer is a separate, host-owned concern.
+import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { existsSync, statSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { parseKeyValueArgs } from './lib/cli-args.mjs'
 import { sha256File } from './lib/hash-file.mjs'
 
@@ -77,7 +77,7 @@ export function parseUpdateArgs(argv) {
   return parseKeyValueArgs(argv)
 }
 
-const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const invoked = isMainScript(import.meta.url)
 if (invoked) {
   const args = parseUpdateArgs(process.argv.slice(2))
   try {

@@ -1,3 +1,4 @@
+import { isMainScript } from './lib/invoked.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -351,7 +352,7 @@ export function checkRepoContracts(repoRoot) {
   return { ok: violations.length === 0, violations }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainScript(import.meta.url)) {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
   const jsonMode = process.argv.includes('--json')
   const result = checkRepoContracts(repoRoot)

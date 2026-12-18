@@ -2,12 +2,12 @@
 // certificate through environment variables; without one the result is
 // explicitly unsigned and nothing claims otherwise. Every signature this module
 // reports was verified with `signtool verify /pa`.
+import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { parseKeyValueArgs } from './lib/cli-args.mjs'
 import { sha256File } from './lib/hash-file.mjs'
 
@@ -199,7 +199,7 @@ export async function signWindowsFile({
   return verified
 }
 
-const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const invoked = isMainScript(import.meta.url)
 if (invoked) {
   const options = parseKeyValueArgs(process.argv.slice(2))
   try {

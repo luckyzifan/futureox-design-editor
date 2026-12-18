@@ -3,6 +3,7 @@
 // Clones only <profile>/{deps,build,.fingerprint} (host + wasm32) via APFS `cp -cR` (macOS)
 // or `cp --reflink=always -R` (Linux Btrfs/XFS), avoiding `.cargo-lock` contention across
 // 10+ concurrent agents without duplicating multi-GB target directories on disk.
+import { isMainScript } from './lib/invoked.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -107,7 +108,7 @@ export function seedCargoTarget({
   return { seeded: true, strategy, profile, source: resolvedSource, dest: resolvedDest, cloned }
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const isMain = isMainScript(import.meta.url)
 if (isMain) {
   const opts = parseSeedArgs(process.argv.slice(2))
   if (opts.help) {

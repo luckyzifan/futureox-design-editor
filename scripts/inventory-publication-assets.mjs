@@ -3,6 +3,7 @@
 // is evidence. It becomes a publication grant only when docs/publication/
 // explicit-grants.json names that path and the checkout bytes match the
 // synthetic-pixel provenance it cites.
+import { isMainScript } from './lib/invoked.mjs'
 import { createHash } from 'node:crypto'
 import { access, readdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -780,7 +781,7 @@ export async function inventoryPublicationAssets(root = repo) {
   }
 }
 
-const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const invoked = isMainScript(import.meta.url)
 if (invoked) {
   const report = await inventoryPublicationAssets(repo)
   const out = process.argv.find(arg => arg.startsWith('--out='))?.slice('--out='.length)

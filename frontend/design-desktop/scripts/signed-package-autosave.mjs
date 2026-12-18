@@ -2,11 +2,11 @@
 // The signature is an RSA-SHA256 statement over a tar that contains the
 // release sidecar. It is not macOS codesign, notarization, or Windows
 // Authenticode, and it does not close formal release acceptance.
+import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { createHash, createSign, createVerify, generateKeyPairSync } from 'node:crypto'
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { hashReadonlyFile } from './release-package-resources.mjs'
 
 export const SIGNED_SIDECAR_INSTALL_PATH = 'sidecar/futureox-design-desktop-backend'
@@ -212,7 +212,7 @@ function flag(args, key) {
   return args.find(arg => arg.startsWith(`--${key}=`))?.slice(key.length + 3)
 }
 
-const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const invoked = isMainScript(import.meta.url)
 if (invoked) {
   const [command, ...args] = process.argv.slice(2)
   try {
