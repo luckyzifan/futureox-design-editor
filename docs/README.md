@@ -3,6 +3,7 @@
 Executable contracts and tests are the source of truth for engineering rules:
 
 - Repository boundaries, Electron hygiene, and link checks: `node scripts/check-repo-contracts.mjs`
+- Debt that may only fall (ratchets) and file line budgets: `node scripts/check-ratchets.mjs`, baseline in `scripts/ratchet-baseline.json`
 - Render flag polarity and precision invariants: `frontend/design-client/src/kernel/render-flag-policy.ts`
 - Automation/MCP operation coverage manifest: `frontend/design-client/src/automation/operation-coverage.ts`
 

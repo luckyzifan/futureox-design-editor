@@ -83,6 +83,16 @@ export function buildPlatformMatrix({
       timeoutMs: 60_000,
     },
     {
+      id: 'ratchets',
+      scope: 'shared',
+      backend: 'shared',
+      coverage: ['contracts'],
+      command: nodeCmd,
+      args: ['scripts/check-ratchets.mjs'],
+      cwd: REPO_ROOT,
+      timeoutMs: 60_000,
+    },
+    {
       id: 'repo-contract-tests',
       scope: 'shared',
       backend: 'shared',
@@ -91,6 +101,7 @@ export function buildPlatformMatrix({
       args: [
         '--test',
         'scripts/repo-contracts.test.mjs',
+        'scripts/check-ratchets.test.mjs',
         'scripts/test-entrypoints.test.mjs',
         'scripts/run-platform-matrix.test.mjs',
         'scripts/capture-perf-report.test.mjs',
