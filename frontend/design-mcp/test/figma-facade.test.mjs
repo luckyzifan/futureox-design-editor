@@ -1198,3 +1198,51 @@ test('synthetic spoken node ids are stable across repeated lookups', () => {
   assert.notEqual(spokenNodeId('local-node-cache-2', pages), first)
   assert.match(first, /^\d+:\d+$/)
 })
+
+test('download_assets raw reads use contiguous owner pages and aggregate encoded budget', async () => {
+  const identity = { documentId: 'doc-1', session: 3, revision: 4 }
+  const methods = [{ name: 'raster.sourceAssets', inputSchema: { properties: { pageId: { type: 'string' } } } }]
+  const targets = [{ localId: 'one', pageId: 'A' }, { localId: 'two', pageId: 'B' }, { localId: 'three', pageId: 'A' }]
+  const asset = (id, base64) => ({ nodeId: id, mimeType: 'image/png', base64 })
+  const fence = request => assert.deepEqual([request.documentId, request.session, request.expectedRevision], ['doc-1', 3, 4])
+  const make = (reply, requests, legacy = false) => new FigmaFacade({
+    methods: legacy ? [{ name: 'raster.sourceAssets' }] : methods,
+    scope: 'read',
+    execute: async request => {
+      requests.push(request.params)
+      fence(request)
+      return reply(request)
+    },
+  })
+  const received = []
+  const local = make(({ params }) => ({
+    ...identity, ok: true, result: { assets: params.nodeIds[0] === 'two' ? [asset('two', 'small'), asset('two', 'different')] : [asset(params.nodeIds[0], 'small')] },
+  }), received)
+  const ordered = await local.downloadSourceAssets(targets, {}, identity)
+  assert.deepEqual(received, [{ pageId: 'A', nodeIds: ['one'] }, { pageId: 'B', nodeIds: ['two'] }, { pageId: 'A', nodeIds: ['three'] }])
+  assert.deepEqual(ordered.assets.map(x => x.nodeId), ['one', 'two'])
+  assert.equal(ordered.truncated, false)
+
+  const limit = 8 * 1024 * 1024 - 64 * 1024
+  const spent = 'a'.repeat(limit / 2 + 1)
+  const budgetRequests = []
+  const bounded = await make(({ params }) => ({
+    ...identity, ok: true, result: { assets: [asset(params.nodeIds[0], params.pageId === 'A' ? spent : spent + 'b')] },
+  }), budgetRequests).downloadSourceAssets(targets, {}, identity)
+  assert.equal(bounded.truncated, true)
+  assert.deepEqual(bounded.assets.map(x => x.nodeId), ['one'])
+  assert.equal(budgetRequests.length, 2)
+
+  const rejected = await make(({ params }) => params.pageId === 'A'
+    ? { ...identity, ok: true, result: { assets: [asset('one', 'first')] } }
+    : { ...identity, ok: false, method: 'raster.sourceAssets', error: { code: 'stale_revision' } }, [])
+    .downloadSourceAssets(targets, {}, identity)
+  assert.equal(rejected.error.code, 'stale_revision')
+  assert.equal(rejected.assets, undefined)
+
+  const legacyRequests = []
+  const legacy = await make(() => ({ ...identity, ok: false, method: 'raster.sourceAssets', error: { code: 'invalid_params' } }), legacyRequests, true)
+    .downloadSourceAssets(targets, {}, identity)
+  assert.deepEqual(legacyRequests, [{ nodeIds: ['one', 'two', 'three'] }])
+  assert.equal(legacy.error.code, 'invalid_params')
+})
