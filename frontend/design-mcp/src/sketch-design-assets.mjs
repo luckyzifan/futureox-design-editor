@@ -2,15 +2,16 @@ import { isRecord } from './framing.mjs'
 
 const name = 'get_design_assets'
 const localFormat = 'futureox.sketch-local.assets.v1'
-const limits = { nodes: 10000, rows: 128, outputBytes: 48 * 1024 }
-const sources = Object.freeze({ symbol: 'design_component_list', 'text-style': 'design_style_list', 'frame-template': 'design_document_get', 'graphic-template': 'design_document_get' })
+const limits = { nodes: 10000, swatchReceipts: 4096, rows: 128, outputBytes: 48 * 1024 }
+const sources = Object.freeze({ symbol: 'design_component_list', 'text-style': 'design_style_list', 'frame-template': 'design_document_get', 'graphic-template': 'design_document_get', 'color-swatch': 'design_document_get' })
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 512
+const wireUuid = value => typeof value === 'string' && value.length === 36 && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
 const counter = value => Number.isSafeInteger(value) && value >= 0
 const failure = (code, message) => ({ ok: false, method: name, error: { code, message } })
 
 export const sketchAssets = {
   name,
-  description: 'Read component sources, shared text styles or explicitly marked Frame or Graphic template identifiers in the granted Futureox document. This is a partial Futureox-local contract; no rendering or file export.',
+  description: 'Read component sources, shared text styles, explicitly marked Frame or Graphic templates, or admitted document-local Sketch swatch identifiers in the granted Futureox document. This is a partial Futureox-local contract; no rendering or file export.',
   inputSchema: {
     type: 'object',
     additionalProperties: false,
@@ -29,7 +30,7 @@ export function sketchAssetKinds(nativeNames) {
   const kinds = ['symbol', 'text-style'].filter(kind => nativeNames.has(sources[kind]))
   // Keep the overview-only grant unchanged; extend only the existing asset
   // catalog when the same authorized document read exposes typed Frames.
-  if (kinds.length && nativeNames.has(sources['frame-template'])) kinds.push('frame-template', 'graphic-template')
+  if (kinds.length && nativeNames.has(sources['frame-template'])) kinds.push('frame-template', 'graphic-template', 'color-swatch')
   return kinds
 }
 
@@ -39,7 +40,7 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
       typeof args.kind !== 'string' || !args.kind) {
     return failure('invalid_params', 'Supply kind, targetDocumentID, expectedSession and expectedRevision from the current document overview.')
   }
-  if (!Object.hasOwn(sources, args.kind)) return failure('unsupported_asset_kind', 'This local catalog reads only component sources, text styles and explicitly marked Frame or Graphic templates.')
+  if (!Object.hasOwn(sources, args.kind)) return failure('unsupported_asset_kind', 'This local catalog reads only component sources, text styles explicitly marked Frame or Graphic templates, and admitted document-local Sketch swatches.')
   if (!kinds.includes(args.kind)) return failure('asset_kind_unavailable', 'This bridge grant does not expose this asset kind.')
   const { documentId, session } = operation.target
   if (args.targetDocumentID !== documentId) return failure('document_mismatch', 'The requested document is not granted.')
@@ -48,7 +49,8 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
   const isSymbol = args.kind === 'symbol'
   const isGraphic = args.kind === 'graphic-template'
   const isTemplate = isGraphic || args.kind === 'frame-template'
-  const params = isSymbol ? {} : isTemplate ? { includeNodes: true } : { kind: 'text' }
+  const isSwatch = args.kind === 'color-swatch'
+  const params = isSymbol || isSwatch ? {} : isTemplate ? { includeNodes: true } : { kind: 'text' }
   const expectedRevision = args.expectedRevision
   const reply = await operation.callTool(sources[args.kind], { params, documentId, session, expectedRevision }, context)
   context?.signal?.throwIfAborted()
@@ -75,12 +77,38 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
     rows = entries.map(([, node]) => node).filter(node =>
       node.kind === 'frame' && node.sketchTemplate === true && (node.graphic === true) === isGraphic && node.instanceOrigin == null)
   }
+  if (isSwatch) {
+    const snapshot = reply.result
+    if (!isRecord(snapshot) || snapshot.id !== documentId) {
+      return failure('invalid_assets_snapshot', 'The native document is not a bound swatch snapshot.')
+    }
+    const system = snapshot.designSystem
+    const receipt = system?.sketchContainers?.sketchSwatchVariables
+    if (receipt === undefined) rows = []
+    else {
+      if (!isRecord(receipt) || !isRecord(system.variables)) {
+        return failure('invalid_assets_snapshot', 'The native swatch receipt is not a complete identity map.')
+      }
+      const entries = Object.entries(receipt)
+      if (entries.length > limits.swatchReceipts) return overLimit()
+      rows = []
+      // Local admitted keys are exactly their Sketch UUIDs. Foreign swatches
+      // have library-qualified keys; live color variables with no receipt
+      // (including FIG tokens and plain paints) are not Sketch swatches.
+      for (const [key, wire] of entries) {
+        if (key !== wire || !wireUuid(wire) || !Object.hasOwn(system.variables, key)) continue
+        const variable = system.variables[key]
+        if (!isRecord(variable) || variable.kind !== 'color') continue
+        rows.push({ id: key, name: variable.name })
+      }
+    }
+  }
   if (!Array.isArray(rows)) return failure('invalid_assets_snapshot', 'The native asset list is not available.')
   if (rows.length > limits.rows) return overLimit()
   const items = [], seen = new Set()
   for (const row of rows) {
     if (!isRecord(row) || !id(row.id) || typeof row.name !== 'string' || seen.has(row.id) ||
-        (isSymbol ? typeof row.componentSet !== 'boolean' : !isTemplate && row.kind !== 'text')) {
+        (isSymbol ? typeof row.componentSet !== 'boolean' : !isTemplate && !isSwatch && row.kind !== 'text')) {
       return failure('invalid_assets_snapshot', 'The native receipt contains an invalid or duplicate asset.')
     }
     seen.add(row.id)

@@ -111,8 +111,8 @@ test('Frame template inventory augments only an existing read-only asset catalog
   const full = { ...success, result: { ...doc, nodeCount: Object.keys(rows).length, nodes: rows } }
   for (const [methods, expected] of [
     [[method], []], [[styleRead], []], [[componentRead], []],
-    [[method, componentRead], ['symbol', 'frame-template', 'graphic-template']],
-    [[method, styleRead], ['text-style', 'frame-template', 'graphic-template']],
+    [[method, componentRead], ['symbol', 'frame-template', 'graphic-template', 'color-swatch']],
+    [[method, styleRead], ['text-style', 'frame-template', 'graphic-template', 'color-swatch']],
   ]) {
     const { backend, requests } = native(full, methods)
     const facade = new SketchCompatibilityBackend({ connect: async () => backend })
@@ -189,4 +189,44 @@ test('Graphic templates share the same no-prefix result budget as Frame template
       assert.equal(result.result, undefined)
     }
   }
+})
+
+test('Sketch swatches use an exact local admission receipt and no node request', async () => {
+  const componentRead = { name: 'component.list', inputSchema: { type: 'object' }, description: 'Components', mutates: false }
+  const uuid = i => '10000000-0000-4000-8000-' + String(i).padStart(12, '0')
+  const args = { kind: 'color-swatch', targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9 }
+  const a = uuid(1), b = uuid(2), deleted = uuid(3), foreign = a + '/' + b, notColor = uuid(4)
+  const fixture = { ...success, result: { id: doc.id, designSystem: {
+    variables: { [a]: { kind: 'color', name: 'Renamed' }, [b]: { kind: 'color', name: 'Not admitted' }, [foreign]: { kind: 'color', name: 'Foreign' }, [notColor]: { kind: 'number', name: 'Not color' } },
+    sketchContainers: { sketchSwatchVariables: { [a]: a, [deleted]: deleted, [foreign]: b, [notColor]: notColor } },
+  } } }
+  const { backend, requests } = native(fixture, [method, componentRead])
+  const facade = new SketchCompatibilityBackend({ connect: async () => backend })
+  const answer = await facade.callTool('get_design_assets', args)
+  assert.equal(answer.ok, true)
+  assert.deepEqual(answer.result.items, [{ id: a, name: 'Renamed' }])
+  assert.deepEqual(requests, [{ method: 'document.get', params: {}, documentId: doc.id, session: 5, expectedRevision: 9 }])
+  const noAsset = native(fixture, [method])
+  const denied = await new SketchCompatibilityBackend({ connect: async () => noAsset.backend }).callTool('get_design_assets', args)
+  assert.equal(denied.error.code, 'asset_kind_unavailable')
+  assert.deepEqual(noAsset.requests, [])
+  const read = async (reply) => new SketchCompatibilityBackend({ connect: async () => native(reply, [method, componentRead]).backend }).callTool('get_design_assets', args)
+  assert.deepEqual((await read({ ...success, result: { id: doc.id } })).result.items, [])
+  for (const length of [128, 129]) {
+    const vars = Array.from({ length }, (_, i) => uuid(i))
+    const result = await read({ ...success, result: { id: doc.id, designSystem: {
+      variables: Object.fromEntries(vars.map(k => [k, { kind: 'color', name: 'Swatch' }])),
+      sketchContainers: { sketchSwatchVariables: Object.fromEntries(vars.map(k => [k, k])) },
+    } } })
+    if (length === 128) assert.equal(result.result.items.length, 128)
+    else {
+      assert.equal(result.error.code, 'asset_limit')
+      assert.equal(result.result, undefined)
+    }
+  }
+  const invalid = await read({ ...success, result: { id: doc.id, designSystem: {
+    variables: {}, sketchContainers: { sketchSwatchVariables: [] },
+  } } })
+  assert.equal(invalid.error.code, 'invalid_assets_snapshot')
+  assert.equal((await read({ ...fixture, revision: 8 })).error.code, 'invalid_assets_snapshot')
 })
