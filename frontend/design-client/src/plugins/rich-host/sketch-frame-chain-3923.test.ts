@@ -5,6 +5,8 @@ import { openPlugin } from './index'
 import { buildSketchPluginBundle } from './sketch-plugin'
 
 const cases = [
+  {id:'stable-layer-frame', action:'same = frame === layer.frame && frame.offset(1,2) === layer.frame',
+    want:[11,22,30,40], writes:true, same:true},
   {id:'live-offset-first', action:'same = frame.offset(5,-4).scale(2,0.5) === frame', want:[15,16,60,20], writes:true, same:true},
   {id:'live-scale-first', action:'same = frame.scale(2).offset(-3,8) === frame', want:[7,28,60,80], writes:true, same:true},
   {id:'live-separate-control', action:'frame.offset(5,-4); frame.scale(2,0.5)', want:[15,16,60,20], writes:true, same:null},
