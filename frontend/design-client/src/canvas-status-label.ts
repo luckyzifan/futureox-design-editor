@@ -51,6 +51,7 @@ export function presentKernelStatus(message: string, locale: InterfaceLocale = '
   if (labeled === '预览已取消') return 'Preview cancelled.'
   if (labeled === '图片解码超出像素预算，当前画面已保留') return 'Decoded image budget exceeded. The current picture is retained.'
   if (labeled === 'GPU 浮点图片内存预算超限，已保留可用预览') return 'GPU float-image memory budget exceeded. The usable preview is kept.'
+  if (labeled === '当前视口超出渲染限制，暂时无法显示画面') return 'Rendering limits prevent this viewport from being displayed.'
   if (labeled === '当前视口精修受限，已保留缓存画面') return 'Viewport detail is limited. The cached picture is kept.'
   if (sourceErrorKind(message) === 'window') return 'The selection exceeds the fixed conversion window. Choose a smaller page, asset, or subtree from the source list.'
   return labeled

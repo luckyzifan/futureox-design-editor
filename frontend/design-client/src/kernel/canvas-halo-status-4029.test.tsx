@@ -1,12 +1,10 @@
 // @vitest-environment jsdom
-// Regression contract for #4029: Linux CPU Electron at 3200% can refuse the
-// exact high-zoom frame with a retainable halo-pressure error. That pressure
-// must stay a localized retained-picture notice even when no same-scope frame
-// was previously displayed, while genuine render errors remain red errors.
+// A retained picture and a refused first frame need distinct feedback.
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank } from '../model'
+import { presentKernelStatus } from '../canvas-status-label'
 
 type Job = {
   options: { width: number; height: number; pageId: string; view: { x: number; y: number; zoom: number } }
@@ -124,7 +122,7 @@ test('#4029 a first 3200% frame refused by halo pressure is localized, not a red
   expect(state.jobs).toHaveLength(1)
   rejectJob(state.jobs[0], HALO)
   await act(async () => { await flush() })
-  // The pressure retry runs once; the second refusal must not become a failure.
+  // Retry once before settling the opening request.
   expect(state.jobs).toHaveLength(2)
   rejectJob(state.jobs[1], HALO)
   await act(async () => { await flush() })
@@ -132,9 +130,10 @@ test('#4029 a first 3200% frame refused by halo pressure is localized, not a red
 
   const status = host.querySelector('.kernel-status')!
   expect(status.className).not.toContain('error')
-  expect(status.textContent).toBe(RETAINED)
+  expect(status.textContent).toBe('当前视口超出渲染限制，暂时无法显示画面')
+  expect(presentKernelStatus(status.textContent!, 'en')).toBe('Rendering limits prevent this viewport from being displayed.')
   expect(host.textContent).not.toContain('Combined filter dependency halo')
-  expect(onRenderFailure).not.toHaveBeenCalled()
+  expect(onRenderFailure).toHaveBeenCalledOnce()
   expect(host.querySelector('.kernel-reference')?.getAttribute('data-detail-ready')).toBe('false')
 })
 
@@ -171,6 +170,20 @@ test('#4029 a 3200% halo refusal after a document refresh keeps the displayed fr
   expect(host.textContent).not.toContain('Combined filter dependency halo')
   expect(onRenderFailure).not.toHaveBeenCalled()
   expect(host.querySelector<HTMLCanvasElement>('canvas.kernel-surface')?.dataset.frameVisible).toBe('true')
+})
+
+test('#4029 a stale frame from a different epoch is not advertised as retained', async () => {
+  const { host, props } = await setup()
+  const onRenderFailure = vi.fn()
+  await act(async () => { root!.render(<ReferenceSurface {...props} />) })
+  await act(async () => { resolveJob(state.jobs[0]); await flush() })
+  await act(async () => {
+    root!.render(<ReferenceSurface {...props} presentationEpoch={1} onRenderFailure={onRenderFailure} />)
+  })
+  for (const job of [1, 2]) await act(async () => { rejectJob(state.jobs[job], HALO); await flush() })
+  expect(host.querySelector('[data-frame-visible="true"]')).toBeNull()
+  expect(host.querySelector('.kernel-status')?.textContent).toBe('当前视口超出渲染限制，暂时无法显示画面')
+  expect(onRenderFailure).toHaveBeenCalledOnce()
 })
 
 test('#4029 a genuine 3200% render error is still shown as a red error', async () => {

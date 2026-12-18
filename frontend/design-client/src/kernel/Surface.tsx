@@ -207,6 +207,7 @@ export function ReferenceSurface(
   const latestBackend = useRef(backend)
   latestBackend.current = backend
   const displayedRef = useRef<DisplayedFrame | null>(null)
+  const hasVisiblePicture = useRef(false)
   const retainedFrames = useRef<(DisplayedFrame | null)[]>([null, null])
   const statusScope = surfaceStatusScope(document.id, pageId, props.presentationEpoch || 0)
   const [surfaceStatus, setSurfaceStatus] = useState<SurfaceStatus>({
@@ -504,18 +505,16 @@ export function ReferenceSurface(
             if (!pending.current && (request.budgetAttempts || 0) < 1)
               pending.current = { ...request, budgetAttempts: (request.budgetAttempts || 0) + 1 }
             if (pending.current) continue
-            // Retainable display pressure is not a render failure: the canvas
-            // keeps its last picture and the notice belongs to this request's
-            // scope. Do not require a same-scope displayed frame here. A first
-            // high-zoom frame (3200% halo on CPU Electron), or one after an
-            // immutable document refresh, has no previous request identity to
-            // match, and must not fall through to the raw engine message.
+            // A first-frame refusal must still settle the opening request.
+            // Only describe a retained picture when this viewport has one.
+            const retained = hasVisiblePicture.current
             setSurfaceStatus(current => ({
               scope: requestScope,
-              status: retainedPreviewStatus(message),
-              detail: current.scope === requestScope ? current.detail : '',
+              status: retained ? retainedPreviewStatus(message) : '当前视口超出渲染限制，暂时无法显示画面',
+              detail: retained && current.scope === requestScope ? current.detail : '',
               error: false,
             }))
+            if (!retained) latest.current.onRenderFailure?.()
             continue
           }
           setSurfaceStatus({ scope: requestScope, status: message, detail: '', error: true })
@@ -704,6 +703,9 @@ export function ReferenceSurface(
     displayed?.request.document.id === document.id &&
     displayed.request.options.pageId === pageId &&
     displayed.request.epoch === (props.presentationEpoch || 0)
+  useLayoutEffect(() => {
+    hasVisiblePicture.current = !!frameValid && showPlaced && props.visible !== false
+  }, [frameValid, showPlaced, props.visible])
   const detailReady = !!displayed && presentationMatches({
     document: displayed.request.document, pageId: displayed.request.options.pageId,
     epoch: displayed.request.epoch, view: displayed.request.viewportView,
