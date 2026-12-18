@@ -20,12 +20,15 @@ export const REGRESSION_STAGES = [
     id: 'static-and-runner-contracts',
     boundary: 'static_and_runner_contracts',
     tiers: ['fast', 'standard', 'full'],
-    timeoutMs: 25_000,
+    // The stage scans every source file for the debt ratchets, so it needs
+    // more than a hang guard: 40 s keeps a loaded machine under the deadline.
+    timeoutMs: 40_000,
     prerequisites: ['frontend/design-client/node_modules/react/package.json'],
     // Independent read-only checks run together against the single stage deadline.
     parallel: true,
     commands: [
       { cwd: '.', cmd: process.execPath, args: ['scripts/check-repo-contracts.mjs'] },
+      { cwd: '.', cmd: process.execPath, args: ['scripts/check-ratchets.mjs'] },
       { cwd: 'frontend/design-client', cmd: bunCmd, args: ['run', 'test:render-contracts'] },
       {
         cwd: '.',
@@ -38,6 +41,7 @@ export const REGRESSION_STAGES = [
         args: [
           '--test',
           'scripts/repo-contracts.test.mjs',
+          'scripts/check-ratchets.test.mjs',
           'scripts/test-entrypoints.test.mjs',
           'scripts/opensource-prep.test.mjs',
           'scripts/run-regression-suite.test.mjs',

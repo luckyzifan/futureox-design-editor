@@ -71,12 +71,14 @@ export function buildAcceptancePlan({
       parallelizable: true,
       steps: [
         { id: 'repo-contracts', command: nodeCmd, args: ['scripts/check-repo-contracts.mjs'], cwd: REPO_ROOT, timeoutMs: 60_000 },
+        { id: 'ratchets', command: nodeCmd, args: ['scripts/check-ratchets.mjs'], cwd: REPO_ROOT, timeoutMs: 60_000 },
         {
           id: 'repo-and-runner-tests',
           command: nodeCmd,
           args: [
             '--test',
             'scripts/repo-contracts.test.mjs',
+            'scripts/check-ratchets.test.mjs',
             'scripts/test-entrypoints.test.mjs',
             'scripts/run-platform-matrix.test.mjs',
             'scripts/capture-perf-report.test.mjs',
