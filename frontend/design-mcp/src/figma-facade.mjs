@@ -25,6 +25,8 @@ import {
 // error text (which has its own 64 KiB projection threshold).
 const METADATA_RECOVERY_PAGE_LIMIT = 100
 const METADATA_RECOVERY_PAGE_BYTES = 16 * 1024
+// Preserve the native raster.sourceAssets batch's encoded-byte ceiling across pages.
+const RAW_SOURCE_BATCH_BASE64_BYTES = 8 * 1024 * 1024 - 64 * 1024
 
 function missingMetadataNode(bound, pageRecords, nodeId, strict) {
   if (!strict) {
@@ -1141,6 +1143,25 @@ export class FigmaFacade {
       if (resolved.missing || resolved.kind === 'page') return failure('download_assets', 'not_found', `Node ${figmaId} is not in this document.`, bound.identity)
       targets.push(resolved)
     }
+    // Carry the fenced native owner receipt into each downstream export.
+    // Resolve all roots, including any whose primary render later hits the shared budget.
+    const ownedTargets = []
+    const canReadRaw = this.methodNames.has('raster.sourceAssets')
+    for (const target of targets) {
+      context.signal?.throwIfAborted()
+      const node = await this.call('node.get', { id: target.localId }, context, bound.identity)
+      if (!node.ok) return node
+      if (node.revision !== bound.identity.revision) return failure('download_assets', 'stale_revision', 'Document changed during export. Start a new batch.', bound.identity)
+      const owner = node.result?.pageId
+      const pageId = typeof owner === 'string' && owner ? owner : undefined
+      const record = node.result?.node ?? node.result
+      ownedTargets.push({
+        ...target, pageId, plan: exportPlan(record, normalizedArgs, { presetFirst: this.figmaPresetFirst }),
+        // Retain no arbitrary authored fields. The unchanged legacy inline
+        // fallback only needs the fills when native source reads are absent.
+        ...(!canReadRaw && Array.isArray(record?.fills) ? { inlineFills: record.fills.filter(isRecord).map(({ visible, dataUrl }) => ({ visible, dataUrl })) } : {}),
+      })
+    }
     await this.ensureAssetBase()
     const storeMaxBytes = Number.isSafeInteger(this.assets?.maxBytes) && this.assets.maxBytes > 0
       ? this.assets.maxBytes
@@ -1159,14 +1180,10 @@ export class FigmaFacade {
     let exportsTruncated = false
     const fetchedNodes = []
     const svgRoots = new Set()
-    for (const target of targets) {
+    for (const target of ownedTargets) {
       context.signal?.throwIfAborted()
-      const node = await this.call('node.get', { id: target.localId }, context, bound.identity)
-      if (!node.ok) return node
-      if (node.revision !== bound.identity.revision) return failure('download_assets', 'stale_revision', 'Document changed during export. Start a new batch.', bound.identity)
-      const nodeRecord = node.result?.node ?? node.result
-      fetchedNodes.push({ target, nodeRecord })
-      const plan = exportPlan(nodeRecord, normalizedArgs, { presetFirst: this.figmaPresetFirst })
+      fetchedNodes.push(target)
+      const { plan } = target
       const rendered = await this.renderAsset(target, plan, context, bound.identity)
       if (!rendered.ok) return rendered
       if (!canFitInAssetBatch(batchBudget, rendered.bytes)) {
@@ -1201,13 +1218,11 @@ export class FigmaFacade {
     }
     let rawImages = []
     let rawImagesTruncated = false
-    if (this.methodNames.has('raster.sourceAssets')) {
-      const raw = await this.call('raster.sourceAssets', { nodeIds: targets.map(target => target.localId) }, context, bound.identity)
-      if (!raw.ok) return raw
-      if (raw.revision !== bound.identity.revision) return failure('download_assets', 'stale_revision', 'Document changed during export. Start a new batch.', bound.identity)
-      const reported = Array.isArray(raw.result?.assets) ? raw.result.assets : []
-      rawImagesTruncated = raw.result?.rawImagesTruncated === true || reported.length > FIGMA_ASSET_LIMIT
-      const assets = reported.slice(0, FIGMA_ASSET_LIMIT)
+    if (canReadRaw) {
+      const grouped = await this.downloadSourceAssets(ownedTargets, context, bound.identity)
+      if (!grouped.ok) return grouped
+      const { assets } = grouped
+      rawImagesTruncated = grouped.truncated
       for (const [index, asset] of assets.entries()) {
         if (typeof asset?.base64 !== 'string' || typeof asset.mimeType !== 'string') continue
         const bytes = Buffer.from(asset.base64, 'base64')
@@ -1234,8 +1249,8 @@ export class FigmaFacade {
       }
     } else {
       const inlineFills = []
-      for (const { target, nodeRecord } of fetchedNodes) {
-        for (const fill of Array.isArray(nodeRecord?.fills) ? nodeRecord.fills : []) {
+      for (const target of fetchedNodes) {
+        for (const fill of target.inlineFills ?? []) {
           if (!isRecord(fill) || fill.visible === false || typeof fill.dataUrl !== 'string') continue
           const match = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)$/i.exec(fill.dataUrl)
           if (match) inlineFills.push({ nodeId: target.figmaId, mimeType: match[1].toLowerCase(), base64: match[2] })
@@ -1266,7 +1281,7 @@ export class FigmaFacade {
         })
       }
     }
-    const vectors = await this.vectorAssetUrls(targets, svgRoots, context, bound.identity, batchBudget)
+    const vectors = await this.vectorAssetUrls(ownedTargets, svgRoots, context, bound.identity, batchBudget)
     if (!vectors.ok) return vectors
     const { svgAssets, svgAssetsTruncated, svgAssetsStatus } = vectors
     const truncated = exportsTruncated || rawImagesTruncated || svgAssetsTruncated
@@ -1282,6 +1297,45 @@ export class FigmaFacade {
       ...(exportsTruncated ? { exportsTruncated: true } : {}),
       modelText: `${lines.join('\n')}${lines.length ? '\n' : ''}${exports[0]?.curl ?? ''}`.trim(),
     })
+  }
+
+  async downloadSourceAssets(targets, context, identity) {
+    const pageScoped = this.sourceAssetsAcceptsPageId && targets.every(target => target.pageId)
+    const groups = []
+    if (!pageScoped) groups.push({ nodeIds: targets.map(target => target.localId) })
+    else for (const target of targets) {
+      const previous = groups.at(-1)
+      if (previous?.pageId === target.pageId) previous.nodeIds.push(target.localId)
+      else groups.push({ pageId: target.pageId, nodeIds: [target.localId] })
+    }
+    // Keep caller order (even for A,B,A), and retain the same aggregate raw
+    // count and encoded-byte ceiling instead of multiplying it per page.
+    const assets = []
+    const seenByMime = new Map()
+    let encodedBytes = 0
+    let truncated = false
+    for (const group of groups) {
+      context.signal?.throwIfAborted()
+      const raw = await this.call('raster.sourceAssets', group, context, identity)
+      if (!raw.ok) return raw
+      if (raw.revision !== identity.revision) return failure('download_assets', 'stale_revision', 'Document changed during export. Start a new batch.', identity)
+      const batch = Array.isArray(raw.result?.assets) ? raw.result.assets : []
+      truncated ||= raw.result?.rawImagesTruncated === true || batch.length > FIGMA_ASSET_LIMIT
+      if (groups.length === 1) return { ok: true, assets: batch.slice(0, FIGMA_ASSET_LIMIT), truncated }
+      for (const asset of batch.slice(0, FIGMA_ASSET_LIMIT)) {
+        if (typeof asset?.base64 !== 'string' || typeof asset.mimeType !== 'string' || !asset.base64) continue
+        let seen = seenByMime.get(asset.mimeType)
+        if (!seen) seenByMime.set(asset.mimeType, seen = new Set())
+        if (seen.has(asset.base64)) continue
+        if (assets.length >= FIGMA_ASSET_LIMIT || encodedBytes + asset.base64.length > RAW_SOURCE_BATCH_BASE64_BYTES) {
+          return { ok: true, assets, truncated: true }
+        }
+        seen.add(asset.base64)
+        encodedBytes += asset.base64.length
+        assets.push(asset)
+      }
+    }
+    return { ok: true, assets, truncated }
   }
 
   async svgSubtree(target, context, identity) {
@@ -1316,7 +1370,7 @@ export class FigmaFacade {
       for (const node of selectSvgAssetNodes(subtree.nodes)) {
         if (svgRoots.has(node.id) || seen.has(node.id)) continue
         seen.add(node.id)
-        selected.push({ node, pages: target.pages })
+        selected.push({ node, pages: target.pages, pageId: target.pageId })
       }
     }
     if (selected.length > FIGMA_ASSET_LIMIT) svgAssetsTruncated = true
@@ -1334,12 +1388,12 @@ export class FigmaFacade {
       attempts += 1
       context.signal?.throwIfAborted()
       const rendered = await this.renderAsset(
-        { localId: item.node.id, figmaId: this.speak(item.node.id, item.pages) },
+        { localId: item.node.id, figmaId: this.speak(item.node.id, item.pages), pageId: item.pageId },
         { format: 'svg', scale: 1, scaleFromSettings: false },
         context, identity,
       )
       if (!rendered.ok) {
-        if (rendered.error?.code === 'stale_revision') return rendered
+        if (['stale_revision', 'revision_conflict'].includes(rendered.error?.code?.toLowerCase())) return rendered
         continue
       }
       if (!rendered.bytes?.length) continue
@@ -1367,8 +1421,9 @@ export class FigmaFacade {
   }
 
   async renderAsset(target, plan, context, identity) {
+    const owner = target.pageId ? { pageId: target.pageId } : {}
     if (plan.format === 'svg') {
-      const captured = await this.call('vector.export', { nodeIds: [target.localId], scale: plan.scale }, context, identity)
+      const captured = await this.call('vector.export', { nodeIds: [target.localId], scale: plan.scale, ...owner }, context, identity)
       if (!captured.ok) return captured
       if (captured.revision !== identity.revision) return failure('download_assets', 'stale_revision', 'Document changed during export. Start a new batch.', identity)
       if (typeof captured.result?.content !== 'string') return failure('download_assets', 'invalid_backend', 'The export did not return SVG', identity)
@@ -1376,7 +1431,7 @@ export class FigmaFacade {
     }
     const format = plan.format === 'jpg' ? 'jpeg' : plan.format
     const params = {
-      format, nodeIds: [target.localId], scale: plan.scale,
+      format, nodeIds: [target.localId], scale: plan.scale, ...owner,
       ...(!plan.scaleFromSettings && plan.scale === 1 ? { maxDimension: ASSET_ONE_X_MAX } : {}),
     }
     const captured = await this.call('preview.capture', params, context, identity)
