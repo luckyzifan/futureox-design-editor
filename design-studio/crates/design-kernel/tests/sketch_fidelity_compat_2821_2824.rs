@@ -1640,10 +1640,18 @@ fn issue_2430_union_closes_open_shape_paths_for_fill() {
     for operation in [-1, 0] {
         let actual = render_rgba(&open_union_document(false, operation), 100, 100);
         for (x, y) in [(25, 10), (75, 10)] {
-            assert_eq!(rgba_at(&actual, 100, x, y), [0, 51, 255, 255], "native open-union fill at ({x},{y})");
+            assert_eq!(
+                rgba_at(&actual, 100, x, y),
+                [0, 51, 255, 255],
+                "native open-union fill at ({x},{y})"
+            );
         }
         for (x, y) in [(25, 90), (75, 90)] {
-            assert_eq!(rgba_at(&actual, 100, x, y), [36, 86, 230, 255], "uncovered board at ({x},{y})");
+            assert_eq!(
+                rgba_at(&actual, 100, x, y),
+                [36, 86, 230, 255],
+                "uncovered board at ({x},{y})"
+            );
         }
     }
 }
@@ -1654,9 +1662,19 @@ fn union_open_strokes_remain_open_when_parent_has_stroke() {
         let mut doc = open_union_document(true, operation);
         futureox_design_kernel::curve_boolean::resolve(&mut doc).unwrap();
         let (fill, stroke) = doc.nodes["union"].paths().unwrap();
-        assert!(!fill.commands.is_empty(), "open operands must contribute fill");
-        assert!(stroke.commands.chunk_by(|_, next| !matches!(next, futureox_design_kernel::path::Command::Move(_)))
-            .any(|contour| !matches!(contour.last(), Some(futureox_design_kernel::path::Command::Close))));
+        assert!(
+            !fill.commands.is_empty(),
+            "open operands must contribute fill"
+        );
+        assert!(
+            stroke
+                .commands
+                .chunk_by(|_, next| !matches!(next, futureox_design_kernel::path::Command::Move(_)))
+                .any(|contour| !matches!(
+                    contour.last(),
+                    Some(futureox_design_kernel::path::Command::Close)
+                ))
+        );
     }
 }
 
@@ -1669,8 +1687,11 @@ fn open_union_fill_is_contributed_once_even_with_a_repeated_anchor() {
                     let d = open_union_fixture(border, operation, repeated, rule);
                     let pixels = render_rgba(&d, 100, 100);
                     for x in [25, 75] {
-                        assert_eq!(rgba_at(&pixels, 100, x, 10), [0, 51, 255, 255],
-                            "op={operation} rule={rule} stroke={border} repeated={repeated}");
+                        assert_eq!(
+                            rgba_at(&pixels, 100, x, 10),
+                            [0, 51, 255, 255],
+                            "op={operation} rule={rule} stroke={border} repeated={repeated}"
+                        );
                         assert_eq!(rgba_at(&pixels, 100, x, 90), [36, 86, 230, 255]);
                     }
                 }

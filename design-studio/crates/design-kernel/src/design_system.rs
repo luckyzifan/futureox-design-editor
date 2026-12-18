@@ -706,7 +706,9 @@ pub fn set_path(root: &mut Value, path: &str, value: Value) -> Result<(), String
 fn style_binding_allowed(style_kind: &str, path: &str) -> bool {
     match style_kind {
         "paint" => {
-            path.starts_with("fills.") || path.starts_with("strokes.") || path.starts_with("effects.")
+            path.starts_with("fills.")
+                || path.starts_with("strokes.")
+                || path.starts_with("effects.")
         }
         "text" => matches!(
             path,
@@ -778,7 +780,14 @@ fn validate_style_parts(doc: &Document, style: &SharedStyle) -> Result<(), Strin
             || paint.angle.abs() > 1e7
             || !matches!(
                 paint.kind.as_str(),
-                "solid" | "linear" | "radial" | "angular" | "diamond" | "image" | "mesh" | "pattern"
+                "solid"
+                    | "linear"
+                    | "radial"
+                    | "angular"
+                    | "diamond"
+                    | "image"
+                    | "mesh"
+                    | "pattern"
             )
             || paint.transform.is_some_and(|t| {
                 t.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) || t.inverse().is_err()

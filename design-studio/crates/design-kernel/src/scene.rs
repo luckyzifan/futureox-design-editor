@@ -2493,16 +2493,36 @@ impl Document {
     /// a color space. High-precision sRGB bitmaps may keep their source bytes
     /// in such a document. Documents without the receipt stay fail-closed.
     pub(crate) fn has_raster_assets(&self) -> bool {
-        self.design_system.as_ref().is_some_and(|s| !s.raster_assets.is_empty())
+        self.design_system
+            .as_ref()
+            .is_some_and(|s| !s.raster_assets.is_empty())
     }
 
     pub(crate) fn materialize_rasters(&mut self) -> Result<(), String> {
-        let Some(system) = &self.design_system else { return Ok(()); };
-        if system.raster_assets.is_empty() {return Ok(());}
+        let Some(system) = &self.design_system else {
+            return Ok(());
+        };
+        if system.raster_assets.is_empty() {
+            return Ok(());
+        }
         for node in self.nodes.values_mut() {
-            for paint in node.fills.iter_mut().chain(node.strokes.iter_mut().map(|s| &mut s.paint)) {
-                if let Some(uri) = paint.image.as_deref().filter(|s| s.starts_with("fd-raster:")) {
-                    paint.image = Some(system.raster_assets.get(uri).ok_or("Unknown embedded raster")?.clone());
+            for paint in node
+                .fills
+                .iter_mut()
+                .chain(node.strokes.iter_mut().map(|s| &mut s.paint))
+            {
+                if let Some(uri) = paint
+                    .image
+                    .as_deref()
+                    .filter(|s| s.starts_with("fd-raster:"))
+                {
+                    paint.image = Some(
+                        system
+                            .raster_assets
+                            .get(uri)
+                            .ok_or("Unknown embedded raster")?
+                            .clone(),
+                    );
                 }
             }
         }
@@ -2573,11 +2593,26 @@ impl Document {
         let assets = self.design_system.as_ref().map(|s| &s.raster_assets);
         if let Some(assets) = assets {
             for (id, value) in assets {
-                let Some(key) = id.strip_prefix("fd-raster:") else { return Err("Invalid raster reference".into()) };
-                if key.len() != 36 || !key.bytes().enumerate().all(|(i, c)| if matches!(i, 8|13|18|23) { c == b'-' } else { c.is_ascii_hexdigit() }) || !value.starts_with("data:image/") {
+                let Some(key) = id.strip_prefix("fd-raster:") else {
+                    return Err("Invalid raster reference".into());
+                };
+                if key.len() != 36
+                    || !key.bytes().enumerate().all(|(i, c)| {
+                        if matches!(i, 8 | 13 | 18 | 23) {
+                            c == b'-'
+                        } else {
+                            c.is_ascii_hexdigit()
+                        }
+                    })
+                    || !value.starts_with("data:image/")
+                {
                     return Err("Invalid embedded raster".into());
                 }
-                validate_embedded_image_uri(value, self.color_management.is_some(), declared_encoded_srgb)?;
+                validate_embedded_image_uri(
+                    value,
+                    self.color_management.is_some(),
+                    declared_encoded_srgb,
+                )?;
             }
         }
         for (id, n) in nodes {
@@ -2941,11 +2976,17 @@ impl Document {
                 }
                 if let Some(uri) = paint.image.as_deref() {
                     if uri.starts_with("fd-raster:") {
-                        if paint.kind != "image" || !assets.is_some_and(|table| table.contains_key(uri)) {
+                        if paint.kind != "image"
+                            || !assets.is_some_and(|table| table.contains_key(uri))
+                        {
                             return Err("Unknown embedded raster".into());
                         }
                     } else {
-                        validate_embedded_image_uri(uri, self.color_management.is_some(), declared_encoded_srgb)?;
+                        validate_embedded_image_uri(
+                            uri,
+                            self.color_management.is_some(),
+                            declared_encoded_srgb,
+                        )?;
                     }
                 }
                 crate::mesh_gradient::validate_paint_mesh(paint, self.color_management)?;

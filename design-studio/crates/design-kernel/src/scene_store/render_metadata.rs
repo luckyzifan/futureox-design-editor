@@ -32,6 +32,7 @@ struct RenderDocument {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct RenderDesignSystem {
+    raster_assets: BTreeMap<String, std::sync::Arc<str>>,
     font_sources: BTreeMap<String, FontSource>,
     #[serde(deserialize_with = "deserialize_render_sketch_containers")]
     sketch_containers: BTreeMap<String, serde_json::Value>,
@@ -166,10 +167,8 @@ fn deserialize_render_sketch_containers<'de, D: Deserializer<'de>>(
                     "nodeMetadata" => {
                         let parsed: RenderNodeMetadata = map.next_value()?;
                         if !parsed.0.is_empty() {
-                            containers.insert(
-                                key.into_owned(),
-                                serde_json::Value::Object(parsed.0),
-                            );
+                            containers
+                                .insert(key.into_owned(), serde_json::Value::Object(parsed.0));
                         }
                     }
                     _ => {
@@ -200,6 +199,7 @@ impl RenderMetadata {
             raster_profile: d.raster_profile,
             fonts: d.fonts,
             design_system: d.design_system.map(|s| DesignSystem {
+                raster_assets: s.raster_assets,
                 font_sources: s.font_sources,
                 motion_text_styles: BTreeMap::new(),
                 annotation_categories: Vec::new(),

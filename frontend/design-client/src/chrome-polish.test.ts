@@ -52,7 +52,10 @@ test('desk density is the Electron restored band and the shell reflows there', (
   expect(css).toContain('.editor-shell[data-density="desk"] .header-right > .primary { font-size: 0; padding: 6px; }')
   expect(css).toContain('.editor-shell .header-right > .app-settings-button { font-size: 12px; flex-shrink: 0; white-space: nowrap; }')
   const polish = readFileSync(new URL('./chrome-polish.css', import.meta.url), 'utf8')
-  expect(polish).toContain('scrollbar-width: thin')
+  const fallback = polish.indexOf('@supports not selector(::-webkit-scrollbar)')
+  expect(fallback).toBeGreaterThan(0)
+  expect(polish.slice(0, fallback)).not.toContain('scrollbar-width: thin')
+  expect(polish.slice(fallback)).toContain('scrollbar-width: thin')
   expect(polish).toContain('.canvas-scrollbar-thumb')
   // #3867: Chromium on Linux paints native step buttons unless the app hides
   // them for layer-list and inspector scrollbars.

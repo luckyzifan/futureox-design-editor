@@ -6549,7 +6549,10 @@ fn encode_sketch(
     }
     let mut source = boolean_worksets::source_view(doc)?;
     if source.has_raster_assets() {
-        source.to_mut().materialize_rasters().map_err(Error::Unsupported)?;
+        source
+            .to_mut()
+            .materialize_rasters()
+            .map_err(Error::Unsupported)?;
     }
     if source.nodes.values().any(|node| node.text_path.is_some()) {
         return Err(Error::Unsupported(

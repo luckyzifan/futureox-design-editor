@@ -3068,6 +3068,7 @@ impl<'a> FigExporter<'a> {
                 BooleanOp::CompoundNonzero => {
                     // FIG retains the operands but cannot carry nonzero
                     // compound winding as an editable Boolean operation.
+                    m.insert("futureoxCompoundNonzero".into(), json!(true));
                     self.note_fidelity("compound-nonzero-exported-as-union-in-fig");
                     "UNION"
                 }
@@ -3579,6 +3580,33 @@ impl<'a> FigExporter<'a> {
             // stays on componentPropAssignments and comes back as the master
             // string. Explicit child text still wins.
             let mut export_overrides = inst.overrides.clone();
+            if let Some(master) = self.doc.nodes.get(&inst.component_id) {
+                if crate::interop::sketch_unpinned_scale_instance(self.doc, n, master) {
+                    m.insert("futureoxScaleSymbol".into(), json!(true));
+                }
+                // A Sketch symbol background belongs to the master only.
+                // Express that directly as a native root paint override.
+                if crate::interop::sketch_binding(
+                    self.doc,
+                    master,
+                    "sketchIncludeBackgroundInInstance",
+                ) == Some("false")
+                    && master
+                        .fills
+                        .iter()
+                        .any(|fill| fill.id == crate::interop::SKETCH_SYMBOL_BACKGROUND)
+                {
+                    let fields = export_overrides.entry("$root".into()).or_default();
+                    if !fields.contains_key("fills") {
+                        let paints: Vec<_> = master
+                            .fills
+                            .iter()
+                            .filter(|fill| fill.id != crate::interop::SKETCH_SYMBOL_BACKGROUND)
+                            .collect();
+                        fields.insert("fills".into(), json!(paints));
+                    }
+                }
+            }
             if !inst.property_values.is_empty()
                 && let Some(Some(properties)) =
                     self.component_properties.get(inst.component_id.as_str())
@@ -3803,6 +3831,25 @@ impl<'a> FigExporter<'a> {
             .as_ref()
             .and_then(|s| s.font_sources.get(&n.id))
             .or(retained_source.as_ref());
+        // Keep the source face for native FIG readers. For an unresolved
+        // single-face Sketch style remember the actual local fallback metrics.
+        if retained_source.is_some()
+            && style.font_id == "default"
+            && style.line_height_auto
+            && style.line_box_baseline.is_empty()
+            && style.variations.is_empty()
+            && n.text_runs.iter().all(|r| {
+                r.weight.is_none() && r.font_id.as_deref().is_none_or(|id| id == "default")
+            })
+        {
+            m.insert("futureoxFallbackWeight".into(), json!(style.weight));
+            // The shortest decimal survives the archive without binary32
+            // rounding moving a baseline across a half-pixel boundary.
+            m.insert(
+                "futureoxAutoLineHeight".into(),
+                json!(style.line_height.to_string()),
+            );
+        }
         let layer_hint = font_source
             .and_then(|s| s.style.as_deref())
             .filter(|name| font_source.is_none_or(|s| !s.resolved.contains(*name)));
@@ -6269,33 +6316,29 @@ fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String> {
     {
         discarded.insert("discarded-display-p3-compositing-space".to_owned());
     }
+    // Linked styles can reintroduce an effect that was removed from a
+    // layer. Only strip the explicitly reviewed kinds, from this copy.
+    let mut discard_effects = |effects: &mut Vec<crate::scene::Effect>| {
+        effects.retain(|effect| {
+            let note = match effect.kind.as_str() {
+                "motion-blur" => "discarded-motion-blur-effect",
+                "zoom-blur" => "discarded-zoom-blur-effect",
+                "color-controls" => "discarded-color-controls-effect",
+                _ => return true,
+            };
+            discarded.insert(note.to_owned());
+            false
+        });
+    };
+    if let Some(system) = &mut doc.design_system {
+        for style in system.styles.values_mut() {
+            discard_effects(&mut style.effects);
+        }
+    }
     for node in doc.nodes.values_mut() {
-        let had_motion = node
-            .effects
-            .iter()
-            .any(|effect| effect.kind == "motion-blur");
-        let had_zoom = node.effects.iter().any(|effect| effect.kind == "zoom-blur");
-        let had_color_controls = node
-            .effects
-            .iter()
-            .any(|effect| effect.kind == "color-controls");
-        if had_motion || had_zoom || had_color_controls {
-            node.effects.retain(|effect| {
-                !matches!(
-                    effect.kind.as_str(),
-                    "motion-blur" | "zoom-blur" | "color-controls"
-                )
-            });
-        }
-        if had_motion {
-            discarded.insert("discarded-motion-blur-effect".to_owned());
-        }
-        if had_zoom {
-            discarded.insert("discarded-zoom-blur-effect".to_owned());
-        }
-        if had_color_controls {
-            discarded.insert("discarded-color-controls-effect".to_owned());
-        }
+        discard_effects(&mut node.effects);
+    }
+    for node in doc.nodes.values_mut() {
         if node.mask
             && node.mask_type.as_deref() == Some("shape")
             && !fig_hidden_sketch_outline(node)
@@ -6504,7 +6547,9 @@ fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
         resolved = doc.clone();
         resolved.materialize_rasters().map_err(Error::Unsupported)?;
         &resolved
-    } else {doc};
+    } else {
+        doc
+    };
     export_checkpoint()?;
     if doc
         .color_management

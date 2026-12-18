@@ -51,4 +51,3 @@ export function shareImportedRasters(doc: DesignDocument, createSystem: () => De
     for (const p of refs) p.image = key
   }
 }
-

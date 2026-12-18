@@ -51,6 +51,7 @@ struct ExportSchemaFeatures {
     cut_corners: bool,
     handle_mirroring: bool,
     futureox_effect_kind: bool,
+    sketch_semantics: bool,
     frame_overlay: bool,
 }
 
@@ -75,6 +76,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         cut_corners,
         handle_mirroring,
         futureox_effect_kind,
+        sketch_semantics,
         frame_overlay,
     } = features;
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
@@ -1819,6 +1821,20 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .expect("NodeChange schema");
         fields.push(("dashOffset", "float", false));
     }
+    if sketch_semantics {
+        // Optional, typed editor hints. Native readers keep the standard
+        // Boolean, instance and font records even if they ignore these fields.
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
+        fields.extend([
+            ("futureoxCompoundNonzero", "bool", false),
+            ("futureoxScaleSymbol", "bool", false),
+            ("futureoxFallbackWeight", "float", false),
+            ("futureoxAutoLineHeight", "string", false),
+        ]);
+    }
     if cut_corners {
         raw.push((
             "FutureoxCornerStyle",
@@ -2027,6 +2043,10 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "dashOffset") => 702,
                         ("NodeChange", "textWritingMode") => 703,
                         ("NodeChange", "handleMirroring") => 704,
+                        ("NodeChange", "futureoxCompoundNonzero") => 705,
+                        ("NodeChange", "futureoxScaleSymbol") => 706,
+                        ("NodeChange", "futureoxFallbackWeight") => 707,
+                        ("NodeChange", "futureoxAutoLineHeight") => 708,
                         ("TextLineData", "sourceDirectionality") => 9,
                         ("TextLineData", "directionality") => 12,
                         ("TextLineData", "directionalityIntent") => 13,
@@ -2267,6 +2287,9 @@ pub fn encode_snapshot(
         if n.get("dashOffset").is_some() {
             features.dash_offset = true;
         }
+        features.sketch_semantics |= n.get("futureoxCompoundNonzero").is_some()
+            || n.get("futureoxScaleSymbol").is_some()
+            || n.get("futureoxFallbackWeight").is_some();
         if n.get("futureoxCutCorners").is_some() {
             features.cut_corners = true;
         }
@@ -2326,6 +2349,7 @@ mod schema_ordinals {
             cut_corners: true,
             handle_mirroring: true,
             futureox_effect_kind: true,
+            sketch_semantics: true,
             frame_overlay: true,
         });
         types
@@ -2413,6 +2437,10 @@ mod schema_ordinals {
         assert_eq!(ordinal("NodeChange", "strokeData"), 571);
         assert_eq!(ordinal("NodeChange", "futureoxCutCorners"), 701);
         assert_eq!(ordinal("NodeChange", "dashOffset"), 702);
+        assert_eq!(ordinal("NodeChange", "futureoxCompoundNonzero"), 705);
+        assert_eq!(ordinal("NodeChange", "futureoxScaleSymbol"), 706);
+        assert_eq!(ordinal("NodeChange", "futureoxFallbackWeight"), 707);
+        assert_eq!(ordinal("NodeChange", "futureoxAutoLineHeight"), 708);
         assert_eq!(ordinal("NodeChange", "textWritingMode"), 703);
         assert_eq!(ordinal("Paint", "interpolationColorSpace"), 41);
         assert_eq!(ordinal("TextLineData", "sourceDirectionality"), 9);
@@ -2442,6 +2470,7 @@ mod schema_ordinals {
             cut_corners: true,
             handle_mirroring: true,
             futureox_effect_kind: true,
+            sketch_semantics: true,
             frame_overlay: true,
         }) {
             let mut seen_ordinals = HashSet::new();

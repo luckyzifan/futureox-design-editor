@@ -2305,7 +2305,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       const operations = { UNION: 'union', SUBTRACT: 'subtract', INTERSECT: 'intersect', XOR: 'exclude' } as const
       const operation = r.booleanOperation ?? 'UNION'
       if (!(operation in operations)) throw new Error(`FIG 布尔运算 ${operation} 暂不支持；原文件未修改`)
-      n.booleanOperation = operations[operation as keyof typeof operations]
+      n.booleanOperation = futureoxArchive && operation === 'UNION' && r.futureoxCompoundNonzero === true
+        ? 'compoundNonzero' : operations[operation as keyof typeof operations]
       const hasStrokeOutline = Array.isArray(r.strokeGeometry) && r.strokeGeometry.length > 0
       const hasFillOutline = Array.isArray(r.fillGeometry) && r.fillGeometry.length > 0
       if (hasStrokeOutline &&
@@ -3096,6 +3097,32 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (prototypeImport.schemaFloor > doc.schemaVersion)
     doc.schemaVersion = prototypeImport.schemaFloor as typeof doc.schemaVersion
   retainFigTextBoxes(doc)
+  if (futureoxArchive) {
+    for (const [key, record] of records) {
+      const node = doc.nodes[ids.get(key)!]
+      if (!node) continue
+      if (record.type === 'INSTANCE' && record.futureoxScaleSymbol === true && node.instance && node.kind === 'frame') {
+        const system = doc.designSystem ??= emptySystem()
+        const containers = system.sketchContainers ??= {}
+        const metadata = (containers.nodeMetadata ??= {}) as Record<string, { bindings: Record<string, string> }>
+        const info = metadata[node.id] ??= { bindings: {} }
+        info.bindings.instanceOf = node.instance.componentId
+        node.kind = 'group'
+      }
+      const w = record.futureoxFallbackWeight
+      const line = typeof record.futureoxAutoLineHeight === 'string' && record.futureoxAutoLineHeight.length <= 32
+        ? Number(record.futureoxAutoLineHeight) : NaN
+      const style = node.textStyle
+      if (record.type === 'TEXT' && node.kind === 'text' && style?.fontId === 'default' && style.lineHeightAuto &&
+          Number.isFinite(w) && w >= 1 && w <= 1000 && Number.isFinite(line) && line > 0 && line <= 10 &&
+          node.textRuns?.every(run => (!run.fontId || run.fontId === 'default') && (!run.weight || run.weight === style.weight))) {
+        style.weight = w
+        style.lineHeight = line
+        delete style.lineBoxBaseline
+        for (const run of node.textRuns) delete run.weight
+      }
+    }
+  }
   shareImportedRasters(doc, emptySystem)
   const diagnostics = (doc.designSystem?.sketchContainers?.figDocument as { diagnostics?: UnsupportedFeatureDiagnostic[] } | undefined)?.diagnostics
   return {

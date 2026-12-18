@@ -46,7 +46,9 @@ impl LegacyAdmission {
         let items = |stride: usize| usize::try_from(payload / stride as u64).unwrap_or(usize::MAX);
         let max_plist_events = items(std::mem::size_of::<Event>());
         let max_plist_objects = items(std::mem::size_of::<Plist>());
-        let total = payload.saturating_add(expansion).min(archive::max_total_bytes());
+        let total = payload
+            .saturating_add(expansion)
+            .min(archive::max_total_bytes());
         Self {
             payload_bytes: usize::try_from(payload).unwrap_or(usize::MAX),
             plist_allocation_bytes: usize::try_from(plist_allocation).unwrap_or(usize::MAX),
@@ -1455,7 +1457,9 @@ mod tests {
         let mut trailer = [0u8; 32];
         trailer[6] = 1;
         trailer[7] = 1;
-        trailer[8..16].copy_from_slice(&(LegacyAdmission::from_host().max_plist_objects as u64 + 1).to_be_bytes());
+        trailer[8..16].copy_from_slice(
+            &(LegacyAdmission::from_host().max_plist_objects as u64 + 1).to_be_bytes(),
+        );
         trailer[24..32].copy_from_slice(&8u64.to_be_bytes());
         bytes.extend_from_slice(&trailer);
         let admission = LegacyAdmission::from_host();
