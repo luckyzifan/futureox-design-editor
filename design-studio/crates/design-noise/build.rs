@@ -1,5 +1,6 @@
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use std::time::SystemTime;
 
 /// The immutable numeric LUTs, in canonical resource order.
 const ASSETS: &[&str] = &[
@@ -21,9 +22,22 @@ const MAGIC: &[u8; 4] = b"FNL1";
 const VERSION: u32 = 1;
 /// Per-asset manifest record: offset u64, length u64, SHA-256 [u8; 32].
 const RECORD_BYTES: usize = 48;
+const MAX_COMPRESS_WORKERS: usize = 4;
 
-fn compress_asset(raw: &[u8], name: &str, out_dir: &Path) {
-    let compressed = miniz_oxide::deflate::compress_to_vec(raw, 7);
+fn up_to_date(src: &Path, dst: &Path) -> bool {
+    match (std::fs::metadata(src), std::fs::metadata(dst)) {
+        (Ok(s), Ok(d)) if d.len() > 0 => match (s.modified(), d.modified()) {
+            (Ok(sm), Ok(dm)) => dm >= sm,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn compress_asset(src: &Path, name: &str, out_dir: &Path) {
+    let raw = std::fs::read(src)
+        .unwrap_or_else(|e| panic!("read texture_noise asset {}: {e}", src.display()));
+    let compressed = miniz_oxide::deflate::compress_to_vec(&raw, 7);
     let tmp = out_dir.join(format!("{name}.deflate.tmp"));
     std::fs::write(&tmp, &compressed).unwrap_or_else(|e| panic!("write {}: {e}", tmp.display()));
     let dst = out_dir.join(format!("{name}.deflate"));
@@ -49,50 +63,62 @@ fn main() {
     std::fs::create_dir_all(&out_dir).expect("create OUT_DIR/texture_noise");
     let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
 
-    let mut raw_assets: Vec<Vec<u8>> = Vec::with_capacity(ASSETS.len());
     let mut stale: Vec<usize> = Vec::new();
+    let mut payload_hint = 0usize;
+    let mut newest_source: Option<SystemTime> = None;
+    let mut all_sources_valid = true;
+    // Rebuild the container whenever this script changes its layout or constants.
+    let build_script = src_dir.join("..").join("build.rs");
+    if let Ok(modified) = std::fs::metadata(&build_script).and_then(|meta| meta.modified()) {
+        newest_source = Some(modified);
+    } else {
+        all_sources_valid = false;
+    }
     for (index, name) in ASSETS.iter().enumerate() {
         let src = src_dir.join(name);
         println!("cargo::rerun-if-changed={}", src.display());
-        let raw = std::fs::read(&src)
-            .unwrap_or_else(|e| panic!("read texture_noise asset {}: {e}", src.display()));
-
-        // Shape 1: per-asset deflate for the embedded (WASM) path.
         let dst = out_dir.join(format!("{name}.deflate"));
-        let up_to_date = match (std::fs::metadata(&src), std::fs::metadata(&dst)) {
-            (Ok(s), Ok(d)) if d.len() > 0 => match (s.modified(), d.modified()) {
-                (Ok(sm), Ok(dm)) => dm >= sm,
-                _ => false,
-            },
-            _ => false,
-        };
-        if !up_to_date {
+        if !up_to_date(&src, &dst) {
             stale.push(index);
         }
-        raw_assets.push(raw);
+        match std::fs::metadata(&src) {
+            Ok(meta) => {
+                payload_hint = payload_hint.saturating_add(meta.len() as usize);
+                match meta.modified() {
+                    Ok(modified) => {
+                        newest_source = Some(match newest_source {
+                            Some(previous) => previous.max(modified),
+                            None => modified,
+                        });
+                    }
+                    Err(_) => all_sources_valid = false,
+                }
+            }
+            Err(_) => all_sources_valid = false,
+        }
     }
 
-    // Independent assets compress deterministically; use bounded workers instead
-    // of serially running all level-7 deflate streams on every clean build.
-    if stale.len() > 1 {
+    // Independent assets compress deterministically. Cap workers to bound the
+    // peak build-script memory: each worker holds only its own raw table.
+    if !stale.is_empty() {
         let workers = std::thread::available_parallelism()
             .map(|value| value.get())
             .unwrap_or(1)
+            .min(MAX_COMPRESS_WORKERS)
             .min(stale.len());
         let chunk_size = stale.len().div_ceil(workers);
         std::thread::scope(|scope| {
             for chunk in stale.chunks(chunk_size) {
-                let raw_assets = &raw_assets;
+                let src_dir = &src_dir;
                 let out_dir = &out_dir;
                 scope.spawn(move || {
                     for &index in chunk {
-                        compress_asset(&raw_assets[index], ASSETS[index], out_dir);
+                        let name = ASSETS[index];
+                        compress_asset(&src_dir.join(name), name, out_dir);
                     }
                 });
             }
         });
-    } else if let Some(&index) = stale.first() {
-        compress_asset(&raw_assets[index], ASSETS[index], &out_dir);
     }
 
     // Shape 2: the single read-only resource file with a SHA-256 manifest.
@@ -102,24 +128,35 @@ fn main() {
         return;
     }
     let header_bytes = 12 + ASSETS.len() * RECORD_BYTES;
-    let payload_bytes: usize = raw_assets.iter().map(Vec::len).sum();
-    let mut resource = Vec::with_capacity(header_bytes + payload_bytes);
+    let dst = out_dir.join("futureox-noise-luts.v1.bin");
+    if all_sources_valid
+        && let (Ok(meta), Some(newest)) = (std::fs::metadata(&dst), newest_source)
+        && meta.len() == (header_bytes + payload_hint) as u64
+        && meta.modified().is_ok_and(|modified| modified >= newest)
+    {
+        return;
+    }
+    // Build the container in one allocation and fill each manifest record in
+    // place while streaming raw assets. This avoids retaining a second ~33 MiB
+    // raw_assets copy alongside the ~31 MiB container.
+    let mut resource = Vec::with_capacity(header_bytes.saturating_add(payload_hint));
     resource.extend_from_slice(MAGIC);
     resource.extend_from_slice(&VERSION.to_le_bytes());
     resource.extend_from_slice(&(ASSETS.len() as u32).to_le_bytes());
+    resource.resize(header_bytes, 0);
     let mut offset = header_bytes as u64;
-    for raw in &raw_assets {
-        resource.extend_from_slice(&offset.to_le_bytes());
-        resource.extend_from_slice(&(raw.len() as u64).to_le_bytes());
-        resource.extend_from_slice(&Sha256::digest(raw));
+    for (index, name) in ASSETS.iter().enumerate() {
+        let src = src_dir.join(name);
+        let raw = std::fs::read(&src)
+            .unwrap_or_else(|e| panic!("read texture_noise asset {}: {e}", src.display()));
+        let record = 12 + index * RECORD_BYTES;
+        resource[record..record + 8].copy_from_slice(&offset.to_le_bytes());
+        resource[record + 8..record + 16].copy_from_slice(&(raw.len() as u64).to_le_bytes());
+        resource[record + 16..record + 48].copy_from_slice(&Sha256::digest(&raw));
         offset += raw.len() as u64;
+        resource.extend_from_slice(&raw);
     }
-    debug_assert_eq!(resource.len(), header_bytes);
-    for raw in &raw_assets {
-        resource.extend_from_slice(raw);
-    }
-    debug_assert_eq!(resource.len(), header_bytes + payload_bytes);
-    let dst = out_dir.join("futureox-noise-luts.v1.bin");
+    debug_assert_eq!(resource.len() as u64, offset);
     let tmp = out_dir.join("futureox-noise-luts.v1.bin.tmp");
     std::fs::write(&tmp, &resource).unwrap_or_else(|e| panic!("write {}: {e}", tmp.display()));
     std::fs::rename(&tmp, &dst)

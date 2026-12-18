@@ -81,15 +81,20 @@ export class ReadbackStagingPool {
     this.idleBuffers++
     this.idleBytes += lease.bytes
   }
-  /** Device loss / driver teardown: destroy both idle and currently leased
-   * staging buffers and refuse to repool pre-teardown leases. Later acquires
-   * pool normally. */
-  destroy() {
+  /** Idle memory reclaim: destroy only free pooled buffers and stamp out
+   * pre-reclaim leases so they are destroyed on release, never re-pooled. */
+  clearIdle() {
     this.epoch++
     for (const list of this.idle.values()) for (const buffer of list) buffer.destroy()
     this.idle.clear()
     this.idleBuffers = 0
     this.idleBytes = 0
+  }
+  /** Device loss / driver teardown: destroy both idle and currently leased
+   * staging buffers and refuse to repool pre-teardown leases. Later acquires
+   * pool normally. */
+  destroy() {
+    this.clearIdle()
     for (const record of this.leased) {
       record.destroyedByPool = true
       record.buffer.destroy()

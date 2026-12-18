@@ -13,7 +13,14 @@
     "src/kernel/camera-handoff-kernel-setup.ts",
     "src/kernel/gpu/renderer-regression-cases.ts",
     "src/kernel/gpu/translation-regression-cases.ts",
-    "src/kernel/pointer-up-e2e-bench.measure.ts",
+    "src/**/*-check.ts",
+    "src/**/*-check.tsx",
+    "src/**/*.measure.ts",
+    "src/**/*.measure.tsx",
+    "src/**/*-fixture.ts",
+    "src/**/*-fixtures.ts",
+    "src/**/*probe*.ts",
+    "src/kernel/gpu/benchmark.ts",
     "src/**/*.test.ts",
     "src/**/*.test.tsx"
   ]

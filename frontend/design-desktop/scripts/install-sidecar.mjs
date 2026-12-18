@@ -170,7 +170,7 @@ async function finalizeStagedSidecar(staged, sourceLabel, destination, { expecte
 export async function installSidecar(source, destination, { expectedArch = process.platform === 'win32' ? process.arch : null } = {}) {
   const staged = besidePath(destination, 'staging')
   try {
-    await copyFile(source, staged, constants.COPYFILE_EXCL)
+    await copyFile(source, staged, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
     await finalizeStagedSidecar(staged, source, destination, { expectedArch, setExecutableMode: true })
   } finally {
     await rm(staged, { force: true })
@@ -194,7 +194,7 @@ export async function installSidecarLink(
     } catch (error) {
       if (!LINK_FALLBACK_CODES.has(error?.code)) throw error
       copied = true
-      await copyFile(installedPrimary, staged, constants.COPYFILE_EXCL)
+      await copyFile(installedPrimary, staged, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
     }
     await finalizeStagedSidecar(staged, installedPrimary, destination, {
       expectedArch,

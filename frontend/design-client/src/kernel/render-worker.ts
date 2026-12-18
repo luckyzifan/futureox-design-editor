@@ -2231,6 +2231,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
     void queue.run(async () => {
       const kernels = lanes.releaseRetainedSources()
       synchronizedAuthored.clear()
+      diskImageCache.clear()
       tileCaches.clear()
       regionAdmissions.clear()
       discardUnusedCanvasPacket()
@@ -2246,6 +2247,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
   }
   if (request.command === 'reclaim-memory') {
     void queue.run(async () => {
+      diskImageCache.clear()
       tileCaches.clear()
       regionAdmissions.clear()
       discardUnusedCanvasPacket()

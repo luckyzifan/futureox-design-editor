@@ -1,3 +1,4 @@
+import { constants } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
@@ -78,7 +79,9 @@ async function copyRegularFiles(files) {
   async function worker() {
     while (next < files.length) {
       const [source, destination] = files[next++]
-      await copyFile(source, destination)
+      // CoW-clone large fonts/core assets when the filesystem supports it,
+      // falling back to an ordinary copy otherwise.
+      await copyFile(source, destination, constants.COPYFILE_FICLONE)
     }
   }
   await Promise.all(Array.from({ length: Math.min(COPY_CONCURRENCY, files.length) }, worker))

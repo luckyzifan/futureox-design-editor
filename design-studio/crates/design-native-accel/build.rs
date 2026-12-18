@@ -54,6 +54,17 @@ fn main() {
         }
     }
 
+    // Follow the Cargo profile's optimization level instead of forcing -O3 in
+    // debug/test/desktop-dev builds. Release remains -O3; lower-optimization
+    // development profiles avoid spending compile CPU on full optimization
+    // while exact IEEE flags below (-ffp-contract=off / /fp:precise) keep the
+    // SIMD kernels bit-identical.
+    let opt_level = match env::var("OPT_LEVEL").as_deref() {
+        Ok("0" | "1") => 2,
+        Ok("2") => 2,
+        Ok("3") => 3,
+        _ => 3,
+    };
     let mut c_build = cc::Build::new();
     c_build
         .include("csrc")
@@ -61,7 +72,7 @@ fn main() {
         .file("csrc/sha256_hw.c")
         .file("csrc/platform_shm.c")
         .file("csrc/android_font_ndk.c")
-        .opt_level(3);
+        .opt_level(opt_level);
     if target_env != "msvc" {
         c_build.flag("-std=c11");
     }
@@ -91,7 +102,7 @@ fn main() {
         .file("csrc/pixel_simd.cpp")
         .file("csrc/gpu_buffer_simd.cpp")
         .file("csrc/spatial_simd.cpp")
-        .opt_level(3);
+        .opt_level(opt_level);
     if target_os == "windows" {
         cpp_build.file("csrc/dwrite_outline.cpp");
         cpp_build.file("csrc/win_dxgi_shared.cpp");

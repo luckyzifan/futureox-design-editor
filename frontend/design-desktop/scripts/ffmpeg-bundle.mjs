@@ -2,6 +2,7 @@
 // publishes dist/bin as an extraResource, which lands at Resources/bin outside
 // app.asar. Linux x64 is required; Mac and Windows stay stubs until a binary
 // is added under vendor/ffmpeg/<triple>/.
+import { constants } from 'node:fs'
 import { chmod, copyFile, mkdir, readFile, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
@@ -90,7 +91,7 @@ export async function installBundledFfmpeg({
   }
   if (platform === 'win32') await vendoredFfmpegDigest(desktop, triple)
   const dest = path.join(destDir, exe)
-  await copyFile(source, dest)
+  await copyFile(source, dest, constants.COPYFILE_FICLONE)
   if (platform !== 'win32') await chmod(dest, 0o755)
   for (const [fromName, toName] of FFMPEG_PACKAGE_NOTICES) {
     const from = path.join(sourceDir, fromName)

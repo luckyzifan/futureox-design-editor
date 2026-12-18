@@ -51,6 +51,10 @@ export default defineConfig(async ({ command }) => {
       rolldownOptions: {
         input: ['index.html', 'prototype.html', 'assistant.html'].map(entry => fileURLToPath(new URL(entry, import.meta.url))),
         output: {
+          // Release packages ship source maps for module attribution; they
+          // never open embedded source text. Omitting sourcesContent avoids
+          // serializing/copying the entire renderer source tree into every map.
+          sourcemapExcludeSources: true,
           codeSplitting: {
             groups: [
               { name: 'vite-preload', test: /vite\/preload-helper/ },
