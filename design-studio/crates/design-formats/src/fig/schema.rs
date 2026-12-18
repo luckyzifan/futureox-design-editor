@@ -55,6 +55,13 @@ struct ExportSchemaFeatures {
     frame_overlay: bool,
 }
 
+const SKETCH_SEMANTIC_HINTS: [(&str, &str); 4] = [
+    ("futureoxCompoundNonzero", "bool"),
+    ("futureoxScaleSymbol", "bool"),
+    ("futureoxFallbackWeight", "float"),
+    ("futureoxAutoLineHeight", "string"),
+];
+
 fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
     let ExportSchemaFeatures {
         extended_text,
@@ -1826,12 +1833,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .iter_mut()
             .find(|t| t.0 == "NodeChange")
             .expect("NodeChange schema");
-        fields.extend([
-            ("futureoxCompoundNonzero", "bool", false),
-            ("futureoxScaleSymbol", "bool", false),
-            ("futureoxFallbackWeight", "float", false),
-            ("futureoxAutoLineHeight", "string", false),
-        ]);
+        fields.extend(SKETCH_SEMANTIC_HINTS.map(|(name, ty)| (name, ty, false)));
     }
     if cut_corners {
         raw.push((
@@ -2285,9 +2287,9 @@ pub fn encode_snapshot(
         if n.get("dashOffset").is_some() {
             features.dash_offset = true;
         }
-        features.sketch_semantics |= n.get("futureoxCompoundNonzero").is_some()
-            || n.get("futureoxScaleSymbol").is_some()
-            || n.get("futureoxFallbackWeight").is_some();
+        features.sketch_semantics |= SKETCH_SEMANTIC_HINTS
+            .iter()
+            .any(|(name, _)| n.get(name).is_some());
         if n.get("futureoxCutCorners").is_some() {
             features.cut_corners = true;
         }
@@ -2323,7 +2325,9 @@ pub fn encode_snapshot(
 
 #[cfg(test)]
 mod schema_ordinals {
-    use super::{ExportSchemaFeatures, build_export_schema};
+    use super::{
+        ExportSchemaFeatures, SKETCH_SEMANTIC_HINTS, build_export_schema, encode_snapshot,
+    };
     use std::collections::HashSet;
 
     fn ordinal(type_name: &str, field: &str) -> u64 {
@@ -2359,6 +2363,23 @@ mod schema_ordinals {
             .find(|item| item.name == field)
             .unwrap()
             .ordinal
+    }
+
+    #[test]
+    fn any_sketch_semantics_hint_alone_selects_the_hint_fields() {
+        for (name, ty) in SKETCH_SEMANTIC_HINTS {
+            let sample = match ty {
+                "bool" => serde_json::json!(true),
+                "float" => serde_json::json!(400.5),
+                _ => serde_json::json!("24"),
+            };
+            let node = serde_json::json!({ name: sample });
+            let encoded = encode_snapshot(vec![node], &[], false);
+            assert!(
+                encoded.is_ok(),
+                "{name} alone must be encodable: {encoded:?}"
+            );
+        }
     }
 
     #[test]
