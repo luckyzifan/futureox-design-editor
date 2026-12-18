@@ -135,7 +135,6 @@ fn slideBox(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
 // all 256 output texels in parallel with 0-ULP byte parity against `slideBox`.
 const TILED_MAX_RADIUS: i32 = 56;
 const TILED_STRIDE: u32 = 132u;
-const TILED_BLOCK_RADIUS: i32 = 12;
 
 var<workgroup> shared_rgba8: array<u32, 2112>;
 var<workgroup> shared_block_sums: array<vec4<u32>, 128>;
@@ -148,11 +147,7 @@ fn unpack_rgba8_u32(p: u32) -> vec4<u32> {
   return vec4<u32>(p & 255u, (p >> 8u) & 255u, (p >> 16u) & 255u, (p >> 24u) & 255u);
 }
 
-@compute @workgroup_size(16, 16)
-fn slideBoxTiled(
-  @builtin(workgroup_id) group: vec3<u32>,
-  @builtin(local_invocation_id) local_id: vec3<u32>,
-) {
+fn loadSlideTile(group: vec3<u32>, local_id: vec3<u32>) {
   let u0 = u(0u);
   let u1 = u(1u);
   let u9 = u(9u);
@@ -161,10 +156,6 @@ fn slideBoxTiled(
   let width = u32(u0.z);
   let height = u32(u0.w);
   let radius = i32(u9.x);
-  if (radius <= 0 || radius > TILED_MAX_RADIUS || width == 0u || height == 0u) {
-    return;
-  }
-
   let clamp_edges = u9.z > 0.5;
   let src_origin = u1.xy;
   let src_extent = u1.zw;
@@ -227,24 +218,78 @@ fn slideBoxTiled(
   }
 
   workgroupBarrier();
+}
 
-  // Large windows reuse 16-tap block sums; small windows keep the direct
-  // sequential loop where block setup would cost more than it saves.
-  if (radius >= TILED_BLOCK_RADIUS) {
-    let flat = ly * 16u + lx;
-    let blocks = apron_len / 16u;
-    if (flat < 128u && flat % 8u < blocks) {
-      let block_line = flat / 8u;
-      let block_index = flat % 8u;
-      let block_start = block_index * 16u;
-      var block_sum = vec4<u32>(0u);
-      for (var k = 0u; k < 16u; k = k + 1u) {
-        block_sum = block_sum + unpack_rgba8_u32(shared_rgba8[block_line * TILED_STRIDE + block_start + k]);
-      }
-      shared_block_sums[flat] = block_sum;
-    }
-    workgroupBarrier();
+@compute @workgroup_size(16, 16)
+fn slideBoxTiled(
+  @builtin(workgroup_id) group: vec3<u32>,
+  @builtin(local_invocation_id) local_id: vec3<u32>,
+) {
+  let u0 = u(0u);
+  let u9 = u(9u);
+  let horizontal = u9.y < 0.5;
+  let width = u32(u0.z);
+  let height = u32(u0.w);
+  let radius = i32(u9.x);
+  if (radius <= 0 || radius > TILED_MAX_RADIUS || width == 0u || height == 0u) {
+    return;
   }
+
+  loadSlideTile(group, local_id);
+  let lx = local_id.x;
+  let ly = local_id.y;
+  let gx = group.x * 16u + lx;
+  let gy = group.y * 16u + ly;
+  if (gx >= width || gy >= height) {
+    return;
+  }
+
+  let my_line_slot = select(lx, ly, horizontal);
+  let my_var_offset = select(ly, lx, horizontal);
+  let base_slot = my_line_slot * TILED_STRIDE + my_var_offset;
+  let window = u32(radius * 2 + 1);
+  var sum = vec4<u32>(0u);
+  for (var k = 0u; k < window; k = k + 1u) {
+    sum = sum + unpack_rgba8_u32(shared_rgba8[base_slot + k]);
+  }
+  let denom_vec = vec4<u32>(window);
+  let half_denom = vec4<u32>(window / 2u);
+  let q = (sum + half_denom) / denom_vec;
+  textureStore(output_tex, vec2<i32>(i32(gx), i32(gy)), vec4<f32>(q) / 255.0);
+}
+
+@compute @workgroup_size(16, 16)
+fn slideBoxTiledBlocks(
+  @builtin(workgroup_id) group: vec3<u32>,
+  @builtin(local_invocation_id) local_id: vec3<u32>,
+) {
+  let u0 = u(0u);
+  let u9 = u(9u);
+  let horizontal = u9.y < 0.5;
+  let width = u32(u0.z);
+  let height = u32(u0.w);
+  let radius = i32(u9.x);
+  if (radius <= 0 || radius > TILED_MAX_RADIUS || width == 0u || height == 0u) {
+    return;
+  }
+
+  loadSlideTile(group, local_id);
+  let lx = local_id.x;
+  let ly = local_id.y;
+  let apron_len = u32(16 + 2 * radius);
+  let flat = ly * 16u + lx;
+  let blocks = apron_len / 16u;
+  if (flat < 128u && flat % 8u < blocks) {
+    let block_line = flat / 8u;
+    let block_index = flat % 8u;
+    let block_start = block_index * 16u;
+    var block_sum = vec4<u32>(0u);
+    for (var k = 0u; k < 16u; k = k + 1u) {
+      block_sum = block_sum + unpack_rgba8_u32(shared_rgba8[block_line * TILED_STRIDE + block_start + k]);
+    }
+    shared_block_sums[flat] = block_sum;
+  }
+  workgroupBarrier();
 
   let gx = group.x * 16u + lx;
   let gy = group.y * 16u + ly;
@@ -257,27 +302,20 @@ fn slideBoxTiled(
   let line_base = my_line_slot * TILED_STRIDE;
   let window = u32(radius * 2 + 1);
   var sum = vec4<u32>(0u);
-  if (radius >= TILED_BLOCK_RADIUS) {
-    let start = my_var_offset;
-    let end = start + window;
-    let first_full = (start + 15u) / 16u;
-    let end_full = end / 16u;
-    let head_end = min(end, first_full * 16u);
-    for (var k = start; k < head_end; k = k + 1u) {
-      sum = sum + unpack_rgba8_u32(shared_rgba8[line_base + k]);
-    }
-    for (var b = first_full; b < end_full; b = b + 1u) {
-      sum = sum + shared_block_sums[my_line_slot * 8u + b];
-    }
-    let tail_start = max(head_end, end_full * 16u);
-    for (var k = tail_start; k < end; k = k + 1u) {
-      sum = sum + unpack_rgba8_u32(shared_rgba8[line_base + k]);
-    }
-  } else {
-    let base_slot = line_base + my_var_offset;
-    for (var k = 0u; k < window; k = k + 1u) {
-      sum = sum + unpack_rgba8_u32(shared_rgba8[base_slot + k]);
-    }
+  let start = my_var_offset;
+  let end = start + window;
+  let first_full = (start + 15u) / 16u;
+  let end_full = end / 16u;
+  let head_end = min(end, first_full * 16u);
+  for (var k = start; k < head_end; k = k + 1u) {
+    sum = sum + unpack_rgba8_u32(shared_rgba8[line_base + k]);
+  }
+  for (var b = first_full; b < end_full; b = b + 1u) {
+    sum = sum + shared_block_sums[my_line_slot * 8u + b];
+  }
+  let tail_start = max(head_end, end_full * 16u);
+  for (var k = tail_start; k < end; k = k + 1u) {
+    sum = sum + unpack_rgba8_u32(shared_rgba8[line_base + k]);
   }
   let denom_vec = vec4<u32>(window);
   let half_denom = vec4<u32>(window / 2u);

@@ -661,6 +661,7 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
         "slide-blur.wgsl must expose 16x16 workgroup entry point slideBoxTiled"
     );
 
+    assert!(slide_blur.contains("fn slideBoxTiledBlocks("));
     let src_w = 41_i32;
     let src_h = 35_i32;
     let sample_tex = |tx: i32, ty: i32| -> [u32; 4] {
@@ -693,7 +694,7 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
 
     for horizontal in [true, false] {
         for clamp_edges in [false, true] {
-            for radius in [1_i32, 7, 12, 16, 17, 32, 55, 56] {
+            for radius in [1_i32, 7, 12, 16, 17, 23, 24, 25, 32, 55, 56] {
                 let denom = (radius * 2 + 1) as u32;
                 let fixed_limit = if horizontal { src_h } else { src_w };
                 let var_limit = if horizontal { src_w } else { src_h };
@@ -761,7 +762,7 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
 
                         let blocks = apron_len / 16;
                         let mut block_sums = vec![[0_u32; 4]; 128];
-                        if radius >= 12 {
+                        if radius >= 24 {
                             for flat in 0..256_usize {
                                 if flat >= 128 || flat % 8 >= blocks {
                                     continue;
@@ -792,7 +793,7 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
                                 let my_var_offset = if horizontal { lx } else { ly } as usize;
                                 let line_base = my_line_slot * 132;
                                 let mut sum = [0_u32; 4];
-                                if radius >= 12 {
+                                if radius >= 24 {
                                     let start = my_var_offset;
                                     let end = start + denom as usize;
                                     let first_full = start.div_ceil(16);
