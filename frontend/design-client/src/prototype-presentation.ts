@@ -431,4 +431,3 @@ export function writePrototypeDevicePreset(
 }
 
 export type PresentationBackdropId = 'dark' | 'slate' | 'light' | 'white'
-

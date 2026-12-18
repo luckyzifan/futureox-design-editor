@@ -15,6 +15,7 @@ export type DisplayEncodeCounters = Readonly<{
  * supersedes an older unsettled frame of the same presenter. */
 export type DisplayEncodeLane = object
 
+type Completion = Pick<Pending, 'resolve' | 'reject'>
 type Pending = {
   id: number
   source: Float32Array
@@ -24,7 +25,7 @@ type Pending = {
   reject: (error: unknown) => void
 }
 
-type InFlight = { id: number; current?: Pending; next?: Pending }
+type InFlight = { id: number; current?: Completion; next?: Pending }
 
 /** One channel per device group: the presenters forked from one device share
  * one encode Worker (ColorPresenter keeps it on its shared reference bag and
@@ -61,11 +62,11 @@ export class DisplayEncodeChannel {
   ): Promise<Uint16Array> {
     if (this.dead) return Promise.reject(this.dead)
     return new Promise<Uint16Array>((resolve, reject) => {
-      // The source stays caller-owned until this request actually dispatches.
-      // A queued frame replaced before dispatch is rejected without copying
-      // or detaching its pixel buffer.
-      const pending = { id: ++this.nextId, source: linear, settingsJson, space, resolve, reject }
       const flight = this.lanes.get(lane)
+      // Ordinary frame buffers are immutable while queued. Shared backing
+      // storage may be rewritten by a producer, so snapshot it on admission.
+      const source = flight && !(linear.buffer instanceof ArrayBuffer) ? linear.slice() : linear
+      const pending = { id: ++this.nextId, source, settingsJson, space, resolve, reject }
       if (!flight) {
         this.send(lane, pending)
         return
@@ -86,20 +87,16 @@ export class DisplayEncodeChannel {
   }
 
   private send(lane: DisplayEncodeLane, pending: Pending) {
-    const request: DisplayEncodeRequest = {
-      id: pending.id,
-      linear: pending.source.slice(),
-      settingsJson: pending.settingsJson,
-      space: pending.space,
-    }
-    this.lanes.set(lane, { id: request.id, current: pending })
-    this.posted.set(request.id, lane)
     try {
+      const { id, resolve, reject, settingsJson, space } = pending
+      const request: DisplayEncodeRequest = { id, linear: pending.source.slice(), settingsJson, space }
+      this.lanes.set(lane, { id, current: { resolve, reject } })
+      this.posted.set(id, lane)
       this.worker.postMessage(request, { transfer: [request.linear.buffer as ArrayBuffer] })
       this.recordDepth()
     } catch {
       this.lanes.delete(lane)
-      this.posted.delete(request.id)
+      this.posted.delete(pending.id)
       pending.reject(new FloatDisplayError('显示编码 Worker 不可用', 'encode-worker-unavailable'))
     }
   }

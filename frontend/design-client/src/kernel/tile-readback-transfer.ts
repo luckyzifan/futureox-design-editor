@@ -8,5 +8,6 @@ export function transferableTileBuffer(
   retained: boolean,
 ): ArrayBuffer | undefined {
   if (buffer === undefined) return undefined
-  return retained ? (buffer as ArrayBuffer).slice(0) : (buffer as ArrayBuffer)
+  if (!(buffer instanceof ArrayBuffer)) return new Uint8Array(buffer).slice().buffer
+  return retained ? buffer.slice(0) : buffer
 }

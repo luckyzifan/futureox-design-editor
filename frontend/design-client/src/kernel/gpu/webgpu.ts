@@ -4883,12 +4883,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       await coveredCompletion
       if (!this.parkedForReuse || this.lost) return
       await this.retireByteTentSnapshot(byteTentSnapshot, coveredCompletion)
-      this.boxPrefix?.release(); this.boxPrefix = undefined
-      this.presenter?.reclaimIdle()
+      this.releaseIdleScratch()
       this.releaseFrameResources()
-      // A failed frame can leave its validation scope open. Its error was
-      // already thrown to the caller; pop the scope so a revived driver's
-      // scope stack is balanced for its next frame.
+      // A failed frame can leave a validation scope open across revival.
       if (this.frameScopeOpen) {
         this.frameScopeOpen = false
         try {
@@ -4902,10 +4899,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       this.errors = []
     })()
   }
-  /** Actively release idle GPU scratch and transient presentation surfaces when
-   * the host window is minimized/hidden or explicit memory cleanup is requested. */
   reclaimIdle() {
-    if (this.disposed || this.lost) return
+    if (!this.disposed && !this.lost) this.releaseIdleScratch()
+  }
+  private releaseIdleScratch() {
     this.boxPrefix?.release(); this.boxPrefix = undefined
     this.readbackStaging.clearIdle()
     this.presenter?.reclaimIdle()

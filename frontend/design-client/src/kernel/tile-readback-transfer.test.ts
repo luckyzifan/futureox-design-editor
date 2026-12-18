@@ -21,3 +21,17 @@ test('retained cache payloads keep an independent copy and leave the cache bytes
   expect(cached.byteLength).toBe(12)
   expect([...new Uint8Array(cached)]).toEqual([9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 255, 128])
 })
+
+test('shared tile readbacks are snapshotted into private transferable storage', () => {
+  const shared = new SharedArrayBuffer(16)
+  const src = new Uint32Array(shared)
+  src.set([1, 3, 5, 7])
+  for (const retained of [false, true]) {
+    const sent = transferableTileBuffer(shared, retained)
+    expect(sent).toBeInstanceOf(ArrayBuffer)
+    if (!sent) throw Error('Missing tile bytes')
+    const delivered = structuredClone(sent, { transfer: [sent] })
+    expect([...new Uint32Array(delivered)]).toEqual([...src])
+    expect(shared.byteLength).toBe(16)
+  }
+})

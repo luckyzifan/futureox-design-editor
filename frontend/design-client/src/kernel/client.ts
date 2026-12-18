@@ -204,7 +204,11 @@ export const gpuColdStartPrograms = launchGpuColdStartPrograms(desktopHost)
  * console.debug level so starvation is observable. */
 const MAX_ACTIVE_GPU_CLIENTS = 2
 const GPU_PERMIT_QUEUE_TIMEOUT_MS = 30_000
-type GpuPermitWaiter = { resolve: () => void; reject: (error: Error) => void }
+type GpuPermitWaiter = {
+  join: (signal?: AbortSignal) => Promise<void>
+  resolve: () => void
+  reject: (error: Error) => void
+}
 let activeGpuClients = 0
 const gpuClientQueue: GpuPermitWaiter[] = []
 
@@ -722,7 +726,6 @@ export class KernelClient {
   onDamage?: (damage: TileDamage) => void
   private gpuPermit: 'none' | 'pending' | 'held' = 'none'
   private gpuPermitWaiter?: GpuPermitWaiter
-  private gpuPermitPromise?: Promise<void>
   private parkingGpu?: Promise<void>
   private authoredPreparation = new AuthoredPreparationBinding<DesignDocument>()
   // Separate from cancellable presentation promises: accepted mutations still
@@ -1095,65 +1098,60 @@ export class KernelClient {
    * holder releases. Returns undefined when the slot is already held or was
    * granted immediately, so the common path stays fully synchronous. */
   private acquireGpuPermit(signal?: AbortSignal): Promise<void> | undefined {
-    if (signal?.aborted) return Promise.reject(new Error('PREVIEW_CANCELLED'))
+    if (signal?.aborted) return Promise.reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
     if (this.parkingGpu) return this.parkingGpu.then(() => this.acquireGpuPermit(signal))
-    if (this.gpuPermit === 'held') return undefined
-    if (this.gpuPermit === 'pending') return this.gpuPermitPromise
     if (this.disposed) return Promise.reject(new Error('渲染器已关闭'))
+    if (this.gpuPermit === 'held') return undefined
+    if (this.gpuPermitWaiter) return this.gpuPermitWaiter.join(signal)
     if (activeGpuClients >= MAX_ACTIVE_GPU_CLIENTS) {
+      // Queue a client once, but cancel each request independently. The last
+      // cancellation retires the slot immediately, including its timeout.
+      const requests = new Set<(error?: Error) => void>()
+      const settle = (error?: Error) => {
+        if (this.gpuPermitWaiter !== waiter) return
+        clearTimeout(timer)
+        const index = gpuClientQueue.indexOf(waiter)
+        if (index >= 0) gpuClientQueue.splice(index, 1)
+        this.gpuPermitWaiter = undefined
+        this.gpuPermit = error ? 'none' : 'held'
+        if (!error) activeGpuClients++
+        for (const finish of requests) finish(error)
+        requests.clear()
+      }
+      const waiter: GpuPermitWaiter = {
+        join: signal => new Promise<void>((resolve, reject) => {
+          const finish = (error?: Error) => {
+            signal?.removeEventListener('abort', onAbort)
+            if (error) reject(error)
+            else resolve()
+          }
+          const onAbort = () => {
+            if (!requests.delete(finish)) return
+            const error = new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
+            finish(error)
+            if (requests.size === 0) settle(error)
+          }
+          requests.add(finish)
+          signal?.addEventListener('abort', onAbort, { once: true })
+        }),
+        resolve: () => settle(),
+        reject: settle,
+      }
       this.gpuPermit = 'pending'
-      this.gpuPermitPromise = new Promise<void>((resolve, reject) => {
-        let settled = false
-        let timer: ReturnType<typeof setTimeout> | undefined
-        let waiter: GpuPermitWaiter
-        const cleanup = () => {
-          if (timer !== undefined) clearTimeout(timer)
-          if (signal) signal.removeEventListener('abort', onAbort)
-          const index = gpuClientQueue.indexOf(waiter)
-          if (index >= 0) gpuClientQueue.splice(index, 1)
+      this.gpuPermitWaiter = waiter
+      gpuClientQueue.push(waiter)
+      const timer = setTimeout(() => settle(new Error('GPU 显示队列等待超时，请重试')), GPU_PERMIT_QUEUE_TIMEOUT_MS)
+      timer.unref?.()
+      const pending = waiter.join(signal)
+      for (const owner of activeClients) if (owner !== this) {
+        const parked = owner.parkIdleGpu()
+        if (parked) {
+          // A failed park resets its owner and releases that permit.
+          void parked.catch(() => undefined)
+          break
         }
-        const fail = (error: Error) => {
-          if (settled) return
-          settled = true
-          cleanup()
-          this.gpuPermitWaiter = undefined
-          this.gpuPermitPromise = undefined
-          this.gpuPermit = 'none'
-          reject(error)
-        }
-        const onAbort = () => fail(new Error('PREVIEW_CANCELLED'))
-        waiter = {
-          resolve: () => {
-            if (settled) return
-            settled = true
-            cleanup()
-            this.gpuPermitWaiter = undefined
-            this.gpuPermitPromise = undefined
-            this.gpuPermit = 'held'
-            activeGpuClients++
-            resolve()
-          },
-          reject: (error: Error) => fail(error),
-        }
-        this.gpuPermitWaiter = waiter
-        gpuClientQueue.push(waiter)
-        if (signal) signal.addEventListener('abort', onAbort, { once: true })
-        timer = setTimeout(
-          () => fail(new Error('GPU 显示队列等待超时，请重试')),
-          GPU_PERMIT_QUEUE_TIMEOUT_MS,
-        )
-        timer.unref?.()
-        // A warmed interaction may keep its WASM document/fonts while idle.
-        // Reclaim only its GPU device when another consumer needs the slot.
-        for (const owner of activeClients) if (owner !== this) {
-          const parked = owner.parkIdleGpu()
-          if (parked) { void parked.catch(error => console.warn('[kernel-client] idle GPU retirement failed', error)); break }
-        }
-        console.debug(
-          `[kernel-client] GPU holder limit ${MAX_ACTIVE_GPU_CLIENTS} reached; render queued until a holder disposes or times out`,
-        )
-      })
-      return this.gpuPermitPromise
+      }
+      return pending
     }
     activeGpuClients++
     this.gpuPermit = 'held'
@@ -1179,12 +1177,9 @@ export class KernelClient {
   private detachGpuPermit(closedWith: Error): (() => void) | undefined {
     const waiter = this.gpuPermitWaiter
     if (waiter) {
-      const index = gpuClientQueue.indexOf(waiter)
-      if (index >= 0) gpuClientQueue.splice(index, 1)
       waiter.reject(closedWith)
       return
     }
-    this.gpuPermitPromise = undefined
     if (this.gpuPermit !== 'held') {
       this.gpuPermit = 'none'
       return

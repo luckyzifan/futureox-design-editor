@@ -61,6 +61,11 @@ export async function compareUserFile(current: DesignDocument, file: File): Prom
 
 /** The kernel refusal the export dialog's catalog matches on. The automation
  * wrapper keeps it in `details.reason`; anything else is returned unchanged. */
+const sketchRefusalPrefix: Record<InterfaceLocale, string> = {
+  en: 'Sketch round trip was rejected by the real encoder: ',
+  'zh-CN': 'Sketch 往返被真实编码器拒绝：',
+}
+
 function sketchRefusal(error: unknown): unknown {
   const details = error instanceof AutomationError ? error.details : undefined
   const reason = details && typeof details === 'object' && 'reason' in details ? details.reason : undefined
@@ -80,7 +85,7 @@ export function sketchRoundTripGaps(doc: DesignDocument, locale: InterfaceLocale
     const message = error instanceof Error ? error.message : String(error)
     const refusal = sketchRefusal(error)
     const explanation = sketchExportFailureText(refusal, locale) ?? sketchExportFailureNotice(refusal, locale)
-    const refused = locale === 'en' ? 'Sketch round trip was rejected by the real encoder: ' : 'Sketch 往返被真实编码器拒绝：'
+    const refused = sketchRefusalPrefix[locale]
     return { gaps: [{ code: 'missing-frame', detail: `${refused}${explanation}` }], warnings: [message] }
   }
 }
@@ -88,4 +93,3 @@ export function sketchRoundTripGaps(doc: DesignDocument, locale: InterfaceLocale
 function clip(value: string) {
   return value.length > 48 ? `${value.slice(0, 48)}…` : value
 }
-

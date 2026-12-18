@@ -109,6 +109,10 @@ function fakeWorkerClass(responder: (request: EncodeRequest) => unknown = handle
   return { klass: FakeWorker as unknown as typeof Worker, instances }
 }
 
+function installWorker(worker: ReturnType<typeof fakeWorkerClass>) {
+  vi.stubGlobal('Worker', worker.klass)
+}
+
 async function createdPresenter(hdrCompositing = false) {
   const surface = fakeSurface()
   stubGpu(surface.device)
@@ -127,7 +131,7 @@ for (const value of [undefined, '0', 'true']) {
     delete import.meta.env.VITE_DESIGN_HDR_WORKER_ENCODE
     if (value !== undefined) import.meta.env.VITE_DESIGN_HDR_WORKER_ENCODE = value
     const worker = fakeWorkerClass()
-    vi.stubGlobal('Worker', worker.klass)
+    installWorker(worker)
     const { presenter, surface } = await createdPresenter()
     const linear = frame()
     await presenter.present(linear, 4, 2, settings)
@@ -146,7 +150,7 @@ for (const value of [undefined, '0', 'true']) {
 test('with the flag exactly "1" the presenter encodes through the worker and still writes bit-identical bytes', async () => {
   import.meta.env.VITE_DESIGN_HDR_WORKER_ENCODE = '1'
   const worker = fakeWorkerClass()
-  vi.stubGlobal('Worker', worker.klass)
+  installWorker(worker)
   const { presenter, surface } = await createdPresenter()
   const linear = frame()
   await presenter.present(linear, 4, 2, settings)
@@ -169,7 +173,7 @@ test('with the flag exactly "1" the presenter encodes through the worker and sti
 test('a worker encode failure rejects with a structured code instead of writing pixels', async () => {
   import.meta.env.VITE_DESIGN_HDR_WORKER_ENCODE = '1'
   const worker = fakeWorkerClass((request) => ({ id: request.id, failure: 'encode-failed' }))
-  vi.stubGlobal('Worker', worker.klass)
+  installWorker(worker)
   const { presenter, surface } = await createdPresenter()
   await expect(presenter.present(frame(), 4, 2, settings)).rejects.toMatchObject({
     name: 'FloatDisplayError',
@@ -201,7 +205,7 @@ test('an unavailable Worker fails closed with a sticky structured error, never a
 test('forked presenters share one encode worker, terminated only with the last dispose', async () => {
   import.meta.env.VITE_DESIGN_HDR_WORKER_ENCODE = '1'
   const worker = fakeWorkerClass()
-  vi.stubGlobal('Worker', worker.klass)
+  installWorker(worker)
   const { presenter: root } = await createdPresenter()
   const second = fakeSurface()
   stubGpu(second.device)
@@ -227,7 +231,7 @@ test('forked presenters presenting concurrently each receive their own bit-ident
         release.push(() => resolve(handleDisplayEncodeRequest(request)))
       }),
   )
-  vi.stubGlobal('Worker', worker.klass)
+  installWorker(worker)
   const { presenter: root, surface } = await createdPresenter()
   const second = fakeSurface()
   stubGpu(second.device)
@@ -269,7 +273,7 @@ test('overlapping presents of one presenter keep only the latest frame', async (
         release.push(() => resolve(handleDisplayEncodeRequest(request)))
       }),
   )
-  vi.stubGlobal('Worker', worker.klass)
+  installWorker(worker)
   const { presenter, surface } = await createdPresenter()
   const older = presenter.present(frame(), 4, 2, settings)
   const replaced = presenter.present(frame(2), 4, 2, settings)
@@ -296,7 +300,7 @@ test('overlapping presents of one presenter keep only the latest frame', async (
 test('channel backpressure keeps only the latest frame of a lane and counts content-free drops', async () => {
   import.meta.env.VITE_DESIGN_HDR_WORKER_ENCODE = '1'
   const worker = fakeWorkerClass()
-  vi.stubGlobal('Worker', worker.klass)
+  installWorker(worker)
   const channel = DisplayEncodeChannel.create()
   const lane = {}
   const first = channel.encode(lane, frame(), settingsJson, 'srgb')
@@ -321,7 +325,7 @@ test('queued replacements defer their copy until dispatch and superseded frames 
       release.push(() => resolve(handleDisplayEncodeRequest(request)))
     }),
   )
-  vi.stubGlobal('Worker', worker.klass)
+  installWorker(worker)
   const channel = DisplayEncodeChannel.create()
   const lane = {}
   const firstSource = frame()
@@ -357,7 +361,7 @@ test('queued replacements defer their copy until dispatch and superseded frames 
 test('concurrent lanes on one worker never supersede each other', async () => {
   import.meta.env.VITE_DESIGN_HDR_WORKER_ENCODE = '1'
   const worker = fakeWorkerClass()
-  vi.stubGlobal('Worker', worker.klass)
+  installWorker(worker)
   const channel = DisplayEncodeChannel.create()
   const tile = {},
     otherTile = {}
@@ -380,7 +384,7 @@ test('disposing one presenter releases its queued replacement and leaves another
   const worker = fakeWorkerClass((request) => new Promise(resolve => {
     release.push(() => resolve(handleDisplayEncodeRequest(request)))
   }))
-  vi.stubGlobal('Worker', worker.klass)
+  installWorker(worker)
   const { presenter: root, surface } = await createdPresenter()
   const neighbour = root.fork(fakeSurface().canvas)
   const first = root.present(frame(), 4, 2, settings)
@@ -402,7 +406,7 @@ test('disposing one presenter releases its queued replacement and leaves another
 test('disposing the channel rejects pending frames, terminates the worker and fails later encodes closed', async () => {
   import.meta.env.VITE_DESIGN_HDR_WORKER_ENCODE = '1'
   const worker = fakeWorkerClass()
-  vi.stubGlobal('Worker', worker.klass)
+  installWorker(worker)
   const channel = DisplayEncodeChannel.create()
   const lane = {}
   const pending = channel.encode(lane, frame(), settingsJson, 'srgb')
@@ -412,4 +416,39 @@ test('disposing the channel rejects pending frames, terminates the worker and fa
   await expect(channel.encode(lane, frame(), settingsJson, 'srgb')).rejects.toMatchObject({
     code: 'device-lost',
   })
+})
+
+test('a detached queued frame rejects at dispatch and the next frame still encodes', async () => {
+  const worker = fakeWorkerClass()
+  installWorker(worker)
+  const channel = DisplayEncodeChannel.create()
+  const lane = {}
+  try {
+    const first = channel.encode(lane, frame(), settingsJson, 'srgb')
+    const queued = frame()
+    const second = channel.encode(lane, queued, settingsJson, 'srgb')
+    structuredClone(queued.buffer, { transfer: [queued.buffer] })
+    await Promise.all([
+      expect(first).rejects.toMatchObject({ code: 'encode-superseded' }),
+      expect(second).rejects.toMatchObject({ code: 'encode-worker-unavailable' }),
+    ])
+    const live = frame(3)
+    expect(await channel.encode(lane, live, settingsJson, 'srgb')).toEqual(encodeDisplayHalfFloat(live, settingsJson, 'srgb'))
+  } finally { channel.dispose() }
+})
+
+test('shared linear storage keeps admission-time bytes across queued producer updates', async () => {
+  const worker = fakeWorkerClass()
+  installWorker(worker)
+  const channel = DisplayEncodeChannel.create()
+  const lane = {}
+  try {
+    const shared = new Float32Array(new SharedArrayBuffer(frame().byteLength))
+    shared.set(frame())
+    const first = channel.encode(lane, frame(2), settingsJson, 'srgb')
+    const second = channel.encode(lane, shared, settingsJson, 'srgb')
+    shared.fill(0)
+    await expect(first).rejects.toMatchObject({ code: 'encode-superseded' })
+    expect(await second).toEqual(encodeDisplayHalfFloat(frame(), settingsJson, 'srgb'))
+  } finally { channel.dispose() }
 })

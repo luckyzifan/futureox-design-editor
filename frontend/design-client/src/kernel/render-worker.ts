@@ -461,6 +461,14 @@ let rigidViewportDamage: {
   before: object; owner: object; pageId: string; damage: PaintDamage
   previous: Record<string, { transform: Matrix }>
 } | undefined
+function reclaimIdleResources() {
+  diskImageCache.clear()
+  tileCaches.clear()
+  regionAdmissions.clear()
+  discardUnusedCanvasPacket()
+  gpu?.driver.reclaimIdle?.()
+  displayAttachment?.driver.reclaimIdle?.()
+}
 function discardUnusedCanvasPacket() {
   clearTimeout(unusedCanvasPacket?.expiry)
   unusedCanvasPacket = undefined
@@ -2231,12 +2239,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
     void queue.run(async () => {
       const kernels = lanes.releaseRetainedSources()
       synchronizedAuthored.clear()
-      diskImageCache.clear()
-      tileCaches.clear()
-      regionAdmissions.clear()
-      discardUnusedCanvasPacket()
-      gpu?.driver.reclaimIdle?.()
-      displayAttachment?.driver.reclaimIdle?.()
+      reclaimIdleResources()
       for (const pending of kernels) {
         const kernel = await pending
         if (!kernel) continue
@@ -2246,14 +2249,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
     return
   }
   if (request.command === 'reclaim-memory') {
-    void queue.run(async () => {
-      diskImageCache.clear()
-      tileCaches.clear()
-      regionAdmissions.clear()
-      discardUnusedCanvasPacket()
-      gpu?.driver.reclaimIdle?.()
-      displayAttachment?.driver.reclaimIdle?.()
-    }, 0)
+    void queue.run(async () => reclaimIdleResources(), 0)
     return
   }
   if (request.command === 'cancel-preview') {

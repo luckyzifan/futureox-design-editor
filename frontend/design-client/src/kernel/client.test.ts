@@ -596,3 +596,24 @@ test('stroke preparation cannot advance document revisions, queue behind a rende
   expect(worker.messages).toHaveLength(count)
   expect(WorkerStub.instances).toHaveLength(1)
 })
+
+test.each([0, 1])('cancelling request %i leaves the other GPU request from that client queued', async cancelled => {
+  const clients = Array.from({ length: 3 }, () => new KernelClient())
+  const acquire = (client: KernelClient, signal?: AbortSignal) =>
+    (client as unknown as { acquireGpuPermit(signal?: AbortSignal): Promise<void> | undefined }).acquireGpuPermit(signal)
+  try {
+    for (const holder of clients.slice(0, 2)) {
+      (holder as unknown as { presentationAttached: boolean }).presentationAttached = true
+      expect(acquire(holder)).toBeUndefined()
+    }
+    const signals = [new AbortController(), new AbortController()]
+    const requests = signals.map(controller => acquire(clients[2], controller.signal))
+    const rejected = expect(requests[cancelled]).rejects.toThrow('PREVIEW_CANCELLED')
+    const live = expect(requests[1 - cancelled]).resolves.toBeUndefined()
+    signals[cancelled].abort()
+    await rejected
+    clients[0].dispose()
+    await live
+    expect(acquire(clients[2])).toBeUndefined()
+  } finally { clients.forEach(client => client.dispose()) }
+})
