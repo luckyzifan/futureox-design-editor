@@ -1,4 +1,4 @@
-import { isOptInFlagEnabled } from './render-flag-policy'
+import { transferableTileBuffer } from './tile-readback-transfer'
 import { desktopClippedViewportReuse, sameBoardViewport } from './clipped-board-drag'
 import { includesKernelErrorCode, isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from './error-codes'
 import { settledPoseDamage, type PoseDamage } from './interaction-pose-damage'
@@ -4198,8 +4198,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 renderIntent === 'canvas' && !request.png && !request.readback && !exportFormat && !renderOptions.exportRegion
               if (sendSdr && result.buffer.byteLength !== tile.width * tile.height * 4)
                 throw Error('SDR_TILE_BYTES_UNAVAILABLE')
-              const copyReadback = exactCacheRetained || !isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_READBACK_STAGING_POOL')
-              const linearBuffer = sendSdr ? undefined : copyReadback ? result.linearBuffer?.slice(0) : result.linearBuffer
+              const linearBuffer = sendSdr ? undefined
+                : transferableTileBuffer(result.linearBuffer, exactCacheRetained)
               const transfer: Transferable[] = []
               // GPU-present tiles arrive as a transferred bitmap with no CPU
               // payload: nothing to decode and nothing to copy.
@@ -4232,8 +4232,11 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               undelivered = { ...result, bitmap }
               if (bitmap) transfer.push(bitmap)
               else if (!linearBuffer && result.buffer.byteLength) {
-                buffer = copyReadback ? (result.buffer as ArrayBuffer).slice(0) : result.buffer as ArrayBuffer
-                transfer.push(buffer)
+                const owned = transferableTileBuffer(result.buffer, exactCacheRetained)
+                if (owned) {
+                  buffer = owned
+                  transfer.push(owned)
+                }
               }
               self.postMessage(
                 {
