@@ -164,6 +164,7 @@ export function ReferenceSurface(
   } = props
   const managedCanvases = useRef<(HTMLCanvasElement | null)[]>([null, null]),
     presenters = useRef<(ColorPresenter | null)[]>([null, null]),
+    presenterRoot = useRef<ColorPresenter | null>(null),
     displayFailure = useRef<string | null>(null),
     displayFallbackReason = useRef<string | null>(null)
   const [displayEpoch, setDisplayEpoch] = useState(0)
@@ -302,16 +303,32 @@ export function ReferenceSurface(
           displayFailure.current
         )
           return
+        const canvas = managedCanvases.current[slot]!
+        // Both double-buffer slots share one root device, encode worker and
+        // adapter probe through ColorPresenter.fork instead of creating a
+        // second GPU device for the second slot.
+        const root = presenterRoot.current
+        if (root) {
+          try {
+            presenters.current[slot] = root.fork(canvas)
+            return
+          } catch {
+            presenterRoot.current = null
+          }
+        }
         // A strict CPU launch never loads a module that can request an adapter.
         const { ColorPresenter } = await import('./color-presenter')
         if (!current() || !managedCanvases.current[slot]) return
         const created = await ColorPresenter.create(
-          managedCanvases.current[slot]!,
+          canvas,
           renderExecutionPolicy.hdrCompositing,
           renderExecutionPolicy.gpuAdapterPreference,
         )
         if (!current()) created.dispose()
-        else presenters.current[slot] = created
+        else {
+          presenterRoot.current = created
+          presenters.current[slot] = created
+        }
       }
       // Structured, content-free reason whenever this frame degrades from the
       // float display surface to the exact sRGB byte presentation.
@@ -409,8 +426,13 @@ export function ReferenceSurface(
               displayFallbackReason.current = floatDisplayFailureReason(e)
               displayFallback = displayFallbackReason.current
             }
-            presenters.current[slot]?.dispose()
+            const failed = presenters.current[slot]
             presenters.current[slot] = null
+            if (failed === presenterRoot.current) {
+              const sibling = presenters.current.find((presenter) => presenter !== null) ?? null
+              presenterRoot.current = sibling
+            }
+            failed?.dispose()
           }
         }
         if (!acceptFrame()) {
@@ -539,6 +561,7 @@ export function ReferenceSurface(
       client.current = null
       presenters.current.forEach((presenter) => presenter?.dispose())
       presenters.current = [null, null]
+      presenterRoot.current = null
     }
   }, [])
   useEffect(() => {
