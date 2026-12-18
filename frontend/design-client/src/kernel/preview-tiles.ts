@@ -146,15 +146,29 @@ export async function renderPreviewRegions(
 export async function renderPreviewTiles(width: number, height: number,
   rasterize: (tile: PreviewTile) => Promise<PreviewPixels>, side = 256, admission?: PreviewAdmission, checkpoint?: () => Promise<void>) {
   let pixels: PreviewPixels | undefined
+  let sole: PreviewPixels | undefined
   const { tiles } = await renderPreviewRegions(width, height, async tile => {
     const source = await rasterize(tile)
     if (source.length !== tile.width * tile.height * 4) throw new Error('Invalid preview tile readback')
+    const ownsWholeFrame = tile.x === 0 && tile.y === 0 && tile.width === width && tile.height === height &&
+      source.byteOffset === 0 && source.byteLength === source.buffer.byteLength &&
+      source.buffer instanceof ArrayBuffer
+    if (ownsWholeFrame && !pixels) {
+      sole = source
+      return
+    }
+    if (sole) {
+      const first = sole
+      sole = undefined
+      pixels = first instanceof Float32Array ? new Float32Array(width * height * 4) : new Uint8Array(width * height * 4)
+      pixels.set(first)
+    }
     pixels ??= source instanceof Float32Array ? new Float32Array(width * height * 4) : new Uint8Array(width * height * 4)
     if (source instanceof Float32Array !== pixels instanceof Float32Array) throw new Error('Preview tile precision changed')
     for (let y = 0; y < tile.height; y++) pixels.set(
       source.subarray(y * tile.width * 4, (y + 1) * tile.width * 4), ((tile.y + y) * width + tile.x) * 4)
   }, side, admission, checkpoint)
-  return { pixels: pixels!, tiles }
+  return { pixels: (pixels ?? sole)!, tiles }
 }
 
 /** Display-only budget splitting keeps GPU-produced bitmaps on the display
