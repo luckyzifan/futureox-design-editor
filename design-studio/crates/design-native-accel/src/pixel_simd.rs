@@ -232,10 +232,10 @@ pub fn scalar_color_matrix_3x3_f32x4(pixels: &mut [[f32; 4]], m: &[[f32; 3]; 3])
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod wasm_pixel_simd {
     use core::arch::wasm32::{
-        f32x4, f32x4_add, f32x4_convert_u32x4, f32x4_div, f32x4_eq, f32x4_gt, f32x4_le, f32x4_lt,
-        f32x4_mul, f32x4_nearest, f32x4_replace_lane, f32x4_splat, f32x4_sub, i32x4_all_true,
-        i32x4_shuffle, u32x4_shr, u32x4_splat, v128, v128_and, v128_any_true, v128_bitselect,
-        v128_load, v128_not, v128_or, v128_store,
+        f32x4, f32x4_add, f32x4_convert_u32x4, f32x4_div, f32x4_eq, f32x4_ge, f32x4_gt, f32x4_le,
+        f32x4_lt, f32x4_mul, f32x4_nearest, f32x4_replace_lane, f32x4_splat, f32x4_sub,
+        i32x4_all_true, i32x4_shuffle, u32x4_shl, u32x4_shr, u32x4_splat, u32x4_trunc_sat_f32x4,
+        v128, v128_and, v128_any_true, v128_bitselect, v128_load, v128_not, v128_or, v128_store,
     };
 
     /// Load four consecutive `[r, g, b, a]` pixels and transpose them into
@@ -519,6 +519,108 @@ mod wasm_pixel_simd {
         super::scalar_rgba8_to_premul_f32(&src[i * 4..count * 4], &mut dst[i..count]);
     }
 
+    /// Quantize four float lanes into `u32` lanes in `0..=255` using the exact
+    /// `quantize_unit_scalar` sequence: clamp to `[0, 1]`, multiply by 255,
+    /// require `scaled >= 0.5`, then truncate `scaled + 0.5`.
+    ///
+    /// Masking with `v > 0.0` maps negatives, `-0.0`, NaN and `-Infinity` to
+    /// `+0.0`; every one of those lanes quantizes to zero in the scalar
+    /// reference. `+Infinity` clamps to `1.0`, and the saturating float-to-int
+    /// conversion matches Rust's saturating `as u8` cast at the 255.5 ceiling.
+    #[inline(always)]
+    fn quantize_unit_planar(v: v128) -> v128 {
+        let zero = f32x4_splat(0.0);
+        let one = f32x4_splat(1.0);
+        let c255 = f32x4_splat(255.0);
+        let half = f32x4_splat(0.5);
+        let pos = v128_and(v, f32x4_gt(v, zero));
+        let clamped = v128_bitselect(one, pos, f32x4_gt(pos, one));
+        let scaled = f32x4_mul(clamped, c255);
+        let ge_half = f32x4_ge(scaled, half);
+        let rounded = u32x4_trunc_sat_f32x4(f32x4_add(scaled, half));
+        v128_and(rounded, ge_half)
+    }
+
+    /// Pack four planar channel vectors (one `u32` lane per pixel) into one
+    /// `u32` lane per pixel: little-endian bytes are `[r, g, b, a]` in pixel
+    /// order. Every channel value is already in `0..=255`.
+    #[inline(always)]
+    fn pack_rgba8(r: v128, g: v128, b: v128, a: v128) -> v128 {
+        v128_or(
+            v128_or(r, u32x4_shl(g, 8)),
+            v128_or(u32x4_shl(b, 16), u32x4_shl(a, 24)),
+        )
+    }
+
+    /// Convert four premultiplied `f32x4` pixels per iteration into straight
+    /// `RGBA8` bytes, matching `scalar_premul_f32_to_rgba8` bit-for-bit.
+    ///
+    /// - Whole-block transparent fast lane: every lane whose alpha quantizes
+    ///   to zero writes `[0, 0, 0, 0]`, including NaN, negative and
+    ///   `<= 1e-10` alpha.
+    /// - Whole-block opaque fast lane: every `a == 1.0` pixel quantizes RGB
+    ///   directly and writes alpha 255.
+    /// - Mixed blocks: alpha lanes are quantized in parallel; RGB uses
+    ///   `quantize(c / a)` where alpha is nonzero (with opaque lanes dividing
+    ///   by exactly `1.0`, which is bit-identical to the scalar shortcut) and
+    ///   is masked to zero where alpha quantizes to zero. Dividing by a safe
+    ///   `1.0` denominator on those lanes avoids `0/0`, negative and NaN
+    ///   divisors without affecting the masked-out result.
+    pub fn premul_f32_to_rgba8(src: &[[f32; 4]], dst: &mut [u8]) {
+        let count = src.len().min(dst.len() / 4);
+        let zero = f32x4_splat(0.0);
+        let one = f32x4_splat(1.0);
+        let c255 = f32x4_splat(255.0);
+        let half = f32x4_splat(0.5);
+        let alpha_255 = u32x4_splat(255);
+        let mut i = 0;
+        while i + 4 <= count {
+            // SAFETY: `i + 4 <= count` guarantees four readable `src` pixels
+            // and 16 writable `dst` bytes at `i * 4`.
+            unsafe {
+                let (r, g, b, a) = load_planar(src.as_ptr().add(i));
+                let out_ptr = dst.as_mut_ptr().add(i * 4);
+                if i32x4_all_true(f32x4_eq(a, one)) {
+                    v128_store(
+                        out_ptr.cast(),
+                        pack_rgba8(
+                            quantize_unit_planar(r),
+                            quantize_unit_planar(g),
+                            quantize_unit_planar(b),
+                            alpha_255,
+                        ),
+                    );
+                    i += 4;
+                    continue;
+                }
+                // Same clamp / multiply / half-step guard / round-half-up
+                // sequence as `quantize_unit_scalar`.
+                let a_pos = v128_and(a, f32x4_gt(a, zero));
+                let a_clamped = v128_bitselect(one, a_pos, f32x4_gt(a_pos, one));
+                let a_scaled = f32x4_mul(a_clamped, c255);
+                let a_nonzero = f32x4_ge(a_scaled, half);
+                if !v128_any_true(a_nonzero) {
+                    v128_store(out_ptr.cast(), u32x4_splat(0));
+                    i += 4;
+                    continue;
+                }
+                let alpha = v128_and(u32x4_trunc_sat_f32x4(f32x4_add(a_scaled, half)), a_nonzero);
+                let denom = v128_bitselect(a, one, a_nonzero);
+                v128_store(
+                    out_ptr.cast(),
+                    pack_rgba8(
+                        v128_and(quantize_unit_planar(f32x4_div(r, denom)), a_nonzero),
+                        v128_and(quantize_unit_planar(f32x4_div(g, denom)), a_nonzero),
+                        v128_and(quantize_unit_planar(f32x4_div(b, denom)), a_nonzero),
+                        alpha,
+                    ),
+                );
+            }
+            i += 4;
+        }
+        super::scalar_premul_f32_to_rgba8(&src[i..count], &mut dst[i * 4..count * 4]);
+    }
+
     pub fn scale_f32x4(pixels: &mut [[f32; 4]], factor: f32) {
         let f = f32x4_splat(factor);
         for px in pixels {
@@ -590,6 +692,13 @@ pub fn premul_f32_to_rgba8(src: &[[f32; 4]], dst: &mut [u8]) {
             unsafe {
                 futureox_cpp_simd_premul_f32_to_rgba8(src.as_ptr().cast(), dst.as_mut_ptr(), count);
             }
+            return;
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        if count >= 4 {
+            wasm_pixel_simd::premul_f32_to_rgba8(&src[..count], &mut dst[..count * 4]);
             return;
         }
     }
