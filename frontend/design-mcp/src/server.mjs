@@ -40,7 +40,7 @@ function validTool(tool) {
  * All design validation, transactions and actual mutations belong to that backend.
  */
 export class DesignMcpServer {
-  constructor({ backend, input = process.stdin, output = process.stdout, diagnostics = process.stderr, limits = {}, instructions, artifactCount, designPrompts = true }) {
+  constructor({ backend, input = process.stdin, output = process.stdout, diagnostics = process.stderr, limits = {}, instructions, artifactCount, designPrompts = true, responseSink }) {
     if (!backend || typeof backend.listTools !== 'function' || typeof backend.callTool !== 'function') {
       throw new TypeError('A real design operation backend is required')
     }
@@ -50,6 +50,7 @@ export class DesignMcpServer {
     this.input = input
     this.output = output
     this.diagnostics = diagnostics
+    this.responseSink = typeof responseSink === 'function' ? responseSink : undefined
     this.limits = { ...DEFAULT_LIMITS, ...limits }
     for (const [name, value] of Object.entries(this.limits)) {
       if (!Number.isSafeInteger(value) || value < 1) throw new TypeError(`Invalid limit: ${name}`)
@@ -101,15 +102,21 @@ export class DesignMcpServer {
 
   async write(message, { shouldWrite, beforeWrite, authorizationSignal } = {}) {
     if (this.closed) return
+    let outMessage = message
     let line
-    try { line = JSON.stringify(message) + '\n' }
-    catch { line = JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'Backend returned non-JSON data' } }) + '\n' }
+    try { line = JSON.stringify(outMessage) + '\n' }
+    catch {
+      outMessage = { jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'Backend returned non-JSON data' } }
+      line = JSON.stringify(outMessage) + '\n'
+    }
     let size = Buffer.byteLength(line)
     if (size > this.limits.messageBytes) {
-      line = JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'Response exceeds the byte limit; narrow the query' } }) + '\n'
+      outMessage = { jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'Response exceeds the byte limit; narrow the query' } }
+      line = JSON.stringify(outMessage) + '\n'
       size = Buffer.byteLength(line)
     }
-    const revokedLine = authorizationSignal ? JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'Backend authorization ended before delivery; result withheld. An operation may already have completed; do not blindly retry a mutation.' } }) + '\n' : undefined
+    const revoked = authorizationSignal ? { jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'Backend authorization ended before delivery; result withheld. An operation may already have completed; do not blindly retry a mutation.' } } : undefined
+    const revokedLine = revoked ? JSON.stringify(revoked) + '\n' : undefined
     // Reserve the larger encoding so a final authorization failure cannot
     // escape the same output budget. Never inspect client metadata for grants.
     if (revokedLine) size = Math.max(size, Buffer.byteLength(revokedLine))
@@ -122,9 +129,15 @@ export class DesignMcpServer {
     let charged = true
     const release = () => { if (charged) { charged = false; this.queuedBytes -= size } }
     this.queue = this.queue.then(() => new Promise(resolve => {
-      if (this.output.destroyed || this.output.writableEnded || (shouldWrite && !shouldWrite())) return resolve()
-      if (authorizationSignal?.aborted) line = revokedLine
+      if (this.closed || this.output.destroyed || this.output.writableEnded || (shouldWrite && !shouldWrite())) return resolve()
+      if (authorizationSignal?.aborted) { line = revokedLine; outMessage = revoked }
       beforeWrite?.()
+      if (this.responseSink) {
+        this.responseSink(outMessage, line.slice(0, -1))
+        release()
+        resolve()
+        return
+      }
       this.output.write(line, () => { release(); resolve() })
       // A synchronous consumer can receive the complete frame and issue its next
       // request before Node schedules this write's callback. Charge only bytes
@@ -146,6 +159,11 @@ export class DesignMcpServer {
     let message
     try { message = JSON.parse(line) }
     catch { void this.sendError(undefined, -32700, 'Invalid JSON'); return }
+    this.receiveMessage(message, Number.isSafeInteger(frameBytes) ? frameBytes : Buffer.byteLength(line))
+  }
+
+  receiveMessage(message, frameBytes) {
+    if (this.closed) return
     if (!isRecord(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string' ||
       (message.params !== undefined && !isRecord(message.params)) || 'result' in message || 'error' in message ||
       ('id' in message && !isRequestId(message.id))) {
@@ -163,7 +181,7 @@ export class DesignMcpServer {
         this.era = 'modern'
       }
     } catch (error) { void this.sendError(id, error.code, error.message, error.data); return }
-    const bytes = Number.isSafeInteger(frameBytes) ? frameBytes : Buffer.byteLength(line)
+    const bytes = Number.isSafeInteger(frameBytes) ? frameBytes : 0
     const heavy = bytes > this.limits.standardMessageBytes
     const tool = message.params?.name
     const operations = message.params?.arguments?.params?.operations
