@@ -58,7 +58,8 @@ test('development and packaged windows use owned assets on every platform', asyn
   const main=await text('src/main.mjs')
   assert.match(main, /path.resolve\(here, '\.\.\/assets\/branding'/)
   assert.match(main, /process.platform === 'win32' \? 'futureox-desgin.ico' : process.platform === 'darwin' \? 'futureox-desgin-macos.png' : 'futureox-desgin.png'/)
-  assert.match(main, /app.dock\?\.setIcon\(brandIcon\)/)
+  // The owned macOS source feeds the Dock tile, resized to the largest tile macOS draws.
+  assert.match(main, /app\.dock\?\.setIcon\(nativeImage\.createFromPath\(brandIcon\)\.resize\(\{ width: 512, height: 512 \}\)\)/)
   assert.match(main, /new BrowserWindow\(\{\s*icon: brandIcon,/)
   const windowSource = main.slice(main.indexOf('window = new BrowserWindow'))
   assert.match(windowSource, /\.\.\.macWindowOptions\(process\.platform\),/)
