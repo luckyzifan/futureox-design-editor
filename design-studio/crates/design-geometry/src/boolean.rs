@@ -588,7 +588,7 @@ fn intersect(segments: &mut [Segment], eps: f64, mut tested: usize) -> Result<us
         let hi = max_x + eps;
         let mut drop_index = false;
         let indexed = match &index {
-            Some((rows, _)) => {
+            Some((rows, rank)) => {
                 let scan =
                     order.partition_point(|&j| segments[j].a.x.min(segments[j].b.x) <= hi) - at - 1;
                 if scan > nodes {
@@ -610,21 +610,17 @@ fn intersect(segments: &mut [Segment], eps: f64, mut tested: usize) -> Result<us
                             trial = None;
                         }
                     }
-                    indexed
+                    indexed.then_some((rows, rank))
                 } else {
-                    false
+                    None
                 }
             }
-            None => false,
+            None => None,
         };
-        if drop_index {
-            index = None;
-            retired = true;
-        }
-        if indexed {
+        let used_index = indexed.is_some();
+        if let Some((rows, rank)) = indexed {
             #[cfg(test)]
             INDEXED_SCANS.with(|scans| scans.set(scans.get() + 1));
-            let (rows, rank) = index.as_ref().expect("an indexed scan has an index");
             // The window is the sweep's own test: this segment's y span, its
             // end widened by `eps`, against each pair's lower y bound.
             let (base, top) = (
@@ -646,6 +642,13 @@ fn intersect(segments: &mut [Segment], eps: f64, mut tested: usize) -> Result<us
             if let Some(error) = failure {
                 return Err(error);
             }
+        }
+        // The trial decides whether future scans should keep the index.
+        if drop_index {
+            index = None;
+            retired = true;
+        }
+        if used_index {
             continue;
         }
         let mut length = 0;
@@ -1248,6 +1251,34 @@ mod intersection_index_tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn final_trial_scan_uses_its_index_before_retirement() {
+        // 17 dense scans build the index. 63 more decline it. The 64th
+        // trial has just one crossing and uses the index it will retire.
+        let mut actual: Vec<_> = (0..512)
+            .map(|i| {
+                let y = i as f64 / 1024.;
+                let (a, b) = match i {
+                    80 => (3., 4.),
+                    81 => (4., 3.),
+                    _ => (y, 1. + y),
+                };
+                Segment {
+                    a: Point::new(0., a),
+                    b: Point::new(1., b),
+                    cuts: vec![0., 1.],
+                }
+            })
+            .collect();
+        let mut expected = actual.clone();
+        sweep(&mut expected, 1e-9);
+        INDEXED_SCANS.set(0);
+        intersect(&mut actual, 1e-9, 0).unwrap();
+        assert_eq!(INDEXED_SCANS.replace(0), 1);
+        assert_eq!(canonical(&actual), canonical(&expected));
+        assert!(actual[80].cuts.contains(&0.5));
     }
 
     #[test]
