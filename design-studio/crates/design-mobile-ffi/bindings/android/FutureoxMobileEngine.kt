@@ -117,6 +117,8 @@ class FutureoxMobileEngine(
         radiusY: Float = 0f,
     ) {
         require(slotIndex in 0 until maxTouchBatch) { "Touch slot out of bounds" }
+        // Field offsets mirror the compile-time ABI assertions in
+        // include/futureox_mobile_ffi.h (64-byte, 8-byte-aligned sample).
         val base = slotIndex * TOUCH_SAMPLE_BYTES
         touchRing.putDouble(base + 0, x)
         touchRing.putDouble(base + 8, y)

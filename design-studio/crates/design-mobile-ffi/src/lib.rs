@@ -116,10 +116,42 @@ pub struct FutureoxTouchSample {
     pub reserved: [u32; 2],
 }
 
-const _: () = assert!(
-    core::mem::size_of::<FutureoxTouchSample>() == 64,
-    "FutureoxTouchSample must stay exactly one 64-byte CPU cache line"
-);
+// Cross-language ABI layout contract mirrored by `futureox_mobile_ffi.h`
+// static assertions and the JNI/Swift wrappers. Compile-time checks catch
+// alignment/padding drift on arm64, x86_64 and 32-bit targets.
+const _: () = {
+    assert!(core::mem::size_of::<FutureoxMobileHostPolicy>() == 24);
+    assert!(core::mem::align_of::<FutureoxMobileHostPolicy>() == 8);
+    assert!(core::mem::offset_of!(FutureoxMobileHostPolicy, max_document_bytes) == 0);
+    assert!(core::mem::offset_of!(FutureoxMobileHostPolicy, max_frame_pixels) == 8);
+    assert!(core::mem::offset_of!(FutureoxMobileHostPolicy, max_touch_batch) == 16);
+    assert!(core::mem::offset_of!(FutureoxMobileHostPolicy, flags) == 20);
+
+    assert!(core::mem::size_of::<FutureoxMobileCamera>() == 32);
+    assert!(core::mem::align_of::<FutureoxMobileCamera>() == 8);
+    assert!(core::mem::offset_of!(FutureoxMobileCamera, x) == 0);
+    assert!(core::mem::offset_of!(FutureoxMobileCamera, y) == 8);
+    assert!(core::mem::offset_of!(FutureoxMobileCamera, zoom) == 16);
+    assert!(core::mem::offset_of!(FutureoxMobileCamera, viewport_width) == 24);
+    assert!(core::mem::offset_of!(FutureoxMobileCamera, viewport_height) == 28);
+
+    assert!(core::mem::size_of::<FutureoxTouchSample>() == 64);
+    assert!(core::mem::align_of::<FutureoxTouchSample>() == 8);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, x) == 0);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, y) == 8);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, timestamp_ms) == 16);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, pressure) == 24);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, altitude_rad) == 28);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, azimuth_rad) == 32);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, roll_rad) == 36);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, pointer_id) == 40);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, phase) == 44);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, tool_kind) == 45);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, modifiers) == 46);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, radius_x) == 48);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, radius_y) == 52);
+    assert!(core::mem::offset_of!(FutureoxTouchSample, reserved) == 56);
+};
 
 impl FutureoxTouchSample {
     fn valid(&self) -> bool {

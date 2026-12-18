@@ -4,6 +4,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(__cplusplus)
+#define FUTUREOX_ABI_ASSERT(cond, msg) static_assert(cond, msg)
+#define FUTUREOX_ABI_ALIGNOF(type) alignof(type)
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define FUTUREOX_ABI_ASSERT(cond, msg) _Static_assert(cond, msg)
+#define FUTUREOX_ABI_ALIGNOF(type) _Alignof(type)
+#else
+#define FUTUREOX_ABI_ASSERT(cond, msg)
+#define FUTUREOX_ABI_ALIGNOF(type) 1
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -75,6 +86,42 @@ typedef struct FutureoxTouchSample {
     float radius_y;
     uint32_t reserved[2];
 } FutureoxTouchSample;
+
+// Cross-language ABI layout contract shared with Rust `#[repr(C)]`,
+// Kotlin direct-buffer offsets and Swift C-module import. Keeping these
+// compile-time checks in the C header catches any padding/alignment drift on
+// arm64, x86_64 and 32-bit ABIs before data crosses the FFI boundary.
+FUTUREOX_ABI_ASSERT(sizeof(FutureoxMobileHostPolicy) == 24, "HostPolicy size must be 24");
+FUTUREOX_ABI_ASSERT(FUTUREOX_ABI_ALIGNOF(FutureoxMobileHostPolicy) == 8, "HostPolicy align must be 8");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileHostPolicy, max_document_bytes) == 0, "HostPolicy offset 0");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileHostPolicy, max_frame_pixels) == 8, "HostPolicy offset 8");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileHostPolicy, max_touch_batch) == 16, "HostPolicy offset 16");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileHostPolicy, flags) == 20, "HostPolicy offset 20");
+
+FUTUREOX_ABI_ASSERT(sizeof(FutureoxMobileCamera) == 32, "Camera size must be 32");
+FUTUREOX_ABI_ASSERT(FUTUREOX_ABI_ALIGNOF(FutureoxMobileCamera) == 8, "Camera align must be 8");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileCamera, x) == 0, "Camera offset 0");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileCamera, y) == 8, "Camera offset 8");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileCamera, zoom) == 16, "Camera offset 16");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileCamera, viewport_width) == 24, "Camera offset 24");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileCamera, viewport_height) == 28, "Camera offset 28");
+
+FUTUREOX_ABI_ASSERT(sizeof(FutureoxTouchSample) == 64, "TouchSample size must be 64");
+FUTUREOX_ABI_ASSERT(FUTUREOX_ABI_ALIGNOF(FutureoxTouchSample) == 8, "TouchSample align must be 8");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, x) == 0, "TouchSample offset 0");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, y) == 8, "TouchSample offset 8");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, timestamp_ms) == 16, "TouchSample offset 16");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, pressure) == 24, "TouchSample offset 24");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, altitude_rad) == 28, "TouchSample offset 28");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, azimuth_rad) == 32, "TouchSample offset 32");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, roll_rad) == 36, "TouchSample offset 36");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, pointer_id) == 40, "TouchSample offset 40");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, phase) == 44, "TouchSample offset 44");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, tool_kind) == 45, "TouchSample offset 45");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, modifiers) == 46, "TouchSample offset 46");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, radius_x) == 48, "TouchSample offset 48");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, radius_y) == 52, "TouchSample offset 52");
+FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, reserved) == 56, "TouchSample offset 56");
 
 // Create a host-governed mobile session. Pass NULL `policy` for conservative mobile defaults
 // (32 MiB document JSON cap, 16 MP frame cap, 256 coalesced touch samples/batch).
