@@ -5,7 +5,7 @@
 // A missing signed installer stays not_closed.
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, copyFileSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, copyFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -57,7 +57,23 @@ function sha256(bytes) {
 }
 
 function sha256File(file) {
-  return sha256(readFileSync(file))
+  const fd = openSync(file, 'r')
+  try {
+    const info = fstatSync(fd)
+    if (!info.isFile()) throw new Error(`not a regular file: ${file}`)
+    const hash = createHash('sha256')
+    const buffer = Buffer.alloc(1024 * 1024)
+    let offset = 0
+    while (offset < info.size) {
+      const read = readSync(fd, buffer, 0, Math.min(buffer.length, info.size - offset), offset)
+      if (read <= 0) throw new Error(`short read: ${file}`)
+      hash.update(buffer.subarray(0, read))
+      offset += read
+    }
+    return hash.digest('hex')
+  } finally {
+    closeSync(fd)
+  }
 }
 
 function walk(directory) {
@@ -814,10 +830,14 @@ function classifyRelease(root, releaseDir, knownHashes) {
   const files = []
   for (const file of walk(releaseDir)) {
     const relative = path.relative(releaseDir, file).split(path.sep).join('/')
-    const bytes = readFileSync(file)
-    const digest = sha256(bytes)
-    const record = { path: relative, sha256: digest, bytes: bytes.length, matchesPackageInput: knownHashes.get(digest) ?? null }
-    if (relative.endsWith('app.asar') || path.basename(relative) === 'app.asar') {
+    const isAsar = relative.endsWith('app.asar') || path.basename(relative) === 'app.asar'
+    // Stream ordinary files (notably the 200+ MiB Electron framework) instead
+    // of keeping one full buffer alive while hashing the bundle.
+    const bytes = isAsar ? readFileSync(file) : null
+    const digest = bytes ? sha256(bytes) : sha256File(file)
+    const size = bytes ? bytes.length : statSync(file).size
+    const record = { path: relative, sha256: digest, bytes: size, matchesPackageInput: knownHashes.get(digest) ?? null }
+    if (bytes) {
       const entries = readAsarEntries(bytes)
       record.asarEntries = entries?.map(entry => ({ ...entry, matchesPackageInput: knownHashes.get(entry.sha256) ?? null })) ?? null
     }

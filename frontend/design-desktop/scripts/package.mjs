@@ -3,8 +3,8 @@ import { assertCurrentDesktopBuild, BUNDLED_HOST_ENTRIES } from './build-inputs.
 import { installSidecarLink } from './install-sidecar.mjs'
 import { stageMcp } from './mcp-bundle.mjs'
 import { packager } from '@electron/packager'
-import { cp, mkdir, rm, readFile, writeFile, copyFile } from 'node:fs/promises'
-import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs'
+import { cp, link, mkdir, readdir, rm, readFile, writeFile, copyFile } from 'node:fs/promises'
+import { constants, createReadStream, existsSync, readdirSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -51,13 +51,28 @@ for (const name of ['figma-blur-verify.html', 'canvas-chrome-verify.html', 'sdf-
   if (existsSync(path.join(root, 'dist/renderer', name))) throw new Error(`Verification page ${name} found in renderer output; rebuild before packaging`)
 }
 const slimFontPack = process.env.FUTUREOX_SLIM_FONT_PACK === '1'
-await cp(path.join(root, 'dist/renderer'), path.join(staging, 'renderer'), {
-  recursive: true,
-  filter: packageRendererFilter(path.join(root, 'dist/renderer'), {
-    externalizeNotoSansSc: true,
-    externalizeExtensionFonts: slimFontPack,
-  }),
+const rendererFilter = packageRendererFilter(path.join(root, 'dist/renderer'), {
+  externalizeNotoSansSc: true,
+  externalizeExtensionFonts: slimFontPack,
 })
+// Stage the large renderer tree with CoW clones where supported (falling back
+// to ordinary copies) instead of fs.cp's per-file byte copies.
+async function stageTree(source, destination) {
+  await mkdir(destination, { recursive: true })
+  for (const entry of await readdir(source, { withFileTypes: true })) {
+    const from = path.join(source, entry.name)
+    const to = path.join(destination, entry.name)
+    if (!rendererFilter(from)) continue
+    if (entry.isDirectory()) await stageTree(from, to)
+    else if (entry.isFile()) {
+      try { await copyFile(from, to, constants.COPYFILE_FICLONE) }
+      catch { await cp(from, to, { recursive: true, dereference: false }) }
+    } else {
+      await cp(from, to, { recursive: true, dereference: false })
+    }
+  }
+}
+await stageTree(path.join(root, 'dist/renderer'), path.join(staging, 'renderer'))
 if (slimFontPack) {
   await stageOfflineFontPack({
     publicFontsDir: path.join(root, '../design-client/public/fonts'),
@@ -156,41 +171,67 @@ await cp(repoLicensePath, path.join(projectLicense, 'LICENSE'))
 if (hashReadonlyFile(path.join(projectLicense, 'LICENSE')).sha256 !== hashReadonlyFile(repoLicensePath).sha256) {
   throw new Error('Staged project LICENSE does not match repository LICENSE')
 }
-const outputs = await packager({
-  dir: staging,
-  name: packageName,
-  appBundleId: bundleId,
-  icon: path.join(root, 'assets/branding', `futureox-desgin.${process.platform === 'darwin' ? 'icns' : process.platform === 'win32' ? 'ico' : 'png'}`),
-  extendInfo: {
-    CFBundleDisplayName: 'Futureox Design',
-    CFBundleName: 'Futureox Design',
-    NSHighResolutionCapable: true,
-    CFBundleDocumentTypes: [{ CFBundleTypeName: 'Futureox Design Document', CFBundleTypeRole: 'Editor',
-      LSHandlerRank: 'Alternate', LSItemContentTypes: ['com.futureox.desgin.document'], CFBundleTypeExtensions: ['fd'] }],
-    CFBundleURLTypes: [{ CFBundleURLName: 'com.futureox.desgin.link', CFBundleURLSchemes: ['futureox-design'] }],
-    UTExportedTypeDeclarations: [{ UTTypeIdentifier: 'com.futureox.desgin.document', UTTypeDescription: 'Futureox Design Document',
-      UTTypeConformsTo: ['public.data', 'public.content'], UTTypeTagSpecification: { 'public.filename-extension': ['fd'], 'public.mime-type': ['application/vnd.futureox-desgin'] } }],
-  },
-  executableName: product,
-  platform: process.platform,
-  ...(process.platform === 'win32' ? { win32metadata: { CompanyName: 'Futureox' } } : {}),
-  arch: process.arch,
-  electronVersion: metadata.devDependencies.electron,
-  download: { cacheRoot: process.env.ELECTRON_CACHE || process.env.electron_config_cache },
-  electronZipDir,
-  afterExtract: [({ buildPath, platform, electronVersion }) => {
-    stageElectronNotices(buildPath, platform, electronVersion ?? metadata.devDependencies.electron)
-  }],
-  appVersion: metadata.version,
-  out: path.join(root, 'release', ...(local ? ['local'] : exact ? ['exact'] : preview ? ['preview'] : []), ...(buildTag ? [buildTag] : [])),
-  overwrite: true,
-  asar: true,
-  prune: false,
-  extraResource: [mcp, path.join(root, 'dist/sidecar'), path.join(root, 'dist/bin'), path.join(root, 'dist/fonts'), path.join(root, 'dist/futureox-noise-luts.v1.bin'), path.join(root, 'third-party-notices'), projectLicense],
-})
 const multiCallPackaged = Array.isArray(build.nativeFeatures) &&
   build.nativeFeatures.includes('futureox-design-desktop-backend/multi-call')
 const exeSuffix = process.platform === 'win32' ? '.exe' : ''
+const packagedAliases = new Set([`design-render${exeSuffix}`, `design-prepare${exeSuffix}`])
+// Multi-call aliases point at the 57 MiB primary sidecar. Packager recursively
+// copies extraResources without preserving hardlinks, so exclude the two alias
+// names from that copy and let installSidecarLink recreate them (hardlinked)
+// after packaging instead of copying ~114 MiB twice.
+let packagedBin = path.join(root, 'dist/bin')
+let binStagingParent
+const outputs = await (async () => {
+  try {
+    if (multiCallPackaged) {
+      binStagingParent = path.join(root, 'dist/package-bin-staging')
+      packagedBin = path.join(binStagingParent, 'bin')
+      await rm(binStagingParent, { recursive: true, force: true })
+      await mkdir(packagedBin, { recursive: true })
+      for (const entry of await readdir(path.join(root, 'dist/bin'), { withFileTypes: true })) {
+        if (!entry.isFile() || packagedAliases.has(entry.name)) continue
+        const source = path.join(root, 'dist/bin', entry.name)
+        const destination = path.join(packagedBin, entry.name)
+        try { await link(source, destination) }
+        catch { await copyFile(source, destination) }
+      }
+    }
+    return await packager({
+      dir: staging,
+      name: packageName,
+      appBundleId: bundleId,
+      icon: path.join(root, 'assets/branding', `futureox-desgin.${process.platform === 'darwin' ? 'icns' : process.platform === 'win32' ? 'ico' : 'png'}`),
+      extendInfo: {
+        CFBundleDisplayName: 'Futureox Design',
+        CFBundleName: 'Futureox Design',
+        NSHighResolutionCapable: true,
+        CFBundleDocumentTypes: [{ CFBundleTypeName: 'Futureox Design Document', CFBundleTypeRole: 'Editor',
+          LSHandlerRank: 'Alternate', LSItemContentTypes: ['com.futureox.desgin.document'], CFBundleTypeExtensions: ['fd'] }],
+        CFBundleURLTypes: [{ CFBundleURLName: 'com.futureox.desgin.link', CFBundleURLSchemes: ['futureox-design'] }],
+        UTExportedTypeDeclarations: [{ UTTypeIdentifier: 'com.futureox.desgin.document', UTTypeDescription: 'Futureox Design Document',
+          UTTypeConformsTo: ['public.data', 'public.content'], UTTypeTagSpecification: { 'public.filename-extension': ['fd'], 'public.mime-type': ['application/vnd.futureox-desgin'] } }],
+      },
+      executableName: product,
+      platform: process.platform,
+      ...(process.platform === 'win32' ? { win32metadata: { CompanyName: 'Futureox' } } : {}),
+      arch: process.arch,
+      electronVersion: metadata.devDependencies.electron,
+      download: { cacheRoot: process.env.ELECTRON_CACHE || process.env.electron_config_cache },
+      electronZipDir,
+      afterExtract: [({ buildPath, platform, electronVersion }) => {
+        stageElectronNotices(buildPath, platform, electronVersion ?? metadata.devDependencies.electron)
+      }],
+      appVersion: metadata.version,
+      out: path.join(root, 'release', ...(local ? ['local'] : exact ? ['exact'] : preview ? ['preview'] : []), ...(buildTag ? [buildTag] : [])),
+      overwrite: true,
+      asar: true,
+      prune: false,
+      extraResource: [mcp, path.join(root, 'dist/sidecar'), packagedBin, path.join(root, 'dist/fonts'), path.join(root, 'dist/futureox-noise-luts.v1.bin'), path.join(root, 'third-party-notices'), projectLicense],
+    })
+  } finally {
+    if (binStagingParent) await rm(binStagingParent, { recursive: true, force: true }).catch(() => {})
+  }
+})()
 for (const output of outputs) {
   if (multiCallPackaged) {
     const resourcesDir = process.platform === 'darwin'

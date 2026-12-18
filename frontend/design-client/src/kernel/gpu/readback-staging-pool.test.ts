@@ -92,6 +92,32 @@ test('stays bounded by idle buffer count and pooled bytes', () => {
   expect(byteCap.filter(lease => fake(lease.buffer).destroyed)).toHaveLength(1)
 })
 
+test('idle reclaim destroys only pooled buffers and keeps live leases safe to return', () => {
+  const f = fixture()
+  const idle = f.pool.acquire(f.device as unknown as GPUDevice, 4096)
+  f.pool.release(idle, true)
+  const inFlight = f.pool.acquire(f.device as unknown as GPUDevice, 6144)
+  expect(f.pool.pooledBuffers).toBe(1)
+
+  f.pool.clearIdle()
+  expect(fake(idle.buffer).destroyed).toBe(true)
+  expect(fake(inFlight.buffer).destroyed).toBe(false)
+  expect(f.pool.pooledBuffers).toBe(0)
+  expect(f.pool.pooledBytes).toBe(0)
+  expect(f.pool.leasedBuffers).toBe(1)
+
+  // A pre-reclaim lease must not repopulate the pool, but it is not double-destroyed.
+  f.pool.release(inFlight, true)
+  expect(fake(inFlight.buffer).destroyed).toBe(true)
+  expect(f.pool.pooledBuffers).toBe(0)
+  expect(f.pool.leasedBuffers).toBe(0)
+  expect(() => f.pool.release(inFlight, true)).toThrow('released twice')
+
+  const next = f.pool.acquire(f.device as unknown as GPUDevice, 4096)
+  f.pool.release(next, true)
+  expect(f.pool.pooledBuffers).toBe(1)
+})
+
 test('teardown destroys idle staging and refuses late repooling', () => {
   const f = fixture()
   const idle = f.pool.acquire(f.device as unknown as GPUDevice, 4096)

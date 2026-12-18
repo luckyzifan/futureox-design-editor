@@ -1690,6 +1690,9 @@ impl Engine {
             self.settled_off_bucket_exact = None;
             self.tiled = None;
             self.page_projection = None;
+            self.linear_tiles.clear();
+            self.linear_tiles_order.clear();
+            self.linear_tiles_options = None;
             self.image_planes = crate::image_plane::ImagePlaneCache::default();
         }
         self.images.set_mip_enabled(mips);

@@ -77,6 +77,7 @@ test('distributed notices match installed runtime packages', async () => {
 test('configuration passes its actual captured WASM identity into the production copy plugin', async () => {
   const { default: configure } = await import('../../design-client/vite.config.ts')
   const config = await configure({ command: 'build', mode: 'production' })
+  assert.equal(config.build.rolldownOptions.output.sourcemapExcludeSources, true)
   const identity = JSON.parse(config.define.__CORE_RENDER_DIAGNOSTIC_BUILD__)
   assert.equal(identity.producerIdentityStatus, 2)
   const plugin = config.plugins.find(value => value.name === 'futureox-production-public-assets')

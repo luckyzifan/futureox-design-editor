@@ -74,6 +74,19 @@ impl Default for ImagePlaneCache {
 }
 
 impl ImagePlaneCache {
+    /// Drop cached planes whose decoded source surface is gone. Weak slots used
+    /// to keep their pixel buffers until overwritten by a later qualifying pan.
+    pub fn prune(&mut self) {
+        for slot in &mut self.slots {
+            if slot
+                .as_ref()
+                .is_some_and(|plane| plane.image.strong_count() == 0)
+            {
+                *slot = None;
+            }
+        }
+    }
+
     pub fn has(&self, image: &Arc<Surface>, key: &PlaneKey) -> bool {
         self.slots.iter().flatten().any(|plane| {
             plane.key == *key
@@ -127,6 +140,7 @@ impl ImagePlaneCache {
         {
             return;
         }
+        self.prune();
         self.clock = self.clock.wrapping_add(1);
         let used = self.clock;
         let replacement = Plane {
@@ -225,5 +239,45 @@ mod tests {
         let replacement = Arc::new(Surface::new(Rect::new(0, 0, 2, 2)).unwrap());
         assert!(!cache.has(&replacement, &key));
         assert_eq!(cache.reuse(&replacement, &key, 0, 0, 0, 0), None);
+    }
+
+    #[test]
+    fn prune_drops_planes_for_dead_sources_and_keeps_live_ones() {
+        let mut cache = ImagePlaneCache::default();
+        let live = Arc::new(Surface::new(Rect::new(0, 0, 2, 2)).unwrap());
+        let dead = Arc::new(Surface::new(Rect::new(0, 0, 2, 2)).unwrap());
+        let key = key();
+        cache.store(
+            Arc::clone(&live),
+            key,
+            0,
+            0,
+            1,
+            1,
+            vec![Pixel::default()],
+            vec![0],
+            vec![0],
+        );
+        cache.store(
+            Arc::clone(&dead),
+            key,
+            0,
+            0,
+            1,
+            1,
+            vec![Pixel::default()],
+            vec![0],
+            vec![0],
+        );
+        drop(dead);
+        cache.prune();
+        let live_slots = cache
+            .slots
+            .iter()
+            .flatten()
+            .filter(|plane| plane.image.strong_count() > 0)
+            .count();
+        assert_eq!(live_slots, 1);
+        assert!(cache.has(&live, &key));
     }
 }

@@ -4906,6 +4906,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   reclaimIdle() {
     if (this.disposed || this.lost) return
     this.boxPrefix?.release(); this.boxPrefix = undefined
+    this.readbackStaging.clearIdle()
     this.presenter?.reclaimIdle()
   }
   /** Restore a parked driver to its post-initialize state; only valid after

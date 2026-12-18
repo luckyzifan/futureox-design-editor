@@ -6,6 +6,7 @@ import { assertStaticMsvcCrtFile } from './pe-imports.mjs'
 import { stageCheckedRenderer } from './renderer-staging.mjs'
 import { renderDiagnosticBuildIdentity } from './render-diagnostic-build.mjs'
 import { runBuildCommandAsync } from './lib/run-command.mjs'
+import { constants } from 'node:fs'
 import { mkdir, writeFile, copyFile, mkdtemp, rename, rm, readdir, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -239,7 +240,7 @@ if (!lutSource) {
 const lutStage = await mkdtemp(path.join(output, '.noise-luts-'))
 try {
   const staged = path.join(lutStage, lutResource)
-  await copyFile(lutSource, staged)
+  await copyFile(lutSource, staged, constants.COPYFILE_FICLONE)
   await rename(staged, path.join(output, lutResource))
 } finally {
   await rm(lutStage, { recursive: true, force: true })
@@ -267,9 +268,9 @@ if (targetHost.windows && crtContract.crt === 'static-msvc') {
 }
 const font = path.join(core, 'frontend/design-client/public/fonts/NotoSansSC.ttf')
 await mkdir(path.join(output, 'fonts'), { recursive: true })
-await copyFile(font, path.join(output, 'fonts', 'NotoSansSC.ttf'))
+await copyFile(font, path.join(output, 'fonts', 'NotoSansSC.ttf'), constants.COPYFILE_FICLONE)
 for (const notice of ['OFL.txt', 'source.json']) {
-  await copyFile(path.join(path.dirname(font), notice), path.join(output, 'fonts', notice))
+  await copyFile(path.join(path.dirname(font), notice), path.join(output, 'fonts', notice), constants.COPYFILE_FICLONE)
 }
 console.log(
   `Built ${targetHost.platform}/${targetHost.arch} desktop renderer, Rust sidecar, and design agent in ${output}` +

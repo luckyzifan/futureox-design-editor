@@ -2371,6 +2371,7 @@ impl Painter<'_> {
             columns.push(plain.x_sample(x as f64 + sx));
         }
         let image = Arc::clone(plain.surface());
+        self.image_planes.prune();
         let reuse_plane = key
             .as_ref()
             .is_some_and(|key| self.image_planes.has(&image, key));
