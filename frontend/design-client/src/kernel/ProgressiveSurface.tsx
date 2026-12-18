@@ -381,6 +381,7 @@ const Tile = memo(function Tile({
       releasePresenter()
     }
   }, [tile, color, owner, onReady, onGone, onError, onDisplayFailure, publishLod])
+  const displayed = color ? 'hdr' : 'sdr'
   return (
     <>
       {underlay && (
@@ -405,48 +406,46 @@ const Tile = memo(function Tile({
           }}
         />
       )}
-      {(['sdr', 'hdr'] as const).map((kind) => (
-        <canvas
-          key={kind}
-          ref={kind === 'sdr' ? sdr : hdr}
-          className="kernel-tile"
-          aria-hidden={ready !== kind}
-          aria-label={kind === 'hdr'
-            ? (locale === 'en' ? 'Wide-gamut HDR tile' : '广色域 HDR 显示瓦片')
-            : (locale === 'en' ? 'Vector renderer tile' : '自研矢量渲染瓦片')}
-          data-tile-key={tile.key}
-          data-tile-revision={tile.revision}
-          data-tile-serial={tile.serial}
-          data-tile-zoom={tile.zoom}
-          data-tile-x={tile.x}
-          data-tile-y={tile.y}
-          data-tile-phase-x={tile.phaseX || 0}
-          data-tile-phase-y={tile.phaseY || 0}
-          data-renderer={tile.backend}
-          data-hybrid-effects={tile.hybridEffects || 0}
-          data-tile-ms={(tile.milliseconds || 0).toFixed(2)}
-          data-tile-compile-ms={tile.compileMs?.toFixed(2)}
-          data-tile-graph-ms={tile.graphMs?.toFixed(2)}
-          data-tile-finish-ms={tile.finishMs?.toFixed(2)}
-          data-tile-checkpoint-ms={tile.checkpointMs?.toFixed(2)}
-          data-lod={tile.lod ? 'coarse' : 'exact'}
-          data-frame-visible={String(active && ready === kind)}
-          style={{
-            position: 'absolute',
-            // Explicit placement can temporarily rescale completed pixels.
-            // Final exact tiles retain the renderer's original camera input.
-            ...(placement ?? {
-              left: frame ? ((tile.x - (tile.phaseX || 0)) * frameRatio + frame.view.x * frame.dpr) / frame.dpr : 0,
-              top: frame ? ((tile.y - (tile.phaseY || 0)) * frameRatio + frame.view.y * frame.dpr) / frame.dpr : 0,
-              width: frame ? (tile.width * frameRatio) / frame.dpr : 0,
-              height: frame ? (tile.height * frameRatio) / frame.dpr : 0,
-            }),
-            zIndex: layer ?? (tile.lod ? 0 : 1),
-            pointerEvents: 'none',
-            visibility: active && ready === kind ? 'visible' : 'hidden',
-          }}
-        />
-      ))}
+      <canvas
+        key={displayed}
+        ref={displayed === 'hdr' ? hdr : sdr}
+        className="kernel-tile"
+        aria-hidden={ready !== displayed}
+        aria-label={displayed === 'hdr'
+          ? (locale === 'en' ? 'Wide-gamut HDR tile' : '广色域 HDR 显示瓦片')
+          : (locale === 'en' ? 'Vector renderer tile' : '自研矢量渲染瓦片')}
+        data-tile-key={tile.key}
+        data-tile-revision={tile.revision}
+        data-tile-serial={tile.serial}
+        data-tile-zoom={tile.zoom}
+        data-tile-x={tile.x}
+        data-tile-y={tile.y}
+        data-tile-phase-x={tile.phaseX || 0}
+        data-tile-phase-y={tile.phaseY || 0}
+        data-renderer={tile.backend}
+        data-hybrid-effects={tile.hybridEffects || 0}
+        data-tile-ms={(tile.milliseconds || 0).toFixed(2)}
+        data-tile-compile-ms={tile.compileMs?.toFixed(2)}
+        data-tile-graph-ms={tile.graphMs?.toFixed(2)}
+        data-tile-finish-ms={tile.finishMs?.toFixed(2)}
+        data-tile-checkpoint-ms={tile.checkpointMs?.toFixed(2)}
+        data-lod={tile.lod ? 'coarse' : 'exact'}
+        data-frame-visible={String(active && ready === displayed)}
+        style={{
+          position: 'absolute',
+          // Explicit placement can temporarily rescale completed pixels.
+          // Final exact tiles retain the renderer's original camera input.
+          ...(placement ?? {
+            left: frame ? ((tile.x - (tile.phaseX || 0)) * frameRatio + frame.view.x * frame.dpr) / frame.dpr : 0,
+            top: frame ? ((tile.y - (tile.phaseY || 0)) * frameRatio + frame.view.y * frame.dpr) / frame.dpr : 0,
+            width: frame ? (tile.width * frameRatio) / frame.dpr : 0,
+            height: frame ? (tile.height * frameRatio) / frame.dpr : 0,
+          }),
+          zIndex: layer ?? (tile.lod ? 0 : 1),
+          pointerEvents: 'none',
+          visibility: active && ready === displayed ? 'visible' : 'hidden',
+        }}
+      />
     </>
   )
 }, (prev, next) => {
