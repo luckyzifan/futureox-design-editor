@@ -460,16 +460,11 @@ impl Spans {
             && self.walk(2 * node + 1, mid, end, reach, visit)
     }
 
-    /// Visit every interval that meets `[lo, hi]`: the walk of the x-only
-    /// index, unchanged, for inputs whose windows never crowd.
-    fn reach_all(&self, lo: f64, hi: f64, slack: f64, visit: &mut impl FnMut(usize)) {
-        let reach = Reach {
-            limit: self.limit(hi),
-            lo,
-            slack,
-        };
-        if reach.limit > 0 {
-            self.walk_all(1, 0, self.pad, reach, visit);
+    /// Clearance windows use literal endpoints, with no intersection epsilon.
+    fn reach_all(&self, lo: f64, hi: f64, visit: &mut impl FnMut(usize)) {
+        let limit = self.limit(hi);
+        if limit > 0 {
+            self.walk_all(1, 0, self.pad, limit, lo, visit);
         }
     }
     fn walk_all(
@@ -477,10 +472,11 @@ impl Spans {
         node: usize,
         start: usize,
         end: usize,
-        reach: Reach,
+        limit: usize,
+        lo: f64,
         visit: &mut impl FnMut(usize),
     ) {
-        if start >= reach.limit || self.tree[node] + reach.slack < reach.lo {
+        if start >= limit || self.tree[node] < lo {
             return;
         }
         if end - start == 1 {
@@ -488,8 +484,8 @@ impl Spans {
             return;
         }
         let mid = (start + end) / 2;
-        self.walk_all(2 * node, start, mid, reach, &mut *visit);
-        self.walk_all(2 * node + 1, mid, end, reach, visit);
+        self.walk_all(2 * node, start, mid, limit, lo, &mut *visit);
+        self.walk_all(2 * node + 1, mid, end, limit, lo, &mut *visit);
     }
 }
 
@@ -845,7 +841,7 @@ impl<'a> LineIndex<'a> {
         // window, so its leaves are not counted.
         if self.uncrowded.get() {
             let mut best = f64::INFINITY;
-            self.x.reach_all(window.lo, window.hi, 0., &mut |line| {
+            self.x.reach_all(window.lo, window.hi, &mut |line| {
                 self.reach(line, mid, window, noise, &mut best)
             });
             return best;
@@ -889,22 +885,14 @@ impl<'a> LineIndex<'a> {
             self.x.limit(hi) > nodes
                 && y.meeting(low, high, 0.) + nodes / 4 < self.x.meeting(lo, hi, 0.)
         };
-        let mut axis = (&self.x, lo, hi);
-        // Until y is indexed, stop the x walk once it crowds past the budget.
-        let mut limit = match self.y.get() {
-            Some(y) => {
-                if fewer_on_y(y) {
-                    axis = (y, low, high);
-                }
-                usize::MAX
-            }
-            None => budget(self.bounds.len(), nodes),
-        };
         let mut best = f64::INFINITY;
-        let mut crowded = false;
-        for _ in 0..2 {
+        let y = if let Some(y) = self.y.get() {
+            y
+        } else {
+            // Only the initial x trial needs to count leaves and stop early.
+            let limit = budget(self.bounds.len(), nodes);
             let mut seen = 0;
-            axis.0.reach_while(axis.1, axis.2, 0., &mut |line| {
+            self.x.reach_while(lo, hi, 0., &mut |line| {
                 seen += 1;
                 if seen > limit {
                     return false;
@@ -913,24 +901,24 @@ impl<'a> LineIndex<'a> {
                 true
             });
             if seen <= limit {
-                break;
+                return (best, false);
             }
-            crowded = true;
-            // Index y once and count. A line seen again folds the same
-            // minimum, so a complete walk may follow the partial one.
-            let y = self.y.get_or_init(|| {
+            self.y.get_or_init(|| {
                 Spans::new(self.bounds.len(), |i| {
                     (self.bounds[i][2], self.bounds[i][3])
                 })
-            });
-            axis = if fewer_on_y(y) {
-                (y, low, high)
-            } else {
-                (&self.x, lo, hi)
-            };
-            limit = usize::MAX;
-        }
-        (best, crowded)
+            })
+        };
+        let (axis, start, end) = if fewer_on_y(y) {
+            (y, low, high)
+        } else {
+            (&self.x, lo, hi)
+        };
+        // Folding the same distance twice leaves the minimum unchanged.
+        axis.reach_all(start, end, &mut |line| {
+            self.reach(line, mid, window, noise, &mut best)
+        });
+        (best, true)
     }
 }
 
