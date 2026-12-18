@@ -1722,8 +1722,11 @@ impl Engine {
         measure_size: bool,
     ) -> Result<LoadedDocumentSummary, String> {
         crate::capacity::check_document_bytes(json.len())?;
-        // A foreign ID is only a cache hint. Keep the entire admitted scene,
-        // source and revision until the replacement passes every fallible step.
+        // A foreign ID is only a cache hint. Release every large derivation of
+        // the installed document before parsing the next one so two scenes'
+        // caches never share the parse peak in the grow-only WASM heap. The
+        // document, its source, compact render index and revision stay until
+        // the replacement passes every fallible step.
         if self.doc.as_ref().is_some_and(|current| {
             document_json_id(json).is_some_and(|id| !id.is_empty() && id != current.id)
         }) {
@@ -1747,24 +1750,9 @@ impl Engine {
         self.source_doc = None;
         self.source_doc_bytes = None;
         self.retained_source_size = None;
-        self.text_base = None;
         self.animation_base = None;
         self.animation_sample = None;
-        self.pending_layout = None;
-        self.layout_dirty = true;
-        self.layout_noop_verified = false;
-        self.page_projection = None;
         self.render_index = None;
-        self.interaction_transform_revision = None;
-        self.degrade_frame = None;
-        self.degrade_prepared = None;
-        self.false_half_fixes.clear();
-        self.invalidate_frame_scene_request();
-        // Tile flags and worker limits belong to the host. Retire pixels
-        // after admission without replacing the configured renderer.
-        if let Some(tiled) = self.tiled.as_mut() {
-            tiled.remove_all_tiles_and_clear_dirty_regions();
-        }
         self.evict_document_caches();
     }
     fn evict_document_caches(&mut self) {
@@ -1792,6 +1780,27 @@ impl Engine {
         self.scene_features = None;
         self.plain_root_cache = None;
         self.image_planes = crate::image_plane::ImagePlaneCache::default();
+        // Disposable document derivations that can be as large as the scene
+        // itself. They are released before a different document parses and
+        // rebuilt lazily, so a rejected load still renders the installed
+        // document byte-for-byte. The compact render index stays because a
+        // rejected switch must leave the installed scene usable for edits.
+        self.text_base = None;
+        self.pending_layout = None;
+        self.layout_dirty = true;
+        self.layout_noop_verified = false;
+        self.page_projection = None;
+        self.resolved_asset_page = None;
+        self.interaction_transform_revision = None;
+        self.degrade_frame = None;
+        self.degrade_prepared = None;
+        self.false_half_fixes.clear();
+        self.invalidate_frame_scene_request();
+        // Tile flags and worker limits belong to the host. Retire pixels
+        // without replacing the configured renderer.
+        if let Some(tiled) = self.tiled.as_mut() {
+            tiled.remove_all_tiles_and_clear_dirty_regions();
+        }
     }
     /// Native source storage supplies an already parsed complete model. Its
     /// logical byte size is independent of a JS/WASM transfer allowance; all
@@ -13748,6 +13757,16 @@ mod document_load_release_tests {
         .to_string()
     }
 
+    fn two_page_doc(id: &str, node: &str) -> String {
+        let mut value: serde_json::Value = serde_json::from_str(&doc(id, node)).unwrap();
+        let mut second = value["pages"][0].clone();
+        second["id"] = json!("p2");
+        second["name"] = json!("p2");
+        second["children"] = json!([]);
+        value["pages"].as_array_mut().unwrap().push(second);
+        value.to_string()
+    }
+
     #[test]
     fn document_json_id_ignores_nested_ids_and_reads_the_top_level_string() {
         let nested =
@@ -13797,6 +13816,42 @@ mod document_load_release_tests {
     }
 
     #[test]
+    fn rejected_document_switch_evicts_disposable_caches_before_parsing_and_rebuilds_them() {
+        let mut engine = Engine::new();
+        engine
+            .load_document(&two_page_doc("original", "a-node"))
+            .unwrap();
+        let first = render(&mut engine, "p", "analytic");
+        // A multi-page analytic render installs a projected engine holding its
+        // own document and caches, and remembers the exact viewport.
+        assert!(engine.page_projection.is_some());
+        assert!(!engine.exact_viewports.is_empty());
+        let revision = engine.content_revision();
+
+        let mut broken: serde_json::Value =
+            serde_json::from_str(&doc("new", "b-node")).unwrap();
+        broken["pages"][0]["children"] = json!(["unknown-node"]);
+        for value in [r#"{"id":"new","#, &broken.to_string()] {
+            assert!(engine.load_document(value).is_err());
+            // The foreign id evicted the disposable derivations before the
+            // fallible parse/validation; the installed document, its compact
+            // index and the revision survive the rejection.
+            assert_eq!(engine.doc.as_ref().unwrap().id, "original");
+            assert_eq!(engine.content_revision(), revision);
+            assert!(engine.render_index.is_some());
+            assert!(engine.page_projection.is_none());
+            assert!(engine.exact_viewports.is_empty());
+            assert!(engine.pan_tiles.is_empty());
+            assert!(engine.layout_dirty);
+            // Every evicted derivation rebuilds lazily and the rejected switch
+            // still renders the installed scene byte-for-byte.
+            assert_eq!(render(&mut engine, "p", "analytic"), first);
+            assert!(engine.page_projection.is_some());
+            assert!(!engine.exact_viewports.is_empty());
+        }
+    }
+
+    #[test]
     fn loading_a_different_document_releases_previous_scene_caches_and_keeps_frames_identical() {
         let a = doc("doc-a", "a-node");
         let b = doc("doc-b", "b-node");
@@ -13810,6 +13865,7 @@ mod document_load_release_tests {
         // The same document id keeps the existing reusable state.
         engine.load_document(&a).unwrap();
         assert!(!engine.exact_viewports.is_empty());
+        assert!(!engine.paths.is_empty());
 
         // A different top-level id releases the old scene's caches.
         engine.load_document(&b).unwrap();
@@ -13819,6 +13875,7 @@ mod document_load_release_tests {
         assert!(engine.paths.is_empty());
         assert!(engine.pending_camera.is_none());
         assert!(engine.render_index.is_some());
+        assert!(engine.page_projection.is_none());
         assert_eq!(engine.doc.as_ref().unwrap().id, "doc-b");
         let switched = render(&mut engine, "p", "analytic");
 
