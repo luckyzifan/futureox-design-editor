@@ -456,13 +456,7 @@ pub fn append_strided_rows(
         // SAFETY: `src` has at least `rows * src_stride` readable bytes and
         // `out` has `total_out` spare bytes at `dst`; the kernel fills them all.
         unsafe {
-            futureox_simd_pack_strided_rows(
-                src.as_ptr(),
-                src_stride,
-                row_bytes,
-                rows,
-                dst,
-            );
+            futureox_simd_pack_strided_rows(src.as_ptr(), src_stride, row_bytes, rows, dst);
         }
     }
     #[cfg(target_arch = "wasm32")]

@@ -3,9 +3,7 @@
 //! The native C/C++ kernels are allocation-free; the Rust wrappers must leave
 //! exactly the caller-owned allocations with the caller after return/drop.
 
-use futureox_design_native_accel::gpu_buffer_simd::{
-    append_strided_rows, unorm8_to_f32_vec,
-};
+use futureox_design_native_accel::gpu_buffer_simd::{append_strided_rows, unorm8_to_f32_vec};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicIsize, Ordering};
 
@@ -33,10 +31,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         // SAFETY: delegates to the system allocator with the caller's layout.
         let out = unsafe { System.realloc(ptr, layout, new_size) };
         if !out.is_null() {
-            LIVE_BYTES.fetch_add(
-                new_size as isize - layout.size() as isize,
-                Ordering::SeqCst,
-            );
+            LIVE_BYTES.fetch_add(new_size as isize - layout.size() as isize, Ordering::SeqCst);
         }
         out
     }
@@ -77,7 +72,8 @@ fn unorm_and_strided_packing_wrappers_release_temporary_allocations() {
     }
     let after = LIVE_BYTES.load(Ordering::SeqCst);
     assert_eq!(
-        after, baseline,
+        after,
+        baseline,
         "live Rust allocation bytes drifted by {} after balanced wrapper cycles",
         after - baseline
     );

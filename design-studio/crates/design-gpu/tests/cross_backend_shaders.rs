@@ -8,7 +8,9 @@
 
 use futureox_design_gpu::dx12_shader;
 use futureox_design_kernel::{
-    gpu::{BYTE_VECTOR_SHADER, SOLID_BATCH_SHADER, VECTOR_SHADER, area_shader, exact_filter_shader},
+    gpu::{
+        BYTE_VECTOR_SHADER, SOLID_BATCH_SHADER, VECTOR_SHADER, area_shader, exact_filter_shader,
+    },
     rational_filter::{CERTIFIED_KERNEL_MAGIC, RationalKernel},
 };
 
@@ -135,7 +137,9 @@ fn all_native_and_webgpu_shaders_compile_to_msl_hlsl_and_spirv() {
         include_str!("../../../../frontend/design-client/src/kernel/gpu/byte-tent-prefix.wgsl");
     let byte_tent_scan = format!(
         "{byte_tent_header}\n{}",
-        include_str!("../../../../frontend/design-client/src/kernel/gpu/byte-tent-prefix-scan.wgsl")
+        include_str!(
+            "../../../../frontend/design-client/src/kernel/gpu/byte-tent-prefix-scan.wgsl"
+        )
     );
     let byte_tent_resolve = format!(
         "{byte_tent_header}\n{}",
@@ -209,7 +213,9 @@ fn vector_and_solid_batch_share_identical_winding_kernel() {
         let start = src
             .find("fn curvePointX(")
             .expect("missing curvePointX in shader");
-        let end = src.find(end_marker).expect("missing end marker after windingFor");
+        let end = src
+            .find(end_marker)
+            .expect("missing end marker after windingFor");
         src[start..end].trim()
     }
 
@@ -418,12 +424,16 @@ fn slug_horizontal_ray_culling_and_scalar_bisection_are_zero_ulp_exact() {
         let range = [0.0, 1.0, y0.min(y1), y0.max(y1)];
         let a = [x0, y0, x1, y1];
         let b = [0.0; 4];
-        let py = mix_f32(range[2], range[3], (next_f32(0.5) + 0.5).clamp(0.0, 0.999_999));
+        let py = mix_f32(
+            range[2],
+            range[3],
+            (next_f32(0.5) + 0.5).clamp(0.0, 0.999_999),
+        );
         let px = match trial % 5 {
-            0 => x0.max(x1),                          // Exact vertex X (FMA stress!)
-            1 => x0.max(x1) + 1e-4,                   // Right on guard boundary
-            2 => x0.max(x1) + scale * 0.25 + 1.0,     // Culled right side
-            3 => x0.min(x1) - scale * 0.25 - 1.0,     // Unculled left side
+            0 => x0.max(x1),                      // Exact vertex X (FMA stress!)
+            1 => x0.max(x1) + 1e-4,               // Right on guard boundary
+            2 => x0.max(x1) + scale * 0.25 + 1.0, // Culled right side
+            3 => x0.min(x1) - scale * 0.25 - 1.0, // Unculled left side
             _ => next_f32(scale),
         };
         for use_fma in [false, true] {
@@ -566,9 +576,8 @@ fn hoisted_slide_box_1d_matches_2d_reference_across_fractional_origins_and_clamp
                             if horizontal { clamp_hi[1] } else { clamp_hi[0] },
                         );
                     }
-                    let fixed_texel = (fixed_q
-                        - if horizontal { u1[1] } else { u1[0] })
-                    .floor() as i32;
+                    let fixed_texel =
+                        (fixed_q - if horizontal { u1[1] } else { u1[0] }).floor() as i32;
                     let fixed_limit = if horizontal { src_h } else { src_w };
                     let var_base = if horizontal { base[0] } else { base[1] };
                     let var_src_origin = if horizontal { u1[0] } else { u1[1] };
@@ -679,9 +688,8 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
     let pack_u32 = |v: [u32; 4]| -> u32 {
         (v[0] & 255) | ((v[1] & 255) << 8) | ((v[2] & 255) << 16) | ((v[3] & 255) << 24)
     };
-    let unpack_u32 = |p: u32| -> [u32; 4] {
-        [p & 255, (p >> 8) & 255, (p >> 16) & 255, (p >> 24) & 255]
-    };
+    let unpack_u32 =
+        |p: u32| -> [u32; 4] { [p & 255, (p >> 8) & 255, (p >> 16) & 255, (p >> 24) & 255] };
 
     for horizontal in [true, false] {
         for clamp_edges in [false, true] {
@@ -689,7 +697,11 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
                 let denom = (radius * 2 + 1) as u32;
                 let fixed_limit = if horizontal { src_h } else { src_w };
                 let var_limit = if horizontal { src_w } else { src_h };
-                let var_src_origin = if horizontal { src_origin[0] } else { src_origin[1] };
+                let var_src_origin = if horizontal {
+                    src_origin[0]
+                } else {
+                    src_origin[1]
+                };
                 let var_clamp_lo = if horizontal { clamp_lo[0] } else { clamp_lo[1] };
                 let var_clamp_hi = if horizontal { clamp_hi[0] } else { clamp_hi[1] };
                 let fixed_origin = if horizontal { origin[1] } else { origin[0] };
@@ -719,7 +731,11 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
                                         let hi = if horizontal { clamp_hi[1] } else { clamp_hi[0] };
                                         fixed_q = fixed_q.clamp(lo, hi);
                                     }
-                                    let f_src = if horizontal { src_origin[1] } else { src_origin[0] };
+                                    let f_src = if horizontal {
+                                        src_origin[1]
+                                    } else {
+                                        src_origin[0]
+                                    };
                                     let fixed_texel = (fixed_q - f_src).floor() as i32;
                                     if fixed_texel >= 0 && fixed_texel < fixed_limit {
                                         let var_coord = tile_var_start + tap_slot as i32;
@@ -816,8 +832,14 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
                                 // Direct 2D reference oracle for pixel (gx, gy).
                                 let mut ref_sum = [0_u32; 4];
                                 for r in -radius..=radius {
-                                    let mut px = origin[0] + gx as f32 + 0.5 + if horizontal { r as f32 } else { 0.0 };
-                                    let mut py = origin[1] + gy as f32 + 0.5 + if horizontal { 0.0 } else { r as f32 };
+                                    let mut px = origin[0]
+                                        + gx as f32
+                                        + 0.5
+                                        + if horizontal { r as f32 } else { 0.0 };
+                                    let mut py = origin[1]
+                                        + gy as f32
+                                        + 0.5
+                                        + if horizontal { 0.0 } else { r as f32 };
                                     if clamp_edges {
                                         px = px.clamp(clamp_lo[0], clamp_hi[0]);
                                         py = py.clamp(clamp_lo[1], clamp_hi[1]);

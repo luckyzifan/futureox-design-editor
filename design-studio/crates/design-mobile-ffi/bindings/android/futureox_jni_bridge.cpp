@@ -152,14 +152,16 @@ Java_com_futureox_design_mobile_FutureoxNative_nativeIngestTouchesDirect(
             return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
         }
         const size_t required = static_cast<size_t>(sample_count) * sizeof(FutureoxTouchSample);
-        if (samples == nullptr || cap < static_cast<jlong>(required)) {
+        if (samples == nullptr || cap < static_cast<jlong>(required) ||
+            reinterpret_cast<uintptr_t>(samples) % alignof(FutureoxTouchSample) != 0) {
             return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
         }
     }
     double* metrics = nullptr;
     if (direct_out_metrics3_f64 != nullptr) {
         metrics = static_cast<double*>(env->GetDirectBufferAddress(direct_out_metrics3_f64));
-        if (metrics == nullptr || env->GetDirectBufferCapacity(direct_out_metrics3_f64) < 24) {
+        if (metrics == nullptr || env->GetDirectBufferCapacity(direct_out_metrics3_f64) < 24 ||
+            reinterpret_cast<uintptr_t>(metrics) % alignof(double) != 0) {
             return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
         }
     }

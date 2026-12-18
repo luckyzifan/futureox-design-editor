@@ -42,10 +42,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         let out = unsafe { System.realloc(ptr, layout, new_size) };
         if !out.is_null() {
             ALLOC_CALLS.fetch_add(1, Ordering::SeqCst);
-            LIVE_BYTES.fetch_add(
-                new_size as isize - layout.size() as isize,
-                Ordering::SeqCst,
-            );
+            LIVE_BYTES.fetch_add(new_size as isize - layout.size() as isize, Ordering::SeqCst);
         }
         out
     }
@@ -83,11 +80,7 @@ fn run_session_cycle() {
         let session = futureox_mobile_session_create(core::ptr::null());
         assert!(!session.is_null());
         assert_eq!(
-            futureox_mobile_session_load_document(
-                session,
-                SAMPLE_DOC.as_ptr(),
-                SAMPLE_DOC.len()
-            ),
+            futureox_mobile_session_load_document(session, SAMPLE_DOC.as_ptr(), SAMPLE_DOC.len()),
             FUTUREOX_MOBILE_OK
         );
         let cam = FutureoxMobileCamera {
@@ -176,7 +169,8 @@ fn mobile_session_churn_and_snap_queries_release_all_rust_allocations() {
     }
     let after = LIVE_BYTES.load(Ordering::SeqCst);
     assert_eq!(
-        after, baseline,
+        after,
+        baseline,
         "live Rust allocation bytes drifted by {} after balanced mobile cycles",
         after - baseline
     );

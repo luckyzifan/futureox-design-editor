@@ -1133,7 +1133,13 @@ mod tests {
         // NEON vld4/vdiv path and the SSSE3 pshufb path with block tails.
         let mut bytes = Vec::new();
         for alpha in 0u16..=255 {
-            for rgb in [[0u8, 0, 0], [255, 255, 255], [1, 127, 254], [255, 0, 128], [73, 19, 201]] {
+            for rgb in [
+                [0u8, 0, 0],
+                [255, 255, 255],
+                [1, 127, 254],
+                [255, 0, 128],
+                [73, 19, 201],
+            ] {
                 bytes.extend_from_slice(&[rgb[0], rgb[1], rgb[2], alpha as u8]);
             }
         }

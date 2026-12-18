@@ -89,18 +89,13 @@ impl CpuFeatures {
             return "generic";
         }
         // SAFETY: `ptr` is a valid static C string as guaranteed by the C API.
-        unsafe { CStr::from_ptr(ptr) }
-            .to_str()
-            .unwrap_or("generic")
+        unsafe { CStr::from_ptr(ptr) }.to_str().unwrap_or("generic")
     }
 
     /// Best ISA backend supported by both the host and verified kernels.
     #[inline]
     pub const fn best_simd(self) -> SimdBackend {
-        if self.has(X86_AVX512F)
-            && self.has(X86_AVX512BW)
-            && self.has(X86_AVX512VL)
-        {
+        if self.has(X86_AVX512F) && self.has(X86_AVX512BW) && self.has(X86_AVX512VL) {
             SimdBackend::Avx512
         } else if self.has(X86_AVX2) {
             SimdBackend::Avx2
@@ -127,7 +122,10 @@ mod tests {
         let features = CpuFeatures::detect();
         assert!(features.has(READY), "native detector must publish READY");
         assert_eq!(features.bits(), CpuFeatures::detect().bits());
-        assert_eq!(features.best_simd(), CpuFeatures::from_bits(features.bits()).best_simd());
+        assert_eq!(
+            features.best_simd(),
+            CpuFeatures::from_bits(features.bits()).best_simd()
+        );
 
         #[cfg(target_arch = "x86_64")]
         {
@@ -147,7 +145,10 @@ mod tests {
         #[cfg(target_arch = "aarch64")]
         {
             assert_eq!(features.architecture(), "arm64");
-            assert!(features.has(ARM_NEON), "AArch64 baseline must expose AdvSIMD");
+            assert!(
+                features.has(ARM_NEON),
+                "AArch64 baseline must expose AdvSIMD"
+            );
             if features.has(ARM_SVE2) {
                 assert!(features.has(ARM_SVE));
             }
@@ -159,7 +160,10 @@ mod tests {
         // Synthetic ranking table: every stronger ISA must win regardless of
         // lower bits, and partial feature sets must fall back fail-closed.
         let build = |bits: &[u32]| bits.iter().copied().fold(READY, |acc, bit| acc | bit);
-        assert_eq!(CpuFeatures::from_bits(READY).best_simd(), SimdBackend::Scalar);
+        assert_eq!(
+            CpuFeatures::from_bits(READY).best_simd(),
+            SimdBackend::Scalar
+        );
         assert_eq!(
             CpuFeatures::from_bits(build(&[ARM_NEON])).best_simd(),
             SimdBackend::Neon
@@ -173,19 +177,12 @@ mod tests {
             SimdBackend::Ssse3
         );
         assert_eq!(
-            CpuFeatures::from_bits(build(&[X86_SSE2, X86_SSSE3, X86_SSE41]))
-                .best_simd(),
+            CpuFeatures::from_bits(build(&[X86_SSE2, X86_SSSE3, X86_SSE41])).best_simd(),
             SimdBackend::Sse41
         );
         assert_eq!(
-            CpuFeatures::from_bits(build(&[
-                X86_SSE2,
-                X86_SSSE3,
-                X86_SSE41,
-                X86_AVX,
-                X86_AVX2
-            ]))
-            .best_simd(),
+            CpuFeatures::from_bits(build(&[X86_SSE2, X86_SSSE3, X86_SSE41, X86_AVX, X86_AVX2]))
+                .best_simd(),
             SimdBackend::Avx2
         );
         // AVX-512 only wins when F + BW + VL are all present and OS-enabled

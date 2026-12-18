@@ -92,14 +92,14 @@ typedef struct FutureoxTouchSample {
 // compile-time checks in the C header catches any padding/alignment drift on
 // arm64, x86_64 and 32-bit ABIs before data crosses the FFI boundary.
 FUTUREOX_ABI_ASSERT(sizeof(FutureoxMobileHostPolicy) == 24, "HostPolicy size must be 24");
-FUTUREOX_ABI_ASSERT(FUTUREOX_ABI_ALIGNOF(FutureoxMobileHostPolicy) == 8, "HostPolicy align must be 8");
+FUTUREOX_ABI_ASSERT(FUTUREOX_ABI_ALIGNOF(FutureoxMobileHostPolicy) == FUTUREOX_ABI_ALIGNOF(uint64_t), "HostPolicy alignment must match uint64_t");
 FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileHostPolicy, max_document_bytes) == 0, "HostPolicy offset 0");
 FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileHostPolicy, max_frame_pixels) == 8, "HostPolicy offset 8");
 FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileHostPolicy, max_touch_batch) == 16, "HostPolicy offset 16");
 FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileHostPolicy, flags) == 20, "HostPolicy offset 20");
 
 FUTUREOX_ABI_ASSERT(sizeof(FutureoxMobileCamera) == 32, "Camera size must be 32");
-FUTUREOX_ABI_ASSERT(FUTUREOX_ABI_ALIGNOF(FutureoxMobileCamera) == 8, "Camera align must be 8");
+FUTUREOX_ABI_ASSERT(FUTUREOX_ABI_ALIGNOF(FutureoxMobileCamera) == FUTUREOX_ABI_ALIGNOF(double), "Camera alignment must match double");
 FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileCamera, x) == 0, "Camera offset 0");
 FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileCamera, y) == 8, "Camera offset 8");
 FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileCamera, zoom) == 16, "Camera offset 16");
@@ -107,7 +107,7 @@ FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileCamera, viewport_width) == 24, "Camer
 FUTUREOX_ABI_ASSERT(offsetof(FutureoxMobileCamera, viewport_height) == 28, "Camera offset 28");
 
 FUTUREOX_ABI_ASSERT(sizeof(FutureoxTouchSample) == 64, "TouchSample size must be 64");
-FUTUREOX_ABI_ASSERT(FUTUREOX_ABI_ALIGNOF(FutureoxTouchSample) == 8, "TouchSample align must be 8");
+FUTUREOX_ABI_ASSERT(FUTUREOX_ABI_ALIGNOF(FutureoxTouchSample) == FUTUREOX_ABI_ALIGNOF(double), "TouchSample alignment must match double");
 FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, x) == 0, "TouchSample offset 0");
 FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, y) == 8, "TouchSample offset 8");
 FUTUREOX_ABI_ASSERT(offsetof(FutureoxTouchSample, timestamp_ms) == 16, "TouchSample offset 16");

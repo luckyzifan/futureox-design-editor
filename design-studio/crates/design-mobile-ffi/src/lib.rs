@@ -118,17 +118,18 @@ pub struct FutureoxTouchSample {
 
 // Cross-language ABI layout contract mirrored by `futureox_mobile_ffi.h`
 // static assertions and the JNI/Swift wrappers. Compile-time checks catch
-// alignment/padding drift on arm64, x86_64 and 32-bit targets.
+// alignment/padding drift. Some 32-bit ABIs align 64-bit scalars to
+// four bytes, with the same wire offsets and sizes as 64-bit hosts.
 const _: () = {
     assert!(core::mem::size_of::<FutureoxMobileHostPolicy>() == 24);
-    assert!(core::mem::align_of::<FutureoxMobileHostPolicy>() == 8);
+    assert!(core::mem::align_of::<FutureoxMobileHostPolicy>() == core::mem::align_of::<u64>());
     assert!(core::mem::offset_of!(FutureoxMobileHostPolicy, max_document_bytes) == 0);
     assert!(core::mem::offset_of!(FutureoxMobileHostPolicy, max_frame_pixels) == 8);
     assert!(core::mem::offset_of!(FutureoxMobileHostPolicy, max_touch_batch) == 16);
     assert!(core::mem::offset_of!(FutureoxMobileHostPolicy, flags) == 20);
 
     assert!(core::mem::size_of::<FutureoxMobileCamera>() == 32);
-    assert!(core::mem::align_of::<FutureoxMobileCamera>() == 8);
+    assert!(core::mem::align_of::<FutureoxMobileCamera>() == core::mem::align_of::<f64>());
     assert!(core::mem::offset_of!(FutureoxMobileCamera, x) == 0);
     assert!(core::mem::offset_of!(FutureoxMobileCamera, y) == 8);
     assert!(core::mem::offset_of!(FutureoxMobileCamera, zoom) == 16);
@@ -136,7 +137,7 @@ const _: () = {
     assert!(core::mem::offset_of!(FutureoxMobileCamera, viewport_height) == 28);
 
     assert!(core::mem::size_of::<FutureoxTouchSample>() == 64);
-    assert!(core::mem::align_of::<FutureoxTouchSample>() == 8);
+    assert!(core::mem::align_of::<FutureoxTouchSample>() == core::mem::align_of::<f64>());
     assert!(core::mem::offset_of!(FutureoxTouchSample, x) == 0);
     assert!(core::mem::offset_of!(FutureoxTouchSample, y) == 8);
     assert!(core::mem::offset_of!(FutureoxTouchSample, timestamp_ms) == 16);
@@ -1122,10 +1123,7 @@ mod tests {
                 ),
                 FUTUREOX_MOBILE_OK
             );
-            assert_eq!(
-                mixed_packet.map(f64::to_bits),
-                packet.map(f64::to_bits)
-            );
+            assert_eq!(mixed_packet.map(f64::to_bits), packet.map(f64::to_bits));
         }
     }
 
@@ -1156,11 +1154,7 @@ mod tests {
                 );
                 let mut frame = vec![0_u8; 16 * 12 * 4];
                 assert_eq!(
-                    futureox_mobile_session_render_rgba8(
-                        session,
-                        frame.as_mut_ptr(),
-                        frame.len()
-                    ),
+                    futureox_mobile_session_render_rgba8(session, frame.as_mut_ptr(), frame.len()),
                     FUTUREOX_MOBILE_OK
                 );
                 // Rejected replacement keeps the session usable, then destroy
