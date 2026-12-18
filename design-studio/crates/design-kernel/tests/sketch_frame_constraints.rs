@@ -2043,15 +2043,7 @@ fn nested_symbol_archive(outer_instance_id: &str, nested_layers: Option<Value>) 
     )
 }
 
-#[test]
-fn resolved_instance_without_native_receipt_exports_no_nested_layers_and_reopens() {
-    let mut doc = import_sketch_report(&nested_symbol_archive("outer-instance", None))
-        .unwrap()
-        .document;
-    components::resolve(&mut doc).unwrap();
-    assert!(doc.nodes["outer-instance"].children.len() >= 2);
-    // selectedSketchDocument preserves only export bindings, not `instanceOf`,
-    // while the resolved instance keeps its materialized component children.
+fn drop_instance_of_receipts(doc: &mut Document) {
     for node in doc.nodes.values_mut() {
         node.bindings.remove("instanceOf");
     }
@@ -2067,6 +2059,16 @@ fn resolved_instance_without_native_receipt_exports_no_nested_layers_and_reopens
             }
         }
     }
+}
+
+#[test]
+fn resolved_instance_without_native_receipt_exports_no_nested_layers_and_reopens() {
+    let mut doc = import_sketch_report(&nested_symbol_archive("outer-instance", None))
+        .unwrap()
+        .document;
+    components::resolve(&mut doc).unwrap();
+    assert!(doc.nodes["outer-instance"].children.len() >= 2);
+    drop_instance_of_receipts(&mut doc);
     let bytes = export_sketch(&doc).unwrap();
     let fields = export_sketch_layer_fields(&doc, "outer-instance").unwrap();
     assert_eq!(fields["_class"], "symbolInstance");

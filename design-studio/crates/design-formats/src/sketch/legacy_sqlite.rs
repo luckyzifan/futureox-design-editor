@@ -20,7 +20,6 @@ const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 const MAX_BTREE_PAGES: usize = 65_536;
 const MAX_PLIST_DEPTH: usize = 96;
 const MAX_OBJECT_DEPTH: usize = 64;
-/// Stable, content-free label understood by the frontend failure text mapping.
 const LEGACY_LIMIT: &str = "legacy SQLite archive";
 
 #[derive(Clone, Copy)]
@@ -35,9 +34,6 @@ struct LegacyAdmission {
 }
 
 impl LegacyAdmission {
-    // The SQLite row, plist events and expanded objects coexist. Allocate
-    // against the same pinned host envelope as the standard Sketch reader.
-    // Do not impose a second fixed file-size ceiling on the legacy container.
     fn from_host() -> Self {
         let memory = crate::capacity::memory_budget_bytes();
         let payload = (memory / 8).min(archive::max_document_bytes());

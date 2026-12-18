@@ -1174,13 +1174,30 @@ struct FigExporter<'a> {
     legacy_sketch_lines: bool,
 }
 
+const FIDELITY_NOTE_CAP: usize = 256;
+
+fn insert_fidelity_note(notes: &mut BTreeSet<String>, note: &str) {
+    if notes.len() < FIDELITY_NOTE_CAP {
+        notes.insert(note.to_owned());
+    }
+}
+
+fn unresolved_single_face_sketch_style(style: &crate::font::TextStyle, node: &Node) -> bool {
+    style.font_id == "default"
+        && style.line_height_auto
+        && style.line_box_baseline.is_empty()
+        && style.variations.is_empty()
+        && node
+            .text_runs
+            .iter()
+            .all(|r| r.weight.is_none() && r.font_id.as_deref().is_none_or(|id| id == "default"))
+}
+
 impl<'a> FigExporter<'a> {
     /// Record one authored setting the archive cannot carry. The note names
     /// the setting only: no node, layer, path or document content.
     fn note_fidelity(&mut self, note: &str) {
-        if self.fidelity_notes.len() < 256 {
-            self.fidelity_notes.insert(note.to_owned());
-        }
+        insert_fidelity_note(&mut self.fidelity_notes, note);
     }
 
     fn new(doc: &'a Document) -> Self {
@@ -3584,8 +3601,6 @@ impl<'a> FigExporter<'a> {
                 if crate::interop::sketch_unpinned_scale_instance(self.doc, n, master) {
                     m.insert("futureoxScaleSymbol".into(), json!(true));
                 }
-                // A Sketch symbol background belongs to the master only.
-                // Express that directly as a native root paint override.
                 if crate::interop::sketch_binding(
                     self.doc,
                     master,
@@ -3831,17 +3846,7 @@ impl<'a> FigExporter<'a> {
             .as_ref()
             .and_then(|s| s.font_sources.get(&n.id))
             .or(retained_source.as_ref());
-        // Keep the source face for native FIG readers. For an unresolved
-        // single-face Sketch style remember the actual local fallback metrics.
-        if retained_source.is_some()
-            && style.font_id == "default"
-            && style.line_height_auto
-            && style.line_box_baseline.is_empty()
-            && style.variations.is_empty()
-            && n.text_runs.iter().all(|r| {
-                r.weight.is_none() && r.font_id.as_deref().is_none_or(|id| id == "default")
-            })
-        {
+        if retained_source.is_some() && unresolved_single_face_sketch_style(&style, n) {
             m.insert("futureoxFallbackWeight".into(), json!(style.weight));
             // The shortest decimal survives the archive without binary32
             // rounding moving a baseline across a half-pixel boundary.
@@ -6316,8 +6321,6 @@ fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String> {
     {
         discarded.insert("discarded-display-p3-compositing-space".to_owned());
     }
-    // Linked styles can reintroduce an effect that was removed from a
-    // layer. Only strip the explicitly reviewed kinds, from this copy.
     let mut discard_effects = |effects: &mut Vec<crate::scene::Effect>| {
         effects.retain(|effect| {
             let note = match effect.kind.as_str() {
@@ -6451,10 +6454,11 @@ pub(crate) fn export_fig_relaxed_owned(
     };
     let discarded = discard_fig_compat_features(&mut scoped);
     let (bytes, omitted, mut notes) = finish_fig_owned(scoped, preview_font)?;
-    // Strict export rejects the loss. Only a user-approved compatibility
-    // copy drops the blend space and needs the explicit visual warning.
-    if discarded.contains("discarded-display-p3-compositing-space") && notes.len() < 256 {
-        notes.insert("display-p3-compositing-space-not-expressible-in-fig".into());
+    if discarded.contains("discarded-display-p3-compositing-space") {
+        insert_fidelity_note(
+            &mut notes,
+            "display-p3-compositing-space-not-expressible-in-fig",
+        );
     }
     Ok((bytes, omitted, notes, discarded))
 }

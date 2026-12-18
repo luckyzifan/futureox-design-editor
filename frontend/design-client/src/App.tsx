@@ -810,11 +810,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       key: 'figExportFailed', error: figExportFailureNotice(error, 'en'),
     })
   }
-  /** A finished or failed export whose request is no longer current must never
-   * end silently: the progress note disappears and no file is written. */
   function notifyExportBusy() {
     editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' })
   }
+  /** A finished or failed export whose request is no longer current must never
+   * end silently: the progress note disappears and no file is written. */
   function notifyDiscardedExport(aborted: boolean) {
     editor.notify(
       aborted ? '导出已取消' : '导出期间文档或选区发生变化，本次结果已丢弃，未写出任何文件。请重新导出。',
@@ -868,8 +868,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       trace.finish()
     }
   }
-  /** The explicit compatibility copy the user chose after a refusal the kernel
-   * can resolve by discarding the named feature or baking the geometry. */
   async function generateRefusalChoiceExport(prompt: ExportRefusalChoicePrompt) {
     if (exportRefusalChoiceBusy) { notifyExportBusy(); return }
     if (editor.sessionGeneration !== prompt.session || editor.state.version !== prompt.version) {

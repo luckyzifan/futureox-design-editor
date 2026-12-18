@@ -44,8 +44,6 @@ export function commitExportEdits(editor: ExportEditor & { notify(message: strin
   try {
     const settled = editor.settleOwnedPropertyPreview?.('export')
     if (settled === false || !commitPendingEdits(editor)) {
-      // The editor or pending-edit boundary normally notifies the specific
-      // reason. A mocked/legacy boundary that stays silent still gets feedback.
       if (editor.state.messageSerial === beforeSerial)
         editor.notify('无法导出：请先完成或取消当前输入后重试', { key: 'exportBlocked' })
       return false

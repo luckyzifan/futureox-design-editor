@@ -2347,9 +2347,7 @@ export class GpuRenderer {
       let region = intersect(src.rect, dst.rect)
       if (mask) region = intersect(region, mask.rect)
       if (!region.w || !region.h || opacity <= 0) return dst
-      // A small scissored render pass would load and store the entire
-      // attachment. Shade the intersection in the same RGBA8 lattice and
-      // blit it back once. Preserve the existing order and rounding point.
+      // A small scissored render pass would load and store the entire attachment.
       if (this.optimized && import.meta.env.VITE_DESIGN_REGIONAL_BLEND !== '0' && this.driver.name === 'webgpu' && this.driver.copyColorRegion &&
           this.outputFrame?.present === true && this.outputFrame.readback !== true &&
           !this.driver.hdr && !this.driver.displayMath && !this.drawRegion(region) &&

@@ -1,4 +1,3 @@
-// Real WASM FIG report and codec + renderer; no Electron, GPU, or vendor client.
 import { expect, test } from 'vitest'
 import { defaultColorSettings } from './color'
 import { blank, node, paint, type DesignDocument } from './model'

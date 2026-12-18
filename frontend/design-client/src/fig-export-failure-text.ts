@@ -1,8 +1,8 @@
 import type { InterfaceLocale } from './interface-preference'
 
-/** Kernel refusals a native `.fig` export can return. Each entry matches one
- * refusal so an unrelated failure keeps its existing handling. */
-const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en: (m: RegExpExecArray) => string }[] = [
+type RefusalText = { match: RegExp; zh: (m: RegExpExecArray) => string; en: (m: RegExpExecArray) => string }
+
+const REFUSALS: readonly RefusalText[] = [
   {
     match: /FIG export cannot preserve Sketch Ignore Underlying Mask/,
     zh: () => '无法导出原生 .fig：文档里有图层设置了「忽略底层蒙版」，而 .fig 没有对应字段。请先把这些图层和被遮罩的同级图层放进同一个蒙版组，或保留 .fd 原生文件。',
@@ -99,29 +99,19 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
     en: m => `Cannot export native .fig: the document uses a ${m[1]} ${m[2]}, which .fig cannot preserve. Keep the native .fd file, or remove that ${m[2]} and try again.`,
   },
   {
+    match: /FIG cannot locate component override/,
+    zh: () => '无法导出原生 .fig：某个组件实例的覆盖指向主组件中不存在的图层。请保留 .fd 原生文件，或选择「丢弃后继续导出」把无法定位的覆盖从副本中去掉。',
+    en: () => 'Cannot export native .fig: a component instance has an override that points to a layer missing from its main component. Keep the native .fd file, or choose “Discard and continue exporting” to drop the unresolvable override from the copy.',
+  },
+  {
     match: /FIG cannot (?:preserve|locate) component override (.+)\.?$/,
     zh: m => `无法导出原生 .fig：组件实例的覆盖内容（${m[1].replace(/\.$/, '')}）无法保留。请保留 .fd 原生文件，或先移除该实例覆盖后重试。`,
     en: m => `Cannot export native .fig: a component instance override (${m[1].replace(/\.$/, '')}) cannot be preserved. Keep the native .fd file, or remove that instance override and try again.`,
   },
   {
-    match: /FIG export cannot preserve (.+)/,
-    zh: m => `无法导出原生 .fig：文档包含 .fig 无法保留的内容（${m[1].replace(/[;.]$/, '')}）。请保留 .fd 原生文件，或先移除该内容后重试。`,
-    en: m => `Cannot export native .fig: the document contains ${m[1].replace(/[;.]$/, '')}, which .fig cannot preserve. Keep the native .fd file, or remove that content and try again.`,
-  },
-  {
-    match: /FIG cannot preserve (.+)/,
-    zh: m => `无法导出原生 .fig：文档包含 .fig 无法保留的内容（${m[1].replace(/[;.]$/, '')}）。请保留 .fd 原生文件，或先移除该内容后重试。`,
-    en: m => `Cannot export native .fig: the document contains ${m[1].replace(/[;.]$/, '')}, which .fig cannot preserve. Keep the native .fd file, or remove that content and try again.`,
-  },
-  {
     match: /FIG page references content outside its scope: Missing main component/,
     zh: () => '无法把当前页单独导出为原生 .fig：这一页的实例引用了其他页面上的主组件。请改为导出整个文档，或先把主组件放到同一页。',
     en: () => 'Cannot export this page alone as native .fig: instances on it reference main components that live on another page. Export the whole document instead, or move the main components onto this page.',
-  },
-  {
-    match: /FIG cannot locate component override/,
-    zh: () => '无法导出原生 .fig：某个组件实例的覆盖指向主组件中不存在的图层。请保留 .fd 原生文件，或选择「丢弃后继续导出」把无法定位的覆盖从副本中去掉。',
-    en: () => 'Cannot export native .fig: a component instance has an override that points to a layer missing from its main component. Keep the native .fd file, or choose “Discard and continue exporting” to drop the unresolvable override from the copy.',
   },
   {
     match: /FIG page references content outside its scope: (.+)/,
@@ -165,8 +155,19 @@ const ENTRIES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
   },
 ]
 
-/** Refusals the explicit compatibility `.fig` export resolves by discarding the
- * named feature. Every other refusal has no continue path and keeps refusing. */
+const CATCH_ALL_REFUSALS: readonly RefusalText[] = [
+  {
+    match: /FIG export cannot preserve (.+)/,
+    zh: m => `无法导出原生 .fig：文档包含 .fig 无法保留的内容（${m[1].replace(/[;.]$/, '')}）。请保留 .fd 原生文件，或先移除该内容后重试。`,
+    en: m => `Cannot export native .fig: the document contains ${m[1].replace(/[;.]$/, '')}, which .fig cannot preserve. Keep the native .fd file, or remove that content and try again.`,
+  },
+  {
+    match: /FIG cannot preserve (.+)/,
+    zh: m => `无法导出原生 .fig：文档包含 .fig 无法保留的内容（${m[1].replace(/[;.]$/, '')}）。请保留 .fd 原生文件，或先移除该内容后重试。`,
+    en: m => `Cannot export native .fig: the document contains ${m[1].replace(/[;.]$/, '')}, which .fig cannot preserve. Keep the native .fd file, or remove that content and try again.`,
+  },
+]
+
 const DISCARDABLE: readonly RegExp[] = [
   /FIG export cannot preserve explicit Display P3 compositing space/,
   /FIG export cannot preserve (?:motion-blur|zoom-blur) effect/,
@@ -192,7 +193,11 @@ function errorText(error: unknown): string {
  * Returns undefined for other error kinds so callers keep their existing handling. */
 export function figExportFailureText(error: unknown, locale: InterfaceLocale): string | undefined {
   const text = errorText(error)
-  for (const entry of ENTRIES) {
+  return firstRefusalText(REFUSALS, text, locale) ?? firstRefusalText(CATCH_ALL_REFUSALS, text, locale)
+}
+
+function firstRefusalText(entries: readonly RefusalText[], text: string, locale: InterfaceLocale): string | undefined {
+  for (const entry of entries) {
     const match = entry.match.exec(text)
     if (match) return (locale === 'en' ? entry.en : entry.zh)(match)
   }
