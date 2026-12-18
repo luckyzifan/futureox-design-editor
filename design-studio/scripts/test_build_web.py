@@ -368,6 +368,17 @@ class BuildWebTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build_web.shared_cache_entries({'FUTUREOX_WASM_CACHE_ENTRIES': '-1'})
 
+            # A slot a concurrent build prunes while it is being read is a miss, not a failed build.
+            read_bytes = Path.read_bytes
+            def vanishing(path):
+                if path.name == 'design_kernel_bg.wasm' and path.parent.name == b:
+                    raise FileNotFoundError(path)
+                return read_bytes(path)
+            with patch.object(Path, 'read_bytes', vanishing):
+                lost = build(b, root / 'wt-b-lost')
+            self.assertFalse(lost['reused'])
+            self.assertTrue((slots / b / build_web.STAMP_NAME).is_file())
+
 
 if __name__ == '__main__':
     unittest.main()

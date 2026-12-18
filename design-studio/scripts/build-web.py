@@ -270,7 +270,11 @@ def _read_verified_artifacts(directory, expected_fingerprint):
         target = directory / name
         if not target.is_file():
             return None
-        data = target.read_bytes()
+        try:
+            data = target.read_bytes()
+        except OSError:
+            # A concurrent build may prune this entry while it is being read.
+            return None
         if _sha256_bytes(data) != expected_outputs.get(name):
             return None
         contents[name] = data
