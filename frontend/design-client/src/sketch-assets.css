@@ -75,7 +75,7 @@
   .sketch-asset-body {
     display: grid; grid-template-columns: var(--asset-columns);
     flex: 1; min-height: 0;
-    > * { min-width: 0; overflow: auto; scrollbar-width: thin; }
+    > * { min-width: 0; overflow: auto; }
   }
   .sketch-asset-folders { padding: 0 8px 40px; }
   .asset-directory {

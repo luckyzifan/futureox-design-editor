@@ -200,7 +200,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;font-family:
 .tool-btn{height:28px;padding:0 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font-size:12px;cursor:pointer;white-space:nowrap}
 .tool-btn:hover{background:var(--subtle)}
 .path-wrap{flex:1;min-width:160px;height:28px;display:flex;align-items:center;border:1px solid var(--border);border-radius:6px;background:var(--bg);padding:0 6px;overflow:hidden}
-.shell,.shell *{scrollbar-width:thin;scrollbar-color:#5d667380 transparent}
+.shell,.shell *{scrollbar-width:auto;scrollbar-color:auto}
 .shell::-webkit-scrollbar,.shell *::-webkit-scrollbar{width:10px;height:10px}
 .shell::-webkit-scrollbar-track,.shell *::-webkit-scrollbar-track,.shell *::-webkit-scrollbar-corner{background:transparent}
 .shell::-webkit-scrollbar-thumb,.shell *::-webkit-scrollbar-thumb{background:#5d667366;border:2px solid transparent;background-clip:padding-box;border-radius:99px}

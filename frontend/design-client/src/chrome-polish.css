@@ -136,15 +136,17 @@ body { background: var(--workspace-canvas); }
 @keyframes activity-slide { from { transform: translateX(-130%); } to { transform: translateX(340%); } }
 @keyframes canvas-empty-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 6px)); } to { opacity: 1; transform: translate(-50%, -50%); } }
 /* Overlay scrollbars for panels, menus, and dialogs. The canvas keeps its own thumbs. */
-.app-shell,
-.feature-backdrop,
-.modal-backdrop,
-.app-shell *,
-.feature-backdrop *,
-.modal-backdrop * {
-  scrollbar-width: thin;
-  scrollbar-color: #5d667380 transparent;
+/* A non-auto CSS Scrollbars value makes Chromium ignore the WebKit
+   track, thumb and button rules. Reserve it for engines without them. */
+@supports not selector(::-webkit-scrollbar) {
+  :is(.app-shell, .feature-backdrop, .modal-backdrop),
+  :is(.app-shell, .feature-backdrop, .modal-backdrop) * {
+    scrollbar-width: thin;
+    scrollbar-color: #5d667380 transparent;
+  }
 }
+body > *::-webkit-scrollbar,
+body > * *::-webkit-scrollbar,
 .app-shell::-webkit-scrollbar,
 .feature-backdrop::-webkit-scrollbar,
 .modal-backdrop::-webkit-scrollbar,
@@ -175,6 +177,8 @@ body { background: var(--workspace-canvas); }
 .modal-backdrop *::-webkit-scrollbar-corner {
   background: transparent;
 }
+body > *::-webkit-scrollbar-thumb,
+body > * *::-webkit-scrollbar-thumb,
 .app-shell::-webkit-scrollbar-thumb,
 .feature-backdrop::-webkit-scrollbar-thumb,
 .modal-backdrop::-webkit-scrollbar-thumb,

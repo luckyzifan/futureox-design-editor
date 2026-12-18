@@ -2149,8 +2149,7 @@
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: #b7b1a6 transparent;
+
 }
 .editor-shell[data-ui-mode="figma"] .properties-zoom .view-menu-body::-webkit-scrollbar {
   width: 10px;

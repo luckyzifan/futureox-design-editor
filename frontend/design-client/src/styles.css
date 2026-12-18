@@ -5301,9 +5301,8 @@ summary:focus-visible, .nomi-model-popover-search input:focus-visible {
   opacity: 1;
 }
 /* Dark scrollbar thumbs lighten on hover, matching macOS overlay scrollers. */
-:root[data-sketch-appearance="dark"] .editor-shell *::-webkit-scrollbar-thumb:hover,
-:root[data-sketch-appearance="dark"] .editor-shell * {
-  scrollbar-color: #6a6a72 transparent;
+:root[data-sketch-appearance="dark"] .editor-shell *::-webkit-scrollbar-thumb:hover {
+  background-color: #6a6a72;
 }
 
 /* The reduced-motion preference also covers body-portalled dialogs. */

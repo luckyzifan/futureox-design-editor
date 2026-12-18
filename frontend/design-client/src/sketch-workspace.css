@@ -245,7 +245,6 @@
     border: 0; border-radius: 8px; background: var(--workspace-field);
   }
   .sketch-inspector-alignment { padding: 4px 12px; border: 0; }
-  .inspector-scroll { scrollbar-width: thin; }
   .inspector-scroll > section { border: 0; background: white; margin: 0; padding: 10px 16px 12px; }
   .inspector h3, .inspector h4 { color: #343436; font-weight: 600; text-transform: none; letter-spacing: 0; }
   .inspector :is(.number-field, .geometry-proportion, .labeled-select select) {
@@ -614,7 +613,7 @@
     height: 100%; overflow: hidden; display: flex; flex-direction: column;
   }
   .properties-content > .inspector :is(.inspector-scroll, .sketch-page-properties) {
-    flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; scrollbar-width: thin; scrollbar-gutter: stable;
+    flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; scrollbar-gutter: stable;
   }
   .layers-panel .layer-name, .sketch-document-list .workspace-tab [role=tab],
   .layers-panel .pages .page-name { font-size: 11.5px; }
