@@ -823,6 +823,12 @@ struct ObserveWork {
     serialized_bytes: usize,
     cache_bytes: usize,
 }
+// Test-only count of full integrity scans, per test thread.
+#[cfg(test)]
+thread_local! {
+    static INTEGRITY_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl WorkspaceStore {
     /// The app chooses this path; it is never accepted from authored documents.
     /// Opening a corrupt, unrelated or future-version DB does not repair/reset it.
@@ -940,6 +946,12 @@ impl WorkspaceStore {
         let ro_result = async {
             let preflight = SqlitePoolOptions::new()
                 .max_connections(1)
+                // The same read-side pragmas as the pooled connection: the
+                // integrity scan is the first thing this connection does and
+                // should not pay a read syscall per page.
+                .after_connect(|connection, _| {
+                    Box::pin(async move { performance_pragmas(connection).await })
+                })
                 .connect_with(options.clone().read_only(true))
                 .await
                 .map_err(preflight_connect)?;
@@ -968,6 +980,9 @@ impl WorkspaceStore {
                 let rw_result = async {
                     let preflight = SqlitePoolOptions::new()
                         .max_connections(1)
+                        .after_connect(|connection, _| {
+                            Box::pin(async move { performance_pragmas(connection).await })
+                        })
                         .connect_with(options.clone())
                         .await
                         .map_err(preflight_connect)?;
@@ -1019,7 +1034,7 @@ impl WorkspaceStore {
             .await
             .map_err(db)?;
         let setup = async {
-            Self::migrate(&pool).await?;
+            Self::migrate(&pool, version).await?;
             let journal: String = sqlx::query_scalar("PRAGMA journal_mode=WAL")
                 .fetch_one(&pool)
                 .await
@@ -1103,6 +1118,8 @@ impl WorkspaceStore {
         })
     }
     async fn inspect(pool: &SqlitePool) -> Result<i64> {
+        #[cfg(test)]
+        INTEGRITY_SCANS.with(|scans| scans.set(scans.get() + 1));
         let check: String = sqlx::query_scalar("PRAGMA quick_check")
             .fetch_one(pool)
             .await
@@ -1175,7 +1192,20 @@ impl WorkspaceStore {
         }
         Ok(version)
     }
-    async fn migrate(pool: &SqlitePool) -> Result<()> {
+    /// `preflight` is the version the preflight connection just reported after
+    /// its full integrity scan. When this connection sees the same, current
+    /// version, that scan already covered the file: `quick_check` and
+    /// `foreign_key_check` would only read every page a second time on each
+    /// startup. An older schema, or a file another process changed in between,
+    /// still gets the complete inspection before anything is migrated.
+    async fn migrate(pool: &SqlitePool, preflight: i64) -> Result<()> {
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(pool)
+            .await
+            .map_err(db)?;
+        if version == SCHEMA_VERSION && version == preflight {
+            return Ok(());
+        }
         if Self::inspect(pool).await? == SCHEMA_VERSION {
             return Ok(());
         }
@@ -3552,3 +3582,7 @@ mod observe_tests;
 #[cfg(test)]
 #[path = "workspace_lifetime_tests.rs"]
 mod lifetime_tests;
+
+#[cfg(test)]
+#[path = "workspace_open_tests.rs"]
+mod open_tests;
