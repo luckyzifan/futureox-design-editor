@@ -44,6 +44,23 @@ pub fn level_dimensions(image: [u32; 2], level: u32) -> [u32; 2] {
     [dims[0].max(1), dims[1].max(1)]
 }
 
+/// Recover the premultiplied byte for one channel. `rgba8_quantized`
+/// followed by scaling back to bytes computes `round(round(v*255)/255*255)`.
+/// For the resulting finite integer `q` in 0..=255, dividing by 255 and
+/// multiplying by 255 in f32 perturbs `q` by at most `q * 2^-23 < 0.5`, so
+/// both roundings return the same `q` without the extra divide and round.
+/// NaN keeps the original second-step path so exceptional bit patterns stay
+/// unchanged.
+#[inline(always)]
+fn quantized_byte(v: f32) -> f32 {
+    let q = (v.clamp(0., 1.) * 255.).round_ties_even();
+    if q.is_finite() {
+        q
+    } else {
+        (q / 255. * 255.).round_ties_even()
+    }
+}
+
 /// SDR box downsample: average recovered premultiplied bytes, one
 /// ties-to-even rounding per channel. Contributor counts per level are 1 or 2
 /// per axis (so 1, 2 or 4 texels); the divisor stays a power of two.
@@ -51,7 +68,7 @@ pub fn downsample_byte(source: &Surface) -> Result<Surface, String> {
     downsample(source, |values, count| {
         let mut sum = [0f32; 4];
         for p in values {
-            let bytes = p.rgba8_quantized().0.map(|c| (c * 255.).round_ties_even());
+            let bytes = p.0.map(quantized_byte);
             for (s, b) in sum.iter_mut().zip(bytes) {
                 *s += b;
             }
@@ -191,6 +208,48 @@ mod tests {
         assert_eq!((out.at(0, 0).0[0] * 255.) as i32, 1);
         let byte = downsample_byte(&s).unwrap();
         assert_eq!((byte.at(0, 0).0[0] * 255.) as i32, 2);
+    }
+
+    #[test]
+    fn byte_channel_recovery_matches_quantized_round_trip() {
+        let legacy = |v: f32| {
+            let q = (v.clamp(0., 1.) * 255.).round_ties_even() / 255.;
+            (q * 255.).round_ties_even()
+        };
+        let mut values = vec![
+            -0.0,
+            0.0,
+            -1.,
+            1.,
+            1.5,
+            0.5 / 255.,
+            1.5 / 255.,
+            254.5 / 255.,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::from_bits(0x7f80_0001),
+            f32::from_bits(0xffc0_0001),
+        ];
+        for n in 0..=255 {
+            let tie = (n as f32 + 0.5) / 255.;
+            for bits in tie.to_bits() - 2..=tie.to_bits() + 2 {
+                values.push(f32::from_bits(bits));
+            }
+        }
+        let mut seed = 0x1234_5678u32;
+        for _ in 0..100_000 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            values.push(f32::from_bits(seed));
+        }
+        for v in values {
+            assert_eq!(
+                quantized_byte(v).to_bits(),
+                legacy(v).to_bits(),
+                "{v:?} {:08x}",
+                v.to_bits()
+            );
+        }
     }
 
     #[test]
