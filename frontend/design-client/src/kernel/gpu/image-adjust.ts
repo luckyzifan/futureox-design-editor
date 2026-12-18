@@ -9,112 +9,156 @@ import type { ImageAdjust } from '../../model'
  * instead of adding a per-draw shader branch — see E3-IMAGE-ADJUST.md for the
  * contract reasons and the known interpolation-order difference.
  */
-const LUMA = [0.2126, 0.7152, 0.0722] as const
+const LUMA_R = 0.2126
+const LUMA_G = 0.7152
+const LUMA_B = 0.0722
+const SRGB_GAMMA = 2.2
+const SRGB_INV_GAMMA = 1 / 2.2
+const CUBE_ROOT_EXP = 1 / 3
+const ANCHOR = 0.75
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v)
-const dotLuma = (c: readonly number[]) => c[0] * LUMA[0] + c[1] * LUMA[1] + c[2] * LUMA[2]
 
-/** GLSL `b` / WGSL `hb`. */
-const srgbToLinear = (c: readonly number[]) => c.map((v) => Math.pow(v, 2.2))
-/** GLSL `d` / WGSL `hf`. */
-const linearToSrgb = (c: readonly number[]) => c.map((v) => Math.pow(v, 1 / 2.2))
-
-/** GLSL `e` / WGSL `hj`: soft highlight/shadow exposure delta. */
-function highlightShadowDelta(
-  c: readonly number[],
-  shadows: number,
-  highlights: number,
-  threshold: number,
-): number {
-  const h = dotLuma(c) - Math.pow(threshold, 2.2)
-  const scale = h > 0 ? highlights : -shadows * 0.999
-  return ((0.75 * h) / Math.sqrt(1 + 4 * h * h)) * scale
+/** Precomputed per-adjustment terms. Every value is evaluated with the exact
+ * expression the scalar core previously recomputed for each texel, so the
+ * allocation-free kernel stays bit-identical to the array-based reference. */
+type AdjustPlan = {
+  thresholdPow: number
+  midpoint: number
+  edge0: number
+  edgeSpan: number
+  contrastNegative: boolean
+  amount: number
+  tintOffset: number
+  temperatureOffset: number
+  exposure: number
+  highlights: number
+  shadows: number
+  color: number
+  mBase: number
 }
 
-/** GLSL `s` / WGSL `jl`: Perlin smootherstep. */
-function smootherstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp01((x - edge0) / (edge1 - edge0))
-  return t * t * t * (t * (t * 6 - 15) + 10)
+function createAdjustPlan(a: ImageAdjust): AdjustPlan {
+  const threshold = a.highlightShadowThreshold ?? 0.5
+  const midpoint = threshold * 100
+  const edge0 = midpoint - 30
+  const edgeSpan = midpoint + 30 - edge0
+  const contrast = a.contrast
+  return {
+    thresholdPow: Math.pow(threshold, SRGB_GAMMA),
+    midpoint,
+    edge0,
+    edgeSpan,
+    contrastNegative: contrast < 0,
+    amount: contrast < 0 ? contrast + 1 : contrast,
+    tintOffset: 30 * a.tint,
+    temperatureOffset: 30 * a.temperature,
+    exposure: a.exposure,
+    highlights: a.highlights,
+    shadows: a.shadows,
+    color: Math.max(-1, Math.min(1, a.color)),
+    mBase: 1 / (1 - ANCHOR) - 1,
+  }
 }
 
-/** GLSL `i` / WGSL `ht`: exposure (Reinhard-like around 10^(2j)-1). */
-function exposureAdjust(c: number[], j: number): number[] {
+/** Allocation-free scalar core: stays in linear working space, keeps the exact
+ * operation order of the previous array implementation. */
+function applyCoreScalar(
+  plan: AdjustPlan,
+  c0: number,
+  c1: number,
+  c2: number,
+  out: number[],
+): void {
+  // highlightShadowDelta: soft highlight/shadow exposure delta.
+  const luma = c0 * LUMA_R + c1 * LUMA_G + c2 * LUMA_B
+  const h = luma - plan.thresholdPow
+  const deltaScale = h > 0 ? plan.highlights : -plan.shadows * 0.999
+  const delta = ((0.75 * h) / Math.sqrt(1 + 4 * h * h)) * deltaScale
+
+  // labAdjust: temperature/tint/contrast in CIE Lab (D65).
+  let x0 = 0.4124564 * c0 + 0.3575761 * c1 + 0.1804375 * c2
+  let x1 = 0.2126729 * c0 + 0.7151522 * c1 + 0.072175 * c2
+  let x2 = 0.0193339 * c0 + 0.119192 * c1 + 0.9503041 * c2
+  x0 /= 0.95047
+  x2 /= 1.08883
+  let f0 = Math.pow(x0, CUBE_ROOT_EXP)
+  let f1 = Math.pow(x1, CUBE_ROOT_EXP)
+  let f2 = Math.pow(x2, CUBE_ROOT_EXP)
+  let lab0 = 116 * f1 - 16
+  const lab1 = 500 * (f0 - f1) + plan.tintOffset
+  const lab2 = 200 * (f1 - f2) + plan.temperatureOffset
+  const darkTarget = (lab0 - plan.midpoint) * 0.2 + 50
+  // Perlin smootherstep(midpoint - 30, midpoint + 30, lab0) * 100.
+  let t = (lab0 - plan.edge0) / plan.edgeSpan
+  t = t < 0 ? 0 : t > 1 ? 1 : t
+  const brightTarget = t * t * t * (t * (t * 6 - 15) + 10) * 100
+  lab0 = plan.contrastNegative
+    ? darkTarget + (lab0 - darkTarget) * plan.amount
+    : lab0 + (brightTarget - lab0) * plan.amount
+  f1 = (lab0 + 16) / 116
+  f0 = lab1 / 500 + f1
+  f2 = f1 - lab2 / 200
+  x0 = f0 * f0 * f0 * 0.95047
+  x1 = f1 * f1 * f1
+  x2 = f2 * f2 * f2 * 1.08883
+  let r = 3.2404542 * x0 - 1.5371385 * x1 - 0.4985314 * x2
+  let g = -0.969266 * x0 + 1.8760108 * x1 + 0.041556 * x2
+  let b = 0.0556434 * x0 - 0.2040259 * x1 + 1.0572252 * x2
+  r = r < 0 ? 0 : r > 1 ? 1 : r
+  g = g < 0 ? 0 : g > 1 ? 1 : g
+  b = b < 0 ? 0 : b > 1 ? 1 : b
+
+  // exposureAdjust: Reinhard-like around 10^(2j)-1.
+  const j = plan.exposure + delta
   const k = Math.pow(10, 2 * j) - 1
-  const anchor = 0.75
-  let m = 1 / (1 - anchor) - 1
-  let n = dotLuma(c)
+  let n = r * LUMA_R + g * LUMA_G + b * LUMA_B
   const negative = Math.min(0, j)
-  m *= 1 + ((n * n * negative) / (0.2 - negative))
-  c = c.map((v) => v + (n - v) * anchor)
+  const m = plan.mBase * (1 + (n * n * negative) / (0.2 - negative))
+  r = r + (n - r) * ANCHOR
+  g = g + (n - g) * ANCHOR
+  b = b + (n - b) * ANCHOR
   if (j < 0) {
     const scale = 1 + j / 16
-    c = c.map((v) => v * scale)
+    r *= scale
+    g *= scale
+    b *= scale
     n *= scale
   }
-  c = c.map((v) => (v * (k + 1)) / (v * k + 1))
-  n = (n * (k + 1)) / (n * k + 1)
-  c = c.map((v) => v + (v - n) * m)
-  return c.map(clamp01)
-}
+  const kp1 = k + 1
+  r = (r * kp1) / (r * k + 1)
+  g = (g * kp1) / (g * k + 1)
+  b = (b * kp1) / (b * k + 1)
+  n = (n * kp1) / (n * k + 1)
+  r = r + (r - n) * m
+  g = g + (g - n) * m
+  b = b + (b - n) * m
+  r = r < 0 ? 0 : r > 1 ? 1 : r
+  g = g < 0 ? 0 : g > 1 ? 1 : g
+  b = b < 0 ? 0 : b > 1 ? 1 : b
 
-/** GLSL `o` / WGSL `iv`: saturation (globalColor). */
-function saturationAdjust(c: number[], p: number): number[] {
-  const n = dotLuma(c)
-  if (p <= 0) return c.map((v) => v - (n - v) * p)
-  const q = n / (n - Math.min(c[0], c[1], c[2]) + 1e-6)
-  const r = (1 - n) / (Math.max(c[0], c[1], c[2]) - n + 1e-6)
-  const k = Math.min(1 + (Math.min(q, r) - 1) * p, 2)
-  return c.map((v) => v + (n - v) * (1 - k))
-}
-
-/** GLSL `w` / WGSL `jr`: temperature/tint/contrast in CIE Lab (D65). */
-function labAdjust(
-  c: number[],
-  temperature: number,
-  tint: number,
-  contrast: number,
-  threshold: number,
-): number[] {
-  let xyz = [
-    0.4124564 * c[0] + 0.3575761 * c[1] + 0.1804375 * c[2],
-    0.2126729 * c[0] + 0.7151522 * c[1] + 0.072175 * c[2],
-    0.0193339 * c[0] + 0.119192 * c[1] + 0.9503041 * c[2],
-  ]
-  xyz[0] /= 0.95047
-  xyz[2] /= 1.08883
-  const f = xyz.map((v) => Math.pow(v, 1 / 3))
-  const lab = [116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2])]
-  lab[1] += 30 * tint
-  lab[2] += 30 * temperature
-  const midpoint = threshold * 100
-  const halfWidth = 30
-  const darkTarget = (lab[0] - midpoint) * 0.2 + 50
-  const brightTarget = smootherstep(midpoint - halfWidth, midpoint + halfWidth, lab[0]) * 100
-  const amount = contrast < 0 ? contrast + 1 : contrast
-  lab[0] =
-    contrast < 0
-      ? darkTarget + (lab[0] - darkTarget) * amount
-      : lab[0] + (brightTarget - lab[0]) * amount
-  f[1] = (lab[0] + 16) / 116
-  f[0] = lab[1] / 500 + f[1]
-  f[2] = f[1] - lab[2] / 200
-  xyz = f.map((v) => v * v * v)
-  xyz[0] *= 0.95047
-  xyz[2] *= 1.08883
-  return [
-    clamp01(3.2404542 * xyz[0] - 1.5371385 * xyz[1] - 0.4985314 * xyz[2]),
-    clamp01(-0.969266 * xyz[0] + 1.8760108 * xyz[1] + 0.041556 * xyz[2]),
-    clamp01(0.0556434 * xyz[0] - 0.2040259 * xyz[1] + 1.0572252 * xyz[2]),
-  ]
-}
-
-function applyCore(c: readonly number[], a: ImageAdjust): number[] {
-  const threshold = a.highlightShadowThreshold ?? 0.5
-  const delta = highlightShadowDelta(c, a.shadows, a.highlights, threshold)
-  let out = labAdjust([...c], a.temperature, a.tint, a.contrast, threshold)
-  out = exposureAdjust(out, a.exposure + delta)
-  out = saturationAdjust(out, Math.max(-1, Math.min(1, a.color)))
-  return out.map(clamp01)
+  // saturationAdjust: globalColor.
+  const p = plan.color
+  const n2 = r * LUMA_R + g * LUMA_G + b * LUMA_B
+  if (p <= 0) {
+    r = r - (n2 - r) * p
+    g = g - (n2 - g) * p
+    b = b - (n2 - b) * p
+  } else {
+    const q = n2 / (n2 - Math.min(r, g, b) + 1e-6)
+    const rr = (1 - n2) / (Math.max(r, g, b) - n2 + 1e-6)
+    const k2 = Math.min(1 + (Math.min(q, rr) - 1) * p, 2)
+    const f = 1 - k2
+    r = r + (n2 - r) * f
+    g = g + (n2 - g) * f
+    b = b + (n2 - b) * f
+  }
+  r = r < 0 ? 0 : r > 1 ? 1 : r
+  g = g < 0 ? 0 : g > 1 ? 1 : g
+  b = b < 0 ? 0 : b > 1 ? 1 : b
+  out[0] = r
+  out[1] = g
+  out[2] = b
 }
 
 /** True when the paint carries a non-identity adjustment (renders unchanged
@@ -141,9 +185,23 @@ export function applyImageAdjust(
   linear: boolean,
 ): number[] {
   if (!imageAdjustActive(a)) return [...rgb]
-  const c = rgb.map(clamp01)
-  const core = linear ? applyCore(c, a) : applyCore(srgbToLinear(c), a)
-  return linear ? core : linearToSrgb(core)
+  const plan = createAdjustPlan(a)
+  let c0 = clamp01(rgb[0])
+  let c1 = clamp01(rgb[1])
+  let c2 = clamp01(rgb[2])
+  if (!linear) {
+    c0 = Math.pow(c0, SRGB_GAMMA)
+    c1 = Math.pow(c1, SRGB_GAMMA)
+    c2 = Math.pow(c2, SRGB_GAMMA)
+  }
+  const out = [0, 0, 0]
+  applyCoreScalar(plan, c0, c1, c2, out)
+  if (!linear) {
+    out[0] = Math.pow(out[0], SRGB_INV_GAMMA)
+    out[1] = Math.pow(out[1], SRGB_INV_GAMMA)
+    out[2] = Math.pow(out[2], SRGB_INV_GAMMA)
+  }
+  return out
 }
 
 /** Stable cache tag: two adjustments with equal slider values share one
@@ -169,6 +227,26 @@ const roundTiesEvenByte = (x: number) => {
   return q + (fraction > 0.5 || (fraction === 0.5 && q % 2 === 1) ? 1 : 0)
 }
 
+/** Exact (alpha, premultiplied byte) → `clamp01(byte/alpha)^2.2` cache for the
+ * RGBA8 sRGB input gamma. Entries are computed with the same f64 Math.pow as
+ * the scalar path, so lookups are bit-identical; rows are filled lazily so an
+ * opaque image only pays 256 powers once. */
+let premulSrgbPowTable: Float64Array | null = null
+const premulSrgbPowRows = new Uint8Array(256)
+function getPremulSrgbPowTable(): Float64Array {
+  let table = premulSrgbPowTable
+  if (table === null) table = premulSrgbPowTable = new Float64Array(256 * 256)
+  return table
+}
+function fillPremulSrgbRow(table: Float64Array, alpha: number): void {
+  const base = alpha << 8
+  for (let byte = 0; byte < 256; byte++) {
+    const v = byte / alpha
+    table[base | byte] = Math.pow(v > 1 ? 1 : v, SRGB_GAMMA)
+  }
+  premulSrgbPowRows[alpha] = 1
+}
+
 /** Adjust premultiplied RGBA8 texels out-of-place: unpremultiply, apply the
  * sRGB pipeline, premultiply and quantize once. */
 export function adjustRgba8Premultiplied(
@@ -176,21 +254,32 @@ export function adjustRgba8Premultiplied(
   a: ImageAdjust,
 ): Uint8Array {
   const out = new Uint8Array(bytes.length)
+  if (!imageAdjustActive(a)) {
+    for (let i = 0; i < bytes.length; i += 4) {
+      const alpha = bytes[i + 3]
+      if (!alpha) continue
+      out[i] = bytes[i]
+      out[i + 1] = bytes[i + 1]
+      out[i + 2] = bytes[i + 2]
+      out[i + 3] = alpha
+    }
+    return out
+  }
+  const plan = createAdjustPlan(a)
+  const tmp = [0, 0, 0]
+  const table = getPremulSrgbPowTable()
   for (let i = 0; i < bytes.length; i += 4) {
     const alpha = bytes[i + 3]
     if (!alpha) {
       out[i + 3] = 0
       continue
     }
-    const straight = [
-      bytes[i] / alpha,
-      bytes[i + 1] / alpha,
-      bytes[i + 2] / alpha,
-    ]
-    const adjusted = applyImageAdjust(straight, a, false)
-    out[i] = roundTiesEvenByte(adjusted[0] * alpha)
-    out[i + 1] = roundTiesEvenByte(adjusted[1] * alpha)
-    out[i + 2] = roundTiesEvenByte(adjusted[2] * alpha)
+    if (!premulSrgbPowRows[alpha]) fillPremulSrgbRow(table, alpha)
+    const lutBase = alpha << 8
+    applyCoreScalar(plan, table[lutBase | bytes[i]], table[lutBase | bytes[i + 1]], table[lutBase | bytes[i + 2]], tmp)
+    out[i] = roundTiesEvenByte(Math.pow(tmp[0], SRGB_INV_GAMMA) * alpha)
+    out[i + 1] = roundTiesEvenByte(Math.pow(tmp[1], SRGB_INV_GAMMA) * alpha)
+    out[i + 2] = roundTiesEvenByte(Math.pow(tmp[2], SRGB_INV_GAMMA) * alpha)
     out[i + 3] = alpha
   }
   return out
@@ -202,14 +291,32 @@ export function adjustLinearPremultiplied(
   a: ImageAdjust,
 ): Float32Array {
   const out = new Float32Array(values.length)
+  if (!imageAdjustActive(a)) {
+    for (let i = 0; i < values.length; i += 4) {
+      const alpha = values[i + 3]
+      if (!(alpha > 0)) continue
+      out[i] = (values[i] / alpha) * alpha
+      out[i + 1] = (values[i + 1] / alpha) * alpha
+      out[i + 2] = (values[i + 2] / alpha) * alpha
+      out[i + 3] = alpha
+    }
+    return out
+  }
+  const plan = createAdjustPlan(a)
+  const tmp = [0, 0, 0]
   for (let i = 0; i < values.length; i += 4) {
     const alpha = values[i + 3]
     if (!(alpha > 0)) continue
-    const straight = [values[i] / alpha, values[i + 1] / alpha, values[i + 2] / alpha]
-    const adjusted = applyImageAdjust(straight, a, true)
-    out[i] = adjusted[0] * alpha
-    out[i + 1] = adjusted[1] * alpha
-    out[i + 2] = adjusted[2] * alpha
+    let c0 = values[i] / alpha
+    let c1 = values[i + 1] / alpha
+    let c2 = values[i + 2] / alpha
+    c0 = c0 < 0 ? 0 : c0 > 1 ? 1 : c0
+    c1 = c1 < 0 ? 0 : c1 > 1 ? 1 : c1
+    c2 = c2 < 0 ? 0 : c2 > 1 ? 1 : c2
+    applyCoreScalar(plan, c0, c1, c2, tmp)
+    out[i] = tmp[0] * alpha
+    out[i + 1] = tmp[1] * alpha
+    out[i + 2] = tmp[2] * alpha
     out[i + 3] = alpha
   }
   return out

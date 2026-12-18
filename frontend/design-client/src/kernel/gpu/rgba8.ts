@@ -53,8 +53,16 @@ export function solidRgba8(rgb: number[], opacity: number): number[] {
 export function minifiedPreviewRgba8(bytes: Uint8Array): Uint8Array {
   for (let i = 0; i < bytes.length; i += 4) {
     const alpha = bytes[i + 3]
-    for (let c = 0; c < 3; c++)
-      bytes[i + c] = alpha ? Math.min(255, Math.floor((bytes[i + c] * 510 + alpha) / (alpha * 2))) : 0
+    if (!alpha) {
+      bytes[i] = 0
+      bytes[i + 1] = 0
+      bytes[i + 2] = 0
+      continue
+    }
+    const denom = alpha * 2
+    bytes[i] = Math.min(255, Math.floor((bytes[i] * 510 + alpha) / denom))
+    bytes[i + 1] = Math.min(255, Math.floor((bytes[i + 1] * 510 + alpha) / denom))
+    bytes[i + 2] = Math.min(255, Math.floor((bytes[i + 2] * 510 + alpha) / denom))
   }
   return bytes
 }
