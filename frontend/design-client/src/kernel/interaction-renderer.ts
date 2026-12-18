@@ -1,3 +1,4 @@
+import { KERNEL_ERROR_CODES } from './error-codes'
 import { poseTransformMatches } from './pose-transform-match'
 import { isBitmapPoseLayer, isInnerShadowFill } from './interaction-patch-transforms'
 import { captureFailureCause, observedFailureCause, type FailedCaptureCause } from './pose-failed-cause'
@@ -2310,7 +2311,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                     staged.push({...tile,serial:serial--})
                   }, signal)
                 causePhase=3
-                if(!current())throw Error('PREVIEW_CANCELLED')
+                if(!current())throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                 if(staged.length!==plan.length)throw Error('Incomplete exact interaction tile group')
                 capturedTiles=staged
                 return result
@@ -2426,7 +2427,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               causePhase=3
               break
             } catch (error) {
-              if (!current()) throw Error('PREVIEW_CANCELLED')
+              if (!current()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
               if(!reduced && !resident.tiledExact && recoverableInteractionBudget(error)){
                 // Keep the previous complete pose until every replacement
                 // tile is ready. The kernel owns backdrop halo and HQ resolve.
@@ -2537,7 +2538,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
             !resident.active && !this.props?.active
           const deviceLost = renderFailureFields(error).failureCategory === 4 ||
             /device lost|GPU device|has been lost|设备已丢失/i.test(String(error))
-          if (String(error).includes('PREVIEW_CANCELLED')) {
+          if (String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) {
             // Cancellation is an interrupted preview, not a rendering failure.
             // Clear the request dedup fence so a later prepare or pointer input
             // can retry. Do not call onReady here: that schedules React prepare

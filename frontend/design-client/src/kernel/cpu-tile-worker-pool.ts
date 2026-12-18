@@ -1,3 +1,4 @@
+import { KERNEL_ERROR_CODES } from './error-codes'
 import type { DesignDocument } from '../model'
 import type { KernelOptions, KernelResult, KernelStats, TileResult } from './client'
 import { evaluateRenderGeneration } from './render-flag-policy'
@@ -231,7 +232,7 @@ export class CpuTileWorkerPool {
         clearTimeout(pending.timer)
         slot.pending = undefined
         slot.busy = false
-        pending.reject(new Error('PREVIEW_CANCELLED'))
+        pending.reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
       }
       return
     }
@@ -290,7 +291,7 @@ export class CpuTileWorkerPool {
         clearTimeout(pending.timer)
         slot.pending = undefined
         slot.busy = false
-        pending.reject(new Error('PREVIEW_CANCELLED'))
+        pending.reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
       }
       try {
         slot.worker.postMessage({
@@ -302,7 +303,7 @@ export class CpuTileWorkerPool {
         /* ignore closed worker */
       }
     }
-    rejectBatch?.(new Error('PREVIEW_CANCELLED'))
+    rejectBatch?.(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
   }
 
   releaseRetainedDocument(): void {
@@ -358,7 +359,7 @@ export class CpuTileWorkerPool {
       throw new Error('Invalid tile request')
     }
     const isCancelled = () => request.signal?.aborted === true || request.cancelled?.() === true
-    if (isCancelled()) throw new Error('PREVIEW_CANCELLED')
+    if (isCancelled()) throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
 
     // Supersede any prior in-flight CPU tile batch cleanly before starting the new generation.
     if (this.activeBatchReject) {
@@ -379,7 +380,7 @@ export class CpuTileWorkerPool {
         ? await request.resolveLocalFonts(serialized, request.document)
         : undefined
       serializeMs = performance.now() - serializeStart
-      if (!isCurrent()) throw new Error('PREVIEW_CANCELLED')
+      if (!isCurrent()) throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
       this.documentSnapshot = request.document
       this.documentRevision += 1
       this.serializedDocument = serialized
@@ -400,7 +401,7 @@ export class CpuTileWorkerPool {
     const runTileOnSlot = (slot: WorkerSlot, tile: RasterTile): Promise<void> =>
       new Promise<void>((resolve, reject) => {
         if (!isCurrent()) {
-          reject(new Error('PREVIEW_CANCELLED'))
+          reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
           return
         }
         const id = this.nextRequestId++
@@ -469,7 +470,7 @@ export class CpuTileWorkerPool {
       if (request.signal) {
         const onAbort = () => {
           this.cancelGeneration('preview')
-          settleReject(new Error('PREVIEW_CANCELLED'))
+          settleReject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
         }
         request.signal.addEventListener('abort', onAbort, { once: true })
         batchAbortCleanup = () => request.signal?.removeEventListener('abort', onAbort)
@@ -478,7 +479,7 @@ export class CpuTileWorkerPool {
       const pumpSlot = async (slot: WorkerSlot) => {
         while (!settled) {
           if (!isCurrent()) {
-            settleReject(new Error('PREVIEW_CANCELLED'))
+            settleReject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
             return
           }
           const tileIndex = nextTileIndex
@@ -490,7 +491,7 @@ export class CpuTileWorkerPool {
 
       Promise.all(activeSlots.map(slot => pumpSlot(slot))).then(
         () => {
-          if (!isCurrent()) settleReject(new Error('PREVIEW_CANCELLED'))
+          if (!isCurrent()) settleReject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
           else settleResolve()
         },
         (error) => {

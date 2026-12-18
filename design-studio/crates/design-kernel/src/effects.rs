@@ -1862,11 +1862,11 @@ fn horizontal_band<const CHANNELS: usize>(
     let mut taps = vec![0_f32; (2 * radius + 1) as usize];
     for (offset, row) in pixels.chunks_exact_mut(stride).enumerate() {
         if cancel.load(Ordering::Relaxed) {
-            return Err("PREVIEW_CANCELLED".into());
+            return Err(crate::error_codes::PREVIEW_CANCELLED.into());
         }
         if caller && crate::render_cancellation::checkpoint().is_err() {
             cancel.store(true, Ordering::Release);
-            return Err("PREVIEW_CANCELLED".into());
+            return Err(crate::error_codes::PREVIEW_CANCELLED.into());
         }
         let line = start_line + offset as i32;
         load_filtered_line::<CHANNELS>(row, &mut source_line);
@@ -1972,11 +1972,11 @@ fn vertical_band<const CHANNELS: usize>(
     let mut taps = vec![0_f32; (2 * radius + 1) as usize];
     for column in 0..rows[0].len() {
         if cancel.load(Ordering::Relaxed) {
-            return Err("PREVIEW_CANCELLED".into());
+            return Err(crate::error_codes::PREVIEW_CANCELLED.into());
         }
         if caller && crate::render_cancellation::checkpoint().is_err() {
             cancel.store(true, Ordering::Release);
-            return Err("PREVIEW_CANCELLED".into());
+            return Err(crate::error_codes::PREVIEW_CANCELLED.into());
         }
         for (row, source) in rows.iter().zip(&mut source_line) {
             *source = std::array::from_fn(|c| row[column].0[4 - CHANNELS + c]);

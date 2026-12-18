@@ -534,7 +534,7 @@ async fn opened_with_assets(
     let bytes: Option<Vec<u8>> = row.try_get("snapshot").map_err(db)?;
     let bytes = bytes.ok_or_else(|| {
         BackendError::new(
-            "DOCUMENT_RESOURCE_LIMIT",
+            futureox_design_foundation::error_codes::DOCUMENT_RESOURCE_LIMIT,
             "Snapshot exceeds this session's working-memory allowance; stored bytes retained",
         )
     })?;
@@ -584,7 +584,7 @@ async fn opened_for_delta(
     let bytes: Option<Vec<u8>> = row.try_get("snapshot").map_err(db)?;
     let bytes = bytes.ok_or_else(|| {
         BackendError::new(
-            "DOCUMENT_RESOURCE_LIMIT",
+            futureox_design_foundation::error_codes::DOCUMENT_RESOURCE_LIMIT,
             "Snapshot exceeds this session's working-memory allowance; stored bytes retained",
         )
     })?;

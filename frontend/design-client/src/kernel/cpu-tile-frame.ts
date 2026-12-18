@@ -1,3 +1,4 @@
+import { KERNEL_ERROR_CODES } from './error-codes'
 import { isDecodedImageBudgetFailure } from '../canvas-status-label'
 import type { RasterTile } from './tile-cache'
 
@@ -43,7 +44,7 @@ export async function sampleCpuTile(frame: CpuTileFrame, render: (options: CpuTi
   current: () => boolean, preview: boolean) {
   let reason = ''
   for (const divisor of [1,2,4]) {
-    if (!current()) throw Error('PREVIEW_CANCELLED')
+    if (!current()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
     const width=Math.ceil(frame.width/divisor), height=Math.ceil(frame.height/divisor)
     const view={x:frame.view.x/divisor,y:frame.view.y/divisor,zoom:frame.view.zoom/divisor}
     if (divisor > 1 && view.zoom < .001) break

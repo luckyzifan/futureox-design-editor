@@ -5278,7 +5278,7 @@ impl Engine {
                 crate::render_cancellation::checkpoint()?;
                 Ok(Some(frame.rgba))
             }
-            Err(error) if error == "PREVIEW_CANCELLED" => Err(error),
+            Err(error) if error == crate::error_codes::PREVIEW_CANCELLED => Err(error),
             Err(_) => Ok(None),
         }
     }

@@ -1,3 +1,4 @@
+import { KERNEL_ERROR_CODES } from './error-codes'
 import type { RenderMailbox } from './render-mailbox'
 
 /** Product-default budget for one refinement burst: a 60 Hz display frame. */
@@ -81,7 +82,7 @@ export class NavigationRefinementScheduler {
       } while (more && owns() && turns < 4 && spent < (this.goal?.budgetMs ?? Infinity))
       return true
     } catch (error) {
-      if (!String(error).includes('PREVIEW_CANCELLED') && owns()) this.goal!.failed(error)
+      if (!String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED) && owns()) this.goal!.failed(error)
       return false
     } finally { this.busy = false }
   }

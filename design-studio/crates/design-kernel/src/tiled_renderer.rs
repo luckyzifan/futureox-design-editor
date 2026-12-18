@@ -1406,7 +1406,7 @@ impl TiledRenderer {
                         }],
                     )?;
                 }
-                Err(error) if error == "PREVIEW_CANCELLED" => saw_cancel = true,
+                Err(error) if error == crate::error_codes::PREVIEW_CANCELLED => saw_cancel = true,
                 Err(error) => {
                     if real_error.is_none() {
                         real_error = Some(error);
@@ -1590,7 +1590,7 @@ impl TiledRenderer {
             return Err(error);
         }
         if stopped || cancel.load(Ordering::Acquire) {
-            return Err("PREVIEW_CANCELLED".into());
+            return Err(crate::error_codes::PREVIEW_CANCELLED.into());
         }
         if handled.iter().any(|done| !done) {
             return Err("Parallel rasterisation ended with an unanswered tile".into());

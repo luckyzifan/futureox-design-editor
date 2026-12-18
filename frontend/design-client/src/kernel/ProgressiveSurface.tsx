@@ -2440,7 +2440,7 @@ export function ProgressiveSurfaceImpl(
           }
           // A cancelled required batch can leave the current camera without
           // a completion or any input to wake its exact scheduler.
-          if (current() && !latestNavigationZoom.current.active && String(error).includes('PREVIEW_CANCELLED'))
+          if (current() && !latestNavigationZoom.current.active && String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
             retryIncompleteFrame()
           throw error
         } finally {
@@ -2646,7 +2646,7 @@ export function ProgressiveSurfaceImpl(
       }
       recordRenderDiagnostic({ kind: 'error', zoom: view.zoom, dpr,
         requestedDensity: view.zoom * dpr, errorCode: renderDiagnosticError(error) })
-      if (String(error).includes('PREVIEW_CANCELLED')) return
+      if (String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) return
       // A retained camera image may cover the request. An empty or unrelated
       // tile cannot hide a failed first frame or suppress backend recovery.
       // Pressure on a covered display keeps the localized retained-picture
@@ -3131,7 +3131,7 @@ export function ProgressiveSurfaceImpl(
           // Warm page coverage in background maintenance after visible exact pixels settle.
           if (!navigationZoom.active) coldOverview = seed
           else try { await seed() }
-          catch (error) { if (String(error).includes('PREVIEW_CANCELLED')) return }
+          catch (error) { if (String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) return }
           if (!current()) return
         }
         const nativeDevice = previewDevice.current.client === c ? previewDevice.current.key : undefined
@@ -3309,7 +3309,7 @@ export function ProgressiveSurfaceImpl(
               const result = await c.render(doc, options, false, backend, false, false, undefined, undefined, intent.signal)
               if (!intent.current()) {
                 result.bitmap?.close(); if (result.gpuTile) c.releasePresented([result.gpuTile])
-                throw Error('PREVIEW_CANCELLED')
+                throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
               }
               return result
             }
@@ -3873,7 +3873,7 @@ export function ProgressiveSurfaceImpl(
               bytes: result.bytes, bitmap: result.bitmap, gpuTile: result.gpuTile, backend: result.backend,
               description: result.description || '', milliseconds: result.milliseconds, cached: false })
           } catch (error) {
-            if (String(error).includes('PREVIEW_CANCELLED')) {
+            if (String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) {
               if (!current()) return
             } else if (/device lost|GPU device|has been lost|设备已丢失|recovery failed/i.test(String(error)) ||
               !isRecoverablePreviewBudget(error) && !retainedPressureError(error) && !isDisplayBudgetError(error) &&
@@ -3937,7 +3937,7 @@ export function ProgressiveSurfaceImpl(
             runningCoverage?.finish()
           } catch (error) {
             runningCoverage?.finish()
-            if (String(error).includes('PREVIEW_CANCELLED')) {
+            if (String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) {
               if (!current()) return
             } else if (/device lost|GPU device|has been lost|设备已丢失|recovery failed/i.test(String(error)) ||
                 !isRecoverablePreviewBudget(error) && !retainedPressureError(error) && !isDisplayBudgetError(error) &&

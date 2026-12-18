@@ -1,3 +1,4 @@
+import { KERNEL_ERROR_CODES } from './error-codes'
 import { KernelClient } from './client'
 import type { DesignDocument } from '../model'
 
@@ -31,7 +32,7 @@ try {
     const pending = render()
     const timer = setTimeout(() => client.cancelPreview(), 8)
     try { await pending } catch (error) {
-      if (!String(error).includes('PREVIEW_CANCELLED')) throw error
+      if (!String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) throw error
       cancelled++
     } finally { clearTimeout(timer) }
     report.stages.push({ iteration: i, cancelled, displayBytes: await bytes() })

@@ -1,3 +1,4 @@
+import { KERNEL_ERROR_CODES } from './error-codes'
 import { failureAllocationFields, inheritFailureAllocation } from '../../../design-desktop/src/render-failure-allocation.mjs'
 import { textureFailureFields, inheritTextureFailure } from '../../../design-desktop/src/render-texture-failure.mjs'
 import { runtimeConfigurationFields, inheritRuntimeConfiguration } from '../../../design-desktop/src/render-runtime-configuration.mjs'
@@ -85,13 +86,13 @@ const known: readonly [string, number, number][] = [
  ["Prefix scratch was not retired after frame abort", 5, 116],
  ["GPU device preview recovery failed", 4, 117],
  ["GPU device lost during preview recovery", 4, 118],
- ['PREVIEW_CANCELLED',1,1], ['DERIVATION_UNSUPPORTED',2,2], ['DOCUMENT_PREPARATION_PENDING',6,3],
+ [KERNEL_ERROR_CODES.PREVIEW_CANCELLED,1,1], ['DERIVATION_UNSUPPORTED',2,2], ['DOCUMENT_PREPARATION_PENDING',6,3],
  ['STALE_PREPARED_PACKET',6,4], ['DERIVATION_RECEIPT_MISSING',6,5], ['STALE_BASE',6,6], ['STALE_TARGET',6,7],
  ['PATCH_GUARD_SCHEMA',5,61], ['STALE_AUTHORED_PATCH_BASE',6,62], ['PATCH_GUARD_UNSUPPORTED',2,63],
  ['DERIVE_SCHEMA',5,8], ['DERIVE_RETRY_REJECTED',6,9], ['DERIVATION_INVALID_ENVELOPE',5,10],
  ['DERIVATION_STALE_SOURCE',6,11], ['DERIVATION_FALLBACK_BUDGET',3,12], ['DERIVATION_FALLBACK_TIMEOUT',6,13],
  ['GPU surface budget exceeded',3,64], // Native compiler extent-area guard; not renderer byte admission.
- ['SEQUENTIAL_DISPLAY_UNSUPPORTED',2,65],
+ [KERNEL_ERROR_CODES.SEQUENTIAL_DISPLAY_UNSUPPORTED,2,65],
  ['GPU 表面内存预算超限',3,20], ['GPU 浮点图片内存预算超限',3,21], ['GPU 图片总内存预算超限',3,22],
  ['GPU 图集页内存预算超限',3,23], ['GPU 图片像素预算超限',3,24], ['GPU display resident budget exceeded',3,25],
  ['GPU linear display budget exceeded',3,26], ['GPU frame command work budget exceeded',3,27], ['GPU solid instance budget exceeded',3,28],
@@ -102,7 +103,7 @@ const known: readonly [string, number, number][] = [
  ['Invalid CPU preparation request',6,50], ['CPU preparation response could not be decoded',6,51],
  ['CPU preparation request budget exceeded',3,52], ['Native preparation timed out',6,53],
  ['Invalid native preparation protocol',6,54], ['Native preparation sequence mismatch',6,55],
- ['文档补丁版本未同步，请重试当前画布',6,56], ['PREPARATION_SESSION_EXHAUSTED',6,57],
+ ['文档补丁版本未同步，请重试当前画布',6,56], [KERNEL_ERROR_CODES.PREPARATION_SESSION_EXHAUSTED,6,57],
 ]
 const codes = new Map(known.map(([message, category, code]) => [message, { failureCategory: category, failureCode: code }]))
 const knownCode=(message:string)=>codes.get(message)??(

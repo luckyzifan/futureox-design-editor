@@ -1,3 +1,4 @@
+import { KERNEL_ERROR_CODES } from './error-codes'
 import { markRenderFailure } from './render-failure-telemetry'
 import type { PreparationStateReceiptV1 } from './preparation-state'
 import { VectorEngine, unpack_native_pose_packet } from '../generated/design-kernel/design_kernel'
@@ -331,7 +332,7 @@ export class RenderKernel {
     return this.compileOwned(options,signal,(bytes,shared)=>shared?copyScenePacket(bytes):bytes)
   }
   private async compileOwned<T>(options:string,signal:AbortSignal|undefined,own:(bytes:Uint8Array,shared:boolean)=>T,transport: boolean | ScenePacketTransport = false, sceneConsumer = false, arena?: CurveArenaSlot):Promise<T> {
-    if (signal?.aborted) throw Error('PREVIEW_CANCELLED')
+    if (signal?.aborted) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
     const mode = sceneTransport(transport)
     const renderOptions = JSON.parse(options)
     const childLists = !!this.preparation && sceneConsumer && renderOptions.gpuAnalyticRegions === true

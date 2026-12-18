@@ -136,7 +136,7 @@ export class GpuRenderer {
   private progressDraws=0
   private progressAt=0
   private checkFrameCurrent() {
-    if (this.frameCurrent && !this.frameCurrent()) throw new Error('PREVIEW_CANCELLED')
+    if (this.frameCurrent && !this.frameCurrent()) throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
   }
   private byteRasterSliceFull() {
     // At ordinary densities the extra fences cost more than they save.
@@ -2487,7 +2487,7 @@ export class GpuRenderer {
     const next = this.currentImageResidency(this.scene)
     if (next?.owner === this.imageResidencyOwner && next.policy === this.imageResidencyPolicy) return
     this.retireImageResidency()
-    throw Error('PREVIEW_CANCELLED')
+    throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
   }
   /** Scheduling hint only: avoid an optional disk read for a likely GPU hit.
    * loadImages/imageFor still validate the real owner and policy, and decode
@@ -5907,7 +5907,7 @@ export class GpuRenderer {
     } catch (error) {
       // Driver encode exceptions abandon/poison their partial encoder. A real
       // abort boundary is mandatory before any caller can recover/restart.
-      await this.abortFrameAndReleaseFilterScratch(error instanceof Error && error.message === 'PREVIEW_CANCELLED' ? 'cancel' : 'admission')
+      await this.abortFrameAndReleaseFilterScratch(error instanceof Error && error.message === KERNEL_ERROR_CODES.PREVIEW_CANCELLED ? 'cancel' : 'admission')
       throw error
     } finally {
       this.sampleIndex = previousSample
@@ -8563,7 +8563,7 @@ export class GpuRenderer {
       }
     } catch (error) {
       this.failureOrigin(markRenderFailure(error, { failureStage: 12 }), 4)
-      if (scene.sequentialDisplay || error instanceof Error && error.message === 'PREVIEW_CANCELLED') {
+      if (scene.sequentialDisplay || error instanceof Error && error.message === KERNEL_ERROR_CODES.PREVIEW_CANCELLED) {
         // Never pool/destroy frame resources while submitted commands still
         // reference them. This leaves the separately owned presented frame alive.
         await this.abortFrameAndReleaseFilterScratch('cancel')

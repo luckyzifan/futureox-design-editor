@@ -1267,12 +1267,12 @@ export class KernelClient {
     const gpuSlot = backend !== 'cpu' ? this.acquireGpuPermit() : undefined
     const submit = (): Promise<KernelResult> => {
       if (this.disposed) return Promise.reject(new Error('渲染器已关闭'))
-      if (cancelled()) return Promise.reject(new Error('PREVIEW_CANCELLED'))
+      if (cancelled()) return Promise.reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
       this.startWorker()
       const worker = this.worker, nativeSerializer = this.serializeNative
       const prepare = async () => {
         if (this.disposed || this.worker !== worker) throw new Error('渲染器已关闭')
-        if (cancelled()) throw new Error('PREVIEW_CANCELLED')
+        if (cancelled()) throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
         // Editor documents are immutable snapshots. Camera changes reuse the same
         // snapshot; edits/undo replace it. Revision checks prevent stale worker reads.
         const start = performance.now()
@@ -1361,7 +1361,7 @@ export class KernelClient {
           if (serialized !== undefined && this.hostFonts)
             localFonts = await resolveHostFontPayload(serialized, this.hostFonts, document)
           if (this.disposed || this.worker !== worker) throw new Error('渲染器已关闭')
-          if (cancelled()) throw new Error('PREVIEW_CANCELLED')
+          if (cancelled()) throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
           if (interaction) { this.interactionSnapshot = document; this.interactionPoseMutated = false; this.interactionRevision++ }
           else { this.documentSnapshot = document; this.documentRevision++ }
         }
@@ -1498,7 +1498,7 @@ export class KernelClient {
     if(options.renderIntent!=='preview'||!options.tileViewport)signal=undefined
     const submit=()=>{
       if(this.disposed)return Promise.reject(Error('渲染器已关闭'))
-      if(signal?.aborted)return Promise.reject(Error('PREVIEW_CANCELLED'))
+      if(signal?.aborted)return Promise.reject(Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
       this.startWorker()
       if(this.sourceSnapshotToken!==source.token){this.sourceSnapshotToken=source.token;this.documentRevision++}
       // Repeat the small capability envelope so cancellation before a previous
@@ -1546,7 +1546,7 @@ export class KernelClient {
       this.terminalDiagnostics.record('cancel',{requestId:id,reasonCode:2,channel:channel==='interaction'?1:0,generation:this.previewEpochs[channel],fillGeneration:this.tileFillEpoch})
       clearTimeout(pending.timer)
       this.pending.delete(id)
-      pending.reject(new Error('PREVIEW_CANCELLED'))
+      pending.reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
     }
     this.worker?.postMessage({ command: 'cancel-preview', channel, executionPolicy: renderExecutionPolicy })
   }
@@ -1559,7 +1559,7 @@ export class KernelClient {
   }
   private request(payload: object, progress?: (tile: TileResult) => void, transfer:Transferable[]=[], signal?: AbortSignal, synchronize?: { document: DesignDocument; acknowledge?: (receipt?: PreparationStateReceiptV1 | null) => void; settled?: () => void }, diagnosticOperation?: Record<string, number>, rejectSubmission?: () => void): Promise<KernelResult> {
     if (this.disposed) { rejectSubmission?.(); synchronize?.settled?.(); return Promise.reject(new Error('渲染器已关闭')) }
-    if (signal?.aborted) { rejectSubmission?.(); synchronize?.settled?.(); return Promise.reject(new Error('PREVIEW_CANCELLED')) }
+    if (signal?.aborted) { rejectSubmission?.(); synchronize?.settled?.(); return Promise.reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) }
     if (synchronize && this.synchronizationInputs.size >= 128) { rejectSubmission?.(); synchronize.settled?.(); return Promise.reject(new Error('Document synchronization input budget exceeded')) }
     const workerBlocked = this.ensureWorker()
     if (workerBlocked || !this.worker) {
@@ -1598,7 +1598,7 @@ export class KernelClient {
           clearTimeout(pending.timer); this.pending.delete(id)
           this.terminalDiagnostics.record('cancel', { requestId: id, reasonCode: 3 })
           this.worker?.postMessage({ command: 'cancel-request', requestId: id, executionPolicy: renderExecutionPolicy })
-          reject(new Error('PREVIEW_CANCELLED'))
+          reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
         }
         signal.addEventListener('abort', abort, { once: true })
         cleanup = () => signal.removeEventListener('abort', abort)
