@@ -1907,7 +1907,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const roundTrip = () => {
     setError('')
     try {
-      const report = sketchRoundTripGaps(editor.state.doc)
+      const report = sketchRoundTripGaps(editor.state.doc, locale)
       setGaps(report.gaps); setGapLabel('当前文档 Sketch 往返')
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'Sketch 导出失败') }
   }

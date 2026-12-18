@@ -2,7 +2,10 @@ import { userPages } from '../fig-document'
 import { import_sketch_json } from '../generated/design-kernel/design_kernel'
 import type { DesignDocument, DesignNode } from '../model'
 import { exportSketchDocument } from '../automation/sketch'
+import { AutomationError } from '../automation/types'
 import { base64ToBytes } from '../shared/encoding'
+import { sketchExportFailureNotice, sketchExportFailureText } from '../sketch-export-failure-text'
+import type { InterfaceLocale } from '../interface-preference'
 
 export type PageOutline = { name: string; frames: string[]; texts: string[] }
 export type DesignOutline = { pages: PageOutline[] }
@@ -56,7 +59,15 @@ export async function compareUserFile(current: DesignDocument, file: File): Prom
   throw new Error('请选择 .fig 或 .sketch 文件')
 }
 
-export function sketchRoundTripGaps(doc: DesignDocument): { gaps: DesignGap[]; warnings: string[] } {
+/** The kernel refusal the export dialog's catalog matches on. The automation
+ * wrapper keeps it in `details.reason`; anything else is returned unchanged. */
+function sketchRefusal(error: unknown): unknown {
+  const details = error instanceof AutomationError ? error.details : undefined
+  const reason = details && typeof details === 'object' && 'reason' in details ? details.reason : undefined
+  return typeof reason === 'string' && reason ? reason : error
+}
+
+export function sketchRoundTripGaps(doc: DesignDocument, locale: InterfaceLocale = 'en'): { gaps: DesignGap[]; warnings: string[] } {
   try {
     const exported = exportSketchDocument(doc)
     const bytes = base64ToBytes(exported.base64)
@@ -67,8 +78,10 @@ export function sketchRoundTripGaps(doc: DesignDocument): { gaps: DesignGap[]; w
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    const reason = error && typeof error === 'object' && 'details' in error ? JSON.stringify((error as { details?: unknown }).details) : ''
-    return { gaps: [{ code: 'missing-frame', detail: `Sketch 往返被真实编码器拒绝：${message}${reason ? ` ${reason}` : ''}` }], warnings: [message] }
+    const refusal = sketchRefusal(error)
+    const explanation = sketchExportFailureText(refusal, locale) ?? sketchExportFailureNotice(refusal, locale)
+    const refused = locale === 'en' ? 'Sketch round trip was rejected by the real encoder: ' : 'Sketch 往返被真实编码器拒绝：'
+    return { gaps: [{ code: 'missing-frame', detail: `${refused}${explanation}` }], warnings: [message] }
   }
 }
 
