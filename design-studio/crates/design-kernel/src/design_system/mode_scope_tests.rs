@@ -1,0 +1,688 @@
+use super::*;
+use serde_json::json;
+use std::sync::Arc;
+
+#[test]
+fn consumption_paths_address_array_slots_and_an_omitted_corner_radius() {
+    assert!(valid_property("radii.0") && valid_property("radii.3"));
+    assert!(!valid_property("radii.4") && !valid_property("strokes.16.width"));
+    assert!(valid_property("strokes.0.width") && valid_property("strokes.15.width"));
+    assert!(valid_property("strokes.0.paint.color") && !valid_property("strokes.16.paint.color"));
+    assert_eq!(binding_kind("strokes.0.paint.color"), Some("color"));
+    assert!(binding_accepts("text", "number") && binding_accepts("text", "string"));
+    assert!(!binding_accepts("width", "timing") && !binding_accepts("width", "easing"));
+    let stroke_only = vec!["STROKE_COLOR".into()];
+    assert!(!scope_allows(Some(&stroke_only), "fills.0.color"));
+    assert!(scope_allows(Some(&stroke_only), "strokes.0.paint.color"));
+    assert!(scope_allows(None, "fills.0.color"));
+    assert!(!scope_allows(Some(&Vec::new()), "fills.0.color"));
+    let gap_only = vec!["GAP".into()];
+    assert!(scope_allows(Some(&gap_only), "layout.gap"));
+    assert!(scope_allows(Some(&gap_only), "layout.padding.0"));
+    assert!(!scope_allows(Some(&gap_only), "layout.padding.4"));
+    assert!(valid_property("layout.padding.2") && valid_property("cornerRadius"));
+    assert!(valid_property("textStyle.paragraphSpacing") && valid_property("sizing.minWidth"));
+    assert_eq!(binding_kind("strokes.0.width"), Some("number"));
+    assert_eq!(binding_kind("radii.1"), Some("number"));
+    let mut value = json!({
+        "radii": [0., 0., 0., 0.],
+        "strokes": [{"width": 1.}],
+        "layout": {"padding": [1., 1., 1., 1.]}
+    });
+    set_path(&mut value, "radii.0", json!(5.)).unwrap();
+    set_path(&mut value, "strokes.0.width", json!(4.)).unwrap();
+    set_path(&mut value, "layout.padding.3", json!(2.)).unwrap();
+    set_path(&mut value, "cornerRadius", json!(3.)).unwrap();
+    assert_eq!(value["radii"][0], json!(5.));
+    assert_eq!(value["strokes"][0]["width"], json!(4.));
+    assert_eq!(value["layout"]["padding"][3], json!(2.));
+    assert_eq!(value["cornerRadius"], json!(3.));
+    assert!(set_path(&mut value, "radii.4", json!(1.)).is_err());
+    assert!(set_path(&mut value, "layout.missing.0", json!(1.)).is_err());
+    // A default frame omits `sizing`; min-width must still bind.
+    let mut omitted = json!({"id": "n", "kind": "frame"});
+    set_path(&mut omitted, "sizing.minWidth", json!(120.)).unwrap();
+    assert_eq!(omitted["sizing"]["minWidth"], json!(120.));
+}
+
+#[test]
+fn line_height_multiplier_is_not_frozen_by_a_previous_pixel_mode() {
+    let system: DesignSystem = serde_json::from_value(json!({
+        "collections": {"c": {"name": "Theme", "modes": ["Tight", "Loose"], "defaultMode": "Tight"}},
+        "variables": {"lh": {
+            "name": "Line height", "collection": "c", "kind": "number",
+            "values": {"Tight": 10., "Loose": 24.}
+        }},
+        "activeModes": {"c": "Tight"}, "styles": {}
+    }))
+    .unwrap();
+    let mut node: crate::scene::Node = serde_json::from_value(json!({
+        "id": "t", "kind": "text", "text": "Hello", "width": 200., "height": 40.,
+        "fontSize": 16., "textStyle": {"fontId": "default", "lineHeight": 1.35},
+        "bindings": {"textStyle.lineHeight": "lh"}
+    }))
+    .unwrap();
+    let tight = BTreeMap::from([("c".to_string(), "Tight".to_string())]);
+    resolve_node(
+        Some(&system),
+        &mut node,
+        &Modes::default().with(&tight),
+        |_| false,
+    )
+    .unwrap();
+    assert_eq!(node.text_style.as_ref().unwrap().line_height_pixels, None);
+    assert!((node.text_style.as_ref().unwrap().line_height - 10.).abs() < 1e-9);
+    let loose = BTreeMap::from([("c".to_string(), "Loose".to_string())]);
+    resolve_node(
+        Some(&system),
+        &mut node,
+        &Modes::default().with(&loose),
+        |_| false,
+    )
+    .unwrap();
+    assert_eq!(
+        node.text_style.as_ref().unwrap().line_height_pixels,
+        Some(24.)
+    );
+    resolve_node(
+        Some(&system),
+        &mut node,
+        &Modes::default().with(&tight),
+        |_| false,
+    )
+    .unwrap();
+    assert_eq!(node.text_style.as_ref().unwrap().line_height_pixels, None);
+    assert!((node.text_style.as_ref().unwrap().line_height - 10.).abs() < 1e-9);
+}
+
+#[test]
+fn resolved_font_names_round_trip_only_when_they_name_a_real_source() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion":4,"id":"d","name":"Fonts",
+        "pages":[{"id":"p","name":"Page","background":"#ffffff","children":[]}],
+        "nodes":{},
+        "designSystem":{"fontSources":{"text":{"style":"PingFang SC","runs":{"0":"PingFang SC Bold"},"resolved":["PingFang SC"]}}}
+    }))
+    .unwrap();
+    validate(&doc).unwrap();
+    let again = serde_json::to_value(&doc.design_system).unwrap();
+    assert_eq!(
+        again["fontSources"]["text"]["resolved"],
+        json!(["PingFang SC"])
+    );
+    doc.design_system
+        .as_mut()
+        .unwrap()
+        .font_sources
+        .get_mut("text")
+        .unwrap()
+        .resolved
+        .insert("Unknown".into());
+    assert!(validate(&doc).is_err());
+}
+#[test]
+fn font_digest_round_trips_and_rejects_a_family_name() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion":4,"id":"d","name":"Fonts",
+        "pages":[{"id":"p","name":"Page","background":"#ffffff","children":[]}],
+        "nodes":{},
+        "designSystem":{"fontSources":{"text":{
+            "style":"Poppins Bold",
+            "digest":"45dc28c425c3ee2237440bf9cb926753c5aa3b5c",
+            "runs":{"0":"Poppins Medium"},
+            "runDigests":{"0":"01be8feaed323d19eeccf16fd79ea3b74206cfdb"}
+        }}}
+    }))
+    .unwrap();
+    validate(&doc).unwrap();
+    let again = serde_json::to_value(&doc.design_system).unwrap();
+    assert_eq!(
+        again["fontSources"]["text"]["digest"],
+        "45dc28c425c3ee2237440bf9cb926753c5aa3b5c"
+    );
+    doc.design_system
+        .as_mut()
+        .unwrap()
+        .font_sources
+        .get_mut("text")
+        .unwrap()
+        .digest = Some("Poppins".into());
+    assert!(validate(&doc).is_err());
+}
+#[test]
+fn long_mode_names_share_ancestor_and_template_storage() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion":6,"id":"d","name":"Shared mode scopes",
+        "pages":[{"id":"p","name":"Page","background":"#ffffff","children":[]}],
+        "nodes":{},"designSystem":{}
+    }))
+    .unwrap();
+    for i in 0..64 {
+        let id = format!("collection{i}{}", "c".repeat(1024));
+        let mode = "m".repeat(1024);
+        let system = doc.design_system.as_mut().unwrap();
+        system.collections.insert(
+            id.clone(),
+            Collection {
+                name: "Collection".into(),
+                modes: vec![mode.clone()],
+                default_mode: mode.clone(),
+            },
+        );
+        system.active_modes.insert(id, mode);
+    }
+    let mut main: Node = serde_json::from_value(json!({
+        "id":"main","kind":"frame","width":1,"height":1,"component":{}
+    }))
+    .unwrap();
+    main.variable_modes = doc.design_system.as_ref().unwrap().active_modes.clone();
+    doc.nodes.insert("main".into(), main);
+    doc.pages[0].children.push("main".into());
+    for i in 0..512 {
+        let id = format!("node{i}");
+        let n: Node = serde_json::from_value(json!({
+            "id":id,"kind":"frame","width":1,"height":1,
+            "instance":{"componentId":"main"}
+        }))
+        .unwrap();
+        doc.pages[0].children.push(id.clone());
+        doc.nodes.insert(id, n);
+    }
+    doc.validate().unwrap();
+    let contexts = node_mode_contexts(&doc).unwrap();
+    let ancestor = contexts["main"].inherited.0.as_ref().unwrap();
+    let template = &contexts["main"].effective.0.as_ref().unwrap().selections;
+    for i in 0..512 {
+        let context = &contexts[&format!("node{i}")];
+        assert!(Arc::ptr_eq(context.inherited.0.as_ref().unwrap(), ancestor));
+        assert!(Arc::ptr_eq(
+            &context.effective.0.as_ref().unwrap().selections,
+            template
+        ));
+    }
+    // Removing the template's selections makes every effective scope share
+    // the one document scope too, including binding-free legacy scenes.
+    doc.nodes.get_mut("main").unwrap().variable_modes.clear();
+    let contexts = node_mode_contexts(&doc).unwrap();
+    let ancestor = contexts["main"].inherited.0.as_ref().unwrap();
+    for context in contexts.values() {
+        assert!(Arc::ptr_eq(context.effective.0.as_ref().unwrap(), ancestor));
+    }
+}
+
+#[test]
+fn number_text_and_stroke_color_follow_the_active_mode() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion":4,"id":"d","name":"Live bindings",
+        "pages":[{"id":"p","name":"Page","background":"#ffffff","children":["frame","label"]}],
+        "designSystem":{
+            "collections":{"theme":{"name":"Theme","modes":["Mode 1","Mode 2"],"defaultMode":"Mode 1"}},
+            "activeModes":{"theme":"Mode 2"},
+            "variables":{
+                "gap":{"name":"Gap QA 2","collection":"theme","kind":"number","values":{"Mode 1":42.5,"Mode 2":73}},
+                "accent":{"name":"Accent QA 4","collection":"theme","kind":"color","scopes":["STROKE_COLOR"],
+                    "values":{"Mode 1":"#ffffff","Mode 2":"#112233"}}
+            }
+        },
+        "nodes":{
+            "frame":{"id":"frame","kind":"frame","width":40,"height":24,"variableModes":{"theme":"Mode 2"},
+                "strokes":[{"width":1,"paint":{"kind":"solid","color":"#ffffff"}}],
+                "bindings":{"strokes.0.paint.color":"accent"}},
+            "label":{"id":"label","kind":"text","width":40,"height":24,"text":"73","fontSize":16,
+                "variableModes":{"theme":"Mode 2"},"bindings":{"text":"gap"}}
+        }
+    }))
+    .unwrap();
+    resolve(&mut doc).unwrap();
+    assert_eq!(doc.nodes["label"].text, "73");
+    assert_eq!(doc.nodes["frame"].strokes[0].paint.color, "#112233");
+    doc.nodes.get_mut("label").unwrap().variable_modes.clear();
+    doc.nodes.get_mut("frame").unwrap().variable_modes.clear();
+    doc.design_system
+        .as_mut()
+        .unwrap()
+        .active_modes
+        .insert("theme".into(), "Mode 1".into());
+    resolve(&mut doc).unwrap();
+    assert_eq!(doc.nodes["label"].text, "42.50");
+    assert_eq!(doc.nodes["frame"].strokes[0].paint.color, "#ffffff");
+    assert_eq!(doc.nodes["label"].bindings["text"], "gap");
+    assert_eq!(
+        doc.nodes["frame"].bindings["strokes.0.paint.color"],
+        "accent"
+    );
+    let opened = crate::binfmt::decode(&crate::binfmt::encode(&doc)).unwrap();
+    assert_eq!(
+        opened.design_system.as_ref().unwrap().variables["accent"]
+            .scopes
+            .as_deref(),
+        Some(["STROKE_COLOR".to_string()].as_slice())
+    );
+    assert_eq!(opened.nodes["label"].bindings["text"], "gap");
+    opened.validate().unwrap();
+}
+
+#[test]
+fn number_text_uses_two_places_and_variable_details_round_trip() {
+    assert_eq!(number_variable_text(42.5), "42.50");
+    assert_eq!(number_variable_text(73.0), "73");
+    assert_eq!(number_variable_text(42.256), "42.256");
+    assert_eq!(number_variable_text(-0.0), "0");
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 6, "id": "d", "name": "Text",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["t", "s"]}],
+        "nodes": {
+            "t": {"id": "t", "kind": "text", "name": "Label", "text": "old", "fontSize": 16.0,
+                "width": 80.0, "height": 24.0, "transform": [1, 0, 0, 1, 0, 0],
+                "fills": [{"kind": "solid", "color": "#111111"}], "bindings": {"text": "gap"}},
+            "s": {"id": "s", "kind": "text", "name": "String", "text": "old", "fontSize": 16.0,
+                "width": 80.0, "height": 24.0, "transform": [1, 0, 0, 1, 0, 32],
+                "fills": [{"kind": "solid", "color": "#111111"}], "bindings": {"text": "label"}}
+        },
+        "designSystem": {
+            "collections": {"c": {"name": "C", "modes": ["Mode 1", "Mode 2"], "defaultMode": "Mode 1"}},
+            "variables": {
+                "gap": {"name": "Gap QA 2", "collection": "c", "kind": "number",
+                    "description": "Stroke only QA",
+                    "codeSyntax": {"WEB": "arity4", "ANDROID": "arity_4", "iOS": "arityFour"},
+                    "values": {"Mode 1": 42.5, "Mode 2": 73}},
+                "label": {"name": "Label", "collection": "c", "kind": "string",
+                    "values": {"Mode 1": "42.5", "Mode 2": "kept"}}
+            },
+            "activeModes": {"c": "Mode 1"}
+        }
+    }))
+    .unwrap();
+    validate(&doc).unwrap();
+    resolve(&mut doc).unwrap();
+    assert_eq!(doc.nodes["t"].text, "42.50");
+    assert_eq!(doc.nodes["t"].bindings["text"], "gap");
+    assert_eq!(doc.nodes["s"].text, "42.5");
+    doc.design_system
+        .as_mut()
+        .unwrap()
+        .active_modes
+        .insert("c".into(), "Mode 2".into());
+    resolve(&mut doc).unwrap();
+    assert_eq!(doc.nodes["t"].text, "73");
+    assert_eq!(doc.nodes["s"].text, "kept");
+    let stored = serde_json::to_value(&doc.design_system).unwrap();
+    assert_eq!(stored["variables"]["gap"]["description"], "Stroke only QA");
+    assert_eq!(stored["variables"]["gap"]["codeSyntax"]["WEB"], "arity4");
+    assert!(stored["variables"]["label"].get("codeSyntax").is_none());
+    doc.design_system
+        .as_mut()
+        .unwrap()
+        .variables
+        .get_mut("gap")
+        .unwrap()
+        .description = "\u{0001}".into();
+    assert!(validate(&doc).is_err());
+}
+
+#[test]
+fn shared_text_style_applies_its_source_font_size() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion":4,"id":"d","name":"Shared text size",
+        "pages":[{"id":"p","name":"Page","background":"#ffffff","children":["t"]}],
+        "nodes":{"t":{"id":"t","kind":"text","name":"Heading","text":"Title","fontSize":16.0,
+            "width":200.0,"height":60.0,"transform":[1,0,0,1,0,0],
+            "fills":[{"kind":"solid","color":"#111111"}],
+            "textStyle":{"fontId":"default","fallbacks":[],"weight":400,"lineHeight":1.35,
+                "letterSpacing":0,"wrap":false,"align":"start","direction":"auto",
+                "writingMode":"horizontal","verticalAlign":"top"},
+            "styleRefs":{"textStyle":"heading"}}},
+        "designSystem":{"styles":{"heading":{"name":"Heading 48","kind":"text","value":{
+            "fontId":"default","fallbacks":[],"weight":700,"lineHeight":1.35,
+            "letterSpacing":0,"wrap":false,"align":"start","direction":"auto",
+            "writingMode":"horizontal","verticalAlign":"top","fontSize":48.0
+        }}}}
+    }))
+    .unwrap();
+    validate(&doc).unwrap();
+    resolve(&mut doc).unwrap();
+    assert_eq!(doc.nodes["t"].font_size, 48.0);
+    assert_eq!(doc.nodes["t"].text_style.as_ref().unwrap().weight, 700.0);
+}
+
+#[test]
+fn one_paint_style_can_drive_a_fill_or_a_stroke_paint() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion":4,"id":"d","name":"Shared paint",
+        "pages":[{"id":"p","name":"Page","background":"#ffffff","children":["r"]}],
+        "nodes":{"r":{"id":"r","kind":"rectangle","name":"Shape","width":80.0,"height":40.0,
+            "transform":[1,0,0,1,0,0],"fills":[],
+            "strokes":[{"id":"s","paint":{"kind":"solid","color":"#000000"},"width":3.0}],
+            "styleRefs":{"strokes":"accent"}}},
+        "designSystem":{"styles":{"accent":{"name":"Accent","kind":"paint",
+            "value":[{"kind":"solid","color":"#ff0000"}]}}}
+    }))
+    .unwrap();
+    validate(&doc).unwrap();
+    resolve(&mut doc).unwrap();
+    assert_eq!(doc.nodes["r"].strokes[0].paint.color, "#ff0000");
+    assert_eq!(doc.nodes["r"].strokes[0].width, 3.0);
+}
+
+#[test]
+fn text_style_with_include_alignment_false_preserves_target_alignment() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 6, "id": "d", "name": "TextAlign",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["t"]}],
+        "nodes": {
+            "t": {"id": "t", "kind": "text", "name":"Label", "text": "Hi", "fontSize": 16.0,
+                "width": 80.0, "height": 24.0, "transform": [1, 0, 0, 1, 0, 0],
+                "textStyle": {"align": "end", "weight": 400},
+                "fills": [{"kind": "solid", "color": "#111111"}],
+                "styleRefs": {"textStyle": "ts1"}}
+        },
+        "designSystem": {
+            "styles": {
+                "ts1": {
+                    "name": "Body",
+                    "kind": "text",
+                    "value": {"align": "start", "weight": 700, "includeAlignment": false, "includeColor": false}
+                }
+            }
+        }
+    }))
+    .unwrap();
+    validate(&doc).unwrap();
+    resolve(&mut doc).unwrap();
+    let resolved = doc.nodes["t"].text_style.as_ref().unwrap();
+    assert_eq!(resolved.weight, 700.0);
+    assert_eq!(resolved.align, "end");
+}
+
+#[test]
+fn figma_text_style_without_align_preserves_target_alignment() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 6, "id": "d", "name": "FigmaTextAlign",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["t"]}],
+        "nodes": {
+            "t": {"id": "t", "kind": "text", "name":"Label", "text": "Hi", "fontSize": 16.0,
+                "width": 80.0, "height": 24.0, "transform": [1, 0, 0, 1, 0, 0],
+                "textStyle": {"align": "center", "verticalAlign": "bottom", "weight": 400},
+                "fills": [{"kind": "solid", "color": "#111111"}],
+                "styleRefs": {"textStyle": "ts1"}}
+        },
+        "designSystem": {
+            "styles": {
+                "ts1": {
+                    "name": "H1",
+                    "kind": "text",
+                    "value": {"fontSize": 24.0, "weight": 700, "wrap": false}
+                }
+            }
+        }
+    }))
+    .unwrap();
+    validate(&doc).unwrap();
+    resolve(&mut doc).unwrap();
+    let resolved = doc.nodes["t"].text_style.as_ref().unwrap();
+    assert_eq!(resolved.weight, 700.0);
+    assert_eq!(doc.nodes["t"].font_size, 24.0);
+    assert_eq!(resolved.align, "center");
+    assert_eq!(resolved.vertical_align, "bottom");
+}
+
+#[test]
+fn extended_variable_paths_node_fill_scopes_page_modes_and_grid_styles() {
+    // Extended variable paths (#2114 item 2)
+    for path in [
+        "effects.0.color",
+        "effects.0.radius",
+        "effects.0.x",
+        "effects.0.y",
+        "effects.0.spread",
+        "textStyle.fontId",
+        "strokes.0.paint.opacity",
+        "fills.0.stops.0.color",
+        "strokes.0.paint.stops.1.color",
+        "componentOverrides.label",
+    ] {
+        assert!(valid_property(path), "path should be valid: {path}");
+    }
+    assert_eq!(binding_kind("effects.0.color"), Some("color"));
+    assert_eq!(binding_kind("effects.0.radius"), Some("number"));
+    assert_eq!(binding_kind("textStyle.fontId"), Some("string"));
+    assert_eq!(binding_kind("strokes.0.paint.opacity"), Some("number"));
+    assert_eq!(binding_kind("fills.0.stops.0.color"), Some("color"));
+    assert_eq!(binding_kind("strokes.0.paint.stops.0.color"), Some("color"));
+    assert!(binding_accepts("componentOverrides.showIcon", "boolean"));
+    assert!(binding_accepts("componentOverrides.label", "string"));
+
+    // Node-kind fill scope filtering
+    let frame_only = vec!["FRAME_FILL".into()];
+    let shape_only = vec!["SHAPE_FILL".into()];
+    let text_only = vec!["TEXT_FILL".into()];
+    assert!(scope_allows_for_node(
+        Some(&frame_only),
+        "fills.0.color",
+        Some("frame")
+    ));
+    assert!(!scope_allows_for_node(
+        Some(&frame_only),
+        "fills.0.color",
+        Some("rectangle")
+    ));
+    assert!(!scope_allows_for_node(
+        Some(&frame_only),
+        "fills.0.color",
+        Some("text")
+    ));
+    assert!(scope_allows_for_node(
+        Some(&shape_only),
+        "fills.0.color",
+        Some("rectangle")
+    ));
+    assert!(!scope_allows_for_node(
+        Some(&shape_only),
+        "fills.0.color",
+        Some("frame")
+    ));
+    assert!(scope_allows_for_node(
+        Some(&text_only),
+        "fills.0.color",
+        Some("text")
+    ));
+    assert!(!scope_allows_for_node(
+        Some(&text_only),
+        "fills.0.color",
+        Some("rectangle")
+    ));
+    assert!(scope_allows_for_node(
+        Some(&vec!["EFFECT_COLOR".into()]),
+        "effects.0.color",
+        Some("frame")
+    ));
+    assert!(scope_allows_for_node(
+        Some(&vec!["EFFECT_FLOAT".into()]),
+        "effects.0.radius",
+        Some("frame")
+    ));
+    assert!(scope_allows_for_node(
+        Some(&vec!["FONT_FAMILY".into()]),
+        "textStyle.fontId",
+        Some("text")
+    ));
+
+    // Page-level variableModes precedence + grid shared style resolution + extended binding resolution
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 39, "id": "d", "name": "PageModesAndGrid",
+        "pages": [
+            {"id": "p1", "name": "Light Page", "background": "#ffffff", "children": ["f1"], "variableModes": {"theme": "Light"}},
+            {"id": "p2", "name": "Dark Page", "background": "#111111", "children": ["f2"], "variableModes": {"theme": "Dark"}}
+        ],
+        "designSystem": {
+            "collections": {"theme": {"name": "Theme", "modes": ["Light", "Dark"], "defaultMode": "Light"}},
+            "activeModes": {"theme": "Light"},
+            "variables": {
+                "shadowColor": {"name": "Shadow", "collection": "theme", "kind": "color", "scopes": ["EFFECT_COLOR"], "values": {"Light": "#112233", "Dark": "#445566"}},
+                "blurRadius": {"name": "Blur", "collection": "theme", "kind": "number", "scopes": ["EFFECT_FLOAT"], "values": {"Light": 4.0, "Dark": 18.0}},
+                "stopColor": {"name": "Stop", "collection": "theme", "kind": "color", "values": {"Light": "#ff0000", "Dark": "#00ff00"}}
+            },
+            "styles": {
+                "g1": {"name": "12-col", "kind": "grid", "value": [{"axis": "column", "count": 12, "gutter": 16, "margin": 24, "color": "#ff0000", "visible": true, "opacity": 0.1}]}
+            }
+        },
+        "nodes": {
+            "f1": {"id": "f1", "kind": "frame", "width": 100, "height": 100,
+                "fills": [{"id": "fill1", "kind": "linear", "color": "#000000", "stops": [{"offset": 0, "color": "#000000"}, {"offset": 1, "color": "#ffffff"}]}],
+                "effects": [{"id": "fx1", "kind": "shadow", "visible": true, "radius": 1, "x": 0, "y": 2, "spread": 0, "color": "#000000", "opacity": 0.5}],
+                "styleRefs": {"layoutGrids": "g1"},
+                "bindings": {"effects.0.color": "shadowColor", "effects.0.radius": "blurRadius", "fills.0.stops.0.color": "stopColor"}},
+            "f2": {"id": "f2", "kind": "frame", "width": 100, "height": 100,
+                "effects": [{"id": "fx2", "kind": "shadow", "visible": true, "radius": 1, "x": 0, "y": 2, "spread": 0, "color": "#000000", "opacity": 0.5}],
+                "bindings": {"effects.0.color": "shadowColor", "effects.0.radius": "blurRadius"}}
+        }
+    }))
+    .unwrap();
+    validate(&doc).unwrap();
+    resolve(&mut doc).unwrap();
+    assert_eq!(doc.nodes["f1"].effects[0].color, "#112233");
+    assert_eq!(doc.nodes["f1"].effects[0].radius, 4.0);
+    assert_eq!(doc.nodes["f1"].fills[0].stops[0].color, "#ff0000");
+    assert_eq!(doc.nodes["f1"].layout_grids.len(), 1);
+    assert_eq!(doc.nodes["f1"].layout_grids[0].count, 12);
+    // Page 2 overrides activeModes (Light) with Dark without changing Page 1!
+    assert_eq!(doc.nodes["f2"].effects[0].color, "#445566");
+    assert_eq!(doc.nodes["f2"].effects[0].radius, 18.0);
+}
+
+#[test]
+fn issue_413_shared_text_style_preserves_layer_wrap_and_box_layout_properties() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 39,
+        "id": "issue-413",
+        "name": "Issue413",
+        "pages": [{"id": "p", "name": "Page 1", "background": "#ffffff", "children": ["fixed_sketch", "fixed_standard", "single_line"]}],
+        "designSystem": {
+            "sketchContainers": {
+                "sharedStyleFidelity": {
+                    "sketch_body": {"color": "#555555"}
+                }
+            },
+            "styles": {
+                "sketch_body": {
+                    "name": "Body",
+                    "kind": "text",
+                    "value": {
+                        "fontId": "default",
+                        "weight": 700.0,
+                        "lineHeight": 1.3,
+                        "paragraphSpacing": 10.0,
+                        "fontSize": 13.0,
+                        "wrap": false
+                    }
+                },
+                "standard_heading": {
+                    "name": "Heading",
+                    "kind": "text",
+                    "value": {
+                        "fontId": "default",
+                        "weight": 600.0,
+                        "lineHeight": 1.4,
+                        "fontSize": 18.0,
+                        "wrap": false
+                    }
+                },
+                "wrapped_style": {
+                    "name": "LegacyWrapped",
+                    "kind": "text",
+                    "value": {
+                        "fontId": "default",
+                        "weight": 500.0,
+                        "fontSize": 14.0,
+                        "wrap": true
+                    }
+                }
+            }
+        },
+        "nodes": {
+            "fixed_sketch": {
+                "id": "fixed_sketch",
+                "kind": "text",
+                "text": "Fixed-box paragraph with Sketch shared style",
+                "width": 260.0,
+                "height": 356.0,
+                "fontSize": 12.0,
+                "sizing": {"width": "fixed", "height": "fixed"},
+                "styleRefs": {"textStyle": "sketch_body"},
+                "textStyle": {
+                    "fontId": "default",
+                    "wrap": true,
+                    "lineBoxBaseline": "nearest-point",
+                    "truncation": "ending",
+                    "maxLines": 12
+                }
+            },
+            "fixed_standard": {
+                "id": "fixed_standard",
+                "kind": "text",
+                "text": "Fixed-width paragraph with Figma/standard shared style",
+                "width": 240.0,
+                "height": 120.0,
+                "fontSize": 12.0,
+                "sizing": {"width": "fixed", "height": "hug"},
+                "styleRefs": {"textStyle": "standard_heading"},
+                "textStyle": {
+                    "fontId": "default",
+                    "wrap": true,
+                    "wrapStyle": "pretty",
+                    "truncation": "ending",
+                    "maxLines": 3
+                }
+            },
+            "single_line": {
+                "id": "single_line",
+                "kind": "text",
+                "text": "Single-line auto-width label",
+                "width": 120.0,
+                "height": 20.0,
+                "fontSize": 12.0,
+                "sizing": {"width": "hug", "height": "hug"},
+                "styleRefs": {"textStyle": "wrapped_style"},
+                "textStyle": {
+                    "fontId": "default",
+                    "wrap": false
+                }
+            }
+        }
+    }))
+    .unwrap();
+
+    validate(&doc).unwrap();
+    resolve(&mut doc).unwrap();
+
+    let sketch = doc.nodes["fixed_sketch"].text_style.as_ref().unwrap();
+    assert!(
+        sketch.wrap,
+        "Sketch shared style must not clobber fixed-box wrap=true"
+    );
+    assert_eq!(sketch.weight, 700.0);
+    assert_eq!(sketch.paragraph_spacing, 10.0);
+    assert_eq!(doc.nodes["fixed_sketch"].font_size, 13.0);
+    assert_eq!(sketch.line_box_baseline, "nearest-point");
+    assert_eq!(sketch.truncation, "ending");
+    assert_eq!(sketch.max_lines, Some(12));
+
+    let standard = doc.nodes["fixed_standard"].text_style.as_ref().unwrap();
+    assert!(
+        standard.wrap,
+        "Standard shared text style must not clobber fixed-width wrap=true"
+    );
+    assert_eq!(standard.weight, 600.0);
+    assert_eq!(doc.nodes["fixed_standard"].font_size, 18.0);
+    assert_eq!(standard.wrap_style, "pretty");
+    assert_eq!(standard.truncation, "ending");
+    assert_eq!(standard.max_lines, Some(3));
+
+    let single = doc.nodes["single_line"].text_style.as_ref().unwrap();
+    assert!(
+        !single.wrap,
+        "Shared style with wrap=true must not force single-line layer to wrap"
+    );
+    assert_eq!(single.weight, 500.0);
+    assert_eq!(doc.nodes["single_line"].font_size, 14.0);
+}

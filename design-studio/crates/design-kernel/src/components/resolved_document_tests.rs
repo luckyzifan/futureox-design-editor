@@ -1,0 +1,414 @@
+use super::*;
+use serde_json::json;
+
+#[test]
+fn component_set_index_matches_linear_owner_scan_for_every_node() {
+    // Nested sections, a set rejected by `variant_members`, and a member
+    // listed by two sets (first set in node order wins) are all covered.
+    let doc: Document = serde_json::from_value(json!({"schemaVersion":15,"id":"d","name":"sets",
+        "pages":[{"id":"p","name":"p","children":["a-set","b-bad","c-dup"],"background":"#ffffff"}],
+        "nodes":{
+            "a-set":{"id":"a-set","kind":"section","width":10,"height":10,"componentSet":true,"children":["v1","sec"]},
+            "sec":{"id":"sec","kind":"section","width":10,"height":10,"children":["v2"]},
+            "v1":{"id":"v1","kind":"frame","width":10,"height":10,"component":{}},
+            "v2":{"id":"v2","kind":"frame","width":10,"height":10,"component":{}},
+            "b-bad":{"id":"b-bad","kind":"frame","width":10,"height":10,"componentSet":true,"children":["v3","plain"]},
+            "v3":{"id":"v3","kind":"frame","width":10,"height":10,"component":{}},
+            "plain":{"id":"plain","kind":"rectangle","width":10,"height":10},
+            "c-dup":{"id":"c-dup","kind":"frame","width":10,"height":10,"componentSet":true,"children":["v1","v4"]},
+            "v4":{"id":"v4","kind":"frame","width":10,"height":10,"component":{}}
+        }})).unwrap();
+    let sets = component_set_index(&doc);
+    for id in doc.nodes.keys().map(String::as_str).chain(["missing"]) {
+        let indexed = sets.get(id).copied().map(|n| n.id.as_str());
+        let scanned = component_set_of(&doc, id).map(|n| n.id.as_str());
+        assert_eq!(indexed, scanned, "{id}");
+    }
+    assert_eq!(sets.get("v1").map(|n| n.id.as_str()), Some("a-set"));
+    assert_eq!(sets.get("v2").map(|n| n.id.as_str()), Some("a-set"));
+    assert!(!sets.contains_key("v3"));
+}
+
+fn component_document() -> Document {
+    serde_json::from_value(json!({"schemaVersion":15,"id":"d","name":"source",
+        "fdCompatibility":{"contractVersion":1,"requiredCapabilities":[],"extensions":{"org.futureox.test/inert":{"text":"retained metadata","value":-0.0}}},
+        "pages":[{"id":"p","name":"p","children":["master","instance"],"background":"#ffffff"}],
+        "nodes":{
+            "master":{"id":"master","kind":"frame","width":100,"height":40,"children":["label"],"component":{}},
+            "label":{"id":"label","kind":"text","text":"source text","width":100,"height":40},
+            "instance":{"id":"instance","kind":"frame","width":100,"height":40,"instance":{"componentId":"master","overrides":{"label":{"text":"override text"}}}}
+        }})).unwrap()
+}
+
+fn wrapped_rectangle_document() -> Document {
+    serde_json::from_value(json!({"schemaVersion":15,"id":"wrapped","name":"wrapped rectangle",
+        "pages":[{"id":"p","name":"p","children":["master","instance"],"background":"#ffffff"}],
+        "nodes":{
+            "master":{"id":"master","kind":"frame","width":120,"height":80,"children":["rect"],"fills":[],"component":{}},
+            "rect":{"id":"rect","kind":"rectangle","componentKey":"rect","width":120,"height":80,"fills":[
+                {"id":"source","kind":"solid","color":"#D9D9D9","opacity":1,"visible":true,"angle":90,
+                 "stops":[{"offset":0,"color":"#D9D9D9"},{"offset":1,"color":"#f5b8dc"}],"fit":"cover","blend":"normal"}]},
+            "instance":{"id":"instance","kind":"frame","width":120,"height":80,"transform":[1,0,0,1,200,10],
+                "fills":[],"instance":{"componentId":"master","overrides":{},"propertyValues":{}}}
+        }})).unwrap()
+}
+
+fn gradient_paints() -> serde_json::Value {
+    json!([
+        {"id":"one","kind":"solid","color":"#818CF8","opacity":1,"visible":false,"angle":90,
+         "stops":[{"offset":0,"color":"#818CF8"},{"offset":1,"color":"#f5b8dc"}],"fit":"cover","blend":"normal"},
+        {"id":"two","kind":"solid","color":"#FFFFFF","opacity":1,"visible":false,"angle":90,
+         "stops":[{"offset":0,"color":"#FFFFFF"},{"offset":1,"color":"#f5b8dc"}],"fit":"cover","blend":"normal"},
+        {"id":"three","kind":"linear","color":"#818CF8","opacity":1,"visible":true,"angle":90,
+         "stops":[{"offset":0,"color":"#818CF8"},{"offset":1,"color":"#F5B8DC"}],"fit":"cover","blend":"normal"}
+    ])
+}
+
+fn resolved_instance_child(doc: &Document) -> &Node {
+    doc.nodes
+        .values()
+        .find(|node| {
+            node.instance_origin
+                .as_ref()
+                .is_some_and(|origin| origin.owner == "instance")
+        })
+        .expect("instance child")
+}
+
+#[test]
+fn instance_root_fill_override_replaces_a_wrapped_full_bleed_rectangle_fill() {
+    let mut doc = wrapped_rectangle_document();
+    doc.nodes
+        .get_mut("instance")
+        .unwrap()
+        .instance
+        .as_mut()
+        .unwrap()
+        .overrides
+        .entry("$root".into())
+        .or_default()
+        .insert("fills".into(), gradient_paints());
+    doc.validate().unwrap();
+    resolve(&mut doc).unwrap();
+    doc.validate().unwrap();
+    let instance = &doc.nodes["instance"];
+    assert!(
+        instance
+            .fills
+            .iter()
+            .any(|paint| paint.visible && paint.kind == "linear"),
+        "the enabled root gradient remains the instance paint"
+    );
+    assert!(
+        resolved_instance_child(&doc).fills.is_empty(),
+        "the wrapped source rectangle must not repaint its inherited color above the override"
+    );
+}
+
+#[test]
+fn wrapped_rectangle_keeps_its_fill_without_a_root_override() {
+    let mut doc = wrapped_rectangle_document();
+    doc.validate().unwrap();
+    resolve(&mut doc).unwrap();
+    doc.validate().unwrap();
+    assert!(doc.nodes["instance"].fills.is_empty());
+    let child = resolved_instance_child(&doc);
+    assert_eq!(child.fills.len(), 1);
+    assert_eq!(child.fills[0].color, "#D9D9D9");
+}
+
+#[test]
+fn root_fill_override_does_not_replace_a_partial_rectangle() {
+    let mut doc = wrapped_rectangle_document();
+    doc.nodes.get_mut("rect").unwrap().width = 40.;
+    doc.nodes
+        .get_mut("instance")
+        .unwrap()
+        .instance
+        .as_mut()
+        .unwrap()
+        .overrides
+        .entry("$root".into())
+        .or_default()
+        .insert("fills".into(), gradient_paints());
+    doc.validate().unwrap();
+    resolve(&mut doc).unwrap();
+    let child = resolved_instance_child(&doc);
+    assert_eq!(
+        child.fills.len(),
+        1,
+        "a rectangle that is not full-bleed keeps its own fill"
+    );
+}
+
+#[test]
+fn resident_budget_matches_full_serialization_for_instance_replacements() {
+    let mut source = component_document();
+    for text in [
+        "override text",
+        "中文 \" \\ 😀",
+        "a much longer replacement value",
+    ] {
+        source
+            .nodes
+            .get_mut("instance")
+            .unwrap()
+            .instance
+            .as_mut()
+            .unwrap()
+            .overrides
+            .get_mut("label")
+            .unwrap()
+            .insert("text".into(), serde_json::json!(text));
+        let mut reference = source.clone();
+        resolve(&mut reference).unwrap();
+        let mut actual = source.clone();
+        let bytes = crate::editing::serialized_size(&actual).unwrap();
+        resolve_roots_budgeted(
+            &mut actual,
+            Some(&BTreeSet::from(["instance".into()])),
+            Some(bytes),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_vec(&actual).unwrap(),
+            serde_json::to_vec(&reference).unwrap()
+        );
+        source = actual;
+    }
+}
+
+#[test]
+fn native_source_component_policy_avoids_unbounded_byte_measurement_with_exact_output() {
+    let source = component_document();
+    source.validate().unwrap();
+    let mut ordinary = source.clone();
+    COMPONENT_BYTE_MEASUREMENTS.with(|count| count.set(0));
+    resolve(&mut ordinary).unwrap();
+    check_budget(&ordinary).unwrap();
+    assert!(
+        COMPONENT_BYTE_MEASUREMENTS.with(|count| count.get()) > 0,
+        "ordinary byte admission remains active"
+    );
+    let mut native = source.clone();
+    crate::capacity::with_source_storage_scope(true, || {
+        COMPONENT_BYTE_MEASUREMENTS.with(|count| count.set(0));
+        resolve(&mut native).unwrap();
+        check_budget(&native).unwrap();
+        assert_eq!(
+            COMPONENT_BYTE_MEASUREMENTS.with(|count| count.get()),
+            0,
+            "an already-unbounded private source policy must not serialize the document just to measure it"
+        );
+    });
+    assert_eq!(native, ordinary);
+    assert_eq!(
+        serde_json::to_vec(&native).unwrap(),
+        serde_json::to_vec(&ordinary).unwrap()
+    );
+    assert!(
+        native
+            .nodes
+            .values()
+            .any(|n| n.instance_origin.is_some() && n.text == "override text")
+    );
+    assert_eq!(native.fd_compatibility, source.fd_compatibility);
+}
+
+#[test]
+fn native_source_component_policy_keeps_validation_and_atomic_failure() {
+    let mut invalid = component_document();
+    invalid
+        .nodes
+        .get_mut("instance")
+        .unwrap()
+        .instance
+        .as_mut()
+        .unwrap()
+        .component_id = "missing".into();
+    let before = invalid.clone();
+    crate::capacity::with_source_storage_scope(true, || assert!(resolve(&mut invalid).is_err()));
+    assert_eq!(invalid, before);
+    assert!(!crate::capacity::native_source_storage());
+}
+
+#[test]
+fn borrowed_result_view_serializes_exact_document_bytes_and_budget_boundaries() {
+    let source: Document = serde_json::from_value(json!({
+        "schemaVersion":15, "id":"d", "name":"metadata \\ \" 😀",
+        "fdCompatibility":{"contractVersion":1,"requiredCapabilities":[],"extensions":{
+            "test.snapshot":{"nodes":{"keep":"metadata, not the scene node map"},"value":-0.0}
+        }},
+        "designSystem":{},
+        "pages":[{"id":"p","name":"Page","background":"#ffffff","children":["stay","old","replace"]}],
+        "nodes":{
+            "stay":{"id":"stay","kind":"rectangle","width":10,"height":20,"text":"unchanged"},
+            "old":{"id":"old","kind":"rectangle","width":10,"height":20},
+            "replace":{"id":"replace","kind":"text","width":10,"height":20,"text":"old text"}
+        }
+    })).unwrap();
+    let before = source.clone();
+    let mut nodes: BTreeMap<_, _> = source
+        .nodes
+        .iter()
+        .map(|(id, node)| (id.clone(), Cow::Borrowed(node)))
+        .collect();
+    nodes.remove("old");
+    let mut changed = source.nodes["replace"].clone();
+    changed.text = "new text, with \\ \" and 中文".into();
+    nodes.insert(changed.id.clone(), Cow::Owned(changed));
+    let mut added = source.nodes["old"].clone();
+    added.id = "new\\\"😀".into();
+    nodes.insert(added.id.clone(), Cow::Owned(added));
+    for empty in [false, true] {
+        if empty {
+            nodes.clear();
+        }
+        let view = ResolvedDocument {
+            document: &source,
+            nodes: &nodes,
+        };
+        let mut materialized = source.clone();
+        materialized.nodes = nodes
+            .iter()
+            .map(|(id, node)| (id.clone(), node.as_ref().clone()))
+            .collect();
+        let expected = serde_json::to_vec(&materialized).unwrap();
+        assert_eq!(serde_json::to_vec(&view).unwrap(), expected);
+        assert_eq!(encoded_len(&view, expected.len()).unwrap(), expected.len());
+        assert!(encoded_len(&view, expected.len() - 1).is_err());
+    }
+    assert_eq!(
+        source, before,
+        "serializing staged replacements never modifies the read source"
+    );
+}
+
+#[test]
+fn dev_status_stays_on_the_authored_frame_and_round_trips() {
+    let mut doc = component_document();
+    doc.nodes.get_mut("label").unwrap().dev_status = Some("ready".into());
+    assert!(
+        doc.validate().is_err(),
+        "text cannot carry a delivery status"
+    );
+    doc.nodes.get_mut("label").unwrap().dev_status = None;
+    doc.nodes.get_mut("master").unwrap().dev_status = Some("ready".into());
+    assert!(
+        doc.validate().is_err(),
+        "schema 15 cannot store a delivery status"
+    );
+    doc.schema_version = 37;
+    doc.nodes.get_mut("master").unwrap().dev_status = Some("later".into());
+    assert!(
+        doc.validate().is_err(),
+        "unknown delivery status is rejected"
+    );
+    doc.nodes.get_mut("master").unwrap().dev_status = Some("ready".into());
+    doc.nodes.get_mut("instance").unwrap().dev_status = Some("completed".into());
+    doc.validate().unwrap();
+    resolve(&mut doc).unwrap();
+    doc.validate().unwrap();
+    assert_eq!(doc.nodes["master"].dev_status.as_deref(), Some("ready"));
+    assert_eq!(
+        doc.nodes["instance"].dev_status.as_deref(),
+        Some("completed")
+    );
+    assert!(
+        doc.nodes
+            .values()
+            .filter(|node| node.instance_origin.is_some())
+            .all(|node| node.dev_status.is_none())
+    );
+    let bytes = crate::binfmt::encode_authored_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let restored: serde_json::Value =
+        serde_json::from_str(&crate::binfmt::decode_authored_json(&bytes).unwrap()).unwrap();
+    assert_eq!(restored["schemaVersion"], 37);
+    assert_eq!(restored["nodes"]["master"]["devStatus"], "ready");
+    assert_eq!(restored["nodes"]["instance"]["devStatus"], "completed");
+    assert!(restored["nodes"]["label"].get("devStatus").is_none());
+}
+
+#[test]
+fn instance_preserves_placement_mask_chain_without_inheriting_master_chain() {
+    use crate::scene::MaskChain;
+    let mut doc = component_document();
+    doc.nodes.get_mut("instance").unwrap().mask_chain = Some(MaskChain::Break);
+    resolve(&mut doc).unwrap();
+    doc.validate().unwrap();
+    assert_eq!(doc.nodes["master"].mask_chain, None);
+    assert_eq!(doc.nodes["instance"].mask_chain, Some(MaskChain::Break));
+
+    let mut master_chained = component_document();
+    master_chained.nodes.get_mut("master").unwrap().mask_chain = Some(MaskChain::Break);
+    master_chained.nodes.get_mut("instance").unwrap().mask_chain = None;
+    let bytes = crate::editing::serialized_size(&master_chained).unwrap();
+    resolve_roots_budgeted(
+        &mut master_chained,
+        Some(&BTreeSet::from(["instance".into()])),
+        Some(bytes),
+    )
+    .unwrap();
+    assert_eq!(
+        master_chained.nodes["master"].mask_chain,
+        Some(MaskChain::Break)
+    );
+    assert_eq!(master_chained.nodes["instance"].mask_chain, None);
+}
+
+#[test]
+fn instance_supports_repeat_override_and_can_clear_master_repeat() {
+    let mut doc = component_document();
+    doc.schema_version = 15;
+    let rep = json!({
+        "count": 3,
+        "translation": {"x": 40.0, "y": 0.0},
+        "pivot": {"x": 0.0, "y": 0.0},
+        "rotation": 0.0,
+        "scale": {"x": 1.0, "y": 1.0}
+    });
+    doc.nodes
+        .get_mut("instance")
+        .unwrap()
+        .instance
+        .as_mut()
+        .unwrap()
+        .overrides
+        .entry("$root".into())
+        .or_default()
+        .insert("repeat".into(), rep.clone());
+    resolve(&mut doc).unwrap();
+    doc.validate().unwrap();
+    assert_eq!(
+        doc.nodes["instance"].repeat.as_ref().map(|r| r.count),
+        Some(3)
+    );
+    assert!(doc.nodes["master"].repeat.is_none());
+
+    // Master has repeat(count=3), instance clears it with `$root.repeat = null`.
+    let mut master_rep_doc = component_document();
+    master_rep_doc.schema_version = 15;
+    master_rep_doc.nodes.get_mut("master").unwrap().repeat =
+        Some(Box::new(serde_json::from_value(rep).unwrap()));
+    master_rep_doc
+        .nodes
+        .get_mut("instance")
+        .unwrap()
+        .instance
+        .as_mut()
+        .unwrap()
+        .overrides
+        .entry("$root".into())
+        .or_default()
+        .insert("repeat".into(), Value::Null);
+    resolve(&mut master_rep_doc).unwrap();
+    master_rep_doc.validate().unwrap();
+    assert_eq!(
+        master_rep_doc.nodes["master"]
+            .repeat
+            .as_ref()
+            .map(|r| r.count),
+        Some(3)
+    );
+    assert!(master_rep_doc.nodes["instance"].repeat.is_none());
+}
