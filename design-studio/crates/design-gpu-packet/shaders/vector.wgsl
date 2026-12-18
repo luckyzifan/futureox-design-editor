@@ -228,19 +228,26 @@ fn atan2RN(y:f32,x:f32)->f32{
  return a;
 }
 fn gradientT(p:vec2<f32>,q:vec2<f32>,kind:i32)->f32{
- let uv=paintUV(q);let dx=mulRN(addRN(uv.x,-0.5),2.);let dy=mulRN(addRN(uv.y,-0.5),2.);
- var t=sqrtRN(addRN(mulRN(dx,dx),mulRN(dy,dy)));
- if(dx==0.){t=abs(dy);}else if(dy==0.){t=abs(dx);}
+ var t=0.;
  if(kind==1){
   if(u(63).x>=24.){t=fixedLinear(p+u(46).xy);}
-  else if(u(62).z>0.5){t=uv.x;}
-  else if(u(50).w>0.5){let relative=p+u(46).xy-u(51).xy;t=dot(relative,u(50).xy)+u(50).z;}
-  else{t=dot(uv-0.5,u(49).xy)/max(u(49).z,1e-8)+0.5;}
+  else{
+   let uv=paintUV(q);
+   if(u(62).z>0.5){t=uv.x;}
+   else if(u(50).w>0.5){let relative=p+u(46).xy-u(51).xy;t=dot(relative,u(50).xy)+u(50).z;}
+   else{t=dot(uv-0.5,u(49).xy)/max(u(49).z,1e-8)+0.5;}
+  }
   let spread=u(49).w;
   if(spread == -2.){t=addRN(t,-floor(t));}
   else if(spread == -3.){let wrapped=addRN(t,-mulRN(floor(mulRN(t,0.5)),2.));t=select(wrapped,addRN(2.,-wrapped),wrapped>1.);}
- }else if(kind==4){let angle=addRN(atan2RN(addRN(uv.y,-0.5),addRN(uv.x,-0.5)),-u(8).y);let a=divideRN(angle,6.28318530718);t=addRN(a,-floor(a));if(t>=1.){t=0.;}}
- else if(kind==5){let d=uv-0.5;t=2.*(abs(dot(d,u(49).xy))+abs(dot(d,vec2<f32>(-u(49).y,u(49).x))));}
+ }else if(kind==4||kind==5){
+  let uv=paintUV(q);
+  if(kind==4){let angle=addRN(atan2RN(addRN(uv.y,-0.5),addRN(uv.x,-0.5)),-u(8).y);let a=divideRN(angle,6.28318530718);t=addRN(a,-floor(a));if(t>=1.){t=0.;}}
+  else{let d=uv-0.5;t=2.*(abs(dot(d,u(49).xy))+abs(dot(d,vec2<f32>(-u(49).y,u(49).x))));}
+ }else{
+  let uv=paintUV(q);let dx=mulRN(addRN(uv.x,-0.5),2.);let dy=mulRN(addRN(uv.y,-0.5),2.);
+  if(dx==0.){t=abs(dy);}else if(dy==0.){t=abs(dx);}else{t=sqrtRN(addRN(mulRN(dx,dx),mulRN(dy,dy)));}
+ }
  return clamp(t,0.,1.);
 }
 // Gradient-modulated blur, composited in one pass (mode 46). The projection
@@ -458,7 +465,8 @@ fn sketchBlurBox(p:vec2<f32>)->vec4<f32>{
  let q=p+vec2<f32>(settings.w,u(12).x);
  let x=fmaRN(a.x,q.x,fmaRN(a.y,q.y,a.z));
  let y=fmaRN(b.x,q.x,fmaRN(b.y,q.y,b.z));
- let position=clamp(select(x,sqrtRN(addRN(mulRN(x,x),mulRN(y,y))),a.w>0.5),0.,1.);
+ var position=clamp(x,0.,1.);
+ if(a.w>0.5){position=clamp(sqrtRN(addRN(mulRN(x,x),mulRN(y,y))),0.,1.);}
  var previous=sketchBlurStop(0u);
  var strength=previous.y;
  for(var i=1u;i<u32(b.w);i++){
@@ -1883,7 +1891,7 @@ fn shade(p:vec2<f32>)->vec4<f32>{let mode=select(i32(u(4).x),COMPOSITOR_MODE,COM
   // The nonnegative fixed-gradient words also use this slot.
   let sketch=kind==1&&u(49).w==-1.;
   if(sketch){paint=sketchGradientPaint(q);}
-  if(!sketch&&(kind==1||kind==2||kind==4||kind==5)&&u(60).x<0.5){let t=gradientT(p,q,kind);let count=u32(u(8).w);if(count>0u){let bytePaint=u(46).w>0.5;var hit:u32=0u;for(var i=1u;i<64u;i=i+1u){if(i>=count){break;}if(t>gradientStop(i-1u).x){hit=i;}}var rgba:vec4<f32>;if(hit==0u){let firstAlpha=gradientStopAlpha(0u);rgba=vec4<f32>(gradientStop(0u).yzw*firstAlpha,firstAlpha);if(bytePaint){rgba=round(rgba*255.);}}else{let l=gradientStop(hit-1u);let r=gradientStop(hit);let la=gradientStopAlpha(hit-1u);let ra=gradientStopAlpha(hit);var left=vec4<f32>(l.yzw*la,la);var right=vec4<f32>(r.yzw*ra,ra);if(bytePaint){left=round(left*255.);right=round(right*255.);}let k=clamp((t-l.x)/max(r.x-l.x,1e-8),0.,1.);if(u(8).z<0.){rgba=sketchPerceptual(hit-1u,hit,k);if(bytePaint){rgba=rgba*255.;}}else if(bytePaint){rgba=vec4<f32>(colourMix(left.r,right.r,k),colourMix(left.g,right.g,k),colourMix(left.b,right.b,k),colourMix(left.a,right.a,k));}else{rgba=left+(right-left)*k;}}paint=rgba*opacity;if(bytePaint){paint=round(rgba*opacity)/255.;}}}
+  if(!sketch&&(kind==1||kind==2||kind==4||kind==5)&&u(60).x<0.5){let t=gradientT(p,q,kind);let count=u32(u(8).w);if(count>0u){let bytePaint=u(46).w>0.5;var hit:u32=0u;var lo:u32=0u;var hi:u32=min(count,64u)-1u;while(lo<hi){let mid=(lo+hi)/2u;if(t>gradientStop(mid).x){lo=mid+1u;}else{hi=mid;}}hit=lo;var rgba:vec4<f32>;if(hit==0u){let firstAlpha=gradientStopAlpha(0u);rgba=vec4<f32>(gradientStop(0u).yzw*firstAlpha,firstAlpha);if(bytePaint){rgba=round(rgba*255.);}}else{let l=gradientStop(hit-1u);let r=gradientStop(hit);let la=gradientStopAlpha(hit-1u);let ra=gradientStopAlpha(hit);var left=vec4<f32>(l.yzw*la,la);var right=vec4<f32>(r.yzw*ra,ra);if(bytePaint){left=round(left*255.);right=round(right*255.);}let k=clamp((t-l.x)/max(r.x-l.x,1e-8),0.,1.);if(u(8).z<0.){rgba=sketchPerceptual(hit-1u,hit,k);if(bytePaint){rgba=rgba*255.;}}else if(bytePaint){rgba=vec4<f32>(colourMix(left.r,right.r,k),colourMix(left.g,right.g,k),colourMix(left.b,right.b,k),colourMix(left.a,right.a,k));}else{rgba=left+(right-left)*k;}}paint=rgba*opacity;if(bytePaint){paint=round(rgba*opacity)/255.;}}}
   if(u(60).x>0.5){
    if(kind==0){paint=mulRN4(mulRN4(vec4<f32>(u(7).yzw,1.),vec4<f32>(u(60).y)),vec4<f32>(opacity));}
    if(!sketch&&(kind==1||kind==2||kind==4||kind==5)){paint=mulRN4(linearGradient(p),vec4<f32>(opacity));}

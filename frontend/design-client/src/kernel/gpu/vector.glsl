@@ -223,18 +223,26 @@ float atan2RN(float y,float x){
 }
 // END GENERATED POLAR ANGLE
 float gradientT(vec2 p,vec2 q,int kind){
- vec2 uv=paintUV(q);vec2 delta=(uv-.5)*2.;float t=sqrt(delta.x*delta.x+delta.y*delta.y);
- if(delta.x==0.)t=abs(delta.y);else if(delta.y==0.)t=abs(delta.x);
+ float t=0.;
  if(kind==1){
   if(u[63].x>=24.)t=fixedLinear(p+u[46].xy);
-  else if(u[62].z>.5)t=uv.x;
-  else if(u[50].w>.5)t=dot(p+u[46].xy-u[51].xy,u[50].xy)+u[50].z;
-  else t=dot(uv-.5,u[49].xy)/max(u[49].z,1e-8)+.5;
+  else{
+   vec2 uv=paintUV(q);
+   if(u[62].z>.5)t=uv.x;
+   else if(u[50].w>.5)t=dot(p+u[46].xy-u[51].xy,u[50].xy)+u[50].z;
+   else t=dot(uv-.5,u[49].xy)/max(u[49].z,1e-8)+.5;
+  }
   float spread=u[49].w;
   if(spread == -2.)t=addRN(t,-floor(t));
   else if(spread == -3.){float wrapped=addRN(t,-floor(t*.5)*2.);t=wrapped>1.?2.-wrapped:wrapped;}
- }else if(kind==4){float a=divideRN(addRN(atan2RN(addRN(uv.y,-.5),addRN(uv.x,-.5)),-u[8].y),6.28318530718);t=addRN(a,-floor(a));if(t>=1.)t=0.;}
- else if(kind==5){vec2 d=uv-.5;t=2.*(abs(dot(d,u[49].xy))+abs(dot(d,vec2(-u[49].y,u[49].x))));}
+ }else if(kind==4||kind==5){
+  vec2 uv=paintUV(q);
+  if(kind==4){float a=divideRN(addRN(atan2RN(addRN(uv.y,-.5),addRN(uv.x,-.5)),-u[8].y),6.28318530718);t=addRN(a,-floor(a));if(t>=1.)t=0.;}
+  else{vec2 d=uv-.5;t=2.*(abs(dot(d,u[49].xy))+abs(dot(d,vec2(-u[49].y,u[49].x))));}
+ }else{
+  vec2 uv=paintUV(q);vec2 delta=(uv-.5)*2.;
+  if(delta.x==0.)t=abs(delta.y);else if(delta.y==0.)t=abs(delta.x);else t=sqrt(delta.x*delta.x+delta.y*delta.y);
+ }
  return clamp(t,0.,1.);
 }
 // Gradient-modulated blur, composited in one pass (mode 46), mirroring
@@ -1334,7 +1342,8 @@ vec4 sketchBlurBox(vec2 p){
  vec4 a=u[9],b=u[10],settings=u[11];
  vec2 q=p+vec2(settings.w,u[12].x);
  float x=fmaRN(a.x,q.x,fmaRN(a.y,q.y,a.z)),y=fmaRN(b.x,q.x,fmaRN(b.y,q.y,b.z));
- float position=clamp(a.w>0.5?sqrt(x*x+y*y):x,0.,1.);
+ float position=clamp(x,0.,1.);
+ if(a.w>0.5)position=clamp(sqrt(x*x+y*y),0.,1.);
  vec2 previous=sketchBlurStop(0);
  float strength=previous.y;
  for(int i=1;i<int(b.w);i++){
@@ -1639,7 +1648,7 @@ vec4 shade(vec2 p){
   // The nonnegative fixed-gradient words also use this slot.
   bool sketch=kind==1&&u[49].w==-1.;
   if(sketch)paint=sketchGradientPaint(q);
-  if(!sketch&&(kind==1||kind==2||kind==4||kind==5)&&u[60].x<.5){float t=gradientT(p,q,kind);int count=int(u[8].w);if(count>0){bool bytePaint=u[46].w>.5;float firstAlpha=gradientStopAlpha(0u);vec4 rgba=vec4(gradientStop(0u).yzw*firstAlpha,firstAlpha);if(bytePaint)rgba=roundEven(rgba*255.);for(int i=1;i<64;i++){if(i>=count)break;vec4 l=gradientStop(uint(i-1)),r=gradientStop(uint(i));if(t>l.x){float la=gradientStopAlpha(uint(i-1)),ra=gradientStopAlpha(uint(i));vec4 left=vec4(l.yzw*la,la),right=vec4(r.yzw*ra,ra);if(bytePaint){left=roundEven(left*255.);right=roundEven(right*255.);}float k=clamp((t-l.x)/max(r.x-l.x,1e-8),0.,1.);if(u[8].z<0.){rgba=sketchPerceptual(uint(i-1),uint(i),k);if(bytePaint)rgba*=255.;}else rgba=bytePaint?vec4(colourMix(left.r,right.r,k),colourMix(left.g,right.g,k),colourMix(left.b,right.b,k),colourMix(left.a,right.a,k)):left+(right-left)*k;}}paint=rgba*opacity;if(bytePaint)paint=roundEven(rgba*opacity)/255.;}}
+  if(!sketch&&(kind==1||kind==2||kind==4||kind==5)&&u[60].x<.5){float t=gradientT(p,q,kind);int count=int(u[8].w);if(count>0){bool bytePaint=u[46].w>.5;int lo=0,hi=min(count,64)-1;while(lo<hi){int mid=(lo+hi)/2;if(t>gradientStop(uint(mid)).x)lo=mid+1;else hi=mid;}int hit=lo;float firstAlpha=gradientStopAlpha(0u);vec4 rgba=vec4(gradientStop(0u).yzw*firstAlpha,firstAlpha);if(bytePaint)rgba=roundEven(rgba*255.);if(hit>0){vec4 l=gradientStop(uint(hit-1)),r=gradientStop(uint(hit));float la=gradientStopAlpha(uint(hit-1)),ra=gradientStopAlpha(uint(hit));vec4 left=vec4(l.yzw*la,la),right=vec4(r.yzw*ra,ra);if(bytePaint){left=roundEven(left*255.);right=roundEven(right*255.);}float k=clamp((t-l.x)/max(r.x-l.x,1e-8),0.,1.);if(u[8].z<0.){rgba=sketchPerceptual(uint(hit-1),uint(hit),k);if(bytePaint)rgba*=255.;}else rgba=bytePaint?vec4(colourMix(left.r,right.r,k),colourMix(left.g,right.g,k),colourMix(left.b,right.b,k),colourMix(left.a,right.a,k)):left+(right-left)*k;}paint=rgba*opacity;if(bytePaint)paint=roundEven(rgba*opacity)/255.;}}
   if(u[60].x>.5){
    if(kind==0)paint=mulRN4(mulRN4(vec4(u[7].yzw,1.),vec4(u[60].y)),vec4(opacity));
    if(!sketch&&(kind==1||kind==2||kind==4||kind==5)){paint=mulRN4(linearGradient(p),vec4(opacity));}
