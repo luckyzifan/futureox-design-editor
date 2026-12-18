@@ -800,6 +800,37 @@ test('get_variable_defs requires a node and attributes installed libraries', asy
   assert.ok(calls.filter(call => call.method !== 'document.get' && call.method !== 'page.list' && call.method !== 'node.find').every(call => call.documentId === 'doc-1' && call.session === 3 && call.expectedRevision === 4))
 })
 
+test('get_variable_defs flags ambiguous keys without changing the legacy projection', async () => {
+  const entries = [
+    { id: 'tone-a', name: 'Tone', collection: 'a', kind: 'color', values: { Day: '#aabbcc' } },
+    { id: 'tone-b', name: 'Tone', collection: 'b', kind: 'color', values: { Day: '#112233' } },
+    { id: 'scale', name: 'Scale', collection: 'b', kind: 'number', values: { Day: 2 } },
+    { id: 'not-used', name: 'Scale', collection: 'a', kind: 'number', values: { Day: 3 } },
+  ]
+  const call = async (variables, bindings) => {
+    const { api } = facade({
+      'node.find': () => ({ nodes: [{ id: '2:2', kind: 'rectangle' }], total: 1, nextCursor: null }),
+      'node.get': () => ({ node: { id: '2:2', bindings } }),
+      'variable.list': () => variables,
+      'style.list': () => [],
+    }, { scope: 'read' })
+    return ok(await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2' })).result
+  }
+  const bindings = { 'fills.0.color': 'tone-a', 'fills.1.color': 'tone-b', 'radii.0': 'scale' }
+  const forward = await call(entries, bindings)
+  const reverse = await call([...entries].reverse(), bindings)
+  assert.deepEqual(forward.variableDefs, { Tone: '#112233', Scale: 2 })
+  assert.deepEqual(reverse.variableDefs, { Tone: '#aabbcc', Scale: 2 })
+  assert.deepEqual(forward.variables, entries.slice(0, 3))
+  assert.deepEqual(reverse.variables, entries.slice(0, 3).reverse())
+  assert.deepEqual(forward.variableDefsAmbiguities?.collisions, [{ key: 'Tone', variableIds: ['tone-a', 'tone-b'] }])
+  assert.match(forward.variableDefsAmbiguities.guidance, /collection and ID/)
+  assert.deepEqual(reverse.variableDefsAmbiguities, forward.variableDefsAmbiguities)
+  const one = await call(entries, { 'fills.0.color': 'tone-a', 'radii.0': 'scale' })
+  assert.deepEqual(one.variableDefs, { Tone: '#aabbcc', Scale: 2 })
+  assert.equal(Object.hasOwn(one, 'variableDefsAmbiguities'), false)
+})
+
 test('get_variable_defs reports only active literal solid-fill shared style dependencies', async () => {
   const brand = { id: 'brand', name: 'Brand', kind: 'color', values: { Light: '#203040', Dark: '#10a050' } }
   const other = { id: 'other', name: 'Other', kind: 'color', values: { Light: '#b02020', Dark: '#c03070' } }
