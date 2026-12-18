@@ -1,6 +1,6 @@
 import {afterEach,expect,test,vi} from 'vitest'
 import {GpuRenderer} from './renderer'
-import {analyticGradientFieldFromSamples,analyticGradientLeaf,analyticSolidBrushes,analyticSolidLeaf,acceptAnalyticGradientBatch,planAnalyticSolidBatches,packAnalyticGradients,packAnalyticSolids,ANALYTIC_GRADIENT_FLOATS,ANALYTIC_SOLID_FLOATS} from './analytic-solid-batch'
+import { analyticGradientFieldFromSamples, analyticGradientLeaf, analyticSolidBrushes, analyticSolidLeaf, acceptAnalyticGradientBatch, planAnalyticSolidBatches, packAnalyticGradients, packAnalyticSolids, ANALYTIC_SOLID_FLOATS } from './analytic-solid-batch'
 import {gradient_sampling_axes,gradient_sampling_grid} from '../../generated/design-kernel/design_kernel'
 import {sourcePainterOrder} from './opaque-painter-prefix'
 import type {GpuNode,GpuScene,Rect,Texture} from './types'

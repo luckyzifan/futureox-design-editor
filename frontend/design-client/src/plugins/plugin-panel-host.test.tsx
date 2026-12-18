@@ -1,7 +1,7 @@
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
 import { zipSync, strToU8 } from 'fflate'
-import React, { act } from 'react'
+import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Editor } from '../engine'

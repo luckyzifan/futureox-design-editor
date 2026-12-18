@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { createRoot } from 'react-dom/client'
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
 import { Layers } from './Layers'
@@ -60,8 +60,6 @@ function atelierFixture() {
   doc.pages[0].children = [art.id, stack.id, wash.id]
   return { doc, wash, stack, art, plate, print }
 }
-
-type Fixture = ReturnType<typeof atelierFixture>
 
 async function mountLayers(uiMode: 'sketch' | 'figma') {
   interfacePreference.set({ uiMode, locale: 'zh-CN' })

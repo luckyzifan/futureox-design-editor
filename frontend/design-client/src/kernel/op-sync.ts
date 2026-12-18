@@ -25,7 +25,7 @@ import { immutableDocument } from '../immutable-document'
 import { localEditProof } from '../local-edit-proof'
 import { snapshotParent } from '../page-edit-scope'
 import { poseDocumentSource } from '../pose-document'
-import type { DesignDocument, DesignNode, Page } from '../model'
+import type { DesignDocument, DesignNode } from '../model'
 
 /** Synthetic parent of the per-page pseudo nodes; never a real node id. */
 export const PAGES_ROOT_ID = '\u0000forma-pages'

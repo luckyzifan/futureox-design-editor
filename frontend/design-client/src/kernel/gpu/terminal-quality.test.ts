@@ -2,9 +2,6 @@ import { expect, test, vi, afterEach } from 'vitest'
 import { ResidentPresenter } from './resident-presenter'
 import { TerminalQualityGate, terminalQualityMessage } from './terminal-quality'
 import { residentFrameMessage, residentFrameSignature } from './resident-frame'
-import { presentationQuality } from './presentation-quality'
-import { compositeDrawPlan, compositeRasterQuad } from './composite-draw-plan'
-import { physicalCoverage } from './physical-coverage'
 import { sanitizeFields, setGpuDiagnosticsDetail } from '../../../../design-desktop/src/render-terminal-diagnostics.mjs'
 afterEach(()=>{vi.restoreAllMocks();vi.unstubAllEnvs();setGpuDiagnosticsDetail(false)})
 const marker={qualitySequence:1,qualityRevision:2,pageToken:1,documentRevision:3,generation:70,fillGeneration:271}

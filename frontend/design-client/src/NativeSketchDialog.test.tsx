@@ -2,7 +2,7 @@
 // not substitute for an operating-system file-dialog or native file round trip.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act, StrictMode, useState } from 'react'
+import { act, StrictMode, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { NativeSketchDialog } from './NativeSketchDialog'

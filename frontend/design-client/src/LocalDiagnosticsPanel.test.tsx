@@ -1,7 +1,7 @@
 // Real React DOM in jsdom; download/storage APIs are boundary doubles. No GUI/GPU/socket claim.
 // @ts-expect-error jsdom is test-only.
 import { JSDOM } from 'jsdom'
-import React, {act} from 'react'
+import { act } from 'react'
 import {createRoot} from 'react-dom/client'
 import {expect, test, vi} from 'vitest'
 

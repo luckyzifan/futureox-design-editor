@@ -2,7 +2,7 @@
 // delegated pending open (#2247), and stable Canvas document identity attributes (#2253).
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act, createRef } from 'react'
+import { act, createRef } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'

@@ -1,7 +1,7 @@
 // Mounted inputs + real Editor/WASM authored-state tests; not GPU/pixel evidence.
 // @ts-expect-error jsdom runtime dependency
 import { JSDOM } from 'jsdom'
-import React, { act, useSyncExternalStore } from 'react'
+import { act, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { NumberField } from './fields'

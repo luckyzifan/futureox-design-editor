@@ -3,7 +3,7 @@
 // document's render stats with a loading state immediately, and strict CPU
 // presentation must expose its active canvas to the idle startup-preview
 // capture path instead of silently failing to capture anywhere.
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
 import { presentKernelStatus } from '../canvas-status-label'

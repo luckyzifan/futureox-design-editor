@@ -152,7 +152,7 @@ describe('image-editing (#1927)', () => {
   })
 
   test('batch place-image queue places sequential images, supports drag rect and filling existing shape with undo', () => {
-    const { editor, rect } = makeEditor()
+    const { editor } = makeEditor()
     const items = [
       { uri: PNG_1X1, width: 320, height: 240, name: 'hero.png' },
       { uri: PNG_1X1, width: 120, height: 80, name: 'card.png' },

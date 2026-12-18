@@ -1,6 +1,6 @@
 // @ts-expect-error jsdom is a test-only dependency
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
 import {

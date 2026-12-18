@@ -9,14 +9,14 @@
 // layout contract only, not Electron pixels or Linux GUI behaviour.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { CanvasTextEditor } from './TextEditor'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { kernelTextLayout } from './kernel/picking'
-import { blank, defaultSizing, node, type DesignNode, type Matrix } from './model'
+import { blank, defaultSizing, type DesignNode, type Matrix } from './model'
 import { createShapeSeed, resolveShapeCreation } from './shape-creation'
 import { applyWholeTextStyle, setWholeTextFontSize } from './text'
 

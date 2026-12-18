@@ -185,7 +185,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       else position=guidePosition(editor.state.doc,a.owner,a.axis,
         a.axis==='x'?{x:snapped,y:anchor.y}:{x:anchor.x,y:snapped})
     }
-    const proposed=position;a.action.sample({snapChanged:position!==raw,intentResolvedComparison:position===raw?1:2})
+    a.action.sample({snapChanged:position!==raw,intentResolvedComparison:position===raw?1:2})
     if(!Number.isFinite(position)||Math.abs(position)>1e7)return
     editor.change('移动参考线',d=>{const guide=guideOwner(d,a.owner)?.guides?.find(g=>g.id===a.id);if(guide)guide.position=position})
   }

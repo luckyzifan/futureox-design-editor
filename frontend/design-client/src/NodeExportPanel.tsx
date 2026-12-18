@@ -7,7 +7,6 @@ import { MenuSelect } from './MenuSelect'
 import { AppSelect } from './AppSelect'
 import { applyExportPresetToNode, useExportPresets } from './export-presets'
 import {
-  applySketchExportPreset,
   defaultLayerExportSetting,
   nextLayerExportSetting,
   formatLayerExportStem,
@@ -41,7 +40,6 @@ import {
   subtreeNeedsExplicitColorEncoding,
   type ExportTarget,
   type ExportAffixMode,
-  type SketchExportPresetId,
 } from './export-metadata'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'

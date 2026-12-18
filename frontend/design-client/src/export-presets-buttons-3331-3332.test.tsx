@@ -3,7 +3,7 @@
 // squeezed the Apply/Edit/Delete buttons until each two-character Chinese label
 // broke into two lines, and preset names broke mid-name as well. Pin the
 // single-line button and unbroken name contracts in both locales.
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { ExportPresetsManager } from './ExportPresetsManager'

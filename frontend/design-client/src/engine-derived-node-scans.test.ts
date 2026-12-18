@@ -335,7 +335,6 @@ test('spatial admission cache tracks spatial presence across edits, undo and red
       d.nodes[frameId].spatial = perspectiveSpatial
       d.nodes[textId].spatial = poseSpatial
     }).status).toBe('committed')
-    const spatialDoc = editor.state.doc
     expect(spy).toHaveBeenCalledTimes(1)
     spy.mockClear()
     expect(editor.change('Rename with spatial', d => { d.nodes[frameId].name = 'Stage 2' }).status).toBe('committed')

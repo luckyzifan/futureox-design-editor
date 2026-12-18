@@ -1,5 +1,5 @@
 import { appendDocument } from './append-document'
-import { readImportImage, StaleImageImport, type DecodedImportImage, type DecodeImportImage } from './append-image-files'
+import { readImportImage, StaleImageImport, type DecodeImportImage } from './append-image-files'
 import { screenToWorld } from './canvas-camera'
 import { canvasDropFrame } from './canvas-drop'
 import { VECTOR_DROP_EXTENSION } from './editor-drop'

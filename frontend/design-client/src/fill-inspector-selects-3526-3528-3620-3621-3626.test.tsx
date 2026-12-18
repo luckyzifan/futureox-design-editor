@@ -8,7 +8,7 @@
 //
 // jsdom DOM/model contracts only: no Linux Electron visual acceptance is
 // claimed here.
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'

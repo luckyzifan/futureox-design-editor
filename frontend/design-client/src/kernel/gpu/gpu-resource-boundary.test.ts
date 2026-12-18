@@ -431,7 +431,7 @@ test('kernel operator/domain changes miss, stale device owners do not leak, and 
 
 test('denied cache admission stays in the shared ledger until an explicit completion', async () => {
   vi.stubEnv('VITE_DESIGN_KERNEL_CACHE', '1')
-  const { boundary, driver } = await createDriver(false)
+  const { driver } = await createDriver(false)
   const renderer = new GpuRenderer(driver) as any
   renderer.scene = empty
   renderer.kernelCache = new ImmutableKernelCache(0, 0, (texture: Texture) => renderer.forgetUpload(texture))

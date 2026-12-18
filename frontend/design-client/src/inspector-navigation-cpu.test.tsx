@@ -1,7 +1,7 @@
 // Real mounted Inspector + Editor/WASM. Counts are CPU reuse witnesses, not FPS.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
 import { Inspector } from './Inspector'

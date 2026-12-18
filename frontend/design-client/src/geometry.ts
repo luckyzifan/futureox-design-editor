@@ -1,6 +1,6 @@
 import { pathNetwork } from './path-network'
-import { multiply, inverse, apply, translate, rotate, around, matrixString, boxPoints, bounds, unionBounds } from './commands/affine'
-import { individualStrokeWeights, maximumStrokeWidth } from './stroke-profile'
+import { multiply, apply, boxPoints, bounds, unionBounds } from './commands/affine'
+import { maximumStrokeWidth } from './stroke-profile'
 import { kernelBounds, kernelGeometryNetwork, kernelHit, kernelSpatialDocument, kernelSvgPaths } from './kernel/picking'
 import { documentTransition } from './document-patch'
 import { hasSketchSmartLayout } from './page-edit-scope'

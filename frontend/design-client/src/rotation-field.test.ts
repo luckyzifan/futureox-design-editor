@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { apply, around, inverse, multiply, rotate } from './geometry'
 import { blank, node } from './model'
-import { localClockwiseAfter, rotateNode, rotationDegrees } from './canvas-view'
+import { rotateNode, rotationDegrees } from './canvas-view'
 import { Editor } from './engine'
 import { decomposeLayerMatrix, figmaRotationDegrees, formatFigmaAngle, snapRotationDelta } from './rotation-field'
 import { nextConstraint } from './layout-constraints'

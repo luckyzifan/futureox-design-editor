@@ -86,7 +86,6 @@ function renderLodTile(zoom: number, detailLevel: number, view: { x: number; y: 
     useSyncExternalStore(_: unknown, read: () => unknown) { return read() },
     useEffect() {}, useLayoutEffect() {},
   }
-  let element: any
   try {
     internals.H = baseHooks
     const tree = ProgressiveSurface({

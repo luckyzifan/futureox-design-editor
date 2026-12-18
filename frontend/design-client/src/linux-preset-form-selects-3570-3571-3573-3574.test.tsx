@@ -6,7 +6,7 @@
 // the draft state, and still create/edit presets.
 //
 // jsdom/DOM contracts only: no Linux Electron visual run.
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { ExportPresetsManager } from './ExportPresetsManager'

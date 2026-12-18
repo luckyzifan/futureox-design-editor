@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 // @ts-expect-error jsdom runtime dependency
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { compileSchema, decodeBinarySchema } from 'kiwi-schema'

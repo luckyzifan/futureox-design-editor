@@ -23,23 +23,18 @@ import { SketchSendControls } from './SketchSendControls'
 import { SketchDistributionDialog } from './SketchDistributionDialog'
 import { ShortcutReference } from './ShortcutReference'
 import { closeShortcutReference, requestShortcutReference, shortcutReferenceOpen, subscribeShortcutReference } from './shortcut-reference-session'
-import { bindSketchSymbolDialog, sketchSymbolSelection } from './sketch-symbol'
 import { keyboardPlacementPoint } from './keyboard-placement'
 import { defaultLayerExportSetting } from './export-metadata'
-import { assetLink, librarySource, unlinkAsset } from './sketch-library-links'
+import { assetLink, librarySource } from './sketch-library-links'
 import { componentSourceId } from './component-navigation'
 import { useSketchLibraryWorkspace } from './SketchLibraryWorkspace'
 import { SketchComponentsView, sketchComponentCategories, type SketchComponentCategory, type SketchComponentsViewMode } from './SketchComponentsView'
-import { DrawPencilToolbar, FigmaToolbeltMode } from './FigmaDrawTools'
-import { VectorEditBar } from './VectorEditOverlay'
 import { isVectorEditableNode } from './vector-editing-depth'
-import { FigmaVectorEditToolbar } from './FigmaVectorEditToolbar'
 import { vectorEditChrome } from './figma-vector-edit'
 import { figmaDevMode, resetFigmaDevMode, setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
 import type { DevSyntax } from './dev-handoff'
 import { setFigmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
 const DevInspector = lazy(() => import('./DevInspector').then(m => ({ default: m.DevInspector })))
-import { frameSizePresetGate } from './frame-presets'
 import { LocalHome, HomeCanvasGate } from './LocalHome'
 import { createSpecification, createSpecificationDocument, isSpecification, specificationText } from './specifications'
 import type { SpecificationSession } from './SpecificationDialog'
@@ -54,7 +49,7 @@ import { ownedPropertyPreviewTarget } from './property-preview'
 import { hasCanvasColorPicker } from './canvas-color-picker'
 import { appendImageFiles, appendVideoFile, captureImageImportAnchor, StaleImageImport } from './append-image-files'
 import { LOCAL_VIDEO_ACCEPT } from './local-video-fill'
-import { enqueuePlaceImages, finishImageCropEdit, placeImagePickerGeneration, requestPlaceImagePicker, subscribePlaceImage, type PlaceImageItem } from './image-editing'
+import { enqueuePlaceImages, placeImagePickerGeneration, subscribePlaceImage, type PlaceImageItem } from './image-editing'
 import { assertImportInputBytes } from './import-input-policy'
 import { imageData, inspectMultiPageTiffFile, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION, rasterMimeFromName } from './image-import'
 import { pickedFilesToFiles } from './host-picked-files'
@@ -80,7 +75,7 @@ import { sketchOpenBlock } from './sketch-library-locate'
 import { exportFdInWorker, importSketchWithLibraries, preparedImportFormat } from './import-file-worker'
 import { SourcePageInspector } from './SourcePageInspector'
 import { nativeSketchCapabilities } from './native-sketch-capabilities'
-import { alignmentAvailability, alignSelection } from './alignment-availability'
+import { alignmentAvailability } from './alignment-availability'
 import { accessibilitySelectionSummary } from './accessibility-summary'
 import { SettingsDialog, subscribeSettingsSection, type SettingsSection } from './SettingsDialog'
 import { PanelResizeHandle, useAdaptivePanels } from './AdaptivePanels'
@@ -92,7 +87,6 @@ import { WorkspaceRootControls, chooseWorkspaceRoot } from './WorkspaceRootContr
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { getPrototypeTab, setPrototypeTab, subscribePrototypeTab } from './prototype-chrome'
 import { inlinePrototypePreviewChord, pageHasFrame, presentPrototypeChord, prototypePlaybackReady } from './prototype-playback-shortcut'
-import { prototypeFlowsOnPage } from './prototype-flows'
 import { resolveInitialFigmaStartNode } from './prototype-preview-layout'
 import { allParents } from './geometry'
 import { shortcutPlatform, toolShortcutLabel, shortcutLabel, shortcutLabels, formatShortcutCombo, resolveShortcut } from './shortcut-profiles'
@@ -100,9 +94,8 @@ import { useNativeEditorMenu } from './native-editor-menu'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { NativeAutomationDialog } from './AutomationPanelLauncher'
 import { DesignAgentLauncher } from './design-ai/DesignAgentLauncher'
-import { getAgentDock, openAgentDock, startOrResumeAgentSession, subscribeAgentDock, toggleAgentDock } from './design-ai/design-agent-dock'
+import { getAgentDock, openAgentDock, subscribeAgentDock } from './design-ai/design-agent-dock'
 import { listenForAgentTargets } from './design-ai/agent-target-listener'
-import { bindSketchWorkspaceActions } from './sketch-workspace-actions'
 import { PropertiesWorkspace, workspaceLayoutHosts } from './WorkspaceLayoutHosts'
 import { editorBottomChrome } from './figma-toolbar-layout'
 import { UiModeSwitch } from './UiModeSwitch'
@@ -111,26 +104,24 @@ import { SketchWindowTools } from './SketchWindowTools'
 import { SketchFindColor } from './SketchFindColor'
 import { bindFindColor, requestFindColor } from './sketch-find-color'
 import { LibraryPreview, type LibrarySession } from './SketchLibraryReplacement'
-import { bindSketchSelectionReplacement, replacementSelection, type ReplaceSelection } from './sketch-replace-selection'
+import { type ReplaceSelection } from './sketch-replace-selection'
 import { SketchReplacementDialog, SketchSelectionReplacementDialog, sketchReplacementTarget, type SketchReplacementTarget } from './SketchReplacementDialog'
 import { resetSketchLayerStyle } from './sketch-layer-style'
 import { SketchImageDialogs } from './SketchImageDialogs'
 import { resetSketchTextStyle, sketchSharedStyleMenuState, subscribeOpenAssetInView } from './sketch-text-style'
 import { sketchStackMenuState } from './sketch-stack-commands'
 import { isSelectionSketchThumbnail } from './sketch-thumbnail'
-import { matchesTypefaceShortcut, openTypefaceSelect } from './typeface-shortcut'
-import { bindTypographyInspector } from './sketch-typography'
+import { matchesTypefaceShortcut } from './typeface-shortcut'
 import { canvasStatusLabel } from './canvas-status-label'
 import { activateTool, cancelToolActivation } from './tool-activation'
 import { sketchToolbarSupportsTool, vectorEditFallbackTool } from './interface-layout'
 import { readStartupPreview, writeStartupPreview, type StartupPreview, type PreviewPixels } from './startup-preview'
 import {useLocalWindows,LocalWindowControl} from './LocalWindows'
-import {boardToolNames,type BoardTool} from './board-tools'
+import { boardToolNames } from './board-tools'
 import { ReviewsPanel } from './ReviewsPanel'
-import { utilityToolNames } from './utility-tools'
 import { WorkspaceTabs } from './WorkspaceTabs'
 import { PendingEditContext } from './pending-edit-context'
-import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, pendingEditsChanged, registerPendingEdit, subscribePendingEdits } from './pending-edits'
+import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, subscribePendingEdits } from './pending-edits'
 import { registerChromeCommands } from './chrome-commands'
 import { modalKeyDown, modalOwnsKeyboard, useModalOwnership } from './modal-keyboard'
 import { DesignTools, type DesignToolsTab } from './DesignTools'
@@ -138,7 +129,7 @@ import { sketchPreviewStart } from './sketch-prototype-actions'
 import { SketchPrototypePopup } from './SketchPrototypePopup'
 import { bindExportSelectedRequest } from './export-request'
 import { bindCheckDesignsRequest, type DesignCheckScope, type DesignCheckVisual } from './check-designs-request'
-import { WorkspaceRail, DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
+import { WorkspaceRail, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import { AppMenuBar } from './AppMenuBar'
 import { WorkspaceTools, type WorkspaceToolGroup } from './WorkspaceTools'
 import { SketchDesktopPreview } from './SketchDesktopPreview'
@@ -161,7 +152,7 @@ import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { DocumentOpening, documentOpeningSuppressesCanvasLoading, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
 import { activityKind, activityLabel, activityText } from './activity-chrome'
-import { toolGlyph, type GlyphIcon } from './chrome-icons'
+import { type GlyphIcon } from './chrome-icons'
 import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import {
@@ -169,16 +160,7 @@ import {
   ChevronDown,
   Download,
   FolderOpen,
-  FileText,
   Plus,
-  ArrowUpToLine,
-  ArrowDownToLine,
-  AlignLeft,
-  AlignCenterHorizontal,
-  AlignRight,
-  AlignVerticalJustifyCenter,
-  AlignHorizontalDistributeCenter,
-  AlignVerticalDistributeCenter,
   Check,
   HelpCircle,
   ImagePlus,
@@ -2156,7 +2138,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     unlinkSelectedFromLibrary,
     openSketchAgentsToggle,
     openSketchAgentsSession,
-    handleSketchMcpServer,
   } = useSketchWorkspaceActions({
     editor,
     desktop,
@@ -2990,8 +2971,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const drawingTool = drawingTools.find(({ id }) => id === s.tool) ||
     drawingTools.find(({ id }) => id === lastDrawingTool) || drawingTools[0]
   const utilityTool = utilityTools.find(({ id }) => id === s.tool) || utilityTools.find(({ id }) => id === lastUtilityTool)!
-  const MoveIcon = moveTool.icon, RegionIcon = regionTool.icon, ShapeIcon = shapeTool.icon, DrawingIcon = drawingTool.icon
-  const UtilityIcon = utilityTool.icon
   const alignment = alignmentAvailability(editor)
   const toolbarCommands = showCommands || showDrawing ? canvasMenuItems(editor) : []
   const commandDisabled = (command: EditorCommand) => {

@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { URL as FileURL } from 'node:url'
 import postcss from 'postcss'
-import React, { act, type ReactNode } from 'react'
+import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { AgentSettings } from './design-ai/AgentSettings'

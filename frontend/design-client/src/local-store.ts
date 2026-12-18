@@ -1,6 +1,6 @@
 import { validateDocument, type DesignDocument } from './model'
 import { admitDocument, admitDocumentWithJson } from './document-admission'
-import { BINARY_DOCUMENT_FORMAT, decodeDocumentBinary, encodeDocumentBinary, encodeDocumentJsonBinary } from './kernel/binfmt'
+import { BINARY_DOCUMENT_FORMAT, decodeDocumentBinary, encodeDocumentJsonBinary } from './kernel/binfmt'
 import { initializeKernelModule } from './kernel/module'
 import { immutableDocument } from './immutable-document'
 

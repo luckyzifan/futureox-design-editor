@@ -34,7 +34,7 @@ import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { SketchSmartLayoutEditor } from './SketchSmartLayoutEditor'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
-import { Maximize, SlidersHorizontal, LayoutDashboard, Rows3, Columns3, Grid2X2 } from 'lucide-react'
+import { Maximize, LayoutDashboard, Rows3, Columns3, Grid2X2 } from 'lucide-react'
 const packed = ['start', 'center', 'end'] as const
 type PackedAlignment = typeof packed[number]
 const alignmentKeys: Record<string, readonly [number, number]> = {

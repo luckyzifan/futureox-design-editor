@@ -1,6 +1,6 @@
 import { userPages } from '../fig-document'
 import { import_sketch_json } from '../generated/design-kernel/design_kernel'
-import type { DesignDocument, DesignNode } from '../model'
+import type { DesignDocument } from '../model'
 import { exportSketchDocument } from '../automation/sketch'
 import { base64ToBytes } from '../shared/encoding'
 

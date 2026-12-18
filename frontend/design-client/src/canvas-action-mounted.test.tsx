@@ -1,25 +1,17 @@
 import { canvasActions, CanvasAction, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
-import { bindNavigationInput } from './kernel/navigation-input'
 // Actual mounted Canvas/event propagation + Editor/WASM. The render-device
 // boundary alone is replaced. Deterministic 60 Hz delivery does not claim
 // browser/GPU FPS, compositor latency, or pixel quality.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { PageList } from './PageList'
-import { Layers } from './Layers'
 import { Editor } from './engine'
 import { blank, node, uid, type DesignNode } from './model'
 import { shortcutPreference } from './shortcut-preference'
-import { apply, inverse, worldMatrix } from './geometry'
-import { appendFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
-import { paint, stroke } from './model'
-import { PencilInput } from './freehand'
-import * as handles from './selection-handles'
 
 const presentationControl = vi.hoisted(() => ({ hold: false, lastDocument: undefined as object | undefined }))
 vi.mock('./kernel/Surface', async () => {
@@ -35,7 +27,6 @@ vi.mock('./kernel/Surface', async () => {
 })
 let dom: any, root: Root, mount: HTMLDivElement, editor: Editor, errors: unknown[][]
 let frames: Map<number, FrameRequestCallback>, frameId: number
-const baseline = process.env.CANVAS_EVENT_BASELINE === '1'
 beforeEach(() => {
   presentationControl.hold = false; presentationControl.lastDocument = undefined
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
@@ -83,56 +74,9 @@ function pointer(type: string, x: number, y: number, options: MouseEventInit = {
   Object.defineProperties(event, { pointerId: { value: pointerId }, isPrimary: { value: true }, pointerType: { value: 'mouse' } })
   target.dispatchEvent(event); return event
 }
-function key(value: string, options: KeyboardEventInit = {}, type = 'keydown', target: EventTarget = host()) {
-  const event = new KeyboardEvent(type, { key: value, code: value.length === 1 ? `Key${value.toUpperCase()}` : value, bubbles: true, cancelable: true, ...options })
-  target.dispatchEvent(event); return event
-}
 
 async function flushFrames(at = 0) {
   await act(async () => { for (const [id, fn] of [...frames]) { frames.delete(id); fn(at) } })
-}
-function vector() {
-  const n = node('vector', 100, 100, 180, 120); n.id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-  n.network = { fillRule: 'nonzero', vertices: [
-    { id: 'a', x: 0, y: 0 }, { id: 'b', x: 180, y: 0 }, { id: 'c', x: 180, y: 120 }, { id: 'd', x: 0, y: 120 },
-  ], edges: [
-    { id: 'ab', from: 'a', to: 'b', c1: { x: 60, y: 30 }, c2: { x: 120, y: 30 } },
-    { id: 'bc', from: 'b', to: 'c' }, { id: 'cd', from: 'c', to: 'd' }, { id: 'da', from: 'd', to: 'a' },
-  ] }
-  n.strokes = [{ ...stroke('#123456', 12), widthProfile: [
-    { position: 0, left: 1, right: 1 }, { position: .5, left: 1, right: 1 }, { position: 1, left: 1, right: 1 },
-  ] }]
-  n.strokes[0].id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
-  n.strokes[0].paint.id = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
-  return n
-}
-type EditKind = 'vertex' | 'handle' | 'width'
-async function begin(kind: EditKind, withPages = false) {
-  const n = vector(), before = await render([n], [n.id], [], withPages)
-  await act(async () => { editor.select([n.id]); editor.set({ tool: kind === 'width' ? 'width' : 'vector' }) })
-  const target = kind === 'vertex' ? mount.querySelector('[data-testid="vector-anchor"]')! :
-    kind === 'width' ? mount.querySelector('[data-testid^="width-"]')! :
-    [...mount.querySelectorAll('circle')].find(e => e.getAttribute('r') === '3.5')!
-  expect(target).toBeDefined()
-  const start = kind === 'vertex' ? { x: 100, y: 100 } :
-    { x: 100 + Number(target.getAttribute('cx')), y: 100 + Number(target.getAttribute('cy')) }
-  // Width handles already have world coordinates, unlike local path controls.
-  if (kind === 'width') { start.x -= 100; start.y -= 100 }
-  await act(async () => pointer('pointerdown', start.x, start.y, {}, target))
-  expect(editor.interactionActive).toBe(true)
-  return { n, before, start }
-}
-async function verifyHistory(before: typeof editor.state.doc) {
-  const after = editor.state.doc
-  await act(async () => editor.undo()); expect(editor.state.doc).toEqual(before)
-  await act(async () => editor.redo()); expect(editor.state.doc).toEqual(after)
-  await flushFrames(); expect(editor.state.doc).toBe(after)
-}
-function digest(value: unknown) { return createHash('sha256').update(JSON.stringify(value)).digest('hex') }
-function report(data: Record<string, unknown>) {
-  const row = { runtime: 'mounted React/jsdom Canvas + real Editor/WASM; renderer boundary stub', baseline, ...data }
-  console.info('CANVAS_EVENT_METRIC', JSON.stringify(row))
-  if (process.env.CANVAS_EVENT_METRICS) appendFileSync(process.env.CANVAS_EVENT_METRICS, JSON.stringify(row) + '\n')
 }
 
 

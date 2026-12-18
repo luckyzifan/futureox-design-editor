@@ -3,7 +3,7 @@
 // at the window edge. jsdom has no layout engine, so the menu gets a fixed pitch.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import CanvasContextMenu from './CanvasContextMenu'

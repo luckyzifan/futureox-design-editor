@@ -10,7 +10,7 @@
 // exercise policy branches, not real macOS/Windows/Linux acceptance.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
@@ -20,9 +20,9 @@ import { nudgePreference } from './nudge-preference'
 import { shortcutPreference } from './shortcut-preference'
 import * as localStore from './local-store'
 import * as startupPreview from './startup-preview'
-import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
+import { encodeDocumentBinary } from './kernel/binfmt'
 import { interfacePreference, INTERFACE_PREFERENCE_KEY, interfaceText } from './interface-preference'
-import type { DesktopBridge, DesktopCommand, DesktopFile, DesktopResult } from './desktop'
+import type { DesktopBridge, DesktopCommand } from './desktop'
 
 const bootstrap = await vi.hoisted(async()=>{
   // @ts-expect-error jsdom is a test-only runtime dependency.
@@ -85,7 +85,6 @@ const canvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]
 async function key(value: string, options: KeyboardEventInit = {}, type = 'keydown') { await act(async () => canvas().dispatchEvent(new KeyboardEvent(type, { key: value, code: value, bubbles: true, cancelable: true, ...options }))) }
 
 
-function deferred<T>(){let resolve!:(value:T)=>void;return {promise:new Promise<T>(done=>resolve=done),resolve:(value:T)=>resolve(value)}}
 async function settle(check:()=>boolean){for(let i=0;i<100&&!check();i++)await act(async()=>{await new Promise(resolve=>setTimeout(resolve,5))});expect(check()).toBe(true)}
 function nativeHost(){
   const listeners=new Set<(command:DesktopCommand)=>void>(),saved:Uint8Array[]=[]
@@ -120,15 +119,7 @@ async function start(){const h=nativeHost();await render();expect(editor).toBeDe
 function width(){return document.querySelector<HTMLInputElement>('input[aria-label="W"]')!}
 async function inputWidth(value:string){await act(async()=>{width().focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(width(),value);width().dispatchEvent(new Event('input',{bubbles:true}))})}
 async function fieldKey(value:string){await act(async()=>width().dispatchEvent(new KeyboardEvent('keydown',{key:value,bubbles:true,cancelable:true})))}
-async function menu(action:string){
-  if(!document.querySelector('.file-menu'))await act(async()=>document.querySelector<HTMLButtonElement>('[aria-label="文件菜单"]')!.click())
-  const target=[...document.querySelectorAll<HTMLButtonElement>('.file-menu button')].find(b=>b.textContent?.includes(action))!
-  expect(target).toBeTruthy();expect(target.disabled).toBe(false);await act(async()=>target.click())
-}
 function dialog(){return document.querySelector<HTMLElement>('[role="alertdialog"]')}
-async function decide(text:'取消'|'不保存'|'保存'){expect(dialog()).not.toBeNull();const target=[...dialog()!.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent===text)!;await act(async()=>target.click())}
-function nativeFile(doc:DesignDocument):DesktopResult<DesktopFile>{const bytes=encodeDocumentBinary(doc);return {status:'ok',handle:'opaque:opened',displayName:'opened.fd',documentJson:JSON.stringify(decodeDocumentBinary(bytes))}}
-async function unchangedHistory(before:DesignDocument){await act(async()=>editor!.undo());expect(editor!.state.doc).toEqual(before);expect(editor!.canUndo).toBe(false);await act(async()=>editor!.redo())}
 
 
 import { hasPendingEdits } from './pending-edits'
@@ -263,7 +254,6 @@ async function workspaceOpen(entry:'pointer'|'Enter'|'Space'='pointer') {
   const label = interfacePreference.getSnapshot().locale === 'en' ? 'More workspace actions' : '更多工作区操作'
   expect(summary.getAttribute('aria-label')).toBe(label)
 }
-import { cancelPendingOperations } from './pending-edits'
 
 test('L10 fake recovery markers and unrelated side cannot bypass actual pending panel owner',async()=>{
  const h=await start(),f=width();await inputWidth('invalid');await fieldKey('Enter');await viewport(560);await workspaceOpen()

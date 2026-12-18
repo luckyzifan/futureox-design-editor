@@ -3,7 +3,7 @@
 // @ts-expect-error jsdom runtime dependency
 import { JSDOM } from 'jsdom'
 import {appendFileSync} from 'node:fs'
-import React, {act} from 'react'
+import { act } from 'react'
 import {createRoot} from 'react-dom/client'
 import {afterEach,expect,test,vi} from 'vitest'
 import {blank,node,effect} from '../model'

@@ -30,8 +30,7 @@ import { setMaskMode } from './mask-mode'
 import { DesignStatusToggle } from './DesignStatusToggle'
 import { requestCheckDesigns } from './check-designs-request'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
-import { PendingEditContext } from './pending-edit-context'
-import { commitPendingEdits, pendingOperationEpoch } from './pending-edits'
+import { commitPendingEdits } from './pending-edits'
 import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
 import { sketchPageColor, setSketchPageColor } from './sketch-page-color'
@@ -48,7 +47,7 @@ import { TextSizingControls } from './TextSizingControls'
 import { clearWholeTextRunColor, setWholeTextFontSize } from './text'
 import { selectionParentBounds, rotateNode, rotateNodeAroundWorld, selectionLocalBounds } from './canvas-view'
 import { formatAngleDegrees } from './selection-handles'
-import { figmaRotationDegrees, nodeDegreesForPanelAngle, panelRotationDegrees, type LiveRotation } from './rotation-field'
+import { nodeDegreesForPanelAngle, panelRotationDegrees, type LiveRotation } from './rotation-field'
 import { selectionPivotWorld } from './selection-pivot'
 import { canAutoPinChild, figmaGroupConstraintMembers, nextConstraint } from './layout-constraints'
 import { isEffectivelyLocked } from './layer-lock'
@@ -62,7 +61,7 @@ import { CalculatedDimension, NumberField } from './fields'
 import { LayerVariableModes } from './LayerVariableModes'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { setPageVariableMode } from './design-system'
-import { formatPercent, propertyExpression } from './numeric-expression'
+import { propertyExpression } from './numeric-expression'
 import { sketchNumericAnchor } from './sketch-numeric-anchor'
 import { LayoutPanel } from './LayoutPanel'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
@@ -89,7 +88,7 @@ import {
 import { SketchPointControls } from './SketchPointControls'
 import { FigmaVectorPointControls } from './FigmaVectorPointControls'
 import { frameEdgeDisplayLocal, sketchFrameDistance, sketchFrameEdges, sketchNestedFramePins } from './sketch-frame-distance'
-import React, { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, Palette, Crosshair } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
@@ -101,12 +100,10 @@ import {
   type Effect,
   type Blend,
   type NodeBlend,
-  type ImageAdjust,
   paint,
   stroke,
   effect,
   container,
-  isIdentityImageAdjust,
 } from './model'
 import { backdropEffect } from './kernel/render-dependency'
 const effects: Record<Effect['kind'], string> = {

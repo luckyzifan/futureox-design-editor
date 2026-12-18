@@ -1,5 +1,5 @@
 import { editableNetwork } from './editable-network'
-import { apply, bounds, inverse } from './geometry'
+import { bounds } from './geometry'
 import type { DesignNode, Matrix, Network, Point } from './model'
 
 export type Quad = readonly [Point, Point, Point, Point]

@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from '../engine'
-import { blank, defaultLayout, node, type DesignDocument, type DesignNode } from '../model'
+import { blank, defaultLayout, node, type DesignNode } from '../model'
 import { Graph } from './graph'
 import { augmentedDocumentJson, compileEditOps } from './op-sync'
 import { createGraphHistoryState } from './graph-history-state'

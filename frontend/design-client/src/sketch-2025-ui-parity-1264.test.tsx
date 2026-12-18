@@ -1,7 +1,7 @@
 // Real React/jsdom + Editor + WASM .fd encode/decode covering Issue #1264 Sketch 2025.1.3 parity.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { CommandSearch } from './CommandSearch'

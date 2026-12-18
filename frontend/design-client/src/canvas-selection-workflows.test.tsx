@@ -2,7 +2,7 @@
 // boundary is replaced; no native browser, GPU, or pixel-quality claim.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
@@ -886,7 +886,7 @@ test('a direct frame child joins a Figma Shift-click and a second Shift-click re
 
 test('Shift-click adds a matching layer inside another frame group, and Shift-click removes it', async () => {
   await act(async () => applyInterfaceLayout('figma'))
-  const { nodes, left, right, leftRow, rightRow, leftIcon, rightIcon } = matchingFrames()
+  const { nodes, left, right, leftRow, leftIcon, rightIcon } = matchingFrames()
   const doc = await render(nodes, [left.id, right.id])
   await act(async () => pointer('pointerdown', 142, 70))
   await act(async () => pointer('pointerup', 142, 70))

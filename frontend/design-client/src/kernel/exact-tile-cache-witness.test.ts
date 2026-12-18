@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest'
-import { compilationWitness, coordinateSlot, sameBytes, ExactTileCache } from './exact-tile-cache'
+import { coordinateSlot, sameBytes, ExactTileCache } from './exact-tile-cache'
 import { sameWitness, segmentedWitness } from './compilation-witness'
 
 /* The pre-optimization byte-loop implementations stay here as the reference

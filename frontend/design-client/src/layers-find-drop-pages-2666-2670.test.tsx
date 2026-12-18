@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Layers } from './Layers'
@@ -7,7 +7,7 @@ import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { layerDropPlan } from './layer-drop'
 import { layerFindResults, locateLayerFindResult, replaceLayerFindText, type LayerFindOptions } from './layer-find'
-import { blank, defaultLayout, defaultSizing, node, uid, type DesignDocument } from './model'
+import { blank, defaultLayout, defaultSizing, node, uid } from './model'
 import { emptySystem, installLibrary, type LibraryPackage } from './design-system'
 import { createMain, insertInstance } from './components'
 

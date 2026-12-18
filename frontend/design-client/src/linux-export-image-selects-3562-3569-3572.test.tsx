@@ -6,7 +6,7 @@
 // <select> popups, keep option order/labels/copy, and still change the export.
 //
 // jsdom/DOM contracts plus real SVG encoding only: no Linux Electron visual run.
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { gunzipSync } from 'fflate'
 import { afterEach, expect, test, vi } from 'vitest'

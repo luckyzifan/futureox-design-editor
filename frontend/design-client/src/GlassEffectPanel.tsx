@@ -31,7 +31,6 @@ export function prepareGlassFill(node: DesignNode, mode: UiMode) {
   }
 }
 
-type Glass = NonNullable<Effect['glass']>
 type Props = {
   effect: Effect
   mode: UiMode

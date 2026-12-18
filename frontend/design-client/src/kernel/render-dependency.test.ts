@@ -51,7 +51,7 @@ test('unsupported subtree capabilities reject source, stationary and moving back
   expect(effectsAreKnown([{ ...effect('blur'), visible: false, kind: 'future-effect' as never }])).toBe(true)
 })
 test('translated immutable scene inherits capability facts without hiding dynamic containers', () => {
-  const { document, scene, root, child } = fixture()
+  const { scene, root, child } = fixture()
   scene.nodes = { ...scene.nodes, [child.id]: { ...scene.nodes[child.id], effects: [{ ...effect('blur'), kind: 'future-effect' as never }] } }
   const index = sceneIndex(scene)
   const moved = { ...scene, nodes: { ...scene.nodes } }

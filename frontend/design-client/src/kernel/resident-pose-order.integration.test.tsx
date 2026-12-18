@@ -1,7 +1,7 @@
 /** Actual Surface -> InteractionRenderer -> render-worker/native WASM ->
  * ResidentPresenter protocol. Only WebGPU operations and cross-thread transport
  * are descriptor/loopback adapters. This does not certify physical GPU pixels. */
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 // @ts-expect-error jsdom runtime dependency
 import { JSDOM } from 'jsdom'
@@ -10,7 +10,6 @@ import { existsSync, readFileSync } from 'node:fs'
 import { blank, node, effect, type DesignDocument, type Matrix } from '../model'
 import { createRenderPolicy } from './render-policy'
 import { descriptorPresenter } from './descriptor-presenter.test-helper'
-import { residentFrameSignature } from './gpu/resident-frame'
 const state=vi.hoisted(()=>({report:undefined as any,presenter:undefined as any,gpu:undefined as any,onPost:undefined as any,
   font:undefined as Uint8Array|undefined,compileCount:0,renders:0,holdAcks:false,heldAcks:[] as any[],holdSamples:false,heldSamples:[] as any[],failPresent:0,afterPresentFailure:undefined as any,frames:[] as any[],renderGate:undefined as undefined|Promise<void>,renderBlocked:false}))
 vi.mock('./client',()=>({renderExecutionPolicy:{desktopDisplay:true,desktopFullMath:true},KernelClient:class{}}))

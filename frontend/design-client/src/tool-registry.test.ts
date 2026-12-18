@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { TOOL_COMMANDS, MAPPED_TOOL_COMMANDS, toolForCommand, unavailableReason } from './tool-registry'
+import { TOOL_COMMANDS, MAPPED_TOOL_COMMANDS, toolForCommand } from './tool-registry'
 
 describe('tool command registry (43 unique commands)', () => {
   test('covers the decoded set-tool surface', () => {

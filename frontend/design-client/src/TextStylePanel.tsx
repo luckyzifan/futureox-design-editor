@@ -30,7 +30,7 @@ import { defaultTextStyle, defaultSizing, type DesignNode, type TextStyle, type 
 import type { Editor } from './engine'
 import { NumberField } from './fields'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
-import { MenuSelect, type MenuSelectOption } from './MenuSelect'
+import { MenuSelect } from './MenuSelect'
 import type { ReactNode } from 'react'
 import { applyWholeTextStyle, styleTextRange, wholeTextCase } from './text'
 import { sourceFonts, sourceNameResolved, storeRemappedSourceFonts, unmatchedSourceFontRequests } from './font-matching'
@@ -43,7 +43,6 @@ export function parseCommaList(text: string) {
 }
 
 export { unmatchedSourceFonts as unmatchedSketchFonts } from './font-matching'
-import { unmatchedSourceFonts as unmatchedSketchFonts } from './font-matching'
 /** Kernel limits: at most 16 toggles, each at most 32 characters. */
 export function featuresIssue(items: string[], locale: 'zh-CN' | 'en' = 'zh-CN') {
   if (items.length > 16) return translateProperty('特性最多 16 项', locale)

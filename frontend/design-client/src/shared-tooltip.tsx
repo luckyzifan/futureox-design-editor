@@ -77,7 +77,7 @@ export function SharedTooltipHost() {
   const [hint, setHint] = useState<Hint | null>(null)
   const hintRef = useRef<Hint | null>(null)
   hintRef.current = hint
-  const [position, setPosition] = useState({ left: 8, top: 8 })
+  const [, setPosition] = useState({ left: 8, top: 8 })
   const tooltip = useRef<HTMLDivElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const candidate = useRef<HTMLElement | null>(null)

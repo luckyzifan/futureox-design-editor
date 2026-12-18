@@ -4,7 +4,7 @@ import { includesKernelErrorCode, isKernelErrorCode, isPreviewCancelledError, KE
 import { settledPoseDamage, type PoseDamage } from './interaction-pose-damage'
 import { admitAction, admitPreparedTile } from './zoom-refine-schedule'
 import { equalValue } from '../document-patch'
-import {regionalGaussianDisplay,regionalGaussianAllocationFailure,scaleSpaceBlurDisplay,blurBudgetRetryFailure} from './regional-gaussian-display'
+import { scaleSpaceBlurDisplay, blurBudgetRetryFailure } from './regional-gaussian-display'
 import {MATERIAL_BAND,sourceBandDefersWholePresent} from './source-display-band'
 import { ResidentPoseReuse, samePoseTransforms, newerPoseDisposition, terminalPoseDisposition } from './resident-pose-reuse'
 import { MAX_LIVE_SELECTION } from './interaction-limit'
@@ -4785,8 +4785,6 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             throw renderErrorWithBudget(error, `PREVIEW_BUDGET: ${String(error)}`)
           }
           if (tileViewport) {
-            const sourceBand=channel==='canvas'&&!!request.sourceSnapshot&&!!tileOwner&&renderOptions.view.zoom>=8&&renderIntent==='preview'&&renderOptions.rasterProfile==='figmaSubpixel'&&backend==='webgpu'&&!executionPolicy.hdrCompositing&&!request.referenceGpu&&!renderOptions.exportRegion&&!renderOptions.pixelPreview&&!renderOptions.animation&&!request.png&&!request.readback&&!exportFormat
-            const tileSide=(sourceBand?MATERIAL_BAND:TILE_SIDE)+2
             if (
               backend === 'webgpu' &&
               preference === 'auto' &&

@@ -7,7 +7,7 @@
 //   and stay English in the en locale.
 // DOM-only contract: jsdom has no native popup or layout engine, and no real
 // Linux Electron window or pixel acceptance was run.
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { DevInspector } from './DevInspector'

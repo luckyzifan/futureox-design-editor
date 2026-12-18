@@ -7,7 +7,7 @@
 // the placement decision, not pixels. Real Blink layout lives in
 // app-menu-offset-3636-3637.test.mjs.
 import { afterEach, expect, test } from 'vitest'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { AppMenuBar } from './AppMenuBar'
 import type { UiMode } from './interface-preference'

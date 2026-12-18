@@ -1,7 +1,7 @@
 // CPU DOM/Editor test only; no GPU/browser-layout claim.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import {JSDOM} from 'jsdom'
-import React,{act,useSyncExternalStore} from 'react'
+import { act, useSyncExternalStore } from 'react'
 import type {Root} from 'react-dom/client'
 import {afterEach,beforeEach,expect,test,vi} from 'vitest'
 import {Editor} from './engine'

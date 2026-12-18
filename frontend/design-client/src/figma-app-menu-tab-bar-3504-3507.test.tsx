@@ -10,7 +10,7 @@
 import { readFileSync } from 'node:fs'
 import { URL as FileURL } from 'node:url'
 import postcss from 'postcss'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, test } from 'vitest'
 import { AppMenuBar } from './AppMenuBar'

@@ -1,4 +1,4 @@
-import React,{useEffect,useRef,useState}from'react'
+import { useEffect, useRef, useState } from 'react'
 import{createRoot}from'react-dom/client'
 import{desktopBridge,type SourceCanvasSnapshot,type LargeDocumentStatus}from'../desktop'
 import{NativeSourceSurface,type NativeSourceStatus}from'./NativeSourceSurface'

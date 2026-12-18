@@ -381,7 +381,7 @@ describe('mounted PrototypePlayer Figma & Sketch parity interactions', () => {
   })
 
   test('Figma Inline Options expose Responsive and Follow prototype instead of scaling the authored frame', async () => {
-    const { dom, host, root } = mountDom(1440, 900)
+    const { host, root } = mountDom(1440, 900)
     const doc = blank('Inline Responsive'), first = node('frame', 0, 0, 1920, 1080), second = node('frame', 2100, 0, 1920, 1080)
     doc.nodes[first.id] = first; doc.nodes[second.id] = second; doc.pages[0].children = [first.id, second.id]
     const followed: string[] = []

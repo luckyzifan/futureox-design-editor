@@ -1,4 +1,4 @@
-import type { GpuNode, GpuScene, PathMesh } from './types'
+import type { GpuScene, PathMesh } from './types'
 import { rebindSceneIndex } from './scene-index'
 import { sameCompiledSource, sameSourceSemantics } from './source-identity'
 

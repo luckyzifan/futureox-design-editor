@@ -2,7 +2,7 @@
 // outlines are the measured shape; this is not a macOS or desktop Figma pixel match.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'

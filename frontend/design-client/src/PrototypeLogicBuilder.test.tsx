@@ -1,6 +1,6 @@
 // @ts-expect-error jsdom runtime dependency has no local declaration.
 import {JSDOM} from 'jsdom'
-import React,{act} from 'react'
+import { act } from 'react'
 import {createRoot} from 'react-dom/client'
 import {test,expect,vi} from 'vitest'
 import {PrototypeLogicBuilder,literalDraft} from './PrototypeLogicBuilder'

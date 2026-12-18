@@ -6,7 +6,7 @@ import { pageMemoryPreference, PAGE_MEMORY_PREFERENCE_KEY } from './page-memory-
 // Real React/DOM events and Editor/WASM. jsdom does not claim browser layout/GPU validation.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
-import React, { act, StrictMode, useState, useSyncExternalStore } from 'react'
+import { act, StrictMode, useState, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'

@@ -13,7 +13,7 @@ import {
   encodePngDataUri,
   trimRgbaTransparency,
 } from './png-rgba'
-import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { deleteSketchNodeBinding, readSketchNodeBinding } from './sketch-node-bindings'
 
 export const sketchImageCommandIds = [
   'sketch-image-replace',

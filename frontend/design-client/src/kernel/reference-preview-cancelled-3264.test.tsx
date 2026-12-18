@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Regression test for Linux canvas status issue #3264: a superseded live preview
 // must not paint its internal PREVIEW_CANCELLED code as a red render failure.
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank } from '../model'

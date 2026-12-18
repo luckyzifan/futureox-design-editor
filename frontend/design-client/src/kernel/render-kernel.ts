@@ -1,6 +1,5 @@
 import { markRenderFailure } from './render-failure-telemetry'
 import type { PreparationStateReceiptV1 } from './preparation-state'
-import type { GpuScene } from './gpu/types'
 import { VectorEngine, unpack_native_pose_packet } from '../generated/design-kernel/design_kernel'
 import { blank } from '../model'
 import type { PaintDamage } from './paint-damage'

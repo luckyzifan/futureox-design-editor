@@ -1161,7 +1161,7 @@ export function ProgressiveSurfaceImpl(
     const victims = [...tileRef.current].filter(([key, tile]) => evict(key, tile))
     if (!victims.length) return false
     const map = new Map(tileRef.current)
-    for (const [key, tile] of victims) {
+    for (const [key] of victims) {
       map.delete(key)
       ready.current.delete(key)
     }
@@ -2962,7 +2962,6 @@ export function ProgressiveSurfaceImpl(
           }
           if (activeHistoryToken?.silentEvicted || localHistoryToken?.silentEvicted) setTiles(new Map(tileRef.current))
         }
-        const device = previewDevice.current
         const extent = props.overview
         const baseOverview = extent && navigationOverview(extent, Math.min(1,renderScale), props.overviewNodes)
         const overview = overviewPresentation.current
@@ -3421,7 +3420,7 @@ export function ProgressiveSurfaceImpl(
         }
         if (sequentialCapture && !(sequentialUnsupported.current?.contract === contract &&
             sequentialUnsupported.current.captures.has(sequentialCapture.key))) {
-          const { ratio, w, h, x, y, camera, identity, key: captureKey } = sequentialCapture
+          const { w, h, x, y, camera, identity, key: captureKey } = sequentialCapture
           const workKey = JSON.stringify([width, height, dpr])
           const capturedGoal = sequentialGoal.current
           const pending = sequentialPending.current

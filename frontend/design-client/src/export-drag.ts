@@ -20,7 +20,7 @@ import {
 } from './export-transcode'
 import { filename } from './export-names'
 import { layerExportEncoder } from './layer-export-choices'
-import type { DesignDocument, DesignNode, ExportSetting } from './model'
+import type { DesignDocument, ExportSetting } from './model'
 
 export type DragExportFile = {
   filename: string

@@ -12,7 +12,7 @@
 //   blur kind and keeps the 图层模糊 / Layer blur naming.
 // DOM contracts only: jsdom has no OS popup or layout engine, and no Linux
 // Electron window or pixel acceptance was run.
-import React, { act } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
