@@ -306,3 +306,24 @@ test('static catalog cannot survive revocation or be restored by a late reply af
   await pending
   assert.equal(late.server.toolCatalogCache, null)
 })
+
+test('direct message entry delivers serialized envelopes to responseSink without touching JSONL output', async t => {
+  const input = new PassThrough(), output = new PassThrough(), diagnostics = new PassThrough()
+  const delivered = []
+  const server = new DesignMcpServer({
+    input, output, diagnostics,
+    responseSink: (message, line) => delivered.push({ message, line }),
+    backend: { listTools: async () => [descriptor], callTool: async () => ({ ok: true, revision: 1, result: {} }) },
+  }).start()
+  t.after(async () => { await server.close(); input.destroy(); output.destroy(); diagnostics.destroy() })
+  server.receiveMessage(init(1), 120)
+  await delay(5)
+  server.receiveMessage({ jsonrpc: '2.0', method: 'notifications/initialized' }, 50)
+  server.receiveMessage(request(2, 'tools/list'), 80)
+  await delay(5)
+  assert.equal(delivered.length, 2)
+  assert.deepEqual(JSON.parse(delivered[1].line), delivered[1].message)
+  assert.equal(delivered[1].message.result.tools[0].name, descriptor.name)
+  assert.equal(delivered[1].line.endsWith('\n'), false)
+  assert.equal(output.readableLength, 0)
+})

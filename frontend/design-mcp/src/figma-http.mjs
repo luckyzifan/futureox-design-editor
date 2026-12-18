@@ -1,7 +1,6 @@
 import http from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
-import { StringDecoder } from 'node:string_decoder'
 import { DesignMcpServer, PROTOCOL_VERSION } from './server.mjs'
 import { FIGMA_ASSET_LIMIT, FIGMA_MCP_INSTRUCTIONS, FigmaFacade } from './figma-facade.mjs'
 import { TemporaryAssetStore, assetIdFromPath } from './figma-assets.mjs'
@@ -43,8 +42,8 @@ class SseStream {
     if (!this.closed) this.response.write(`: ${text}\n\n`)
   }
 
-  event(message) {
-    if (!this.closed) this.response.write(`event: message\ndata: ${JSON.stringify(message)}\n\n`)
+  event(message, raw) {
+    if (!this.closed) this.response.write(`event: message\ndata: ${raw ?? JSON.stringify(message)}\n\n`)
   }
 
   close() {
@@ -59,8 +58,6 @@ class HttpMcpSession {
   constructor(backend, clientId) {
     this.input = new PassThrough()
     this.output = new PassThrough()
-    this.decoder = new StringDecoder('utf8')
-    this.buffer = ''
     this.pending = new Map()
     this.streams = new Set()
     this.lastUsed = Date.now()
@@ -70,25 +67,15 @@ class HttpMcpSession {
       // only retires that client's request IDs, work and resources.
       backend: { ...backend, callTool: (name, args, context) => backend.callTool(name, args, { ...context, localSessionId: clientId }) },
       input: this.input, output: this.output, diagnostics: { write() {} },
+      responseSink: (message, line) => this.receiveResponse(message, line),
       instructions: FIGMA_MCP_INSTRUCTIONS, artifactCount: FIGMA_ASSET_LIMIT,
     }).start()
-    this.output.on('data', chunk => this.receive(chunk))
   }
 
-  receive(chunk) {
-    const text = this.buffer + this.decoder.write(chunk)
-    let start = 0, index
-    while ((index = text.indexOf('\n', start)) >= 0) {
-      const line = text.slice(start, index)
-      start = index + 1
-      if (!line) continue
-      let message
-      try { message = JSON.parse(line) } catch { continue }
-      const waiter = this.pending.get(message.id)
-      if (waiter) waiter.finish({ status: 200, body: message })
-      else if (typeof message.method === 'string') for (const stream of this.streams) stream.event(message)
-    }
-    this.buffer = start === 0 ? text : text.slice(start)
+  receiveResponse(message, line) {
+    const waiter = this.pending.get(message.id)
+    if (waiter) waiter.finish({ status: 200, body: message, raw: line })
+    else if (typeof message.method === 'string') for (const stream of this.streams) stream.event(message, line)
   }
 
   /** One event stream per client session; a second GET must not steal events. */
@@ -101,11 +88,11 @@ class HttpMcpSession {
     return stream
   }
 
-  dispatch(message) {
+  dispatch(message, frameBytes) {
     if (this.closed || this.server.closed) return { status: 404, body: rpcError(-32000, 'MCP session not found') }
     this.lastUsed = Date.now()
     if (!Object.hasOwn(message, 'id')) {
-      this.input.write(`${JSON.stringify(message)}\n`)
+      this.server.receiveMessage(message, frameBytes)
       if (message.method === 'notifications/cancelled') {
         const cancelled = this.pending.get(message.params?.requestId)
         if (cancelled && cancelled.method !== 'initialize') cancelled.finish({ status: 202 })
@@ -126,7 +113,7 @@ class HttpMcpSession {
       }, this.server.limits.requestTimeoutMs + 1000)
       timer.unref?.()
       this.pending.set(message.id, { method: message.method, finish })
-      this.input.write(`${JSON.stringify(message)}\n`)
+      this.server.receiveMessage(message, frameBytes)
     })
   }
 
@@ -152,8 +139,22 @@ function prefersSseOnly(accept) {
   return parts.includes('text/event-stream') && !parts.includes('application/json') && !parts.includes('*/*')
 }
 
-function respond(response, status, body, headers = {}, { sse = false } = {}) {
+function respond(response, status, body, headers = {}, { sse = false, raw } = {}) {
   if (response.writableEnded || response.destroyed) return
+  if (raw !== undefined) {
+    if (sse && status === 200) {
+      response.writeHead(200, {
+        ...headers,
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache, no-transform',
+      })
+      response.end(`event: message\ndata: ${raw}\n\n`)
+      return
+    }
+    response.writeHead(status, { ...headers, 'content-type': 'application/json' })
+    response.end(raw)
+    return
+  }
   if (sse && status === 200 && body !== undefined) {
     response.writeHead(200, {
       ...headers,
@@ -411,8 +412,8 @@ export async function startLoopbackFigmaMcp({
             respond(response, 400, rpcError(-32600, 'Initialize without an MCP-Session-Id', message.id))
             return
           }
-          const result = await existing.dispatch(message)
-          if (!response.writableEnded && !response.destroyed) respond(response, result.status, result.body, {}, { sse: ssePost })
+          const result = await existing.dispatch(message, bytes)
+          if (!response.writableEnded && !response.destroyed) respond(response, result.status, result.body, {}, { sse: ssePost, raw: result.raw })
           return
         }
         if (message.method !== 'initialize' || !Object.hasOwn(message, 'id')) {
@@ -431,11 +432,11 @@ export async function startLoopbackFigmaMcp({
         const session = new HttpMcpSession(sharedBackend, clientId)
         sessions.set(clientId, session)
         void session.server.done.then(() => retire(clientId, session))
-        const result = await session.dispatch(message)
+        const result = await session.dispatch(message, bytes)
         const negotiated = result.body?.result?.protocolVersion
         if (typeof negotiated === 'string' && sessions.has(clientId) && !response.destroyed) {
           session.protocolVersion = negotiated
-          respond(response, result.status, result.body, { 'Mcp-Session-Id': clientId }, { sse: ssePost })
+          respond(response, result.status, result.body, { 'Mcp-Session-Id': clientId }, { sse: ssePost, raw: result.raw })
         } else {
           await retire(clientId, session)
           if (!response.writableEnded && !response.destroyed) respond(response, result.status, result.body)
