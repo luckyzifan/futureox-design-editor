@@ -6,7 +6,7 @@
 // from the primary repository so isolated branches start warm in <2 seconds.
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { discoverWarmTarget, seedCargoTarget } from './seed-cargo-target.mjs'
@@ -61,6 +61,83 @@ function defaultCloneTree(src, dst, platform = process.platform) {
   return 'copy-fallback'
 }
 
+// Cargo merges every `.cargo/config.toml` from the working directory up to
+// `/`. A worktree nested inside the primary checkout therefore reads the same
+// file twice, which appends each `[target.<triple>] rustflags` entry to
+// itself and changes every native fingerprint: none of the seeded host
+// artifacts is reused.
+export function stacksPrimaryCargoConfig(worktree, mainRepo) {
+  const root = path.resolve(mainRepo)
+  const nested = path.resolve(worktree)
+  return nested.startsWith(root + path.sep) && existsSync(path.join(root, '.cargo', 'config.toml'))
+}
+
+// The rustflags one target receives from this file alone: `{ supported: true,
+// flags }`, where `flags` is `null` for a target without a table. Only literal
+// `[target.<triple>] rustflags = [".."]` tables are understood: rustflags in
+// any other table, a cfg table, a multi-line array or another quoting style
+// returns `{ supported: false }`, and the caller must not override them.
+export function targetRustflags(configText, targetTriple) {
+  const unsupported = () => ({ supported: false })
+  let table = null
+  let flags = null
+  for (const raw of configText.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (line === '' || line.startsWith('#')) continue
+    const header = /^\[([^\]]+)\]$/.exec(line)
+    if (header) {
+      table = header[1].replace(/^(['"])(.*)\1$/, '$2')
+      continue
+    }
+    if (!/^rustflags\s*=/.test(line)) continue
+    const triple = table?.startsWith('target.') ? table.slice('target.'.length) : null
+    if (triple === null || !/^[A-Za-z0-9_-]+$/.test(triple)) return unsupported()
+    if (triple !== targetTriple) continue
+    const open = line.indexOf('[')
+    const close = line.lastIndexOf(']')
+    if (open < 0 || close < open) return unsupported()
+    try {
+      flags = JSON.parse(line.slice(open, close + 1))
+    } catch {
+      return unsupported()
+    }
+    if (!Array.isArray(flags) || !flags.every(flag => typeof flag === 'string')) return unsupported()
+  }
+  return { supported: true, flags }
+}
+
+function detectHostTriple() {
+  try {
+    const version = execFileSync('rustc', ['-vV'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    return /^host:\s*(\S+)/m.exec(version)?.[1] ?? null
+  } catch {
+    return null
+  }
+}
+
+// Whether the seeded native artifacts stay reusable, and the environment that
+// keeps them so.
+export function nativeSeedReuse({ worktree, mainRepo, hostTriple }) {
+  if (!stacksPrimaryCargoConfig(worktree, mainRepo)) return { reusable: true }
+  if (!hostTriple) {
+    return { reusable: false, reason: 'rustc did not report a host target' }
+  }
+  const config = path.join(path.resolve(worktree), '.cargo', 'config.toml')
+  if (!existsSync(config)) return { reusable: true }
+  let text
+  try {
+    text = readFileSync(config, 'utf8')
+  } catch {
+    return { reusable: false, reason: `${path.relative(path.resolve(worktree), config)} is not readable` }
+  }
+  const { supported, flags } = targetRustflags(text, hostTriple)
+  if (!supported) {
+    return { reusable: false, reason: `unsupported rustflags for ${hostTriple} in .cargo/config.toml` }
+  }
+  // A target without a table gets no flags from either copy: nothing doubles.
+  return { reusable: true, rustflags: flags }
+}
+
 export function prepareIsolatedWorktree({
   worktree,
   repo,
@@ -68,6 +145,7 @@ export function prepareIsolatedWorktree({
   skipCargo = false,
   cloneImpl = defaultCloneTree,
   seedImpl = seedCargoTarget,
+  hostTriple = detectHostTriple(),
 } = {}) {
   const wtRoot = path.resolve(worktree)
   const mainRoot = repo ? path.resolve(repo) : discoverMainRepoRoot(wtRoot)
@@ -104,13 +182,20 @@ export function prepareIsolatedWorktree({
     }
   }
 
+  const reuse = skipCargo ? null : nativeSeedReuse({ worktree: wtRoot, mainRepo: mainRoot, hostTriple })
   const cargo = skipCargo
     ? { seeded: false, reason: 'skipped' }
-    : seedImpl({
-        source: discoverWarmTarget(mainRoot) ?? path.join(mainRoot, 'design-studio', 'target'),
-        dest: path.join(wtRoot, 'design-studio', 'target'),
-        profile,
-      })
+    : {
+        ...seedImpl({
+          source: discoverWarmTarget(mainRoot) ?? path.join(mainRoot, 'design-studio', 'target'),
+          dest: path.join(wtRoot, 'design-studio', 'target'),
+          profile,
+        }),
+        stackedConfig: stacksPrimaryCargoConfig(wtRoot, mainRoot),
+        nativeReusable: reuse.reusable,
+        ...(reuse.rustflags ? { rustflags: reuse.rustflags } : {}),
+        ...(reuse.reason ? { note: reuse.reason } : {}),
+      }
 
   return {
     mainRepo: mainRoot,
@@ -122,6 +207,9 @@ export function prepareIsolatedWorktree({
       CARGO_BUILD_JOBS: '2',
       RUST_TEST_THREADS: '2',
       VITEST_MAX_WORKERS: '2',
+      // A nested worktree stacks two identical config files. Pinning the host
+      // target's flags restores the primary checkout's single-copy fingerprints.
+      ...(reuse?.rustflags ? { CARGO_ENCODED_RUSTFLAGS: reuse.rustflags.join('\x1f') } : {}),
     },
   }
 }

@@ -83,6 +83,8 @@ node scripts/run-test.mjs --worktree=baseline=HEAD^ --worktree=candidate=HEAD --
 
 手工创建隔离 `git worktree` 并行开发或验证 PR 时，避免复制 `node_modules` 或冷编译整套 `target/`：直接运行 `node scripts/prepare-worktree.mjs --worktree=/abs/path/to/worktree`，它会将三个前端包的 `node_modules` 符号链接到主仓库、通过 APFS `cp -cR` / Linux `--reflink` 零额外磁盘块克隆 `desktop-dev/{deps,build,.fingerprint}`（无 `.cargo-lock` 锁竞争），并水合已编译的 WASM 绑定；任务合并或放弃后立即移除临时 worktree 与本地分支。实窗像素门禁默认严格要求原生密度 WebGPU 帧；仅在验证已记录的精确 CPU 冷启动回退契约时显式传入 `--accept-cpu-fallback`（或 `FUTUREOX_ACCEPT_CPU_FALLBACK=1`）。
 
+工作树建在主检出目录之内（例如 `.local/worktrees/`）时，Cargo 会把主检出的 `.cargo/config.toml` 与工作树里的同一份叠加，`[target.<triple>] rustflags` 出现两次，原生单元的指纹随之改变，克隆来的缓存会被整体重编。脚本此时输出 `cargo.stackedConfig: true` 和 `recommendedEnv.CARGO_ENCODED_RUSTFLAGS`（宿主目标的单份 flags）；在该工作树运行 cargo 前导出这个变量，克隆的依赖单元即按主检出的指纹复用。配置里的 rustflags 无法还原成单份时输出 `cargo.nativeReusable: false` 与原因，此时不要自行覆盖。
+
 运行器设置 `TMPDIR`、`TMP`、`TEMP`，退出时按顺序关闭可追踪的测试进程、注销它创建的工作树并删除临时目录。macOS 和 Linux 的 SIGINT/SIGTERM 路径覆盖该次运行的进程组。另行分离的浏览器或 Electron 会话由各自驱动关闭。尽量以前台命令启动测试。
 
 ## 输出与结论
