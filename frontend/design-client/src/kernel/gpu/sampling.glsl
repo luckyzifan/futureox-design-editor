@@ -162,15 +162,7 @@ uvec2 bsBounded(vec4 p,float u,float v){
  return bsWindowed(p,u,v);
 }
 // END GENERATED BOUNDED BILINEAR
-float bsBilinear(vec4 p,float u,float v,uint wordLimit,uint termCount){
- uvec4 pb=floatBitsToUint(p);for(int i=0;i<4;i++)if((pb[i]&0x7fffffffu)==0u)pb[i]=0u;
- uint ub=floatBitsToUint(u)&0x7fffffffu,vb=floatBitsToUint(v)&0x7fffffffu;
- for(int i=0;i<4;i++)if((pb[i]&0x7fffffffu)>0x7f7fffffu)return p[i];
- if(ub>0x3f800000u||vb>0x3f800000u||floatBitsToUint(u)>0x80000000u||floatBitsToUint(v)>0x80000000u)return uintBitsToFloat((ub&0x7fffffu)|0x7fc00000u);
- if(all(equal(pb,uvec4(pb.x))))return uintBitsToFloat(pb.x);
- if(ub==0u&&vb==0u)return uintBitsToFloat(pb.x);if(ub==0x3f800000u&&vb==0u)return uintBitsToFloat(pb.y);
- if(ub==0u&&vb==0x3f800000u)return uintBitsToFloat(pb.z);if(ub==0x3f800000u&&vb==0x3f800000u)return uintBitsToFloat(pb.w);
- if(wordLimit==19u&&termCount==9u){uvec2 compact=bsBounded(p,u,v);if(compact.y==1u)return uintBitsToFloat(compact.x);}
+float bsBilinearWide(vec4 p,float u,float v,uint wordLimit,uint termCount){
  uint words[19];for(uint i=0u;i<wordLimit;i++)words[i]=0u;
  for(uint term=0u;term<termCount;term++){
   float color=term>=8u?p.w:term>=6u?p.z:term>=4u?p.y:p.x;
@@ -196,6 +188,32 @@ float bsBilinear(vec4 p,float u,float v,uint wordLimit,uint termCount){
  int exponent=top>=321u?int(top)-320:0;if(mantissa>=0x1000000u){mantissa>>=1u;exponent++;}if(exponent==0&&mantissa>=0x800000u)exponent=1;
  return uintBitsToFloat((negative?0x80000000u:0u)|(uint(exponent)<<23u)|(mantissa&0x7fffffu));
 }
+float bsBilinearWithWeights(vec4 p,float u,float v,uvec2 x,uvec2 y,uvec2 w0,uvec2 w1,uvec2 w2,uvec2 w3,bool hasWeights,uint wordLimit,uint termCount){
+ uvec4 raw=floatBitsToUint(p),pb=raw;
+ for(uint i=0u;i<4u;i++){if((raw[i]&0x7fffffffu)==0u)pb[i]=0u;}
+ uint ub=floatBitsToUint(u)&0x7fffffffu,vb=floatBitsToUint(v)&0x7fffffffu;
+ for(uint i=0u;i<4u;i++){if((raw[i]&0x7fffffffu)>0x7f7fffffu){return p[i];}}
+ if(ub>0x3f800000u||vb>0x3f800000u||floatBitsToUint(u)>0x80000000u||floatBitsToUint(v)>0x80000000u){return uintBitsToFloat((ub&0x7fffffu)|0x7fc00000u);}
+ if(all(equal(pb,uvec4(pb.x)))){return uintBitsToFloat(pb.x);}
+ if(ub==0u&&vb==0u){return uintBitsToFloat(pb.x);}if(ub==0x3f800000u&&vb==0u){return uintBitsToFloat(pb.y);}
+ if(ub==0u&&vb==0x3f800000u){return uintBitsToFloat(pb.z);}if(ub==0x3f800000u&&vb==0x3f800000u){return uintBitsToFloat(pb.w);}
+ if(wordLimit==19u&&termCount==9u){
+  if(hasWeights){uvec2 pos=bsPositiveWeighted(p,x,y,w0,w1,w2,w3);if(pos.y==1u){return uintBitsToFloat(pos.x);}}
+  uvec2 win=bsWindowed(p,u,v);if(win.y==1u){return uintBitsToFloat(win.x);}
+ }
+ return bsBilinearWide(p,u,v,wordLimit,termCount);
+}
+float bsBilinear(vec4 p,float u,float v,uint wordLimit,uint termCount){
+ uvec4 pb=floatBitsToUint(p);for(int i=0;i<4;i++)if((pb[i]&0x7fffffffu)==0u)pb[i]=0u;
+ uint ub=floatBitsToUint(u)&0x7fffffffu,vb=floatBitsToUint(v)&0x7fffffffu;
+ for(int i=0;i<4;i++)if((pb[i]&0x7fffffffu)>0x7f7fffffu)return p[i];
+ if(ub>0x3f800000u||vb>0x3f800000u||floatBitsToUint(u)>0x80000000u||floatBitsToUint(v)>0x80000000u)return uintBitsToFloat((ub&0x7fffffu)|0x7fc00000u);
+ if(all(equal(pb,uvec4(pb.x))))return uintBitsToFloat(pb.x);
+ if(ub==0u&&vb==0u)return uintBitsToFloat(pb.x);if(ub==0x3f800000u&&vb==0u)return uintBitsToFloat(pb.y);
+ if(ub==0u&&vb==0x3f800000u)return uintBitsToFloat(pb.z);if(ub==0x3f800000u&&vb==0x3f800000u)return uintBitsToFloat(pb.w);
+ if(wordLimit==19u&&termCount==9u){uvec2 compact=bsBounded(p,u,v);if(compact.y==1u)return uintBitsToFloat(compact.x);}
+ return bsBilinearWide(p,u,v,wordLimit,termCount);
+}
 // Same ordered nonfinite and signed-zero contract as shared WGSL bsCorner4.
 vec4 bsCorner4(vec4 a,vec4 b,vec4 c,vec4 d){
  uvec4 aa=floatBitsToUint(a),bb=floatBitsToUint(b),cc=floatBitsToUint(c),dd=floatBitsToUint(d),result=aa;
@@ -210,11 +228,26 @@ vec4 bsCorner4(vec4 a,vec4 b,vec4 c,vec4 d){
 }
 vec4 bsBilinear4(vec4 a,vec4 b,vec4 c,vec4 d,vec2 k,uint wordLimit,uint termCount){
  if(all(equal(floatBitsToUint(k)&uvec2(0x7fffffffu),uvec2(0))))return bsCorner4(a,b,c,d);
- return vec4(bsBilinear(vec4(a.x,b.x,c.x,d.x),k.x,k.y,wordLimit,termCount),bsBilinear(vec4(a.y,b.y,c.y,d.y),k.x,k.y,wordLimit,termCount),bsBilinear(vec4(a.z,b.z,c.z,d.z),k.x,k.y,wordLimit,termCount),bsBilinear(vec4(a.w,b.w,c.w,d.w),k.x,k.y,wordLimit,termCount));}
+ uvec2 x=bsFraction(floatBitsToUint(k.x)),y=bsFraction(floatBitsToUint(k.y));
+ bool hasWeights=wordLimit==19u&&termCount==9u&&x.y<=31u&&y.y<=31u;
+ uvec2 w0=uvec2(0u),w1=uvec2(0u),w2=uvec2(0u),w3=uvec2(0u);
+ if(hasWeights){uint dx=(1u<<x.y)-x.x,dy=(1u<<y.y)-y.x;w0=bsMultiply(dx,dy);w1=bsMultiply(x.x,dy);w2=bsMultiply(dx,y.x);w3=bsMultiply(x.x,y.x);}
+ return vec4(bsBilinearWithWeights(vec4(a.x,b.x,c.x,d.x),k.x,k.y,x,y,w0,w1,w2,w3,hasWeights,wordLimit,termCount),bsBilinearWithWeights(vec4(a.y,b.y,c.y,d.y),k.x,k.y,x,y,w0,w1,w2,w3,hasWeights,wordLimit,termCount),bsBilinearWithWeights(vec4(a.z,b.z,c.z,d.z),k.x,k.y,x,y,w0,w1,w2,w3,hasWeights,wordLimit,termCount),bsBilinearWithWeights(vec4(a.w,b.w,c.w,d.w),k.x,k.y,x,y,w0,w1,w2,w3,hasWeights,wordLimit,termCount));}
 
 // BEGIN GENERATED CHANNEL ALPHA
 vec2 bsBilinearChannelAlpha(vec4 a,vec4 b,vec4 c,vec4 d,vec2 k,uint channel,uint wordLimit,uint termCount){
  if(all(equal((floatBitsToUint(k)&uvec2(0x7fffffffu)),uvec2(0)))){vec4 value=bsCorner4(a,b,c,d);return vec2(value[channel],value.w);}
- return vec2(bsBilinear(vec4(a[channel],b[channel],c[channel],d[channel]),k.x,k.y,wordLimit,termCount),bsBilinear(vec4(a.w,b.w,c.w,d.w),k.x,k.y,wordLimit,termCount));
+ uvec2 x=bsFraction(floatBitsToUint(k.x));uvec2 y=bsFraction(floatBitsToUint(k.y));
+ bool hasWeights=wordLimit==19u&&termCount==9u&&x.y<=31u&&y.y<=31u;
+ uvec2 w0=uvec2(0u);uvec2 w1=uvec2(0u);
+ uvec2 w2=uvec2(0u);uvec2 w3=uvec2(0u);
+ if(hasWeights){
+  uint dx=(1u<<x.y)-x.x;uint dy=(1u<<y.y)-y.x;
+  w0=bsMultiply(dx,dy);w1=bsMultiply(x.x,dy);w2=bsMultiply(dx,y.x);w3=bsMultiply(x.x,y.x);
+ }
+ return vec2(
+  bsBilinearWithWeights(vec4(a[channel],b[channel],c[channel],d[channel]),k.x,k.y,x,y,w0,w1,w2,w3,hasWeights,wordLimit,termCount),
+  bsBilinearWithWeights(vec4(a.w,b.w,c.w,d.w),k.x,k.y,x,y,w0,w1,w2,w3,hasWeights,wordLimit,termCount)
+ );
 }
 // END GENERATED CHANNEL ALPHA
