@@ -341,6 +341,40 @@ impl TileMipLevel {
         }
     }
 
+    /// Bounding rectangle of the tile's unfinished pixels that the given
+    /// device rectangle shows, in tile-local device coordinates. `None` means
+    /// the visible part of the tile is complete. A tile can carry unfinished
+    /// pixels both beside and below the visible strip; unioning all of them
+    /// first would widen a band paint to the whole visible span on every pan
+    /// step. Intersecting each dirty rectangle with the visible rectangle
+    /// keeps the painted band limited to the pixels this frame actually
+    /// reveals while the offscreen remainder stays dirty.
+    pub fn unfinished_region_within(
+        &self,
+        address: &[i32; 2],
+        visible: (i64, i64, i64, i64),
+    ) -> Option<(u32, u32, u32, u32)> {
+        let tile = self.tile_device_rect(*address);
+        let shown = intersect(visible, tile)?;
+        let mut bounds: Option<(i64, i64, i64, i64)> = None;
+        for rect in self.dirty.rects() {
+            let Some(hit) = intersect(*rect, shown) else {
+                continue;
+            };
+            bounds = Some(match bounds {
+                Some(previous) => union(previous, hit),
+                None => hit,
+            });
+        }
+        let bounds = bounds?;
+        Some((
+            (bounds.0 - tile.0) as u32,
+            (bounds.1 - tile.1) as u32,
+            bounds.2 as u32,
+            bounds.3 as u32,
+        ))
+    }
+
     /// Bounding rectangle of the tile's unfinished pixels, in tile-local
     /// device coordinates. `None` means every pixel of the tile is valid.
     pub fn unfinished_region(&self, address: &[i32; 2]) -> Option<(u32, u32, u32, u32)> {
@@ -645,6 +679,39 @@ mod tests {
             .replace_region((0, 0, 512, 512), &vec![tag; 512 * 512 * 4], 512 * 4)
             .expect("full tile region");
         surface
+    }
+
+    #[test]
+    fn unfinished_region_within_clamps_the_band_to_visible_dirty_pixels() {
+        let mut level = level();
+        // Tile [-1, 1] starts at device (-512, 512). Paint its top-right 8 px
+        // strip over the 88 visible rows; the rest of the tile stays dirty.
+        level
+            .commit_painted_region(
+                [-1, 1],
+                Some(surface(0)),
+                1,
+                (504, 0, 8, 88),
+                &vec![0u8; 8 * 88 * 4],
+                8 * 4,
+            )
+            .expect("partial paint");
+        // The whole-tile bounding box includes the offscreen left and bottom
+        // remainders, so it spans the complete tile.
+        let all = level.unfinished_region(&[-1, 1]).expect("unfinished");
+        assert_eq!((all.0, all.1, all.2, all.3), (0, 0, 512, 512));
+        // At view.x = 16 the visible part is tile-local x 496..512, y 0..88.
+        // Only the still-dirty 8 px at its left edge needs repainting.
+        let visible = (-16, 0, 1024, 600);
+        let within = level
+            .unfinished_region_within(&[-1, 1], visible)
+            .expect("visible unfinished");
+        assert_eq!((within.0, within.1, within.2, within.3), (496, 0, 8, 88));
+        // A visible rectangle that no longer touches dirty pixels reports none.
+        assert_eq!(
+            level.unfinished_region_within(&[-1, 1], (24, 0, 1024, 600)),
+            None
+        );
     }
 
     #[test]

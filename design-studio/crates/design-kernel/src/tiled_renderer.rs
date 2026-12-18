@@ -1246,15 +1246,13 @@ impl TiledRenderer {
                                     band: false,
                                 });
                             }
-                            let unfinished = level.unfinished_region(&address)?;
-                            let unfinished = (
-                                tile.0 + i64::from(unfinished.0),
-                                tile.1 + i64::from(unfinished.1),
+                            let unfinished = level.unfinished_region_within(&address, shown)?;
+                            (
+                                i64::from(unfinished.0),
+                                i64::from(unfinished.1),
                                 i64::from(unfinished.2),
                                 i64::from(unfinished.3),
-                            );
-                            let hit = intersect_rect(shown, unfinished)?;
-                            (hit.0 - tile.0, hit.1 - tile.1, hit.2, hit.3)
+                            )
                         } else {
                             (shown.0 - tile.0, shown.1 - tile.1, shown.2, shown.3)
                         };
