@@ -18,9 +18,46 @@ use std::io::Cursor;
 
 const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 const MAX_BTREE_PAGES: usize = 65_536;
-const MAX_PLIST_EVENTS: usize = 2_000_000;
 const MAX_PLIST_DEPTH: usize = 96;
 const MAX_OBJECT_DEPTH: usize = 64;
+/// Stable, content-free label understood by the frontend failure text mapping.
+const LEGACY_LIMIT: &str = "legacy SQLite archive";
+
+#[derive(Clone, Copy)]
+struct LegacyAdmission {
+    payload_bytes: usize,
+    plist_allocation_bytes: usize,
+    max_plist_objects: usize,
+    max_plist_events: usize,
+    expansion_bytes: usize,
+    images_bytes: u64,
+    total_bytes: u64,
+}
+
+impl LegacyAdmission {
+    // The SQLite row, plist events and expanded objects coexist. Allocate
+    // against the same pinned host envelope as the standard Sketch reader.
+    // Do not impose a second fixed file-size ceiling on the legacy container.
+    fn from_host() -> Self {
+        let memory = crate::capacity::memory_budget_bytes();
+        let payload = (memory / 8).min(archive::max_document_bytes());
+        let expansion = payload;
+        let plist_allocation = (memory / 4).min(archive::max_total_bytes());
+        let items = |stride: usize| usize::try_from(payload / stride as u64).unwrap_or(usize::MAX);
+        let max_plist_events = items(std::mem::size_of::<Event>());
+        let max_plist_objects = items(std::mem::size_of::<Plist>());
+        let total = payload.saturating_add(expansion).min(archive::max_total_bytes());
+        Self {
+            payload_bytes: usize::try_from(payload).unwrap_or(usize::MAX),
+            plist_allocation_bytes: usize::try_from(plist_allocation).unwrap_or(usize::MAX),
+            max_plist_objects,
+            max_plist_events,
+            expansion_bytes: usize::try_from(expansion).unwrap_or(usize::MAX),
+            images_bytes: payload,
+            total_bytes: total,
+        }
+    }
+}
 
 pub fn is_sqlite_header(bytes: &[u8]) -> bool {
     bytes.len() >= 100 && &bytes[..16] == SQLITE_MAGIC
@@ -184,10 +221,10 @@ impl<'a> SqliteReader<'a> {
         }
         let start = (page_no as usize - 1)
             .checked_mul(self.page_size)
-            .ok_or(Error::Limit("archive input"))?;
+            .ok_or(Error::Limit(LEGACY_LIMIT))?;
         let end = start
             .checked_add(self.usable_size)
-            .ok_or(Error::Limit("archive input"))?;
+            .ok_or(Error::Limit(LEGACY_LIMIT))?;
         self.bytes
             .get(start..end)
             .ok_or_else(|| Error::Invalid("truncated SQLite3 page".into()))
@@ -205,14 +242,14 @@ impl<'a> SqliteReader<'a> {
             read_varint(page, &mut pos)
                 .ok_or_else(|| Error::Invalid("SQLite3 cell varint".into()))?,
         )
-        .map_err(|_| Error::Limit("entry bytes"))?;
+        .map_err(|_| Error::Limit(LEGACY_LIMIT))?;
         if total > self.max_blob || total > self.bytes.len() {
-            return Err(Error::Limit("entry bytes"));
+            return Err(Error::Limit(LEGACY_LIMIT));
         }
         let wanted = total.min(limit);
         *remaining = remaining
             .checked_sub(wanted)
-            .ok_or(Error::Limit("table bytes"))?;
+            .ok_or(Error::Limit(LEGACY_LIMIT))?;
         let _rowid =
             read_varint(page, &mut pos).ok_or_else(|| Error::Invalid("SQLite3 rowid".into()))?;
         let u = self.usable_size;
@@ -220,7 +257,7 @@ impl<'a> SqliteReader<'a> {
         let m = ((u - 12) * 32 / 255) - 23;
         if total <= x {
             let slice = page
-                .get(pos..pos.checked_add(total).ok_or(Error::Limit("entry bytes"))?)
+                .get(pos..pos.checked_add(total).ok_or(Error::Limit(LEGACY_LIMIT))?)
                 .ok_or_else(|| Error::Invalid("SQLite3 inline cell truncated".into()))?;
             return Ok(slice[..wanted].to_vec());
         }
@@ -228,7 +265,7 @@ impl<'a> SqliteReader<'a> {
         let inline_len = if k <= x { k } else { m };
         let ovf_ptr_at = pos
             .checked_add(inline_len)
-            .ok_or(Error::Limit("entry bytes"))?;
+            .ok_or(Error::Limit(LEGACY_LIMIT))?;
         let ptr_bytes = page
             .get(ovf_ptr_at..ovf_ptr_at + 4)
             .ok_or_else(|| Error::Invalid("SQLite3 overflow pointer truncated".into()))?;
@@ -296,7 +333,7 @@ impl<'a> SqliteReader<'a> {
                         ]));
                         cells += 1;
                         if cells > 16_384 {
-                            return Err(Error::Limit("archive entries"));
+                            return Err(Error::Limit(LEGACY_LIMIT));
                         }
                         let payload =
                             self.read_cell_payload(page, cell_off, prefix, &mut remaining)?;
@@ -313,7 +350,7 @@ impl<'a> SqliteReader<'a> {
                         page[hdr + 11],
                     ]);
                     if stack.len().saturating_add(count + 1) > MAX_BTREE_PAGES {
-                        return Err(Error::Limit("SQLite3 B-tree pages"));
+                        return Err(Error::Limit(LEGACY_LIMIT));
                     }
                     stack.push(right_child);
                     let ptr_base = hdr + 12;
@@ -383,15 +420,55 @@ pub fn has_sketch_payload(bytes: &[u8]) -> bool {
     )
 }
 
-fn read_bounded_bplist(bytes: &[u8], max_bytes: usize) -> Result<Plist> {
-    if bytes.len() > max_bytes || !bytes.starts_with(b"bplist00") {
+fn preflight_bplist(bytes: &[u8], max_objects: usize) -> Result<()> {
+    let Some((trailer_start, trailer)) = bytes
+        .len()
+        .checked_sub(32)
+        .and_then(|start| bytes.get(start..).map(|trailer| (start, trailer)))
+    else {
+        return Err(Error::Invalid("legacy bplist trailer".into()));
+    };
+    let offset_size = usize::from(trailer[6]);
+    let ref_size = usize::from(trailer[7]);
+    if !(1..=8).contains(&offset_size) || !(1..=8).contains(&ref_size) {
+        return Err(Error::Invalid("legacy bplist trailer".into()));
+    }
+    let u64_at =
+        |offset: usize| u64::from_be_bytes(trailer[offset..offset + 8].try_into().unwrap());
+    let objects = u64_at(8);
+    let top = u64_at(16);
+    let table_offset = u64_at(24);
+    if objects == 0 || top >= objects {
+        return Err(Error::Invalid("legacy bplist trailer".into()));
+    }
+    if objects > max_objects as u64 {
+        return Err(Error::Limit(LEGACY_LIMIT));
+    }
+    let table_end = objects
+        .checked_mul(offset_size as u64)
+        .and_then(|len| table_offset.checked_add(len))
+        .ok_or_else(|| Error::Invalid("legacy bplist trailer".into()))?;
+    if table_offset < 8 || table_end > trailer_start as u64 {
+        return Err(Error::Invalid("legacy bplist trailer".into()));
+    }
+    Ok(())
+}
+
+fn read_bounded_bplist(bytes: &[u8], admission: &LegacyAdmission) -> Result<Plist> {
+    if !bytes.starts_with(b"bplist00") {
         return Err(Error::Invalid(
             "legacy Sketch payload is not a valid bplist".into(),
         ));
     }
+    if bytes.len() > admission.payload_bytes {
+        return Err(Error::Limit(LEGACY_LIMIT));
+    }
+    preflight_bplist(bytes, admission.max_plist_objects)?;
     let mut events = Vec::new();
     let mut depth = 0usize;
-    let allocation_limit = max_bytes.min(archive::expanded_byte_limit(bytes.len()));
+    let allocation_limit = admission
+        .plist_allocation_bytes
+        .min(archive::expanded_byte_limit(bytes.len()));
     let mut scalar_bytes = 0usize;
     for item in BinaryReader::new(Cursor::new(bytes)) {
         let event = item.map_err(|e| Error::Invalid(format!("legacy bplist: {e}")))?;
@@ -408,10 +485,10 @@ fn read_bounded_bplist(bytes: &[u8], max_bytes: usize) -> Result<Plist> {
         }
         let event_bytes = (events.len() + 1).saturating_mul(std::mem::size_of_val(&event));
         if depth > MAX_PLIST_DEPTH
-            || events.len() >= MAX_PLIST_EVENTS
+            || events.len() >= admission.max_plist_events
             || event_bytes.saturating_add(scalar_bytes) > allocation_limit
         {
-            return Err(Error::Limit("document bytes"));
+            return Err(Error::Limit(LEGACY_LIMIT));
         }
         events.push(Ok(event));
     }
@@ -507,7 +584,7 @@ fn needs_object_id(class: &str) -> bool {
 
 struct KeyedConverter<'a> {
     objects: &'a [Plist],
-    images: BTreeMap<String, Vec<u8>>,
+    images: BTreeMap<String, &'a [u8]>,
     total_image_bytes: u64,
     max_total: u64,
     used_ids: HashSet<String>,
@@ -527,14 +604,14 @@ impl ExpansionBudget {
         self.visits = self
             .visits
             .checked_sub(visits)
-            .ok_or(Error::Limit("expanded object visits"))?;
+            .ok_or(Error::Limit(LEGACY_LIMIT))?;
         let cost = visits
             .saturating_mul(std::mem::size_of::<Value>())
             .saturating_add(bytes);
         self.bytes = self
             .bytes
             .checked_sub(cost)
-            .ok_or(Error::Limit("expanded object bytes"))?;
+            .ok_or(Error::Limit(LEGACY_LIMIT))?;
         Ok(())
     }
 
@@ -637,7 +714,7 @@ impl<'a> KeyedConverter<'a> {
 
     fn array_items(&self, v: &'a Plist, depth: usize) -> Result<Option<Vec<&'a Plist>>> {
         if depth > MAX_OBJECT_DEPTH {
-            return Err(Error::Limit("layer depth"));
+            return Err(Error::Limit(LEGACY_LIMIT));
         }
         let Some(resolved) = self.deref(v) else {
             return Ok(None);
@@ -673,29 +750,29 @@ impl<'a> KeyedConverter<'a> {
     fn register_image_bytes_keyed(
         &mut self,
         key_hint: Option<String>,
-        raw: &[u8],
+        raw: &'a [u8],
     ) -> Result<String> {
         let key = key_hint.unwrap_or_else(|| sha1_hex(raw));
         if !self.images.contains_key(&key) {
             if self.images.len() >= archive::MAX_ENTRIES - 2 {
-                return Err(Error::Limit("archive entries"));
+                return Err(Error::Limit(LEGACY_LIMIT));
             }
             if raw.len() as u64 > archive::max_entry_bytes() {
-                return Err(Error::Limit("entry bytes"));
+                return Err(Error::Limit(LEGACY_LIMIT));
             }
             self.total_image_bytes = self
                 .total_image_bytes
                 .checked_add(raw.len() as u64)
-                .ok_or(Error::Limit("total bytes"))?;
+                .ok_or(Error::Limit(LEGACY_LIMIT))?;
             if self.total_image_bytes > self.max_total {
-                return Err(Error::Limit("total bytes"));
+                return Err(Error::Limit(LEGACY_LIMIT));
             }
-            self.images.insert(key.clone(), raw.to_vec());
+            self.images.insert(key.clone(), raw);
         }
         Ok(key)
     }
 
-    fn register_image_bytes(&mut self, sha_hint: Option<&[u8]>, raw: &[u8]) -> Result<String> {
+    fn register_image_bytes(&mut self, sha_hint: Option<&[u8]>, raw: &'a [u8]) -> Result<String> {
         let key_hint = sha_hint.filter(|s| s.len() == 20).map(hex_bytes);
         self.register_image_bytes_keyed(key_hint, raw)
     }
@@ -824,7 +901,7 @@ impl<'a> KeyedConverter<'a> {
     ) -> Result<Option<Value>> {
         self.budget.charge(1, 0)?;
         if depth > MAX_OBJECT_DEPTH {
-            return Err(Error::Limit("layer depth"));
+            return Err(Error::Limit(LEGACY_LIMIT));
         }
         let uid = self.uid_index(v);
         if let Some(idx) = uid
@@ -1160,9 +1237,9 @@ impl<'a> KeyedConverter<'a> {
 }
 
 pub fn read_sqlite_sketch(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
-    let max_doc = usize::try_from(archive::max_document_bytes()).unwrap_or(usize::MAX);
-    let max_total = archive::max_total_bytes();
-    let reader = SqliteReader::open(bytes, max_doc)?;
+    let admission = LegacyAdmission::from_host();
+    let max_total = admission.total_bytes;
+    let reader = SqliteReader::open(bytes, admission.payload_bytes)?;
     let root = reader.payload_root()?;
     let main_blob = reader
         .find_record(root, usize::MAX, |bytes| {
@@ -1173,7 +1250,7 @@ pub fn read_sqlite_sketch(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         })?
         .ok_or_else(|| Error::Missing("legacy Sketch SQLite3 main payload".into()))?;
 
-    let plist = read_bounded_bplist(&main_blob, max_doc)?;
+    let plist = read_bounded_bplist(&main_blob, &admission)?;
     let dict = plist
         .as_dictionary()
         .ok_or_else(|| Error::Invalid("legacy Sketch bplist root".into()))?;
@@ -1194,17 +1271,20 @@ pub fn read_sqlite_sketch(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         .and_then(Plist::as_dictionary)
         .and_then(|t| t.get("root"))
         .ok_or_else(|| Error::Invalid("legacy Sketch $top.root missing".into()))?;
+    if objects.len() > admission.max_plist_objects {
+        return Err(Error::Limit(LEGACY_LIMIT));
+    }
 
     let mut conv = KeyedConverter {
         objects,
         images: BTreeMap::new(),
         total_image_bytes: 0,
-        max_total,
+        max_total: admission.images_bytes,
         used_ids: HashSet::new(),
         next_seq: 0,
         budget: ExpansionBudget {
-            visits: MAX_PLIST_EVENTS,
-            bytes: archive::expanded_byte_limit(main_blob.len()).min(max_doc),
+            visits: admission.max_plist_events,
+            bytes: admission.expansion_bytes,
         },
     };
     conv.harvest_all_images()?;
@@ -1227,7 +1307,7 @@ pub fn read_sqlite_sketch(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         .unwrap_or_default();
 
     if raw_pages.len() + conv.images.len() + 2 > archive::MAX_ENTRIES {
-        return Err(Error::Limit("archive entries"));
+        return Err(Error::Limit(LEGACY_LIMIT));
     }
     let mut files = BTreeMap::new();
     let mut page_refs = Vec::new();
@@ -1294,19 +1374,19 @@ pub fn read_sqlite_sketch(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         serde_json::to_vec(&Value::Object(doc_obj)).map_err(|e| Error::Invalid(e.to_string()))?,
     );
     for (sha, img) in conv.images {
-        files.insert(format!("images/{sha}"), img);
+        files.insert(format!("images/{sha}"), img.to_vec());
     }
     let mut total = 0u64;
     for (name, bytes) in &files {
         if bytes.len() as u64 > archive::entry_limit(name) {
-            return Err(Error::Limit("entry bytes"));
+            return Err(Error::Limit(LEGACY_LIMIT));
         }
         total = total
             .checked_add(bytes.len() as u64)
-            .ok_or(Error::Limit("total bytes"))?;
+            .ok_or(Error::Limit(LEGACY_LIMIT))?;
     }
     if total > max_total {
-        return Err(Error::Limit("total bytes"));
+        return Err(Error::Limit(LEGACY_LIMIT));
     }
     Ok(files)
 }
@@ -1349,6 +1429,40 @@ mod tests {
             bytes: 2,
         };
         assert!(matches!(bytes.charge(0, 3), Err(Error::Limit(_))));
+    }
+
+    #[test]
+    fn legacy_admission_bounds_decoder_work_below_host_budget() {
+        let admission = LegacyAdmission::from_host();
+        let budget = crate::capacity::memory_budget_bytes();
+        assert!(admission.payload_bytes as u64 <= budget / 8);
+        assert!(admission.expansion_bytes as u64 <= budget / 8);
+        assert!(admission.plist_allocation_bytes as u64 <= budget / 4);
+        assert!(admission.total_bytes <= archive::max_total_bytes());
+        let mut budget = ExpansionBudget {
+            visits: admission.max_plist_events,
+            bytes: admission.expansion_bytes,
+        };
+        assert_eq!(
+            budget.charge(0, admission.expansion_bytes + 1).unwrap_err(),
+            Error::Limit(LEGACY_LIMIT)
+        );
+    }
+
+    #[test]
+    fn bplist_object_preflight_rejects_oversized_object_table() {
+        let mut bytes = b"bplist00".to_vec();
+        let mut trailer = [0u8; 32];
+        trailer[6] = 1;
+        trailer[7] = 1;
+        trailer[8..16].copy_from_slice(&(LegacyAdmission::from_host().max_plist_objects as u64 + 1).to_be_bytes());
+        trailer[24..32].copy_from_slice(&8u64.to_be_bytes());
+        bytes.extend_from_slice(&trailer);
+        let admission = LegacyAdmission::from_host();
+        assert_eq!(
+            read_bounded_bplist(&bytes, &admission).unwrap_err(),
+            Error::Limit(LEGACY_LIMIT)
+        );
     }
 
     #[test]

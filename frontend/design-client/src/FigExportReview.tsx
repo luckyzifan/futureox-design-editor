@@ -5,6 +5,7 @@ import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 const warnings = {
   'discarded-motion-blur-effect': ['兼容副本将移除动态模糊效果。', 'The copy will omit motion blur.'],
   'discarded-zoom-blur-effect': ['兼容副本将移除缩放模糊效果。', 'The copy will omit zoom blur.'],
+  'discarded-color-controls-effect': ['兼容副本将移除颜色调整效果。', 'The copy will omit color controls.'],
   'discarded-set-visibility-action': ['兼容副本将移除设置图层可见性的原型动作。', 'The copy will omit prototype actions that change layer visibility.'],
   'discarded-outline-mask-style': ['兼容副本将隐藏轮廓蒙版自身的填充、描边和效果。', 'Fills, strokes and effects on outline masks will be hidden in the copy.'],
   'discarded-unresolved-component-override': ['兼容副本将移除指向不存在图层的组件覆盖。', 'Component overrides whose target layer is missing will be removed from the copy.'],
@@ -12,6 +13,7 @@ const warnings = {
   'text-fixed-width-without-wrap-not-expressible-in-fig': ['固定宽度的不换行文字在 FIG 中可能换行。', 'Text set to a fixed width without wrapping may wrap in FIG.'],
   'stack-line-group-alignment-not-expressible-in-fig': ['换行布局无法保留独立的行组对齐方式，行的位置可能变化。', 'Wrapped rows may shift because FIG cannot keep separate row group alignment.'],
   'sketch-stack-preserve-space-when-hidden-not-expressible-in-fig': ['Sketch「隐藏时保留空间」无法在 FIG 中保留；隐藏项将不再占位，布局可能变化。', 'Sketch “preserve space when hidden” cannot be kept in FIG; hidden stack items will stop reserving space and the layout may change.'],
+  'display-p3-compositing-space-not-expressible-in-fig': ['FIG 会保留 Display P3 色彩配置，但无法保留原混合方式，重叠的半透明颜色可能变化。要保留原外观，请使用 FD 或 Sketch。', 'FIG keeps the Display P3 color profile, but overlapping translucent colors may change. Use FD or Sketch to keep the original appearance.'],
   'text-line-box-retention-truncated': ['部分文字的首行基线信息无法保留。', 'Some first-line baselines cannot be preserved.'],
   'text-segment-and-paragraph-line-height-not-both-expressible-in-fig': ['局部行高将被段落行高替代。', 'Paragraph line height will replace line heights on individual text runs.'],
   'text-paragraph-line-height-range-not-expressible-in-fig': ['段落行高的上下限无法保留。', 'Paragraph line height limits cannot be preserved.'],
@@ -19,6 +21,12 @@ const warnings = {
 } as const
 
 type Review = { messages: string[]; finish: (accepted: boolean) => void }
+
+export function figExportReviewMessage(note: string, en: boolean) {
+  return Object.hasOwn(warnings, note)
+    ? warnings[note as keyof typeof warnings][en ? 1 : 0]
+    : en ? 'Some settings cannot be preserved in FIG.' : '部分设置无法在 FIG 中保留。'
+}
 
 function ReviewDialog({ review, en }: { review: Review; en: boolean }) {
   const dialog = useRef<HTMLElement>(null)
@@ -51,9 +59,7 @@ export function useFigExportReview(locale: string) {
     for (const note of notes) {
       // Equal values stored in run styles need no loss-of-fidelity warning.
       if (note === 'text-paragraph-line-height-reexpressed-as-segment-line-height') continue
-      messages.add(Object.hasOwn(warnings, note)
-        ? warnings[note as keyof typeof warnings][en ? 1 : 0]
-        : en ? 'Some settings cannot be preserved in FIG.' : '部分设置无法在 FIG 中保留。')
+      messages.add(figExportReviewMessage(note, en))
     }
     if (!messages.size) return true
     return new Promise<boolean>(resolve => {

@@ -2,7 +2,7 @@ import type { InterfaceLocale } from './interface-preference'
 import { localizedToolCommands, unavailableReason } from './tool-registry'
 /** Ephemeral UI metadata only. Never serialize into a document or history label. */
 export type OperationStatus =
-  | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'figExportGenerating' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'exportCancelled' | 'exportDiscarded' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' }
+  | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' }
   | { key: 'importedGroupsAppended'; count: number }
   | { key: 'layersMovedToPage'; pageName: string; layerName?: string; count: number }
   | { key: 'imageImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained' | 'figExportFailed' | 'sketchExportFailed'; error: string }
@@ -21,10 +21,13 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'sketchExportGenerating': return 'Generating Sketch compatibility file…'
     case 'sketchExportReadyCompatibility': return 'Sketch compatibility file ready; also keep the .fd file for complete editing information'
     case 'sketchExportReadyStaticGrid': return 'Sketch compatibility file ready. Grid layers were exported at their current positions. Keep the .fd file to edit the grid.'
+    case 'figExportGenerating': return 'Generating native .fig archive…'
+    case 'figExportFailed': case 'sketchExportFailed': return status.error || raw
     case 'exportCancelled': return 'Export cancelled.'
     case 'exportDiscarded': return 'The document or selection changed while the export was running, so this result was discarded and no file was written. Export again.'
-    case 'figExportFailed':
-    case 'sketchExportFailed': return status.error || raw
+    case 'exportBusy': return 'An export is already running. Wait for it to finish before exporting again.'
+    case 'exportBlocked': return 'Cannot export: finish or cancel the current input or current operation, then try again.'
+    case 'exportStaleRefusal': return 'The document changed after the export refusal. Review the current layers and export again.'
     case 'openBlockedActiveOperation': return 'Finish the current operation before opening a file'
     case 'imageImportBlockedActiveOperation': return 'Finish the current operation before importing an image'
     case 'singleDesignFileRequired': return 'Import one design file at a time'

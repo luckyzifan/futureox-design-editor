@@ -673,7 +673,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     try {
       if (!commitExportEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
       request = exports.begin(editor, `menu:${format}`)
-      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); return }
+      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' }); return }
       editor.notify('正在生成导出预览…', { key: 'exportPreviewGenerating' })
       const module = await import('./export')
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
@@ -691,7 +691,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     try {
     if (!commitExportEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
     const request = exports.begin(editor, 'menu:sketch')
-    if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); return }
+    if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' }); return }
     setMenu(false)
     const library = libraryWorkspace.library
     const sketchDocument = library ? {...request.document,id:library.id} : request.document
@@ -763,12 +763,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     } finally { trace.finish() }
   }
   async function generateSketchImageAppearanceExport(prompt: SketchImageAppearancePrompt) {
-    if (prompt.completed || sketchImageAppearanceBusy) return
+    if (prompt.completed) return
+    if (sketchImageAppearanceBusy) { editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' }); return }
     if (editor.sessionGeneration !== prompt.session || editor.state.version !== prompt.version) {
       setSketchImageAppearance(null)
-      editor.notify(locale === 'en'
-        ? 'The document changed after the export refusal. Review the current layers and export again.'
-        : '文档在导出拒绝后已修改，请检查当前图层并重新导出。')
+      editor.notify('文档在导出拒绝后已修改，请检查当前图层并重新导出。', { key: 'exportStaleRefusal' })
       return
     }
     const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 3646)
@@ -776,7 +775,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setSketchImageAppearanceBusy(true)
     try {
       request = exports.begin(editor, 'menu:sketch-image-appearance')
-      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); return }
+      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' }); return }
       const {bytes, affectedLayers} = await exportSketchImageAppearanceInWorker(prompt.document, request.signal)
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
       download(`${prompt.document.name}.sketch`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
@@ -813,6 +812,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   /** A finished or failed export whose request is no longer current must never
    * end silently: the progress note disappears and no file is written. */
+  function notifyExportBusy() {
+    editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' })
+  }
   function notifyDiscardedExport(aborted: boolean) {
     editor.notify(
       aborted ? '导出已取消' : '导出期间文档或选区发生变化，本次结果已丢弃，未写出任何文件。请重新导出。',
@@ -821,12 +823,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   async function generateFigExport() {
     const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 315)
+    let request: ExportRequest | null = null
     try {
-    if (!commitExportEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
-    const request = exports.begin(editor, 'menu:fig')
-    if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); return }
-    setMenu(false)
-    try {
+      if (!commitExportEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
+      request = exports.begin(editor, 'menu:fig')
+      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); notifyExportBusy(); return }
+      setMenu(false)
       editor.notify('正在生成原生 .fig 文件…', { key: 'figExportGenerating' })
       const { bytes, omittedPresetFormats, fidelityNotes } = await exportFigInWorker(request.document, request.signal)
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
@@ -843,36 +845,36 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         : locale === 'en' ? 'Native .fig archive exported.' : '原生 .fig 文件已生成')
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
-      if (request.isCurrent()) {
+      if (!request || request.isCurrent()) {
+        desktopPet.event('error')
         const localized = figExportFailureText(error, locale)
         if (figExportDiscardableRefusal(error)) {
-          desktopPet.event('error')
+          const document = request?.document ?? editor.state.doc
           setExportRefusalChoice({
             kind: 'fig',
-            document: request.document,
-            label: request.document.name || 'design',
+            document,
+            label: document.name || 'design',
             session: editor.sessionGeneration,
             version: editor.state.version,
             reason: localized ?? figExportFailureNotice(error, locale),
           })
-          return
         }
-        notifyFigExportFailure(error)
+        notifyFigExportFailure(error, false)
       }
       else notifyDiscardedExport(request.signal.aborted)
     }
-    finally { exports.finish(request) }
-    } finally { trace.finish() }
+    finally {
+      if (request) exports.finish(request)
+      trace.finish()
+    }
   }
   /** The explicit compatibility copy the user chose after a refusal the kernel
    * can resolve by discarding the named feature or baking the geometry. */
   async function generateRefusalChoiceExport(prompt: ExportRefusalChoicePrompt) {
-    if (exportRefusalChoiceBusy) return
+    if (exportRefusalChoiceBusy) { notifyExportBusy(); return }
     if (editor.sessionGeneration !== prompt.session || editor.state.version !== prompt.version) {
       setExportRefusalChoice(null)
-      editor.notify(locale === 'en'
-        ? 'The document changed after the export refusal. Review the current layers and export again.'
-        : '文档在导出拒绝后已修改，请检查当前图层并重新导出。')
+      editor.notify('文档在导出拒绝后已修改，请检查当前图层并重新导出。', { key: 'exportStaleRefusal' })
       return
     }
     const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 3646)
@@ -880,7 +882,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setExportRefusalChoiceBusy(true)
     try {
       request = exports.begin(editor, 'menu:export-refusal-choice')
-      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); return }
+      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); notifyExportBusy(); return }
       if (prompt.kind === 'fig') {
         const { bytes, discardedFeatures, fidelityNotes, omittedPresetFormats } = await exportFigRelaxedInWorker(prompt.document, request.signal, prompt.pageId)
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
@@ -1025,7 +1027,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const cancelled = diagnostic.fail(error, retired) === ImportFailure.cancelled
       trace.result(cancelled ? ActionOutcome.cancelled : ActionOutcome.rejected, cancelled ? ActionReason.superseded : ActionReason.validation)
       if (!cancelled && request.isCurrent()) {
-        if(mode==='open'&&desktopBridge()?.largeDocument&&/\.(json|sketch)$/i.test(f.name)&&(isDocumentCapacityError(error)||/Sketch archive: Limit|archive resource limit:/.test(String(error)))){
+        if(mode==='open'&&desktopBridge()?.largeDocument&&/\.(json|sketch)$/i.test(f.name)&&(isDocumentCapacityError(error)||/archive resource limit:|Sketch archive: Limit(?!\("legacy SQLite archive"\))/.test(String(error)))){
           openingSourceFile = true
           setLargeDocument({ file: f, openingToken });return true
         }
@@ -1274,7 +1276,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   // transition for the same text.
   useEffect(() => {
     if (!s.message || s.busy || s.messagePresentation?.status || s.messagePresentation?.status.key === 'layersMovedToPage') return
-    if (/失败|错误|无法|不能|请先|请结束|请一次|Cannot export |FIG export /.test(s.message)) return
+    if (/失败|错误|无法|不能|请先|请结束|请一次|当前输入已保留|尚未完成|导出已取消/.test(s.message)) return
     const timer = window.setTimeout(() => editor.set({ message: '就绪', messagePresentation: undefined }), 4200)
     return () => window.clearTimeout(timer)
   }, [s.message, s.messageSerial, s.busy, s.messagePresentation])
@@ -2380,7 +2382,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         releaseResidentComponentBase()
         return
       }
-      if (largeDocument || source || menu) return
+      if (largeDocument || source || menu) {
+        if (name === 'export-png' || name === 'export-fig' || name === 'export-sketch')
+          editor.notify('无法导出：请先结束当前操作或等待当前任务完成后再试', { key: 'exportBlocked' })
+        return
+      }
       if (name === 'settings') { openSettings(); return }
       if (name === 'sketch-find-color') {
         if (!switching && !desktopStatus.busy && !modalOwnsKeyboard(document.activeElement)) requestFindColor(editor)
@@ -2455,6 +2461,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           if (name === 'export-png') void generateExport('png')
           else if (name === 'export-fig') void generateFigExport()
           else void generateSketchExport()
+        } else {
+          editor.notify('无法导出：请先结束当前操作或等待当前任务完成后再试', { key: 'exportBlocked' })
         }
         return
       }

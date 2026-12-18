@@ -4,6 +4,7 @@ import type { InterfaceLocale } from './interface-preference'
 export type ImportFailureKind =
   | 'sketch-archive-damaged'
   | 'sketch-archive-unsupported'
+  | 'sketch-archive-legacy-limit'
   | 'pdf-encrypted'
   | 'pdf-invalid'
   | 'raster-high-precision'
@@ -18,6 +19,7 @@ export type ImportFailureKind =
   | 'file-too-large'
 
 const SKETCH_ARCHIVE = /\bSketch archive:\s+(Archive|Invalid|Unsupported|Ambiguous)\(/
+const SKETCH_LEGACY_LIMIT = /\bSketch archive:\s+Limit\("legacy SQLite archive"\)$/
 const UNSUPPORTED = /ZIP64|legacy SQLite|unsupported compression|not supported by this build/i
 const PDF_ENCRYPTED = /\bencrypted pdf\b/i
 const PDF_INVALID = /\b(?:malformed|unterminated|invalid|truncated|unexpected end of|cyclic)\s+pdf\b|\bpdf\s+(?:xref|trailer|catalog|has no pages|nesting too deep|object nesting|page tree|cross-reference)\b|\bunsupported pdf stream predictor\b/i
@@ -36,6 +38,7 @@ const FILE_TOO_LARGE = /^(?:Selected file exceeds the current working-memory all
  * their existing handling and are never reworded or interpreted as corruption. */
 export function importFailureKind(error: unknown): ImportFailureKind | undefined {
   const text = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  if (SKETCH_LEGACY_LIMIT.test(text)) return 'sketch-archive-legacy-limit'
   const failure = SKETCH_ARCHIVE.exec(text)?.[1]
   if (failure) {
     // Unsupported(...) is a format/feature statement, except the non-ZIP32
@@ -77,6 +80,16 @@ const messages: Record<ImportFailureKind, Record<InterfaceLocale, { home: string
     en: {
       home: 'This version cannot read this Sketch file; it may use a newer format. Save a compatible copy from Sketch and try again.',
       canvas: 'This version cannot read this Sketch file; it may use a newer format. Your current edits are retained; save a compatible copy from Sketch and try again.',
+    },
+  },
+  'sketch-archive-legacy-limit': {
+    'zh-CN': {
+      home: '此旧版 Sketch 文件超过安全导入上限，无法打开。请从 Sketch 中另存为较新的 .sketch 格式后再试。',
+      canvas: '此旧版 Sketch 文件超过安全导入上限，无法打开。当前画布中的编辑已保留；请从 Sketch 中另存为较新的 .sketch 格式后再试。',
+    },
+    en: {
+      home: 'This legacy Sketch file exceeds the safe import limit and cannot be opened. Save a newer .sketch copy from Sketch and try again.',
+      canvas: 'This legacy Sketch file exceeds the safe import limit and cannot be opened. Your current edits are retained; save a newer .sketch copy from Sketch and try again.',
     },
   },
   'pdf-encrypted': {

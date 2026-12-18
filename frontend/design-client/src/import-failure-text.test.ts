@@ -80,3 +80,17 @@ test('unsupported archives give format guidance instead of corruption wording', 
   expect(importFailureText(error, 'en', false)).toContain('newer format')
   expect(importFailureText(error, 'zh-CN', true)).toContain('编辑已保留')
 })
+
+test('legacy SQLite admission limits get localized bounded guidance without internals', () => {
+  const error = Error('unsupported lossless conversion: Sketch archive: Limit("legacy SQLite archive")')
+  expect(importFailureKind(error)).toBe('sketch-archive-legacy-limit')
+  for (const locale of ['zh-CN', 'en'] as const) {
+    const home = importFailureText(error, locale, false)!
+    const canvas = importFailureText(error, locale, true)!
+    expect(home.length).toBeGreaterThan(20)
+    expect(canvas).toContain(locale === 'en' ? 'edits are retained' : '编辑已保留')
+    for (const forbidden of ['Sketch archive', 'legacy SQLite', 'Limit(', 'unsupported lossless'])
+      expect(home).not.toContain(forbidden)
+  }
+  expect(importFailureKind(new Error('Sketch archive: Limit("legacy SQLite archive") private payload'))).toBeUndefined()
+})

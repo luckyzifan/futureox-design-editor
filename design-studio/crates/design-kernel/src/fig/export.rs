@@ -6256,7 +6256,7 @@ fn discard_actions(actions: &mut Vec<Action>, note: &mut bool) {
 
 /// Explicit compatibility copy: discard only the authored features a caller
 /// may continue without (#3717 painted outline masks, #3786 motion/zoom blur,
-/// #3760 set-visibility prototype actions, #3912 stale component overrides
+/// #3760 set-visibility prototype actions, #3823 color-controls effects, #3912 stale component overrides
 /// whose target layer is missing). Every other unsupported feature still
 /// fails closed in `encode_canvas`, and the source is never mutated.
 fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String> {
@@ -6275,15 +6275,26 @@ fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String> {
             .iter()
             .any(|effect| effect.kind == "motion-blur");
         let had_zoom = node.effects.iter().any(|effect| effect.kind == "zoom-blur");
-        if had_motion || had_zoom {
-            node.effects
-                .retain(|effect| !matches!(effect.kind.as_str(), "motion-blur" | "zoom-blur"));
+        let had_color_controls = node
+            .effects
+            .iter()
+            .any(|effect| effect.kind == "color-controls");
+        if had_motion || had_zoom || had_color_controls {
+            node.effects.retain(|effect| {
+                !matches!(
+                    effect.kind.as_str(),
+                    "motion-blur" | "zoom-blur" | "color-controls"
+                )
+            });
         }
         if had_motion {
             discarded.insert("discarded-motion-blur-effect".to_owned());
         }
         if had_zoom {
             discarded.insert("discarded-zoom-blur-effect".to_owned());
+        }
+        if had_color_controls {
+            discarded.insert("discarded-color-controls-effect".to_owned());
         }
         if node.mask
             && node.mask_type.as_deref() == Some("shape")
@@ -6396,7 +6407,12 @@ pub(crate) fn export_fig_relaxed_owned(
         doc
     };
     let discarded = discard_fig_compat_features(&mut scoped);
-    let (bytes, omitted, notes) = finish_fig_owned(scoped, preview_font)?;
+    let (bytes, omitted, mut notes) = finish_fig_owned(scoped, preview_font)?;
+    // Strict export rejects the loss. Only a user-approved compatibility
+    // copy drops the blend space and needs the explicit visual warning.
+    if discarded.contains("discarded-display-p3-compositing-space") && notes.len() < 256 {
+        notes.insert("display-p3-compositing-space-not-expressible-in-fig".into());
+    }
     Ok((bytes, omitted, notes, discarded))
 }
 

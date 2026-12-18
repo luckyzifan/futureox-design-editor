@@ -7,12 +7,11 @@ const fonts = readFileSync(new URL('./font-management.ts', import.meta.url), 'ut
 // Explicit producer allowlist. These checks are wiring contracts, not twenty
 // independently mounted workflows or twenty claimed Electron GUI operations.
 const sources: Record<OperationStatus['key'], string> = {
- exportPreviewGenerating: app, exportFileReady: app, figExportGenerating: app, sketchExportGenerating: app, sketchExportReadyCompatibility: app, sketchExportReadyStaticGrid: app,
- exportCancelled: app, exportDiscarded: app,
+ exportPreviewGenerating: app, exportFileReady: app, sketchExportGenerating: app, sketchExportReadyCompatibility: app, sketchExportReadyStaticGrid: app,
+ figExportGenerating: app, figExportFailed: app, sketchExportFailed: app, exportCancelled: app, exportDiscarded: app, exportBusy: app, exportBlocked: app, exportStaleRefusal: app,
  openBlockedActiveOperation: app, imageImportBlockedActiveOperation: app, singleDesignFileRequired: app, importedGroupsAppended: app, designImportComplete: app,
  layersMovedToPage: commands,
  imageImportFailed: app, saveFailedCanvasRetained: app, kernelStartupFailed: app, recoveryFailedAutosavePaused: app, closeFailedDocumentRetained: app, workspaceSwitchFailedDocumentRetained: app,
- figExportFailed: app, sketchExportFailed: app,
  operationFailedCanvasRetained: readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8'),
  finishOrCancelDrag: commands, propertiesCopied: commands, toolUnavailable: commands, unknownToolCommand: commands, sharedFontStyleNeedsLocalOverride: fonts,
  emptyClipboard: readFileSync(new URL('./engine.ts', import.meta.url), 'utf8'),
