@@ -98,3 +98,66 @@ test('64 pages are returned in full; adding one more or exceeding frame count re
   assert.equal(frames.error.code, 'document_limit')
   assert.equal(frames.result, undefined)
 })
+
+test('Frame template inventory augments only an existing read-only asset catalog', async () => {
+  const args = { kind: 'frame-template', targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9 }
+  const componentRead = { name: 'component.list', inputSchema: { type: 'object' }, description: 'Components', mutates: false }
+  const styleRead = { name: 'style.list', inputSchema: { type: 'object' }, description: 'Styles', mutates: false }
+  const rows = Object.fromEntries(['frame', 'graphic', 'instance-child', 'plain', 'text'].map(id => [id, {
+    id, name: id, kind: id === 'text' ? 'text' : 'frame',
+    sketchTemplate: id !== 'plain', graphic: id === 'graphic',
+    ...(id === 'instance-child' ? { instanceOrigin: { owner: 'o', key: 'k', source: 's' } } : {}),
+  }]))
+  const full = { ...success, result: { ...doc, nodeCount: Object.keys(rows).length, nodes: rows } }
+  for (const [methods, expected] of [
+    [[method], []], [[styleRead], []], [[componentRead], []],
+    [[method, componentRead], ['symbol', 'frame-template']],
+    [[method, styleRead], ['text-style', 'frame-template']],
+  ]) {
+    const { backend, requests } = native(full, methods)
+    const facade = new SketchCompatibilityBackend({ connect: async () => backend })
+    const tool = (await facade.listTools()).find(t => t.name === 'get_design_assets')
+    assert.deepEqual(tool?.inputSchema.properties.kind.enum ?? [], expected)
+    const result = await facade.callTool('get_design_assets', args)
+    if (!expected.length) {
+      assert.equal(result.error.code, 'asset_kind_unavailable')
+      assert.deepEqual(requests, [])
+    } else {
+      assert.equal(result.ok, true)
+      assert.deepEqual(result.result.items, [{ id: 'frame', name: 'frame' }])
+      assert.deepEqual(requests, [{ method: 'document.get', params: { includeNodes: true }, documentId: doc.id, session: 5, expectedRevision: 9 }])
+    }
+  }
+})
+
+test('Frame template inventory keeps fenced and complete result limits', async () => {
+  const args = { kind: 'frame-template', targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9 }
+  const componentRead = { name: 'component.list', inputSchema: { type: 'object' }, description: 'Components', mutates: false }
+  const call = async (reply, override = {}) => {
+    const { backend } = native(reply, [method, componentRead])
+    return new SketchCompatibilityBackend({ connect: async () => backend }).callTool('get_design_assets', { ...args, ...override })
+  }
+  const frame = id => ({ id, name: id, kind: 'frame', sketchTemplate: true })
+  const withCount = n => ({ ...success, result: { ...doc, nodeCount: n, nodes: Object.fromEntries(
+    Array.from({ length: n }, (_, i) => ['f'+i, frame('f'+i)]),
+  ) } })
+  const atLimit = await call(withCount(128))
+  assert.equal(atLimit.ok, true)
+  assert.equal(atLimit.result.items.length, 128)
+  for (const [reply, code, override] of [
+    [withCount(129), 'asset_limit'],
+    [{ ...success, result: { ...doc, nodeCount: 10001 } }, 'asset_limit'],
+    [{ ...success, result: { ...doc, nodeCount: 2 } }, 'invalid_assets_snapshot'],
+    [{ ...success, result: { ...doc, nodes: { frame: { ...frame('other') } } } }, 'invalid_assets_snapshot'],
+    [{ ...success, revision: 10 }, 'invalid_assets_snapshot'],
+    [{ ...success, session: 6 }, 'invalid_assets_snapshot'],
+    [{ ...success, documentId: 'other' }, 'invalid_assets_snapshot'],
+    [success, 'document_mismatch', { targetDocumentID: 'other' }],
+    [success, 'session_mismatch', { expectedSession: 6 }],
+    [{ ...success, result: { ...doc, nodeCount: 1, nodes: { frame: { ...frame('frame'), name: 'é'.repeat(25000) } } } }, 'asset_limit'],
+  ]) {
+    const v = await call(reply, override)
+    assert.equal(v.error.code, code)
+    assert.equal(v.result, undefined)
+  }
+})
