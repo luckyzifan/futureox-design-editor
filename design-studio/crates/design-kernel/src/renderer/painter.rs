@@ -129,41 +129,8 @@ struct SharedShade {
     solid: Option<Pixel>,
 }
 
-fn fill_opaque_row(
-    mask: &(impl Coverage + Sync),
-    y: i32,
-    origin_x: i32,
-    row: &mut [Pixel],
-    src: Pixel,
-) -> usize {
-    let mut x = 0usize;
-    let mut shaded = 0usize;
-    while x < row.len() {
-        let coverage = mask.at(origin_x + x as i32, y);
-        if coverage <= 0. {
-            x += 1;
-            continue;
-        }
-        if coverage == 1. {
-            let start = x;
-            x += 1;
-            while x < row.len() && mask.at(origin_x + x as i32, y) == 1. {
-                x += 1;
-            }
-            row[start..x].fill(src);
-            shaded += x - start;
-        } else {
-            row[x] = crate::blend::over_mode(
-                row[x],
-                src.opacity(coverage),
-                crate::blend::BlendMode::Normal,
-            );
-            shaded += 1;
-            x += 1;
-        }
-    }
-    shaded
-}
+mod solid;
+use solid::{fill_opaque_row, shade_normal_row};
 
 fn shade_shared_row(
     mask: &(impl Coverage + Sync),
@@ -173,6 +140,12 @@ fn shade_shared_row(
     origin_x: i32,
     row: &mut [Pixel],
 ) -> usize {
+    if !flags.compatible
+        && flags.blend_mode == crate::blend::BlendMode::Normal
+        && let Some(color) = flags.solid
+    {
+        return shade_normal_row(mask, y, origin_x, row, color);
+    }
     let mut shaded = 0usize;
     for (local, pixel) in row.iter_mut().enumerate() {
         let x = origin_x + local as i32;

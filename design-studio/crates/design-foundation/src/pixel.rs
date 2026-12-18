@@ -390,7 +390,26 @@ pub fn over(dst: Pixel, src: Pixel, mode: &str) -> Pixel {
     over_mode(dst, src, BlendMode::from_name(mode))
 }
 
+impl Pixel {
+    /// Source-over for a known normal blend. Preserve the same transparent
+    /// shortcuts and per-channel arithmetic as the general blend entry.
+    #[inline]
+    pub fn over_normal(self, src: Pixel) -> Pixel {
+        if src.0[3] <= 0. {
+            return self;
+        }
+        if self.0[3] <= 0. {
+            return src;
+        }
+        let inverse = 1. - src.0[3];
+        Pixel(std::array::from_fn(|i| src.0[i] + self.0[i] * inverse))
+    }
+}
+
 pub fn over_mode(dst: Pixel, src: Pixel, mode: BlendMode) -> Pixel {
+    if mode == BlendMode::Normal {
+        return dst.over_normal(src);
+    }
     if src.0[3] <= 0. {
         return dst;
     }
@@ -416,10 +435,6 @@ pub fn over_mode(dst: Pixel, src: Pixel, mode: BlendMode) -> Pixel {
             },
             (src.0[3] + dst.0[3]).min(1.),
         ]);
-    }
-    if mode == BlendMode::Normal {
-        let inverse = 1. - src.0[3];
-        return Pixel(std::array::from_fn(|i| src.0[i] + dst.0[i] * inverse));
     }
     let mixed = blend_rgb(dst.rgb(), src.rgb(), mode);
     let sa = src.0[3];
