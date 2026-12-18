@@ -826,6 +826,8 @@ fn adjusted_image_pixels(
     adjust: &futureox_design_kernel::image_adjust::ImageAdjust,
     linear: bool,
 ) -> Vec<Pixel> {
+    // Both powers the pipeline takes are the same for every texel.
+    let prepared = adjust.prepare();
     source
         .pixels
         .iter()
@@ -836,9 +838,9 @@ fn adjusted_image_pixels(
             }
             let straight = [pixel.0[0] / alpha, pixel.0[1] / alpha, pixel.0[2] / alpha];
             let straight = if linear {
-                adjust.apply_linear(straight)
+                prepared.apply_linear(straight)
             } else {
-                adjust.apply_srgb(straight)
+                prepared.apply_srgb(straight)
             };
             Pixel([
                 straight[0] * alpha,

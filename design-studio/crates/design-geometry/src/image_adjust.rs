@@ -21,9 +21,10 @@ fn linear_to_srgb(c: [f32; 3]) -> [f32; 3] {
 /// `h = luminance - threshold^2.2` in linear light; a bounded sigmoid
 /// `0.75h/√(1+4h²)` ∈ (-0.375, 0.375) scales `highlights` above the
 /// threshold and `-shadows·0.999` below it. The delta later feeds the
-/// exposure stage as `globalExposure + delta`.
-fn highlight_shadow_delta(c: [f32; 3], shadows: f32, highlights: f32, threshold: f32) -> f32 {
-    let h = dot_luma(c) - threshold.powf(2.2);
+/// exposure stage as `globalExposure + delta`. `threshold_pow` is that power,
+/// which is the same for every texel of an image.
+fn highlight_shadow_delta(c: [f32; 3], shadows: f32, highlights: f32, threshold_pow: f32) -> f32 {
+    let h = dot_luma(c) - threshold_pow;
     let scale = if h > 0.0 {
         highlights
     } else {
@@ -42,8 +43,7 @@ fn smootherstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 /// `k = 10^(2j) − 1`, preserving saturation through the luminance anchor `n`
 /// (restored with a contrast-dependent factor `m`; negative exposure also
 /// pre-scales by `1 + j/16`).
-fn exposure_adjust(mut c: [f32; 3], j: f32) -> [f32; 3] {
-    let k = 10_f32.powf(2.0 * j) - 1.0;
+fn exposure_adjust(mut c: [f32; 3], j: f32, k: f32) -> [f32; 3] {
     const SATURATION_ANCHOR: f32 = 0.75;
     let mut m = 1.0 / (1.0 - SATURATION_ANCHOR) - 1.0;
     let mut n = dot_luma(c);
@@ -152,29 +152,6 @@ fn lab_adjust(
     c.map(|v| v.clamp(0.0, 1.0))
 }
 
-/// The linear-light core shared by both storage domains: GLSL `ah` minus the
-/// two gamma bookends.
-fn apply_core(c: [f32; 3], adjust: &ImageAdjust) -> [f32; 3] {
-    let delta = highlight_shadow_delta(
-        c,
-        adjust.shadows as f32,
-        adjust.highlights as f32,
-        adjust.highlight_shadow_threshold as f32,
-    );
-    let c = lab_adjust(
-        c,
-        adjust.temperature as f32,
-        adjust.tint as f32,
-        adjust.contrast as f32,
-        adjust.highlight_shadow_threshold as f32,
-    );
-    let c = exposure_adjust(c, adjust.exposure as f32 + delta);
-    let c = saturation_adjust(c, (adjust.color as f32).clamp(-1.0, 1.0));
-    // The shader leaves `o`'s ≤1e-6 gamut-epsilon overshoot unclamped (the
-    // framebuffer clips it); storage here clamps for the same effect.
-    c.map(|v| v.clamp(0.0, 1.0))
-}
-
 /// Authored image adjustments on an image paint. Field names and order follow
 /// the Figma uniform block
 /// (`struct UniformBlock{… globalTint, globalColor, globalShadows,
@@ -279,23 +256,249 @@ impl ImageAdjust {
             && self.highlight_shadow_threshold.is_finite()
             && (0.0..=1.0).contains(&self.highlight_shadow_threshold)
     }
+    /// Resolve the texel-invariant parts once, for a caller that adjusts a
+    /// whole image. Per texel this is `apply_srgb` and `apply_linear` bit for
+    /// bit.
+    pub fn prepare(&self) -> PreparedAdjust<'_> {
+        let exposure = self.exposure as f32;
+        PreparedAdjust {
+            adjust: self,
+            threshold_pow: (self.highlight_shadow_threshold as f32).powf(2.2),
+            exposure: (self.highlights == 0.0 && self.shadows == 0.0)
+                .then_some((exposure, 10_f32.powf(2.0 * exposure) - 1.0)),
+        }
+    }
     /// Full image-adjust `ah` pipeline for sRGB-encoded input (SDR byte texels):
     /// gamma 2.2 bookends around the linear core.
     pub fn apply_srgb(&self, rgb: [f32; 3]) -> [f32; 3] {
-        if self.is_identity() {
-            return rgb;
-        }
-        let c = rgb.map(|v| v.clamp(0.0, 1.0));
-        linear_to_srgb(apply_core(srgb_to_linear(c), self))
+        self.prepare().apply_srgb(rgb)
     }
     /// Linear core only, for texels stored in the linear working space
     /// (color-managed documents). Input clamps to [0,1] like the shader's
     /// `clamp(sample.xyz, vec3(0), vec3(1))` boundary.
     pub fn apply_linear(&self, rgb: [f32; 3]) -> [f32; 3] {
-        if self.is_identity() {
+        self.prepare().apply_linear(rgb)
+    }
+}
+
+/// The texel-invariant parts of the pipeline for one authored adjustment.
+/// `threshold^2.2` is the same for every texel, and with no highlight or
+/// shadow lift the exposure argument is too, so both powers are taken once
+/// per image instead of once per texel. The stored exposure power is used
+/// only when the argument compares equal to the one it was taken for, which
+/// is exactly the case of a zero lift: `scale` is then a signed zero and
+/// `exposure + delta` compares equal to `exposure`. Any other argument, a
+/// NaN lift included, still takes its own power.
+#[derive(Clone, Copy, Debug)]
+pub struct PreparedAdjust<'a> {
+    adjust: &'a ImageAdjust,
+    threshold_pow: f32,
+    /// `(j, 10^(2j) - 1)` when no lift can change `j`.
+    exposure: Option<(f32, f32)>,
+}
+
+impl PreparedAdjust<'_> {
+    /// Full image-adjust `ah` pipeline for sRGB-encoded input (SDR byte
+    /// texels): gamma 2.2 bookends around the linear core.
+    pub fn apply_srgb(&self, rgb: [f32; 3]) -> [f32; 3] {
+        if self.adjust.is_identity() {
             return rgb;
         }
         let c = rgb.map(|v| v.clamp(0.0, 1.0));
-        apply_core(c, self)
+        linear_to_srgb(self.apply_core(srgb_to_linear(c)))
+    }
+    /// Linear core only, for texels stored in the linear working space
+    /// (color-managed documents). Input clamps to [0,1] like the shader's
+    /// `clamp(sample.xyz, vec3(0), vec3(1))` boundary.
+    pub fn apply_linear(&self, rgb: [f32; 3]) -> [f32; 3] {
+        if self.adjust.is_identity() {
+            return rgb;
+        }
+        let c = rgb.map(|v| v.clamp(0.0, 1.0));
+        self.apply_core(c)
+    }
+
+    /// The linear-light core shared by both storage domains: GLSL `ah` minus
+    /// the two gamma bookends.
+    fn apply_core(&self, c: [f32; 3]) -> [f32; 3] {
+        let adjust = self.adjust;
+        let delta = highlight_shadow_delta(
+            c,
+            adjust.shadows as f32,
+            adjust.highlights as f32,
+            self.threshold_pow,
+        );
+        let c = lab_adjust(
+            c,
+            adjust.temperature as f32,
+            adjust.tint as f32,
+            adjust.contrast as f32,
+            adjust.highlight_shadow_threshold as f32,
+        );
+        let j = adjust.exposure as f32 + delta;
+        let k = match self.exposure {
+            Some((at, k)) if j == at => k,
+            _ => 10_f32.powf(2.0 * j) - 1.0,
+        };
+        let c = exposure_adjust(c, j, k);
+        let c = saturation_adjust(c, (adjust.color as f32).clamp(-1.0, 1.0));
+        // The shader leaves `o`'s ≤1e-6 gamut-epsilon overshoot unclamped (the
+        // framebuffer clips it); storage here clamps for the same effect.
+        c.map(|v| v.clamp(0.0, 1.0))
+    }
+}
+
+#[cfg(test)]
+mod prepared_tests {
+    use super::{
+        ImageAdjust, dot_luma, exposure_adjust, lab_adjust, linear_to_srgb, saturation_adjust,
+        srgb_to_linear,
+    };
+
+    /// The pipeline with both powers taken per texel, as it was before
+    /// [`ImageAdjust::prepare`].
+    fn reference(adjust: &ImageAdjust, rgb: [f32; 3], srgb: bool) -> [f32; 3] {
+        if adjust.is_identity() {
+            return rgb;
+        }
+        let c = rgb.map(|v| v.clamp(0.0, 1.0));
+        let c = if srgb { srgb_to_linear(c) } else { c };
+        let threshold = adjust.highlight_shadow_threshold as f32;
+        let h = dot_luma(c) - threshold.powf(2.2);
+        let scale = if h > 0.0 {
+            adjust.highlights as f32
+        } else {
+            -(adjust.shadows as f32) * 0.999
+        };
+        let delta = 0.75 * h / (1.0 + 4.0 * h * h).sqrt() * scale;
+        let c = lab_adjust(
+            c,
+            adjust.temperature as f32,
+            adjust.tint as f32,
+            adjust.contrast as f32,
+            threshold,
+        );
+        let j = adjust.exposure as f32 + delta;
+        let c = exposure_adjust(c, j, 10_f32.powf(2.0 * j) - 1.0);
+        let c = saturation_adjust(c, (adjust.color as f32).clamp(-1.0, 1.0));
+        let c = c.map(|v| v.clamp(0.0, 1.0));
+        if srgb { linear_to_srgb(c) } else { c }
+    }
+
+    /// Bit for bit, except that a NaN equals a NaN: its payload is not a
+    /// property of the pipeline, and two compilations of the same expression
+    /// may propagate different ones for a texel that is not a number.
+    fn same(actual: [f32; 3], expected: [f32; 3]) -> bool {
+        actual
+            .iter()
+            .zip(expected)
+            .all(|(a, b)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()))
+    }
+
+    fn adjust(
+        exposure: f64,
+        contrast: f64,
+        highlights: f64,
+        shadows: f64,
+        threshold: f64,
+    ) -> ImageAdjust {
+        ImageAdjust {
+            exposure,
+            contrast,
+            temperature: 0.3,
+            tint: -0.2,
+            highlights,
+            shadows,
+            color: 0.4,
+            highlight_shadow_threshold: threshold,
+            ..ImageAdjust::default()
+        }
+    }
+
+    #[test]
+    fn prepared_matches_the_per_texel_powers_bit_for_bit() {
+        let specials = [
+            0.0f64,
+            -0.0,
+            0.5,
+            1.0,
+            -1.0,
+            1e-30,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        // Any bit pattern: NaN, infinities, negatives and subnormals included.
+        fn next(state: &mut u64) -> f32 {
+            *state ^= *state << 13;
+            *state ^= *state >> 7;
+            *state ^= *state << 17;
+            f32::from_bits(*state as u32)
+        }
+        let mut checked = 0u64;
+        fn compare(state: &mut u64, checked: &mut u64, adjust: &ImageAdjust) {
+            let prepared = adjust.prepare();
+            for _ in 0..8 {
+                let rgb = [next(state), next(state), next(state)];
+                for srgb in [true, false] {
+                    let expected = reference(adjust, rgb, srgb);
+                    let actual = if srgb {
+                        prepared.apply_srgb(rgb)
+                    } else {
+                        prepared.apply_linear(rgb)
+                    };
+                    assert!(
+                        same(actual, expected),
+                        "{adjust:?} {rgb:?} srgb={srgb} {actual:?} vs {expected:?}"
+                    );
+                    let direct = if srgb {
+                        adjust.apply_srgb(rgb)
+                    } else {
+                        adjust.apply_linear(rgb)
+                    };
+                    assert!(same(direct, expected), "{adjust:?} {rgb:?} srgb={srgb}");
+                    *checked += 1;
+                }
+            }
+        }
+        for exposure in specials
+            .iter()
+            .copied()
+            .chain((0..=10).map(|i| -1.0 + i as f64 / 5.0))
+        {
+            for highlights in specials
+                .iter()
+                .copied()
+                .chain((0..=5).map(|i| i as f64 / 5.0))
+            {
+                for shadows in [0.0, -0.0, 0.1, 0.5, 0.999, -0.4, f64::NAN, 1e300] {
+                    for threshold in [0.0, 0.5, 0.75, 1.0, 2.0, 1e30, f64::NAN, -0.5] {
+                        compare(
+                            &mut state,
+                            &mut checked,
+                            &adjust(exposure, 0.25, highlights, shadows, threshold),
+                        );
+                        compare(
+                            &mut state,
+                            &mut checked,
+                            &adjust(exposure, -0.75, highlights, shadows, threshold),
+                        );
+                    }
+                }
+            }
+        }
+        // Everything random, sliders and texels alike.
+        for _ in 0..16_000 {
+            let threshold = (next(&mut state) as f64).abs() % 2.0;
+            let (exposure, contrast) = (next(&mut state) as f64, next(&mut state) as f64);
+            let (highlights, shadows) = (next(&mut state) as f64, next(&mut state) as f64);
+            compare(
+                &mut state,
+                &mut checked,
+                &adjust(exposure, contrast, highlights, shadows, threshold),
+            );
+        }
+        assert!(checked > 500_000, "{checked} texels");
     }
 }

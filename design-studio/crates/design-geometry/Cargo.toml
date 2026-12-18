@@ -10,3 +10,7 @@ description = "Pure 2D vector paths, rational curves, boolean geometry, snapping
 futureox-design-foundation = { path = "../design-foundation" }
 serde.workspace = true
 serde_json.workspace = true
+
+[[bench]]
+name = "boolean"
+harness = false
