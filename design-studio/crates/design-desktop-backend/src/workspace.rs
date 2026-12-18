@@ -757,6 +757,9 @@ fn needs_writable_journal_recovery(path: &Path) -> Result<bool> {
     Ok(false)
 }
 
+#[path = "workspace_preflight.rs"]
+mod preflight;
+
 enum StartupMode {
     Writable,
     ReadOnly,
@@ -943,22 +946,10 @@ impl WorkspaceStore {
             let _ = tokio::task::spawn_blocking(move || reserve::clean_staging(&clean_db)).await;
         }
         // Read-only preflight precedes journal-mode changes, including future DBs.
-        let ro_result = async {
-            let preflight = SqlitePoolOptions::new()
-                .max_connections(1)
-                // The same read-side pragmas as the pooled connection: the
-                // integrity scan is the first thing this connection does and
-                // should not pay a read syscall per page.
-                .after_connect(|connection, _| {
-                    Box::pin(async move { performance_pragmas(connection).await })
-                })
-                .connect_with(options.clone().read_only(true))
-                .await
-                .map_err(preflight_connect)?;
-            let version = Self::inspect(&preflight).await;
-            preflight.close().await;
-            version
-        }
+        let ro_result = Self::preflight(
+            options.clone().read_only(true),
+            matches!(mode, StartupMode::Writable),
+        )
         .await;
         let version = match ro_result {
             Ok(version) => version,
@@ -977,20 +968,7 @@ impl WorkspaceStore {
                 if !recover {
                     return Err(ro_error);
                 }
-                let rw_result = async {
-                    let preflight = SqlitePoolOptions::new()
-                        .max_connections(1)
-                        .after_connect(|connection, _| {
-                            Box::pin(async move { performance_pragmas(connection).await })
-                        })
-                        .connect_with(options.clone())
-                        .await
-                        .map_err(preflight_connect)?;
-                    let version = Self::inspect(&preflight).await;
-                    preflight.close().await;
-                    version
-                }
-                .await;
+                let rw_result = Self::preflight(options.clone(), false).await;
                 match rw_result {
                     Ok(version) => version,
                     Err(rw_error)
@@ -1034,7 +1012,7 @@ impl WorkspaceStore {
             .await
             .map_err(db)?;
         let setup = async {
-            Self::migrate(&pool, version).await?;
+            Self::migrate(&pool).await?;
             let journal: String = sqlx::query_scalar("PRAGMA journal_mode=WAL")
                 .fetch_one(&pool)
                 .await
@@ -1192,20 +1170,7 @@ impl WorkspaceStore {
         }
         Ok(version)
     }
-    /// `preflight` is the version the preflight connection just reported after
-    /// its full integrity scan. When this connection sees the same, current
-    /// version, that scan already covered the file: `quick_check` and
-    /// `foreign_key_check` would only read every page a second time on each
-    /// startup. An older schema, or a file another process changed in between,
-    /// still gets the complete inspection before anything is migrated.
-    async fn migrate(pool: &SqlitePool, preflight: i64) -> Result<()> {
-        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-            .fetch_one(pool)
-            .await
-            .map_err(db)?;
-        if version == SCHEMA_VERSION && version == preflight {
-            return Ok(());
-        }
+    async fn migrate(pool: &SqlitePool) -> Result<()> {
         if Self::inspect(pool).await? == SCHEMA_VERSION {
             return Ok(());
         }

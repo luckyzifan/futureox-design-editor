@@ -26,9 +26,7 @@ fn scans() -> usize {
     INTEGRITY_SCANS.with(|count| count.get())
 }
 
-/// The read-only preflight scans the whole file before anything is opened for
-/// writing. Once the schema is current that one scan is all a reopen needs;
-/// the writable connection must not repeat it on every launch.
+/// The writable pool runs the scan once for a current workspace.
 #[tokio::test]
 async fn reopening_a_current_database_runs_one_integrity_scan() {
     let fixture = Fixture::new();
@@ -48,4 +46,32 @@ async fn reopening_a_current_database_runs_one_integrity_scan() {
         2,
         "one quick_check per reopen of a current database"
     );
+}
+
+#[tokio::test]
+async fn same_version_cannot_skip_integrity_on_the_connection_that_will_write() {
+    let fixture = Fixture::new();
+    let path = fixture.db();
+    let store = WorkspaceStore::open(&path).await.unwrap();
+    store.close().await;
+    let options = SqliteConnectOptions::new().filename(&path);
+    let before = scans();
+    let version = WorkspaceStore::preflight(options.clone().read_only(true), true)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(scans(), before);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE mutations")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let error = WorkspaceStore::migrate(&pool).await.unwrap_err();
+    assert_eq!(error.code, "WORKSPACE_CORRUPT");
+    assert_eq!(scans(), before + 1);
+    pool.close().await;
 }
