@@ -2828,6 +2828,7 @@ impl Fonts {
                 let size = run.and_then(|r| r.font_size).unwrap_or(size);
                 let weight = run.and_then(|r| r.weight).unwrap_or(style.weight);
                 let mut chosen: Option<&str> = None;
+                let mut has_preferred_ui = false;
                 // The chain always ends at the embedded default font (the
                 // NotoSansSC resource the host installs): a Latin-only system
                 // font must still render CJK instead of failing the canvas.
@@ -2857,88 +2858,112 @@ impl Fonts {
                         })
                     }) {
                         chain.push(id);
+                        has_preferred_ui = true;
                     }
                 }
-                chain.push(font_id);
-                chain.extend(style.fallbacks.iter().map(String::as_str));
-                // Host-resolved platform faces serve uncovered glyphs on the
-                // native and WASM lanes alike; the embedded default stays last.
-                // Each family offers the face nearest the requested weight
-                // first, then its remaining faces, so a real Bold face serves
-                // bold runs instead of smearing the Regular outline.
-                if self.local_source_fonts {
-                    fn push_family_faces<'a>(
-                        family: &'a PlatformFamily,
-                        weight: f32,
-                        chain: &mut Vec<&'a str>,
-                    ) {
-                        let mut nearest = 0usize;
-                        let mut nearest_distance = f32::INFINITY;
-                        for (index, (member_weight, _)) in family.faces.iter().enumerate() {
-                            let distance = (*member_weight as f32 - weight).abs();
-                            if distance < nearest_distance {
-                                nearest_distance = distance;
-                                nearest = index;
-                            }
-                        }
-                        if let Some((_, id)) = family.faces.get(nearest)
-                            && !chain.contains(&id.as_str())
-                        {
-                            chain.push(id.as_str());
-                        }
-                        for (index, (_, id)) in family.faces.iter().enumerate() {
-                            if index != nearest && !chain.contains(&id.as_str()) {
-                                chain.push(id.as_str());
-                            }
-                        }
-                    }
-                    match cluster_platform_script_preference(cluster) {
-                        PlatformScriptPreference::Ordered(keys) => {
-                            for &pref in keys {
-                                if let Some(family) =
-                                    self.local.platform_families.iter().find(|f| f.key == pref)
-                                {
-                                    push_family_faces(family, weight, &mut chain);
-                                }
-                            }
-                        }
-                        PlatformScriptPreference::CjkHan => {
-                            for family in &self.local.platform_families {
-                                if is_cjk_han_platform_family(&family.key) {
-                                    push_family_faces(family, weight, &mut chain);
-                                }
-                            }
-                        }
-                        PlatformScriptPreference::None => {}
-                    }
-                    for family in &self.local.platform_families {
-                        push_family_faces(family, weight, &mut chain);
-                    }
-                }
-                if !self.data.is_empty() && !chain.iter().any(|id| *id == "default") {
-                    chain.push("default");
-                }
-                for &id in &chain {
-                    // A resource that vanished from the document degrades to
-                    // the next candidate; a genuinely unusable primary is
-                    // reported by the shaping call below.
-                    let key = (id, weight.to_bits());
+                // Primary coverage is the common case. Probe it before
+                // materializing the full fallback chain so ordinary text does
+                // not rebuild the platform family list per cluster.
+                if !has_preferred_ui {
+                    let key = (font_id, weight.to_bits());
                     if coverage_faces.len() >= 64 && !coverage_faces.contains_key(&key) {
                         coverage_faces.clear();
                     }
-                    let Some(face) = coverage_faces
+                    let covers = coverage_faces
                         .entry(key)
-                        .or_insert_with(|| self.face(id, weight).ok())
+                        .or_insert_with(|| self.face(font_id, weight).ok())
                         .as_ref()
-                    else {
-                        continue;
-                    };
-                    if cluster
-                        .chars()
-                        .all(|c| Self::face_covers_char(face.borrow_face(), c))
-                    {
-                        chosen = Some(id);
-                        break;
+                        .is_some_and(|face| {
+                            cluster
+                                .chars()
+                                .all(|c| Self::face_covers_char(face.borrow_face(), c))
+                        });
+                    if covers {
+                        chosen = Some(font_id);
+                    }
+                }
+                if chosen.is_none() {
+                    chain.push(font_id);
+                    chain.extend(style.fallbacks.iter().map(String::as_str));
+                    // Host-resolved platform faces serve uncovered glyphs on the
+                    // native and WASM lanes alike; the embedded default stays last.
+                    // Each family offers the face nearest the requested weight
+                    // first, then its remaining faces, so a real Bold face serves
+                    // bold runs instead of smearing the Regular outline.
+                    if self.local_source_fonts {
+                        fn push_family_faces<'a>(
+                            family: &'a PlatformFamily,
+                            weight: f32,
+                            chain: &mut Vec<&'a str>,
+                        ) {
+                            let mut nearest = 0usize;
+                            let mut nearest_distance = f32::INFINITY;
+                            for (index, (member_weight, _)) in family.faces.iter().enumerate() {
+                                let distance = (*member_weight as f32 - weight).abs();
+                                if distance < nearest_distance {
+                                    nearest_distance = distance;
+                                    nearest = index;
+                                }
+                            }
+                            if let Some((_, id)) = family.faces.get(nearest)
+                                && !chain.contains(&id.as_str())
+                            {
+                                chain.push(id.as_str());
+                            }
+                            for (index, (_, id)) in family.faces.iter().enumerate() {
+                                if index != nearest && !chain.contains(&id.as_str()) {
+                                    chain.push(id.as_str());
+                                }
+                            }
+                        }
+                        match cluster_platform_script_preference(cluster) {
+                            PlatformScriptPreference::Ordered(keys) => {
+                                for &pref in keys {
+                                    if let Some(family) =
+                                        self.local.platform_families.iter().find(|f| f.key == pref)
+                                    {
+                                        push_family_faces(family, weight, &mut chain);
+                                    }
+                                }
+                            }
+                            PlatformScriptPreference::CjkHan => {
+                                for family in &self.local.platform_families {
+                                    if is_cjk_han_platform_family(&family.key) {
+                                        push_family_faces(family, weight, &mut chain);
+                                    }
+                                }
+                            }
+                            PlatformScriptPreference::None => {}
+                        }
+                        for family in &self.local.platform_families {
+                            push_family_faces(family, weight, &mut chain);
+                        }
+                    }
+                    if !self.data.is_empty() && !chain.iter().any(|id| *id == "default") {
+                        chain.push("default");
+                    }
+                    for &id in &chain {
+                        // A resource that vanished from the document degrades to
+                        // the next candidate; a genuinely unusable primary is
+                        // reported by the shaping call below.
+                        let key = (id, weight.to_bits());
+                        if coverage_faces.len() >= 64 && !coverage_faces.contains_key(&key) {
+                            coverage_faces.clear();
+                        }
+                        let Some(face) = coverage_faces
+                            .entry(key)
+                            .or_insert_with(|| self.face(id, weight).ok())
+                            .as_ref()
+                        else {
+                            continue;
+                        };
+                        if cluster
+                            .chars()
+                            .all(|c| Self::face_covers_char(face.borrow_face(), c))
+                        {
+                            chosen = Some(id);
+                            break;
+                        }
                     }
                 }
                 // No face covers the cluster (e.g. emoji under a CJK default):
