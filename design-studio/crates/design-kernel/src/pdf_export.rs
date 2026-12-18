@@ -2622,23 +2622,31 @@ fn ordinary_axial_endpoint_function(paint: &Paint) -> Result<String, String> {
     let sorted = crate::gradient_color::sorted_stops(&paint.stops);
     let mut stops = Vec::with_capacity(sorted.len() + 4);
     let first = sorted[0];
-    let last = sorted
-        .iter()
-        .find(|s| s.offset == 1.)
-        .copied()
-        .unwrap_or(sorted[sorted.len() - 1]);
-    let lower = color(None, &first.color, 1.)?.0;
+    let last = sorted[sorted.len() - 1];
+    // Pad clamps t before sampling. At a repeated endpoint the CPU selects
+    // the final authored stop; when approaching from inside, keep the
+    // first stop at 1 as the left-hand limit of the gradient.
+    let left = if first.offset == 0. {
+        sorted[sorted.partition_point(|s| s.offset <= 0.) - 1]
+    } else {
+        first
+    };
+    let right_index = sorted.partition_point(|s| s.offset < 1.);
+    let right_inside = sorted.get(right_index).copied().unwrap_or(last);
+    let lower = color(None, &left.color, 1.)?.0;
     let upper = color(None, &last.color, 1.)?.0;
-    // Outside the authored range the CPU clamps its parameter, then selects
-    // the first stop at an exact endpoint (not the final authored 1 stop).
     stops.push((-1., lower));
-    if first.offset > 0. {
-        stops.push((0., lower));
-    }
-    for stop in sorted.into_iter().take_while(|s| s.offset < 1.) {
+    // Keep the whole exterior interval constant, even when the authored
+    // first stop at zero is not the endpoint's winner.
+    stops.push((0., lower));
+    for stop in sorted.into_iter().take(right_index) {
         stops.push((stop.offset + 0.0, color(None, &stop.color, 1.)?.0));
     }
-    stops.extend([(1., upper), (2., upper)]);
+    stops.extend([
+        (1., color(None, &right_inside.color, 1.)?.0),
+        (1., upper),
+        (2., upper),
+    ]);
     fade::segmented_domain(stops, [-1., 2.], plain_rgb_segment)
 }
 
