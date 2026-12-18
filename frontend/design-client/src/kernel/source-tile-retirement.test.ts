@@ -56,3 +56,30 @@ test('the viewport left by an inward gesture survives pressure from the wider st
     .filter(tile=>!active.includes(tile)).slice(0,cache.length-32)
   expect(dropped).toEqual(wide.slice(0,12))
 })
+
+test('ranking each key once keeps the former comparator order across every retention class', () => {
+  // The comparator sourceTileRetirement used before it ranked each key once.
+  const former = <T extends {key:string;used:number}>(tiles:T[], history:Set<string>[], preferLast:boolean,
+    wider?:Set<string>, zoomReturn?:Set<string>) => [...tiles].sort((a, b) => {
+    const rank = (key: string) => {
+      if (zoomReturn?.has(key)) return history.length + 2
+      if (wider?.has(key)) return history.length + 1
+      for (let i = history.length - 1; i >= 0; i--) if (history[i].has(key)) return preferLast ? i + 1 : 1
+      return 0
+    }
+    return rank(a.key) - rank(b.key) || a.used - b.used
+  })
+  let seed = 7
+  const random = () => ((seed = (Math.imul(seed, 668265263) + 1013904223) >>> 0) / 4294967296)
+  const cohort = () => new Set(Array.from({ length: 12 }, () => `k${Math.floor(random() * 40)}`))
+  for (let round = 0; round < 300; round++) {
+    const tiles = Array.from({ length: 1 + Math.floor(random() * 60) }, () => ({
+      key: `k${Math.floor(random() * 40)}`, used: Math.floor(random() * 5) }))
+    const history = [cohort(), cohort()]
+    const preferLast = random() < 0.5
+    const wider = random() < 0.5 ? new Set(['k3', 'k7', 'k39']) : undefined
+    const zoomReturn = random() < 0.5 ? new Set(['k1', 'k3']) : undefined
+    expect(sourceTileRetirement(tiles, history, preferLast, wider, zoomReturn))
+      .toEqual(former(tiles, history, preferLast, wider, zoomReturn))
+  }
+})
