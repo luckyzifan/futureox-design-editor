@@ -17,6 +17,7 @@ import { validateMotionTracks } from './motion-tracks'
 import type { AnimationClip } from './animation'
 import { validColor, validColorSettings, type ColorSettings } from './color'
 import { isEmbeddedRasterUri } from './embedded-raster'
+import { rasterUri, validateRasterAssets } from './raster-assets'
 import { validate_sketch_srgb_png } from './generated/design-kernel/design_kernel'
 import { MAX_FIG_IMAGE_URI_BYTES, validateFigImageBytes } from './import-fig-image'
 import { isLocalVideoData } from './local-video-fill'
@@ -1366,6 +1367,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (knownImages.size < 256) knownImages.add(uri)
     return true
   }
+  validateRasterAssets(d.designSystem?.rasterAssets, validEmbeddedRaster)
   const color = { test: (value: unknown) => {
     if (typeof value !== 'string') return false
     if (knownColors.has(value)) return true
@@ -1421,7 +1423,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     (!['linear', 'radial', 'angular', 'diamond'].includes(p.kind) || p.stops.length >= 2) &&
     p.stops.length <= MAX_GRADIENT_STOPS &&
     p.stops.every((s) => finite(s.offset, 0, 1) && color.test(s.color)) &&
-    (!p.image || !!sourceBitmap(p.image) || validEmbeddedRaster(p.image)) &&
+    (!p.image || !!sourceBitmap(p.image) || validEmbeddedRaster(rasterUri(d, p.image))) &&
     (p.video === undefined || (d.schemaVersion >= 34 && p.kind === 'image' && typeof p.image === 'string' && p.image.startsWith('data:image/png;base64,') &&
       p.image.length <= 12 * 1024 * 1024 && isLocalVideoData(p.video))) &&
     (p.videoSettings === undefined || (p.video !== undefined && isObject(p.videoSettings) &&

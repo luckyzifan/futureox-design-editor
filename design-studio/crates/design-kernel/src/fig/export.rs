@@ -6483,6 +6483,12 @@ fn export_checkpoint() -> Result<(), Error> {
 fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {
     export_checkpoint()?;
     doc.validate().map_err(Error::Unsupported)?;
+    let mut resolved;
+    let doc = if doc.has_raster_assets() {
+        resolved = doc.clone();
+        resolved.materialize_rasters().map_err(Error::Unsupported)?;
+        &resolved
+    } else {doc};
     export_checkpoint()?;
     if doc
         .color_management

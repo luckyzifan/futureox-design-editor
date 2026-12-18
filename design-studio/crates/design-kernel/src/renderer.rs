@@ -4720,6 +4720,7 @@ impl Engine {
                     .values()
                     .any(|n| n.kind == "text" && !n.text.is_ascii());
             if !colr_candidates
+                && !doc.has_raster_assets()
                 && !doc.nodes.values().any(|n| {
                     n.auto_corners
                         || n.layout.is_some()
@@ -4761,6 +4762,7 @@ impl Engine {
                     .and_then(|()| doc.validate())
             };
             if let Err(error) = resolved
+                .and_then(|()| doc.materialize_rasters())
                 .and_then(|()| crate::repeat::resolve(doc))
                 .and_then(|()| crate::vector_brush::resolve_layers(doc))
                 .and_then(|()| crate::connectors::resolve_labels(doc, Some(&self.fonts)))

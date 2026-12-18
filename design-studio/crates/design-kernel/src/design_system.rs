@@ -7,6 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct DesignSystem {
+    /// Shared, immutable encoded images in this document only. A reference
+    /// never grants access to a path, a network location or a host bitmap.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub raster_assets: BTreeMap<String, std::sync::Arc<str>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sketch_datasets: crate::sketch_data::Catalog,
     /// Imported font identities awaiting a real document font resource. These

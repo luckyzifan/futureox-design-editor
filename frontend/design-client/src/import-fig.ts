@@ -50,6 +50,7 @@ import {
 } from './model'
 import type { ImportedDesign, UnsupportedFeatureDiagnostic } from './import-svg'
 import { emptySystem } from './design-system'
+import { shareImportedRasters } from './raster-assets'
 import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, importFigTextLists, importFigTextRuns, type FigInstanceTextLayout } from './import-fig-text'
 import { applyFigFacet, assertFigStructure, figNodeKind, figNote, figPreserveRaw, importFigPrototype, isFigShaderPaint, parkFigReceipts, type FigReceipts } from './import-fig-nodes'
 import { defaultColorSettings } from './color'
@@ -3095,6 +3096,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (prototypeImport.schemaFloor > doc.schemaVersion)
     doc.schemaVersion = prototypeImport.schemaFloor as typeof doc.schemaVersion
   retainFigTextBoxes(doc)
+  shareImportedRasters(doc, emptySystem)
   const diagnostics = (doc.designSystem?.sketchContainers?.figDocument as { diagnostics?: UnsupportedFeatureDiagnostic[] } | undefined)?.diagnostics
   return {
     document: doc,

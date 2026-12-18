@@ -19,6 +19,7 @@ export const MOTION_VARIABLE_SCHEMA = 36
 export type VariableKind = 'color' | 'number' | 'boolean' | 'string' | 'timing' | 'easing'
 export const isMotionVariable = (kind: unknown) => kind === 'timing' || kind === 'easing'
 export type DesignSystem = {
+  rasterAssets?: Record<string, string>
   motionTextStyles?: Record<string, import('./motion-tracks').TextMotionStyle>
   annotationCategories?: import('./model').AnnotationCategory[]
   sketchDatasets?: Record<string, import('./sketch-data').SketchDataset>
