@@ -45,17 +45,24 @@ function renderTile(managed = true, linear = true) {
   const onReady = vi.fn(), onError = vi.fn(), putImageData = vi.fn()
   const getContext = vi.fn(() => ({ putImageData }))
   const effects: (() => (() => void) | undefined)[] = []
+  let rendered: any
   try {
     internals.H = {
       ...baseHooks,
       useRef() { return { current: { width: 0, height: 0, getContext } } },
       useEffect(fn: () => (() => void) | undefined) { effects.push(fn) },
     }
-    element.type.type({ ...element.props, onReady, onError, onGone: vi.fn() })
+    rendered = element.type.type({ ...element.props, onReady, onError, onGone: vi.fn() })
   } finally { internals.H = previous }
   const cleanups = effects.map((effect) => effect())
   const cleanup = () => cleanups.forEach((c) => c?.())
-  return { onReady, onError, getContext, putImageData, cleanup, owner: element.props.owner }
+  return { onReady, onError, getContext, putImageData, cleanup, owner: element.props.owner, rendered }
+}
+function canvases(node: any): any[] {
+  if (!node || typeof node !== 'object') return []
+  if (Array.isArray(node)) return node.flatMap(canvases)
+  if (node.type === 'canvas') return [node]
+  return canvases(node.props?.children)
 }
 
 beforeEach(() => {
@@ -125,4 +132,20 @@ test('failed presenter creation is retired so a later request can acquire a fres
   later.dispose()
   tile.owner.dispose()
   tile.cleanup?.()
+})
+
+test('each managed tile mounts only the one canvas kind it presents', () => {
+  const managed = renderTile(true, true)
+  const managedCanvas = canvases(managed.rendered)
+  expect(managedCanvas).toHaveLength(1)
+  expect(managedCanvas[0].props['data-tile-key']).toBe('test-tile')
+  expect(managedCanvas[0].props['aria-label']).toMatch(/HDR|广色域/)
+  managed.cleanup?.()
+
+  const sdr = renderTile(false, false)
+  const sdrCanvas = canvases(sdr.rendered)
+  expect(sdrCanvas).toHaveLength(1)
+  expect(sdrCanvas[0].props['data-tile-key']).toBe('test-tile')
+  expect(sdrCanvas[0].props['aria-label']).toMatch(/Vector renderer|自研矢量渲染/)
+  sdr.cleanup?.()
 })
