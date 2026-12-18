@@ -66,6 +66,10 @@ const MAX_HEADS_CACHE_BYTES: usize = 4 * 1024 * 1024;
 // Single-slot active delta base cache; validated against live SQLite head metadata
 // before reuse and cleared on full commit, trash, restore, or close.
 const MAX_DELTA_HEAD_CACHE_BYTES: usize = 128 * 1024 * 1024;
+/// Live local window presence expires after this long without an observe poll.
+const PRESENCE_TTL_MS: i64 = 15_000;
+/// Unchanged idle polls coalesce their durable heartbeat inside this interval.
+const PRESENCE_REFRESH_MS: i64 = 5_000;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -2681,6 +2685,66 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 impl WorkspaceStore {
+    /// Return the authoritative peers/lease for an unchanged, still-fresh
+    /// presence row without opening a write transaction. Any stale row, window
+    /// limit, missing/expired heartbeat, changed payload or changed lease falls
+    /// back to the serialized IMMEDIATE transaction path.
+    async fn unchanged_presence(
+        &self,
+        presence: &LocalPresence,
+        time: i64,
+    ) -> Result<Option<(Vec<LocalPresence>, bool)>> {
+        let rows =
+            sqlx::query("SELECT id,document_id,payload,updated_at FROM local_sessions ORDER BY id")
+                .fetch_all(&self.sqlite().await)
+                .await
+                .map_err(db)?;
+        let cutoff = time - PRESENCE_TTL_MS;
+        let refresh_after = time - PRESENCE_REFRESH_MS;
+        let mut own: Option<(Vec<u8>, i64)> = None;
+        let mut others = 0usize;
+        let mut peer_bytes = Vec::new();
+        for row in &rows {
+            let updated_at: i64 = row.try_get("updated_at").map_err(db)?;
+            if updated_at < cutoff {
+                // Let the write path delete expired rows before granting a lease.
+                return Ok(None);
+            }
+            let id: String = row.try_get("id").map_err(db)?;
+            if id == presence.id {
+                let payload: Vec<u8> = row.try_get("payload").map_err(db)?;
+                own = Some((payload, updated_at));
+                continue;
+            }
+            others += 1;
+            let document_id: String = row.try_get("document_id").map_err(db)?;
+            if document_id == presence.document_id {
+                peer_bytes.push(row.try_get::<Vec<u8>, _>("payload").map_err(db)?);
+            }
+        }
+        let Some((own_payload, own_updated_at)) = own else {
+            return Ok(None);
+        };
+        if others >= 64 || own_updated_at < refresh_after {
+            return Ok(None);
+        }
+        let peers = peer_bytes
+            .iter()
+            .map(|bytes| {
+                serde_json::from_slice::<LocalPresence>(bytes)
+                    .map_err(|_| corrupt("Invalid local session"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let writable = !peers.iter().any(|peer| peer.writing);
+        let mut desired = presence.clone();
+        desired.writing = writable;
+        let bytes = crate::bounded_json(&desired, 256 * 1024, "INVALID_REQUEST")?;
+        if bytes != own_payload {
+            return Ok(None);
+        }
+        Ok(Some((peers, writable)))
+    }
+
     /// A local subscription: no cloud endpoint, credentials or shared global DB.
     pub async fn observe(
         &self,
@@ -2727,44 +2791,51 @@ impl WorkspaceStore {
         presence.writing = false;
         let (peers, writable) = if self.require_reopen_reserve().await.is_ok() {
             let time = now()?;
-            let mut tx = self.begin_immediate().await?;
-            sqlx::query("DELETE FROM local_sessions WHERE updated_at < ?")
-                .bind(time - 15000)
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
-            let count: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM local_sessions WHERE id != ?")
-                    .bind(&presence.id)
-                    .fetch_one(&mut *tx)
+            // Idle polls resend the same presence. Keep the SQLite heartbeat
+            // fresh without opening an IMMEDIATE write transaction (and its
+            // synchronous=FULL WAL commit) on every unchanged poll.
+            if let Some(unchanged) = self.unchanged_presence(&presence, time).await? {
+                unchanged
+            } else {
+                let mut tx = self.begin_immediate().await?;
+                sqlx::query("DELETE FROM local_sessions WHERE updated_at < ?")
+                    .bind(time - PRESENCE_TTL_MS)
+                    .execute(&mut *tx)
                     .await
                     .map_err(db)?;
-            if count >= 64 {
-                return Err(invalid("Local window limit reached"));
+                let count: i64 =
+                    sqlx::query_scalar("SELECT count(*) FROM local_sessions WHERE id != ?")
+                        .bind(&presence.id)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(db)?;
+                if count >= 64 {
+                    return Err(invalid("Local window limit reached"));
+                }
+                let others = sqlx::query(
+                    "SELECT payload FROM local_sessions WHERE id!=? AND document_id=? ORDER BY id",
+                )
+                .bind(&presence.id)
+                .bind(&presence.document_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db)?;
+                let peers = others
+                    .iter()
+                    .map(|row| {
+                        let bytes: Vec<u8> = row.try_get("payload").map_err(db)?;
+                        serde_json::from_slice::<LocalPresence>(&bytes)
+                            .map_err(|_| corrupt("Invalid local session"))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                if !peers.iter().any(|peer| peer.writing) {
+                    presence.writing = true;
+                }
+                let bytes = crate::bounded_json(&presence, 256 * 1024, "INVALID_REQUEST")?;
+                sqlx::query("INSERT INTO local_sessions(id,document_id,payload,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET document_id=excluded.document_id,payload=excluded.payload,updated_at=excluded.updated_at").bind(&presence.id).bind(&presence.document_id).bind(bytes).bind(time).execute(&mut *tx).await.map_err(db)?;
+                tx.commit().await.map_err(db)?;
+                (peers, presence.writing)
             }
-            let others = sqlx::query(
-                "SELECT payload FROM local_sessions WHERE id!=? AND document_id=? ORDER BY id",
-            )
-            .bind(&presence.id)
-            .bind(&presence.document_id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(db)?;
-            let peers = others
-                .iter()
-                .map(|row| {
-                    let bytes: Vec<u8> = row.try_get("payload").map_err(db)?;
-                    serde_json::from_slice::<LocalPresence>(&bytes)
-                        .map_err(|_| corrupt("Invalid local session"))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            if !peers.iter().any(|peer| peer.writing) {
-                presence.writing = true;
-            }
-            let bytes = crate::bounded_json(&presence, 256 * 1024, "INVALID_REQUEST")?;
-            sqlx::query("INSERT INTO local_sessions(id,document_id,payload,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET document_id=excluded.document_id,payload=excluded.payload,updated_at=excluded.updated_at").bind(&presence.id).bind(&presence.document_id).bind(bytes).bind(time).execute(&mut *tx).await.map_err(db)?;
-            tx.commit().await.map_err(db)?;
-            (peers, presence.writing)
         } else {
             (Vec::new(), true)
         };
