@@ -49,56 +49,91 @@ fn is_keyword(word: &str) -> bool {
     )
 }
 
-fn chars_are_keyword(chars: &[char]) -> bool {
+/// The one tokenizer behind both spellings of the text: pure-ASCII input is
+/// walked as bytes without decoding, anything else as `char`s. It needs only a
+/// length and the `char` at an index, so the ASCII path keeps its
+/// allocation-free representation and both paths share the same token rules.
+trait Lexicon {
+    fn size(&self) -> usize;
+    fn at(&self, index: usize) -> Option<char>;
+}
+
+impl Lexicon for &[u8] {
+    #[inline]
+    fn size(&self) -> usize {
+        self.len()
+    }
+
+    #[inline]
+    fn at(&self, index: usize) -> Option<char> {
+        self.get(index).map(|byte| *byte as char)
+    }
+}
+
+impl Lexicon for &[char] {
+    #[inline]
+    fn size(&self) -> usize {
+        self.len()
+    }
+
+    #[inline]
+    fn at(&self, index: usize) -> Option<char> {
+        self.get(index).copied()
+    }
+}
+
+/// Whether `text[start..end]`, an identifier, spells a keyword.
+fn is_keyword_in(text: &impl Lexicon, start: usize, end: usize) -> bool {
     // The longest keyword is `interface` (9 bytes).
     let mut bytes = [0u8; 9];
-    if chars.len() > bytes.len() {
+    let Some(len) = end.checked_sub(start).filter(|len| *len <= bytes.len()) else {
         return false;
-    }
-    for (slot, &c) in bytes.iter_mut().zip(chars) {
-        if !c.is_ascii() {
+    };
+    for (slot, c) in bytes
+        .iter_mut()
+        .zip((start..end).map(|index| text.at(index)))
+    {
+        let Some(c) = c.filter(char::is_ascii) else {
             return false;
-        }
+        };
         *slot = c as u8;
     }
-    std::str::from_utf8(&bytes[..chars.len()]).is_ok_and(is_keyword)
+    std::str::from_utf8(&bytes[..len]).is_ok_and(is_keyword)
 }
 
-fn bytes_are_keyword(bytes: &[u8]) -> bool {
-    std::str::from_utf8(bytes).is_ok_and(is_keyword)
-}
-
-fn highlight_ascii(text: &str, language: &str, out: &mut Vec<TextRun>) {
-    let bytes = text.as_bytes();
-    let len = bytes.len();
+/// Pushes at most 4096 runs. `unit` maps a lexicon index to the UTF-16 offset
+/// a `TextRun` carries: the identity for bytes, a table entry for `char`s.
+fn scan(text: impl Lexicon, language: &str, out: &mut Vec<TextRun>, unit: impl Fn(usize) -> usize) {
+    let len = text.size();
     let mut i = 0;
     while i < len {
         let start = i;
         let mut color = None;
-        if (language == "python" && bytes[i] == b'#')
-            || (bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/'))
-        {
-            while i < len && bytes[i] != b'\n' {
+        let Some(c) = text.at(i) else {
+            break;
+        };
+        if (language == "python" && c == '#') || (c == '/' && text.at(i + 1) == Some('/')) {
+            while i < len && text.at(i) != Some('\n') {
                 i += 1
             }
             color = Some("#8b949e")
-        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+        } else if c == '/' && text.at(i + 1) == Some('*') {
             i += 2;
             while i < len {
-                if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                if text.at(i) == Some('*') && text.at(i + 1) == Some('/') {
                     i += 2;
                     break;
                 }
                 i += 1
             }
             color = Some("#8b949e")
-        } else if language == "rust" && bytes[i] == b'\'' {
-            if bytes.get(i + 1) == Some(&b'\\') {
+        } else if language == "rust" && c == '\'' {
+            if text.at(i + 1) == Some('\\') {
                 let mut j = i + 2;
                 let limit = (i + 16).min(len);
                 let mut closed = false;
-                while j < limit && bytes[j] != b'\n' {
-                    if bytes[j] == b'\'' {
+                while j < limit && text.at(j) != Some('\n') {
+                    if text.at(j) == Some('\'') {
                         j += 1;
                         closed = true;
                         break;
@@ -111,50 +146,57 @@ fn highlight_ascii(text: &str, language: &str, out: &mut Vec<TextRun>) {
                 } else {
                     i += 1;
                 }
-            } else if bytes.get(i + 1).is_some_and(|c| *c != b'\'' && *c != b'\n')
-                && bytes.get(i + 2) == Some(&b'\'')
+            } else if text.at(i + 1).is_some_and(|c| c != '\'' && c != '\n')
+                && text.at(i + 2) == Some('\'')
             {
                 i += 3;
                 color = Some("#a5d6ff");
-            } else if bytes
-                .get(i + 1)
-                .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+            } else if text
+                .at(i + 1)
+                .is_some_and(|c| c.is_alphabetic() || c == '_')
             {
                 i += 2;
-                while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                while i < len
+                    && (text.at(i).is_some_and(|c| c.is_alphanumeric()) || text.at(i) == Some('_'))
+                {
                     i += 1;
                 }
                 color = Some("#d2a8ff");
             } else {
                 i += 1;
             }
-        } else if matches!(bytes[i], b'\'' | b'"' | b'`') {
-            let quote = bytes[i];
+        } else if matches!(c, '\'' | '"' | '`') {
+            let quote = c;
             i += 1;
             while i < len {
-                if bytes[i] == b'\\' {
+                if text.at(i) == Some('\\') {
                     i = (i + 2).min(len);
                     continue;
                 }
-                let c = bytes[i];
+                let c = text.at(i);
                 i += 1;
-                if c == quote {
+                if c == Some(quote) {
                     break;
                 }
             }
             color = Some("#a5d6ff")
-        } else if bytes[i].is_ascii_digit() {
+        } else if c.is_ascii_digit() {
             i += 1;
-            while i < len && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'_')) {
+            while i < len
+                && (text.at(i).is_some_and(|c| c.is_ascii_alphanumeric())
+                    || matches!(text.at(i), Some('.' | '_')))
+            {
                 i += 1
             }
             color = Some("#79c0ff")
-        } else if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+        } else if c.is_alphabetic() || c == '_' {
             i += 1;
-            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            while i < len
+                && (text.at(i).is_some_and(|c| c.is_alphanumeric()) || text.at(i) == Some('_'))
+            {
                 i += 1
             }
-            if bytes_are_keyword(&bytes[start..i]) {
+            if is_keyword_in(&text, start, i) {
                 color = Some("#ff7b72")
             }
         } else {
@@ -164,9 +206,13 @@ fn highlight_ascii(text: &str, language: &str, out: &mut Vec<TextRun>) {
             if out.len() >= 4096 {
                 break;
             }
-            out.push(run(start, i, color));
+            out.push(run(unit(start), unit(i), color));
         }
     }
+}
+
+fn highlight_ascii(text: &str, language: &str, out: &mut Vec<TextRun>) {
+    scan(text.as_bytes(), language, out, |index| index);
 }
 
 fn ascii_boundaries(text: &str) -> Vec<usize> {
@@ -232,104 +278,7 @@ pub fn highlight(text: &str, language: &str) -> Result<Vec<TextRun>, String> {
             offset += c.len_utf16();
             offsets.push(offset);
         }
-        let mut i = 0;
-        while i < chars.len() {
-            let start = i;
-            let mut color = None;
-            if (language == "python" && chars[i] == '#')
-                || (chars[i] == '/' && chars.get(i + 1) == Some(&'/'))
-            {
-                while i < chars.len() && chars[i] != '\n' {
-                    i += 1
-                }
-                color = Some("#8b949e")
-            } else if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-                i += 2;
-                while i < chars.len() {
-                    if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                        i += 2;
-                        break;
-                    }
-                    i += 1
-                }
-                color = Some("#8b949e")
-            } else if language == "rust" && chars[i] == '\'' {
-                if chars.get(i + 1) == Some(&'\\') {
-                    let mut j = i + 2;
-                    let limit = (i + 16).min(chars.len());
-                    let mut closed = false;
-                    while j < limit && chars[j] != '\n' {
-                        if chars[j] == '\'' {
-                            j += 1;
-                            closed = true;
-                            break;
-                        }
-                        j += 1;
-                    }
-                    if closed {
-                        i = j;
-                        color = Some("#a5d6ff");
-                    } else {
-                        i += 1;
-                    }
-                } else if chars.get(i + 1).is_some_and(|c| *c != '\'' && *c != '\n')
-                    && chars.get(i + 2) == Some(&'\'')
-                {
-                    i += 3;
-                    color = Some("#a5d6ff");
-                } else if chars
-                    .get(i + 1)
-                    .is_some_and(|c| c.is_alphabetic() || *c == '_')
-                {
-                    i += 2;
-                    while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
-                        i += 1;
-                    }
-                    color = Some("#d2a8ff");
-                } else {
-                    i += 1;
-                }
-            } else if matches!(chars[i], '\'' | '"' | '`') {
-                let quote = chars[i];
-                i += 1;
-                while i < chars.len() {
-                    if chars[i] == '\\' {
-                        i = (i + 2).min(chars.len());
-                        continue;
-                    }
-                    let c = chars[i];
-                    i += 1;
-                    if c == quote {
-                        break;
-                    }
-                }
-                color = Some("#a5d6ff")
-            } else if chars[i].is_ascii_digit() {
-                i += 1;
-                while i < chars.len()
-                    && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '.' | '_'))
-                {
-                    i += 1
-                }
-                color = Some("#79c0ff")
-            } else if chars[i].is_alphabetic() || chars[i] == '_' {
-                i += 1;
-                while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
-                    i += 1
-                }
-                if chars_are_keyword(&chars[start..i]) {
-                    color = Some("#ff7b72")
-                }
-            } else {
-                i += 1
-            }
-            if let Some(color) = color {
-                if out.len() >= 4096 {
-                    break;
-                }
-                out.push(run(offsets[start], offsets[i], color));
-            }
-        }
+        scan(chars.as_slice(), language, &mut out, |index| offsets[index]);
     }
     if out.is_empty() {
         return Ok(out);
