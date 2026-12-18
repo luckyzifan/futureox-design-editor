@@ -96,6 +96,34 @@ inline void premul_pixel_to_rgba8_scalar(const float p[4], uint8_t out[4]) noexc
     out[3] = alpha;
 }
 
+#if defined(FUTUREOX_PIXEL_NEON)
+// Branchless source-over selection for one planar 4-pixel group:
+// `leave` lanes keep `dst`, `copy` lanes take `src`, and all other lanes take
+// the already-computed general `s + d * (1 - sa)` result. `leave` wins where
+// both masks are set, matching the scalar branch order. The bitwise select is
+// exact for every payload (NaN, -0.0, +/-Infinity).
+//
+// `bit` inserts `insert` lanes where `mask` is all-ones and updates the data
+// register in place, so the reused mask registers are never copied (clang
+// otherwise lowers `vbslq_f32` to a `mov` + `bsl` per channel). MSVC has no
+// inline assembly for ARM64 and keeps the portable `vbslq_f32` form.
+inline float32x4_t select_over_neon(
+    float32x4_t general,
+    float32x4_t src,
+    float32x4_t dst,
+    uint32x4_t copy,
+    uint32x4_t leave
+) noexcept {
+#if defined(__clang__) || defined(__GNUC__)
+    __asm__("bit %0.16b, %1.16b, %2.16b" : "+w"(general) : "w"(src), "w"(copy));
+    __asm__("bit %0.16b, %1.16b, %2.16b" : "+w"(general) : "w"(dst), "w"(leave));
+    return general;
+#else
+    return vbslq_f32(leave, dst, vbslq_f32(copy, src, general));
+#endif
+}
+#endif
+
 #if defined(FUTUREOX_PIXEL_X86_64)
 inline int atomic_load_relaxed_int(volatile long* slot) noexcept {
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -201,6 +229,21 @@ void scale_f32x4_avx2(float* pixels, size_t pixel_count, float factor) noexcept 
         const __m128 fv = _mm_set1_ps(factor);
         _mm_storeu_ps(ptr, _mm_mul_ps(_mm_loadu_ps(ptr), fv));
     }
+}
+
+// Branchless SSE2 selection for the composite kernels: leave -> dst, copy ->
+// src, otherwise the general `s + d * inv` result. The comparison masks are
+// all-ones/all-zeros, so these bitwise selects preserve exact payloads.
+inline __m128 select_over_f32x4(
+    __m128 leave,
+    __m128 copy,
+    __m128 s,
+    __m128 d,
+    __m128 general
+) noexcept {
+    const __m128 copy_or_general =
+        _mm_or_ps(_mm_and_ps(copy, s), _mm_andnot_ps(copy, general));
+    return _mm_or_ps(_mm_and_ps(leave, d), _mm_andnot_ps(leave, copy_or_general));
 }
 #endif // FUTUREOX_PIXEL_X86_64
 
@@ -458,7 +501,64 @@ extern "C" void futureox_cpp_simd_composite_over_normal_f32x4(
         return;
     }
 #if defined(FUTUREOX_PIXEL_NEON)
-    for (size_t i = 0; i < pixel_count; ++i) {
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    size_t i = 0;
+    // Four pixels per vld4q/vst4q group, planar RGBA lanes, branchless
+    // selection. The main loop is unrolled to two groups (8 pixels) so the
+    // structure loads of the second group overlap the first group's math.
+    // Scalar semantics: `sa <= 0` leaves dst untouched; `sa == 1 || da <= 0`
+    // copies src; otherwise `s + d * (1 - sa)` with separate mul then add.
+    // The bitwise select in `select_over_neon` is exact for every payload
+    // (NaN, -0.0, Inf included) even though the general formula is computed
+    // for skipped lanes too.
+    for (; i + 8 <= pixel_count; i += 8) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const float32x4x4_t sA = vld4q_f32(sp);
+        const float32x4x4_t dA = vld4q_f32(dp);
+        const float32x4x4_t sB = vld4q_f32(sp + 16);
+        const float32x4x4_t dB = vld4q_f32(dp + 16);
+        const uint32x4_t leaveA = vcleq_f32(sA.val[3], zero);
+        const uint32x4_t copyA =
+            vorrq_u32(vceqq_f32(sA.val[3], one), vcleq_f32(dA.val[3], zero));
+        const uint32x4_t leaveB = vcleq_f32(sB.val[3], zero);
+        const uint32x4_t copyB =
+            vorrq_u32(vceqq_f32(sB.val[3], one), vcleq_f32(dB.val[3], zero));
+        const float32x4_t invA = vsubq_f32(one, sA.val[3]);
+        const float32x4_t invB = vsubq_f32(one, sB.val[3]);
+        float32x4_t outA[4];
+        float32x4_t outB[4];
+        for (int c = 0; c < 4; ++c) {
+            const float32x4_t generalA = vaddq_f32(sA.val[c], vmulq_f32(dA.val[c], invA));
+            const float32x4_t generalB = vaddq_f32(sB.val[c], vmulq_f32(dB.val[c], invB));
+            outA[c] = select_over_neon(generalA, sA.val[c], dA.val[c], copyA, leaveA);
+            outB[c] = select_over_neon(generalB, sB.val[c], dB.val[c], copyB, leaveB);
+        }
+        const float32x4x4_t packedA = {outA[0], outA[1], outA[2], outA[3]};
+        const float32x4x4_t packedB = {outB[0], outB[1], outB[2], outB[3]};
+        vst4q_f32(dp, packedA);
+        vst4q_f32(dp + 16, packedB);
+    }
+    for (; i + 4 <= pixel_count; i += 4) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const float32x4x4_t s = vld4q_f32(sp);
+        const float32x4x4_t d = vld4q_f32(dp);
+        const float32x4_t sa = s.val[3];
+        const float32x4_t da = d.val[3];
+        const uint32x4_t leave = vcleq_f32(sa, zero);
+        const uint32x4_t copy = vorrq_u32(vceqq_f32(sa, one), vcleq_f32(da, zero));
+        const float32x4_t inv = vsubq_f32(one, sa);
+        float32x4_t out[4];
+        for (int c = 0; c < 4; ++c) {
+            const float32x4_t general = vaddq_f32(s.val[c], vmulq_f32(d.val[c], inv));
+            out[c] = select_over_neon(general, s.val[c], d.val[c], copy, leave);
+        }
+        const float32x4x4_t packed = {out[0], out[1], out[2], out[3]};
+        vst4q_f32(dp, packed);
+    }
+    for (; i < pixel_count; ++i) {
         const float* sp = src_f32x4 + i * 4;
         float* dp = dst_f32x4 + i * 4;
         const float sa = sp[3];
@@ -476,7 +576,42 @@ extern "C" void futureox_cpp_simd_composite_over_normal_f32x4(
         vst1q_f32(dp, vaddq_f32(s, vmulq_f32(d, inv)));
     }
 #elif defined(FUTUREOX_PIXEL_X86_64)
-    for (size_t i = 0; i < pixel_count; ++i) {
+    const __m128 zero = _mm_setzero_ps();
+    const __m128 one = _mm_set1_ps(1.0f);
+    size_t i = 0;
+    // Four pixels per iteration: transpose to planar R/G/B/A, branchless
+    // select with SSE2 bitwise masks, transpose back to interleaved pixels.
+    for (; i + 4 <= pixel_count; i += 4) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        __m128 s0 = _mm_loadu_ps(sp + 0);
+        __m128 s1 = _mm_loadu_ps(sp + 4);
+        __m128 s2 = _mm_loadu_ps(sp + 8);
+        __m128 s3 = _mm_loadu_ps(sp + 12);
+        __m128 d0 = _mm_loadu_ps(dp + 0);
+        __m128 d1 = _mm_loadu_ps(dp + 4);
+        __m128 d2 = _mm_loadu_ps(dp + 8);
+        __m128 d3 = _mm_loadu_ps(dp + 12);
+        _MM_TRANSPOSE4_PS(s0, s1, s2, s3);
+        _MM_TRANSPOSE4_PS(d0, d1, d2, d3);
+        const __m128 leave = _mm_cmple_ps(s3, zero);
+        const __m128 copy = _mm_or_ps(_mm_cmpeq_ps(s3, one), _mm_cmple_ps(d3, zero));
+        const __m128 inv = _mm_sub_ps(one, s3);
+        const __m128 g0 = _mm_add_ps(s0, _mm_mul_ps(d0, inv));
+        const __m128 g1 = _mm_add_ps(s1, _mm_mul_ps(d1, inv));
+        const __m128 g2 = _mm_add_ps(s2, _mm_mul_ps(d2, inv));
+        const __m128 g3 = _mm_add_ps(s3, _mm_mul_ps(d3, inv));
+        __m128 r0 = select_over_f32x4(leave, copy, s0, d0, g0);
+        __m128 r1 = select_over_f32x4(leave, copy, s1, d1, g1);
+        __m128 r2 = select_over_f32x4(leave, copy, s2, d2, g2);
+        __m128 r3 = select_over_f32x4(leave, copy, s3, d3, g3);
+        _MM_TRANSPOSE4_PS(r0, r1, r2, r3);
+        _mm_storeu_ps(dp + 0, r0);
+        _mm_storeu_ps(dp + 4, r1);
+        _mm_storeu_ps(dp + 8, r2);
+        _mm_storeu_ps(dp + 12, r3);
+    }
+    for (; i < pixel_count; ++i) {
         const float* sp = src_f32x4 + i * 4;
         float* dp = dst_f32x4 + i * 4;
         const float sa = sp[3];
@@ -523,8 +658,67 @@ extern "C" void futureox_cpp_simd_composite_over_normal_opacity_f32x4(
         return;
     }
 #if defined(FUTUREOX_PIXEL_NEON)
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    const float32x4_t one = vdupq_n_f32(1.0f);
     const float32x4_t op_v = vdupq_n_f32(opacity);
-    for (size_t i = 0; i < pixel_count; ++i) {
+    size_t i = 0;
+    // Note: unlike `normal`, scalar has no `sa == 1` fast path here, so the
+    // general `s + d * (1 - sa)` formula (which may turn `d * 0` into NaN) is
+    // preserved for `sa == 1` lanes.
+    for (; i + 8 <= pixel_count; i += 8) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const float32x4x4_t rawA = vld4q_f32(sp);
+        const float32x4x4_t dA = vld4q_f32(dp);
+        const float32x4x4_t rawB = vld4q_f32(sp + 16);
+        const float32x4x4_t dB = vld4q_f32(dp + 16);
+        float32x4_t sA[4];
+        float32x4_t sB[4];
+        for (int c = 0; c < 4; ++c) {
+            sA[c] = vmulq_f32(rawA.val[c], op_v);
+            sB[c] = vmulq_f32(rawB.val[c], op_v);
+        }
+        const uint32x4_t leaveA = vcleq_f32(sA[3], zero);
+        const uint32x4_t copyA = vcleq_f32(dA.val[3], zero);
+        const uint32x4_t leaveB = vcleq_f32(sB[3], zero);
+        const uint32x4_t copyB = vcleq_f32(dB.val[3], zero);
+        const float32x4_t invA = vsubq_f32(one, sA[3]);
+        const float32x4_t invB = vsubq_f32(one, sB[3]);
+        float32x4_t outA[4];
+        float32x4_t outB[4];
+        for (int c = 0; c < 4; ++c) {
+            const float32x4_t generalA = vaddq_f32(sA[c], vmulq_f32(dA.val[c], invA));
+            const float32x4_t generalB = vaddq_f32(sB[c], vmulq_f32(dB.val[c], invB));
+            outA[c] = select_over_neon(generalA, sA[c], dA.val[c], copyA, leaveA);
+            outB[c] = select_over_neon(generalB, sB[c], dB.val[c], copyB, leaveB);
+        }
+        const float32x4x4_t packedA = {outA[0], outA[1], outA[2], outA[3]};
+        const float32x4x4_t packedB = {outB[0], outB[1], outB[2], outB[3]};
+        vst4q_f32(dp, packedA);
+        vst4q_f32(dp + 16, packedB);
+    }
+    for (; i + 4 <= pixel_count; i += 4) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const float32x4x4_t raw = vld4q_f32(sp);
+        const float32x4x4_t d = vld4q_f32(dp);
+        float32x4_t s[4];
+        for (int c = 0; c < 4; ++c) {
+            s[c] = vmulq_f32(raw.val[c], op_v);
+        }
+        const float32x4_t sa = s[3];
+        const uint32x4_t leave = vcleq_f32(sa, zero);
+        const uint32x4_t copy = vcleq_f32(d.val[3], zero);
+        const float32x4_t inv = vsubq_f32(one, sa);
+        float32x4_t out[4];
+        for (int c = 0; c < 4; ++c) {
+            const float32x4_t general = vaddq_f32(s[c], vmulq_f32(d.val[c], inv));
+            out[c] = select_over_neon(general, s[c], d.val[c], copy, leave);
+        }
+        const float32x4x4_t packed = {out[0], out[1], out[2], out[3]};
+        vst4q_f32(dp, packed);
+    }
+    for (; i < pixel_count; ++i) {
         const float* sp = src_f32x4 + i * 4;
         float* dp = dst_f32x4 + i * 4;
         const float32x4_t s = vmulq_f32(vld1q_f32(sp), op_v);
@@ -541,8 +735,45 @@ extern "C" void futureox_cpp_simd_composite_over_normal_opacity_f32x4(
         vst1q_f32(dp, vaddq_f32(s, vmulq_f32(d, inv)));
     }
 #elif defined(FUTUREOX_PIXEL_X86_64)
+    const __m128 zero = _mm_setzero_ps();
+    const __m128 one = _mm_set1_ps(1.0f);
     const __m128 op_v = _mm_set1_ps(opacity);
-    for (size_t i = 0; i < pixel_count; ++i) {
+    size_t i = 0;
+    for (; i + 4 <= pixel_count; i += 4) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        __m128 s0 = _mm_loadu_ps(sp + 0);
+        __m128 s1 = _mm_loadu_ps(sp + 4);
+        __m128 s2 = _mm_loadu_ps(sp + 8);
+        __m128 s3 = _mm_loadu_ps(sp + 12);
+        __m128 d0 = _mm_loadu_ps(dp + 0);
+        __m128 d1 = _mm_loadu_ps(dp + 4);
+        __m128 d2 = _mm_loadu_ps(dp + 8);
+        __m128 d3 = _mm_loadu_ps(dp + 12);
+        _MM_TRANSPOSE4_PS(s0, s1, s2, s3);
+        _MM_TRANSPOSE4_PS(d0, d1, d2, d3);
+        s0 = _mm_mul_ps(s0, op_v);
+        s1 = _mm_mul_ps(s1, op_v);
+        s2 = _mm_mul_ps(s2, op_v);
+        s3 = _mm_mul_ps(s3, op_v);
+        const __m128 leave = _mm_cmple_ps(s3, zero);
+        const __m128 copy = _mm_cmple_ps(d3, zero);
+        const __m128 inv = _mm_sub_ps(one, s3);
+        const __m128 g0 = _mm_add_ps(s0, _mm_mul_ps(d0, inv));
+        const __m128 g1 = _mm_add_ps(s1, _mm_mul_ps(d1, inv));
+        const __m128 g2 = _mm_add_ps(s2, _mm_mul_ps(d2, inv));
+        const __m128 g3 = _mm_add_ps(s3, _mm_mul_ps(d3, inv));
+        __m128 r0 = select_over_f32x4(leave, copy, s0, d0, g0);
+        __m128 r1 = select_over_f32x4(leave, copy, s1, d1, g1);
+        __m128 r2 = select_over_f32x4(leave, copy, s2, d2, g2);
+        __m128 r3 = select_over_f32x4(leave, copy, s3, d3, g3);
+        _MM_TRANSPOSE4_PS(r0, r1, r2, r3);
+        _mm_storeu_ps(dp + 0, r0);
+        _mm_storeu_ps(dp + 4, r1);
+        _mm_storeu_ps(dp + 8, r2);
+        _mm_storeu_ps(dp + 12, r3);
+    }
+    for (; i < pixel_count; ++i) {
         const float* sp = src_f32x4 + i * 4;
         float* dp = dst_f32x4 + i * 4;
         const __m128 s = _mm_mul_ps(_mm_loadu_ps(sp), op_v);
@@ -596,7 +827,69 @@ extern "C" void futureox_cpp_simd_composite_over_normal_masked_f32x4(
         return;
     }
 #if defined(FUTUREOX_PIXEL_NEON)
-    for (size_t i = 0; i < pixel_count; ++i) {
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const float32x4_t op_v = vdupq_n_f32(opacity);
+    size_t i = 0;
+    // `alpha = opacity * mask` in that exact operand order, then `s = src * alpha`.
+    for (; i + 8 <= pixel_count; i += 8) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const float32x4_t alphaA = vmulq_f32(op_v, vld1q_f32(masks_f32 + i));
+        const float32x4_t alphaB = vmulq_f32(op_v, vld1q_f32(masks_f32 + i + 4));
+        const float32x4x4_t rawA = vld4q_f32(sp);
+        const float32x4x4_t dA = vld4q_f32(dp);
+        const float32x4x4_t rawB = vld4q_f32(sp + 16);
+        const float32x4x4_t dB = vld4q_f32(dp + 16);
+        float32x4_t sA[4];
+        float32x4_t sB[4];
+        for (int c = 0; c < 4; ++c) {
+            sA[c] = vmulq_f32(rawA.val[c], alphaA);
+            sB[c] = vmulq_f32(rawB.val[c], alphaB);
+        }
+        const uint32x4_t leaveA = vcleq_f32(sA[3], zero);
+        const uint32x4_t copyA = vcleq_f32(dA.val[3], zero);
+        const uint32x4_t leaveB = vcleq_f32(sB[3], zero);
+        const uint32x4_t copyB = vcleq_f32(dB.val[3], zero);
+        const float32x4_t invA = vsubq_f32(one, sA[3]);
+        const float32x4_t invB = vsubq_f32(one, sB[3]);
+        float32x4_t outA[4];
+        float32x4_t outB[4];
+        for (int c = 0; c < 4; ++c) {
+            const float32x4_t generalA = vaddq_f32(sA[c], vmulq_f32(dA.val[c], invA));
+            const float32x4_t generalB = vaddq_f32(sB[c], vmulq_f32(dB.val[c], invB));
+            outA[c] = select_over_neon(generalA, sA[c], dA.val[c], copyA, leaveA);
+            outB[c] = select_over_neon(generalB, sB[c], dB.val[c], copyB, leaveB);
+        }
+        const float32x4x4_t packedA = {outA[0], outA[1], outA[2], outA[3]};
+        const float32x4x4_t packedB = {outB[0], outB[1], outB[2], outB[3]};
+        vst4q_f32(dp, packedA);
+        vst4q_f32(dp + 16, packedB);
+    }
+    for (; i + 4 <= pixel_count; i += 4) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const float32x4_t mask = vld1q_f32(masks_f32 + i);
+        const float32x4_t alpha = vmulq_f32(op_v, mask);
+        const float32x4x4_t raw = vld4q_f32(sp);
+        const float32x4x4_t d = vld4q_f32(dp);
+        float32x4_t s[4];
+        for (int c = 0; c < 4; ++c) {
+            s[c] = vmulq_f32(raw.val[c], alpha);
+        }
+        const float32x4_t sa = s[3];
+        const uint32x4_t leave = vcleq_f32(sa, zero);
+        const uint32x4_t copy = vcleq_f32(d.val[3], zero);
+        const float32x4_t inv = vsubq_f32(one, sa);
+        float32x4_t out[4];
+        for (int c = 0; c < 4; ++c) {
+            const float32x4_t general = vaddq_f32(s[c], vmulq_f32(d.val[c], inv));
+            out[c] = select_over_neon(general, s[c], d.val[c], copy, leave);
+        }
+        const float32x4x4_t packed = {out[0], out[1], out[2], out[3]};
+        vst4q_f32(dp, packed);
+    }
+    for (; i < pixel_count; ++i) {
         const float alpha = opacity * masks_f32[i];
         const float* sp = src_f32x4 + i * 4;
         float* dp = dst_f32x4 + i * 4;
@@ -614,7 +907,46 @@ extern "C" void futureox_cpp_simd_composite_over_normal_masked_f32x4(
         vst1q_f32(dp, vaddq_f32(s, vmulq_f32(d, inv)));
     }
 #elif defined(FUTUREOX_PIXEL_X86_64)
-    for (size_t i = 0; i < pixel_count; ++i) {
+    const __m128 zero = _mm_setzero_ps();
+    const __m128 one = _mm_set1_ps(1.0f);
+    const __m128 op_v = _mm_set1_ps(opacity);
+    size_t i = 0;
+    for (; i + 4 <= pixel_count; i += 4) {
+        const float* sp = src_f32x4 + i * 4;
+        float* dp = dst_f32x4 + i * 4;
+        const __m128 alpha = _mm_mul_ps(op_v, _mm_loadu_ps(masks_f32 + i));
+        __m128 s0 = _mm_loadu_ps(sp + 0);
+        __m128 s1 = _mm_loadu_ps(sp + 4);
+        __m128 s2 = _mm_loadu_ps(sp + 8);
+        __m128 s3 = _mm_loadu_ps(sp + 12);
+        __m128 d0 = _mm_loadu_ps(dp + 0);
+        __m128 d1 = _mm_loadu_ps(dp + 4);
+        __m128 d2 = _mm_loadu_ps(dp + 8);
+        __m128 d3 = _mm_loadu_ps(dp + 12);
+        _MM_TRANSPOSE4_PS(s0, s1, s2, s3);
+        _MM_TRANSPOSE4_PS(d0, d1, d2, d3);
+        s0 = _mm_mul_ps(s0, alpha);
+        s1 = _mm_mul_ps(s1, alpha);
+        s2 = _mm_mul_ps(s2, alpha);
+        s3 = _mm_mul_ps(s3, alpha);
+        const __m128 leave = _mm_cmple_ps(s3, zero);
+        const __m128 copy = _mm_cmple_ps(d3, zero);
+        const __m128 inv = _mm_sub_ps(one, s3);
+        const __m128 g0 = _mm_add_ps(s0, _mm_mul_ps(d0, inv));
+        const __m128 g1 = _mm_add_ps(s1, _mm_mul_ps(d1, inv));
+        const __m128 g2 = _mm_add_ps(s2, _mm_mul_ps(d2, inv));
+        const __m128 g3 = _mm_add_ps(s3, _mm_mul_ps(d3, inv));
+        __m128 r0 = select_over_f32x4(leave, copy, s0, d0, g0);
+        __m128 r1 = select_over_f32x4(leave, copy, s1, d1, g1);
+        __m128 r2 = select_over_f32x4(leave, copy, s2, d2, g2);
+        __m128 r3 = select_over_f32x4(leave, copy, s3, d3, g3);
+        _MM_TRANSPOSE4_PS(r0, r1, r2, r3);
+        _mm_storeu_ps(dp + 0, r0);
+        _mm_storeu_ps(dp + 4, r1);
+        _mm_storeu_ps(dp + 8, r2);
+        _mm_storeu_ps(dp + 12, r3);
+    }
+    for (; i < pixel_count; ++i) {
         const float alpha = opacity * masks_f32[i];
         const float* sp = src_f32x4 + i * 4;
         float* dp = dst_f32x4 + i * 4;
