@@ -8,12 +8,7 @@ pub(super) const STYLES: &str = "sketchInstalledStyles";
 
 fn uuid(value: &Value) -> Option<&str> {
     let id = value.as_str()?;
-    (id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        }))
-    .then_some(id)
+    futureox_design_foundation::id::is_uuid_shaped(id).then_some(id)
 }
 
 fn decoded(raw: &Value, space: ColorSpace) -> Option<String> {

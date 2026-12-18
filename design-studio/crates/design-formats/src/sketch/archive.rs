@@ -123,12 +123,65 @@ pub fn find_zip_eocd(bytes: &[u8]) -> Option<usize> {
     })
 }
 
-fn has_zip64_pre_eocd(bytes: &[u8], eocd: Option<usize>) -> bool {
+pub fn has_zip64_pre_eocd(bytes: &[u8], eocd: Option<usize>) -> bool {
     let limit = eocd.unwrap_or(bytes.len());
     let window_start = limit.saturating_sub(4096);
     bytes[window_start..limit]
         .windows(4)
         .any(|sig| sig == b"PK\x06\x06" || sig == b"PK\x06\x07")
+}
+
+fn malformed_zip64() -> Error {
+    Error::Unsupported(
+        "ZIP64 Sketch archives with malformed or unsupported trailers are not supported".into(),
+    )
+}
+
+/// Central-directory scan result: the position after the last record and the
+/// number of original records (including duplicate names).
+pub struct CentralDirectory {
+    pub at: usize,
+    pub count: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CentralDirectoryError {
+    OffsetOverflow,
+    SizeOverflow,
+    TruncatedDirectory,
+    TruncatedEntry,
+    TooMany,
+}
+
+/// Count bounded central-directory records before trusting a deduplicated ZIP
+/// index. Shared by Sketch archive admission and kernel archive admission.
+pub fn count_central_directory_records(
+    bytes: &[u8],
+    start: u64,
+    max_entries: usize,
+) -> std::result::Result<CentralDirectory, CentralDirectoryError> {
+    let mut at = usize::try_from(start).map_err(|_| CentralDirectoryError::OffsetOverflow)?;
+    let mut count = 0;
+    while bytes.get(at..at.saturating_add(4)) == Some(b"PK\x01\x02") {
+        let header_end = at
+            .checked_add(46)
+            .ok_or(CentralDirectoryError::SizeOverflow)?;
+        let header = bytes
+            .get(at..header_end)
+            .ok_or(CentralDirectoryError::TruncatedDirectory)?;
+        let length = |offset| u16::from_le_bytes([header[offset], header[offset + 1]]) as usize;
+        at = at
+            .checked_add(46 + length(28) + length(30) + length(32))
+            .ok_or(CentralDirectoryError::SizeOverflow)?;
+        if at > bytes.len() {
+            return Err(CentralDirectoryError::TruncatedEntry);
+        }
+        count += 1;
+        if count > max_entries {
+            return Err(CentralDirectoryError::TooMany);
+        }
+    }
+    Ok(CentralDirectory { at, count })
 }
 
 /// Verify a ZIP64 EOCD + locator trailer between the end of the central
@@ -178,44 +231,30 @@ pub fn verify_zip64_trailer(
 // Count the bounded central-directory records (ZIP32 or valid ZIP64) before
 // trusting that deduplicated index.
 fn central_record_count(bytes: &[u8], start: u64, eocd: usize) -> Result<usize> {
-    let mut at = usize::try_from(start).map_err(|_| Error::Limit("directory offset"))?;
-    let mut count = 0;
-    while bytes.get(at..at.saturating_add(4)) == Some(b"PK\x01\x02") {
-        let header = bytes
-            .get(at..at.checked_add(46).ok_or(Error::Limit("directory size"))?)
-            .ok_or_else(|| Error::Invalid("truncated central directory".into()))?;
-        let length = |offset| u16::from_le_bytes([header[offset], header[offset + 1]]) as usize;
-        at = at
-            .checked_add(46 + length(28) + length(30) + length(32))
-            .ok_or(Error::Limit("directory size"))?;
-        if at > bytes.len() {
-            return Err(Error::Invalid("truncated central entry".into()));
-        }
-        count += 1;
-        if count > MAX_ENTRIES {
-            return Err(Error::Limit("archive entries"));
-        }
-    }
+    let CentralDirectory { at, count } = count_central_directory_records(bytes, start, MAX_ENTRIES)
+        .map_err(|error| match error {
+            CentralDirectoryError::OffsetOverflow => Error::Limit("directory offset"),
+            CentralDirectoryError::SizeOverflow => Error::Limit("directory size"),
+            CentralDirectoryError::TruncatedDirectory => {
+                Error::Invalid("truncated central directory".into())
+            }
+            CentralDirectoryError::TruncatedEntry => {
+                Error::Invalid("truncated central entry".into())
+            }
+            CentralDirectoryError::TooMany => Error::Limit("archive entries"),
+        })?;
     if at == eocd && bytes.get(at..at.saturating_add(4)) == Some(b"PK\x05\x06") {
         if count == 0 && eocd > 0 && has_zip64_pre_eocd(bytes, Some(eocd)) {
-            return Err(Error::Unsupported(
-                "ZIP64 Sketch archives with malformed or unsupported trailers are not supported"
-                    .into(),
-            ));
+            return Err(malformed_zip64());
         }
         return Ok(count);
     }
     match verify_zip64_trailer(bytes, at, eocd, count) {
         Ok(true) => Ok(count),
-        Err(()) => Err(Error::Unsupported(
-            "ZIP64 Sketch archives with malformed or unsupported trailers are not supported".into(),
-        )),
+        Err(()) => Err(malformed_zip64()),
         Ok(false) => {
             if has_zip64_pre_eocd(bytes, Some(eocd)) {
-                Err(Error::Unsupported(
-                    "ZIP64 Sketch archives with malformed or unsupported trailers are not supported"
-                        .into(),
-                ))
+                Err(malformed_zip64())
             } else {
                 Err(Error::Unsupported(
                     "non-ZIP32 or unsupported central directory trailer".into(),
@@ -235,10 +274,7 @@ pub fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         Ok(archive) => archive,
         Err(e) => {
             if has_zip64_pre_eocd(bytes, eocd) {
-                return Err(Error::Unsupported(
-                    "ZIP64 Sketch archives with malformed or unsupported trailers are not supported"
-                        .into(),
-                ));
+                return Err(malformed_zip64());
             }
             return Err(Error::Archive(e.to_string()));
         }
@@ -247,10 +283,7 @@ pub fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
         Some(pos) => pos,
         None => {
             return Err(if has_zip64_pre_eocd(bytes, None) {
-                Error::Unsupported(
-                    "ZIP64 Sketch archives with malformed or unsupported trailers are not supported"
-                        .into(),
-                )
+                malformed_zip64()
             } else {
                 Error::Invalid("missing ZIP end record".into())
             });

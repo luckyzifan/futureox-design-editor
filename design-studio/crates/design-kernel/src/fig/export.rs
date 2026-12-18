@@ -4,6 +4,7 @@
 //! (embedded binary Kiwi schema + raw-deflated `Message { nodeChanges, blobs }`)
 //! packaged inside a ZIP32 `.fig` bundle alongside `meta.json` and `images/<sha1>`.
 use super::Error;
+use super::blend::blend_enum;
 use crate::boolean::Operation as BooleanOp;
 use crate::components::PropertyKind;
 use crate::layout::{Align, Anchor, Flow, GridTrack, SizeMode, StackingOrder};
@@ -450,31 +451,6 @@ fn matrix_json(t: Transform) -> Value {
     })
 }
 
-fn blend_enum(mode: &str) -> &'static str {
-    match mode {
-        "pass-through" => "PASS_THROUGH",
-        "darken" => "DARKEN",
-        "multiply" => "MULTIPLY",
-        "color-burn" => "COLOR_BURN",
-        "linear-burn" => "LINEAR_BURN",
-        "lighten" => "LIGHTEN",
-        "screen" => "SCREEN",
-        "color-dodge" => "COLOR_DODGE",
-        "linear-dodge" | "plus-lighter" => "LINEAR_DODGE",
-        "plus-darker" => "PLUS_DARKER",
-        "overlay" => "OVERLAY",
-        "soft-light" => "SOFT_LIGHT",
-        "hard-light" => "HARD_LIGHT",
-        "difference" => "DIFFERENCE",
-        "exclusion" => "EXCLUSION",
-        "hue" => "HUE",
-        "saturation" => "SATURATION",
-        "color" => "COLOR",
-        "luminosity" => "LUMINOSITY",
-        _ => "NORMAL",
-    }
-}
-
 fn constraint_enum(anchor: Anchor) -> &'static str {
     match anchor {
         Anchor::Start => "MIN",
@@ -780,8 +756,7 @@ fn decode_data_url_image(data_url: &str) -> Result<Vec<u8>, Error> {
         .ok_or_else(|| {
             Error::Unsupported("FIG image export requires a base64 image data URL".into())
         })?;
-    BASE64
-        .decode(payload.trim())
+    crate::data_uri::decode_base64_payload(payload)
         .map_err(|e| Error::Malformed(format!("invalid image base64: {e}")))
 }
 
@@ -1420,7 +1395,7 @@ impl<'a> FigExporter<'a> {
         let bytes = decode_data_url_image(data_url)?;
         let digest = Sha1::digest(&bytes);
         let hash20: [u8; 20] = digest.into();
-        let hex: String = hash20.iter().map(|b| format!("{b:02x}")).collect();
+        let hex = futureox_design_foundation::hex::encode_lower(&hash20);
         self.images.entry(hex).or_insert(bytes);
         Ok(hash20.iter().map(|&b| Value::from(b as u64)).collect())
     }

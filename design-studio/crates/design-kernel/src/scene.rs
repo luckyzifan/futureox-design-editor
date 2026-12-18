@@ -613,6 +613,16 @@ pub struct Stop {
     pub color: String,
 }
 impl Paint {
+    /// Blend mode a paint contributes when composited inside a layer whose
+    /// own blend mode is `layer_blend`. A paint override wins over the layer.
+    pub fn effective_blend<'a>(&'a self, layer_blend: &'a str) -> &'a str {
+        if self.blend != "normal" {
+            &self.blend
+        } else {
+            layer_blend
+        }
+    }
+
     /// A paint of `kind` with every other member at its authored default.
     /// Image and gradient paints still carry a valid fallback color under the
     /// shared scene admission contract.
@@ -1015,6 +1025,46 @@ pub struct NoiseParameters {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u32>,
 }
+/// Device offset for an effect's paint. Native Sketch outer shadows rotate
+/// their authored offset with the layer (`sketchShadowOffset`); all other
+/// effects keep the canvas-space light direction.
+pub fn effect_paint_offset(matrix: Transform, effect: &Effect) -> Point {
+    if effect.sketch_shadow_offset {
+        matrix.point(Point::new(effect.x, effect.y)) - matrix.point(Point::default())
+    } else {
+        matrix.shadow_offset(effect.x, effect.y)
+    }
+}
+
+/// True when any visible outer shadow blends separately and no later blur
+/// effect makes that separate color target unsafe to retain.
+pub fn has_blended_outer_shadow(mask: bool, effects: &[Effect]) -> bool {
+    if mask {
+        return false;
+    }
+    let mut saw_blended_shadow = false;
+    let mut saw_any_shadow = false;
+    for effect in effects {
+        if !effect.visible {
+            continue;
+        }
+        if effect.kind == "shadow" {
+            saw_any_shadow = true;
+            if effect.effective_blend() != "normal" {
+                saw_blended_shadow = true;
+            }
+        } else if saw_any_shadow
+            && matches!(
+                effect.kind.as_str(),
+                "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur"
+            )
+        {
+            return false;
+        }
+    }
+    saw_blended_shadow
+}
+
 impl Effect {
     pub fn effective_blend(&self) -> &str {
         if self.blend.is_empty() {
@@ -1346,25 +1396,8 @@ impl Node {
     }
     pub(crate) fn mask_geometry(&self, shape: bool) -> Node {
         let white = Paint {
-            id: String::new(),
-            kind: "solid".into(),
             color: "#ffffff".into(),
-            opacity: 1.,
-            visible: true,
-            angle: 0.,
-            stops: Vec::new(),
-            image: None,
-            video: None,
-            video_settings: None,
-            fit: "cover".into(),
-            blend: "normal".into(),
-            transform: None,
-            adjust: None,
-            tile: None,
-            color_interpolation: None,
-            spread_method: None,
-            source_node_id: None,
-            mesh: None,
+            ..Paint::blank("solid")
         };
         let mut node = self.clone();
         node.sketch_fade = None;
@@ -1534,42 +1567,12 @@ impl Node {
         effect.shadow_knockout
             || (effect.show_shadow_behind_node == Some(false) && self.has_visible_fill())
     }
-    /// Device offset for an effect's paint. Native Sketch outer shadows rotate
-    /// their authored offset with the layer (`sketchShadowOffset`); all other
-    /// effects keep the canvas-space light direction.
     pub(crate) fn effect_paint_offset(&self, effect: &Effect, matrix: Transform) -> Point {
-        if effect.sketch_shadow_offset {
-            matrix.point(Point::new(effect.x, effect.y)) - matrix.point(Point::default())
-        } else {
-            matrix.shadow_offset(effect.x, effect.y)
-        }
+        effect_paint_offset(matrix, effect)
     }
 
     pub(crate) fn has_blended_outer_shadow(&self) -> bool {
-        if self.mask {
-            return false;
-        }
-        let mut saw_blended_shadow = false;
-        let mut saw_any_shadow = false;
-        for effect in &self.effects {
-            if !effect.visible {
-                continue;
-            }
-            if effect.kind == "shadow" {
-                saw_any_shadow = true;
-                if effect.effective_blend() != "normal" {
-                    saw_blended_shadow = true;
-                }
-            } else if saw_any_shadow
-                && matches!(
-                    effect.kind.as_str(),
-                    "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur"
-                )
-            {
-                return false;
-            }
-        }
-        saw_blended_shadow
+        has_blended_outer_shadow(self.mask, &self.effects)
     }
 
     fn paints_text(&self) -> bool {
@@ -2623,14 +2626,7 @@ impl Document {
                 let Some(key) = id.strip_prefix("fd-raster:") else {
                     return Err("Invalid raster reference".into());
                 };
-                if key.len() != 36
-                    || !key.bytes().enumerate().all(|(i, c)| {
-                        if matches!(i, 8 | 13 | 18 | 23) {
-                            c == b'-'
-                        } else {
-                            c.is_ascii_hexdigit()
-                        }
-                    })
+                if !futureox_design_foundation::id::is_uuid_shaped(key)
                     || !value.starts_with("data:image/")
                 {
                     return Err("Invalid embedded raster".into());

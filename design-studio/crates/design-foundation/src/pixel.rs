@@ -4,29 +4,7 @@
 //! kernel crate (`design-native-accel`) share one `#[repr(transparent)]` type.
 
 pub fn valid_mode(mode: &str) -> bool {
-    matches!(
-        mode,
-        "normal"
-            | "multiply"
-            | "screen"
-            | "overlay"
-            | "darken"
-            | "lighten"
-            | "color-dodge"
-            | "color-burn"
-            | "hard-light"
-            | "soft-light"
-            | "difference"
-            | "exclusion"
-            | "hue"
-            | "saturation"
-            | "color"
-            | "luminosity"
-            | "linear-burn"
-            | "linear-dodge"
-            | "plus-lighter"
-            | "plus-darker"
-    )
+    BlendMode::from_name(mode) != BlendMode::Other
 }
 
 /// Parsed once per paint/composite, outside pixel loops. Unknown names keep

@@ -93,6 +93,41 @@ pub fn face_name_value(face: &ttf_parser::Face<'_>, ids: &[u16]) -> Option<Strin
     None
 }
 
+/// One validated OpenType variation axis. At most 16 axes are reported; tags
+/// must be four ASCII alphanumerics and all bounds finite.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VariationAxis {
+    pub tag: String,
+    pub min: f32,
+    pub default: f32,
+    pub max: f32,
+}
+
+pub fn variation_axes(face: &ttf_parser::Face<'_>) -> Vec<VariationAxis> {
+    let mut axes = Vec::new();
+    for axis in face.variation_axes() {
+        if axes.len() >= 16 {
+            break;
+        }
+        let tag = axis.tag.to_string();
+        if tag.len() != 4
+            || !tag.chars().all(|c| c.is_ascii_alphanumeric())
+            || ![axis.min_value, axis.def_value, axis.max_value]
+                .iter()
+                .all(|value| value.is_finite())
+        {
+            continue;
+        }
+        axes.push(VariationAxis {
+            tag,
+            min: axis.min_value,
+            default: axis.def_value,
+            max: axis.max_value,
+        });
+    }
+    axes
+}
+
 fn range(bytes: &[u8], offset: usize, len: usize) -> Result<Range<usize>, CollectionError> {
     let end = offset
         .checked_add(len)

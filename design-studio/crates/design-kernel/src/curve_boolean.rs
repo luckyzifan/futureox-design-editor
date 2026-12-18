@@ -563,12 +563,9 @@ pub(crate) fn fig_outline_key(
             .ok()?,
         );
     }
-    Some(
-        hash.finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
-    )
+    Some(futureox_design_foundation::hex::encode_lower(
+        &hash.finalize(),
+    ))
 }
 
 fn stroke_paints_area(s: &Stroke) -> bool {

@@ -736,25 +736,9 @@ fn apply_projection(
             node.locked = true;
             node.vector_geometry = Some(Arc::new(cell.geometry));
             node.fills.push(crate::scene::Paint {
-                transform: None,
-                id: String::new(),
-                kind: "solid".into(),
                 color: format!("#{:02x}{:02x}{:02x}", cell.rgb[0], cell.rgb[1], cell.rgb[2]),
                 opacity: f64::from(cell.alpha) / 255.,
-                visible: true,
-                angle: 0.,
-                stops: Vec::new(),
-                image: None,
-                video: None,
-                video_settings: None,
-                fit: "cover".into(),
-                blend: "normal".into(),
-                adjust: None,
-                tile: None,
-                color_interpolation: None,
-                spread_method: None,
-                source_node_id: None,
-                mesh: None,
+                ..crate::scene::Paint::blank("solid")
             });
             children.push(cell_id.clone());
             doc.nodes.insert(cell_id, node);

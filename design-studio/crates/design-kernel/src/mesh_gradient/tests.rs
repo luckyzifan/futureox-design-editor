@@ -179,9 +179,9 @@ fn reference_invert(patch: &Patch, q: Point) -> Option<(f64, f64)> {
     let f = patch.p01 - patch.p00;
     let g = patch.p00 - patch.p10 + patch.p11 - patch.p01;
     let h = q - patch.p00;
-    let a = -cross(f, g);
-    let b = cross(h, g) - cross(f, e);
-    let c = cross(h, e);
+    let a = -f.cross(g);
+    let b = h.cross(g) - f.cross(e);
+    let c = h.cross(e);
     let mut candidates = [f64::NAN; 2];
     let mut count = 0usize;
     if a.abs() < 1e-10 {
@@ -189,15 +189,15 @@ fn reference_invert(patch: &Patch, q: Point) -> Option<(f64, f64)> {
             candidates[0] = -c / b;
             count = 1;
         } else {
-            let a_s = -cross(e, g);
-            let b_s = cross(h, g) - cross(e, f);
-            let c_s = cross(h, f);
+            let a_s = -e.cross(g);
+            let b_s = h.cross(g) - e.cross(f);
+            let c_s = h.cross(f);
             if a_s.abs() < 1e-10 && b_s.abs() > 1e-12 {
                 let s = -c_s / b_s;
                 let col = f + g * s;
-                let denom = dot(col, col);
+                let denom = col.dot(col);
                 if denom > 1e-12 {
-                    let t = dot(q - (patch.p00 + e * s), col) / denom;
+                    let t = (q - (patch.p00 + e * s)).dot(col) / denom;
                     if (-EPS..=1.0 + EPS).contains(&s) && (-EPS..=1.0 + EPS).contains(&t) {
                         return Some((s.clamp(0.0, 1.0), t.clamp(0.0, 1.0)));
                     }
@@ -219,9 +219,9 @@ fn reference_invert(patch: &Patch, q: Point) -> Option<(f64, f64)> {
             continue;
         }
         let row_vec = e + g * t;
-        let denom = dot(row_vec, row_vec);
+        let denom = row_vec.dot(row_vec);
         let s = if denom > 1e-12 {
-            dot(q - (patch.p00 + f * t), row_vec) / denom
+            (q - (patch.p00 + f * t)).dot(row_vec) / denom
         } else {
             0.5
         };
@@ -231,7 +231,7 @@ fn reference_invert(patch: &Patch, q: Point) -> Option<(f64, f64)> {
         let sc = s.clamp(0.0, 1.0);
         let tc = t.clamp(0.0, 1.0);
         let diff = patch.eval_pos(sc, tc) - q;
-        let err = dot(diff, diff);
+        let err = diff.dot(diff);
         if err <= 1e-6 && best.is_none_or(|b| err < b.2) {
             best = Some((sc, tc, err));
         }
@@ -247,10 +247,10 @@ fn reference_project(patch: &Patch, q: Point) -> (f64, f64, f64) {
         let r = q - pos;
         let ds = patch.p00.lerp(patch.p01, t) * -1.0 + patch.p10.lerp(patch.p11, t);
         let dt = patch.p00.lerp(patch.p10, s) * -1.0 + patch.p01.lerp(patch.p11, s);
-        let det = cross(ds, dt);
+        let det = ds.cross(dt);
         if det.abs() > 1e-10 {
-            let step_s = cross(r, dt) / det;
-            let step_t = cross(ds, r) / det;
+            let step_s = r.cross(dt) / det;
+            let step_t = ds.cross(r) / det;
             s = (s + step_s).clamp(0.0, 1.0);
             t = (t + step_t).clamp(0.0, 1.0);
         } else {
@@ -260,7 +260,7 @@ fn reference_project(patch: &Patch, q: Point) -> (f64, f64, f64) {
     let mut best_s = s;
     let mut best_t = t;
     let d0 = patch.eval_pos(s, t) - q;
-    let mut best_d2 = dot(d0, d0);
+    let mut best_d2 = d0.dot(d0);
     let check_seg = |a: Point,
                      b: Point,
                      map: fn(f64) -> (f64, f64),
@@ -268,15 +268,15 @@ fn reference_project(patch: &Patch, q: Point) -> (f64, f64, f64) {
                      best_t: &mut f64,
                      best_d2: &mut f64| {
         let ab = b - a;
-        let denom = dot(ab, ab);
+        let denom = ab.dot(ab);
         let u = if denom > 1e-12 {
-            (dot(q - a, ab) / denom).clamp(0.0, 1.0)
+            ((q - a).dot(ab) / denom).clamp(0.0, 1.0)
         } else {
             0.0
         };
         let (cs, ct) = map(u);
         let diff = a.lerp(b, u) - q;
-        let d2 = dot(diff, diff);
+        let d2 = diff.dot(diff);
         if d2 < *best_d2 {
             *best_s = cs;
             *best_t = ct;
@@ -398,10 +398,10 @@ fn cached_patch_geometry_matches_direct_bilinear_formulas_bit_for_bit() {
             assert_eq!(bits_point(patch.f), bits_point(f));
             assert_eq!(bits_point(patch.df_bot), bits_point(patch.p11 - patch.p01));
             assert_eq!(bits_point(patch.g), bits_point(g));
-            assert_eq!(patch.quad_a.to_bits(), (-cross(f, g)).to_bits());
-            assert_eq!(patch.cross_fe.to_bits(), cross(f, e).to_bits());
-            assert_eq!(patch.quad_a_s.to_bits(), (-cross(e, g)).to_bits());
-            assert_eq!(patch.cross_ef.to_bits(), cross(e, f).to_bits());
+            assert_eq!(patch.quad_a.to_bits(), (-f.cross(g)).to_bits());
+            assert_eq!(patch.cross_fe.to_bits(), f.cross(e).to_bits());
+            assert_eq!(patch.quad_a_s.to_bits(), (-e.cross(g)).to_bits());
+            assert_eq!(patch.cross_ef.to_bits(), e.cross(f).to_bits());
             for i in 0..4 {
                 assert_eq!(
                     patch.dc_top[i].to_bits(),

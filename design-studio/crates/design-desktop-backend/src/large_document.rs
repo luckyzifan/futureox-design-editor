@@ -1,6 +1,7 @@
 //! File-backed source JSON. Renderer requests carry opaque identities and small
 //! fragments; paths are supplied only by the trusted native-dialog host.
 use crate::digest_hex;
+pub(super) use crate::hash as digest;
 use crate::{BackendError, Result};
 use futureox_design_kernel::large_json::{self, Addition, Changes, MAX_FRAGMENT_BYTES, Span};
 use serde::{Deserialize, Serialize};
@@ -129,9 +130,6 @@ impl<R: Read, W: Write> Read for IndexedSpool<'_, R, W> {
             .ok_or_else(|| io::Error::other("Source byte count overflow"))?;
         Ok(n)
     }
-}
-fn digest(bytes: &[u8]) -> String {
-    futureox_design_kernel::native_accel::sha256_hex(bytes)
 }
 #[cfg(test)]
 fn hash_file(path: &Path, cancel: &AtomicBool) -> io::Result<String> {
@@ -1145,7 +1143,7 @@ impl Sessions {
                     node,
                 )?;
                 Ok(
-                    json!({"owner":s.owner,"revision":s.revision,"key":request.key,"json":text,"hash":digest(text.as_bytes()),"omittedFields":omitted}),
+                    json!({"owner":s.owner,"revision":s.revision,"key":request.key,"json":text,"hash":crate::hash(text.as_bytes()),"omittedFields":omitted}),
                 )
             }
             "large.apply" => apply(s, request, cancel),
@@ -1365,7 +1363,7 @@ fn properties(s: &Session, p: usize, n: usize) -> Result<(String, Vec<String>)> 
 fn apply(s: &mut Session, request: Request, cancel: &AtomicBool) -> Result<Value> {
     let (p, n) = location(s, request.key.as_deref())?;
     let (before, _) = properties(s, p, n)?;
-    if request.expected_hash.as_deref() != Some(digest(before.as_bytes()).as_str()) {
+    if request.expected_hash.as_deref() != Some(crate::hash(before.as_bytes()).as_str()) {
         return Err(issue("JSON fragment changed; reload it before editing"));
     }
     if !request.request_id.as_deref().is_some_and(identity) {
@@ -3569,7 +3567,7 @@ mod tests {
                     .unwrap(),
             );
         }
-        assert_eq!(digest(&json_bytes), loaded["hash"].as_str().unwrap());
+        assert_eq!(crate::hash(&json_bytes), loaded["hash"].as_str().unwrap());
         let mut doc: futureox_design_kernel::scene::Document =
             serde_json::from_slice(&json_bytes).unwrap();
         assert_eq!(doc.pages[0].children.len(), 42);

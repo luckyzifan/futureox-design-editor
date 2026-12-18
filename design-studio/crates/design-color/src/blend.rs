@@ -94,20 +94,29 @@ pub fn sample_from(x: f64, y: f64, at: impl Fn(i32, i32) -> Pixel) -> Pixel {
     }
     Pixel(out)
 }
+/// Bilinearly interpolate four premultiplied texels with the exact per-channel
+/// rounding shared by every software/GPU-compatible sampler.
+pub fn sample_bilinear_texels(p: [Pixel; 4], u: f32, v: f32) -> Pixel {
+    Pixel(std::array::from_fn(|channel| {
+        crate::sampling::bilinear(p.map(|pixel| pixel.0[channel]), u, v)
+    }))
+}
+
 pub fn sample_linear_from(x: f64, y: f64, at: impl Fn(i32, i32) -> Pixel) -> Pixel {
     let (x, y) = (x - 0.5, y - 0.5);
     let (fx, fy) = (x.floor(), y.floor());
     let (ix, iy) = (fx as i32, fy as i32);
     let (u, v) = ((x - fx) as f32, (y - fy) as f32);
-    let p = [
-        at(ix, iy),
-        at(ix + 1, iy),
-        at(ix, iy + 1),
-        at(ix + 1, iy + 1),
-    ];
-    Pixel(std::array::from_fn(|c| {
-        crate::sampling::bilinear(p.map(|p| p.0[c]), u, v)
-    }))
+    sample_bilinear_texels(
+        [
+            at(ix, iy),
+            at(ix + 1, iy),
+            at(ix, iy + 1),
+            at(ix + 1, iy + 1),
+        ],
+        u,
+        v,
+    )
 }
 impl Surface {
     pub fn quantize_rgba8(&mut self) {

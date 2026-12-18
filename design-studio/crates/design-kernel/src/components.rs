@@ -1025,7 +1025,7 @@ fn generated_id(owner: &str, path: &str) -> String {
     let mut bytes = hash.finalize();
     bytes[6] = (bytes[6] & 15) | 0x80;
     bytes[8] = (bytes[8] & 63) | 0x80;
-    let h: String = bytes[..16].iter().map(|b| format!("{b:02x}")).collect();
+    let h = futureox_design_foundation::hex::encode_lower(&bytes[..16]);
     format!(
         "{}-{}-{}-{}-{}",
         &h[..8],

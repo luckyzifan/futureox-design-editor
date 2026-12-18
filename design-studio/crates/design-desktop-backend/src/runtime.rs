@@ -70,28 +70,16 @@ struct Running {
 async fn read_frame(
     reader: &mut (impl AsyncBufRead + Unpin),
 ) -> io::Result<Option<(Vec<u8>, bool)>> {
-    let mut bytes = Vec::new();
-    let mut oversized = false;
-    let mut saw = false;
+    let mut frame = protocol::FrameBuffer::new(MAX_FRAME_BYTES);
     loop {
         let available = reader.fill_buf().await?;
         if available.is_empty() {
-            return Ok(saw.then_some((bytes, oversized)));
+            return Ok(frame.finish());
         }
-        saw = true;
-        let newline = available.iter().position(|&b| b == b'\n');
-        let length = newline.unwrap_or(available.len());
-        if !oversized {
-            if length > MAX_FRAME_BYTES.saturating_sub(bytes.len()) {
-                bytes.clear();
-                oversized = true;
-            } else {
-                bytes.extend_from_slice(&available[..length]);
-            }
-        }
-        reader.consume(length + usize::from(newline.is_some()));
-        if newline.is_some() {
-            return Ok(Some((bytes, oversized)));
+        let (consumed, complete) = frame.feed(available);
+        reader.consume(consumed);
+        if complete {
+            return Ok(Some(frame.into_frame()));
         }
     }
 }

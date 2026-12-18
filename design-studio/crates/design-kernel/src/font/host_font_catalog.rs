@@ -677,11 +677,7 @@ impl Fonts {
                 entry.insert("postscript".into(), serde_json::json!(postscript));
             }
             if shared {
-                let digest = face
-                    .digest
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>();
+                let digest = futureox_design_foundation::hex::encode_lower(&face.digest);
                 entry.insert("shareDigest".into(), serde_json::json!(digest));
             } else {
                 entry.insert(

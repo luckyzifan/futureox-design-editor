@@ -253,9 +253,9 @@ pub(crate) fn sample_linear_opaque(input: &Surface, x: i32, y: i32, d: [f32; 2])
             input.pixels[bottom],
             input.pixels[bottom + 1],
         ];
-        let rgb: [f32; 3] =
-            std::array::from_fn(|c| crate::sampling::bilinear(p.map(|p| p.0[c]), k[0], k[1]));
-        return Pixel([rgb[0], rgb[1], rgb[2], 1.]);
+        let mut sample = crate::blend::sample_bilinear_texels(p, k[0], k[1]);
+        sample.0[3] = 1.;
+        return sample;
     }
     sample(input, x, y, d, true)
 }
@@ -270,9 +270,7 @@ pub(crate) fn sample(input: &Surface, x: i32, y: i32, d: [f32; 2], linear: bool)
         input.at(ix + 1, iy + 1),
     ];
     if linear {
-        return Pixel(std::array::from_fn(|c| {
-            crate::sampling::bilinear(p.map(|p| p.0[c]), k[0], k[1])
-        }));
+        return crate::blend::sample_bilinear_texels(p, k[0], k[1]);
     }
     let ws = [
         (1. - k[0]) * (1. - k[1]),

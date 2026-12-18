@@ -1,6 +1,6 @@
 //! Platform-independent topology and effect dependencies for a compiled scene.
 //! The browser binds these logical IDs to its immutable nodes and GPU owners.
-use super::GpuScene;
+use super::{GpuNode, GpuScene};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -142,6 +142,144 @@ fn bounded_paint<'a>(
             .into_iter()
             .all(|(color, offset)| opaque_hex(color) && (0.0..=1.0).contains(&offset))
 }
+
+/// Neutral node facts shared by compiled and JSON-adapter scenes so the plan
+/// predicates have one implementation.
+struct NodeFacts<'a> {
+    children_empty: bool,
+    clip: bool,
+    mask: bool,
+    mask_id_empty: bool,
+    passthrough: bool,
+    strokes_empty: bool,
+    effects_hidden: bool,
+    texture_replay: bool,
+    opacity: f64,
+    blend: &'a str,
+    fill_sampled: bool,
+    bounded_fills: bool,
+    opaque_solid_fill: Option<&'a str>,
+}
+
+impl<'a> NodeFacts<'a> {
+    fn bounded_paint(&self) -> bool {
+        self.children_empty
+            && !self.clip
+            && !self.mask
+            && self.mask_id_empty
+            && !self.passthrough
+            && self.strokes_empty
+            && self.effects_hidden
+            && !self.texture_replay
+            && (0.0..=1.0).contains(&self.opacity)
+            && self.blend == "normal"
+            && self.fill_sampled
+            && self.bounded_fills
+    }
+
+    fn sample_independent(&self) -> bool {
+        !self.passthrough && !self.mask && self.mask_id_empty && !self.clip && self.effects_hidden
+    }
+
+    fn opaque_solid(&self) -> Option<&'a str> {
+        if self.opacity == 1.
+            && self.blend == "normal"
+            && !self.clip
+            && !self.mask
+            && !self.passthrough
+            && self.children_empty
+            && self.strokes_empty
+            && self.effects_hidden
+            && !self.texture_replay
+            && self.fill_sampled
+        {
+            self.opaque_solid_fill
+        } else {
+            None
+        }
+    }
+}
+
+fn gpu_node_facts(n: &GpuNode) -> NodeFacts<'_> {
+    let bounded_fills = n.fills.len() <= 64
+        && n.fills.iter().all(|p| {
+            bounded_paint(
+                &p.kind,
+                &p.color,
+                p.opacity,
+                &p.blend,
+                p.stops.iter().map(|s| (s.color.as_str(), s.offset)),
+            )
+        });
+    let opaque_solid_fill = if n.fills.len() == 1
+        && n.fills[0].visible
+        && n.fills[0].kind == "solid"
+        && n.fills[0].blend == "normal"
+        && n.fills[0].opacity == 1.
+        && opaque_hex(&n.fills[0].color)
+    {
+        Some(n.fills[0].color.as_str())
+    } else {
+        None
+    };
+    NodeFacts {
+        children_empty: n.children.is_empty(),
+        clip: n.clip,
+        mask: n.mask,
+        mask_id_empty: n.mask_id.as_ref().is_none_or(String::is_empty),
+        passthrough: n.passthrough,
+        strokes_empty: n.strokes.is_empty(),
+        effects_hidden: n.effects.iter().all(|e| !e.visible),
+        texture_replay: n.texture_replay.is_some(),
+        opacity: n.opacity,
+        blend: &n.blend,
+        fill_sampled: n.fill.sample_count == Some(4) && n.fill.area.is_some(),
+        bounded_fills,
+        opaque_solid_fill,
+    }
+}
+
+fn input_node_facts(n: &NodeInput) -> NodeFacts<'_> {
+    let bounded_fills = n.fills.len() <= 64
+        && n.fills.iter().all(|p| {
+            bounded_paint(
+                &p.kind,
+                &p.color,
+                p.opacity,
+                &p.blend,
+                p.stops.iter().map(|s| (s.color.as_str(), s.offset)),
+            )
+        });
+    let opaque_solid_fill = if n.fills.len() == 1
+        && n.fills[0].visible
+        && n.fills[0].kind == "solid"
+        && n.fills[0].blend == "normal"
+        && n.fills[0].opacity == 1.
+        && opaque_hex(&n.fills[0].color)
+    {
+        Some(n.fills[0].color.as_str())
+    } else {
+        None
+    };
+    NodeFacts {
+        children_empty: n.children.is_empty(),
+        clip: n.clip,
+        mask: n.mask,
+        mask_id_empty: n.mask_id.as_ref().is_none_or(String::is_empty),
+        passthrough: n.passthrough,
+        strokes_empty: n.strokes.is_empty(),
+        effects_hidden: n.effects.iter().all(|e| !e.visible),
+        texture_replay: n.texture_replay.is_some(),
+        opacity: n.opacity,
+        blend: &n.blend,
+        fill_sampled: n
+            .fill
+            .as_ref()
+            .is_some_and(|p| p.sample_count == Some(4) && p.area.is_some()),
+        bounded_fills,
+        opaque_solid_fill,
+    }
+}
 fn canonical_u32(id: &str) -> Option<u32> {
     let bytes = id.as_bytes();
     if bytes.is_empty() || bytes.len() > 10 || (bytes.len() > 1 && bytes[0] == b'0') {
@@ -175,6 +313,7 @@ fn images<'a>(
     // its own material owner; retain this distinction in the shared plan.
     uses
 }
+
 fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
     let source_order = (|| {
         // The postorder is fixed by the sorted root list and each node's own
@@ -490,6 +629,7 @@ impl GpuScene {
             self.nodes
                 .iter()
                 .map(|(id, n)| {
+                    let facts = gpu_node_facts(n);
                     (
                         id.as_str(),
                         NodePlan {
@@ -505,55 +645,9 @@ impl GpuScene {
                                     glass: e.glass.is_some(),
                                 })
                                 .collect(),
-                            bounded_paint: n.children.is_empty()
-                                && !n.clip
-                                && !n.mask
-                                && n.mask_id.as_ref().is_none_or(String::is_empty)
-                                && !n.passthrough
-                                && n.strokes.is_empty()
-                                && n.effects.iter().all(|e| !e.visible)
-                                && n.texture_replay.is_none()
-                                && (0.0..=1.0).contains(&n.opacity)
-                                && n.blend == "normal"
-                                && n.fill.sample_count == Some(4)
-                                && n.fill.area.is_some()
-                                && n.fills.len() <= 64
-                                && n.fills.iter().all(|p| {
-                                    bounded_paint(
-                                        &p.kind,
-                                        &p.color,
-                                        p.opacity,
-                                        &p.blend,
-                                        p.stops.iter().map(|s| (s.color.as_str(), s.offset)),
-                                    )
-                                }),
-                            sample_independent: !n.passthrough
-                                && !n.mask
-                                && n.mask_id.as_ref().is_none_or(String::is_empty)
-                                && !n.clip
-                                && !n.effects.iter().any(|e| e.visible),
-                            opaque_solid: if n.opacity == 1.
-                                && n.blend == "normal"
-                                && !n.clip
-                                && !n.mask
-                                && !n.passthrough
-                                && n.children.is_empty()
-                                && n.strokes.is_empty()
-                                && n.effects.iter().all(|e| !e.visible)
-                                && n.texture_replay.is_none()
-                                && n.fill.sample_count == Some(4)
-                                && n.fill.area.is_some()
-                                && n.fills.len() == 1
-                                && n.fills[0].visible
-                                && n.fills[0].kind == "solid"
-                                && n.fills[0].blend == "normal"
-                                && n.fills[0].opacity == 1.
-                                && opaque_hex(&n.fills[0].color)
-                            {
-                                Some(n.fills[0].color.as_str())
-                            } else {
-                                None
-                            },
+                            bounded_paint: facts.bounded_paint(),
+                            sample_independent: facts.sample_independent(),
+                            opaque_solid: facts.opaque_solid(),
                             replay: n.texture_replay.is_some(),
                             images: images(
                                 n.fills
@@ -595,6 +689,7 @@ pub fn from_json(source: &str) -> Result<String, String> {
         .nodes
         .iter()
         .map(|(id, n)| {
+            let facts = input_node_facts(n);
             (
                 id.as_str(),
                 NodePlan {
@@ -610,57 +705,9 @@ pub fn from_json(source: &str) -> Result<String, String> {
                             glass: e.glass.is_some(),
                         })
                         .collect(),
-                    bounded_paint: n.children.is_empty()
-                        && !n.clip
-                        && !n.mask
-                        && n.mask_id.as_ref().is_none_or(String::is_empty)
-                        && !n.passthrough
-                        && n.strokes.is_empty()
-                        && n.effects.iter().all(|e| !e.visible)
-                        && n.texture_replay.is_none()
-                        && (0.0..=1.0).contains(&n.opacity)
-                        && n.blend == "normal"
-                        && n.fill
-                            .as_ref()
-                            .is_some_and(|p| p.sample_count == Some(4) && p.area.is_some())
-                        && n.fills.len() <= 64
-                        && n.fills.iter().all(|p| {
-                            bounded_paint(
-                                &p.kind,
-                                &p.color,
-                                p.opacity,
-                                &p.blend,
-                                p.stops.iter().map(|s| (s.color.as_str(), s.offset)),
-                            )
-                        }),
-                    sample_independent: !n.passthrough
-                        && !n.mask
-                        && n.mask_id.as_ref().is_none_or(String::is_empty)
-                        && !n.clip
-                        && !n.effects.iter().any(|e| e.visible),
-                    opaque_solid: if n.opacity == 1.
-                        && n.blend == "normal"
-                        && !n.clip
-                        && !n.mask
-                        && !n.passthrough
-                        && n.children.is_empty()
-                        && n.strokes.is_empty()
-                        && n.effects.iter().all(|e| !e.visible)
-                        && n.texture_replay.is_none()
-                        && n.fill
-                            .as_ref()
-                            .is_some_and(|p| p.sample_count == Some(4) && p.area.is_some())
-                        && n.fills.len() == 1
-                        && n.fills[0].visible
-                        && n.fills[0].kind == "solid"
-                        && n.fills[0].blend == "normal"
-                        && n.fills[0].opacity == 1.
-                        && opaque_hex(&n.fills[0].color)
-                    {
-                        Some(n.fills[0].color.as_str())
-                    } else {
-                        None
-                    },
+                    bounded_paint: facts.bounded_paint(),
+                    sample_independent: facts.sample_independent(),
+                    opaque_solid: facts.opaque_solid(),
                     replay: n.texture_replay.is_some(),
                     images: images(
                         n.fills

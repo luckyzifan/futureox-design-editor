@@ -279,6 +279,8 @@ use crate::layout::{
 
 use futureox_design_formats::fig::{f64_of, f64_value};
 
+mod blend;
+use blend::blend_name;
 mod paints_and_typography;
 use paints_and_typography::*;
 pub(crate) use paints_and_typography::{
@@ -403,11 +405,7 @@ impl FigImporter<'_> {
                     }
                 }
                 if let Some(mode) = str_of(value, "blendMode") {
-                    let mapped = match mode {
-                        "PLUS_DARKER" => "plus-darker".to_string(),
-                        "PLUS_LIGHTER" => "plus-lighter".to_string(),
-                        _ => mode.to_ascii_lowercase().replace('_', "-"),
-                    };
+                    let mapped = blend::decode_blend_mode(mode);
                     if !matches!(mode, "PASS_THROUGH" | "UNSET")
                         && !crate::blend::valid_mode(&mapped)
                     {

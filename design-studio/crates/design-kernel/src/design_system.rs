@@ -845,10 +845,7 @@ fn validate_style_parts(doc: &Document, style: &SharedStyle) -> Result<(), Strin
     Ok(())
 }
 fn valid_font_digest(value: &str) -> bool {
-    value.len() == 40
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    value.len() == 40 && futureox_design_foundation::hex::is_lower_hex(value)
 }
 
 fn is_sketch_layout_receipt_key(key: &str) -> bool {
