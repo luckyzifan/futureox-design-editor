@@ -1,6 +1,6 @@
 # 验证结论
 
-Markdown 结论记录一次实际运行能够支持的范围。复现入口见[本地测试使用方式](../../testing/README.md)，提交标准见[测试贡献指南](../TESTING_CONTRIBUTIONS.zh-CN.md)。
+Markdown 结论记录一次实际运行能够支持的范围。复现入口见[本地测试使用方式](../../testing/README.md)，提交标准见[贡献指南](../../CONTRIBUTING.md)。
 
 日常快跑、已构建产物的实窗对照和用例索引见[本地回归与实窗性能验收](LOCAL_REGRESSION_FLOW.zh-CN.md)。
 
@@ -39,6 +39,12 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 - [2026-12-08 #1696 勾选与当前提交对照](SKETCH_1696_INDEX_20261208.zh-CN.md)
 - [2026-12-11 原生 C/C++ 加速库、共享 LUT mmap 与多模式二进制](NATIVE_CPP_LIBS_AND_LUT_MMAP_20261211.zh-CN.md)
 - [2026-12-11 Electron 冷启动瀑布消除与 V8/WASM 缓存](ELECTRON_STARTUP_AND_CACHING_OPTIMIZATION_20261211.zh-CN.md)
+- [2026-12-12 验收基础设施、质量门禁与发布清单对照](INFRA_TRACKING_20261212.zh-CN.md)
+- [2026-12-11 内核拆分与 Bun 原生工具链](KERNEL_SPLIT_AND_BUN_TOOLCHAIN_20261211.zh-CN.md)
+- [2026-12-11 后端 IPC / SQLite / design-agent 并发与零拷贝优化验证](BACKEND_IPC_SQLITE_AGENT_CONCURRENCY_20261211.zh-CN.md)
+- [2026-12-06 交互流畅度与存量 Issue 修复验证纪要](INTERACTIVE_FLUENCY_AND_ISSUES_20261206.zh-CN.md)
+- [2026-12-04 孤立整屏拖拽的即时缓存预览](IMMEDIATE_DRAG_PREVIEW_20261204.zh-CN.md)
+- [#2463 混合 FIG 与 Sketch 的桌面帧耗时](MIXED_FIG_SKETCH_CANVAS_2463.zh-CN.md)
 
 
-历史结论适用于各自的提交、机器、输入和工具链。当前发布按[本地验收说明](../LOCAL_RELEASE_ACCEPTANCE.zh-CN.md)取证。
+历史结论适用于各自的提交、机器、输入和工具链。当前发布按[标准化验收流程](../testing/STANDARD_ACCEPTANCE_FLOW.md)取证。
