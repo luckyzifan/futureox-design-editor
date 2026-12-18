@@ -145,6 +145,12 @@ Java_com_futureox_design_mobile_FutureoxNative_nativeIngestTouchesDirect(
         }
         samples = static_cast<const FutureoxTouchSample*>(env->GetDirectBufferAddress(direct_touch_ring));
         const jlong cap = env->GetDirectBufferCapacity(direct_touch_ring);
+        // Reject an overflowing byte-count before narrowing to size_t: on
+        // 32-bit Android ABIs `sample_count * 64` can wrap to a tiny value
+        // and bypass the direct-buffer capacity check.
+        if (static_cast<uint64_t>(sample_count) > SIZE_MAX / sizeof(FutureoxTouchSample)) {
+            return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
+        }
         const size_t required = static_cast<size_t>(sample_count) * sizeof(FutureoxTouchSample);
         if (samples == nullptr || cap < static_cast<jlong>(required)) {
             return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
