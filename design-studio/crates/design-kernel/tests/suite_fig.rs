@@ -26,6 +26,9 @@ mod fig_products_export_fidelity;
 #[path = "fig_sketch_converter_path.rs"]
 mod fig_sketch_converter_path;
 
+#[path = "fig_sketch_outline_pixels_3647.rs"]
+mod fig_sketch_outline_pixels_3647;
+
 #[path = "fig_visual_semantics.rs"]
 mod fig_visual_semantics;
 
