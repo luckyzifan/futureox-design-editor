@@ -1,14 +1,26 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
+  CHECKED_UNITS,
   CROSS_ZIG_TARGETS,
   DWRITE_ZIG_TARGETS,
+  LINUX_DMABUF_ZIG_TARGETS,
   PORTABLE_C11_UNITS,
   PORTABLE_CPP17_UNITS,
+  WIN_DXGI_ZIG_TARGETS,
+  buildRsUnits,
   haveHostCc,
   haveZig,
   verifyNativeAccelCross,
 } from './verify-native-accel-cross.mjs'
+
+test('the checker covers every translation unit the native-accel build script compiles', () => {
+  const buildRs = readFileSync(new URL('../design-studio/crates/design-native-accel/build.rs', import.meta.url), 'utf8')
+  assert.deepEqual(buildRsUnits(buildRs), [...CHECKED_UNITS].sort())
+  // Only `.file("csrc/...")` names a unit; the include directory does not.
+  assert.deepEqual(buildRsUnits('b.include("csrc").file("csrc/a.c").file("csrc/b.cpp")'), ['a.c', 'b.cpp'])
+})
 
 test('host C/C++ compilers build native-accel C11 and C++17 units cleanly with -Werror', { skip: !haveHostCc() }, () => {
   const result = verifyNativeAccelCross({ includeHostCc: true, includeZig: false })
@@ -27,6 +39,7 @@ test('host C/C++ compilers build native-accel C11 and C++17 units cleanly with -
 test('Zig cross-compiles all C11 SIMD/Crypto/SHM and C++17 Pixel/DirectWrite units across 6 OS/CPU targets with -Werror', { skip: !haveZig() }, () => {
   const result = verifyNativeAccelCross({ includeHostCc: false, includeZig: true, requireZig: true })
   assert.equal(result.ok, true)
+  assert.deepEqual(result.skipped, [])
   for (const unit of [...PORTABLE_C11_UNITS, ...PORTABLE_CPP17_UNITS]) {
     assert.equal(
       result.checked.filter(entry => entry.unit === unit).length,
@@ -34,8 +47,16 @@ test('Zig cross-compiles all C11 SIMD/Crypto/SHM and C++17 Pixel/DirectWrite uni
       `expected 6 cross targets for ${unit}`,
     )
   }
-  assert.equal(
-    result.checked.filter(entry => entry.unit === 'dwrite_outline.cpp').length,
-    DWRITE_ZIG_TARGETS.length,
-  )
+  // Platform units are compiled by build.rs for one OS only.
+  for (const [unit, targets] of [
+    ['dwrite_outline.cpp', DWRITE_ZIG_TARGETS],
+    ['linux_dmabuf.c', LINUX_DMABUF_ZIG_TARGETS],
+    ['win_dxgi_shared.cpp', WIN_DXGI_ZIG_TARGETS],
+  ]) {
+    assert.deepEqual(
+      result.checked.filter(entry => entry.unit === unit).map(entry => entry.target),
+      [...targets],
+      `unexpected cross targets for ${unit}`,
+    )
+  }
 })

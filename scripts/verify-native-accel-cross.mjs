@@ -33,12 +33,45 @@ export const PORTABLE_C11_UNITS = Object.freeze([
 export const PORTABLE_CPP17_UNITS = Object.freeze([
   'pixel_simd.cpp',
   'gpu_buffer_simd.cpp',
+  'spatial_simd.cpp',
 ])
 
 export const DWRITE_ZIG_TARGETS = Object.freeze([
   'x86_64-windows-gnu',
   'aarch64-windows-gnu',
 ])
+
+export const LINUX_DMABUF_ZIG_TARGETS = Object.freeze([
+  'x86_64-linux-gnu',
+  'aarch64-linux-gnu',
+])
+
+export const WIN_DXGI_ZIG_TARGETS = Object.freeze([
+  'x86_64-windows-gnu',
+  'aarch64-windows-gnu',
+])
+
+// Every translation unit `design-native-accel/build.rs` can compile. Portable
+// units build on each non-wasm target; the rest belong to one OS and are
+// cross-checked for that OS only.
+export const CHECKED_UNITS = Object.freeze([
+  ...PORTABLE_C11_UNITS,
+  ...PORTABLE_CPP17_UNITS,
+  'coretext_outline.c',
+  'apple_iosurface.c',
+  'linux_dmabuf.c',
+  'dwrite_outline.cpp',
+  'win_dxgi_shared.cpp',
+])
+
+// Units named by `.file("csrc/...")` in the build script source.
+export function buildRsUnits(source) {
+  const units = new Set()
+  for (const match of source.matchAll(/\.file\("csrc\/([^"]+)"\)/g)) {
+    units.add(match[1])
+  }
+  return [...units].sort()
+}
 
 export function haveZig(zigBin = process.env.ZIG || 'zig') {
   try {
@@ -105,16 +138,21 @@ export function verifyNativeAccelCross({
   const coretextOutline = path.join(csrcDir, 'coretext_outline.c')
   const appleIoSurface = path.join(csrcDir, 'apple_iosurface.c')
   const dwriteOutline = path.join(csrcDir, 'dwrite_outline.cpp')
+  const linuxDmabuf = path.join(csrcDir, 'linux_dmabuf.c')
+  const winDxgiShared = path.join(csrcDir, 'win_dxgi_shared.cpp')
 
   const requiredFiles = [
     ...PORTABLE_C11_UNITS.map(u => path.join(csrcDir, u)),
     ...PORTABLE_CPP17_UNITS.map(u => path.join(csrcDir, u)),
     path.join(csrcDir, 'pixel_simd.hpp'),
     path.join(csrcDir, 'gpu_buffer_simd.hpp'),
+    path.join(csrcDir, 'spatial_simd.hpp'),
     path.join(csrcDir, 'sha256_hw.h'),
     path.join(csrcDir, 'platform_shm.h'),
     path.join(csrcDir, 'android_font_ndk.h'),
     path.join(csrcDir, 'apple_iosurface.h'),
+    path.join(csrcDir, 'linux_dmabuf.h'),
+    path.join(csrcDir, 'win_dxgi_shared.hpp'),
     mobileHeader,
     mobileJniCpp,
     mobileSwift,
@@ -122,6 +160,8 @@ export function verifyNativeAccelCross({
     coretextOutline,
     appleIoSurface,
     dwriteOutline,
+    linuxDmabuf,
+    winDxgiShared,
   ]
   for (const unit of requiredFiles) {
     if (!existsSync(unit)) {
@@ -268,6 +308,32 @@ export function verifyNativeAccelCross({
             throw new Error(`zig c++ (${target}) dwrite_outline.cpp produced no object output`)
           }
           checked.push({ tool: `${zigBin} c++`, unit: 'dwrite_outline.cpp', target })
+        }
+
+        for (const target of LINUX_DMABUF_ZIG_TARGETS) {
+          const outObj = path.join(scratch, `linux_dmabuf-${target}.o`)
+          runCompile(
+            zigBin,
+            ['cc', '-target', target, '-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', linuxDmabuf, '-o', outObj],
+            `zig cc (${target}) linux_dmabuf.c`,
+          )
+          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
+            throw new Error(`zig cc (${target}) linux_dmabuf.c produced no object output`)
+          }
+          checked.push({ tool: `${zigBin} cc`, unit: 'linux_dmabuf.c', target })
+        }
+
+        for (const target of WIN_DXGI_ZIG_TARGETS) {
+          const outObj = path.join(scratch, `win_dxgi_shared-${target}.o`)
+          runCompile(
+            zigBin,
+            ['c++', '-target', target, '-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', winDxgiShared, '-o', outObj],
+            `zig c++ (${target}) win_dxgi_shared.cpp`,
+          )
+          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
+            throw new Error(`zig c++ (${target}) win_dxgi_shared.cpp produced no object output`)
+          }
+          checked.push({ tool: `${zigBin} c++`, unit: 'win_dxgi_shared.cpp', target })
         }
       } else if (requireZig) {
         throw new Error(`Zig toolchain (${zigBin}) is required by --require-zig but not installed`)
