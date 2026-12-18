@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Mechanical checks live in `node scripts/check-repo-contracts.mjs` and package test suites. Apply these domain principles when making tradeoffs:
+Mechanical checks live in `node scripts/check-repo-contracts.mjs`, `node scripts/check-ratchets.mjs`, and package test suites. Apply these domain principles when making tradeoffs:
 
 1. **Pure-local desktop client only (no collaboration or Web backend)**: This repository exclusively builds the pure-local offline Electron desktop client and local SQLite workspace. Never introduce cloud/server workspace sync, real-time collaboration, cursor chat, peer camera following, standalone Web PWA hosting (`manifest.webmanifest`), or Web backend services (`design-server`, `/api/design`) here—all Web and collaboration features belong strictly in the separate `futureox-design-web` repository and are blocked by `pure-local-desktop-only` in `scripts/check-repo-contracts.mjs`.
 2. **Rendering correctness & exactness first**: Never trade exact export, PNG, readback, HDR, or software-reference output for interactive display optimizations. Keep experimental render flags opt-in with default-off negative controls.
@@ -16,6 +16,7 @@ Check the revision before using a benchmark or a build recipe. Follow the [devel
 ## Verification Commands
 
 - `node scripts/check-repo-contracts.mjs`
-- `node --test scripts/repo-contracts.test.mjs scripts/test-entrypoints.test.mjs`
+- `node scripts/check-ratchets.mjs` — recorded debt (`scripts/ratchet-baseline.json`) may only fall: no ratchet count may rise, and a shipped source file may not exceed 3000 lines or grow past its recorded size. Lock in a decrease with `--lower-baseline`; raising a count is a deliberate baseline edit, never a flag.
+- `node --test scripts/repo-contracts.test.mjs scripts/check-ratchets.test.mjs scripts/test-entrypoints.test.mjs`
 - `bun run --cwd frontend/design-client test:render-contracts`
 - `bun run --cwd frontend/design-mcp test`
