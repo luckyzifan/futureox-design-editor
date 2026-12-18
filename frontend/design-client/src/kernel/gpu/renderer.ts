@@ -76,6 +76,7 @@ import { opaquePainterStart, sourcePainterOrder } from './opaque-painter-prefix'
 import { ANALYTIC_GRADIENT_FIELD_TEXELS, ANALYTIC_SOLID_FLOATS, ANALYTIC_SOLID_LIMIT, ANALYTIC_SOLID_TARGET_PIXELS, analyticGradientFieldFromSamples, analyticGradientFloats, analyticGradientLeaf, analyticSolidBrushes, analyticSolidLeaf, packAnalyticGradients, packAnalyticSolids, planAnalyticSolidBatches, planSpatialSolidBatches, type AnalyticSolid } from './analytic-solid-batch'
 import type { Effect, ImageAdjust } from '../../model'
 import { CoverageCache } from './coverage-cache'
+import { maskKeyPlan } from './mask-key-plan'
 import { ImmutableKernelCache, immutableKernelKey } from './immutable-kernel-cache'
 import { exactFilterPacketLayout, exactFilterPacketTexels } from './exact-filter-packet-layout'
 import { CoefficientByteCache } from './coefficient-byte-cache'
@@ -1762,16 +1763,9 @@ export class GpuRenderer {
   private mask(path: PathMesh, admit = false, defer = false): Surface | Promise<Surface> {
     // WebGPU's area program and the cleared empty path produce [0,1].
     const normalizedCoverage = !defer && this.driver.name === 'webgpu' && (path.area || !path.count) ? true : undefined
-    const analytic =
-      path.analyticRect
-        ?.map((v, i) => Math.fround(v - (i % 2 ? path.rect.y : path.rect.x)))
-        .join(',') || ''
-    const program = path.area
-      ? `area-${path.area.first}-${path.area.count}`
-      : path.analytic
-        ? `ray-${path.analytic.first}-${path.analytic.count}`
-        : 'mesh'
-    const key = `${this.sampleIndex ?? 'resolved'}:${program}:${path.sampleCount || 16}:${analytic}:${path.first}:${path.count}:${path.rule}:${path.rect.x}:${path.rect.y}:${path.rect.w}:${path.rect.h}`
+    // Same exact strings as the inline templates; built once per compiled path.
+    const plan = maskKeyPlan(path)
+    const key = plan.key(this.sampleIndex)
     let s = this.masks.get(key)
     if (s) return this.trackMask({ ...s, opaqueInterior: path.opaqueRect, normalizedCoverage })
     const bits = path.area
@@ -1792,7 +1786,7 @@ export class GpuRenderer {
     }
     // Reuse the kernel's already-computed bucket. Both cache lookups below
     // still compare every word; a fingerprint never proves pixel equality.
-    const shapeKey = `${this.sampleIndex ?? 'resolved'}:${path.area ? 'area' : path.analytic ? 'ray' : 'mesh'}:${path.sampleCount || 16}:${analytic}:${path.rule}:${path.rect.w}:${path.rect.h}:${path.count}:${fingerprint}`
+    const shapeKey = plan.shape(this.sampleIndex, fingerprint)
     const retained = this.optimized ? this.coverage.get(shapeKey, bits) : undefined
     if (retained) {
       this.used.add(retained)
