@@ -4623,6 +4623,77 @@ fn sketch_2026_angular_gradient_layout_grids_and_export_options_roundtrip() {
     assert_eq!(native_node.layout_grids.len(), 2);
 }
 
+#[test]
+fn sketch_angular_gradient_ignores_endpoints_and_sweeps_from_layer_center() {
+    let layer = json!({
+        "_class": "rectangle", "do_objectID": "r1", "name": "Angular", "rotation": 90,
+        "frame": {"x": 0, "y": 0, "width": 32, "height": 32},
+        "style": {"fills": [{
+            "isEnabled": true, "fillType": 1,
+            "gradient": {
+                "gradientType": 2, "from": "{1, 0}", "to": "{0, 1}", "elipseLength": 1,
+                "stops": [
+                    {"position": 0, "color": {"red": 1, "green": 0, "blue": 1, "alpha": 1}},
+                    {"position": 0.25, "color": {"red": 0, "green": 1, "blue": 0, "alpha": 1}},
+                    {"position": 0.5, "color": {"red": 0, "green": 0, "blue": 1, "alpha": 1}},
+                    {"position": 0.75, "color": {"red": 1, "green": 1, "blue": 0, "alpha": 1}}
+                ]
+            }
+        }]}
+    });
+    let doc = import_sketch_report(&gap_test_files(json!([layer]), json!({})))
+        .unwrap()
+        .document;
+    let t = doc.nodes["r1"].fills[0]
+        .transform
+        .expect("angular paint transform");
+    let center = t.point(crate::math::Point::new(0.5, 0.5));
+    assert!(
+        (center.x - 0.5).abs() < 1e-9 && (center.y - 0.5).abs() < 1e-9,
+        "center={center:?}"
+    );
+    let ray = t.point(crate::math::Point::new(1., 0.5));
+    assert!(
+        (ray.x - 1.).abs() < 1e-9 && (ray.y - 0.5).abs() < 1e-9,
+        "zero-angle ray={ray:?}"
+    );
+    let mut engine = crate::Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let options: crate::RenderOptions = serde_json::from_value(json!({
+        "pageId": doc.pages[0].id,
+        "width": 32,
+        "height": 32,
+        "view": { "x": 0., "y": 0., "zoom": 1. },
+        "transparent": true,
+        "rasterProfile": "analytic"
+    }))
+    .unwrap();
+    let rgba = engine.render(&options).unwrap();
+    let pixel = |x: usize, y: usize| {
+        let i = (y * 32 + x) * 4;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    };
+    let top = pixel(16, 3);
+    let right = pixel(28, 16);
+    let bottom = pixel(16, 28);
+    let left = pixel(3, 16);
+    assert!(top[0] > 200 && top[2] > 200 && top[1] < 50, "top={top:?}");
+    assert!(
+        right[1] > 200 && right[0] < 50 && right[2] < 50,
+        "right={right:?}"
+    );
+    assert!(
+        bottom[2] > 200 && bottom[0] < 50 && bottom[1] < 50,
+        "bottom={bottom:?}"
+    );
+    assert!(
+        left[0] > 200 && left[1] > 200 && left[2] < 50,
+        "left={left:?}"
+    );
+}
+
 fn overlay_backdrop_position(
     apply: impl FnOnce(&mut crate::prototype::OverlayPosition),
 ) -> crate::prototype::OverlayPosition {

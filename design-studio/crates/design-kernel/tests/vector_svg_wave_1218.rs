@@ -87,6 +87,11 @@ fn sketch_angular_gradient_transform_squares_pixels_and_ignores_ends() {
         (center.x - 0.5).abs() < 1e-12 && (center.y - 0.5).abs() < 1e-12,
         "center={center:?}"
     );
+    let ray = t.point(Point::new(1., 0.5));
+    assert!(
+        (ray.x - 1.).abs() < 1e-9 && (ray.y - 0.5).abs() < 1e-9,
+        "zero-angle ray={ray:?}"
+    );
     // Paint axes converted to layer pixels: (x,y) normalized times (w,h).
     let u = (t.0[0] * 200., t.0[1] * 100.);
     let v = (t.0[2] * 200., t.0[3] * 100.);
