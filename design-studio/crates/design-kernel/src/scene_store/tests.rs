@@ -526,3 +526,32 @@ fn repeated_large_demand_verifies_the_index_once_and_reuses_decoded_nodes() {
     other.read_demand(small, &cancel).unwrap();
     assert!(other.stats().index_proofs > 1, "a tiny demand keeps the per-row proof");
 }
+
+#[test]
+fn moving_viewport_pins_hits_then_evicts_old_nodes_and_reloads_exact_values() {
+    let fixture=Fixture::new();
+    let doc=document(80);
+    let receipt=fixture.write(&doc);
+    let cancel=AtomicBool::new(false);
+    let mut reader=Reader::open(&fixture.path,&receipt,&cancel).unwrap();
+    let ids:Vec<_>=doc.nodes.keys().cloned().take(8).collect();
+    let initial=reader.read_demand(ids.clone(),&cancel).unwrap();
+    let largest=reader.node_cache.values().map(|row|row.charge).max().unwrap();
+    reader.release_directory();
+    reader.node_allowance=largest*2;
+    reader.read_demand(ids[..2].to_vec(),&cancel).unwrap();
+    for key in &ids[2..] {
+        let selected=reader.read_demand(vec![key.clone(),ids[0].clone()],&cancel).unwrap();
+        assert_eq!(selected[key],initial[key]);
+        assert!(reader.node_cache.contains_key(&ids[0]));
+        assert!(reader.node_cache.contains_key(key));
+        assert!(reader.node_cache_bytes<=reader.node_allowance);
+    }
+    assert!(!reader.node_cache.contains_key(&ids[1]));
+    let before=reader.stats();
+    assert_eq!(reader.read_demand(vec![ids[1].clone()],&cancel).unwrap()[&ids[1]],initial[&ids[1]]);
+    assert!(reader.stats().node_reads>before.node_reads);
+    reader.release_directory();
+    assert!(reader.node_cache.is_empty() && reader.recency.is_empty());
+    assert_eq!(reader.node_cache_bytes,0);
+}

@@ -2,13 +2,18 @@
 //! remain authoritative; this cache never publishes or owns authored changes.
 use super::*;
 use futureox_design_kernel::{scene::Document, scene_store};
-use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, atomic::AtomicUsize};
 
-#[derive(Clone)]
 struct Cached { path: PathBuf, descriptor: scene_store::Descriptor }
+impl Drop for Cached {
+    // A parallel conversion reader keeps its file until the last lease ends.
+    fn drop(&mut self) { let _ = fs::remove_file(&self.path); }
+}
+type Key=(usize,usize);
 #[derive(Default)]
 pub(super) struct Windows {
-    revision: Option<u64>, directory: Option<PathBuf>, entries: BTreeMap<(usize, usize), Cached>,
+    revision: Option<u64>, directory: Option<PathBuf>, entries: BTreeMap<Key, Arc<Cached>>,
+    lru: VecDeque<Key>, retained_bytes:u64,
     pub conversions: u64,
     pub retained_reads: u64,
     #[cfg(test)] pub hits: usize,
@@ -19,11 +24,36 @@ impl Windows {
     fn clear(&mut self) {
         // Remove only files minted by this cache, never a source directory or
         // arbitrary contents introduced by another process.
-        for (_, entry) in std::mem::take(&mut self.entries) { let _ = fs::remove_file(entry.path); }
+        self.entries.clear();
+        self.lru.clear();
+        self.retained_bytes=0;
         if let Some(path) = self.directory.take() { let _ = fs::remove_dir(path); }
     }
     fn begin(&mut self, revision: u64) {
         if self.revision != Some(revision) { self.clear(); self.revision = Some(revision); }
+    }
+    fn touch(&mut self,key:Key)->Option<Arc<Cached>>{
+        let retained=self.entries.get(&key)?.clone();
+        self.lru.retain(|old|*old!=key);
+        self.lru.push_back(key);
+        Some(retained)
+    }
+    fn remove(&mut self,key:Key){
+        if let Some(old)=self.entries.remove(&key) {
+            self.retained_bytes-=old.descriptor.bytes;
+            self.lru.retain(|old|*old!=key);
+        }
+    }
+    fn retain(&mut self,key:Key,entry:Cached,limit:u64){
+        if entry.descriptor.bytes>limit{return;}
+        self.remove(key);
+        while self.retained_bytes.saturating_add(entry.descriptor.bytes)>limit || self.entries.len()>=128 {
+            let Some(old)=self.lru.front().copied() else {break;};
+            self.remove(old);
+        }
+        self.retained_bytes+=entry.descriptor.bytes;
+        self.lru.push_back(key);
+        self.entries.insert(key,Arc::new(entry));
     }
     fn directory(&mut self, s: &Session) -> io::Result<&Path> {
         if self.directory.is_none() {
@@ -54,7 +84,7 @@ pub(super) fn convert(s: &Session, p: usize, n: usize, cancel: &AtomicBool, cont
     let cached = {
         let mut cache = s.converted_windows.lock().map_err(issue)?;
         cache.begin(s.revision);
-        cache.entries.get(&(p,n)).cloned()
+        cache.touch((p,n))
     };
     if let Some(cached) = cached {
         match read(&cached, cancel) {
@@ -67,7 +97,7 @@ pub(super) fn convert(s: &Session, p: usize, n: usize, cancel: &AtomicBool, cont
             Err(_) => {
                 check_cancel(cancel).map_err(issue)?;
                 let mut cache = s.converted_windows.lock().map_err(issue)?;
-                cache.entries.remove(&(p,n)); let _ = fs::remove_file(cached.path);
+                if cache.entries.get(&(p,n)).is_some_and(|e|Arc::ptr_eq(e,&cached)){cache.remove((p,n));}
             }
         }
     }
@@ -76,14 +106,48 @@ pub(super) fn convert(s: &Session, p: usize, n: usize, cancel: &AtomicBool, cont
     s.converted_windows.lock().map_err(issue)?.conversions += 1;
     let path = {
         let mut cache = s.converted_windows.lock().map_err(issue)?;
-        cache.directory(s).ok().map(|directory|directory.join(format!("{p}-{n}.scene")))
+        cache.directory(s).ok().map(|directory|directory.join(format!("{p}-{n}-{}.scene",crate::unique_id())))
     };
     if let Some(path) = path {
         let generation=format!("{}:{}:{}:{p}:{n}",s.owner.document_id,s.owner.session_epoch,s.revision);
         if let Ok(entry) = write(&path, &generation, &document, &warnings, cancel) {
-            s.converted_windows.lock().map_err(issue)?.entries.insert((p,n), entry);
+            check_cancel(cancel).map_err(issue)?;
+            let limit=(futureox_design_kernel::capacity::memory_budget_bytes()/4).min(512*1024*1024);
+            s.converted_windows.lock().map_err(issue)?.retain((p,n),entry,limit);
         }
     }
     check_cancel(cancel).map_err(issue)?;
     Ok((document, warnings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cached,Windows,scene_store,fs};
+    #[test]
+    fn viewport_eviction_is_byte_bounded_and_readers_keep_their_files() {
+        let root=std::env::temp_dir().join(crate::unique_id());
+        fs::create_dir(&root).unwrap();
+        let cache_file=|i:u32,bytes:u64| {
+            let path=root.join(i.to_string());
+            fs::write(&path,[0u8;8]).unwrap();
+            Cached { path, descriptor:scene_store::Descriptor{
+                generation:i.to_string(),document_id:String::new(),nodes:1,bytes,footer_hash:[0;32]
+            }}
+        };
+        let mut windows=Windows::default();
+        windows.begin(1);
+        windows.retain((0,1),cache_file(1,8),16);
+        windows.retain((0,2),cache_file(2,8),16);
+        let reader=windows.touch((0,1)).unwrap();
+        windows.retain((0,3),cache_file(3,8),16);
+        assert!(!root.join("2").exists());
+        windows.retain((0,4),cache_file(4,32),16);
+        assert!(!root.join("4").exists());
+        assert_eq!(windows.retained_bytes,16);
+        windows.begin(2);
+        assert_eq!(windows.retained_bytes,0);
+        assert!(reader.path.exists());
+        drop(reader);
+        fs::remove_dir(root).unwrap();
+    }
 }

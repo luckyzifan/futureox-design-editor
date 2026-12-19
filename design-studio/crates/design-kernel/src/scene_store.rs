@@ -723,6 +723,11 @@ impl ReadStats {
         node_reads:self.node_reads.saturating_sub(before.node_reads),node_bytes:self.node_bytes.saturating_sub(before.node_bytes),key_reads:self.key_reads.saturating_sub(before.key_reads),
         index_proofs:self.index_proofs.saturating_sub(before.index_proofs),node_cache_hits:self.node_cache_hits.saturating_sub(before.node_cache_hits)}}
 }
+struct CachedNode {
+    value:Node,
+    charge:u64,
+    stamp:(u64,u64),
+}
 pub struct Reader {
     file: File,
     prefix: Descriptor,
@@ -744,7 +749,10 @@ pub struct Reader {
     geometries:SharedGeometry,
     record_scratch: Vec<u8>,
     verified_index: Option<HashMap<String, Row>>,
-    node_cache: HashMap<String, Node>,
+    node_cache: HashMap<String, CachedNode>,
+    recency:BTreeMap<(u64,u64),String>,
+    demand:u64,
+    node_allowance:u64,
     node_cache_bytes: u64,
     node_decoder: Decoder,
     #[cfg_attr(not(feature = "mapped-source-snapshot"), allow(dead_code))]
@@ -841,6 +849,9 @@ impl Reader {
             record_scratch: Vec::new(),
             verified_index: None,
             node_cache: HashMap::new(),
+            recency:BTreeMap::new(),
+            demand:0,
+            node_allowance:(crate::capacity::memory_budget_bytes()/16).min(64*1024*1024),
             node_cache_bytes: 0,
             node_decoder: Decoder::configured()?,
             archive_format,
@@ -877,6 +888,7 @@ impl Reader {
         self.clear_payload_cache();
         self.verified_index=None;
         self.node_cache.clear();
+        self.recency.clear();
         self.node_cache_bytes=0;
     }
     #[cfg(feature="mapped-source-snapshot")]
@@ -898,13 +910,20 @@ impl Reader {
         self.clear_payload_cache();
         let result=(||{
             let mut nodes=BTreeMap::new();
+            // Pin all hits in the new demand before admitting misses. A
+            // cache full of a previous viewport must not starve a later one.
             let mut pending=Vec::new();
-            for id in ids {
+            self.demand=self.demand.checked_add(1).ok_or_else(||invalid("Scene demand overflow"))?;
+            for (order,id) in ids.into_iter().enumerate() {
                 check(cancel)?;
-                if let Some(node)=self.node_cache.get(&id).cloned() {
+                let stamp=(self.demand,order as u64);
+                if let Some(node)=self.node_cache.get_mut(&id) {
+                    let owned=self.recency.remove(&node.stamp).ok_or_else(||invalid("Invalid node residency"))?;
+                    node.stamp=stamp;
+                    self.recency.insert(stamp,owned);
                     self.stats.node_cache_hits+=1;
-                    nodes.insert(id,node);
-                } else { pending.push(id); }
+                    nodes.insert(id,node.value.clone());
+                } else { pending.push((id,stamp)); }
             }
             #[cfg(feature="mapped-source-snapshot")]
             let indexed=self.directory.is_some();
@@ -913,10 +932,11 @@ impl Reader {
             if !indexed && pending.len()>=32 && (pending.len() as u64).saturating_mul(2)>=self.nodes {
                 self.ensure_verified_index(cancel)?;
             }
-            for id in pending {
+            for (id,stamp) in pending {
+                check(cancel)?;
                 let row=self.find_row(&id,cancel)?.ok_or_else(||invalid("Missing demanded source record"))?;
                 let node=self.node(&id,row,cancel)?;
-                self.remember_node(&id,&node,row.value_bytes);
+                self.remember_node(&id,&node,row.value_bytes,stamp);
                 nodes.insert(id,node);
             }
             Ok(nodes)
@@ -971,11 +991,21 @@ impl Reader {
         self.verified_index=Some(map);
         Ok(())
     }
-    fn remember_node(&mut self,id:&str,node:&Node,bytes:u64) {
-        const LIMIT:u64=64*1024*1024;
-        if bytes==0 || self.node_cache.contains_key(id) || self.node_cache_bytes.saturating_add(bytes)>LIMIT { return; }
-        self.node_cache_bytes+=bytes;
-        self.node_cache.insert(id.to_owned(),node.clone());
+    fn remember_node(&mut self,id:&str,node:&Node,bytes:u64,stamp:(u64,u64)) {
+        if bytes==0 || self.node_cache.contains_key(id) { return; }
+        let charge=bytes.saturating_add(std::mem::size_of::<CachedNode>() as u64)
+            .saturating_add(2*id.len() as u64);
+        if charge>self.node_allowance {return;}
+        while self.node_cache_bytes.saturating_add(charge)>self.node_allowance {
+            if self.recency.first_key_value().is_none_or(|(key,_)|key.0==self.demand){return;}
+            if let Some((_,key))=self.recency.pop_first()
+                && let Some(cold)=self.node_cache.remove(&key){
+                self.node_cache_bytes-=cold.charge;
+            }
+        }
+        self.node_cache_bytes+=charge;
+        self.recency.insert(stamp,id.to_owned());
+        self.node_cache.insert(id.to_owned(),CachedNode{value:node.clone(),charge,stamp});
     }
     /// Metadata is independently lazy: an ID lookup never reads all page,
     /// font or foreign-format metadata. This header is not a renderable model.
