@@ -1197,6 +1197,32 @@ mod tests {
     }
 
     #[test]
+    fn simd_byte_slices_accept_one_byte_offsets_without_alignment_preconditions() {
+        let mut raw = vec![0_u8; 512];
+        for offset in 1..4 {
+            let slice = &mut raw[offset..offset + 256];
+            for pixel in slice.chunks_exact_mut(4) {
+                pixel[..3].copy_from_slice(&[1, 2, 3]);
+                pixel[3] = 0xFF;
+            }
+            assert!(rgba8_is_fully_opaque(slice));
+            assert_eq!(
+                rgba8_is_fully_opaque(slice),
+                scalar_rgba8_is_fully_opaque(slice)
+            );
+            slice[255] = 0xFE;
+            assert!(!rgba8_is_fully_opaque(slice));
+
+            let src = &raw[offset..offset + 253];
+            let mut dst = vec![0.0_f32; src.len()];
+            crate::gpu_buffer_simd::unorm8_to_f32_slice(src, &mut dst);
+            for (actual, &byte) in dst.iter().zip(src) {
+                assert_eq!(actual.to_bits(), (f32::from(byte) / 255.0).to_bits());
+            }
+        }
+    }
+
+    #[test]
     fn simd_scanners_match_scalar_above_64_byte_unrolled_threshold() {
         let mut buf = vec![b'A'; 192];
         for pos in [0, 15, 16, 31, 32, 47, 48, 63, 64, 65, 127, 128, 191] {
