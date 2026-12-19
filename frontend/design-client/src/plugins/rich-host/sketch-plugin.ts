@@ -59,6 +59,20 @@ export function parseSketchManifest(raw: unknown): {
   if (!Array.isArray(obj.commands) || obj.commands.length === 0 || obj.commands.length > 40) {
     throw new PluginApiError('invalid_manifest', 'Sketch manifest must declare 1–40 commands')
   }
+  // Data-only suppliers are triggered by Sketch's action dispatcher, not
+  // runnable tools. Admit ordinary mixed/manual manifests through the existing
+  // path; do not present a standalone supplier as a runnable command.
+  if (obj.suppliesData === true && obj.commands.every(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+    const entry = item as Record<string, unknown>
+    const handlers = entry.handlers as Record<string, unknown> | undefined
+    const nonempty = (value: unknown) => typeof value === 'string' && value.trim().length > 0
+    return !nonempty(entry.handler) && !nonempty(handlers?.run)
+      && !!handlers?.actions && typeof handlers.actions === 'object'
+      && !Array.isArray(handlers.actions) && Object.values(handlers.actions).some(nonempty)
+  })) {
+    throw new PluginApiError('unsupported_api', 'Sketch data supplier actions are not supported in the local plugin host')
+  }
   const commands: SketchCommandSpec[] = []
   const seenIds = new Set<string>()
   for (let i = 0; i < obj.commands.length; i++) {
