@@ -763,6 +763,10 @@ function __createSketchRuntime(figma) {
         }
         return out
       },
+      centerOnLayer: function (layer) {
+        const node = layer && layer._figmaNode ? layer._figmaNode : layer && layer.id ? figma.getNodeById(layer.id) : null
+        if (node) figma.viewport.scrollAndZoomIntoView([node])
+      },
     }
   }
 
@@ -1286,7 +1290,7 @@ export function buildSketchPluginBundle(
       const mod = { exports: {} }
       __cache[resolved] = mod
       const logFn = function() { console.log.apply(console, arguments) }
-      __modules[resolved](mod, mod.exports, __makeRequire(resolved, context), context, logFn, logFn)
+      __modules[resolved].call(mod.exports, mod, mod.exports, __makeRequire(resolved, context), context, logFn, logFn)
       return mod.exports
     }
   }

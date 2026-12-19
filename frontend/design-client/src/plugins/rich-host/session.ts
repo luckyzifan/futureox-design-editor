@@ -13,7 +13,7 @@ import { hasSchema38Features } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
 import {
   defaultLayout, defaultSizing, defaultTextStyle, uid, LAYOUT_GAP_LIMIT,
-  type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
+  type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type EllipseArc, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
 } from '../../model'
 import { styleTextRange } from '../../text'
 import {
@@ -108,7 +108,7 @@ type Working = {
   text: string
   italic: boolean
   textDecoration: 'NONE' | 'UNDERLINE' | 'STRIKETHROUGH'
-  textRuns?: TextRun[]
+  textRuns?: TextRun[]; arc?: EllipseArc
 }
 
 type AutomationOp = { method: string; params?: Record<string, unknown> }
@@ -307,7 +307,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const pageSelections = new Map<string, string[]>()
   const committedStrokePrefs = new Map<string, StrokeStylePrefs>()
   const modeAliases = new Map<string, Map<string, string>>()
-
   function markCommandsDirty() {
     commandVersion += 1
     cachedStaged = null
@@ -385,7 +384,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     return { parentId: undefined, pageId: doc.pages[0]?.id ?? '' }
   }
-
   function failIfReplaced() {
     if (editor.state.doc.id !== documentId || editor.sessionGeneration !== sessionId)
       throw new PluginApiError('document_changed', 'The open document changed while the plugin was running')
@@ -776,7 +774,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       text: node.text,
       italic: Boolean(node.textRuns?.length && node.textRuns.every(run => run.italic)),
       textDecoration: node.textRuns?.some(run => run.strikethrough) ? 'STRIKETHROUGH' : node.textRuns?.some(run => run.underline) ? 'UNDERLINE' : 'NONE',
-      textRuns: node.textRuns ? structuredClone(node.textRuns) : undefined,
+      textRuns: node.textRuns ? structuredClone(node.textRuns) : undefined, arc: node.arc ? structuredClone(node.arc) : undefined,
     }
   }
   function fromDocument(id: string): Working {
@@ -2045,7 +2043,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           codegenListening = body.active !== false
           return null
         }
-        if (type !== 'documentchange' && type !== 'currentpagechange' && type !== 'selectionchange')
+        if (type !== 'documentchange' && type !== 'currentpagechange' && type !== 'selectionchange' && type !== 'drop')
           throw new PluginApiError('invalid_value', 'Unknown plugin editor event')
         if (body.active === false) listeners.delete(type)
         else listeners.add(type)

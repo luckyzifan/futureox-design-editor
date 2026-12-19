@@ -550,7 +550,7 @@ function unpackBinaryMessage(value) {
   return value
 }
 const __pluginMeta = host('meta', null)
-const listeners = { selectionchange: [], currentpagechange: [], documentchange: [], close: [], run: [] }
+const listeners = { selectionchange: [], currentpagechange: [], documentchange: [], drop: [], close: [], run: [] }
 const uiMessageListeners = []
 const parameterListeners = []
 const codegenListeners = { generate: [], preferenceschange: [] }
