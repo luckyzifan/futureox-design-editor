@@ -1,5 +1,6 @@
 import { parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './figma-geometry'
 import { createEditorDesignAutomation } from '../../automation'
+import { planFontImport } from '../../automation/design-system'
 import { capturePluginRegion } from '../../automation/export'
 import { AutomationError } from '../../automation/types'
 import { emptySystem, variableValue as resolveVariableValue } from '../../design-system'
@@ -30,6 +31,7 @@ import {
   toFigmaEffects, toFigmaFills, type PluginImage,
 } from './figma-paints'
 import { PluginApiError, PluginClosed } from './errors'
+import { WEIGHT_NAMES, formatFontStyle, matchSystemFont, parseFontStyle, styleName } from './system-font-style'
 import { figmaType } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
 import { pluginEditorType, type PluginLaunchMode } from './manifest'
@@ -180,6 +182,12 @@ export type PluginSystemFonts = {
   read(request: { id: string }): Promise<{ face: PluginSystemFontFace; data: string } | null>
 }
 export type PluginFontJob = { id: string; family: string; style: string }
+type PendingFontImport = {
+  id: string
+  family: string
+  resource: NonNullable<DesignDocument['fonts']>[string]
+  params: Record<string, unknown>
+}
 export type PluginExportJob = { id: string; nodeId: string; pageId: string; format: 'png' | 'jpeg' | 'pdf'; scale: number }
 
 const KINDS = new Set<Kind>(['slice', 'frame', 'section', 'group', 'rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector', 'text'])
@@ -193,11 +201,6 @@ const ALIGN_TO_FIGMA: Record<string, string> = {
   'unsafe-center': 'CENTER', 'unsafe-end': 'MAX',
 }
 const FIGMA_TO_ALIGN: Record<string, Constraints['horizontal']> = { MIN: 'start', CENTER: 'center', MAX: 'end', STRETCH: 'stretch', SCALE: 'scale' }
-const WEIGHTS: Record<string, number> = {
-  thin: 100, 'extra light': 200, extralight: 200, light: 300, regular: 400, normal: 400, medium: 500,
-  'semi bold': 600, semibold: 600, bold: 700, 'extra bold': 800, extrabold: 800, black: 900,
-}
-const WEIGHT_NAMES: [number, string][] = [[100, 'Thin'], [200, 'Extra Light'], [300, 'Light'], [400, 'Regular'], [500, 'Medium'], [600, 'Semi Bold'], [700, 'Bold'], [800, 'Extra Bold'], [900, 'Black']]
 /** There is no account or collaboration session; the plugin still sees a stable local identity. */
 const LOCAL_USER = Object.freeze({ id: 'local', name: 'Local user', color: '#0D99FF', photoUrl: null })
 
@@ -216,11 +219,6 @@ function parameterValues(value: PluginSessionOptions['parameters']) {
 
 function clampSize(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
-}
-function styleName(weight: number): string {
-  let best = WEIGHT_NAMES[3]
-  for (const entry of WEIGHT_NAMES) if (Math.abs(entry[0] - weight) < Math.abs(best[0] - weight)) best = entry
-  return best[1]
 }
 function unpackHostBinaryMessage(value: unknown, depth = 0): unknown {
   if (depth > 32 || value === null || typeof value !== 'object') return value
@@ -275,6 +273,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const systemFonts = options.systemFonts
   const systemFontAliases = new Map<string, string>()
   const systemFaceImports = new Map<string, string>()
+  /** System faces loaded during the current plugin turn. Their font.import
+   * operations commit atomically with the turn's other mutations at flush, so
+   * a failed or abandoned turn leaves no unused document font or undo entry. */
+  const pendingFonts = new Map<string, PendingFontImport>()
   let fontJobSerial = 0
   let exportJobSerial = 0
   let promptJobSerial = 0
@@ -331,9 +333,23 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     map.set(oldMode, newMode)
   }
+  function pendingFontImportOps(): { method: string; params: Record<string, unknown> }[] {
+    return [...pendingFonts.values()].map(font => ({ method: 'font.import', params: font.params }))
+  }
+  function dropPendingFontState(fontIds: Iterable<string>) {
+    const dropped = new Set(fontIds)
+    if (!dropped.size) return
+    for (const [faceId, fontId] of [...systemFaceImports]) {
+      if (dropped.has(fontId)) systemFaceImports.delete(faceId)
+    }
+    for (const [alias, fontId] of [...systemFontAliases]) {
+      if (dropped.has(fontId)) systemFontAliases.delete(alias)
+    }
+    fontFamilies = null
+  }
   function stagedView(): { document: DesignDocument; pageId: string; selection: string[] } {
     failIfReplaced()
-    if (!commands.length && !pluginStoreDirty) {
+    if (!commands.length && !pluginStoreDirty && !pendingFonts.size) {
       return { document: editor.authoredDocument, pageId: editor.state.page, selection: editor.state.selection }
     }
     const selectionKey = editor.state.selection.join('\0')
@@ -346,7 +362,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     ) {
       return cachedStaged
     }
-    const ops = compile(commands, editor.state.page)
+    const ops = [...pendingFontImportOps(), ...compile(commands, editor.state.page)]
     if (pluginStoreDirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
     const preview = api.preview(ops)
     const stagedDocument = preview.document.schemaVersion < 38 && hasSchema38Features(preview.document)
@@ -432,7 +448,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return id
   }
   function pendingOpCount() {
-    return commands.length + (options.sketchCompatibility
+    return pendingFonts.size + commands.length + (options.sketchCompatibility
       ? commands.filter(command => command.type === 'sketchSection' && command.childTransforms.size > 0).length
       : 0)
   }
@@ -506,7 +522,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const doc = execute('document.get', {}, false) as { fonts?: Record<string, { family: string }> }
       fontFamilies = doc.fonts || {}
     }
-    return fontFamilies
+    if (!pendingFonts.size) return fontFamilies
+    const merged: Record<string, { family: string }> = { ...fontFamilies }
+    for (const font of pendingFonts.values()) merged[font.id] = { family: font.family }
+    return merged
   }
   function resolveFamilyDoc(family: string): string | null {
     const wanted = family.trim()
@@ -514,22 +533,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     for (const [id, font] of Object.entries(families()))
       if (font.family === wanted || font.family.toLowerCase() === wanted.toLowerCase()) return id
     return null
-  }
-  /** Parse a Figma font style string such as "Regular", "Bold", "Italic", "Bold Italic", or "Semi Bold Oblique". */
-  function parseFontStyle(style: string): { weight: number; italic: boolean } | null {
-    const trimmed = style.trim().toLowerCase()
-    if (!trimmed) return null
-    const italic = /\b(?:italic|oblique)\b/i.test(trimmed)
-    const base = trimmed.replace(/\b(?:italic|oblique)\b/gi, '').replace(/\s+/g, ' ').trim()
-    if (!base && italic) return { weight: 400, italic: true }
-    const weight = WEIGHTS[base]
-    if (!weight) return null
-    return { weight, italic }
-  }
-  function formatFontStyle(weight: number, italic: boolean): string {
-    const base = styleName(weight)
-    if (!italic) return base
-    return base === 'Regular' ? 'Italic' : `${base} Italic`
   }
   /** Session imports alias per family+weight+italic so static families keep separate
    * faces per weight/slant while variable families share one embedded face. */
@@ -553,19 +556,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     for (const [entryKey, fontId] of systemFontAliases) if (entryKey.startsWith(prefix)) return fontId
     return resolveFamilyDoc(family)
   }
-  function matchSystemFont(faces: readonly PluginSystemFontFace[], family: string, style: string): PluginSystemFontFace | null {
-    const parsed = parseFontStyle(style)
-    if (!parsed) return null
-    const wanted = family.trim().toLowerCase()
-    const familyFaces = faces.filter(face => face.family.trim().toLowerCase() === wanted)
-    if (!familyFaces.length) return null
-    const slantMatches = familyFaces.filter(face => Boolean(face.italic) === parsed.italic)
-    const candidates = slantMatches.length ? slantMatches : familyFaces
-    const named = style.trim().toLowerCase()
-    return candidates.find(face => face.style.trim().toLowerCase() === named)
-      ?? candidates.find(face => (face.weight ?? 400) === parsed.weight)
-      ?? candidates.reduce((best, face) => Math.abs((face.weight ?? 400) - parsed.weight) < Math.abs((best.weight ?? 400) - parsed.weight) ? face : best)
-  }
   /** Registers catalog bytes through the same `font.import` admission as any
    * other caller: face parsing, embedding rights, and the 24 MiB document
    * budget. Rejections surface to the plugin's loadFontAsync promise. */
@@ -575,18 +565,18 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     // reuse it (the text weight field drives the wght axis at render time).
     let fontId = systemFaceImports.get(face.id)
     if (!fontId) {
+      if (pendingOpCount() >= PLUGIN_LIMITS.batchOps) flushQueued()
       const slug = (text: string) => text.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'font'
-      // Mutating registry calls answer with the batch envelope, not the bare result.
-      const result = execute('font.import', {
-        id: `font:sys:${slug(job.family)}-${slug(job.style)}`,
-        data,
-        faceIndex: face.index ?? 0,
-        embeddingAllowed: true,
-      }, true) as { id?: string; operations?: { method: string; result?: { id?: string } }[] }
-      fontId = result.id ?? result.operations?.find(op => op.method === 'font.import')?.result?.id
-      if (!fontId) throw new PluginApiError('font_failed', 'font.import did not return a font id')
+      const id = `font:sys:${slug(job.family)}-${slug(job.style)}`
+      const params = { id, data, faceIndex: face.index ?? 0, embeddingAllowed: true }
+      const fonts: NonNullable<DesignDocument['fonts']> = { ...(editor.authoredDocument.fonts || {}) }
+      for (const pending of pendingFonts.values()) fonts[pending.id] = pending.resource
+      const plan = planFontImport(fonts, params)
+      fontId = plan.id
+      pendingFonts.set(fontId, { id: fontId, family: plan.result.family, resource: plan.resource, params })
       systemFaceImports.set(face.id, fontId)
       fontFamilies = null
+      markCommandsDirty()
     }
     const key = job.family.trim().toLowerCase()
     systemFontAliases.set(`${key}|${parsed.weight}|${parsed.italic ? 'i' : 'n'}`, fontId)
@@ -1177,22 +1167,29 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return ops
   }
   function flushQueued() {
-    if (flushing || (!commands.length && !pluginStoreDirty)) return
+    if (flushing || (!commands.length && !pluginStoreDirty && !pendingFonts.size)) return
     flushing = true
     const list = commands.splice(0)
     const dirty = pluginStoreDirty
+    const pending = [...pendingFonts.values()]
     try {
-      const ops = compile(list, editor.state.page)
+      const ops: AutomationOp[] = pending.map(font => ({ method: 'font.import', params: font.params }))
+      ops.push(...compile(list, editor.state.page))
       if (dirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
       if (ops.length) batch(ops)
       if (dirty && pluginDataEmpty(pluginStore)) pluginStore = {}
       pluginStoreDirty = false
+      for (const font of pending) pendingFonts.delete(font.id)
+      if (pending.length) fontFamilies = null
       for (const [id, w] of workingPreview) {
         if (Object.keys(w.strokePrefs).length) committedStrokePrefs.set(id, { ...w.strokePrefs })
       }
       workingPreview.clear()
       markCommandsDirty()
     } catch (error) {
+      // The batch is atomic: none of this turn's deferred fonts were written.
+      for (const font of pending) pendingFonts.delete(font.id)
+      dropPendingFontState(pending.map(font => font.id))
       // Never re-queue a failed batch onto commands[]; clear transient preview so
       // subsequent valid writes in a try/catch block can proceed cleanly.
       pluginStoreDirty = false
@@ -1764,6 +1761,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     /** Drop the queued turn after a failed run. Already flushed history stays. */
     abandonTurn() {
       commands.splice(0)
+      const droppedFonts = [...pendingFonts.keys()]
+      pendingFonts.clear()
+      dropPendingFontState(droppedFonts)
       undoGroupTail = undefined
       pluginStoreDirty = false
       workingPreview.clear()

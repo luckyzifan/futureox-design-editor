@@ -1706,6 +1706,48 @@ describe('System font loading', () => {
     run.close()
   })
 
+  it('rolls back a system font prepared before a failed plugin turn leaves no font or undo entry', async () => {
+    const current = editor()
+    const face = { id: 'sys-editor-sans', family: 'Editor Sans', style: 'Regular', index: 0, weight: 400, italic: false }
+    const before = current.state.doc, version = current.state.version
+    const run = await openPlugin(current, bundle('FontRollback', `
+      figma.showUI(__html__)
+      figma.ui.onmessage = async (numbers) => {
+        await figma.loadFontAsync({ family: 'Editor Sans', style: 'Regular' })
+        const frame = figma.createFrame()
+        frame.resizeWithoutConstraints(800, 0)
+      }
+    `, '<p>rollback</p>'), { systemFonts: {
+      list: async () => [face],
+      read: async () => ({ face, data: ttf().toString('base64') }),
+    } })
+    try {
+      await expect(run.deliver([0, 1, 0.5])).rejects.toThrow()
+      expect(current.state.doc.fonts).toBeUndefined()
+      expect(current.state.doc).toBe(before)
+      expect(current.state.version).toBe(version)
+      expect(current.canUndo).toBe(false)
+      expect(nodes(current)).toHaveLength(0)
+    } finally { run.close() }
+  })
+
+  it('keeps a prepared system font after a successful plugin turn', async () => {
+    const current = editor()
+    const face = { id: 'sys-editor-sans', family: 'Editor Sans', style: 'Regular', index: 0, weight: 400, italic: false }
+    const run = await openPlugin(current, bundle('FontPersist', `
+      figma.loadFontAsync({ family: 'Editor Sans', style: 'Regular' }).then(function () {
+        figma.closePlugin('loaded')
+      })
+    `), { systemFonts: {
+      list: async () => [face],
+      read: async () => ({ face, data: ttf().toString('base64') }),
+    } })
+    expect(run.closeMessage).toBe('loaded')
+    expect(Object.keys(current.state.doc.fonts ?? {})).toEqual(['font:sys:editor-sans-regular'])
+    expect(current.canUndo).toBe(true)
+    run.close()
+  })
+
   it('rejects loadFontAsync when the family is absent from document and catalog', async () => {
     const current = editor()
     const run = await openPlugin(current, bundle('FontMiss', `

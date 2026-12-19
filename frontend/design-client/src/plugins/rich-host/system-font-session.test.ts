@@ -36,8 +36,29 @@ describe('system font session', () => {
     expect(job?.family).toBe('Editor Sans')
     const imported = value.importSystemFont(job!, ttf().toString('base64'), face)
     expect(imported.id).toBe('font:sys:editor-sans-regular')
+    // The import is validated immediately but joins the turn transaction at flush.
+    expect(Object.keys(editor.state.doc.fonts ?? {})).toEqual([])
+    expect(value.call('loadFont', { family: 'Editor Sans', style: 'Regular' })).toEqual({ loaded: true })
+    value.flush()
     expect(Object.keys(editor.state.doc.fonts ?? {})).toEqual(['font:sys:editor-sans-regular'])
     expect(value.call('loadFont', { family: 'Editor Sans', style: 'Regular' })).toEqual({ loaded: true })
+  })
+
+  it('drops an unused pending system font import when the plugin turn is abandoned', () => {
+    const { editor, session: value } = session({ list: async () => [face], read: async () => null })
+    const version = editor.state.version
+    expect(value.call('loadFont', { family: 'Editor Sans', style: 'Regular' })).toEqual({ pending: 'font-1' })
+    const job = value.takeFontJobs()
+    const imported = value.importSystemFont(job!, ttf().toString('base64'), face)
+    expect(imported.id).toBe('font:sys:editor-sans-regular')
+    expect(Object.keys(editor.state.doc.fonts ?? {})).toEqual([])
+    value.abandonTurn()
+    expect(editor.state.doc.fonts).toBeUndefined()
+    expect(editor.state.version).toBe(version)
+    expect(editor.canUndo).toBe(false)
+    // The runtime cache/alias is gone with the dropped pending import, so a
+    // later load in this session queues the face again instead of dangling.
+    expect(value.call('loadFont', { family: 'Editor Sans', style: 'Regular' })).toEqual({ pending: expect.stringMatching(/^font-/) })
   })
 
   it('matches faces by family with named-style, weight, then nearest-weight fallback', () => {
@@ -75,6 +96,7 @@ describe('system font per-weight aliases', () => {
     // Semi Bold lands on the Bold catalog face: no third import, shared fontId.
     const semiBold = value.importSystemFont({ id: 'j3', family: 'Static Sans', style: 'Semi Bold' }, boldBytes(), bold)
     expect(semiBold.id).toBe(boldImport.id)
+    value.flush()
     expect(Object.keys(editor.state.doc.fonts ?? {})).toHaveLength(2)
     // Both weights resolve without another job.
     expect(value.call('loadFont', { family: 'Static Sans', style: 'Bold' })).toEqual({ loaded: true })

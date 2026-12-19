@@ -725,6 +725,33 @@ function __createSketchRuntime(figma) {
     }
   }
 
+  function legacyLayer(node) {
+    return {
+      _figmaNode: node,
+      name: function () { return node.name },
+      setName: function (value) { node.name = String(value); return this },
+      id: function () { return node.id },
+      type: function () { return sketchTypeOf(node) },
+      remove: function () { node.remove() },
+    }
+  }
+
+  function legacySelection() {
+    const list = (figma.currentPage.selection || []).map(legacyLayer)
+    Object.defineProperties(list, {
+      count: { value: function () { return list.length } },
+      firstObject: { value: function () { return list[0] || null } },
+      lastObject: { value: function () { return list[list.length - 1] || null } },
+      objectEnumerator: {
+        value: function () {
+          let index = 0
+          return { nextObject: function () { return index < list.length ? list[index++] : null } }
+        },
+      },
+    })
+    return list
+  }
+
   function makeDocument() {
     return {
       _figmaNode: figma.root,
@@ -734,6 +761,13 @@ function __createSketchRuntime(figma) {
       get selectedPage() { return wrapPage(figma.currentPage) },
       set selectedPage(p) { if (p && p._figmaNode) figma.currentPage = p._figmaNode },
       get selectedLayers() { return makeSelection(figma.currentPage) },
+      showMessage: function (message) { figma.notify(String(message ?? '')) },
+      askForUserInput_initialValue: function () {
+        throw new Error('unsupported_api: Document.askForUserInput_initialValue is a synchronous CocoaScript prompt; use sketch/ui UI.getInputFromUser in this host')
+      },
+      askForUserInput: function () {
+        throw new Error('unsupported_api: Document.askForUserInput is a synchronous CocoaScript prompt; use sketch/ui UI.getInputFromUser in this host')
+      },
       centerOnLayer: function (layer) {
         const node = selectionLayerNodes.get(layer)
         if (!node || node.removed) return
@@ -1179,6 +1213,7 @@ function __createSketchRuntime(figma) {
     ui: UI,
     settings: Settings,
     async: Async,
+    legacySelection: legacySelection,
     hydrateSettings: hydrateSettings,
     waitUntilDone: function () {
       return new Promise(function (resolve) {
@@ -1227,12 +1262,16 @@ export function buildSketchPluginBundle(
       }
       moduleEntries.push(`${JSON.stringify(relPath)}: function(module) { module.exports = ${source}; }`)
     } else {
-      // Expose declared handler functions even when authored as top-level `var onRun = ...` or `function onRun(context)` inside CocoaScript style.
+      // Expose declared handler functions authored as top-level lexical
+      // functions or written to the CommonJS/skpm per-module `this` receiver
+      // (e.g. `var globalThis = this; globalThis['onRun'] = ...`). Only the
+      // handlers declared by this script's own manifest commands are copied;
+      // required helper modules never leak functions across modules.
       const handlerHooks = parsed.commands
         .filter(c => c.script === relPath)
         .map(c => c.handler)
         .filter((h, idx, arr) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(h) && arr.indexOf(h) === idx)
-        .map(h => `if (typeof ${h} === 'function' && exports[${JSON.stringify(h)}] === undefined) { exports[${JSON.stringify(h)}] = ${h}; }`)
+        .map(h => `if (typeof ${h} === 'function' && exports[${JSON.stringify(h)}] === undefined) { exports[${JSON.stringify(h)}] = ${h}; }\nif (this && typeof this[${JSON.stringify(h)}] === 'function' && exports[${JSON.stringify(h)}] === undefined) { exports[${JSON.stringify(h)}] = this[${JSON.stringify(h)}]; }`)
         .join('\n')
       moduleEntries.push(
         `${JSON.stringify(relPath)}: function(module, exports, require, context, log, print) {\n${source}\n${handlerHooks}\n}`,
@@ -1286,7 +1325,13 @@ export function buildSketchPluginBundle(
       const mod = { exports: {} }
       __cache[resolved] = mod
       const logFn = function() { console.log.apply(console, arguments) }
-      __modules[resolved](mod, mod.exports, __makeRequire(resolved, context), context, logFn, logFn)
+      const requireFn = __makeRequire(resolved, context)
+      const moduleScope = Object.create(globalThis)
+      moduleScope.exports = mod.exports
+      moduleScope.module = mod
+      moduleScope.require = requireFn
+      moduleScope.context = context
+      __modules[resolved].call(moduleScope, mod, mod.exports, requireFn, context, logFn, logFn)
       return mod.exports
     }
   }
@@ -1300,10 +1345,19 @@ export function buildSketchPluginBundle(
     }
   }
   const __doc = __rt.dom.getSelectedDocument()
+  const __legacyCommandValue = function(value) {
+    const method = function() { return value }
+    method.toString = function() { return value }
+    method.valueOf = function() { return value }
+    return method
+  }
   const __context = {
     document: __doc,
-    selection: __doc.selectedLayers.layers,
-    command: { identifier: __selected.identifier, name: __selected.name },
+    selection: __rt.legacySelection(),
+    command: {
+      identifier: __legacyCommandValue(__selected.identifier),
+      name: __legacyCommandValue(__selected.name),
+    },
     scriptPath: 'Contents/Sketch/' + __selected.script,
     api: function() { return __rt.sketch },
   }
