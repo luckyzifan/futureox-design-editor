@@ -40,7 +40,10 @@ wasm-bindgen = "=0.2.130"
 js-sys = "=0.3.107"
 im = "15.1"
 lz4_flex = "0.14"
-zip = { version = "9.4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# WASM uses flate2's miniz_oxide backend. Native consumers add
+# `deflate-flate2-zlib-rs` under their target-specific dependencies so the
+# native graph keeps zlib-rs without pulling it into wasm32.
+zip = { version = "9.4", default-features = false, features = ["deflate-flate2"] }
 ruzstd = "0.9"
 plist = { version = "=1.10.1", default-features = false, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
 miniz_oxide = "0.9"

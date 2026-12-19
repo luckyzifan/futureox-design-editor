@@ -65,7 +65,6 @@ futureox-design-text = { path = "../design-text" }
 futureox-design-model = { path = "../design-model" }
 serde.workspace = true
 serde_json.workspace = true
-zmij = "1.0.23"
 bytemuck = "1.25.2"
 thin-vec = { version = "=0.2.19", features = ["serde"], optional = true }
 image.workspace = true
@@ -89,6 +88,8 @@ miniz_oxide.workspace = true
 # Splash text masks. System FreeType is Poppler's text rasterizer. WASM keeps
 # analytic outlines; this crate is not linked there.
 splash-glyph = { path = "../splash-glyph" }
+# Keep the native ZIP inflater on zlib-rs; WASM keeps zip's miniz_oxide path.
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 sonic-rs = { version = "=0.5.10", optional = true, default-features = false }
 rkyv = { version = "=0.8.18", optional = true, default-features = false, features = ["std", "bytecheck", "little_endian", "unaligned", "pointer_width_64"] }
 memmap2 = { version = "=0.9.11", optional = true }

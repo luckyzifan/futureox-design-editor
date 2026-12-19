@@ -30,3 +30,16 @@ plist = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 libdeflater = { workspace = true, optional = true }
+# Native ZIP code keeps the zlib-rs inflater; wasm32 uses the default
+# miniz_oxide flate2 backend.
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# zip's `deflate-flate2` feature pulls flate2 without choosing a backend.
+# png enables flate2's default rust_backend in the main graph; this keeps a
+# standalone `--no-default-features` wasm build valid without re-enabling zlib-rs.
+flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
+
+[package.metadata.cargo-machete]
+# flate2 is a feature carrier for zip's wasm32 inflater; this crate calls zip.
+ignored = ["flate2"]
