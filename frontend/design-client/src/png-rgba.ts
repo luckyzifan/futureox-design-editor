@@ -218,14 +218,14 @@ export function decodePngBytes(bytes: Uint8Array): DecodedRgba | null {
         rgba[di + 3] = 255
       }
     } else {
-      // colorType === 3 (palette was checked above)
+      if (!palette) return null
       for (let x = 0; x < width; x++) {
         const idx = curr[x]
         const pi = idx * 3
         const di = rowOut + x * 4
-        rgba[di] = palette![pi] ?? 0
-        rgba[di + 1] = palette![pi + 1] ?? 0
-        rgba[di + 2] = palette![pi + 2] ?? 0
+        rgba[di] = palette[pi] ?? 0
+        rgba[di + 1] = palette[pi + 1] ?? 0
+        rgba[di + 2] = palette[pi + 2] ?? 0
         rgba[di + 3] = trns && idx < trns.length ? trns[idx] : 255
       }
     }

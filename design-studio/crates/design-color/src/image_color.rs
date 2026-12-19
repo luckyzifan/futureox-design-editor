@@ -611,9 +611,8 @@ pub fn premultiplied_srgb8([r, g, b, alpha]: [u8; 4]) -> Pixel {
             x.mul_add(R_HI, x * R_LO)
         }
         let alpha_u16 = u16::from(alpha);
-        let premultiply = |channel: u8| {
-            unorm8_to_f32(((u16::from(channel) * alpha_u16 + 127) / 255) as u8)
-        };
+        let premultiply =
+            |channel: u8| unorm8_to_f32(((u16::from(channel) * alpha_u16 + 127) / 255) as u8);
         Pixel([
             premultiply(r),
             premultiply(g),
@@ -769,8 +768,13 @@ mod sdr_storage_tests {
                 let actual = premultiplied_srgb8([channel, channel, channel, alpha]);
                 assert_eq!(
                     actual.0.map(f32::to_bits),
-                    [expected_channel, expected_channel, expected_channel, expected_alpha]
-                        .map(f32::to_bits),
+                    [
+                        expected_channel,
+                        expected_channel,
+                        expected_channel,
+                        expected_alpha
+                    ]
+                    .map(f32::to_bits),
                     "channel {channel} alpha {alpha}"
                 );
             }
