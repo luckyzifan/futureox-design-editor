@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-19 分页编辑、超预算增量编码与缩放停稳](LARGE_DOCUMENTS_SETTLE_20261219.zh-CN.md)（普通文档、SQLite 临时工作区和 Mac 实窗的隔离对照，包含连续输入与呈现器占用边界）
 - [2026-12-19 普通编辑、增量保存与视口驻留](LARGE_DOCUMENTS_P0_P1_20261219.zh-CN.md)
 - [2026-12-19 工作集分块传输与版本查询](LARGE_DOCUMENTS_NODE_READS_20261219.zh-CN.md)
 - [2026-12-19 超大文档的增量编辑、版本存储与单点查询](LARGE_DOCUMENTS_PHASE3_20261219.zh-CN.md)
