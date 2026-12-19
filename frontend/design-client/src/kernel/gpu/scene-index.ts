@@ -1,5 +1,6 @@
 import { compiled_scene_plan_json } from '../../generated/design-kernel/design_kernel'
 import type { GpuNode, GpuScene } from './types'
+import { sceneNodeCount } from './scene-node-count'
 
 /** Core-authored logical topology; GPU objects and preview source bindings stay local. */
 export type NativeScenePlan = {
@@ -39,7 +40,7 @@ export function sceneScale(m: number[]) {
 /** Called only by the packet decoder after complete packet/resource validation. */
 export function bindScenePlan(scene: GpuScene, plan: NativeScenePlan): SceneIndex {
   if (plan.version !== 1 || plan.roots.length !== scene.roots.length || plan.roots.some((id,i)=>id!==scene.roots[i]) ||
-      plan.nodes.length !== Object.keys(scene.nodes).length || plan.nodes.some(id=>!Object.hasOwn(scene.nodes,id)))
+      plan.nodes.length !== sceneNodeCount(scene.nodes) || plan.nodes.some(id=>!Object.hasOwn(scene.nodes,id)))
     throw Error('Compiled scene plan identity mismatch')
   if (plan.sampleIndependentNodes?.some(id=>!Object.hasOwn(scene.nodes,id)))
     throw Error('Compiled sample plan identity mismatch')

@@ -1,4 +1,5 @@
 import type { GpuScene } from './types'
+import { sceneNodeCount } from './scene-node-count'
 
 /** Shader specialization removes unreachable dispatch branches; it never changes the numeric program. */
 export const baseCompositorModes=[1,2,12,15,19,21,23,24,25,26,27,28,29,30]
@@ -12,7 +13,7 @@ export const constantCompositorModes = [...new Set([
   ...baseCompositorModes, 0, 3, 5, 6, 7, 8, 9, 10, 11, 17, 18, 20, 33, 34, 46, 60, 61, 62, 63, 64, 65, 66, 67, SKETCH_LAYER_GAUSSIAN_MODE,
 ])].sort((a, b) => a - b)
 export function compositorModes(scene: GpuScene) {
-  const modes = new Set(Object.keys(scene.nodes).length ? baseCompositorModes : [12])
+  const modes = new Set(sceneNodeCount(scene.nodes) ? baseCompositorModes : [12])
   if (scene.coherentSamples) modes.add(scene.resolve ? 24 : 23)
   else if (scene.resolve) modes.add(21)
   if (scene.presentation) { modes.add(18); modes.add(33) }

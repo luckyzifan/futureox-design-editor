@@ -79,6 +79,7 @@ import { MAX_PREVIEW_TILE_SIDE, PreviewAdmission, isCompilerSpatialBudget, isSam
 import { isDisplayBudgetError, isFloatImageBudgetError } from './gpu/display-budget'
 import { equalValue, applyDocumentPatch, documentPatch, type DocumentPatch } from '../document-patch'
 import { documentNodeCount } from '../document-node-count'
+import { sceneNodeCount } from './gpu/scene-node-count'
 import type { DesignDocument, Matrix } from '../model'
 import { preparePreviewSelection, previewTranslationDelta, translatePreviewScene } from './gpu/translated-scene'
 import { FrozenResidentOverlayPoses, resolveResidentOverlayFrame, stickyPresentedAffines, residentContentAffines, type RenderedRootPose } from './gpu/resident-affine-pose'
@@ -232,10 +233,10 @@ function journalCompile<T>(work: () => Promise<T>): Promise<T> {
         const result = await original()
         if (result instanceof CompiledScenePacket) {
           const scene=result.scene
-          packet={...result.transport,width:scene.extent.w,height:scene.extent.h,count:Object.keys(scene.nodes).length}
+          packet={...result.transport,width:scene.extent.w,height:scene.extent.h,count:sceneNodeCount(scene.nodes)}
         } else if (result instanceof Uint8Array && result.byteLength >= 8) {
           const scene=decodeScenePacket(result)
-          packet={...scenePacketTransport(result),width:scene.extent.w,height:scene.extent.h,count:Object.keys(scene.nodes).length}
+          packet={...scenePacketTransport(result),width:scene.extent.w,height:scene.extent.h,count:sceneNodeCount(scene.nodes)}
         }
         return result
       } finally { terminalDiagnostics.record('compile',{requestId,durationMs:performance.now()-started,...packet}) }
@@ -4713,7 +4714,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               materialFieldBuildMs: result.materialFieldBuildMs,
               materialFieldUploadBytes: result.materialFieldUploadBytes,
                 backdropReads: result.backdropReads,
-                nodes: Object.keys(scene!.nodes).length,
+                nodes: sceneNodeCount(scene!.nodes),
                 culled: 0,
                 pathSegments: result.triangles,
                 shadedPixels: 0,
