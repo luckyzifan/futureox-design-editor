@@ -2613,19 +2613,15 @@ test('camera-only generations create no abort signals and a real capture is stil
   const page = doc.pages[0].id, view = { x: 0, y: 0, zoom: 1 }
   const owner = new InteractionRenderer(vi.fn(), new KernelClient())
   owners.push(owner)
-  const Original = globalThis.AbortController
-  let created = 0
-  vi.stubGlobal('AbortController', class extends Original {
-    constructor() { super(); created++ }
-  })
+  const controllers = vi.spyOn(globalThis, 'AbortController')
   try {
     for (let x = 1; x <= 120; x++) owner.prepare(undefined, page, { ...view, x }, 2, 'analytic', 'webgpu')
-    expect(created).toBe(0)
+    expect(controllers).not.toHaveBeenCalled()
     const props: InteractionProps = { document: doc, selection: [shape.id], active: true, gestureKind: 'move', epoch: 1, control: { current: null }, onReady: vi.fn() }
     owner.prepare(props, page, view, 2, 'analytic', 'webgpu', undefined, { width: 200, height: 180 })
     const signal = worker.jobs[0]?.signal
     expect(signal?.aborted).toBe(false)
     owner.prepare(undefined, page, view, 2, 'analytic', 'webgpu')
     expect(signal.aborted).toBe(true)
-  } finally { vi.unstubAllGlobals() }
+  } finally { controllers.mockRestore() }
 })
