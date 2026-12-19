@@ -75,6 +75,37 @@ unsafe extern "C" {
         pixel_count: usize,
         m: *const f32,
     );
+    fn futureox_cpp_simd_gradient_blur_composite_f32x4(
+        target_f32x4: *mut f32,
+        blurred_f32x4: *const f32,
+        pixel_count: usize,
+        width: u32,
+        height: u32,
+        rect_x: i32,
+        rect_y: i32,
+        origin_x: f32,
+        origin_y: f32,
+        field_a: f32,
+        field_b: f32,
+        field_c: f32,
+        start_count: f32,
+        end_count: f32,
+        smooth: i32,
+    ) -> i32;
+    fn futureox_cpp_simd_gradient_endpoint_mix_f32x4(
+        left_f32x4: *mut f32,
+        right_f32x4: *const f32,
+        pixel_count: usize,
+        width: u32,
+        height: u32,
+        rect_x: i32,
+        rect_y: i32,
+        origin_x: f32,
+        origin_y: f32,
+        field_a: f32,
+        field_b: f32,
+        field_c: f32,
+    ) -> i32;
 }
 
 // Numeric blend-mode tags shared with the C++ `FutureoxBlendMode` enum in
@@ -913,6 +944,135 @@ pub fn color_matrix_3x3_f32x4(pixels: &mut [[f32; 4]], matrix: &[[f32; 3]; 3]) {
     scalar_color_matrix_3x3_f32x4(pixels, matrix);
 }
 
+/// Safe wrapper for the C++17 full-rectangle gradient-blur composite kernel.
+/// Returns `false` (without touching either slice) when the target lacks a
+/// verified kernel or the rectangle/length contract does not hold; the caller
+/// then keeps its scalar Rust loop. Non-finite fields/origin are rejected by
+/// the kernel before it writes anything.
+#[inline]
+pub fn gradient_blur_composite_f32x4(
+    target: &mut [[f32; 4]],
+    blurred: &[[f32; 4]],
+    width: u32,
+    height: u32,
+    rect_x: i32,
+    rect_y: i32,
+    origin_x: f32,
+    origin_y: f32,
+    field_a: f32,
+    field_b: f32,
+    field_c: f32,
+    start_count: f32,
+    end_count: f32,
+    smooth: bool,
+) -> bool {
+    if target.len() != blurred.len()
+        || width == 0
+        || height == 0
+        || (width as usize).checked_mul(height as usize) != Some(target.len())
+    {
+        return false;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // SAFETY: `target`/`blurred` each expose `len * 4` contiguous floats and
+        // the kernel validates the full-rectangle geometry before writing.
+        unsafe {
+            futureox_cpp_simd_gradient_blur_composite_f32x4(
+                target.as_mut_ptr().cast(),
+                blurred.as_ptr().cast(),
+                target.len(),
+                width,
+                height,
+                rect_x,
+                rect_y,
+                origin_x,
+                origin_y,
+                field_a,
+                field_b,
+                field_c,
+                start_count,
+                end_count,
+                i32::from(smooth),
+            ) != 0
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (
+            target,
+            blurred,
+            width,
+            height,
+            rect_x,
+            rect_y,
+            origin_x,
+            origin_y,
+            field_a,
+            field_b,
+            field_c,
+            start_count,
+            end_count,
+            smooth,
+        );
+        false
+    }
+}
+
+/// Safe wrapper for the C++17 full-rectangle progressive endpoint mix kernel.
+/// Same all-or-nothing `false` fallback contract as the composite wrapper.
+#[inline]
+pub fn gradient_endpoint_mix_f32x4(
+    left: &mut [[f32; 4]],
+    right: &[[f32; 4]],
+    width: u32,
+    height: u32,
+    rect_x: i32,
+    rect_y: i32,
+    origin_x: f32,
+    origin_y: f32,
+    field_a: f32,
+    field_b: f32,
+    field_c: f32,
+) -> bool {
+    if left.len() != right.len()
+        || width == 0
+        || height == 0
+        || (width as usize).checked_mul(height as usize) != Some(left.len())
+    {
+        return false;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // SAFETY: `left`/`right` each expose `len * 4` contiguous floats and
+        // the kernel validates the full-rectangle geometry before writing.
+        unsafe {
+            futureox_cpp_simd_gradient_endpoint_mix_f32x4(
+                left.as_mut_ptr().cast(),
+                right.as_ptr().cast(),
+                left.len(),
+                width,
+                height,
+                rect_x,
+                rect_y,
+                origin_x,
+                origin_y,
+                field_a,
+                field_b,
+                field_c,
+            ) != 0
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (
+            left, right, width, height, rect_x, rect_y, origin_x, origin_y, field_a, field_b,
+            field_c,
+        );
+        false
+    }
+}
+
 /// Zero-copy `Pixel` slice view as `[f32; 4]` with matching size/alignment.
 ///
 /// The returned pointer has only 4-byte alignment (the natural `f32`/`Pixel`
@@ -1152,6 +1312,72 @@ pub fn scale_pixels(pixels: &mut [Pixel], factor: f32) {
 #[inline]
 pub fn color_matrix_pixels_3x3(pixels: &mut [Pixel], matrix: &[[f32; 3]; 3]) {
     color_matrix_3x3_f32x4(pixels_as_f32x4_mut(pixels), matrix);
+}
+
+/// Zero-copy `Pixel` slice wrapper around `gradient_blur_composite_f32x4`.
+#[inline]
+pub fn gradient_blur_composite_pixels(
+    target: &mut [Pixel],
+    blurred: &[Pixel],
+    width: u32,
+    height: u32,
+    rect_x: i32,
+    rect_y: i32,
+    origin_x: f32,
+    origin_y: f32,
+    field_a: f32,
+    field_b: f32,
+    field_c: f32,
+    start_count: f32,
+    end_count: f32,
+    smooth: bool,
+) -> bool {
+    gradient_blur_composite_f32x4(
+        pixels_as_f32x4_mut(target),
+        pixels_as_f32x4(blurred),
+        width,
+        height,
+        rect_x,
+        rect_y,
+        origin_x,
+        origin_y,
+        field_a,
+        field_b,
+        field_c,
+        start_count,
+        end_count,
+        smooth,
+    )
+}
+
+/// Zero-copy `Pixel` slice wrapper around `gradient_endpoint_mix_f32x4`.
+#[inline]
+pub fn gradient_endpoint_mix_pixels(
+    left: &mut [Pixel],
+    right: &[Pixel],
+    width: u32,
+    height: u32,
+    rect_x: i32,
+    rect_y: i32,
+    origin_x: f32,
+    origin_y: f32,
+    field_a: f32,
+    field_b: f32,
+    field_c: f32,
+) -> bool {
+    gradient_endpoint_mix_f32x4(
+        pixels_as_f32x4_mut(left),
+        pixels_as_f32x4(right),
+        width,
+        height,
+        rect_x,
+        rect_y,
+        origin_x,
+        origin_y,
+        field_a,
+        field_b,
+        field_c,
+    )
 }
 
 #[cfg(test)]

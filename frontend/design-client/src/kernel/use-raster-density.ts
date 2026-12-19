@@ -1,3 +1,4 @@
+import { useLazyRef } from '../use-lazy-ref'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { InteractionDensity } from './interaction-density'
 
@@ -5,7 +6,7 @@ import { InteractionDensity } from './interaction-density'
  * Keep the last rendered pixels reprojected while a new density is pending.
  * A new document/backend starts immediately and never inherits queued work. */
 export function useRasterDensity(density: number, identity: string): number {
-  const queue = useRef(new InteractionDensity(density))
+  const queue = useLazyRef(() => new InteractionDensity(density))
   const owner = useRef(identity)
   const [published, setPublished] = useState(density)
   useLayoutEffect(() => {

@@ -126,6 +126,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Run the Windows workspace durability test
         shell: pwsh
+        # Cargo invoked outside this checkout cannot see .cargo/config.toml.
+        env:
+          CFLAGS_x86_64_pc_windows_msvc: '/std:c11'
         working-directory: ${{ runner.temp }}
         run: |
           $manifest = Join-Path $env:GITHUB_WORKSPACE design-studio/Cargo.toml

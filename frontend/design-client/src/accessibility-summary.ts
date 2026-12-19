@@ -1,4 +1,5 @@
 import type { DesignDocument } from './model'
+import { documentNodeCount } from './document-node-count'
 
 /** A compact spoken summary for the Figma "Adapt content to screen readers"
  * preference (#3176). The canvas itself is pixels, so selection and page
@@ -16,9 +17,9 @@ export function accessibilitySelectionSummary(
   if (locale === 'en') {
     return names.length
       ? `${page?.name ?? 'Page'}: ${names.length} selected layer${names.length === 1 ? '' : 's'}: ${names.join(', ')}`
-      : `${page?.name ?? 'Page'}: ${Object.keys(doc.nodes).length} layers`
+      : `${page?.name ?? 'Page'}: ${documentNodeCount(doc.nodes)} layers`
   }
   return names.length
     ? `${page?.name ?? '页面'}：已选择 ${names.length} 个图层：${names.join('、')}`
-    : `${page?.name ?? '页面'}：共 ${Object.keys(doc.nodes).length} 个图层`
+    : `${page?.name ?? '页面'}：共 ${documentNodeCount(doc.nodes)} 个图层`
 }

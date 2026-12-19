@@ -1511,7 +1511,11 @@ fn carbon_white_fill_color_tint_override_is_editable_swatch_linked_and_round_tri
     assert_eq!(fills.len(), 1);
     assert_eq!(fills[0]["kind"], "solid");
     assert_eq!(fills[0]["color"], "#161616");
-    assert_eq!(fills[0]["opacity"], 1.0);
+    // Compact paint JSON omits opacity at its default. Decode through
+    // the same type that resolves this override for editing and export.
+    let paint: futureox_design_kernel::scene::Paint =
+        serde_json::from_value(fills[0].clone()).unwrap();
+    assert_eq!(paint.opacity, 1.0);
     let metadata = &doc.design_system.as_ref().unwrap().sketch_containers;
     let receipts: Value = serde_json::from_str(
         metadata["nodeMetadata"]["SHOW"]["bindings"]["sketchFillColorOverrides"]

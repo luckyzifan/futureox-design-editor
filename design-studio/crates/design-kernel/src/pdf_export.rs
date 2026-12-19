@@ -45,6 +45,7 @@ use std::{collections::BTreeMap, fmt::Write as _, io::Write as _};
 
 #[path = "pdf_fade.rs"]
 mod fade;
+mod text_source;
 use fade::coverage_alpha;
 #[path = "pdf_gradient.rs"]
 mod gradient;
@@ -1182,6 +1183,7 @@ fn write_text_operators(
         let name = pdf.font(fonts.bytes(id)?, id, &widths, fallback)?;
         names.insert(id, name);
     }
+    let replacements = text_source::aliased_glyph_sources(pdf, fonts, node, &layout.glyphs);
     for paint in node.fills.iter().filter(|p| p.visible && p.opacity > 0.) {
         let (rgb, _) = color(settings, &paint.color, 1.)?;
         let alpha = coverage_alpha(settings, layer_opacity, paint)?;
@@ -1199,10 +1201,14 @@ fn write_text_operators(
             num(f64::from(rgb[2]))?
         );
         pdf.content.push_str("BT\n");
-        for glyph in all_glyphs() {
+        for (index, glyph) in all_glyphs().enumerate() {
             let Some(name) = names.get(glyph.font_id.as_str()) else {
                 continue;
             };
+            let replacement = replacements.get(&index).copied();
+            if let Some(source) = replacement {
+                text_source::begin_actual_text(&mut pdf.content, source);
+            }
             let _ = writeln!(pdf.content, "{name} {} Tf", num(glyph.size)?);
             let _ = writeln!(
                 pdf.content,
@@ -1213,6 +1219,9 @@ fn write_text_operators(
                 num(glyph.y + glyph.ink_offset.y)?,
                 glyph.id
             );
+            if replacement.is_some() {
+                pdf.content.push_str("EMC\n");
+            }
         }
         pdf.content.push_str("ET\n");
         if isolated {
@@ -2808,8 +2817,7 @@ fn embed_image(pdf: &mut Pdf, uri: &str) -> Result<(usize, u32, u32), String> {
 }
 
 mod jpeg_profile;
-use jpeg_profile::{jpeg_icc};
-
+use jpeg_profile::jpeg_icc;
 
 /// Untagged samples stay byte-for-byte and are declared sRGB. A cICP space
 /// other than sRGB, or an ICC profile, is converted before that declaration.

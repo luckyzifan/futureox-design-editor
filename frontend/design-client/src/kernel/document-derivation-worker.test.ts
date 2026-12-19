@@ -211,6 +211,36 @@ test('real acknowledged edit→derive→undo→redo avoids full payload and matc
   }
   expect((f.doc as any).extension).toEqual({ nullValue: null, arbitrary: ['unchanged', { hidden: true }] })
 })
+test('compact transform-only envelope reaches preparation unchanged and rejects malformed wrappers', async () => {
+  const f = await fixture(), { receipt } = await f.initial()
+  const shape = Object.values(f.doc.nodes)[0]
+  const transform: typeof shape.transform = [1, 0, 0, 1, 7.5, -3]
+  const wire = JSON.stringify({ transforms: { [shape.id]: transform } })
+  const options = { ...f.options, renderIntent: 'canvas' }
+  f.send({ id: 2, documentPatch: wire, transformOnly: true, patchBaseReceipt: receipt,
+    baseDocumentRevision: 1, documentRevision: 2, options })
+  expect((await f.finish(2)).error).toBeUndefined()
+  const applied = f.requests.filter(r => r.method === 'apply_document_patch_with_damage')
+  expect(applied).toHaveLength(1)
+  expect(applied[0].args[0]).toBe(wire)
+  expect(applied[0].args[1]).toEqual({ expectedBaseReceipt: receipt })
+  const renewed = f.messages.find(m => m.id === 2 && m.documentSynchronized)?.stateReceipt
+  expect(renewed?.lane).toBe('canvas')
+  const reference = new f.kernel.VectorEngine()
+  try {
+    reference.load_font(resources.font!)
+    reference.load_document(JSON.stringify({ ...f.doc, nodes: { ...f.doc.nodes, [shape.id]: { ...shape, transform } } }))
+    f.send({ id: 3, channel: 'canvas', documentRevision: 2, png: true, readback: true })
+    const png = await f.finish(3); expect(png.error).toBeUndefined()
+    const request = [...f.requests].reverse().find(r => r.method === 'render_png' || r.method === 'render_color_png')
+    expect(new Uint8Array(png.buffer)).toEqual(reference.render_png(request.args[0]))
+  } finally { reference.free() }
+  f.send({ id: 4, documentPatch: '{"transforms":[]}', transformOnly: true, patchBaseReceipt: renewed,
+    baseDocumentRevision: 2, documentRevision: 3, options })
+  expect((await f.finish(4)).error).toContain('Invalid transform-only wire')
+  expect(f.requests.filter(r => r.method === 'apply_document_patch_with_damage')).toHaveLength(1)
+  expect(f.messages.some(m => m.id === 4 && m.documentSynchronized)).toBe(false)
+})
 test('actual patch ACK requires matching prepatch proof; local rejection cannot execute the native mutation', async () => {
   const f = await fixture(), { receipt } = await f.initial(), shape = Object.values(f.doc.nodes)[0]
   const moved = { ...f.doc, nodes: { ...f.doc.nodes, [shape.id]: { ...shape, opacity: .5 } } }

@@ -1,10 +1,7 @@
 //! The desktop's durable document store. Editing remains in Rust/WASM; one
 //! SQLite transaction publishes a validated snapshot, revision and retry receipt.
 use crate::workspace_snapshot::Kind as AssetKind;
-use crate::{
-    BackendError, MAX_PATH_BYTES, Result, document_digest,
-    document_hash, hash,
-};
+use crate::{BackendError, MAX_PATH_BYTES, Result, document_digest, document_hash, hash};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{
@@ -24,8 +21,8 @@ use tokio::sync::Mutex as AsyncMutex;
 mod reserve;
 
 pub(crate) mod blocks;
-mod node_ranges;
 mod incremental;
+mod node_ranges;
 pub const SCHEMA_VERSION: i64 = 9;
 pub const COMPATIBLE_SCHEMA_VERSION: i64 = 8;
 pub const MAX_DOCUMENTS: i64 = 10_000;
@@ -346,41 +343,9 @@ fn conflict() -> BackendError {
         "The local document changed. Keep the current edits and reopen or save a copy.",
     )
 }
-fn validate_id(id: &str) -> Result<()> {
-    if id.len() != 36
-        || !id.bytes().enumerate().all(|(i, c)| {
-            if [8, 13, 18, 23].contains(&i) {
-                c == b'-'
-            } else {
-                c.is_ascii_hexdigit()
-            }
-        })
-    {
-        return Err(invalid("Document ID must be a UUID"));
-    }
-    Ok(())
-}
-fn validate_mutation(id: &str) -> Result<()> {
-    if id.is_empty()
-        || id.len() > 128
-        || !id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-    {
-        return Err(invalid(
-            "mutationId must contain 1–128 ASCII letters, digits, hyphens or underscores",
-        ));
-    }
-    Ok(())
-}
-fn validate_revision(revision: i64) -> Result<()> {
-    if !(1..=MAX_REVISION).contains(&revision) {
-        return Err(invalid(
-            "Revision must be a positive JavaScript-safe integer",
-        ));
-    }
-    Ok(())
-}
+mod identity;
+use identity::{validate_id, validate_mutation, validate_revision};
+
 fn now() -> Result<i64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -715,14 +680,23 @@ impl DeltaHeadCache {
         if bytes > limit {
             return;
         }
-        if head.encoding.as_ref().is_some_and(incremental::Cache::parked) {
+        if head
+            .encoding
+            .as_ref()
+            .is_some_and(incremental::Cache::parked)
+        {
             // Bound temporary file ownership independently of metadata bytes.
             if let Some(i) = self.entries.iter().position(|slot| {
-                slot.head.encoding.as_ref().is_some_and(incremental::Cache::parked)
+                slot.head
+                    .encoding
+                    .as_ref()
+                    .is_some_and(incremental::Cache::parked)
             }) {
                 self.bytes -= self.entries.remove(i).bytes;
                 #[cfg(test)]
-                { self.evictions += 1; }
+                {
+                    self.evictions += 1;
+                }
             }
         }
         self.entries.push(DeltaHeadSlot { id, bytes, head });
@@ -1912,15 +1886,16 @@ impl WorkspaceStore {
         // exact old-head release ordering.
         let schema = self.schema_version;
         #[cfg(not(test))]
-        let staged =
-            tokio::task::spawn_blocking(move || StagedRevision::from_owned(schema, document, digest))
-                .await
-                .map_err(|e| {
-                    BackendError::new(
-                        "WORKSPACE_ERROR",
-                        format!("Snapshot encode task failed: {e}"),
-                    )
-                })??;
+        let staged = tokio::task::spawn_blocking(move || {
+            StagedRevision::from_owned(schema, document, digest)
+        })
+        .await
+        .map_err(|e| {
+            BackendError::new(
+                "WORKSPACE_ERROR",
+                format!("Snapshot encode task failed: {e}"),
+            )
+        })??;
         #[cfg(test)]
         let staged = StagedRevision::from_owned(schema, document, digest)?;
         self.publish_staged(
@@ -1993,38 +1968,53 @@ impl WorkspaceStore {
         // are CPU-heavy; run them on the blocking pool, off the SQLite driver
         // thread. The owned base document moves in and back out for the cache.
         let schema = self.schema_version;
-        let (mut staged, base_entry, base_document, doc_bytes, next_pointers, verified_assets, encoding) =
-            tokio::task::spawn_blocking(move || {
-                let mut base = base;
-                if let Some(cache) = &mut encoding {
-                    cache.resume(&mut base.document)?;
-                }
-                delta.apply(&mut base.document)?;
-                let (staged, doc_bytes, next_pointers) = if let Some(cache) =
-                    encoding.as_mut().filter(|cache| cache.handles(&base.entry, &delta))
-                {
-                    let (staged, size) = cache.apply(schema, &base.document, &delta, &pointer_assets)?;
-                    (staged, size, pointer_assets)
-                } else {
-                    let (staged, doc_bytes, next_pointers, public) = incremental::cold(schema,
-                        &mut base.document, &delta, &pointer_assets, &verified_assets, previous_bytes)?;
-                    encoding = incremental::Cache::seed(&staged, public, doc_bytes);
-                    (staged, doc_bytes, next_pointers)
-                };
-                Ok::<_, BackendError>((
-                    staged,
-                    base.entry,
-                    base.document,
-                    doc_bytes,
-                    next_pointers,
-                    verified_assets,
-                    encoding,
-                ))
-            })
-            .await
-            .map_err(|e| {
-                BackendError::new("WORKSPACE_ERROR", format!("Delta encode task failed: {e}"))
-            })??;
+        let (
+            mut staged,
+            base_entry,
+            base_document,
+            doc_bytes,
+            next_pointers,
+            verified_assets,
+            encoding,
+        ) = tokio::task::spawn_blocking(move || {
+            let mut base = base;
+            if let Some(cache) = &mut encoding {
+                cache.resume(&mut base.document)?;
+            }
+            delta.apply(&mut base.document)?;
+            let (staged, doc_bytes, next_pointers) = if let Some(cache) = encoding
+                .as_mut()
+                .filter(|cache| cache.handles(&base.entry, &delta))
+            {
+                let (staged, size) =
+                    cache.apply(schema, &base.document, &delta, &pointer_assets)?;
+                (staged, size, pointer_assets)
+            } else {
+                let (staged, doc_bytes, next_pointers, public) = incremental::cold(
+                    schema,
+                    &mut base.document,
+                    &delta,
+                    &pointer_assets,
+                    &verified_assets,
+                    previous_bytes,
+                )?;
+                encoding = incremental::Cache::seed(&staged, public, doc_bytes);
+                (staged, doc_bytes, next_pointers)
+            };
+            Ok::<_, BackendError>((
+                staged,
+                base.entry,
+                base.document,
+                doc_bytes,
+                next_pointers,
+                verified_assets,
+                encoding,
+            ))
+        })
+        .await
+        .map_err(|e| {
+            BackendError::new("WORKSPACE_ERROR", format!("Delta encode task failed: {e}"))
+        })??;
         staged.snapshot.previous = previous;
         let directory = staged.snapshot.directory();
         let committed = self
@@ -2053,9 +2043,12 @@ impl WorkspaceStore {
             verified_assets,
             pointer_assets: next_pointers,
         };
-        if let Some((bytes,head)) = head.fit(MAX_DELTA_HEAD_CACHE_BYTES).await {
+        if let Some((bytes, head)) = head.fit(MAX_DELTA_HEAD_CACHE_BYTES).await {
             self.delta_head.lock().await.insert(
-                committed.id.clone(), bytes, head, MAX_DELTA_HEAD_CACHE_BYTES,
+                committed.id.clone(),
+                bytes,
+                head,
+                MAX_DELTA_HEAD_CACHE_BYTES,
             );
         }
         Ok(committed)
@@ -2343,8 +2336,10 @@ impl WorkspaceStore {
         #[cfg(test)]
         lifetime_tests::before_encode(&source.document);
         let (staged, _) = StagedRevision::from_in_place_with_known(
-            self.schema_version, &mut source.document,
+            self.schema_version,
+            &mut source.document,
             digest,
+            None,
             &BTreeMap::new(),
             &verified_assets,
             |_| false,
@@ -2612,8 +2607,10 @@ impl WorkspaceStore {
             lifetime_tests::before_encode(&source.document);
             let digest = source.entry.hash.clone();
             let (staged, _) = StagedRevision::from_in_place_with_known(
-                schema, &mut source.document,
+                schema,
+                &mut source.document,
                 digest,
+                None,
                 &BTreeMap::new(),
                 &verified_assets,
                 |_| false,

@@ -15,8 +15,8 @@
 //!   unconditional survivor list and are never culled.
 
 mod root_columns;
-use root_columns::RootColumns;
 use futureox_design_native_accel::{morton_encode_2d_batch, simd_aabb_intersect_soa};
+use root_columns::RootColumns;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -741,7 +741,12 @@ mod tests {
             let mut soa = SceneHotSoA::with_capacity(66);
             let base_x = (c_idx as f64) * 500.0;
             let base_y = ((c_idx % 3) as f64) * 400.0;
-            let mut env = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+            let mut env = [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ];
             let mut has_unknown = false;
 
             for i in 0..65_usize {
@@ -796,7 +801,7 @@ mod tests {
             // Must be strictly painter-ordered with no missing oracle survivors!
             let expected: Vec<NodeId> = oracle_items
                 .iter()
-                .filter_map(|&( _rank, nid, c_idx, bounds)| {
+                .filter_map(|&(_rank, nid, c_idx, bounds)| {
                     let keep = match bounds {
                         None => true,
                         Some([x0, y0, x1, y1]) => {
@@ -819,7 +824,11 @@ mod tests {
             }
             // Verify strict ascending NodeId/painter order and sub-linear culling.
             assert!(got.windows(2).all(|w| w[0].0 < w[1].0));
-            assert!(got.len() < 120, "expected broad-phase cull, got {}", got.len());
+            assert!(
+                got.len() < 120,
+                "expected broad-phase cull, got {}",
+                got.len()
+            );
         };
 
         verify_query(&tlas, &offsets, [15.0, 10.0, 190.0, 140.0]);

@@ -1,5 +1,6 @@
 import { movePreviewPoseLimit } from './kernel/render-flag-policy'
 import { captureImmutableTransforms, immutableDocument, projectedNode, hasProjectedNode, hasSharedRoster, tableIdentity, projectedChanges } from './immutable-document'
+import { documentNodeCount, rememberDocumentNodeCount } from './document-node-count'
 import { produceDraftWithPatches } from './draft'
 import { certifyLayerTransition } from './layer-row-transition'
 import { validNodeTransform, type DesignDocument, type DesignNode, type Matrix } from './model'
@@ -125,7 +126,7 @@ export function shareDocument(before: DesignDocument, candidate: DesignDocument)
       changed ||= !same
     }
   } else {
-    changed = Object.keys(before.nodes).length !== Object.keys(candidate.nodes).length
+    changed = documentNodeCount(before.nodes) !== documentNodeCount(candidate.nodes)
     for (const [id, n] of Object.entries(candidate.nodes)) {
       const same = equalValue(before.nodes[id], n)
       if(same&&n!==before.nodes[id]){
@@ -472,17 +473,28 @@ export function nodeFromKernel(n: DesignNode): DesignNode {
 }
 export function applyDocumentPatch(doc: DesignDocument, patch: DocumentPatch): DesignDocument {
   const ids = Object.keys(patch.nodes)
+  const replacesNodes = Object.hasOwn(patch.fields, 'nodes')
   const next = { ...doc, nodes: ids.length ? { ...doc.nodes } : doc.nodes }
   for (const [key, value] of Object.entries(patch.fields)) {
     if (value === null) delete (next as unknown as Record<string, unknown>)[key]
     else Object.assign(next, { [key]: value })
   }
+  let count = ids.length && !replacesNodes ? documentNodeCount(doc.nodes) : 0
   for (const [id, node] of Object.entries(patch.nodes)) {
+    if (!replacesNodes) {
+      const existed = Object.prototype.propertyIsEnumerable.call(doc.nodes, id)
+      if (node) {
+        // Assigning a fresh "__proto__" key reaches the inherited setter on
+        // the copied plain table and creates no own enumerable key.
+        if (!existed && id !== '__proto__') count++
+      } else if (existed) count--
+    }
     if (node) next.nodes[id] = nodeFromKernel(node)
     else delete next.nodes[id]
   }
+  if (ids.length && !replacesNodes) rememberDocumentNodeCount(next.nodes, count)
   // Reserved root replacement is not produced by documentPatch, but legacy
   // callers may supply it. It has no bounded node-change proof.
-  if (!Object.hasOwn(patch.fields, 'nodes')) rememberTransition(doc, next, ids)
+  if (!replacesNodes) rememberTransition(doc, next, ids)
   return next
 }

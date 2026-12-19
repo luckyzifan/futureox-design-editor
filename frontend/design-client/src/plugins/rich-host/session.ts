@@ -1,3 +1,4 @@
+import { parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './figma-geometry'
 import { createEditorDesignAutomation } from '../../automation'
 import { capturePluginRegion } from '../../automation/export'
 import { AutomationError } from '../../automation/types'
@@ -6,11 +7,12 @@ import { allParents, apply, bounds, boxPoints, inverse, multiply, translate, uni
 import { fitBounds } from '../../canvas-camera'
 import { selectionParentBounds } from '../../canvas-view'
 import { frameCropPatches } from '../../selection-properties'
+import { prepareSelectionScaleBake, SelectionScaleError } from '../../selection-scale'
 import type { CommittedEditReceipt, Editor } from '../../engine'
 import { hasSchema38Features } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
 import {
-  defaultLayout, defaultSizing, defaultTextStyle, effect, paint, stroke, uid, LAYOUT_GAP_LIMIT,
+  defaultLayout, defaultSizing, defaultTextStyle, uid, LAYOUT_GAP_LIMIT,
   type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
 } from '../../model'
 import { styleTextRange } from '../../text'
@@ -21,7 +23,12 @@ import {
 } from './client-storage'
 import { bytesFromDataUrl, dataUrlForImage, imageContentId, imageMime, imageSize } from './images'
 import { PLUGIN_FETCH_METHODS, matchNetworkAccess, pluginFetchHeaders, type PluginFetch } from './network'
-import { figmaColorToDocumentColor, figmaColorToHex, hexToFigmaColor } from './colors'
+import { figmaColorToDocumentColor, hexToFigmaColor } from './colors'
+import { boolean, finite, record, shortText } from './value-guards'
+import {
+  BLEND_TO_FIGMA, FIGMA_TO_BLEND, blankStroke, mapEffects, mapFills, mapStrokePaint,
+  toFigmaEffects, toFigmaFills, type PluginImage,
+} from './figma-paints'
 import { PluginApiError, PluginClosed } from './errors'
 import { figmaType } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
@@ -56,6 +63,7 @@ type Command =
   | { type: 'create'; id: string; kind: Kind; assignments: Assignment[] }
   | { type: 'update'; id: string; assignments: Assignment[] }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
+  | { type: 'rescaleGeometry'; id: string; patch: Partial<DesignNode>; working: Working }
   | { type: 'textRange'; id: string; text: string; fontSize: number; textStyle: TextStyle | null; textStyleChanged?: boolean; textRuns: TextRun[] }
   | ({ type: 'vectorNetwork'; id: string } & FittedVectorNetwork)
   | { type: 'remove'; id: string }
@@ -179,13 +187,6 @@ const TRANSFORM_KEYS = new Set(['x', 'y', 'rotation'])
 const CREATE_SIZE: Partial<Record<Kind, [number, number]>> = {
   text: [100, 40], line: [100, 0.01],
 }
-const BLEND_TO_FIGMA: Record<string, string> = {
-  normal: 'NORMAL', multiply: 'MULTIPLY', screen: 'SCREEN', overlay: 'OVERLAY', darken: 'DARKEN', lighten: 'LIGHTEN',
-  'color-dodge': 'COLOR_DODGE', 'color-burn': 'COLOR_BURN', 'hard-light': 'HARD_LIGHT', 'soft-light': 'SOFT_LIGHT',
-  difference: 'DIFFERENCE', exclusion: 'EXCLUSION', hue: 'HUE', saturation: 'SATURATION', color: 'COLOR', luminosity: 'LUMINOSITY',
-  'linear-burn': 'LINEAR_BURN', 'linear-dodge': 'LINEAR_DODGE', 'pass-through': 'PASS_THROUGH',
-}
-const FIGMA_TO_BLEND = Object.fromEntries(Object.entries(BLEND_TO_FIGMA).map(([key, value]) => [value, key]))
 const ALIGN_TO_FIGMA: Record<string, string> = {
   start: 'MIN', center: 'CENTER', end: 'MAX', stretch: 'STRETCH', scale: 'SCALE',
   'space-between': 'SPACE_BETWEEN', 'space-around': 'SPACE_AROUND', 'space-evenly': 'SPACE_EVENLY',
@@ -213,122 +214,13 @@ function parameterValues(value: PluginSessionOptions['parameters']) {
   return result
 }
 
-function finite(value: unknown, label: string, min: number, max: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)
-    throw new PluginApiError('invalid_value', `${label} must be a finite number from ${min} to ${max}`)
-  return value
-}
-function boolean(value: unknown, label: string): boolean {
-  if (typeof value !== 'boolean') throw new PluginApiError('invalid_value', `${label} must be a boolean`)
-  return value
-}
-function shortText(value: unknown, label: string, max: number): string {
-  if (typeof value !== 'string') throw new PluginApiError('invalid_value', `${label} must be a string`)
-  if (value.length > max) throw new PluginApiError('invalid_value', `${label} must be at most ${max} characters`)
-  return value
-}
-function record(value: unknown, label: string): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new PluginApiError('invalid_value', `${label} must be an object`)
-  return value as Record<string, unknown>
-}
 function clampSize(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
-}
-/** Figma rotation pivots around the node's top-left (x, y) origin, preserving tx and ty. */
-function withRotation(matrix: Matrix, degrees: number): Matrix {
-  const [a, b, c, d, tx, ty] = matrix
-  const sx = Math.hypot(a, b) || 1
-  const sy = Math.hypot(c, d) || 1
-  const sign = a * d - b * c < 0 ? -1 : 1
-  const rad = degrees * Math.PI / 180
-  const cos = Math.cos(rad)
-  const sin = Math.sin(rad)
-  const na = sx * cos
-  const nb = -sx * sin
-  const nc = sy * sin * sign
-  const nd = sy * cos * sign
-  return [na, nb, nc, nd, tx, ty]
-}
-function rotationOf(matrix: Matrix): number {
-  const degrees = Math.atan2(-matrix[1], matrix[0]) * 180 / Math.PI
-  if (!Number.isFinite(degrees)) return 0
-  const rounded = Math.round(degrees * 1000) / 1000
-  return rounded === 0 ? 0 : rounded
 }
 function styleName(weight: number): string {
   let best = WEIGHT_NAMES[3]
   for (const entry of WEIGHT_NAMES) if (Math.abs(entry[0] - weight) < Math.abs(best[0] - weight)) best = entry
   return best[1]
-}
-type PluginImage = { mime: string; bytes: Uint8Array; base64: string }
-function mapFill(value: unknown, images?: Map<string, PluginImage>): Paint {
-  const fill = record(value, 'fill')
-  const type = fill.type
-  const visible = fill.visible === undefined ? true : boolean(fill.visible, 'fill.visible')
-  const opacity = fill.opacity === undefined ? 1 : finite(fill.opacity, 'fill.opacity', 0, 1)
-  if (type === 'SOLID') {
-    const color = figmaColorToHex(fill.color)
-    const made = paint(color.hex)
-    made.opacity = Math.min(1, opacity * color.alpha)
-    made.visible = visible
-    made.stops = [{ offset: 0, color: color.hex }, { offset: 1, color: color.hex }]
-    return made
-  }
-  const gradientKind = type === 'GRADIENT_LINEAR' ? 'linear'
-    : type === 'GRADIENT_RADIAL' ? 'radial'
-      : type === 'GRADIENT_ANGULAR' ? 'angular'
-        : type === 'GRADIENT_DIAMOND' ? 'diamond'
-          : null
-  if (gradientKind) {
-    const stops = fill.gradientStops
-    if (!Array.isArray(stops) || stops.length < 2) throw new PluginApiError('invalid_value', `${String(type)} needs at least two gradientStops`)
-    const mapped = stops.map(stop => {
-      const item = record(stop, 'gradientStop')
-      return { offset: finite(item.position, 'gradientStop.position', 0, 1), color: figmaColorToDocumentColor(item.color) }
-    })
-    const made = paint(mapped[0].color, gradientKind)
-    made.opacity = opacity
-    made.visible = visible
-    made.stops = mapped
-    if (fill.gradientTransform !== undefined) {
-      made.transform = parseGradientTransform(fill.gradientTransform)
-      made.angle = angleOf(fill.gradientTransform)
-    } else {
-      made.angle = 180
-    }
-    return made
-  }
-  if (type === 'IMAGE') {
-    const hash = shortText(fill.imageHash, 'imageHash', 80)
-    const stored = images?.get(hash)
-    if (!stored) throw new PluginApiError('invalid_value', 'Unknown image hash. Create the image with figma.createImage first.')
-    const made = paint('#ffffff', 'image')
-    const scale = String(fill.scaleMode || 'FILL')
-    made.fit = scale === 'FIT' ? 'contain' : scale === 'CROP' ? 'stretch' : 'cover'
-    made.image = dataUrlForImage(stored.mime, stored.base64)
-    made.opacity = opacity
-    made.visible = visible
-    return made
-  }
-  throw new PluginApiError('unsupported_api', `Fill ${String(type)} is not available. SOLID, GRADIENT_LINEAR, GRADIENT_RADIAL, GRADIENT_ANGULAR, GRADIENT_DIAMOND, and IMAGE are supported. The previous paints were left unchanged.`)
-}
-function parseGradientTransform(value: unknown): Matrix {
-  if (!Array.isArray(value) || value.length !== 2 || !Array.isArray(value[0]) || !Array.isArray(value[1]) || value[0].length < 3 || value[1].length < 3) {
-    throw new PluginApiError('invalid_value', 'gradientTransform must be a 2×3 matrix')
-  }
-  const matrix = [value[0][0], value[1][0], value[0][1], value[1][1], value[0][2], value[1][2]]
-  if (matrix.some(item => typeof item !== 'number' || !Number.isFinite(item))) {
-    throw new PluginApiError('invalid_value', 'gradientTransform must be finite')
-  }
-  const determinant = matrix[0] * matrix[3] - matrix[1] * matrix[2]
-  if (Math.abs(determinant) < 1e-12) throw new PluginApiError('invalid_value', 'gradientTransform is singular')
-  return matrix as Matrix
-}
-function angleToGradientTransform(angle: number): [[number, number, number], [number, number, number]] {
-  const rad = (Number.isFinite(angle) ? angle : 180) * Math.PI / 180
-  const cos = Math.cos(rad)
-  const sin = Math.sin(rad)
-  return [[cos, -sin, 0], [sin, cos, 0]]
 }
 function unpackHostBinaryMessage(value: unknown, depth = 0): unknown {
   if (depth > 32 || value === null || typeof value !== 'object') return value
@@ -348,111 +240,6 @@ function unpackHostBinaryMessage(value: unknown, depth = 0): unknown {
   }
   return out
 }
-function angleOf(transform: unknown): number {
-  if (!Array.isArray(transform) || !Array.isArray(transform[0]) || !Array.isArray(transform[1])) return 180
-  const a = Number(transform[0][0])
-  const b = Number(transform[1][0])
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return 180
-  const degrees = Math.atan2(b, a) * 180 / Math.PI
-  return Number.isFinite(degrees) ? degrees : 180
-}
-function mapFills(value: unknown, images?: Map<string, PluginImage>): Paint[] {
-  if (!Array.isArray(value) || value.length > 16) throw new PluginApiError('invalid_value', 'fills must be an array of at most 16 paints')
-  return value.map(item => mapFill(item, images))
-}
-function mapStrokePaint(value: unknown): Paint {
-  const body = record(value, 'stroke')
-  return mapFill({ ...body, type: body.type ?? 'SOLID' })
-}
-function blankStroke(width: number): Stroke {
-  const made = stroke('#000000', width)
-  made.align = 'center'
-  made.cap = 'butt'
-  return made
-}
-function mapEffects(value: unknown): Effect[] {
-  if (!Array.isArray(value) || value.length > 16) throw new PluginApiError('invalid_value', 'effects must be an array of at most 16 effects')
-  return value.map(item => {
-    const effectValue = record(item, 'effect')
-    const visible = effectValue.visible === undefined ? true : boolean(effectValue.visible, 'effect.visible')
-    if (effectValue.type === 'DROP_SHADOW' || effectValue.type === 'INNER_SHADOW') {
-      const made = effect(effectValue.type === 'DROP_SHADOW' ? 'shadow' : 'inner-shadow')
-      const color = effectValue.color ? figmaColorToHex(effectValue.color) : { hex: '#000000', alpha: 1 }
-      const offset = effectValue.offset ? record(effectValue.offset, 'effect.offset') : {}
-      made.visible = visible
-      made.color = color.hex
-      made.opacity = color.alpha
-      made.x = finite(offset.x ?? 0, 'effect.offset.x', -1e7, 1e7)
-      made.y = finite(offset.y ?? 0, 'effect.offset.y', -1e7, 1e7)
-      made.radius = finite(effectValue.radius ?? 0, 'effect.radius', 0, 1000)
-      made.spread = finite(effectValue.spread ?? 0, 'effect.spread', -1e7, 1e7)
-      return made
-    }
-    if (effectValue.type === 'LAYER_BLUR' || effectValue.type === 'BACKGROUND_BLUR') {
-      const made = effect(effectValue.type === 'LAYER_BLUR' ? 'blur' : 'background-blur')
-      made.visible = visible
-      made.radius = finite(effectValue.radius ?? 0, 'effect.radius', 0, 1000)
-      made.x = 0
-      made.y = 0
-      made.spread = 0
-      made.opacity = 1
-      return made
-    }
-    throw new PluginApiError('unsupported_api', `Effect ${String(effectValue.type)} is not available`)
-  })
-}
-function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, urls?: Map<string, string>) {
-  return fills.map(item => {
-    if (item.kind === 'image' && item.image) {
-      let hash = urls?.get(item.image) ?? null
-      if (!hash) {
-        const decoded = bytesFromDataUrl(item.image)
-        if (decoded && images && urls) {
-          hash = imageContentId(decoded.bytes)
-          let binary = ''
-          for (const byte of decoded.bytes) binary += String.fromCharCode(byte)
-          images.set(hash, { mime: decoded.mime, bytes: decoded.bytes, base64: btoa(binary) })
-          urls.set(item.image, hash)
-        }
-      }
-      const scale = item.fit === 'contain' ? 'FIT' : item.fit === 'stretch' ? 'CROP' : 'FILL'
-      return { type: 'IMAGE', imageHash: hash, scaleMode: scale, opacity: item.opacity, visible: item.visible }
-    }
-    if (item.kind === 'solid') {
-      const c = hexToFigmaColor(item.color)
-      return { type: 'SOLID', color: { r: c.r, g: c.g, b: c.b }, opacity: Math.min(1, item.opacity * (c.a ?? 1)), visible: item.visible }
-    }
-    const gradient = item.kind === 'linear' ? 'GRADIENT_LINEAR'
-      : item.kind === 'radial' ? 'GRADIENT_RADIAL'
-        : item.kind === 'angular' ? 'GRADIENT_ANGULAR'
-          : item.kind === 'diamond' ? 'GRADIENT_DIAMOND'
-            : null
-    if (gradient) return {
-      type: gradient, opacity: item.opacity, visible: item.visible,
-      gradientTransform: item.transform
-        ? [[item.transform[0], item.transform[2], item.transform[4]], [item.transform[1], item.transform[3], item.transform[5]]]
-        : angleToGradientTransform(item.angle),
-      gradientStops: item.stops.map(stop => {
-        const c = hexToFigmaColor(stop.color)
-        return { position: stop.offset, color: { r: c.r, g: c.g, b: c.b, a: c.a ?? 1 } }
-      }),
-    }
-    return { type: 'UNSUPPORTED', kind: item.kind }
-  })
-}
-function toFigmaEffects(effects: Effect[]) {
-  return effects.map(item => {
-    if (item.kind === 'shadow' || item.kind === 'inner-shadow') return {
-      type: item.kind === 'shadow' ? 'DROP_SHADOW' : 'INNER_SHADOW', visible: item.visible,
-      color: { ...hexToFigmaColor(item.color), a: item.opacity }, offset: { x: item.x, y: item.y }, radius: item.radius, spread: item.spread,
-    }
-    if (item.kind === 'blur' || item.kind === 'background-blur') return {
-      type: item.kind === 'blur' ? 'LAYER_BLUR' : 'BACKGROUND_BLUR', visible: item.visible, radius: item.radius,
-    }
-    return { type: 'UNSUPPORTED', kind: item.kind }
-  })
-}
-
 export type PluginSession = ReturnType<typeof createPluginSession>
 
 export function createPluginSession(editor: Editor, options: PluginSessionOptions) {
@@ -928,16 +715,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const pixels = unit === 'PIXELS' ? amount : unit === 'PERCENT' ? amount / 100 * fontSize : NaN
     return finite(pixels, 'letterSpacing', -1000, 1000)
   }
-  function relativeMatrix(value: unknown): Matrix {
-    if (!Array.isArray(value) || value.length !== 2 || !Array.isArray(value[0]) || !Array.isArray(value[1]) || value[0].length < 3 || value[1].length < 3)
-      throw new PluginApiError('invalid_value', 'relativeTransform must be a 2×3 matrix')
-    const matrix = [value[0][0], value[1][0], value[0][1], value[1][1], value[0][2], value[1][2]]
-    if (matrix.some(item => typeof item !== 'number' || !Number.isFinite(item)))
-      throw new PluginApiError('invalid_value', 'relativeTransform must be finite')
-    const determinant = matrix[0] * matrix[3] - matrix[1] * matrix[2]
-    if (Math.abs(determinant) < 1e-8) throw new PluginApiError('invalid_value', 'relativeTransform is singular')
-    return matrix as Matrix
-  }
   function loadPluginStore() {
     if (!pluginStoreDirty) pluginStore = readPluginData(editor.authoredDocument)
   }
@@ -1152,6 +929,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       working.italic = resolved.italic
       patch.textStyle = working.textStyle
       if (working.text.length || resolved.italic) patch.textRuns = decorationRuns(working)
+    } else if (key === 'arcData') {
+      if (working.kind !== 'ellipse') throw new PluginApiError('invalid_kind', 'arcData is only available on ellipses')
+      patch.arc = parseEllipseArc(value)
     } else if (key === 'pointCount') patch.points = finite(value, 'pointCount', 3, 128)
     else if (key === 'innerRadius') patch.innerRadius = finite(value, 'innerRadius', 0, 1)
     else if (key === 'layoutMode' || key === 'itemSpacing' || key === 'paddingTop' || key === 'paddingRight' || key === 'paddingBottom' || key === 'paddingLeft' || key === 'primaryAxisAlignItems' || key === 'counterAxisAlignItems') {
@@ -1319,6 +1099,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const patch = compileAssignments(working, command.assignments, command.id, parentLayoutModeOf(command.id))
         synthetic.set(command.id, working)
         if (Object.keys(patch).length) ops.push({ method: 'node.update', params: { ids: [command.id], patch } })
+      } else if (command.type === 'rescaleGeometry') {
+        synthetic.set(command.id, cloneWorking(command.working))
+        ops.push({ method: 'node.update', params: { ids: [command.id], patch: command.patch } })
       } else if (command.type === 'sketchFitGeometry') {
         const working = synthetic.get(command.id) ?? fromDocument(command.id)
         Object.assign(working, command.patch)
@@ -1603,6 +1386,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       paragraphSpacing: node.kind === 'text' ? node.textStyle?.paragraphSpacing ?? 0 : null,
       paragraphIndent: node.kind === 'text' ? node.textStyle?.paragraphIndent ?? 0 : null,
       pointCount: node.points, innerRadius: node.innerRadius,
+      ...(node.kind === 'ellipse' ? { arcData: node.arc
+        ? { startingAngle: node.arc.startAngle, endingAngle: node.arc.startAngle + node.arc.sweepAngle, innerRadius: node.arc.innerRadius }
+        : { startingAngle: 0, endingAngle: 2 * Math.PI, innerRadius: 0 } } : {}),
       parentId: parentId ?? null, parentIsPage: parentId === pageId,
       childIds: node.children, mainComponentId: node.instance?.componentId ?? null,
     }
@@ -2829,6 +2615,38 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         for (const { target, patch, value } of staged) {
           commands.push({ type: 'sketchFitGeometry', id: target, patch })
           workingPreview.set(target, value)
+        }
+        markCommandsDirty()
+        return null
+      }
+      if (op === 'rescale') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        const factor = finite(body.factor, 'scale factor', 0.01, 1e4)
+        const view = stagedView()
+        let plan: ReturnType<typeof prepareSelectionScaleBake>
+        try {
+          // Figma's Scale tool preserves the node's local top-left point.
+          plan = prepareSelectionScaleBake(view.document, view.pageId, [id], factor, 0,
+            { fresh: !commands.length && !pluginStoreDirty })
+        } catch (error) {
+          if (error instanceof SelectionScaleError) throw new PluginApiError(error.code, error.message)
+          throw error
+        }
+        const edits = Object.entries(plan.patches)
+        if (!edits.length) return null
+        const ops = compile(commands, editor.state.page)
+        if (pluginStoreDirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
+        if (ops.length + edits.length > PLUGIN_LIMITS.batchOps)
+          throw new PluginApiError('plugin_limit', 'Rescale exceeds the plugin edit batch limit')
+        for (const [nodeId, patch] of edits) {
+          ops.push({ method: 'node.update', params: { ids: [nodeId], patch } })
+        }
+        const preview = api.preview(ops)
+        for (const [nodeId, patch] of edits) {
+          const working = workingFromNode(nodeId, preview.document.nodes[nodeId])
+          commands.push({ type: 'rescaleGeometry', id: nodeId, patch, working })
+          workingPreview.set(nodeId, working)
         }
         markCommandsDirty()
         return null

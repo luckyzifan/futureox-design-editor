@@ -368,52 +368,53 @@ pub(super) fn cold(
         }
     }
     let mut public = None;
-    let (staged, doc_bytes, next_pointers) =
-        if !crate::workspace_snapshot::has_resource_paths(document) {
-            let (snapshot, digest, doc_bytes) =
-                crate::workspace_snapshot::encode_plain_with_digest(document)?;
-            let id = document["id"]
-                .as_str()
-                .ok_or_else(|| invalid("Missing document ID"))?
-                .into();
-            let name = document["name"]
-                .as_str()
-                .ok_or_else(|| invalid("Missing document name"))?
-                .into();
-            (
-                StagedRevision {
-                    id,
-                    name,
-                    digest,
-                    snapshot: blocks::Snapshot::encode(schema, snapshot),
-                },
-                doc_bytes,
-                BTreeMap::new(),
-            )
-        } else {
-            let (doc_bytes, digest) =
-                if previous_bytes.is_none_or(Cache::eligible) && !verified_assets.is_empty() {
-                    let bytes = crate::document_bytes(document)?;
-                    let info = (bytes.len(), hash(&bytes));
-                    public = Some(bytes);
-                    info
-                } else {
-                    crate::document_digest_and_bytes(document)?
-                };
-            let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
-                schema,
-                document,
+    let paths = crate::workspace_snapshot::resource_paths(document);
+    let (staged, doc_bytes, next_pointers) = if paths.is_empty() {
+        let (snapshot, digest, doc_bytes) =
+            crate::workspace_snapshot::encode_plain_with_digest(document)?;
+        let id = document["id"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing document ID"))?
+            .into();
+        let name = document["name"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing document name"))?
+            .into();
+        (
+            StagedRevision {
+                id,
+                name,
                 digest,
-                pointer_assets,
-                verified_assets,
-                |pointer| {
-                    !pointer
-                        .strip_prefix("/nodes/")
-                        .and_then(|rest| rest.split('/').next())
-                        .is_some_and(|seg| touched_node_segments.contains(seg))
-                },
-            )?;
-            (staged, doc_bytes, next_pointers)
-        };
+                snapshot: blocks::Snapshot::encode(schema, snapshot),
+            },
+            doc_bytes,
+            BTreeMap::new(),
+        )
+    } else {
+        let (doc_bytes, digest) =
+            if previous_bytes.is_none_or(Cache::eligible) && !verified_assets.is_empty() {
+                let bytes = crate::document_bytes(document)?;
+                let info = (bytes.len(), hash(&bytes));
+                public = Some(bytes);
+                info
+            } else {
+                crate::document_digest_and_bytes(document)?
+            };
+        let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
+            schema,
+            document,
+            digest,
+            Some(paths),
+            pointer_assets,
+            verified_assets,
+            |pointer| {
+                !pointer
+                    .strip_prefix("/nodes/")
+                    .and_then(|rest| rest.split('/').next())
+                    .is_some_and(|seg| touched_node_segments.contains(seg))
+            },
+        )?;
+        (staged, doc_bytes, next_pointers)
+    };
     Ok((staged, doc_bytes, next_pointers, public))
 }

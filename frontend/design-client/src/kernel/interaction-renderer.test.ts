@@ -2605,3 +2605,23 @@ test('25 selected layers enter the live interaction path instead of falling back
     transform: [0, 1, -1, 0, 40 + i, 25 - i] as [number, number, number, number, number, number],
   }])))).not.toBeNull()
 })
+
+test('camera-only generations create no abort signals and a real capture is still cancelled', () => {
+  const doc = blank(), shape = node('rectangle', 0, 0, 80, 60)
+  doc.nodes[shape.id] = shape
+  doc.pages[0].children.push(shape.id)
+  const page = doc.pages[0].id, view = { x: 0, y: 0, zoom: 1 }
+  const owner = new InteractionRenderer(vi.fn(), new KernelClient())
+  owners.push(owner)
+  const controllers = vi.spyOn(globalThis, 'AbortController')
+  try {
+    for (let x = 1; x <= 120; x++) owner.prepare(undefined, page, { ...view, x }, 2, 'analytic', 'webgpu')
+    expect(controllers).not.toHaveBeenCalled()
+    const props: InteractionProps = { document: doc, selection: [shape.id], active: true, gestureKind: 'move', epoch: 1, control: { current: null }, onReady: vi.fn() }
+    owner.prepare(props, page, view, 2, 'analytic', 'webgpu', undefined, { width: 200, height: 180 })
+    const signal = worker.jobs[0]?.signal
+    expect(signal?.aborted).toBe(false)
+    owner.prepare(undefined, page, view, 2, 'analytic', 'webgpu')
+    expect(signal.aborted).toBe(true)
+  } finally { controllers.mockRestore() }
+})

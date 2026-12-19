@@ -20,6 +20,22 @@ struct Lane {
     #[cfg(not(target_arch = "wasm32"))]
     source_access: Option<source_snapshot::Access>,
 }
+impl Lane {
+    /// Whether this lane still has no document, source, receipt or access state
+    /// that could be invalidated by adopting the canvas lane's font handle.
+    fn pristine_for_shared_fonts(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.source_access.is_some() {
+            return false;
+        }
+        !self.reusable
+            && self.source.is_none()
+            && self.receipt.is_none()
+            && !self.source_storage
+            && self.engine.doc.is_none()
+            && self.engine.authored_document().is_none()
+    }
+}
 pub struct Preparation {
     lanes: [Lane; 2],
     owner: String,
@@ -200,6 +216,15 @@ impl Preparation {
             .ok_or("No immutable source demand owner")?
             .viewport(&mut lane.engine, camera, viewport, cancel)
     }
+    /// Independent cold compilers need identical test-only wire scopes
+    /// to compare every packet byte, including the resource receipt.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn for_packet_comparison(font: &[u8]) -> Result<Self, String> {
+        Ok(Self {
+            owner: "packet-comparison".to_owned(),
+            ..Self::new(font)?
+        })
+    }
     pub fn new(font: &[u8]) -> Result<Self, String> {
         let mut canvas = Lane::default();
         canvas.engine.load_font(font)?;
@@ -212,7 +237,21 @@ impl Preparation {
             operation: 0,
         })
     }
+    /// True only while the interaction lane is still the untouched font-only
+    /// copy from `new`. Any document/source operation (including one that was
+    /// later reset) keeps the lanes on independent font handles, configured
+    /// lane by lane as before.
+    fn pristine_font_sharing(&self) -> bool {
+        self.sequence == 0
+            && self.lanes[0].pristine_for_shared_fonts()
+            && self.lanes[1].pristine_for_shared_fonts()
+    }
     pub fn enable_local_sketch_ui(&mut self) {
+        if self.pristine_font_sharing() {
+            self.lanes[0].engine.fonts.enable_local_sketch_ui();
+            self.lanes[1].engine.fonts = self.lanes[0].engine.fonts.clone();
+            return;
+        }
         for lane in &mut self.lanes {
             lane.engine.fonts.enable_local_sketch_ui();
         }
@@ -220,6 +259,11 @@ impl Preparation {
     /// Resolve non-embedded Sketch source names from the host font directories
     /// on every document load. This is independent of the macOS UI face set.
     pub fn enable_local_source_fonts(&mut self) {
+        if self.pristine_font_sharing() {
+            self.lanes[0].engine.fonts.enable_local_source_fonts();
+            self.lanes[1].engine.fonts = self.lanes[0].engine.fonts.clone();
+            return;
+        }
         for lane in &mut self.lanes {
             lane.engine.fonts.enable_local_source_fonts();
         }
@@ -227,6 +271,14 @@ impl Preparation {
     /// Install host-owned platform fallback faces in every preparation lane.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn install_platform_fallbacks_json(&mut self, spec: &str) -> usize {
+        if self.pristine_font_sharing() {
+            let installed = self.lanes[0]
+                .engine
+                .fonts
+                .install_platform_fallbacks_json(spec);
+            self.lanes[1].engine.fonts = self.lanes[0].engine.fonts.clone();
+            return installed * 2;
+        }
         self.lanes
             .iter_mut()
             .map(|lane| lane.engine.fonts.install_platform_fallbacks_json(spec))

@@ -634,7 +634,10 @@ fn autosave_recovery_explicit_discard_does_not_revive_interrupted_writes() {
     // Superseded duplicate temp for `other` was cleaned up during startup
     // reconciliation while the published `other.recovery.json` stays intact (#2767).
     assert!(!other_temp.exists());
-    assert_eq!(fs::read(recovery.join("other.recovery.json")).unwrap(), other_bytes);
+    assert_eq!(
+        fs::read(recovery.join("other.recovery.json")).unwrap(),
+        other_bytes
+    );
     assert_eq!(fs::read(&partial).unwrap(), partial_bytes);
     assert_eq!(fs::read(&original).unwrap(), original_bytes);
 }
@@ -708,9 +711,9 @@ mod signed_package_sidecar {
     use futureox_design_desktop_backend::workspace::WorkspaceStore;
     use serde_json::{Value, json};
     use sqlx::{
-    Connection, Executor,
-    sqlite::{SqliteConnectOptions, SqliteConnection},
-};
+        Connection, Executor,
+        sqlite::{SqliteConnectOptions, SqliteConnection},
+    };
     use std::{
         fs,
         io::{BufRead, BufReader, Write},

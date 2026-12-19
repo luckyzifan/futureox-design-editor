@@ -47,6 +47,7 @@ export class ResidentPresentation {
   private prefix = crypto.randomUUID()
   private serial = 0
   private acknowledged = 0
+  private panning = false
   private current?: { id: string; frame: PresentedFrame }
   private pending = new Map<string, { serial: number; frame: PresentedFrame }>()
   /** A history edit can supersede queued bitmaps before another display ACK.
@@ -54,6 +55,16 @@ export class ResidentPresentation {
   retirePendingBitmaps() {
     this.acknowledged = this.serial + 1
     this.current = undefined
+  }
+
+  /** A padded pan bitmap may still be in transit when the camera returns
+   * to the last acknowledged pose. The final viewport needs its own receipt. */
+  setPanActive(active: boolean): boolean {
+    if (this.panning === active) return false
+    this.panning = active
+    if (active) return false
+    this.retirePendingBitmaps()
+    return true
   }
 
   stage(frame: PresentedFrame | null): string | undefined {

@@ -138,6 +138,15 @@ function findChildren(id, callback) {
 function wrap(id) {
   if (proxies.has(id)) return proxies.get(id)
   const proxy = new Proxy({ id: id }, {
+    has: function (target, key) {
+      if (key === 'children' || key === 'appendChild' || key === 'insertChild') {
+        if (dead.has(id)) return false
+        const type = read(id).type
+        return type === 'FRAME' || type === 'GROUP' || type === 'SECTION' || type === 'COMPONENT' ||
+          type === 'COMPONENT_SET' || type === 'INSTANCE' || type === 'BOOLEAN_OPERATION'
+      }
+      return key === 'resize' || key === 'resizeWithoutConstraints' || key === 'rescale' || Reflect.has(target, key)
+    },
     get: function (target, prop) {
       if (typeof prop !== 'string' || prop === 'then') return undefined
       const nodeId = target.id
@@ -156,6 +165,7 @@ function wrap(id) {
       if (prop === 'mainComponent') { const main = read(nodeId).mainComponentId; return main ? wrap(main) : null }
       if (prop === 'cornerRadius') { const radius = read(nodeId).cornerRadius; return radius === null ? figma.mixed : radius }
       if (prop === 'resize' || prop === 'resizeWithoutConstraints') return function (width, height) { host('resize', { id: nodeId, width: width, height: height }) }
+      if (prop === 'rescale') return function (factor) { host('rescale', { id: nodeId, factor: factor }) }
       if (prop === 'remove') return function () { host('remove', { id: nodeId }); dead.add(nodeId) }
       if (prop === 'clone') return function () { return wrap(host('clone', { id: nodeId }).id) }
       if (prop === 'appendChild') return function (child) { host('move', { id: child.id, parentId: nodeId }); return child }

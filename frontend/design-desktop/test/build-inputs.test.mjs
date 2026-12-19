@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promis
 import os from 'node:os'
 import path from 'node:path'
 import { writeDesktopFixture } from './desktop-build-fixture.mjs'
-import { assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, isCurrentDesktopBuild, renderExperiments, BUILD_DIRECTORIES, BUILD_FILES, PROFILING_SIDECAR_MARKER } from '../scripts/build-inputs.mjs'
+import { assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, nativeBuildEnvironment, isCurrentDesktopBuild, renderExperiments, rendererSwitchEnvironment, BUILD_DIRECTORIES, BUILD_FILES, PROFILING_SIDECAR_MARKER } from '../scripts/build-inputs.mjs'
 
 test('isolated desktop output is explicit and cannot erase an existing directory or symlink', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'forma-build-output-'))
@@ -20,6 +20,15 @@ test('isolated desktop output is explicit and cannot erase an existing directory
     await assert.rejects(buildOutput(root, ['--out-dir=a', '--out-dir=b']), /one/)
     assert.equal(await readFile(sentinel, 'utf8'), 'untouched')
   } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('release stripping keeps target CRT configuration and caller rustflags intact', () => {
+  const clean = Object.freeze({ PATH: 'tools' })
+  assert.deepEqual(nativeBuildEnvironment('release', clean), { ...clean, CARGO_PROFILE_RELEASE_STRIP: 'symbols' })
+  for (const env of [{ RUSTFLAGS: '-C target-feature=+crt-static' }, { CARGO_ENCODED_RUSTFLAGS: '-C\x1ftarget-feature=+crt-static' }]) {
+    assert.deepEqual(nativeBuildEnvironment('release', env), { ...env, CARGO_PROFILE_RELEASE_STRIP: 'symbols' })
+    for (const profile of ['debug', 'desktop-dev']) assert.equal(nativeBuildEnvironment(profile, env), env)
+  }
 })
 
 test('local desktop defaults to optimized native products and records GPU sources', () => {
@@ -260,4 +269,18 @@ test('profile capture admits a completed profiling install while a normal deskto
     await rm(marker)
     await assertCurrentDesktopBuild(desktop)
   } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+
+test('the presentation switches used for stale checks match the exact Vite environment', () => {
+  const off = rendererSwitchEnvironment(renderExperiments({}))
+  for (const key of ['ADAPTIVE_TILE_BUDGET', 'DOUBLE_BUFFER_PRESENT', 'PRESENTER_TEXTURE_POOL',
+    'RESIDENT_VERTEX_BANKS', 'WORKER_OFFSCREEN_PRESENT']) {
+    const name = 'VITE_DESIGN_' + key
+    assert.equal(off[name], '0')
+    assert.deepEqual(renderExperiments({ [name]: 'true' }), [])
+    const enabled = renderExperiments({ [name]: '1' })
+    assert.deepEqual(enabled, [name])
+    assert.deepEqual(rendererSwitchEnvironment(enabled), { ...off, [name]: '1' })
+  }
 })

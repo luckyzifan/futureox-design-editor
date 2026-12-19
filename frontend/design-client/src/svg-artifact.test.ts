@@ -10,6 +10,7 @@ import { createDesignAutomation } from './automation/core'
 import { exportExtensions } from './automation/export'
 import { kernelTextLayout } from './kernel/picking'
 import { Editor } from './engine'
+import { installDom } from './test-dom'
 
 test('large SVG artifact embeds exact bundled Chinese font through bounded lazy provider', async () => {
  const doc=blank(),text=node('text',0,0,160,60);text.text='中文可编辑';doc.nodes[text.id]=text;doc.pages[0].children=[text.id]
@@ -48,3 +49,24 @@ test('abort after bundled font load cannot produce an SVG artifact', async()=>{
  const controller=new AbortController()
  await expect(createSvgArtifact(doc,doc.pages[0].id,{kind:'page'},{textMode:'editable',fontMode:'embed',fontEmbeddingAllowed:true},controller.signal,async()=>{controller.abort();return new Uint8Array()})).rejects.toThrow()
 })
+
+test('editable CJK text with the exact bundled face imported embeds that payload once', async () => {
+ const doc=blank(),text=node('text',0,0,180,60)
+ const bytes=readFileSync(new URL('../public/fonts/NotoSansSC.ttf',import.meta.url))
+ doc.schemaVersion=15
+ doc.fonts={local:{family:'Noto Sans SC',data:bytes.toString('base64'),index:0}}
+ text.text='中文可编辑'
+ text.textStyle={...defaultTextStyle(),fontId:'local'}
+ doc.nodes[text.id]=text;doc.pages[0].children=[text.id]
+ const artifact=await createSvgArtifact(doc,doc.pages[0].id,{kind:'page'},{textMode:'editable',fontMode:'embed',fontEmbeddingAllowed:true},new AbortController().signal,async()=>new Uint8Array(bytes))
+ expect(artifact.decodedFontBytes).toBe(bytes.length)
+ const xml=await artifact.blob.text()
+ expect(xml.match(/data:font\/ttf;base64,/g)).toHaveLength(1)
+ const dom=installDom(['DOMParser'])
+ try {
+  const imported=importSvgArtifact(new Uint8Array(await artifact.blob.arrayBuffer()),'svg')
+  expect(imported.document.fonts?.local.data).toBe(doc.fonts.local.data)
+  expect(Object.values(imported.document.nodes).find(n=>n.kind==='text')?.textStyle?.fontId).toBe('local')
+  expect(Object.values(imported.document.nodes).find(n=>n.kind==='text')?.text).toBe(text.text)
+ } finally {vi.unstubAllGlobals();dom.window.close()}
+},90000)

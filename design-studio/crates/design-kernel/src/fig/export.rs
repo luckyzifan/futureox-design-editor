@@ -742,8 +742,15 @@ fn fig_editable_corner_network(
     let source = geometry.corner_source.as_ref()?;
     if source.scale != [1., 1.]
         || source.smoothing != 0.
-        || source.smoothings.as_ref().is_some_and(|values| values.iter().any(|&v| v != 0.))
-        || source.network.curve_modes.as_ref().is_some_and(|m| !m.is_empty())
+        || source
+            .smoothings
+            .as_ref()
+            .is_some_and(|values| values.iter().any(|&v| v != 0.))
+        || source
+            .network
+            .curve_modes
+            .as_ref()
+            .is_some_and(|m| !m.is_empty())
         || !source.radii.iter().any(|&r| r > 0.)
         || source.validate().is_err()
     {
@@ -3225,11 +3232,16 @@ impl<'a> FigExporter<'a> {
             } else if let Some(vg) = &n.vector_geometry {
                 let (fill_path, stroke_path) = vg.paths().map_err(Error::Malformed)?;
                 let editable = (fig_type == "VECTOR"
-                    && n.strokes.iter().all(|s| s.start_marker.is_none() && s.end_marker.is_none()))
-                    .then(|| fig_editable_corner_network(vg))
-                    .flatten();
+                    && n.strokes
+                        .iter()
+                        .all(|s| s.start_marker.is_none() && s.end_marker.is_none()))
+                .then(|| fig_editable_corner_network(vg))
+                .flatten();
                 let (net_blob_id, style_table) = if let Some((net, styles, table)) = editable {
-                    (self.push_blob(encode_network_blob(net, Some(&styles))?), Some(table))
+                    (
+                        self.push_blob(encode_network_blob(net, Some(&styles))?),
+                        Some(table),
+                    )
                 } else {
                     let net = path_to_stroke_network(&stroke_path);
                     (self.push_blob(encode_network_blob(&net, None)?), None)
@@ -5953,6 +5965,7 @@ fn scope_dependencies(
     let mut component_root_set: HashSet<String> = HashSet::new();
     let mut scan: Vec<String> = page_nodes.iter().cloned().collect();
     scan.sort();
+    let sets = crate::components::component_set_index(doc);
     let mut scanned: HashSet<String> = HashSet::new();
     let mut cursor = 0usize;
     while cursor < scan.len() {
@@ -5993,10 +6006,9 @@ fn scope_dependencies(
                 // Let final validation report the missing/removed main component.
                 continue;
             }
-            let root = crate::components::component_set_of(doc, &component_id)
-                .map(|set| set.id.as_str())
-                .filter(|set_id| !retained.contains(*set_id))
-                .unwrap_or(component_id.as_str());
+            let owner = sets.get(component_id.as_str()).copied();
+            let root = owner.filter(|set| !retained.contains(set.id.as_str()));
+            let root = root.map_or(component_id.as_str(), |set| set.id.as_str());
             include_dependency_root(
                 doc,
                 root,
@@ -6214,67 +6226,8 @@ fn finish_fig_owned(
     ))
 }
 
-fn instance_override_swaps(overrides: &crate::components::Overrides) -> BTreeMap<String, String> {
-    overrides
-        .iter()
-        .filter_map(|(path, fields)| {
-            fields
-                .get("swapComponent")
-                .and_then(Value::as_str)
-                .map(|id| (path.clone(), id.to_string()))
-        })
-        .collect()
-}
-
-fn find_template_member<'a>(doc: &'a Document, comp_id: &str, key: &str) -> Option<&'a Node> {
-    let root = doc.nodes.get(comp_id)?;
-    let mut stack: Vec<&str> = root.children.iter().map(String::as_str).collect();
-    while let Some(cid) = stack.pop() {
-        let child = doc.nodes.get(cid)?;
-        if child.component_key.as_deref() == Some(key) || child.id == key {
-            return Some(child);
-        }
-        if child.instance.is_none() {
-            stack.extend(child.children.iter().map(String::as_str));
-        }
-    }
-    None
-}
-
-fn resolve_override_template<'a>(
-    doc: &'a Document,
-    root_comp_id: &str,
-    key_path: &str,
-    swaps: &BTreeMap<String, String>,
-) -> Option<(Vec<&'a Node>, &'a Node)> {
-    if key_path == "$root" {
-        let root = doc.nodes.get(root_comp_id)?;
-        return Some((Vec::new(), root));
-    }
-    let segments: Vec<&str> = key_path.split('/').collect();
-    let mut cur_comp = swaps
-        .get("$root")
-        .map(String::as_str)
-        .unwrap_or(root_comp_id);
-    doc.nodes.get(cur_comp)?;
-    let mut path = Vec::with_capacity(segments.len());
-    let mut target = doc.nodes.get(cur_comp)?;
-    for (idx, seg) in segments.iter().enumerate() {
-        target = find_template_member(doc, cur_comp, seg)?;
-        path.push(target);
-        if idx + 1 < segments.len() {
-            // A nested `swapComponent` override changes which component
-            // owns the next path segment; the template instance's old
-            // default component must not be searched.
-            let prefix = segments[..=idx].join("/");
-            cur_comp = match swaps.get(&prefix) {
-                Some(swapped) => swapped.as_str(),
-                None => target.instance.as_ref()?.component_id.as_str(),
-            };
-        }
-    }
-    Some((path, target))
-}
+mod override_path;
+use override_path::{instance_override_swaps, resolve_override_template};
 
 fn discard_unresolved_instance_overrides(doc: &mut Document) -> bool {
     let ids: Vec<String> = doc.nodes.keys().cloned().collect();

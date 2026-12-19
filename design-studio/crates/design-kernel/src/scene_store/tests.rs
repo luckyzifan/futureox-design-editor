@@ -55,7 +55,9 @@ fn modify(path: &Path, at: u64, bytes: &[u8]) {
 fn mapped_write_reuses_only_the_validated_document() {
     let cancel = AtomicBool::new(false);
     let mut doc = document(2);
-    for node in doc.nodes.values_mut() { node.bindings.clear(); }
+    for node in doc.nodes.values_mut() {
+        node.bindings.clear();
+    }
     let mut stage = crate::facet::sample_node("stage", "frame");
     stage.children = std::mem::replace(&mut doc.pages[0].children, vec!["stage".into()]);
     stage.fills.clear();
@@ -81,8 +83,14 @@ fn mapped_write_reuses_only_the_validated_document() {
     assert_eq!(receipt, raw);
     assert_eq!(fs::read(&a.path).unwrap(), fs::read(&b.path).unwrap());
     let reader = Reader::open(&a.path, &receipt, &cancel).unwrap();
-    assert!(reader.directory().is_some(), "exercise an actual mapped directory");
-    assert_eq!(serde_json::to_vec(&reader.into_document(&cancel).unwrap().0).unwrap(), expected);
+    assert!(
+        reader.directory().is_some(),
+        "exercise an actual mapped directory"
+    );
+    assert_eq!(
+        serde_json::to_vec(&reader.into_document(&cancel).unwrap().0).unwrap(),
+        expected
+    );
 
     let mut invalid = checked.into_document();
     invalid.pages[0].children = vec!["missing".into()];
@@ -138,7 +146,14 @@ fn one_node_out_of_ten_thousand_reads_only_its_payload_and_logarithmic_index_pat
     assert!(stats.index_bytes_verified < 10_000);
     assert_eq!(
         stats.node_bytes,
-        serde_json::to_vec(&NodeRecordRef{node:Cow::Borrowed(&node),images:vec![],geometry:None,vectors:None}).unwrap().len() as u64
+        serde_json::to_vec(&NodeRecordRef {
+            node: Cow::Borrowed(&node),
+            images: vec![],
+            geometry: None,
+            vectors: None
+        })
+        .unwrap()
+        .len() as u64
     );
     assert!(reader.read_node("missing", &cancel).unwrap().is_none());
     assert_eq!(reader.stats().node_reads, 1);
@@ -304,7 +319,10 @@ fn full_topology_model_supports_random_reads_and_complete_semantic_roundtrip() {
         cancel: &cancel,
     };
     let document: Document = serde_json::from_reader(BufReader::new(&mut input)).unwrap();
-    let source_hash = (input.hash.finalize()).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let source_hash = (input.hash.finalize())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
     assert_eq!(source_hash, expected);
     assert_eq!(document.nodes.len(), 124447);
     let stage = &document.nodes[&document.pages[0].children[0]];
@@ -352,7 +370,10 @@ fn dense_node_demand_streams_once_without_loading_metadata() {
     let descriptor = fixture.write(&doc);
     let cancel = AtomicBool::new(false);
     let mut reader = Reader::open(&fixture.path, &descriptor, &cancel).unwrap();
-    assert_eq!(reader.read_all_nodes(&cancel).unwrap(), doc.nodes.into_map());
+    assert_eq!(
+        reader.read_all_nodes(&cancel).unwrap(),
+        doc.nodes.into_map()
+    );
     let stats = reader.stats();
     assert_eq!(stats.metadata_reads, 0);
     assert_eq!(stats.node_reads, 1001);
@@ -363,7 +384,6 @@ fn dense_node_demand_streams_once_without_loading_metadata() {
     modify(&fixture.path, row.value_offset, b"!");
     assert!(reader.read_all_nodes(&cancel).is_err());
 }
-
 
 #[test]
 fn native_dense_load_keeps_cross_batch_references_order_and_authentication() {
@@ -377,128 +397,322 @@ fn native_dense_load_keeps_cross_batch_references_order_and_authentication() {
     // Include one record beyond the parallel batch cap and shared geometry
     // on opposite sides of it. The consumer must restore in source order.
     doc.nodes.get_mut("node-02250").unwrap().name = "x".repeat(1_048_576);
-    let geometry: Arc<VectorGeometry> = Arc::new(serde_json::from_value(json!({
-        "fillRule": "nonzero",
-        "fill": [{"move": [-0., 0.]}, {"line": [10., 0.]}, {"line": [10., 10.]}, "close"]
-    })).unwrap());
+    let geometry: Arc<VectorGeometry> = Arc::new(
+        serde_json::from_value(json!({
+            "fillRule": "nonzero",
+            "fill": [{"move": [-0., 0.]}, {"line": [10., 0.]}, {"line": [10., 10.]}, "close"]
+        }))
+        .unwrap(),
+    );
     doc.nodes.get_mut("node-00000").unwrap().vector_geometry = Some(geometry.clone());
     doc.nodes.get_mut("node-04499").unwrap().vector_geometry = Some(geometry);
     let receipt = fixture.write(&doc);
     let reader = Reader::open(&fixture.path, &receipt, &cancel).unwrap();
     assert!(reader.index_offset - reader.metadata_end >= 8 * 1024 * 1024);
     let (restored, _) = reader.into_source_document(&cancel).unwrap();
-    assert_eq!(serde_json::to_vec(&restored).unwrap(), serde_json::to_vec(&doc).unwrap());
+    assert_eq!(
+        serde_json::to_vec(&restored).unwrap(),
+        serde_json::to_vec(&doc).unwrap()
+    );
     assert!(Arc::ptr_eq(
-        restored.nodes["node-00000"].vector_geometry.as_ref().unwrap(),
-        restored.nodes["node-04499"].vector_geometry.as_ref().unwrap(),
+        restored.nodes["node-00000"]
+            .vector_geometry
+            .as_ref()
+            .unwrap(),
+        restored.nodes["node-04499"]
+            .vector_geometry
+            .as_ref()
+            .unwrap(),
     ));
     drop(restored);
 
     let reader = Reader::open(&fixture.path, &receipt, &cancel).unwrap();
     let checks = std::cell::Cell::new(0);
-    let cancelled = crate::render_cancellation::with_probe(move || {
-        checks.set(checks.get() + 1);
-        checks.get() > 1500
-    }, || reader.into_source_document(&cancel));
+    let cancelled = crate::render_cancellation::with_probe(
+        move || {
+            checks.set(checks.get() + 1);
+            checks.get() > 1500
+        },
+        || reader.into_source_document(&cancel),
+    );
     assert!(cancelled.err().unwrap().to_string().contains("CANCELLED"));
 
     let mut reader = Reader::open(&fixture.path, &receipt, &cancel).unwrap();
     let row = reader.row(4499, &cancel).unwrap();
     modify(&fixture.path, row.value_offset, b"x");
-    assert!(reader.into_source_document(&cancel).err().unwrap().to_string().contains("content changed"));
+    assert!(
+        reader
+            .into_source_document(&cancel)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("content changed")
+    );
 }
 
 #[test]
 fn shared_images_are_authenticated_lazy_and_restore_original_arcs_and_bytes() {
-    let fixture=Fixture::new();let mut doc=document(3);
-    let image:Arc<str>=format!("data:image/png;base64,{}","a".repeat(1024*1024)).into();
-    for node in doc.nodes.values_mut(){node.fills[0].image=Some(image.clone());}
-    let receipt=fixture.write(&doc);assert!(receipt.bytes<2*1024*1024);
-    let cancel=AtomicBool::new(false);
-    let mut reader=Reader::open(&fixture.path,&receipt,&cancel).unwrap();
-    let last=reader.read_node("node-00002",&cancel).unwrap().unwrap();
-    assert_eq!(last,doc.nodes["node-00002"]);
-    assert_eq!(reader.stats().metadata_reads,0);
-    assert_eq!(reader.stats().node_reads,2,"requested node and its one image owner, no middle node");
-    let first=reader.read_node("node-00000",&cancel).unwrap().unwrap();
-    assert_eq!(first,doc.nodes["node-00000"]);
-    let (restored,_)=Reader::open(&fixture.path,&receipt,&cancel).unwrap().into_document(&cancel).unwrap();
-    assert_eq!(serde_json::to_vec(&restored).unwrap(),serde_json::to_vec(&doc).unwrap());
-    assert!(Arc::ptr_eq(restored.nodes["node-00000"].fills[0].image.as_ref().unwrap(),restored.nodes["node-00002"].fills[0].image.as_ref().unwrap()));
+    let fixture = Fixture::new();
+    let mut doc = document(3);
+    let image: Arc<str> = format!("data:image/png;base64,{}", "a".repeat(1024 * 1024)).into();
+    for node in doc.nodes.values_mut() {
+        node.fills[0].image = Some(image.clone());
+    }
+    let receipt = fixture.write(&doc);
+    assert!(receipt.bytes < 2 * 1024 * 1024);
+    let cancel = AtomicBool::new(false);
+    let mut reader = Reader::open(&fixture.path, &receipt, &cancel).unwrap();
+    let last = reader.read_node("node-00002", &cancel).unwrap().unwrap();
+    assert_eq!(last, doc.nodes["node-00002"]);
+    assert_eq!(reader.stats().metadata_reads, 0);
+    assert_eq!(
+        reader.stats().node_reads,
+        2,
+        "requested node and its one image owner, no middle node"
+    );
+    let first = reader.read_node("node-00000", &cancel).unwrap().unwrap();
+    assert_eq!(first, doc.nodes["node-00000"]);
+    let (restored, _) = Reader::open(&fixture.path, &receipt, &cancel)
+        .unwrap()
+        .into_document(&cancel)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&restored).unwrap(),
+        serde_json::to_vec(&doc).unwrap()
+    );
+    assert!(Arc::ptr_eq(
+        restored.nodes["node-00000"].fills[0]
+            .image
+            .as_ref()
+            .unwrap(),
+        restored.nodes["node-00002"].fills[0]
+            .image
+            .as_ref()
+            .unwrap()
+    ));
     // An unrelated cold node may be corrupt without being read for the last
     // node's image. Corrupting that actual image owner must reject the read.
-    let row=reader.find_row("node-00001",&cancel).unwrap().unwrap();modify(&fixture.path,row.value_offset,b"!");
-    assert!(Reader::open(&fixture.path,&receipt,&cancel).unwrap().read_node("node-00002",&cancel).unwrap().is_some());
-    let row=reader.find_row("node-00000",&cancel).unwrap().unwrap();modify(&fixture.path,row.value_offset,b"!");
-    assert!(Reader::open(&fixture.path,&receipt,&cancel).unwrap().read_node("node-00002",&cancel).is_err());
+    let row = reader.find_row("node-00001", &cancel).unwrap().unwrap();
+    modify(&fixture.path, row.value_offset, b"!");
+    assert!(
+        Reader::open(&fixture.path, &receipt, &cancel)
+            .unwrap()
+            .read_node("node-00002", &cancel)
+            .unwrap()
+            .is_some()
+    );
+    let row = reader.find_row("node-00000", &cancel).unwrap().unwrap();
+    modify(&fixture.path, row.value_offset, b"!");
+    assert!(
+        Reader::open(&fixture.path, &receipt, &cancel)
+            .unwrap()
+            .read_node("node-00002", &cancel)
+            .is_err()
+    );
 }
 #[test]
 fn legacy_scene_format_still_reads_without_shared_image_envelopes() {
-    let fixture=Fixture::new();let doc=document(5);let cancel=AtomicBool::new(false);
-    let receipt=write_format(&fixture.path,"source:revision:7",&doc,&[],&cancel,false).unwrap();
-    let (restored,_)=Reader::open(&fixture.path,&receipt,&cancel).unwrap().into_document(&cancel).unwrap();
-    assert_eq!(doc,restored);
+    let fixture = Fixture::new();
+    let doc = document(5);
+    let cancel = AtomicBool::new(false);
+    let receipt = write_format(
+        &fixture.path,
+        "source:revision:7",
+        &doc,
+        &[],
+        &cancel,
+        false,
+    )
+    .unwrap();
+    let (restored, _) = Reader::open(&fixture.path, &receipt, &cancel)
+        .unwrap()
+        .into_document(&cancel)
+        .unwrap();
+    assert_eq!(doc, restored);
 }
 #[test]
 fn shared_image_references_cannot_override_inline_paints_or_form_cycles() {
-    let doc=document(1);let node=doc.nodes["node-00000"].clone();let slot=ImageSlot{stroke:false,index:0};
-    for source in ["node-00000","node-99999"] {
-        assert!(restore_record(NodeRecord{node:node.clone(),geometry:None,vectors:None,images:vec![ImageReference{slot:slot.clone(),source:ImageAddress{node:source.into(),slot:slot.clone()}}]},&mut HashMap::new(),&mut HashMap::new()).is_err());
+    let doc = document(1);
+    let node = doc.nodes["node-00000"].clone();
+    let slot = ImageSlot {
+        stroke: false,
+        index: 0,
+    };
+    for source in ["node-00000", "node-99999"] {
+        assert!(
+            restore_record(
+                NodeRecord {
+                    node: node.clone(),
+                    geometry: None,
+                    vectors: None,
+                    images: vec![ImageReference {
+                        slot: slot.clone(),
+                        source: ImageAddress {
+                            node: source.into(),
+                            slot: slot.clone()
+                        }
+                    }]
+                },
+                &mut HashMap::new(),
+                &mut HashMap::new()
+            )
+            .is_err()
+        );
     }
-    let mut node=node;node.id="z".into();node.fills[0].image=Some("inline".into());
-    let address=ImageAddress{node:"a".into(),slot:slot.clone()};let mut images=HashMap::from([(address.clone(),Arc::<str>::from("foreign"))]);
-    assert!(restore_record(NodeRecord{node,geometry:None,vectors:None,images:vec![ImageReference{slot,source:address}]},&mut images,&mut HashMap::new()).is_err());
+    let mut node = node;
+    node.id = "z".into();
+    node.fills[0].image = Some("inline".into());
+    let address = ImageAddress {
+        node: "a".into(),
+        slot: slot.clone(),
+    };
+    let mut images = HashMap::from([(address.clone(), Arc::<str>::from("foreign"))]);
+    assert!(
+        restore_record(
+            NodeRecord {
+                node,
+                geometry: None,
+                vectors: None,
+                images: vec![ImageReference {
+                    slot,
+                    source: address
+                }]
+            },
+            &mut images,
+            &mut HashMap::new()
+        )
+        .is_err()
+    );
 }
 
 #[test]
-fn shared_vector_records_restore_exact_values_and_mutations_do_not_change_siblings(){
-    let fixture=Fixture::new();let mut doc=document(3);
+fn shared_vector_records_restore_exact_values_and_mutations_do_not_change_siblings() {
+    let fixture = Fixture::new();
+    let mut doc = document(3);
     let geometry:Arc<VectorGeometry>=Arc::new(serde_json::from_value(json!({"fillRule":"nonzero","fill":[{"move":[-0.,0.]},{"line":[10.,0.]},{"line":[10.,10.]},"close"]})).unwrap());
-    for node in doc.nodes.values_mut(){node.kind="vector".into();node.vector_geometry=Some(geometry.clone());}
-    let receipt=fixture.write(&doc);let cancel=AtomicBool::new(false);
-    let mut reader=Reader::open(&fixture.path,&receipt,&cancel).unwrap();
-    let selected=reader.read_node("node-00002",&cancel).unwrap().unwrap();assert_eq!(selected,doc.nodes["node-00002"]);
-    assert_eq!(reader.stats().node_reads,2);assert_eq!(reader.stats().metadata_reads,0);
-    let (mut restored,_)=Reader::open(&fixture.path,&receipt,&cancel).unwrap().into_document(&cancel).unwrap();
-    assert_eq!(serde_json::to_vec(&restored).unwrap(),serde_json::to_vec(&doc).unwrap());
-    assert!(Arc::ptr_eq(restored.nodes["node-00000"].vector_geometry.as_ref().unwrap(),restored.nodes["node-00002"].vector_geometry.as_ref().unwrap()));
-    Arc::make_mut(restored.nodes.get_mut("node-00002").unwrap().vector_geometry.as_mut().unwrap()).scale(2.,3.);
-    assert_eq!(restored.nodes["node-00000"],doc.nodes["node-00000"]);assert_ne!(restored.nodes["node-00002"],doc.nodes["node-00002"]);
-    let row=reader.find_row("node-00000",&cancel).unwrap().unwrap();modify(&fixture.path,row.value_offset,b"!");
-    assert!(Reader::open(&fixture.path,&receipt,&cancel).unwrap().read_node("node-00002",&cancel).is_err());
+    for node in doc.nodes.values_mut() {
+        node.kind = "vector".into();
+        node.vector_geometry = Some(geometry.clone());
+    }
+    let receipt = fixture.write(&doc);
+    let cancel = AtomicBool::new(false);
+    let mut reader = Reader::open(&fixture.path, &receipt, &cancel).unwrap();
+    let selected = reader.read_node("node-00002", &cancel).unwrap().unwrap();
+    assert_eq!(selected, doc.nodes["node-00002"]);
+    assert_eq!(reader.stats().node_reads, 2);
+    assert_eq!(reader.stats().metadata_reads, 0);
+    let (mut restored, _) = Reader::open(&fixture.path, &receipt, &cancel)
+        .unwrap()
+        .into_document(&cancel)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&restored).unwrap(),
+        serde_json::to_vec(&doc).unwrap()
+    );
+    assert!(Arc::ptr_eq(
+        restored.nodes["node-00000"]
+            .vector_geometry
+            .as_ref()
+            .unwrap(),
+        restored.nodes["node-00002"]
+            .vector_geometry
+            .as_ref()
+            .unwrap()
+    ));
+    Arc::make_mut(
+        restored
+            .nodes
+            .get_mut("node-00002")
+            .unwrap()
+            .vector_geometry
+            .as_mut()
+            .unwrap(),
+    )
+    .scale(2., 3.);
+    assert_eq!(restored.nodes["node-00000"], doc.nodes["node-00000"]);
+    assert_ne!(restored.nodes["node-00002"], doc.nodes["node-00002"]);
+    let row = reader.find_row("node-00000", &cancel).unwrap().unwrap();
+    modify(&fixture.path, row.value_offset, b"!");
+    assert!(
+        Reader::open(&fixture.path, &receipt, &cancel)
+            .unwrap()
+            .read_node("node-00002", &cancel)
+            .is_err()
+    );
 }
 
 #[test]
 fn geometry_record_projection_borrows_nodes_and_matches_legacy_bytes() {
     #[derive(Serialize)]
     struct Legacy<'a> {
-        node: &'a Node, images: &'a [ImageReference],
-        #[serde(skip_serializing_if="Option::is_none")] geometry: &'a Option<String>,
-        #[serde(skip_serializing_if="Option::is_none")] vectors: &'a Option<PackedGeometry>,
+        node: &'a Node,
+        images: &'a [ImageReference],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        geometry: &'a Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        vectors: &'a Option<PackedGeometry>,
     }
     let mut doc = document(3);
     let geometry: Arc<VectorGeometry> = Arc::new(serde_json::from_value(json!({"fillRule":"nonzero","fill":[{"move":[-0.,0.]},{"line":[10.125,0.]},{"line":[10.,10.]} ,"close"]})).unwrap());
-    for node in doc.nodes.values_mut() { node.vector_geometry = Some(geometry.clone()); }
+    for node in doc.nodes.values_mut() {
+        node.vector_geometry = Some(geometry.clone());
+    }
     for with_image in [false, true] {
-        if with_image { for node in doc.nodes.values_mut() { node.fills[0].image = Some(Arc::from("data:image/png;base64,kept")); } }
+        if with_image {
+            for node in doc.nodes.values_mut() {
+                node.fills[0].image = Some(Arc::from("data:image/png;base64,kept"));
+            }
+        }
         let original = serde_json::to_vec(&doc).unwrap();
-        let mut images = HashMap::new(); let mut geometries = HashMap::new();
+        let mut images = HashMap::new();
+        let mut geometries = HashMap::new();
         for (i, node) in doc.nodes.values().enumerate() {
             let record = share_record(node, &mut images, &mut geometries).unwrap();
-            if !with_image || i == 0 { assert!(matches!(record.node, Cow::Borrowed(_)), "geometry alone must not clone the node"); }
-            let mut legacy_node = record.node.clone().into_owned(); legacy_node.vector_geometry = None;
-            let legacy = Legacy { node: &legacy_node, images: &record.images, geometry: &record.geometry, vectors: &record.vectors };
-            assert_eq!(serde_json::to_vec(&record).unwrap(), serde_json::to_vec(&legacy).unwrap());
+            if !with_image || i == 0 {
+                assert!(
+                    matches!(record.node, Cow::Borrowed(_)),
+                    "geometry alone must not clone the node"
+                );
+            }
+            let mut legacy_node = record.node.clone().into_owned();
+            legacy_node.vector_geometry = None;
+            let legacy = Legacy {
+                node: &legacy_node,
+                images: &record.images,
+                geometry: &record.geometry,
+                vectors: &record.vectors,
+            };
+            assert_eq!(
+                serde_json::to_vec(&record).unwrap(),
+                serde_json::to_vec(&legacy).unwrap()
+            );
         }
-        assert_eq!(serde_json::to_vec(&doc).unwrap(), original, "borrowed serialization cannot change authored values");
+        assert_eq!(
+            serde_json::to_vec(&doc).unwrap(),
+            original,
+            "borrowed serialization cannot change authored values"
+        );
     }
 }
 #[test]
-fn version_two_image_envelopes_remain_readable(){
-    let fixture=Fixture::new();let doc=document(2);let mut receipt=fixture.write(&doc);let cancel=AtomicBool::new(false);
-    modify(&fixture.path,0,IMAGE_MAGIC);modify(&fixture.path,receipt.bytes-8,IMAGE_MAGIC);
-    let mut file=File::open(&fixture.path).unwrap();file.seek(SeekFrom::Start(receipt.bytes-FOOTER_BYTES)).unwrap();let mut footer=[0u8;FOOTER_BYTES as usize];file.read_exact(&mut footer).unwrap();receipt.footer_hash=sha(&footer);
-    let (restored,_)=Reader::open(&fixture.path,&receipt,&cancel).unwrap().into_document(&cancel).unwrap();assert_eq!(restored,doc);
+fn version_two_image_envelopes_remain_readable() {
+    let fixture = Fixture::new();
+    let doc = document(2);
+    let mut receipt = fixture.write(&doc);
+    let cancel = AtomicBool::new(false);
+    modify(&fixture.path, 0, IMAGE_MAGIC);
+    modify(&fixture.path, receipt.bytes - 8, IMAGE_MAGIC);
+    let mut file = File::open(&fixture.path).unwrap();
+    file.seek(SeekFrom::Start(receipt.bytes - FOOTER_BYTES))
+        .unwrap();
+    let mut footer = [0u8; FOOTER_BYTES as usize];
+    file.read_exact(&mut footer).unwrap();
+    receipt.footer_hash = sha(&footer);
+    let (restored, _) = Reader::open(&fixture.path, &receipt, &cancel)
+        .unwrap()
+        .into_document(&cancel)
+        .unwrap();
+    assert_eq!(restored, doc);
 }
 
 #[test]
@@ -511,7 +725,11 @@ fn repeated_large_demand_verifies_the_index_once_and_reuses_decoded_nodes() {
     let ids: Vec<_> = doc.nodes.keys().cloned().take(50).collect();
     let first = reader.read_demand(ids.clone(), &cancel).unwrap();
     assert_eq!(first.len(), 50);
-    assert_eq!(reader.stats().index_proofs, 1, "a large demand verifies the merkle index once");
+    assert_eq!(
+        reader.stats().index_proofs,
+        1,
+        "a large demand verifies the merkle index once"
+    );
     let reads = reader.stats().node_reads;
     assert!(reads >= 50);
     let before = reader.stats();
@@ -524,34 +742,47 @@ fn repeated_large_demand_verifies_the_index_once_and_reuses_decoded_nodes() {
     let small: Vec<_> = doc.nodes.keys().cloned().take(2).collect();
     let mut other = Reader::open(&fixture.path, &receipt, &cancel).unwrap();
     other.read_demand(small, &cancel).unwrap();
-    assert!(other.stats().index_proofs > 1, "a tiny demand keeps the per-row proof");
+    assert!(
+        other.stats().index_proofs > 1,
+        "a tiny demand keeps the per-row proof"
+    );
 }
 
 #[test]
 fn moving_viewport_pins_hits_then_evicts_old_nodes_and_reloads_exact_values() {
-    let fixture=Fixture::new();
-    let doc=document(80);
-    let receipt=fixture.write(&doc);
-    let cancel=AtomicBool::new(false);
-    let mut reader=Reader::open(&fixture.path,&receipt,&cancel).unwrap();
-    let ids:Vec<_>=doc.nodes.keys().cloned().take(8).collect();
-    let initial=reader.read_demand(ids.clone(),&cancel).unwrap();
-    let largest=reader.node_cache.values().map(|row|row.charge).max().unwrap();
+    let fixture = Fixture::new();
+    let doc = document(80);
+    let receipt = fixture.write(&doc);
+    let cancel = AtomicBool::new(false);
+    let mut reader = Reader::open(&fixture.path, &receipt, &cancel).unwrap();
+    let ids: Vec<_> = doc.nodes.keys().cloned().take(8).collect();
+    let initial = reader.read_demand(ids.clone(), &cancel).unwrap();
+    let largest = reader
+        .node_cache
+        .values()
+        .map(|row| row.charge)
+        .max()
+        .unwrap();
     reader.release_directory();
-    reader.node_allowance=largest*2;
-    reader.read_demand(ids[..2].to_vec(),&cancel).unwrap();
+    reader.node_allowance = largest * 2;
+    reader.read_demand(ids[..2].to_vec(), &cancel).unwrap();
     for key in &ids[2..] {
-        let selected=reader.read_demand(vec![key.clone(),ids[0].clone()],&cancel).unwrap();
-        assert_eq!(selected[key],initial[key]);
+        let selected = reader
+            .read_demand(vec![key.clone(), ids[0].clone()], &cancel)
+            .unwrap();
+        assert_eq!(selected[key], initial[key]);
         assert!(reader.node_cache.contains_key(&ids[0]));
         assert!(reader.node_cache.contains_key(key));
-        assert!(reader.node_cache_bytes<=reader.node_allowance);
+        assert!(reader.node_cache_bytes <= reader.node_allowance);
     }
     assert!(!reader.node_cache.contains_key(&ids[1]));
-    let before=reader.stats();
-    assert_eq!(reader.read_demand(vec![ids[1].clone()],&cancel).unwrap()[&ids[1]],initial[&ids[1]]);
-    assert!(reader.stats().node_reads>before.node_reads);
+    let before = reader.stats();
+    assert_eq!(
+        reader.read_demand(vec![ids[1].clone()], &cancel).unwrap()[&ids[1]],
+        initial[&ids[1]]
+    );
+    assert!(reader.stats().node_reads > before.node_reads);
     reader.release_directory();
     assert!(reader.node_cache.is_empty() && reader.recency.is_empty());
-    assert_eq!(reader.node_cache_bytes,0);
+    assert_eq!(reader.node_cache_bytes, 0);
 }

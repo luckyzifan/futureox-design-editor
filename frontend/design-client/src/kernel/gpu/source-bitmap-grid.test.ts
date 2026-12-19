@@ -100,18 +100,23 @@ it('exact frames stay off the straight grid and image paint does not enable byte
  expect(hostedStraightFloatInputs([other],undefined,blank)).toEqual({inputs:[other],byteImage:blank})
  expect(()=>hostedStraightFloatInputs([straight,other],straight,blank)).toThrow('hosted paint source')
 })
-it('straight uploads pad only the WebGPU row stride and keep every logical texel',()=>{
+it('straight uploads keep compact rows and borrow the caller view without padding',()=>{
  const aligned=new Uint8Array(256*2*4);aligned[4]=9;aligned[256*4+7]=3
  const same=straightImageUploadRows(aligned,256,2)
  expect(same.bytesPerRow).toBe(1024);expect(same.bytes).toBe(aligned)
  const width=272,height=3,bytes=new Uint8Array(width*height*4)
  bytes[0]=11;bytes[width*4-1]=22;bytes[(height-1)*width*4+5]=33
- const padded=straightImageUploadRows(bytes,width,height)
- expect(padded.bytesPerRow).toBe(1280);expect(padded.bytesPerRow%256).toBe(0)
- expect(padded.bytes).not.toBe(bytes);expect(padded.bytes.length).toBe(1280*height)
- expect(padded.bytes[0]).toBe(11);expect(padded.bytes[width*4-1]).toBe(22);expect(padded.bytes[1280*2+5]).toBe(33)
- expect(padded.bytes[width*4]).toBe(0)
+ const compact=straightImageUploadRows(bytes,width,height)
+ expect(compact.bytesPerRow).toBe(width*4);expect(compact.bytesPerRow%256).not.toBe(0)
+ expect(compact.bytes).toBe(bytes);expect(compact.bytes.buffer).toBe(bytes.buffer)
+ expect(compact.bytes.byteOffset).toBe(bytes.byteOffset);expect(compact.bytes.byteLength).toBe(width*height*4)
+ expect(compact.bytes.length).toBe(width*height*4);expect(compact.bytes.buffer.byteLength).toBe(width*height*4)
+ expect(compact.bytes[0]).toBe(11);expect(compact.bytes[width*4-1]).toBe(22);expect(compact.bytes[(height-1)*width*4+5]).toBe(33)
+ const raw=new Uint8Array(width*height*4+8),view=raw.subarray(4,4+width*height*4)
+ const offset=straightImageUploadRows(view,width,height)
+ expect(offset.bytes).toBe(view);expect(offset.bytes.byteOffset).toBe(4);expect(offset.bytesPerRow).toBe(width*4)
  expect(()=>straightImageUploadRows(bytes,width,height-1)).toThrow('Invalid straight sRGB source')
+ expect(()=>straightImageUploadRows(bytes,width+1,height)).toThrow('Invalid straight sRGB source')
 })
 it('a rotated footprint reads each source row once and keeps the pair tap grid',()=>{
  const iw=48,ih=36,b={x:0,y:0,w:24,h:18}

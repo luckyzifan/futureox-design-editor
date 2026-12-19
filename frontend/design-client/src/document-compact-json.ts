@@ -139,23 +139,6 @@ function hydratePaint(paint: unknown): unknown {
     hydrated.stops = [{ offset: 0, color: source.color }, { offset: 1, color: '#f5b8dc' }]
   return hydrated
 }
-/** Component resolution returns typed rows. Rust expands an omitted
- * solid placeholder to an empty stop array. Preserve the authored editor
- * controls only when the very same paint omitted those defaults on input.
- * The returned row is freshly decoded, never an existing published record. */
-export function restoreLayoutStops(source: DesignNode | undefined, decoded: DesignNode) {
-  if (!source || source.id !== decoded.id || source.instance || source.instanceOrigin ||
-      decoded.instance || decoded.instanceOrigin || source.booleanOperation || source.styleRefs) return decoded
-  const restore = (old: Paint | undefined, paint: Paint) => {
-    if (old && old.id && old.id === paint.id && old.kind === 'solid' && paint.kind === old.kind &&
-        old.color === paint.color && paint.stops?.length === 0 && isPlaceholderStops(old, old.stops))
-      paint.stops = old.stops
-  }
-  for (let i = 0; i < decoded.fills.length; i++) restore(source.fills[i], decoded.fills[i])
-  for (let i = 0; i < decoded.strokes.length; i++) restore(source.strokes[i]?.paint, decoded.strokes[i].paint)
-  return decoded
-}
-
 function hydrateStroke(stroke: unknown): unknown {
   if (!isStrokeLike(stroke)) return stroke
   const record = stroke as RecordValue

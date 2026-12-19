@@ -1,4 +1,5 @@
 import { committedViewport } from './committed-viewport'
+import { useLazyRef } from '../use-lazy-ref'
 import { isHardwareAdapterDescription } from './hardware-adapter-description'
 import { planAdaptivePanTiles } from './adaptive-pan-tiles'
 import { navigationOverview, overviewWarmBatch } from './navigation-overview'
@@ -90,8 +91,7 @@ import { captureViewportPreview, reusableViewportPreview, viewportPreviewDeviceK
 let nextTerminalQualitySequence = 0
 const NATIVE_HISTORY_MIN_SETTLE_MS = 1000
 
-/** O(1)-bounded check (`<= limit + 1` node visits) detecting whether at least
- * one selected container owns a multi-node subtree exceeding `limit` nodes.
+/** Inspect at most `limit + 1` nodes for a selected container over budget.
  * Single or <=16 leaf selections stay false so localized leaf edits preserve
  * their 512px world-tile cache; complex artboard/group transforms (`Products`,
  * 9k+ nodes) become eligible for atomic `wholeViewportCommit` once >=75% of the
@@ -546,7 +546,7 @@ export function ProgressiveSurfaceImpl(
   const [tiles, setTiles] = useState<Map<string, PaintedTile>>(() => new Map())
   const tileRef = useRef(tiles),
     ready = useRef(new Set<string>())
-  const presentationOwnership = useRef(new PresentationOwnership())
+  const presentationOwnership = useLazyRef(() => new PresentationOwnership())
   const previewDevice = useRef<{ client: object | null; key?: string }>({ client: null })
   const previewReuseSequence = useRef(0)
   const [bitmapRetirement] = useState(() => new BitmapRetirement())
@@ -570,7 +570,7 @@ export function ProgressiveSurfaceImpl(
     fit?: { client: KernelClient; view: CanvasCamera; from: CanvasCamera; width: number; height: number; dpr: number } } | null>(null)
   const overviewReuses = useRef(0)
   const protectedKeys = useRef(new Set<string>())
-  const coverageRetention = useRef(new CoverageRetention())
+  const coverageRetention = useLazyRef(() => new CoverageRetention())
   const coverageBootstrap = useRef(0)
   const revision = useRef(0),
     serial = useRef(0),
@@ -4700,7 +4700,7 @@ export function ProgressiveSurfaceImpl(
           settledDocument={fullPlanReady ? doc : undefined}
           onPresented={(frame,source,device?: ViewportPreviewDevice)=>{
             observeBacking(source)
-            const deviceKey = viewportPreviewDeviceKey(device), c = client.current
+            const deviceKey = viewportPreviewDeviceKey(device), c = client.current, ids = new Set(frame.ids)
             if (deviceKey && device?.client === c) {
               const previousDevice = previewDevice.current
               if (previousDevice.client === c && previousDevice.key && previousDevice.key !== deviceKey) {
@@ -4714,10 +4714,12 @@ export function ProgressiveSurfaceImpl(
                 if (capture) nativeNavigationHandoff.finish(capture, false)
                 nativeNavigationHandoff.invalidate()
               }
-              const ids = new Set(frame.ids)
-              let changed = false
-              for (const tile of tileRef.current.values()) if (tile.gpuTile !== undefined &&
-                  ids.has(tile.gpuTile) && ready.current.has(tile.key)) {
+              let changed = false, stale = false
+              for (const tile of tileRef.current.values()) {
+                if (tile.gpuTile === undefined || !ids.has(tile.gpuTile) || !ready.current.has(tile.key)) {
+                  if (tile.residentDevice?.client === c && tile.residentDevice.key !== deviceKey) stale = true
+                  continue
+                }
                 if (tile.residentDevice?.client !== c || tile.residentDevice.key !== deviceKey) {
                   tile.residentDevice = { client: c, key: deviceKey }; changed = true
                 }
@@ -4726,10 +4728,8 @@ export function ProgressiveSurfaceImpl(
                 }
               }
               previewDevice.current = { client: c, key: deviceKey }
-              // Unknown initial ownership is not device loss. Preserve the
-              // just-published frame and retire only acknowledged old-owner
-              // cached captures, never unacknowledged incoming replacements.
-              dropTiles((_key, tile) => tile.residentDevice?.client === c && tile.residentDevice.key !== deviceKey)
+              // Retire stale owners only. Unacknowledged incoming tiles have no device yet.
+              if (stale) dropTiles((_key, tile) => tile.residentDevice?.client === c && tile.residentDevice.key !== deviceKey)
               if (changed) setTiles(new Map(tileRef.current))
               const capture = nativeNavigationHandoff.current
               if (capture?.state === 'delivered') {
@@ -4740,9 +4740,7 @@ export function ProgressiveSurfaceImpl(
               }
             }
             if (renderDiagnostics.recording) {
-              const ids = new Set(frame.ids)
-              // These are acknowledged texture sampling densities, not a
-              // pixel-quality oracle. A received tile is not yet published.
+              // Acknowledged texture density alone does not certify output quality.
               const densities = [...tileRef.current.values()]
                 .filter(tile => tile.gpuTile !== undefined && ids.has(tile.gpuTile))
                 .map(tile => tile.zoom)
@@ -4773,7 +4771,7 @@ export function ProgressiveSurfaceImpl(
               setDisplayed(previous => previous?.document === doc && previous.revision === contract.revision &&
                 !previous.preview ? previous : replacementFrame)
             }
-            acknowledged.current={...frame,ids:new Set(frame.ids)};commitRef.current()
+            acknowledged.current = { ...frame, ids }; commitRef.current()
             for (const wake of [...presentationWaiters.current]) wake()
             if(source){
               const unverifiedExact = exactCommitPlan === plan && !source.preview &&

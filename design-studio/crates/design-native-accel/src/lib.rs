@@ -11,12 +11,12 @@ pub mod android_font;
 pub mod apple_iosurface;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cpu_features;
-pub mod preview_q12;
 pub mod float16_simd;
 pub mod gpu_buffer_simd;
 pub mod gpu_frame_slots;
 pub mod pixel_simd;
 pub mod platform_shm;
+pub mod preview_q12;
 pub mod sha256_hw;
 pub mod spatial_simd;
 
@@ -41,9 +41,10 @@ pub use pixel_simd::{
     composite_over_normal_masked_f32x4, composite_over_normal_opacity_f32x4,
     composite_pixels_over_mode, composite_pixels_over_mode_masked, composite_pixels_over_normal,
     composite_pixels_over_normal_masked, composite_pixels_over_normal_opacity,
-    extend_pixels_le_bytes, pixel_le_bytes, pixels_as_f32, pixels_into_f32_vec,
-    pixels_to_straight_rgba8, premul_f32_to_rgba8, quantize_pixels_rgba8, quantize_rgba8_f32x4,
-    rgba8_to_premul_f32, scale_f32x4, scale_pixels, straight_rgba8_to_pixels,
+    extend_pixels_le_bytes, gradient_blur_composite_f32x4, gradient_blur_composite_pixels,
+    gradient_endpoint_mix_f32x4, gradient_endpoint_mix_pixels, pixel_le_bytes, pixels_as_f32,
+    pixels_into_f32_vec, pixels_to_straight_rgba8, premul_f32_to_rgba8, quantize_pixels_rgba8,
+    quantize_rgba8_f32x4, rgba8_to_premul_f32, scale_f32x4, scale_pixels, straight_rgba8_to_pixels,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use platform_shm::MappedFrameBuffer;

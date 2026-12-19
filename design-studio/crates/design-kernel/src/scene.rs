@@ -3045,15 +3045,13 @@ impl Document {
                 {
                     return Err("Image adjustments require an image paint and schema 13".into());
                 }
-                if paint.tile.is_some()
-                    && (!matches!(paint.kind.as_str(), "image" | "pattern")
-                        || (paint.kind == "image" && self.schema_version < 14)
-                        || paint.tile.as_ref().is_some_and(|t| !t.validate()))
-                {
-                    return Err(
-                        "Pattern tiling requires an image or pattern paint and valid tile settings"
-                            .into(),
-                    );
+                if let Some(tile) = &paint.tile {
+                    if paint.kind == "image" && self.schema_version < 14 {
+                        return Err("Pattern tiling on image paints requires schema 14".into());
+                    }
+                    if !matches!(paint.kind.as_str(), "image" | "pattern") || !tile.validate() {
+                        return Err("Pattern tiling requires an image paint or a pattern paint with valid tile settings".into());
+                    }
                 }
                 if let Some(source_id) = paint.source_node_id.as_deref()
                     && (paint.kind != "pattern"

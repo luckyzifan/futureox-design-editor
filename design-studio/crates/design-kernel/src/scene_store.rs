@@ -4,29 +4,32 @@
 //! bounded authenticated rkyv directory; neither open path scans node payloads.
 //! Individual payload reads remain authenticated, including later file changes.
 use crate::scene::{Document, Node};
-use crate::vector_geometry::{GeometryKey,VectorGeometry,packed::PackedGeometry};
+use crate::vector_geometry::{GeometryKey, VectorGeometry, packed::PackedGeometry};
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
     borrow::Cow,
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
-mod record_node;
-mod node_json;
-mod dense;
-mod archive_envelope;
-#[cfg(feature="mapped-source-snapshot")]
+#[cfg(feature = "mapped-source-snapshot")]
 pub(crate) mod archive;
-#[cfg(feature="mapped-source-snapshot")]
+mod archive_envelope;
+mod dense;
+mod node_json;
+mod record_node;
+#[cfg(feature = "mapped-source-snapshot")]
 mod render_metadata;
 use node_json::Decoder;
 
 const MAGIC: &[u8; 8] = b"FXSCENE4";
-const GEOMETRY_MAGIC: &[u8;8]=b"FXSCENE3";
+const GEOMETRY_MAGIC: &[u8; 8] = b"FXSCENE3";
 const IMAGE_MAGIC: &[u8; 8] = b"FXSCENE2";
 const LEGACY_MAGIC: &[u8; 8] = b"FXSCENE1";
 const ROW_BYTES: u64 = 96;
@@ -126,84 +129,206 @@ struct Metadata {
 // it never loads a global image table or unrelated metadata.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ImageSlot { stroke: bool, index: usize }
+struct ImageSlot {
+    stroke: bool,
+    index: usize,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ImageAddress { node: String, slot: ImageSlot }
+struct ImageAddress {
+    node: String,
+    slot: ImageSlot,
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ImageReference { slot: ImageSlot, source: ImageAddress }
+struct ImageReference {
+    slot: ImageSlot,
+    source: ImageAddress,
+}
 #[derive(Serialize)]
-struct NodeRecordRef<'a> { #[serde(serialize_with="record_node::without_geometry")] node: Cow<'a, Node>, images: Vec<ImageReference>, #[serde(skip_serializing_if="Option::is_none")] geometry:Option<String>, #[serde(skip_serializing_if="Option::is_none")] vectors:Option<PackedGeometry> }
+struct NodeRecordRef<'a> {
+    #[serde(serialize_with = "record_node::without_geometry")]
+    node: Cow<'a, Node>,
+    images: Vec<ImageReference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    geometry: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vectors: Option<PackedGeometry>,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NodeRecord { node: Node, images: Vec<ImageReference>, #[serde(default)] geometry:Option<String>, #[serde(default)] vectors:Option<PackedGeometry> }
+struct NodeRecord {
+    node: Node,
+    images: Vec<ImageReference>,
+    #[serde(default)]
+    geometry: Option<String>,
+    #[serde(default)]
+    vectors: Option<PackedGeometry>,
+}
 type SharedImages = HashMap<ImageAddress, Arc<str>>;
-type SharedGeometry=HashMap<String,Arc<VectorGeometry>>;
-fn image_at<'a>(node:&'a Node,slot:&ImageSlot)->Option<&'a Arc<str>> {
-    if slot.stroke {node.strokes.get(slot.index)?.paint.image.as_ref()}
-    else {node.fills.get(slot.index)?.image.as_ref()}
-}
-fn image_at_mut<'a>(node:&'a mut Node,slot:&ImageSlot)->Option<&'a mut Option<Arc<str>>> {
-    if slot.stroke {Some(&mut node.strokes.get_mut(slot.index)?.paint.image)}
-    else {Some(&mut node.fills.get_mut(slot.index)?.image)}
-}
-fn inline_images(node:&Node)->impl Iterator<Item=(ImageSlot,&Arc<str>)> {
-    node.fills.iter().enumerate().filter_map(|(index,p)|p.image.as_ref().map(|image|(ImageSlot{stroke:false,index},image)))
-        .chain(node.strokes.iter().enumerate().filter_map(|(index,s)|s.paint.image.as_ref().map(|image|(ImageSlot{stroke:true,index},image))))
-}
-fn share_record<'a>(node:&'a Node,seen:&mut HashMap<Arc<str>,ImageAddress>,geometries:&mut HashMap<GeometryKey,String>)->io::Result<NodeRecordRef<'a>> {
-    let mut record=NodeRecordRef{node:Cow::Borrowed(node),images:Vec::new(),geometry:None,vectors:None};
-    if let Some(geometry)=&node.vector_geometry {
-        let key=GeometryKey(geometry.clone());
-        if let Some(source)=geometries.get(&key){record.geometry=Some(source.clone());}
-        else{record.vectors=Some(PackedGeometry::new(geometry).map_err(invalid_owned)?);geometries.insert(key,node.id.clone());}
+type SharedGeometry = HashMap<String, Arc<VectorGeometry>>;
+fn image_at<'a>(node: &'a Node, slot: &ImageSlot) -> Option<&'a Arc<str>> {
+    if slot.stroke {
+        node.strokes.get(slot.index)?.paint.image.as_ref()
+    } else {
+        node.fills.get(slot.index)?.image.as_ref()
     }
-    for (slot,image) in inline_images(node) {
-        if let Some(source)=seen.get(image) {
-            *image_at_mut(record.node.to_mut(),&slot).unwrap()=None;
-            record.images.push(ImageReference{slot,source:source.clone()});
+}
+fn image_at_mut<'a>(node: &'a mut Node, slot: &ImageSlot) -> Option<&'a mut Option<Arc<str>>> {
+    if slot.stroke {
+        Some(&mut node.strokes.get_mut(slot.index)?.paint.image)
+    } else {
+        Some(&mut node.fills.get_mut(slot.index)?.image)
+    }
+}
+fn inline_images(node: &Node) -> impl Iterator<Item = (ImageSlot, &Arc<str>)> {
+    node.fills
+        .iter()
+        .enumerate()
+        .filter_map(|(index, p)| {
+            p.image.as_ref().map(|image| {
+                (
+                    ImageSlot {
+                        stroke: false,
+                        index,
+                    },
+                    image,
+                )
+            })
+        })
+        .chain(node.strokes.iter().enumerate().filter_map(|(index, s)| {
+            s.paint.image.as_ref().map(|image| {
+                (
+                    ImageSlot {
+                        stroke: true,
+                        index,
+                    },
+                    image,
+                )
+            })
+        }))
+}
+fn share_record<'a>(
+    node: &'a Node,
+    seen: &mut HashMap<Arc<str>, ImageAddress>,
+    geometries: &mut HashMap<GeometryKey, String>,
+) -> io::Result<NodeRecordRef<'a>> {
+    let mut record = NodeRecordRef {
+        node: Cow::Borrowed(node),
+        images: Vec::new(),
+        geometry: None,
+        vectors: None,
+    };
+    if let Some(geometry) = &node.vector_geometry {
+        let key = GeometryKey(geometry.clone());
+        if let Some(source) = geometries.get(&key) {
+            record.geometry = Some(source.clone());
+        } else {
+            record.vectors = Some(PackedGeometry::new(geometry).map_err(invalid_owned)?);
+            geometries.insert(key, node.id.clone());
         }
     }
-    for (slot,image) in inline_images(node) {
-        seen.entry(image.clone()).or_insert_with(||ImageAddress{node:node.id.clone(),slot});
+    for (slot, image) in inline_images(node) {
+        if let Some(source) = seen.get(image) {
+            *image_at_mut(record.node.to_mut(), &slot).unwrap() = None;
+            record.images.push(ImageReference {
+                slot,
+                source: source.clone(),
+            });
+        }
+    }
+    for (slot, image) in inline_images(node) {
+        seen.entry(image.clone()).or_insert_with(|| ImageAddress {
+            node: node.id.clone(),
+            slot,
+        });
     }
     Ok(record)
 }
-fn unpack_record(mut record:NodeRecord)->io::Result<NodeRecord>{
-    if let Some(vectors)=record.vectors.take(){
-        if record.geometry.is_some()||record.node.vector_geometry.is_some(){return Err(invalid("Ambiguous packed scene geometry"));}
-        record.node.vector_geometry=Some(Arc::new(vectors.unpack().map_err(invalid_owned)?));
+fn unpack_record(mut record: NodeRecord) -> io::Result<NodeRecord> {
+    if let Some(vectors) = record.vectors.take() {
+        if record.geometry.is_some() || record.node.vector_geometry.is_some() {
+            return Err(invalid("Ambiguous packed scene geometry"));
+        }
+        record.node.vector_geometry = Some(Arc::new(vectors.unpack().map_err(invalid_owned)?));
     }
     record.node.compact_storage();
     Ok(record)
 }
-fn invalid_owned(message:String)->io::Error{invalid(&message)}
-fn restore_record(mut record:NodeRecord,images:&mut SharedImages,geometries:&mut SharedGeometry)->io::Result<Node> {
-    if let Some(source)=record.geometry {
-        if source>=record.node.id||record.node.vector_geometry.is_some(){return Err(invalid("Invalid scene geometry reference"));}
-        record.node.vector_geometry=Some(geometries.get(&source).ok_or_else(||invalid("Missing authenticated scene geometry"))?.clone());
-    }else if let Some(geometry)=&record.node.vector_geometry {geometries.entry(record.node.id.clone()).or_insert_with(||geometry.clone());}
+fn invalid_owned(message: String) -> io::Error {
+    invalid(&message)
+}
+fn restore_record(
+    mut record: NodeRecord,
+    images: &mut SharedImages,
+    geometries: &mut SharedGeometry,
+) -> io::Result<Node> {
+    if let Some(source) = record.geometry {
+        if source >= record.node.id || record.node.vector_geometry.is_some() {
+            return Err(invalid("Invalid scene geometry reference"));
+        }
+        record.node.vector_geometry = Some(
+            geometries
+                .get(&source)
+                .ok_or_else(|| invalid("Missing authenticated scene geometry"))?
+                .clone(),
+        );
+    } else if let Some(geometry) = &record.node.vector_geometry {
+        geometries
+            .entry(record.node.id.clone())
+            .or_insert_with(|| geometry.clone());
+    }
 
-    let mut slots=HashSet::new();
+    let mut slots = HashSet::new();
     for reference in record.images {
-        if reference.source.node>=record.node.id || !slots.insert(reference.slot.clone()) {
+        if reference.source.node >= record.node.id || !slots.insert(reference.slot.clone()) {
             return Err(invalid("Invalid scene image reference order"));
         }
-        let target=image_at_mut(&mut record.node,&reference.slot).ok_or_else(||invalid("Missing scene image paint"))?;
-        if target.is_some(){return Err(invalid("Ambiguous scene image paint"))}
-        *target=Some(images.get(&reference.source).ok_or_else(||invalid("Missing authenticated scene image"))?.clone());
+        let target = image_at_mut(&mut record.node, &reference.slot)
+            .ok_or_else(|| invalid("Missing scene image paint"))?;
+        if target.is_some() {
+            return Err(invalid("Ambiguous scene image paint"));
+        }
+        *target = Some(
+            images
+                .get(&reference.source)
+                .ok_or_else(|| invalid("Missing authenticated scene image"))?
+                .clone(),
+        );
     }
     // References are not valid canonical sources. Only originally inline
     // payloads may be addressed, so chains/cycles cannot accumulate IO/work.
-    for (slot,image) in inline_images(&record.node) {
-        if !slots.contains(&slot) {images.entry(ImageAddress{node:record.node.id.clone(),slot}).or_insert_with(||image.clone());}
+    for (slot, image) in inline_images(&record.node) {
+        if !slots.contains(&slot) {
+            images
+                .entry(ImageAddress {
+                    node: record.node.id.clone(),
+                    slot,
+                })
+                .or_insert_with(|| image.clone());
+        }
     }
     Ok(record.node)
 }
-fn read_node_record(source:impl Read,length:u64,hash:[u8;32],shared:bool,cancel:&AtomicBool,scratch:&mut Vec<u8>,decoder:Decoder)->io::Result<NodeRecord> {
-    if shared {read_json_from(source,length,hash,cancel,scratch,decoder).and_then(unpack_record)}
-    else {read_json_from(source,length,hash,cancel,scratch,decoder).map(|node|NodeRecord{node,images:vec![],geometry:None,vectors:None})}
+fn read_node_record(
+    source: impl Read,
+    length: u64,
+    hash: [u8; 32],
+    shared: bool,
+    cancel: &AtomicBool,
+    scratch: &mut Vec<u8>,
+    decoder: Decoder,
+) -> io::Result<NodeRecord> {
+    if shared {
+        read_json_from(source, length, hash, cancel, scratch, decoder).and_then(unpack_record)
+    } else {
+        read_json_from(source, length, hash, cancel, scratch, decoder).map(|node| NodeRecord {
+            node,
+            images: vec![],
+            geometry: None,
+            vectors: None,
+        })
+    }
 }
 
 struct HashWriter<'a, W> {
@@ -276,15 +401,23 @@ fn read_json_from<T: serde::de::DeserializeOwned>(
         // large node/image record must not pin megabytes for later tiny reads.
         // DeserializeOwned ensures no returned node borrows this storage.
         let mut temporary = Vec::new();
-        let bytes = if length <= RETAIN_LIMIT { scratch } else { &mut temporary };
+        let bytes = if length <= RETAIN_LIMIT {
+            scratch
+        } else {
+            &mut temporary
+        };
         let length = length as usize;
-        bytes.try_reserve_exact(length.saturating_sub(bytes.len())).map_err(io::Error::other)?;
+        bytes
+            .try_reserve_exact(length.saturating_sub(bytes.len()))
+            .map_err(io::Error::other)?;
         bytes.resize(length, 0);
         for chunk in bytes.chunks_mut(64 * 1024) {
             check(cancel)?;
             source.read_exact(chunk)?;
         }
-        if sha(bytes) != hash { return Err(invalid("Scene record content changed")); }
+        if sha(bytes) != hash {
+            return Err(invalid("Scene record content changed"));
+        }
         let value = decoder.parse(bytes)?;
         check(cancel)?;
         return Ok(value);
@@ -521,14 +654,30 @@ impl ValidatedSource {
         document.validate_native_source()?;
         Ok(Self(document))
     }
-    pub fn into_document(self) -> Document { self.0 }
-    pub fn write(&self, path: &Path, generation: &str, warnings: &[String], cancel: &AtomicBool) -> io::Result<Descriptor> {
-        write_source(path, generation, SourceToWrite::Validated(self), warnings, cancel)
+    pub fn into_document(self) -> Document {
+        self.0
+    }
+    pub fn write(
+        &self,
+        path: &Path,
+        generation: &str,
+        warnings: &[String],
+        cancel: &AtomicBool,
+    ) -> io::Result<Descriptor> {
+        write_source(
+            path,
+            generation,
+            SourceToWrite::Validated(self),
+            warnings,
+            cancel,
+        )
     }
 }
 impl std::ops::Deref for ValidatedSource {
     type Target = Document;
-    fn deref(&self) -> &Document { &self.0 }
+    fn deref(&self) -> &Document {
+        &self.0
+    }
 }
 #[derive(Clone, Copy)]
 enum SourceToWrite<'a> {
@@ -537,9 +686,12 @@ enum SourceToWrite<'a> {
 }
 impl<'a> SourceToWrite<'a> {
     fn document(self) -> &'a Document {
-        match self { Self::Raw(doc) => doc, Self::Validated(doc) => doc }
+        match self {
+            Self::Raw(doc) => doc,
+            Self::Validated(doc) => doc,
+        }
     }
-    #[cfg(feature="mapped-source-snapshot")]
+    #[cfg(feature = "mapped-source-snapshot")]
     fn checked_document(self) -> io::Result<&'a Document> {
         if let Self::Raw(doc) = self {
             doc.validate_native_source().map_err(invalid_owned)?;
@@ -552,24 +704,45 @@ impl<'a> SourceToWrite<'a> {
 /// is the returned descriptor after all records/index/footer have been flushed;
 /// failed or cancelled writes remove only their own newly-created files.
 pub fn write(
-    path:&Path,generation:&str,document:&Document,warnings:&[String],cancel:&AtomicBool,
+    path: &Path,
+    generation: &str,
+    document: &Document,
+    warnings: &[String],
+    cancel: &AtomicBool,
 ) -> io::Result<Descriptor> {
-    write_source(path, generation, SourceToWrite::Raw(document), warnings, cancel)
+    write_source(
+        path,
+        generation,
+        SourceToWrite::Raw(document),
+        warnings,
+        cancel,
+    )
 }
 fn write_source(
-    path:&Path,generation:&str,source:SourceToWrite<'_>,warnings:&[String],cancel:&AtomicBool,
+    path: &Path,
+    generation: &str,
+    source: SourceToWrite<'_>,
+    warnings: &[String],
+    cancel: &AtomicBool,
 ) -> io::Result<Descriptor> {
-    let mapped=match std::env::var("CORE_SOURCE_SNAPSHOT_FORMAT").as_deref() {
-        Err(std::env::VarError::NotPresent)|Ok("legacy")=>false,
-        Ok("mapped")=>true,_=>return Err(invalid("Invalid CORE_SOURCE_SNAPSHOT_FORMAT")),
+    let mapped = match std::env::var("CORE_SOURCE_SNAPSHOT_FORMAT").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("legacy") => false,
+        Ok("mapped") => true,
+        _ => return Err(invalid("Invalid CORE_SOURCE_SNAPSHOT_FORMAT")),
     };
-    #[cfg(not(feature="mapped-source-snapshot"))]
-    if mapped {return Err(invalid("Mapped source snapshot support was not compiled"));}
-    let base=write_legacy(path,generation,source.document(),warnings,cancel)?;
-    #[cfg(feature="mapped-source-snapshot")]
+    #[cfg(not(feature = "mapped-source-snapshot"))]
     if mapped {
-        return match archive::append(path,base,source,cancel) {
-            Ok(descriptor)=>Ok(descriptor),Err(error)=>{let _=fs::remove_file(path);Err(error)},
+        return Err(invalid("Mapped source snapshot support was not compiled"));
+    }
+    let base = write_legacy(path, generation, source.document(), warnings, cancel)?;
+    #[cfg(feature = "mapped-source-snapshot")]
+    if mapped {
+        return match archive::append(path, base, source, cancel) {
+            Ok(descriptor) => Ok(descriptor),
+            Err(error) => {
+                let _ = fs::remove_file(path);
+                Err(error)
+            }
         };
     }
     Ok(base)
@@ -577,18 +750,45 @@ fn write_source(
 
 /// Explicit migration writes a fresh destination. The source is never
 /// modified, and the authenticated complete representation is retained.
-#[cfg(feature="mapped-source-snapshot")]
-pub fn migrate(source:&Path,expected:&Descriptor,destination:&Path,cancel:&AtomicBool)->io::Result<Descriptor> {
-    let source=Reader::open(source,expected,cancel)?;let base=source.prefix.clone();
-    let mut output=OpenOptions::new().write(true).create_new(true).open(destination)?;
-    let mut owned=OwnedFile{path:destination.into(),published:false};
-    let mut input=RangeReader{file:&source.file,position:0,end:base.bytes};let mut buffer=[0u8;64*1024];
-    loop {check(cancel)?;let n=input.read(&mut buffer)?;if n==0 {break;}output.write_all(&buffer[..n])?;}
-    output.sync_all()?;drop(output);
+#[cfg(feature = "mapped-source-snapshot")]
+pub fn migrate(
+    source: &Path,
+    expected: &Descriptor,
+    destination: &Path,
+    cancel: &AtomicBool,
+) -> io::Result<Descriptor> {
+    let source = Reader::open(source, expected, cancel)?;
+    let base = source.prefix.clone();
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
+    let mut owned = OwnedFile {
+        path: destination.into(),
+        published: false,
+    };
+    let mut input = RangeReader {
+        file: &source.file,
+        position: 0,
+        end: base.bytes,
+    };
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        check(cancel)?;
+        let n = input.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        output.write_all(&buffer[..n])?;
+    }
+    output.sync_all()?;
+    drop(output);
     // Validate the copied prefix, not a prior view of a mutable source path.
     // All original bytes (including unknown/provenance fields) stay unchanged.
-    let (document,_)=Reader::open(destination,&base,cancel)?.into_document(cancel)?;
-    let descriptor=archive::append(destination,base,SourceToWrite::Raw(&document),cancel)?;owned.published=true;Ok(descriptor)
+    let (document, _) = Reader::open(destination, &base, cancel)?.into_document(cancel)?;
+    let descriptor = archive::append(destination, base, SourceToWrite::Raw(&document), cancel)?;
+    owned.published = true;
+    Ok(descriptor)
 }
 
 fn write_legacy(
@@ -598,10 +798,17 @@ fn write_legacy(
     warnings: &[String],
     cancel: &AtomicBool,
 ) -> io::Result<Descriptor> {
-    write_format(path,generation,document,warnings,cancel,true)
+    write_format(path, generation, document, warnings, cancel, true)
 }
-fn write_format(path:&Path,generation:&str,document:&Document,warnings:&[String],cancel:&AtomicBool,shared:bool)->io::Result<Descriptor> {
-    let magic=if shared {MAGIC}else{LEGACY_MAGIC};
+fn write_format(
+    path: &Path,
+    generation: &str,
+    document: &Document,
+    warnings: &[String],
+    cancel: &AtomicBool,
+    shared: bool,
+) -> io::Result<Descriptor> {
+    let magic = if shared { MAGIC } else { LEGACY_MAGIC };
     check(cancel)?;
     let file = OpenOptions::new().write(true).create_new(true).open(path)?;
     let mut owner = OwnedFile {
@@ -623,7 +830,8 @@ fn write_format(path:&Path,generation:&str,document:&Document,warnings:&[String]
         cancel,
     )?;
     let mut position = sum(8, metadata_bytes)?;
-    let mut images=HashMap::new();let mut geometries=HashMap::new();
+    let mut images = HashMap::new();
+    let mut geometries = HashMap::new();
     for (key, node) in &document.nodes {
         check(cancel)?;
         if key != &node.id {
@@ -634,8 +842,15 @@ fn write_format(path:&Path,generation:&str,document:&Document,warnings:&[String]
         output.write_all(key.as_bytes())?;
         position = sum(position, key_bytes)?;
         let value_offset = position;
-        let (value_bytes, value_hash) = if shared {write_json(&mut output,&share_record(node,&mut images,&mut geometries)?,cancel)?}
-            else {write_json(&mut output,node,cancel)?};
+        let (value_bytes, value_hash) = if shared {
+            write_json(
+                &mut output,
+                &share_record(node, &mut images, &mut geometries)?,
+                cancel,
+            )?
+        } else {
+            write_json(&mut output, node, cancel)?
+        };
         position = sum(position, value_bytes)?;
         let bytes = Row {
             key_offset,
@@ -718,15 +933,25 @@ pub struct ReadStats {
 }
 impl ReadStats {
     #[cfg(any(test, feature = "mapped-source-snapshot"))]
-    pub(crate) fn since(self,before:Self)->Self {Self{metadata_reads:self.metadata_reads.saturating_sub(before.metadata_reads),
-        metadata_bytes:self.metadata_bytes.saturating_sub(before.metadata_bytes),index_bytes_verified:self.index_bytes_verified.saturating_sub(before.index_bytes_verified),
-        node_reads:self.node_reads.saturating_sub(before.node_reads),node_bytes:self.node_bytes.saturating_sub(before.node_bytes),key_reads:self.key_reads.saturating_sub(before.key_reads),
-        index_proofs:self.index_proofs.saturating_sub(before.index_proofs),node_cache_hits:self.node_cache_hits.saturating_sub(before.node_cache_hits)}}
+    pub(crate) fn since(self, before: Self) -> Self {
+        Self {
+            metadata_reads: self.metadata_reads.saturating_sub(before.metadata_reads),
+            metadata_bytes: self.metadata_bytes.saturating_sub(before.metadata_bytes),
+            index_bytes_verified: self
+                .index_bytes_verified
+                .saturating_sub(before.index_bytes_verified),
+            node_reads: self.node_reads.saturating_sub(before.node_reads),
+            node_bytes: self.node_bytes.saturating_sub(before.node_bytes),
+            key_reads: self.key_reads.saturating_sub(before.key_reads),
+            index_proofs: self.index_proofs.saturating_sub(before.index_proofs),
+            node_cache_hits: self.node_cache_hits.saturating_sub(before.node_cache_hits),
+        }
+    }
 }
 struct CachedNode {
-    value:Node,
-    charge:u64,
-    stamp:(u64,u64),
+    value: Node,
+    charge: u64,
+    stamp: (u64, u64),
 }
 pub struct Reader {
     file: File,
@@ -741,25 +966,25 @@ pub struct Reader {
     document_id: String,
     nodes: u64,
     metadata: Option<Metadata>,
-    #[cfg(feature="mapped-source-snapshot")]
+    #[cfg(feature = "mapped-source-snapshot")]
     render_metadata: Option<Document>,
     stats: ReadStats,
     shared: bool,
     images: SharedImages,
-    geometries:SharedGeometry,
+    geometries: SharedGeometry,
     record_scratch: Vec<u8>,
     verified_index: Option<HashMap<String, Row>>,
     node_cache: HashMap<String, CachedNode>,
-    recency:BTreeMap<(u64,u64),String>,
-    demand:u64,
-    node_allowance:u64,
+    recency: BTreeMap<(u64, u64), String>,
+    demand: u64,
+    node_allowance: u64,
     node_cache_bytes: u64,
     node_decoder: Decoder,
     #[cfg_attr(not(feature = "mapped-source-snapshot"), allow(dead_code))]
     archive_format: bool,
     #[cfg_attr(not(feature = "mapped-source-snapshot"), allow(dead_code))]
     envelope: Option<archive_envelope::Envelope>,
-    #[cfg(feature="mapped-source-snapshot")]
+    #[cfg(feature = "mapped-source-snapshot")]
     directory: Option<Arc<archive::Directory>>,
     archive_decline: Option<String>,
 }
@@ -773,21 +998,39 @@ impl Reader {
         if file.metadata()?.len() != expected.bytes || expected.bytes < 8 + FOOTER_BYTES {
             return Err(invalid("Scene store size changed"));
         }
-        let envelope=archive_envelope::open(&file,expected,cancel)?;
-        let mut archive_decline=None;
-        #[cfg(feature="mapped-source-snapshot")]
-        let directory=if std::env::var("CORE_SOURCE_LAZY_LOAD").as_deref()==Ok("0") {
-            if envelope.is_some(){archive_decline=Some("lazy-loading-disabled".into());}None
-        } else if let Some(envelope)=&envelope {
-            match archive::Directory::open(&file,envelope,cancel) {
-                Ok(directory)=>{if directory.is_none(){archive_decline=Some("archive-index-unavailable".into());}directory},
-                Err(error)=>{check(cancel)?;archive_decline=Some(format!("archive-index-declined: {error}"));None},
+        let envelope = archive_envelope::open(&file, expected, cancel)?;
+        let mut archive_decline = None;
+        #[cfg(feature = "mapped-source-snapshot")]
+        let directory = if std::env::var("CORE_SOURCE_LAZY_LOAD").as_deref() == Ok("0") {
+            if envelope.is_some() {
+                archive_decline = Some("lazy-loading-disabled".into());
             }
-        } else {None};
-        #[cfg(not(feature="mapped-source-snapshot"))]
-        if envelope.is_some() {archive_decline=Some("archive-feature-disabled".into());}
-        let archive_format=envelope.is_some();
-        let expected=envelope.as_ref().map_or(expected,|envelope|&envelope.base);
+            None
+        } else if let Some(envelope) = &envelope {
+            match archive::Directory::open(&file, envelope, cancel) {
+                Ok(directory) => {
+                    if directory.is_none() {
+                        archive_decline = Some("archive-index-unavailable".into());
+                    }
+                    directory
+                }
+                Err(error) => {
+                    check(cancel)?;
+                    archive_decline = Some(format!("archive-index-declined: {error}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        #[cfg(not(feature = "mapped-source-snapshot"))]
+        if envelope.is_some() {
+            archive_decline = Some("archive-feature-disabled".into());
+        }
+        let archive_format = envelope.is_some();
+        let expected = envelope
+            .as_ref()
+            .map_or(expected, |envelope| &envelope.base);
         let mut magic = [0; 8];
         // Address byte 0 explicitly: the envelope/directory probes above read
         // through `RangeReader`, whose Windows implementation advances this
@@ -801,7 +1044,11 @@ impl Reader {
         .read_exact(&mut magic)?;
         #[cfg(not(windows))]
         file.read_exact(&mut magic)?;
-        if &magic != MAGIC && &magic != GEOMETRY_MAGIC && &magic != IMAGE_MAGIC && &magic != LEGACY_MAGIC {
+        if &magic != MAGIC
+            && &magic != GEOMETRY_MAGIC
+            && &magic != IMAGE_MAGIC
+            && &magic != LEGACY_MAGIC
+        {
             return Err(invalid("Invalid scene store format"));
         }
         file.seek(SeekFrom::Start(expected.bytes - FOOTER_BYTES))?;
@@ -840,23 +1087,23 @@ impl Reader {
             document_id: expected.document_id.clone(),
             nodes,
             metadata: None,
-            #[cfg(feature="mapped-source-snapshot")]
+            #[cfg(feature = "mapped-source-snapshot")]
             render_metadata: None,
             stats: ReadStats::default(),
-            shared: &magic!=LEGACY_MAGIC,
-            images:HashMap::new(),
-            geometries:HashMap::new(),
+            shared: &magic != LEGACY_MAGIC,
+            images: HashMap::new(),
+            geometries: HashMap::new(),
             record_scratch: Vec::new(),
             verified_index: None,
             node_cache: HashMap::new(),
-            recency:BTreeMap::new(),
-            demand:0,
-            node_allowance:(crate::capacity::memory_budget_bytes()/16).min(64*1024*1024),
+            recency: BTreeMap::new(),
+            demand: 0,
+            node_allowance: (crate::capacity::memory_budget_bytes() / 16).min(64 * 1024 * 1024),
             node_cache_bytes: 0,
             node_decoder: Decoder::configured()?,
             archive_format,
             envelope: envelope.clone(),
-            #[cfg(feature="mapped-source-snapshot")]
+            #[cfg(feature = "mapped-source-snapshot")]
             directory,
             archive_decline,
         })
@@ -867,145 +1114,237 @@ impl Reader {
     pub fn node_count(&self) -> u64 {
         self.nodes
     }
-    pub fn is_mapped_format(&self)->bool {self.archive_format}
-    pub fn archive_fallback_reason(&self)->Option<&str> {self.archive_decline.as_deref()}
-    #[cfg(feature="mapped-source-snapshot")]
-    pub(crate) fn directory(&self)->Option<Arc<archive::Directory>> {self.directory.clone()}
-    #[cfg(feature="mapped-source-snapshot")]
-    pub(crate) fn reload_directory(&mut self,cancel:&AtomicBool)->io::Result<()> {
-        if self.directory.is_none() && std::env::var("CORE_SOURCE_LAZY_LOAD").as_deref()!=Ok("0") {
-            if let Some(envelope)=&self.envelope {
-                self.directory=match archive::Directory::open(&self.file,envelope,cancel) {
-                    Ok(directory)=>directory,Err(error)=>{check(cancel)?;self.archive_decline=Some(format!("archive-index-declined: {error}"));None},
+    pub fn is_mapped_format(&self) -> bool {
+        self.archive_format
+    }
+    pub fn archive_fallback_reason(&self) -> Option<&str> {
+        self.archive_decline.as_deref()
+    }
+    #[cfg(feature = "mapped-source-snapshot")]
+    pub(crate) fn directory(&self) -> Option<Arc<archive::Directory>> {
+        self.directory.clone()
+    }
+    #[cfg(feature = "mapped-source-snapshot")]
+    pub(crate) fn reload_directory(&mut self, cancel: &AtomicBool) -> io::Result<()> {
+        if self.directory.is_none() && std::env::var("CORE_SOURCE_LAZY_LOAD").as_deref() != Ok("0")
+        {
+            if let Some(envelope) = &self.envelope {
+                self.directory = match archive::Directory::open(&self.file, envelope, cancel) {
+                    Ok(directory) => directory,
+                    Err(error) => {
+                        check(cancel)?;
+                        self.archive_decline = Some(format!("archive-index-declined: {error}"));
+                        None
+                    }
                 };
             }
         }
         Ok(())
     }
     pub(crate) fn release_directory(&mut self) {
-        #[cfg(feature="mapped-source-snapshot")]
-        {self.directory=None;self.render_metadata=None;}
+        #[cfg(feature = "mapped-source-snapshot")]
+        {
+            self.directory = None;
+            self.render_metadata = None;
+        }
         self.clear_payload_cache();
-        self.verified_index=None;
+        self.verified_index = None;
         self.node_cache.clear();
         self.recency.clear();
-        self.node_cache_bytes=0;
+        self.node_cache_bytes = 0;
     }
-    #[cfg(feature="mapped-source-snapshot")]
-    pub(crate) fn render_metadata(&mut self,cancel:&AtomicBool)->io::Result<&Document> {
+    #[cfg(feature = "mapped-source-snapshot")]
+    pub(crate) fn render_metadata(&mut self, cancel: &AtomicBool) -> io::Result<&Document> {
         if self.render_metadata.is_none() {
-            let metadata:render_metadata::RenderMetadata=read_json(&mut self.file,8,self.metadata_end-8,self.metadata_hash,cancel)?;
-            if metadata.generation!=self.generation {return Err(invalid("Render metadata generation changed"));}
-            let document=metadata.document();
-            if document.id!=self.document_id {return Err(invalid("Render metadata identity changed"));}
-            self.stats.metadata_reads+=1;self.stats.metadata_bytes=sum(self.stats.metadata_bytes,self.metadata_end-8)?;
-            self.render_metadata=Some(document);
+            let metadata: render_metadata::RenderMetadata = read_json(
+                &mut self.file,
+                8,
+                self.metadata_end - 8,
+                self.metadata_hash,
+                cancel,
+            )?;
+            if metadata.generation != self.generation {
+                return Err(invalid("Render metadata generation changed"));
+            }
+            let document = metadata.document();
+            if document.id != self.document_id {
+                return Err(invalid("Render metadata identity changed"));
+            }
+            self.stats.metadata_reads += 1;
+            self.stats.metadata_bytes = sum(self.stats.metadata_bytes, self.metadata_end - 8)?;
+            self.render_metadata = Some(document);
         }
         Ok(self.render_metadata.as_ref().unwrap())
     }
     /// A demand owns the decoded Arc payloads after return. The reader must
     /// not pin every image/geometry encountered across all past viewports.
-    pub(crate) fn clear_payload_cache(&mut self) {self.images.clear();self.geometries.clear();}
-    pub(crate) fn read_demand(&mut self,ids:Vec<String>,cancel:&AtomicBool)->io::Result<BTreeMap<String,Node>> {
+    pub(crate) fn clear_payload_cache(&mut self) {
+        self.images.clear();
+        self.geometries.clear();
+    }
+    pub(crate) fn read_demand(
+        &mut self,
+        ids: Vec<String>,
+        cancel: &AtomicBool,
+    ) -> io::Result<BTreeMap<String, Node>> {
         self.clear_payload_cache();
-        let result=(||{
-            let mut nodes=BTreeMap::new();
+        let result = (|| {
+            let mut nodes = BTreeMap::new();
             // Pin all hits in the new demand before admitting misses. A
             // cache full of a previous viewport must not starve a later one.
-            let mut pending=Vec::new();
-            self.demand=self.demand.checked_add(1).ok_or_else(||invalid("Scene demand overflow"))?;
-            for (order,id) in ids.into_iter().enumerate() {
+            let mut pending = Vec::new();
+            self.demand = self
+                .demand
+                .checked_add(1)
+                .ok_or_else(|| invalid("Scene demand overflow"))?;
+            for (order, id) in ids.into_iter().enumerate() {
                 check(cancel)?;
-                let stamp=(self.demand,order as u64);
-                if let Some(node)=self.node_cache.get_mut(&id) {
-                    let owned=self.recency.remove(&node.stamp).ok_or_else(||invalid("Invalid node residency"))?;
-                    node.stamp=stamp;
-                    self.recency.insert(stamp,owned);
-                    self.stats.node_cache_hits+=1;
-                    nodes.insert(id,node.value.clone());
-                } else { pending.push((id,stamp)); }
+                let stamp = (self.demand, order as u64);
+                if let Some(node) = self.node_cache.get_mut(&id) {
+                    let owned = self
+                        .recency
+                        .remove(&node.stamp)
+                        .ok_or_else(|| invalid("Invalid node residency"))?;
+                    node.stamp = stamp;
+                    self.recency.insert(stamp, owned);
+                    self.stats.node_cache_hits += 1;
+                    nodes.insert(id, node.value.clone());
+                } else {
+                    pending.push((id, stamp));
+                }
             }
-            #[cfg(feature="mapped-source-snapshot")]
-            let indexed=self.directory.is_some();
-            #[cfg(not(feature="mapped-source-snapshot"))]
-            let indexed=false;
-            if !indexed && pending.len()>=32 && (pending.len() as u64).saturating_mul(2)>=self.nodes {
+            #[cfg(feature = "mapped-source-snapshot")]
+            let indexed = self.directory.is_some();
+            #[cfg(not(feature = "mapped-source-snapshot"))]
+            let indexed = false;
+            if !indexed
+                && pending.len() >= 32
+                && (pending.len() as u64).saturating_mul(2) >= self.nodes
+            {
                 self.ensure_verified_index(cancel)?;
             }
-            for (id,stamp) in pending {
+            for (id, stamp) in pending {
                 check(cancel)?;
-                let row=self.find_row(&id,cancel)?.ok_or_else(||invalid("Missing demanded source record"))?;
-                let node=self.node(&id,row,cancel)?;
-                self.remember_node(&id,&node,row.value_bytes,stamp);
-                nodes.insert(id,node);
+                let row = self
+                    .find_row(&id, cancel)?
+                    .ok_or_else(|| invalid("Missing demanded source record"))?;
+                let node = self.node(&id, row, cancel)?;
+                self.remember_node(&id, &node, row.value_bytes, stamp);
+                nodes.insert(id, node);
             }
             Ok(nodes)
         })();
-        self.clear_payload_cache();result
+        self.clear_payload_cache();
+        result
     }
     /// One authenticated index walk for a large demand. Later reads of the
     /// same open generation reuse the rows and, within 64 MiB, the decoded
     /// nodes. Payload hashes still bind each record; a directory release drops
     /// both caches. This is not a projection superset.
-    fn ensure_verified_index(&mut self,cancel:&AtomicBool)->io::Result<()> {
-        if self.verified_index.is_some() { return Ok(()); }
-        let mut index=BufReader::new(RangeReader{file:&self.file,position:self.index_offset,end:self.tree_offset});
-        let mut merkle=MerkleFold::new();
-        let mut rows=Vec::new();
-        rows.try_reserve_exact(usize::try_from(self.nodes).unwrap_or(0)).map_err(io::Error::other)?;
+    fn ensure_verified_index(&mut self, cancel: &AtomicBool) -> io::Result<()> {
+        if self.verified_index.is_some() {
+            return Ok(());
+        }
+        let mut index = BufReader::new(RangeReader {
+            file: &self.file,
+            position: self.index_offset,
+            end: self.tree_offset,
+        });
+        let mut merkle = MerkleFold::new();
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(usize::try_from(self.nodes).unwrap_or(0))
+            .map_err(io::Error::other)?;
         for _ in 0..self.nodes {
             check(cancel)?;
-            let mut bytes=[0;96];
+            let mut bytes = [0; 96];
             index.read_exact(&mut bytes)?;
             merkle.push(sha(&bytes));
             rows.push(Row::decode(bytes));
         }
-        for _ in self.nodes..self.leaf_base { check(cancel)?; merkle.push([0;32]); }
-        if merkle.root()!=Some(self.index_root) { return Err(invalid("Scene store index changed")); }
-        self.stats.index_proofs+=1;
-        self.stats.index_bytes_verified=sum(self.stats.index_bytes_verified,self.nodes*ROW_BYTES)?;
-        let mut map=HashMap::new();
-        let mut end=self.metadata_end;
-        let mut previous=None;
+        for _ in self.nodes..self.leaf_base {
+            check(cancel)?;
+            merkle.push([0; 32]);
+        }
+        if merkle.root() != Some(self.index_root) {
+            return Err(invalid("Scene store index changed"));
+        }
+        self.stats.index_proofs += 1;
+        self.stats.index_bytes_verified =
+            sum(self.stats.index_bytes_verified, self.nodes * ROW_BYTES)?;
+        let mut map = HashMap::new();
+        let mut end = self.metadata_end;
+        let mut previous = None;
         for row in rows {
             check(cancel)?;
-            if row.key_offset!=end || row.key_bytes==0 || row.value_bytes==0 || sum(row.key_offset,row.key_bytes)?!=row.value_offset {
+            if row.key_offset != end
+                || row.key_bytes == 0
+                || row.value_bytes == 0
+                || sum(row.key_offset, row.key_bytes)? != row.value_offset
+            {
                 return Err(invalid("Noncontiguous scene records"));
             }
-            end=sum(row.value_offset,row.value_bytes)?;
-            if end>self.index_offset { return Err(invalid("Scene node overlaps index")); }
-            let size=usize::try_from(row.key_bytes).map_err(|_|invalid("Scene key cannot be addressed"))?;
-            let mut key=Vec::new();
+            end = sum(row.value_offset, row.value_bytes)?;
+            if end > self.index_offset {
+                return Err(invalid("Scene node overlaps index"));
+            }
+            let size = usize::try_from(row.key_bytes)
+                .map_err(|_| invalid("Scene key cannot be addressed"))?;
+            let mut key = Vec::new();
             key.try_reserve_exact(size).map_err(io::Error::other)?;
-            key.resize(size,0);
+            key.resize(size, 0);
             self.file.seek(SeekFrom::Start(row.key_offset))?;
             self.file.read_exact(&mut key)?;
-            if sha(&key)!=row.key_hash { return Err(invalid("Scene node key changed")); }
-            let key=String::from_utf8(key).map_err(io::Error::other)?;
-            if previous.as_ref().is_some_and(|old: &String| old>=&key) { return Err(invalid("Scene index order changed")); }
-            previous=Some(key.clone());
-            self.stats.key_reads+=1;
-            map.insert(key,row);
+            if sha(&key) != row.key_hash {
+                return Err(invalid("Scene node key changed"));
+            }
+            let key = String::from_utf8(key).map_err(io::Error::other)?;
+            if previous.as_ref().is_some_and(|old: &String| old >= &key) {
+                return Err(invalid("Scene index order changed"));
+            }
+            previous = Some(key.clone());
+            self.stats.key_reads += 1;
+            map.insert(key, row);
         }
-        if end!=self.index_offset { return Err(invalid("Scene store index changed")); }
-        self.verified_index=Some(map);
+        if end != self.index_offset {
+            return Err(invalid("Scene store index changed"));
+        }
+        self.verified_index = Some(map);
         Ok(())
     }
-    fn remember_node(&mut self,id:&str,node:&Node,bytes:u64,stamp:(u64,u64)) {
-        if bytes==0 || self.node_cache.contains_key(id) { return; }
-        let charge=bytes.saturating_add(std::mem::size_of::<CachedNode>() as u64)
-            .saturating_add(2*id.len() as u64);
-        if charge>self.node_allowance {return;}
-        while self.node_cache_bytes.saturating_add(charge)>self.node_allowance {
-            if self.recency.first_key_value().is_none_or(|(key,_)|key.0==self.demand){return;}
-            if let Some((_,key))=self.recency.pop_first()
-                && let Some(cold)=self.node_cache.remove(&key){
-                self.node_cache_bytes-=cold.charge;
+    fn remember_node(&mut self, id: &str, node: &Node, bytes: u64, stamp: (u64, u64)) {
+        if bytes == 0 || self.node_cache.contains_key(id) {
+            return;
+        }
+        let charge = bytes
+            .saturating_add(std::mem::size_of::<CachedNode>() as u64)
+            .saturating_add(2 * id.len() as u64);
+        if charge > self.node_allowance {
+            return;
+        }
+        while self.node_cache_bytes.saturating_add(charge) > self.node_allowance {
+            if self
+                .recency
+                .first_key_value()
+                .is_none_or(|(key, _)| key.0 == self.demand)
+            {
+                return;
+            }
+            if let Some((_, key)) = self.recency.pop_first()
+                && let Some(cold) = self.node_cache.remove(&key)
+            {
+                self.node_cache_bytes -= cold.charge;
             }
         }
-        self.node_cache_bytes+=charge;
-        self.recency.insert(stamp,id.to_owned());
-        self.node_cache.insert(id.to_owned(),CachedNode{value:node.clone(),charge,stamp});
+        self.node_cache_bytes += charge;
+        self.recency.insert(stamp, id.to_owned());
+        self.node_cache.insert(
+            id.to_owned(),
+            CachedNode {
+                value: node.clone(),
+                charge,
+                stamp,
+            },
+        );
     }
     /// Metadata is independently lazy: an ID lookup never reads all page,
     /// font or foreign-format metadata. This header is not a renderable model.
@@ -1089,45 +1428,87 @@ impl Reader {
         self.stats.key_reads += 1;
         String::from_utf8(bytes).map_err(io::Error::other)
     }
-    fn raw_node(&mut self, key:&str,row:Row,cancel:&AtomicBool)->io::Result<NodeRecord> {
+    fn raw_node(&mut self, key: &str, row: Row, cancel: &AtomicBool) -> io::Result<NodeRecord> {
         self.file.seek(SeekFrom::Start(row.value_offset))?;
-        let record=read_node_record(&mut self.file,row.value_bytes,row.value_hash,self.shared,cancel,&mut self.record_scratch,self.node_decoder)?;
-        if record.node.id!=key {return Err(invalid("Scene node identity changed"));}
-        self.stats.node_reads+=1;self.stats.node_bytes=sum(self.stats.node_bytes,row.value_bytes)?;
+        let record = read_node_record(
+            &mut self.file,
+            row.value_bytes,
+            row.value_hash,
+            self.shared,
+            cancel,
+            &mut self.record_scratch,
+            self.node_decoder,
+        )?;
+        if record.node.id != key {
+            return Err(invalid("Scene node identity changed"));
+        }
+        self.stats.node_reads += 1;
+        self.stats.node_bytes = sum(self.stats.node_bytes, row.value_bytes)?;
         Ok(record)
     }
-    fn node(&mut self,key:&str,row:Row,cancel:&AtomicBool)->io::Result<Node> {
-        let record=self.raw_node(key,row,cancel)?;
+    fn node(&mut self, key: &str, row: Row, cancel: &AtomicBool) -> io::Result<Node> {
+        let record = self.raw_node(key, row, cancel)?;
         for reference in &record.images {
             check(cancel)?;
-            if reference.source.node.as_str()>=key {return Err(invalid("Invalid scene image reference order"));}
-            if self.images.contains_key(&reference.source){continue}
-            let row=self.find_row(&reference.source.node,cancel)?.ok_or_else(||invalid("Missing scene image source node"))?;
-            let source=self.raw_node(&reference.source.node,row,cancel)?;
-            if source.images.iter().any(|r|r.slot==reference.source.slot){return Err(invalid("Indirect scene image reference"));}
-            let image=image_at(&source.node,&reference.source.slot).ok_or_else(||invalid("Missing scene image source paint"))?;
-            self.images.insert(reference.source.clone(),image.clone());
+            if reference.source.node.as_str() >= key {
+                return Err(invalid("Invalid scene image reference order"));
+            }
+            if self.images.contains_key(&reference.source) {
+                continue;
+            }
+            let row = self
+                .find_row(&reference.source.node, cancel)?
+                .ok_or_else(|| invalid("Missing scene image source node"))?;
+            let source = self.raw_node(&reference.source.node, row, cancel)?;
+            if source
+                .images
+                .iter()
+                .any(|r| r.slot == reference.source.slot)
+            {
+                return Err(invalid("Indirect scene image reference"));
+            }
+            let image = image_at(&source.node, &reference.source.slot)
+                .ok_or_else(|| invalid("Missing scene image source paint"))?;
+            self.images.insert(reference.source.clone(), image.clone());
         }
-        if let Some(source_id)=&record.geometry {
-            if source_id.as_str()>=key{return Err(invalid("Invalid scene geometry reference order"));}
+        if let Some(source_id) = &record.geometry {
+            if source_id.as_str() >= key {
+                return Err(invalid("Invalid scene geometry reference order"));
+            }
             if !self.geometries.contains_key(source_id) {
-                let row=self.find_row(source_id,cancel)?.ok_or_else(||invalid("Missing scene geometry source"))?;
-                let source=self.raw_node(source_id,row,cancel)?;
-                if source.geometry.is_some(){return Err(invalid("Indirect scene geometry reference"));}
-                let geometry=source.node.vector_geometry.ok_or_else(||invalid("Missing inline scene geometry"))?;
-                self.geometries.insert(source_id.clone(),geometry);
+                let row = self
+                    .find_row(source_id, cancel)?
+                    .ok_or_else(|| invalid("Missing scene geometry source"))?;
+                let source = self.raw_node(source_id, row, cancel)?;
+                if source.geometry.is_some() {
+                    return Err(invalid("Indirect scene geometry reference"));
+                }
+                let geometry = source
+                    .node
+                    .vector_geometry
+                    .ok_or_else(|| invalid("Missing inline scene geometry"))?;
+                self.geometries.insert(source_id.clone(), geometry);
             }
         }
-        restore_record(record,&mut self.images,&mut self.geometries)
+        restore_record(record, &mut self.images, &mut self.geometries)
     }
     /// Binary-search disk index; no other node payload is decoded or loaded.
     pub fn read_node(&mut self, id: &str, cancel: &AtomicBool) -> io::Result<Option<Node>> {
-        match self.find_row(id,cancel)? {Some(row)=>self.node(id,row,cancel).map(Some),None=>Ok(None)}
+        match self.find_row(id, cancel)? {
+            Some(row) => self.node(id, row, cancel).map(Some),
+            None => Ok(None),
+        }
     }
-    fn find_row(&mut self,id:&str,cancel:&AtomicBool)->io::Result<Option<Row>> {
-        #[cfg(feature="mapped-source-snapshot")]
-        if let Some(directory)=&self.directory {check(cancel)?;return Ok(directory.row(id));}
-        if let Some(index)=&self.verified_index { check(cancel)?; return Ok(index.get(id).copied()); }
+    fn find_row(&mut self, id: &str, cancel: &AtomicBool) -> io::Result<Option<Row>> {
+        #[cfg(feature = "mapped-source-snapshot")]
+        if let Some(directory) = &self.directory {
+            check(cancel)?;
+            return Ok(directory.row(id));
+        }
+        if let Some(index) = &self.verified_index {
+            check(cancel)?;
+            return Ok(index.get(id).copied());
+        }
         let (mut lo, mut hi) = (0, self.nodes);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
@@ -1154,11 +1535,18 @@ impl Reader {
 
     // The native preparation process owns this load. Other consumers, such as
     // the snapshot builder's parallel material windows, keep a serial decode.
-    pub(crate) fn into_source_document(self, cancel: &AtomicBool) -> io::Result<(Document, Vec<String>)> {
+    pub(crate) fn into_source_document(
+        self,
+        cancel: &AtomicBool,
+    ) -> io::Result<(Document, Vec<String>)> {
         self.into_document_with_decode(cancel, true)
     }
 
-    fn into_document_with_decode(mut self, cancel: &AtomicBool, parallel: bool) -> io::Result<(Document, Vec<String>)> {
+    fn into_document_with_decode(
+        mut self,
+        cancel: &AtomicBool,
+        parallel: bool,
+    ) -> io::Result<(Document, Vec<String>)> {
         self.ensure_metadata(cancel)?;
         let Metadata {
             mut document,
@@ -1170,11 +1558,18 @@ impl Reader {
     }
     /// Explicit complete fallback for a shared lazy reader. Metadata owns no
     /// node payloads; cloning it cannot accidentally publish a partial model.
-    pub(crate) fn complete_document(&mut self,cancel:&AtomicBool)->io::Result<Document> {
-        #[cfg(feature="mapped-source-snapshot")]
-        {self.render_metadata=None;}
-        self.ensure_metadata(cancel)?;let mut document=self.metadata.take().unwrap().document;
-        self.clear_payload_cache();let nodes=self.read_all_nodes(cancel);self.clear_payload_cache();document.nodes=nodes?.into();Ok(document)
+    pub(crate) fn complete_document(&mut self, cancel: &AtomicBool) -> io::Result<Document> {
+        #[cfg(feature = "mapped-source-snapshot")]
+        {
+            self.render_metadata = None;
+        }
+        self.ensure_metadata(cancel)?;
+        let mut document = self.metadata.take().unwrap().document;
+        self.clear_payload_cache();
+        let nodes = self.read_all_nodes(cancel);
+        self.clear_payload_cache();
+        document.nodes = nodes?.into();
+        Ok(document)
     }
 }
 

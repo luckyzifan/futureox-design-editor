@@ -235,7 +235,13 @@ export function serializeEditorPart(value, nodes, fig) {
   return encode(value, undefined, nodes ? 'nodes' : 'document', fig)
 }
 
-function encode(value, validate, initialMode, fig) {
+// Rust resolves components and returns authored paints. Its Vec default for
+// missing stops is [], which is distinct from the editor's two editable stops.
+export function serializeLayoutDocument(value) {
+  return encode(value, undefined, undefined, undefined, true)
+}
+
+function encode(value, validate, initialMode, fig, layout = false) {
   const modes = new WeakMap()
   const setMode = (candidate, mode) => {
     if (isObjectValue(candidate)) modes.set(candidate, mode)
@@ -257,6 +263,7 @@ function encode(value, validate, initialMode, fig) {
       setMode(fieldValue, 'raw')
       return fieldValue
     }
+    if (layout && key === 'stops' && mode === 'paint') return fieldValue
     if ((key !== 'format' || figSource) && isDefaultOmission(mode, key, fieldValue, holder)) return undefined
     setMode(fieldValue, compactChildMode(mode, key, fieldValue, holder))
     return fieldValue

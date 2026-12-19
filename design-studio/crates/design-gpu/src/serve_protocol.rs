@@ -410,10 +410,13 @@ fn write_framed(
     let mut header = [0_u8; 12];
     header[..4].copy_from_slice(tag);
     header[4..8].copy_from_slice(&(metadata.len() as u32).to_le_bytes());
+    // Both headers declare the full validated byte count. FRS1 pixels
+    // are already in the shared slot and must not follow the metadata.
     header[8..12].copy_from_slice(&(rgba.len() as u32).to_le_bytes());
+    let payload = if tag == FRS1 { &[] } else { rgba };
     out.write_all(&header)
         .and_then(|()| out.write_all(metadata))
-        .and_then(|()| out.write_all(rgba))
+        .and_then(|()| out.write_all(payload))
         .and_then(|()| out.flush())
         .map_err(|e| e.to_string())
 }
@@ -444,7 +447,7 @@ pub fn emit_with_shm(
         shm.write_frame(rgba)?;
     }
     let tag = if envelope.frame { FRS1 } else { FRB1 };
-    write_framed(out, tag, &envelope.metadata, &[])
+    write_framed(out, tag, &envelope.metadata, rgba)
 }
 #[cfg(test)]
 mod tests {

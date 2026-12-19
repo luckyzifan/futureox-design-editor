@@ -232,6 +232,19 @@ function reserveSweep(required: number, used: number) {
   sweepCapacity = capacity
 }
 
+// A typical viewport has only a few rows and columns. Duplicate edges
+// dominate, so keep a sorted prefix instead of sorting 2N + 2 values.
+// This uses exact equality, leaving the slab tolerances below unchanged.
+const SMALL_SWEEP = 32
+function insertSweepEdge(edge: number, count: number) {
+  let at = count
+  while (at && sweepSorted[at - 1] > edge) at--
+  if (at && sweepSorted[at - 1] === edge) return count
+  for (let j = count; j > at; j--) sweepSorted[j] = sweepSorted[j - 1]
+  sweepSorted[at] = edge
+  return count + 1
+}
+
 function finishSweep(
   count: number,
   finiteY: boolean,
@@ -243,9 +256,24 @@ function finishSweep(
   // Unknown/nonfinite inputs retain the old comparator path.
   const ordered = finiteY
   if (ordered) {
-    sweepOrder.length = count
-    for (let i = 0; i < count; i++) sweepOrder[i] = i
-    if (count > 1) sweepOrder.sort(bySweepY)
+    if (count <= SMALL_SWEEP) {
+      for (let i = 0; i < count; i++) {
+        let at = i
+        while (at && sweepY[sweepOrder[at - 1]] > sweepY[i]) {
+          sweepOrder[at] = sweepOrder[at - 1]
+          at--
+        }
+        sweepOrder[at] = i
+      }
+    } else {
+      sweepOrder.length = count
+      let sorted = true
+      for (let i = 0; i < count; i++) {
+        sweepOrder[i] = i
+        if (i && sweepY[i] < sweepY[i - 1]) sorted = false
+      }
+      if (!sorted) sweepOrder.sort(bySweepY)
+    }
   }
   let edgeCount = 0
   if (bounds.x >= bounds.x && bounds.x <= right) sweepEdges[edgeCount++] = bounds.x
@@ -256,11 +284,15 @@ function finishSweep(
     if (low >= bounds.x && low <= right) sweepEdges[edgeCount++] = low
     if (high >= bounds.x && high <= right) sweepEdges[edgeCount++] = high
   }
-  const sorted = sweepEdges.subarray(0, edgeCount).sort()
   let uniqueCount = 0
-  for (let i = 0; i < sorted.length; i++) {
-    if (i > 0 && sorted[i] === sorted[i - 1]) continue
-    sweepSorted[uniqueCount++] = sorted[i]
+  if (count <= SMALL_SWEEP) {
+    for (let i = 0; i < edgeCount; i++) uniqueCount = insertSweepEdge(sweepEdges[i], uniqueCount)
+  } else {
+    const sorted = sweepEdges.subarray(0, edgeCount).sort()
+    for (let i = 0; i < sorted.length; i++) {
+      if (i > 0 && sorted[i] === sorted[i - 1]) continue
+      sweepSorted[uniqueCount++] = sorted[i]
+    }
   }
   for (let i = 0; i + 1 < uniqueCount; i++) {
     // Match the Y-axis edge tolerance against IEEE-754 rounding when a tile

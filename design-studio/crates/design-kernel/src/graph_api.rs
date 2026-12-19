@@ -590,9 +590,12 @@ impl GraphApi {
         // The state being left re-enters the redo stack tagged with the same
         // edit's source, so provenance survives undo/redo round trips.
         self.redo.push(self.snapshot(previous.edit_source));
-        let same_handles = Arc::ptr_eq(&self.base, &previous.base) && self.store.shares_node_ids(&previous.store);
+        let same_handles =
+            Arc::ptr_eq(&self.base, &previous.base) && self.store.shares_node_ids(&previous.store);
         self.install(previous);
-        if !same_handles { self.retire_missing_handles(); }
+        if !same_handles {
+            self.retire_missing_handles();
+        }
         Ok(true)
     }
 
@@ -606,9 +609,12 @@ impl GraphApi {
             return Ok(false);
         };
         self.undo.push(self.snapshot(next.edit_source));
-        let same_handles = Arc::ptr_eq(&self.base, &next.base) && self.store.shares_node_ids(&next.store);
+        let same_handles =
+            Arc::ptr_eq(&self.base, &next.base) && self.store.shares_node_ids(&next.store);
         self.install(next);
-        if !same_handles { self.retire_missing_handles(); }
+        if !same_handles {
+            self.retire_missing_handles();
+        }
         Ok(true)
     }
 

@@ -75,6 +75,13 @@ const baseline = {
   figma: 'aa46f76a643add12aefbb0aab98ca2fad4c49a21c2cd85ae7c566f11b6604231',
   figmaSubpixel: 'b9a7d73b644024da5b5fd722768df066a9a410aaf403c004d47b289c3e13de2d',
 }
+// #3711 preserves the zero-length on phase. Round and square caps paint a
+// dot there. Keep the previous 6+5 replay as a second, independent control.
+const withDots = {
+  analytic: 'f9a09e146fdac9b18f1687d545129dcbb8d368e16ee2cac96d92b597d5b55171',
+  figma: '2537b4f330f099adf40f692df701a52b889b8e5ca2163bfd0df819068821dca7',
+  figmaSubpixel: 'bd1328b48fcf0505ee321421a9f5ea017e8fccc8ae36732b20ed51312f4967e5',
+}
 // Replaying the 36 frames per profile at #1148 (db0fe129) reproduces the
 // previous hashes. Clearing RGB at zero quantized alpha (#1483) changes 27
 // transparent analytic pixels. The Figma stroke tolerance of 1/1024 device
@@ -84,7 +91,7 @@ const baseline = {
 for (const raster of ['analytic', 'figma', 'figmaSubpixel'] as const)
   test(`ordinary stroke pixels satisfy the ${raster} precision contract`, () => {
     const engine = new VectorEngine(),
-      hash = createHash('sha256')
+      hash = createHash('sha256'), dotted = createHash('sha256')
     try {
       for (const cap of ['butt', 'square', 'round'])
         for (const join of ['miter', 'bevel', 'round'])
@@ -92,24 +99,32 @@ for (const raster of ['analytic', 'figma', 'figmaSubpixel'] as const)
             for (const dash of [false, true]) {
               const n = shape(cap, join, profile, dash)
               // Preserve the original baseline's direct-root scene structure.
-              engine.load_document(
-                JSON.stringify({
+              const render = () => {
+                engine.load_document(JSON.stringify({
                   schemaVersion: 1,
                   id: 'd',
                   name: 'stroke precision',
                   pages: [{ id: 'p', name: 'p', background: '#ffffff', children: ['n'] }],
                   nodes: { n },
-                }),
-              )
-              const bytes = engine.render_rgba(JSON.stringify(options(raster)))
+                }))
+                return engine.render_rgba(JSON.stringify(options(raster)))
+              }
+              const bytes = render()
               if (raster !== 'analytic') {
                 const scene = JSON.parse(engine.compile_gpu(JSON.stringify(options(raster))))
                 const reference = opaqueStrokeOracle(scene, 'n', [34, 51, 68], 64, 64)
                 expect(Buffer.compare(bytes, reference), `${raster} ${cap} ${join} profile=${profile} dash=${dash}`).toBe(0)
               }
-              hash.update(bytes)
+              dotted.update(bytes)
+              if (dash) {
+                n.strokes[0].dash = '6 5'
+                const control = render()
+                if (cap === 'butt') expect(Buffer.compare(bytes, control)).toBe(0)
+                hash.update(control)
+              } else hash.update(bytes)
             }
       expect(hash.digest('hex')).toBe(baseline[raster])
+      expect(dotted.digest('hex')).toBe(withDots[raster])
     } finally {
       engine.free()
     }
