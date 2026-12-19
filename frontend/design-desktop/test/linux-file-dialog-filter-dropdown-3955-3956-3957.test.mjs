@@ -1,3 +1,4 @@
+import { waitForDialog as waitFor } from './dialog-wait.mjs'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
@@ -165,14 +166,6 @@ function fakeElectron() {
     FakeBrowserWindow,
     protocol: request => protocolHandler(request),
   }
-}
-
-async function waitFor(predicate, label) {
-  for (let attempt = 0; attempt < 200; attempt++) {
-    if (predicate()) return
-    await new Promise(resolve => setImmediate(resolve))
-  }
-  assert.fail(`Timed out waiting for ${label}`)
 }
 
 function listingState(document) {

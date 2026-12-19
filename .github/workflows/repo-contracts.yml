@@ -41,6 +41,7 @@ jobs:
         run: npm run test:integration
 
   repo-contracts-windows:
+    needs: wasm-kernel-windows
     # Same contracts and host suites on Windows: no POSIX-only shortcuts, no
     # skipped script entry points. The Rust toolchain is pinned to the version
     # in rust-toolchain.toml instead of whatever the image ships.
@@ -96,6 +97,14 @@ jobs:
       - name: Check the Electron host sources
         working-directory: frontend/design-desktop
         run: npm run build:host
+      - name: Reuse this run's tested WASM bindings for the Sketch host fixtures
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-kernel-bindings
+          path: frontend/design-client
+      - name: Build the native agent required by the real host suites
+        shell: pwsh
+        run: cargo build --locked --manifest-path design-studio/Cargo.toml -p futureox-design-agent --bin futureox-design-agent
       - name: Run the desktop host unit suites
         # Runs every suite that passes on Windows and prints each excluded
         # suite or case with its measured reason; nothing is a silent pass.
@@ -137,6 +146,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   repo-contracts-windows-2022:
+    needs: wasm-kernel-windows
     # Verify Windows 10 / Server 2022 host contracts, desktop unit suites, and
     # packaging scripts alongside windows-2025 (Issue #2023).
     runs-on: windows-2022
@@ -173,6 +183,14 @@ jobs:
       - name: Check the Electron host sources
         working-directory: frontend/design-desktop
         run: npm run build:host
+      - name: Reuse this run's tested WASM bindings for the Sketch host fixtures
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-kernel-bindings
+          path: frontend/design-client
+      - name: Build the native agent required by the real host suites
+        shell: pwsh
+        run: cargo build --locked --manifest-path design-studio/Cargo.toml -p futureox-design-agent --bin futureox-design-agent
       - name: Run the desktop host unit suites
         working-directory: frontend/design-desktop
         run: npm run test:windows-ci
@@ -191,7 +209,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   wasm-kernel-windows:
-    # Optional WASM/kernel build on Windows. This validates the wasm-bindgen and
+    # Build the shared WASM bindings once for both Windows host suites and validate
     # Python fallbacks in design-studio/scripts/build-web.py on a non-POSIX host.
     runs-on: windows-2025
     timeout-minutes: 45
@@ -234,6 +252,15 @@ jobs:
       - name: Build the production kernel bindings
         working-directory: frontend/design-client
         run: bun run build:kernel
+      - name: Stage this commit's generated bindings for both Windows hosts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-kernel-bindings
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            frontend/design-client/src/generated/design-kernel/
+            frontend/design-client/public/kernel/
 
   repo-contracts-macos:
     # macOS-specific host contracts, Swift outline compilation, and app-identity suites.

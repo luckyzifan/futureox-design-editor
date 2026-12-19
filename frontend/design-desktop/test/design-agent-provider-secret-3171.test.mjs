@@ -1,29 +1,13 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { builtAgent } from './agent-binary.mjs'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { createDesignAgentHost } from '../src/design-agent-host.mjs'
 
 let portCursor = 28000 + (process.pid % 15000)
 const nextPort = () => portCursor++
-
-function filePath(relative) {
-  return fileURLToPath(new URL(relative, import.meta.url))
-}
-
-function builtAgent() {
-  const names = [
-    process.env.DESIGN_AGENT_BIN,
-    filePath('../dist/bin/futureox-design-agent'),
-    filePath('../../../design-studio/target/desktop-dev/futureox-design-agent'),
-    filePath('../../../design-studio/target/release/futureox-design-agent'),
-    filePath('../../../design-studio/target/debug/futureox-design-agent'),
-  ].filter(Boolean)
-  return names.find(candidate => existsSync(candidate))
-}
 
 async function createMockAgentBinary(dir) {
   const file = path.join(dir, 'mock-design-agent.mjs')

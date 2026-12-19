@@ -3412,7 +3412,8 @@ test('#2888 a Linux host that blocks AF_UNIX skips the single-instance lock and 
 })
 
 test('#2888 a Linux host with AF_UNIX keeps requesting the single-instance lock before opening the window', async () => {
-  const state = await host({ platform: 'linux' })
+  // A Windows host cannot perform the emulated Linux transport probe.
+  const state = await host({ platform: 'linux', unixDomainSockets: process.platform === 'win32' ? { available: true } : undefined })
   try {
     assert.equal(state.singleInstanceLockRequests, 1)
     assert.equal(state.quitCalls, 0)

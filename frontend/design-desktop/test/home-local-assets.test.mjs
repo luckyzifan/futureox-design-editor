@@ -97,7 +97,8 @@ test('copyProductionPublic materializes file symlinks, empty directories, and ex
   const linked = path.join(root, 'out/linked.txt')
   assert.equal((await lstat(linked)).isSymbolicLink(), false)
   assert.equal((await lstat(linked)).isFile(), true)
-  assert.equal((await stat(linked)).mode & 0o777, 0o755)
+  const expectedMode = process.platform === 'win32' ? (await stat(path.join(publicDir, 'target.txt'))).mode & 0o777 : 0o755
+  assert.equal((await stat(linked)).mode & 0o777, expectedMode)
   assert.equal(await readFile(linked, 'utf8'), 'target')
   const empty = await lstat(path.join(root, 'out/empty'))
   assert.equal(empty.isSymbolicLink(), false)

@@ -109,7 +109,7 @@ function parseCargoLock(text) {
   return packages
 }
 
-function parseTreeLine(line) {
+export function parseTreeLine(line) {
   let text = line.trim()
   if (!text || text.startsWith('error:')) return null
   const tab = text.indexOf('\t')
@@ -125,7 +125,7 @@ function parseTreeLine(line) {
     spec = spec.slice(0, -' (proc-macro)'.length)
   }
   let manifestDir = null
-  const pathAt = spec.match(/^(.*) \((\/.*)\)$/)
+  const pathAt = spec.match(/^(.*) \(((?:\/|[a-zA-Z]:[\\/]|\\\\).*)\)$/)
   if (pathAt) {
     spec = pathAt[1]
     manifestDir = pathAt[2]
