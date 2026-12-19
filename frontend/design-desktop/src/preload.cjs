@@ -115,7 +115,7 @@ const displayDitherArguments = process.argv.filter(value => value === '--desktop
 if (displayDitherArguments.length > 1 || (displayDitherArguments.length === 1 && displayDitherArguments[0] !== '--desktop-display-dither'))
   throw new TypeError('--desktop-display-dither must occur at most once without a value')
 const displayDither = displayDitherArguments.length === 1
-// Host-reported primary display capability. Advisory and fail-closed: malformed
+// Host-reported window display capability. Advisory and fail-closed: malformed
 // entries are dropped so the renderer keeps its CSS media-query behavior, and
 // Host reported values are normalized again by the renderer, so a bad argument
 // cannot inject an unrecognized color space or bit depth.
