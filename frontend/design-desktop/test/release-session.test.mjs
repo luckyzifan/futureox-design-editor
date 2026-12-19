@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chmod, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { buildDesktopFlowReport, DESKTOP_FLOW } from '../scripts/release-desktop-flow.mjs'
@@ -588,12 +588,21 @@ test('the protected original stays read-only while the private editor input is w
   const data = Buffer.from('FXDK fixture')
   await writeFile(original, data)
   await chmod(original, 0o444)
-  const editable = await prepareEditableFixture(original)
+  let opens = 0
+  const admit = async file => {
+    opens++
+    assert.deepEqual(await readFile(file), data)
+    await writeFile(path.join(dir, '.' + path.basename(file) + '.futureox-lock'), '', { flag: 'wx' })
+  }
+  const editable = await prepareEditableFixture(original, admit)
+  assert.equal(opens, 1)
+  assert.deepEqual((await readdir(dir)).sort(), ['.editable.fd.futureox-lock', 'editable.fd', 'original.fd'])
   assert.notEqual(editable, original)
   assert.deepEqual(await readFile(editable), data)
   assert.equal((await stat(original)).mode & 0o222, 0)
   assert.ok((await stat(editable)).mode & 0o200)
   await writeFile(editable, 'separate file')
   assert.deepEqual(await readFile(original), data)
-  await assert.rejects(prepareEditableFixture(original), { code: 'EEXIST' })
+  await assert.rejects(prepareEditableFixture(original, admit), { code: 'EEXIST' })
+  assert.equal(opens, 1)
 })
