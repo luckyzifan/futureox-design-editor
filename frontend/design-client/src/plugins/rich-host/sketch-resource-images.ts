@@ -1,4 +1,4 @@
-import { verifyKernelImage } from '../../kernel/module'
+import { verifyKernelImage } from '../../kernel/verify-image'
 import { bytesToBase64 } from '../../shared/encoding'
 import { PluginApiError } from './errors'
 import type { PluginImage } from './figma-paints'
