@@ -36,6 +36,11 @@ const HARD_CEILING_MAX_FRAME_PIXELS: u64 = 64 * 1024 * 1024;
 const DEFAULT_MOBILE_MAX_TOUCH_BATCH: u32 = 256;
 const HARD_CEILING_MAX_TOUCH_BATCH: u32 = 4096;
 
+#[inline]
+fn ptr_is_aligned<T>(ptr: *const T) -> bool {
+    (ptr as usize) % core::mem::align_of::<T>() == 0
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct FutureoxMobileHostPolicy {
@@ -259,6 +264,9 @@ fn rect_from_slice4(s: &[f64]) -> Option<smart_guides::WorldRect> {
 pub unsafe extern "C" fn futureox_mobile_session_create(
     policy: *const FutureoxMobileHostPolicy,
 ) -> *mut FutureoxMobileSession {
+    if !policy.is_null() && !ptr_is_aligned(policy) {
+        return core::ptr::null_mut();
+    }
     catch_unwind(AssertUnwindSafe(|| {
         let host_policy = if policy.is_null() {
             FutureoxMobileHostPolicy::default()
@@ -348,6 +356,9 @@ pub unsafe extern "C" fn futureox_mobile_session_set_camera(
     if session.is_null() || camera.is_null() {
         return FUTUREOX_MOBILE_ERR_NULL_POINTER;
     }
+    if !ptr_is_aligned(camera) {
+        return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
+    }
     catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: Both pointers are checked non-null.
         let sess = unsafe { &mut *session };
@@ -375,6 +386,9 @@ pub unsafe extern "C" fn futureox_mobile_pinch_camera(
 ) -> i32 {
     if current.is_null() || out_next.is_null() {
         return FUTUREOX_MOBILE_ERR_NULL_POINTER;
+    }
+    if !ptr_is_aligned(current) || !ptr_is_aligned(out_next as *const FutureoxMobileCamera) {
+        return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
     }
     catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: `current` and `out_next` are checked non-null.
@@ -433,6 +447,12 @@ pub unsafe extern "C" fn futureox_mobile_session_ingest_touches(
 ) -> i32 {
     if session.is_null() || (sample_count > 0 && samples.is_null()) {
         return FUTUREOX_MOBILE_ERR_NULL_POINTER;
+    }
+    if (sample_count > 0 && !ptr_is_aligned(samples))
+        || (!out_committed_arclength.is_null() && !ptr_is_aligned(out_committed_arclength))
+        || (!out_predicted_tip_xy.is_null() && !ptr_is_aligned(out_predicted_tip_xy))
+    {
+        return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
     }
     catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: `session` is non-null; `samples` is valid for `sample_count`.
@@ -513,6 +533,13 @@ pub unsafe extern "C" fn futureox_mobile_snap_guides_f64(
         return FUTUREOX_MOBILE_ERR_NULL_POINTER;
     }
     if sibling_rect_count > 65_536 || !threshold.is_finite() || threshold <= 0.0 {
+        return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
+    }
+    if !ptr_is_aligned(moving_rect4)
+        || (!parent_rect4_or_null.is_null() && !ptr_is_aligned(parent_rect4_or_null))
+        || (sibling_rect_count > 0 && !ptr_is_aligned(sibling_rects4))
+        || !ptr_is_aligned(out_packet30)
+    {
         return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
     }
     catch_unwind(AssertUnwindSafe(|| {

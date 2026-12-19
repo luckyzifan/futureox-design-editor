@@ -4,7 +4,7 @@
 // host `cc` / `c++` verification for platform-native translation units.
 import { isMainScript } from './lib/invoked.mjs'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -155,6 +155,7 @@ export function verifyNativeAccelCross({
     path.join(csrcDir, 'apple_iosurface.h'),
     path.join(csrcDir, 'linux_dmabuf.h'),
     path.join(csrcDir, 'win_dxgi_shared.hpp'),
+    path.join(csrcDir, 'abi_layout.h'),
     mobileHeader,
     mobileJniCpp,
     mobileSwift,
@@ -176,6 +177,21 @@ export function verifyNativeAccelCross({
   const skipped = []
 
   try {
+    // Compile the shared ABI header standalone as C11 and C++17 so its
+    // `_Static_assert`/`static_assert` layout checks are exercised on every
+    // host and cross target, not only on platform translation units.
+    const abiCheckSource = [
+      '#include "abi_layout.h"',
+      'int futureox_abi_layout_check(void) {',
+      '    return (int)sizeof(FutureoxOutlineCmd) + (int)FUTUREOX_NATIVE_ABI_ALIGNOF(FutureoxOutlineCmd);',
+      '}',
+      '',
+    ].join('\n')
+    const abiCheckC = path.join(scratch, 'abi_layout_check.c')
+    const abiCheckCpp = path.join(scratch, 'abi_layout_check.cpp')
+    writeFileSync(abiCheckC, abiCheckSource)
+    writeFileSync(abiCheckCpp, abiCheckSource)
+
     if (includeHostCc) {
       if (haveHostCc(ccBin)) {
         for (const unit of PORTABLE_C11_UNITS) {
@@ -191,6 +207,17 @@ export function verifyNativeAccelCross({
           }
           checked.push({ tool: ccBin, unit, target: 'host' })
         }
+
+        const abiHostObj = path.join(scratch, 'host-abi_layout.h.o')
+        runCompile(
+          ccBin,
+          ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', abiCheckC, '-o', abiHostObj],
+          'host cc abi_layout.h (C11)',
+        )
+        if (!existsSync(abiHostObj) || statSync(abiHostObj).size <= 0) {
+          throw new Error('host cc abi_layout.h (C11) produced no object output')
+        }
+        checked.push({ tool: ccBin, unit: 'abi_layout.h', target: 'host' })
 
         if (process.platform === 'darwin') {
           for (const [label, srcPath] of [
@@ -227,6 +254,17 @@ export function verifyNativeAccelCross({
           }
           checked.push({ tool: cxxBin, unit, target: 'host' })
         }
+
+        const abiHostCppObj = path.join(scratch, 'host-abi_layout-cpp.h.o')
+        runCompile(
+          cxxBin,
+          ['-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', abiCheckCpp, '-o', abiHostCppObj],
+          'host c++ abi_layout.h (C++17)',
+        )
+        if (!existsSync(abiHostCppObj) || statSync(abiHostCppObj).size <= 0) {
+          throw new Error('host c++ abi_layout.h (C++17) produced no object output')
+        }
+        checked.push({ tool: cxxBin, unit: 'abi_layout.h', target: 'host' })
 
         const jniHostObj = path.join(scratch, 'host-futureox_jni_bridge.o')
         runCompile(
@@ -270,6 +308,19 @@ export function verifyNativeAccelCross({
           }
         }
 
+        for (const target of CROSS_ZIG_TARGETS) {
+          const outObj = path.join(scratch, `abi_layout-c11-${target}.o`)
+          runCompile(
+            zigBin,
+            ['cc', '-target', target, '-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', abiCheckC, '-o', outObj],
+            `zig cc (${target}) abi_layout.h (C11)`,
+          )
+          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
+            throw new Error(`zig cc (${target}) abi_layout.h (C11) produced no object output`)
+          }
+          checked.push({ tool: `${zigBin} cc`, unit: 'abi_layout.h', target })
+        }
+
         for (const unit of PORTABLE_CPP17_UNITS) {
           const src = path.join(csrcDir, unit)
           for (const target of CROSS_ZIG_TARGETS) {
@@ -284,6 +335,19 @@ export function verifyNativeAccelCross({
             }
             checked.push({ tool: `${zigBin} c++`, unit, target })
           }
+        }
+
+        for (const target of CROSS_ZIG_TARGETS) {
+          const outObj = path.join(scratch, `abi_layout-cpp17-${target}.o`)
+          runCompile(
+            zigBin,
+            ['c++', '-target', target, '-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', abiCheckCpp, '-o', outObj],
+            `zig c++ (${target}) abi_layout.h (C++17)`,
+          )
+          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
+            throw new Error(`zig c++ (${target}) abi_layout.h (C++17) produced no object output`)
+          }
+          checked.push({ tool: `${zigBin} c++`, unit: 'abi_layout.h', target })
         }
 
         for (const target of CROSS_ZIG_TARGETS) {

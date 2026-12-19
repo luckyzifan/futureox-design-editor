@@ -13,15 +13,7 @@
 #include <cstdint>
 #include <cstring>
 
-extern "C" {
-
-typedef struct {
-    uint8_t opcode;
-    uint8_t _pad[3];
-    float coords[6];
-} FutureoxOutlineCmd;
-
-} // extern "C"
+#include "abi_layout.h"
 
 namespace {
 

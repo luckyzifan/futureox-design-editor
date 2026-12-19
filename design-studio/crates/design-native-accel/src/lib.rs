@@ -229,6 +229,16 @@ mod wasm_simd {
         v128_any_true, v128_load, v128_or, v128_store,
     };
 
+    // Deterministic 16-byte stack scratch for WASM `v128_load`/`v128_store`
+    // roundtrips instead of relying on compiler-chosen `[u8; 16]` alignment.
+    #[repr(align(16))]
+    struct Align16Bytes([u8; 16]);
+
+    const _: () = {
+        assert!(core::mem::size_of::<Align16Bytes>() == 16);
+        assert!(core::mem::align_of::<Align16Bytes>() == 16);
+    };
+
     #[inline]
     pub fn json_plain_ascii_prefix(bytes: &[u8]) -> usize {
         let len = bytes.len();
@@ -329,7 +339,7 @@ mod wasm_simd {
         let off_di = u8x16_splat(4);
         let off_pl = u8x16_splat(19);
         let off_sl = u8x16_splat(16);
-        let mut s = [0_u8; 16];
+        let mut s = Align16Bytes([0_u8; 16]);
         while i + 16 <= full_end {
             // SAFETY: `i + 16 <= full_end <= len` guarantees 16 readable bytes.
             let v = unsafe { v128_load(src.as_ptr().add(i).cast()) };
@@ -349,13 +359,13 @@ mod wasm_simd {
                     v128_or(v128_and(m_pl, off_pl), v128_and(m_sl, off_sl)),
                 ),
             );
-            // SAFETY: `s` is a 16-byte stack array.
-            unsafe { v128_store(s.as_mut_ptr().cast(), u8x16_add(v, delta)) };
+            // SAFETY: `s.0` is a 16-byte aligned 16-byte stack array.
+            unsafe { v128_store(s.0.as_mut_ptr().cast(), u8x16_add(v, delta)) };
             for q in (0..16).step_by(4) {
-                let acc = (u32::from(s[q]) << 18)
-                    | (u32::from(s[q + 1]) << 12)
-                    | (u32::from(s[q + 2]) << 6)
-                    | u32::from(s[q + 3]);
+                let acc = (u32::from(s.0[q]) << 18)
+                    | (u32::from(s.0[q + 1]) << 12)
+                    | (u32::from(s.0[q + 2]) << 6)
+                    | u32::from(s.0[q + 3]);
                 dst[out] = (acc >> 16) as u8;
                 dst[out + 1] = (acc >> 8) as u8;
                 dst[out + 2] = acc as u8;
@@ -384,20 +394,21 @@ mod wasm_simd {
         let c_51 = u8x16_splat(51);
         let c_26 = u8x16_splat(26);
         let c_13 = u8x16_splat(13);
-        let mut sextets = [0_u8; 16];
+        let mut sextets = Align16Bytes([0_u8; 16]);
         while i + 12 <= src.len() {
             for (k, q) in [(0, 0), (3, 4), (6, 8), (9, 12)] {
                 let b0 = src[i + k];
                 let b1 = src[i + k + 1];
                 let b2 = src[i + k + 2];
-                sextets[q] = b0 >> 2;
-                sextets[q + 1] = ((b0 & 0x03) << 4) | (b1 >> 4);
-                sextets[q + 2] = ((b1 & 0x0F) << 2) | (b2 >> 6);
-                sextets[q + 3] = b2 & 0x3F;
+                sextets.0[q] = b0 >> 2;
+                sextets.0[q + 1] = ((b0 & 0x03) << 4) | (b1 >> 4);
+                sextets.0[q + 2] = ((b1 & 0x0F) << 2) | (b2 >> 6);
+                sextets.0[q + 3] = b2 & 0x3F;
             }
-            // SAFETY: `sextets` is 16 bytes and `out + 16 <= needed <= dst.len()`.
+            // SAFETY: `sextets.0` is a 16-byte aligned 16-byte stack array and
+            // `out + 16 <= needed <= dst.len()`.
             unsafe {
-                let s = v128_load(sextets.as_ptr().cast());
+                let s = v128_load(sextets.0.as_ptr().cast());
                 let idx = u8x16_add(u8x16_sub_sat(s, c_51), v128_and(u8x16_lt(s, c_26), c_13));
                 let ascii = u8x16_add(s, u8x16_swizzle(lut_offset, idx));
                 v128_store(dst.as_mut_ptr().add(out).cast(), ascii);
@@ -688,6 +699,15 @@ mod outline_abi {
         pub _pad: [u8; 3],
         pub coords: [f32; 6],
     }
+
+    // Mirrors the C11/C++17 static assertions in `csrc/abi_layout.h`.
+    const _: () = {
+        assert!(core::mem::size_of::<RawOutlineCmd>() == 28);
+        assert!(core::mem::align_of::<RawOutlineCmd>() == 4);
+        assert!(core::mem::offset_of!(RawOutlineCmd, opcode) == 0);
+        assert!(core::mem::offset_of!(RawOutlineCmd, _pad) == 1);
+        assert!(core::mem::offset_of!(RawOutlineCmd, coords) == 4);
+    };
 
     // Reuse one per-thread 114 KiB scratch buffer instead of heap-allocating
     // and zeroing 4,096 commands on every glyph outline lookup.
@@ -1148,6 +1168,17 @@ mod tests {
         buf.fill(b'A');
         assert_eq!(json_plain_ascii_prefix(&buf), 192);
         assert_eq!(canonical_base64_decoded_len(&buf), Some(144));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+    #[test]
+    fn outline_cmd_abi_matches_shared_c_header_layout() {
+        use crate::outline_abi::RawOutlineCmd;
+        assert_eq!(core::mem::size_of::<RawOutlineCmd>(), 28);
+        assert_eq!(core::mem::align_of::<RawOutlineCmd>(), 4);
+        assert_eq!(core::mem::offset_of!(RawOutlineCmd, opcode), 0);
+        assert_eq!(core::mem::offset_of!(RawOutlineCmd, _pad), 1);
+        assert_eq!(core::mem::offset_of!(RawOutlineCmd, coords), 4);
     }
 
     #[cfg(target_os = "macos")]

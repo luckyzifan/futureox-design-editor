@@ -9,11 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 
-typedef struct {
-    uint8_t opcode;
-    uint8_t _pad[3];
-    float coords[6];
-} FutureoxOutlineCmd;
+#include "abi_layout.h"
 
 typedef struct {
     CTFontRef font;

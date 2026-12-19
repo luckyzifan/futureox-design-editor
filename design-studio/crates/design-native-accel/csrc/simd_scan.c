@@ -2,6 +2,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/*
+ * Memory/alignment contract:
+ * - Public buffer pointers are `uint8_t *` and may carry only 1-byte
+ *   alignment. x86 paths use `_mm*_loadu_*`/`_mm*_storeu_*`; AArch64 paths use
+ *   `vld1q_u8`/`vst*q_u8`, which tolerate natural element alignment. No
+ *   16/32-byte caller alignment precondition is imposed.
+ * - Local scratch buffers used by vector stores are explicitly aligned.
+ */
+_Static_assert(sizeof(uint32_t) == 4, "Base64 accumulator requires 32-bit uint32_t");
+
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #define FUTUREOX_HAVE_NEON 1
@@ -754,7 +764,7 @@ int64_t futureox_simd_base64_decode(
         const __m128i off_di = _mm_set1_epi8(4);
         const __m128i off_pl = _mm_set1_epi8(19);
         const __m128i off_sl = _mm_set1_epi8(16);
-        uint8_t s[16];
+        _Alignas(16) uint8_t s[16];
         while (i + 16 <= full_quads_end) {
             __m128i v = _mm_loadu_si128((const __m128i *)(src + i));
             __m128i m_up = _mm_and_si128(

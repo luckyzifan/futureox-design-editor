@@ -6,6 +6,19 @@
 
 use futureox_design_foundation::pixel::Pixel;
 
+// Cross-language pixel memory layout contract mirrored by the static assertions
+// in `csrc/pixel_simd.cpp` and the documentation in `csrc/pixel_simd.hpp`.
+// `Pixel` is `#[repr(transparent)]` over `[f32; 4]`: 16-byte stride with only
+// 4-byte alignment, so native kernels must use unaligned-safe SIMD accesses.
+const _: () = {
+    assert!(core::mem::size_of::<Pixel>() == 16);
+    assert!(core::mem::align_of::<Pixel>() == 4);
+    assert!(core::mem::size_of::<Pixel>() == core::mem::size_of::<[f32; 4]>());
+    assert!(core::mem::align_of::<Pixel>() == core::mem::align_of::<[f32; 4]>());
+    assert!(core::mem::align_of::<[f32; 4]>() == core::mem::align_of::<f32>());
+    assert!(core::mem::offset_of!(Pixel, 0) == 0);
+};
+
 #[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" {
     fn futureox_cpp_simd_quantize_rgba8_f32x4(rgba_f32: *mut f32, pixel_count: usize);
@@ -817,9 +830,15 @@ pub fn color_matrix_3x3_f32x4(pixels: &mut [[f32; 4]], matrix: &[[f32; 3]; 3]) {
     scalar_color_matrix_3x3_f32x4(pixels, matrix);
 }
 
+/// Zero-copy `Pixel` slice view as `[f32; 4]` with matching size/alignment.
+///
+/// The returned pointer has only 4-byte alignment (the natural `f32`/`Pixel`
+/// alignment); native kernels must not require 16-byte alignment for pixel
+/// buffers.
 #[inline]
 fn pixels_as_f32x4(pixels: &[Pixel]) -> &[[f32; 4]] {
-    // SAFETY: `Pixel` is `#[repr(transparent)] pub struct Pixel(pub [f32; 4])`.
+    // SAFETY: `Pixel` is `#[repr(transparent)] pub struct Pixel(pub [f32; 4])`,
+    // so size, alignment and layout are identical.
     unsafe { std::slice::from_raw_parts(pixels.as_ptr().cast::<[f32; 4]>(), pixels.len()) }
 }
 
@@ -863,8 +882,7 @@ pub fn extend_pixels_le_bytes(out: &mut Vec<u8>, pixels: &[Pixel]) {
 /// without copying every component.
 #[inline]
 pub fn pixels_into_f32_vec(pixels: Vec<Pixel>) -> Vec<f32> {
-    const _: () = assert!(size_of::<Pixel>() == size_of::<[f32; 4]>());
-    const _: () = assert!(align_of::<Pixel>() == align_of::<f32>());
+    // Layout equality is enforced by the module-level const assertions above.
     let mut pixels = std::mem::ManuallyDrop::new(pixels);
     let pointer = pixels.as_mut_ptr().cast::<f32>();
     let length = pixels.len() * 4;
@@ -1369,5 +1387,88 @@ mod tests {
         }
         assert_eq!(flat[0].to_bits(), 123.25_f32.to_bits());
         assert_eq!(flat[1 + UNALIGNED_LEN * 4..], suffix[..]);
+    }
+
+    #[test]
+    fn pixel_layout_matches_f32x4_and_zero_copy_views() {
+        use core::mem::{align_of, offset_of, size_of};
+        assert_eq!(size_of::<Pixel>(), 16);
+        assert_eq!(align_of::<Pixel>(), 4);
+        assert_eq!(size_of::<Pixel>(), size_of::<[f32; 4]>());
+        assert_eq!(align_of::<Pixel>(), align_of::<[f32; 4]>());
+        assert_eq!(align_of::<[f32; 4]>(), align_of::<f32>());
+        assert_eq!(offset_of!(Pixel, 0), 0);
+
+        let pixels = vec![
+            Pixel([0.25, 0.5, 0.75, 1.0]),
+            Pixel([0.0, 0.0, 0.0, 0.0]),
+            Pixel([1.0, 0.5, 0.25, 0.5]),
+        ];
+        let base = pixels.as_ptr() as usize;
+        let floats = pixels_as_f32(&pixels);
+        assert_eq!(floats.len(), 12);
+        assert_eq!(floats.as_ptr() as usize, base);
+        assert_eq!(floats[0].to_bits(), 0.25_f32.to_bits());
+        assert_eq!(floats[11].to_bits(), 0.5_f32.to_bits());
+
+        let chunks = pixels_as_f32x4(&pixels);
+        assert_eq!(chunks.as_ptr() as usize, base);
+        assert_eq!(chunks[2], [1.0, 0.5, 0.25, 0.5]);
+
+        #[cfg(target_endian = "little")]
+        {
+            let bytes = pixel_le_bytes(&pixels).unwrap();
+            assert_eq!(bytes.as_ptr() as usize, base);
+            assert_eq!(bytes.len(), 48);
+            assert_eq!(bytes[0..4], 0.25_f32.to_le_bytes());
+        }
+
+        let consumed = pixels_into_f32_vec(pixels);
+        assert_eq!(consumed.as_ptr() as usize, base);
+        assert_eq!(consumed.len(), 12);
+        assert_eq!(consumed[3].to_bits(), 1.0_f32.to_bits());
+    }
+
+    #[test]
+    fn pixel_kernels_accept_four_byte_aligned_non_sixteen_aligned_buffers() {
+        let mut backing = vec![0.0_f32; 4 * 4 + 4];
+        let base = backing.as_mut_ptr() as usize;
+        let base_mod = base % 16;
+        let float_offset = ((4 + 16 - base_mod) % 16) / 4;
+        assert_eq!((base + float_offset * 4) % 16, 4);
+        assert_eq!(
+            (base + float_offset * 4) % core::mem::align_of::<Pixel>(),
+            0
+        );
+        assert!(float_offset + 4 * 4 <= backing.len());
+        let ptr = unsafe { backing.as_mut_ptr().add(float_offset).cast::<[f32; 4]>() };
+        let input: Vec<[f32; 4]> = (0..4).map(|i| [i as f32 / 4.0, 0.25, 0.5, 1.0]).collect();
+        unsafe { std::ptr::copy_nonoverlapping(input.as_ptr(), ptr, input.len()) };
+        let pixels = unsafe { std::slice::from_raw_parts_mut(ptr.cast::<Pixel>(), input.len()) };
+        assert_eq!(pixels.as_ptr() as usize % 16, 4);
+
+        quantize_pixels_rgba8(pixels);
+        let mut expected_quantized = input;
+        scalar_quantize_rgba8_f32x4(&mut expected_quantized[..]);
+        assert_f32x4_bits_eq(
+            pixels_as_f32x4(pixels),
+            &expected_quantized,
+            "quantize_pixels_rgba8",
+        );
+
+        let mut straight = vec![0_u8; pixels.len() * 4];
+        pixels_to_straight_rgba8(pixels, &mut straight);
+        let mut scalar_straight = vec![0_u8; pixels.len() * 4];
+        scalar_premul_f32_to_rgba8(&expected_quantized, &mut scalar_straight);
+        assert_eq!(straight, scalar_straight);
+
+        straight_rgba8_to_pixels(&straight, pixels);
+        let mut expected_back = vec![[0.0_f32; 4]; expected_quantized.len()];
+        scalar_rgba8_to_premul_f32(&straight, &mut expected_back);
+        assert_f32x4_bits_eq(
+            pixels_as_f32x4(pixels),
+            &expected_back,
+            "straight_rgba8_to_pixels",
+        );
     }
 }

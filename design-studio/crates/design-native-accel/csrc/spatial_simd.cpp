@@ -5,6 +5,13 @@
 #include "cpu_features.h"
 #include "spatial_simd.hpp"
 
+// SoA columns are 4-byte-aligned `float`/`uint32_t`/`uint64_t` arrays; NEON
+// `vld1q_*`/`vst1q_*` and x86 `_mm*_loadu_*`/`_mm*_storeu_*` tolerate natural
+// element alignment. Local lane scratch below is explicitly 16-byte aligned.
+static_assert(sizeof(float) == 4 && alignof(float) == 4, "Spatial kernels require 32-bit float");
+static_assert(sizeof(uint32_t) == 4 && alignof(uint32_t) == 4, "Spatial kernels require 32-bit uint32_t");
+static_assert(sizeof(uint64_t) == 8, "Spatial kernels require 64-bit uint64_t");
+
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #define FUTUREOX_SPATIAL_NEON 1
@@ -247,7 +254,7 @@ extern "C" size_t futureox_cpp_simd_aabb_intersect_soa(
         if (vminvq_u32(disj) != 0u) {
             continue;
         }
-        uint32_t lanes[4];
+        alignas(16) uint32_t lanes[4];
         vst1q_u32(lanes, disj);
         for (uint32_t lane = 0; lane < 4; ++lane) {
             if (lanes[lane] == 0u) {

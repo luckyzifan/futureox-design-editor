@@ -34,6 +34,7 @@ test('host C/C++ compilers build native-accel C11 and C++17 units cleanly with -
   if (process.platform === 'darwin') {
     assert.ok(result.checked.some(entry => entry.unit === 'coretext_outline.c' && entry.target === 'darwin-host'))
   }
+  assert.ok(result.checked.some(entry => entry.unit === 'abi_layout.h' && entry.target === 'host'))
 })
 
 test('Zig cross-compiles all C11 SIMD/Crypto/SHM and C++17 Pixel/DirectWrite units across 6 OS/CPU targets with -Werror', { skip: !haveZig() }, () => {
@@ -47,6 +48,11 @@ test('Zig cross-compiles all C11 SIMD/Crypto/SHM and C++17 Pixel/DirectWrite uni
       `expected 6 cross targets for ${unit}`,
     )
   }
+  assert.equal(
+    result.checked.filter(entry => entry.unit === 'abi_layout.h').length,
+    CROSS_ZIG_TARGETS.length * 2,
+    'expected C11 and C++17 header checks for every cross target',
+  )
   // Platform units are compiled by build.rs for one OS only.
   for (const [unit, targets] of [
     ['dwrite_outline.cpp', DWRITE_ZIG_TARGETS],

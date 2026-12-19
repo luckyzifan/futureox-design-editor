@@ -34,6 +34,7 @@ fn main() {
     }
     if target_os == "macos" || target_os == "ios" {
         for file in [
+            "csrc/abi_layout.h",
             "csrc/coretext_outline.c",
             "csrc/apple_iosurface.h",
             "csrc/apple_iosurface.c",
@@ -48,6 +49,7 @@ fn main() {
     }
     if target_os == "windows" {
         for file in [
+            "csrc/abi_layout.h",
             "csrc/dwrite_outline.cpp",
             "csrc/win_dxgi_shared.hpp",
             "csrc/win_dxgi_shared.cpp",
