@@ -717,3 +717,18 @@ test('camera-dependent high zoom keeps its original preview cadence and quiet gu
   for (const time of [112, 144, 192, 255, 256]) expect(paced.frame(time)).toEqual(control.frame(time))
   expect(paced.active).toBe(false)
 })
+
+test.each([120,144,240])('an active %d Hz zoom samples the latest drifting target before the long preview timeout', hz => {
+  const start = { x:0,y:0,zoom:1 }
+  const sample = { ...start,zoom:1.02 }
+  const newest = { ...start,zoom:1.25 }
+  for (const frequency of [undefined,60,hz]) {
+    const owner = new NavigationZoom(start)
+    owner.update(sample,0)
+    owner.update({ ...start,zoom:1.14 },5)
+    owner.update(newest,10)
+    expect(owner.frame(11,frequency).view).toEqual(sample)
+    expect(owner.frame(40,frequency).view).toEqual(frequency === hz ? newest : sample)
+    expect(owner.frame(190,frequency)).toMatchObject({ active:false,view:newest })
+  }
+})

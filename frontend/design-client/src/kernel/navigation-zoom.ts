@@ -127,7 +127,7 @@ export class NavigationZoom {
     if (!this.options.sampleOnFrame && this.active && this.shouldSample(now)) return this.publish(true, now)
     return this.sample
   }
-  frame(now: number): NavigationZoomSample {
+  frame(now: number, displayHz?: number): NavigationZoomSample {
     if (!this.active) return this.sample
     // Observe stability during the quiet interval, rather than adding another
     // frame after it. A zoom update resets this counter, including reversals.
@@ -163,7 +163,13 @@ export class NavigationZoom {
       this.direction = undefined
       return this.publish(false, now)
     }
-    if ((this.options.sampleOnFrame || this.shouldSample(now)) && this.hasUnsampledView())
+    // Only sample intermediate zoom at the display callback. The gesture
+    // mailbox still owns exactly one target and final refinement wins above.
+    // Require actual scale drift so static holds and pans cost nothing.
+    const pacedZoom = displayHz !== undefined && Number.isFinite(displayHz) && displayHz > 60 && displayHz <= 1000 &&
+      now - this.sampledAt >= Math.max(24, 4000 / displayHz) &&
+      (this.target.zoom > 1.06 * this.sample.view.zoom || this.sample.view.zoom > 1.06 * this.target.zoom)
+    if ((this.options.sampleOnFrame || pacedZoom || this.shouldSample(now)) && this.hasUnsampledView())
       return this.publish(true, now)
     return this.sample
   }

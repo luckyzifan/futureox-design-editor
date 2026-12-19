@@ -100,3 +100,21 @@ test('recycling declines size mismatches without leaking a partial plan', () => 
   expect(result?.words).toEqual(new Uint32Array(values.buffer))
   expect(arena.bytes).toBeLessThanOrEqual(48)
 })
+
+test('the history cap responds to host display occupancy without truncating the requested geometry', async () => {
+  const { programHistoryWords } = await import('./resident-programs')
+  const mib = 1024*1024
+  expect(programHistoryWords(128*mib,0)).toBe(4*mib)
+  expect(programHistoryWords(128*mib,126*mib)).toBe(mib/4)
+  expect(programHistoryWords(512*mib,513*mib)).toBe(0)
+  expect(programHistoryWords(NaN,0)).toBe(0)
+  const arena = new ResidentPrograms(8192)
+  const values = new Float32Array(512).fill(2.5)
+  arena.plan(values,[area(0,64,1)])
+  expect(arena.bytes).toBe(16384)
+  const compact = arena.plan(values,[area(0,64,1)],4096,1024,true,512)
+  expect(compact?.words.byteLength).toBe(1024)
+  expect(arena.bytes).toBe(2048)
+  expect(arena.plan(values,[area(0,64,1)],512,1024,true,128)).toBeUndefined()
+  expect(arena.exactPlan(values,[area(0,64,1)])?.hits).toBe(1)
+})

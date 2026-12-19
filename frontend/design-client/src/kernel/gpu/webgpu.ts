@@ -83,7 +83,7 @@ import { MAX_SOLID_INSTANCES, SOLID_INSTANCE_FLOATS } from './solid-batch'
 import { ANALYTIC_GRADIENT_FLOATS, ANALYTIC_SOLID_FLOATS, ANALYTIC_SOLID_LIMIT, acceptAnalyticGradientBatch } from './analytic-solid-batch'
 import { GpuBindingCache } from './binding-cache'
 import { ResidentGeometry } from './resident-geometry'
-import { ResidentPrograms, type ProgramPlan, uploadProgramSpans } from './resident-programs'
+import { ResidentPrograms, type ProgramPlan, uploadProgramSpans, programHistoryWords } from './resident-programs'
 import { PipelineRegistry } from './pipeline-registry'
 import { encodeSolidBinScene, SolidBinPipeline, SOLID_BIN_MAX_SIDE, SOLID_BIN_SIDE, type SolidBinScene } from './solid-bins'
 const vectorShader = import.meta.env?.VITE_DESIGN_ZERO_PHASE_SAMPLING === '1'
@@ -2691,14 +2691,14 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.solidOffset = 0
     this.solidBinPipeline?.begin()
     this.solidBinDispatches = this.solidBinNodes = 0
-    this.solidUploaded = 0
-    this.solidUploadBytes = 0
+    this.solidUploaded = this.solidUploadBytes = 0
     this.solidRanges.clear()
     this.errors = []
     if (!this.programArenaActive) this.programArena.reset()
     const gpuValidWords = this.programGpuValid && this.curves ? (this.curveCapacity >>> 2) : 0
     const recycle = this.recyclePrograms && this.completedSubmissionSequence >= this.submissionSequence
-    const programs=residentPrograms||(this.scenePrograms?this.programArena.plan(curves,this.scenePrograms,gpuValidWords,undefined,recycle):undefined)
+    const history = recycle ? programHistoryWords(this.displayBudgetBytes, this.presenter?.residentBytes ?? 0) : undefined
+    const programs=residentPrograms||(this.scenePrograms?this.programArena.plan(curves,this.scenePrograms,gpuValidWords,undefined,recycle,history):undefined)
     this.programOffsets=programs?.offsets
     this.programHits=programs?.hits||0;this.programHitBytes=programs?.hitBytes||0
     if(!programs&&this.programArenaActive){this.programArena.reset();this.curveMirror.reset()}

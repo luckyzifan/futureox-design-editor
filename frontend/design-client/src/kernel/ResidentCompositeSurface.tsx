@@ -1,3 +1,5 @@
+import { CameraCadence } from './camera-cadence'
+import { currentTileSchedulePolicy } from './tile-schedule-source'
 import { desktopClippedViewportReuse } from './clipped-board-drag'
 import { createHandoffTrace, gestureCode, type HandoffTrace } from './handoff-trace'
 import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react'
@@ -114,6 +116,7 @@ export function ResidentCompositeSurface(props: {
   const interactionOwner = useRef<{ client: KernelClient; documentId: string; epoch?: number } | undefined>(undefined)
   const inputTrace = useRef<{ sequence: number; latency: number }[]>([])
   const inputScope=useRef(crypto.randomUUID()),inputOwner=useRef('')
+  const cadence = useMemo(() => import.meta.env.VITE_DESIGN_CAMERA_CADENCE === '1' ? new CameraCadence() : undefined, [])
   const lastFrameSignature = useRef('')
   const deferredZoomSubmission = useRef(false)
   const deferredPanBacking = useRef(false)
@@ -426,9 +429,18 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         (!!p.interaction?.active && !moved && p.settledDocument !== p.sourceDocument &&
           (p.presentation?.document !== p.sourceDocument ||
             (!!p.presentation?.preview && camera.source.document !== p.sourceDocument))))
+    // Only queue navigation while the live camera already has verified
+    // pixels. New content, repair, exact and interactive frames bypass it.
+    const paced = cadence && !moved && !p.commandCamera && !p.interaction?.active &&
+      (p.panGestureActive || p.zoomInputActive) && projected?.active && projected.allowed &&
+      !overlay?.measurements?.length && !p.terminalQuality && camera?.client === p.client &&
+      p.presentation?.document === p.sourceDocument && !p.presentation?.animation
+    if (!paced) cadence?.cancel()
     if (deferNarrowFrame || deferZoomComposite || deferDiscardedPreviewComposite) deferredZoomSubmission.current = true
     else if (nativePan) deferredPanBacking.current = true
     else if (!holdRepairBacking && !holdCommitTransition) {
+      if (paced && cadence?.defer(currentHistoryScope.current, currentTileSchedulePolicy().displayFrequencyHz,
+          performance.now(), () => repaint.current())) return
       if (deferredZoomSubmission.current || deferredPanBacking.current) {
         const clearSignature = deferredPanBacking.current || !cameraMatchesTarget
         deferredZoomSubmission.current = false
@@ -524,6 +536,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       const signature = p.reuseSequence ? `${baseSignature}/reuse:${p.reuseSequence}` : baseSignature
       if (signature !== lastFrameSignature.current) {
         lastFrameSignature.current = signature
+        if (paced) cadence?.sent(currentHistoryScope.current, presentationId, p.view, performance.now())
         p.client.present(frame)
         p.onCompositeItems?.(items)
       }
@@ -651,6 +664,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           interaction.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,false)
         if (stats.presented) {
           const actual = stats.presented as ResidentAcknowledgement
+          cadence?.accept(currentHistoryScope.current, actual.presentationId, actual.view, performance.now())
           const rejected=presentation.current.rejectsAcknowledgement(actual)
           const source=presentation.current.resolve(actual)
           // Rejected display ACKs must not replace the readback expectation or
@@ -761,6 +775,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       p.onFailure(String(error))
     }
     return () => {
+      cadence?.cancel()
       unregisterContent()
 if (p.overviewPresentation) p.overviewPresentation.current = undefined
       stopPanProjection?.()

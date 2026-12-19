@@ -10,17 +10,18 @@ import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { assertCompleteRendererOutput } from './renderer-staging.mjs'
 
-async function compare() {
+async function compare(dense) {
+  const count = dense ? 8192 : 640, columns = dense ? 128 : 32
   const workspace = window.coreDesktop.workspace
   const id = crypto.randomUUID(), root = crypto.randomUUID()
   const nodeIds = [], nodes = {}
-  for (let n = 0; n < 640; n++) {
+  for (let n = 0; n < count; n++) {
     const key = '30000000-0000-4000-8000-' + String(n).padStart(12, '0')
     nodeIds.push(key)
     const paint = { id:key.replace(/^3/,'4'), kind:'solid', color:'#3185fe', opacity:1, visible:true,
       angle:90, stops:[], fit:'cover', blend:'normal' }
-    nodes[key] = { id:key, kind:'rectangle', width:20, height:20, name:'Synthetic ' + n, unknown:'a'.repeat(2600),
-      transform:[1,0,0,1,(n % 32)*24,Math.floor(n / 32)*24], visible:true, locked:false, opacity:1,
+    nodes[key] = { id:key, kind:'rectangle', width:20, height:20, name:'Synthetic ' + n, unknown:'a'.repeat(dense ? 128 : 2600),
+      transform:[1,0,0,1,(n % columns)*24,Math.floor(n / columns)*24], visible:true, locked:false, opacity:1,
       children:[], fills:[paint], strokes:[], effects:[], radii:[0,0,0,0], smoothing:0, clip:false, mask:false,
       blend:'normal', points:6, innerRadius:0.45, text:'', fontSize:28 }
   }
@@ -57,7 +58,22 @@ async function compare() {
     if (read === open) full.push(ms)
     else point.push(ms)
   }
-  return { bytes:new TextEncoder().encode(documentJson).length, full, point, width:innerWidth, height:innerHeight }
+  // Keep each mutation reversible. Confirm the final canonical version has
+  // exactly the first receipt's digest before driving the camera.
+  const times = [], last = nodeIds.at(-1)
+  let head = save
+  for (let i=0; i<10; i++) {
+    const change = { id, expectedRevision:head.revision, mutationId:crypto.randomUUID(),
+      delta:{nodes:{[last]:{name:i%2 ? nodes[last].name : nodes[last].name.replace('Synthetic','Temporary')}}} }
+    const start = performance.now()
+    const next = await workspace.commitDelta(change)
+    const elapsed = performance.now()-start
+    if (next.status !== 'ok' || next.revision !== head.revision+1) throw Error('Delta commit failed')
+    if (i>=2) times.push(elapsed)
+    head=next
+  }
+  if (head.hash !== save.hash) throw Error('Unexpected canonical digest after restoring the original name')
+  return { count, bytes:new TextEncoder().encode(documentJson).length, full, point, warmDelta:times, width:innerWidth, height:innerHeight }
 }
 
 async function camera(page) {
@@ -73,15 +89,42 @@ async function camera(page) {
       surface.cameraZoom && surface.cameraZoom === surface.requestedCameraZoom
   }, null, { timeout:45000 })
   await settle()
+  // Check the actual published surface before motion, outside timed reads.
+  const pixels = await page.evaluate(async () => {
+    const source = document.querySelector('.kernel-presentation canvas[data-frame-visible="true"]')
+    if (!(source instanceof HTMLCanvasElement) || !source.width || !source.height) throw Error('Missing drawing canvas')
+    const copy = document.createElement('canvas')
+    copy.width = source.width
+    copy.height = source.height
+    const context = copy.getContext('2d')
+    context.drawImage(source, 0, 0)
+    const bytes = context.getImageData(0,0,copy.width,copy.height).data
+    const digest = await crypto.subtle.digest('SHA-256', bytes)
+    return { rgbaBytes:bytes.length, digest:Array.from(new Uint8Array(digest), b=>b.toString(16).padStart(2,'0')).join('') }
+  })
+  console.log(JSON.stringify(pixels))
   const pos = await page.getByTestId('canvas').boundingBox()
   assert.ok(pos)
   await page.mouse.move(pos.x + pos.width / 2, pos.y + pos.height / 2)
   const zoom = await page.locator('.kernel-presentation').getAttribute('data-camera-zoom')
   await page.evaluate(() => {
     const times = [], frames = new Set(), requests = new Set(), visual = new Set()
-    let raf
+    let raf, startFrames, lastFrames, peakBytes = 0
+    const resident = () => {
+      const node = document.querySelector('.kernel-compositor[data-compositor-frames]')
+      if (!node) return
+      const frames = Number(node.dataset.compositorFrames)
+      if (Number.isSafeInteger(frames)) {
+        if (lastFrames !== undefined && lastFrames > frames) throw Error('Presenter changed while sampling')
+        startFrames ??= frames
+        lastFrames = frames
+      }
+      peakBytes = Math.max(peakBytes, Number(node.dataset.compositorBytes) || 0)
+    }
+    resident()
     const sample = time => {
       times.push(time)
+      resident()
       const surface = document.querySelector('.kernel-presentation')?.dataset
       if (surface?.cameraZoom) frames.add(surface.cameraZoom)
       if (surface?.requestedCameraZoom) requests.add(surface.requestedCameraZoom)
@@ -91,15 +134,18 @@ async function camera(page) {
     raf = requestAnimationFrame(sample)
     window.endCameraObservation = () => {
       cancelAnimationFrame(raf)
+      resident()
       delete window.endCameraObservation
       const intervals = times.slice(1).map((t,i) => t - times[i]).sort((a,b) => a-b)
       const percentile = p => intervals[Math.ceil(intervals.length * p)-1]
       return { renderer:document.querySelector('.kernel-tiles')?.dataset.renderer, uiIntervals:intervals.length,
         p50ms:percentile(.5), p95ms:percentile(.95), distinctFrameZooms:frames.size,
-        distinctRequests:requests.size, distinctVisualX:visual.size }
+        distinctRequests:requests.size, distinctVisualX:visual.size,
+        compositorFrameDelta:startFrames === undefined ? null : lastFrames-startFrames, peakResidentBytes:peakBytes || null }
     }
   })
   const settledZooms = new Set([zoom])
+  const releaseToDetailMs = []
   for (const step of [-5, -5, 5, -5]) {
     const before = await page.locator('.kernel-presentation').getAttribute('data-requested-camera-zoom')
     await page.keyboard.down('Control')
@@ -109,13 +155,15 @@ async function camera(page) {
         await page.mouse.wheel(0, step)
       }
     } finally { await page.keyboard.up('Control') }
+    const released = performance.now()
     await page.waitForFunction(start => document.querySelector('.kernel-presentation')?.dataset.requestedCameraZoom !== start, before, { timeout:8000 })
     await settle()
+    releaseToDetailMs.push(performance.now()-released)
     settledZooms.add(await page.locator('.kernel-presentation').getAttribute('data-camera-zoom'))
   }
   const result = await page.evaluate(() => window.endCameraObservation())
   const adapter = await page.evaluate(async () => (await navigator.gpu?.requestAdapter())?.info?.architecture)
-  console.log(JSON.stringify({ ...result, adapter, distinctSettledZooms:settledZooms.size }))
+  console.log(JSON.stringify({ ...result, adapter, releaseToDetailMs, distinctSettledZooms:settledZooms.size }))
   assert.equal(result.renderer, 'webgpu')
   assert.ok(result.uiIntervals > 0 && result.uiIntervals < 4095)
   assert.ok(result.distinctRequests > 2 && result.distinctFrameZooms > 2 && settledZooms.size > 2)
@@ -126,7 +174,8 @@ async function run() {
   const desktop = fileURLToPath(new URL('..', import.meta.url))
   const { _electron } = createRequire(new URL('../../design-client/package.json', import.meta.url))('@playwright/test')
   const executablePath = process.env.FUTUREOX_ELECTRON_BINARY || createRequire(import.meta.url)('electron')
-  await assertCurrentDesktopBuild(desktop)
+  const manifest = await assertCurrentDesktopBuild(desktop)
+  console.log(JSON.stringify({ profile:manifest.profile, renderExperiments:manifest.renderExperiments }))
   await assertCompleteRendererOutput(path.join(desktop,'dist','renderer'))
   const scratch = await createTestScratch('workspace-nodes-')
   let app, child
@@ -146,7 +195,7 @@ async function run() {
     assert.equal(metrics.temporary, true)
     console.log(JSON.stringify(metrics))
     await page.waitForSelector('.app-shell[data-desktop-ready="true"]', { timeout:45000 })
-    console.log(JSON.stringify(await page.evaluate(compare)))
+    console.log(JSON.stringify(await page.evaluate(compare,process.argv.includes('--dense'))))
     console.log(JSON.stringify(await camera(page)))
   } finally {
     await closeTestElectron(scratch,app,child,{closeTimeoutMs:15000})

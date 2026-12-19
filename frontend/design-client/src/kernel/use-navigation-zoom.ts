@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
+import { currentTileSchedulePolicy } from './tile-schedule-source'
 import type { CanvasCamera } from '../canvas-camera'
 import { NavigationZoom, type NavigationZoomOptions, type NavigationZoomSample } from './navigation-zoom'
 
@@ -59,7 +60,9 @@ export function useNavigationZoom(view: CanvasCamera, identity: string, enabled:
     let handle: number | undefined
     const tick = () => {
       if (!owns()) return
-      publish(current.frame(performance.now()))
+      const hz = import.meta.env.VITE_DESIGN_CAMERA_CADENCE === '1'
+        ? currentTileSchedulePolicy().displayFrequencyHz : undefined
+      publish(current.frame(performance.now(), hz))
       if (current.active) handle = requestAnimationFrame(tick)
     }
     if (enabled && current.active) handle = requestAnimationFrame(tick)
