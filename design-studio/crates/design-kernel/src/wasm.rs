@@ -1533,17 +1533,11 @@ pub fn texture_material_field(
 }
 #[wasm_bindgen]
 pub fn float16_encode(values: &[f32]) -> Vec<u16> {
-    values
-        .iter()
-        .map(|v| half::f16::from_f32(*v).to_bits())
-        .collect()
+    crate::native_accel::encode_f16(values)
 }
 #[wasm_bindgen]
 pub fn float16_decode(values: &[u16]) -> Vec<f32> {
-    values
-        .iter()
-        .map(|v| half::f16::from_bits(*v).to_f32())
-        .collect()
+    crate::native_accel::decode_f16(values)
 }
 fn validate_linear_pixels(values: &[f32]) -> Result<(), JsValue> {
     if values.len() > 8_388_608 * 4
@@ -1594,6 +1588,14 @@ fn premultiplied_display(transform: &color::OutputTransform, pixel: blend::Pixel
     let [r, g, b, a] = transform.apply(pixel);
     [r * a, g * a, b * a, a]
 }
+/// Encode one display pixel's four channels. Kept out of the transform closure
+/// so the SIMD block does not disturb the color-transform loop's register allocation.
+#[inline(never)]
+fn encode_display_channels(channels: [f32; 4]) -> [u16; 4] {
+    let mut packed = [0_u16; 4];
+    crate::native_accel::encode_f16_into(&channels, &mut packed);
+    packed
+}
 #[wasm_bindgen]
 pub fn color_encode_display(
     values: &[f32],
@@ -1614,10 +1616,8 @@ pub fn color_encode_display_f16(
 ) -> Result<Vec<u16>, JsValue> {
     let transform = display_color_transform(settings, space)?;
     validate_linear_pixels(values)?;
-    let encode = |pixel| {
-        premultiplied_display(&transform, blend::Pixel(pixel))
-            .map(|channel| half::f16::from_f32(channel).to_bits())
-    };
+    let encode =
+        |pixel| encode_display_channels(premultiplied_display(&transform, blend::Pixel(pixel)));
     // Pixel::rgb treats a positive-zero alpha as black regardless of the
     // stored RGB. Bitwise comparison preserves signed zeros in other pixels.
     let clear = encode([0.; 4]);
