@@ -319,8 +319,8 @@ def _kernel_input_paths(root):
 
 
 def _fastscan_binary():
-    """Optional prebuilt Go fastscan binary; disabled by FUTUREOX_FASTSCAN=0."""
-    if os.environ.get('FUTUREOX_FASTSCAN') == '0':
+    """Older auto-discovered scanners lack the WASM protocol. Require opt-in."""
+    if os.environ.get('FUTUREOX_FASTSCAN') != '1':
         return None
     override = os.environ.get('FUTUREOX_FASTSCAN_BIN')
     if override:
@@ -333,7 +333,7 @@ def _fastscan_binary():
     if cache_root == '0':
         return None
     base = Path(cache_root).expanduser() if cache_root else Path.home() / '.cache' / 'futureox-build'
-    host = sys.platform if sys.platform in ('darwin', 'linux', 'win32') else sys.platform
+    host = sys.platform
     arch = {'aarch64': 'arm64', 'arm64': 'arm64', 'x86_64': 'x64', 'amd64': 'x64'}.get(
         platform.machine().lower(), platform.machine().lower())
     cached = base / 'tools' / f'{host}-{arch}-{exe}'

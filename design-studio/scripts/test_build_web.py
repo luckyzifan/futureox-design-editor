@@ -223,6 +223,15 @@ class BuildWebTests(unittest.TestCase):
         ):
             self.assertIn(relative, hashed)
 
+    def test_do_not_invoke_old_scanners_without_wasm_opt_in(self):
+        with patch.dict(os.environ, {'FUTUREOX_FASTSCAN_BIN': sys.executable}):
+            os.environ.pop('FUTUREOX_FASTSCAN', None)
+            self.assertIsNone(build_web._fastscan_binary())
+            os.environ['FUTUREOX_FASTSCAN'] = '0'
+            self.assertIsNone(build_web._fastscan_binary())
+            os.environ['FUTUREOX_FASTSCAN'] = '1'
+            self.assertEqual(build_web._fastscan_binary(), sys.executable)
+
     def test_optional_fastscan_fingerprint_uses_request_and_fails_closed(self):
         if os.name == 'nt':
             self.skipTest('fake executable helper uses a POSIX shebang')
