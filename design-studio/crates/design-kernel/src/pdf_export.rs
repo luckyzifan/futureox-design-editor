@@ -45,6 +45,7 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 #[path = "pdf_fade.rs"]
 mod fade;
+use fade::coverage_alpha;
 #[path = "pdf_gradient.rs"]
 mod gradient;
 
@@ -1261,17 +1262,6 @@ fn paint_color_alpha(settings: Option<ColorSettings>, paint: &Paint) -> Result<f
     Ok(shared.unwrap_or(1.))
 }
 
-fn coverage_alpha(
-    settings: Option<ColorSettings>,
-    layer_opacity: f64,
-    paint: &Paint,
-) -> Result<f64, String> {
-    Ok(
-        (layer_opacity * paint.opacity * f64::from(paint_color_alpha(settings, paint)?))
-            .clamp(0., 1.),
-    )
-}
-
 /// ISO 32000-1 Table 136/137 standard PDF blend mode names (PascalCase).
 /// Unsupported blend modes return `None` so vector PDF export fails closed.
 pub(super) fn pdf_blend_mode(blend: &str) -> Option<&'static str> {
@@ -1311,7 +1301,13 @@ fn write_fill(
         && !pdf.in_mask
         && blend == "normal"
         && has_ordinary_axial_endpoint_pad(paint)?;
-    let alpha = coverage_alpha(settings, layer_opacity, paint)?;
+    let alpha = fade::fill_coverage_alpha(
+        pdf,
+        settings,
+        layer_opacity,
+        paint,
+        allow_endpoint_pad && !node.mask && blend == "normal",
+    )?;
     let gs = pdf.gstate(alpha, blend)?;
     let clip = if evenodd { "W* n " } else { "W n " };
     match paint.kind.as_str() {
