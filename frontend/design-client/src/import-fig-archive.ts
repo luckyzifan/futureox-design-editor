@@ -46,14 +46,39 @@ function budgetLabel(bytes: number) {
 const RATIO_LIMIT = 200
 const SMALL_ENTRY = 4096
 const fail = (reason: string): never => { throw new Error(`无效 FIG 归档：${reason}`) }
-const crcTable = new Uint32Array(256)
-for (let n = 0; n < 256; n++) {
-  let c = n
-  for (let bit = 0; bit < 8; bit++) c = (c >>> 1) ^ ((c & 1) ? 0xedb88320 : 0)
-  crcTable[n] = c >>> 0
+// Slicing-by-8 CRC32 tables: the same polynomial and bit-exact result as the
+// byte-at-a-time loop, consuming eight input bytes per recurrence.
+const crcTables: Uint32Array[] = []
+{
+  const first = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let bit = 0; bit < 8; bit++) c = (c >>> 1) ^ ((c & 1) ? 0xedb88320 : 0)
+    first[n] = c >>> 0
+  }
+  crcTables.push(first)
+  for (let k = 1; k < 8; k++) {
+    const previous = crcTables[k - 1], next = new Uint32Array(256)
+    for (let n = 0; n < 256; n++) next[n] = (previous[n] >>> 8) ^ first[previous[n] & 255]
+    crcTables.push(next)
+  }
 }
 function crcUpdate(crc: number, data: Uint8Array) {
-  for (const byte of data) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 255]
+  const t0 = crcTables[0], t1 = crcTables[1], t2 = crcTables[2], t3 = crcTables[3]
+  const t4 = crcTables[4], t5 = crcTables[5], t6 = crcTables[6], t7 = crcTables[7]
+  const length = data.length
+  let at = 0
+  while (at + 8 <= length) {
+    const one = (crc ^ (data[at] | data[at + 1] << 8 | data[at + 2] << 16 | data[at + 3] << 24)) >>> 0
+    const two = (data[at + 4] | data[at + 5] << 8 | data[at + 6] << 16 | data[at + 7] << 24) >>> 0
+    crc = t7[one & 255] ^ t6[(one >>> 8) & 255] ^ t5[(one >>> 16) & 255] ^ t4[one >>> 24] ^
+      t3[two & 255] ^ t2[(two >>> 8) & 255] ^ t1[(two >>> 16) & 255] ^ t0[two >>> 24]
+    at += 8
+  }
+  while (at < length) {
+    crc = (crc >>> 8) ^ t0[(crc ^ data[at]) & 255]
+    at++
+  }
   return crc
 }
 /** Streaming raw DEFLATE with an exact compressed endpoint and a caller-owned sink. */
