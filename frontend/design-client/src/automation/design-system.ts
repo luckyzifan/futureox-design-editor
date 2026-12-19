@@ -475,6 +475,21 @@ function inspectFont(data: unknown, indexValue: unknown = 0) {
   return { face, faces, decodedBytes: bytes.length, embeddingFlags, restricted }
 }
 
+function importedFontFamily(face: FontFace) {
+  return `${face.family} ${face.style}`.trim().slice(0, 200)
+}
+
+/** Match only the exact resource written by font.import; this is not a font
+ * lookup by display name and does not authorize storing another font. */
+export function matchesImportedFont(
+  existing: NonNullable<DesignDocument['fonts']>[string], data: string, index: number,
+) {
+  if (existing.data !== data || existing.index !== index || existing.style !== undefined) return false
+  const parsed = inspectFont(data, index)
+  return !parsed.restricted && existing.family === importedFontFamily(parsed.face)
+    && existing.postscript === (parsed.face.postscript || undefined)
+}
+
 export const designSystemExtensions: AutomationExtension[] = [
   extension('font.list', 'List embedded and used document font metadata, requested weights, and unresolved source-font diagnostics without font bytes or OS font access.', {}, [], false, d => listDocumentFonts(d)),
   extension('font.import', 'Register caller-provided TTF/OTF/TTC bytes up to 20 MiB after exact-face parsing and embedding checks. Requires explicit embedding rights and the bounded 32 MiB transport envelope. Never reads system fonts or fetches URLs.', {
@@ -490,7 +505,7 @@ export const designSystemExtensions: AutomationExtension[] = [
     if (parsed.restricted) throw new Error('Font embedding flags prohibit editable outline embedding')
     const total = parsed.decodedBytes + Object.values(d.fonts || {}).reduce((n, f) => n + decodeFont(f.data).length, 0)
     if (total > DOCUMENT_FONT_BYTES) throw new Error('Document font resources exceed 24 MiB')
-    const family = `${parsed.face.family} ${parsed.face.style}`.trim().slice(0, 200)
+    const family = importedFontFamily(parsed.face)
     if (!family) throw new Error('Font is missing a usable family identity')
     d.fonts = { ...d.fonts, [id]: { family, data: p.data as string, index: parsed.face.index, ...(parsed.face.postscript ? { postscript: parsed.face.postscript } : {}) } }
     return { id, family, index: parsed.face.index, postscript: parsed.face.postscript, decodedBytes: parsed.decodedBytes, embeddingFlags: parsed.embeddingFlags }

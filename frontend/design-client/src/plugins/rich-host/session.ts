@@ -1,6 +1,7 @@
 import { parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './figma-geometry'
 import { createEditorDesignAutomation } from '../../automation'
 import { capturePluginRegion } from '../../automation/export'
+import { catalogFontIdentity, canReassociateCatalogFont } from './system-font-identity'
 import { AutomationError } from '../../automation/types'
 import { emptySystem, variableValue as resolveVariableValue } from '../../design-system'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, translate, unionBounds, worldMatrix } from '../../geometry'
@@ -575,15 +576,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     // reuse it (the text weight field drives the wght axis at render time).
     let fontId = systemFaceImports.get(face.id)
     if (!fontId) {
-      const slug = (text: string) => text.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'font'
-      // Mutating registry calls answer with the batch envelope, not the bare result.
-      const result = execute('font.import', {
-        id: `font:sys:${slug(job.family)}-${slug(job.style)}`,
-        data,
-        faceIndex: face.index ?? 0,
-        embeddingAllowed: true,
-      }, true) as { id?: string; operations?: { method: string; result?: { id?: string } }[] }
-      fontId = result.id ?? result.operations?.find(op => op.method === 'font.import')?.result?.id
+      const { id, index } = catalogFontIdentity(job, face)
+      failIfReplaced()
+      requireDesignWrite()
+      fontId = canReassociateCatalogFont(editor.authoredDocument.fonts?.[id], data, job, face, index) ? id :
+        operationResult(execute('font.import', { id, data, faceIndex: index, embeddingAllowed: true }, true)).id as string | undefined
       if (!fontId) throw new PluginApiError('font_failed', 'font.import did not return a font id')
       systemFaceImports.set(face.id, fontId)
       fontFamilies = null
