@@ -1,5 +1,6 @@
 import { PluginApiError } from './errors'
 import { PLUGIN_LIMITS } from './limits'
+import { expandSketchImports } from './sketch-imports'
 import type { PluginBundle, PluginCommand, PluginManifest } from './manifest'
 
 type SketchCommandSpec = {
@@ -97,6 +98,26 @@ export function parseSketchManifest(raw: unknown): {
 
 const SKETCH_RUNTIME_SHIM = String.raw`
 function __createSketchRuntime(figma) {
+  const __locale = (function () {
+    const raw = typeof __pluginMeta === 'object' && __pluginMeta && typeof __pluginMeta.locale === 'string' ? __pluginMeta.locale.trim() : ''
+    const value = raw.replace(/_/g, '-')
+    return /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})+$/.test(value) ? value : 'en-US'
+  })()
+  const __threadDictionary = Object.create(null)
+  globalThis.NSThread = { mainThread: function () { return { threadDictionary: function () { return __threadDictionary } } } }
+  globalThis.NSLocale = {
+    currentLocale: function () { return { localeIdentifier: function () { return __locale.replace('-', '_') } } },
+    preferredLanguages: function () { return [__locale] },
+  }
+  // Sketch's native util module adds toArray on top of Node's util. Built
+  // webpack bundles import that object; exposing it non-enumerably keeps
+  // legacy command scripts working without changing ordinary property walks.
+  Object.defineProperty(Object.prototype, 'toArray', { configurable: true, value: function (object) {
+    if (Array.isArray(object)) return object
+    const out = []
+    for (let index = 0; index < (object || []).length; index += 1) out.push(object[index])
+    return out
+  } })
   const appSettings = Object.create(null)
   const sketchGroupIds = Object.create(null)
   const sketchArtboardIds = Object.create(null)
@@ -757,6 +778,10 @@ function __createSketchRuntime(figma) {
         }
         return out
       },
+      centerOnLayer: function (layer) {
+        const node = layer && layer._figmaNode ? layer._figmaNode : layer && layer.id ? figma.getNodeById(layer.id) : null
+        if (node) figma.viewport.scrollAndZoomIntoView([node])
+      },
     }
   }
 
@@ -1139,11 +1164,16 @@ function __createSketchRuntime(figma) {
     getSelectedDocument: makeDocument,
     fromNative: function (nativeObj) {
       if (!nativeObj) return makeDocument()
-      if (nativeObj._figmaNode) return wrapLayer(nativeObj._figmaNode)
       if (nativeObj.type === 'Document') return nativeObj
+      if (nativeObj._figmaNode) return wrapLayer(nativeObj._figmaNode)
       if (nativeObj.id) return wrapLayer(figma.getNodeById(nativeObj.id) || nativeObj)
       return makeDocument()
     },
+  }
+
+  const DataSupplier = {
+    registerDataSupplier: function () {},
+    deregisterDataSuppliers: function () {},
   }
 
   const sketch = Object.assign({}, dom, {
@@ -1151,6 +1181,7 @@ function __createSketchRuntime(figma) {
     UI: UI,
     Settings: Settings,
     async: Async,
+    DataSupplier: DataSupplier,
     find: findLayers,
     export: exportLayers,
     version: { sketch: '101.0', api: '1.0.0' },
@@ -1179,6 +1210,7 @@ export function buildSketchPluginBundle(
   scriptFiles: ReadonlyMap<string, string>,
 ): PluginBundle {
   const parsed = parseSketchManifest(manifestRaw)
+  scriptFiles = expandSketchImports(scriptFiles)
   let totalBytes = 0
   for (const [path, code] of scriptFiles) {
     const size = new TextEncoder().encode(code).byteLength
@@ -1269,7 +1301,7 @@ export function buildSketchPluginBundle(
       const mod = { exports: {} }
       __cache[resolved] = mod
       const logFn = function() { console.log.apply(console, arguments) }
-      __modules[resolved](mod, mod.exports, __makeRequire(resolved, context), context, logFn, logFn)
+      __modules[resolved].call(mod.exports, mod, mod.exports, __makeRequire(resolved, context), context, logFn, logFn)
       return mod.exports
     }
   }
@@ -1286,6 +1318,7 @@ export function buildSketchPluginBundle(
   const __context = {
     document: __doc,
     selection: __doc.selectedLayers.layers,
+    actionContext: { document: __doc, oldSelection: [], newSelection: __doc.selectedLayers.layers },
     command: { identifier: __selected.identifier, name: __selected.name },
     scriptPath: 'Contents/Sketch/' + __selected.script,
     api: function() { return __rt.sketch },

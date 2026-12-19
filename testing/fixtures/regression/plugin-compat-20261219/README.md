@@ -1,0 +1,30 @@
+# Real plugin compatibility fixtures
+
+These files are verbatim extracts from open-source plugin samples, copied so the
+plugin host can be tested against real manifests and entry points without a
+network fetch. The upstream MIT licences are kept beside the fixtures.
+
+| Fixture | Upstream | Commit | Files |
+| --- | --- | --- | --- |
+| `figma/piechart` | https://github.com/figma/plugin-samples/tree/main/piechart | `03131bef561eb25ee2b704e3b39e40acc70330e0` | manifest, code.ts, ui.html |
+| `figma/create-rects-shapes` | https://github.com/figma/plugin-samples/tree/main/create-rects-shapes | same | manifest, code.ts |
+| `figma/png-crop` | https://github.com/figma/plugin-samples/tree/main/png-crop | same | manifest, code.ts |
+| `figma/svg-inserter` | https://github.com/figma/plugin-samples/tree/main/svg-inserter | same | manifest, code.ts |
+| `figma/barchart` | https://github.com/figma/plugin-samples/tree/main/barchart | same | manifest, code.ts, ui.html |
+| `community/figma-sort-it` | https://github.com/kawamurakazushi/figma-sort-it | `40ac606f5c99bc48b9d65e8071c802cb72ab6506` | manifest, code.ts |
+| `community/nester` | https://github.com/thomas-lowry/nester | `5c23340ed7c1afbd7e53f3924bd706298e07b937` | manifest, code.js |
+| `sketch/hello-world` | https://github.com/sketch-hq/sketchapi/tree/develop/examples/hello-world | `5e8981d07be030512b2f9db7765112843fb059a2` | built `plugin.sketchplugin` (manifest + bundle) |
+| `sketch/text-utilities` | https://github.com/sketch-hq/sketchapi/tree/develop/examples/text-utilities | same | built `plugin.sketchplugin` (manifest + bundle) |
+| `sketch/selection-changed` | https://github.com/sketch-hq/sketchapi/tree/develop/examples/selection-changed | same | built `plugin.sketchplugin` (manifest + bundle) |
+| `sketch/date-time` | https://github.com/sketch-hq/date-time-sketchplugin | `3803aec919d893f2bf01675e4a61b3b6e70f850f` | locally built `plugin.sketchplugin` (manifest + bundle) |
+
+The Sketch examples were built locally with their upstream `skpm-build`
+configuration (no source edits). The date-time example was built with
+`NODE_OPTIONS=--openssl-legacy-provider npm run build`; its MIT licence is in
+`sketch/date-time/LICENSE`. Only the output `Contents/Sketch/{manifest.json,*.js}`
+is included. The Figma samples are the upstream TypeScript entries; the host's
+bounded TypeScript stripper compiles them at load time, exactly as the desktop
+load-folder path does.
+
+The fixture licence files are `figma/LICENSE.md` (Figma plugin samples),
+`sketch/LICENSE.md` (Sketch API examples) and each community plugin's `LICENSE`.

@@ -11,7 +11,7 @@ import { hasSchema38Features } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
 import {
   defaultLayout, defaultSizing, defaultTextStyle, effect, paint, stroke, uid, LAYOUT_GAP_LIMIT,
-  type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
+  type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type EllipseArc, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
 } from '../../model'
 import { styleTextRange } from '../../text'
 import {
@@ -23,7 +23,7 @@ import { bytesFromDataUrl, dataUrlForImage, imageContentId, imageMime, imageSize
 import { PLUGIN_FETCH_METHODS, matchNetworkAccess, pluginFetchHeaders, type PluginFetch } from './network'
 import { figmaColorToDocumentColor, figmaColorToHex, hexToFigmaColor } from './colors'
 import { PluginApiError, PluginClosed } from './errors'
-import { figmaType } from './node-type'
+import { assignEllipseArcData, ellipseArcData, figmaType } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
 import { pluginEditorType, type PluginLaunchMode } from './manifest'
 import {
@@ -100,7 +100,7 @@ type Working = {
   text: string
   italic: boolean
   textDecoration: 'NONE' | 'UNDERLINE' | 'STRIKETHROUGH'
-  textRuns?: TextRun[]
+  textRuns?: TextRun[]; arc?: EllipseArc
 }
 
 type AutomationOp = { method: string; params?: Record<string, unknown> }
@@ -144,7 +144,7 @@ export type PluginSessionOptions = {
   /** Values supplied by the host for a quick-action run. No parameter prompt is opened. */
   parameters?: Readonly<Record<string, string | boolean>> | null
   /** Open-document file key for a use_figma run. The Plugins panel leaves this unset. */
-  fileKey?: string | null
+  fileKey?: string | null; locale?: string
   fetch?: PluginFetch
   hooks?: Hooks
   systemFonts?: PluginSystemFonts
@@ -520,7 +520,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const pageSelections = new Map<string, string[]>()
   const committedStrokePrefs = new Map<string, StrokeStylePrefs>()
   const modeAliases = new Map<string, Map<string, string>>()
-
   function markCommandsDirty() {
     commandVersion += 1
     cachedStaged = null
@@ -598,7 +597,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     return { parentId: undefined, pageId: doc.pages[0]?.id ?? '' }
   }
-
   function failIfReplaced() {
     if (editor.state.doc.id !== documentId || editor.sessionGeneration !== sessionId)
       throw new PluginApiError('document_changed', 'The open document changed while the plugin was running')
@@ -999,7 +997,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       text: node.text,
       italic: Boolean(node.textRuns?.length && node.textRuns.every(run => run.italic)),
       textDecoration: node.textRuns?.some(run => run.strikethrough) ? 'STRIKETHROUGH' : node.textRuns?.some(run => run.underline) ? 'UNDERLINE' : 'NONE',
-      textRuns: node.textRuns ? structuredClone(node.textRuns) : undefined,
+      textRuns: node.textRuns ? structuredClone(node.textRuns) : undefined, arc: node.arc ? structuredClone(node.arc) : undefined,
     }
   }
   function fromDocument(id: string): Working {
@@ -1154,6 +1152,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (working.text.length || resolved.italic) patch.textRuns = decorationRuns(working)
     } else if (key === 'pointCount') patch.points = finite(value, 'pointCount', 3, 128)
     else if (key === 'innerRadius') patch.innerRadius = finite(value, 'innerRadius', 0, 1)
+    else if (key === 'arcData') assignEllipseArcData(working, value, patch)
     else if (key === 'layoutMode' || key === 'itemSpacing' || key === 'paddingTop' || key === 'paddingRight' || key === 'paddingBottom' || key === 'paddingLeft' || key === 'primaryAxisAlignItems' || key === 'counterAxisAlignItems') {
       if (!working.layout) {
         if (key !== 'layoutMode') throw new PluginApiError('invalid_value', 'Set layoutMode before other auto-layout properties')
@@ -1603,6 +1602,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       paragraphSpacing: node.kind === 'text' ? node.textStyle?.paragraphSpacing ?? 0 : null,
       paragraphIndent: node.kind === 'text' ? node.textStyle?.paragraphIndent ?? 0 : null,
       pointCount: node.points, innerRadius: node.innerRadius,
+      ...(type === 'ELLIPSE' ? { arcData: ellipseArcData(node.arc) } : {}),
       parentId: parentId ?? null, parentIsPage: parentId === pageId,
       childIds: node.children, mainComponentId: node.instance?.componentId ?? null,
     }
@@ -2241,7 +2241,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'meta') return {
         pluginId, command: options.command ?? null, editorType: pluginEditorType(mode), mode, fileKey: options.fileKey ?? null,
-        currentUser: LOCAL_USER, permissions, parameters,
+        currentUser: LOCAL_USER, permissions, parameters, locale: options.locale ?? 'en-US',
         limits: {
           imageBytes: hostLimits.imageBytes,
           exportBase64Chars: hostLimits.exportBase64Chars,
@@ -2259,7 +2259,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           codegenListening = body.active !== false
           return null
         }
-        if (type !== 'documentchange' && type !== 'currentpagechange' && type !== 'selectionchange')
+        if (type !== 'documentchange' && type !== 'currentpagechange' && type !== 'selectionchange' && type !== 'drop')
           throw new PluginApiError('invalid_value', 'Unknown plugin editor event')
         if (body.active === false) listeners.delete(type)
         else listeners.add(type)

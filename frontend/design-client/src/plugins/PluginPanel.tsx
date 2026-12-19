@@ -434,6 +434,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       const storageScope = source && 'sample' in source ? 'bundled:labeled-rectangles' : bundle.storageScope
       const next = await openPlugin(editor, bundle, {
         command,
+        locale: typeof navigator === 'undefined' ? undefined : navigator.language,
         parameters,
         mode: launch,
         onPromptInput: request =>
@@ -636,7 +637,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
 
   async function loadArchive(file: File) {
     try {
-      if (file.size > PLUGIN_LIMITS.zipBytes) throw new PluginApiError('plugin_too_large', 'Plugin archive exceeds 8 MB')
+      if (file.size > PLUGIN_LIMITS.zipBytes) throw new PluginApiError('plugin_too_large', `Plugin archive exceeds ${Math.floor(PLUGIN_LIMITS.zipBytes / (1024 * 1024))} MB`)
       const bytes = new Uint8Array(await file.arrayBuffer())
       const compileSource = desktop?.plugins?.compileSource
       const bundle = compileSource ? await pluginBundleFromZip(bytes, async source => {

@@ -8,9 +8,9 @@ import { compilePluginTypeScript, PLUGIN_SOURCE_BYTES } from './plugin-source.mj
 export const PLUGIN_MANIFEST_BYTES = 64 * 1024
 export const PLUGIN_FILE_BYTES = 1024 * 1024
 export const PLUGIN_UI_BYTES = 512 * 1024
-export const PLUGIN_ZIP_BYTES = 8 * 1024 * 1024
-export const PLUGIN_ZIP_UNCOMPRESSED_BYTES = 4 * 1024 * 1024
-export const PLUGIN_ZIP_ENTRIES = 200
+export const PLUGIN_ZIP_BYTES = 16 * 1024 * 1024
+export const PLUGIN_ZIP_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
+export const PLUGIN_ZIP_ENTRIES = 4096
 export const LOCAL_PLUGIN_SCAN_LIMIT = 64
 export const LOCAL_PLUGIN_ENABLE_LIMIT = 32
 const LOCAL_PLUGIN_WATCH_LIMIT = 128
