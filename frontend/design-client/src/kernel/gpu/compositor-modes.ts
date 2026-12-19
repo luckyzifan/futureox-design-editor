@@ -12,12 +12,28 @@ export const constantCompositorModes = [...new Set([
   ...baseCompositorModes, 0, 3, 5, 6, 7, 8, 9, 10, 11, 17, 18, 20, 33, 34, 46, 60, 61, 62, 63, 64, 65, 66, 67, SKETCH_LAYER_GAUSSIAN_MODE,
 ])].sort((a, b) => a - b)
 export function compositorModes(scene: GpuScene) {
-  const modes = new Set(Object.keys(scene.nodes).length ? baseCompositorModes : [12])
+  return modesForNodes(scene, Object.values(scene.nodes))
+}
+
+/** The mode scan already visits the node list. Neither empty nor singleton
+ * scenes need an extra key scan or cache lookup to select the GL pipeline. */
+export function webglCompositorModes(scene: GpuScene, managed: boolean) {
+  const nodes = Object.values(scene.nodes)
+  const modes = modesForNodes(scene, nodes)
+  if (!managed) for (const mode of modes) {
+    if (mode !== 61 && mode !== 62 && mode !== 65) modes.delete(mode)
+  }
+  if (nodes.length) modes.add(3)
+  return modes
+}
+
+function modesForNodes(scene: GpuScene, nodes: GpuScene['nodes'][string][]) {
+  const modes = new Set(nodes.length ? baseCompositorModes : [12])
   if (scene.coherentSamples) modes.add(scene.resolve ? 24 : 23)
   else if (scene.resolve) modes.add(21)
   if (scene.presentation) { modes.add(18); modes.add(33) }
   if (scene.shadowSpreadPaths && Object.keys(scene.shadowSpreadPaths).length > 0) modes.add(0)
-  for (const n of Object.values(scene.nodes)) {
+  for (const n of nodes) {
     if (n.sketchLayerGaussian) modes.add(SKETCH_LAYER_GAUSSIAN_MODE)
     if (n.tint) modes.add(67)
     if (n.blend !== 'normal' || n.fills.some((p) => p.blend !== 'normal') || n.strokes.some((s) => s.paint.blend !== 'normal')) modes.add(3)
