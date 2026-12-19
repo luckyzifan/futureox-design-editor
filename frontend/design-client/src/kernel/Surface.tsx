@@ -4,7 +4,7 @@ import { referenceFrameBytes } from './reference-frame-bytes'
 import { ProgressiveSurface } from './ProgressiveSurface'
 import { retainedPressureError, retainedPreviewStatus } from './navigation-coverage'
 import { documentLayerCount } from './document-layer-count'
-import { acceptFinishedReferenceFrame, coveringReferenceIndex } from './reference-zoom-frame'
+import { acceptFinishedReferenceFrame, coveringReferenceIndex, nextReferenceSlot } from './reference-zoom-frame'
 import type { ColorPresenter } from './color-presenter'
 import { allowsColorPresentation, effectiveBackend, canvasSamplingProfile } from './render-policy'
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from 'react'
@@ -162,8 +162,8 @@ export function ReferenceSurface(
     animation,
     rasterProfile,
   } = props
-  const managedCanvases = useRef<(HTMLCanvasElement | null)[]>([null, null]),
-    presenters = useRef<(ColorPresenter | null)[]>([null, null]),
+  const managedCanvases = useRef<(HTMLCanvasElement | null)[]>([null, null, null]),
+    presenters = useRef<(ColorPresenter | null)[]>([null, null, null]),
     presenterRoot = useRef<ColorPresenter | null>(null),
     displayFailure = useRef<string | null>(null),
     displayFallbackReason = useRef<string | null>(null)
@@ -178,7 +178,7 @@ export function ReferenceSurface(
     media.forEach((m) => m.addEventListener('change', changed))
     return () => media.forEach((m) => m.removeEventListener('change', changed))
   }, [])
-  const canvases = useRef<(HTMLCanvasElement | null)[]>([null, null]),
+  const canvases = useRef<(HTMLCanvasElement | null)[]>([null, null, null]),
     client = useRef<KernelClient | null>(null),
     pending = useRef<Request | null>(null),
     active = useRef(false),
@@ -209,7 +209,7 @@ export function ReferenceSurface(
   latestBackend.current = backend
   const displayedRef = useRef<DisplayedFrame | null>(null)
   const hasVisiblePicture = useRef(false)
-  const retainedFrames = useRef<(DisplayedFrame | null)[]>([null, null])
+  const retainedFrames = useRef<(DisplayedFrame | null)[]>([null, null, null])
   const statusScope = surfaceStatusScope(document.id, pageId, props.presentationEpoch || 0)
   const [surfaceStatus, setSurfaceStatus] = useState<SurfaceStatus>({
     status: '正在初始化自研渲染内核…', detail: '', error: false,
@@ -270,7 +270,7 @@ export function ReferenceSurface(
           zoom: request.camera.zoom * metrics.ratio,
         },
       }
-      const slot = displayedRef.current?.slot === 0 ? 1 : 0
+      const slot = nextReferenceSlot(retainedFrames.current, displayedRef.current?.slot ?? -1)
       // Do not compare playback time: while playing, every completed frame can
       // be older than the clock. Epoch/clip checks invalidate seeks/replacement
       // without starving animation; the pending slot keeps the newest sample.
@@ -304,9 +304,9 @@ export function ReferenceSurface(
         )
           return
         const canvas = managedCanvases.current[slot]!
-        // Both double-buffer slots share one root device, encode worker and
-        // adapter probe through ColorPresenter.fork instead of creating a
-        // second GPU device for the second slot.
+        // All retained reference slots share one root device, encode worker
+        // and adapter probe through ColorPresenter.fork instead of creating a
+        // second GPU device for each slot.
         const root = presenterRoot.current
         if (root) {
           try {
@@ -556,11 +556,11 @@ export function ReferenceSurface(
     return () => {
       alive.current = false
       pending.current = null
-      retainedFrames.current = [null, null]
+      retainedFrames.current = [null, null, null]
       client.current?.dispose()
       client.current = null
       presenters.current.forEach((presenter) => presenter?.dispose())
-      presenters.current = [null, null]
+      presenters.current = [null, null, null]
       presenterRoot.current = null
     }
   }, [])
@@ -772,7 +772,7 @@ export function ReferenceSurface(
           visibility: props.visible === false ? 'hidden' : 'visible',
         }}
       />
-      {[0, 1].flatMap((slot) =>
+      {[0, 1, 2].flatMap((slot) =>
         [false, true].map((managed) => {
           const activeSlot = !!frameValid && shown?.slot === slot
           const visible = props.visible !== false && activeSlot && shown?.managed === managed

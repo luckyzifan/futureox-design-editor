@@ -6,6 +6,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pythonCommand } from './lib/resolve-tools'
 import { figmaFixture, referenceScale, referenceSize, type ReferenceCase } from '../src/figma-fixtures'
+import { applyFixtureOrigin, fixtureView, mcpReferenceCases, type PixelOrigin } from './lib/figma-pixel-cases'
 import { initSync, VectorEngine } from '../src/generated/design-kernel/design_kernel'
 
 type Size = { width: number; height: number }
@@ -14,6 +15,7 @@ type ManifestCase = {
   reference?: string
   referenceSha256?: string
   options: Size & Record<string, unknown>
+  origin?: PixelOrigin
   document?: object
   strictComparable?: boolean
   mappingNote?: string
@@ -64,14 +66,16 @@ function dimensions(png: Buffer, options: Size) {
   return { width, height }
 }
 
-function fixtureInput(kind: ReferenceCase, size: Size) {
+function fixtureInput(kind: ReferenceCase, size: Size, origin?: PixelOrigin) {
   const document = figmaFixture(kind)
   const expected = referenceSize(kind)
   if (expected.width !== size.width || expected.height !== size.height)
     throw Error('Existing fixture dimensions differ from the manifest')
+  applyFixtureOrigin(document, origin)
+  const zoom = referenceScale(kind)
   return {
     document,
-    options: { ...size, pageId: document.pages[0].id, view: { x: 0, y: 0, zoom: referenceScale(kind) },
+    options: { ...size, pageId: document.pages[0].id, view: fixtureView(origin, zoom),
       transparent: kind === 'alpha-curve', grid: false },
   }
 }
@@ -116,7 +120,7 @@ async function compareCase(pack: Pack, manifest: string, entry: ManifestCase, fo
   let documentJson: string, optionsJson: string
   try {
     const { document, options } = pack.fixtures
-      ? fixtureInput(entry.id as ReferenceCase, size) : entry
+      ? fixtureInput(entry.id as ReferenceCase, size, entry.origin) : entry
     documentJson = JSON.stringify(document)
     optionsJson = JSON.stringify({ ...options, rasterProfile })
   } catch (error) {
@@ -157,9 +161,7 @@ async function manifestCases(pack: Pack, manifest: string) {
   const source = JSON.parse(await readFile(join(pack.directory, manifest), 'utf8'))
   // This reference set shares the existing browser fixtures and pins its PNGs in provenance.json.
   const cases = pack.name === 'mcp-2026-10-06' && pack.fixtures
-    ? source.cases.map(({ kind, pngSha256, parameters }: { kind: string; pngSha256: string; parameters: Size }) =>
-        ({ id: kind, reference: kind + '.png', referenceSha256: pngSha256,
-          options: { width: parameters.width, height: parameters.height } }))
+    ? mcpReferenceCases(source)
     : source
   if (!Array.isArray(cases) || !cases.length ||
       cases.some(entry => !entry || typeof entry.id !== 'string' || !entry.id) ||

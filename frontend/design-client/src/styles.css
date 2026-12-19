@@ -508,7 +508,7 @@ main {
 .layers-panel {
   width: 231px;
   flex: none;
-  background: #fff;
+  background: var(--workspace-panel, #fff);
   border-right: 1px solid var(--workspace-border);
   display: flex;
   flex-direction: column;
@@ -878,7 +878,7 @@ main {
   width: 266px;
   flex: none;
   border-left: 1px solid var(--workspace-border);
-  background: white;
+  background: var(--workspace-panel, white);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -2260,7 +2260,6 @@ footer button {
   .app-shell > footer > div > button { display: none; }
 }
 .creation-tool-hint { position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); display: flex; align-items: center; gap: 8px; width: max-content; max-width: min(560px, calc(100vw - 32px)); margin: 0; padding: 5px 10px; border: 1px solid var(--workspace-border); border-radius: 999px; background: var(--workspace-panel); color: var(--workspace-muted); font-size: 11px; line-height: 16px; pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 2px 8px #18202c10; }
-.creation-tool-hint b { color: var(--workspace-accent); font-weight: 600; flex: none; }
 .floating-toolbar .tool-popover > .tool-picker-arrow { width: 12px; padding: 0; margin-left: -1px; }
 .canvas-workspace .pencil-controls { top: 57px; left: 28px; z-index: 14; max-width: calc(100% - 40px); gap: 6px; padding: 7px; }
 .editor-shell[data-ui-mode="sketch"] .canvas-workspace .pencil-controls { top: 78px; }
@@ -3182,18 +3181,25 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
   .editor-shell[data-side-panels-docked].chrome-hide-inspector { grid-template-columns: 0px max-content minmax(0, 1fr) 0 !important; }
   .editor-shell[data-side-panels-docked].chrome-hide-layers.chrome-hide-inspector { grid-template-columns: 0px 0 minmax(0, 1fr) 0 !important; }
   .editor-shell[data-side-panels-docked] .adaptive-layers-shell {
-    grid-column: 2; grid-row: 3; align-self: stretch; justify-self: stretch;
-    width: var(--workspace-layers-width, 240px); height: auto; min-height: 0;
-    overflow: visible; border: 0; border-radius: 0; z-index: auto;
+    grid-column: 2; grid-row: 3; align-self: stretch !important; justify-self: stretch;
+    width: var(--workspace-layers-width, 240px); height: auto !important; min-height: 0;
+    overflow: visible !important; border: 0; border-radius: 0; z-index: auto;
   }
   .editor-shell[data-side-panels-docked] .properties-workspace {
-    grid-column: 4; grid-row: 3; justify-self: stretch;
-    width: var(--workspace-inspector-width, 241px); height: auto; min-height: 0;
-    overflow: visible; padding-top: 0; border: 0; border-radius: 0; z-index: auto;
+    grid-column: 4; grid-row: 3; justify-self: stretch; align-self: stretch !important;
+    width: var(--workspace-inspector-width, 241px); max-width: 100%; height: auto !important; min-height: 0;
+    overflow: visible !important; padding-top: 0; border: 0; border-radius: 0; z-index: auto;
   }
-  .editor-shell[data-side-panels-docked] .adaptive-layers-shell > .layers-panel { min-height: 0; }
-  .editor-shell[data-side-panels-docked] .properties-workspace > .properties-content { min-height: 0; }
+  .editor-shell[data-side-panels-docked] .adaptive-layers-shell > .layers-panel,
+  .editor-shell[data-side-panels-docked] .properties-workspace > .properties-content {
+    min-height: 0 !important; flex-shrink: 1 !important;
+  }
   .editor-shell[data-side-panels-docked] .panel-resize-handle { display: block; }
+  .editor-shell.editor-shell.editor-shell[data-side-panels-docked][data-ui-mode="figma"] .canvas-workspace > .floating-toolbar.figma-workspace-tools {
+    left: 50%;
+    max-width: calc(100% - 16px);
+    z-index: 20;
+  }
 }
 @media (max-width: 560px) {
   .editor-shell .floating-toolbar { bottom: 10px; height: auto; min-height: 44px; padding: 4px; border-radius: 12px; }

@@ -3025,7 +3025,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   let hasArcOrCorner = false
   let hasAdjustOrNoise = false
   let hasTile = false
-  let hasVectorGeometry = false
+  let hasSchema16VectorFeature = false
   let hasFilledFaces = false
   let hasTextCase = false
   let hasLayoutGridOrOverflow = false
@@ -3040,7 +3040,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (!hasAdjustOrNoise && (n.fills.some(p => p.adjust) || n.strokes.some(s => s.paint.adjust) || n.effects.some(e => e.noise)))
       hasAdjustOrNoise = true
     if (!hasTile && (n.fills.some(p => p.tile) || n.strokes.some(s => s.paint.tile))) hasTile = true
-    if (n.vectorGeometry) hasVectorGeometry = true
+    if (n.vectorGeometry || n.booleanOperation === 'compoundNonzero' || n.booleanOperation === 'compoundEvenodd')
+      hasSchema16VectorFeature = true
     if (n.network?.filledFaces !== undefined) hasFilledFaces = true
     if (!hasTextCase && ((n.textStyle?.textCase && n.textStyle.textCase !== 'original') || n.textRuns?.some(r => r.textCase !== undefined)))
       hasTextCase = true
@@ -3052,7 +3053,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (hasArcOrCorner) doc.schemaVersion = Math.max(7, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasAdjustOrNoise) doc.schemaVersion = Math.max(13, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasTile) doc.schemaVersion = Math.max(14, doc.schemaVersion) as typeof doc.schemaVersion
-  if (hasVectorGeometry) doc.schemaVersion = 16
+  if (hasSchema16VectorFeature) doc.schemaVersion = 16
   else if (hasFilledFaces) doc.schemaVersion = Math.max(10, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasTextCase) doc.schemaVersion = Math.max(15, doc.schemaVersion) as typeof doc.schemaVersion
   if (nodeList.some(n => n.repeat !== undefined || n.dynamicStroke !== undefined || n.vectorBrush !== undefined ||

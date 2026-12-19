@@ -4013,7 +4013,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         setRubber({ ...p, width: 0, height: 0 })
       }
     }
-    if (['move', 'resize', 'scale', 'rotate'].includes(dragKind) && editor.selectionSplitsLocked()) {
+    if (['move', 'resize', 'scale', 'rotate'].includes(dragKind) &&
+        (editor.selectionSplitsLocked() || !ids.length ||
+          ids.some(id => isEffectivelyLocked(s.doc, id, editor.parentMap(s.doc))))) {
       if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
       return
     }

@@ -619,8 +619,8 @@ float textureClipWeightQ4(highp sampler2D math,uint original,uint displaced){
  uint index=high*(high+1u)/2u+low;
  float a=uintBitsToFloat(textureClipReadWord(math,original));
  float b=uintBitsToFloat(textureClipReadWord(math,displaced));
- uint packed=textureClipReadWord(math,4081u+index/8u);
- uint code=(packed>>((index%8u)*4u))&15u;
+ uint packedWord=textureClipReadWord(math,4081u+index/8u);
+ uint code=(packedWord>>((index%8u)*4u))&15u;
  return uintBitsToFloat(floatBitsToUint(mulRN(a,b))+code-5u);
 }
 float textureClipWeight(highp sampler2D math,float original,float displaced){
@@ -1572,8 +1572,8 @@ vec4 sketchLayerGaussian(vec2 p){
 vec4 sketchGradientPaint(vec2 q){
  ivec2 phase=ivec2(floor(q))&ivec2(15);
  int index=phase.y*16+phase.x;
- uint packed=uint(u[15+index/12][(index/3)%4]);
- float threshold=float((packed>>(8u*uint(index%3)))&255u)/256.;
+ uint packedWord=uint(u[15+index/12][(index/3)%4]);
+ float threshold=float((packedWord>>(8u*uint(index%3)))&255u)/256.;
  float t=clamp(addRN(1.,-divideRN(q.x,u[6].z)),0.,1.);
  vec4 a=vec4(gradientStop(0u).yzw,gradientStopAlpha(0u));
  vec4 b=vec4(gradientStop(1u).yzw,gradientStopAlpha(1u));

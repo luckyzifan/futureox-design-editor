@@ -110,6 +110,32 @@ describe('actual fresh-canvas action routes', () => {
     gesture.dispose()
   })
 
+  it('pastes the packet of an in-flight copy instead of the previous clipboard (#4039)', async () => {
+    const editor = fresh()
+    const original = editor.add('rectangle', { x: 0, y: 0, width: 30, height: 20 })
+    let complete!: (value: unknown) => void
+    let writes = 0
+    ;(window as any).coreDesktop.clipboard.write = (value: unknown) => new Promise(resolve => {
+      writes++
+      complete = resolve
+      Promise.resolve().then(() => {})
+      ;(window as any).__packet = value
+    })
+    ;(window as any).coreDesktop.clipboard.read = async () => ({ status: 'ok', ...((window as any).__packet as object) })
+    const copying = dispatchEditorCommand(editor, 'copy')
+    const pasting = dispatchEditorCommand(editor, 'paste')
+    await Promise.resolve()
+    expect(editor.state.doc.pages[0].children).toEqual([original])
+    expect(editor.state.selection).toEqual([original])
+    complete({ status: 'ok' })
+    await copying
+    await pasting
+    expect(writes).toBe(1)
+    expect(editor.state.doc.pages[0].children).toHaveLength(2)
+    expect(editor.state.selection).toHaveLength(1)
+    expect(editor.state.selection[0]).not.toBe(original)
+    expect(editor.state.message).toBe('粘贴图层')
+  })
   it('does not attribute a concurrent edit to an awaited clipboard copy', async () => {
     const editor = fresh(); editor.add('rectangle', { x: 0, y: 0, width: 10, height: 10 })
     let complete!: (value: unknown) => void
