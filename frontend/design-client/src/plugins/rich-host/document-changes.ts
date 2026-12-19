@@ -28,8 +28,10 @@ function changedProperties(previous: DesignNode, next: DesignNode) {
   if (previous.layout?.mode !== next.layout?.mode) properties.push('layoutMode')
   if (previous.layout?.gap !== next.layout?.gap) properties.push('itemSpacing')
   if (previous.styleRefs?.fills !== next.styleRefs?.fills) properties.push('fillStyleId')
+  if (previous.styleRefs?.strokes !== next.styleRefs?.strokes) properties.push('strokeStyleId')
   if (previous.styleRefs?.effects !== next.styleRefs?.effects) properties.push('effectStyleId')
   if (previous.styleRefs?.textStyle !== next.styleRefs?.textStyle) properties.push('textStyleId')
+  if (previous.styleRefs?.layoutGrids !== next.styleRefs?.layoutGrids) properties.push('gridStyleId')
   return properties
 }
 
