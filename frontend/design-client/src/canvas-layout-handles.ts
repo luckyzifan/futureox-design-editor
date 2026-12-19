@@ -1,5 +1,4 @@
-import {defaultSizing,LAYOUT_GAP_LIMIT,type AutoLayout,type Bounds,type DesignDocument,type GridTrack,type Point,type Sizing} from './model'
-import {apply,boxPoints,bounds} from './geometry'
+import {defaultSizing,LAYOUT_GAP_LIMIT,type AutoLayout,type Bounds,type DesignDocument,type GridTrack,type DesignNode,type Point,type Sizing} from './model'
 export type LayoutBand={x:number;y:number;width:number;height:number}
 export type LayoutHandle={key:string;point:Point;axis:'x'|'y';padding?:number;property?:'gap'|'lineGap';sign:number;value:number;band:LayoutBand}
 export type GridCellRect={col:number;row:number;x:number;y:number;width:number;height:number}
@@ -103,6 +102,21 @@ export function updateGridChildSpan(sizing:Sizing|undefined,axis:'col'|'row',del
   else base.rowSpan=Math.max(1,Math.min(cap,base.rowSpan+delta))
   return base
 }
+/** `bounds(boxPoints({x:0,y:0,width,height}).map(p=>apply(transform,p)))`, kept
+ * allocation-free with the same point and arithmetic order. */
+function transformedBounds(n:DesignNode):Bounds{
+  const m=n.transform,w=0+n.width,h=0+n.height
+  const p0x=m[0]*0+m[2]*0+m[4],p0y=m[1]*0+m[3]*0+m[5]
+  const p1x=m[0]*w+m[2]*0+m[4],p1y=m[1]*w+m[3]*0+m[5]
+  const p2x=m[0]*w+m[2]*h+m[4],p2y=m[1]*w+m[3]*h+m[5]
+  const p3x=m[0]*0+m[2]*h+m[4],p3y=m[1]*0+m[3]*h+m[5]
+  let x=Infinity,y=Infinity,right=-Infinity,bottom=-Infinity
+  x=Math.min(x,p0x);y=Math.min(y,p0y);right=Math.max(right,p0x);bottom=Math.max(bottom,p0y)
+  x=Math.min(x,p1x);y=Math.min(y,p1y);right=Math.max(right,p1x);bottom=Math.max(bottom,p1y)
+  x=Math.min(x,p2x);y=Math.min(y,p2y);right=Math.max(right,p2x);bottom=Math.max(bottom,p2y)
+  x=Math.min(x,p3x);y=Math.min(y,p3y);right=Math.max(right,p3x);bottom=Math.max(bottom,p3y)
+  return {x,y,width:right-x,height:bottom-y}
+}
 function gapBand(a:Bounds,b:Bounds,axis:'x'|'y'):LayoutBand{
   const length=axis==='x'?'width':'height',cross=axis==='x'?'y':'x',crossLength=axis==='x'?'height':'width'
   const start=a[axis]+a[length],end=b[axis],crossStart=Math.min(a[cross],b[cross])
@@ -118,12 +132,17 @@ export function layoutHandles(doc:DesignDocument,id:string):LayoutHandle[]{
     {key:'bottom',point:{x:n.width/2,y:n.height-b},axis:'y',padding:2,sign:-1,value:b,band:{x:0,y:n.height-Math.max(0,b),width:n.width,height:Math.max(0,b)}},
     {key:'left',point:{x:left,y:n.height/2},axis:'x',padding:3,sign:1,value:left,band:{x:0,y:0,width:Math.max(0,left),height:n.height}},
   ]
-  const children=n.children.map(id=>doc.nodes[id]).filter(c=>c.visible&&!c.sizing?.absolute).map(c=>({id:c.id,bounds:bounds(boxPoints({x:0,y:0,width:c.width,height:c.height}).map(p=>apply(c.transform,p)))}))
+  const children=n.children.map(id=>doc.nodes[id]).filter(c=>c.visible&&!c.sizing?.absolute).map(c=>({id:c.id,bounds:transformedBounds(c)}))
   // Adjacent geometric neighbours cover wrapped rows and grid gutters too.
   for(const axis of ['x','y'] as const){
     const length=axis==='x'?'width':'height',cross=axis==='x'?'y':'x',crossLength=axis==='x'?'height':'width',sorted=[...children].sort((a,b)=>a.bounds[axis]-b.bounds[axis])
     for(let i=0;i<sorted.length;i++){
-      const a=sorted[i].bounds,b=sorted.slice(i+1).find(c=>c.bounds[axis]>=a[axis]+a[length]-.01&&Math.min(a[cross]+a[crossLength],c.bounds[cross]+c.bounds[crossLength])>Math.max(a[cross],c.bounds[cross])+.01)?.bounds
+      const a=sorted[i].bounds,aEnd=a[axis]+a[length]
+      let b:Bounds|undefined
+      for(let j=i+1;j<sorted.length;j++){
+        const c=sorted[j].bounds
+        if(c[axis]>=aEnd-.01&&Math.min(a[cross]+a[crossLength],c[cross]+c[crossLength])>Math.max(a[cross],c[cross])+.01){b=c;break}
+      }
       if(!b)continue
       const main=l.mode==='grid'?axis==='x':axis===(l.mode==='horizontal'?'x':'y')
       if(!main&&!l.wrap&&l.mode!=='grid')continue

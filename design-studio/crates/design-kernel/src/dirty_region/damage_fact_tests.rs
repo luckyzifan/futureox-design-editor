@@ -82,6 +82,20 @@ fn everything(doc: &mut Document) {
     effect.amount = 2.;
 }
 
+/// A node consuming `a` as a pattern source.
+fn pattern(doc: &mut Document) {
+    doc.nodes.insert(
+        "swatch".into(),
+        serde_json::from_value(json!({
+            "id":"swatch","kind":"rectangle","width":40,"height":40,
+            "transform":[1,0,0,1,220,80],
+            "fills":[{"kind":"pattern","color":"#ffffff","sourceNodeId":"a"}]
+        }))
+        .unwrap(),
+    );
+    doc.pages[0].children.push("swatch".into());
+}
+
 fn edits() -> Vec<(&'static str, Edit)> {
     let translate: Edit = |doc| doc.nodes.get_mut("a").unwrap().transform.0[4] += 24.;
     let resize: Edit = |doc| doc.nodes.get_mut("a").unwrap().width += 10.;
@@ -137,13 +151,14 @@ fn masked(facts: DamageFacts, mask: u8) -> DamageFacts {
 #[test]
 fn proofs_of_absence_never_change_an_answer() {
     let fonts = Fonts::new();
-    let scenes: [(&str, Decorate); 6] = [
+    let scenes: [(&str, Decorate); 7] = [
         ("plain", plain),
         ("shadow", shadow),
         ("connector", connector),
         ("blur", blur),
         ("glass", glass),
         ("everything", everything),
+        ("pattern", pattern),
     ];
     for (name, decorate) in scenes {
         let before = scene(decorate);
@@ -208,8 +223,55 @@ fn one_revision_keeps_the_reader_budget_of_two() {
 }
 
 #[test]
+fn pattern_consumer_edits_match_the_general_path() {
+    let fonts = Fonts::new();
+    let before = scene(pattern);
+    let exact = DamageFacts::of_document(&before);
+    assert!(!exact.no_patterns);
+    let edits: [(&str, Edit); 2] = [
+        ("source translate", |doc| {
+            doc.nodes.get_mut("a").unwrap().transform.0[4] += 24.;
+        }),
+        ("consumer fill", |doc| {
+            doc.nodes.get_mut("swatch").unwrap().fills[0].color = "#112233".into();
+        }),
+    ];
+    for (name, apply) in edits {
+        let mut after = before.clone();
+        apply(&mut after);
+        let patch = crate::editing::DocumentPatch::between(&before, &after).unwrap();
+        let facts = exact.admitting_patch(&patch);
+        assert!(!facts.no_patterns, "{name}");
+        let reference = patch_damage_with_fonts(&before, &after, &patch, &fonts);
+        let indexed = patch_damage_indexed(&before, &after, &patch, &fonts, facts);
+        assert_eq!(indexed, reference, "{name}");
+        assert_eq!(
+            indexed,
+            patch_damage_indexed(&before, &after, &patch, &fonts, DamageFacts::UNKNOWN),
+            "{name}"
+        );
+        assert!(!indexed.full, "{name}");
+        let [x, _, width, _] = indexed.bounds.unwrap();
+        assert!(x + width >= 260., "{name}: pattern consumer stays painted");
+    }
+    // Installing the first pattern consumer revokes the proof for the patch.
+    let mut after = scene(plain);
+    let patch = {
+        let before = after.clone();
+        pattern(&mut after);
+        crate::editing::DocumentPatch::between(&before, &after).unwrap()
+    };
+    let facts = DamageFacts::of_document(&scene(plain)).admitting_patch(&patch);
+    assert!(!facts.no_patterns);
+    assert_eq!(
+        patch_damage_indexed(&scene(plain), &after, &patch, &fonts, facts),
+        patch_damage_with_fonts(&scene(plain), &after, &patch, &fonts)
+    );
+}
+
+#[test]
 fn facts_agree_with_the_index() {
-    let decorates: [Decorate; 6] = [plain, shadow, connector, blur, glass, everything];
+    let decorates: [Decorate; 7] = [plain, shadow, connector, blur, glass, everything, pattern];
     for decorate in decorates {
         let doc = scene(decorate);
         let index = crate::render_index::RenderIndex::new(&doc);
@@ -218,6 +280,7 @@ fn facts_agree_with_the_index() {
         assert_eq!(facts.no_glass, !index.has_glass_backdrop);
         assert_eq!(facts.no_background_blurs, index.background_blurs.is_empty());
     }
+    assert!(!DamageFacts::of_document(&scene(pattern)).no_patterns);
     assert_eq!(
         DamageFacts::of_document(&scene(everything)),
         DamageFacts::UNKNOWN

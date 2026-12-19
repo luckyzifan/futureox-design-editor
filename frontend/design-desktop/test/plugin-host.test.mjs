@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -238,6 +238,53 @@ test('desktop scan admits named UI and requires every declared page within its s
     const loaded = await host.read(enabled.grant, ['nested/import.html', 'export.html'])
     assert.deepEqual(loaded.files, { 'nested/import.html': '<p>Import</p>', 'export.html': '<p>Export</p>' })
   } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('desktop scan validates declared main, UI and Sketch files from metadata without reading content', async t => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) {
+    t.skip('POSIX non-root file permissions required')
+    return
+  }
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-metadata-'))
+  const figma = path.join(root, 'figma-metadata')
+  const sketch = path.join(root, 'sketch-metadata', 'Contents', 'Sketch')
+  const main = path.join(figma, 'code.js')
+  const ui = path.join(figma, 'ui.html')
+  const script = path.join(sketch, 'script.cocoascript')
+  const unreadable = [main, ui, script]
+  try {
+    await writePlugin(figma, { name: 'Metadata', id: 'local.metadata', api: '1.0.0', main: 'code.js', ui: 'ui.html' }, {
+      'code.js': 'figma.closePlugin()',
+      'ui.html': '<p>UI</p>',
+    })
+    await mkdir(sketch, { recursive: true })
+    await writeFile(path.join(sketch, 'manifest.json'), JSON.stringify({
+      name: 'Sketch metadata',
+      identifier: 'com.example.metadata',
+      commands: [{ name: 'Run', identifier: 'run', script: 'script.cocoascript', handler: 'onRun' }],
+    }))
+    await writeFile(script, 'function onRun() {}')
+    for (const file of unreadable) {
+      await chmod(file, 0o000)
+      await assert.rejects(() => readFile(file), error => error.code === 'EACCES' || error.code === 'EPERM')
+    }
+    const scanned = await scanDeclaredPlugins(root)
+    assert.deepEqual(scanned.plugins.map(plugin => plugin.id), ['local.metadata', 'com.example.metadata'])
+    assert.equal(scanned.skipped, 0)
+    assert.deepEqual(scanned.plugins[1].sketchFiles, ['script.cocoascript'])
+    for (const file of unreadable) await chmod(file, 0o600)
+    const host = createPluginDirectoryHost()
+    const enabled = host.enableDeclared(scanned.plugins)
+    const grant = id => enabled.find(plugin => plugin.id === id).grant
+    assert.deepEqual((await host.read(grant('local.metadata'), ['code.js', 'ui.html'])).files, {
+      'code.js': 'figma.closePlugin()',
+      'ui.html': '<p>UI</p>',
+    })
+    assert.equal((await host.read(grant('com.example.metadata'), ['script.cocoascript'])).files['script.cocoascript'], 'function onRun() {}')
+  } finally {
+    for (const file of unreadable) await chmod(file, 0o600).catch(() => {})
     await rm(root, { recursive: true, force: true })
   }
 })

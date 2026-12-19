@@ -105,13 +105,24 @@ export function allowedPatterns(domains) {
   })
 }
 
-function matchesPatterns(url, patterns) {
+export function isPublicHttpsUrl(value) {
+  let url
+  if (value instanceof URL) url = value
+  else if (typeof value === 'string') {
+    try { url = new URL(value) } catch { return false }
+  } else return false
   const bare = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
   if (url.protocol !== 'https:' || url.username || url.password || url.port ||
       isIP(bare) || BLOCKED_HOSTNAMES.has(bare) || bare.endsWith('.localhost')) return false
   let decodedPath
   try { decodedPath = decodeURIComponent(url.pathname) } catch { return false }
   if (decodedPath.includes('\\') || decodedPath.includes('\0') || decodedPath.split('/').includes('..')) return false
+  return true
+}
+
+function matchesPatterns(url, patterns) {
+  if (!isPublicHttpsUrl(url)) return false
+  const bare = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
   return patterns.some(({ host, subdomains, pathPrefix }) => {
     const hostOk = subdomains ? (bare !== host && bare.endsWith('.' + host)) : bare === host
     if (!hostOk) return false
@@ -131,14 +142,18 @@ function checkedRequest(input, patterns) {
   return { url, method, accept }
 }
 
-function checkedRuntimeRequest(input, patterns) {
+function targetAllowed(url, patterns, allowAnyPublicHost) {
+  return allowAnyPublicHost ? isPublicHttpsUrl(url) : matchesPatterns(url, patterns)
+}
+
+function checkedRuntimeRequest(input, patterns, allowAnyPublicHost = false, maxBodyBytes = MAX_BODY_BYTES) {
   const body = record(input, ['grant', 'url', 'method', 'headers', 'body'])
   const address = body.url
   const method = typeof body.method === 'string' ? body.method.toUpperCase() : 'GET'
   if (typeof address !== 'string' || address.length > 2000 || !RUNTIME_METHODS.has(method)) throw denial()
   let url
   try { url = new URL(address) } catch { throw denial() }
-  if (!matchesPatterns(url, patterns)) throw denial()
+  if (!targetAllowed(url, patterns, allowAnyPublicHost)) throw denial()
   url.hash = ''
   const headers = {}
   if (body.headers !== undefined && body.headers !== null) {
@@ -153,7 +168,7 @@ function checkedRuntimeRequest(input, patterns) {
   }
   let requestBody = null
   if (body.body !== undefined && body.body !== null) {
-    if (typeof body.body !== 'string' || Buffer.byteLength(body.body, 'utf8') > MAX_BODY_BYTES) throw denial()
+    if (typeof body.body !== 'string' || Buffer.byteLength(body.body, 'utf8') > maxBodyBytes) throw denial()
     if (method !== 'GET' && method !== 'HEAD') requestBody = body.body
   }
   return { url, method, headers, body: requestBody }
@@ -168,7 +183,13 @@ function untilAbort(promise, signal) {
   })
 }
 
-function fetchPublicHttps(request, address, family, signal, open, { requireCors = true, allowRedirect = false } = {}) {
+function oversizeResponse(maxBodyBytes) {
+  return new Error(maxBodyBytes === MAX_BODY_BYTES
+    ? 'The plugin UI response exceeded 1 MiB'
+    : `The plugin UI response exceeded ${maxBodyBytes} bytes`)
+}
+
+function fetchPublicHttps(request, address, family, signal, open, { requireCors = true, allowRedirect = false, maxBodyBytes = MAX_BODY_BYTES } = {}) {
   return new Promise((resolve, reject) => {
     const outgoingHeaders = requireCors
       ? { accept: request.accept, 'accept-encoding': 'identity', origin: 'null' }
@@ -199,7 +220,7 @@ function fetchPublicHttps(request, address, family, signal, open, { requireCors 
       }
       const publicResponse = !requireCors || cors === '*' || cors === 'null'
       if (status < 200 || status > 599 || redirect || !publicResponse || encoding && encoding !== 'identity' ||
-          Number(response.headers['content-length']) > MAX_BODY_BYTES) {
+          Number(response.headers['content-length']) > maxBodyBytes) {
         response.destroy()
         reject(new Error('The plugin UI response is unavailable under its network policy'))
         return
@@ -208,9 +229,9 @@ function fetchPublicHttps(request, address, family, signal, open, { requireCors 
       let bytes = 0
       response.on('data', chunk => {
         bytes += chunk.length
-        if (bytes > MAX_BODY_BYTES) {
+        if (bytes > maxBodyBytes) {
           response.destroy()
-          reject(new Error('The plugin UI response exceeded 1 MiB'))
+          reject(oversizeResponse(maxBodyBytes))
         } else chunks.push(chunk)
       })
       response.on('aborted', () => reject(new Error('The plugin UI response was interrupted')))
@@ -251,36 +272,50 @@ export function createPluginUiNetwork(domains, { lookup = systemLookup, request 
   }
 }
 
-export function createPluginRuntimeNetwork({ lookup = systemLookup, request = httpsRequest } = {}) {
+export function createPluginRuntimeNetwork({
+  lookup = systemLookup,
+  request = httpsRequest,
+  maxBodyBytes = MAX_BODY_BYTES,
+  timeoutMs = 8000,
+  allowAnyPublicHost = false,
+  maxRedirects = MAX_REDIRECTS,
+} = {}) {
+  if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1 ||
+      !Number.isFinite(timeoutMs) || timeoutMs <= 0 ||
+      !Number.isInteger(maxRedirects) || maxRedirects < 0 || maxRedirects > MAX_REDIRECTS) {
+    throw new TypeError('Invalid plugin network policy')
+  }
+  const allowAny = allowAnyPublicHost === true
   let pending = 0
   return {
     async fetch(input, domains) {
       if (pending >= 8) throw denial()
-      const patterns = allowedPatterns(domains)
-      const initial = checkedRuntimeRequest(input, patterns)
+      const patterns = allowAny ? [] : allowedPatterns(domains)
+      const initial = checkedRuntimeRequest(input, patterns, allowAny, maxBodyBytes)
       pending += 1
       try {
-        const signal = AbortSignal.timeout(8000)
+        const signal = AbortSignal.timeout(timeoutMs)
         let current = initial
-        for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        for (let hop = 0; hop <= maxRedirects; hop++) {
           const addresses = await untilAbort(lookup(current.url.hostname, { all: true }), signal)
           if (!addresses.length || addresses.some(({ address, family }) => (family !== 4 && family !== 6) || isIP(address) !== family || isRestrictedIp(address))) {
             throw denial()
           }
           const picked = addresses.find(a => a.family === 4) ?? addresses[0]
           signal.throwIfAborted()
-          const result = await fetchPublicHttps(current, picked.address, picked.family, signal, request, {
+          const result = await untilAbort(fetchPublicHttps(current, picked.address, picked.family, signal, request, {
             requireCors: false,
             allowRedirect: true,
-          })
+            maxBodyBytes,
+          }), signal)
           if (!result.redirect) {
             return { status: result.status, headers: result.headers, url: result.url, base64: result.base64 }
           }
-          if (hop === MAX_REDIRECTS || !result.location) throw denial()
+          if (hop === maxRedirects || !result.location) throw denial()
           let nextUrl
           try { nextUrl = new URL(result.location, current.url) } catch { throw denial() }
           nextUrl.hash = ''
-          if (!matchesPatterns(nextUrl, patterns)) throw denial()
+          if (!targetAllowed(nextUrl, patterns, allowAny)) throw denial()
           const nextHeaders = { ...current.headers }
           if (nextUrl.origin !== current.url.origin) {
             delete nextHeaders.authorization

@@ -764,8 +764,9 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
     const next = hsbToRgb(hue, saturation, brightness)
     update({ color: formatPickerColor(parsed.space, [next[0] / 255, next[1] / 255, next[2] / 255], depth, parsed.alpha, documentSpace) })
   }
-  const fileColors = useMemo(() => editor ? collectFileColors(editor.state.doc, editor.state.page) : { styles: [], colors: [] },
-    [editor, editor?.state.doc, editor?.state.page])
+  const authoredDocument = editor?.authoredDocument ?? editor?.state.doc
+  const fileColors = useMemo(() => editor ? collectFileColors(authoredDocument ?? editor.state.doc, editor.state.page) : { styles: [], colors: [] },
+    [editor, authoredDocument, editor?.state.page])
   const recentColors = useRecentColors()
   const system = editor?.state.doc.designSystem
   const boundVariable = boundVariableId ? system?.variables[boundVariableId] : undefined

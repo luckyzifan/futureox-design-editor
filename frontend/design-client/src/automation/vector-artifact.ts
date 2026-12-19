@@ -2,6 +2,7 @@ import type { DesignDocument } from '../model'
 import { SVG_OPTION_SCHEMA, validateSvgOptions, type SvgExportOptions } from '../svg-export-schema'
 import { createSvgArtifact } from '../svg-artifact'
 import { kernelLayout } from '../kernel/picking'
+import { immutableDocument } from '../immutable-document'
 import { assetReference, boundedInteger, contextOptions, contextEntries } from './context'
 import { AutomationError, type AutomationMethod } from './types'
 import { RASTER_LIMITS } from './raster'
@@ -19,7 +20,7 @@ export function vectorArtifactParams(input: Record<string,unknown>) {
  return {pageId,nodeIds,maxNodes:boundedInteger(input.maxNodes,200,1,500,'maxNodes'),options:validateSvgOptions({scale,precision,compression,textMode,fontMode,fontEmbeddingAllowed})}
 }
 export async function captureSvgArtifact(document: DesignDocument,input:Record<string,unknown>,signal:AbortSignal) {
- const options=vectorArtifactParams(input),doc=kernelLayout(document)
+ const options=vectorArtifactParams(input),doc=kernelLayout(document, immutableDocument(document) ? document : undefined)
  const selected=contextEntries(doc,{pageId:options.pageId,nodeIds:options.nodeIds,maxDepth:64,limit:500})
  if(selected.entries.length>options.maxNodes || selected.omittedByDepth) throw new AutomationError('response_limit','SVG artifact exceeds node/depth limits')
  for(const {node} of selected.entries) for(const paint of [...node.fills,...node.strokes.map(s=>s.paint)]) if(paint.image){const asset=assetReference(paint.image,node.id,paint.id);if(asset.source==='unsafe'||asset.source==='local')throw new AutomationError('unsafe_asset_url','SVG artifact contains an unsafe image URL')}
