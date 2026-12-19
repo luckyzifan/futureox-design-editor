@@ -6,7 +6,7 @@ import type { CanvasCamera } from '../canvas-camera'
  * document revision, client and device exactly as for an unbanded result. */
 export function committedViewport<T extends RasterTile>(tiles: Iterable<T>, admitted:(tile:T)=>boolean,
   camera: CanvasCamera, width:number, height:number): T[] | undefined {
-  const cohorts = new Map<string,T[]>()
+  let cohorts: Map<string, T[]> | undefined
   for (const tile of tiles) {
     if (!tile.committedViewport || tile.zoom!==camera.zoom || tile.gutter!==0 ||
         tile.width!==width || tile.x!==-camera.x || !admitted(tile)) continue
@@ -19,10 +19,12 @@ export function committedViewport<T extends RasterTile>(tiles: Iterable<T>, admi
         !Number.isSafeInteger(band.offset) || band.offset<0 || !Number.isSafeInteger(tile.height) || tile.height<=0 ||
         !Number.isSafeInteger(band.count) || band.count<2 || band.count>8 ||
         band.offset+tile.height>height || tile.y!==band.top+band.offset) continue
+    cohorts ??= new Map()
     const rows=cohorts.get(band.group) ?? []
     if (!rows.length) cohorts.set(band.group,rows)
     if (rows.length<9) rows.push(tile)
   }
+  if (!cohorts) return
   for (const rows of cohorts.values()) {
     rows.sort((a,b)=>a.y-b.y)
     let y=0

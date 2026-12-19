@@ -444,3 +444,18 @@ test('a fully covered camera skips the atlas walk and hides a previous strip, ev
   expect(cache.coversPage({ ...backing, preview: true }, target, { x: 0, y: 0, width: 200, height: 100 })).toBe(false)
   cache.dispose()
 })
+
+test('zoom coverage treats a fractional exposed strip as missing and respects both handle lookup paths', () => {
+  for (const count of [1, 8, 9, 64]) {
+    const ids = Array.from({length: count}, (_, i) => i + 1)
+    const frame = { presentationId: 'ack', view: { x: 0, y: 0, zoom: 1 }, width: 100, height: 80,
+      dpr: 2, interaction: false, ids }
+    const target = { view: { x: -50, y: -40, zoom: 1.5 }, width: 100, height: 80, dpr: 2 }
+    const tiles = ids.map(gpuTile => ({ gpuTile, zoom: 2 }))
+    const uncovered = { ...target, view: { ...target.view, x: -50.0000001 } }
+    expect(redundantActiveZoomComposite(frame, target, tiles)).toBe(true)
+    expect(redundantActiveZoomComposite(frame, uncovered, tiles)).toBe(false)
+    expect(canDeferActiveZoomComposite(frame, uncovered, tiles, true)).toBe(false)
+    expect(canDeferActiveZoomComposite(frame, target, [...tiles, {gpuTile: count + 1, zoom: 3}], true)).toBe(false)
+  }
+})
