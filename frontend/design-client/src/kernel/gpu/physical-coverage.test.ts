@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
-import { physicalCoverage } from './physical-coverage'
+import { tilesCoverBounds, rectsCoverBounds } from '../tile-cache'
+import { physicalCoverage, physicalPixelCoverage } from './physical-coverage'
 test('a one-pixel hole cannot pass the full physical coverage gate',()=>{
   const rows=[{x:0,y:0,width:511,height:1024,native:true},{x:512,y:0,width:512,height:1024,native:true}]
   expect(physicalCoverage(rows,1024,1024)).toEqual({pixelCoverageComplete:false,nativeCoverageComplete:false})
@@ -11,4 +12,29 @@ test('a one-pixel hole cannot pass the full physical coverage gate',()=>{
 test('transparent overlays cannot certify their coarse backdrop as native',()=>{
   expect(physicalCoverage([{x:0,y:0,width:100,height:100,native:false},
     {x:0,y:0,width:100,height:100,native:true,blend:true}],100,100).nativeCoverageComplete).toBe(false)
+})
+
+
+test('direct rectangle coverage matches the tile-object mapping across fractional and odd inputs', () => {
+  const legacy = (rows: readonly { x:number;y:number;width:number;height:number;blend?:boolean }[], width: number, height: number) =>
+    tilesCoverBounds(rows.filter(r => !r.blend).map((r, i) => ({ ...r, key: String(i), zoom: 1, gutter: 0 })),
+      { x: 0, y: 0, width, height })
+  const values = [0, 1, -1, 0.5, 1.5, 2, -2, 7, 12, 100, 0.1, -0.1, Infinity, -Infinity, NaN, -0]
+  let seed = 0x1234567
+  const pick = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return values[seed % values.length] }
+  for (let i = 0; i < 20000; i++) {
+    const width = values[seed % values.length] ?? 8
+    seed = (seed * 1664525 + 1013904223) >>> 0
+    const height = 8
+    const rows = Array.from({ length: 1 + (i % 5) }, () => ({
+      x: pick(), y: pick(), width: pick(), height: pick(), ...(i % 7 === 0 ? { blend: true } : {}),
+    }))
+    const expected = legacy(rows, width, height)
+    expect(rectsCoverBounds(rows, width, height)).toBe(expected)
+    expect(physicalPixelCoverage(rows, width, height)).toBe(expected)
+  }
+  // Exact full-grid and one-pixel-hole parity.
+  const grid = Array.from({ length: 16 }, (_, i) => ({ x: (i % 4) * 4, y: Math.floor(i / 4) * 4, width: 4, height: 4 }))
+  expect(rectsCoverBounds(grid, 16, 16)).toBe(true)
+  expect(rectsCoverBounds(grid.slice(0, -1), 16, 16)).toBe(false)
 })

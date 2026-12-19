@@ -229,41 +229,13 @@ function reserveSweep(required: number, used: number) {
   sweepCapacity = capacity
 }
 
-/** Exact rectangular coverage, used to reuse a previous zoom level while idle
- * refinement fills a sharper one. Gutters are excluded from ownership. */
-export function tilesCoverBounds(
-  tiles: readonly RasterTile[],
+function finishSweep(
+  count: number,
+  finiteY: boolean,
   bounds: { x: number; y: number; width: number; height: number },
-  minZoom = 0,
+  right: number,
+  bottom: number,
 ) {
-  const right = bounds.x + bounds.width,
-    bottom = bounds.y + bounds.height
-  if (sweepCapacity === 0) reserveSweep(INITIAL_SWEEP_CAPACITY, 0)
-  let count = 0
-  let finiteY = true
-  for (let i = 0; i < tiles.length; i++) {
-    const t = tiles[i]
-    if (!(t.zoom >= minZoom)) continue
-    const gutter = t.gutter ?? 1, phaseX = t.phaseX || 0, phaseY = t.phaseY || 0
-    const x = (t.x + gutter - phaseX) / t.zoom
-    const xEnd = (t.x + t.width - gutter - phaseX) / t.zoom
-    // Touching edges still participate in midpoint rounding in the sweep.
-    if (xEnd < bounds.x || x > right) continue
-    const y = (t.y + gutter - phaseY) / t.zoom
-    const yEnd = (t.y + t.height - gutter - phaseY) / t.zoom
-    // A retained viewport can cover the new zoom by itself. Require its core
-    // to contain the entire rectangle before skipping the multi-tile sweep.
-    if (x <= bounds.x && xEnd >= right && y <= bounds.y && yEnd >= bottom &&
-        right > bounds.x && bottom > bounds.y &&
-        Number.isFinite(right * 2) && Number.isFinite(bounds.x * 2)) return true
-    if (count === sweepCapacity) reserveSweep(count + 1, count)
-    sweepX[count] = x
-    sweepY[count] = y
-    sweepRight[count] = xEnd
-    sweepBottom[count] = yEnd
-    if (!Number.isFinite(y)) finiteY = false
-    count++
-  }
   // Filtering one sorted list preserves the original per-slab stable Y order.
   // Unknown/nonfinite inputs retain the old comparator path.
   const ordered = finiteY
@@ -317,6 +289,76 @@ export function tilesCoverBounds(
     if (y < bottom - 1e-7) return false
   }
   return uniqueCount >= 2
+}
+
+/** Exact rectangular coverage, used to reuse a previous zoom level while idle
+ * refinement fills a sharper one. Gutters are excluded from ownership. */
+export function tilesCoverBounds(
+  tiles: readonly RasterTile[],
+  bounds: { x: number; y: number; width: number; height: number },
+  minZoom = 0,
+) {
+  const right = bounds.x + bounds.width,
+    bottom = bounds.y + bounds.height
+  if (sweepCapacity === 0) reserveSweep(INITIAL_SWEEP_CAPACITY, 0)
+  let count = 0
+  let finiteY = true
+  for (let i = 0; i < tiles.length; i++) {
+    const t = tiles[i]
+    if (!(t.zoom >= minZoom)) continue
+    const gutter = t.gutter ?? 1, phaseX = t.phaseX || 0, phaseY = t.phaseY || 0
+    const x = (t.x + gutter - phaseX) / t.zoom
+    const xEnd = (t.x + t.width - gutter - phaseX) / t.zoom
+    // Touching edges still participate in midpoint rounding in the sweep.
+    if (xEnd < bounds.x || x > right) continue
+    const y = (t.y + gutter - phaseY) / t.zoom
+    const yEnd = (t.y + t.height - gutter - phaseY) / t.zoom
+    // A retained viewport can cover the new zoom by itself. Require its core
+    // to contain the entire rectangle before skipping the multi-tile sweep.
+    if (x <= bounds.x && xEnd >= right && y <= bounds.y && yEnd >= bottom &&
+        right > bounds.x && bottom > bounds.y &&
+        Number.isFinite(right * 2) && Number.isFinite(bounds.x * 2)) return true
+    if (count === sweepCapacity) reserveSweep(count + 1, count)
+    sweepX[count] = x
+    sweepY[count] = y
+    sweepRight[count] = xEnd
+    sweepBottom[count] = yEnd
+    if (!Number.isFinite(y)) finiteY = false
+    count++
+  }
+  return finishSweep(count, finiteY, bounds, right, bottom)
+}
+
+/** Pixel-rectangle coverage without per-frame tile-object/String-key churn. */
+export function rectsCoverBounds(
+  rows: readonly { x: number; y: number; width: number; height: number; blend?: boolean }[],
+  width: number,
+  height: number,
+) {
+  const bounds = { x: 0, y: 0, width, height }
+  const right = width
+  const bottom = height
+  if (sweepCapacity === 0) reserveSweep(INITIAL_SWEEP_CAPACITY, 0)
+  let count = 0
+  let finiteY = true
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]
+    if (r.blend) continue
+    const x = r.x, xEnd = x + r.width
+    if (xEnd < 0 || x > right) continue
+    const y = r.y, yEnd = y + r.height
+    if (x <= 0 && xEnd >= right && y <= 0 && yEnd >= bottom &&
+        right > 0 && bottom > 0 &&
+        Number.isFinite(right * 2) && Number.isFinite(0)) return true
+    if (count === sweepCapacity) reserveSweep(count + 1, count)
+    sweepX[count] = x
+    sweepY[count] = y
+    sweepRight[count] = xEnd
+    sweepBottom[count] = yEnd
+    if (!Number.isFinite(y)) finiteY = false
+    count++
+  }
+  return finishSweep(count, finiteY, bounds, right, bottom)
 }
 
 /** Preserve the exact double remainder. Rounding phase would change edge samples. */
