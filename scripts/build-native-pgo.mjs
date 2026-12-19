@@ -1,0 +1,262 @@
+#!/usr/bin/env node
+// Opt-in, host-only profile-guided optimization of the desktop multi-call
+// binary. Each run owns its training corpus, Cargo targets and raw profiles.
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
+  readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { cargoArtifactDirectory, targetDetails } from '../frontend/design-desktop/scripts/build-inputs.mjs'
+import { installSidecar, installSidecarLink } from '../frontend/design-desktop/scripts/install-sidecar.mjs'
+import { NativePreparationFrame } from '../frontend/design-desktop/src/preparation-frame.mjs'
+import { hashFilesNode, sha256Hex } from './fastscan.mjs'
+import { isMainScript } from './lib/invoked.mjs'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+const binary = 'futureox-design-desktop-backend'
+const feature = binary + '/multi-call'
+const font = 'frontend/design-client/public/fonts/NotoSansSC.ttf'
+const lut = 'futureox-noise-luts.v1.bin'
+const trainingLabels = ['commit', 'delta', 'open', 'prepare', 'render-0', 'render-1', 'render-2']
+const uuid = i => '00000001-0000-4000-a000-' + String(i).padStart(12, '0')
+const usage = 'node scripts/build-native-pgo.mjs --dry-run | --run'
+const text = (command, args, cwd) => execFileSync(command, args, { cwd, encoding: 'utf8', timeout: 30000 }).trim()
+
+export function compilerIdentity(verbose, pinned, profdataVersion) {
+  const host = /^host: (\S+)$/m.exec(verbose)?.[1]
+  const rust = /^release: (\S+)$/m.exec(verbose)?.[1]
+  const llvm = /^LLVM version: (\S+)$/m.exec(verbose)?.[1]
+  const profiler = /\bLLVM version (\d+\.\d+\.\d+)(?:-|\s|$)/.exec(profdataVersion)?.[1]
+  if (!rust || rust !== pinned) throw Error('Rust toolchain differs from rust-toolchain.toml')
+  if (!llvm || llvm !== profiler) throw Error('llvm-profdata must match rustc LLVM version')
+  if (!host || !/^(aarch64|x86_64)-(apple-darwin|unknown-linux-(gnu|musl)|pc-windows-msvc)$/.test(host))
+    throw Error('PGO requires a native desktop host')
+  return { host, rust, llvm, compiler: sha256Hex(verbose) }
+}
+
+function toolchain(repo) {
+  const pinned = /^channel\s*=\s*"([^"]+)"\s*$/m.exec(readFileSync(join(repo, 'rust-toolchain.toml'), 'utf8'))?.[1]
+  const verbose = text('rustc', ['-vV'], repo)
+  const host = text('rustc', ['--print', 'host-tuple'], repo)
+  const sysroot = text('rustc', ['--print', 'sysroot'], repo)
+  const profiler = process.env.LLVM_PROFDATA ? resolve(process.env.LLVM_PROFDATA)
+    : join(sysroot, 'lib', 'rustlib', host, 'bin', process.platform === 'win32' ? 'llvm-profdata.exe' : 'llvm-profdata')
+  if (!existsSync(profiler)) throw Error('Install llvm-tools-preview for the pinned Rust toolchain or set LLVM_PROFDATA')
+  const identity = compilerIdentity(verbose, pinned, text(profiler, ['--version'], repo))
+  const details = targetDetails(identity.host)
+  if (identity.host !== host || details.platform !== process.platform || details.arch !== process.arch)
+    throw Error('PGO cannot train a cross-target binary')
+  return { ...identity, profiler, cargo: text('cargo', ['--version'], repo) }
+}
+
+export function pgoBuild(host, phase, scratch, env = process.env) {
+  if (phase !== 'generate' && phase !== 'use') throw Error('Invalid PGO build phase')
+  if (/[\x1f%]/.test(scratch)) throw Error('Invalid profile directory')
+  const conflict = Object.keys(env).find(key => env[key] && /^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_BUILD_RUSTC(_WRAPPER|_WORKSPACE_WRAPPER)?|CARGO_BUILD_BUILD_DIR|CARGO_TARGET_.*_RUSTFLAGS|CARGO_PROFILE_RELEASE_.*|CARGO_BUILD_TARGET|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|LLVM_PROFILE_FILE)$/i.test(key))
+  if (conflict) throw Error('Conflicting Cargo or instrumentation override: ' + conflict)
+  const target = join(scratch, 'cargo-' + phase)
+  const profile = phase === 'generate' ? join(scratch, 'raw') : join(scratch, 'merged.profdata')
+  const flags = ['-Cstrip=symbols', '-Cprofile-' + phase + '=' + profile]
+  // Encoded rustflags replace target config, including the Windows CRT pin.
+  if (host.endsWith('-msvc')) flags.push('-Ctarget-feature=+crt-static')
+  return {
+    target,
+    args: ['build', '--locked', '--release', '--target', host, '--target-dir', target,
+      '-p', binary, '--bin', binary, '--features', feature],
+    flags: flags.join('\x1f'),
+  }
+}
+
+async function nativeInputs(repo) {
+  // design-kernel/build.rs compiles this desktop protocol table into Rust.
+  const files = ['design-studio/Cargo.toml', 'design-studio/Cargo.lock', '.cargo/config.toml',
+    'rust-toolchain.toml', 'frontend/design-desktop/src/preparation-methods-v1.ts', font]
+  function walk(base) {
+    for (const entry of readdirSync(join(repo, base), { withFileTypes: true })) {
+      const path = base + '/' + entry.name
+      if (entry.isDirectory()) walk(path)
+      else if (entry.isFile()) files.push(path)
+      else throw Error('Unexpected non-file native input')
+    }
+  }
+  walk('design-studio/crates')
+  walk('vendor')
+  return sha256Hex(JSON.stringify(await hashFilesNode(repo, files.sort(), 4)))
+}
+
+// Fixed, synthetic documents only. No recent files, local workspace, plugins
+// or user-selected training commands enter the native child processes.
+function workload() {
+  const nodes = {}
+  for (let i = 0; i < 144; i++) {
+    const id = uuid(10 + i)
+    nodes[id] = { id, kind: i % 3 === 0 ? 'ellipse' : 'rectangle', width: 27, height: 21,
+      transform: [1, 0, 0, 1, (i % 12) * 25 + 0.25, Math.floor(i / 12) * 19 + 0.125],
+      opacity: i % 5 ? 1 : 0.625, fills: [{ kind: 'solid', color: i % 2 ? '#456389' : '#ab5233' }] }
+  }
+  const document = { schemaVersion: 20, id: uuid(1), name: 'pgo', nodes,
+    pages: [{ id: uuid(2), name: 'page', background: '#ffffff', children: Object.keys(nodes) }] }
+  return [1, 1.25, 2].map((zoom, index) => ({ document, options: {
+    pageId: uuid(2), width: 320, height: 240, rasterProfile: index === 1 ? 'figmaSubpixel' : 'analytic',
+    view: { x: -13.5 * index, y: -4 * index, zoom },
+  } }))
+}
+
+export function checkPackets(bytes, expected) {
+  let cursor = 0
+  for (let id = 1; id <= expected; id++) {
+    if (cursor + 12 > bytes.length) throw Error('Missing preparation response')
+    const size = 12 + bytes.readUInt32LE(cursor + 4) + bytes.readUInt32LE(cursor + 8)
+    const frame = new NativePreparationFrame()
+    if (!frame.append(bytes.subarray(cursor, cursor + size))) throw Error('Truncated preparation response')
+    const { reply } = frame.decode(id)
+    if (reply.error || (id > 1 && (!(reply.value instanceof Uint8Array) || !reply.value.length)))
+      throw Error('Native training request rejected')
+    cursor += size
+  }
+  if (cursor !== bytes.length) throw Error('Trailing preparation response')
+}
+
+export function exerciseNative(executable, repo, scratch, phase) {
+  const cases = workload()
+  const run = (label, args, input) => {
+    const env = { ...process.env }
+    if (phase === 'generate') env.LLVM_PROFILE_FILE = join(scratch, 'raw', label + '-%m-%p.profraw')
+    return execFileSync(executable, args, { cwd: scratch, env, input, timeout: 120000, maxBuffer: 64 * 1024 * 1024 })
+  }
+  // Reopen in a fresh process for each transition, with every database
+  // and recovery side effect confined to this phase's private scratch.
+  const workspace = join(scratch, phase + '-workspace')
+  mkdirSync(workspace)
+  const save = (label, method, params, revision) => {
+    const result = run(label, ['--role=backend', '--recovery-dir', join(workspace, 'recovery'),
+      '--catalog-db', join(workspace, 'catalog.sqlite3'), '--workspace-db', join(workspace, 'workspace.sqlite3')],
+      JSON.stringify({ id: 1, method, params }) + '\n')
+    const reply = JSON.parse(result)
+    if (reply.id !== 1 || reply.error || reply.result?.revision !== revision || reply.result.id !== uuid(1))
+      throw Error('Unexpected workspace training receipt')
+    return reply.result
+  }
+  save('commit', 'workspace.commit', { document: cases[0].document, expectedRevision: null, mutationId: 'm-1' }, 1)
+  const update = save('delta', 'workspace.commitDelta', { id: uuid(1), expectedRevision: 1, mutationId: 'm-2',
+    delta: { nodes: { [uuid(10)]: { opacity: 0.5 } } } }, 2)
+  const reopened = save('open', 'workspace.open', { id: uuid(1) }, 2)
+  if (!update.hash || update.hash !== reopened.hash || reopened.document?.nodes?.[uuid(10)]?.opacity !== 0.5)
+    throw Error('Inconsistent workspace readback')
+  const receipt = join(scratch, 'workspace-hash')
+  if (phase === 'generate') writeFileSync(receipt, update.hash)
+  else if (readFileSync(receipt, 'utf8') !== update.hash) throw Error('PGO changed persisted document')
+
+  const requests = [JSON.stringify(cases[0].document), ...cases.map(c => JSON.stringify(c.options))]
+    .map((payload, i) => JSON.stringify({ id: i + 1, lane: 'canvas',
+      method: i ? 'compile_gpu_packet' : 'load_document', args: [payload] }))
+  checkPackets(run('prepare', ['--role=prepare', '--font', join(repo, font)], requests.join('\n') + '\n'), requests.length)
+  for (const [i, { document, options }] of cases.entries()) {
+    const input = join(scratch, 'input.json')
+    writeFileSync(input, JSON.stringify({ document, options }))
+    const prefix = join(scratch, phase + '-' + i)
+    const output = run('render-' + i, ['--role=render', '--backend', 'cpu', '--repeat', '2',
+      '--input', input, '--output', prefix + '.png', '--rgba', prefix + '.rgba'])
+    if (JSON.parse(output).cpu !== true) throw Error('Unexpected training backend')
+    for (const ext of ['.png', '.rgba']) {
+      const bytes = readFileSync(prefix + ext)
+      if (!bytes.length || (ext === '.rgba' && bytes.length !== options.width * options.height * 4))
+        throw Error('Invalid training readback')
+      if (phase === 'use' && !bytes.equals(readFileSync(join(scratch, 'generate-' + i + ext))))
+        throw Error('PGO changed exact render output')
+    }
+  }
+}
+
+function requireRegular(path) {
+  const info = lstatSync(path)
+  if (!info.isFile() || !info.size) throw Error('Expected non-empty regular file')
+  return path
+}
+
+export function mergeProfiles(profiler, scratch) {
+  const raw = join(scratch, 'raw')
+  const inputs = readdirSync(raw).sort()
+  if (!inputs.length || inputs.length > 64 || inputs.some(name => !name.endsWith('.profraw') ||
+    !trainingLabels.some(label => name.startsWith(label + '-')))) throw Error('Unexpected raw profiles')
+  for (const label of trainingLabels) {
+    if (!inputs.some(name => name.startsWith(label + '-'))) throw Error('Missing training profile: ' + label)
+  }
+  const profile = join(scratch, 'merged.profdata')
+  execFileSync(profiler, ['merge', '--failure-mode=any', '-o', profile, ...inputs.map(name => requireRegular(join(raw, name)))])
+  const summary = text(profiler, ['show', requireRegular(profile)], scratch)
+  if (!/Total functions:\s*[1-9]\d*/.test(summary)) throw Error('Empty instrumentation profile')
+  return sha256Hex(readFileSync(profile))
+}
+
+async function build(repo, scratch, tool, phase) {
+  const plan = pgoBuild(tool.host, phase, scratch)
+  execFileSync('cargo', plan.args, {
+    cwd: join(repo, 'design-studio'), stdio: 'inherit',
+    env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: plan.flags, CARGO_INCREMENTAL: '0', CARGO_TARGET_DIR: plan.target },
+  })
+  const native = cargoArtifactDirectory(plan.target, tool.host, 'release')
+  const name = binary + (process.platform === 'win32' ? '.exe' : '')
+  return { executable: requireRegular(join(native, name)), native }
+}
+
+export async function buildNativePgo(repo = root, dryRun = true) {
+  if (typeof dryRun !== 'boolean') throw Error('Expected explicit build mode')
+  const tool = toolchain(repo)
+  const inputs = await nativeInputs(repo)
+  const plan = { binary, feature, profile: 'release', host: tool.host, rust: tool.rust, llvm: tool.llvm,
+    compiler: tool.compiler, cargo: tool.cargo, inputs, workload: sha256Hex(JSON.stringify(workload())) }
+  const base = join(repo, '.local')
+  pgoBuild(tool.host, 'generate', base)
+  if (dryRun) return { ...plan, phases: ['generate', 'train', 'merge', 'use', 'compare'] }
+  mkdirSync(base, { recursive: true })
+  const run = mkdtempSync(join(base, 'native-pgo-'))
+  const scratch = join(run, 'work')
+  const output = join(scratch, 'output')
+  const unchanged = async () => {
+    if (JSON.stringify(toolchain(repo)) !== JSON.stringify(tool) || await nativeInputs(repo) !== inputs)
+      throw Error('Compiler or native inputs changed during PGO build')
+  }
+  try {
+    mkdirSync(join(scratch, 'raw'), { recursive: true })
+    const training = await build(repo, scratch, tool, 'generate')
+    exerciseNative(training.executable, repo, scratch, 'generate')
+    const profile = mergeProfiles(tool.profiler, scratch)
+    await unchanged()
+    const result = await build(repo, scratch, tool, 'use')
+    await unchanged()
+    if (sha256Hex(readFileSync(join(scratch, 'merged.profdata'))) !== profile) throw Error('Profile changed during PGO build')
+    mkdirSync(join(output, 'sidecar'), { recursive: true })
+    mkdirSync(join(output, 'bin'))
+    const suffix = process.platform === 'win32' ? '.exe' : ''
+    const sidecar = join(output, 'sidecar', binary + suffix)
+    await installSidecar(result.executable, sidecar)
+    for (const role of ['render', 'prepare']) await installSidecarLink(sidecar, join(output, 'bin', 'design-' + role + suffix))
+    const buildDir = join(result.native, 'build')
+    const tables = readdirSync(buildDir).filter(name => name.startsWith('futureox-design-noise-'))
+      .map(name => join(buildDir, name, 'out', 'texture_noise', lut)).filter(existsSync)
+    if (tables.length !== 1) throw Error('Expected a unique release noise resource')
+    copyFileSync(requireRegular(tables[0]), join(output, lut))
+    exerciseNative(sidecar, repo, scratch, 'use')
+    await unchanged()
+    const manifest = { ...plan, profileSha256: profile, binarySha256: sha256Hex(readFileSync(sidecar)),
+      resourceSha256: sha256Hex(readFileSync(join(output, lut))), exactCases: workload().length }
+    writeFileSync(join(output, 'pgo.json'), JSON.stringify(manifest, null, 2) + '\n')
+    renameSync(output, join(run, 'release'))
+    return { ...manifest, output: join(run, 'release') }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
+if (isMainScript(import.meta.url)) {
+  const [mode, ...extra] = process.argv.slice(2)
+  if (mode === '--help' && !extra.length) console.log(usage)
+  else if (!['--dry-run', '--run'].includes(mode) || extra.length) {
+    console.error(usage)
+    process.exitCode = 2
+  } else {
+    try { console.log(JSON.stringify(await buildNativePgo(root, mode === '--dry-run'), null, 2)) }
+    catch (error) { console.error(error.message); process.exitCode = 1 }
+  }
+}

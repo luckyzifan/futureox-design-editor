@@ -67,7 +67,8 @@ import { CanvasEditPreview, type RetainedMoveControl } from './CanvasEditPreview
 import { CanvasOverview } from './CanvasOverview'
 import { CanvasScrollbars } from './CanvasScrollbars'
 import { supportsEditPreview } from './edit-preview'
-import { editableFrameCrop, frameCropPatches, resizedNode, resizeGestureAxes } from './selection-properties'
+import { editableFrameCrop, frameCropPatches, resizeGestureAxes } from './selection-properties'
+import { selectionGesturePatches } from './selection-transform'
 import { cancelToolActivation } from './tool-activation'
 import { lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior, transformCursor } from './selection-handles'
 import { LINE_ENDPOINT_CURSOR, lineEndpointDragPatch, lineEndpointHit, lineEndpointVertices } from './line-endpoint-handles'
@@ -5203,20 +5204,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (d.kind === 'rotate') publishRotation(d, transform)
     if (!cropFrame && ['move', 'rotate', 'scale', 'resize'].includes(d.kind))
       placeGestureFollow(d, transform, pointerScreen, d.rotationDegrees)
-    const parents = d.kind === 'move' && d.sourceParents || editor.parentMap(),
-      basePatches: Record<string, Partial<DesignNode>> = {}
-    for (const id of d.ids) {
-      const parent = d.kind === 'move' && d.parentMatrices?.[id] || worldMatrix(editor.state.doc, parents.get(id)!, parents)
-      basePatches[id] = { transform: multiply(inverse(parent), multiply(transform, d.matrices[id])) }
-      if (d.kind === 'resize') {
-        const original = d.sourceDocument?.nodes[id]
-        if (original) {
-          const proportional = !e.ctrlKey && (e.shiftKey || (d.ids.length === 1 && !!d.basis && !!original.constrainProportions))
-          const axes = resizeGestureAxes(d.handle ?? 0, proportional, d.basis ? undefined : d.matrices[id])
-          basePatches[id] = resizedNode(original, basePatches[id].transform!, axes)
-        }
-      }
-    }
+    const parents = d.kind === 'move' && d.sourceParents || editor.parentMap()
+    const basePatches = selectionGesturePatches(d, transform, editor.state.doc, parents, e)
     const patches = cropFrame && d.sourceDocument
       ? frameCropPatches(d.sourceDocument, cropFrame, basePatches[cropFrame]) : basePatches
     if (d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale' || d.kind === 'rotate') {

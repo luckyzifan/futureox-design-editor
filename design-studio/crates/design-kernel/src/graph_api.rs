@@ -4,6 +4,7 @@
 //! handles instead of shuttling JSON per query. Node edits stage transport
 //! operations against a persistent store. Undo and redo restore snapshots
 //! from the same journal that records whole-document replacements.
+mod transform_delta;
 use crate::facet::{self, Facet, FacetKind};
 use crate::handles::{Arena, Handle, INVALID};
 use crate::ops::{EditScope, EditSource, Op, OpError};
@@ -333,7 +334,8 @@ impl GraphApi {
     }
 
     pub fn document_json(&self) -> String {
-        crate::scene::wire_defaults::graph_json(&self.store.to_document(&self.base)).expect("document serializes")
+        crate::scene::wire_defaults::graph_json(&self.store.to_document(&self.base))
+            .expect("document serializes")
     }
 
     // -- handle plumbing ----------------------------------------------------

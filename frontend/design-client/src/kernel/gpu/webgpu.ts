@@ -25,7 +25,8 @@ import { textureByteLength } from './texture-byte-length'
 /// <reference types="@webgpu/types" />
 import defaultVectorShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
 import { analyticSolidBatchWgsl, sampledSolidBatchWgsl } from './compositor-solid-shaders'
-import { minifiedPreviewRgba8, packReadbackRows, unorm8ToFloat32 } from './rgba8'
+import { linearToStraightRgba8, minifiedPreviewRgba8, packReadbackRows, unorm8ToFloat32 } from './rgba8'
+import { resolvePreviewBytes } from './preview-q12'
 import samplingShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/sampling.wgsl?raw'
 import { exactFilterWgsl, rationalStubWgsl } from './exact-filter'
 import { canvasBlurPassEligible, canvasBlurSceneEligible, canvasBlurGeometry } from './canvas-blur-filter'
@@ -83,7 +84,7 @@ import { ANALYTIC_GRADIENT_FLOATS, ANALYTIC_SOLID_FLOATS, ANALYTIC_SOLID_LIMIT, 
 import { GpuBindingCache } from './binding-cache'
 import { ResidentGeometry } from './resident-geometry'
 import { ResidentVertices } from './resident-vertices'
-import { ResidentPrograms, type ProgramPlan } from './resident-programs'
+import { ResidentPrograms, type ProgramPlan, uploadProgramSpans } from './resident-programs'
 import { PipelineRegistry } from './pipeline-registry'
 import { encodeSolidBinScene, SolidBinPipeline, SOLID_BIN_MAX_SIDE, SOLID_BIN_SIDE, type SolidBinScene } from './solid-bins'
 const vectorShader = import.meta.env?.VITE_DESIGN_ZERO_PHASE_SAMPLING === '1'
@@ -324,6 +325,7 @@ export class WebGpuDriver implements Driver {
   private crossDeviceBitmaps = 0
   private residentCaptures = 0
   private programArena = new ResidentPrograms()
+  private recyclePrograms = false
   private scenePrograms?: NonNullable<PathMesh['area']>[]
   private programOffsets?: Map<number,number>
   private programGpuValid = false
@@ -797,7 +799,8 @@ private queuedNativeInteractionPresentation = false
   private solidBinPlans = new WeakMap<GpuScene, SolidBinScene | null>()
   // Only explicitly initialized planes are valid for skipping the
   // intermediate integer-centre sampling of newly painted finite pixels.
-  private solidBinBases = import.meta.env.VITE_DESIGN_SOLID_BINS === '1' ? new WeakSet<Texture>() : undefined
+  private solidBinBases = import.meta.env.VITE_DESIGN_SOLID_BINS === '1' || import.meta.env.VITE_DESIGN_GPU_DRIVEN_BINS === '1'
+    ? new WeakMap<Texture, boolean>() : undefined
   solidBinDispatches = 0
   solidBinNodes = 0
   private solidUploaded = 0
@@ -1742,6 +1745,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // rotation. Compile it on this display device while the existing canvas
     // pipelines prepare, without making the ordinary canvas frame await it.
     if (maskedBitmap && this.requiresExactBoxFilters) void this.prepareSmallExactBox()
+    this.recyclePrograms = import.meta.env.VITE_DESIGN_RECYCLE_PROGRAMS === '1' && displayOnly &&
+      !this.hdr && !scene.softwareRaster && !scene.resolve && !scene.presentation
     this.scenePrograms = import.meta.env.VITE_DESIGN_PROGRAM_RESIDENCY !== '0' &&
       !paths.some(p=>p.analytic||p.area&&!p.area.fingerprint)
       ? paths.flatMap(p=>p.area?[p.area]:[]) : undefined
@@ -2695,7 +2700,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.errors = []
     if (!this.programArenaActive) this.programArena.reset()
     const gpuValidWords = this.programGpuValid && this.curves ? (this.curveCapacity >>> 2) : 0
-    const programs=residentPrograms||(this.scenePrograms?this.programArena.plan(curves,this.scenePrograms,gpuValidWords):undefined)
+    const recycle = this.recyclePrograms && this.completedSubmissionSequence >= this.submissionSequence
+    const programs=residentPrograms||(this.scenePrograms?this.programArena.plan(curves,this.scenePrograms,gpuValidWords,undefined,recycle):undefined)
     this.programOffsets=programs?.offsets
     this.programHits=programs?.hits||0;this.programHitBytes=programs?.hitBytes||0
     if(!programs&&this.programArenaActive){this.programArena.reset();this.curveMirror.reset()}
@@ -2724,13 +2730,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     }
     let curveUploadedBytes = 0
     if (programs) {
-      const uploads = this.programGpuValid
-        ? (programs.uploads ?? (programs.upload ? [programs.upload] : []))
-        : (programs.words.byteLength ? [{ offset: 0, data: programs.words }] : [])
-      for (const span of uploads) {
-        this.device.queue.writeBuffer(this.curves, span.offset, span.data)
-        curveUploadedBytes += span.data.byteLength
-      }
+      const valid = this.programGpuValid
+      this.programGpuValid = false
+      curveUploadedBytes = uploadProgramSpans(programs, valid, this.device.queue, this.curves)
     } else {
       curveUploadedBytes = this.curveMirror.uploadPages(
         curves.byteLength ? curves : new Float32Array(4),
@@ -3229,7 +3231,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       ],
     })
     pass.end()
-    if (this.managed && !t.scalarCoverage && !t.binaryCoverage) this.solidBinBases?.add(t)
+    if (this.managed && !t.scalarCoverage && !t.binaryCoverage) this.solidBinBases?.set(t, true)
   }
   private uniform(u: Float32Array) {
     if(!Number.isSafeInteger(this.uniformCommands+1))throw Error('GPU command sequence exhausted')
@@ -3894,7 +3896,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.invalidateTextureCertificates(output)
     const columns = Math.ceil(target.w / SOLID_BIN_SIDE), rows = Math.ceil(target.h / SOLID_BIN_SIDE)
     const u = parameters(target)
-    u.set([run.start, run.count, columns, rows], 36)
+    u.set([run.start, run.count, columns, rows, Number(this.solidBinBases.get(base))], 36)
     const uniform = this.uniform(u)
     pipeline.encode(this.encoder, uniform, this.curves, this.bindingCache.view(base.resource as GPUTexture),
       this.bindingCache.view(output.resource as GPUTexture), columns, rows)
@@ -4051,7 +4053,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       u[16] === 0 && u[242] === 0 && u.subarray(0, 16).every(v => Number.isInteger(v) && Math.abs(v) <= 1048576) &&
         inputs.length === 1 && bases.has(inputs[0]))
     this.encodePass(target,u,inputs,region,channels,filter,clearOutside)
-    if (solidBase) bases.add(target)
+    if (solidBase) bases.set(target, false)
   }
   passFilterWindow(target: Texture, uniforms: Float32Array, inputs: Texture[], physicalWindow: Readonly<Rect>,
     channels: number, filter: {kind: 'tent'; radius: number}, availableBytes: number): boolean {
@@ -4699,13 +4701,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.msaa.clear()
     this.transientBytes = 0
     if (bytePreview && linear) {
-      straightRgba = new Uint8Array(linear.length)
-      for (let i = 0; i < linear.length; i++)
-        straightRgba[i] = Math.round(Math.max(0, Math.min(1, linear[i])) * 255)
+      straightRgba = linearToStraightRgba8(linear)
       linear = undefined
     }
     if (rgba && preview && preview.scale < 1) {
-      straightRgba = minifiedPreviewRgba8(rgba)
+      straightRgba = import.meta.env.VITE_DESIGN_WASM_THREADS === '1' ? await resolvePreviewBytes(rgba) : minifiedPreviewRgba8(rgba)
       rgba = undefined
     }
     let bitmap = present && !captured ? withRenderFailureStage(10, () => this.canvas.transferToImageBitmap()) : undefined

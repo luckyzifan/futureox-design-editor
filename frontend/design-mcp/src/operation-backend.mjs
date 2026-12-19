@@ -12,6 +12,8 @@ export const OPERATION_BACKEND_LIMITS = Object.freeze({
   maxIdentifierLength: 128,
 })
 
+const requiresFence = method => method.mutates || method.name === 'clipboard.export' || method.name === 'document.exportFiles'
+
 const GUARDS = {
   documentId: { type: 'string', minLength: 1, description: 'Document ID returned by the preceding read operation.' },
   session: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: 'Editor session generation returned by the preceding read operation.' },
@@ -65,11 +67,11 @@ export class OperationBackend {
       this.methods.set(name, method)
       this.tools.push({
         name,
-        description: `${method.description}${(method.mutates || method.name === 'clipboard.export') ? ' Requires current documentId, session and expectedRevision. Read state first. Cancellation cannot undo a committed operation.' : ''}`,
+        description: `${method.description}${requiresFence(method) ? ' Requires current documentId, session and expectedRevision. Read state first.' : ''}${method.mutates ? ' Cancellation cannot undo a committed operation.' : ''}`,
         inputSchema: {
           type: 'object',
           properties: { params: method.inputSchema, ...GUARDS },
-          required: [...((method.mutates || method.name === 'clipboard.export') ? ['documentId', 'session', 'expectedRevision'] : []),
+          required: [...(requiresFence(method) ? ['documentId', 'session', 'expectedRevision'] : []),
             ...(schemaAcceptsEmptyObject(method.inputSchema) ? [] : ['params'])],
           additionalProperties: false,
         },
@@ -104,17 +106,29 @@ export class OperationBackend {
     for (const key of ['session', 'expectedRevision']) {
       if (args[key] !== undefined && (!Number.isSafeInteger(args[key]) || args[key] < 0)) return invalid(`${key} must be a nonnegative safe integer`)
     }
-    if ((method.mutates || method.name === 'clipboard.export') && ['documentId', 'session', 'expectedRevision'].some(key => args[key] === undefined)) {
-      return invalid('Mutating tools and clipboard.export require documentId, session and expectedRevision from a current read')
+    if (requiresFence(method) && ['documentId', 'session', 'expectedRevision'].some(key => args[key] === undefined)) {
+      return invalid('This tool requires documentId, session and expectedRevision from a current read')
     }
     if (context.signal?.aborted) throw context.signal.reason
-    return this.execute({
+    const pending = this.execute({
       ...(context.requestId === undefined ? {} : { id: context.requestId }),
       method: method.name,
       params: args.params ?? {},
       ...(this.target ? { documentId: this.target.documentId, session: this.target.session } : {}),
       ...Object.fromEntries(['documentId', 'session', 'expectedRevision'].filter(key => args[key] !== undefined).map(key => [key, args[key]])),
     }, context)
+    if (method.name !== 'document.exportFiles') return pending
+    const response = await pending
+    if (response?.ok === true) {
+      const files = response.result?.files, requested = args.params?.formats
+      if (response.method !== method.name || response.documentId !== args.documentId ||
+          response.session !== args.session || response.revision !== args.expectedRevision ||
+          !Array.isArray(files) || !Array.isArray(requested) || files.length !== requested.length ||
+          !requested.every((format, index) => files[index]?.format === format)) {
+        return { ok: false, method: method.name, error: { code: 'artifact_unavailable', message: 'The file set does not match the requested snapshot and formats. No files were published.' } }
+      }
+    }
+    return response
   }
 
   close() { return this.closeBackend?.() }

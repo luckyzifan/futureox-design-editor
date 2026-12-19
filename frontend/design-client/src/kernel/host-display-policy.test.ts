@@ -1,6 +1,9 @@
-import { expect, test } from 'vitest'
+import { installDom } from '../test-dom'
+import { expect, test, vi } from 'vitest'
 import {
+  cssDisplaySignals,
   displayCapabilityLabel,
+  displayQueries,
   displayPresentation,
   hdrCompositingSetting,
   hostDisplayCapability,
@@ -94,4 +97,26 @@ test('the presentation identity keeps the legacy CSS label without host data', (
   expect(displayCapabilityLabel({ colorSpace: 'display-p3' }, { p3: false, high: true })).toBe('p3/high')
   expect(displayCapabilityLabel({ colorSpace: 'display-p3', depthPerComponent: 10 }, { p3: true, high: true }))
     .toBe('p3/high')
+})
+
+test('camera snapshots reuse live media queries without caching display answers across hosts', () => {
+  const gamut = { matches: false }, range = { matches: false }
+  const matchMedia = vi.fn((query: string) => query.includes('color-gamut') ? gamut : range)
+  const dom = installDom(['window'])
+  try {
+    dom.window.matchMedia = matchMedia
+    const subscribed = displayQueries()
+    expect(cssDisplaySignals()).toEqual({ p3: false, high: false })
+    gamut.matches = true
+    for (let i = 0; i < 100; i++) expect(cssDisplaySignals()).toEqual({ p3: true, high: false })
+    range.matches = true
+    expect(cssDisplaySignals()).toEqual({ p3: true, high: true })
+    expect(displayQueries()).toBe(subscribed)
+    expect(matchMedia).toHaveBeenCalledTimes(2)
+    dom.window.matchMedia = matchMedia.bind(dom.window)
+    expect(displayQueries()).not.toBe(subscribed)
+    expect(matchMedia).toHaveBeenCalledTimes(4)
+    delete dom.window.matchMedia
+    expect(cssDisplaySignals()).toEqual({ p3: false, high: false })
+  } finally { dom.window.close(); vi.unstubAllGlobals() }
 })

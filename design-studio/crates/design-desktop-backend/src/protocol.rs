@@ -287,6 +287,20 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
                     })?,
             )
         }
+        "workspace.nodes" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields, rename_all = "camelCase")]
+            struct ReadNodes {
+                id: String,
+                revision: i64,
+                node_ids: Vec<String>,
+            }
+            let req = parse_params::<ReadNodes>(params)?;
+            backend
+                .workspace()?
+                .read_nodes(&req.id, req.revision, req.node_ids)
+                .await
+        }
         "workspace.open" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -770,7 +784,7 @@ fn dispatch(
         "health" => {
             parse_params::<Empty>(params)?;
             Ok(
-                json!({"protocolVersion":1,"documentTransferVersion":1,"documentCapacity":{"memoryBytes":futureox_design_kernel::capacity::memory_budget_bytes()},"maxDocumentBytes":document_byte_limit(),"maxFrameBytes":MAX_FRAME_BYTES,"maxRecoveries":MAX_RECOVERIES,"catalogVersion":1,"catalogAvailable":backend.catalog.is_some(),"catalogError":if backend.catalog.is_none(){Some(backend.catalog_unavailable())}else{None},"workspaceVersion":crate::workspace::SCHEMA_VERSION,"workspaceAvailable":backend.workspace.is_some(),"workspaceError":if backend.workspace.is_none(){Some(backend.workspace_unavailable())}else{None},"fileRecoveryAvailable":true,"maxPendingRequests":crate::runtime::MAX_PENDING,"maxPendingBytes":crate::runtime::max_pending_bytes()}),
+                json!({"protocolVersion":1,"documentTransferVersion":1,"documentCapacity":{"memoryBytes":futureox_design_kernel::capacity::memory_budget_bytes()},"maxDocumentBytes":document_byte_limit(),"maxFrameBytes":MAX_FRAME_BYTES,"maxRecoveries":MAX_RECOVERIES,"catalogVersion":1,"catalogAvailable":backend.catalog.is_some(),"catalogError":if backend.catalog.is_none(){Some(backend.catalog_unavailable())}else{None},"workspaceVersion":backend.workspace.as_ref().map_or(crate::workspace::SCHEMA_VERSION, |store| store.schema_version),"workspaceAvailable":backend.workspace.is_some(),"workspaceError":if backend.workspace.is_none(){Some(backend.workspace_unavailable())}else{None},"fileRecoveryAvailable":true,"maxPendingRequests":crate::runtime::MAX_PENDING,"maxPendingBytes":crate::runtime::max_pending_bytes()}),
             )
         }
         "file.poll" => {

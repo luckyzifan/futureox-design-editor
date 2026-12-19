@@ -427,13 +427,20 @@ export function compileEditOps(before: DesignDocument, after: DesignDocument): C
       // without the structural simulator. Structural edits still use compile().
       if (complete) return { mode: 'ops', ops }
     }
-    const poses = sparseTransformOps(before.nodes, after.nodes)
-    if (poses) return { mode: 'ops', ops: poses }
-    const unmoved = compileUnmovedContent(before, after)
+    const patch = documentPatch(before, after)
+    // A single scalar needs no wire-order scan. Preserve multi-transform
+    // wire ordering when the batch could actually consist of poses.
+    const changes = Object.keys(patch.nodes)
+    if (changes.length > 1 && changes.length <= MAX_TRANSITION_IDS &&
+        changes.every(id => before.nodes[id] && patch.nodes[id] && before.nodes[id].transform !== patch.nodes[id]?.transform)) {
+      const poses = sparseTransformOps(before.nodes, after.nodes)
+      if (poses) return { mode: 'ops', ops: poses }
+    }
+    const unmoved = compileUnmovedContent(before, after, patch)
     if (unmoved) return unmoved
-    const stable = compileStableNode(before, after)
+    const stable = compileStableNode(before, after, patch)
     if (stable) return stable
-    const reordered = compileChildReorder(before, after)
+    const reordered = compileChildReorder(before, after, patch)
     if (reordered) return reordered
     return compile(before, after)
   } catch (error) {
@@ -444,8 +451,7 @@ export function compileEditOps(before: DesignDocument, after: DesignDocument): C
 /** Fast path for pure sibling child-list permutation on a single existing container
  * node, emitting exact `reorderChild` ops without allocating `augment` + `StructureSim`
  * across tens of thousands of untouched nodes. */
-function compileChildReorder(before: DesignDocument, after: DesignDocument): CompiledEdit | undefined {
-  const patch = documentPatch(before, after)
+function compileChildReorder(before: DesignDocument, after: DesignDocument, patch: ReturnType<typeof documentPatch>): CompiledEdit | undefined {
   if (Object.keys(patch.fields).length) return
   const ids = Object.keys(patch.nodes)
   if (ids.length !== 1) return
@@ -500,8 +506,7 @@ function sameChildren(before: readonly string[], after: readonly string[]) {
  * Scalar and content batches both stay here: falling through would build a
  * full parent map and structural simulator after the diff is already known.
  * Independent scalar ops commute, so witness order does not change the result. */
-function compileUnmovedContent(before: DesignDocument, after: DesignDocument): CompiledEdit | undefined {
-  const patch = documentPatch(before, after)
+function compileUnmovedContent(before: DesignDocument, after: DesignDocument, patch: ReturnType<typeof documentPatch>): CompiledEdit | undefined {
   if (Object.keys(patch.fields).length) return
   const ids = Object.keys(patch.nodes)
   if (!ids.length) return
@@ -525,8 +530,7 @@ function compileUnmovedContent(before: DesignDocument, after: DesignDocument): C
 /** One content node whose parent and children did not move. Scalar fields stay
  * scalar ops. Anything else is one content replacement at the same id.
  * The payload keeps the real children list. Multi-node index shifts stay on compile(). */
-function compileStableNode(before: DesignDocument, after: DesignDocument): CompiledEdit | undefined {
-  const patch = documentPatch(before, after)
+function compileStableNode(before: DesignDocument, after: DesignDocument, patch: ReturnType<typeof documentPatch>): CompiledEdit | undefined {
   if (Object.keys(patch.fields).length) return
   const ids = Object.keys(patch.nodes)
   if (ids.length !== 1) return

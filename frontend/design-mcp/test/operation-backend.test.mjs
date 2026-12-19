@@ -120,3 +120,17 @@ test('unsupported branching/merge tools fail closed with structured unsupported_
   }
   assert.equal(calls.length, 0)
 })
+
+test('file delivery rejects partial, reordered and mismatched snapshot results', async () => {
+  const method = 'document.exportFiles'
+  const caps = { version: 1, methods: [{ name: method, description: 'Export', inputSchema: { type: 'object' }, mutates: false }] }
+  const args = { documentId: 'doc', session: 4, expectedRevision: 9, params: { formats: ['fd', 'fig'] } }
+  const ok = { ok: true, method, documentId: 'doc', session: 4, revision: 9, result: { files: [{ format: 'fd' }, { format: 'fig' }] } }
+  for (const patch of [{ result: { files: [{ format: 'fd' }] } }, { result: { files: [...ok.result.files].reverse() } },
+    { session: 5 }, { documentId: 'other' }, { revision: 10 }, { method: 'document.export' }]) {
+    const backend = new OperationBackend({ capabilities: caps, execute: () => ({ ...ok, ...patch }) })
+    const output = await backend.callTool('design_document_exportFiles', args)
+    assert.equal(output.ok, false)
+    assert.equal(output.error.code, 'artifact_unavailable')
+  }
+})

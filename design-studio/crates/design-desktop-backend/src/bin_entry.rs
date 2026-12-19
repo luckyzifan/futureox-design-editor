@@ -56,7 +56,9 @@ async fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std
     // opening the separate catalog on the same volume. sqlx dispatches SQLite
     // connection setup onto its dedicated worker thread without nested block_on.
     let backend = if let Some(path) = workspace_path {
-        match WorkspaceStore::open(&path).await {
+        let upgrade = std::env::var_os("CORE_WORKSPACE_UPGRADE_BLOCKS").as_deref()
+            == Some(std::ffi::OsStr::new("1"));
+        match WorkspaceStore::open_storage(&path, upgrade).await {
             Ok(workspace) => backend.with_workspace(workspace),
             Err(error) => backend.with_workspace_unavailable(error.code),
         }

@@ -177,10 +177,7 @@ async fn legacy_x86_shani_reserve_marker_still_opens_and_commits_new_revisions()
     assert_eq!(upgraded.read(ID, None).await.unwrap().entry, first);
     let mut next = document();
     next["name"] = json!("升级后第二版");
-    let second = upgraded
-        .commit(&next, Some(1), "upgrade-v2")
-        .await
-        .unwrap();
+    let second = upgraded.commit(&next, Some(1), "upgrade-v2").await.unwrap();
     assert_eq!(second.revision, 2);
     assert_eq!(
         second.hash,
@@ -215,7 +212,10 @@ async fn legacy_x86_shani_reserve_marker_still_opens_and_commits_new_revisions()
 async fn legacy_x86_shani_mutation_receipt_replays_and_new_receipts_use_canonical_hash() {
     let f = Fixture::new();
     let store = WorkspaceStore::open(&f.db()).await.unwrap();
-    let first = store.commit(&document(), None, "legacy-create").await.unwrap();
+    let first = store
+        .commit(&document(), None, "legacy-create")
+        .await
+        .unwrap();
     store.close().await;
     let expected: Option<i64> = None;
     let payload = serde_json::to_vec(&json!(["commit", expected, &first.hash])).unwrap();
@@ -266,11 +266,12 @@ async fn legacy_x86_shani_mutation_receipt_replays_and_new_receipts_use_canonica
     let expected: Option<i64> = Some(1);
     let fresh_payload = serde_json::to_vec(&json!(["commit", expected, &second.hash])).unwrap();
     let mut connection = f.connection().await;
-    let stored: String = sqlx::query_scalar("SELECT request_hash FROM mutations WHERE mutation_id=?")
-        .bind("fresh-write")
-        .fetch_one(&mut connection)
-        .await
-        .unwrap();
+    let stored: String =
+        sqlx::query_scalar("SELECT request_hash FROM mutations WHERE mutation_id=?")
+            .bind("fresh-write")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
     connection.close().await.unwrap();
     assert_eq!(
         stored,
@@ -695,6 +696,21 @@ async fn protocol_enforces_required_revision_and_reports_optional_store_health()
     )
     .await;
     assert_eq!(created.result.unwrap()["revision"], 1);
+    for extra in [json!({"limit":99999}), json!({"path":"secret"})] {
+        let mut params = json!({"id":ID,"revision":1,"nodeIds":[ID]});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        assert_eq!(
+            request(backend.clone(), "workspace.nodes", params)
+                .await
+                .error
+                .unwrap()
+                .code,
+            "INVALID_REQUEST"
+        );
+    }
     assert_eq!(
         request(backend.clone(), "workspace.open", json!({"id":ID}))
             .await

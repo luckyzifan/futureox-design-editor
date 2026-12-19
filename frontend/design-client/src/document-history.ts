@@ -46,12 +46,13 @@ export type HistorySession = Pick<
   Partial<
     Pick<
       DesktopSession,
-      'labelWorkspaceRevision' | 'createWorkspaceMilestone' | 'duplicateWorkspaceRevision'
+      'supportsWorkspaceNodes' | 'readWorkspaceNodes' | 'labelWorkspaceRevision' | 'createWorkspaceMilestone' | 'duplicateWorkspaceRevision'
     >
   >
 export interface DocumentHistoryApi {
   readonly route: HistoryRoute
   list(documentId: string, beforeRevision?: number): Promise<HistoryPage>
+  loadNodes?: DesktopSession['readWorkspaceNodes']
   load(documentId: string, revision: number): Promise<HistorySnapshot | null>
   restore(documentId: string, revision: number, expectedRevision?: number): Promise<HistoryRestore>
   createMilestone?(document: DesignDocument, expectedRevision: number | undefined, title: string, note?: string): Promise<{ revision: number; updatedAt: number }>
@@ -79,6 +80,8 @@ export function createDocumentHistory(session?: HistorySession | null): Document
     const desktop = session!
     return {
       route: 'desktop',
+      ...(desktop.supportsWorkspaceNodes && desktop.readWorkspaceNodes
+        ? { loadNodes: desktop.readWorkspaceNodes.bind(desktop) } : {}),
       async list(documentId, beforeRevision) {
         const page = await desktop.listRevisions(documentId, beforeRevision)
         if (page.status !== 'ok')

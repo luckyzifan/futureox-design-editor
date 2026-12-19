@@ -553,3 +553,73 @@ test('blocked fonts.list retries never exhaust the 8-slot queue or cause BUSY on
   assert.deepEqual(await client.request('health'), { protocolVersion: 1 })
   assert.equal(await client.stop(), true)
 })
+
+test('aggregate pressure blocks new large transfers before writing and drains reservations on close', async () => {
+  const { DesktopTransferBudget, MAX_LANE_BYTES } = await import('../src/transfer-budget.mjs')
+  const { PreparationAdmission } = await import('../src/preparation.mjs')
+  const transferBudget = new DesktopTransferBudget(8 * 1024 ** 3)
+  const preparation = new PreparationAdmission(MAX_LANE_BYTES, transferBudget)
+  const start = transferBudget.limit
+  const release = preparation.reserve(MAX_LANE_BYTES)
+  transferBudget.pressure('elevated')
+  assert.ok(transferBudget.limit < start && transferBudget.limit > MAX_LANE_BYTES)
+  transferBudget.pressure('over')
+  assert.equal(transferBudget.limit, MAX_LANE_BYTES)
+  assert.equal(transferBudget.bytes, MAX_LANE_BYTES)
+  const fixture = fake({ skip: new Set(['workspace.open']) })
+  const client = new Sidecar('/trusted/backend', '/trusted/recovery', { ...fixture, transferBudget })
+  await assert.rejects(client.request('workspace.open'), { code: 'BUSY', recoverable: true })
+  await assert.rejects(client.requestFrame('workspace.open', 'other', Buffer.from('{}'), 2), { code: 'BUSY' })
+  assert.equal(client.pending.size, 0)
+  // Bounded small controls are independently admitted while the data lane is full.
+  assert.equal((await client.request('health')).protocolVersion, 1)
+  release()
+  release()
+  assert.equal(transferBudget.bytes, 0)
+  const pending = client.request('workspace.open')
+  assert.equal(transferBudget.bytes, DOCUMENT_TRANSFER_BYTES)
+  assert.throws(() => preparation.reserve(MAX_LANE_BYTES), { code: 'BUSY' })
+  assert.equal(preparation.bytes, 0)
+  const failed = assert.rejects(pending, { code: 'BACKEND_UNAVAILABLE' })
+  client.fail(Object.assign(Error('test'), { code: 'BACKEND_UNAVAILABLE' }))
+  assert.equal(transferBudget.bytes, DOCUMENT_TRANSFER_BYTES)
+  await failed
+  await client.exitPromise
+  assert.equal(transferBudget.bytes, 0)
+  transferBudget.pressure('none')
+  assert.equal(transferBudget.limit, start)
+  assert.throws(() => transferBudget.pressure('unlimited'))
+  assert.throws(() => transferBudget.reserve(-1))
+  assert.throws(() => transferBudget.reserve(MAX_LANE_BYTES + 1))
+})
+
+test('SQLite framing transfers a prepaid reservation through pressure without double charging or leaking it', async t => {
+  const { DesktopTransferBudget, MAX_LANE_BYTES } = await import('../src/transfer-budget.mjs')
+  const budget = new DesktopTransferBudget(8 * 1024 ** 3)
+  const client = new Sidecar('/trusted/backend', '/trusted/recovery', { ...fake(), transferBudget: budget })
+  t.after(() => client.stop())
+  const frame = Buffer.from(JSON.stringify({ id: 'first', method: 'save', params: {} }))
+  const debit = budget.reserve(Math.floor(MAX_LANE_BYTES / 2))
+  const input = { documentDeflate: new Uint8Array([1]) }
+  let encodes = 0
+  const codec = { async encodeRequest() {
+    encodes++
+    assert.equal(budget.bytes, Math.floor(MAX_LANE_BYTES / 2) + DOCUMENT_TRANSFER_BYTES)
+    budget.pressure('over')
+    return { frame, wireBytes: frame.length }
+  } }
+  await budget.encodeWrite(codec, client, 'first', 'save', {}, input)
+  // The fixture may reply before stdin's delimiter callback has drained.
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(budget.bytes, Math.floor(MAX_LANE_BYTES / 2))
+  await assert.rejects(budget.encodeWrite(codec, client, 'blocked', 'save', {}, input), { code: 'BUSY' })
+  assert.equal(encodes, 1)
+  debit()
+  assert.equal(budget.bytes, 0)
+  await assert.rejects(budget.encodeWrite({ encodeRequest: () => Promise.reject(Error('invalid input')) },
+    client, 'bad', 'save', {}, input), /invalid input/)
+  assert.equal(budget.bytes, 0)
+  await assert.rejects(budget.encodeWrite({ encodeRequest: async () => ({ frame, wireBytes: 0 }) },
+    client, 'bad', 'save', {}, input), { code: 'TOO_LARGE' })
+  assert.equal(budget.bytes, 0)
+})

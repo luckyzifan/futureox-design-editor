@@ -6,6 +6,7 @@
  * and facets/ops/tiles expose typed helpers instead of raw numbers.
  */
 import { GraphApi } from '../generated/design-kernel/design_kernel'
+import { transformDelta } from './transform-delta'
 
 export const INVALID_HANDLE = 0
 
@@ -205,6 +206,8 @@ export class Graph {
 
   /** Every production submission explicitly declares provenance. */
   applyOps(ops: Op[], scope: EditScope = { source: 'user' }): void {
+    const frame = transformDelta(ops, scope, () => this.api.transform_base_revision())
+    if (frame) return this.api.apply_transform_delta(frame, scope.source === 'ai')
     this.api.apply_ops_json(JSON.stringify({ ops, ...scope }))
   }
 

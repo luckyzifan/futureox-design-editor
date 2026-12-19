@@ -392,6 +392,7 @@ async fn delta_cache_keeps_multiple_documents_and_lru_evicts_within_budget() {
     assert_eq!(store.read(id_b, None).await.unwrap().document["name"], "B2");
 
     let head = |id: &str| CachedDeltaHead {
+        directory: None,
         opened: Opened {
             entry: Entry {
                 id: id.into(),

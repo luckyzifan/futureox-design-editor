@@ -25,7 +25,7 @@ impl WorkspaceStore {
                     .fetch_one(&pool)
                     .await
                     .map_err(preflight_connect)?;
-                if version == SCHEMA_VERSION {
+                if (super::COMPATIBLE_SCHEMA_VERSION..=SCHEMA_VERSION).contains(&version) {
                     return Ok(version);
                 }
             }

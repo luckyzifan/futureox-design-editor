@@ -864,4 +864,31 @@ describe('#1507 page topology cache invalidation and witness inheritance', () =>
     expect(computeLocalizedDocumentDamage(e3, reorderedNext, pageId)).not.toBeNull()
     assertSameDamage(doc, e1, pageId, 'flat step 1 replay')
   })
+  test('sparse dependency edges under a wide parent preserve order, backdrop readers, undo and reordering', () => {
+    const doc = blank('Wide parent')
+    const root = makeNode('frame', 22, -17, 6000, 120)
+    doc.pages[0].children.push(root.id)
+    doc.nodes[root.id] = root
+    for (let i = 0; i < 512; i++) {
+      const layer = makeNode('rectangle', i * 10, 10, 8, 12)
+      doc.nodes[layer.id] = layer
+      root.children.push(layer.id)
+    }
+    const [left, right] = [root.children[1], root.children[507]]
+    freezeOwnedDocument(doc)
+    const single = witnessEdit(doc, { [left]: { ...doc.nodes[left], width: 14 } })
+    const two = witnessEdit(single, {
+      [right]: { ...single.nodes[right], width: 53 },
+      [left]: { ...single.nodes[left], width: 3 },
+    })
+    const reader = root.children[203]
+    const glass = witnessEdit(two, { [reader]: { ...two.nodes[reader], effects: [makeEffect('background-blur')] } })
+    const move = witnessEdit(glass, { [right]: { ...glass.nodes[right], transform: [1,0,0,1,2070,11] } })
+    const reorder = witnessEdit(move, { [root.id]: { ...root, children: [...root.children].reverse() } })
+    expect(computeLocalizedDocumentDamage(doc, single, doc.pages[0].id)).not.toBeNull()
+    for (const [a, b] of [[doc,single],[single,two],[two,glass],[glass,move],[move,reorder]]) {
+      assertSameDamage(a, b, doc.pages[0].id, 'wide forward')
+      assertSameDamage(b, a, doc.pages[0].id, 'wide reverse')
+    }
+  })
 })

@@ -268,6 +268,24 @@ export function exportFdInWorker(document: DesignDocument, signal?: AbortSignal)
   }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
+/** The shared registry has already admitted this immutable snapshot. One
+ * worker owns all formats and is terminated as a unit on timeout or cancel. */
+export function exportDesignFilesInWorker(job: import('./automation/design-files').DesignFilesJob, signal: AbortSignal) {
+  return runFileWorker({ format: 'editable-files', job }, [], 'Design export', message => {
+    const failure = message.failure as { code?: string; message?: string } | undefined
+    if (failure && typeof failure.code === 'string' && typeof failure.message === 'string')
+      throw Object.assign(new Error(failure.message), { code: failure.code })
+    const result = message.result as ReturnType<typeof import('./automation/design-files').exportDesignFiles>
+    const formats = job.params.formats as string[]
+    if (result?.format !== 'futureox.design-files.v1' || result.sourceDocumentId !== job.document.id ||
+        result.revision !== job.context.revision || result.session !== job.context.session ||
+        !Array.isArray(result.files) || result.files.length !== formats.length ||
+        formats.some((format, i) => result.files[i]?.format !== format))
+      throw new Error('Editable export did not match the requested document snapshot')
+    return result
+  }, signal, undefined, exportWorkerBudgetMs(job.document))
+}
+
 function runFileWorker<T>(
   payload: unknown,
   transfer: Transferable[],

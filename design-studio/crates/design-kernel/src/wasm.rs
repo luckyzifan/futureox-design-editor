@@ -2600,8 +2600,7 @@ pub fn binfmt_decode(bytes: &[u8]) -> Result<String, JsValue> {
     crate::binfmt::decode_authored_json(bytes).map_err(|e| JsValue::from_str(&e))
 }
 
-/// Handle-based editing surface: nodes, facets, ops, undo and tiles
-/// without per-call JSON shuttling.
+mod graph_delta;
 #[wasm_bindgen]
 pub struct GraphApi {
     inner: graph_api::GraphApi,

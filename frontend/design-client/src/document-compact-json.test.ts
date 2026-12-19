@@ -1,3 +1,4 @@
+import { serializeLayoutDocument } from '../../design-desktop/src/document-compact-json.mjs'
 import { expect, test } from 'vitest'
 import { blank, node, paint, stroke, validateDocument, type DesignDocument } from './model'
 import { hydrateDocumentValue, hydrateNodePatches, parseDocumentJson, serializeDocumentJson } from './document-compact-json'
@@ -259,4 +260,26 @@ test('opaque metadata keeps empty keys and node properties retain their JSON des
   expect(Object.getPrototypeOf(restored)).toBe(Object.prototype)
   expect(Object.hasOwn(restored, '__proto__')).toBe(true)
   expect(restored.__proto__).toEqual({ custom: 'data' })
+})
+
+test('full and incremental layouts preserve authored solid stops without repairing unrelated paints', () => {
+  const shape = node('rectangle')
+  shape.strokes = [stroke('#123456', 3)]
+  const read = () => {
+    const nodes = { [shape.id]: shape }
+    const doc = blank('Paint layout')
+    doc.nodes = nodes
+    doc.pages[0].children = [shape.id]
+    for (const input of [doc, { nodes }]) {
+      const row = JSON.parse(serializeLayoutDocument(input)).nodes[shape.id]
+      expect(row.fills[0].stops).toEqual(shape.fills[0].stops)
+      expect(row.strokes[0].paint.stops).toEqual(shape.strokes[0].paint.stops)
+    }
+  }
+  read()
+  shape.fills[0].stops = []
+  shape.strokes[0].paint.color = '#000000'
+  read()
+  shape.fills = [paint('#123456', 'linear')]
+  read()
 })

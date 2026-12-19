@@ -882,6 +882,8 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
       )
     }
     if (!p.panGestureActive) cancelPanDelivery()
+    if (atomicCanvas.current && presentation.current.setPanActive(!!p.panGestureActive))
+      lastFrameSignature.current = ''
     repaint.current()
   }, [
     props.items,

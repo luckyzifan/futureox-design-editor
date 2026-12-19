@@ -249,7 +249,7 @@ fn merge_design_system(
 // Conservative serialized retention bound. Subtract only the value bytes of
 // exact shared entries; duplicate keys, delimiters and root metadata stay in
 // the bound. Never subtract conflicting references or change memory policy.
-fn serialized_size(value: &impl Serialize) -> Result<usize> {
+pub(super) fn serialized_size(value: &impl Serialize) -> Result<usize> {
     struct Count(usize);
     impl Write for Count {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -608,7 +608,10 @@ pub(super) fn load(s: &mut Session, request: Request, cancel: &AtomicBool) -> Re
     });
     Ok(result)
 }
-pub(super) fn read(s: &Session, request: Request) -> Result<Value> {
+pub(super) fn read(s: &mut Session, request: Request) -> Result<Value> {
+    if s.format == "json" {
+        return super::projection::read_chunk(s, request);
+    }
     let scene = s
         .scene
         .as_ref()

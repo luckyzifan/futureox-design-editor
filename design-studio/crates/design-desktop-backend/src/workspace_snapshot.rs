@@ -621,8 +621,12 @@ async fn decode_inner(
     if encoding != 2 {
         return Err(corrupt("Unknown workspace snapshot encoding"));
     }
-    let mut envelope: Envelope = serde_json::from_slice(bytes)
-        .map_err(|_| corrupt("Workspace snapshot envelope is invalid"))?;
+    let mut envelope: Envelope =
+        match crate::workspace::blocks::decode(connection, bytes, id, revision).await? {
+            Some(decoded) => decoded,
+            None => serde_json::from_slice(bytes)
+                .map_err(|_| corrupt("Workspace snapshot envelope is invalid"))?,
+        };
     if envelope.format != "forma-workspace-snapshot" || envelope.version != 2 {
         return Err(corrupt("Workspace snapshot envelope version is invalid"));
     }

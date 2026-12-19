@@ -3,7 +3,7 @@ import type { CanvasCamera, CanvasSize } from '../canvas-camera'
 import type { DesignDocument } from '../model'
 import type { KernelOptions } from './client'
 import { allowsColorPresentation, type RenderBackend, type RenderPolicy } from './render-policy'
-import { bridgeDisplayCapability, cssDisplaySignals, displayCapabilityLabel } from './host-display-policy'
+import { bridgeDisplayCapability, cssDisplaySignals, displayCapabilityLabel, displayQueries } from './host-display-policy'
 
 export type ExactPresentation = {
   document: object
@@ -178,7 +178,7 @@ function displayCapabilitySnapshot() {
   return displayCapabilityLabel(bridgeDisplayCapability(), cssDisplaySignals())
 }
 function subscribeDisplayCapability(changed: () => void) {
-  const media = ['(color-gamut: p3)', '(dynamic-range: high)'].map(query => window.matchMedia(query))
+  const media = displayQueries() ?? []
   media.forEach(query => query.addEventListener('change', changed))
   return () => media.forEach(query => query.removeEventListener('change', changed))
 }
