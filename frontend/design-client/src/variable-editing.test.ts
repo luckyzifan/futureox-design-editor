@@ -347,3 +347,21 @@ test('binding scopes hide variables that do not apply to the property', () => {
   expect(variableVisibleForBinding({ kind: 'color', scopes: ['STROKE_COLOR'] }, 'fills.0.color')).toBe(false)
   expect(variableVisibleForBinding({ kind: 'color', scopes: ['STROKE_COLOR'] }, 'strokes.0.paint.color')).toBe(true)
 })
+
+test('style-level variable bindings participate in variable reference checks', () => {
+  const doc = blank('Style bindings')
+  doc.schemaVersion = 12
+  doc.designSystem = emptySystem()
+  doc.designSystem.collections.theme = { name: 'Theme', modes: ['Light'], defaultMode: 'Light' }
+  doc.designSystem.activeModes.theme = 'Light'
+  doc.designSystem.variables.brand = { name: 'Brand', kind: 'color', collection: 'theme', values: { Light: '#123456' } }
+  doc.designSystem.styles.card = {
+    name: 'Card', kind: 'paint',
+    value: [{ id: 'fill', kind: 'solid', color: '#000000', opacity: 1, angle: 0, stops: [], visible: true }],
+    bindings: { 'fills.0.color': 'brand' },
+  }
+  expect(variableReferences(doc, 'brand').some(line => line.includes('Card'))).toBe(true)
+  expect(() => deleteVariable(doc, 'brand')).toThrow(/引用/)
+  delete doc.designSystem.styles.card.bindings
+  deleteVariable(doc, 'brand')
+})

@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-20 AI 深度样式与 Sketch/Figma 对齐验证](AI_DEEP_STYLE_PARITY_20261220.zh-CN.md)（共享样式/布局网格/样式变量绑定与 Figma 插件/AI/MCP 读取；离线 QuickJS/Node/Vitest/TypeScript 验证，未做真实 Electron/Sketch/Figma 实窗验收）
 - [2026-12-19 工作集分块传输与版本查询](LARGE_DOCUMENTS_NODE_READS_20261219.zh-CN.md)
 - [2026-12-19 超大文档的增量编辑、版本存储与单点查询](LARGE_DOCUMENTS_PHASE3_20261219.zh-CN.md)
 - [2026-12-19 空间索引、AI 编辑和可编辑文件交付](SOA_EDITABLE_EXPORT_20261219.zh-CN.md)
