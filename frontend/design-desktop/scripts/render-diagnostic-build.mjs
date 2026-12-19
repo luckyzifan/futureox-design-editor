@@ -47,6 +47,8 @@ export async function renderDiagnosticBuildIdentity(core, command, dependencies 
   // A dev server may hot-replace modules after config time. Do not stamp that
   // startup snapshot as if it identified the currently executing HMR producer.
   if (command !== 'build') return out
+  // Producer failure is fatal even when optional diagnostics are unavailable.
+  if (dependencies.kernelReady) await dependencies.kernelReady
   try {
     const commit = await head()
     if (/^[0-9a-f]{40}$/.test(commit)) { out.producerCommit = commit; out.producerCommitStatus = 1 }

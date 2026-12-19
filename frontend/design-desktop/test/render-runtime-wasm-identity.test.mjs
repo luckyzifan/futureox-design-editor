@@ -134,3 +134,25 @@ for (const changed of ['output', 'source']) {
     }
   })
 }
+
+test('a warm desktop rebuild captures the new kernel before staging the renderer', async t => {
+  const root = await fixture(t, { [publicPath]: wasm, [generatedPath]: wasm })
+  const { promise, resolve } = Promise.withResolvers()
+  let started = false
+  const pending = renderDiagnosticBuildIdentity(root, 'build', {
+    ...dependencies,
+    head: async () => { started = true; return '' },
+    kernelReady: promise,
+  })
+  await Promise.resolve()
+  assert.equal(started, false)
+  await Promise.all([publicPath, generatedPath].map(file => writeFile(path.join(root, file), otherWasm)))
+  resolve()
+  const result = await pending
+  assert.equal(result.producerWasmInputSha256, sha(otherWasm))
+  await copyProductionPublic(path.join(root, 'frontend/design-client/public'), path.join(root, 'dist'),
+    copyIdentity(root, result.producerWasmInputSha256))
+  await assert.rejects(renderDiagnosticBuildIdentity(root, 'build', {
+    ...dependencies, kernelReady: Promise.reject(new Error('compiler failed')),
+  }), /compiler failed/)
+})
