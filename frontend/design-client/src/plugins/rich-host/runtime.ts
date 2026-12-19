@@ -68,6 +68,8 @@ export type PluginHooks = {
   systemFonts?: PluginSystemFonts
   /** use_figma file key. The Plugins panel does not set it, so figma.fileKey stays null there. */
   fileKey?: string | null
+  /** Host locale used by Sketch NSLocale compatibility. */
+  locale?: string
   /** Host operations this launch rejects before they touch the document. */
   rejectOps?: ReadonlySet<string>
   /** Host-owned canvas viewport dimensions used for figma.viewport.center / zoom / scrollAndZoomIntoView. */
