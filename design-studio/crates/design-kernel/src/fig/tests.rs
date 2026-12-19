@@ -2325,6 +2325,48 @@ mod conversion_tests {
     }
 
     #[test]
+    fn sketch_symbol_background_exclusion_reports_dropped_instance_tint() {
+        let mut changes = canvas_only();
+        let mut symbol = base_change("SYMBOL", 1, 2);
+        symbol["size"] = json!({"x": 40, "y": 40});
+        changes.push(symbol);
+        let mut child = base_change("RECTANGLE", 1, 3);
+        child["parentIndex"] = json!({"guid": guid(1, 2), "position": "!"});
+        child["size"] = json!({"x": 8, "y": 8});
+        changes.push(child);
+        let mut instance = base_change("INSTANCE", 1, 4);
+        instance["size"] = json!({"x": 40, "y": 40});
+        instance["symbolData"] = json!({"symbolID": guid(1, 2), "symbolOverrides": []});
+        changes.push(instance);
+        let mut doc = doc_with(changes).unwrap();
+        doc.design_system
+            .get_or_insert_with(crate::design_system::DesignSystem::default)
+            .sketch_containers
+            .insert(
+                "nodeMetadata".into(),
+                json!({"fig-1-2": {"bindings": {"sketchIncludeBackgroundInInstance": "false"}}}),
+            );
+        let master = doc.nodes.get_mut("fig-1-2").unwrap();
+        master.fills = vec![
+            serde_json::from_value(json!({"id":"sketch-symbol-background","kind":"solid",
+                "color":"#ff0000","opacity":1,"visible":true}))
+            .unwrap(),
+        ];
+        let instance = doc.nodes.get_mut("fig-1-4").unwrap();
+        instance.fills = vec![
+            serde_json::from_value(json!({"id":"sketch-instance-tint","kind":"solid",
+                "color":"#00aa88","opacity":0.35,"visible":true}))
+            .unwrap(),
+        ];
+        let (bytes, _, notes) = crate::fig::export::export_fig_owned(doc, None, None).unwrap();
+        assert!(notes.contains("sketch-instance-tint-omitted-in-fig"), "{notes:?}");
+        let reopened = import_fig_native(&bytes).unwrap();
+        let root = &reopened.nodes["fig-1-4"].instance.as_ref().unwrap().overrides["$root"];
+        let fills = root["fills"].as_array().expect("root fill override");
+        assert!(fills.is_empty(), "{fills:?}");
+    }
+
+    #[test]
     fn instance_override_field_set_round_trips() {
         let mut changes = canvas_only();
         let mut symbol = base_change("SYMBOL", 1, 2);

@@ -1014,19 +1014,7 @@ fn expand_arc_commands(path: &Path) -> Vec<Command> {
                 radius,
                 start,
                 sweep,
-            } => {
-                let steps = (sweep.abs() / std::f64::consts::FRAC_PI_2).ceil().max(1.) as usize;
-                for step in 0..steps {
-                    let a = start + sweep * step as f64 / steps as f64;
-                    let b = start + sweep * (step + 1) as f64 / steps as f64;
-                    let k = 4. / 3. * ((b - a) / 4.).tan();
-                    let p = |t: f64| {
-                        Point::new(center.x + radius.x * t.cos(), center.y + radius.y * t.sin())
-                    };
-                    let tan = |t: f64| Point::new(-radius.x * t.sin(), radius.y * t.cos());
-                    out.push(Command::Cubic(p(a) + tan(a) * k, p(b) - tan(b) * k, p(b)));
-                }
-            }
+            } => crate::fig_geometry::arc_to_cubics(center, radius, start, sweep, &mut out),
             ref other => out.push(other.clone()),
         }
     }
@@ -3593,6 +3581,12 @@ impl<'a> FigExporter<'a> {
                             .iter()
                             .filter(|fill| fill.id != crate::interop::SKETCH_SYMBOL_BACKGROUND)
                             .collect();
+                        if n.fills
+                            .iter()
+                            .any(|fill| fill.id == crate::interop::SKETCH_INSTANCE_TINT)
+                        {
+                            self.note_fidelity("sketch-instance-tint-omitted-in-fig");
+                        }
                         fields.insert("fills".into(), json!(paints));
                     }
                 }

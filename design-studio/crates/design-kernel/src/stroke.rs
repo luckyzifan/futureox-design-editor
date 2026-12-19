@@ -9,7 +9,7 @@ pub use profile::{
     WidthPoint, allowance_scale, default_miter_limit, expand, handles, is_default_miter_limit,
     maximum_width, validate, MITER_LIMIT_MAX,
 };
-pub(crate) use profile::expand_clipped_to_fill;
+pub(crate) use profile::{expand_clipped_to_fill, validate_seam, validate_width_profile};
 fn polygon(mut points: Vec<Point>) -> Contour {
     if area(&points) < 0. {
         points.reverse();

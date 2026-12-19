@@ -967,8 +967,8 @@ fn render_cpu_frame(
     {
         return Ok((bytes, mode));
     }
-    let (bytes, mode) = render_cpu_frame_uncached(engine, options, damage)?;
-    if damage.is_none() {
+    let (bytes, mode, degraded) = render_cpu_frame_uncached(engine, options, damage)?;
+    if damage.is_none() && !degraded {
         engine.remember_pan_tile(options, &bytes, mode);
     }
     Ok((bytes, mode))
@@ -978,7 +978,7 @@ fn render_cpu_frame_uncached(
     engine: &mut Engine,
     options: &crate::RenderOptions,
     damage: Option<&Value>,
-) -> Result<(Vec<u8>, &'static str), String> {
+) -> Result<(Vec<u8>, &'static str, bool), String> {
     // Reuse only exact-aligned analytic frames. Resampling tile pixels is not
     // an exact replacement for rasterising at the requested camera. This is
     // intentionally stricter than the older WASM route for animation/chrome.
@@ -1002,7 +1002,8 @@ fn render_cpu_frame_uncached(
         if engine.tiled_renderer().is_some() {
             *engine.tiled_renderer_mut() = Default::default();
         }
-        return Ok((engine.render_exact(options)?, "exact"));
+        let (bytes, degraded) = engine.render_degradable(options)?;
+        return Ok((bytes, "exact", degraded));
     }
     engine.prepare_frame(options)?;
     let instruction = engine.render_instruction_for(options)?;
@@ -1038,7 +1039,7 @@ fn render_cpu_frame_uncached(
     } else {
         "tiled-exact-aligned"
     };
-    Ok((frame.rgba, mode))
+    Ok((frame.rgba, mode, false))
 }
 
 #[cfg(test)]

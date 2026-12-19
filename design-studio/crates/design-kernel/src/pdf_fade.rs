@@ -210,6 +210,36 @@ fn explicit_rgb_pad(pdf: &Pdf, settings: Option<ColorSettings>, paint: &Paint) -
         && !pdf.encoded_p3
 }
 
+pub(super) fn coverage_alpha(
+    settings: Option<ColorSettings>,
+    layer_opacity: f64,
+    paint: &Paint,
+) -> Result<f64, String> {
+    let alpha = super::paint_color_alpha(settings, paint)?;
+    Ok((layer_opacity * paint.opacity * f64::from(alpha)).clamp(0., 1.))
+}
+
+pub(super) fn fill_coverage_alpha(
+    pdf: &Pdf,
+    settings: Option<ColorSettings>,
+    layer_opacity: f64,
+    paint: &Paint,
+    allow_terminal_alpha: bool,
+) -> Result<f64, String> {
+    // At t=0 throughout the stop list, explicit RGB Pad selects the last
+    // authored stop everywhere. Its RGB is already used by gradient_solid.
+    if allow_terminal_alpha
+        && explicit_rgb_pad(pdf, settings, paint)
+        && paint.stops.len() > 1
+        && paint.stops.iter().all(|stop| stop.offset == 0.)
+    {
+        let last = paint.stops.last().expect("stops checked");
+        let alpha = super::color(settings, &last.color, 1.)?.1;
+        return Ok((layer_opacity * paint.opacity * f64::from(alpha)).clamp(0., 1.));
+    }
+    coverage_alpha(settings, layer_opacity, paint)
+}
+
 pub(super) fn requires_gradient_fill(
     pdf: &Pdf,
     settings: Option<ColorSettings>,

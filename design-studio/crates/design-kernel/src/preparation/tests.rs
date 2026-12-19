@@ -933,6 +933,41 @@ fn native_cpu_fractional_frames_keep_exact_coverage_and_break_damage_chain() {
 }
 
 #[test]
+fn native_cpu_fractional_display_pressure_keeps_a_usable_degraded_frame() {
+    let mut session = Preparation {
+        lanes: [Lane::default(), Lane::default()],
+        owner: session_owner(),
+        sequence: 0,
+        operation: 0,
+    };
+    session
+        .request(
+            "canvas",
+            "load_document",
+            &[json!(json!({
+                "schemaVersion":5,"id":"cpu-degrade","name":"CPU degrade",
+                "pages":[{"id":"p","name":"p","background":"#ffffff","children":["a"]}],
+                "nodes":{"a":{"id":"a","kind":"rectangle","transform":[1,0,0,1,20,20],"width":48,"height":48,
+                    "fills":[{"kind":"solid","color":"#cc2244"}],
+                    "effects":[{"kind":"blur","radius":800,"color":"#000000"}]}}
+            }).to_string())],
+        )
+        .unwrap();
+    let fractional = json!({"pageId":"p","width":256,"height":256,"transparent":false,
+        "rasterProfile":"analytic","view":{"zoom":2,"x":0.375,"y":0}});
+    let reply = frame(&mut session, &fractional, Value::Null);
+    assert_eq!(reply.bytes.len(), 256 * 256 * 4);
+    let inside = 64 * 256 * 4 + 64 * 4;
+    let pixel = &reply.bytes[inside..inside + 4];
+    assert!(
+        pixel[0] > 140 && pixel[1] < 120 && pixel[2] < 140 && pixel[3] == 255,
+        "{pixel:?}"
+    );
+    let corner = 4 * 256 * 4 + 4 * 4;
+    assert_eq!(&reply.bytes[corner..corner + 4], &[255, 255, 255, 255]);
+}
+
+#[test]
 fn native_cpu_rejects_invalid_damage_bounds() {
     let mut session = session();
     let error = session

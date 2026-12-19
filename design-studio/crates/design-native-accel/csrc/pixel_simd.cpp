@@ -428,7 +428,6 @@ extern "C" void futureox_cpp_simd_premul_f32_to_rgba8(
             _mm_cvttps_epi32(_mm_add_ps(a_scaled, half)),
             a_nonzero);
         const __m128 denom = x86_select_ps(a_nonzero_ps, a, one);
-        const __m128 qmask = _mm_castsi128_ps(a_nonzero);
         auto quantize = [&](__m128 v) -> __m128i {
             const __m128 gt0 = _mm_cmpgt_ps(v, zero);
             const __m128 pos = _mm_and_ps(v, gt0);
@@ -436,7 +435,7 @@ extern "C" void futureox_cpp_simd_premul_f32_to_rgba8(
             const __m128 scaled = _mm_mul_ps(clamped, c255);
             const __m128 ge_half = _mm_cmpge_ps(scaled, half);
             return _mm_and_si128(
-                _mm_and_si128(_mm_cvttps_epi32(_mm_add_ps(scaled, half)), qmask),
+                _mm_and_si128(_mm_cvttps_epi32(_mm_add_ps(scaled, half)), a_nonzero),
                 _mm_castps_si128(ge_half));
         };
         const __m128i rq = quantize(_mm_div_ps(r, denom));
