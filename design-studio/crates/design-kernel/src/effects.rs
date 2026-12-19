@@ -88,6 +88,7 @@ pub fn gradient_blur_composite_at(
     origin: crate::math::Point,
 ) {
     let field = crate::gradient_blur::CompositeField::new(inverse, params);
+    if field.composite_native(target, blurred, origin) { return; }
     for y in target.rect.y..target.rect.bottom() {
         for x in target.rect.x..target.rect.right() {
             let (ti, bi) = match (target.rect.index(x, y), blurred.rect.index(x, y)) {
@@ -95,10 +96,8 @@ pub fn gradient_blur_composite_at(
                 _ => continue,
             };
             target.pixels[ti].0 = field.composite(
-                target.pixels[ti].0,
-                blurred.pixels[bi].0,
-                (x as f32 + 0.5) + origin.x as f32,
-                (y as f32 + 0.5) + origin.y as f32,
+                target.pixels[ti].0, blurred.pixels[bi].0,
+                (x as f32 + 0.5) + origin.x as f32, (y as f32 + 0.5) + origin.y as f32,
             );
         }
     }
@@ -117,6 +116,7 @@ pub fn gradient_endpoint_mix_at(
     origin: crate::math::Point,
 ) {
     let field = crate::gradient_blur::CompositeField::new(inverse, params);
+    if field.endpoint_native(start, end, origin) { return; }
     for y in start.rect.y..start.rect.bottom() {
         for x in start.rect.x..start.rect.right() {
             let (si, ei) = match (start.rect.index(x, y), end.rect.index(x, y)) {

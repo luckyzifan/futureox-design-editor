@@ -137,6 +137,49 @@ void futureox_cpp_simd_color_matrix_3x3_f32x4(
     const float m[9]
 );
 
+// One full-rectangle gradient-blur composite (`gradient_blur_composite_at`).
+// `target` and `blurred` hold `width * height` contiguous RGBA pixels. The
+// kernel walks rows/columns in the Rust loop's order, evaluates
+// `fmaf(field_a, px, fmaf(field_b, py, field_c))` with the exact Rust clamp
+// and weight sequence, and returns nonzero only when it handled every pixel.
+// Returning 0 leaves both buffers untouched so the caller keeps its scalar
+// Rust loop; non-finite fields/origin and unsupported targets take that path.
+int futureox_cpp_simd_gradient_blur_composite_f32x4(
+    float* target_f32x4,
+    const float* blurred_f32x4,
+    size_t pixel_count,
+    uint32_t width,
+    uint32_t height,
+    int32_t rect_x,
+    int32_t rect_y,
+    float origin_x,
+    float origin_y,
+    float field_a,
+    float field_b,
+    float field_c,
+    float start_count,
+    float end_count,
+    int smooth
+);
+
+// One full-rectangle progressive endpoint mix (`gradient_endpoint_mix_at`):
+// `left[c] + (right[c] - left[c]) * clamped_field(p)`, with no FMA outside
+// the projection chain. Same all-or-nothing 0 return contract as above.
+int futureox_cpp_simd_gradient_endpoint_mix_f32x4(
+    float* left_f32x4,
+    const float* right_f32x4,
+    size_t pixel_count,
+    uint32_t width,
+    uint32_t height,
+    int32_t rect_x,
+    int32_t rect_y,
+    float origin_x,
+    float origin_y,
+    float field_a,
+    float field_b,
+    float field_c
+);
+
 #ifdef __cplusplus
 }
 #endif

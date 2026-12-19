@@ -158,6 +158,89 @@ impl CompositeField {
         let t = self.a.mul_add(x, self.b.mul_add(y, self.c)).clamp(0., 1.);
         self.start_count + (self.end_count - self.start_count) * t
     }
+
+    /// Try the C++17 full-rectangle composite kernel for
+    /// `gradient_blur_composite_at`. Returns `false` without writing when the
+    /// scalar Rust loop must run instead (non-finite field/origin, mismatched
+    /// rects, length/edge contracts, or an unsupported target).
+    pub(crate) fn composite_native(
+        &self,
+        target: &mut crate::blend::Surface,
+        blurred: &crate::blend::Surface,
+        origin: crate::math::Point,
+    ) -> bool {
+        let rect = target.rect;
+        let (ox, oy) = (origin.x as f32, origin.y as f32);
+        if !self.a.is_finite()
+            || !self.b.is_finite()
+            || !self.c.is_finite()
+            || !self.start_count.is_finite()
+            || !self.end_count.is_finite()
+            || !ox.is_finite()
+            || !oy.is_finite()
+            || rect != blurred.rect
+            || target.pixels.len() != blurred.pixels.len()
+            || rect.w.checked_mul(rect.h).map(|n| n as usize) != Some(target.pixels.len())
+            || rect.checked_right().is_none()
+            || rect.checked_bottom().is_none()
+        {
+            return false;
+        }
+        crate::native_accel::gradient_blur_composite_pixels(
+            &mut target.pixels,
+            &blurred.pixels,
+            rect.w,
+            rect.h,
+            rect.x,
+            rect.y,
+            ox,
+            oy,
+            self.a,
+            self.b,
+            self.c,
+            self.start_count,
+            self.end_count,
+            self.smooth,
+        )
+    }
+
+    /// Try the C++17 full-rectangle progressive endpoint-mix kernel for
+    /// `gradient_endpoint_mix_at` with the same all-or-nothing fallback.
+    pub(crate) fn endpoint_native(
+        &self,
+        start: &mut crate::blend::Surface,
+        end: &crate::blend::Surface,
+        origin: crate::math::Point,
+    ) -> bool {
+        let rect = start.rect;
+        let (ox, oy) = (origin.x as f32, origin.y as f32);
+        if !self.a.is_finite()
+            || !self.b.is_finite()
+            || !self.c.is_finite()
+            || !ox.is_finite()
+            || !oy.is_finite()
+            || rect != end.rect
+            || start.pixels.len() != end.pixels.len()
+            || rect.w.checked_mul(rect.h).map(|n| n as usize) != Some(start.pixels.len())
+            || rect.checked_right().is_none()
+            || rect.checked_bottom().is_none()
+        {
+            return false;
+        }
+        crate::native_accel::gradient_endpoint_mix_pixels(
+            &mut start.pixels,
+            &end.pixels,
+            rect.w,
+            rect.h,
+            rect.x,
+            rect.y,
+            ox,
+            oy,
+            self.a,
+            self.b,
+            self.c,
+        )
+    }
 }
 
 /// Two official endpoint radii, admitted into the editor's existing strength
