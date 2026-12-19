@@ -284,3 +284,10 @@ test('the presentation switches used for stale checks match the exact Vite envir
     assert.deepEqual(rendererSwitchEnvironment(enabled), { ...off, [name]: '1' })
   }
 })
+
+test('promoted CPU tile pool default and explicit zero negative control are not rewritten by experiment forwarding', () => {
+  assert.deepEqual(renderExperiments({ VITE_DESIGN_CPU_TILE_POOL: '1' }), [])
+  assert.deepEqual(renderExperiments({ VITE_DESIGN_CPU_TILE_POOL: '0' }), [])
+  const env = rendererSwitchEnvironment(renderExperiments({}))
+  assert.equal(Object.hasOwn(env, 'VITE_DESIGN_CPU_TILE_POOL'), false)
+})

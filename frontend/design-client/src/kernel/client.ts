@@ -38,8 +38,8 @@ import { interactionDocumentSource, poseOrigin } from './interaction-document-so
 import { isZoomSourceHaloAdmission } from './zoom-source-preview'
 import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render-snapshot'
 import { createDesktopHostFontSource, resolveHostFontPayload } from './host-font-resolver'
-import { CpuTileWorkerPool, selectCpuTileWorkerCount } from './cpu-tile-worker-pool'
-import { isOptInFlagEnabled } from './render-flag-policy'
+import { CpuTileWorkerPool, cpuTilePoolDocumentEligible, selectCpuTileWorkerCount } from './cpu-tile-worker-pool'
+import { isDefaultOnFlagEnabled } from './render-flag-policy'
 import { compiledKernelModule, kernelModuleShareDescriptor } from './module'
 import { subscribeDesktopMemoryPressure } from './memory-pressure'
 import { clearVerifiedBundledFontCache } from '../bundled-import-fonts'
@@ -1251,8 +1251,12 @@ export class KernelClient {
     const cancelled = () => signal?.aborted || ((!!options.tileViewport || options.livePreview === true) && this.previewEpochs[channel] !== previewEpoch) ||
       (channel === 'canvas' && !!options.tileViewport && this.tileFillEpoch !== tileEpoch) ||
       (channel === 'interaction' && this.interactionScope !== interactionScope)
-    // Bounded multi-worker CPU tile dispatch: activates strictly for multi-tile
-    // CPU batches (never on GPU paths, PNG exports, readbacks, or single tiles).
+    // Default-on bounded multi-worker CPU tile dispatch: activates strictly for
+    // multi-tile CPU batches on non-tiny documents (never on GPU paths, PNG
+    // exports, readbacks, or single tiles). Tiny documents retain the primary
+    // worker so they do not pay N× pool bootstrap for milliseconds of tile work.
+    // The explicit build kill switch VITE_DESIGN_CPU_TILE_POOL=0 restores the
+    // single primary worker for negative-control bisection.
     const cpuPoolWorkers =
       backend === 'cpu' &&
       !png &&
@@ -1263,26 +1267,28 @@ export class KernelClient {
       !options.interactionChannel &&
       Array.isArray(options.tileViewport) &&
       options.tileViewport.length > 1 &&
+      cpuTilePoolDocumentEligible(document) &&
       typeof Worker !== 'undefined'
         ? selectCpuTileWorkerCount({
             hardwareConcurrency: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : 1,
             hostCap: desktopHost?.renderPolicy?.cpuTileWorkers,
-            enabled: isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_CPU_TILE_POOL'),
+            enabled: isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_CPU_TILE_POOL'),
           })
         : 1
-    if (cpuPoolWorkers > 1 && Array.isArray(options.tileViewport)) {
-      if (!this.cpuTilePool) {
-        this.cpuTilePool = new CpuTileWorkerPool({
-          maxWorkers: cpuPoolWorkers,
-          executionPolicy: renderExecutionPolicy,
-          documentMemoryBytes: documentCapacity().memoryBytes,
-          createWorker: () => {
-            const worker = new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' })
-            shareCompiledKernelWithWorker(worker)
-            return worker
-          },
-        })
-      }
+    const poolTiles = Array.isArray(options.tileViewport) ? options.tileViewport : undefined
+    const wantsCpuPool = cpuPoolWorkers > 1 && poolTiles !== undefined
+    const readyPoolWorkers = this.cpuTilePool?.readyWorkerCountFor(document) ?? 0
+    // A warm primary worker already owns the first-frame pixels (startup
+    // preview/whole-frame sync). Let it finish this batch at single-worker
+    // latency while the pool warms in the background; subsequent pans reuse
+    // the warmed pool once at least two workers are ready.
+    const deferPoolToPrimary = wantsCpuPool &&
+      this.worker !== undefined &&
+      this.documentSnapshot === document &&
+      this.pending.size === 0 &&
+      readyPoolWorkers < Math.min(2, cpuPoolWorkers)
+    if (wantsCpuPool && !deferPoolToPrimary && poolTiles) {
+      const pool = this.ensureCpuTilePool(cpuPoolWorkers)
       const rasterProfile =
         options.rasterProfile ||
         figmaExportPngProfile(document, options, false) ||
@@ -1290,12 +1296,12 @@ export class KernelClient {
         (document.colorManagement ? 'figma' : 'analytic')
       const hostFonts = this.hostFonts
       const serializer = this.serializeNative
-      return this.cpuTilePool.renderTiles({
+      return pool.renderTiles({
         document,
         serializeDocument: async (doc) => serializeDocumentForWorker(doc, serializer),
         resolveLocalFonts: hostFonts ? (serialized, doc) => resolveHostFontPayload(serialized, hostFonts, doc) : undefined,
         options: { ...options, rasterProfile },
-        tiles: options.tileViewport,
+        tiles: poolTiles,
         progress,
         signal,
         cancelled,
@@ -1517,7 +1523,57 @@ export class KernelClient {
       }
       return prepare().then(({ result }) => result)
     }
-    return gpuSlot ? gpuSlot.then(submit) : submit()
+    const result = gpuSlot ? gpuSlot.then(submit) : submit()
+    if (wantsCpuPool && deferPoolToPrimary) {
+      const poolWorkers = cpuPoolWorkers
+      result.then(() => {
+        if (this.disposed) return
+        const start = () => {
+          if (this.disposed) return
+          this.warmCpuTilePool(document, options, poolWorkers)
+        }
+        // Let the first painted batch settle before background document
+        // serialization/bootstrap; use idle time when the host exposes it.
+        if (typeof requestIdleCallback === 'function') {
+          requestIdleCallback(start, { timeout: 250 })
+        } else {
+          setTimeout(start, 0)
+        }
+      }, () => {})
+    }
+    return result
+  }
+  private ensureCpuTilePool(maxWorkers: number): CpuTileWorkerPool {
+    if (!this.cpuTilePool) {
+      this.cpuTilePool = new CpuTileWorkerPool({
+        maxWorkers,
+        executionPolicy: renderExecutionPolicy,
+        documentMemoryBytes: documentCapacity().memoryBytes,
+        createWorker: () => {
+          const worker = new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' })
+          shareCompiledKernelWithWorker(worker)
+          return worker
+        },
+      })
+    }
+    return this.cpuTilePool
+  }
+  private warmCpuTilePool(document: DesignDocument, options: KernelOptions, maxWorkers: number): void {
+    if (this.disposed) return
+    const pool = this.ensureCpuTilePool(maxWorkers)
+    const rasterProfile =
+      options.rasterProfile ||
+      figmaExportPngProfile(document, options, false) ||
+      document.rasterProfile ||
+      (document.colorManagement ? 'figma' : 'analytic')
+    const hostFonts = this.hostFonts
+    const serializer = this.serializeNative
+    void pool.warmDocument({
+      document,
+      serializeDocument: async (doc) => serializeDocumentForWorker(doc, serializer),
+      resolveLocalFonts: hostFonts ? (serialized, doc) => resolveHostFontPayload(serialized, hostFonts, doc) : undefined,
+      options: { ...options, rasterProfile },
+    }).catch(() => {})
   }
   /** Full source pixels use the same worker, compiler and GPU. The complete
    * source model stays native and never enters JSON.stringify/structuredClone. */
