@@ -1111,6 +1111,12 @@ pub struct TextLine {
     pub width: f64,
     pub y: f64,
     pub height: f64,
+    /// Horizontal layout's inline origin, not inferred from glyph bearings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inline_start: Option<f64>,
+    /// Distance upward from the bottom of the line box to its baseline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_offset: Option<f64>,
 }
 #[derive(Clone, Serialize)]
 pub struct TextLayout {
@@ -4041,6 +4047,8 @@ impl Fonts {
                         width: column,
                         y: if wrapped { 0. } else { y },
                         height,
+                        inline_start: None,
+                        baseline_offset: None,
                     });
                     if wrapped {
                         widest = widest.max(column_x + column);
@@ -4504,6 +4512,7 @@ impl Fonts {
                     }
                 };
                 x -= leading_hanging_width;
+                let inline_start = x;
                 let mut boundaries: Vec<_> = shaped.iter().map(|g| g.cluster).collect();
                 boundaries.push(utf16[range.end]);
                 boundaries.sort_unstable();
@@ -4531,6 +4540,8 @@ impl Fonts {
                     width: line_width,
                     y,
                     height,
+                    inline_start: Some(inline_start),
+                    baseline_offset: Some(height - ascent),
                 });
                 // Intrinsic width reserves the same positive first-line inset
                 // as wrapping. TextLine.width remains the shaped advance;

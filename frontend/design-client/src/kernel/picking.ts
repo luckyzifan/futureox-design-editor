@@ -519,7 +519,7 @@ export function kernelTextLayout(n: DesignNode) {
     bounds: Bounds | null
     width: number
     height: number
-    lines: { start: number; end: number; width: number; y: number; height: number }[]
+    lines: { start: number; end: number; width: number; y: number; height: number; inlineStart?: number; baselineOffset?: number }[]
     glyphs: { pathTransform?:Matrix; size:number; cluster: number; clusterEnd: number; x: number; y: number; advance: number; rtl?: boolean }[]
   }
 }
