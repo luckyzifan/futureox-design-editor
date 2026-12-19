@@ -552,7 +552,7 @@ export function ProgressiveSurfaceImpl(
   const [owner] = useState(displayOwner)
   const [tiles, setTiles] = useState<Map<string, PaintedTile>>(() => new Map())
   const tileRef = useRef(tiles),
-    ready = useLazyRef(() => new Set<string>())
+    ready = useRef(new Set<string>())
   const presentationOwnership = useLazyRef(() => new PresentationOwnership())
   const previewDevice = useRef<{ client: object | null; key?: string }>({ client: null })
   const previewReuseSequence = useRef(0)
@@ -572,11 +572,11 @@ export function ProgressiveSurfaceImpl(
   const presentationWaiters = useRef<Array<() => void>>([])
   const desired = useRef<string[]>([])
   const activePlanKey = useRef('')
-  const overviewKeys = useLazyRef(() => new Set<string>())
+  const overviewKeys = useRef(new Set<string>())
   const nativePageBacking = useRef<{ contract: object; keys: Set<string>; preparingFit?: boolean;
     fit?: { client: KernelClient; view: CanvasCamera; from: CanvasCamera; width: number; height: number; dpr: number } } | null>(null)
   const overviewReuses = useRef(0)
-  const protectedKeys = useLazyRef(() => new Set<string>())
+  const protectedKeys = useRef(new Set<string>())
   const coverageRetention = useLazyRef(() => new CoverageRetention())
   const coverageBootstrap = useRef(0)
   const revision = useRef(0),
@@ -723,7 +723,7 @@ export function ProgressiveSurfaceImpl(
   const scheduleCounters = useRef<TileFillCounters | null>(null)
   /** Failed payloads remain incomplete. Keep the previous complete frame until
    * a retry or another backend supplies every requested tile. */
-  const failedTiles = useLazyRef(() => new Set<string>())
+  const failedTiles = useRef(new Set<string>())
   const commitReady = () => {
     const plan = activePlan.current
     const actual=acknowledged.current
