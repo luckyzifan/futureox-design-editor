@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-19 文本 ending truncation 的两处索引化扫描](TEXT_TRUNCATION_LINEAR_SCAN_20261219.zh-CN.md)（可见行 glyph 过滤 O(G·L)→O(G log L)；LTR 尾空白 trim O(W·G)→O(G)；保留半开区间与重复 cluster 首个匹配语义、旧输出摘要对拍；仅 Rust font lib 单测，未做微基准，未测 Electron/GPU 帧时）
 - [2026-12-19 常见混合模式的 C++17 SIMD 合成](BLEND_MODE_SIMD_20261219.zh-CN.md)（NEON/SSE2/portable scalar；multiply、screen、overlay、darken、lighten、hard-light、difference、exclusion、linear-burn/plus-darker、linear-dodge、plus-lighter；逐位对拍、wasm 编译检查与 1024×1024 CPU 合成微基准；x86_64 仅交叉编译与 Rosetta 临时 SSE2 harness，未跑 x86 Rust 测试，未测 Electron/GPU 帧时）
 - [2026-12-18 画布数据通路性能分析与三平台优化](CANVAS_DATA_PATH_PERF_20261218.zh-CN.md)（线程搬运、CPU↔GPU、着色器、缓存与调度的静态审计；蒙版键缓存、WebGL 回退上传镜像与一处逐位等价的着色器删减；真实 Metal 上原生侧完整语料、网页侧定向输入与 22 例语料的基线/候选原始像素逐字节一致，网页侧其余语料因系统 Chrome 的 GPU Hang 未完成；未测 Windows / Linux 与帧时间）
 - [2026-12-15 原生 GPU 浮点上传借用字节视图](GPU_FLOAT_UPLOAD_BORROW_20261215.zh-CN.md)（小端跳过临时 `Vec<u8>` 分配与复制、大端保留显式转换；Rust 单测范围，未测真实 GPU / 帧时）
