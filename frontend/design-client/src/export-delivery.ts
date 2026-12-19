@@ -1,5 +1,6 @@
 import { desktopBridge } from './desktop'
 import { download } from './persistence'
+import { readBlobBytes } from './shared/encoding'
 
 export type ExportFileFilter = { name: string; extensions: string[] }
 
@@ -41,21 +42,6 @@ export function exportFiltersForFilename(name: string, locale: 'zh-CN' | 'en' = 
   if (ext === 'jpg' || ext === 'jpeg') return [{ name: label, extensions: ['jpg', 'jpeg'] }]
   if (ext === 'tif' || ext === 'tiff') return [{ name: label, extensions: ['tiff', 'tif'] }]
   return [{ name: label, extensions: [ext] }]
-}
-
-async function readBlobBytes(blob: Blob): Promise<Uint8Array> {
-  if (typeof blob.arrayBuffer === 'function') {
-    return new Uint8Array(await blob.arrayBuffer())
-  }
-  if (typeof FileReader === 'function') {
-    return await new Promise<Uint8Array>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer))
-      reader.onerror = () => reject(reader.error ?? new Error('Failed to read blob'))
-      reader.readAsArrayBuffer(blob)
-    })
-  }
-  return new Uint8Array(await new Response(blob).arrayBuffer())
 }
 
 /** Saves one exported file. On Electron desktop this always invokes the host-validated

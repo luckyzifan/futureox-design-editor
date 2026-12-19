@@ -6,6 +6,7 @@ import { assertFigSourceLayerCount } from './import-fig-limits'
 export { figArchive } from './import-fig-archive'
 import { decompressFigZstd, isFigZstdStream } from './import-fig-zstd'
 import { boundedImportWarnings } from './import-warnings'
+import { adler32 } from './shared/checksums'
 import { ByteBuffer, decodeBinarySchema, type Definition, type Schema } from 'kiwi-schema'
 import {
   blank,
@@ -87,16 +88,6 @@ function looksLikeZlibHeader(bytes: Uint8Array): boolean {
   const cmf = bytes[0]
   const flg = bytes[1]
   return (cmf & 0x0f) === 8 && (cmf >> 4) <= 7 && ((cmf << 8) | flg) % 31 === 0 && (flg & 0x20) === 0
-}
-function adler32(bytes: Uint8Array): number {
-  let a = 1
-  let b = 0
-  const MOD = 65521
-  for (let i = 0; i < bytes.length; i++) {
-    a = (a + bytes[i]) % MOD
-    b = (b + a) % MOD
-  }
-  return ((b << 16) | a) >>> 0
 }
 function inflate(bytes: Uint8Array, limit = figArchiveBudget().kiwiData) {
   if (isFigZstdStream(bytes)) {

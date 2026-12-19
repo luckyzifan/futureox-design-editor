@@ -7,6 +7,7 @@ import { activateDocumentFonts, kernelTextLayout } from './kernel/picking'
 import { container, node, paint, type DesignNode, type Matrix, type Network, type Point } from './model'
 import { pathNetwork } from './path-network'
 import { sketchLayerPreference } from './sketch-layer-preference'
+import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 
 function hasLockedAncestorOrSelf(editor: Editor): boolean {
   const { doc, selection } = editor.state
@@ -43,12 +44,7 @@ export function canFlattenSelectionToBitmap(editor: Editor): boolean {
 
 async function blobToPngDataUrl(blob: Blob): Promise<string> {
   if (blob.size > 24 * 1024 * 1024) throw new Error('位图尺寸超过上限，请使用导出功能')
-  const bytes = new Uint8Array(await blob.arrayBuffer())
-  let binary = ''
-  for (let index = 0; index < bytes.length; index += 32768) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 32768))
-  }
-  return `data:image/png;base64,${btoa(binary)}`
+  return bytesToDataUrl(await readBlobBytes(blob), 'image/png')
 }
 
 export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean> {

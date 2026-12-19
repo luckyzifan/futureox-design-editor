@@ -5,6 +5,7 @@ import type { Editor } from './engine'
 import { commitExportEdits } from './export-ownership'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import { AppSelect, type AppSelectOption } from './AppSelect'
 import {
   buildPrintableHtmlDocument,
@@ -26,13 +27,7 @@ import {
 } from './print-setup'
 
 async function blobToDataUrl(blob: Blob): Promise<string> {
-  const bytes = new Uint8Array(await blob.arrayBuffer())
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += 32768) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
-  }
-  const mime = blob.type || 'image/png'
-  return `data:${mime};base64,${btoa(binary)}`
+  return bytesToDataUrl(await readBlobBytes(blob), blob.type || 'image/png')
 }
 
 /** Thumbnail cards are ~100 CSS px wide. Rasterizing a full 2x print sheet

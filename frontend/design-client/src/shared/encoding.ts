@@ -40,6 +40,24 @@ export function base64ToBytes(encoded: string): Uint8Array<ArrayBuffer> {
   return bytes
 }
 
+/** Read a Blob in older Electron renderers that lack Blob#arrayBuffer. */
+export async function readBlobBytes(blob: Blob): Promise<Uint8Array> {
+  if (typeof blob.arrayBuffer === 'function') return new Uint8Array(await blob.arrayBuffer())
+  if (typeof FileReader === 'function') {
+    return await new Promise<Uint8Array>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer))
+      reader.onerror = () => reject(reader.error ?? new Error('Failed to read blob'))
+      reader.readAsArrayBuffer(blob)
+    })
+  }
+  return new Uint8Array(await new Response(blob).arrayBuffer())
+}
+
+export function bytesToDataUrl(bytes: Uint8Array, mime: string): string {
+  return `data:${mime};base64,${bytesToBase64(bytes)}`
+}
+
 /** Compute lowercase SHA-256 hex digest using WebCrypto. */
 export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
   const view = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength

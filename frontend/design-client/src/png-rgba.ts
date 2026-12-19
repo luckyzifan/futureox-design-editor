@@ -1,23 +1,9 @@
 /** Pure-TS PNG RGBA codec & exact pixel helpers (no Node/Electron imports). */
 import { unzlibSync, zlibSync } from 'fflate'
+import { crc32 } from './shared/checksums'
+import { base64ToBytes, bytesToBase64 } from './shared/encoding'
 
 const PNG_SIG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
-
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256)
-  for (let n = 0; n < 256; n++) {
-    let c = n
-    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1)
-    table[n] = c >>> 0
-  }
-  return table
-})()
-
-function crc32(bytes: Uint8Array): number {
-  let c = 0xffffffff
-  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8)
-  return (c ^ 0xffffffff) >>> 0
-}
 
 function readU32BE(bytes: Uint8Array, offset: number): number {
   return ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0
@@ -37,21 +23,6 @@ function paethPredictor(a: number, b: number, c: number): number {
   const pc = Math.abs(p - c)
   if (pa <= pb && pa <= pc) return a
   return pb <= pc ? b : c
-}
-
-export function base64ToBytes(b64: string): Uint8Array {
-  const binary = atob(b64)
-  const out = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
-  return out
-}
-
-export function bytesToBase64(bytes: Uint8Array): string {
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += 32768) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
-  }
-  return btoa(binary)
 }
 
 export function dataUriByteLength(uri: string): number {

@@ -7,29 +7,12 @@ import {
   pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
 import { buildSketchPluginBundle, isSketchPluginManifest } from './sketch-plugin'
+import { crc32Update } from '../../shared/checksums'
 
 const EOCD_SIG = 0x06054b50
 const CD_SIG = 0x02014b50
 const LFH_SIG = 0x04034b50
 const INFLATE_CHUNK_BYTES = 512
-
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256)
-  for (let i = 0; i < 256; i++) {
-    let c = i
-    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1)
-    table[i] = c >>> 0
-  }
-  return table
-})()
-
-function crc32Update(crc: number, chunk: Uint8Array): number {
-  let c = crc ^ 0xffffffff
-  for (let i = 0; i < chunk.byteLength; i++) {
-    c = CRC32_TABLE[(c ^ chunk[i]) & 0xff] ^ (c >>> 8)
-  }
-  return (c ^ 0xffffffff) >>> 0
-}
 
 function safeZipPath(name: string): string | null {
   const path = name.replaceAll('\\', '/').replace(/^\.\//, '')

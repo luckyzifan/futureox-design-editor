@@ -2,6 +2,7 @@ import { pruneAnimations } from './animation'
 import { cloneValue } from './draft'
 import { immutableDocument } from './immutable-document'
 import { svgEmbeddedFonts } from './svg-font-embedding'
+import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import { expandRepeats, repeatSourceId, hasRepeats } from './repeat-transforms'
 import { prunePrototypeReferences } from './prototype'
 import { roundSvgCoordinates } from './export-options'
@@ -784,10 +785,7 @@ export async function exportVisualSvg(doc: DesignDocument, pageId: string, scale
     scale,
     doc.colorManagement ? { space: doc.colorManagement.documentSpace, toneMap: 'none' } : undefined,
   )
-  const bytes = new Uint8Array(await asset.blob.arrayBuffer())
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += 32768)
-    binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
+  const dataUrl = bytesToDataUrl(await readBlobBytes(asset.blob), 'image/png')
   const box = exportBounds(doc, pageId)
   const source = renderToStaticMarkup(
     <svg
@@ -799,7 +797,7 @@ export async function exportVisualSvg(doc: DesignDocument, pageId: string, scale
     >
       <title>{doc.name}</title>
       <metadata>{`futureox-desgin: embedded raster for ${issues.join(', ')}`}</metadata>
-      <image width={box.width} height={box.height} href={`data:image/png;base64,${btoa(binary)}`} />
+      <image width={box.width} height={box.height} href={dataUrl} />
     </svg>,
   )
   return { name: `${doc.name}-visual.svg`, blob: new Blob([source], { type: 'image/svg+xml' }) }
