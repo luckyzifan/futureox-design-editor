@@ -240,10 +240,8 @@ pub(super) fn import(
 }
 
 fn encode_features(raw_features: &[String], losses: &mut Vec<String>) -> Vec<Selector> {
-    let features: Vec<futureox_design_text::Feature> = raw_features
-        .iter()
-        .filter_map(|f| f.parse().ok())
-        .collect();
+    let features: Vec<futureox_design_text::Feature> =
+        raw_features.iter().filter_map(|f| f.parse().ok()).collect();
     let mut selected: Vec<Selector> = Vec::new();
     for f in &features {
         let consistent = f.value <= 1
@@ -251,9 +249,7 @@ fn encode_features(raw_features: &[String], losses: &mut Vec<String>) -> Vec<Sel
                 .iter()
                 .filter(|other| other.tag == f.tag)
                 .all(|other| other.start == 0 && other.end == u32::MAX && other.value == f.value);
-        let pair = PAIRS
-            .iter()
-            .find(|p| p.0.as_bytes() == f.tag.to_be_bytes());
+        let pair = PAIRS.iter().find(|p| p.0.as_bytes() == f.tag.to_be_bytes());
         if let Some(&(_, kind, on)) = pair
             && consistent
         {
@@ -377,7 +373,7 @@ pub(super) fn export(node: &Node, runs: &mut [Value], style: &mut Value, losses:
 
 /// Restore layer defaults together with the already validated sparse text
 /// model. Native runs remain authoritative if the outer projection gate misses.
-pub(super) fn restore_text_defaults(
+fn restore_text_defaults(
     native: &Node,
     receipt: &Value,
     style: Option<TextStyle>,
@@ -416,4 +412,54 @@ pub(super) fn restore_text_defaults(
         })
         .unwrap_or(native.font_size);
     (size, style.map(Box::new))
+}
+
+/// Restore the sparse authored runs only after the caller verifies that
+/// their native projection and font references still match this layer.
+pub(super) fn restore_editable_text(
+    node: &mut Node,
+    receipt: &Value,
+    saved_style: Option<TextStyle>,
+    mut restored_runs: Vec<crate::font::TextRun>,
+    faces: &Value,
+    parsed_style_font: Option<String>,
+) {
+    for (index, run) in restored_runs.iter_mut().enumerate() {
+        if run.font_id.as_deref().unwrap_or("default") != "default" {
+            continue;
+        }
+        let parsed = node
+            .text_runs
+            .binary_search_by_key(&run.start, |parsed| parsed.start)
+            .ok()
+            .and_then(|position| node.text_runs.get(position))
+            .filter(|parsed| parsed.end == run.end)
+            .and_then(|parsed| parsed.font_id.as_ref());
+        if let Some(name) = parsed.filter(|name| {
+            faces["runs"][index.to_string()] == name.as_str()
+                || crate::abeezee_font::absent_abeezee_diagnosis(name).is_some()
+        }) {
+            run.font_id = Some(name.clone());
+        }
+    }
+    (node.font_size, node.text_style) =
+        restore_text_defaults(node, receipt, saved_style, &restored_runs);
+    node.text_runs = restored_runs.into();
+    // The receipt can store the editable fallback while the
+    // native descriptor still names the original source face.
+    if let Some(style) = node.text_style.as_mut()
+        && style.font_id == "default"
+        && let Some(name) = parsed_style_font
+            .filter(|name| crate::abeezee_font::absent_abeezee_diagnosis(name).is_some())
+    {
+        style.font_id = name;
+    }
+    if let Some(style) = node.text_style.as_mut()
+        && style.font_id == "default"
+        && let Some(name) = faces["style"]
+            .as_str()
+            .filter(|name| !name.is_empty() && name.len() <= 128)
+    {
+        style.font_id = name.to_owned();
+    }
 }
