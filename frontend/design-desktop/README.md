@@ -154,11 +154,34 @@ Two different render paths compile shaders on Windows, and they do not share a
 compiler:
 
 - The **Rust native render loop** (`design-render`, wgpu/DX12) defaults to
-  **FXC**. The host can select another compiler with
-  `FUTUREOX_DX12_COMPILER`: `fxc` (default), `static-dxc` or `static` (only
-  honoured when the crate is built with the `static-dxc` cargo feature,
-  otherwise the value falls back to FXC), `dxc` (loads `dxcompiler.dll` beside
-  the process), `dxc:<path>` (a named `dxcompiler.dll`), and `auto`.
+  **FXC**. The host can select another compiler at launch with
+  `FUTUREOX_DX12_COMPILER` (case-insensitive, outer whitespace ignored):
+  `fxc` (default), `auto` (`wgpu`'s automatic choice), `dxc` (loads
+  `dxcompiler.dll` beside the process), `dxc:<path>` (a named
+  `dxcompiler.dll`; the path is preserved after the colon), and `static-dxc` or
+  `static`. Static DXC is honoured only when the sidecar was built with the
+  `static-dxc` cargo feature; otherwise the value falls back to FXC. An empty
+  `dxc:` path or any unknown value also falls back to FXC. The main process
+  forwards `FUTUREOX_DX12_COMPILER` to `design-render` only when it is set in
+  the trusted host environment.
+
+  Static DXC is an opt-in build feature. On Windows, setting
+  `FUTUREOX_DX12_STATIC_DXC=1` while running `scripts/build.mjs` adds
+  `futureox-design-gpu/static-dxc` to the cargo features (it downloads and
+  links DXC at build time; leave it unset for ordinary builds). The feature
+  list is recorded in `build-manifest.json`, so `--if-stale` rebuilds when the
+  opt-in changes. Then launch with the runtime selector:
+
+  ```powershell
+  $env:FUTUREOX_DX12_STATIC_DXC = '1'
+  node scripts/build.mjs --release
+  Remove-Item Env:FUTUREOX_DX12_STATIC_DXC
+  $env:FUTUREOX_DX12_COMPILER = 'static'
+  npm start
+  ```
+
+  Only the exact value `1` enables the build feature; any other value keeps the
+  default FXC build.
 - The **browser canvas** (WebGPU in Chromium) never uses this switch: Chromium's
   Dawn stack translates WGSL through Tint to HLSL and compiles it with its own
   DX compiler and the display driver.
