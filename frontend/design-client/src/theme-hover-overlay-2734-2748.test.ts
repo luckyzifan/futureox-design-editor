@@ -103,7 +103,6 @@ test('#2737 canvas HUD inset, toolbar tiers, floating agent and capped panel per
   expect(css.sketch).toContain('.layers-pages { max-height: none; }')
   expect(source.app).toContain('const agentDockDocked = agentDock.open && !agentDock.floating')
   expect(source.app).toContain('${agentDockDocked ? \'design-agent-open\' : \'\'}')
-  expect(read('./AdaptivePanels.tsx')).toContain('const actual = measured > 0 ? panelWidth(Math.round(Math.min(start.next, measured)), side) : start.next')
 })
 
 test('#2738 crop/vector bars, minimap clearance, dev inspector width and LocalHome drag strip', () => {

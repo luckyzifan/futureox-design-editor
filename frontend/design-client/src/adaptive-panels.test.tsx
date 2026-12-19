@@ -153,13 +153,24 @@ test('remember viewport is opt-in, persists via mounted setting and resets with 
   expect(remember.checked).toBe(false)
 })
 
-test('capped panel drag starts from visible geometry, not the saved large-screen width', async () => {
-  interfacePreference.set({ leftWidth: 480 })
-  await render(<Shell />)
-  const handle = document.querySelector<HTMLElement>('[role=separator]')!
-  vi.spyOn(handle.parentElement!, 'getBoundingClientRect').mockReturnValue({ width: 260 } as DOMRect)
-  await pointer(handle, 'pointerdown', 260); await pointer(handle, 'pointermove', 248); await pointer(handle, 'pointerup', 248)
-  expect(interfacePreference.getSnapshot().leftWidth).toBe(248)
+test.each([
+  { scale: 1, start: 260, delta: -12, released: 248, live: 248, saved: 248 },
+  { scale: 1.25, start: 350, delta: 50, released: 375, live: 320, saved: 300 },
+])('capped panel drag at scale $scale starts from visible geometry and saves logical width', async ({ scale, start, delta, released, live, saved }) => {
+  interfacePreference.set({ leftWidth: 480, interfaceScale: scale })
+  await render(<div className="editor-shell"><div className="adaptive-layers-shell"><PanelResizeHandle side="left" /></div></div>)
+  const handle = document.querySelector<HTMLElement>('[role=separator]')!, shell = document.querySelector<HTMLElement>('.editor-shell')!
+  const measure = vi.spyOn(handle.parentElement!, 'getBoundingClientRect').mockReturnValue({ width: start } as DOMRect)
+  const before = localStorage.getItem(INTERFACE_PREFERENCE_KEY)
+  await pointer(handle, 'pointerdown', start); await pointer(handle, 'pointermove', start + delta)
+  expect(handle.getAttribute('aria-valuenow')).toBe(String(live))
+  expect(shell.style.getPropertyValue('--workspace-layers-width')).toContain(`min(${live}px,`)
+  expect(localStorage.getItem(INTERFACE_PREFERENCE_KEY)).toBe(before)
+  measure.mockReturnValue({ width: released } as DOMRect)
+  await pointer(handle, 'pointerup', start + delta)
+  expect(handle.getAttribute('aria-valuenow')).toBe(String(saved))
+  expect(shell.style.getPropertyValue('--workspace-layers-width')).toContain(`min(${saved}px,`)
+  expect(createInterfacePreference(() => localStorage).getSnapshot().leftWidth).toBe(saved)
 })
 test('capped panel keyboard resize starts from visible geometry and keeps cancelled preference', async () => {
   interfacePreference.set({ leftWidth: 480 }); await render(<Shell />)
