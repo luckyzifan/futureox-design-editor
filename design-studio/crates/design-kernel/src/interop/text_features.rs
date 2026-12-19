@@ -374,3 +374,46 @@ pub(super) fn export(node: &Node, runs: &mut [Value], style: &mut Value, losses:
         apply(descriptor, previous, &whole);
     }
 }
+
+/// Restore layer defaults together with the already validated sparse text
+/// model. Native runs remain authoritative if the outer projection gate misses.
+pub(super) fn restore_text_defaults(
+    native: &Node,
+    receipt: &Value,
+    style: Option<TextStyle>,
+    authored: &[crate::font::TextRun],
+) -> (f64, Option<Box<TextStyle>>) {
+    let valid = |size: f64| (1. ..=4096.).contains(&size);
+    let size = receipt
+        .get("fontSize")
+        .and_then(Value::as_f64)
+        .filter(|size| valid(*size))
+        .or_else(|| {
+            // Legacy receipts omit the default. The exporter emitted native
+            // intervals for the sparse runs AND the intervening default text.
+            // Infer only when whole native intervals outside an explicit-size
+            // authored range agree. Ambiguous or edited ranges keep the native
+            // default; never approximate by taking the smallest size.
+            if !authored.windows(2).all(|runs| runs[0].end <= runs[1].start) {
+                return None;
+            }
+            let mut inferred = None;
+            for range in &native.text_runs {
+                let i = authored.partition_point(|run| run.end <= range.start);
+                if let Some(run) = authored.get(i)
+                    && run.start < range.end
+                    && (run.start != range.start || run.end != range.end || run.font_size.is_some())
+                {
+                    continue;
+                }
+                let size = range.font_size.filter(|size| valid(*size))?;
+                if inferred.is_some_and(|value| value != size) {
+                    return None;
+                }
+                inferred = Some(size);
+            }
+            inferred
+        })
+        .unwrap_or(native.font_size);
+    (size, style.map(Box::new))
+}
