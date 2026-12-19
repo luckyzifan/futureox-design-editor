@@ -1,3 +1,4 @@
+import { immutableDocument } from './immutable-document'
 import { documentTransition, peekChangedNodes } from './document-patch'
 import type { ParentMap } from './geometry'
 import type { PoseTopology } from './kernel/translation-preview'
@@ -17,6 +18,9 @@ type EditIndex = {
   parents: ParentMap
   externalRefs: Set<string>
   connectorTargets: Set<string>
+  connectorAncestors?: ReadonlySet<string>
+  endpoints: ReadonlySet<string>
+  nodeCount: number
   pageChildren: readonly string[][]
   hasPoseDisqualifiers: boolean
   autoCorners: boolean
@@ -34,10 +38,12 @@ function nodeHasPoseDisqualifier(n: DesignNode): boolean {
 function buildIndex(doc: DesignDocument, knownParents?: ParentMap): EditIndex {
   const parents = new Map<string, string>()
   const externalRefs = new Set<string>()
-  const connectorTargets = new Set<string>()
+  const connectorTargets = new Set<string>(), endpoints = new Set<string>()
+  let nodeCount = 0
   let hasPoseDisqualifiers = false, autoCorners = false
   if (!knownParents) for (const page of doc.pages) for (const id of page.children) parents.set(id, page.id)
   for (const n of Object.values(doc.nodes)) {
+    nodeCount++
     autoCorners ||= !!n.autoCorners
     if (!knownParents) for (const child of n.children) parents.set(child, n.id)
     if (!hasPoseDisqualifiers && nodeHasPoseDisqualifier(n)) hasPoseDisqualifiers = true
@@ -46,6 +52,7 @@ function buildIndex(doc: DesignDocument, knownParents?: ParentMap): EditIndex {
       for (const endpoint of [n.connector.from.nodeId, n.connector.to.nodeId]) if (endpoint) {
         externalRefs.add(endpoint)
         connectorTargets.add(endpoint)
+        endpoints.add(endpoint)
       }
     }
     if (n.instance) {
@@ -57,7 +64,7 @@ function buildIndex(doc: DesignDocument, knownParents?: ParentMap): EditIndex {
   return {
     parents: knownParents ?? parents,
     externalRefs,
-    connectorTargets,
+    connectorTargets, endpoints, nodeCount,
     pageChildren: doc.pages.map(page => page.children),
     hasPoseDisqualifiers: hasPoseDisqualifiers || autoCorners, autoCorners,
   }
@@ -81,6 +88,13 @@ function editIndex(doc: DesignDocument, knownParents?: ParentMap) {
   const built = buildIndex(doc, knownParents)
   indexes.set(doc, built)
   return built
+}
+
+/** The op compiler, layout eligibility and damage checks share the
+ * dependency index only for published documents. A draft can change
+ * endpoints without changing the identity of its node table. */
+export function sceneDependencies(doc: DesignDocument): { endpoints: ReadonlySet<string>; nodeCount: number } {
+  return immutableDocument(doc) ? editIndex(doc) : buildIndex(doc)
 }
 
 export function hasAutoCorners(doc: DesignDocument): boolean {
@@ -108,17 +122,21 @@ export function snapshotTargets(doc: DesignDocument, ids: readonly string[], top
 export function connectorIntoSubtree(doc: DesignDocument, ids: readonly string[]): boolean {
   const index = editIndex(doc)
   if (!index.connectorTargets.size || !ids.length) return false
-  const patched = new Set(ids)
-  for (const target of index.connectorTargets) {
-    let at: string | undefined = target
-    const seen = new Set<string>()
-    while (at && !seen.has(at)) {
-      if (patched.has(at)) return true
-      seen.add(at)
-      at = index.parents.get(at)
+  // Ancestors depend only on parent links and connector wiring. A shared
+  // branch is walked once across all targets and all pose-only revisions.
+  if (!index.connectorAncestors) {
+    const reached = new Set<string>()
+    for (const target of index.connectorTargets) {
+      let at: string | undefined = target
+      while (at && !reached.has(at)) {
+        reached.add(at)
+        at = index.parents.get(at)
+      }
     }
+    index.connectorAncestors = reached
   }
-  return false
+  const affected = index.connectorAncestors
+  return ids.some(id => affected.has(id))
 }
 
 function sameChildPermutation(a: readonly string[], b: readonly string[]): boolean {

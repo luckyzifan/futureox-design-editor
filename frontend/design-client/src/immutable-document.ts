@@ -318,3 +318,32 @@ export async function freezeTrustedJsonDocumentInTasks(value: object, current: (
     return await runFreezeTasks(prepareTrustedJsonFreeze(value, SLICE_BUDGET_MS), current)
   } catch (error) { if (error === unsupported) return false; throw error }
 }
+
+/** Only immutable tables may carry this key-order proof. A pose already
+ * shares its key list. A newly published scalar edit must prove the order
+ * once before the history can rebuild a table from the next projection. */
+export function sameHistoryTableOrder(a: DesignDocument['nodes'], b: DesignDocument['nodes']) {
+  if (a === b) return true
+  if (!immutable.has(a) || !immutable.has(b)) return false
+  const keys = poseTableKeys.get(a) ?? Object.keys(a)
+  if (keys === poseTableKeys.get(b)) return true
+  let index = 0
+  for (const key in b) if (Object.hasOwn(b, key) && keys[index++] !== key) return false
+  if (index !== keys.length) return false
+  poseTableKeys.set(a, keys)
+  poseTableKeys.set(b, keys)
+  return true
+}
+
+/** Restore exact authored rows, including optional nulls and unknown fields.
+ * The caller owns a complete inverse for an unchanged table layout. */
+export function restoreHistoryRows(base: DesignDocument, rows: ReadonlyMap<string, DesignDocument['nodes'][string]>) {
+  if (!immutable.has(base.nodes)) throw Error('Invalid history projection base')
+  const nodes = copyPoseTable(base.nodes)
+  for (const [id, row] of rows) {
+    if (!Object.hasOwn(nodes, id) || !immutable.has(row) || row.id !== id) throw Error('Invalid history projection row')
+    nodes[id] = row
+  }
+  immutable.add(Object.freeze(nodes))
+  return nodes
+}
