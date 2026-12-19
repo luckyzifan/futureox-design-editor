@@ -1,8 +1,7 @@
 import { parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './figma-geometry'
-import { isPluginParameterValue, type PluginParameterValue } from './parameter-values'
+import { parameterValues, unpackHostBinaryMessage, type PluginParameterValue } from './parameter-values'
 import { prepareSketchDataSupplier } from '../../sketch-data'
-import { VectorEngine } from '../../generated/design-kernel/design_kernel'
-import { bytesToBase64 } from '../../shared/encoding'
+import { bundledResource, supplierImage } from './sketch-resource-images'
 import { createEditorDesignAutomation } from '../../automation'
 import { planFontImport } from '../../automation/design-system'
 import { capturePluginRegion } from '../../automation/export'
@@ -209,38 +208,8 @@ const FIGMA_TO_ALIGN: Record<string, Constraints['horizontal']> = { MIN: 'start'
 /** There is no account or collaboration session; the plugin still sees a stable local identity. */
 const LOCAL_USER = Object.freeze({ id: 'local', name: 'Local user', color: '#0D99FF', photoUrl: null })
 
-function parameterValues(value: PluginSessionOptions['parameters']) {
-  if (value == null) return null
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new PluginApiError('invalid_value', 'Plugin parameters must be an object')
-  const entries = Object.entries(value)
-  for (const [, entry] of entries) {
-    if (typeof entry !== 'string' && !isPluginParameterValue(entry))
-      throw new PluginApiError('invalid_value', 'Plugin parameter values must be bounded JSON data')
-  }
-  return Object.fromEntries(entries)
-}
-
 function clampSize(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
-}
-function unpackHostBinaryMessage(value: unknown, depth = 0): unknown {
-  if (depth > 32 || value === null || typeof value !== 'object') return value
-  if (Array.isArray(value)) return value.map(item => unpackHostBinaryMessage(item, depth + 1))
-  const rec = value as Record<string, unknown>
-  const keys = Object.keys(rec)
-  if (keys.length === 1 && keys[0] === '__futureox_u8__' && typeof rec.__futureox_u8__ === 'string') {
-    const binary = atob(rec.__futureox_u8__)
-    const out = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
-    return out
-  }
-  const out: Record<string, unknown> = {}
-  for (const key of keys) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
-    out[key] = unpackHostBinaryMessage(rec[key], depth + 1)
-  }
-  return out
 }
 export type PluginSession = ReturnType<typeof createPluginSession>
 
@@ -1829,36 +1798,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           textSupplyStarted = true
           if (body.kind !== 'text' && body.kind !== 'image')
             throw new PluginApiError('invalid_value', 'Only text and package raster suppliers are supported')
-          const cached = new Map<string, string>()
-          let admittedPixels = 0
-          textSupply = prepareSketchDataSupplier(editor, body.kind, token => {
-            const prefix = 'sketch-bundle-resource:'
-            const name = token.startsWith(prefix) ? token.slice(prefix.length) : token
-            const existing = cached.get(name)
-            if (existing) return existing
-            const bytes = options.sketchResources?.get(name)
-            if (!bytes) throw new PluginApiError('not_found', 'Sketch package resource is missing')
-            const mime = imageMime(bytes)
-            if (mime !== 'image/jpeg' && mime !== 'image/png' && mime !== 'image/webp')
-              throw new PluginApiError('unsupported_api', 'Source must be a bundled PNG, JPEG or WebP')
-            const { width, height } = imageSize(bytes, mime)
-            const pixels = width * height
-            if (!pixels || pixels > 1_048_576 || admittedPixels + pixels > 8_388_608)
-              throw new PluginApiError('plugin_limit', 'Sketch supplier image exceeds its pixel budget')
-            const url = dataUrlForImage(mime, bytesToBase64(bytes))
-            try {
-              const decoder = new VectorEngine()
-              try { decoder.image_info(url) } finally { decoder.free() }
-            } catch {
-              throw new PluginApiError('invalid_value', 'Sketch package image could not be decoded')
-            }
-            admittedPixels += pixels
-            cached.set(name, url)
-            return url
-          })
+          textSupply = prepareSketchDataSupplier(editor, body.kind, supplierImage(options.sketchResources, hostLimits.imageBytes))
           return textSupply.count
         }
-        if (!textSupply || commands.length) throw new PluginApiError('invalid_value', 'No isolated text supplier request is pending')
+        if (!textSupply || pendingOpCount() || pluginStoreDirty) throw new PluginApiError('invalid_value', 'No isolated text supplier request is pending')
         const request = textSupply
         textSupply = undefined
         applying += 1
@@ -2978,22 +2921,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'sketchResourceUrl' || op === 'sketchResourceImage') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Bundled resources are available to local Sketch plugins only')
         const name = shortText(body.name, 'resource name', 160)
-        const bytes = options.sketchResources?.get(name)
-        if (op === 'sketchResourceUrl') return bytes ? 'sketch-bundle-resource:' + name : null
-        if (!bytes) throw new PluginApiError('not_found', 'Sketch package resource is missing')
-        if (bytes.byteLength > hostLimits.imageBytes) throw new PluginApiError('plugin_limit', 'Sketch package image exceeds the plugin image limit')
-        const mime = imageMime(bytes)
-        if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp')
-          throw new PluginApiError('unsupported_api', 'Sketch bundle can place PNG, JPEG and WebP resources; PDF resource placement is unavailable')
-        const hash = imageContentId(bytes)
-        if (!images.has(hash)) {
-          let binary = ''
-          for (const byte of bytes) binary += String.fromCharCode(byte)
-          const base64 = btoa(binary)
-          images.set(hash, { mime, bytes, base64 })
-          imageUrls.set(dataUrlForImage(mime, base64), hash)
-        }
-        return { hash }
+        return bundledResource(op, name, options.sketchResources, hostLimits.imageBytes, images, imageUrls)
       }
       if (op === 'imageCreate') {
         if (typeof body.base64 !== 'string' || !body.base64) throw new PluginApiError('invalid_value', 'createImage expects image bytes')

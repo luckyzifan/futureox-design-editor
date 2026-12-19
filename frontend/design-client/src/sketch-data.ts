@@ -834,8 +834,11 @@ export function prepareSketchDataSupplier(editor: Editor, kind: SketchSupplierKi
           state.selection.every((id, i) => id === selection[i])
       }
       if (!current()) throw new Error('The document or selection changed during the supplier request')
-      if (kind === 'image' && !resolveImage) throw new Error('Image resource resolver is unavailable')
-      const materialized = kind === 'image' ? values.map(value => resolveImage!(value)) : values
+      let materialized = values
+      if (kind === 'image') {
+        if (!resolveImage) throw new Error('Image resource resolver is unavailable')
+        materialized = values.map(value => resolveImage(value))
+      }
       if (!current()) throw new Error('The document or selection changed during the supplier request')
       changeDataset(editor, kind === 'image' ? 'Sketch Data: supply images' : 'Sketch Data: supply text', draft => {
         for (let i = 0; i < ids.length; i++) {
