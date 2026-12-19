@@ -3532,13 +3532,12 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   (!wholeViewportCapture && view.zoom === physical.zoom && Math.abs(crop.x - x) <= 1e-7 && Math.abs(crop.y - y) <= 1e-7 &&
                   Number.isSafeInteger(crop.x) && Number.isSafeInteger(crop.y) &&
                   width === Math.ceil(frame!.width * frame!.dpr) && height === Math.ceil(frame!.height * frame!.dpr))) {
-                const regions = captureRegions(crop,!!focusCapture)
                 const rendered: { region: typeof crop; result: TileRender; driver?: Driver }[] = []
-                const owner = kernel.contentIdentity
-                const current = () => previewCurrent() && owner === kernel.contentIdentity
+                const owner = kernel.contentIdentity, current = () => previewCurrent() && owner === kernel.contentIdentity
                 const camera = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && wholeViewportCapture &&
                   !request.referenceGpu && !executionPolicy.hdrCompositing && !color && !laneState.deferredInteractionDocument
                   ? viewportCamera(owner, laneState.interactionDocument, renderOptions) : undefined
+                const regions = captureRegions(crop,!!focusCapture,camera?.strokeBands())
                 const ahead = new PrepareAhead<({ packet:ScenePacket; scene?:never } | { scene:GpuScene; packet?:never }) & {compileMs:number}>()
                 const prepare = async (region: typeof crop) => {
                   if (!current()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
@@ -3564,13 +3563,13 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     const next = regions[index + 1]
                     if (next && kernel.canPrepareConcurrently) ahead.start(index + 1, () => prepare(next))
                     const scene = prepared.scene ?? decodeScenePacket(prepared.packet)
-                    if (!prepared.scene) camera?.observe(scene)
+                    if (!prepared.scene && regions.length===1) camera?.observe(scene)
                     if (focusCapture) scene.zoomFocusNode = zoomFocusCapture
                     const result = await renderTiledPreview(kernel, renderOptions, backend, color, settingsJson,
                       Math.max(region.width, region.height), region, scene, false, undefined, true, false, false,
                       reportRasterProgress, previewCurrent, hydrateImages, undefined, false, undefined, false, false, undefined, displayBackpressure,
                       false, false, packetWait?.controller.signal, { singlePassResidentOnly: wholeViewportCapture })
-                    rendered.push({ region, result, driver: gpu?.driver })
+                    camera?.completed(scene); rendered.push({ region, result, driver: gpu?.driver })
                     if (!current()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                     if (!result.gpuTile || rendered[0].driver !== gpu?.driver) throw Error('Exact commit capture unavailable')
                     graphMs += result.graphMs ?? 0
@@ -3584,7 +3583,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     self.postMessage({ id: request.id, tile: { key: `commit-capture:${request.id}:${result.gpuTile}`,
                       x: wholeViewportCapture ? region.x - view.x : region.x - physical.x,
                       y: wholeViewportCapture ? region.y - view.y : region.y - physical.y,
-                      width: region.width, height: region.height, ...(camera?.learned() && drawCalls <= 64 ? { viewportReplay:true } : {}),
+                      width: region.width, height: region.height, ...(regions.length===1 && camera?.learned() && drawCalls <= 64 && graphMs <= 64 ? { viewportReplay:true } : {}),
+                      ...(wholeViewportCapture && regions.length>1 ? {viewportBand:{group:String(request.id),count:regions.length,offset:region.y-crop.y,top:crop.y-view.y}} : {}),
                       zoom: physical.zoom, gutter: 0, committedViewport: true, viewportPreview: true, gpuTile: result.gpuTile, backend,
                       description: focusCapture ? 'exact zoom focus viewport' : wholeViewportCapture ? 'exact whole viewport' : 'native commit viewport', cached: false } })
                   }

@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import type { Driver, GpuNode, GpuScene } from './types'
 import { canBatchSolids, viewportSolids, viewportGrid } from './viewport-solids'
+import { independentFilters } from './viewport-filters'
 import { viewportCamera } from './viewport-camera'
 import { compileViewportRectangles } from '../module'
 import { blank, node } from '../../model'
@@ -95,4 +96,43 @@ test('readback, HDR, reference, managed display arithmetic and software commands
   expect(canBatchSolids({...driver,hdr:true},scene,true,frame)).toBe(false)
   expect(canBatchSolids({...driver,displayMath:true},scene,true,frame)).toBe(false)
   expect(canBatchSolids(driver,{...scene,softwareRaster:true},true,frame)).toBe(false)
+})
+
+test('paint alpha, isolated strokes and layer opacity remain separate in the ordered pixel list',()=>{
+  const {scene}=fixture()
+  const shape=scene.nodes[scene.roots[0]]
+  shape.opacity=.75
+  shape.fills[0].opacity=.625
+  shape.strokes=[{path:shape.fill,align:'inside',paint:{...shape.fills[0],opacity:.25}} as typeof shape.strokes[number]]
+  const plan=viewportSolids(scene,scene.extent,16000,()=>[.1,.2,.3],()=>.5)
+  if (!plan) throw Error('stroke was split')
+  expect(plan.count).toBe(129)
+  expect(plan.data[15]).toBe(.5)
+  expect(plan.data[16]).toBe(.625)
+  expect(plan.data[23]).toBe(0)
+  expect(plan.data[24+6]).toBe(2)
+  expect(plan.data[24+16]).toBe(.25)
+  expect(plan.data[24+23]).toBe(.75)
+  const header = plan.count*24
+  expect([...plan.data.slice(plan.data[header],plan.data[header]+2)]).toEqual([0,1])
+})
+
+test('blur groups require identical scales and disjoint full support even across tile boundaries',()=>{
+  const {scene}=fixture()
+  for (const n of Object.values(scene.nodes)) {
+    n.effects=[{kind:'blur',visible:true,radius:2} as typeof n.effects[number]]
+    const {x,y,w,h}=n.fill.rect
+    n.rect={x:x-4,y:y-4,w:w+8,h:h+8}
+  }
+  const first=scene.nodes[scene.roots[0]]
+  delete scene.nodes[scene.roots[0]]
+  expect(independentFilters(scene,0,scene.extent)?.end).toBe(128)
+  scene.nodes[scene.roots[0]]=first
+  first.effects[0].radius=4
+  expect(independentFilters(scene,0,scene.extent)).toBeUndefined()
+  first.effects[0].radius=2
+  first.rect=first.fill.rect
+  expect(independentFilters(scene,0,scene.extent)).toBeUndefined()
+  scene.nodes[scene.roots[0]]=scene.nodes[scene.roots[1]]
+  expect(independentFilters(scene,0,scene.extent)).toBeUndefined()
 })

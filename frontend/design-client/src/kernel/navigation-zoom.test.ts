@@ -756,3 +756,11 @@ test('early viewport repair requires sustained unfiltered zoom and backs off aft
   expect(burst('filtered').frame(105, undefined, 120).active).toBe(true)
   expect(burst(true, 8).frame(105, undefined, 120).active).toBe(true)
 })
+
+test('a slower verified wheel burst does not start exact work after one display-sized gap',()=>{
+  const nav=new NavigationZoom(camera(1),{adaptiveQuiet:true})
+  for(let i=0;i<10;i++) nav.update(camera(1.01+i*.01),25*i)
+  nav.frame(234,undefined,120)
+  expect(nav.frame(251,undefined,120).active).toBe(true)
+  expect(nav.frame(275,undefined,120).active).toBe(false)
+})

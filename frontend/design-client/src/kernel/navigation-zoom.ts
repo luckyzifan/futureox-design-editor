@@ -167,9 +167,13 @@ export class NavigationZoom {
         : NAVIGATION_ZOOM_DENSE_QUIET_MS
       quiet = Math.min(NAVIGATION_ZOOM_QUIET_MS,
         Math.max(floor, outwardPan ? slowest * 2 + 8 : slowest * CADENCE_QUIET_MULTIPLIER))
-      // A cheap viewport replay can tolerate one speculative repair after
-      // three missed display ticks. A short resume restores the full delay.
-      if (fastHz) quiet = Math.min(quiet, Math.max(24, 3000 / fastHz))
+      // Account for the actual wheel cadence as well as the display.
+      // Starting a speculative native capture between two slower events
+      // would force the rest of this burst back to the 160 ms resume guard.
+      if (fastHz) {
+        const typical = [...this.intervals].sort((a,b)=>a-b)[CADENCE_INTERVALS/2]
+        quiet = Math.min(quiet, Math.max(24, 3000/fastHz, Math.min(80,2*typical)))
+      }
     }
     if (!this.held && this.stableFrames >= 2 && now - this.changedAt >= quiet) {
       this.direction = undefined

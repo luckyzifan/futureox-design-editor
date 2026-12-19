@@ -4009,8 +4009,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     return this.programOffsets.get(first)
   }
   drawAnalyticSolids(output:Texture, source:Texture, sourceRect:Rect, clip:Texture|undefined, clipRect:Rect|undefined, data:Float32Array, count:number, fullPass:boolean, gradient=false){
-    const grid = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS==='1' && !gradient && !clip && source.uniformColor &&
-      source.width===1 && source.height===1 ? viewportGrid(data,count,sourceRect) : 0
+    const constant=(source.uniformColor || source.transparentZero) && source.width===1 && source.height===1
+    const grid=import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS==='1' && !gradient && !clip && (constant || source.width===sourceRect.w && source.height===sourceRect.h) ? viewportGrid(data,count,sourceRect) : 0
     if(!this.analyticSolidPipeline||!this.curves||!this.encoder||this.lost||this.disposed||!Number.isInteger(count)||count<1||(!grid&&count>ANALYTIC_SOLID_LIMIT))return false
     const stride=gradient?ANALYTIC_GRADIENT_FLOATS:ANALYTIC_SOLID_FLOATS
     if(!(data instanceof Float32Array)||output===source||output.resource===source.resource)return false
@@ -4019,13 +4019,13 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if(output.binaryCoverage||output.scalarCoverage||source.binaryCoverage||source.scalarCoverage)return false
     if(!this.textures.has(output)||!this.textures.has(source))return false
     if(clip&&(!clipRect||clip===output||clip.resource===output.resource||!this.textures.has(clip)))return false
-    const relocated=new Float32Array(data)
+    const relocated=this.programOffsets ? new Float32Array(data) : data
     for(let index=0;index<count;index++){
       const at=index*stride
       if(relocated[at+7]>=2)continue
       const mapped=this.relocateCoverageProgram(relocated[at+4])
       if(mapped===undefined)return false
-      relocated[at+4]=mapped
+      if (relocated!==data) relocated[at+4]=mapped
     }
     if(!this.solidBuffer){
       this.solidBuffer=this.device.createBuffer({size:this.solidData.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST})

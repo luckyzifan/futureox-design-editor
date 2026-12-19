@@ -117,7 +117,8 @@ import * as progressiveBlurOps from './renderer-progressive-blur'
 import * as glassReplayOps from './renderer-glass-and-replay'
 
 import { gradientSamplingParameters } from './gradient-paint-over'
-import { canBatchSolids, viewportSolids } from './viewport-solids'
+import { canBatchSolids } from './viewport-solids'
+import { viewportRuns } from './viewport-runs'
 export class GpuRenderer {
   private canvasBlurEnabled = import.meta.env.VITE_DESIGN_CANVAS_BLUR_FLOAT !== '0'
   private encodeYield = new EncodeYield()
@@ -3878,22 +3879,10 @@ export class GpuRenderer {
         } finally { this.activeNode = previous }
       }
     }
-    if (import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && !start && !scope && !clip && !skip && !focus && !repair &&
-        !this.poseDemand && !this.interactionCapturing && !target.logicalBounds && target.texture.uniformColor &&
-        children === this.scene.roots && this.analyticSolidBatchEnabled() && !this.surfaceNeedsAdmission(target.rect)) {
-      const plan = viewportSolids(this.scene, target.rect, this.driver.analyticSolidRemaining?.() ?? 0, v=>this.color(v),v=>this.alpha(v))
-      if (plan && this.driver.drawAnalyticSolids) {
-        this.checkFrameCurrent()
-        const out = this.acquire(target.rect,false,false,SurfaceAllocationSite.passOutput,78)
-        if (this.driver.drawAnalyticSolids(out.texture,target.texture,target.rect,undefined,undefined,plan.data,plan.count,false)) {
-          this.release(target)
-          this.passPixels += out.rect.w*out.rect.h
-          this.fastWork.add('analyticSolidBatches');this.fastWork.add('analyticSolidNodes',plan.count)
-          return out
-        }
-        this.release(out)
-      }
-    }
+    const paintViewport = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && !start && !scope && !clip && !skip && !focus && !repair &&
+      !this.poseDemand && !this.interactionCapturing && !target.logicalBounds && this.sampleIndex===undefined &&
+      children === this.scene.roots && this.analyticSolidBatchEnabled() && children.length>=128 &&
+      !this.analyticSolidTarget(target) ? viewportRuns(this as unknown as GpuRendererHost) : undefined
     if (this.optimized && !start && !clip && !skip && !focus && !repair && !target.logicalBounds &&
         this.analyticPaintFusionEnabled() && this.driver.drawSolidBins && exactBlendLattice([target.rect]) &&
         !(this.analyticSolidBatchEnabled() && this.analyticSolidTarget(target))) {
@@ -3957,6 +3946,11 @@ export class GpuRenderer {
         this.stageFocusPrefix(focus,target)
         const composed = await this.composeLastZoomFocus(children[i], target, focus.output)
         if (composed) { this.release(target); return composed }
+      }
+      if (paintViewport) {
+        const planned = paintViewport(i,target)
+        const batch = planned instanceof Promise ? await planned : planned
+        if (batch) { target=batch.target;i=batch.end;continue }
       }
       if(this.analyticSolidBatchEnabled()){
         const batch=await this.drawAnalyticSolidRun(endOfPrefix === children.length ? children : children.slice(0,endOfPrefix),i,target,clip)

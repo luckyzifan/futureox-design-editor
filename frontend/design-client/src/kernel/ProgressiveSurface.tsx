@@ -1,3 +1,4 @@
+import { committedViewport } from './committed-viewport'
 import { isHardwareAdapterDescription } from './hardware-adapter-description'
 import { planAdaptivePanTiles } from './adaptive-pan-tiles'
 import { navigationOverview, overviewWarmBatch } from './navigation-overview'
@@ -103,10 +104,7 @@ function selectionSubtreeExceeds(
   if (!selection?.length || selection.length > 4096) return false
   let hasContainer = false
   for (const id of selection) {
-    if ((projectedNode(doc,id)?.children.length ?? 0) > 0) {
-      hasContainer = true
-      break
-    }
+    if (projectedNode(doc,id)?.children.length) { hasContainer = true; break }
   }
   if (!hasContainer) return false
   const stack = [...selection]
@@ -773,6 +771,11 @@ export function ProgressiveSurfaceImpl(
           progressiveNativeRepair && filteredContent && !cameraDependent && !props.animation)
           ? { view: plan.view, width: plan.width, height: plan.height, dpr: plan.dpr } : undefined,
       }, budget)
+      if (import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS==='1' && residentDisplay && actual &&
+          [...residents.values()].some(tile=>tile.committedViewport))
+        dropTiles((key,tile)=>tile.document===doc && tile.revision===plan.revision && !!tile.viewportPreview &&
+          !tile.committedViewport && !tile.overview && !tile.nativeCapture && key.startsWith('navigation-preview:') &&
+          !plan.ids.has(key) && !protectedKeys.current.has(key) && !!tile.gpuTile && !actual.ids.has(tile.gpuTile))
       trimTileHistory(budget, doc, plan.ids)
     }
   }
@@ -856,7 +859,7 @@ export function ProgressiveSurfaceImpl(
     residentDisplay && filteredContent, props.panGestureActive === true, nativeNavigation,
     {
       adaptiveQuiet: import.meta.env.VITE_DESIGN_NAVIGATION_ADAPTIVE_QUIET!=='0' && residentDisplay &&
-        (!filteredContent || (progressiveNativeRepair && !cameraDependent ? 'filtered'
+        (!filteredContent || viewportReplay && !cameraDependent || (progressiveNativeRepair && !cameraDependent ? 'filtered'
           : pacedFigmaZoom ? 'camera-dependent' : false)),
       settleAtMaximumZoom, viewportReplay,
     })
@@ -2190,17 +2193,11 @@ export function ProgressiveSurfaceImpl(
       if (!canReuseCommittedViewport || syncedDoc.current !== doc) return undefined
       const device = previewDevice.current
       if (device.client !== c || !device.key) return undefined
-      for (const tile of tileRef.current.values()) {
-        if (tile.committedViewport && tile.document === doc && tile.revision === contract.revision &&
-            tile.gpuTile !== undefined && Number.isSafeInteger(tile.gpuTile) && tile.gpuTile > 0 &&
-            ready.current.has(tile.key) && tile.zoom === physicalCamera.zoom && tile.gutter === 0 &&
-            tile.x === -physicalCamera.x && tile.y === -physicalCamera.y &&
-            tile.width === physW && tile.height === physH &&
-            (!tile.residentDevice || (tile.residentDevice.client === c && tile.residentDevice.key === device.key))) {
-          return tile
-        }
-      }
-      return undefined
+      return committedViewport(tileRef.current.values(), tile => tile.document===doc &&
+        tile.revision===contract.revision && tile.gpuTile!==undefined && Number.isSafeInteger(tile.gpuTile) &&
+        tile.gpuTile>0 && ready.current.has(tile.key) &&
+        (!tile.residentDevice || (tile.residentDevice.client===c && tile.residentDevice.key===device.key)),
+        physicalCamera,physW,physH)
     }
     const request = async (plan: RasterTile[], preparePlan: RasterTile[],
       prefetch: { rim: RasterTile[]; cacheLimitSkipped: number; protect?: boolean }, bootstrapCoverage?: () => Promise<void>,
@@ -2216,10 +2213,9 @@ export function ProgressiveSurfaceImpl(
       const cachedWhole = !clippedCommit ? matchingCommittedViewport() : undefined
       if (cachedWhole && activePlan.current?.key === frameKey) {
         const touched = new Map(tileRef.current)
-        touched.delete(cachedWhole.key)
-        touched.set(cachedWhole.key, cachedWhole)
+        for (const tile of cachedWhole) { touched.delete(tile.key); touched.set(tile.key,tile) }
         tileRef.current = touched
-        desired.current = [cachedWhole.key]
+        desired.current = cachedWhole.map(tile=>tile.key)
         activePlan.current.ids = new Set(desired.current)
         protectedKeys.current = new Set(desired.current)
         previewReuseSequence.current++
@@ -2965,6 +2961,7 @@ export function ProgressiveSurfaceImpl(
             navigationReadyDensity(requestedView.zoom, dpr, width, height))
         const fillOverview = async (seed = false) => {
           if (!baseOverview || !current() || !extent) return
+          if (viewportReplay && !props.panGestureActive && syncedDoc.current===doc && hasReadyCoverage()) return
           const {tiles:baseTiles,view:camera} = baseOverview
           let missing = baseTiles.filter(tile => !ready.current.has(tile.key) || tileRef.current.get(tile.key)?.document !== doc)
           if (seed) {

@@ -2,6 +2,7 @@ import type { DesignDocument } from '../../model'
 import type { KernelOptions } from '../client'
 import { compileViewportRectangles } from '../module'
 import { bindSourcePrograms } from './source-identity'
+import { completedViewportBatch } from './viewport-solids'
 import { rebindSceneIndex } from './scene-index'
 import { pixelSourceContract } from './page-background'
 import type { GpuNode, GpuScene, Rect } from './types'
@@ -40,9 +41,9 @@ function learn(scene:GpuScene, document:DesignDocument, pageId:string, contract:
         a.layout || a.constraints || a.bindings || a.styleRefs || a.autoCorners || a.radii?.some(v=>v!==0) ||
         a.smoothing || a.cornerRadius || a.cornerStyle || a.cornerStyles || a.maskChain || a.sketchFade ||
         a.children?.length || a.strokes?.length || a.effects?.length || a.visible===false ||
-        n.opacity!==1 || n.blend!=='normal' || n.clip || n.mask || n.maskId || n.children.length ||
+        !(n.opacity>0 && n.opacity<=1) || n.blend!=='normal' || n.clip || n.mask || n.maskId || n.children.length ||
         n.strokes.length || n.effects.length || n.fills.length!==1 || n.fills[0].kind!=='solid' ||
-        !n.fills[0].visible || n.fills[0].blend!=='normal' || n.fills[0].opacity!==1 ||
+        !n.fills[0].visible || n.fills[0].blend!=='normal' || !(n.fills[0].opacity>=0 && n.fills[0].opacity<=1) ||
         n.captureReplay || n.textureReplay || n.passthrough || n.tint || n.analyticRegion ||
         n.opaqueCoverage || n.fills[0].paintProjection || n.fill?.area?.count!==7 ||
         a.width!==n.size[0] || a.height!==n.size[1]) return
@@ -99,8 +100,23 @@ export function viewportCamera(owner:object, doc:DesignDocument | undefined, opt
       options.gpuNestedSplit || options.sourceMaterialOverview || !options.pageId) return
   const contract=JSON.stringify([pixelSourceContract(options),options.width,options.height])
   const old=templates.get(owner)
+  let bounded=false
   return {
+    strokeBands:() => {
+      const ids=doc.pages.find(page=>page.id===options.pageId)?.children
+      if (!ids || ids.length<256 || ids.length>16384) return false
+      let count=0
+      for (const id of ids) {
+        const n=doc.nodes[id]
+        if (!n || n.effects?.length || n.children?.length || n.mask || n.maskChain || n.clip ||
+            n.blend!=='normal' || n.instance || n.component || n.repeat) return false
+        if (n.strokes?.length) count++
+      }
+      return count>=256
+    },
+    completed:(scene:GpuScene) => { bounded=completedViewportBatch(scene) },
     learned:() => {
+      if (bounded) return true
       const proof = templates.get(owner)
       return proof?.document.deref()===doc && proof.contract===contract
     },
@@ -114,11 +130,13 @@ export function viewportCamera(owner:object, doc:DesignDocument | undefined, opt
   }
 }
 
-export function captureRegions(crop:Region, focusCapture:boolean) {
+export function captureRegions(crop:Region, focusCapture:boolean, strokes=false) {
   const { width,height }=crop
   const regions = [crop]
-  if (focusCapture && width * height > 524288) {
-    const rows = Math.ceil(width * height / 1_750_000)
+  if ((focusCapture || strokes) && width * height > 524288) {
+    // Bounded horizontal bands avoid retrying an oversized vector packet
+    // as individual tiles. Each capture retains the native 2px guard.
+    const rows = Math.min(8,Math.ceil(width * height / (strokes ? 786432 : 1_750_000)))
     const cellHeight = Math.ceil(height / rows)
     regions.length = 0
     for (let dy = 0; dy < height; dy += cellHeight) {

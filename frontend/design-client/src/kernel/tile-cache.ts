@@ -27,6 +27,7 @@ export type RasterTile = {
   committedViewport?: true
   /** Last worker capture proved a bounded flat replay. Scheduling hint only. */
   viewportReplay?: true
+  viewportBand?: { group:string; count:number; offset:number; top:number }
 }
 export const TILE_SIDE = 512
 export const MIN_DISPLAY_TILE_BYTES = 128 * 1024 * 1024
