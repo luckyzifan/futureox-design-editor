@@ -96,7 +96,18 @@ jobs:
         # than libtest's default worker stack. Keep the full fixtures.
         env:
           RUST_MIN_STACK: '16777216'
-        run: cargo test --locked --manifest-path design-studio/Cargo.toml --workspace --no-fail-fast
+        shell: bash
+        run: |
+          # Keep the three-worker vs single-worker assertion and pixel oracle.
+          # Other libtest cases (including CPU zoom blurs) must not share the
+          # runner with this comparison. Reuse the same binary for both runs.
+          zoom_case=tiled_renderer::continuous_zoom_stage_costs_keep_parallel_pixels
+          cargo test --locked --manifest-path design-studio/Cargo.toml \
+            -p futureox-design-kernel --test suite_core_3 -- "$zoom_case" --exact --nocapture \
+            | tee "$RUNNER_TEMP/zoom-case.log"
+          # libtest succeeds with zero matches. A renamed or ignored case must fail CI.
+          grep -q '^test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/zoom-case.log"
+          cargo test --locked --manifest-path design-studio/Cargo.toml --workspace --no-fail-fast -- --skip "$zoom_case"
 
   wasm-kernel:
     runs-on: ubuntu-latest
