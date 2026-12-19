@@ -733,6 +733,48 @@ fn merged_vertex_styles(
     }
 }
 
+/// Use only a simple preserved corner source whose rebuilt stroke is exactly
+/// the current authored stroke. Keep the explicit fill commands independently:
+/// imported fills and the editable network are not always the same contour.
+fn fig_editable_corner_network(
+    geometry: &crate::vector_geometry::VectorGeometry,
+) -> Option<(&Network, Vec<u32>, Vec<Value>)> {
+    let source = geometry.corner_source.as_ref()?;
+    if source.scale != [1., 1.]
+        || source.smoothing != 0.
+        || source.smoothings.as_ref().is_some_and(|values| values.iter().any(|&v| v != 0.))
+        || source.network.curve_modes.as_ref().is_some_and(|m| !m.is_empty())
+        || !source.radii.iter().any(|&r| r > 0.)
+        || source.validate().is_err()
+    {
+        return None;
+    }
+    let smoothings = vec![0.; source.radii.len()];
+    let rebuilt = crate::fig_geometry::corner_geometry(&source.network, &source.radii, &smoothings)
+        .ok()??;
+    if rebuilt.stroke.as_ref().unwrap_or(&rebuilt.fill)
+        != geometry.stroke.as_ref().unwrap_or(&geometry.fill)
+    {
+        return None;
+    }
+    let mut ids = Vec::with_capacity(source.radii.len());
+    let mut table = Vec::new();
+    let mut unique: HashMap<u64, u32> = HashMap::new();
+    for &radius in &source.radii {
+        if radius == 0. {
+            ids.push(0);
+            continue;
+        }
+        let id = *unique.entry(radius.to_bits()).or_insert_with(|| {
+            let id = table.len() as u32 + 1;
+            table.push(json!({ "styleID": id, "cornerRadius": radius }));
+            id
+        });
+        ids.push(id);
+    }
+    Some((&source.network, ids, table))
+}
+
 fn stroke_join_enum(join: &str) -> &'static str {
     match join {
         "round" => "ROUND",
@@ -3187,18 +3229,27 @@ impl<'a> FigExporter<'a> {
                 m.insert("vectorData".into(), vector_data);
             } else if let Some(vg) = &n.vector_geometry {
                 let (fill_path, stroke_path) = vg.paths().map_err(Error::Malformed)?;
-                let net = path_to_stroke_network(&stroke_path);
-                let net_blob_id = self.push_blob(encode_network_blob(&net, None)?);
-                m.insert(
-                    "vectorData".into(),
-                    json!({
-                        "vectorNetworkBlob": net_blob_id,
-                        "normalizedSize": {
-                            "x": n.width.max(0.01),
-                            "y": n.height.max(0.01),
-                        },
-                    }),
-                );
+                let editable = (fig_type == "VECTOR"
+                    && n.strokes.iter().all(|s| s.start_marker.is_none() && s.end_marker.is_none()))
+                    .then(|| fig_editable_corner_network(vg))
+                    .flatten();
+                let (net_blob_id, style_table) = if let Some((net, styles, table)) = editable {
+                    (self.push_blob(encode_network_blob(net, Some(&styles))?), Some(table))
+                } else {
+                    let net = path_to_stroke_network(&stroke_path);
+                    (self.push_blob(encode_network_blob(&net, None)?), None)
+                };
+                let mut vector_data = json!({
+                    "vectorNetworkBlob": net_blob_id,
+                    "normalizedSize": {
+                        "x": n.width.max(0.01),
+                        "y": n.height.max(0.01),
+                    },
+                });
+                if let Some(table) = style_table {
+                    vector_data["styleOverrideTable"] = Value::Array(table);
+                }
+                m.insert("vectorData".into(), vector_data);
                 if !fill_path.commands.is_empty() {
                     let cmd_blob_id = self.push_blob(encode_commands_blob(&fill_path));
                     let rule = if vg.fill_rule == "evenodd" {
