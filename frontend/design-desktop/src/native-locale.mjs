@@ -364,6 +364,8 @@ const en = {
   exportFolderReplaceTitle: 'Replace existing files?',
   exportFolderReplaceMessage: count => `${count} file${count === 1 ? '' : 's'} already exist in the selected folder.`,
   exportFolderReplaceDetail: names => `Existing files will be overwritten: ${names}`,
+  exportFolderPartial: (names, failed) =>
+    `Saved ${names.length} file(s) (${names.slice(0, 5).join(', ')}${names.length > 5 ? ', …' : ''}) before “${failed}” failed. Later files were not saved.`,
   unknownExportToken: 'This exported file can no longer be revealed from this session.',
 }
 const zhCN = {
@@ -488,6 +490,8 @@ const zhCN = {
   exportFolderReplaceTitle: '替换已有文件？',
   exportFolderReplaceMessage: count => `所选文件夹中已有 ${count} 个同名文件。`,
   exportFolderReplaceDetail: names => `继续导出将覆盖以下文件：${names}`,
+  exportFolderPartial: (names, failed) =>
+    `已保存 ${names.length} 个文件（${names.slice(0, 5).join('、')}${names.length > 5 ? '、…' : ''}）；“${failed}”保存失败，后续文件未写入。`,
   unknownExportToken: '当前会话中无法定位该导出文件。',
 }
 export const desktopText = Object.freeze({ en: Object.freeze(en), 'zh-CN': Object.freeze(zhCN) })

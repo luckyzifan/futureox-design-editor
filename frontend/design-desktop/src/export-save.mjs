@@ -253,12 +253,22 @@ export async function commitFolderExport(inspection) {
   const writtenNames = []
   const targets = []
   for (const item of inspection.plan) {
-    // Re-verify right before write to reduce TOCTOU symlink risk.
-    let existing = null
-    try { existing = await lstat(item.target) }
-    catch (error) { if (error?.code !== 'ENOENT') throw error }
-    if (existing && (existing.isSymbolicLink() || !existing.isFile())) reject('symlink')
-    await writeAtomicExportFile(item.target, item.bytes)
+    try {
+      // Re-verify right before write to reduce TOCTOU symlink risk.
+      let existing = null
+      try { existing = await lstat(item.target) }
+      catch (error) { if (error?.code !== 'ENOENT') throw error }
+      if (existing && (existing.isSymbolicLink() || !existing.isFile())) reject('symlink')
+      await writeAtomicExportFile(item.target, item.bytes)
+    } catch (error) {
+      if (writtenNames.length === 0) throw error
+      await syncExportDirectory(inspection.directory)
+      throw Object.assign(new Error('Folder export stopped after writing some files.', { cause: error }), {
+        code: 'EXPORT_FOLDER_PARTIAL',
+        writtenNames,
+        failedName: item.name,
+      })
+    }
     writtenNames.push(item.name)
     targets.push(item.target)
   }
