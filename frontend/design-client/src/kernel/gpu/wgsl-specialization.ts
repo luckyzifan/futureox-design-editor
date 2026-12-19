@@ -458,15 +458,75 @@ export function translatorSamplingSource(code: string): string {
     .replace(STRAIGHT_SHADOW_CORNERS, LOOP_SHADOW_CORNERS)
 }
 
+/** A clone body's canonical name is the first name that produced its exact
+ * module: hash-consing at the function level. Call-graph reachability is
+ * fixed point, so a caller that reaches two different clones is never merged
+ * with a caller that reaches only one. Bound constants still change `shade`'s
+ * body and therefore its clone identity. */
+function shareClones(groups: readonly { suffix: string; clones: string[] }[]) {
+  const nameOf = (text: string) => text.match(/^(?:@[\w()=, \t]+\s*)*fn\s+(\w+)/)![1]!
+  type Clone = { name: string; base: string; suffix: string; text: string }
+  const records = new Map<string, Clone>()
+  for (const group of groups) for (const text of group.clones) {
+    const name = nameOf(text)
+    if (!name.endsWith(group.suffix)) throw Error(`WGSL specialization clone ${name} lacks ${group.suffix}`)
+    if (records.has(name)) throw Error(`WGSL specialization duplicate clone ${name}`)
+    records.set(name, { name, base: name.slice(0, -group.suffix.length), suffix: group.suffix, text })
+  }
+  const idOf = (name: string) => ids.get(name)!
+  let ids = new Map<string, number>()
+  for (let round = 0; ; round++) {
+    const keys = new Map<string, number>()
+    const next = new Map<string, number>()
+    for (const record of records.values()) {
+      const template = record.text.replaceAll(record.suffix, '\u0000')
+        .replace(/\b([A-Za-z_]\w*)\u0000/g, (whole, base) => {
+          const callee = base + record.suffix
+          return ids.has(callee) ? '#' + ids.get(callee) : whole
+        })
+      const key = record.base + '|' + template
+      let id = keys.get(key)
+      if (id === undefined) { id = keys.size; keys.set(key, id) }
+      next.set(record.name, id)
+    }
+    const stable = next.size === ids.size && [...next].every(([name, id]) => ids.get(name) === id)
+    ids = next
+    if (stable) break
+    if (round > records.size + 4) throw Error('WGSL specialization clone sharing did not converge')
+  }
+  const canonical = new Map<number, string>()
+  for (const record of records.values()) {
+    const id = idOf(record.name)
+    if (!canonical.has(id)) canonical.set(id, record.name)
+  }
+  const renamed = new Map<string, string>()
+  for (const record of records.values()) renamed.set(record.name, canonical.get(idOf(record.name))!)
+  const kept = new Map<string, string>()
+  const oldNames = [...renamed.keys()].sort((a, b) => b.length - a.length)
+  for (const record of records.values()) {
+    const name = renamed.get(record.name)!
+    if (kept.has(name)) continue
+    const present = oldNames.filter(old => old !== name && record.text.includes(old))
+    let text = record.text
+    if (present.length) {
+      const pattern = new RegExp(`\\b(?:${present.map(escape).join('|')})\\b`, 'g')
+      text = text.replace(pattern, old => renamed.get(old)!)
+    }
+    kept.set(name, text)
+  }
+  return { kept, renamed }
+}
+
 /** Specialized copies of the requested stage entries, appended to `code`.
  * Each entry binds its pipeline constants and normal `over`; one that depends
  * on neither is left out and resolved to the generic entry with its constants.
- * Requests with the same bindings produce the same clones, kept once. */
+ * Requests with the same bindings and structurally identical clones are kept
+ * once and shared through canonical clone names. */
 export function compositorSpecialization(code: string, requests: readonly WgslStageEntry[]) {
   const specialize = specializer(code)
   const normal: WgslSpecialization = { kind: 'argument', fn: 'over', variable: 'mode', value: 0 }
   const table = new Map<string, string>()
-  const clones = new Map<string, string>()
+  const groups: { suffix: string; clones: string[] }[] = []
   for (const request of requests) {
     const specs: WgslSpecialization[] = [
       ...Object.entries(request.constants ?? {}).map(([name, value]): WgslSpecialization => ({ kind: 'override', name, value })),
@@ -474,11 +534,15 @@ export function compositorSpecialization(code: string, requests: readonly WgslSt
     ]
     const result = specialize(request.entryPoint, specs)
     if (!result) continue
-    for (const clone of result.clones) clones.set(clone.match(/^(?:@[\w()=, \t]+\s*)*fn\s+(\w+)/)![1]!, clone)
+    if (!result.entryPoint.startsWith(request.entryPoint)) throw Error(`WGSL specialization changed entry ${request.entryPoint}`)
+    const suffix = result.entryPoint.slice(request.entryPoint.length)
+    groups.push({ suffix, clones: result.clones })
     table.set(entryKey(request.entryPoint, request.constants), result.entryPoint)
   }
+  const { kept, renamed } = shareClones(groups)
+  for (const [key, entry] of table) table.set(key, renamed.get(entry) ?? entry)
   return {
-    code: clones.size ? code + '\n' + [...clones.values()].join('\n') + '\n' : code,
+    code: kept.size ? code + '\n' + [...kept.values()].join('\n') + '\n' : code,
     /** Number of requested entries that got a specialized copy. */
     entries: table.size,
     /** The specialized entry, or the generic entry with its constants. */
