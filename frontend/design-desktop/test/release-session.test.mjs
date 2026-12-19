@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { buildDesktopFlowReport, DESKTOP_FLOW } from '../scripts/release-desktop-flow.mjs'
-import { attachMacDmgReadonly, bundleExecutable, enterCanvas, retainDisplayAuthority } from '../scripts/release-desktop-session.mjs'
+import { attachMacDmgReadonly, bundleExecutable, enterCanvas, waitForSavedEdit, retainDisplayAuthority } from '../scripts/release-desktop-session.mjs'
 import {
   assessObservedDesktopSession,
   bindInstalledDeb,
@@ -550,4 +550,29 @@ test('enterCanvas tolerates a disabled home resume button detaching when open-fi
   await enterCanvas(page, { timeout: 2000, pollMs: 5 })
   assert.equal(clicked, 0)
   assert.ok(checks >= 3)
+})
+
+test('workspace acceptance waits for an autosaved edit and a later undo on the same row', async () => {
+  const base = { documentId: 'row', name: 'original', revision: 7, ids: ['layer'] }
+  const calls = []
+  let current = { ...base, name: 'edited', revision: 8, save: '已自动保存到工作副本，磁盘文件未更新' }
+  const page = {
+    async waitForFunction(_fn, input) { calls.push(['ui', input.name, input.undo]) },
+    async evaluate(_fn, id) { calls.push(['read', id]); return current },
+  }
+  const after = await waitForSavedEdit(page, base, 'edited')
+  current = { ...base, revision: 9, save: '已保存到磁盘文件' }
+  const undo = await waitForSavedEdit(page, after, 'original', { undo: true })
+  assert.equal(undo.revision, 9)
+  assert.deepEqual(calls, [['ui', 'edited', false], ['read', 'row'], ['ui', 'original', true], ['read', 'row']])
+})
+
+test('a new title alone cannot certify a persisted edit', async () => {
+  const base = { documentId: 'row', name: 'before', revision: 7, ids: ['layer'] }
+  const valid = { ...base, name: 'after', revision: 8, save: '已自动保存到工作副本' }
+  await Promise.all([{ revision: 7 }, { documentId: 'other' }, { ids: ['other'] },
+    { save: '自动保存中…' }, { save: '已保存到磁盘文件' }, { save: '已自动保存失败' }].map(async invalid => {
+    const page = { async waitForFunction() {}, async evaluate() { return { ...valid, ...invalid } } }
+    await assert.rejects(waitForSavedEdit(page, base, 'after', { timeout: 25 }), /workspace revision timed out/)
+  }))
 })

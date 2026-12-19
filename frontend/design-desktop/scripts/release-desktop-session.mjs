@@ -122,20 +122,21 @@ function launchEnv(profile, launch = {}) {
   return env
 }
 
-async function readCanvas(page) {
-  return page.evaluate(async () => {
+async function readCanvas(page, documentId) {
+  return page.evaluate(async documentId => {
     const presentation = document.querySelector('.kernel-presentation')
     const shell = document.querySelector('.app-shell')
     const list = await window.coreDesktop.workspace.list()
     if (list.status !== 'ok') throw new Error(list.message || list.code || 'workspace list failed')
-    const entry = list.documents.filter(document => !document.deleted).sort((left, right) => right.updatedAt - left.updatedAt)[0]
-    let name = document.querySelector('[aria-label="文档名称"]')?.value || null
+    const entry = list.documents.filter(document => !document.deleted && (!documentId || document.id === documentId)).sort((left, right) => right.updatedAt - left.updatedAt)[0]
+    let name = null, revision = null
     let ids = []
     if (entry) {
       const opened = await window.coreDesktop.workspace.open({ id: entry.id })
       if (opened.status !== 'ok') throw new Error(opened.message || opened.code || 'workspace open failed')
       const parsed = JSON.parse(opened.documentJson)
       name = parsed.name
+      revision = opened.revision
       ids = Object.keys(parsed.nodes || {})
     }
     return {
@@ -145,9 +146,34 @@ async function readCanvas(page) {
       presentationReady: presentation?.getAttribute('data-presentation-ready') === 'true',
       name,
       ids,
+      documentId: entry?.id,
+      revision,
       renderer: document.querySelector('canvas.kernel-surface')?.getAttribute('data-renderer') || null,
     }
-  })
+  }, documentId)
+}
+
+// Observe the editor first. Reopening SQLite on every UI poll competes with
+// the autosave under test and can read a different, recently touched tab.
+export async function waitForSavedEdit(page, previous, name, { undo = false, timeout = 30000 } = {}) {
+  const stage = undo ? 'undo' : 'edit'
+  if (!previous.documentId || !Number.isSafeInteger(previous.revision)) throw Error('Missing workspace baseline')
+  await page.waitForFunction(({ name, undo }) => {
+    const title = document.querySelector('[aria-label="文档名称"]')
+    const shell = document.querySelector('.app-shell')
+    const status = document.querySelector('.save-status')?.textContent || ''
+    return title?.value === name && document.activeElement !== title &&
+      shell?.getAttribute('aria-busy') !== 'true' && !status.includes('失败') &&
+      (status.includes('已自动保存') || (undo && status.includes('已保存到磁盘文件')))
+  }, { name, undo }, { timeout, polling: 150 })
+  return waitFor(
+    () => readCanvas(page, previous.documentId),
+    current => current.documentId === previous.documentId && Number.isSafeInteger(current.revision) &&
+      current.revision > previous.revision && current.name === name &&
+      nodeKey(current.ids) === nodeKey(previous.ids) && !current.save.includes('失败') &&
+      (current.save.includes('已自动保存') || (undo && current.save.includes('已保存到磁盘文件'))),
+    timeout, stage + ' workspace revision',
+  )
 }
 
 async function waitFor(read, ready, timeout, label) {
@@ -162,6 +188,9 @@ async function waitFor(read, ready, timeout, label) {
       last = error?.message || String(error)
     }
     await new Promise(resolve => setTimeout(resolve, 250))
+  }
+  if (last && typeof last === 'object' && Array.isArray(last.ids)) {
+    throw new Error(`${label} timed out (ready=${last.ready}, presentation=${last.presentationReady}, nodes=${last.ids.length}, revision=${last.revision})`)
   }
   throw new Error(`${label} timed out: ${typeof last === 'string' ? last : JSON.stringify(last)}`)
 }
@@ -873,14 +902,18 @@ async function main() {
       }
       observation.navigate = { zoomBefore, zoomAfter }
       await page.waitForFunction(() => document.querySelector('.app-shell')?.getAttribute('data-history-backend') === 'graph-api', null, { timeout: 20000 })
-      const beforeEdit = await readCanvas(page)
+      await page.locator('.app-shell[data-editor-ready="true"]:not([aria-busy="true"])').waitFor({ timeout: 30000 })
+      const beforeEdit = await readCanvas(page, opened.documentId)
       const editedName = `${beforeEdit.name} acceptance`
       reached.edit = true
       launchOptions.onStage('edit')
       const title = page.getByLabel('文档名称', { exact: true })
+      const canvas = page.locator('[data-testid="canvas"]')
+      await title.focus()
       await title.fill(editedName)
       await title.press('Enter')
-      const afterEdit = await waitFor(async () => readCanvas(page), value => value.name === editedName, 20000, 'edit name')
+      await canvas.focus()
+      const afterEdit = await waitForSavedEdit(page, beforeEdit, editedName)
       observation.edit = {
         beforeName: beforeEdit.name,
         afterName: afterEdit.name,
@@ -891,25 +924,15 @@ async function main() {
       }
       reached.undo = true
       launchOptions.onStage('undo')
-      const canvas = page.locator('[data-testid="canvas"]')
       await canvas.focus()
       await page.keyboard.press(`${modifier}+z`)
-      const undone = await waitFor(
-        async () => readCanvas(page),
-        value => value.name === beforeEdit.name && nodeKey(value.ids) === observation.edit.nodeKeyBefore,
-        20000,
-        'undo',
-      )
+      const undone = await waitForSavedEdit(page, afterEdit, beforeEdit.name, { undo: true })
       observation.undo = { nodeCount: undone.ids.length, nodeKey: nodeKey(undone.ids), name: undone.name }
       reached.autosave = true
       launchOptions.onStage('autosave')
-      const saved = await waitFor(
-        async () => readCanvas(page),
-        value => value.save.includes('已自动保存') && !value.save.includes('失败') && nodeKey(value.ids) === observation.undo.nodeKey,
-        30000,
-        'autosave',
-      )
-      observation.autosave = { text: saved.save }
+      // Undo can return to the exact source bytes. The editor then says
+      // "saved to disk", even though the workspace just advanced again.
+      observation.autosave = { text: afterEdit.save, editRevision: afterEdit.revision, undoRevision: undone.revision }
       await closeApp(app)
       app = undefined
       ;({ app, page } = await launchPackaged(electron, executable, profile, [], logs, launchOptions))
