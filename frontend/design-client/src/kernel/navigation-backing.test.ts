@@ -6,7 +6,7 @@ import { canvasOverlayCommands } from '../canvas-overlay-commands'
 import { selectionLocalBounds } from '../canvas-view'
 import { apply, bounds, boxPoints, scene } from '../geometry'
 import { blank, node } from '../model'
-import { canDeferActiveZoomComposite, canProjectCoalescedZoom, keepCompleteCameraBacking, NavigationBacking, NAVIGATION_BACKING_BYTES, redundantActiveZoomComposite } from './navigation-backing'
+import { keepReversibleZoomBasis, canDeferActiveZoomComposite, canProjectCoalescedZoom, keepCompleteCameraBacking, NavigationBacking, NAVIGATION_BACKING_BYTES, redundantActiveZoomComposite } from './navigation-backing'
 import { navigationOverview, nearOverviewTiles, overviewWarmBatch } from './navigation-overview'
 import { ResidentCompositeSurface } from './ResidentCompositeSurface'
 import { tilePlacementAtView } from './tile-preview'
@@ -392,6 +392,33 @@ test('hasCapturedCompleteOverview distinguishes full viewport capture from low-r
   backing.capture(el, frame, bounds, true)
   expect(drawImage).toHaveBeenCalledTimes(2)
   backing.dispose()
+})
+
+test('outward motion defers only a redundant intermediate frame with full page coverage', () => {
+  const backing = { view:{ x:-20,y:-20,zoom:1.2 }, width:200,height:200,dpr:2,interaction:false,ids:[1] }
+  const target = { view:{ x:0,y:0,zoom:1 }, width:200,height:200,dpr:2 }
+  const candidates = [{gpuTile:2,zoom:2}]
+  expect(canDeferActiveZoomComposite(backing,target,candidates,true)).toBe(false)
+  expect(canDeferActiveZoomComposite(backing,target,candidates,true,()=>false)).toBe(false)
+  expect(canDeferActiveZoomComposite(backing,target,candidates,true,()=>true)).toBe(true)
+  expect(canDeferActiveZoomComposite(backing,target,[{gpuTile:2,zoom:3}],true,()=>true)).toBe(false)
+  expect(canDeferActiveZoomComposite({...backing,interaction:true},target,candidates,true,()=>true)).toBe(false)
+  expect(canDeferActiveZoomComposite({...backing,preview:true},target,candidates,true,()=>true)).toBe(false)
+})
+
+test('GPU zoom keeps a reversible fitted page even when the outer pasteboard exceeds the atlas',()=>{
+  const backing = new NavigationBacking(document.createElement('div'))
+  const wide = { view: { x:0,y:0,zoom:1 },width:200,height:200,dpr:2,interaction:false,ids:[1] }
+  const narrow = { ...wide, view:{x:-20,y:-20,zoom:1.2} }
+  const bounds = { x:30,y:30,width:140,height:140 }
+  backing.frame={view:{x:-30,y:-30,zoom:1},width:140,height:140}
+  try {
+    vi.stubEnv('VITE_DESIGN_GPU_ZOOM','0')
+    expect(keepReversibleZoomBasis(wide,narrow,narrow,backing.reversibleBasis(wide,narrow,bounds))).toBe(true)
+    vi.stubEnv('VITE_DESIGN_GPU_ZOOM','1')
+    expect(keepReversibleZoomBasis(wide,narrow,narrow,backing.reversibleBasis(wide,narrow,bounds))).toBe(false)
+    expect(keepReversibleZoomBasis(wide,narrow,narrow,backing.reversibleBasis(wide,narrow,{x:0,y:0,width:200,height:200}))).toBe(true)
+  } finally { vi.unstubAllEnvs() }
 })
 
 test('a fully covered camera skips the atlas walk and hides a previous strip, even at the same pose', () => {

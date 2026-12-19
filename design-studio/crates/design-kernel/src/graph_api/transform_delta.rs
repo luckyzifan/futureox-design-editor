@@ -17,6 +17,39 @@ fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], Error> {
 }
 
 impl GraphApi {
+    /// Stage a bounded projection from the exact history destination before
+    /// either journal moves. Never synthesize values from a renderer hint.
+    pub fn history_transforms(
+        &self,
+        revision: u64,
+        redo: bool,
+        json: &str,
+    ) -> Result<Vec<f64>, Error> {
+        if revision != self.revision() || json.len() > MAX_BYTES {
+            return Err(invalid());
+        }
+        let ids: Vec<String> = serde_json::from_str(json).map_err(|_| invalid())?;
+        if !(1..=MAX_COUNT).contains(&ids.len()) {
+            return Err(invalid());
+        }
+        let target = if redo {
+            self.redo.last()
+        } else {
+            self.undo.last()
+        }
+        .ok_or_else(invalid)?;
+        let mut seen = std::collections::HashSet::with_capacity(ids.len());
+        let mut result = Vec::with_capacity(ids.len() * 6);
+        for id in &ids {
+            if id.is_empty() || id.len() > 1024 || !seen.insert(id) {
+                return Err(invalid());
+            }
+            let node = target.store.get(id).ok_or_else(invalid)?;
+            result.extend_from_slice(&node.transform.0);
+        }
+        Ok(result)
+    }
+
     pub fn apply_transform_delta(
         &mut self,
         mut bytes: &[u8],
@@ -74,6 +107,36 @@ mod tests {
         }
         bytes
     }
+    #[test]
+    fn projection_is_fenced_and_never_advances_either_stack() {
+        let mut graph = GraphApi::new(&crate::graph_api::tests::document_json()).unwrap();
+        let rev = graph.revision();
+        let old = graph.store.get("f1").unwrap().transform.0;
+        graph
+            .apply_transform_delta(&encode(rev, &["f1"]), EditSource::User)
+            .unwrap();
+        let head = graph.revision();
+        assert!(graph.history_transforms(rev, false, r#"["f1"]"#).is_err());
+        for bad in [r#"["f1","missing"]"#, r#"["f1","f1"]"#, "[]"] {
+            assert!(graph.history_transforms(head, false, bad).is_err());
+        }
+        assert_eq!(
+            graph.history_transforms(head, false, r#"["f1"]"#).unwrap(),
+            old
+        );
+        assert_eq!(
+            (graph.revision(), graph.undo_depth(), graph.redo_depth()),
+            (head, 1, 0)
+        );
+        graph.undo().unwrap();
+        assert_eq!(
+            graph
+                .history_transforms(graph.revision(), true, r#"["f1"]"#)
+                .unwrap(),
+            [1., 0., 0., 1., 2.5, -3.5]
+        );
+    }
+
     #[test]
     fn complete_transform_batch_matches_typed_history_and_rejects_replay() {
         let input = crate::graph_api::tests::document_json();
