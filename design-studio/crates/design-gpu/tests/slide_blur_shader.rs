@@ -3,22 +3,11 @@
 
 const SLIDE_BLUR: &str = include_str!("../../design-gpu-packet/shaders/slide-blur.wgsl");
 
-/// Mirrors one channel of `exact_box_mean` in `slide-blur.wgsl`.
 fn exact_box_mean_host(sum: u32, denom: u32, inv: f32) -> u32 {
-    let n = sum + denom / 2;
-    let mut q = (n as f32 * inv) as u32;
-    if q > 0 && q * denom > n {
-        q -= 1;
+    if denom > 1025 {
+        return (sum + denom / 2) / denom;
     }
-    if (q + 1) * denom <= n {
-        q += 1;
-    }
-    q
-}
-
-/// The uncorrected f32 estimate used by the shader before its repairs.
-fn reciprocal_estimate_host(sum: u32, denom: u32, inv: f32) -> u32 {
-    ((sum + denom / 2) as f32 * inv) as u32
+    (sum as f32 * inv).round_ties_even() as u32
 }
 
 #[test]
@@ -27,69 +16,27 @@ fn sliding_box_shader_parses() {
 }
 
 #[test]
-fn exact_box_mean_host_reciprocal_correction_is_exact_for_all_odd_denominators() {
-    let mut checked = 0_u64;
-    let mut corrected = 0_u64;
-    for denom in (1_u32..=1025).step_by(2) {
-        let inv = 1.0_f32 / denom as f32;
-        for sum in 0..=255 * denom {
-            let expected = (sum + denom / 2) / denom;
-            let actual = exact_box_mean_host(sum, denom, inv);
-            assert_eq!(actual, expected, "sum={sum} denom={denom}");
-            if reciprocal_estimate_host(sum, denom, inv) != expected {
-                corrected += 1;
+fn exact_box_mean_matches_all_byte_sums_even_with_reciprocal_error() {
+    // WGSL permits 2.5 ULP for division. Bracket the correctly rounded
+    // reciprocal by three representable steps in either direction. The
+    // product and nearest-integer rounding are monotonic on this domain.
+    for d in (1_u32..=1025).step_by(2) {
+        let inv = 1.0 / d as f32;
+        for bits in [inv.to_bits() - 3, inv.to_bits(), inv.to_bits() + 3] {
+            let reciprocal = f32::from_bits(bits);
+            for sum in 0..=255 * d {
+                assert_eq!(
+                    exact_box_mean_host(sum, d, reciprocal),
+                    (sum + d / 2) / d,
+                    "window={d} sum={sum} reciprocal={reciprocal}"
+                );
             }
-            checked += 1;
         }
     }
-    // sum over odd d in [1, 1025] of (255 * d + 1)
-    assert_eq!(checked, 67_108_608);
-    // The f32 estimate is not always the floor; the integer repairs fire.
-    assert_eq!(corrected, 6_773);
-}
-
-#[test]
-fn exact_box_mean_host_covers_denominator_and_reciprocal_boundaries() {
-    // d = 1: the reciprocal is exactly 1 and the quotient is the byte itself.
-    for sum in 0..=255 {
-        assert_eq!(exact_box_mean_host(sum, 1, 1.0), sum);
-        assert_eq!(reciprocal_estimate_host(sum, 1, 1.0), sum);
+    // Confirm that a future wider box cannot accidentally take this shortcut.
+    for sum in 0..=255 * 1027 {
+        assert_eq!(exact_box_mean_host(sum, 1027, 0.0), (sum + 513) / 1027);
     }
-
-    // d = 1025 is the largest odd window (radius 512 in the unrestricted
-    // slideBox path); n = sum + d / 2 stays below 2^24.
-    let inv_1025 = 1.0_f32 / 1025.0;
-    assert_eq!(255_u32 * 1025 + 1025 / 2, 261_887);
-    assert!(261_887 < (1 << 24));
-    assert_eq!(261_887_f32 as u32, 261_887);
-    for (sum, expected) in [(0, 0), (512, 0), (513, 1), (261_375, 255)] {
-        assert_eq!(
-            exact_box_mean_host(sum, 1025, inv_1025),
-            expected,
-            "sum={sum}"
-        );
-    }
-
-    // d = 41, sum = 21 (n = 41): the truncated reciprocal estimate is zero
-    // although the true quotient is one, so only the +1 repair is needed.
-    let inv_41 = 1.0_f32 / 41.0;
-    assert_eq!(reciprocal_estimate_host(21, 41, inv_41), 0);
-    assert_eq!(exact_box_mean_host(21, 41, inv_41), 1);
-    assert_eq!(exact_box_mean_host(0, 41, inv_41), 0);
-    assert_eq!(reciprocal_estimate_host(0, 41, inv_41), 0);
-
-    // Every odd denominator has an exact result at n = d, including
-    // denominators whose estimate is zero at that boundary.
-    let mut zero_estimates_for_one = 0_u32;
-    for denom in (1_u32..=1025).step_by(2) {
-        let inv = 1.0_f32 / denom as f32;
-        let sum = denom / 2 + 1;
-        assert_eq!(exact_box_mean_host(sum, denom, inv), 1, "denom={denom}");
-        if reciprocal_estimate_host(sum, denom, inv) == 0 {
-            zero_estimates_for_one += 1;
-        }
-    }
-    assert!(zero_estimates_for_one > 0);
 }
 
 fn wgsl_function_body<'a>(source: &'a str, marker: &str) -> &'a str {
@@ -119,15 +66,13 @@ fn slide_blur_routes_all_box_means_through_the_exact_reciprocal_helper() {
         SLIDE_BLUR.contains("fn exact_box_mean(sum: vec4<u32>, denom: u32, inv: f32) -> vec4<u32>")
     );
     assert!(!SLIDE_BLUR.contains("denom_vec"));
-    assert!(!SLIDE_BLUR.contains("/ denom"));
     assert!(!SLIDE_BLUR.contains("window / 2u"));
     assert!(!SLIDE_BLUR.contains("/ vec4<u32>(window)"));
 
     let helper = wgsl_function_body(SLIDE_BLUR, "fn exact_box_mean(");
-    assert!(helper.contains("vec4<f32>(n) * vec4<f32>(inv)"));
-    assert!(helper.contains("q > vec4<u32>(0u)"));
-    assert!(helper.contains("q * denom_v > n"));
-    assert!(helper.contains("(q + vec4<u32>(1u)) * denom_v <= n"));
+    assert!(helper.contains("round(vec4<f32>(sum) * inv)"));
+    assert!(helper.contains("if (denom > 1025u)"));
+    assert!(helper.contains("(sum + vec4<u32>(denom / 2u)) / vec4<u32>(denom)"));
 
     let slide = wgsl_function_body(SLIDE_BLUR, "fn slideBox(");
     assert!(slide.contains("let inv = 1.0 / f32(denom);"));

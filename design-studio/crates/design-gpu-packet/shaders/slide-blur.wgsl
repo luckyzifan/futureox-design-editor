@@ -8,19 +8,16 @@ struct Params { values: array<vec4<f32>, 64> }
 
 fn u(i: u32) -> vec4<f32> { return params.values[i]; }
 
-// Exact floor((sum + d / 2) / d) for odd d = 2r + 1 with d <= 1025 and
-// 0 <= sum <= 255 * d. `n = sum + d / 2` is below 2^24 and therefore exact
-// in f32. `inv = 1.0 / f32(d)` (precomputed per invocation) gives a truncated
-// estimate no more than one away from the quotient; integer comparisons repair
-// the remainder. The `q > 0` guard keeps the decrement safe when q is zero.
+// A byte box with odd width d <= 1025 cannot give a half-integer:
+// distance to every tie is at least 1/(2d) >= 0.0004878. The sum is
+// an exact f32 integer. Even 2.5 ULP reciprocal error, multiplied by
+// 255, plus one product rounding is < 0.00010. Preserve the integer
+// reference outside this bound for any wider future scanline.
 fn exact_box_mean(sum: vec4<u32>, denom: u32, inv: f32) -> vec4<u32> {
-  let denom_v = vec4<u32>(denom);
-  let n = sum + vec4<u32>(denom / 2u);
-  var q = vec4<u32>(vec4<f32>(n) * vec4<f32>(inv));
-  let nonzero = select(vec4<u32>(0u), vec4<u32>(1u), q > vec4<u32>(0u));
-  q = q - select(vec4<u32>(0u), nonzero, q * denom_v > n);
-  q = q + select(vec4<u32>(0u), vec4<u32>(1u), (q + vec4<u32>(1u)) * denom_v <= n);
-  return q;
+  if (denom > 1025u) {
+    return (sum + vec4<u32>(denom / 2u)) / vec4<u32>(denom);
+  }
+  return vec4<u32>(round(vec4<f32>(sum) * inv));
 }
 
 fn blur_tap_1d(
