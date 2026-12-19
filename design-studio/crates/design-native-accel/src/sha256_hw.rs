@@ -61,17 +61,110 @@ fn sha256_compress(state: &mut [u32; 8], w: &[u32; 64]) {
 }
 
 fn rust_sha256_block(state: &mut [u32; 8], blk: &[u8; 64]) {
-    let mut w = [0_u32; 64];
-    for i in 0..16 {
-        w[i] = u32::from_be_bytes([blk[i * 4], blk[i * 4 + 1], blk[i * 4 + 2], blk[i * 4 + 3]]);
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+    let mut w = [0_u32; 16];
+    for (slot, bytes) in w.iter_mut().zip(blk.chunks_exact(4)) {
+        *slot = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     }
-    for i in 16..64 {
-        w[i] = w[i - 16]
-            .wrapping_add(sigma0(w[i - 15]))
-            .wrapping_add(w[i - 7])
-            .wrapping_add(sigma1(w[i - 2]));
+    macro_rules! step {
+        ($k:expr, $w:expr) => {{
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add($k)
+                .wrapping_add($w);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }};
     }
-    sha256_compress(state, &w);
+    macro_rules! schedule {
+        ($i:literal) => {{
+            const J: usize = $i & 15;
+            w[J] = w[J]
+                .wrapping_add(sigma0(w[($i - 15) & 15]))
+                .wrapping_add(w[($i - 7) & 15])
+                .wrapping_add(sigma1(w[($i - 2) & 15]));
+            step!(K256[$i], w[J]);
+        }};
+    }
+    step!(K256[0], w[0]);
+    step!(K256[1], w[1]);
+    step!(K256[2], w[2]);
+    step!(K256[3], w[3]);
+    step!(K256[4], w[4]);
+    step!(K256[5], w[5]);
+    step!(K256[6], w[6]);
+    step!(K256[7], w[7]);
+    step!(K256[8], w[8]);
+    step!(K256[9], w[9]);
+    step!(K256[10], w[10]);
+    step!(K256[11], w[11]);
+    step!(K256[12], w[12]);
+    step!(K256[13], w[13]);
+    step!(K256[14], w[14]);
+    step!(K256[15], w[15]);
+    schedule!(16);
+    schedule!(17);
+    schedule!(18);
+    schedule!(19);
+    schedule!(20);
+    schedule!(21);
+    schedule!(22);
+    schedule!(23);
+    schedule!(24);
+    schedule!(25);
+    schedule!(26);
+    schedule!(27);
+    schedule!(28);
+    schedule!(29);
+    schedule!(30);
+    schedule!(31);
+    schedule!(32);
+    schedule!(33);
+    schedule!(34);
+    schedule!(35);
+    schedule!(36);
+    schedule!(37);
+    schedule!(38);
+    schedule!(39);
+    schedule!(40);
+    schedule!(41);
+    schedule!(42);
+    schedule!(43);
+    schedule!(44);
+    schedule!(45);
+    schedule!(46);
+    schedule!(47);
+    schedule!(48);
+    schedule!(49);
+    schedule!(50);
+    schedule!(51);
+    schedule!(52);
+    schedule!(53);
+    schedule!(54);
+    schedule!(55);
+    schedule!(56);
+    schedule!(57);
+    schedule!(58);
+    schedule!(59);
+    schedule!(60);
+    schedule!(61);
+    schedule!(62);
+    schedule!(63);
+    for (s, add) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+        *s = s.wrapping_add(add);
+    }
 }
 
 /// Message schedule of the pre-fix x86 SHA-NI path (#2907). The old round
@@ -144,8 +237,33 @@ fn rust_sha256_digest_with(
 }
 
 /// Pure-Rust FIPS 180-4 SHA-256 reference oracle (also used on `wasm32`).
+/// The scalar loop calls the rolled single-block compressor directly so LLVM
+/// can inline it into each chunk without a per-block function pointer.
 pub fn rust_scalar_sha256_digest(bytes: &[u8]) -> [u8; 32] {
-    rust_sha256_digest_with(bytes, rust_sha256_block)
+    let mut state = H256;
+    let mut chunks = bytes.chunks_exact(64);
+    for chunk in &mut chunks {
+        let blk: &[u8; 64] = chunk.try_into().expect("64-byte chunk");
+        rust_sha256_block(&mut state, blk);
+    }
+    let rem = chunks.remainder();
+    let mut tail = [0_u8; 128];
+    tail[..rem.len()].copy_from_slice(rem);
+    tail[rem.len()] = 0x80;
+    let total_blocks = if rem.len() < 56 { 1 } else { 2 };
+    let bit_len = (bytes.len() as u64).wrapping_mul(8);
+    tail[total_blocks * 64 - 8..total_blocks * 64].copy_from_slice(&bit_len.to_be_bytes());
+    let first_blk: &[u8; 64] = tail[..64].try_into().expect("first tail block");
+    rust_sha256_block(&mut state, first_blk);
+    if total_blocks == 2 {
+        let second_blk: &[u8; 64] = tail[64..128].try_into().expect("second tail block");
+        rust_sha256_block(&mut state, second_blk);
+    }
+    let mut out = [0_u8; 32];
+    for (i, word) in state.into_iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
 }
 
 /// Digest produced by the pre-fix x86 SHA-NI build (#2907), for verifying and

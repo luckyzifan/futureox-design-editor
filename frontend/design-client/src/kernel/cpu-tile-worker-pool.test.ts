@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import { readFile } from 'node:fs/promises'
 import { blank } from '../model'
 import {
   CpuTileWorkerPool,
@@ -223,6 +224,51 @@ test('multi-tile CPU pool distributes across bounded workers and produces bit-id
   expect(multiWorkers.every(w => w.terminated)).toBe(true)
 })
 
+test('document admission and damage metadata from the shared worker never retire a tile request early', async () => {
+  const doc = blank('metadata ordering')
+  const tiles = makeTiles(2, 4)
+  const workers: SyntheticTileWorker[] = []
+  class MetadataWorker extends SyntheticTileWorker {
+    override postMessage(message: any): void {
+      if (message.command) return
+      this.messages.push(message)
+      const tile: RasterTile = message.options.tileViewport[0]
+      if (typeof message.document === 'string') {
+        this.onmessage?.({ data: { id: message.id, channel: message.channel, damage: { full: true } } } as MessageEvent)
+        this.onmessage?.({ data: { id: message.id, documentSynchronized: true, stateReceipt: null } } as MessageEvent)
+      }
+      const bytes = deterministicTileBytes(tile, 29)
+      const buffer = bytes.slice().buffer
+      this.onmessage?.({ data: { id: message.id, tile: { ...tile, backend: 'cpu', description: 'cpu tile', cached: false, milliseconds: 1 }, buffer } } as MessageEvent)
+      this.onmessage?.({ data: { id: message.id, backend: 'cpu', buffer: new ArrayBuffer(0), milliseconds: 1, renderMs: 1, drawCalls: 0, triangles: 0, compileMs: 0, previewTiles: 1, reason: 'cpu-tiles' } } as MessageEvent)
+    }
+  }
+  const pool = new CpuTileWorkerPool({
+    maxWorkers: 2,
+    executionPolicy: createRenderPolicy(true),
+    documentMemoryBytes: 512 * 1024 * 1024,
+    createWorker: () => {
+      const worker = new MetadataWorker(workers.length)
+      workers.push(worker)
+      return worker
+    },
+  })
+  const delivered: TileResult[] = []
+  try {
+    await pool.renderTiles({
+      document: doc,
+      serializeDocument: async d => JSON.stringify(d),
+      options: baseOptions,
+      tiles,
+      progress: tile => delivered.push(tile),
+    })
+    expect(delivered).toHaveLength(2)
+    expect(assembleCpuTilePixels(delivered, 8, 4)).toEqual(assembleCpuTilePixels(
+      tiles.map(tile => ({ ...tile, x: tile.x, y: tile.y, width: 4, height: 4, bytes: deterministicTileBytes(tile, 29) })), 8, 4))
+    expect(new Set(delivered.map(tile => tile.key))).toEqual(new Set(tiles.map(tile => tile.key)))
+  } finally { pool.dispose() }
+})
+
 test('cancelling a stale CPU tile generation drops late worker deliveries and closes stale bitmaps', async () => {
   const doc = blank('Cancel generation')
   const tiles = makeTiles(4, 4)
@@ -273,11 +319,47 @@ test('cancelling a stale CPU tile generation drops late worker deliveries and cl
   pool.dispose()
 })
 
+test('worker failure rejects the active tile and removes the failed worker without hanging', async () => {
+  const doc = blank('Worker failure')
+  const tiles = makeTiles(2, 4)
+  const workers: CpuTileWorkerLike[] = []
+  const pool = new CpuTileWorkerPool({
+    maxWorkers: 2,
+    executionPolicy: createRenderPolicy(true),
+    documentMemoryBytes: 512 * 1024 * 1024,
+    createWorker: () => {
+      const worker: CpuTileWorkerLike = {
+        onmessage: null,
+        onerror: null,
+        postMessage: () => {
+          queueMicrotask(() => worker.onerror?.({ message: 'CPU worker crashed' }))
+        },
+        terminate: vi.fn(),
+      }
+      workers.push(worker)
+      return worker
+    },
+  })
+  try {
+    await expect(pool.renderTiles({
+      document: doc,
+      serializeDocument: async d => JSON.stringify(d),
+      options: baseOptions,
+      tiles,
+    })).rejects.toThrow(/CPU worker crashed/)
+    expect(pool.workerCount).toBe(0)
+    expect(workers.every(worker => worker.terminate)).toBe(true)
+  } finally { pool.dispose() }
+})
+
 test('KernelClient keeps the CPU pool off by default and lazily dispatches explicitly enabled CPU batches', async () => {
   vi.stubEnv('VITE_DESIGN_CPU_TILE_POOL', undefined)
   vi.resetModules()
+  const { initializeKernelModule } = await import('./module')
+  await initializeKernelModule(new Uint8Array(await readFile(new URL('../../public/kernel/design_kernel_bg.wasm', import.meta.url))))
   const spawnedUrls: string[] = []
   const fakeWorkers: SyntheticTileWorker[] = []
+  const moduleShares = new Map<SyntheticTileWorker, WebAssembly.Module>()
 
   class MockWorker extends SyntheticTileWorker {
     constructor(url: URL | string) {
@@ -286,6 +368,10 @@ test('KernelClient keeps the CPU pool off by default and lazily dispatches expli
       fakeWorkers.push(this)
     }
     override postMessage(message: any): void {
+      if (message.command === 'wasm-module') {
+        moduleShares.set(this, message.wasmModule)
+        return
+      }
       this.messages.push(message)
       if (message.command) return
       // For GPU single-request path, reply immediately with empty webgpu result.
@@ -343,6 +429,8 @@ test('KernelClient keeps the CPU pool off by default and lazily dispatches expli
   expect(cpuRes.backend).toBe('cpu')
   expect(delivered.length).toBe(4)
   expect(fakeWorkers.length).toBe(1 + 4)
+  // Pool workers adopt the committed compiled module before their first tile.
+  expect(fakeWorkers.slice(1).every(w => moduleShares.get(w) instanceof WebAssembly.Module)).toBe(true)
 
   // 5. dispose() terminates all pool workers cleanly.
   client.dispose()

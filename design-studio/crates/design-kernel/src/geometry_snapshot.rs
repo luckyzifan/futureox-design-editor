@@ -2,7 +2,7 @@
 //! consume the prepared paths/bounds without borrowing fonts or document caches.
 use crate::{
     font::Fonts,
-    math::{Rect, Transform},
+    math::{Point, Rect, Transform},
     path::Contour,
     scene::{Document, Node},
     stroke,
@@ -19,6 +19,54 @@ pub(crate) fn pair_control_bounds(
     } else {
         bounds.union(stroke.control_bounds(matrix))
     }
+}
+/// Conservative device control hull of a path pair from cached local hulls.
+/// Transforming the four corners encloses every transformed control point
+/// under monotonic finite affine arithmetic. `None` falls back to the exact
+/// command walk; a `Some` bound is only an early-reject proof, never paint
+/// geometry or a pixel-support certificate.
+fn pair_cached_hull_bounds(
+    fill: &crate::path::Path,
+    stroke: &crate::path::Path,
+    matrix: Transform,
+) -> Option<Rect> {
+    let mut hull: Option<[f64; 4]> = None;
+    let mut merge = |path: &crate::path::Path| -> Option<()> {
+        if path.commands.is_empty() {
+            return Some(());
+        }
+        let h = path.local_control_hull()?;
+        if let Some(b) = &mut hull {
+            b[0] = b[0].min(h[0]);
+            b[1] = b[1].min(h[1]);
+            b[2] = b[2].max(h[2]);
+            b[3] = b[3].max(h[3]);
+        } else {
+            hull = Some(h);
+        }
+        Some(())
+    };
+    merge(fill)?;
+    if !std::ptr::eq(fill, stroke) {
+        merge(stroke)?;
+    }
+    let Some([x0, y0, x1, y1]) = hull else {
+        return Some(Rect::default());
+    };
+    let pts = [
+        Point::new(x0, y0),
+        Point::new(x1, y0),
+        Point::new(x0, y1),
+        Point::new(x1, y1),
+    ]
+    .map(|p| matrix.point(p));
+    if pts
+        .iter()
+        .any(|p| !p.finite() || p.x.abs() > 536_870_910. || p.y.abs() > 536_870_910.)
+    {
+        return None;
+    }
+    Some(Rect::from_points(pts.into_iter()))
 }
 fn visible_stroke_padding(node: &Node, scale: f64) -> i32 {
     (node
@@ -590,7 +638,6 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         paths.insert(id.to_owned(), Arc::new(p));
     }
     let (fill_path, stroke_path) = paths[id].pair();
-    let conservative = pair_control_bounds(fill_path, stroke_path, matrix);
     // Reject in floating point before conversion or padding arithmetic.
     let halo_value = if compatible {
         n.effect_outset(scale)
@@ -607,11 +654,52 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     let padding = own_halo
         .saturating_add(neutral_stroke_padding.unwrap_or_else(|| visible_stroke_padding(n, scale)))
         .saturating_add(2);
+    let cull_leaf = |conservative: Rect,
+                     cache: &mut Option<&mut crate::cpu_frame_plan::FrameGeometry>|
+     -> Prepared {
+        let support_bounds = conservative.expand(padding);
+        let leaf_guard_bounds = (!conservative.empty()
+            && conservative.x.abs() < 536_000_000
+            && conservative.y.abs() < 536_000_000
+            && i64::from(conservative.w) < 536_000_000
+            && i64::from(conservative.h) < 536_000_000)
+            .then_some(support_bounds);
+        if FRAME && let Some(cache) = cache.as_deref_mut() {
+            cache.cull(n, matrix, support_bounds);
+        }
+        Prepared {
+            support_culled: false,
+            subtree_cullable: own_cullable,
+            leaf_guard_bounds,
+            fill_bounds: None,
+            matrix,
+            fill: Arc::new(Vec::new()),
+            fill_program_bounds: Rect::default(),
+            strokes: Vec::new(),
+            open_strokes: Vec::new(),
+            stroke_program_bounds: Vec::new(),
+            bounds: Rect::default(),
+            halo: 0,
+            segments: 0,
+        }
+    };
+    if n.children.is_empty()
+        && let Some(bounds) = pair_cached_hull_bounds(fill_path, stroke_path, matrix)
+        && bounds.expand(padding).intersect(guard).empty()
+    {
+        prepared.insert(id.to_owned(), cull_leaf(bounds, &mut reuse));
+        return Ok(Rect::default());
+    }
+    let conservative = pair_control_bounds(fill_path, stroke_path, matrix);
     let support_bounds = if n.children.is_empty() {
         conservative.expand(padding)
     } else {
         Rect::default()
     };
+    if n.children.is_empty() && support_bounds.intersect(guard).empty() {
+        prepared.insert(id.to_owned(), cull_leaf(conservative, &mut reuse));
+        return Ok(Rect::default());
+    }
     let leaf_guard_bounds = (n.children.is_empty()
         && !conservative.empty()
         && conservative.x.abs() < 536_000_000
@@ -619,30 +707,6 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         && i64::from(conservative.w) < 536_000_000
         && i64::from(conservative.h) < 536_000_000)
         .then_some(support_bounds);
-    if n.children.is_empty() && support_bounds.intersect(guard).empty() {
-        if FRAME && let Some(cache) = reuse.as_deref_mut() {
-            cache.cull(n, matrix, support_bounds);
-        }
-        prepared.insert(
-            id.to_owned(),
-            Prepared {
-                support_culled: false,
-                subtree_cullable: own_cullable,
-                leaf_guard_bounds,
-                fill_bounds: None,
-                matrix,
-                fill: Arc::new(Vec::new()),
-                fill_program_bounds: Rect::default(),
-                strokes: Vec::new(),
-                open_strokes: Vec::new(),
-                stroke_program_bounds: Vec::new(),
-                bounds: Rect::default(),
-                halo: 0,
-                segments: 0,
-            },
-        );
-        return Ok(Rect::default());
-    }
     let flatten_fill = |path: &crate::path::Path| -> Result<Vec<crate::path::Contour>, String> {
         let _span = crate::drag_profile::Span::fill_flatten();
         let fill = path.flatten_for_fill(
@@ -959,6 +1023,65 @@ mod source_capacity_tests {
         });
         let mut normal = 2_000_000;
         assert!(account_segments(&mut normal, 1).is_err());
+    }
+}
+
+#[cfg(test)]
+mod hull_tests {
+    use super::*;
+    use crate::math::Point;
+    use crate::path::{Command, Path, SmoothCorner};
+
+    #[test]
+    fn cached_local_hull_encloses_exact_control_bounds_for_affine_matrices() {
+        let fill = Path {
+            commands: vec![
+                Command::Move(Point::new(1.25, -3.5)),
+                Command::Line(Point::new(18., 2.)),
+                Command::Cubic(
+                    Point::new(30., 12.),
+                    Point::new(-4., 22.),
+                    Point::new(9., 31.),
+                ),
+                Command::Arc {
+                    center: Point::new(12., 9.),
+                    radius: Point::new(7., 5.),
+                    start: 0.2,
+                    sweep: 2.4,
+                },
+                Command::SmoothCorner(SmoothCorner {
+                    center: Point::new(5., 4.),
+                    radius: 3.,
+                    power: 3.,
+                    quadrant: 1,
+                }),
+                Command::Close,
+            ],
+            ..Path::default()
+        };
+        let stroke = Path {
+            commands: vec![
+                Command::Move(Point::new(-6., 7.)),
+                Command::Line(Point::new(40., 13.)),
+            ],
+            ..Path::default()
+        };
+        let hull = fill.local_control_hull().expect("finite local hull");
+        assert_eq!(fill.local_control_hull(), Some(hull), "lazy hull is cached");
+        let clone = fill.clone();
+        assert_eq!(fill, clone);
+        let _ = clone.local_control_hull();
+        assert_eq!(fill, clone, "derived hull never affects path equality");
+        for matrix in [
+            Transform::default(),
+            Transform([0., 1., -1., 0., 17.25, -9.5]),
+            Transform([1.75, 0.5, -0.375, 2.25, 0.125, 0.875]),
+            Transform([-2., 0.25, 0.75, -1.5, -120.375, 64.625]),
+        ] {
+            let cached = pair_cached_hull_bounds(&fill, &stroke, matrix).unwrap();
+            let exact = pair_control_bounds(&fill, &stroke, matrix);
+            assert_eq!(cached.intersect(exact), exact);
+        }
     }
 }
 
