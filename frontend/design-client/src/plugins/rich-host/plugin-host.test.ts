@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { crc32, deflateRawSync, inflateSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '../../engine'
-import { blank, node, paint } from '../../model'
+import { blank, defaultTextStyle, node, paint } from '../../model'
 import { importFig } from '../../import-fig'
 import { VectorEngine } from '../../generated/design-kernel/design_kernel'
 import { samplePlugin } from '../sample-plugin'
@@ -1703,6 +1703,82 @@ describe('System font loading', () => {
     expect(fontId).toBeTruthy()
     expect(fontId).not.toBe('default')
     expect(Object.keys(current.state.doc.fonts ?? {})).toContain(fontId)
+    run.close()
+  })
+
+  it('rolls back a system font prepared before a failed plugin turn leaves no font or undo entry', async () => {
+    const current = editor()
+    const face = { id: 'sys-editor-sans', family: 'Editor Sans', style: 'Regular', index: 0, weight: 400, italic: false }
+    const before = current.state.doc, version = current.state.version
+    const run = await openPlugin(current, bundle('FontRollback', `
+      figma.showUI(__html__)
+      figma.ui.onmessage = async (numbers) => {
+        await figma.loadFontAsync({ family: 'Editor Sans', style: 'Regular' })
+        const frame = figma.createFrame()
+        frame.resizeWithoutConstraints(800, 0)
+      }
+    `, '<p>rollback</p>'), { systemFonts: {
+      list: async () => [face],
+      read: async () => ({ face, data: ttf().toString('base64') }),
+    } })
+    try {
+      await expect(run.deliver([0, 1, 0.5])).rejects.toThrow()
+      expect(current.state.doc.fonts).toBeUndefined()
+      expect(current.state.doc).toBe(before)
+      expect(current.state.version).toBe(version)
+      expect(current.canUndo).toBe(false)
+      expect(nodes(current)).toHaveLength(0)
+    } finally { run.close() }
+  })
+
+  it('reuses an existing saved system font after cold reopen and keeps edits undoable', async () => {
+    const current = editor()
+    const face = { id: 'sys-inter', family: 'Inter', style: 'Regular', index: 0, weight: 400, italic: false }
+    const data = readFileSync(new URL('../../../public/fonts/inter/Inter-Regular.ttf', import.meta.url)).toString('base64')
+    current.change('Seed saved system font', doc => {
+      doc.fonts = { 'font:sys:inter-regular': { family: 'Inter Regular', data, index: 0, postscript: 'Inter-Regular' } }
+      const existing = node('text')
+      existing.name = 'Existing'
+      existing.text = 'A'
+      existing.textStyle = { ...defaultTextStyle(), fontId: 'font:sys:inter-regular' }
+      doc.nodes[existing.id] = existing
+      doc.pages[0].children.push(existing.id)
+    })
+    const before = current.authoredDocument
+    const run = await openPlugin(current, bundle('ReopenInter', `
+      figma.loadFontAsync({ family: 'Inter', style: 'Regular' }).then(function () {
+        const text = figma.createText()
+        text.name = 'Added'
+        text.fontName = { family: 'Inter', style: 'Regular' }
+        text.characters = 'B'
+        figma.closePlugin('ok')
+      })
+    `), { systemFonts: { list: async () => [face], read: async () => ({ face, data }) } })
+    expect(run.closeMessage).toBe('ok')
+    const added = named(current, 'Added')
+    expect(added?.textStyle?.fontId).toBe('font:sys:inter-regular')
+    expect(current.state.doc.nodes[named(current, 'Existing')!.id].text).toBe('A')
+    run.close()
+    current.undo()
+    expect(current.authoredDocument).toEqual(before)
+    current.redo()
+    expect(named(current, 'Added')?.textStyle?.fontId).toBe('font:sys:inter-regular')
+  })
+
+  it('keeps a prepared system font after a successful plugin turn', async () => {
+    const current = editor()
+    const face = { id: 'sys-editor-sans', family: 'Editor Sans', style: 'Regular', index: 0, weight: 400, italic: false }
+    const run = await openPlugin(current, bundle('FontPersist', `
+      figma.loadFontAsync({ family: 'Editor Sans', style: 'Regular' }).then(function () {
+        figma.closePlugin('loaded')
+      })
+    `), { systemFonts: {
+      list: async () => [face],
+      read: async () => ({ face, data: ttf().toString('base64') }),
+    } })
+    expect(run.closeMessage).toBe('loaded')
+    expect(Object.keys(current.state.doc.fonts ?? {})).toEqual(['font:sys:editor-sans-regular'])
+    expect(current.canUndo).toBe(true)
     run.close()
   })
 
