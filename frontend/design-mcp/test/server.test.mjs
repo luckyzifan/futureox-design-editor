@@ -307,6 +307,21 @@ test('static catalog cannot survive revocation or be restored by a late reply af
   assert.equal(late.server.toolCatalogCache, null)
 })
 
+test('closing a session detaches its output error listener from a reused stream', async () => {
+  const output = new PassThrough()
+  output.resume()
+  const backend = { listTools: async () => [descriptor], callTool: async () => ({ ok: true, revision: 1, result: {} }) }
+  for (let index = 0; index < 4; index++) {
+    const input = new PassThrough()
+    const server = new DesignMcpServer({ input, output, diagnostics: new PassThrough(), backend }).start()
+    assert.equal(output.listenerCount('error'), 1)
+    await server.close()
+    assert.equal(output.listenerCount('error'), 0)
+    input.destroy()
+  }
+  output.destroy()
+})
+
 test('direct message entry delivers serialized envelopes to responseSink without touching JSONL output', async t => {
   const input = new PassThrough(), output = new PassThrough(), diagnostics = new PassThrough()
   const delivered = []

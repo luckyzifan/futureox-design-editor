@@ -412,6 +412,7 @@ export class DesignMcpServer {
     this.input.off('end', this.onEnd)
     this.input.off('error', this.onInputError)
     this.input.pause?.()
+    this.output.off?.('error', this.onOutputError)
     for (const state of this.activeWork) { state.cancelled = true; clearTimeout(state.timer); state.controller.abort(new Error('MCP session closed')) }
     this.requests.clear()
     this.activeWork.clear()
