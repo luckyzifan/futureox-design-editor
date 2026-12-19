@@ -2561,6 +2561,15 @@ register('save-export-folder', async value => {
   try {
     written = await commitFolderExport(inspection)
   } catch (error) {
+    if (error?.code === 'EXPORT_FOLDER_PARTIAL') {
+      return {
+        status: 'error',
+        code: 'EXPORT_FOLDER_PARTIAL',
+        message: text.exportFolderPartial(error.writtenNames, error.failedName),
+        writtenFiles: error.writtenNames,
+        failedFile: error.failedName,
+      }
+    }
     if (error?.code === 'EXPORT_SAVE_REJECTED') {
       return { status: 'error', code: 'EXPORT_SAVE_REJECTED', message: text.exportSaveRejected }
     }

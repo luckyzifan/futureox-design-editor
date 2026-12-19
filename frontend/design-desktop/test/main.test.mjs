@@ -3452,3 +3452,37 @@ test('Linux command rows preserve old Sketch commands and use literal shortcut c
     await state.dispose()
   }
 })
+
+import fsForLateFolderTest from 'node:fs/promises'
+import { syncBuiltinESMExports as syncLateFolderImports } from 'node:module'
+test('generic folder late rename failure reports its partial filenames', async () => {
+ const state=await host({platform:'linux'})
+ const root=path.join(state.root,'late-folder-export'), realRename=fsForLateFolderTest.rename
+ const a=path.join(root,'A.png'),b=path.join(root,'B.png')
+ const priorA=Buffer.from('priorA'),priorB=Buffer.from('priorB')
+ const payload=Uint8Array.from([137,80,78,71,13,10,26,10,1])
+ const files=[{relativeName:'A.png',bytes:payload},{relativeName:'B.png',bytes:payload}]
+ let injected=false
+ try{
+  await mkdir(root);await writeFile(a,priorA);await writeFile(b,priorB)
+  state.open.push({canceled:false,filePaths:[root]});state.messages.push({response:0})
+  assert.deepEqual(await state.invoke('save-export-folder',{files}),{status:'cancelled',saved:false,cancelled:true})
+  assert.deepEqual(await readFile(a),priorA);assert.deepEqual(await readFile(b),priorB)
+  fsForLateFolderTest.rename=async (src,dst)=>{
+   if(!injected&&dst===b&&String(src).endsWith('.tmp')){
+    injected=true;assert.deepEqual(new Uint8Array(await readFile(a)),payload)
+    throw Object.assign(new Error('test late rename failure'),{code:'EIO'})
+   }
+   return realRename(src,dst)
+  };syncLateFolderImports()
+  state.open.push({canceled:false,filePaths:[root]});state.messages.push({response:1})
+  const result=await state.invoke('save-export-folder',{files}).catch(e=>({rejected:true,code:e.code,message:e.message,files:e.files??null}))
+  assert(injected);assert.deepEqual(new Uint8Array(await readFile(a)),payload);assert.deepEqual(await readFile(b),priorB)
+  assert.deepEqual((await fsForLateFolderTest.readdir(root)).sort(),['A.png','B.png'])
+  assert.equal(result?.status,'error');assert.equal(result?.code,'EXPORT_FOLDER_PARTIAL')
+  assert.deepEqual(result.writtenFiles,['A.png']);assert.equal(result.failedFile,'B.png')
+  assert.match(result.message,/A\.png/);assert.match(result.message,/B\.png/)
+  assert(!JSON.stringify(result).includes(root))
+
+ }finally{fsForLateFolderTest.rename=realRename;syncLateFolderImports();await state.dispose()}
+})
