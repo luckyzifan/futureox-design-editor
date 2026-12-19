@@ -2296,21 +2296,20 @@ impl GradientCoordinates {
         if self.offsets.is_empty() {
             return None;
         }
-        let point = self.inverse.point(device);
-        let local = self
-            .projection
-            .map_or(point, |projection| projection.point(point));
-        if !local.finite() {
-            return None;
-        }
-        let raw = self.fixed_gradient.as_ref().map_or_else(
-            || {
-                let uv = Point::new(local.x / self.w, local.y / self.h);
-                let uv = self.paint_inverse.map_or(uv, |m| m.point(uv));
-                self.gradient_t(uv.x, uv.y)
-            },
-            |g| f64::from(g.parameter(device)),
-        );
+        let raw = if let Some(fixed) = self.fixed_gradient.as_ref() {
+            f64::from(fixed.gated_parameter(device, &self.inverse, self.projection.as_ref())?)
+        } else {
+            let point = self.inverse.point(device);
+            let local = self
+                .projection
+                .map_or(point, |projection| projection.point(point));
+            if !local.finite() {
+                return None;
+            }
+            let uv = Point::new(local.x / self.w, local.y / self.h);
+            let uv = self.paint_inverse.map_or(uv, |m| m.point(uv));
+            self.gradient_t(uv.x, uv.y)
+        };
         let t = spread_parameter(raw, self.spread);
         let index = self.offsets.partition_point(|offset| *offset < t);
         if index < self.offsets.len() && self.offsets[index] == t {
@@ -2618,7 +2617,7 @@ pub(crate) struct RotatedWindow {
 #[cfg(not(target_arch = "wasm32"))]
 mod rotated_window;
 #[cfg(not(target_arch = "wasm32"))]
-use rotated_window::{partition_rotated};
+use rotated_window::partition_rotated;
 
 /// Gradient or solid sampling that does not touch a streamed image cache.
 /// Scanline workers can share it. Image rows and mesh fills stay on the
