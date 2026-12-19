@@ -10,7 +10,7 @@
     "design-studio/crates/design-kernel/src/fig.rs": 4063,
     "design-studio/crates/design-kernel/src/fig/components.rs": 3980,
     "design-studio/crates/design-kernel/src/fig/export.rs": 6875,
-    "design-studio/crates/design-kernel/src/font.rs": 5254,
+    "design-studio/crates/design-kernel/src/font.rs": 5186,
     "design-studio/crates/design-kernel/src/gpu.rs": 6979,
     "design-studio/crates/design-kernel/src/interop/convert.rs": 4509,
     "design-studio/crates/design-kernel/src/interop/sketch_export.rs": 7218,

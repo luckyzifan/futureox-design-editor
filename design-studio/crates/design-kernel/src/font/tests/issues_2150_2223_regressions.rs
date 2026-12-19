@@ -727,3 +727,296 @@ fn issue_2223_platform_fallback_discovers_stem_mismatched_bold_and_emboldens_lig
         "Medium (500) fallback face requested at Bold (700) must receive synthetic bold ({medium_at_700} vs {medium_at_500})"
     );
 }
+
+#[test]
+fn fallback_preferred_family_wins_over_a_later_covering_family() {
+    use base64::Engine as _;
+    use sha2::{Digest as _, Sha256};
+
+    let abeezee = bundled_font_bytes("abeezee/ABeeZee-Regular.ttf");
+    let dejavu = bundled_font_bytes("dejavu/DejaVuSans.ttf");
+    let segoe_emoji = patch_sfnt_font(&dejavu, Some("Segoe UI Emoji"), None, &[], &[]);
+    let color_emoji = patch_sfnt_font(&dejavu, Some("Noto Color Emoji"), None, &[], &[]);
+    let entries: Vec<serde_json::Value> = [
+        ("Noto Color Emoji", &color_emoji),
+        ("Segoe UI Emoji", &segoe_emoji),
+    ]
+    .into_iter()
+    .map(|(family, bytes)| {
+        serde_json::json!({
+            "family": family,
+            "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+            "index": 0,
+            "platformFallback": true
+        })
+    })
+    .collect();
+    let id = |bytes: &[u8]| host_font_id(Sha256::digest(bytes).into(), 0);
+    let segoe_emoji_id = id(&segoe_emoji);
+    let color_emoji_id = id(&color_emoji);
+    assert_ne!(segoe_emoji_id, color_emoji_id);
+
+    let mut fonts = Fonts::new();
+    fonts.load(&abeezee).unwrap();
+    assert_eq!(
+        fonts
+            .install_local_fonts_json(&serde_json::Value::Array(entries).to_string())
+            .unwrap(),
+        2
+    );
+    for face_id in [&segoe_emoji_id, &color_emoji_id] {
+        let face = fonts.face(face_id, 400.).unwrap();
+        assert!(Fonts::face_covers_char(face.borrow_face(), '😀'));
+    }
+    // Both script-preferred families cover U+1F600, and the later preference
+    // family is installed first. The first preference entry must still win.
+    let node = make_text_node("😀", 24.0, 120.0, 48.0, TextStyle::default());
+    let layout = fonts.node_measure(&node, None).unwrap();
+    let glyph = layout
+        .glyphs
+        .iter()
+        .find(|glyph| !glyph.skip_ink)
+        .expect("emoji glyph");
+    assert_eq!(glyph.font_id, segoe_emoji_id);
+    assert_ne!(glyph.font_id, color_emoji_id);
+}
+
+#[test]
+fn fallback_style_duplicates_default_and_empty_candidates_stay_stable() {
+    use base64::Engine as _;
+
+    let abeezee = bundled_font_bytes("abeezee/ABeeZee-Regular.ttf");
+    let lato = bundled_font_bytes("lato/Lato-Regular.ttf");
+    let noto = bundled_font_bytes("NotoSansSC.ttf");
+    let encode = |bytes: &[u8]| -> Arc<str> {
+        base64::engine::general_purpose::STANDARD
+            .encode(bytes)
+            .into()
+    };
+    let resources = BTreeMap::from([
+        (
+            "latin".to_string(),
+            FontResource {
+                family: "ABeeZee".into(),
+                data: encode(&abeezee),
+                index: 0,
+                postscript: Some("ABeeZee-Regular".into()),
+            },
+        ),
+        (
+            "cyr".to_string(),
+            FontResource {
+                family: "Lato".into(),
+                data: encode(&lato),
+                index: 0,
+                postscript: Some("Lato-Regular".into()),
+            },
+        ),
+    ]);
+    let mut fonts = Fonts::new();
+    fonts.load(&noto).unwrap();
+    let fonts = fonts.with_resources(&resources).unwrap();
+    let picked = |font_id: &str, fallbacks: &[&str], text: &str| -> Vec<String> {
+        let node = make_text_node(
+            text,
+            24.0,
+            240.0,
+            48.0,
+            TextStyle {
+                font_id: font_id.to_owned(),
+                fallbacks: fallbacks.iter().map(|id| (*id).to_owned()).collect(),
+                ..TextStyle::default()
+            },
+        );
+        fonts
+            .node_measure(&node, None)
+            .unwrap()
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.font_id.clone())
+            .collect()
+    };
+    let all = |id: &str, ids: &[String]| {
+        assert!(!ids.is_empty(), "no glyphs resolved for {id}");
+        assert!(ids.iter().all(|glyph| glyph == id), "{ids:?} != {id}");
+    };
+
+    // Repeated absent faces and repeated `default` entries must neither be
+    // skipped nor trigger the separate default append.
+    let duplicate_default = picked("latin", &["missing", "missing", "default", "default"], "你");
+    all("default", &duplicate_default);
+    // A repeated authored fallback beats the later default candidate.
+    let duplicate_cyr = picked("latin", &["missing", "cyr", "cyr", "default"], "Ж");
+    all("cyr", &duplicate_cyr);
+    // No face covers the cluster: keep shaping on the primary id, never panic.
+    let uncovered = picked("latin", &["missing"], "\u{e000}");
+    all("latin", &uncovered);
+    let empty = picked("latin", &[], "\u{e000}");
+    all("latin", &empty);
+}
+
+/// The pre-lazy fallback chain, retained as an independent oracle for the
+/// mixed-script parity test. Do not simplify it to use the production lazy path.
+fn legacy_chain_for_fallback_test(
+    fonts: &Fonts,
+    font_id: &str,
+    weight: f32,
+    fallbacks: &[String],
+    cluster: &str,
+) -> Vec<String> {
+    fn push_family_faces(family: &PlatformFamily, weight: f32, chain: &mut Vec<String>) {
+        let mut nearest = 0usize;
+        let mut nearest_distance = f32::INFINITY;
+        for (index, (member_weight, _)) in family.faces.iter().enumerate() {
+            let distance = (*member_weight as f32 - weight).abs();
+            if distance < nearest_distance {
+                nearest_distance = distance;
+                nearest = index;
+            }
+        }
+        if let Some((_, id)) = family.faces.get(nearest)
+            && !chain.contains(id)
+        {
+            chain.push(id.clone());
+        }
+        for (index, (_, id)) in family.faces.iter().enumerate() {
+            if index != nearest && !chain.contains(id) {
+                chain.push(id.clone());
+            }
+        }
+    }
+    let mut chain = std::iter::once(font_id.to_owned())
+        .chain(fallbacks.iter().cloned())
+        .collect::<Vec<_>>();
+    if fonts.local_source_fonts {
+        match cluster_platform_script_preference(cluster) {
+            PlatformScriptPreference::Ordered(keys) => {
+                for &pref in keys {
+                    if let Some(family) =
+                        fonts.local.platform_families.iter().find(|f| f.key == pref)
+                    {
+                        push_family_faces(family, weight, &mut chain);
+                    }
+                }
+            }
+            PlatformScriptPreference::CjkHan => {
+                for family in &fonts.local.platform_families {
+                    if is_cjk_han_platform_family(&family.key) {
+                        push_family_faces(family, weight, &mut chain);
+                    }
+                }
+            }
+            PlatformScriptPreference::None => {}
+        }
+        for family in &fonts.local.platform_families {
+            push_family_faces(family, weight, &mut chain);
+        }
+    }
+    if !fonts.data.is_empty() && !chain.iter().any(|id| id == "default") {
+        chain.push("default".into());
+    }
+    chain
+}
+
+fn legacy_choice_for_fallback_test(
+    fonts: &Fonts,
+    font_id: &str,
+    weight: f32,
+    fallbacks: &[String],
+    cluster: &str,
+) -> String {
+    for id in legacy_chain_for_fallback_test(fonts, font_id, weight, fallbacks, cluster) {
+        if let Ok(face) = fonts.face(&id, weight)
+            && cluster
+                .chars()
+                .all(|c| Fonts::face_covers_char(face.borrow_face(), c))
+        {
+            return id;
+        }
+    }
+    font_id.to_owned()
+}
+
+#[test]
+fn primary_miss_mixed_cjk_emoji_matches_legacy_chain_oracle() {
+    use base64::Engine as _;
+    use sha2::{Digest as _, Sha256};
+
+    let abeezee = bundled_font_bytes("abeezee/ABeeZee-Regular.ttf");
+    let lato = bundled_font_bytes("lato/Lato-Regular.ttf");
+    let noto = bundled_font_bytes("NotoSansSC.ttf");
+    let dejavu = bundled_font_bytes("dejavu/DejaVuSans.ttf");
+    let entries: Vec<serde_json::Value> = [
+        ("Lato", &lato),
+        ("Noto Sans SC", &noto),
+        ("DejaVu Sans", &dejavu),
+    ]
+    .into_iter()
+    .map(|(family, bytes)| {
+        serde_json::json!({
+            "family": family,
+            "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+            "index": 0,
+            "platformFallback": true
+        })
+    })
+    .collect();
+    let noto_id = host_font_id(Sha256::digest(&noto).into(), 0);
+    let dejavu_id = host_font_id(Sha256::digest(&dejavu).into(), 0);
+    let mut fonts = Fonts::new();
+    fonts.load(&abeezee).unwrap();
+    assert_eq!(
+        fonts
+            .install_local_fonts_json(&serde_json::Value::Array(entries).to_string())
+            .unwrap(),
+        3
+    );
+    let style = TextStyle {
+        fallbacks: vec!["missing".into(), "missing".into()],
+        ..TextStyle::default()
+    };
+    let text = "A你😀Ж";
+    let node = make_text_node(text, 24.0, 240.0, 48.0, style.clone());
+    let layout = fonts.node_measure(&node, None).unwrap();
+    let mut utf16 = 0usize;
+    let mut expected = Vec::new();
+    for ch in text.chars() {
+        expected.push((
+            utf16,
+            legacy_choice_for_fallback_test(
+                &fonts,
+                &style.font_id,
+                style.weight,
+                &style.fallbacks,
+                &ch.to_string(),
+            ),
+        ));
+        utf16 += ch.len_utf16();
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for glyph in &layout.glyphs {
+        let (_, want) = expected
+            .iter()
+            .find(|(offset, _)| *offset == glyph.cluster)
+            .expect("glyph belongs to a known test cluster");
+        assert_eq!(
+            &glyph.font_id, want,
+            "cluster {} differs from the legacy chain oracle",
+            glyph.cluster
+        );
+        seen.insert(glyph.cluster);
+    }
+    assert_eq!(seen.len(), expected.len(), "every cluster must have glyphs");
+    let by_offset = |offset: usize| {
+        expected
+            .iter()
+            .find(|(candidate, _)| *candidate == offset)
+            .unwrap()
+            .1
+            .as_str()
+    };
+    assert_eq!(by_offset(0), "default");
+    assert_eq!(by_offset(1), noto_id);
+    assert_eq!(by_offset(2), dejavu_id);
+    assert_eq!(by_offset(4), dejavu_id);
+}
