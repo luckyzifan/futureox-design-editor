@@ -466,3 +466,79 @@ fn profile_specific_limits_reject_before_rendering() {
             .is_err()
     );
 }
+
+fn legacy_transcode_png_16_to_8(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::IDENTITY);
+    let mut reader = decoder.read_info().unwrap();
+    let height = reader.info().height;
+    let mut info = reader.info().clone();
+    info.bit_depth = png::BitDepth::Eight;
+    if info.srgb.is_some() {
+        info.icc_profile = None;
+    }
+    let cicp = info.coding_independent_code_points.take();
+    let mut output = Vec::new();
+    let mut encoder = png::Encoder::with_info(&mut output, info).unwrap();
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder.write_header().unwrap();
+    if let Some(tag) = cicp {
+        writer
+            .write_chunk(
+                png::chunk::ChunkType(*b"cICP"),
+                &[
+                    tag.color_primaries,
+                    tag.transfer_function,
+                    tag.matrix_coefficients,
+                    u8::from(tag.is_video_full_range_image),
+                ],
+            )
+            .unwrap();
+    }
+    let mut rows = writer.stream_writer().unwrap();
+    for _ in 0..height {
+        let row = reader.next_row().unwrap().unwrap();
+        let converted: Vec<u8> = row
+            .data()
+            .chunks_exact(2)
+            .map(|pair| {
+                ((u32::from(u16::from_be_bytes([pair[0], pair[1]])) * 255 + 32767) / 65535) as u8
+            })
+            .collect();
+        rows.write_all(&converted).unwrap();
+    }
+    rows.finish().unwrap();
+    writer.finish().unwrap();
+    output
+}
+
+#[test]
+fn managed_eight_bit_png_is_byte_identical_to_legacy_transcode() {
+    for (space, fill) in [
+        ("srgb", "color(srgb 1 0.4 0.2 / 0.75)"),
+        ("display-p3", "color(display-p3 1 0.3 0.2 / 0.5)"),
+    ] {
+        let mut doc = solid(24., 24., -5.25, 1.5);
+        doc["colorManagement"] =
+            json!({"documentSpace":space,"referenceWhiteNits":203,"peakLuminanceNits":1000});
+        doc["nodes"]["r"]["fills"][0]["color"] = json!(fill);
+        let mut e = engine(&doc);
+        let mut direct_request = json!({
+            "pageId":"p","bounds":{"x":-5.25,"y":1.5,"width":24,"height":24},
+            "scale":2.0,"rasterProfile":"figma","bitDepth":8
+        });
+        let direct = e
+            .render_region_png_json(&direct_request.to_string())
+            .unwrap();
+        direct_request["bitDepth"] = json!(16);
+        let wide = e
+            .render_region_png_json(&direct_request.to_string())
+            .unwrap();
+        assert_eq!(
+            direct,
+            legacy_transcode_png_16_to_8(&wide),
+            "managed 8-bit export drifted for {space}"
+        );
+    }
+}
