@@ -90,7 +90,8 @@ KERNEL_INPUT_DIRS = (
 # target cfg (or a descendant of such a module). They are absent from the
 # wasm32 `cargo check` dep-info, so their edits cannot change the WASM kernel.
 # Keep the files that declare these modules fingerprinted; list leaf files
-# only. Test-only modules, binaries and build scripts stay fingerprinted too.
+# only. Build scripts stay fingerprinted; test-only modules and binaries are
+# filtered separately by `_is_test_or_binary_source`.
 KERNEL_INPUT_EXCLUDES = (
     # design-color/src/blend.rs gates this with any(test,
     # all(feature = "fast-rgba8", target_os = "macos", target_arch = "aarch64")).
@@ -262,6 +263,25 @@ def _sha256_file(path):
     return digest.hexdigest()
 
 
+def _is_test_or_binary_source(relative):
+    """True for workspace Rust files that `cargo rustc --lib` on wasm32 never
+    compiles: test-only modules and `src/bin` targets. Vendor sources stay
+    fingerprinted because their helper modules are production code."""
+    prefix = 'design-studio/crates/'
+    if not relative.startswith(prefix):
+        return False
+    parts = relative[len(prefix):].split('/')
+    if len(parts) < 3 or parts[1] != 'src':
+        return False
+    source = parts[2:]
+    if source[0] == 'bin':
+        return True
+    name = source[-1]
+    if name == 'tests.rs' or name.endswith('_tests.rs'):
+        return True
+    return any(part in ('tests', 'renderer_tests') for part in source[:-1])
+
+
 def _kernel_input_paths(root):
     """Collect input files with scandir; symlinked files stay inputs, symlinked
     directories are not traversed (matching Path.rglob defaults)."""
@@ -285,7 +305,7 @@ def _kernel_input_paths(root):
                     elif entry.is_file():
                         file_path = Path(entry.path)
                         relative = file_path.relative_to(root).as_posix()
-                        if relative in excluded:
+                        if relative in excluded or _is_test_or_binary_source(relative):
                             continue
                         # Only the native wgpu device includes this source. All
                         # shared and future shaders remain hashed by default.
