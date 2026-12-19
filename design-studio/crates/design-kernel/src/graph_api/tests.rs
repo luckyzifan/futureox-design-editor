@@ -21,7 +21,7 @@ fn checked_compact_snapshot(api: &GraphApi) -> String {
     serde_json::to_string(&decoded).unwrap()
 }
 
-fn document_json() -> String {
+pub(super) fn document_json() -> String {
     let mut doc = Document {
         reviews: Vec::new(),
         design_system: None,
