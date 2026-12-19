@@ -1,3 +1,4 @@
+import { installDom } from '../test-dom'
 import { readFileSync } from 'node:fs'
 import { afterEach, expect, test, vi } from 'vitest'
 import { hoverRefreshDelayMs } from './power-policy'
@@ -8,18 +9,18 @@ afterEach(() => {
   vi.resetModules()
 })
 
-test('live host display refresh updates hover and native admission consumers after a cross-display move', async () => {
+test('live host display refresh updates hover and native admission consumers after a cross-display move', async ({ onTestFinished }) => {
   let listener: ((hz: number | undefined) => void) | undefined
-  vi.stubGlobal('window', {
-    coreDesktop: {
-      version: 1,
-      displayFrequencyHz: 60,
-      onDisplayFrequency: (callback: (hz: number | undefined) => void) => {
-        listener = callback
-        return () => { listener = undefined }
-      },
+  const dom = installDom(['window'])
+  onTestFinished(() => dom.window.close())
+  dom.window.coreDesktop = {
+    version: 1,
+    displayFrequencyHz: 60,
+    onDisplayFrequency: (callback: (hz: number | undefined) => void) => {
+      listener = callback
+      return () => { listener = undefined }
     },
-  })
+  }
   vi.resetModules()
   const { currentTileSchedulePolicy } = await import('./tile-schedule-source')
   expect(currentTileSchedulePolicy().displayFrequencyHz).toBe(60)

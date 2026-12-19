@@ -4,7 +4,7 @@ import type { Editor, View } from './engine'
 export const CAMERA_ANIMATION_FRAMES = 8
 /** Wall-clock transition duration. Deriving progress from rAF timestamps keeps
  * the same ~133 ms feel on 120/144 Hz displays instead of compressing it to
- * 8 raw frames (half speed on a 120 Hz panel) or stretching it on 30 Hz. */
+ * 8 raw frames (half the duration on a 120 Hz panel) or stretching it on 30 Hz. */
 export const CAMERA_ANIMATION_DURATION_MS = (CAMERA_ANIMATION_FRAMES * 1000) / 60
 type Run = {
   last: View; session: number; docId: string; page: string
