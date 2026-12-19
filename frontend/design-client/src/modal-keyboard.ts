@@ -30,7 +30,7 @@ export function modalTabStops(root: ParentNode): HTMLElement[] {
   })
 }
 
-function isolateModal(container: HTMLElement) {
+export function isolateModalBackground(container: HTMLElement) {
   const saved: { element: Element; inert: string | null }[] = []
   let node: HTMLElement | null = container
   while (node?.parentElement) {
@@ -42,7 +42,12 @@ function isolateModal(container: HTMLElement) {
     if (node.parentElement === document.body) break
     node = node.parentElement
   }
-  return saved
+  return () => {
+    for (const { element, inert } of saved) {
+      if (inert === null) element.removeAttribute('inert')
+      else element.setAttribute('inert', inert)
+    }
+  }
 }
 
 /** Move focus into a dialog, keep Tab inside it, and restore the opener on close.
@@ -62,7 +67,7 @@ export function useModalOwnership(
     const opener = preferred?.isConnected ? preferred
       : document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
     const overflow = document.body.style.overflow
-    const saved = isolateModal(root)
+    const restoreBackground = isolateModalBackground(root)
     document.body.style.overflow = 'hidden'
     const focusable = () => {
       const control = focus.current
@@ -130,10 +135,7 @@ export function useModalOwnership(
       cancelPendingBlur()
       document.removeEventListener('focusin', retain)
       document.removeEventListener('focusout', retainAfterBlur)
-      for (const { element, inert } of saved) {
-        if (inert === null) element.removeAttribute('inert')
-        else element.setAttribute('inert', inert)
-      }
+      restoreBackground()
       document.body.style.overflow = overflow
       if (opener?.isConnected && opener !== document.body && !opener.closest('[inert]')) opener.focus({ preventScroll: true })
     }
