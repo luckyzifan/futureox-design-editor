@@ -135,6 +135,27 @@ function findOne(id, callback, startInInstance) {
 function findChildren(id, callback) {
   return host('children', { id: id }).ids.map(wrap).filter(function (node) { return !callback || callback(node) })
 }
+// Keep host paint provenance out of ordinary guest JSON. Enumerable symbols
+// follow object spread, but not a fresh Figma image-paint literal.
+const imagePaintOrigin = Symbol()
+function exposeImagePaints(fills) {
+  return fills.map(function (fill) {
+    if (fill.type === 'IMAGE' && typeof fill.__futureoxPaintOrigin === 'string') {
+      Object.defineProperty(fill, imagePaintOrigin, { value: fill.__futureoxPaintOrigin, enumerable: true })
+      delete fill.__futureoxPaintOrigin
+    }
+    return fill
+  })
+}
+function marshalImagePaints(fills) {
+  return fills.map(function (fill) {
+    if (!fill || typeof fill !== 'object') return fill
+    const result = { ...fill }
+    delete result.__futureoxPaintOrigin
+    if (typeof fill[imagePaintOrigin] === 'string') result.__futureoxPaintOrigin = fill[imagePaintOrigin]
+    return result
+  })
+}
 function wrap(id) {
   if (proxies.has(id)) return proxies.get(id)
   const proxy = new Proxy({ id: id }, {
@@ -301,6 +322,7 @@ function wrap(id) {
       const snap = read(nodeId)
       if (prop === 'vectorNetwork' && snap.type === 'VECTOR') return host('readVectorNetwork', { id: nodeId })
       if (prop === 'vectorPaths' && snap.type === 'VECTOR') return host('readVectorPaths', { id: nodeId })
+      if (prop === 'fills' && Array.isArray(snap.fills)) return exposeImagePaints(snap.fills)
       if (Object.prototype.hasOwnProperty.call(snap, prop)) return snap[prop]
       return undefined
     },
@@ -314,7 +336,7 @@ function wrap(id) {
         host('writeVectorPaths', { id: target.id, paths: value })
         return true
       }
-      host('patch', { id: target.id, props: { [prop]: value } })
+      host('patch', { id: target.id, props: { [prop]: prop === 'fills' && Array.isArray(value) ? marshalImagePaints(value) : value } })
       return true
     },
   })
