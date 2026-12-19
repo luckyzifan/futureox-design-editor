@@ -62,8 +62,22 @@ when all of these are observed, not merely listed:
 
 ## #84 external clients
 
+Probe packaged binaries first (still not an acceptance pass):
+
 ```bash
 node frontend/design-desktop/scripts/mcp-client-acceptance.mjs
+```
+
+Exercise the installed clients through the live packaged-MCP harness. Each
+client session and the installed-package session record must come from the
+same signed artifact; a missing client stays `missing_environment`:
+
+```bash
+node frontend/design-desktop/test/packaged-local-mcp.mjs \
+  --live-clients \
+  --client-sessions=claude,codex,kimi-cli,kimi-code,dsh \
+  --installed-session=<absolute/session.json>
+node --test frontend/design-mcp/test/external-client-profiles-acceptance.test.mjs
 ```
 
 Record one row per client and all six steps. A step is `passed` only with
@@ -89,9 +103,26 @@ These tests cover the harness behavior without needing a signed artifact:
 ```bash
 node --test frontend/design-desktop/test/release-acceptance-harness.test.mjs
 node --test frontend/design-desktop/test/external-mcp-clients.test.mjs
+node --test frontend/design-desktop/test/external-mcp-live.test.mjs
 node --test frontend/design-desktop/test/release-acceptance.test.mjs
 node --test frontend/design-desktop/test/journey-scratch.test.mjs
+node --test frontend/design-desktop/test/staged-release-acceptance.test.mjs
+node --test frontend/design-mcp/test/external-client-profiles-acceptance.test.mjs
 ```
+
+The staged desktop artifacts can be verified without claiming a signed
+installer when `frontend/design-desktop/dist` and the platform Electron
+distribution are supplied:
+
+```bash
+node scripts/verify-staged-release-acceptance.mjs \
+  --bundle-dir=<absolute/frontend/design-desktop/dist> \
+  --electron-dist=<absolute/electron-dist>
+```
+
+That report labels its scope as staged bundle bytes and keeps
+`releaseAcceptance: not_closed`; it does not replace the signed-package flow
+above.
 
 `release-acceptance-harness.test.mjs` proves that a missing package produces
 `releaseAcceptance: not_closed`, every step stays `not_run`, and the process
