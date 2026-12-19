@@ -1256,6 +1256,9 @@ export function buildSketchPluginBundle(
     ${moduleEntries.join(',\n    ')}
   })
   const __cache = Object.create(null)
+  const __apply = Reflect.apply
+  const __ownDescriptor = Object.getOwnPropertyDescriptor
+  const __hasOwn = Object.hasOwn
 
   function __normalizePath(baseDir, request) {
     const combined = (baseDir ? baseDir + '/' + request : request).split('/')
@@ -1282,11 +1285,14 @@ export function buildSketchPluginBundle(
         if (Object.prototype.hasOwnProperty.call(__modules, candidates[i])) { resolved = candidates[i]; break }
       }
       if (!resolved) throw new Error('Cannot find Sketch module "' + key + '"')
-      if (Object.prototype.hasOwnProperty.call(__cache, resolved)) return __cache[resolved].exports
+      if (Object.prototype.hasOwnProperty.call(__cache, resolved)) return __cache[resolved].module.exports
       const mod = { exports: {} }
-      __cache[resolved] = mod
+      // skpm uses the script's top-level receiver for declared entry points.
+      // Do not give a command or dependency the shared module table as "this".
+      const receiver = Object.create(null)
+      __cache[resolved] = { module: mod, receiver }
       const logFn = function() { console.log.apply(console, arguments) }
-      __modules[resolved](mod, mod.exports, __makeRequire(resolved, context), context, logFn, logFn)
+      __apply(__modules[resolved], receiver, [mod, mod.exports, __makeRequire(resolved, context), context, logFn, logFn])
       return mod.exports
     }
   }
@@ -1313,13 +1319,24 @@ export function buildSketchPluginBundle(
 
   const __exported = __makeRequire('', __context)(__selected.script)
   let __fn = null
+  let __fnReceiver
   if (typeof __exported === 'function') __fn = __exported
   else if (__exported && typeof __exported[__selected.handler] === 'function') __fn = __exported[__selected.handler]
   else if (__exported && typeof __exported.default === 'function') __fn = __exported.default
   else if (__exported && typeof __exported.onRun === 'function') __fn = __exported.onRun
+  if (!__fn) {
+    // Consult only the selected script's own declared handler. Accessors and
+    // prototype handlers do not participate, and require() still returns exports.
+    const receiver = __cache[__selected.script].receiver
+    const descriptor = __ownDescriptor(receiver, __selected.handler)
+    if (descriptor && __hasOwn(descriptor, 'value') && typeof descriptor.value === 'function') {
+      __fn = descriptor.value
+      __fnReceiver = receiver
+    }
+  }
   if (!__fn) throw new Error('Sketch command handler "' + __selected.handler + '" was not exported by ' + __selected.script)
 
-  const __ret = __fn(__context)
+  const __ret = __fnReceiver ? __apply(__fn, __fnReceiver, [__context]) : __fn(__context)
   if (__ret && typeof __ret.then === 'function') {
     await __ret
   }
