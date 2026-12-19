@@ -8,6 +8,7 @@ type SketchCommandSpec = {
   name: string
   script: string
   handler: string
+  supplierActions?: Record<string, string>
 }
 
 function cleanText(value: unknown, fallback: string, max: number): string {
@@ -88,13 +89,81 @@ export function parseSketchManifest(raw: unknown): {
         }
       }
     }
-    commands.push({ identifier, name: cmdName, script, handler })
+    const handlers = entry.handlers as { run?: unknown; actions?: Record<string, unknown> } | undefined
+    const actions = handlers?.actions
+    const supplierActions = obj.suppliesData === true && obj.commands.length === 1 &&
+      entry.handler === undefined && handlers?.run === undefined && actions && typeof actions === 'object' && !Array.isArray(actions) && Object.keys(actions).length <= 24
+      ? Object.fromEntries(Object.entries(actions).filter(([key, value]) =>
+        !['__proto__', 'constructor', 'prototype'].includes(key) && /^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(key) && typeof value === 'string' && /^[a-zA-Z_$][a-zA-Z0-9_$]{0,79}$/.test(value),
+      )) as Record<string, string>
+      : undefined
+    commands.push({ identifier, name: cmdName, script, handler, ...(supplierActions?.Startup ? { supplierActions } : {}) })
   }
   if (!commands.length) {
     throw new PluginApiError('invalid_manifest', 'Sketch manifest has no runnable script commands')
   }
   return { name, id, commands }
 }
+
+const SKETCH_TEXT_SUPPLIER_SHIM = String.raw`
+  const registered = new Map()
+  let pending = null
+  const dataSupplier = Object.freeze({
+    registerDataSupplier: function (kind, name, action) {
+      if (!Object.hasOwn(__supplier, action) || action === 'Startup' || action === 'Shutdown' ||
+          typeof name !== 'string' || name.length > 80) throw new Error('Invalid Sketch supplier registration')
+      if (kind === 'public.text') registered.set(action, name)
+    },
+    deregisterDataSuppliers: function () { registered.clear() },
+    supplyData: function (key, values) {
+      if (!pending || key !== pending.key || !Array.isArray(values) ||
+          values.length !== pending.count || pending.values.some(value => value !== undefined))
+        throw new Error('Invalid Sketch text supplier batch')
+      pending.values = Array.from(values)
+    },
+    supplyDataAtIndex: function (key, value, index) {
+      if (!pending || key !== pending.key || !Number.isInteger(index) ||
+          index < 0 || index >= pending.count || pending.values[index] !== undefined)
+        throw new Error('Invalid Sketch text supplier index')
+      pending.values[index] = value
+    },
+  })
+  __builtins.sketch = Object.freeze(Object.assign({}, __rt.sketch, { DataSupplier: dataSupplier }))
+  __builtins['sketch/data-supplier'] = dataSupplier
+  // Local plain arrays only; never resolve the Node builtin module.
+  __builtins.util = Object.freeze({ toArray: value => Array.isArray(value) ? value.slice() : [] })
+
+  async function __invokeSupplier(exports, context, action) {
+    const findHandler = name => {
+      const handler = Object.hasOwn(__supplier, name) && Object.hasOwn(exports, __supplier[name])
+        ? exports[__supplier[name]] : null
+      if (typeof handler !== 'function') throw new Error('Sketch supplier action is not exported: ' + name)
+      return handler
+    }
+    await findHandler('Startup')(context)
+    try {
+      if (!registered.has(action))
+        throw new Error('Only registered Sketch plain-text data actions are supported')
+      const count = host('sketchTextSupplyPrepare', null)
+      const key = 'current'
+      const items = Array.from({ length: count }, () => Object.freeze({ type: 'Text' }))
+      Object.defineProperty(items, 'count', { value: () => count })
+      pending = { count: count, key: key, values: new Array(count) }
+      await findHandler(action)(Object.assign({}, context, { data: {
+        key: key, description: registered.get(action), requestedCount: count,
+        items: Object.freeze(items), isSymbolInstanceOverride: false,
+      } }))
+      await __rt.waitUntilDone()
+    } finally {
+      if (Object.hasOwn(__supplier, 'Shutdown')) await findHandler('Shutdown')(context)
+    }
+    if (!pending) throw new Error('Sketch text supplier did not run')
+    const result = pending.values
+    pending = null
+    host('sketchTextSupplyApply', { values: result })
+    figma.closePlugin()
+  }
+`
 
 const SKETCH_RUNTIME_SHIM = String.raw`
 function __createSketchRuntime(figma) {
@@ -1262,7 +1331,7 @@ export function buildSketchPluginBundle(
       // Expose declared handler functions even when authored as top-level `var onRun = ...` or `function onRun(context)` inside CocoaScript style.
       const handlerHooks = parsed.commands
         .filter(c => c.script === relPath)
-        .map(c => c.handler)
+        .flatMap(c => c.supplierActions ? Object.values(c.supplierActions) : [c.handler])
         .filter((h, idx, arr) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(h) && arr.indexOf(h) === idx)
         .map(h => `if (typeof ${h} === 'function' && exports[${JSON.stringify(h)}] === undefined) { exports[${JSON.stringify(h)}] = ${h}; }`)
         .join('\n')
@@ -1272,6 +1341,7 @@ export function buildSketchPluginBundle(
     }
   }
 
+  const supplier = parsed.commands[0].supplierActions
   const commandsJson = JSON.stringify(parsed.commands)
   const main = `${SKETCH_RUNTIME_SHIM}
 (async function() {
@@ -1288,6 +1358,7 @@ export function buildSketchPluginBundle(
     ${moduleEntries.join(',\n    ')}
   })
   const __cache = Object.create(null)
+  ${supplier ? 'const __supplier = ' + JSON.stringify(supplier) + ';' + SKETCH_TEXT_SUPPLIER_SHIM : ''}
 
   function __normalizePath(baseDir, request) {
     const combined = (baseDir ? baseDir + '/' + request : request).split('/')
@@ -1345,6 +1416,7 @@ export function buildSketchPluginBundle(
   globalThis.print = globalThis.log
 
   const __exported = __makeRequire('', __context)(__selected.script)
+  ${supplier ? 'return __invokeSupplier(__exported, __context, __wanted)' : ''}
   let __fn = null
   if (typeof __exported === 'function') __fn = __exported
   else if (__exported && typeof __exported[__selected.handler] === 'function') __fn = __exported[__selected.handler]
@@ -1365,8 +1437,10 @@ export function buildSketchPluginBundle(
 });
 `
 
-  const manifestCommands: PluginCommand[] =
-    parsed.commands.length > 1
+  const manifestCommands: PluginCommand[] = supplier
+    ? Object.keys(supplier).filter(action => action !== 'Startup' && action !== 'Shutdown')
+      .map(action => ({ name: action.replace(/([a-z])([A-Z])/g, '$1 $2'), command: action }))
+    : parsed.commands.length > 1
       ? parsed.commands.map(c => ({ name: c.name, command: c.identifier }))
       : []
 

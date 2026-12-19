@@ -1,3 +1,4 @@
+import { prepareSketchTextSupplier } from '../../sketch-data'
 import { parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './figma-geometry'
 import { createEditorDesignAutomation } from '../../automation'
 import { capturePluginRegion } from '../../automation/export'
@@ -296,6 +297,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let closeMessage = ''
   let flushing = false
   let flushes = 0
+  let textSupplyStarted = false
+  let textSupply: ReturnType<typeof prepareSketchTextSupplier> | undefined
   let calls = 0
   let applying = 0
   let pluginStore: PluginDataStore = {}
@@ -1813,6 +1816,22 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       calls += 1
       if (calls > PLUGIN_LIMITS.hostCalls) throw new PluginApiError('plugin_limit', `Plugin exceeded ${PLUGIN_LIMITS.hostCalls} host calls`)
       const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
+      if (op === 'sketchTextSupplyPrepare' || op === 'sketchTextSupplyApply') {
+        if (!options.sketchCompatibility || mode !== 'default' || !options.command)
+          throw new PluginApiError('unsupported_api', 'Start a local Sketch supplier command first')
+        if (op === 'sketchTextSupplyPrepare') {
+          if (textSupplyStarted) throw new PluginApiError('invalid_value', 'Only one Sketch text supplier request is allowed per run')
+          textSupplyStarted = true
+          textSupply = prepareSketchTextSupplier(editor)
+          return textSupply.count
+        }
+        if (!textSupply || commands.length) throw new PluginApiError('invalid_value', 'No isolated text supplier request is pending')
+        const request = textSupply
+        textSupply = undefined
+        applying += 1
+        try { request.apply(body.values) } finally { applying -= 1 }
+        return null
+      }
       if (op === 'readReactions') {
         const id = shortText(body.id, 'id', 80)
         const doc = stagedView().document
