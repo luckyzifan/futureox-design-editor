@@ -206,10 +206,11 @@ test('staged desktop bundle (--bundle-dir) maps every shipped component 1:1 to i
   assert.equal(pkg.native.length, 5)
 
   // Strictly separates shipped runtime deps from dev/test/build-only npm & Cargo packages
-  for (const devPkg of ['vite', 'vitest', 'typescript', 'esbuild', 'jsdom', '@playwright/test', '@electron/packager', 'amaro']) {
+  for (const devPkg of ['vite', 'vitest', 'typescript', 'jsdom', '@playwright/test', '@electron/packager', 'amaro']) {
     assert.equal(pkg.javascript.developmentOnly.includes(devPkg), true, `dev package ${devPkg} classified`)
     assert.equal(pkg.components.some(item => item.name === devPkg), false, `dev package ${devPkg} must not be in shipped components`)
   }
+  assert.equal(pkg.javascript.developmentOnly.includes('esbuild'), false, 'removed bundler must not remain a dev dependency')
   assert.equal(pkg.summary.javascriptDevelopmentLeaked, 0)
   assert.ok(pkg.rust.buildOnly.length > 0, 'proc-macro build-only crates separated from runtime')
   assert.equal(pkg.components.some(item => item.kind === 'rust' && pkg.rust.buildOnly.some(macroCrate => macroCrate.id === item.id)), false)
