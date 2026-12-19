@@ -10,6 +10,7 @@ futureox-design-foundation = { path = "../design-foundation" }
 futureox-design-geometry = { path = "../design-geometry" }
 futureox-design-native-accel = { path = "../design-native-accel" }
 futureox-design-text = { path = "../design-text" }
+foldhash = "0.2.0"
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
