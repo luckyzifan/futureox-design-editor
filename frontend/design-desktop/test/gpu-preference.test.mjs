@@ -181,7 +181,7 @@ test('main forwards the configured native render bound to every bridge request',
   const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
   assert.match(main, /const nativeRenderTimeoutMs = selectNativeRenderTimeoutMs\(process\.env\.CORE_NATIVE_RENDER_TIMEOUT_MS, \{ platform: process\.platform \}\)/)
   assert.ok(main.indexOf('const nativeRenderTimeoutMs = ') < main.indexOf('.whenReady()'), 'The bound is fixed before the first window')
-  assert.match(main, /registerNativeRender\(ipcMain, \{\s*resourcesRoot: [^\n]*\n\s*cpuOnly,\s*\n\s*timeoutMs: nativeRenderTimeoutMs,/)
+  assert.match(main, /registerNativeRender\(ipcMain, \{\s*transferBudget,\s*resourcesRoot: [^\n]*\n\s*cpuOnly,\s*\n\s*timeoutMs: nativeRenderTimeoutMs,/)
 })
 
 test('Linux hardware GPU precheck fast-routes headless no-GPU Electron hosts to CPU without stalling on SwiftShader', () => {

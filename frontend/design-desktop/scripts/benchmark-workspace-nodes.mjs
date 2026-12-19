@@ -3,7 +3,7 @@
 // on the same saved scene. UI animation callbacks do not measure physical presentation.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { fileURLToPath } from 'node:url'
+import { electronAppDirectory, electronLaunchArgs } from './lib/electron-app-path.mjs'
 import path from 'node:path'
 import { createTestScratch, closeTestElectron } from '../../../scripts/lib/test-scratch.mjs'
 import { isMainScript } from '../../../scripts/lib/invoked.mjs'
@@ -123,7 +123,7 @@ async function camera(page) {
 }
 
 async function run() {
-  const desktop = fileURLToPath(new URL('..', import.meta.url))
+  const desktop = electronAppDirectory(import.meta.url)
   const { _electron } = createRequire(new URL('../../design-client/package.json', import.meta.url))('@playwright/test')
   const executablePath = process.env.FUTUREOX_ELECTRON_BINARY || createRequire(import.meta.url)('electron')
   await assertCurrentDesktopBuild(desktop)
@@ -133,16 +133,16 @@ async function run() {
   try {
     const env = scratch.environment(Object.fromEntries(Object.entries(process.env).filter(([key]) =>
       !/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_|CORE_WORKSPACE_UPGRADE_BLOCKS|FORMA_LOCAL_)/.test(key))))
-    app = await _electron.launch({ executablePath, args:[desktop,'--desktop-gui-test'], chromiumSandbox:true, env, timeout:45000 })
+    app = await _electron.launch({ executablePath, args:electronLaunchArgs(desktop, ['--desktop-gui-test']), chromiumSandbox:true, env, timeout:45000 })
     child = app.process()
     const page = await app.firstWindow({ timeout:30000 })
-    const metrics = await app.evaluate(({ BrowserWindow,screen,powerMonitor,app }) => {
+    const metrics = await app.evaluate(({ BrowserWindow,screen,powerMonitor,app }, privatePrefix) => {
       const win = BrowserWindow.getAllWindows()[0]
       win.setContentSize(1250,800)
       const display = screen.getDisplayMatching(win.getBounds())
       return { refresh:display.displayFrequency, dpr:display.scaleFactor, onBattery:powerMonitor.isOnBatteryPower(),
-        temporary:app.getPath('userData').startsWith(process.env.TMPDIR + '/forma-desktop-smoke-') }
-    })
+        temporary:app.getPath('userData').startsWith(privatePrefix) }
+    }, path.join(scratch.tmp, 'forma-desktop-smoke-'))
     assert.equal(metrics.temporary, true)
     console.log(JSON.stringify(metrics))
     await page.waitForSelector('.app-shell[data-desktop-ready="true"]', { timeout:45000 })
