@@ -55,3 +55,37 @@ export class CameraCadence {
     this.latency = this.latency ? this.latency * .75 + elapsed * .25 : elapsed
   }
 }
+
+/** Count changing input cameras only. A GPU acknowledgement, layout or
+ * unchanged wheel endpoint must not make a slow stream appear fast. */
+export class ZoomInputCadence {
+  private owner?: object
+  private lastZoom = 0
+  private lastAt = -Infinity
+  private recent = 0
+  private samples = 0
+  update(owner: object, active:boolean, zoom:number, at:number, hz?:number) {
+    if (!active || !validDisplayFrequencyHz(hz) || hz<=60 || !Number.isFinite(at) || !(zoom>0)) {
+      this.owner=undefined
+      return false
+    }
+    const threshold=Math.max(12,1500/hz)
+    if (this.owner!==owner || at<this.lastAt || at-this.lastAt>Math.max(64,4*threshold)) {
+      this.owner=owner
+      this.lastAt=at
+      this.lastZoom=zoom
+      this.recent=this.samples=0
+      return false
+    }
+    if (this.lastZoom!==zoom) {
+      this.recent=((this.recent<<1) | Number(at-this.lastAt<=threshold)) & 15
+      this.samples=Math.min(this.samples+1,4)
+      this.lastAt=at
+      this.lastZoom=zoom
+    }
+    // Three of four recent steps arrived within the fast window. One missed
+    // callback does not toggle the path repeatedly in a continuous gesture.
+    const two=this.recent & (this.recent-1)
+    return this.samples>=3 && !!(two & (two-1))
+  }
+}

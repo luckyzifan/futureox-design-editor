@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, test, vi } from 'vitest'
-import { CameraCadence } from './camera-cadence'
+import { CameraCadence, ZoomInputCadence } from './camera-cadence'
 
 const camera = { x:4, y:3, zoom:1 }
 test.each([120,144,240])('paces active revisions at %d Hz and never wakes a stale owner', hz => {
@@ -34,4 +34,16 @@ test('unknown and 60 Hz hosts retain direct submission', () => {
     gate.sent(owner,'old',camera,1)
     expect(gate.defer(owner,hz,1,()=>{})).toBe(false)
   }
+})
+
+test('GPU zoom cadence counts changing cameras, ignores ACKs and expires on owner changes',()=>{
+  const gate=new ZoomInputCadence(), owner={}
+  for (let i=0;i<10;i++) {
+    expect(gate.update(owner,true,1+i*.01,25*i,120)).toBe(false)
+    expect(gate.update(owner,true,1+i*.01,25*i+6,120)).toBe(false)
+  }
+  for(let i=1;i<4;i++) expect(gate.update(owner,true,2+i*.01,225+8*i,120)).toBe(i===3)
+  expect(gate.update(owner,true,3,267,120)).toBe(true)
+  expect(gate.update({},true,4,275,120)).toBe(false)
+  for(const hz of [60,undefined,NaN,Infinity]) expect(gate.update(owner,true,4,283,hz)).toBe(false)
 })

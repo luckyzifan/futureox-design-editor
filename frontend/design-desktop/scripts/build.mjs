@@ -156,6 +156,7 @@ await Promise.all([
         VITE_DESIGN_RECYCLE_PROGRAMS: experiments.includes('VITE_DESIGN_RECYCLE_PROGRAMS') ? '1' : '0',
         VITE_DESIGN_SOURCE_TILE_BYTES: experiments.includes('VITE_DESIGN_SOURCE_TILE_BYTES') ? '1' : '0',
         VITE_DESIGN_RIGID_SIBLING_SELECTION: experiments.includes('VITE_DESIGN_RIGID_SIBLING_SELECTION') ? '1' : '0',
+        VITE_DESIGN_GPU_ZOOM: experiments.includes('VITE_DESIGN_GPU_ZOOM') ? '1' : '0',
         VITE_DESIGN_VIEWPORT_SOLIDS: experiments.includes('VITE_DESIGN_VIEWPORT_SOLIDS') ? '1' : '0',
         VITE_DESIGN_SPATIAL_SOLID_BATCH: experiments.includes('VITE_DESIGN_SPATIAL_SOLID_BATCH') ? '1' : '0',
         VITE_SOURCEMAP: rendererSourceMaps ? '1' : '0' } },

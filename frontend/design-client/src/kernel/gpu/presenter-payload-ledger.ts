@@ -42,6 +42,11 @@ export class PresenterPayloadLedger {
     return !(kind === 'capture' && this.pendingCaptures >= 1) && !(kind === 'readback' && this.pendingReadbacks >= 8) && this.liveBytes + this.allocationReservedBytes +
       this.captureReservedBytes + this.readbackReservedBytes + this.retiringBytes + this.external() + bytes <= this.budget
   }
+  /** Probe optional display work without reserving bytes or waiting for
+   * retirement. The real allocation must still use reserve(). */
+  canPresent(bytes:number) {
+    return !this.closed && Number.isSafeInteger(bytes) && bytes>0 && this.fits(bytes,'surface')
+  }
   private admit(bytes: number, kind: PayloadKind) {
     const token = Object.freeze({ bytes, kind })
     this.entries.set(token, { token, state: 'reserved' })

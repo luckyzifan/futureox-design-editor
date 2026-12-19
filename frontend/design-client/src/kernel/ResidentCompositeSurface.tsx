@@ -1,4 +1,4 @@
-import { CameraCadence } from './camera-cadence'
+import { CameraCadence, ZoomInputCadence } from './camera-cadence'
 import { currentTileSchedulePolicy } from './tile-schedule-source'
 import { desktopClippedViewportReuse } from './clipped-board-drag'
 import { createHandoffTrace, gestureCode, type HandoffTrace } from './handoff-trace'
@@ -118,6 +118,7 @@ export function ResidentCompositeSurface(props: {
   const inputTrace = useRef<{ sequence: number; latency: number }[]>([])
   const inputScope=useRef(crypto.randomUUID()),inputOwner=useRef('')
   const cadence = useMemo(() => import.meta.env.VITE_DESIGN_CAMERA_CADENCE === '1' ? new CameraCadence() : undefined, [])
+  const zoomCadence = useMemo(() => import.meta.env.VITE_DESIGN_GPU_ZOOM==='1' ? new ZoomInputCadence() : undefined, [])
   const lastFrameSignature = useRef('')
   const deferredZoomSubmission = useRef(false)
   const deferredPanBacking = useRef(false)
@@ -438,7 +439,19 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       !overlay?.measurements?.length && !p.terminalQuality && camera?.client === p.client &&
       p.presentation?.document === p.sourceDocument && !p.presentation?.animation
     if (!paced) cadence?.cancel()
-    if (deferNarrowFrame || deferZoomComposite || deferDiscardedPreviewComposite) deferredZoomSubmission.current = true
+    // Keep the immediate DOM pose until the GPU acknowledges this camera.
+    // Submit only if the resident textures themselves cover every pixel.
+    // History covering a margin does not prove the worker can draw it.
+    const denseZoom = zoomCadence?.update(currentHistoryScope.current,!!p.zoomInputActive && !p.panGestureActive,
+      p.view.zoom,performance.now(),currentTileSchedulePolicy().displayFrequencyHz)
+    const gpuZoom = denseZoom && atomicCanvas.current &&
+      deferZoomComposite && !deferNarrowFrame && !deferDiscardedPreviewComposite && !p.panGestureActive &&
+      !p.commandCamera && !p.interaction?.active && !p.terminalQuality && p.presentation?.preview && !p.presentation.animation &&
+      camera && camera.actual.dpr === p.dpr && camera.actual.view.zoom!==p.view.zoom &&
+      previewCameraScaleWithinLimit(camera.actual.view.zoom,p.view.zoom) &&
+      tilesCoverBounds(activeCompositeItems.map(t=>t.tile), {
+        x:-p.view.x/p.view.zoom, y:-p.view.y/p.view.zoom, width:p.width/p.view.zoom, height:p.height/p.view.zoom })
+    if (deferNarrowFrame || deferZoomComposite && !gpuZoom || deferDiscardedPreviewComposite) deferredZoomSubmission.current = true
     else if (nativePan) deferredPanBacking.current = true
     else if (!holdRepairBacking && !holdCommitTransition) {
       if (paced && cadence?.defer(currentHistoryScope.current, currentTileSchedulePolicy().displayFrequencyHz,
@@ -486,7 +499,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       const zoomUnderlay = (!moved && !panPreview && ((hasSharperFocalTile &&
         !tilesCoverBounds(sharperFocalTiles, activeWorld)) || exceedsSafeCssScale)) || undefined
       const frame: ResidentFrame = {
-        presentationId,
+        presentationId, ...(gpuZoom ? { zoomSample:true } : {}),
         overlayPoseSlot:overlay?capturedOverlay?.overlayPoseSlot:undefined,
         terminalQuality: !moved && !panPreview && p.client.presentationDiagnosticsEnabled() ? p.terminalQuality : undefined,
         overlay,
@@ -534,7 +547,12 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       }
       // Pointer updates do not change a dependent snapshot until the next
       // sample completes. Do not fill the GPU queue with identical old pixels.
-      const baseSignature = residentFrameSignature(frame)
+      // An ACK can change projected.active while the same wheel camera
+      // is still current. Deduplicate the pass across that role change,
+      // without ever suppressing a settled request or a new tile cohort.
+      const activeSample = import.meta.env.VITE_DESIGN_GPU_ZOOM==='1' && p.zoomInputActive &&
+        p.presentation?.preview && !frame.interaction && !frame.terminalQuality && !p.panGestureActive
+      const baseSignature = residentFrameSignature(activeSample && !frame.zoomSample ? {...frame,zoomSample:true} : frame)
       const signature = p.reuseSequence ? `${baseSignature}/reuse:${p.reuseSequence}` : baseSignature
       if (signature !== lastFrameSignature.current) {
         lastFrameSignature.current = signature

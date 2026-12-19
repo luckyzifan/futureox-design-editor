@@ -10,7 +10,7 @@ import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { assertCompleteRendererOutput } from './renderer-staging.mjs'
 
-async function compare({ dense, overlap, negative }) {
+async function compare({ dense, overlap, negative, layer, vector, filters, mixed, strokes, gaussian, blend, paths, cameraOnly }) {
   const count = dense ? 8192 : 640, columns = dense ? 128 : 32
   const workspace = window.coreDesktop.workspace
   const id = crypto.randomUUID(), root = crypto.randomUUID()
@@ -20,17 +20,49 @@ async function compare({ dense, overlap, negative }) {
     nodeIds.push(key)
     const paint = { id:key.replace(/^3/,'4'), kind:'solid', color:'#3185fe', opacity:1, visible:true,
       angle:90, stops:[], fit:'cover', blend:'normal' }
-    if (overlap) paint.color = ['#ff2940','#3185fe','#e08917','#29aa76','#153564'][n % 5]
+    if (overlap || vector || filters || mixed || strokes) paint.color = ['#ff2940','#3185fe','#e08917','#29aa76','#153564'][n % 5]
     if (negative) paint.opacity = .65
     nodes[key] = { id:key, kind:'rectangle', width:overlap ? 30.125 : 20, height:overlap ? 28.75 : 20, name:'Synthetic ' + n, unknown:'a'.repeat(dense ? 128 : 2600),
       transform:[1,0,0,1,(n % columns)*24,Math.floor(n / columns)*24], visible:true, locked:false, opacity:1,
       children:[], fills:[paint], strokes:[], effects:[], radii:[0,0,0,0], smoothing:0, clip:false, mask:false,
       blend:'normal', points:6, innerRadius:0.45, text:'', fontSize:28 }
+    const shape = nodes[key]
+    if (layer) {
+      shape.opacity = .43 + .1*(n%5)
+      shape.opacity = Math.round(shape.opacity * 100) / 100
+    }
+    if (vector || mixed || strokes) {
+      shape.kind = ['star','ellipse','polygon','rectangle'][n%4]
+      shape.points = 13
+      if (shape.kind === 'rectangle') shape.radii = [2,3,4,5]
+      if (n%3 === 0) shape.transform.splice(0,4,.8,.6,-.6,.8)
+    }
+    if (strokes) shape.strokes = [{ id:key.replace(/^3/,'6'), align:['center','inside','outside'][n%3],
+      paint:{...paint, id:key.replace(/^3/,'7'),color:'#113388'}, width:1.75, cap:'butt', join:'round', dash:'' }]
+    if (paths) {
+      shape.kind = 'vector'
+      const vertices = [[0,10],[10,0],[20,10],[10,20],[6,10],[10,6],[14,10],[10,14]]
+        .map(([x,y],i)=>({id:'v'+i,x,y}))
+      const edges = vertices.map((v,i)=>{
+        const to = vertices[(i<4?0:4)+(i+1)%4], k = i<4 ? .65 : .38
+        return { id:'e'+i, from:v.id, to:to.id,
+          c1:{x:v.x+(10-v.y)*k,y:v.y+(v.x-10)*k}, c2:{x:to.x-(10-to.y)*k,y:to.y-(to.x-10)*k} }
+      })
+      shape.network = {fillRule:'evenodd',vertices,edges}
+    }
+    if (blend) shape.blend = 'multiply'
+    if (filters || mixed && n%160===159) {
+      if (filters) shape.transform = [1,0,0,1,(n%columns)*48,Math.floor(n/columns)*48]
+      const shadow = mixed && n%320===319
+      shape.effects = [{ id:key.replace(/^3/,'5'), kind:shadow?'shadow':gaussian?'gaussian-blur':'blur', visible:true, radius:3,
+        x:shadow?3:0, y:shadow?2:0, spread:0, color:'#200466', opacity:1, amount:0 }]
+    }
   }
-  const doc = { id, name:'Synthetic', schemaVersion:6, pages:[{ id:root, name:'Page', background:'#ffffff', children:nodeIds }], nodes }
+  const doc = { id, name:'Synthetic', schemaVersion:gaussian ? 18 : 6, pages:[{ id:root, name:'Page', background:'#ffffff', children:nodeIds }], nodes }
   const documentJson = JSON.stringify(doc)
   const save = await workspace.commit({ documentJson, expectedRevision:null, mutationId:crypto.randomUUID() })
   if (save.status !== 'ok') throw Error('Synthetic workspace commit failed')
+  if (cameraOnly) return {count, bytes:new TextEncoder().encode(documentJson).length, width:innerWidth, height:innerHeight}
   const key = nodeIds[300], revision = save.revision
   const query = async () => {
     const result = await workspace.nodes({ id, revision, nodeIds:[key] })
@@ -160,7 +192,16 @@ async function camera(page, continuous) {
           const rect = el.getBoundingClientRect()
           const count = () => Number(document.querySelector('.kernel-compositor[data-compositor-frames]')?.dataset.compositorFrames)
           const initial = count(), first = performance.now(), views = new Set()
-          const ticks = [], visual = new Set(), placements = new Set()
+          const ticks = [], visual = new Set(), placements = new Set(), gpuTimes = []
+          // submittedEpoch is sampled by the resident presenter immediately
+          // after queue.submit. Never infer GPU work from rAF or CSS changes.
+          const observer = new MutationObserver(() => {
+            const d = document.querySelector('.kernel-compositor[data-compositor-frames]')?.dataset
+            const stamp = Number(d?.submittedEpoch)
+            if (d?.zoomSample === 'true' && d.changedCamera === 'true' && Number.isFinite(stamp) && stamp > (gpuTimes.at(-1) ?? 0) &&
+                stamp >= performance.timeOrigin + first && gpuTimes.length < 240) gpuTimes.push(stamp)
+          })
+          observer.observe(el,{subtree:true,attributes:true,attributeFilter:['data-submitted-epoch']})
           for (let i=0;i<120;i++) {
             ticks.push(await new Promise(resolve => requestAnimationFrame(resolve)))
             const surface = document.querySelector('.kernel-presentation')
@@ -171,10 +212,15 @@ async function camera(page, continuous) {
             el.dispatchEvent(new WheelEvent('wheel',{ bubbles:true, cancelable:true, ctrlKey:true, deltaY:delta/8,
               clientX:rect.left+rect.width/2, clientY:rect.top+rect.height/2 }))
           }
+          observer.disconnect()
           const elapsedMs = performance.now() - first, submitted = count() - initial
+          const intervals = gpuTimes.slice(1).map((t,i) => t-gpuTimes[i]).sort((a,b)=>a-b)
+          const gpu = { changedZoomSubmits:gpuTimes.length,
+            submitP50ms:intervals[Math.ceil(intervals.length*.5)-1] ?? null,
+            submitP95ms:intervals[Math.ceil(intervals.length*.95)-1] ?? null }
           const gaps = ticks.slice(1).map((t,i) => t-ticks[i]).sort((a,b)=>a-b)
           if (!Number.isSafeInteger(submitted) || submitted<0 || views.size<2) throw Error('Missing motion observations')
-          return { elapsedMs, inputs:ticks.length, distinctRequests:views.size, distinctVisualX:visual.size,
+          return { elapsedMs, ...gpu, inputs:ticks.length, distinctRequests:views.size, distinctVisualX:visual.size,
             distinctCssTransforms:placements.size, compositorFrameDelta:submitted,
             uiP50ms:gaps[59], uiP95ms:gaps[113] }
         },step))
@@ -233,8 +279,10 @@ async function run() {
     await page.waitForSelector('.app-shell[data-desktop-ready="true"]', { timeout:45000 })
     const dense = process.argv.includes('--dense'), continuous = process.argv.includes('--continuous')
     const overlap = process.argv.includes('--overlap'), negative = process.argv.includes('--negative')
-    console.log(JSON.stringify({ dense, continuous, overlap, negative }))
-    console.log(JSON.stringify(await page.evaluate(compare,{ dense, overlap, negative })))
+    const options = { dense, overlap, negative, cameraOnly:process.argv.includes('--camera-only'), ...Object.fromEntries(['layer','vector','filters','mixed','strokes','gaussian','blend','paths']
+      .map(key => [key, process.argv.includes('--'+key)])) }
+    console.log(JSON.stringify({ ...options, continuous }))
+    console.log(JSON.stringify(await page.evaluate(compare,options)))
     console.log(JSON.stringify(await camera(page,continuous)))
   } finally {
     await closeTestElectron(scratch,app,child,{closeTimeoutMs:15000})
