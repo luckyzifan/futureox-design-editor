@@ -15,9 +15,13 @@ network fetch. The upstream MIT licences are kept beside the fixtures.
 | `community/nester` | https://github.com/thomas-lowry/nester | `5c23340ed7c1afbd7e53f3924bd706298e07b937` | manifest, code.js |
 | `sketch/hello-world` | https://github.com/sketch-hq/sketchapi/tree/develop/examples/hello-world | `5e8981d07be030512b2f9db7765112843fb059a2` | built `plugin.sketchplugin` (manifest + bundle) |
 | `sketch/text-utilities` | https://github.com/sketch-hq/sketchapi/tree/develop/examples/text-utilities | same | built `plugin.sketchplugin` (manifest + bundle) |
+| `sketch/selection-changed` | https://github.com/sketch-hq/sketchapi/tree/develop/examples/selection-changed | same | built `plugin.sketchplugin` (manifest + bundle) |
+| `sketch/date-time` | https://github.com/sketch-hq/date-time-sketchplugin | `3803aec919d893f2bf01675e4a61b3b6e70f850f` | locally built `plugin.sketchplugin` (manifest + bundle) |
 
 The Sketch examples were built locally with their upstream `skpm-build`
-configuration (no source edits). Only the output `Contents/Sketch/{manifest.json,*.js}`
+configuration (no source edits). The date-time example was built with
+`NODE_OPTIONS=--openssl-legacy-provider npm run build`; its MIT licence is in
+`sketch/date-time/LICENSE`. Only the output `Contents/Sketch/{manifest.json,*.js}`
 is included. The Figma samples are the upstream TypeScript entries; the host's
 bounded TypeScript stripper compiles them at load time, exactly as the desktop
 load-folder path does.

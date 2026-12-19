@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { zipSync } from 'fflate'
+import { strToU8, zipSync } from 'fflate'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '../../engine'
 import { blank } from '../../model'
@@ -9,6 +9,7 @@ import { installDom } from '../../test-dom'
 import { pluginBundleFromFiles, type PluginFile } from './load-folder'
 import { pluginBundleFromZip } from './load-zip'
 import { openPlugin } from './runtime'
+import { buildSketchPluginBundle } from './sketch-plugin'
 
 const fixtureRoot = fileURLToPath(new URL('../../../../../testing/fixtures/regression/plugin-compat-20261219/', import.meta.url))
 const editors: Editor[] = []
@@ -164,6 +165,44 @@ describe('real Figma and Sketch plugin compatibility', () => {
     run.close()
   })
 
+  it('loads the built Sketch date-time plugin through NSLocale and DataSupplier shims', async () => {
+    const bundle = await pluginBundleFromFiles(pluginFiles('sketch/date-time/plugin.sketchplugin'))
+    const current = editor()
+    const run = await openPlugin(current, bundle, { locale: 'en-US' })
+    expect(run.closed).toBe(true)
+    expect(run.closeMessage).toBe('')
+    run.close()
+  })
+
+  it('loads the built Sketch selection-changed example through NSThread and actionContext shims', async () => {
+    const bundle = await pluginBundleFromFiles(pluginFiles('sketch/selection-changed/plugin.sketchplugin'))
+    const current = editor()
+    const run = await openPlugin(current, bundle)
+    expect(run.closed).toBe(true)
+    expect(run.closeMessage).toBe('')
+    run.close()
+  })
+
+  it('expands CocoaScript @import chains and skips a cycle back edge', async () => {
+    const bundle = buildSketchPluginBundle(
+      {
+        name: 'Import fixture', identifier: 'fixture.import',
+        commands: [{ identifier: 'run', name: 'Run', script: 'command.js', handler: 'onRun' }],
+      },
+      new Map([
+        ['command.js', "const prefix = 'imported';\n@import 'utils.js'\nfunction onRun() { figma.closePlugin(prefix + ':' + utilValue) }"],
+        ['utils.js', "var utilValue = 42;\n@import 'command.js'"],
+      ]),
+    )
+    const run = await openPlugin(editor(), bundle)
+    expect(run.closeMessage).toBe('imported:42')
+    run.close()
+    expect(() => buildSketchPluginBundle(
+      { name: 'Missing import', commands: [{ identifier: 'run', name: 'Run', script: 'command.js', handler: 'onRun' }] },
+      new Map([['command.js', "@import 'absent.js'\nfunction onRun() {}"]]),
+    )).toThrow(/Sketch @import could not find/)
+  })
+
   it('loads and runs the community Figma sort-it and nester plugins', async () => {
     const sortIt = await pluginBundleFromFiles(pluginFiles('community/figma-sort-it'), await compiler())
     const sortEditor = editor()
@@ -178,6 +217,19 @@ describe('real Figma and Sketch plugin compatibility', () => {
     expect(nested.closed).toBe(true)
     expect(nested.closeMessage).toContain('nothing to nest')
     nested.close()
+  })
+
+  it('accepts bounded Sketch archives with hundreds of bundled resource entries', async () => {
+    const entries: Record<string, Uint8Array> = {
+      'Contents/Sketch/manifest.json': strToU8(JSON.stringify({
+        name: 'Bundled resources', identifier: 'fixture.resources',
+        commands: [{ identifier: 'run', name: 'Run', script: 'run.js', handler: 'onRun' }],
+      })),
+      'Contents/Sketch/run.js': strToU8('function onRun() { figma.closePlugin() }'),
+    }
+    for (let index = 0; index < 400; index++) entries[`Contents/Resources/asset-${index}.txt`] = strToU8('resource')
+    const bundle = pluginBundleFromZip(zipSync(entries))
+    expect(bundle.manifest.name).toBe('Bundled resources')
   })
 
   it('installs the real folder fixtures through the Figma and Sketch zip loaders', async () => {

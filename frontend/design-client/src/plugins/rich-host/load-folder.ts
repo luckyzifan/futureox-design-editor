@@ -29,7 +29,7 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
     return !path.startsWith('__MACOSX/') && !path.split('/').some(part => part.startsWith('._'))
   })
   if (!list.length) throw new PluginApiError('invalid_plugin', 'Choose a plugin folder')
-  if (list.length > 200) throw new PluginApiError('invalid_plugin', 'A plugin folder can contain at most 200 files')
+  if (list.length > 4096) throw new PluginApiError('invalid_plugin', 'A plugin folder can contain at most 4096 files')
   const manifests = list.filter(file => relativePath(file).split('/').pop() === 'manifest.json')
     .sort((a, b) => relativePath(a).split('/').length - relativePath(b).split('/').length || relativePath(a).localeCompare(relativePath(b)))
   const topDepth = manifests[0] && relativePath(manifests[0]).split('/').length
