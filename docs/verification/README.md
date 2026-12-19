@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-19 超大文档的增量编辑、版本存储与单点查询](LARGE_DOCUMENTS_PHASE3_20261219.zh-CN.md)
 - [2026-12-19 空间索引、AI 编辑和可编辑文件交付](SOA_EDITABLE_EXPORT_20261219.zh-CN.md)
 - [2026-12-19 桌面原生 PGO 与 Zig 交叉编译](NATIVE_PGO_AND_ZIG_20261219.zh-CN.md)
 
