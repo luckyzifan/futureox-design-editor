@@ -20,6 +20,7 @@ mod scratch;
 mod source_filter;
 mod source_occlusion;
 mod suffix;
+mod warm;
 pub use futureox_design_gpu_packet::shaders::{
     BYTE_VECTOR_SHADER, SOLID_BATCH_SHADER, VECTOR_SHADER, area_shader, exact_filter_shader,
 };
@@ -1048,159 +1049,6 @@ fn reuse_axis_aligned_rectangle(
     ));
     programs.store(id, input, Arc::clone(&shifted), false);
     Some(shifted)
-}
-
-/// The clipped-board drag spends most of one core inside `AreaProgram::compile_crop`.
-/// These programs are pure functions of contours that geometry preparation already
-/// owns. Build the missing ones on the otherwise idle cores, then let the
-/// existing single-threaded walk install them in painter order. A miss keeps
-/// the original compile; cancellation uses the same shared flag as tile batches.
-/// An integer device shift reuses exact rectangles first; the remaining curves
-/// still compile here, including while that shift is active.
-fn warm_pose_area_programs(
-    doc: &Document,
-    prepared: &HashMap<String, crate::geometry_snapshot::Prepared>,
-    programs: &mut ProgramCache,
-    extent: Rect,
-    emission_guard: (i32, i32, u32, u32),
-    samples: bool,
-    keep_phase: bool,
-    device_shift: Option<(i32, i32)>,
-    soft_errors: bool,
-) -> Result<(), String> {
-    let mut jobs = Vec::new();
-    for (id, entry) in prepared {
-        if entry.support_culled || entry.bounds.empty() {
-            continue;
-        }
-        let Some(node) = doc.nodes.get(id) else {
-            continue;
-        };
-        if !node.visible || (soft_errors && node.opacity <= 0.0) {
-            continue;
-        }
-        let limit = entry.bounds.intersect(extent);
-        if limit.empty() {
-            continue;
-        }
-        let guard_key = canonical_guard_key(Some(entry), emission_guard);
-        let mut push = |slot: usize,
-                        bounds: Rect,
-                        contours: Arc<Vec<crate::path::Contour>>,
-                        even_odd: bool| {
-            let Ok(crop) = crate::area_program::clip_bounds(bounds, limit) else {
-                return;
-            };
-            let shape = (
-                slot, crop.x, crop.y, crop.w, crop.h, guard_key, even_odd, samples,
-            );
-            if programs.contains(id, &shape) {
-                return;
-            }
-            if reuse_axis_aligned_rectangle(programs, doc, id, shape, &contours, device_shift)
-                .is_some()
-            {
-                return;
-            }
-            jobs.push(PoseAreaJob {
-                id: id.clone(),
-                shape,
-                contours,
-                crop,
-                even_odd,
-                samples,
-            });
-        };
-        push(
-            0,
-            entry.fill_program_bounds,
-            Arc::clone(&entry.fill),
-            node.kind != "text" && node.fill_even_odd(),
-        );
-        for (index, stroke) in node.strokes.iter().enumerate() {
-            if !crate::individual_stroke::stroke_has_ink(node, stroke) {
-                continue;
-            }
-            let Some(bounds) = entry.stroke_program_bounds.get(index).copied() else {
-                continue;
-            };
-            let Some(contours) = entry.strokes.get(index).cloned() else {
-                continue;
-            };
-            push(index + 1, bounds, contours, false);
-        }
-    }
-    jobs.sort_by(|a, b| a.id.cmp(&b.id).then(a.shape.0.cmp(&b.shape.0)));
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (keep_phase, soft_errors);
-        return Ok(());
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let pool = crate::worker_pool::global();
-        if jobs.len() < 16 || pool.concurrency() < 2 {
-            return Ok(());
-        }
-        let total = jobs.len();
-        let jobs = Arc::new(jobs);
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let results = Arc::new(std::sync::Mutex::new(vec![None; total]));
-        let jobs_ref = Arc::clone(&jobs);
-        let results_ref = Arc::clone(&results);
-        pool.execute_indexed(total, Arc::clone(&cancel), move |index, cancel_flag| {
-            let job = &jobs_ref[index];
-            let outcome = crate::area_program::AreaProgram::compile_crop(
-                &job.contours,
-                job.crop,
-                job.even_odd,
-                job.samples,
-            )
-            .map(|program| {
-                Arc::new(CachedProgram::new(
-                    program,
-                    keep_phase.then(|| Arc::clone(&job.contours)),
-                ))
-            });
-            if let Err(ref error) = outcome {
-                if !soft_errors || error == crate::error_codes::PREVIEW_CANCELLED {
-                    cancel_flag.store(true, std::sync::atomic::Ordering::Release);
-                }
-            }
-            if let Ok(mut slot) = results_ref.lock() {
-                slot[index] = Some(outcome);
-            }
-        })?;
-        let results = match Arc::try_unwrap(results) {
-            Ok(mutex) => mutex
-                .into_inner()
-                .unwrap_or_else(|error| error.into_inner()),
-            Err(shared) => shared
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .drain(..)
-                .collect(),
-        };
-        let mut failure = None;
-        for (job, outcome) in jobs.iter().zip(results) {
-            match outcome {
-                Some(Ok(program)) => programs.insert(&job.id, job.shape, program),
-                Some(Err(error)) => {
-                    if !soft_errors && failure.is_none() && error != "PREVIEW_CANCELLED" {
-                        failure = Some(error);
-                    }
-                }
-                None => {}
-            }
-        }
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        if cancel.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(crate::error_codes::PREVIEW_CANCELLED.into());
-        }
-        Ok(())
-    }
 }
 
 /// Persistent worker wakeups avoid OS thread spawn/join overhead, allowing
@@ -6177,9 +6025,16 @@ impl Engine {
             && !gaussian_regions
             && gaussian_reduction == 0
             && !source_filter_fields;
+        let warm_tile = tile_demand.is_some()
+            && warm::parallel_tiles()
+            && crate::preparation::native_packet_scope()
+            && doc.color_management.is_none()
+            && !properties.has_zoom
+            && metadata.noise_guard.is_none()
+            && !unmanaged_tile;
         let dense_samples = !pose_samples
             && pose_leaf.is_none()
-            && tile_demand.is_none()
+            && (tile_demand.is_none() || warm_tile)
             && options.animation.is_none()
             && analytic.is_none()
             && stages.is_none()
@@ -6187,10 +6042,10 @@ impl Engine {
             && shadow_outputs.is_empty()
             && gaussian_reduction == 0
             && !source_filter_fields
-            && prepared.len() >= 128;
+            && prepared.len() >= if warm_tile { 32 } else { 128 };
         let keep_program_phase = cache_key.is_some() && self.source_compile_context.is_none();
         if pose_samples || dense_samples {
-            warm_pose_area_programs(
+            warm::warm_pose_area_programs(
                 doc,
                 &prepared,
                 &mut programs,
@@ -6200,6 +6055,7 @@ impl Engine {
                 keep_program_phase,
                 device_shift,
                 !pose_samples,
+                tile_demand,
             )?;
         }
         let pose_leaf_plan: Option<(String, Transform, Vec<(String, Rect)>)> =

@@ -25,6 +25,7 @@ import {allowIncompletePanPreview,suppressCameraPreviewForZoom,type PanPreviewBa
 import { previewCameraScaleWithinLimit, zoomOutBeyondPreview } from './tile-preview'
 import { tilesCoverBounds } from './tile-cache'
 import { allowsReducedSampling } from './render-quality'
+import { directWorkerCanvas } from './gpu/worker-offscreen-presenter'
 import {CameraReprojection,atomicPresentationContext,coalescedSameZoomPan,consumePresentationBitmap,keepCompleteCameraBacking,nativePanBackingCovers,subscribeCoalescedPan,type PanFollowOwner} from './camera-reprojection'
 import { canDeferActiveZoomComposite, canProjectCoalescedZoom, keepReversibleZoomBasis, redundantActiveZoomComposite } from './navigation-backing'
 
@@ -483,7 +484,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         dpr: p.dpr,
         interaction: !!moved,
         zoomUnderlay,
-        panGesture: (!moved && p.panGestureActive && !!projected?.allowed && camera?.actual.view.zoom === p.view.zoom &&
+        panGesture: (!moved && p.panGestureActive &&
+          (projected?.allowed || !!canvas.current && directWorkerCanvas(canvas.current)) &&
+          camera?.actual.view.zoom === p.view.zoom &&
           (import.meta.env.VITE_DESIGN_PAN_BITMAP_PIPELINE === '1' ||
             (renderExecutionPolicy.desktopDisplay && import.meta.env.VITE_DESIGN_NATIVE_PAN_BACKING !== '0'))) || undefined,
         gestureGuides:!!p.interaction?.active && p.interaction.gestureKind === 'move',
@@ -578,7 +581,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     })
     host.current!.append(el)
     canvas.current = el
-    const bitmapContext=atomicPresentationContext(el)
+    const bitmapContext = directWorkerCanvas(el) ? null : atomicPresentationContext(el)
     atomicCanvas.current=!!bitmapContext
     cameraProjection.current=new CameraReprojection(el,host.current!,()=>{
       // A discarded narrow image may have been the worker's last submission.
