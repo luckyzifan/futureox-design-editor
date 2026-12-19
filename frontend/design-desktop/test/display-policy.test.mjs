@@ -161,10 +161,13 @@ test('main forwards the launch display frequency and refresh-rate-derived budget
   assert.ok(main.indexOf('const tileFrameBudgetMs = ') < main.indexOf('.whenReady()'), 'The tile frame budget must be fixed before the first window')
   assert.match(main, /\.\.\.\(tileFrameBudgetMs === undefined \? \[\] : \[`--core-tile-frame-budget-ms=\$\{tileFrameBudgetMs\}`\]\)/)
   // Cross-display moves, display topology/metric changes and wake re-report the frequency.
-  assert.match(main, /selectWindowDisplay\(screen, ownedWindow\.getBounds\?\.\(\)\)/)
-  assert.match(main, /const displayFrequencyScreenEvents = \['display-added', 'display-removed', 'display-metrics-changed'\]/)
-  assert.match(main, /powerMonitor\.on\('resume', pushDisplayFrequency\)/)
-  assert.match(main, /ownedWindow\.webContents\.send\('design-desktop:display-frequency', hz\)/)
+  assert.match(main, /watchWindowDisplayFrequency\(ownedWindow, screen, powerMonitor\)/)
+  const policy = await readFile(new URL('../src/display-policy.mjs', import.meta.url), 'utf8')
+  assert.match(policy, /selectWindowDisplay\(screen, window\.getBounds\?\.\(\)\)/)
+  assert.match(policy, /const topology = \['display-added', 'display-removed', 'display-metrics-changed'\]/)
+  assert.match(policy, /powerMonitor\.on\('resume', publish\)/)
+  assert.match(policy, /contents\.send\('design-desktop:display-frequency', hz\)/)
+  assert.match(policy, /contents\.removeListener\('did-finish-load', reload\)/)
   assert.match(main, /detachDisplayFrequencyListeners\(\)/)
 })
 

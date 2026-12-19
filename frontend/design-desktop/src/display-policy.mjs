@@ -73,6 +73,36 @@ export function selectWindowDisplay(screen, bounds, fallback) {
   }
 }
 
+/** Bind the refresh policy to one window, including moves, topology changes
+ * and wake. A newly loaded renderer starts with its launch arguments. */
+export function watchWindowDisplayFrequency(window, screen, powerMonitor) {
+  const contents = window.webContents
+  const layout = ['move', 'resize', 'maximize', 'unmaximize', 'restore', 'focus', 'enter-full-screen', 'leave-full-screen']
+  const topology = ['display-added', 'display-removed', 'display-metrics-changed']
+  let last
+  const publish = () => {
+    if (window.isDestroyed() || contents.isDestroyed?.()) return
+    const hz = selectDisplayFrequencyHz(selectWindowDisplay(screen, window.getBounds?.()))
+    if (hz === last) return
+    last = hz
+    contents.send('design-desktop:display-frequency', hz)
+  }
+  const reload = () => {
+    last = null
+    publish()
+  }
+  for (const event of layout) window.on(event, publish)
+  for (const event of topology) screen.on(event, publish)
+  powerMonitor.on('resume', publish)
+  contents.on('did-finish-load', reload)
+  return () => {
+    for (const event of layout) window.removeListener(event, publish)
+    for (const event of topology) screen.removeListener(event, publish)
+    powerMonitor.removeListener('resume', publish)
+    contents.removeListener('did-finish-load', reload)
+  }
+}
+
 export const MIN_DISPLAY_FREQUENCY_HZ = 1
 export const MAX_DISPLAY_FREQUENCY_HZ = 1000
 const DISPLAY_FREQUENCY_NOISE_HZ = 0.001

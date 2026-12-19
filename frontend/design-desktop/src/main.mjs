@@ -125,7 +125,7 @@ import {
   selectLinuxNoHardwareGpuFallback,
   selectNativeRenderTimeoutMs,
 } from './gpu-preference.mjs'
-import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectDisplayFrequencyHz, selectHdrDisplay, selectWindowDisplay } from './display-policy.mjs'
+import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectHdrDisplay, selectWindowDisplay, watchWindowDisplayFrequency } from './display-policy.mjs'
 import { probeHostDisplay } from './display-probe.mjs'
 import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
@@ -2915,43 +2915,7 @@ async function buildWindow() {
   ownedWindow.on('move', () => constrainEditorWindow(ownedWindow, { fitBounds: false }))
   for (const event of ['unmaximize', 'leave-full-screen'])
     ownedWindow.on(event, () => constrainEditorWindow(ownedWindow))
-  // Refresh-rate-aware tile budgets re-derive when the window's display
-  // changes: report the owning display's Hz on window layout changes, display
-  // topology/metric changes and wake, and once after each load. Only preload-
-  // validated decimals reach the renderer; nothing is sent while unchanged.
-  let sentDisplayFrequency
-  const displayFrequencyWindowEvents = [
-    'move', 'resize', 'maximize', 'unmaximize', 'restore', 'focus', 'enter-full-screen', 'leave-full-screen',
-  ]
-  const displayFrequencyScreenEvents = ['display-added', 'display-removed', 'display-metrics-changed']
-  const pushDisplayFrequency = () => {
-    if (ownedWindow.isDestroyed() || ownedWindow.webContents?.isDestroyed?.()) return
-    const hz = selectDisplayFrequencyHz(selectWindowDisplay(screen, ownedWindow.getBounds?.()))
-    if (hz === sentDisplayFrequency) return
-    sentDisplayFrequency = hz
-    ownedWindow.webContents.send('design-desktop:display-frequency', hz)
-  }
-  let displayFrequencyListenersAttached = false
-  const attachDisplayFrequencyListeners = () => {
-    if (displayFrequencyListenersAttached) return
-    displayFrequencyListenersAttached = true
-    for (const event of displayFrequencyWindowEvents) ownedWindow.on(event, pushDisplayFrequency)
-    for (const event of displayFrequencyScreenEvents) screen.on(event, pushDisplayFrequency)
-    powerMonitor.on('resume', pushDisplayFrequency)
-  }
-  const detachDisplayFrequencyListeners = () => {
-    if (!displayFrequencyListenersAttached) return
-    displayFrequencyListenersAttached = false
-    for (const event of displayFrequencyWindowEvents) ownedWindow.removeListener(event, pushDisplayFrequency)
-    for (const event of displayFrequencyScreenEvents) screen.removeListener(event, pushDisplayFrequency)
-    powerMonitor.removeListener('resume', pushDisplayFrequency)
-  }
-  attachDisplayFrequencyListeners()
-  ownedWindow.webContents.on('did-finish-load', () => {
-    // Each renderer starts from its launch arguments, even on the same display.
-    sentDisplayFrequency = null
-    pushDisplayFrequency()
-  })
+  const detachDisplayFrequencyListeners = watchWindowDisplayFrequency(ownedWindow, screen, powerMonitor)
   petHost?.attachEditor(ownedWindow)
   detachMemoryWindow()
   detachMemoryWindow = memoryCleaner.attachWindow(ownedWindow)
