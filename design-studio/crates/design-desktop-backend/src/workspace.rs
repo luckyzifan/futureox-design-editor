@@ -2,7 +2,7 @@
 //! SQLite transaction publishes a validated snapshot, revision and retry receipt.
 use crate::workspace_snapshot::Kind as AssetKind;
 use crate::{
-    BackendError, MAX_PATH_BYTES, Result, document_digest, document_digest_and_bytes,
+    BackendError, MAX_PATH_BYTES, Result, document_digest,
     document_hash, hash,
 };
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,7 @@ mod reserve;
 
 pub(crate) mod blocks;
 mod node_ranges;
+mod incremental;
 pub const SCHEMA_VERSION: i64 = 9;
 pub const COMPATIBLE_SCHEMA_VERSION: i64 = 8;
 pub const MAX_DOCUMENTS: i64 = 10_000;
@@ -663,6 +664,8 @@ enum StartupMode {
 }
 
 struct CachedDeltaHead {
+    encoded_size: usize,
+    encoding: Option<incremental::Cache>,
     directory: Option<blocks::Directory>,
     opened: Opened,
     verified_assets: BTreeSet<(String, AssetKind)>,
@@ -1954,6 +1957,8 @@ impl WorkspaceStore {
             .map(entry)
             .transpose()?;
         let mut previous = None;
+        let mut encoding = None;
+        let mut previous_bytes = None;
         let (base, verified_assets, pointer_assets) = match (cached_head, head_meta) {
             (Some(cached), Some(current))
                 if cached.opened.entry == current
@@ -1961,6 +1966,8 @@ impl WorkspaceStore {
                     && !current.deleted =>
             {
                 previous = cached.directory;
+                encoding = cached.encoding;
+                previous_bytes = Some(cached.encoded_size);
                 (cached.opened, cached.verified_assets, cached.pointer_assets)
             }
             _ => Self::head_for_delta(&mut tx, id, expected).await?,
@@ -1976,65 +1983,21 @@ impl WorkspaceStore {
         // are CPU-heavy; run them on the blocking pool, off the SQLite driver
         // thread. The owned base document moves in and back out for the cache.
         let schema = self.schema_version;
-        let (mut staged, base_entry, base_document, doc_bytes, next_pointers, verified_assets) =
+        let (mut staged, base_entry, base_document, doc_bytes, next_pointers, verified_assets, encoding) =
             tokio::task::spawn_blocking(move || {
                 let mut base = base;
-                let mut touched_node_segments = std::collections::HashSet::new();
-                for node_id in delta.nodes.keys() {
-                    touched_node_segments
-                        .insert(crate::workspace_snapshot::segment(node_id).into_owned());
-                }
-                if let Some(upserted) = &delta.upserted_nodes {
-                    for node_id in upserted.keys() {
-                        touched_node_segments
-                            .insert(crate::workspace_snapshot::segment(node_id).into_owned());
-                    }
-                }
-                if let Some(deleted) = &delta.deleted_nodes {
-                    for node_id in deleted {
-                        touched_node_segments
-                            .insert(crate::workspace_snapshot::segment(node_id).into_owned());
-                    }
-                }
                 delta.apply(&mut base.document)?;
-                let (staged, doc_bytes, next_pointers) =
-                    if !crate::workspace_snapshot::has_resource_paths(&base.document) {
-                        let (snapshot, digest, doc_bytes) =
-                            crate::workspace_snapshot::encode_plain_with_digest(&base.document)?;
-                        let id = base.document["id"]
-                            .as_str()
-                            .ok_or_else(|| invalid("Missing document ID"))?
-                            .into();
-                        let name = base.document["name"]
-                            .as_str()
-                            .ok_or_else(|| invalid("Missing document name"))?
-                            .into();
-                        (
-                            StagedRevision {
-                                id,
-                                name,
-                                digest,
-                                snapshot: blocks::Snapshot::encode(schema, snapshot),
-                            },
-                            doc_bytes,
-                            BTreeMap::new(),
-                        )
-                    } else {
-                        let (doc_bytes, digest) = document_digest_and_bytes(&base.document)?;
-                        let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
-                            schema, &mut base.document,
-                            digest,
-                            &pointer_assets,
-                            &verified_assets,
-                            |pointer| {
-                                !pointer
-                                    .strip_prefix("/nodes/")
-                                    .and_then(|rest| rest.split('/').next())
-                                    .is_some_and(|seg| touched_node_segments.contains(seg))
-                            },
-                        )?;
-                        (staged, doc_bytes, next_pointers)
-                    };
+                let (staged, doc_bytes, next_pointers) = if let Some(cache) =
+                    encoding.as_mut().filter(|cache| cache.handles(&base.entry, &delta))
+                {
+                    let (staged,size)=cache.apply(schema,&base.document,&delta,&pointer_assets)?;
+                    (staged,size,pointer_assets)
+                }else{
+                    let (staged,doc_bytes,next_pointers,public)=incremental::cold(schema,
+                        &mut base.document, &delta, &pointer_assets,&verified_assets, previous_bytes)?;
+                    encoding=incremental::Cache::seed(&staged, public, doc_bytes);
+                    (staged,doc_bytes,next_pointers)
+                };
                 Ok::<_, BackendError>((
                     staged,
                     base.entry,
@@ -2042,6 +2005,7 @@ impl WorkspaceStore {
                     doc_bytes,
                     next_pointers,
                     verified_assets,
+                    encoding,
                 ))
             })
             .await
@@ -2051,7 +2015,8 @@ impl WorkspaceStore {
         staged.snapshot.previous = previous;
         let directory = staged.snapshot.directory();
         let cache_bytes =
-            doc_bytes.saturating_add(directory.as_ref().map_or(0, blocks::Directory::bytes));
+            doc_bytes.saturating_add(directory.as_ref().map_or(0, blocks::Directory::bytes))
+                .saturating_add(encoding.as_ref().map_or(0,incremental::Cache::charge));
         let committed = self
             .publish_staged(
                 staged,
@@ -2071,6 +2036,8 @@ impl WorkspaceStore {
             committed.id.clone(),
             cache_bytes,
             CachedDeltaHead {
+                encoded_size:doc_bytes,
+                encoding,
                 directory,
                 opened: Opened {
                     entry: committed.clone(),

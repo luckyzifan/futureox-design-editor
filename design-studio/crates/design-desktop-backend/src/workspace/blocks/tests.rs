@@ -368,3 +368,74 @@ async fn node_ranges_survive_reopen_preserve_unknowns_and_only_read_selected_blo
     assert!(store.read(ID, Some(1)).await.is_err());
     store.close().await;
 }
+
+#[tokio::test]
+async fn warm_serialization_matches_canonical_digest_and_shifts_across_groups() {
+    let fixture = Fixture::new();
+    let store = fixture.open().await;
+    let key = "30000000-0000-4000-8000-000000000002";
+    for with_assets in [false, true] {
+        let mut doc = document();
+        if !with_assets {
+            doc["fonts"] = json!({});
+        }
+        let id = if with_assets {
+            ID
+        } else {
+            "10000000-0000-4000-8000-000000000003"
+        };
+        doc["id"] = json!(id);
+        doc["pages"][0]["children"] = json!([key]);
+        doc["nodes"][key] = json!({"id":key,"kind":"rectangle","name":"test","width":10,"height":11,"extra":{"unknown":-0.0}});
+        let mut head = store
+            .commit(&doc, None, &format!("initial-{id}"))
+            .await
+            .unwrap();
+        for (i, name) in ["A", "BB", "CC", "small-变长", "z", "a longer string"]
+            .into_iter()
+            .enumerate()
+        {
+            let delta = serde_json::from_value(
+                json!({"nodes":{(key):{"name":name,"width":20.0+i as f64}}}),
+            )
+            .unwrap();
+            doc["nodes"][key]["name"] = json!(name);
+            doc["nodes"][key]["width"] = json!(20.0 + i as f64);
+            head = store
+                .commit_delta(id, head.revision, &format!("edit-{id}-{i}"), delta)
+                .await
+                .unwrap();
+            assert_eq!(head.hash, crate::document_digest(&doc).unwrap());
+            assert_eq!(store.read(id, None).await.unwrap().document, doc);
+            assert_eq!(
+                store
+                    .read_nodes(id, head.revision, vec![key.into()])
+                    .await
+                    .unwrap()["nodes"][key],
+                doc["nodes"][key]
+            );
+            if i >= 2 {
+                let cache = store.delta_head.lock().await;
+                let encoded = cache
+                    .entries
+                    .iter()
+                    .find(|slot| slot.id == id)
+                    .unwrap()
+                    .head
+                    .encoding
+                    .as_ref()
+                    .unwrap();
+                assert!(encoded.last_prefix >= 2 * THRESHOLD);
+            }
+        }
+        let fallback =
+            serde_json::from_value(json!({"nodes":{},"upsertedNodes":{(key):doc["nodes"][key]}}))
+                .unwrap();
+        let result = store
+            .commit_delta(id, head.revision, &format!("replaced-{id}"), fallback)
+            .await
+            .unwrap();
+        assert_eq!(result.hash, head.hash);
+    }
+    store.close().await;
+}
