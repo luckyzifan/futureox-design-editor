@@ -1,11 +1,27 @@
 // Integer uniform-box blur. One lane owns one scanline and advances a byte sum,
-// matching the mode-22 byte box: round(sample*255), then (sum + denom/2) / denom.
+// matching the mode-22 byte box: round(sample*255), then the exact rounded mean
+// of the byte sum via exact_box_mean.
 struct Params { values: array<vec4<f32>, 64> }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var source_tex: texture_2d<f32>;
 @group(0) @binding(2) var output_tex: texture_storage_2d<rgba8unorm, write>;
 
 fn u(i: u32) -> vec4<f32> { return params.values[i]; }
+
+// Exact floor((sum + d / 2) / d) for odd d = 2r + 1 with d <= 1025 and
+// 0 <= sum <= 255 * d. `n = sum + d / 2` is below 2^24 and therefore exact
+// in f32. `inv = 1.0 / f32(d)` (precomputed per invocation) gives a truncated
+// estimate no more than one away from the quotient; integer comparisons repair
+// the remainder. The `q > 0` guard keeps the decrement safe when q is zero.
+fn exact_box_mean(sum: vec4<u32>, denom: u32, inv: f32) -> vec4<u32> {
+  let denom_v = vec4<u32>(denom);
+  let n = sum + vec4<u32>(denom / 2u);
+  var q = vec4<u32>(vec4<f32>(n) * vec4<f32>(inv));
+  let nonzero = select(vec4<u32>(0u), vec4<u32>(1u), q > vec4<u32>(0u));
+  q = q - select(vec4<u32>(0u), nonzero, q * denom_v > n);
+  q = q + select(vec4<u32>(0u), vec4<u32>(1u), (q + vec4<u32>(1u)) * denom_v <= n);
+  return q;
+}
 
 fn blur_tap_1d(
   var_world: f32,
@@ -41,8 +57,7 @@ fn slideBox(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
   let radius = i32(u9.x);
   if (radius <= 0) { return; }
   let denom = u32(radius * 2 + 1);
-  let half_denom = vec4<u32>(denom / 2u);
-  let denom_vec = vec4<u32>(denom);
+  let inv = 1.0 / f32(denom);
   let lines = select(width, height, horizontal);
   let length = i32(select(height, width, horizontal));
   let line = group.x * 64u + lane;
@@ -98,7 +113,7 @@ fn slideBox(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     );
   }
   for (var at = 0; at < length; at = at + 1) {
-    let q = (sum + half_denom) / denom_vec;
+    let q = exact_box_mean(sum, denom, inv);
     let tex = select(vec2<i32>(line_i, at), vec2<i32>(at, line_i), horizontal);
     textureStore(output_tex, tex, vec4<f32>(vec4<f32>(q) / 255.0));
     if (at + 1 < length) {
@@ -150,9 +165,9 @@ fn paired_bytes(p: u32) -> vec2<u32> {
   return vec2<u32>(p, p >> 8u) & vec2<u32>(0x00ff00ffu);
 }
 
-fn store_tile_mean(at: vec2<u32>, sum: vec2<u32>, window: u32) {
+fn store_tile_mean(at: vec2<u32>, sum: vec2<u32>, window: u32, inv: f32) {
   let rgba = vec4<u32>(sum & vec2<u32>(65535u), sum >> vec2<u32>(16u));
-  let mean = (rgba + vec4<u32>(window / 2u)) / vec4<u32>(window);
+  let mean = exact_box_mean(rgba, window, inv);
   textureStore(output_tex, at, vec4<f32>(mean) / 255.0);
 }
 
@@ -257,11 +272,12 @@ fn slideBoxTiled(
   let my_var_offset = select(ly, lx, horizontal);
   let base_slot = my_line_slot * TILED_STRIDE + my_var_offset;
   let window = u32(radius * 2 + 1);
+  let inv = 1.0 / f32(window);
   var sum = vec2<u32>(0u);
   for (var k = 0u; k < window; k = k + 1u) {
     sum = sum + paired_bytes(shared_rgba8[base_slot + k]);
   }
-  store_tile_mean(vec2<u32>(gx, gy), sum, window);
+  store_tile_mean(vec2<u32>(gx, gy), sum, window, inv);
 }
 
 @compute @workgroup_size(16, 16)
@@ -307,6 +323,7 @@ fn slideBoxTiledBlocks(
   let my_var_offset = select(ly, lx, horizontal);
   let line_base = my_line_slot * TILED_STRIDE;
   let window = u32(radius * 2 + 1);
+  let inv = 1.0 / f32(window);
   var sum = vec2<u32>(0u);
   let start = my_var_offset;
   let end = start + window;
@@ -323,5 +340,5 @@ fn slideBoxTiledBlocks(
   for (var k = tail_start; k < end; k = k + 1u) {
     sum = sum + paired_bytes(shared_rgba8[line_base + k]);
   }
-  store_tile_mean(vec2<u32>(gx, gy), sum, window);
+  store_tile_mean(vec2<u32>(gx, gy), sum, window, inv);
 }
