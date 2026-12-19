@@ -57,7 +57,31 @@ export const AARCH64_ASM_ZIG_TARGETS = Object.freeze([
   'aarch64-linux-gnu',
 ])
 
-// Every translation unit `design-native-accel/build.rs` can compile. Portable
+// build.rs defines this macro for the C and C++ dispatchers together with
+// aarch64_kernels.S. Keep the existing portable builds as negative controls.
+export const AARCH64_ASM_CONSUMERS = Object.freeze(['simd_scan.c', 'gpu_buffer_simd.cpp'])
+
+function checkAssemblyDispatch({ csrcDir, scratch, checked, target, cc, cxx, cross }) {
+  for (const unit of AARCH64_ASM_CONSUMERS) {
+    const cpp = unit.endsWith('.cpp')
+    const command = cpp ? cxx : cc
+    const driver = cpp ? 'c++' : 'cc'
+    const out = path.join(scratch, `asm-${unit}-${target}.o`)
+    const flags = cpp ? ['-std=c++17', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off'] : ['-std=c11']
+    runCompile(command, [
+      ...(cross ? [driver, '-target', target] : []),
+      ...flags, '-DFUTUREOX_HAVE_AARCH64_ASM', '-O3', '-Wall', '-Wextra', '-Werror',
+      '-I', csrcDir, '-c', path.join(csrcDir, unit), '-o', out,
+    ], `${target} ${unit} assembly dispatch`)
+    if (!statSync(out).size) throw Error(`Missing assembly dispatch object for ${unit}`)
+    checked.push({ tool: cross ? `${command} ${driver}` : command, unit, target, variant: 'asm-dispatch' })
+  }
+}
+
+// CUDA is a separate, opt-in NVCC lane. Zig cannot check CUDA kernels.
+export const CUDA_UNITS = Object.freeze(['preview_q12.cu'])
+
+// Every default translation unit `design-native-accel/build.rs` compiles. Portable
 // units build on each non-wasm target; the rest belong to one OS and are
 // cross-checked for that OS only.
 export const CHECKED_UNITS = Object.freeze([
@@ -133,6 +157,8 @@ export function verifyNativeAccelCross({
   ccBin = process.env.CC || 'cc',
   cxxBin = process.env.CXX || 'c++',
   requireZig = false,
+  requireCuda = false,
+  nvccBin = process.env.NVCC || 'nvcc',
   includeHostCc = true,
   includeZig = true,
 } = {}) {
@@ -150,6 +176,7 @@ export function verifyNativeAccelCross({
   const aarch64Asm = path.join(csrcDir, 'aarch64_kernels.S')
 
   const requiredFiles = [
+    ...CUDA_UNITS.map(u => path.join(csrcDir, u)),
     ...PORTABLE_C11_UNITS.map(u => path.join(csrcDir, u)),
     ...PORTABLE_CPP17_UNITS.map(u => path.join(csrcDir, u)),
     path.join(csrcDir, 'cpu_features.h'),
@@ -180,11 +207,22 @@ export function verifyNativeAccelCross({
     }
   }
 
+  if (requireCuda && (process.arch !== 'x64' || !['linux', 'win32'].includes(process.platform))) {
+    throw Error('CUDA verification requires a Linux or Windows x64 host')
+  }
   const scratch = mkdtempSync(path.join(tmpdir(), 'futureox-native-accel-cross-'))
   const checked = []
   const skipped = []
 
   try {
+    if (requireCuda) {
+      for (const unit of CUDA_UNITS) {
+        const out = path.join(scratch, unit + (process.platform === 'win32' ? '.obj' : '.o'))
+        runCompile(nvccBin, ['-std=c++17', '-O3', '-c', path.join(csrcDir, unit), '-o', out], `nvcc ${unit}`)
+        if (!statSync(out).size) throw Error(`Missing CUDA object for ${unit}`)
+        checked.push({ tool: nvccBin, unit, target: 'host', variant: 'cuda-preview' })
+      }
+    }
     // Compile the shared ABI header standalone as C11 and C++17 so its
     // `_Static_assert`/`static_assert` layout checks are exercised on every
     // host and cross target, not only on platform translation units.
@@ -227,7 +265,7 @@ export function verifyNativeAccelCross({
         }
         checked.push({ tool: ccBin, unit: 'abi_layout.h', target: 'host' })
 
-        if (process.arch === 'arm64') {
+        if (process.arch === 'arm64' && ['darwin', 'linux'].includes(process.platform)) {
           const hostObj = path.join(scratch, 'host-aarch64_kernels.o')
           runCompile(
             ccBin,
@@ -238,6 +276,9 @@ export function verifyNativeAccelCross({
             throw new Error('host cc aarch64_kernels.S produced no object output')
           }
           checked.push({ tool: ccBin, unit: 'aarch64_kernels.S', target: 'host' })
+          if (haveHostCxx(cxxBin)) {
+            checkAssemblyDispatch({ csrcDir, scratch, checked, target: 'host', cc: ccBin, cxx: cxxBin })
+          }
         }
 
         if (process.platform === 'darwin') {
@@ -395,13 +436,14 @@ export function verifyNativeAccelCross({
             throw new Error(`zig cc (${target}) aarch64_kernels.S produced no object output`)
           }
           checked.push({ tool: `${zigBin} cc`, unit: 'aarch64_kernels.S', target })
+          checkAssemblyDispatch({ csrcDir, scratch, checked, target, cc: zigBin, cxx: zigBin, cross: true })
         }
 
         for (const target of DWRITE_ZIG_TARGETS) {
           const outObj = path.join(scratch, `dwrite_outline-${target}.o`)
           runCompile(
             zigBin,
-            ['c++', '-target', target, '-std=c++17', '-O3', '-Wall', '-Wextra', '-Werror', '-c', dwriteOutline, '-o', outObj],
+            ['c++', '-target', target, '-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-c', dwriteOutline, '-o', outObj],
             `zig c++ (${target}) dwrite_outline.cpp`,
           )
           if (!existsSync(outObj) || statSync(outObj).size <= 0) {
@@ -450,9 +492,10 @@ export function verifyNativeAccelCross({
 
 if (isMainScript(import.meta.url)) {
   const requireZig = process.argv.includes('--require-zig')
+  const requireCuda = process.argv.includes('--require-cuda')
   const jsonMode = process.argv.includes('--json')
   try {
-    const result = verifyNativeAccelCross({ requireZig })
+    const result = verifyNativeAccelCross({ requireZig, requireCuda })
     if (jsonMode) {
       console.log(JSON.stringify(result, null, 2))
     } else {
