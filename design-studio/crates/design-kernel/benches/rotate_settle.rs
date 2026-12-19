@@ -238,6 +238,14 @@ fn settle_once(
     }
 }
 
+/// FNV-1a over the presented bytes, so alternating runs of two builds can
+/// prove the frames identical.
+fn digest(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)) * 0x100_0000_01b3
+    })
+}
+
 fn median(values: &mut [f64]) -> f64 {
     values.sort_by(f64::total_cmp);
     let mid = values.len() / 2;
@@ -293,7 +301,7 @@ fn run(label: &str, doc: Document, id: &str) {
     let full = samples.iter().all(|s| s.full);
     let reason = samples.iter().find_map(|s| s.reason.clone());
     println!(
-        "{{\"scenario\":{label:?},\"cold_ms\":{cold_ms:.3},\"samples\":{},\"e2e_median_ms\":{:.3},\"apply_median_ms\":{:.3},\"present_median_ms\":{:.3},\"e2e_min_ms\":{:.3},\"e2e_max_ms\":{:.3},\"tiles\":{tiles:?},\"damage_full\":{full},\"damage_reason\":{reason:?},\"bounds_area\":{:.1},\"viewport_area\":{},\"pixel_mismatch\":{mismatch},\"pixel_max_delta\":{max_delta},\"presented_bytes\":{},\"reference_bytes\":{},\"rss_kib\":{},\"hwm_kib\":{}}}",
+        "{{\"scenario\":{label:?},\"cold_ms\":{cold_ms:.3},\"samples\":{},\"e2e_median_ms\":{:.3},\"apply_median_ms\":{:.3},\"present_median_ms\":{:.3},\"e2e_min_ms\":{:.3},\"e2e_max_ms\":{:.3},\"tiles\":{tiles:?},\"damage_full\":{full},\"damage_reason\":{reason:?},\"bounds_area\":{:.1},\"viewport_area\":{},\"pixel_mismatch\":{mismatch},\"pixel_max_delta\":{max_delta},\"presented_bytes\":{},\"reference_bytes\":{},\"digest\":\"{:016x}\",\"rss_kib\":{},\"hwm_kib\":{}}}",
         samples.len(),
         median(&mut e2e),
         median(&mut apply),
@@ -304,6 +312,7 @@ fn run(label: &str, doc: Document, id: &str) {
         VIEW_W * VIEW_H,
         presented.len(),
         reference.len(),
+        digest(&presented),
         rss_kib(),
         hwm_kib(),
     );
@@ -475,7 +484,7 @@ fn run_real_117() {
     let reason = samples.iter().find_map(|s| s.reason.clone());
     let blurs = doc.nodes.values().filter(|node| node.effects.iter().any(|effect| effect.visible && effect.kind == "background-blur")).count();
     println!(
-        "{{\"scenario\":\"real-117-group-23\",\"status\":\"measured\",\"import_ms\":{import_ms:.3},\"nodes\":{},\"font_substitutions\":{substituted},\"background_blurs\":{blurs},\"view_w\":{width},\"view_h\":{height},\"cold_ms\":{cold_ms:.3},\"first_forward_ms\":{:.3},\"first_back_ms\":{:.3},\"samples\":{},\"e2e_median_ms\":{:.3},\"apply_median_ms\":{:.3},\"present_median_ms\":{:.3},\"e2e_min_ms\":{:.3},\"e2e_max_ms\":{:.3},\"tiles\":{tiles:?},\"damage_full\":{full},\"damage_reason\":{reason:?},\"bounds_area\":{:.1},\"pixel_mismatch\":{mismatch},\"pixel_max_delta\":{max_delta},\"rss_kib\":{},\"hwm_kib\":{}}}",
+        "{{\"scenario\":\"real-117-group-23\",\"status\":\"measured\",\"import_ms\":{import_ms:.3},\"nodes\":{},\"font_substitutions\":{substituted},\"background_blurs\":{blurs},\"view_w\":{width},\"view_h\":{height},\"cold_ms\":{cold_ms:.3},\"first_forward_ms\":{:.3},\"first_back_ms\":{:.3},\"samples\":{},\"e2e_median_ms\":{:.3},\"apply_median_ms\":{:.3},\"present_median_ms\":{:.3},\"e2e_min_ms\":{:.3},\"e2e_max_ms\":{:.3},\"tiles\":{tiles:?},\"damage_full\":{full},\"damage_reason\":{reason:?},\"bounds_area\":{:.1},\"pixel_mismatch\":{mismatch},\"pixel_max_delta\":{max_delta},\"digest\":\"{:016x}\",\"rss_kib\":{},\"hwm_kib\":{}}}",
         loaded.nodes.len(),
         first_forward.apply_ms + first_forward.present_ms,
         first_back.apply_ms + first_back.present_ms,
@@ -486,6 +495,7 @@ fn run_real_117() {
         e2e.iter().copied().fold(f64::INFINITY, f64::min),
         e2e.iter().copied().fold(0., f64::max),
         samples[0].bounds_area,
+        digest(&presented),
         rss_kib(),
         hwm_kib(),
     );
@@ -527,9 +537,10 @@ fn run_real_117() {
         if a != b { turned_mismatch += 1; }
     }
     println!(
-        "{{\"scenario\":\"real-117-group-23-rotated\",\"present_ms\":{turned_present_ms:.3},\"damage_full\":{},\"tiles\":{},\"pixel_mismatch\":{turned_mismatch}}}",
+        "{{\"scenario\":\"real-117-group-23-rotated\",\"present_ms\":{turned_present_ms:.3},\"damage_full\":{},\"tiles\":{},\"pixel_mismatch\":{turned_mismatch},\"digest\":\"{:016x}\"}}",
         turned_damage.full,
         engine.tiled_renderer().map(|r| r.last_committed().len()).unwrap_or(0),
+        digest(&turned_frame.rgba),
     );
     assert_eq!(turned_mismatch, 0, "rotated 117 pixels diverged from an independent full render");
 }

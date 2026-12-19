@@ -4,6 +4,18 @@ use futureox_design_kernel::{
     math::Rect,
 };
 use std::{hint::black_box, time::Instant};
+/// FNV-1a over the bits of every channel of every pixel, so alternating
+/// runs of two builds can prove the outputs identical.
+fn surface_digest(surface: &Surface, mut hash: u64) -> u64 {
+    for pixel in &surface.pixels {
+        for channel in pixel.0 {
+            for byte in channel.to_bits().to_le_bytes() {
+                hash = (hash ^ u64::from(byte)) * 0x100_0000_01b3;
+            }
+        }
+    }
+    hash
+}
 fn direct_convolution(source: &Surface, radius: f64) -> Surface {
     let mut src = source.try_clone().unwrap();
     src.quantize_rgba8();
@@ -59,20 +71,24 @@ fn main() {
     for radius in [1., 4., 16., 64.] {
         for name in ["gaussian-box", "tent-direct", "tent-prefix"] {
             let mut times = Vec::new();
+            let mut digest = 0xcbf2_9ce4_8422_2325_u64;
             for i in 0..9 {
                 let start = Instant::now();
-                black_box(match name {
+                let out = match name {
                     "gaussian-box" => effects::blur(black_box(&source), radius / 2.).unwrap(),
                     "tent-direct" => direct_convolution(black_box(&source), radius),
                     _ => effects::tent_blur(black_box(&source), radius).unwrap(),
-                });
+                };
+                let ms = start.elapsed().as_secs_f64() * 1000.;
+                digest = surface_digest(&out, digest);
+                black_box(out);
                 if i >= 2 {
-                    times.push(start.elapsed().as_secs_f64() * 1000.);
+                    times.push(ms);
                 }
             }
             times.sort_by(f64::total_cmp);
             println!(
-                "{{\"filter\":\"{name}\",\"radius\":{radius},\"p50Ms\":{},\"p95Ms\":{},\"width\":256,\"height\":256}}",
+                "{{\"filter\":\"{name}\",\"radius\":{radius},\"p50Ms\":{},\"p95Ms\":{},\"width\":256,\"height\":256,\"digest\":\"{digest:016x}\"}}",
                 times[3], times[6]
             );
         }
