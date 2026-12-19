@@ -8715,6 +8715,10 @@ mod export_metadata_tests;
 mod translation_retention_tests;
 
 #[cfg(test)]
+#[path = "renderer_tests/image_plane_cache.rs"]
+mod image_plane_cache_tests;
+
+#[cfg(test)]
 #[path = "renderer_tests/sibling_interval.rs"]
 mod sibling_interval_tests;
 
