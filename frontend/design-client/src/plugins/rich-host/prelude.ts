@@ -550,7 +550,7 @@ function unpackBinaryMessage(value) {
   return value
 }
 const __pluginMeta = host('meta', null)
-const listeners = { selectionchange: [], currentpagechange: [], documentchange: [], close: [], run: [] }
+const listeners = { selectionchange: [], currentpagechange: [], documentchange: [], drop: [], close: [], run: [] }
 const uiMessageListeners = []
 const parameterListeners = []
 const codegenListeners = { generate: [], preferenceschange: [] }
@@ -1174,6 +1174,20 @@ globalThis.__deliverPluginCodegen = function () {
   }
   finish()
   if (!done) return new Promise(function (resolve) { resolveWait = resolve })
+}
+// The desktop host supplies only the PNG from this canvas gesture.
+globalThis.__deliverPluginPngDrop = function (name, base64, x, y) {
+  const list = listeners.drop.slice()
+  if (!list.length) return false
+  cache.clear()
+  documentCache = null
+  const file = { name: name, type: 'image/png',
+    getBytesAsync: async function () { return base64DecodeLocal(base64) },
+  }
+  const event = { node: figma.currentPage, x: x, y: y, absoluteX: x, absoluteY: y, items: [], files: [file] }
+  let handled = false
+  for (const callback of list) if (callback(event) === false) handled = true
+  return handled
 }
 globalThis.__deliverPluginEvent = function (type, changes) {
   const list = (listeners[type] || []).slice()

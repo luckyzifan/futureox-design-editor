@@ -114,6 +114,7 @@ import { stretchPreparationInput, kernelLayout, kernelStrokeHandles, initializeP
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import React, { lazy, memo, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor, EditorState, Tool, View } from './engine'
+import { offerLocalPngDrop } from './plugins/local-png-drop'
 import type { AnimationSample } from './animation'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
 import { PAN_RERENDER_MARGIN_PX, PanStableFrames, pannedGroupTransform, panSample } from './canvas-camera-free'
@@ -5996,7 +5997,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         editor.insertComponent(componentId, p)
         return
       }
-      for (const file of e.dataTransfer.files) {
+      const files = Array.from(e.dataTransfer.files)
+      const offered = offerLocalPngDrop(editor, files, p, current)
+      if (offered && await offered) return
+      for (const file of files) {
         if (!current()) return
         const image = await imageData(file, maxPixels, editor.state?.doc?.colorManagement)
         if (!current()) return

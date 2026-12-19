@@ -1,4 +1,5 @@
 import { type PluginParameterValue } from './rich-host/parameter-values'
+import { bindLocalPngDrop } from './local-png-drop'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Editor } from '../engine'
 import { desktopBridge, type DesktopBridge, type PluginStorageOrigin } from '../desktop'
@@ -268,6 +269,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const uiOpen = useRef(false)
   const uiState = useRef<{ html: string; width: number; height: number; visible: boolean; closed?: boolean } | null>(null)
   const unlisten = useRef<(() => void) | null>(null)
+  const unbindDrop = useRef<(() => void) | null>(null)
   const stopRef = useRef<() => void>(() => {})
   const lastMode = useRef(mode)
 
@@ -283,6 +285,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     runAbort.current = null
     endStorage.current?.()
     endStorage.current = null
+    unbindDrop.current?.()
+    unbindDrop.current = null
     controller.current?.close()
     controller.current = null
     uiOpen.current = false
@@ -550,6 +554,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       })
       if (token !== generation.current) { next.close(); return }
       controller.current = next
+      if (next.mode === 'default' && !next.closed) unbindDrop.current = bindLocalPngDrop(editor, next, failed)
       setStatus(manifest.name)
       if (next.mode === 'codegen') void next.requestCodegen().then(requested => {
         if (token === generation.current && !requested) setCodegen([{ sections: [] }])

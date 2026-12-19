@@ -245,10 +245,23 @@ export class PluginController {
     return true
   }
 
-  watches(type: PluginEditorEvent) { return this.session.watches(type) }
+  watches(type: PluginEditorEvent | 'drop') { return this.session.watches(type) }
 
   emit(type: PluginEditorEvent, change?: PluginDocumentChanges) {
     return this.dispatch(`globalThis.__deliverPluginEvent(${JSON.stringify(type)}, ${JSON.stringify(change ?? null)})`)
+  }
+
+  /** Only called by the local canvas adapter, not plugin UI or remote tools. */
+  async dispatchPngDrop(name: string, bytes: Uint8Array, x: number, y: number, isCurrent: () => boolean): Promise<boolean> {
+    if (!bytes.byteLength || bytes.byteLength > PLUGIN_LIMITS.imageBytes ||
+      name.length > 255 || !Number.isFinite(x) || !Number.isFinite(y)) return false
+    let handled = false
+    await this.dispatch(() => {
+      if (!isCurrent() || !this.watches('drop')) return
+      const args = [name, bytesToBase64(bytes), x, y].map(value => JSON.stringify(value)).join(',')
+      return `globalThis.__deliverPluginPngDrop(${args})`
+    }, (context, result) => { handled = context.eq(result, context.true) })
+    return handled
   }
 
   /** Figma fires `run` once when the plugin starts, after the main script registered
@@ -294,13 +307,13 @@ export class PluginController {
     this.release()
   }
 
-  private dispatch(code: string | (() => string | undefined)): Promise<void> | void {
+  private dispatch(code: string | (() => string | undefined), capture?: (context: QuickJSContext, result: QuickJSHandle) => void): Promise<void> | void {
     const run = () => {
       if (!this.context || this.session.closed) return
       const fail = (error: unknown) => { this.close(); throw error }
       try {
         const source = typeof code === 'function' ? code() : code
-        const pending = source === undefined ? undefined : this.evaluate(source)
+        const pending = source === undefined ? undefined : this.evaluate(source, capture)
         if (pending) return pending.then(() => this.finishTurn()).catch(fail)
         this.finishTurn()
       } catch (error) { fail(error) }
@@ -358,13 +371,14 @@ export class PluginController {
     })
   }
 
-  private evaluate(code: string): Promise<void> | void {
+  private evaluate(code: string, capture?: (context: QuickJSContext, result: QuickJSHandle) => void): Promise<void> | void {
     if (!this.context || !this.runtime) throw new PluginApiError('plugin_closed', 'The plugin has finished')
     const deadline = performance.now() + PLUGIN_LIMITS.runtimeMs
     this.runtime.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + PLUGIN_LIMITS.runtimeMs))
     const result = this.evalGuest(code)
     if (!result) return
     try {
+      capture?.(this.context, result)
       this.drain()
       this.observeIntervalResults()
       const waiting = this.completionPending(result)
