@@ -32,7 +32,6 @@ it.each([0.5, 2.25])('centers a transformed nested Sketch layer without changing
   doc.nodes[target.id] = target
   doc.pages[0].children = [parent.id]
   parent.children = [target.id]
-  target.parent = parent.id
   const editor = create(doc)
   editor.set({ view: { x: 11, y: 22, zoom }, selection: [parent.id] })
   const before = editor.authoredDocument
