@@ -64,6 +64,51 @@ struct Plane {
     used: u8,
 }
 
+/// A cache plane resolved once for a paint. The borrow must end before
+/// [`ImagePlaneCache::store`] mutates the cache.
+pub struct PlaneLookup<'a> {
+    plane: &'a Plane,
+}
+
+impl PlaneLookup<'_> {
+    /// Resolve one row by its device-relative coordinate and source-y bits.
+    pub fn row(&self, iy: i32, qy: u64) -> Option<PlaneRow<'_>> {
+        let plane = self.plane;
+        let y = iy.checked_sub(plane.origin_y)?;
+        if y < 0 || y as u32 >= plane.height || plane.qy.get(y as usize) != Some(&qy) {
+            return None;
+        }
+        let width = plane.width as usize;
+        let start = y as usize * width;
+        Some(PlaneRow {
+            origin_x: plane.origin_x,
+            width: plane.width,
+            qx: &plane.qx[..width],
+            pixels: &plane.pixels[start..start + width],
+        })
+    }
+}
+
+/// One validated cached row, ready for repeated per-pixel reuse checks.
+pub struct PlaneRow<'a> {
+    origin_x: i32,
+    width: u32,
+    qx: &'a [u64],
+    pixels: &'a [Pixel],
+}
+
+impl PlaneRow<'_> {
+    #[inline(always)]
+    pub fn pixel(&self, ix: i32, qx: u64) -> Option<Pixel> {
+        let x = ix.checked_sub(self.origin_x)?;
+        if x < 0 || x as u32 >= self.width {
+            return None;
+        }
+        let x = x as usize;
+        (self.qx.get(x) == Some(&qx)).then(|| self.pixels[x])
+    }
+}
+
 impl Default for ImagePlaneCache {
     fn default() -> Self {
         Self {
@@ -87,14 +132,21 @@ impl ImagePlaneCache {
         }
     }
 
-    pub fn has(&self, image: &Arc<Surface>, key: &PlaneKey) -> bool {
-        self.slots.iter().flatten().any(|plane| {
+    /// Resolve the matching cache plane once. The returned borrow must end
+    /// before [`Self::store`] mutates the slots.
+    pub fn lookup(&self, image: &Arc<Surface>, key: &PlaneKey) -> Option<PlaneLookup<'_>> {
+        let plane = self.slots.iter().flatten().find(|plane| {
             plane.key == *key
                 && plane
                     .image
                     .upgrade()
                     .is_some_and(|stored| Arc::ptr_eq(&stored, image))
-        })
+        })?;
+        Some(PlaneLookup { plane })
+    }
+
+    pub fn has(&self, image: &Arc<Surface>, key: &PlaneKey) -> bool {
+        self.lookup(image, key).is_some()
     }
 
     pub fn reuse(
@@ -106,20 +158,7 @@ impl ImagePlaneCache {
         qx: u64,
         qy: u64,
     ) -> Option<Pixel> {
-        let plane = self.slots.iter().flatten().find(|plane| {
-            plane.key == *key
-                && plane
-                    .image
-                    .upgrade()
-                    .is_some_and(|stored| Arc::ptr_eq(&stored, image))
-        })?;
-        let x = ix.checked_sub(plane.origin_x)?;
-        let y = iy.checked_sub(plane.origin_y)?;
-        if x < 0 || y < 0 || x as u32 >= plane.width || y as u32 >= plane.height {
-            return None;
-        }
-        (plane.qx.get(x as usize) == Some(&qx) && plane.qy.get(y as usize) == Some(&qy))
-            .then(|| plane.pixels[y as usize * plane.width as usize + x as usize])
+        self.lookup(image, key)?.row(iy, qy)?.pixel(ix, qx)
     }
 
     pub fn store(
@@ -279,5 +318,58 @@ mod tests {
             .count();
         assert_eq!(live_slots, 1);
         assert!(cache.has(&live, &key));
+    }
+
+    #[test]
+    fn resolved_plane_row_matches_reuse_and_rejects_phase_or_bounds_misses() {
+        let mut cache = ImagePlaneCache::default();
+        let image = Arc::new(Surface::new(Rect::new(0, 0, 2, 2)).unwrap());
+        let key = key();
+        let pixels = vec![
+            Pixel([0., 1., 2., 1.]),
+            Pixel([1., 1., 2., 1.]),
+            Pixel([2., 1., 2., 1.]),
+            Pixel([3., 1., 2., 1.]),
+        ];
+        cache.store(
+            Arc::clone(&image),
+            key,
+            -3,
+            5,
+            2,
+            2,
+            pixels.clone(),
+            vec![11, 12],
+            vec![21, 22],
+        );
+        let plane = cache.lookup(&image, &key).expect("matching image and key");
+        let row = plane.row(6, 22).expect("matching row phase");
+        assert_eq!(row.pixel(-2, 12), Some(pixels[3]));
+        assert_eq!(cache.reuse(&image, &key, -2, 6, 12, 22), Some(pixels[3]));
+        assert_eq!(cache.reuse(&image, &key, -3, 5, 11, 21), Some(pixels[0]));
+
+        // Source-coordinate bit mismatches fall back instead of reusing.
+        assert!(plane.row(6, 23).is_none());
+        assert_eq!(row.pixel(-2, 13), None);
+        assert_eq!(cache.reuse(&image, &key, -2, 6, 13, 22), None);
+        assert_eq!(cache.reuse(&image, &key, -2, 6, 12, 23), None);
+
+        // Coordinate underflow and out-of-extent offsets fall back too.
+        assert_eq!(row.pixel(-4, 11), None);
+        assert_eq!(row.pixel(0, 12), None);
+        assert_eq!(row.pixel(i32::MAX, 12), None);
+        assert!(plane.row(4, 22).is_none());
+        assert!(plane.row(7, 22).is_none());
+        assert!(plane.row(i32::MIN, 22).is_none());
+        assert_eq!(cache.reuse(&image, &key, -4, 6, 11, 22), None);
+        assert_eq!(cache.reuse(&image, &key, 0, 6, 12, 22), None);
+        assert_eq!(cache.reuse(&image, &key, -2, 4, 12, 21), None);
+        assert_eq!(cache.reuse(&image, &key, -2, 7, 12, 22), None);
+
+        let mut other_key = key;
+        other_key.opacity = 2;
+        assert!(cache.lookup(&image, &other_key).is_none());
+        let other_image = Arc::new(Surface::new(Rect::new(0, 0, 2, 2)).unwrap());
+        assert!(cache.lookup(&other_image, &key).is_none());
     }
 }

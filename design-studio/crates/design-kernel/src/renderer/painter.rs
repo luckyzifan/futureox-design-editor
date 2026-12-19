@@ -2344,9 +2344,6 @@ impl Painter<'_> {
             .collect();
         let image = Arc::clone(plain.surface());
         self.image_planes.prune();
-        let reuse_plane = key
-            .as_ref()
-            .is_some_and(|key| self.image_planes.has(&image, key));
         let capture = match (key, phase_x, phase_y) {
             (Some(key), Some((floor_x, _)), Some((floor_y, _))) => area
                 .x
@@ -2364,19 +2361,24 @@ impl Painter<'_> {
         let mut stored =
             capture.map_or_else(Vec::new, |(_, _, _, count)| Vec::with_capacity(count));
         let mut rows = capture.map_or_else(Vec::new, |_| Vec::with_capacity(area.h as usize));
+        let plane = match (key.as_ref(), phase_x, phase_y) {
+            (Some(key), Some((floor_x, _)), Some((floor_y, _))) => self
+                .image_planes
+                .lookup(&image, key)
+                .map(|plane| (plane, floor_x, floor_y)),
+            _ => None,
+        };
         for y in area.y..area.bottom() {
             let row = plain.y_sample(y as f64 + sy);
-            let iy = phase_y.and_then(|(floor, _)| y.checked_sub(floor));
+            let cache_row = plane.as_ref().and_then(|(plane, floor_x, floor_y)| {
+                let iy = y.checked_sub(*floor_y)?;
+                Some((plane.row(iy, row.q_bits)?, *floor_x))
+            });
             for (i, x) in (area.x..area.right()).enumerate() {
-                let color = if reuse_plane {
-                    let ix = phase_x.and_then(|(floor, _)| x.checked_sub(floor));
-                    match (key.as_ref(), ix, iy) {
-                        (Some(key), Some(ix), Some(iy)) => self
-                            .image_planes
-                            .reuse(&image, key, ix, iy, columns[i].q_bits, row.q_bits)
-                            .unwrap_or_else(|| plain.pixel(&columns[i], &row)),
-                        _ => plain.pixel(&columns[i], &row),
-                    }
+                let color = if let Some((cache_row, floor_x)) = &cache_row {
+                    x.checked_sub(*floor_x)
+                        .and_then(|ix| cache_row.pixel(ix, columns[i].q_bits))
+                        .unwrap_or_else(|| plain.pixel(&columns[i], &row))
                 } else {
                     plain.pixel(&columns[i], &row)
                 };
@@ -2396,6 +2398,7 @@ impl Painter<'_> {
                 rows.push(row.q_bits);
             }
         }
+        drop(plane);
         if let Some((key, origin_x, origin_y, _)) = capture {
             self.image_planes.store(
                 Arc::clone(&image),
