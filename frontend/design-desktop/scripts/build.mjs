@@ -34,6 +34,9 @@ const nativeFeatures = [
 ]
 const experiments = renderExperiments()
 const ifStale = process.argv.includes('--if-stale')
+// A preview inventory needs JS module provenance even with fast Rust binaries.
+const rendererSourceMaps = process.argv.includes('--with-source-maps') ||
+  (profile === 'release' && process.env.VITE_SOURCEMAP !== '0')
 const hasExplicitOutDir = process.argv.some(arg => arg.startsWith('--out-dir='))
 const bun = process.env.BUN_EXECUTABLE || 'bun'
 const inputs = await buildInputs(core)
@@ -42,6 +45,7 @@ if (ifStale && !triple && !hasExplicitOutDir) {
     core,
     output,
     expectedProfile: profile,
+    expectedRendererSourceMaps: rendererSourceMaps,
     expectedTarget: null,
     expectedNativeFeatures: nativeFeatures,
     expectedRenderExperiments: experiments,
@@ -150,7 +154,7 @@ await Promise.all([
         VITE_DESIGN_ADAPTIVE_PAN_TILES: experiments.includes('VITE_DESIGN_ADAPTIVE_PAN_TILES') ? '1' : '0',
         VITE_DESIGN_RIGID_SIBLING_SELECTION: experiments.includes('VITE_DESIGN_RIGID_SIBLING_SELECTION') ? '1' : '0',
         VITE_DESIGN_SPATIAL_SOLID_BATCH: experiments.includes('VITE_DESIGN_SPATIAL_SOLID_BATCH') ? '1' : '0',
-        ...(profile === 'release' ? {} : { VITE_SOURCEMAP: '0' }) } },
+        VITE_SOURCEMAP: rendererSourceMaps ? '1' : '0' } },
     ),
   )),
   // Single-file host startup artifacts (dist/main.mjs, dist/preload.cjs).
@@ -297,6 +301,7 @@ await writeFile(
       profile,
       nativeFeatures,
       renderExperiments: experiments,
+      rendererSourceMaps,
       sources: inputs,
       hostBundles: await hostBundleHashes(output),
     },

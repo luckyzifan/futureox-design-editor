@@ -195,6 +195,14 @@ test('isCurrentDesktopBuild enables --if-stale reuse and rejects profile, target
     assert.equal(ok.current, true)
     assert.deepEqual(ok.manifest, manifest)
 
+    const missingMaps = await isCurrentDesktopBuild(desktop, {
+      core: root,
+      expectedRendererSourceMaps: true,
+      expectedInputs: inputs,
+    })
+    assert.equal(missingMaps.current, false)
+    assert.match(missingMaps.reason, /source maps/)
+
     const wrongProfile = await isCurrentDesktopBuild(desktop, {
       core: root,
       expectedProfile: 'release',

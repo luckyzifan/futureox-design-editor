@@ -256,6 +256,7 @@ export async function assertCurrentDesktopBuild(
     expectedTarget,
     expectedNativeFeatures,
     expectedRenderExperiments,
+    expectedRendererSourceMaps,
     expectedInputs,
     allowProfilingSidecars = false,
   } = {},
@@ -302,6 +303,8 @@ export async function assertCurrentDesktopBuild(
     reject('Desktop build native feature mismatch')
   if (expectedRenderExperiments !== undefined && !isDeepStrictEqual(manifest.renderExperiments ?? [], expectedRenderExperiments))
     reject('Desktop build render experiment mismatch')
+  if (expectedRendererSourceMaps !== undefined && manifest.rendererSourceMaps !== expectedRendererSourceMaps)
+    reject('Desktop build renderer source maps mismatch')
   for (const file of desktopRuntimeFiles()) await check(file)
   if (!isDeepStrictEqual(manifest.hostBundles, await hostBundleHashes(output))) reject('Desktop host bundle hash mismatch')
   const inputs = expectedInputs ?? await buildInputs(core)

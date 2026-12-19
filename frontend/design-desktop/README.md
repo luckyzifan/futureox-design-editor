@@ -698,3 +698,10 @@ paint/node transforms. This is boundary validation, not a new renderer or shader
 A real Rust inspect fixture covers four axis directions plus 2/16-stop limits;
 one CPU validator case also rejects malformed stops/colors/transforms/programs.
 Actual desktop GPU gradient presentation remains unverified.
+
+### Local preview with dependency attribution
+
+Use `node scripts/build.mjs --fast --if-stale --with-source-maps` before
+`node scripts/package.mjs --preview` and `node scripts/verify-package.mjs --preview`.
+The maps identify bundled JS dependencies and omit source contents.
+The map choice participates in reuse checks. Ordinary fast builds omit the maps.
