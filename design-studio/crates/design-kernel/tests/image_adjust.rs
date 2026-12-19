@@ -418,6 +418,110 @@ fn sampler_applies_adjustments_after_sampling_and_identity_is_bit_equal() {
     assert_eq!(plain_paint.adjust, None);
 }
 
+fn image_uri_rgba(w: u32, h: u32) -> String {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, w, h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut data = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                data.extend([
+                    (x * 255 / w.max(1)) as u8,
+                    (y * 255 / h.max(1)) as u8,
+                    ((x * 13 + y * 7) % 256) as u8,
+                    (128 + ((x * 11 + y * 17) % 128)) as u8,
+                ]);
+            }
+        }
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&data)
+            .unwrap();
+    }
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+fn reference_adjusted_image_pixel(
+    pixel: futureox_design_kernel::blend::Pixel,
+    adjust: &ImageAdjust,
+    linear: bool,
+) -> futureox_design_kernel::blend::Pixel {
+    use futureox_design_kernel::blend::Pixel;
+    let alpha = pixel.0[3];
+    if alpha <= 0. {
+        return pixel;
+    }
+    let straight = [pixel.0[0] / alpha, pixel.0[1] / alpha, pixel.0[2] / alpha];
+    let straight = if linear {
+        adjust.apply_linear(straight)
+    } else {
+        adjust.apply_srgb(straight)
+    };
+    Pixel([
+        straight[0] * alpha,
+        straight[1] * alpha,
+        straight[2] * alpha,
+        alpha,
+    ])
+}
+
+#[test]
+fn sampler_adjusted_paths_match_per_pixel_reference_bit_for_bit() {
+    use futureox_design_kernel::blend::Pixel;
+    use futureox_design_kernel::color::ColorSettings;
+
+    let mut combined = adjust(0.37, 0.22, 0.18, -0.11, 0.5, 0.35, 0.27);
+    combined.highlight_shadow_threshold = 0.42;
+    let exposure_only = adjust(-0.45, 0., 0., 0., 0., 0., 0.);
+    let uri = image_uri_rgba(12, 9);
+    let rect = Rect::new(0, 0, 12, 9);
+    let matrix = Transform([1., 0., 0., 1., 0., 0.]);
+    for settings in [None, Some(ColorSettings::default())] {
+        let linear = settings.is_some();
+        for image_adjust in [combined, exposure_only] {
+            let (_, plain_paint, node) = image_node(&uri, None);
+            let (_, adjusted_paint, _) = image_node(&uri, Some(image_adjust));
+            let mut images = Images::default();
+            images.set_color_settings(settings);
+            let plain = Sampler::new(&plain_paint, &node, matrix, rect, &mut images).unwrap();
+            let adjusted = Sampler::new(&adjusted_paint, &node, matrix, rect, &mut images).unwrap();
+            for y in -1..10 {
+                for x in -1..13 {
+                    let device = Point::new(x as f64 + 0.375, y as f64 + 0.625);
+                    let raw = plain.at(device);
+                    let expected = reference_adjusted_image_pixel(raw, &image_adjust, linear);
+                    let actual = adjusted.at(device);
+                    assert_eq!(
+                        actual.0.map(f32::to_bits),
+                        expected.0.map(f32::to_bits),
+                        "at mismatch linear={linear} at {device:?} for {image_adjust:?}: {actual:?} vs {expected:?}"
+                    );
+
+                    let sampled = plain.at_rgba8(device);
+                    let reference = reference_adjusted_image_pixel(sampled, &image_adjust, linear);
+                    let expected = Pixel(
+                        reference
+                            .0
+                            .map(|value| ((value * 255.) * 1.0).round_ties_even() / 255.),
+                    );
+                    let actual = adjusted.at_rgba8(device);
+                    assert_eq!(
+                        actual.0.map(f32::to_bits),
+                        expected.0.map(f32::to_bits),
+                        "at_rgba8 mismatch linear={linear} at {device:?} for {image_adjust:?}: {actual:?} vs {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn document_validation_gates_schema_kind_and_ranges() {
     let uri = gradient_png(4, 4);
