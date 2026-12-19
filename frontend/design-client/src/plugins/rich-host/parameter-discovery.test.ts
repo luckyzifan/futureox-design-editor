@@ -50,11 +50,11 @@ it('does not commit edit operations while collecting suggestions',async()=>{
 
 it('bounds suggestion values and releases the quiet preview on abort',async()=>{
   const { e, bundle } = fixture(`
-    figma.parameters.on('input', ({result})=>result.setSuggestions(['ok',{name:'Too long',data:'x'.repeat(17000)},{name:'Unsupported',data:{a:1}}]))
+    figma.parameters.on('input', ({result})=>result.setSuggestions(['ok',{name:'Too long',data:'x'.repeat(17000)},{name:'Supported',data:{a:1}},{name:'Oversized JSON',data:{a:'x'.repeat(17000)}}]))
   `)
   const abort=new AbortController()
   const x=await openPluginParameterDiscovery(e,bundle,{signal:abort.signal})
-  expect(x.suggest('name','').suggestions).toEqual([{name:'ok',data:'ok'}])
+  expect(x.suggest('name','').suggestions).toEqual([{name:'ok',data:'ok'},{name:'Supported',data:{a:1}}])
   abort.abort()
   await Promise.resolve()
   expect(x.suggest('name','').suggestions).toEqual([])
