@@ -43,3 +43,10 @@ export function deleteSketchNodeBinding(document: DesignDocument, node: DesignNo
     if (!Object.keys(metadata[node.id]).length) delete metadata[node.id]
   }
 }
+
+/** Copy only the host's ordinary-group tag. Portable selections never carry
+ * arbitrary plugin data or unrelated Sketch metadata. */
+export function copySketchOrdinaryGroupBinding(source: DesignDocument, original: DesignNode, target: DesignDocument, copy: DesignNode) {
+  if (original.kind === 'frame' && copy.kind === 'frame' && readSketchNodeBinding(source, original, sketchOrdinaryGroupBinding) === 'true')
+    setSketchNodeBinding(target, copy, sketchOrdinaryGroupBinding, 'true')
+}
