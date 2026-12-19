@@ -136,3 +136,89 @@ async fn release_keeps_old_head_integrity_check_before_any_write() {
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM mutations").fetch_one(&store.sqlite().await).await.unwrap(), 1);
     store.close().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn delta_cache_keeps_multiple_documents_and_lru_evicts_within_budget() {
+    let f = Fixture::new();
+    let store = WorkspaceStore::open(&f.db()).await.unwrap();
+    let id_b = "30000000-0000-0000-0000-000000000003";
+    let mut first_b = document("B");
+    first_b["id"] = json!(id_b);
+    let a = store.commit(&document("A"), None, "create-a").await.unwrap();
+    let b = store.commit(&first_b, None, "create-b").await.unwrap();
+    let delta = |name: &str| WorkspaceDelta {
+        name: Some(name.into()),
+        schema_version: None,
+        pages: None,
+        nodes: BTreeMap::new(),
+        upserted_nodes: None,
+        deleted_nodes: None,
+    };
+    let saved_a = store
+        .commit_delta(ID, a.revision, "delta-a-1", delta("A1"))
+        .await
+        .unwrap();
+    let saved_b = store
+        .commit_delta(id_b, b.revision, "delta-b-1", delta("B1"))
+        .await
+        .unwrap();
+    {
+        let cache = store.delta_head.lock().await;
+        assert_eq!(cache.entries.len(), 2);
+        assert_eq!(cache.misses, 2);
+        assert_eq!(cache.hits, 0);
+        assert!(cache.bytes > 0 && cache.bytes <= MAX_DELTA_HEAD_CACHE_BYTES);
+    }
+    store
+        .commit_delta(ID, saved_a.revision, "delta-a-2", delta("A2"))
+        .await
+        .unwrap();
+    store
+        .commit_delta(id_b, saved_b.revision, "delta-b-2", delta("B2"))
+        .await
+        .unwrap();
+    {
+        let cache = store.delta_head.lock().await;
+        assert_eq!(cache.hits, 2, "both alternating documents reuse their base");
+        assert_eq!(cache.misses, 2);
+        assert_eq!(cache.entries.len(), 2);
+        assert!(cache.bytes <= MAX_DELTA_HEAD_CACHE_BYTES);
+    }
+    assert_eq!(store.read(ID, None).await.unwrap().document["name"], "A2");
+    assert_eq!(
+        store.read(id_b, None).await.unwrap().document["name"],
+        "B2"
+    );
+
+    let head = |id: &str| CachedDeltaHead {
+        opened: Opened {
+            entry: Entry {
+                id: id.into(),
+                name: String::new(),
+                revision: 1,
+                hash: String::new(),
+                updated_at: 0,
+                deleted: false,
+            },
+            document: json!({}),
+        },
+        verified_assets: BTreeSet::new(),
+        pointer_assets: BTreeMap::new(),
+    };
+    let mut cache = DeltaHeadCache::default();
+    cache.insert("a".into(), 60, head("a"), 100);
+    cache.insert("b".into(), 40, head("b"), 100);
+    assert_eq!((cache.bytes, cache.evictions), (100, 0));
+    // Touching a moves it to MRU so b is the next victim.
+    let a = cache.take("a").unwrap();
+    cache.insert("a".into(), 60, a, 100);
+    cache.insert("c".into(), 40, head("c"), 100);
+    assert_eq!((cache.bytes, cache.evictions), (100, 1));
+    assert!(cache.take("b").is_none());
+    assert!(cache.take("a").is_some());
+    assert!(cache.take("c").is_some());
+    cache.insert("too-large".into(), 101, head("too-large"), 100);
+    assert!(cache.take("too-large").is_none());
+    assert_eq!(cache.bytes, 0);
+    store.close().await;
+}
