@@ -12,7 +12,7 @@ export type ProgramPlan={
   hitBytes:number
 }
 
-/** Exact append-only device arena. Stable offsets survive packet repacking and
+/** Exact device arena with an optional completed-slot replacement path. Stable offsets survive packet repacking and
  * camera revisits. Hashes select buckets; every reused IEEE word is checked.
  * Reset at a bounded arena/entry limit, never lower sampling quality. */
 export class ResidentPrograms {
@@ -59,7 +59,62 @@ export class ResidentPrograms {
     }
     return {offsets,words:this.words.subarray(0,this.length),uploads:[],hits:found.requests.length,hitBytes}
   }
-  plan(values:Float32Array,paths:Program[],gpuValidWords=0,pageWords=CURVE_PAGE_WORDS):ProgramPlan|undefined {
+  // A long pan used to flush the entire arena on its first capacity miss.
+  // Protect all programs referenced by this frame, including hash aliases.
+  // Plan every equal-sized replacement before changing any word. If the
+  // assignment does not fit, the ordinary bounded rebuild remains exact.
+  private recycle(found: NonNullable<ReturnType<ResidentPrograms['lookup']>>, missing: number): ProgramPlan | undefined {
+    if (!missing || missing > 64 || missing === found.requests.length) return
+    const { source, requests, matches, key } = found
+    const live = new Set(matches)
+    const byLength = new Map<number, number[]>()
+    const offsets = new Map<number,number>()
+    let hits = 0, hitBytes = 0
+    for (let i = 0; i < requests.length; ++i) {
+      const match = matches[i], request = requests[i]
+      if (match) {
+        offsets.set(request.first, match.offset / 4)
+        hits++
+        hitBytes += match.length * 4
+      } else {
+        const length = request.count * 4
+        const bucket = byLength.get(length)
+        if (bucket) bucket.push(i)
+        else byLength.set(length, [i])
+      }
+    }
+    const plan: { slot: Entry; oldKey: string; next: Program }[] = []
+    search: for (const [oldKey, bucket] of this.entries) {
+      for (const slot of bucket) {
+        if (live.has(slot)) continue
+        const index = byLength.get(slot.length)?.pop()
+        if (index === undefined) continue
+        plan.push({slot, oldKey, next: requests[index]})
+        if (plan.length === missing) break search
+      }
+    }
+    if (plan.length !== missing) return
+    plan.sort((a,b) => a.slot.offset - b.slot.offset)
+    const uploads: ProgramUpload[] = []
+    for (const { slot, oldKey, next } of plan) {
+      const bucket = this.entries.get(oldKey)
+      if (!bucket) throw Error('Missing resident program owner')
+      bucket.splice(bucket.indexOf(slot), 1)
+      if (!bucket.length) this.entries.delete(oldKey)
+      const fingerprint = key(next), replacements = this.entries.get(fingerprint)
+      if (replacements) replacements.push(slot)
+      else this.entries.set(fingerprint, [slot])
+      this.words.set(source.subarray(next.first * 4, next.first * 4 + slot.length), slot.offset)
+      offsets.set(next.first, slot.offset / 4)
+      const previous = uploads.at(-1)
+      if (previous && previous.offset + previous.data.byteLength === slot.offset * 4)
+        previous.data = this.words.subarray(previous.offset / 4, slot.offset + slot.length)
+      else uploads.push({offset: slot.offset * 4, data: this.words.subarray(slot.offset, slot.offset + slot.length)})
+    }
+    return {offsets, words: this.words.subarray(0, this.length), uploads, hits, hitBytes}
+  }
+
+  plan(values:Float32Array,paths:Program[],gpuValidWords=0,pageWords=CURVE_PAGE_WORDS,recycle=false):ProgramPlan|undefined {
     const found=this.lookup(values,paths)
     if(!found)return undefined
     const {source,requests,total,key,equal}=found
@@ -70,6 +125,10 @@ export class ResidentPrograms {
     let previousGpuLen=0
     let didReset=false
     if(this.length+newWords>this.maxWords||this.count+newEntries>this.maxEntries){
+      if (recycle && gpuValidWords >= this.length && source.buffer !== this.words.buffer) {
+        const replacement = this.recycle(found, newEntries)
+        if (replacement) return replacement
+      }
       didReset=true
       if(gpuValidWords>0&&this.length>0){
         previousGpuWords=this.words
@@ -112,4 +171,18 @@ export class ResidentPrograms {
       :upload?[upload]:[]
     return {offsets,words:activeWords,upload,uploads,hits,hitBytes}
   }
+}
+
+/** A failed queue write invalidates the whole resident proof. The driver
+ * publishes validity only after the last transfer returns successfully. */
+export function uploadProgramSpans(programs: ProgramPlan, valid: boolean, queue: GPUQueue, buffer: GPUBuffer) {
+  const uploads = valid
+    ? programs.uploads ?? (programs.upload ? [programs.upload] : [])
+    : programs.words.byteLength ? [{ offset: 0, data: programs.words }] : []
+  let bytes = 0
+  for (const span of uploads) {
+    queue.writeBuffer(buffer, span.offset, span.data)
+    bytes += span.data.byteLength
+  }
+  return bytes
 }

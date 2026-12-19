@@ -83,7 +83,7 @@ import { MAX_SOLID_INSTANCES, SOLID_INSTANCE_FLOATS } from './solid-batch'
 import { ANALYTIC_GRADIENT_FLOATS, ANALYTIC_SOLID_FLOATS, ANALYTIC_SOLID_LIMIT, acceptAnalyticGradientBatch } from './analytic-solid-batch'
 import { GpuBindingCache } from './binding-cache'
 import { ResidentGeometry } from './resident-geometry'
-import { ResidentPrograms, type ProgramPlan } from './resident-programs'
+import { ResidentPrograms, type ProgramPlan, uploadProgramSpans } from './resident-programs'
 import { PipelineRegistry } from './pipeline-registry'
 import { encodeSolidBinScene, SolidBinPipeline, SOLID_BIN_MAX_SIDE, SOLID_BIN_SIDE, type SolidBinScene } from './solid-bins'
 const vectorShader = import.meta.env?.VITE_DESIGN_ZERO_PHASE_SAMPLING === '1'
@@ -323,6 +323,7 @@ export class WebGpuDriver implements Driver {
   private crossDeviceBitmaps = 0
   private residentCaptures = 0
   private programArena = new ResidentPrograms()
+  private recyclePrograms = false
   private scenePrograms?: NonNullable<PathMesh['area']>[]
   private programOffsets?: Map<number,number>
   private programGpuValid = false
@@ -1742,6 +1743,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // rotation. Compile it on this display device while the existing canvas
     // pipelines prepare, without making the ordinary canvas frame await it.
     if (maskedBitmap && this.requiresExactBoxFilters) void this.prepareSmallExactBox()
+    this.recyclePrograms = import.meta.env.VITE_DESIGN_RECYCLE_PROGRAMS === '1' && displayOnly &&
+      !this.hdr && !scene.softwareRaster && !scene.resolve && !scene.presentation
     this.scenePrograms = import.meta.env.VITE_DESIGN_PROGRAM_RESIDENCY !== '0' &&
       !paths.some(p=>p.analytic||p.area&&!p.area.fingerprint)
       ? paths.flatMap(p=>p.area?[p.area]:[]) : undefined
@@ -2694,7 +2697,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.errors = []
     if (!this.programArenaActive) this.programArena.reset()
     const gpuValidWords = this.programGpuValid && this.curves ? (this.curveCapacity >>> 2) : 0
-    const programs=residentPrograms||(this.scenePrograms?this.programArena.plan(curves,this.scenePrograms,gpuValidWords):undefined)
+    const recycle = this.recyclePrograms && this.completedSubmissionSequence >= this.submissionSequence
+    const programs=residentPrograms||(this.scenePrograms?this.programArena.plan(curves,this.scenePrograms,gpuValidWords,undefined,recycle):undefined)
     this.programOffsets=programs?.offsets
     this.programHits=programs?.hits||0;this.programHitBytes=programs?.hitBytes||0
     if(!programs&&this.programArenaActive){this.programArena.reset();this.curveMirror.reset()}
@@ -2723,13 +2727,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     }
     let curveUploadedBytes = 0
     if (programs) {
-      const uploads = this.programGpuValid
-        ? (programs.uploads ?? (programs.upload ? [programs.upload] : []))
-        : (programs.words.byteLength ? [{ offset: 0, data: programs.words }] : [])
-      for (const span of uploads) {
-        this.device.queue.writeBuffer(this.curves, span.offset, span.data)
-        curveUploadedBytes += span.data.byteLength
-      }
+      const valid = this.programGpuValid
+      this.programGpuValid = false
+      curveUploadedBytes = uploadProgramSpans(programs, valid, this.device.queue, this.curves)
     } else {
       curveUploadedBytes = this.curveMirror.uploadPages(
         curves.byteLength ? curves : new Float32Array(4),

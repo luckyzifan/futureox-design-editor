@@ -61,12 +61,55 @@ async function verify() {
     if (!n && cleared && b.some(Boolean)) throw Error('Stale bin')
     count += width * height * 16
   }
+  // Scroll a full, bounded program arena. Every frame replaces one slot
+  // and shifts all packet addresses. Check the real device bytes via the
+  // returned offsets, including the last frame after wrapping the arena.
+  const exerciseArena = async recycle => {
+    const { ResidentPrograms, uploadProgramSpans } = window.programArena
+    const programs = 128, words = 64, size = programs * words * 4
+    const arena = new ResidentPrograms(size / 4, programs)
+    const gpu = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE })
+    const read = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    let uploaded = 0, compared = 0
+    for (let frame = 0; frame < 132; frame++) {
+      const data = new Uint32Array(programs * words)
+      const paths = []
+      for (let i = 0; i < programs; i++) {
+        const id = frame + i
+        data.fill(id + 1, i * words, (i + 1) * words)
+        // Intentional collisions require exact word equality.
+        paths.push({ first: i * words / 4, count: words / 4, fingerprint: [id % 16, 0] })
+      }
+      const plan = arena.plan(new Float32Array(data.buffer), paths, frame ? size / 4 : 0, 1024, recycle)
+      if (!plan) throw Error('Missing resident curve plan')
+      uploaded += uploadProgramSpans(plan, frame > 0, device.queue, gpu)
+      const commands = device.createCommandEncoder()
+      commands.copyBufferToBuffer(gpu, 0, read, 0, size)
+      device.queue.submit([commands.finish()])
+      await read.mapAsync(GPUMapMode.READ)
+      const result = new Uint32Array(read.getMappedRange())
+      for (const path of paths) {
+        const from = plan.offsets.get(path.first) * 4
+        for (let i = 0; i < words; i++) {
+          if (result[from + i] !== data[path.first * 4 + i]) throw Error('Resident program alias mismatch')
+        }
+      }
+      read.unmap()
+      compared += size
+    }
+    gpu.destroy()
+    read.destroy()
+    return { compared, uploaded }
+  }
+  const before = await exerciseArena(false), after = await exerciseArena(true)
+  if (after.uploaded >= before.uploaded || after.compared !== before.compared)
+    throw Error('Resident program overlap was not exercised')
   const error = await device.popErrorScope()
   if (error) throw Error(error.message)
   if (candidate.bytes <= control.bytes) throw Error('Indirect variant was not exercised')
   for (const resource of [control, candidate, curves, uniform, staging, out, base]) resource.destroy()
   device.destroy()
-  return { vendor: adapter.info.vendor, architecture: adapter.info.architecture, count }
+  return { vendor: adapter.info.vendor, architecture: adapter.info.architecture, count, before, after }
 }
 
 if (process.versions.electron) {
@@ -90,7 +133,11 @@ if (process.versions.electron) {
         define: { 'import.meta.env': JSON.stringify({ VITE_DESIGN_GPU_DRIVEN_BINS: name === 'control' ? '0' : '1' }) },
       })
     }
-    writeFileSync(join(dir, 'index.html'), '<!doctype html><script src="control.js"></script><script src="candidate.js"></script>')
+    await build({
+      entryPoints: [fileURLToPath(new URL('../src/kernel/gpu/resident-programs.ts', import.meta.url))],
+      outfile: join(dir, 'programs.js'), bundle: true, format: 'iife', globalName: 'programArena',
+    })
+    writeFileSync(join(dir, 'index.html'), '<!doctype html><script src="programs.js"></script><script src="control.js"></script><script src="candidate.js"></script>')
     const env = { ...process.env }
     delete env.ELECTRON_RUN_AS_NODE
     const child = spawnSync(electron, ['--user-data-dir=' + join(dir, 'profile'), fileURLToPath(import.meta.url), dir],
