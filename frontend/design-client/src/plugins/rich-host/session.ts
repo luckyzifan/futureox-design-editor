@@ -187,12 +187,7 @@ export type PluginSystemFonts = {
   read(request: { id: string }): Promise<{ face: PluginSystemFontFace; data: string } | null>
 }
 export type PluginFontJob = { id: string; family: string; style: string }
-type PendingFontImport = {
-  id: string
-  family: string
-  resource: NonNullable<DesignDocument['fonts']>[string]
-  params: Record<string, unknown>
-}
+type PendingFontImport = NonNullable<ReturnType<typeof planSystemFont>['pending']>
 export type PluginExportJob = { id: string; nodeId: string; pageId: string; format: 'png' | 'jpeg' | 'pdf'; scale: number }
 
 const KINDS = new Set<Kind>(['slice', 'frame', 'section', 'group', 'rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector', 'text'])
