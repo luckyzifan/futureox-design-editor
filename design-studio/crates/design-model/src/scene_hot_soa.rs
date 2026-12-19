@@ -14,6 +14,8 @@
 //! - Unknown / non-finite optical bounds (`NaN` / `Infinity`) are parked in an
 //!   unconditional survivor list and are never culled.
 
+mod root_columns;
+use root_columns::RootColumns;
 use futureox_design_native_accel::{morton_encode_2d_batch, simd_aabb_intersect_soa};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -645,6 +647,7 @@ pub struct ArtboardClusterBlas {
 pub struct TwoLevelLbvh {
     pub interner: NodeInterner,
     clusters: Vec<ArtboardClusterBlas>,
+    roots: RootColumns,
     cluster_by_root: HashMap<NodeId, usize>,
 }
 
@@ -656,6 +659,7 @@ impl TwoLevelLbvh {
         }
         Self {
             interner,
+            roots: RootColumns::from_clusters(&clusters),
             clusters,
             cluster_by_root,
         }
@@ -671,8 +675,13 @@ impl TwoLevelLbvh {
             .cluster_by_root
             .get(&root_id)
             .ok_or_else(|| "Unknown TLAS cluster root NodeId".to_string())?;
-        self.clusters[idx].translation[0] += dx;
-        self.clusters[idx].translation[1] += dy;
+        let [x, y] = self.clusters[idx].translation;
+        let next = [x + dx, y + dy];
+        if next.iter().any(|v| !v.is_finite()) {
+            return Err("TLAS translation overflow".into());
+        }
+        self.clusters[idx].translation = next;
+        self.roots.update(idx, &self.clusters[idx]);
         Ok(())
     }
 
@@ -683,14 +692,12 @@ impl TwoLevelLbvh {
         let mut ranked: Vec<(u32, NodeId)> = Vec::new();
         let mut scratch_slots: Vec<u32> = Vec::new();
 
-        for cluster in &self.clusters {
+        self.roots.visit(world_query, |index| {
+            let cluster = &self.clusters[index];
             let [tx, ty] = cluster.translation;
             if let Some([lx0, ly0, lx1, ly1]) = cluster.local_envelope {
-                if lx1 + tx < qx0 || lx0 + tx > qx1 || ly1 + ty > qy1 && (ly0 + ty > qy1) {
-                    // Explicit 4-edge check below handles all cases cleanly.
-                }
                 if (lx1 + tx) < qx0 || (lx0 + tx) > qx1 || (ly1 + ty) < qy0 || (ly0 + ty) > qy1 {
-                    continue;
+                    return;
                 }
             }
             let local_query = [qx0 - tx, qy0 - ty, qx1 - tx, qy1 - ty];
@@ -700,7 +707,7 @@ impl TwoLevelLbvh {
                 let s = slot as usize;
                 ranked.push((cluster.soa.painter_ranks[s], cluster.soa.node_ids[s]));
             }
-        }
+        });
         ranked.sort_unstable_by_key(|&(rank, _)| rank);
         ranked.into_iter().map(|(_, id)| id).collect()
     }

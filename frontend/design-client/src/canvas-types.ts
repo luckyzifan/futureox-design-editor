@@ -120,6 +120,7 @@ export type Drag = {
   sourceDocument?: DesignDocument
   sourceEntries?: Readonly<ReturnType<typeof scene>>
   parentMatrices?: Record<string, Matrix>
+  transformBatch?: import('./selection-transform').SelectionTransformBatch
   pickIndex?: SpatialIndex
   layoutPointerOrigin?: Point
   creationSeed?: ShapeCreationSeed

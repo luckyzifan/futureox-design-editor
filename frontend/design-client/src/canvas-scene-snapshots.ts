@@ -139,7 +139,7 @@ class CanvasSceneSnapshot {
         }
         return
       }
-      if (previous.spatialIndex) this.spatialIndex = new SpatialIndex(this.entries, previous.spatialIndex)
+      // Reordering changes paint ranks. Rebuild lazily from the new rank table.
     } else {
       this.sceneEntries = scene(key.document, key.pageId)
       this.islands = group(this.sceneEntries)
@@ -213,7 +213,7 @@ class CanvasSceneSnapshot {
       return entry ? [entry] : []
     }).sort((a, b) => this.ranks.get(a.id)! - this.ranks.get(b.id)!)
   }
-  get index() { return this.spatialIndex ??= new SpatialIndex(this.entries) }
+  get index() { return this.spatialIndex ??= new SpatialIndex(this.entries, undefined, undefined, this.ranks) }
   get overview() {
     if (!this.rootBounds) {
       const roots = this.key.document.pages.find(p => p.id === this.key.pageId)?.children || []
