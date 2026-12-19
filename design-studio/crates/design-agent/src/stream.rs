@@ -15,6 +15,7 @@
 //! quirks (`maxTools`, `dropParams`, `reasoningPassback`, `extraBody`) adapted
 //! from Cookieboty/nomi-ai (MIT License, Copyright (c) 2026 Cookieboty and contributors).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::pin::Pin;
@@ -26,7 +27,7 @@ use std::time::Instant;
 use axum::response::sse::Event;
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, value::RawValue, Value};
 use tokio::sync::{mpsc, RwLock};
 
 use crate::presets::ProviderQuirks;
@@ -192,6 +193,22 @@ fn is_zero_usize(v: &usize) -> bool {
     *v == 0
 }
 
+fn json_object<const N: usize>(entries: [(&str, Value); N]) -> Value {
+    let mut map = serde_json::Map::new();
+    for (key, value) in entries {
+        map.insert(key.to_string(), value);
+    }
+    Value::Object(map)
+}
+
+fn raw_error_message(raw: &RawValue) -> Option<String> {
+    serde_json::from_str::<Value>(raw.get())
+        .ok()?
+        .get("message")?
+        .as_str()
+        .map(str::to_string)
+}
+
 /// Thin zero-dependency `futures_core::Stream` adapter over a Tokio mpsc receiver.
 pub struct SseChannelStream {
     rx: mpsc::Receiver<Result<Event, Infallible>>,
@@ -314,6 +331,73 @@ fn mask_request_for_cloud(
     (masked, restore_map, redacted_count, blocked_kinds)
 }
 
+fn json_value_has_secret(
+    value: &Value,
+    cfg: &PrivacyConfig,
+    known_secrets: &[String],
+    salt: u64,
+) -> bool {
+    match value {
+        Value::String(s) => s.len() >= 8 && !mask_text_cow(s, cfg, known_secrets, salt).hits.is_empty(),
+        Value::Array(items) => items
+            .iter()
+            .any(|item| json_value_has_secret(item, cfg, known_secrets, salt)),
+        Value::Object(map) => map
+            .values()
+            .any(|value| json_value_has_secret(value, cfg, known_secrets, salt)),
+        _ => false,
+    }
+}
+
+fn request_needs_mask(
+    request: &ChatStreamRequest,
+    cfg: &PrivacyConfig,
+    known_secrets: &[String],
+    salt: u64,
+) -> bool {
+    if !cfg.enabled {
+        return false;
+    }
+    let text_needs = |s: &str| s.len() >= 8 && !mask_text_cow(s, cfg, known_secrets, salt).hits.is_empty();
+    if text_needs(&request.system) {
+        return true;
+    }
+    for msg in &request.messages {
+        if text_needs(&msg.content) {
+            return true;
+        }
+        if let Some(reasoning) = msg.reasoning.as_deref() {
+            if text_needs(reasoning) {
+                return true;
+            }
+        }
+        if msg
+            .tool_calls
+            .iter()
+            .any(|tc| json_value_has_secret(&tc.arguments, cfg, known_secrets, salt))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Masks an outbound request. Clean requests reuse the shared `Arc` without
+/// cloning the whole transcript and its tool-call JSON trees.
+fn mask_request_for_cloud_arc(
+    request: Arc<ChatStreamRequest>,
+    cfg: &PrivacyConfig,
+    known_secrets: &[String],
+    salt: u64,
+) -> (Arc<ChatStreamRequest>, HashMap<String, String>, usize, Vec<String>) {
+    if !request_needs_mask(&request, cfg, known_secrets, salt) {
+        return (request, HashMap::new(), 0, Vec::new());
+    }
+    let (masked, restore_map, redacted_count, blocked_kinds) =
+        mask_request_for_cloud(&request, cfg, known_secrets, salt);
+    (Arc::new(masked), restore_map, redacted_count, blocked_kinds)
+}
+
 fn is_cross_provider_fallback_error(code: &str, status: Option<u16>) -> bool {
     if matches!(code, "network" | "timeout" | "rate_limited" | "unavailable" | "unauthorized" | "billing" | "forbidden") {
         return true;
@@ -403,7 +487,7 @@ pub async fn run_routed_stream_step(
                 }
             }
             let masked = tokio::task::spawn_blocking(move || {
-                mask_request_for_cloud(&req, &cfg, &secrets, privacy_salt)
+                mask_request_for_cloud_arc(req, &cfg, &secrets, privacy_salt)
             })
             .await;
             let (masked_req, rmap, rcount, blocked) = match masked {
@@ -449,7 +533,7 @@ pub async fn run_routed_stream_step(
                 }).await;
                 return;
             }
-            (Arc::new(masked_req), rmap, rcount)
+            (masked_req, rmap, rcount)
         } else {
             (Arc::clone(&request), HashMap::new(), 0)
         };
@@ -489,7 +573,7 @@ pub async fn run_routed_stream_step(
                         let _ = emit_sse(&tx, &meta).await;
                     }
                     emitted_content = true;
-                    let restored = if should_restore { delta_restorer.push(&text) } else { text };
+                    let restored = if should_restore { delta_restorer.push_owned(text) } else { text };
                     if !restored.is_empty() {
                         let _ = emit_sse(&tx, &StreamEvent::Delta { text: restored }).await;
                     }
@@ -802,88 +886,220 @@ fn attach_custom_headers(mut req: reqwest::RequestBuilder, headers: &HashMap<Str
 // 1. OpenAI Chat Completions Streaming
 // ============================================================================
 
+fn openai_chat_tool_call_value(id: &str, name: &str, arguments: &Value) -> Value {
+    let function = json_object([
+        ("name", Value::String(name.to_string())),
+        ("arguments", Value::String(arguments.to_string())),
+    ]);
+    json_object([
+        ("id", Value::String(id.to_string())),
+        ("type", Value::String("function".into())),
+        ("function", function),
+    ])
+}
+
+fn openai_chat_image_part(img: &ImageAttachment) -> Value {
+    json_object([
+        ("type", Value::String("image_url".into())),
+        ("image_url", json_object([("url", Value::String(img.as_data_url()))])),
+    ])
+}
+
 fn build_openai_chat_messages(system: &str, messages: &[ChatMessage], reasoning_passback: bool) -> Vec<Value> {
     let mut out = Vec::new();
     if !system.trim().is_empty() {
-        out.push(json!({ "role": "system", "content": system }));
+        out.push(json_object([
+            ("role", Value::String("system".into())),
+            ("content", Value::String(system.to_string())),
+        ]));
     }
     for msg in messages {
         match msg.role.as_str() {
             "system" => {
-                out.push(json!({ "role": "system", "content": msg.content }));
+                out.push(json_object([
+                    ("role", Value::String("system".into())),
+                    ("content", Value::String(msg.content.clone())),
+                ]));
             }
             "user" => {
                 if msg.images.is_empty() {
-                    out.push(json!({ "role": "user", "content": msg.content }));
+                    out.push(json_object([
+                        ("role", Value::String("user".into())),
+                        ("content", Value::String(msg.content.clone())),
+                    ]));
                 } else {
                     let mut parts = Vec::new();
                     if !msg.content.is_empty() {
-                        parts.push(json!({ "type": "text", "text": msg.content }));
+                        parts.push(json_object([
+                            ("type", Value::String("text".into())),
+                            ("text", Value::String(msg.content.clone())),
+                        ]));
                     }
                     for img in &msg.images {
-                        parts.push(json!({
-                            "type": "image_url",
-                            "image_url": { "url": img.as_data_url() }
-                        }));
+                        parts.push(openai_chat_image_part(img));
                     }
-                    out.push(json!({ "role": "user", "content": parts }));
+                    out.push(json_object([
+                        ("role", Value::String("user".into())),
+                        ("content", Value::Array(parts)),
+                    ]));
                 }
             }
             "assistant" => {
-                let mut entry = json!({
-                    "role": "assistant",
-                    "content": if msg.content.is_empty() && !msg.tool_calls.is_empty() { Value::Null } else { json!(msg.content) }
-                });
+                let mut entry = serde_json::Map::new();
+                entry.insert("role".into(), Value::String("assistant".into()));
+                entry.insert(
+                    "content".into(),
+                    if msg.content.is_empty() && !msg.tool_calls.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::String(msg.content.clone())
+                    },
+                );
                 if !msg.tool_calls.is_empty() {
-                    entry["tool_calls"] = Value::Array(
-                        msg.tool_calls
-                            .iter()
-                            .map(|call| json!({
-                                "id": call.id,
-                                "type": "function",
-                                "function": {
-                                    "name": call.name,
-                                    "arguments": call.arguments.to_string(),
-                                }
-                            }))
-                            .collect(),
-                    );
+                    let calls = msg
+                        .tool_calls
+                        .iter()
+                        .map(|call| openai_chat_tool_call_value(&call.id, &call.name, &call.arguments))
+                        .collect();
+                    entry.insert("tool_calls".into(), Value::Array(calls));
                 }
                 if reasoning_passback {
                     if let Some(reasoning) = &msg.reasoning {
                         if !reasoning.is_empty() {
-                            entry["reasoning_content"] = json!(reasoning);
+                            entry.insert("reasoning_content".into(), Value::String(reasoning.clone()));
                         }
                     }
                 }
-                out.push(entry);
+                out.push(Value::Object(entry));
             }
             "tool" => {
-                out.push(json!({
-                    "role": "tool",
-                    "tool_call_id": msg.tool_call_id.as_deref().unwrap_or("call"),
-                    "content": msg.content,
-                }));
+                out.push(json_object([
+                    ("role", Value::String("tool".into())),
+                    (
+                        "tool_call_id",
+                        Value::String(msg.tool_call_id.clone().unwrap_or_else(|| "call".into())),
+                    ),
+                    ("content", Value::String(msg.content.clone())),
+                ]));
                 // If a tool (such as get_screenshot) also produced visual images, follow up
                 // with a user multimodal frame so OpenAI-compatible vision models can inspect it.
                 if !msg.images.is_empty() {
-                    let mut parts = vec![json!({
-                        "type": "text",
-                        "text": format!("[Tool {} visual screenshot attached]", msg.tool_name.as_deref().unwrap_or("screenshot"))
-                    })];
+                    let mut parts = vec![json_object([
+                        ("type", Value::String("text".into())),
+                        (
+                            "text",
+                            Value::String(format!(
+                                "[Tool {} visual screenshot attached]",
+                                msg.tool_name.as_deref().unwrap_or("screenshot")
+                            )),
+                        ),
+                    ])];
                     for img in &msg.images {
-                        parts.push(json!({
-                            "type": "image_url",
-                            "image_url": { "url": img.as_data_url() }
-                        }));
+                        parts.push(openai_chat_image_part(img));
                     }
-                    out.push(json!({ "role": "user", "content": parts }));
+                    out.push(json_object([
+                        ("role", Value::String("user".into())),
+                        ("content", Value::Array(parts)),
+                    ]));
                 }
             }
             _ => {}
         }
     }
     out
+}
+
+#[derive(Default, Deserialize)]
+struct OpenAiTokenDetailsWire {
+    #[serde(default)]
+    cached_tokens: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+struct OpenAiUsageWire {
+    #[serde(default)]
+    prompt_tokens: Option<u64>,
+    #[serde(default)]
+    input_tokens: Option<u64>,
+    #[serde(default)]
+    completion_tokens: Option<u64>,
+    #[serde(default)]
+    output_tokens: Option<u64>,
+    #[serde(default)]
+    total_tokens: Option<u64>,
+    #[serde(default)]
+    prompt_tokens_details: Option<OpenAiTokenDetailsWire>,
+    #[serde(default)]
+    input_tokens_details: Option<OpenAiTokenDetailsWire>,
+}
+
+impl OpenAiUsageWire {
+    fn to_stream_usage(&self) -> Option<StreamUsage> {
+        let input = self.prompt_tokens.or(self.input_tokens).unwrap_or(0);
+        let output = self.completion_tokens.or(self.output_tokens).unwrap_or(0);
+        let total = self.total_tokens.unwrap_or(input + output);
+        if input == 0 && output == 0 && total == 0 {
+            return None;
+        }
+        let cache_read = match (&self.prompt_tokens_details, &self.input_tokens_details) {
+            (Some(details), _) => details.cached_tokens,
+            (None, Some(details)) => details.cached_tokens,
+            (None, None) => None,
+        };
+        Some(StreamUsage {
+            input_tokens: input,
+            output_tokens: output,
+            total_tokens: total,
+            cache_read_tokens: cache_read,
+            cache_write_tokens: None,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct OpenAiChatChunk<'a> {
+    #[serde(default, borrow)]
+    choices: Option<Vec<OpenAiChatChoice<'a>>>,
+    #[serde(default)]
+    usage: Option<OpenAiUsageWire>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiChatChoice<'a> {
+    #[serde(default, borrow)]
+    delta: Option<OpenAiChatDelta<'a>>,
+    #[serde(default, borrow)]
+    finish_reason: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiChatDelta<'a> {
+    #[serde(default, borrow)]
+    content: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    reasoning_content: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    reasoning: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    tool_calls: Option<Vec<OpenAiToolCallDelta<'a>>>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiToolCallDelta<'a> {
+    #[serde(default)]
+    index: Option<u64>,
+    #[serde(default, borrow)]
+    id: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    function: Option<OpenAiFunctionDelta<'a>>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiFunctionDelta<'a> {
+    #[serde(default, borrow)]
+    name: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    arguments: Option<Cow<'a, str>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -901,33 +1117,35 @@ async fn stream_openai_chat(
 ) -> Result<(), StepError> {
     let url = chat_url_opts(provider.base_for_wire(Wire::OpenaiChat), provider.full_url);
     let messages = build_openai_chat_messages(&request.system, &request.messages, quirks.reasoning_passback);
-    let mut body = json!({
-        "model": model,
-        "messages": messages,
-        "stream": true,
-        "stream_options": { "include_usage": true },
-    });
+    let mut body = json_object([
+        ("model", Value::String(model.to_string())),
+        ("messages", Value::Array(messages)),
+        ("stream", Value::Bool(true)),
+        ("stream_options", json_object([("include_usage", Value::Bool(true))])),
+    ]);
     if let Some(temp) = request.temperature {
-        body["temperature"] = json!(temp);
+        body["temperature"] = Value::from(temp);
     }
     if let Some(max_tokens) = request.max_tokens {
-        body["max_tokens"] = json!(max_tokens);
+        body["max_tokens"] = Value::from(max_tokens);
     }
     if !tools.is_empty() {
-        body["tools"] = Value::Array(
-            tools
-                .iter()
-                .map(|t| json!({
-                    "type": "function",
-                    "function": {
-                        "name": t.name,
-                        "description": t.description,
-                        "parameters": t.input_schema,
-                    }
-                }))
-                .collect(),
-        );
-        body["tool_choice"] = json!("auto");
+        let tools = tools
+            .iter()
+            .map(|t| {
+                let function = json_object([
+                    ("name", Value::String(t.name.clone())),
+                    ("description", Value::String(t.description.clone())),
+                    ("parameters", t.input_schema.clone()),
+                ]);
+                json_object([
+                    ("type", Value::String("function".into())),
+                    ("function", function),
+                ])
+            })
+            .collect();
+        body["tools"] = Value::Array(tools);
+        body["tool_choice"] = Value::String("auto".into());
     }
     apply_quirks_to_body(&mut body, Wire::OpenaiChat, quirks);
 
@@ -1039,24 +1257,24 @@ async fn stream_openai_chat(
             if trimmed.is_empty() || trimmed == "[DONE]" {
                 continue;
             }
-            let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            let Ok(chunk) = serde_json::from_str::<OpenAiChatChunk<'_>>(trimmed) else {
                 continue;
             };
-            if let Some(u) = parse_openai_usage(val.get("usage")) {
+            if let Some(u) = chunk.usage.as_ref().and_then(OpenAiUsageWire::to_stream_usage) {
                 usage = Some(u.clone());
                 let _ = emit(tx, StreamEvent::Usage { usage: u }).await;
             }
-            if let Some(choice) = val.pointer("/choices/0") {
-                if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+            if let Some(choice) = chunk.choices.as_ref().and_then(|choices| choices.first()) {
+                if let Some(reason) = choice.finish_reason.as_deref() {
                     if !reason.is_empty() {
                         finish_reason = reason.to_string();
                     }
                 }
-                if let Some(delta) = choice.get("delta") {
+                if let Some(delta) = choice.delta.as_ref() {
                     if let Some(r) = delta
-                        .get("reasoning_content")
-                        .or_else(|| delta.get("reasoning"))
-                        .and_then(Value::as_str)
+                        .reasoning_content
+                        .as_deref()
+                        .or_else(|| delta.reasoning.as_deref())
                     {
                         if !r.is_empty() {
                             emitted_any = true;
@@ -1064,29 +1282,31 @@ async fn stream_openai_chat(
                             let _ = emit(tx, StreamEvent::Reasoning { text: r.to_string() }).await;
                         }
                     }
-                    if let Some(content) = delta.get("content").and_then(Value::as_str) {
+                    if let Some(content) = delta.content.as_deref() {
                         if !content.is_empty() {
                             emitted_any = true;
                             full_text.push_str(content);
                             let _ = emit(tx, StreamEvent::Delta { text: content.to_string() }).await;
                         }
                     }
-                    if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+                    if let Some(calls) = delta.tool_calls.as_deref() {
                         for tc in calls {
-                            let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let idx = tc.index.unwrap_or(0) as usize;
                             let entry = partial_calls
                                 .entry(idx)
                                 .or_insert_with(|| (format!("call_{idx}"), String::new(), String::new()));
-                            if let Some(id) = tc.get("id").and_then(Value::as_str) {
+                            if let Some(id) = tc.id.as_deref() {
                                 if !id.is_empty() {
                                     entry.0 = id.to_string();
                                 }
                             }
-                            if let Some(name) = tc.pointer("/function/name").and_then(Value::as_str) {
-                                entry.1.push_str(name);
-                            }
-                            if let Some(args) = tc.pointer("/function/arguments").and_then(Value::as_str) {
-                                entry.2.push_str(args);
+                            if let Some(function) = tc.function.as_ref() {
+                                if let Some(name) = function.name.as_deref() {
+                                    entry.1.push_str(name);
+                                }
+                                if let Some(args) = function.arguments.as_deref() {
+                                    entry.2.push_str(args);
+                                }
                             }
                             emitted_any = true;
                         }
@@ -1158,56 +1378,127 @@ fn build_openai_responses_input(messages: &[ChatMessage]) -> Vec<Value> {
         match msg.role.as_str() {
             "user" => {
                 if msg.images.is_empty() {
-                    input.push(json!({ "role": "user", "content": msg.content }));
+                    input.push(json_object([
+                        ("role", Value::String("user".into())),
+                        ("content", Value::String(msg.content.clone())),
+                    ]));
                 } else {
                     let mut parts = Vec::new();
                     if !msg.content.is_empty() {
-                        parts.push(json!({ "type": "input_text", "text": msg.content }));
+                        parts.push(json_object([
+                            ("type", Value::String("input_text".into())),
+                            ("text", Value::String(msg.content.clone())),
+                        ]));
                     }
                     for img in &msg.images {
-                        parts.push(json!({ "type": "input_image", "image_url": img.as_data_url() }));
+                        parts.push(json_object([
+                            ("type", Value::String("input_image".into())),
+                            ("image_url", Value::String(img.as_data_url())),
+                        ]));
                     }
-                    input.push(json!({ "role": "user", "content": parts }));
+                    input.push(json_object([
+                        ("role", Value::String("user".into())),
+                        ("content", Value::Array(parts)),
+                    ]));
                 }
             }
             "assistant" => {
                 if !msg.content.is_empty() {
-                    input.push(json!({
-                        "type": "message",
-                        "role": "assistant",
-                        "content": [{ "type": "output_text", "text": msg.content }]
-                    }));
+                    let content = vec![json_object([
+                        ("type", Value::String("output_text".into())),
+                        ("text", Value::String(msg.content.clone())),
+                    ])];
+                    input.push(json_object([
+                        ("type", Value::String("message".into())),
+                        ("role", Value::String("assistant".into())),
+                        ("content", Value::Array(content)),
+                    ]));
                 }
                 for tc in &msg.tool_calls {
-                    input.push(json!({
-                        "type": "function_call",
-                        "call_id": tc.id,
-                        "name": tc.name,
-                        "arguments": tc.arguments.to_string(),
-                    }));
+                    input.push(json_object([
+                        ("type", Value::String("function_call".into())),
+                        ("call_id", Value::String(tc.id.clone())),
+                        ("name", Value::String(tc.name.clone())),
+                        ("arguments", Value::String(tc.arguments.to_string())),
+                    ]));
                 }
             }
             "tool" => {
-                input.push(json!({
-                    "type": "function_call_output",
-                    "call_id": msg.tool_call_id.as_deref().unwrap_or("call"),
-                    "output": msg.content,
-                }));
+                input.push(json_object([
+                    ("type", Value::String("function_call_output".into())),
+                    (
+                        "call_id",
+                        Value::String(msg.tool_call_id.clone().unwrap_or_else(|| "call".into())),
+                    ),
+                    ("output", Value::String(msg.content.clone())),
+                ]));
                 if !msg.images.is_empty() {
-                    let mut parts = vec![json!({
-                        "type": "input_text",
-                        "text": format!("[Tool {} visual screenshot attached]", msg.tool_name.as_deref().unwrap_or("screenshot"))
-                    })];
+                    let mut parts = vec![json_object([
+                        ("type", Value::String("input_text".into())),
+                        (
+                            "text",
+                            Value::String(format!(
+                                "[Tool {} visual screenshot attached]",
+                                msg.tool_name.as_deref().unwrap_or("screenshot")
+                            )),
+                        ),
+                    ])];
                     for img in &msg.images {
-                        parts.push(json!({ "type": "input_image", "image_url": img.as_data_url() }));
+                        parts.push(json_object([
+                            ("type", Value::String("input_image".into())),
+                            ("image_url", Value::String(img.as_data_url())),
+                        ]));
                     }
-                    input.push(json!({ "role": "user", "content": parts }));
+                    input.push(json_object([
+                        ("role", Value::String("user".into())),
+                        ("content", Value::Array(parts)),
+                    ]));
                 }
             }
             _ => {}
         }
     }
     input
+}
+
+#[derive(Deserialize)]
+struct ResponsesItem<'a> {
+    #[serde(default, rename = "type", borrow)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    id: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    call_id: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    name: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    arguments: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+struct ResponsesResponse<'a> {
+    #[serde(default)]
+    usage: Option<OpenAiUsageWire>,
+    #[serde(default, borrow)]
+    error: Option<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+struct ResponsesChunk<'a> {
+    #[serde(default, rename = "type", borrow)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    delta: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    item: Option<ResponsesItem<'a>>,
+    #[serde(default, borrow)]
+    item_id: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    arguments: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    response: Option<ResponsesResponse<'a>>,
+    #[serde(default, borrow)]
+    error: Option<&'a RawValue>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1224,32 +1515,36 @@ async fn stream_openai_responses(
     tx: &mpsc::Sender<StreamEvent>,
 ) -> Result<(), StepError> {
     let url = responses_url(provider.base_for_wire(Wire::OpenaiResponses), provider.full_url);
-    let mut body = json!({
-        "model": model,
-        "input": build_openai_responses_input(&request.messages),
-        "stream": true,
-    });
+    let mut body = json_object([
+        ("model", Value::String(model.to_string())),
+        (
+            "input",
+            Value::Array(build_openai_responses_input(&request.messages)),
+        ),
+        ("stream", Value::Bool(true)),
+    ]);
     if !request.system.trim().is_empty() {
-        body["instructions"] = json!(request.system);
+        body["instructions"] = Value::String(request.system.clone());
     }
     if let Some(temp) = request.temperature {
-        body["temperature"] = json!(temp);
+        body["temperature"] = Value::from(temp);
     }
     if let Some(max_tokens) = request.max_tokens {
-        body["max_output_tokens"] = json!(max_tokens);
+        body["max_output_tokens"] = Value::from(max_tokens);
     }
     if !tools.is_empty() {
-        body["tools"] = Value::Array(
-            tools
-                .iter()
-                .map(|t| json!({
-                    "type": "function",
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.input_schema,
-                }))
-                .collect(),
-        );
+        let tools = tools
+            .iter()
+            .map(|t| {
+                json_object([
+                    ("type", Value::String("function".into())),
+                    ("name", Value::String(t.name.clone())),
+                    ("description", Value::String(t.description.clone())),
+                    ("parameters", t.input_schema.clone()),
+                ])
+            })
+            .collect();
+        body["tools"] = Value::Array(tools);
     }
     apply_quirks_to_body(&mut body, Wire::OpenaiResponses, quirks);
 
@@ -1292,13 +1587,13 @@ async fn stream_openai_responses(
             if trimmed.is_empty() || trimmed == "[DONE]" {
                 continue;
             }
-            let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            let Ok(chunk) = serde_json::from_str::<ResponsesChunk<'_>>(trimmed) else {
                 continue;
             };
-            let kind = val.get("type").and_then(Value::as_str).unwrap_or(event_name.as_str());
+            let kind = chunk.kind.as_deref().unwrap_or(event_name.as_str());
             match kind {
                 "response.output_text.delta" => {
-                    if let Some(delta) = val.get("delta").and_then(Value::as_str) {
+                    if let Some(delta) = chunk.delta.as_deref() {
                         if !delta.is_empty() {
                             emitted_any = true;
                             full_text.push_str(delta);
@@ -1307,7 +1602,7 @@ async fn stream_openai_responses(
                     }
                 }
                 "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
-                    if let Some(delta) = val.get("delta").and_then(Value::as_str) {
+                    if let Some(delta) = chunk.delta.as_deref() {
                         if !delta.is_empty() {
                             emitted_any = true;
                             full_reasoning.push_str(delta);
@@ -1316,20 +1611,20 @@ async fn stream_openai_responses(
                     }
                 }
                 "response.output_item.added" => {
-                    if let Some(item) = val.get("item") {
-                        if item.get("type").and_then(Value::as_str) == Some("function_call") {
-                            let item_id = item.get("id").and_then(Value::as_str).unwrap_or("fc").to_string();
-                            let call_id = item.get("call_id").and_then(Value::as_str).unwrap_or(&item_id).to_string();
-                            let name = item.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-                            let args = item.get("arguments").and_then(Value::as_str).unwrap_or("").to_string();
+                    if let Some(item) = chunk.item.as_ref() {
+                        if item.kind.as_deref() == Some("function_call") {
+                            let item_id = item.id.as_deref().unwrap_or("fc").to_string();
+                            let call_id = item.call_id.as_deref().unwrap_or(&item_id).to_string();
+                            let name = item.name.as_deref().unwrap_or("").to_string();
+                            let args = item.arguments.as_deref().unwrap_or("").to_string();
                             calls_by_item.insert(item_id, (call_id, name, args));
                             emitted_any = true;
                         }
                     }
                 }
                 "response.function_call_arguments.delta" => {
-                    if let Some(item_id) = val.get("item_id").and_then(Value::as_str) {
-                        if let Some(delta) = val.get("delta").and_then(Value::as_str) {
+                    if let Some(item_id) = chunk.item_id.as_deref() {
+                        if let Some(delta) = chunk.delta.as_deref() {
                             let entry = calls_by_item
                                 .entry(item_id.to_string())
                                 .or_insert_with(|| (item_id.to_string(), String::new(), String::new()));
@@ -1339,8 +1634,8 @@ async fn stream_openai_responses(
                     }
                 }
                 "response.function_call_arguments.done" => {
-                    if let Some(item_id) = val.get("item_id").and_then(Value::as_str) {
-                        if let Some(args) = val.get("arguments").and_then(Value::as_str) {
+                    if let Some(item_id) = chunk.item_id.as_deref() {
+                        if let Some(args) = chunk.arguments.as_deref() {
                             if let Some(entry) = calls_by_item.get_mut(item_id) {
                                 entry.2 = args.to_string();
                             }
@@ -1348,18 +1643,29 @@ async fn stream_openai_responses(
                     }
                 }
                 "response.completed" => {
-                    if let Some(u) = parse_openai_usage(val.pointer("/response/usage")) {
+                    if let Some(u) = chunk
+                        .response
+                        .as_ref()
+                        .and_then(|response| response.usage.as_ref())
+                        .and_then(OpenAiUsageWire::to_stream_usage)
+                    {
                         usage = Some(u.clone());
                         let _ = emit(tx, StreamEvent::Usage { usage: u }).await;
                     }
                 }
                 "error" | "response.failed" => {
-                    let msg = val
-                        .pointer("/error/message")
-                        .or_else(|| val.pointer("/response/error/message"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("Responses 流返回错误")
-                        .to_string();
+                    let msg = chunk
+                        .error
+                        .as_ref()
+                        .and_then(|raw| raw_error_message(raw))
+                        .or_else(|| {
+                            chunk
+                                .response
+                                .as_ref()
+                                .and_then(|response| response.error.as_ref())
+                                .and_then(|raw| raw_error_message(raw))
+                        })
+                        .unwrap_or_else(|| "Responses 流返回错误".to_string());
                     return Err(StepError { status: None, code: "upstream_error".into(), message: msg, emitted_any });
                 }
                 _ => {}
@@ -1414,7 +1720,10 @@ fn build_anthropic_messages(messages: &[ChatMessage]) -> Vec<Value> {
                 }
             }
         }
-        out.push(json!({ "role": role, "content": blocks }));
+        out.push(json_object([
+            ("role", Value::String(role.to_string())),
+            ("content", Value::Array(blocks)),
+        ]));
     };
 
     for msg in messages {
@@ -1423,55 +1732,141 @@ fn build_anthropic_messages(messages: &[ChatMessage]) -> Vec<Value> {
                 let mut blocks = Vec::new();
                 for img in &msg.images {
                     let (mime, b64) = img.clean_base64();
-                    blocks.push(json!({
-                        "type": "image",
-                        "source": { "type": "base64", "media_type": mime, "data": b64 }
-                    }));
+                    let source = json_object([
+                        ("type", Value::String("base64".into())),
+                        ("media_type", Value::String(mime.to_string())),
+                        ("data", Value::String(b64.to_string())),
+                    ]);
+                    blocks.push(json_object([
+                        ("type", Value::String("image".into())),
+                        ("source", source),
+                    ]));
                 }
                 if !msg.content.is_empty() || blocks.is_empty() {
-                    blocks.push(json!({ "type": "text", "text": msg.content }));
+                    blocks.push(json_object([
+                        ("type", Value::String("text".into())),
+                        ("text", Value::String(msg.content.clone())),
+                    ]));
                 }
                 push_blocks(&mut out, "user", blocks);
             }
             "assistant" => {
                 let mut blocks = Vec::new();
                 if !msg.content.is_empty() {
-                    blocks.push(json!({ "type": "text", "text": msg.content }));
+                    blocks.push(json_object([
+                        ("type", Value::String("text".into())),
+                        ("text", Value::String(msg.content.clone())),
+                    ]));
                 }
                 for tc in &msg.tool_calls {
-                    blocks.push(json!({
-                        "type": "tool_use",
-                        "id": tc.id,
-                        "name": tc.name,
-                        "input": tc.arguments,
-                    }));
+                    blocks.push(json_object([
+                        ("type", Value::String("tool_use".into())),
+                        ("id", Value::String(tc.id.clone())),
+                        ("name", Value::String(tc.name.clone())),
+                        ("input", tc.arguments.clone()),
+                    ]));
                 }
                 push_blocks(&mut out, "assistant", blocks);
             }
             "tool" => {
                 let content_val = if msg.images.is_empty() {
-                    json!(msg.content)
+                    Value::String(msg.content.clone())
                 } else {
-                    let mut parts = vec![json!({ "type": "text", "text": msg.content })];
+                    let mut parts = vec![json_object([
+                        ("type", Value::String("text".into())),
+                        ("text", Value::String(msg.content.clone())),
+                    ])];
                     for img in &msg.images {
                         let (mime, b64) = img.clean_base64();
-                        parts.push(json!({
-                            "type": "image",
-                            "source": { "type": "base64", "media_type": mime, "data": b64 }
-                        }));
+                        let source = json_object([
+                            ("type", Value::String("base64".into())),
+                            ("media_type", Value::String(mime.to_string())),
+                            ("data", Value::String(b64.to_string())),
+                        ]);
+                        parts.push(json_object([
+                            ("type", Value::String("image".into())),
+                            ("source", source),
+                        ]));
                     }
                     Value::Array(parts)
                 };
-                push_blocks(&mut out, "user", vec![json!({
-                    "type": "tool_result",
-                    "tool_use_id": msg.tool_call_id.as_deref().unwrap_or("tool"),
-                    "content": content_val,
-                })]);
+                push_blocks(
+                    &mut out,
+                    "user",
+                    vec![json_object([
+                        ("type", Value::String("tool_result".into())),
+                        (
+                            "tool_use_id",
+                            Value::String(msg.tool_call_id.clone().unwrap_or_else(|| "tool".into())),
+                        ),
+                        ("content", content_val),
+                    ])],
+                );
             }
             _ => {}
         }
     }
     out
+}
+
+#[derive(Deserialize, Default)]
+struct AnthropicUsageWire {
+    #[serde(default)]
+    input_tokens: Option<u64>,
+    #[serde(default)]
+    output_tokens: Option<u64>,
+    #[serde(default)]
+    cache_read_input_tokens: Option<u64>,
+    #[serde(default)]
+    cache_creation_input_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct AnthropicMessageWire {
+    #[serde(default)]
+    usage: Option<AnthropicUsageWire>,
+}
+
+#[derive(Deserialize)]
+struct AnthropicContentBlockWire<'a> {
+    #[serde(default, rename = "type", borrow)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    id: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    name: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+struct AnthropicDeltaWire<'a> {
+    #[serde(default, rename = "type", borrow)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    text: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    thinking: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    partial_json: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    stop_reason: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+struct AnthropicChunk<'a> {
+    #[serde(default, rename = "type", borrow)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(default)]
+    index: Option<u64>,
+    #[serde(default)]
+    message: Option<AnthropicMessageWire>,
+    #[serde(default, borrow)]
+    content_block: Option<AnthropicContentBlockWire<'a>>,
+    #[serde(default, borrow)]
+    delta: Option<AnthropicDeltaWire<'a>>,
+    #[serde(default)]
+    usage: Option<AnthropicUsageWire>,
+    #[serde(default, borrow)]
+    error: Option<&'a RawValue>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1489,29 +1884,33 @@ async fn stream_anthropic(
 ) -> Result<(), StepError> {
     let url = anthropic_url_opts(provider.base_for_wire(Wire::Anthropic), provider.full_url);
     let max_tokens = request.max_tokens.unwrap_or(4096);
-    let mut body = json!({
-        "model": model,
-        "max_tokens": max_tokens,
-        "messages": build_anthropic_messages(&request.messages),
-        "stream": true,
-    });
+    let mut body = json_object([
+        ("model", Value::String(model.to_string())),
+        ("max_tokens", Value::from(max_tokens)),
+        (
+            "messages",
+            Value::Array(build_anthropic_messages(&request.messages)),
+        ),
+        ("stream", Value::Bool(true)),
+    ]);
     if !request.system.trim().is_empty() {
-        body["system"] = json!(request.system);
+        body["system"] = Value::String(request.system.clone());
     }
     if let Some(temp) = request.temperature {
-        body["temperature"] = json!(temp);
+        body["temperature"] = Value::from(temp);
     }
     if !tools.is_empty() {
-        body["tools"] = Value::Array(
-            tools
-                .iter()
-                .map(|t| json!({
-                    "name": t.name,
-                    "description": t.description,
-                    "input_schema": t.input_schema,
-                }))
-                .collect(),
-        );
+        let tools = tools
+            .iter()
+            .map(|t| {
+                json_object([
+                    ("name", Value::String(t.name.clone())),
+                    ("description", Value::String(t.description.clone())),
+                    ("input_schema", t.input_schema.clone()),
+                ])
+            })
+            .collect();
+        body["tools"] = Value::Array(tools);
     }
     apply_quirks_to_body(&mut body, Wire::Anthropic, quirks);
 
@@ -1619,37 +2018,37 @@ async fn stream_anthropic(
             if trimmed.is_empty() {
                 continue;
             }
-            let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            let Ok(chunk) = serde_json::from_str::<AnthropicChunk<'_>>(trimmed) else {
                 continue;
             };
-            let kind = val.get("type").and_then(Value::as_str).unwrap_or(event_name.as_str());
+            let kind = chunk.kind.as_deref().unwrap_or(event_name.as_str());
             match kind {
                 "message_start" => {
-                    if let Some(u) = val.pointer("/message/usage") {
-                        usage.input_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-                        usage.cache_read_tokens = u.get("cache_read_input_tokens").and_then(Value::as_u64);
-                        usage.cache_write_tokens = u.get("cache_creation_input_tokens").and_then(Value::as_u64);
+                    if let Some(u) = chunk.message.as_ref().and_then(|message| message.usage.as_ref()) {
+                        usage.input_tokens = u.input_tokens.unwrap_or(0);
+                        usage.cache_read_tokens = u.cache_read_input_tokens;
+                        usage.cache_write_tokens = u.cache_creation_input_tokens;
                         usage.total_tokens = usage.input_tokens + usage.output_tokens;
                         has_usage = true;
                     }
                 }
                 "content_block_start" => {
-                    let idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    if let Some(cb) = val.get("content_block") {
-                        if cb.get("type").and_then(Value::as_str) == Some("tool_use") {
-                            let id = cb.get("id").and_then(Value::as_str).unwrap_or("toolu").to_string();
-                            let name = cb.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                    let idx = chunk.index.unwrap_or(0) as usize;
+                    if let Some(cb) = chunk.content_block.as_ref() {
+                        if cb.kind.as_deref() == Some("tool_use") {
+                            let id = cb.id.as_deref().unwrap_or("toolu").to_string();
+                            let name = cb.name.as_deref().unwrap_or("").to_string();
                             blocks.insert(idx, (id, name, String::new()));
                             emitted_any = true;
                         }
                     }
                 }
                 "content_block_delta" => {
-                    let idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    if let Some(delta) = val.get("delta") {
-                        match delta.get("type").and_then(Value::as_str).unwrap_or("") {
+                    let idx = chunk.index.unwrap_or(0) as usize;
+                    if let Some(delta) = chunk.delta.as_ref() {
+                        match delta.kind.as_deref().unwrap_or("") {
                             "text_delta" => {
-                                if let Some(text) = delta.get("text").and_then(Value::as_str) {
+                                if let Some(text) = delta.text.as_deref() {
                                     if !text.is_empty() {
                                         emitted_any = true;
                                         full_text.push_str(text);
@@ -1658,7 +2057,7 @@ async fn stream_anthropic(
                                 }
                             }
                             "thinking_delta" => {
-                                if let Some(text) = delta.get("thinking").and_then(Value::as_str) {
+                                if let Some(text) = delta.thinking.as_deref() {
                                     if !text.is_empty() {
                                         emitted_any = true;
                                         full_reasoning.push_str(text);
@@ -1667,7 +2066,7 @@ async fn stream_anthropic(
                                 }
                             }
                             "input_json_delta" => {
-                                if let Some(part) = delta.get("partial_json").and_then(Value::as_str) {
+                                if let Some(part) = delta.partial_json.as_deref() {
                                     if let Some(entry) = blocks.get_mut(&idx) {
                                         entry.2.push_str(part);
                                     }
@@ -1679,21 +2078,25 @@ async fn stream_anthropic(
                     }
                 }
                 "message_delta" => {
-                    if let Some(reason) = val.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                    if let Some(reason) = chunk
+                        .delta
+                        .as_ref()
+                        .and_then(|delta| delta.stop_reason.as_deref())
+                    {
                         finish_reason = reason.to_string();
                     }
-                    if let Some(out) = val.pointer("/usage/output_tokens").and_then(Value::as_u64) {
+                    if let Some(out) = chunk.usage.as_ref().and_then(|usage| usage.output_tokens) {
                         usage.output_tokens = out;
                         usage.total_tokens = usage.input_tokens + usage.output_tokens;
                         has_usage = true;
                     }
                 }
                 "error" => {
-                    let msg = val
-                        .pointer("/error/message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Anthropic 流返回错误")
-                        .to_string();
+                    let msg = chunk
+                        .error
+                        .as_ref()
+                        .and_then(|raw| raw_error_message(raw))
+                        .unwrap_or_else(|| "Anthropic 流返回错误".to_string());
                     return Err(StepError { status: None, code: "upstream_error".into(), message: msg, emitted_any });
                 }
                 _ => {}
@@ -1747,49 +2150,136 @@ fn build_gemini_contents(messages: &[ChatMessage]) -> Vec<Value> {
             "user" => {
                 let mut parts = Vec::new();
                 if !msg.content.is_empty() {
-                    parts.push(json!({ "text": msg.content }));
+                    parts.push(json_object([("text", Value::String(msg.content.clone()))]));
                 }
                 for img in &msg.images {
                     let (mime, b64) = img.clean_base64();
-                    parts.push(json!({ "inlineData": { "mimeType": mime, "data": b64 } }));
+                    parts.push(gemini_image_part(mime, b64));
                 }
                 if !parts.is_empty() {
-                    contents.push(json!({ "role": "user", "parts": parts }));
+                    contents.push(json_object([
+                        ("role", Value::String("user".into())),
+                        ("parts", Value::Array(parts)),
+                    ]));
                 }
             }
             "assistant" => {
                 let mut parts = Vec::new();
                 if !msg.content.is_empty() {
-                    parts.push(json!({ "text": msg.content }));
+                    parts.push(json_object([("text", Value::String(msg.content.clone()))]));
                 }
                 for tc in &msg.tool_calls {
-                    parts.push(json!({ "functionCall": { "name": tc.name, "args": tc.arguments } }));
+                    parts.push(json_object([(
+                        "functionCall",
+                        json_object([
+                            ("name", Value::String(tc.name.clone())),
+                            ("args", tc.arguments.clone()),
+                        ]),
+                    )]));
                 }
                 if !parts.is_empty() {
-                    contents.push(json!({ "role": "model", "parts": parts }));
+                    contents.push(json_object([
+                        ("role", Value::String("model".into())),
+                        ("parts", Value::Array(parts)),
+                    ]));
                 }
             }
             "tool" => {
                 let response_obj = serde_json::from_str::<Value>(&msg.content)
                     .ok()
                     .filter(|v| v.is_object())
-                    .unwrap_or_else(|| json!({ "output": msg.content }));
-                let mut parts = vec![json!({
-                    "functionResponse": {
-                        "name": msg.tool_name.as_deref().unwrap_or("tool"),
-                        "response": response_obj,
-                    }
-                })];
+                    .unwrap_or_else(|| {
+                        json_object([("output", Value::String(msg.content.clone()))])
+                    });
+                let mut parts = vec![json_object([(
+                    "functionResponse",
+                    json_object([
+                        (
+                            "name",
+                            Value::String(msg.tool_name.clone().unwrap_or_else(|| "tool".into())),
+                        ),
+                        ("response", response_obj),
+                    ]),
+                )])];
                 for img in &msg.images {
                     let (mime, b64) = img.clean_base64();
-                    parts.push(json!({ "inlineData": { "mimeType": mime, "data": b64 } }));
+                    parts.push(gemini_image_part(mime, b64));
                 }
-                contents.push(json!({ "role": "user", "parts": parts }));
+                contents.push(json_object([
+                    ("role", Value::String("user".into())),
+                    ("parts", Value::Array(parts)),
+                ]));
             }
             _ => {}
         }
     }
     contents
+}
+
+fn gemini_image_part(mime: &str, b64: &str) -> Value {
+    json_object([(
+        "inlineData",
+        json_object([
+            ("mimeType", Value::String(mime.to_string())),
+            ("data", Value::String(b64.to_string())),
+        ]),
+    )])
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiUsageWire {
+    #[serde(default)]
+    prompt_token_count: Option<u64>,
+    #[serde(default)]
+    candidates_token_count: Option<u64>,
+    #[serde(default)]
+    total_token_count: Option<u64>,
+    #[serde(default)]
+    cached_content_token_count: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiFunctionCallWire<'a> {
+    #[serde(default, borrow)]
+    name: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    args: Option<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiPartWire<'a> {
+    #[serde(default, borrow)]
+    text: Option<Cow<'a, str>>,
+    #[serde(default)]
+    thought: Option<bool>,
+    #[serde(default, borrow)]
+    function_call: Option<GeminiFunctionCallWire<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiContentWire<'a> {
+    #[serde(default, borrow)]
+    parts: Option<Vec<GeminiPartWire<'a>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiCandidateWire<'a> {
+    #[serde(default, borrow)]
+    content: Option<GeminiContentWire<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiChunk<'a> {
+    #[serde(default)]
+    usage_metadata: Option<GeminiUsageWire>,
+    #[serde(default, borrow)]
+    candidates: Option<Vec<GeminiCandidateWire<'a>>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1806,30 +2296,44 @@ async fn stream_gemini(
     tx: &mpsc::Sender<StreamEvent>,
 ) -> Result<(), StepError> {
     let url = gemini_url(provider.base_for_wire(Wire::Gemini), model, true, provider.full_url);
-    let mut body = json!({
-        "contents": build_gemini_contents(&request.messages),
-    });
+    let mut body = json_object([(
+        "contents",
+        Value::Array(build_gemini_contents(&request.messages)),
+    )]);
     if !request.system.trim().is_empty() {
-        body["systemInstruction"] = json!({ "parts": [{ "text": request.system }] });
+        body["systemInstruction"] = json_object([(
+            "parts",
+            Value::Array(vec![json_object([(
+                "text",
+                Value::String(request.system.clone()),
+            )])]),
+        )]);
     }
     let mut gen_cfg = serde_json::Map::new();
     if let Some(temp) = request.temperature {
-        gen_cfg.insert("temperature".into(), json!(temp));
+        gen_cfg.insert("temperature".into(), Value::from(temp));
     }
     if let Some(max_tokens) = request.max_tokens {
-        gen_cfg.insert("maxOutputTokens".into(), json!(max_tokens));
+        gen_cfg.insert("maxOutputTokens".into(), Value::from(max_tokens));
     }
     if !gen_cfg.is_empty() {
         body["generationConfig"] = Value::Object(gen_cfg);
     }
     if !tools.is_empty() {
-        body["tools"] = json!([{
-            "functionDeclarations": tools.iter().map(|t| json!({
-                "name": t.name,
-                "description": t.description,
-                "parameters": sanitize_gemini_schema(&t.input_schema),
-            })).collect::<Vec<_>>()
-        }]);
+        let declarations = tools
+            .iter()
+            .map(|t| {
+                json_object([
+                    ("name", Value::String(t.name.clone())),
+                    ("description", Value::String(t.description.clone())),
+                    ("parameters", sanitize_gemini_schema(&t.input_schema)),
+                ])
+            })
+            .collect();
+        body["tools"] = Value::Array(vec![json_object([(
+            "functionDeclarations",
+            Value::Array(declarations),
+        )])]);
     }
     apply_quirks_to_body(&mut body, Wire::Gemini, quirks);
 
@@ -1872,24 +2376,30 @@ async fn stream_gemini(
             if trimmed.is_empty() {
                 continue;
             }
-            let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            let Ok(chunk) = serde_json::from_str::<GeminiChunk<'_>>(trimmed) else {
                 continue;
             };
-            if let Some(meta) = val.get("usageMetadata") {
-                let input = meta.get("promptTokenCount").and_then(Value::as_u64).unwrap_or(0);
-                let output = meta.get("candidatesTokenCount").and_then(Value::as_u64).unwrap_or(0);
-                let total = meta.get("totalTokenCount").and_then(Value::as_u64).unwrap_or(input + output);
-                let cached = meta.get("cachedContentTokenCount").and_then(Value::as_u64);
+            if let Some(meta) = chunk.usage_metadata.as_ref() {
+                let input = meta.prompt_token_count.unwrap_or(0);
+                let output = meta.candidates_token_count.unwrap_or(0);
+                let total = meta.total_token_count.unwrap_or(input + output);
+                let cached = meta.cached_content_token_count;
                 let u = StreamUsage { input_tokens: input, output_tokens: output, total_tokens: total, cache_read_tokens: cached, cache_write_tokens: None };
                 usage = Some(u.clone());
                 let _ = emit(tx, StreamEvent::Usage { usage: u }).await;
             }
-            if let Some(parts) = val.pointer("/candidates/0/content/parts").and_then(Value::as_array) {
+            if let Some(parts) = chunk
+                .candidates
+                .as_ref()
+                .and_then(|candidates| candidates.first())
+                .and_then(|candidate| candidate.content.as_ref())
+                .and_then(|content| content.parts.as_ref())
+            {
                 for part in parts {
-                    if let Some(text) = part.get("text").and_then(Value::as_str) {
+                    if let Some(text) = part.text.as_deref() {
                         if !text.is_empty() {
                             emitted_any = true;
-                            if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                            if part.thought == Some(true) {
                                 full_reasoning.push_str(text);
                                 let _ = emit(tx, StreamEvent::Reasoning { text: text.to_string() }).await;
                             } else {
@@ -1898,12 +2408,16 @@ async fn stream_gemini(
                             }
                         }
                     }
-                    if let Some(fc) = part.get("functionCall") {
-                        if let Some(name) = fc.get("name").and_then(Value::as_str) {
+                    if let Some(fc) = part.function_call.as_ref() {
+                        if let Some(name) = fc.name.as_deref() {
                             emitted_any = true;
                             let id = format!("gem_{}", tool_calls.len() + 1);
                             let name = name.to_string();
-                            let arguments = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                            let arguments = fc
+                                .args
+                                .as_ref()
+                                .and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok())
+                                .unwrap_or_else(|| json!({}));
                             let _ = emit(tx, StreamEvent::ToolCall {
                                 id: id.clone(),
                                 name: name.clone(),
@@ -2360,4 +2874,128 @@ mod tests {
         while let Some(Ok(ev)) = rx2.recv().await { out2.push_str(&format!("{ev:?}")); }
         assert!(out2.contains("Gemini OK"), "{out2}");
     }
+
+    #[test]
+    fn typed_event_decoders_accept_escaped_strings_and_raw_arguments() {
+        let openai = r#"{"choices":[{"delta":{"content":"line1\nline2 \"quoted\" 你好","tool_calls":[{"index":1,"id":"call_9","function":{"name":"design_batch_apply","arguments":"{\"params\":{\"x\":1}}"}}]},"finish_reason":"tool_calls"}],"usage":null}"#;
+        let chunk: OpenAiChatChunk<'_> = serde_json::from_str(openai).unwrap();
+        let choice = &chunk.choices.as_ref().unwrap()[0];
+        assert_eq!(choice.finish_reason.as_deref(), Some("tool_calls"));
+        let delta = choice.delta.as_ref().unwrap();
+        assert_eq!(delta.content.as_deref(), Some("line1\nline2 \"quoted\" 你好"));
+        let call = &delta.tool_calls.as_ref().unwrap()[0];
+        assert_eq!(call.index, Some(1));
+        assert_eq!(call.id.as_deref(), Some("call_9"));
+        let function = call.function.as_ref().unwrap();
+        assert_eq!(function.name.as_deref(), Some("design_batch_apply"));
+        assert_eq!(function.arguments.as_deref(), Some("{\"params\":{\"x\":1}}"));
+
+        let anthropic = r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"params\":{\"x\":1}}"}}"#;
+        let chunk: AnthropicChunk<'_> = serde_json::from_str(anthropic).unwrap();
+        assert_eq!(chunk.kind.as_deref(), Some("content_block_delta"));
+        let delta = chunk.delta.as_ref().unwrap();
+        assert_eq!(delta.kind.as_deref(), Some("input_json_delta"));
+        assert_eq!(delta.partial_json.as_deref(), Some("{\"params\":{\"x\":1}}"));
+
+        let responses = r#"{"type":"response.output_item.added","item":{"type":"function_call","id":"fc1","call_id":"call_1","name":"design_batch_apply","arguments":"{\"params\":{}}"}}"#;
+        let chunk: ResponsesChunk<'_> = serde_json::from_str(responses).unwrap();
+        assert_eq!(chunk.kind.as_deref(), Some("response.output_item.added"));
+        let item = chunk.item.as_ref().unwrap();
+        assert_eq!(item.kind.as_deref(), Some("function_call"));
+        assert_eq!(item.call_id.as_deref(), Some("call_1"));
+        assert_eq!(item.arguments.as_deref(), Some("{\"params\":{}}"));
+
+        let gemini = r#"{"candidates":[{"content":{"parts":[{"text":"thinking first","thought":true},{"functionCall":{"name":"design_batch_apply","args":{"params":{"x":1}}}}]}}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":4,"totalTokenCount":7,"cachedContentTokenCount":1}}"#;
+        let chunk: GeminiChunk<'_> = serde_json::from_str(gemini).unwrap();
+        let usage = chunk.usage_metadata.as_ref().unwrap();
+        assert_eq!(usage.prompt_token_count, Some(3));
+        assert_eq!(usage.candidates_token_count, Some(4));
+        assert_eq!(usage.total_token_count, Some(7));
+        assert_eq!(usage.cached_content_token_count, Some(1));
+        let parts = chunk.candidates.as_ref().unwrap()[0]
+            .content
+            .as_ref()
+            .unwrap()
+            .parts
+            .as_ref()
+            .unwrap();
+        assert_eq!(parts[0].text.as_deref(), Some("thinking first"));
+        assert_eq!(parts[0].thought, Some(true));
+        let call = parts[1].function_call.as_ref().unwrap();
+        assert_eq!(call.name.as_deref(), Some("design_batch_apply"));
+        let args: Value = serde_json::from_str(call.args.unwrap().get()).unwrap();
+        assert_eq!(args, json!({"params": {"x": 1}}));
+    }
+
+    fn privacy_request(tool_arguments: Value) -> ChatStreamRequest {
+        ChatStreamRequest {
+            session_id: "privacy".into(),
+            provider_id: None,
+            model: None,
+            system: "clean system prompt".into(),
+            messages: vec![
+                ChatMessage {
+                    role: "assistant".into(),
+                    content: "clean assistant text".into(),
+                    reasoning: Some("clean reasoning text".into()),
+                    images: vec![],
+                    tool_calls: vec![StreamToolCall {
+                        id: "call_1".into(),
+                        name: "design_batch_apply".into(),
+                        arguments: tool_arguments,
+                    }],
+                    tool_call_id: None,
+                    tool_name: None,
+                },
+                ChatMessage {
+                    role: "user".into(),
+                    content: "clean user text".into(),
+                    reasoning: None,
+                    images: vec![],
+                    tool_calls: vec![],
+                    tool_call_id: None,
+                    tool_name: None,
+                },
+            ],
+            tools: vec![],
+            temperature: None,
+            max_tokens: None,
+            thinking: None,
+        }
+    }
+
+    #[test]
+    fn privacy_wrapper_reuses_clean_requests_and_masks_nested_tool_arguments() {
+        let cfg = PrivacyConfig::default();
+        let clean = Arc::new(privacy_request(json!({"params": {"title": "clean title"}})));
+        let (out, restore_map, count, blocked) =
+            mask_request_for_cloud_arc(Arc::clone(&clean), &cfg, &[], 42);
+        assert!(Arc::ptr_eq(&out, &clean));
+        assert!(restore_map.is_empty() && count == 0 && blocked.is_empty());
+
+        let secret = "sk-ant-api03-secretvalue1234567890";
+        let dirty = Arc::new(privacy_request(json!({
+            "params": { "title": "before", "token": "sk-ant-api03-secretvalue1234567890" }
+        })));
+        let (masked, restore_map, count, blocked) =
+            mask_request_for_cloud_arc(Arc::clone(&dirty), &cfg, &[], 42);
+        assert!(!Arc::ptr_eq(&masked, &dirty));
+        assert!(count >= 1 && blocked.is_empty());
+        assert!(!restore_map.is_empty());
+        let masked_text = masked.messages[0].tool_calls[0].arguments.to_string();
+        assert!(!masked_text.contains(secret), "{masked_text}");
+        let mut restored = masked.messages[0].tool_calls[0].arguments.clone();
+        restore_json_value(&mut restored, &restore_map);
+        assert_eq!(restored, dirty.messages[0].tool_calls[0].arguments);
+
+        let mut block_cfg = PrivacyConfig::default();
+        block_cfg
+            .kind_actions
+            .insert("API_KEY".into(), crate::privacy::PrivacyAction::Block);
+        let (_, _, count, blocked) =
+            mask_request_for_cloud_arc(Arc::clone(&dirty), &block_cfg, &[], 42);
+        assert!(count >= 1);
+        assert_eq!(blocked, vec!["API_KEY".to_string()]);
+    }
+
 }

@@ -235,6 +235,97 @@ fn ceil_char_boundary(text: &str, idx: usize) -> usize {
     i
 }
 
+/// Cheap single-pass prefilter for every literal handled by `find_prefix_spans`.
+/// Returns `true` only when a trigger may be present; false negatives are not
+/// allowed, false positives just run the full scanner as before.
+fn has_prefix_trigger(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'-' => {
+                if bytes[i..].starts_with(b"-----BEGIN ") {
+                    return true;
+                }
+            }
+            b's' => {
+                if bytes[i..].starts_with(b"sk-") {
+                    return true;
+                }
+            }
+            b'x' => {
+                if bytes[i..].starts_with(b"xai-")
+                    || bytes[i..].starts_with(b"xoxb-")
+                    || bytes[i..].starts_with(b"xoxp-")
+                    || bytes[i..].starts_with(b"xoxa-")
+                {
+                    return true;
+                }
+            }
+            b'g' => {
+                if bytes[i..].starts_with(b"gsk_")
+                    || bytes[i..].starts_with(b"ghp_")
+                    || bytes[i..].starts_with(b"gho_")
+                    || bytes[i..].starts_with(b"ghu_")
+                    || bytes[i..].starts_with(b"ghs_")
+                    || bytes[i..].starts_with(b"ghr_")
+                    || bytes[i..].starts_with(b"github_pat_")
+                    || bytes[i..].starts_with(b"glpat-")
+                {
+                    return true;
+                }
+            }
+            b'h' => {
+                if bytes[i..].starts_with(b"hf_")
+                    || bytes[i..].starts_with(b"http://")
+                    || bytes[i..].starts_with(b"https://")
+                {
+                    return true;
+                }
+            }
+            b'A' => {
+                if bytes[i..].starts_with(b"AIza")
+                    || bytes[i..].starts_with(b"AKIA")
+                    || bytes[i..].starts_with(b"ASIA")
+                {
+                    return true;
+                }
+            }
+            b'e' => {
+                if bytes[i..].starts_with(b"eyJ") {
+                    return true;
+                }
+            }
+            b'B' => {
+                if bytes[i..].starts_with(b"Bearer ") {
+                    return true;
+                }
+            }
+            b'p' => {
+                if bytes[i..].starts_with(b"postgres://") || bytes[i..].starts_with(b"postgresql://") {
+                    return true;
+                }
+            }
+            b'm' => {
+                if bytes[i..].starts_with(b"mysql://")
+                    || bytes[i..].starts_with(b"mongodb://")
+                    || bytes[i..].starts_with(b"mongodb+srv://")
+                {
+                    return true;
+                }
+            }
+            b'r' => {
+                if bytes[i..].starts_with(b"redis://") || bytes[i..].starts_with(b"rediss://") {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
 fn find_prefix_spans(text: &str, spans: &mut Vec<Span>) {
     let bytes = text.as_bytes();
     // 1. PEM Private key blocks
@@ -498,7 +589,9 @@ pub(crate) fn mask_text_cow<'a>(
     }
 
     // L2: fixed-prefix rules
-    find_prefix_spans(text, &mut spans);
+    if has_prefix_trigger(text) {
+        find_prefix_spans(text, &mut spans);
+    }
 
     // L3: optional strict context + entropy
     if cfg.strict_entropy {
@@ -765,6 +858,9 @@ impl StreamRestorer {
         if self.map.is_empty() {
             return delta.to_string();
         }
+        if self.carry.is_empty() && !delta.contains("{{") && !delta.ends_with('{') {
+            return delta.to_string();
+        }
         self.carry.push_str(delta);
         for (placeholder, secret) in &self.map {
             if self.carry.contains(placeholder) {
@@ -795,6 +891,18 @@ impl StreamRestorer {
         }
         let rest = std::mem::take(&mut self.carry);
         restore_full(&rest, &self.map)
+    }
+
+    /// Owned-delta equivalent of `push` for the streaming hot path: clean
+    /// deltas pass through without an extra allocation or scan.
+    pub(crate) fn push_owned(&mut self, delta: String) -> String {
+        if self.map.is_empty() {
+            return delta;
+        }
+        if self.carry.is_empty() && !delta.contains("{{") && !delta.ends_with('{') {
+            return delta;
+        }
+        self.push(&delta)
     }
 }
 
@@ -870,5 +978,82 @@ mod tests {
         assert!(!out.text.contains("live_secret_token_987654321"), "{}", out.text);
         assert!(out.text.contains("&limit=10"), "{}", out.text);
         assert_eq!(restore_full(&out.text, &out.restore_map), text);
+    }
+
+    #[test]
+    fn prefix_prefilter_covers_every_scanner_trigger_without_clean_regressions() {
+        let cfg = PrivacyConfig::default();
+        let clean = "这是一个没有凭据的大段设计上下文，用来验证干净文本不会被改写。".repeat(64);
+        let clean_out = mask_text(&clean, &cfg, &[], 7);
+        assert_eq!(clean_out.text, clean);
+        assert!(clean_out.hits.is_empty());
+        assert!(!has_prefix_trigger(&clean));
+
+        let samples = [
+            ("sk-ant-api03-abcdefghijklmnopqrstuvwxyz", "API_KEY"),
+            ("sk-proj-abcdefghijklmnopqrstuvwxyz", "API_KEY"),
+            ("sk-or-abcdefghijklmnopqrstuvwxyz", "API_KEY"),
+            ("xai-abcdefghijklmnopqrstuvwxyz", "API_KEY"),
+            ("gsk_abcdefghijklmnopqrstuvwxyz", "API_KEY"),
+            ("hf_abcdefghijklmnopqrstuvwxyz", "TOKEN"),
+            ("ghp_abcdefghijklmnopqrstuvwxyz", "TOKEN"),
+            ("gho_abcdefghijklmnopqrstuvwxyz", "TOKEN"),
+            ("ghu_abcdefghijklmnopqrstuvwxyz", "TOKEN"),
+            ("ghs_abcdefghijklmnopqrstuvwxyz", "TOKEN"),
+            ("ghr_abcdefghijklmnopqrstuvwxyz", "TOKEN"),
+            ("github_pat_abcdefghijklmnopqrstuvwxyz", "TOKEN"),
+            ("glpat-abcdefghijklmnopqrstuvwxyz", "TOKEN"),
+            ("xoxb-abcdefghijklmnopqrstuvwxyz", "TOKEN"),
+            ("xoxp-abcdefghijklmnopqrstuvwxyz", "TOKEN"),
+            ("xoxa-abcdefghijklmnopqrstuvwxyz", "TOKEN"),
+            ("AIzaabcdefghijklmnopqrstuvwxyz012345", "API_KEY"),
+            ("AKIAABCDEFGHIJKLMNOP", "API_KEY"),
+            ("ASIAABCDEFGHIJKLMNOP", "API_KEY"),
+            ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturetoken123", "TOKEN"),
+            ("Bearer abcdefghijklmnopqrstuvwxyz", "TOKEN"),
+            ("-----BEGIN PRIVATE KEY-----MIIB...-----END PRIVATE KEY-----", "PRIVATE_KEY"),
+            ("postgres://user:supersecretpass99@db.example.test/app", "CONNECTION_STRING"),
+            ("postgresql://user:supersecretpass99@db.example.test/app", "CONNECTION_STRING"),
+            ("mysql://user:supersecretpass99@db.example.test/app", "CONNECTION_STRING"),
+            ("mongodb://user:supersecretpass99@db.example.test/app", "CONNECTION_STRING"),
+            ("mongodb+srv://user:supersecretpass99@db.example.test/app", "CONNECTION_STRING"),
+            ("redis://user:supersecretpass99@cache.example.test/0", "CONNECTION_STRING"),
+            ("rediss://user:supersecretpass99@cache.example.test/0", "CONNECTION_STRING"),
+            ("http://user:supersecretpass99@example.test/v1", "CONNECTION_STRING"),
+            ("https://api.example.test/v1?api_key=live_secret_token_987654321", "TOKEN"),
+        ];
+        for (sample, kind) in samples {
+            assert!(has_prefix_trigger(sample), "prefilter missed {sample}");
+            let out = mask_text(sample, &cfg, &[], 7);
+            assert!(
+                out.hits.iter().any(|hit| hit.kind == kind),
+                "expected {kind} for {sample}, got {:?}",
+                out.hits
+            );
+            assert!(!out.text.contains(sample) || kind == "CONNECTION_STRING");
+        }
+    }
+
+    #[test]
+    fn mask_json_value_redacts_nested_tool_arguments_and_restores_them() {
+        let cfg = PrivacyConfig::default();
+        let original = serde_json::json!({
+            "params": {
+                "title": "keep",
+                "headers": ["Authorization: Bearer abcdefghijklmnopqrstuvwxyz"],
+                "nested": { "secret": "sk-proj-abcdefghijklmnopqrstuvwxyz" }
+            }
+        });
+        let mut value = original.clone();
+        let mut restore_map = HashMap::new();
+        let mut blocked = Vec::new();
+        let hits = mask_json_value(&mut value, &cfg, &[], 9, &mut restore_map, &mut blocked);
+        assert!(hits >= 2, "{hits}");
+        assert!(blocked.is_empty());
+        let masked = value.to_string();
+        assert!(!masked.contains("sk-proj-abcdefghijklmnopqrstuvwxyz"), "{masked}");
+        assert!(!masked.contains("abcdefghijklmnopqrstuvwxyz"), "{masked}");
+        restore_json_value(&mut value, &restore_map);
+        assert_eq!(value, original);
     }
 }

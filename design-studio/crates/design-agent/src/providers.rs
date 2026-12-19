@@ -7,6 +7,7 @@
 //! read from `~/.cc-switch/cc-switch.db`.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -972,15 +973,16 @@ async fn probe_one_wire(
     }
 }
 
-pub fn tool_schema() -> Value {
-    json!([
+pub fn tool_schema() -> &'static Value {
+    static SCHEMA: OnceLock<Value> = OnceLock::new();
+    SCHEMA.get_or_init(|| json!([
         { "type": "function", "function": { "name": "design_agent_read", "description": "Read page names and text already on the target page.", "parameters": { "type": "object", "properties": {}, "additionalProperties": false } } },
         { "type": "function", "function": { "name": "design_agent_generate", "description": "Create one editable page with nav, title, subtitle, three points, button and footer.", "parameters": { "type": "object", "properties": { "title": { "type": "string" }, "subtitle": { "type": "string" }, "features": { "type": "array", "items": { "type": "string" } }, "accent": { "type": "string" } }, "additionalProperties": false } } },
         { "type": "function", "function": { "name": "design_agent_adjust", "description": "Change text, fill, or corner radius on the target page. Name another page in the user message to switch.", "parameters": { "type": "object", "properties": { "text": { "type": "string" }, "fill": { "type": "string" }, "radius": { "type": "number" } }, "additionalProperties": false } } },
         { "type": "function", "function": { "name": "design_agent_layout", "description": "Snap existing text on the target page to an 8px rhythm.", "parameters": { "type": "object", "properties": {}, "additionalProperties": false } } },
         { "type": "function", "function": { "name": "design_agent_style", "description": "Recolor the target page frame.", "parameters": { "type": "object", "properties": { "fill": { "type": "string" } }, "additionalProperties": false } } },
         { "type": "function", "function": { "name": "design_agent_critique", "description": "Comment on the target page text without writing.", "parameters": { "type": "object", "properties": {}, "additionalProperties": false } } }
-    ])
+    ]))
 }
 
 #[cfg(test)]
