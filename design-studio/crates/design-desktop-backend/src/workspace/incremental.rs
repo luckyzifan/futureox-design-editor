@@ -173,15 +173,28 @@ impl Image {
                 bytes[span].copy_from_slice(&data);
             }
         } else {
-            // Merge the disjoint spans in one pass, even on multi-selection.
-            let mut next = Vec::with_capacity(size);
-            let mut start = 0;
-            for (span, data) in edits {
-                next.extend_from_slice(&self.bytes[start..span.start]);
-                next.extend_from_slice(&data);
-                start = span.end;
+            let dirty = edits[0].0.start;
+            // The common single-row edit only shifts the tail. A parked
+            // image owns its rehydrated bytes and can reuse that allocation.
+            if let [(range, replacement)] = edits.as_slice()
+                && let Some(bytes) = Arc::get_mut(&mut self.bytes)
+            {
+                bytes
+                    .try_reserve_exact(size.saturating_sub(bytes.len()))
+                    .map_err(|_| invalid("Edited snapshot allocation failed"))?;
+                bytes.splice(range.clone(), replacement.iter().copied());
+            } else {
+                // Merge disjoint spans in one pass even for mixed growth and shrinkage.
+                let mut next = Vec::with_capacity(size);
+                let mut start = 0;
+                for (span, data) in edits {
+                    next.extend_from_slice(&self.bytes[start..span.start]);
+                    next.extend_from_slice(&data);
+                    start = span.end;
+                }
+                next.extend_from_slice(&self.bytes[start..]);
+                self.bytes = Arc::new(next);
             }
-            next.extend_from_slice(&self.bytes[start..]);
             let translate = |point: usize| -> Result<usize> {
                 let i = shifts.partition_point(|(end, _)| *end <= point);
                 point
@@ -196,8 +209,11 @@ impl Image {
             {
                 *r = translate(r.start)?..translate(r.end)?;
             }
-            self.backing = None;
-            self.bytes = Arc::new(next);
+            if let Some(backing) = &mut self.backing
+                && !backing.rewrite_suffix(dirty, &self.bytes)
+            {
+                self.backing = None;
+            }
         }
         Ok(Some(first))
     }

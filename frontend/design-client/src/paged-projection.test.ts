@@ -10,6 +10,7 @@ import { compileEditOps } from './kernel/op-sync'
 import { historyProjection, materializeHistory } from './kernel/history-projection'
 import { createGraphHistory } from './kernel/graph-history'
 import { serializeDocumentJson } from './document-compact-json'
+import { serializeEditorDocument } from '../../design-desktop/src/document-compact-json.mjs'
 
 function scene(count = 8193) {
   const doc = blank()
@@ -59,6 +60,7 @@ test('Rust undo and redo keep a large authored pose paged until a transport requ
     expect(history.redo().document).toBe(pose)
     expect(projectionShape(pose,doc)).toEqual({copiedPages:1,materialized:false})
     const decoded = JSON.parse(serializeDocumentJson(pose))
+    expect(projectionShape(pose,doc)?.materialized).toBe(false)
     expect(decoded.nodes[id].transform).toEqual([1,0,0,1,36,72])
     expect(Object.keys(decoded.nodes)).toEqual(Object.keys(doc.nodes))
   } finally { history.free() }
@@ -132,4 +134,17 @@ test('editor move previews retain paged snapshots across a gesture', () => {
     editor.redo()
     expect(projectedNode(editor.state.doc,id).transform[4]).toBe(560)
   } finally { editor.dispose() }
+})
+
+test('compact transport preserves exact field order and unknown metadata without flattening paged rows', () => {
+  const doc=scene(8250)
+  const a=produceNodeTransformsDraft(doc,{'row-5':[1,0,0,1,7,2]})
+  const b=produceNodeTransformsDraft(a,{'row-8192':[1,0,0,1,3.25,0]})
+  const left=serializeDocumentJson(a), right=serializeDocumentJson(b)
+  expect(serializeDocumentJson(a)).toBe(left)
+  expect(left).not.toBe(right)
+  expect(projectionShape(a,doc)?.materialized).toBe(false)
+  expect(projectionShape(b,a)?.materialized).toBe(false)
+  expect(left).toBe(serializeEditorDocument(a))
+  expect(right).toBe(serializeEditorDocument(b))
 })

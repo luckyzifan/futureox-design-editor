@@ -45,6 +45,41 @@ impl Backing {
         true
     }
 
+    // The consumed revision already verified every prefix page. After a
+    // length-changing replacement only the shifted suffix needs new bytes
+    // and checksums. A failed update drops the cache, never the transaction.
+    pub(super) fn rewrite_suffix(&mut self, first: usize, bytes: &[u8]) -> bool {
+        let Some(suffix) = bytes.get(first..) else {
+            return false;
+        };
+        if first > self.size || bytes.len() > crate::workspace_snapshot::snapshot_byte_limit() {
+            return false;
+        }
+        if bytes.len() > self.size {
+            let growth = (bytes.len() - self.size) as u64;
+            let Ok(free) = fs2::available_space(std::env::temp_dir()) else {
+                return false;
+            };
+            if free < growth.saturating_mul(4).saturating_add(64 * 1024 * 1024) {
+                return false;
+            }
+        }
+        if self
+            .file
+            .seek(SeekFrom::Start(first as u64))
+            .and_then(|_| self.file.write_all(suffix))
+            .and_then(|_| self.file.set_len(bytes.len() as u64))
+            .is_err()
+        {
+            return false;
+        }
+        self.size = bytes.len();
+        self.checks.truncate(first / STRIDE);
+        self.checks
+            .resize_with(bytes.len().div_ceil(STRIDE), String::new);
+        true
+    }
+
     fn read(&mut self) -> Result<Arc<Vec<u8>>> {
         let bad = || corrupt("Invalid temporary workspace image");
         if self.size > crate::workspace_snapshot::snapshot_byte_limit()
@@ -55,7 +90,13 @@ impl Backing {
         }
         self.file.rewind().map_err(|_| bad())?;
         let mut bytes = Vec::new();
-        bytes.try_reserve_exact(self.size).map_err(|_| bad())?;
+        bytes
+            .try_reserve_exact(
+                self.size
+                    .saturating_add(4096)
+                    .min(crate::workspace_snapshot::snapshot_byte_limit()),
+            )
+            .map_err(|_| bad())?;
         bytes.resize(self.size, 0);
         for (block, expected) in bytes.chunks_mut(STRIDE).zip(&self.checks) {
             self.file.read_exact(block).map_err(|_| bad())?;
@@ -188,6 +229,28 @@ impl CachedDeltaHead {
 mod tests {
     use super::Backing;
     use std::io::{Seek, SeekFrom, Write};
+
+    #[test]
+    fn suffix_growth_and_shrink_keep_verified_prefix_pages_and_recheck_boundary() {
+        let source = vec![15; super::STRIDE * 2 + 33];
+        let mut backing = Backing::create(&source).unwrap();
+        let prefix = backing.checks[0].clone();
+        let first = super::STRIDE + 3;
+        for length in [3 * super::STRIDE + 40, first + 1] {
+            let mut bytes = source[..first].to_vec();
+            bytes.resize(length, 41);
+            assert!(backing.rewrite_suffix(first, &bytes));
+            assert_eq!(backing.checks[0], prefix);
+            assert!(backing.checks[1..].iter().all(String::is_empty));
+            assert!(backing.read().is_err());
+            for (check, data) in backing.checks.iter_mut().zip(bytes.chunks(super::STRIDE)) {
+                if check.is_empty() {
+                    *check = crate::hash(data);
+                }
+            }
+            assert_eq!(&**backing.read().unwrap(), &bytes);
+        }
+    }
 
     #[test]
     fn rejects_corrupt_or_truncated_pages_before_any_cached_offsets_are_used() {

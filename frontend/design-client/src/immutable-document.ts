@@ -137,6 +137,34 @@ export function hasSharedRoster(a:DesignDocument,b:DesignDocument) {
   return !!left && left.roster === tables.get(b)?.roster
 }
 
+const pageTokens = new WeakMap<Row[],object>()
+
+/** Private pages are never exposed as mutable arrays. A token denotes the
+ * same rows and authored keys, even when a different branch was copied. */
+export function projectionPages(value: unknown) {
+  if (!value || typeof value !== 'object') return
+  const doc = value as DesignDocument
+  const table = tables.get(doc)
+  if (!table) return
+  return {
+    doc,
+    *pages() {
+      let rank = 0
+      for (const branch of table.chunks) for (const page of branch) {
+        let token = pageTokens.get(page)
+        if (!token) { token = {}; pageTokens.set(page,token) }
+        const offset = rank
+        yield { token, rows: () => {
+          const result: Rows = Object.create(null)
+          for (let i=0;i<page.length;i++) result[table.roster.keys[offset+i]]=page[i]
+          return result
+        } }
+        rank += page.length
+      }
+    },
+  }
+}
+
 export function projectedIds(doc: DesignDocument): readonly string[] {
   return tables.get(doc)?.roster.keys ?? Object.keys(doc.nodes)
 }

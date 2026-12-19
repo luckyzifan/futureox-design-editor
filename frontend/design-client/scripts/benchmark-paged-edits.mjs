@@ -4,6 +4,8 @@ import { execFileSync } from 'node:child_process'
 import { stripTypeScriptTypes } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import * as candidate from '../src/immutable-document.ts'
+import { serializeEditorDocument } from '../../design-desktop/src/document-compact-json.mjs'
+import { serializeDocumentJson } from '../src/document-compact-json.ts'
 import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 
 const base = '80b07914accb6ca36799386729fd4c09eab522db'
@@ -52,6 +54,19 @@ async function run() {
     assert.deepEqual(table,expected)
     samples[k].push({ms,expandMs})
   }
-  console.log(JSON.stringify({base,count,steps,samples}))
+  // Serialize the same immutable edits with the ordinary editor codec and
+  // page-aware codec. Pay any initial flattening before timing the control.
+  const versions = edits.slice(0,16).map(change=>candidate.captureImmutableTransforms(doc,change))
+  const controls = versions.map(v=>({...v,nodes:v.nodes}))
+  const reference = controls.map(serializeEditorDocument)
+  const transport = [[],[]]
+  for (let cycle=0;cycle<3;cycle++) for (const k of [0,1,1,0]) {
+    const at=performance.now()
+    const output = k ? versions.map(serializeDocumentJson) : controls.map(serializeEditorDocument)
+    const elapsed=performance.now()-at
+    assert.deepEqual(output,reference)
+    if (cycle) transport[k].push(elapsed)
+  }
+  console.log(JSON.stringify({base,count,steps,samples,transport}))
 }
 if(isMainScript(import.meta.url)) await run()

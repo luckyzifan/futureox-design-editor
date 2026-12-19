@@ -228,20 +228,27 @@ export function serializeEditorDocument(value) {
   return encode(value)
 }
 
-function encode(value, validate) {
+// Editor-only entry for immutable, keyed pages. Keep the exact same
+// nested omission rules as whole-document serialization. Host validation
+// continues to use serializeDocumentJson above with no caller options.
+export function serializeEditorPart(value, nodes, fig) {
+  return encode(value, undefined, nodes ? 'nodes' : 'document', fig)
+}
+
+function encode(value, validate, initialMode, fig) {
   const modes = new WeakMap()
   const setMode = (candidate, mode) => {
     if (isObjectValue(candidate)) modes.set(candidate, mode)
   }
   // Only the first call is the synthetic root. Raw metadata may also use an empty key.
   // Pasted FIG text boxes can live in a document without FIG provenance.
-  const figSource = value?.designSystem?.sketchContainers?.figDocument?.source === 'figma'
+  const figSource = fig ?? (value?.designSystem?.sketchContainers?.figDocument?.source === 'figma')
   let atRoot = true
   const replacer = function (key, fieldValue) {
     validate?.(this, key)
     if (atRoot) {
       atRoot = false
-      setMode(fieldValue, rootCompactMode(fieldValue))
+      setMode(fieldValue, initialMode ?? rootCompactMode(fieldValue))
       return fieldValue
     }
     const holder = isObjectValue(this) ? this : undefined
