@@ -55,3 +55,15 @@ test('a different page clear repaints even with identical resident fragments', (
   expect(f.presenter.dirtyTilePresents).toBe(1)
   f.presenter.dispose()
 })
+
+test('one fragment snapshot per exact frame is shared between reuse planning and lattice publication', () => {
+  const f = descriptorPresenter(() => {})
+  const ids = Array.from({ length: 5 }, () => f.presenter.capture(8, 16).id)
+  const fragments = vi.spyOn(f.presenter as any, 'presentFragments')
+  f.presenter.draw(splitFrame(ids))
+  expect(fragments).toHaveBeenCalledTimes(1)
+  f.presenter.draw(splitFrame(ids))
+  expect(fragments).toHaveBeenCalledTimes(2)
+  expect(f.presenter.dirtyTilePresents).toBe(1)
+  f.presenter.dispose()
+})
