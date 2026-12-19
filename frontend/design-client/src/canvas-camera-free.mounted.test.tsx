@@ -1,11 +1,11 @@
 // Mounted jsdom gate for the camera-free canvas shell
-// (VITE_DESIGN_CANVAS_CAMERA_FREE, strict opt-in). Under the flag a same-zoom
-// pan moves the stage without rendering the Canvas shell; a zoom change, a
-// pan past the margin, the settle after a pan and any other state change still
-// render it. Only the render-device boundary (KernelSurface) is replaced, by a
-// stub that publishes frames shaped like ReferenceSurface's. This proves render
-// bookkeeping and stage transforms in jsdom — no browser compositor, GPU,
-// motion smoothness or pixel claim.
+// (VITE_DESIGN_CANVAS_CAMERA_FREE, default-on with the exact '0' kill switch).
+// Under the default path a same-zoom pan moves the stage without rendering the
+// Canvas shell; a zoom change, a pan past the margin, the settle after a pan
+// and any other state change still render it. Only the render-device boundary
+// (KernelSurface) is replaced, by a stub that publishes frames shaped like
+// ReferenceSurface's. This proves render bookkeeping and stage transforms in
+// jsdom — no browser compositor, GPU, motion smoothness or pixel claim.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
 import { blank, node, type DesignNode } from './model'
-import { isOptInFlagEnabled } from './kernel/render-flag-policy'
+import { isDefaultOnFlagEnabled } from './kernel/render-flag-policy'
 
 vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
@@ -106,13 +106,13 @@ async function commitView(view: { x: number; y: number; zoom: number }) {
 }
 const pan = (dx: number, dy = 0) => commitView({ x: dx, y: dy, zoom: editor.state.view.zoom })
 
-describe('camera-free shell, flag on', () => {
-  beforeEach(() => { vi.stubEnv('VITE_DESIGN_CANVAS_CAMERA_FREE', '1') })
+describe('camera-free shell, default on', () => {
+  beforeEach(() => { vi.stubEnv('VITE_DESIGN_CANVAS_CAMERA_FREE', undefined) })
 
   test('a same-zoom pan moves the stage and reaches the surface without rendering the shell', async () => {
     const nodes = [node('rectangle', 0, 0, 100, 80), node('ellipse', 200, 40, 60, 40)]
     await mountCanvas(nodes, [nodes[0].id])
-    expect(isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')).toBe(true)
+    expect(isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')).toBe(true)
     const before = shellX(), beforeWorld = worldTransform()
     expect(panGroups('world').length).toBeGreaterThanOrEqual(5)
 
@@ -175,12 +175,12 @@ describe('camera-free shell, flag on', () => {
   })
 })
 
-describe('camera-free shell, flag off (negative control)', () => {
+describe('camera-free shell, 0 kill switch (negative control)', () => {
   test('the stage carries no pan markers and every camera frame renders the shell', async () => {
     vi.stubEnv('VITE_DESIGN_CANVAS_CAMERA_FREE', '0')
     const nodes = [node('rectangle', 0, 0, 100, 80)]
     await mountCanvas(nodes, [nodes[0].id])
-    expect(isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')).toBe(false)
+    expect(isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')).toBe(false)
     expect(mount.querySelector('[data-canvas-camera-pan]')).toBeNull()
     await pan(40, 30)
     expect(shellX()).toBe('40px')

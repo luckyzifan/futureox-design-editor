@@ -20,8 +20,8 @@ import { SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BOR
 import type { selectionHandles } from './selection-handles'
 
 /** A camera-following canvas child. It subscribes to the committed camera
- * itself, so under VITE_DESIGN_CANVAS_CAMERA_FREE the Canvas shell can stay
- * unrendered while this child still receives every view write. */
+ * itself, so with the default-on VITE_DESIGN_CANVAS_CAMERA_FREE shell the
+ * Canvas can stay unrendered while this child still receives every view write. */
 export function CanvasCameraLeaf({ editor, display, children }: {
   editor: Editor
   display: (live: View) => CanvasCamera

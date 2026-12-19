@@ -118,7 +118,7 @@ import { offerLocalPngDrop } from './plugins/local-png-drop'
 import type { AnimationSample } from './animation'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
 import { PAN_RERENDER_MARGIN_PX, PanStableFrames, pannedGroupTransform, panSample } from './canvas-camera-free'
-import { isOptInFlagEnabled } from './kernel/render-flag-policy'
+import { isDefaultOnFlagEnabled } from './kernel/render-flag-policy'
 import { NativeSourceSurface, type NativeSourceStatus } from './kernel/NativeSourceSurface'
 import type { SourceCanvasSnapshot } from './desktop'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
@@ -230,12 +230,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   onCapturePreview?: (document: import('./model').DesignDocument, version: number, pixels: PreviewPixels) => Promise<void>
 }) {
   const canvasChromeSelector = 'button,input,select,textarea,[contenteditable="true"],.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor'
-  // Opt-in pans move the stage imperatively. Zoom still publishes through the committed camera.
-  const cameraFreeFlag = isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')
+  // Default-on pans move the stage imperatively; VITE_DESIGN_CANVAS_CAMERA_FREE='0' is the negative control. Zoom still publishes through the committed camera.
+  const cameraFreeFlag = isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')
   // Decided at the end of each render; the subscription selectors read it.
   const cameraFreeActiveRef = useRef(false)
-  // Stage groups opt in to the imperative pan only while the flag is on, so the
-  // default DOM carries no extra attribute.
+  // Stage groups mark the imperative pan groups on the default path; the exact
+  // '0' kill switch keeps the legacy DOM without extra attributes.
   const panMarker = cameraFreeFlag ? 'world' : undefined
   const shellStore = useMemo(() => createShellSnapshotStore(editor), [editor])
   const shell = useSyncExternalStore(editor.subscribe, shellStore.getSnapshot)
@@ -6074,9 +6074,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     !(sketchVariantNode && (sketchVariantNode.component || sketchVariantNode.componentSet))
   cameraFreeActiveRef.current = cameraFreeActive
   shellStore.active.current = cameraFreeActive
-  // Camera-following leaves. With the flag off a leaf is an ordinary element of this
-  // render, exactly as before the flag existed; with it on the leaf owns a camera
-  // subscription (CanvasCameraLeaf) and follows the camera without a shell render.
+  // Camera-following leaves. Under the '0' kill switch a leaf is an ordinary
+  // element of this render; by default the leaf owns a camera subscription
+  // (CanvasCameraLeaf) and follows the camera without a shell render.
   const cameraLeaf = cameraFreeFlag
     ? (children: (camera: View, display: CanvasCamera) => React.ReactNode) =>
         <CanvasCameraLeaf editor={editor} display={overlayCamera}>{children}</CanvasCameraLeaf>
