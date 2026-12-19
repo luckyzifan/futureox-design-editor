@@ -758,7 +758,7 @@ export function NativeSourceSurface(props:Props){
           // same plan keeps every tile across the following loops.
           const schedulePolicy=currentTileSchedulePolicy()
           const frameBudgetMs=selectNativeAdmissionFrameBudgetMs(
-            schedulePolicy.displayFrequencyHz ?? desktopBridge()?.displayFrequencyHz,
+            schedulePolicy.displayFrequencyHz,
             schedulePolicy.tileFrameBudgetMs,
           )
           const batchLimit=admission.limit(policyLimit,{tileMs:nativeTileMs,queueDepth:missing.length,queueFull},frameBudgetMs)
