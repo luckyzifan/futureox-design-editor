@@ -231,12 +231,10 @@ function journalCompile<T>(work: () => Promise<T>): Promise<T> {
       let packet: Record<string, number> | undefined
       try {
         const result = await original()
-        if (result instanceof CompiledScenePacket) {
-          const scene=result.scene
-          packet={...result.transport,width:scene.extent.w,height:scene.extent.h,count:sceneNodeCount(scene.nodes)}
-        } else if (result instanceof Uint8Array && result.byteLength >= 8) {
-          const scene=decodeScenePacket(result)
-          packet={...scenePacketTransport(result),width:scene.extent.w,height:scene.extent.h,count:sceneNodeCount(scene.nodes)}
+        if (result instanceof CompiledScenePacket || (result instanceof Uint8Array && result.byteLength >= 8)) {
+          const scene = result instanceof CompiledScenePacket ? result.scene : decodeScenePacket(result)
+          const transport = result instanceof CompiledScenePacket ? result.transport : scenePacketTransport(result)
+          packet = { ...transport, width: scene.extent.w, height: scene.extent.h, count: sceneNodeCount(scene.nodes) }
         }
         return result
       } finally { terminalDiagnostics.record('compile',{requestId,durationMs:performance.now()-started,...packet}) }
