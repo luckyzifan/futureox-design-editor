@@ -1,3 +1,4 @@
+import { PluginApiError } from './errors'
 import { planFontImport } from '../../automation/design-system'
 import type { DesignDocument } from '../../model'
 
@@ -18,7 +19,7 @@ export function planSystemFont(
   const existing = fonts[id]
   if (existing) {
     if (existing.data !== data || (existing.index ?? 0) !== faceIndex)
-      throw new Error('System font identity conflict')
+      throw new PluginApiError('font_conflict', 'System font conflicts with an existing document font')
     // The admission pass charges this same resource once. Only a private copy changes.
     delete fonts[id]
   }

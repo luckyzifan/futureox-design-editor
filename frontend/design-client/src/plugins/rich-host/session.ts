@@ -1,5 +1,5 @@
 import { parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './figma-geometry'
-import { parameterValues, unpackHostBinaryMessage, type PluginParameterValue } from './parameter-values'
+import { parameterValues, type PluginParameterValue } from './parameter-values'
 import { prepareSketchDataSupplier } from '../../sketch-data'
 import { bundledResource, supplierImage } from './sketch-resource-images'
 import { createEditorDesignAutomation } from '../../automation'
@@ -34,6 +34,7 @@ import {
   toFigmaEffects, toFigmaFills, type PluginImage,
 } from './figma-paints'
 import { PluginApiError, PluginClosed } from './errors'
+import { unpackHostBinaryMessage } from './plugin-binary-message'
 import { WEIGHT_NAMES, formatFontStyle, matchSystemFont, parseFontStyle, styleName } from './system-font-style'
 import { figmaType } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
