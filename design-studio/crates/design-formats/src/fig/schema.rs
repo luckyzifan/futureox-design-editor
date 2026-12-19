@@ -55,11 +55,12 @@ struct ExportSchemaFeatures {
     frame_overlay: bool,
 }
 
-const SKETCH_SEMANTIC_HINTS: [(&str, &str); 4] = [
+const SKETCH_SEMANTIC_HINTS: [(&str, &str); 5] = [
     ("futureoxCompoundNonzero", "bool"),
     ("futureoxScaleSymbol", "bool"),
     ("futureoxFallbackWeight", "float"),
     ("futureoxAutoLineHeight", "string"),
+    ("futureoxCompoundEvenodd", "bool"),
 ];
 
 fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
@@ -2047,6 +2048,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "futureoxScaleSymbol") => 706,
                         ("NodeChange", "futureoxFallbackWeight") => 707,
                         ("NodeChange", "futureoxAutoLineHeight") => 708,
+                        ("NodeChange", "futureoxCompoundEvenodd") => 709,
                         ("TextLineData", "sourceDirectionality") => 9,
                         ("TextLineData", "directionality") => 12,
                         ("TextLineData", "directionalityIntent") => 13,
@@ -2460,6 +2462,7 @@ mod schema_ordinals {
         assert_eq!(ordinal("NodeChange", "futureoxScaleSymbol"), 706);
         assert_eq!(ordinal("NodeChange", "futureoxFallbackWeight"), 707);
         assert_eq!(ordinal("NodeChange", "futureoxAutoLineHeight"), 708);
+        assert_eq!(ordinal("NodeChange", "futureoxCompoundEvenodd"), 709);
         assert_eq!(ordinal("NodeChange", "textWritingMode"), 703);
         assert_eq!(ordinal("Paint", "interpolationColorSpace"), 41);
         assert_eq!(ordinal("TextLineData", "sourceDirectionality"), 9);

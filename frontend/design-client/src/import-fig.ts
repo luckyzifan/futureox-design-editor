@@ -2305,7 +2305,9 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       const operation = r.booleanOperation ?? 'UNION'
       if (!(operation in operations)) throw new Error(`FIG 布尔运算 ${operation} 暂不支持；原文件未修改`)
       n.booleanOperation = futureoxArchive && operation === 'UNION' && r.futureoxCompoundNonzero === true
-        ? 'compoundNonzero' : operations[operation as keyof typeof operations]
+        ? 'compoundNonzero'
+        : futureoxArchive && operation === 'XOR' && r.futureoxCompoundEvenodd === true
+          ? 'compoundEvenodd' : operations[operation as keyof typeof operations]
       const hasStrokeOutline = Array.isArray(r.strokeGeometry) && r.strokeGeometry.length > 0
       const hasFillOutline = Array.isArray(r.fillGeometry) && r.fillGeometry.length > 0
       if (hasStrokeOutline &&
@@ -3055,6 +3057,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (hasTile) doc.schemaVersion = Math.max(14, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema16VectorFeature) doc.schemaVersion = 16
   else if (hasFilledFaces) doc.schemaVersion = Math.max(10, doc.schemaVersion) as typeof doc.schemaVersion
+  if (nodeList.some(n => n.booleanOperation === 'compoundEvenodd'))
+    doc.schemaVersion = Math.max(16, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasTextCase) doc.schemaVersion = Math.max(15, doc.schemaVersion) as typeof doc.schemaVersion
   if (nodeList.some(n => n.repeat !== undefined || n.dynamicStroke !== undefined || n.vectorBrush !== undefined ||
       (n.component?.slots !== undefined && Object.keys(n.component.slots).length > 0)))
