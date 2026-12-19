@@ -682,6 +682,7 @@ name = "futureox-design-formats"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "crc32fast",
  "futureox-design-color",
  "futureox-design-foundation",
  "futureox-design-runtime",

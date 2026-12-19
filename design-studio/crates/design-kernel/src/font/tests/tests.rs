@@ -504,8 +504,8 @@ fn linux_wenquanyi_file_name_misses_the_family_and_the_png_uses_the_face() {
     use std::time::Instant;
     let path = std::path::PathBuf::from("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc");
     assert!(path.is_file(), "this Linux check needs WenQuanYi Micro Hei");
-    let stem = local_sources::compact_name(path.file_stem().unwrap().to_str().unwrap());
-    let family = local_sources::compact_name("WenQuanYi Micro Hei");
+    let stem = compact_font_name(path.file_stem().unwrap().to_str().unwrap());
+    let family = compact_font_name("WenQuanYi Micro Hei");
     assert!(
         !stem.contains(&family) && !family.contains(&stem),
         "stem {stem} unexpectedly matches {family}"

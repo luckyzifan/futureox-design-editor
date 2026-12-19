@@ -2359,9 +2359,16 @@ mod conversion_tests {
             .unwrap(),
         ];
         let (bytes, _, notes) = crate::fig::export::export_fig_owned(doc, None, None).unwrap();
-        assert!(notes.contains("sketch-instance-tint-omitted-in-fig"), "{notes:?}");
+        assert!(
+            notes.contains("sketch-instance-tint-omitted-in-fig"),
+            "{notes:?}"
+        );
         let reopened = import_fig_native(&bytes).unwrap();
-        let root = &reopened.nodes["fig-1-4"].instance.as_ref().unwrap().overrides["$root"];
+        let root = &reopened.nodes["fig-1-4"]
+            .instance
+            .as_ref()
+            .unwrap()
+            .overrides["$root"];
         let fills = root["fills"].as_array().expect("root fill override");
         assert!(fills.is_empty(), "{fills:?}");
     }

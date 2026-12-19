@@ -559,20 +559,7 @@ const EXTENDED_HDR_MAGIC: [u8; 4] = *b"FXF1";
 const MAX_MESH_BAKE_DIM: u32 = 2048;
 const MAX_MESH_DATA_URI_BYTES: usize = 12 * 1024 * 1024;
 
-fn png_crc32(chunk_type: &[u8; 4], data: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffff_u32;
-    for &byte in chunk_type.iter().chain(data.iter()) {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xedb8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
-}
+use futureox_design_formats::png_crc32;
 
 fn insert_png_chunk_before_iend(
     png: &[u8],

@@ -19,6 +19,7 @@ futureox-design-runtime = { path = "../design-runtime", default-features = false
 futureox-design-color = { path = "../design-color", default-features = false, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+crc32fast.workspace = true
 zip.workspace = true
 miniz_oxide.workspace = true
 ruzstd = { workspace = true, optional = true }

@@ -4058,6 +4058,6 @@ impl FigImporter<'_> {
         Ok(())
     }
 }
-
 #[cfg(test)]
+#[path = "../tests/unit/fig.rs"]
 mod tests;
