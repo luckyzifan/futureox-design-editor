@@ -913,7 +913,7 @@ private queuedNativeInteractionPresentation = false
     try {
       await parked.settled
     } catch (error) {
-      console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'park-cleanup-failed', error: String(error) })}`)
+      if (import.meta.env.DEV) console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'park-cleanup-failed', error: String(error) })}`)
       parked.driver.destroyDeviceNow()
       return undefined
     }
@@ -921,7 +921,7 @@ private queuedNativeInteractionPresentation = false
     if (terminated || parked.key !== key) {
       const configBits=(value:string)=>{try{return (JSON.parse(value) as boolean[]).reduce((bits,v,i)=>bits|(v?1<<i:0),0)}catch{return -1}}
       recordGpuDiagnostic('cache',{reasonCode:terminated?2:1,oldConfig:configBits(parked.key),newConfig:configBits(key)})
-      console.debug(`DESIGN_GPU_PARK ${JSON.stringify({
+      if (import.meta.env.DEV) console.debug(`DESIGN_GPU_PARK ${JSON.stringify({
         event: 'discarded', reason: terminated ? 'device-lost' : 'config-mismatch',
       })}`)
       parked.driver.destroyDeviceNow()
@@ -934,11 +934,11 @@ private queuedNativeInteractionPresentation = false
       // Never return a terminal pooled owner; this is not a global ready fence.
       if (parked.driver.terminal) throw new Error('WebGPU 设备已丢失')
       recordDeviceLifecycle(parked.driver, deviceLifecyclePhase.reviveReady, parked.driver.lifecycleFields())
-      console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'revived', key })}`)
+      if (import.meta.env.DEV) console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'revived', key })}`)
       return parked.driver
     } catch (error) {
       recordDeviceLifecycle(parked.driver, deviceLifecyclePhase.reviveFailed, parked.driver.lifecycleFields())
-      console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'revive-failed', error: String(error) })}`)
+      if (import.meta.env.DEV) console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'revive-failed', error: String(error) })}`)
       parked.driver.destroyDeviceNow()
       return undefined
     }
@@ -2786,7 +2786,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.vertexShrink.frames >= CAPACITY_SHRINK_FRAMES && this.vertices) {
       const target = Math.max(256, 2 ** Math.ceil(Math.log2(Math.max(1, this.vertexShrink.maxDemand))))
       if (target < this.vertexCapacity) {
-        console.debug(`DESIGN_GPU_SHRINK ${JSON.stringify({ buffer: 'vertices', from: this.vertexCapacity, to: target })}`)
+        if (import.meta.env.DEV) console.debug(`DESIGN_GPU_SHRINK ${JSON.stringify({ buffer: 'vertices', from: this.vertexCapacity, to: target })}`)
         this.resizeVertices(target)
       }
       this.vertexShrink = { frames: 0, maxDemand: 0 }
@@ -2794,7 +2794,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.curveShrink.frames >= CAPACITY_SHRINK_FRAMES && this.curves) {
       const target = Math.max(16, 2 ** Math.ceil(Math.log2(Math.max(1, this.curveShrink.maxDemand))))
       if (target < this.curveCapacity) {
-        console.debug(`DESIGN_GPU_SHRINK ${JSON.stringify({ buffer: 'curves', from: this.curveCapacity, to: target })}`)
+        if (import.meta.env.DEV) console.debug(`DESIGN_GPU_SHRINK ${JSON.stringify({ buffer: 'curves', from: this.curveCapacity, to: target })}`)
         this.curves.destroy()
         this.renderBundles.clear()
         this.curveMirror.reset()
@@ -4656,8 +4656,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
           entry.count++; entry.ms += Number(values[i * 2 + 1] - values[i * 2]) / 1e6; totals.set(key, entry)
         })
         this.passTimings = [...totals.values()].sort((a, b) => b.ms - a.ms)
-        console.debug('DESIGN_GPU_PROFILE ' + JSON.stringify(this.passTimings))
-        if (this.timingSkipped) console.debug('DESIGN_GPU_PROFILE_SAMPLING ' + JSON.stringify({ recorded:this.timingRows.length,skipped:this.timingSkipped }))
+        if (import.meta.env.DEV) console.debug('DESIGN_GPU_PROFILE ' + JSON.stringify(this.passTimings))
+        if (import.meta.env.DEV && this.timingSkipped) console.debug('DESIGN_GPU_PROFILE_SAMPLING ' + JSON.stringify({ recorded:this.timingRows.length,skipped:this.timingSkipped }))
         timingRead.unmap(); unmapped = true
       } finally {
         this.readbackStaging.release(timingLease!, unmapped)
@@ -4828,7 +4828,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       const reaper = setTimeout(() => {
         if (WebGpuDriver.parkedDriver?.driver === this) {
           WebGpuDriver.parkedDriver = undefined
-          console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'reaped' })}`)
+          if (import.meta.env.DEV) console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'reaped' })}`)
           this.destroyDeviceNow()
         }
       }, PARKED_REAP_MS)
@@ -4877,10 +4877,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         this.frameScopeOpen = false
         try {
           const stale = await this.device.popErrorScope()
-          if (stale)
+          if (stale && import.meta.env.DEV)
             console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'stale-scope-dropped', message: stale.message })}`)
         } catch (error) {
-          console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'stale-scope-pop-failed', error: String(error) })}`)
+          if (import.meta.env.DEV) console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'stale-scope-pop-failed', error: String(error) })}`)
         }
       }
       this.errors = []
@@ -4979,9 +4979,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   private releaseLostResources() {
     this.bindingCache.clear()
     this.renderBundles.clear()
-    console.debug(
-      `DESIGN_GPU_LOST ${JSON.stringify({ event: 'immediate-cleanup', textures: this.textures.size })}`,
-    )
+    if (import.meta.env.DEV) console.debug(`DESIGN_GPU_LOST ${JSON.stringify({ event: 'immediate-cleanup', textures: this.textures.size })}`)
     this.readbackStaging.destroy()
     this.disposeByteTentLeases()
     this.releaseFrameResources()
