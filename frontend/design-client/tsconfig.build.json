@@ -1,7 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "tsBuildInfoFile": "./node_modules/.cache/tsc-build.tsbuildinfo",
+    "tsBuildInfoFile": "./.cache/tsc-build.tsbuildinfo",
     "types": ["vite/client", "node"],
     "lib": ["ES2022", "DOM", "DOM.Iterable", "ESNext.Disposable"]
   },

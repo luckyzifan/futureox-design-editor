@@ -6,21 +6,6 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=src/preparation_protocol_source.rs");
     generate_preparation_methods();
-    let manifest = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../..");
-    let card = manifest.join("testing/fixtures/design/fig-card-corners.bin");
-    let posting = manifest.join("testing/fixtures/design/fig-posting-corners.bin");
-    optional_cfg(
-        "futureox_has_fig_corner_blobs",
-        &card,
-        card.is_file() && posting.is_file(),
-    );
-    rerun_if_changed_or_parent(&posting);
-    let official = manifest.join("testing/fixtures/sketch-official/reference-files/files");
-    optional_cfg(
-        "futureox_has_sketch_official_files",
-        &official,
-        official.is_dir(),
-    );
 }
 
 fn method_name(name: &str) -> bool {
@@ -101,26 +86,5 @@ fn generate_preparation_methods() {
     let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("preparation_methods.rs");
     if std::fs::read_to_string(&out).ok().as_deref() != Some(generated.as_str()) {
         std::fs::write(out, generated).expect("write preparation methods");
-    }
-}
-
-/// Watch `path` if it exists; otherwise watch its nearest existing ancestor so
-/// Cargo does not mark `build.rs` perpetually dirty for optional absent fixtures.
-fn rerun_if_changed_or_parent(path: &Path) {
-    let mut watched = Some(path);
-    while let Some(candidate) = watched {
-        if candidate.exists() {
-            println!("cargo::rerun-if-changed={}", candidate.display());
-            return;
-        }
-        watched = candidate.parent();
-    }
-}
-
-fn optional_cfg(name: &str, path: &Path, present: bool) {
-    rerun_if_changed_or_parent(path);
-    println!("cargo::rustc-check-cfg=cfg({name})");
-    if present {
-        println!("cargo::rustc-cfg={name}");
     }
 }
