@@ -78,11 +78,12 @@ import { recoverPreviewBudget, isRecoverablePreviewBudget } from './preview-budg
 import { MAX_PREVIEW_TILE_SIDE, PreviewAdmission, isCompilerSpatialBudget, isSamplingFieldBudget, prepareWindowRetriable } from './preview-tiles'
 import { isDisplayBudgetError, isFloatImageBudgetError } from './gpu/display-budget'
 import { equalValue, applyDocumentPatch, documentPatch, type DocumentPatch } from '../document-patch'
+import { documentNodeCount } from '../document-node-count'
 import type { DesignDocument, Matrix } from '../model'
 import { preparePreviewSelection, previewTranslationDelta, translatePreviewScene } from './gpu/translated-scene'
 import { FrozenResidentOverlayPoses, resolveResidentOverlayFrame, stickyPresentedAffines, residentContentAffines, type RenderedRootPose } from './gpu/resident-affine-pose'
 import { ClippedPhaseReplay } from './gpu/clipped-phase-replay'
-import { expandBitmapRotationPatch, expandTransformOnlyPatch, interactionPatchTransforms, isBitmapPoseLayer, isBitmapTranslationPatch, isInnerShadowFill, isInnerShadowPosePatch, isProgressiveBlurEditPatch } from './interaction-patch-transforms'
+import { expandBitmapRotationPatch, expandTransformOnlyPatch, interactionPatchTransforms, isBitmapPoseLayer, isBitmapTranslationPatch, isInnerShadowFill, isInnerShadowPosePatch, isProgressiveBlurEditPatch, parseCompactTransformWire } from './interaction-patch-transforms'
 import { capturePoseOrigins, captureTranslationBasis, residentPoseShift } from './gpu/resident-pose-origin'
 import { affineContentRoot, affineContentRoots, MotionAffineQuietWindow, motionAffineEligible, motionTranslationEligible } from './motion-affine-preview'
 import { tilePrepareViewport, localDisplayPrepareScope, tileLocalPrepareViewport } from './tile-prepare-viewport'
@@ -518,7 +519,6 @@ function invalidateTileCache() {
   fullDensityGaussianWindow = ''
   cacheGeneration++
 }
-
 function invalidateOwnerTileCache() {
   terminalDiagnostics.record('cache-invalidate',{requestId:diagnosticRequestId,generation:cacheGeneration,reasonCode:1,tileCacheBytes:tileCaches.bytes})
   tileCache.clear()
@@ -2387,9 +2387,7 @@ self.onmessage = (e) => {
           policy?.desktopFullMath === true && reqBackend === 'webgpu' && !policy.hdrCompositing && !request.referenceGpu
         pendingCanvasCommit = {
           id: request.id, source: proof,
-          wire: request.transformOnly === true
-            ? JSON.stringify(expandTransformOnlyPatch(proof.document, JSON.parse(request.documentPatch)))
-            : request.documentPatch,
+          wire: request.documentPatch,
           baseRevision: request.baseDocumentRevision,
           analyticZoom: analytic ? zoom : undefined,
         }
@@ -2809,7 +2807,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         const replacedDocumentId = laneState.loadedDocumentId !== '' && laneState.loadedDocumentId !== laneState.interactionDocument.id
           ? laneState.loadedDocumentId : undefined
         laneState.loadedDocumentId = laneState.interactionDocument.id
-        laneState.loadedNodeCount = Object.keys(laneState.interactionDocument.nodes).length
+        laneState.loadedNodeCount = documentNodeCount(laneState.interactionDocument.nodes)
         laneState.synchronizedInteractionDocument=laneState.interactionDocument
 
         if (derived || request.document !== laneState.loadedDocument || request.documentRevision !== laneState.loadedRevision) {
@@ -2876,7 +2874,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
             actualBefore !== preparedSource?.document)) throw Error('STALE_AUTHORED_PATCH_BASE')
         const patch = (bitmapRotation ? bitmapCommit?.patch : undefined) ?? failureAttempt(4, () => {
           if (bitmapRotation) return expandBitmapRotationPatch(laneState.interactionDocument, JSON.parse(request.documentPatch))
-          if (transformOnly) return expandTransformOnlyPatch(laneState.interactionDocument, JSON.parse(request.documentPatch))
+          if (transformOnly) return expandTransformOnlyPatch(laneState.interactionDocument, parseCompactTransformWire(request.documentPatch))
           return readAuthoredPatch(request.documentPatch)
         })
         if (laneState.interactionDocument) {
@@ -2886,7 +2884,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
             if (moved) translated = { options: laneState.compiledScene.options, scene: moved }
           }
           laneState.interactionDocument = next
-          laneState.loadedNodeCount = Object.keys(next.nodes).length
+          laneState.loadedNodeCount = documentNodeCount(next.nodes)
         }
         // Translation already passed geometry/clipping/resource validation and
         // uses the identical compile options. Avoid re-running Rust document
@@ -2940,7 +2938,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         const applyPatch = async () => {
           if (prepared?.damage.status === 'rejected') throw prepared.damage.reason
           return prepared?.damage.value ?? kernel.apply_document_patch_with_damage(
-            transformOnly ? JSON.stringify(patch) : request.documentPatch,
+            request.documentPatch,
             canGuard ? request.patchBaseReceipt : undefined, bitmapRotation ? patch : undefined,
             requestAnalyticDamage ? renderOptions.view.zoom : undefined)
         }

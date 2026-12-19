@@ -1,7 +1,7 @@
 import { useLazyRef } from './use-lazy-ref'
 import { isEffectivelyLocked } from './layer-lock'
 import { blurStopOffset } from './blur-settings'
-
+import { documentNodeCount as countDocumentNodes } from './document-node-count'
 import { SourceMaterialHover } from './SourceMaterialHover'
 import { SourceOverviewImage } from './source-overview-image'
 import { SourceOpeningSurface, sourcePageClip, type OpeningView, type SourceThumbnailCoverage } from './source-opening-preview'
@@ -255,7 +255,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }, [editor, editor.state.selection.length])
   const outlineAvailable = !nativeSource && !openingSource
   const outlines = uiMode === 'figma' && outlineAvailable && !!state.outlines
-  const documentNodeCount = useMemo(() => Object.keys(state.doc.nodes).length, [state.doc.nodes])
+  const documentNodeCount = useMemo(() => countDocumentNodes(state.doc.nodes), [state.doc.nodes])
   const outlineScene = useMemo(() => outlines ? createOutlineScene(state.doc, state.page,
     state.outlineHiddenLayers !== false, !!state.outlineObjectBounds) : null,
   [outlines, state.doc, state.page, state.outlineHiddenLayers, state.outlineObjectBounds])

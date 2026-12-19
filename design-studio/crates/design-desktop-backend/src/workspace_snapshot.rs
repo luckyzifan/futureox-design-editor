@@ -162,7 +162,7 @@ fn pose(value: &Value, pointer: &str, paths: &mut BTreeMap<String, Kind>) {
         }
     }
 }
-fn resource_paths(document: &Value) -> BTreeMap<String, Kind> {
+pub(crate) fn resource_paths(document: &Value) -> BTreeMap<String, Kind> {
     let mut paths = BTreeMap::new();
     if let Some(fonts) = document.get("fonts").and_then(Value::as_object) {
         for (id, font) in fonts {
@@ -373,10 +373,6 @@ pub fn encode_owned_with_known(
     Ok(Encoded { bytes, assets })
 }
 
-pub(crate) fn has_resource_paths(document: &Value) -> bool {
-    !resource_paths(document).is_empty()
-}
-
 /// One-pass snapshot encoding for documents without extractable resources:
 /// the canonical document JSON is written exactly once inside the envelope,
 /// and its digest is computed from those same embedded bytes.
@@ -411,6 +407,24 @@ pub fn encode_in_place_with_known(
     can_reuse_pointer: impl Fn(&str) -> bool,
 ) -> Result<(Encoded, BTreeMap<String, (String, Kind)>)> {
     let paths = resource_paths(document);
+    encode_in_place_with_known_paths(
+        document,
+        paths,
+        known_pointers,
+        verified_assets,
+        can_reuse_pointer,
+    )
+}
+
+/// Encode in place using resource paths already collected from `document`.
+/// Callers must not mutate resource-bearing slots between the scan and encoding.
+pub(crate) fn encode_in_place_with_known_paths(
+    document: &mut Value,
+    paths: BTreeMap<String, Kind>,
+    known_pointers: &BTreeMap<String, (String, Kind)>,
+    verified_assets: &BTreeSet<(String, Kind)>,
+    can_reuse_pointer: impl Fn(&str) -> bool,
+) -> Result<(Encoded, BTreeMap<String, (String, Kind)>)> {
     let mut resources = Vec::new();
     let mut assets = BTreeMap::new();
     let mut next_pointers = BTreeMap::new();
@@ -736,7 +750,7 @@ mod tests {
             }),
         ];
         for document in documents {
-            assert!(!has_resource_paths(&document));
+            assert!(resource_paths(&document).is_empty());
             let mut general_document = document.clone();
             let expected = encode_in_place_with_known(
                 &mut general_document,
@@ -757,6 +771,93 @@ mod tests {
         let with_image = serde_json::json!({
             "nodes": {"a": {"fills": [{"image": "data:image/png;base64,AAAA"}]}}
         });
-        assert!(has_resource_paths(&with_image));
+        assert!(!resource_paths(&with_image).is_empty());
+    }
+
+    #[test]
+    fn precomputed_resource_paths_encode_identically_with_reused_and_verified_assets() {
+        let payload = "A".repeat(1024);
+        let image = format!("data:image/png;base64,{payload}");
+        let document = serde_json::json!({
+            "fonts": {"a/b~c": {"family": "Embedded", "data": payload}},
+            "nodes": {
+                "node/id~x": {
+                    "fills": [{"image": image}, {"image": image}],
+                    "strokes": [{"paint": {"image": image}}],
+                    "instance": {"overrides": {"$root": {"fills": [{"image": image}]}}}
+                }
+            },
+            "animations": [{"tracks": [{"keyframes": [
+                {"value": {"fills": [{"image": image}]}}
+            ]}]}],
+            "designSystem": {"styles": {
+                "a/b~c": {"kind": "paint", "value": [{"image": image}]}
+            }}
+        });
+        let paths = resource_paths(&document);
+        assert_eq!(paths.len(), 7);
+
+        let mut general = document.clone();
+        let expected =
+            encode_in_place_with_known(&mut general, &BTreeMap::new(), &BTreeSet::new(), |_| false)
+                .unwrap();
+        let mut precomputed = document.clone();
+        let actual = encode_in_place_with_known_paths(
+            &mut precomputed,
+            paths.clone(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            |_| false,
+        )
+        .unwrap();
+        assert_eq!(actual.0.bytes, expected.0.bytes);
+        assert_eq!(actual.1, expected.1);
+        assert_eq!(actual.0.assets.len(), expected.0.assets.len());
+        for (hash, asset) in &expected.0.assets {
+            let actual_asset = &actual.0.assets[hash];
+            assert_eq!(
+                (&actual_asset.hash, actual_asset.kind, &actual_asset.value),
+                (hash, asset.kind, &asset.value)
+            );
+        }
+        assert_eq!(general, document);
+        assert_eq!(precomputed, document);
+
+        let pointer = paths.keys().next().unwrap().clone();
+        let kind = paths[&pointer];
+        let hash = asset_hash(
+            kind,
+            document
+                .pointer(&pointer)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .as_bytes(),
+        );
+        let known_pointers = BTreeMap::from([(pointer.clone(), (hash.clone(), kind))]);
+        let verified_assets = BTreeSet::from([(hash.clone(), kind)]);
+        let mut general_known = document.clone();
+        let expected_known = encode_in_place_with_known(
+            &mut general_known,
+            &known_pointers,
+            &verified_assets,
+            |candidate| candidate == pointer.as_str(),
+        )
+        .unwrap();
+        let mut precomputed_known = document.clone();
+        let actual_known = encode_in_place_with_known_paths(
+            &mut precomputed_known,
+            paths,
+            &known_pointers,
+            &verified_assets,
+            |candidate| candidate == pointer.as_str(),
+        )
+        .unwrap();
+        assert_eq!(actual_known.0.bytes, expected_known.0.bytes);
+        assert_eq!(actual_known.1, expected_known.1);
+        assert_eq!(actual_known.1[&pointer], (hash.clone(), kind));
+        assert_eq!(actual_known.0.assets[&hash].value, "");
+        assert_eq!(general_known, document);
+        assert_eq!(precomputed_known, document);
     }
 }

@@ -231,9 +231,11 @@ impl StagedRevision {
             )?,
         })
     }
+    // Delta commits pass their one resource-path scan; other callers scan once in the wrapper.
     fn from_in_place_with_known(
         document: &mut Value,
         digest: String,
+        paths: Option<BTreeMap<String, AssetKind>>,
         known_pointers: &BTreeMap<String, (String, AssetKind)>,
         verified_assets: &BTreeSet<(String, AssetKind)>,
         can_reuse_pointer: impl Fn(&str) -> bool,
@@ -246,12 +248,21 @@ impl StagedRevision {
             .as_str()
             .ok_or_else(|| invalid("Missing document name"))?
             .into();
-        let (snapshot, next_pointers) = crate::workspace_snapshot::encode_in_place_with_known(
-            document,
-            known_pointers,
-            verified_assets,
-            can_reuse_pointer,
-        )?;
+        let (snapshot, next_pointers) = match paths {
+            Some(paths) => crate::workspace_snapshot::encode_in_place_with_known_paths(
+                document,
+                paths,
+                known_pointers,
+                verified_assets,
+                can_reuse_pointer,
+            )?,
+            None => crate::workspace_snapshot::encode_in_place_with_known(
+                document,
+                known_pointers,
+                verified_assets,
+                can_reuse_pointer,
+            )?,
+        };
         Ok((
             Self {
                 id,
@@ -417,41 +428,9 @@ fn conflict() -> BackendError {
         "The local document changed. Keep the current edits and reopen or save a copy.",
     )
 }
-fn validate_id(id: &str) -> Result<()> {
-    if id.len() != 36
-        || !id.bytes().enumerate().all(|(i, c)| {
-            if [8, 13, 18, 23].contains(&i) {
-                c == b'-'
-            } else {
-                c.is_ascii_hexdigit()
-            }
-        })
-    {
-        return Err(invalid("Document ID must be a UUID"));
-    }
-    Ok(())
-}
-fn validate_mutation(id: &str) -> Result<()> {
-    if id.is_empty()
-        || id.len() > 128
-        || !id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-    {
-        return Err(invalid(
-            "mutationId must contain 1–128 ASCII letters, digits, hyphens or underscores",
-        ));
-    }
-    Ok(())
-}
-fn validate_revision(revision: i64) -> Result<()> {
-    if !(1..=MAX_REVISION).contains(&revision) {
-        return Err(invalid(
-            "Revision must be a positive JavaScript-safe integer",
-        ));
-    }
-    Ok(())
-}
+mod identity;
+use identity::{validate_id, validate_mutation, validate_revision};
+
 fn now() -> Result<i64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2065,44 +2044,45 @@ impl WorkspaceStore {
                     }
                 }
                 delta.apply(&mut base.document)?;
-                let (staged, doc_bytes, next_pointers) =
-                    if !crate::workspace_snapshot::has_resource_paths(&base.document) {
-                        let (snapshot, digest, doc_bytes) =
-                            crate::workspace_snapshot::encode_plain_with_digest(&base.document)?;
-                        let id = base.document["id"]
-                            .as_str()
-                            .ok_or_else(|| invalid("Missing document ID"))?
-                            .into();
-                        let name = base.document["name"]
-                            .as_str()
-                            .ok_or_else(|| invalid("Missing document name"))?
-                            .into();
-                        (
-                            StagedRevision {
-                                id,
-                                name,
-                                digest,
-                                snapshot,
-                            },
-                            doc_bytes,
-                            BTreeMap::new(),
-                        )
-                    } else {
-                        let (doc_bytes, digest) = document_digest_and_bytes(&base.document)?;
-                        let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
-                            &mut base.document,
+                let paths = crate::workspace_snapshot::resource_paths(&base.document);
+                let (staged, doc_bytes, next_pointers) = if paths.is_empty() {
+                    let (snapshot, digest, doc_bytes) =
+                        crate::workspace_snapshot::encode_plain_with_digest(&base.document)?;
+                    let id = base.document["id"]
+                        .as_str()
+                        .ok_or_else(|| invalid("Missing document ID"))?
+                        .into();
+                    let name = base.document["name"]
+                        .as_str()
+                        .ok_or_else(|| invalid("Missing document name"))?
+                        .into();
+                    (
+                        StagedRevision {
+                            id,
+                            name,
                             digest,
-                            &pointer_assets,
-                            &verified_assets,
-                            |pointer| {
-                                !pointer
-                                    .strip_prefix("/nodes/")
-                                    .and_then(|rest| rest.split('/').next())
-                                    .is_some_and(|seg| touched_node_segments.contains(seg))
-                            },
-                        )?;
-                        (staged, doc_bytes, next_pointers)
-                    };
+                            snapshot,
+                        },
+                        doc_bytes,
+                        BTreeMap::new(),
+                    )
+                } else {
+                    let (doc_bytes, digest) = document_digest_and_bytes(&base.document)?;
+                    let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
+                        &mut base.document,
+                        digest,
+                        Some(paths),
+                        &pointer_assets,
+                        &verified_assets,
+                        |pointer| {
+                            !pointer
+                                .strip_prefix("/nodes/")
+                                .and_then(|rest| rest.split('/').next())
+                                .is_some_and(|seg| touched_node_segments.contains(seg))
+                        },
+                    )?;
+                    (staged, doc_bytes, next_pointers)
+                };
                 Ok::<_, BackendError>((
                     staged,
                     base.entry,
@@ -2431,6 +2411,7 @@ impl WorkspaceStore {
         let (staged, _) = StagedRevision::from_in_place_with_known(
             &mut source.document,
             digest,
+            None,
             &BTreeMap::new(),
             &verified_assets,
             |_| false,
@@ -2698,6 +2679,7 @@ impl WorkspaceStore {
             let (staged, _) = StagedRevision::from_in_place_with_known(
                 &mut source.document,
                 digest,
+                None,
                 &BTreeMap::new(),
                 &verified_assets,
                 |_| false,

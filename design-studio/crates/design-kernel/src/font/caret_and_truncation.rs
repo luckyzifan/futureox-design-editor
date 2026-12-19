@@ -247,8 +247,7 @@ impl Fonts {
             return glyph.advance;
         };
         let face = face.borrow_face();
-        let Some(bounds) =
-            face.glyph_bounding_box(futureox_design_text::GlyphId16(glyph.id))
+        let Some(bounds) = face.glyph_bounding_box(futureox_design_text::GlyphId16(glyph.id))
         else {
             return glyph.advance;
         };
@@ -309,11 +308,17 @@ impl Fonts {
                 .skip(keep + 1)
                 .any(|line| line.end > line.start)
             || lines.len() > keep + 2;
+        let visible_lines = &lines[..=keep];
+        // Layout emits line ranges in increasing UTF-16 order, so both ends
+        // are non-decreasing: the first line whose `end` passes the cluster
+        // is the only candidate. Keep the former scan for unexpected input.
+        let lines_ordered = line_ranges_are_ordered(visible_lines);
+        debug_assert!(
+            lines_ordered,
+            "ending truncation expects non-decreasing line ranges"
+        );
         glyphs.retain(|glyph| {
-            lines
-                .iter()
-                .take(keep + 1)
-                .any(|line| line.start <= glyph.cluster && glyph.cluster < line.end)
+            ending_truncation_keeps_cluster(visible_lines, lines_ordered, glyph.cluster)
         });
         lines.truncate(keep + 1);
         let marker_limit = lines[keep].y + lines[keep].height;
@@ -608,12 +613,13 @@ impl Fonts {
             keep_glyphs = next;
             index = next;
         }
+        // Shaped glyphs follow bidi visual runs, so equal clusters need not be
+        // adjacent. Record each cluster's forward first index once: it is the
+        // exact index the former per-cluster `position` scan returned.
+        let first_glyph_index = first_glyph_index_by_cluster(&shaped);
         while keep_glyphs > 0 {
             let cluster = shaped[keep_glyphs - 1].cluster;
-            let start = shaped[..keep_glyphs]
-                .iter()
-                .position(|glyph| glyph.cluster == cluster)
-                .unwrap_or(0);
+            let start = first_glyph_index.get(&cluster).copied().unwrap_or(0);
             let whitespace = shaped[start..keep_glyphs].iter().all(|glyph| {
                 text.get(glyph.byte..)
                     .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('\t'))
@@ -683,6 +689,42 @@ impl Fonts {
         }
         Ok(())
     }
+}
+
+/// Whether any visible line contains `cluster` as a half-open interval
+/// (`start <= cluster < end`). With non-decreasing `start` and `end`, the first
+/// line whose `end` exceeds the cluster is the only candidate. Fall back to the
+/// full scan when a future layout does not preserve that ordering.
+pub(super) fn ending_truncation_keeps_cluster(
+    lines: &[TextLine],
+    ordered: bool,
+    cluster: usize,
+) -> bool {
+    if ordered {
+        let index = lines.partition_point(|line| line.end <= cluster);
+        lines.get(index).is_some_and(|line| line.start <= cluster)
+    } else {
+        lines
+            .iter()
+            .any(|line| line.start <= cluster && cluster < line.end)
+    }
+}
+
+pub(super) fn line_ranges_are_ordered(lines: &[TextLine]) -> bool {
+    lines
+        .windows(2)
+        .all(|pair| pair[0].start <= pair[1].start && pair[0].end <= pair[1].end)
+}
+
+/// First glyph index for every cluster in forward order. This is the index the
+/// old `position` scan returned, including repeated clusters that shaping placed
+/// non-contiguously in visual order. Built once, so trimming is linear.
+pub(super) fn first_glyph_index_by_cluster(glyphs: &[Glyph]) -> HashMap<usize, usize> {
+    let mut first = HashMap::with_capacity(glyphs.len());
+    for (index, glyph) in glyphs.iter().enumerate() {
+        first.entry(glyph.cluster).or_insert(index);
+    }
+    first
 }
 
 /// Visual cluster span on one horizontal line for direction-aware caret and hit-testing.
