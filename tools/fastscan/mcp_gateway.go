@@ -25,6 +25,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -75,6 +76,30 @@ func writeFullLine(conn net.Conn, frame []byte) error {
 	*bufPtr = buf[:0]
 	lineFramePool.Put(bufPtr)
 	return err
+}
+
+func writeSplicedLine(conn net.Conn, frame []byte, span rawJSONSpan, replacement []byte) error {
+	total := len(frame) - (span.end - span.start) + len(replacement)
+	if total+1 <= maxPooledLineBytes {
+		bufPtr := lineFramePool.Get().(*[]byte)
+		buf := append((*bufPtr)[:0], frame[:span.start]...)
+		buf = append(buf, replacement...)
+		buf = append(buf, frame[span.end:]...)
+		buf = append(buf, '\n')
+		_, err := conn.Write(buf)
+		*bufPtr = buf[:0]
+		lineFramePool.Put(bufPtr)
+		return err
+	}
+	bufs := net.Buffers{frame[:span.start], replacement, frame[span.end:], newlineBytes}
+	_, err := bufs.WriteTo(conn)
+	return err
+}
+
+func (c *mcpClientSession) writeSplicedLine(frame []byte, span rawJSONSpan, replacement []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return writeSplicedLine(c.conn, frame, span, replacement)
 }
 
 func (c *mcpClientSession) writeLine(frame []byte) error {
@@ -158,10 +183,65 @@ func isValidJsonRpcID(raw json.RawMessage) bool {
 	return dec.More() == false
 }
 
+func validJSONRpcFast(frame []byte, info topLevelJSON) bool {
+	if !info.hasJSONRPC {
+		return false
+	}
+	raw := frame[info.jsonrpc.start:info.jsonrpc.end]
+	if bytes.Equal(raw, []byte(`"2.0"`)) {
+		return true
+	}
+	version, ok := decodeJSONStringFast(raw)
+	return ok && version == "2.0"
+}
+
+func validMethodFast(frame []byte, info topLevelJSON) bool {
+	if !info.hasMethod {
+		return false
+	}
+	raw := frame[info.method.start:info.method.end]
+	if len(raw) < 2 || raw[0] != '"' {
+		return false
+	}
+	if bytes.IndexByte(raw[1:len(raw)-1], '\\') < 0 {
+		return len(raw) > 2
+	}
+	method, ok := decodeJSONStringFast(raw)
+	return ok && method != ""
+}
+
+func jsonIDForError(frame []byte, info topLevelJSON) json.RawMessage {
+	if !info.hasID {
+		return nil
+	}
+	return frame[info.id.start:info.id.end]
+}
+
+func gatewayRouteKey(clientID, seq uint64) (string, []byte) {
+	var scratch [48]byte
+	b := scratch[:0]
+	b = append(b, 'c')
+	b = strconv.AppendUint(b, clientID, 10)
+	b = append(b, ':')
+	b = strconv.AppendUint(b, seq, 10)
+	routeKey := string(b)
+	raw := make([]byte, 0, len(b)+2)
+	raw = append(raw, '"')
+	raw = append(raw, b...)
+	raw = append(raw, '"')
+	return routeKey, raw
+}
+
 func (g *McpGateway) writeUpstreamLine(frame []byte) error {
 	g.upstreamMu.Lock()
 	defer g.upstreamMu.Unlock()
 	return writeFullLine(g.upstream, frame)
+}
+
+func (g *McpGateway) writeUpstreamSplicedLine(frame []byte, span rawJSONSpan, replacement []byte) error {
+	g.upstreamMu.Lock()
+	defer g.upstreamMu.Unlock()
+	return writeSplicedLine(g.upstream, frame, span, replacement)
 }
 
 func (g *McpGateway) pumpUpstream() {
@@ -175,6 +255,12 @@ func (g *McpGateway) pumpUpstream() {
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) == 0 {
 			continue
+		}
+		if json.Valid(trimmed) {
+			if info, ok := scanTopLevelJSONObject(trimmed); ok {
+				g.handleUpstreamObjectFast(trimmed, info)
+				continue
+			}
 		}
 		var obj map[string]json.RawMessage
 		if err := json.Unmarshal(trimmed, &obj); err != nil {
@@ -211,6 +297,36 @@ func (g *McpGateway) pumpUpstream() {
 		if client.writeLine(restored) == nil {
 			g.routedResponses.Add(1)
 		}
+	}
+}
+
+func (g *McpGateway) handleUpstreamObjectFast(frame []byte, info topLevelJSON) {
+	if !info.hasID || bytes.Equal(frame[info.id.start:info.id.end], []byte("null")) {
+		g.broadcastEvents.Add(1)
+		g.broadcast(frame)
+		return
+	}
+	rawID := frame[info.id.start:info.id.end]
+	routeKey, ok := decodeJSONStringFast(rawID)
+	if !ok {
+		g.rejectedFrames.Add(1)
+		return
+	}
+	g.mu.Lock()
+	route, found := g.pending[routeKey]
+	if found {
+		delete(g.pending, routeKey)
+	}
+	var client *mcpClientSession
+	if found {
+		client = g.clients[route.clientID]
+	}
+	g.mu.Unlock()
+	if !found || client == nil {
+		return
+	}
+	if client.writeSplicedLine(frame, info.id, route.rawID) == nil {
+		g.routedResponses.Add(1)
 	}
 }
 
@@ -293,6 +409,48 @@ func (g *McpGateway) serveClient(conn net.Conn) {
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) == 0 {
 			continue
+		}
+		if json.Valid(trimmed) {
+			if info, ok := scanTopLevelJSONObject(trimmed); ok {
+				if !validJSONRpcFast(trimmed, info) {
+					g.rejectedFrames.Add(1)
+					_ = session.writeLine(jsonRpcErrorLine(jsonIDForError(trimmed, info), -32600, "Invalid JSON-RPC 2.0 envelope"))
+					continue
+				}
+				if !validMethodFast(trimmed, info) {
+					g.rejectedFrames.Add(1)
+					_ = session.writeLine(jsonRpcErrorLine(jsonIDForError(trimmed, info), -32600, "Invalid JSON-RPC method"))
+					continue
+				}
+				if !info.hasID {
+					if err := g.writeUpstreamLine(trimmed); err != nil {
+						return
+					}
+					g.routedRequests.Add(1)
+					continue
+				}
+				rawID := trimmed[info.id.start:info.id.end]
+				if !isValidJSONRpcIDRaw(rawID) {
+					g.rejectedFrames.Add(1)
+					_ = session.writeLine(jsonRpcErrorLine(nil, -32600, "JSON-RPC request id must be string or number"))
+					continue
+				}
+				seq := g.nextSeq.Add(1)
+				routeKey, rawRouteKey := gatewayRouteKey(clientID, seq)
+				savedID := append(json.RawMessage(nil), rawID...)
+				g.mu.Lock()
+				g.pending[routeKey] = pendingRoute{clientID: clientID, rawID: savedID}
+				g.mu.Unlock()
+				if err := g.writeUpstreamSplicedLine(trimmed, info.id, rawRouteKey); err != nil {
+					g.mu.Lock()
+					delete(g.pending, routeKey)
+					g.mu.Unlock()
+					_ = session.writeLine(jsonRpcErrorLine(savedID, -32000, "MCP upstream write failed"))
+					return
+				}
+				g.routedRequests.Add(1)
+				continue
+			}
 		}
 		var obj map[string]json.RawMessage
 		if err := json.Unmarshal(trimmed, &obj); err != nil {
