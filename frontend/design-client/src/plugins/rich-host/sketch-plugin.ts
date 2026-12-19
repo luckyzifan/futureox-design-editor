@@ -947,6 +947,14 @@ function __createSketchRuntime(figma) {
     return group
   }
 
+  Group.Frame = function Frame(opts) {
+    const frame = figma.createFrame()
+    frame.name = 'Frame'
+    frame.fills = []
+    frame.clipsContent = !!(opts && opts.clipsContents === true)
+    return attachCommon(frame, opts)
+  }
+
   // Unlike createFrame, constructing a Section must not write to the page.
   Group.Section = function Section(opts) {
     let live = null
