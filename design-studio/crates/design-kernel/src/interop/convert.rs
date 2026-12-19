@@ -4428,7 +4428,7 @@ fn import_fig_via_converter_at(
 }
 
 #[cfg(test)]
-#[path = "convert_tests.rs"]
+#[path = "../../tests/unit/convert.rs"]
 mod tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
