@@ -54,43 +54,49 @@ pub fn worth(pixels: u64, rows: u32) -> bool {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_worker_count(
+    perf_core_count: Option<usize>,
+    available_parallelism: Option<usize>,
+) -> usize {
+    let cap = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        12
+    } else {
+        16
+    };
+    perf_core_count
+        .filter(|&count| count > 0)
+        .or_else(|| available_parallelism.filter(|&count| count > 0))
+        .unwrap_or(1)
+        .clamp(1, cap)
+}
+
 pub fn workers() -> usize {
     // `worth` asks this for every candidate region, and the native host query
-    // is an OS CPU-topology syscall. The count is fixed for the process, so
-    // the first answer is cached instead of re-querying per composite.
+    // reads OS CPU topology. Heterogeneous performance-core counts are fixed
+    // for the process lifetime, so the first resolved count is cached here
+    // instead of re-querying topology per composite.
     static COUNT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *COUNT.get_or_init(|| {
         #[cfg(target_arch = "wasm32")]
         {
             1
         }
-        // Apple Silicon / macOS hosts bind the persistent scanline pool to physical
-        // performance cores (`hw.perflevel0.physicalcpu` -> `hw.physicalcpu`), avoiding
-        // E-core stragglers while unlocking 8-12 P-core desktops. Windows and Linux
-        // scale up to 16 independent row workers.
-        #[cfg(all(
-            not(target_arch = "wasm32"),
-            any(target_os = "macos", target_os = "ios")
-        ))]
+        // All native hosts bind the persistent scanline pool to physical
+        // performance cores through the shared detector: Apple Silicon P-cores
+        // (`hw.perflevel0.physicalcpu`), Linux highest-`cpu_capacity` physical
+        // cores (affinity-aware), and Windows highest efficiency-class cores.
+        // If topology is unavailable, fall back to logical
+        // `available_parallelism()`. Caps remain 12 on macOS/iOS and 16 on
+        // Linux/Windows.
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            futureox_design_native_accel::host_perf_core_count()
-                .or_else(|| {
-                    std::thread::available_parallelism()
-                        .ok()
-                        .map(|count| count.get())
-                })
-                .unwrap_or(1)
-                .clamp(1, 12)
-        }
-        #[cfg(all(
-            not(target_arch = "wasm32"),
-            not(any(target_os = "macos", target_os = "ios"))
-        ))]
-        {
-            std::thread::available_parallelism()
-                .map(|count| count.get())
-                .unwrap_or(1)
-                .clamp(1, 16)
+            resolve_worker_count(
+                futureox_design_native_accel::host_perf_core_count(),
+                std::thread::available_parallelism()
+                    .ok()
+                    .map(|count| count.get()),
+            )
         }
     })
 }
@@ -244,6 +250,38 @@ mod tests {
         assert!(count <= 12);
         #[cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "ios")))]
         assert!(count <= 16);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn worker_count_prefers_perf_cores_and_falls_back_safely() {
+        let cap = if cfg!(any(target_os = "macos", target_os = "ios")) {
+            12
+        } else {
+            16
+        };
+        assert_eq!(super::resolve_worker_count(Some(6), Some(10)), 6);
+        assert_eq!(super::resolve_worker_count(None, Some(8)), 8);
+        assert_eq!(super::resolve_worker_count(Some(0), Some(8)), 8);
+        assert_eq!(super::resolve_worker_count(None, Some(0)), 1);
+        assert_eq!(super::resolve_worker_count(None, None), 1);
+        assert_eq!(super::resolve_worker_count(Some(1), Some(8)), 1);
+        assert_eq!(super::resolve_worker_count(Some(99), Some(99)), cap);
+        assert_eq!(super::resolve_worker_count(Some(99), None), cap);
+        assert_eq!(super::resolve_worker_count(None, Some(99)), cap);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn worker_count_matches_cached_host_resolution() {
+        let expected = super::resolve_worker_count(
+            futureox_design_native_accel::host_perf_core_count(),
+            std::thread::available_parallelism()
+                .ok()
+                .map(|count| count.get()),
+        );
+        assert_eq!(workers(), expected);
+        assert_eq!(workers(), expected, "cached worker count stays stable");
     }
 
     fn row_value(y: usize, x: usize) -> Pixel {

@@ -46,7 +46,7 @@ static int failures = 0;
     } while (0)
 
 static void exercise_cpu_feature_detector() {
-    const uint32_t features = futureox_cpu_features();
+    const uint64_t features = futureox_cpu_features();
     CHECK((features & FUTUREOX_CPU_READY) != 0u);
     CHECK(features == futureox_cpu_features());
     const char* arch = futureox_cpu_architecture();
@@ -59,9 +59,26 @@ static void exercise_cpu_feature_detector() {
         CHECK((features & FUTUREOX_CPU_X86_SSSE3) != 0u);
         CHECK((features & FUTUREOX_CPU_X86_SSE41) != 0u);
     }
+    if ((features & (FUTUREOX_CPU_X86_FMA | FUTUREOX_CPU_X86_F16C)) != 0u) {
+        CHECK((features & FUTUREOX_CPU_X86_AVX) != 0u);
+    }
+    if ((features & (FUTUREOX_CPU_X86_VAES | FUTUREOX_CPU_X86_VPCLMULQDQ)) != 0u) {
+        CHECK((features & FUTUREOX_CPU_X86_AVX) != 0u);
+    }
     if ((features & FUTUREOX_CPU_X86_AVX512F) != 0u) {
         CHECK((features & FUTUREOX_CPU_X86_AVX) != 0u);
         CHECK((features & FUTUREOX_CPU_X86_AVX2) != 0u);
+    }
+    const uint64_t avx512_extensions =
+        FUTUREOX_CPU_X86_AVX512DQ | FUTUREOX_CPU_X86_AVX512CD |
+        FUTUREOX_CPU_X86_AVX512VNNI | FUTUREOX_CPU_X86_AVX512VPOPCNTDQ |
+        FUTUREOX_CPU_X86_AVX512VBMI | FUTUREOX_CPU_X86_AVX512VBMI2 |
+        FUTUREOX_CPU_X86_AVX512BITALG | FUTUREOX_CPU_X86_AVX512IFMA |
+        FUTUREOX_CPU_X86_AVX512VP2INTERSECT | FUTUREOX_CPU_X86_AVX512BF16 |
+        FUTUREOX_CPU_X86_AVX512FP16;
+    if ((features & avx512_extensions) != 0u) {
+        CHECK((features & FUTUREOX_CPU_X86_AVX512F) != 0u);
+        CHECK((features & FUTUREOX_CPU_X86_AVX) != 0u);
     }
 #elif defined(__aarch64__) || defined(_M_ARM64)
     CHECK(std::strcmp(arch, "arm64") == 0);
@@ -72,6 +89,37 @@ static void exercise_cpu_feature_detector() {
 #else
     CHECK(std::strcmp(arch, "generic") == 0);
 #endif
+}
+
+static void exercise_host_topology() {
+    // Synthetic capacity/core arrays: only distinct (package, core) pairs at
+    // the highest positive capacity are counted; SMT duplicates collapse and
+    // lower-capacity cores are ignored.
+    const int32_t capacities[] = {1024, 1024, 1024, 512, 512, 1024};
+    const int32_t packages[] = {0, 0, 1, 0, 0, 0};
+    const int32_t cores[] = {0, 0, 0, 1, 2, 1};
+    CHECK(futureox_count_unique_highest_capacity_cores(
+              capacities, packages, cores, 6) == 3u);
+    CHECK(futureox_count_unique_highest_capacity_cores(
+              capacities, nullptr, cores, 6) == 2u);
+    CHECK(futureox_count_unique_highest_capacity_cores(
+              capacities, packages, cores, 0) == 0u);
+    CHECK(futureox_count_unique_highest_capacity_cores(
+              nullptr, packages, cores, 6) == 0u);
+    CHECK(futureox_count_unique_highest_capacity_cores(
+              capacities, packages, nullptr, 6) == 0u);
+
+    const int32_t homogeneous_caps[] = {512, 512, 512, 512};
+    const int32_t homogeneous_cores[] = {0, 0, 1, 2};
+    CHECK(futureox_count_unique_highest_capacity_cores(
+              homogeneous_caps, nullptr, homogeneous_cores, 4) == 3u);
+
+    const int32_t zero_caps[] = {0, -1};
+    const int32_t zero_cores[] = {0, 1};
+    CHECK(futureox_count_unique_highest_capacity_cores(
+              zero_caps, nullptr, zero_cores, 2) == 0u);
+
+    CHECK(futureox_host_perf_core_count() > 0u);
 }
 
 static void exercise_pixel_and_buffer_kernels() {
@@ -285,6 +333,7 @@ static void exercise_platform_bridges() {
 
 int main() {
     exercise_cpu_feature_detector();
+    exercise_host_topology();
     exercise_pixel_and_buffer_kernels();
     exercise_scanners_and_sha();
     exercise_platform_bridges();

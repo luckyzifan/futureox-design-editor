@@ -46,10 +46,32 @@ int futureox_shm_read_bytes(
 // Silicon macOS, 4096 on x86_64 Linux/Windows).
 size_t futureox_os_page_size(void);
 
-// Returns detected physical performance-core count (Apple Silicon P-cores via
-// `hw.perflevel0.physicalcpu`, Intel macOS physical cores via `hw.physicalcpu`,
-// POSIX online processors on Linux/Unix, or 0 if unavailable).
+// Returns detected physical performance-core count:
+// - macOS/iOS: P-cores via `hw.perflevel0.physicalcpu`, falling back to
+//   `hw.physicalcpu` then online logical processors.
+// - Linux: unique physical cores at the highest positive `cpu_capacity` from
+//   sysfs (`cpu_capacity` + `topology/core_id` / `topology/physical_package_id`),
+//   honoring `sched_getaffinity` when available and bounding the scan to 512
+//   CPUs; falls back to online logical processors when sysfs is unavailable
+//   or yields no cores. This avoids oversubscribing worker pools on ARM
+//   big.LITTLE and x86 hybrid hosts.
+// - Windows: physical cores at the highest processor `EfficiencyClass` from
+//   `GetLogicalProcessorInformationEx(RelationProcessorCore, ...)` (higher
+//   class = more performance), falling back to `GetSystemInfo` logical count.
+// Returns 0 if unavailable. Read-only, bounded and free of diagnostics.
 size_t futureox_host_perf_core_count(void);
+
+// Pure helper used by Linux topology detection and unit tests. Given per-CPU
+// capacity, package and core-id arrays of `count` entries, returns the number
+// of distinct (package_id, core_id) pairs whose capacity equals the highest
+// positive capacity present. `package_ids` may be NULL (treated as package 0);
+// NULL `capacities`/`core_ids` or `count == 0` return 0. Performs no allocation.
+size_t futureox_count_unique_highest_capacity_cores(
+    const int32_t* capacities,
+    const int32_t* package_ids,
+    const int32_t* core_ids,
+    size_t count
+);
 
 #ifdef __cplusplus
 }

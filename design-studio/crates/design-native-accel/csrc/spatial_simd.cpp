@@ -270,7 +270,7 @@ extern "C" size_t futureox_cpp_simd_aabb_intersect_soa(
     }
     return written;
 #elif defined(FUTUREOX_SPATIAL_X86_64)
-    const uint32_t x86_features = futureox_cpu_features();
+    const uint64_t x86_features = futureox_cpu_features();
     if (count >= 16 && (x86_features & FUTUREOX_CPU_X86_AVX512F) != 0u) {
         return aabb_intersect_avx512(
             min_x, min_y, max_x, max_y, count, q_min_x, q_min_y, q_max_x, q_max_y, out_indices);

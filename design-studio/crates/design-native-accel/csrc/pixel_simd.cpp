@@ -626,7 +626,7 @@ extern "C" void futureox_cpp_simd_rgba8_to_premul_f32(
         }
     }
 #elif defined(FUTUREOX_PIXEL_X86_64)
-    const uint32_t x86_features = futureox_cpu_features();
+    const uint64_t x86_features = futureox_cpu_features();
     if (pixel_count >= 8 &&
         (x86_features &
          (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_SSSE3)) ==

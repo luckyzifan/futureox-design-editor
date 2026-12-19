@@ -286,7 +286,7 @@ size_t find_first_mismatch_bytes(const uint8_t* a, const uint8_t* b, size_t len)
     }
     return len;
 #elif defined(FUTUREOX_GPUBUF_X86_64)
-    const uint32_t x86_features = futureox_cpu_features();
+    const uint64_t x86_features = futureox_cpu_features();
     if (len >= 64 &&
         (x86_features & (FUTUREOX_CPU_X86_AVX512F | FUTUREOX_CPU_X86_AVX512BW)) ==
         (FUTUREOX_CPU_X86_AVX512F | FUTUREOX_CPU_X86_AVX512BW)) {
@@ -393,7 +393,7 @@ size_t find_last_mismatch_end_bytes(
     }
     return end;
 #elif defined(FUTUREOX_GPUBUF_X86_64)
-    const uint32_t x86_features = futureox_cpu_features();
+    const uint64_t x86_features = futureox_cpu_features();
     if (end - first >= 64 &&
         (x86_features & (FUTUREOX_CPU_X86_AVX512F | FUTUREOX_CPU_X86_AVX512BW)) ==
         (FUTUREOX_CPU_X86_AVX512F | FUTUREOX_CPU_X86_AVX512BW)) {
@@ -515,7 +515,7 @@ extern "C" void futureox_simd_unorm8_to_f32(const uint8_t* src, float* dst, size
         dst[i] = static_cast<float>(src[i]) / 255.0f;
     }
 #elif defined(FUTUREOX_GPUBUF_X86_64)
-    const uint32_t x86_features = futureox_cpu_features();
+    const uint64_t x86_features = futureox_cpu_features();
     if (count >= 16 && (x86_features & FUTUREOX_CPU_X86_AVX512F) != 0u) {
         unorm8_to_f32_avx512(src, dst, count);
         return;

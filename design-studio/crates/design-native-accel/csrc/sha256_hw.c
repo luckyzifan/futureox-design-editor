@@ -295,11 +295,11 @@ static void sha256_blocks_shani(uint32_t state[8], const uint8_t* data, size_t n
 #endif
 
 int futureox_sha256_hw_supported(void) {
-    const uint32_t features = futureox_cpu_features();
+    const uint64_t features = futureox_cpu_features();
 #if defined(FUTUREOX_SHA256_ARM64)
     return (features & FUTUREOX_CPU_ARM_SHA2) != 0u ? 1 : 0;
 #elif defined(FUTUREOX_SHA256_X86_64)
-    const uint32_t required =
+    const uint64_t required =
         FUTUREOX_CPU_X86_SHA | FUTUREOX_CPU_X86_SSSE3 | FUTUREOX_CPU_X86_SSE41;
     return (features & required) == required ? 1 : 0;
 #else
