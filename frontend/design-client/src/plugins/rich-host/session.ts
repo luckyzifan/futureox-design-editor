@@ -500,7 +500,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const logs: string[] = []
   let ui: PluginUiState | null = null
   let uiShown = false
-  const listeners = new Set<PluginEditorEvent>()
+  const listeners = new Set<PluginEditorEvent | 'drop'>()
   let runListening = false
   let codegenListening = false
   const codegenOutputs: PluginCodegenOutput[] = []
@@ -1968,7 +1968,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   return {
     notifications, logs,
     get ui() { return ui }, get uiShown() { return uiShown }, get listening() { return listeners.size > 0 || codegenListening }, get applying() { return applying > 0 },
-    watches: (type: PluginEditorEvent) => listeners.has(type),
+    watches: (type: PluginEditorEvent | 'drop') => listeners.has(type),
     get launchMode() { return mode }, listensToRun: () => runListening,
     get codegenOutputs() { return codegenOutputs },
     takeCodegenRefresh() { const wanted = codegenRefresh; codegenRefresh = false; return wanted },
@@ -2259,7 +2259,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           codegenListening = body.active !== false
           return null
         }
-        if (type !== 'documentchange' && type !== 'currentpagechange' && type !== 'selectionchange')
+        if (type === 'drop' && (mode !== 'default' || options.sketchCompatibility))
+          throw new PluginApiError('unsupported_api', 'PNG drop listeners are available to Figma design plugins only')
+        if (type !== 'drop' && type !== 'documentchange' && type !== 'currentpagechange' && type !== 'selectionchange')
           throw new PluginApiError('invalid_value', 'Unknown plugin editor event')
         if (body.active === false) listeners.delete(type)
         else listeners.add(type)
