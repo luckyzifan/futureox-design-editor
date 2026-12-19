@@ -128,6 +128,7 @@ export type PluginSessionOptions = {
   name: string
   pluginId: string
   sketchCompatibility?: boolean
+  sketchResources?: ReadonlyMap<string, Uint8Array>
   /** Isolated storage namespace for Web clientStorage (host-derived, never raw manifest.id alone). */
   storageScope?: string
   command?: string
@@ -3104,6 +3105,26 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         markCommandsDirty()
         return null
+      }
+      if (op === 'sketchResourceUrl' || op === 'sketchResourceImage') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Bundled resources are available to local Sketch plugins only')
+        const name = shortText(body.name, 'resource name', 160)
+        const bytes = options.sketchResources?.get(name)
+        if (op === 'sketchResourceUrl') return bytes ? 'sketch-bundle-resource:' + name : null
+        if (!bytes) throw new PluginApiError('not_found', 'Sketch package resource is missing')
+        if (bytes.byteLength > hostLimits.imageBytes) throw new PluginApiError('plugin_limit', 'Sketch package image exceeds the plugin image limit')
+        const mime = imageMime(bytes)
+        if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp')
+          throw new PluginApiError('unsupported_api', 'Sketch bundle can place PNG, JPEG and WebP resources; PDF resource placement is unavailable')
+        const hash = imageContentId(bytes)
+        if (!images.has(hash)) {
+          let binary = ''
+          for (const byte of bytes) binary += String.fromCharCode(byte)
+          const base64 = btoa(binary)
+          images.set(hash, { mime, bytes, base64 })
+          imageUrls.set(dataUrlForImage(mime, base64), hash)
+        }
+        return { hash }
       }
       if (op === 'imageCreate') {
         if (typeof body.base64 !== 'string' || !body.base64) throw new PluginApiError('invalid_value', 'createImage expects image bytes')

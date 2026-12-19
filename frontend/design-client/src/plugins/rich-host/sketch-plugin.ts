@@ -197,6 +197,9 @@ function __createSketchRuntime(figma) {
     if (!src) return null
     if (typeof src === 'string') {
       const trimmed = src.trim()
+      const resourcePrefix = 'sketch-bundle-resource:'
+      if (trimmed.indexOf(resourcePrefix) === 0)
+        return host('sketchResourceImage', { name: trimmed.slice(resourcePrefix.length) }).hash
       if (/^[0-9a-f]{40}$/i.test(trimmed)) {
         const existing = figma.getImageByHash(trimmed)
         return existing ? existing.hash : trimmed
@@ -805,13 +808,28 @@ function __createSketchRuntime(figma) {
   }
 
   function Group(opts) {
+    // Admit image descriptors before staging the group so an unsupported
+    // bundled image cannot leave a blank group in the document.
+    const descriptors = Array.isArray(opts && opts.layers) ? opts.layers.map(function (child) {
+      if (!child || child._figmaNode || child.type !== 'Image') return null
+      return requiredImageHash(child.image)
+    }) : []
     const f = figma.createFrame()
     sketchGroupIds[f.id] = true
     try { f.setPluginData('sketch:layerType', 'Group') } catch (_e) {}
     f.name = opts && opts.name ? String(opts.name) : 'Group'
     f.fills = []
     f.clipsContent = false
-    return attachCommon(f, opts)
+    if (!descriptors.some(Boolean)) return attachCommon(f, opts)
+    const group = attachCommon(f, opts && { ...opts, layers: undefined })
+    if (Array.isArray(opts && opts.layers)) {
+      for (let i = 0; i < opts.layers.length; i++) {
+        const child = opts.layers[i]
+        if (child && child._figmaNode) f.appendChild(child._figmaNode)
+        else if (descriptors[i]) makeSketchImage(Object.assign({}, child, { parent: group }), descriptors[i])
+      }
+    }
+    return group
   }
 
   // Unlike createFrame, constructing a Section must not write to the page.
@@ -897,13 +915,20 @@ function __createSketchRuntime(figma) {
     return attachCommon(s, opts)
   }
 
+  function requiredImageHash(input) {
+    const hash = resolveSketchImageHash(input)
+    if (!hash)
+      throw new Error('unsupported_pattern_fill: Sketch Image layer requires image bytes, base64, dataUrl, or imageHash')
+    return hash
+  }
+
   function Image(opts) {
+    return makeSketchImage(opts, requiredImageHash(opts && opts.image))
+  }
+
+  function makeSketchImage(opts, hash) {
     const r = figma.createRectangle()
     r.name = opts && opts.name ? String(opts.name) : 'Image'
-    const hash = resolveSketchImageHash(opts && opts.image)
-    if (!hash) {
-      throw new Error('unsupported_pattern_fill: Sketch Image layer requires image bytes, base64, dataUrl, or imageHash')
-    }
     r.fills = [{ type: 'IMAGE', visible: true, opacity: 1, scaleMode: 'FILL', imageHash: hash }]
     return attachCommon(r, opts)
   }
@@ -1285,6 +1310,11 @@ export function buildSketchPluginBundle(
   const __doc = __rt.dom.getSelectedDocument()
   const __context = {
     document: __doc,
+    plugin: {
+      urlForResourceNamed: function (name) {
+        return host('sketchResourceUrl', { name: String(name) })
+      },
+    },
     selection: __doc.selectedLayers.layers,
     command: { identifier: __selected.identifier, name: __selected.name },
     scriptPath: 'Contents/Sketch/' + __selected.script,
