@@ -587,6 +587,30 @@ impl Decoder {
             }
             return Ok(pixels);
         }
+        if self.managed_srgb8_lut_eligible() {
+            // For a plain sRGB source, `to_working(..., Srgb)` decodes each
+            // channel independently; reference white / peak luminance only
+            // affect HDR source spaces, and `linear_srgb_to_working` is the
+            // identity unless encoded-P3 compositing is enabled. The shared
+            // table was built with the same u8→f32→f64 decode as the full
+            // float path, so premultiplying its words is bit-exact here too.
+            let encoded = decoded.into_rgba8();
+            let [rgb, alpha] = srgb8_channels();
+            let mut pixels = Vec::new();
+            pixels
+                .try_reserve_exact(encoded.as_raw().len())
+                .map_err(|e| e.to_string())?;
+            for sample in encoded.as_raw().chunks_exact(4) {
+                let p = Pixel::rgba(
+                    rgb[sample[0] as usize],
+                    rgb[sample[1] as usize],
+                    rgb[sample[2] as usize],
+                    alpha[sample[3] as usize],
+                );
+                pixels.extend_from_slice(&p.0);
+            }
+            return Ok(pixels);
+        }
         let mut image = decoded.into_rgba32f();
         if let Some(settings) = self.settings {
             if self.transform.is_none() {
@@ -627,6 +651,28 @@ impl Decoder {
             }
         }
         Ok(image.into_raw())
+    }
+    /// True when this 8-bit strip can use the shared sRGB8 table: no ICC or
+    /// other source profile, no already-prepared transform (which may belong
+    /// to an ICC source after `profile` was cleared), a `None`/sRGB source
+    /// space, RGB/RGBA channels, and settings that keep the plain per-channel
+    /// working decode. Encoded-P3 compositing applies a cross-channel matrix
+    /// and must keep the full `WorkingTransform` path.
+    ///
+    /// Grayscale and grayscale-alpha are also excluded: `image` expands those
+    /// to RGBA32F through its CICP fallback, which scales by the reciprocal
+    /// `1.0 / 255.0` and can differ by one f32 ulp from the divide-by-255
+    /// conversion used for RGBA8 and by the shared table (verified by the
+    /// all-256-level regression test below).
+    fn managed_srgb8_lut_eligible(&self) -> bool {
+        self.depth == png::BitDepth::Eight
+            && self.profile.is_none()
+            && self.transform.is_none()
+            && matches!(self.space, None | Some(ColorSpace::Srgb))
+            && matches!(self.color, png::ColorType::Rgb | png::ColorType::Rgba)
+            && self
+                .settings
+                .is_some_and(|settings| !settings.uses_encoded_p3())
     }
 }
 
@@ -757,7 +803,12 @@ pub fn srgb8_band_window(
         return Ok(pixels);
     }
     let s = settings.unwrap();
-    if s == ColorSettings::default() {
+    if !s.uses_encoded_p3() {
+        // The validation above already required document_space == Srgb and
+        // rejected encoded-P3 compositing. For every remaining setting
+        // `to_working(..., Srgb)` is the same per-channel decode regardless
+        // of reference white / peak luminance, so the shared table stays
+        // exact for non-default settings as well.
         let [rgb, alpha] = srgb8_channels();
         let mut pixels = Vec::new();
         pixels
