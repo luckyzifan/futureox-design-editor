@@ -776,13 +776,76 @@ struct CachedDeltaHead {
     pointer_assets: BTreeMap<String, (String, AssetKind)>,
 }
 
+struct DeltaHeadSlot {
+    id: String,
+    bytes: usize,
+    head: CachedDeltaHead,
+}
+
+#[derive(Default)]
+struct DeltaHeadCache {
+    entries: Vec<DeltaHeadSlot>,
+    bytes: usize,
+    #[cfg(test)]
+    hits: usize,
+    #[cfg(test)]
+    misses: usize,
+    #[cfg(test)]
+    evictions: usize,
+}
+impl DeltaHeadCache {
+    fn take(&mut self, id: &str) -> Option<CachedDeltaHead> {
+        if let Some(index) = self.entries.iter().position(|slot| slot.id == id) {
+            let slot = self.entries.remove(index);
+            self.bytes -= slot.bytes;
+            #[cfg(test)]
+            {
+                self.hits += 1;
+            }
+            Some(slot.head)
+        } else {
+            #[cfg(test)]
+            {
+                self.misses += 1;
+            }
+            None
+        }
+    }
+    fn insert(&mut self, id: String, bytes: usize, head: CachedDeltaHead, limit: usize) {
+        if let Some(index) = self.entries.iter().position(|slot| slot.id == id) {
+            let old = self.entries.remove(index);
+            self.bytes -= old.bytes;
+        }
+        if bytes > limit {
+            return;
+        }
+        self.entries.push(DeltaHeadSlot { id, bytes, head });
+        self.bytes += bytes;
+        while self.bytes > limit {
+            let evicted = self.entries.remove(0);
+            self.bytes -= evicted.bytes;
+            #[cfg(test)]
+            {
+                self.evictions += 1;
+            }
+        }
+    }
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+}
+
 pub struct WorkspaceStore {
     /// Replaced when a failed full-disk transaction leaves sqlx's depth stuck.
     /// Callers clone the current pool; they do not keep this lock across I/O.
     pool: AsyncMutex<SqlitePool>,
     database: PathBuf,
     heads_cache: Mutex<HeadsCache>,
-    delta_head: AsyncMutex<Option<CachedDeltaHead>>,
+    /// Multiple recently edited documents stay delta-resident within the
+    /// shared encoded byte budget; each entry is revalidated against SQLite
+    /// head metadata before reuse and all are cleared on full replacement.
+    delta_head: AsyncMutex<DeltaHeadCache>,
     /// A checkpointed database opened without a reopen reserve. Reads return
     /// the last committed revision. Writes fail instead of extending a WAL
     /// that the next crash could not replay.
@@ -1035,7 +1098,7 @@ impl WorkspaceStore {
             pool: AsyncMutex::new(pool),
             database: path.to_path_buf(),
             heads_cache: Mutex::new(HeadsCache::default()),
-            delta_head: AsyncMutex::new(None),
+            delta_head: AsyncMutex::new(DeltaHeadCache::default()),
             read_only: false,
             reserve: Mutex::new(None),
             retention: Mutex::new(RetentionPolicy::default()),
@@ -1093,7 +1156,7 @@ impl WorkspaceStore {
             pool: AsyncMutex::new(pool),
             database: path.to_path_buf(),
             heads_cache: Mutex::new(HeadsCache::default()),
-            delta_head: AsyncMutex::new(None),
+            delta_head: AsyncMutex::new(DeltaHeadCache::default()),
             read_only: true,
             reserve: Mutex::new(None),
             retention: Mutex::new(RetentionPolicy::default()),
@@ -1372,7 +1435,7 @@ impl WorkspaceStore {
         Ok(())
     }
     pub async fn close(&self) {
-        *self.delta_head.lock().await = None;
+        self.delta_head.lock().await.clear();
         if !self.read_only {
             let _ = self.fold_wal().await;
         }
@@ -1881,7 +1944,7 @@ impl WorkspaceStore {
         let request_payload = serde_json::to_vec(&json!(["commit", expected, &digest])).unwrap();
         let request_hash = hash(&request_payload);
         self.require_reopen_reserve().await?;
-        *self.delta_head.lock().await = None;
+        self.delta_head.lock().await.clear();
         let mut tx = self.sqlite().await.begin().await.map_err(db)?;
         if let Some(replayed) =
             Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
@@ -1944,7 +2007,7 @@ impl WorkspaceStore {
             .map_err(|error| invalid(&error.to_string()))?;
         let request_hash = hash(&request_payload);
         self.require_reopen_reserve().await?;
-        let cached_head = self.delta_head.lock().await.take();
+        let cached_head = self.delta_head.lock().await.take(id);
         let mut tx = self.sqlite().await.begin().await.map_err(db)?;
         if let Some(replayed) =
             Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
@@ -2068,16 +2131,19 @@ impl WorkspaceStore {
         for (asset_hash, kind) in next_pointers.values() {
             verified_assets.insert((asset_hash.clone(), *kind));
         }
-        if doc_bytes <= MAX_DELTA_HEAD_CACHE_BYTES {
-            *self.delta_head.lock().await = Some(CachedDeltaHead {
+        self.delta_head.lock().await.insert(
+            committed.id.clone(),
+            doc_bytes,
+            CachedDeltaHead {
                 opened: Opened {
                     entry: committed.clone(),
                     document: base_document,
                 },
                 verified_assets,
                 pointer_assets: next_pointers,
-            });
-        }
+            },
+            MAX_DELTA_HEAD_CACHE_BYTES,
+        );
         Ok(committed)
     }
 
@@ -2236,7 +2302,7 @@ impl WorkspaceStore {
         .unwrap();
         let request_hash = hash(&request_payload);
         self.require_reopen_reserve().await?;
-        *self.delta_head.lock().await = None;
+        self.delta_head.lock().await.clear();
         let mut tx = self.sqlite().await.begin().await.map_err(db)?;
         if let Some(replayed) =
             Self::replay(&mut tx, mutation, &request_hash, &request_payload).await?
@@ -2397,7 +2463,7 @@ impl WorkspaceStore {
         validate_revision(expected)?;
         validate_mutation(mutation)?;
         self.require_reopen_reserve().await?;
-        *self.delta_head.lock().await = None;
+        self.delta_head.lock().await.clear();
         let request_payload = serde_json::to_vec(&json!(["trash", id, expected, deleted])).unwrap();
         let request_hash = hash(&request_payload);
         let mut tx = self.begin_immediate().await?;
@@ -2444,7 +2510,7 @@ impl WorkspaceStore {
         validate_revision(expected)?;
         validate_mutation(mutation)?;
         self.require_reopen_reserve().await?;
-        *self.delta_head.lock().await = None;
+        self.delta_head.lock().await.clear();
         let request_payload = serde_json::to_vec(&json!(["purge", id, expected])).unwrap();
         let request_hash = hash(&request_payload);
         let mut tx = self.begin_immediate().await?;
@@ -2492,7 +2558,7 @@ impl WorkspaceStore {
     /// Returns the deleted heads plus the file size before/after compaction.
     pub async fn empty_trash(&self) -> Result<Value> {
         self.require_reopen_reserve().await?;
-        *self.delta_head.lock().await = None;
+        self.delta_head.lock().await.clear();
         let before = fs::metadata(&self.database).map(|m| m.len()).unwrap_or(0);
         let mut tx = self.begin_immediate().await?;
         let rows = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE r.deleted=1 ORDER BY r.updated_at DESC")
@@ -2599,7 +2665,7 @@ impl WorkspaceStore {
         validate_revision(expected)?;
         validate_mutation(mutation)?;
         self.require_reopen_reserve().await?;
-        *self.delta_head.lock().await = None;
+        self.delta_head.lock().await.clear();
         let request_payload =
             serde_json::to_vec(&json!(["restore", id, revision, expected])).unwrap();
         let request_hash = hash(&request_payload);
