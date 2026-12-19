@@ -11,6 +11,7 @@ pub mod android_font;
 pub mod apple_iosurface;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cpu_features;
+pub mod preview_q12;
 pub mod float16_simd;
 pub mod gpu_buffer_simd;
 pub mod gpu_frame_slots;

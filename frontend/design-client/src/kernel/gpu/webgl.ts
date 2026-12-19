@@ -2,6 +2,7 @@ import { textureByteLength } from './texture-byte-length'
 import { validateLinearImageDimensions, writeLinearImageRows } from './linear-image-rows'
 import vectorFragment from './vector.glsl?raw'
 import { linearToStraightRgba8, minifiedPreviewRgba8 } from './rgba8'
+import { resolvePreviewBytes } from './preview-q12'
 import sampling from './sampling.glsl?raw'
 import { exactFilterGlsl, rationalStubGlsl } from './exact-filter'
 import { compositorModes } from './compositor-modes'
@@ -829,7 +830,7 @@ export class WebGlDriver implements Driver {
       linear = undefined
     }
     if (rgba && preview && preview.scale < 1) {
-      straightRgba = minifiedPreviewRgba8(rgba)
+      straightRgba = import.meta.env.VITE_DESIGN_WASM_THREADS === '1' ? await resolvePreviewBytes(rgba) : minifiedPreviewRgba8(rgba)
       rgba = undefined
     }
     return { bitmap: present ? this.canvas.transferToImageBitmap() : undefined, rgba, linear, straightRgba }

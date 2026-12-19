@@ -11,6 +11,7 @@ autotests = false
 crate-type = ["rlib"]
 
 [features]
+cuda-preview = ["futureox-design-native-accel/cuda-preview"]
 # The three performance features are compiled in by default but stay
 # behavior-neutral until the host opts in at runtime: sonic-rs requires
 # CORE_NATIVE_JSON_DECODER=sonic (serde remains the default decoder), mapped

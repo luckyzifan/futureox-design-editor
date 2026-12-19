@@ -25,7 +25,8 @@ import { textureByteLength } from './texture-byte-length'
 /// <reference types="@webgpu/types" />
 import defaultVectorShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/vector.wgsl?raw'
 import { analyticSolidBatchWgsl, sampledSolidBatchWgsl } from './compositor-solid-shaders'
-import { minifiedPreviewRgba8, packReadbackRows, unorm8ToFloat32 } from './rgba8'
+import { linearToStraightRgba8, minifiedPreviewRgba8, packReadbackRows, unorm8ToFloat32 } from './rgba8'
+import { resolvePreviewBytes } from './preview-q12'
 import samplingShader from '../../../../../design-studio/crates/design-gpu-packet/shaders/sampling.wgsl?raw'
 import { exactFilterWgsl, rationalStubWgsl } from './exact-filter'
 import { canvasBlurPassEligible, canvasBlurSceneEligible, canvasBlurGeometry } from './canvas-blur-filter'
@@ -795,7 +796,8 @@ private queuedNativeInteractionPresentation = false
   private solidBinPlans = new WeakMap<GpuScene, SolidBinScene | null>()
   // Only explicitly initialized planes are valid for skipping the
   // intermediate integer-centre sampling of newly painted finite pixels.
-  private solidBinBases = import.meta.env.VITE_DESIGN_SOLID_BINS === '1' ? new WeakSet<Texture>() : undefined
+  private solidBinBases = import.meta.env.VITE_DESIGN_SOLID_BINS === '1' || import.meta.env.VITE_DESIGN_GPU_DRIVEN_BINS === '1'
+    ? new WeakMap<Texture, boolean>() : undefined
   solidBinDispatches = 0
   solidBinNodes = 0
   private solidUploaded = 0
@@ -3242,7 +3244,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       ],
     })
     pass.end()
-    if (this.managed && !t.scalarCoverage && !t.binaryCoverage) this.solidBinBases?.add(t)
+    if (this.managed && !t.scalarCoverage && !t.binaryCoverage) this.solidBinBases?.set(t, true)
   }
   private uniform(u: Float32Array) {
     if(!Number.isSafeInteger(this.uniformCommands+1))throw Error('GPU command sequence exhausted')
@@ -3907,7 +3909,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.invalidateTextureCertificates(output)
     const columns = Math.ceil(target.w / SOLID_BIN_SIDE), rows = Math.ceil(target.h / SOLID_BIN_SIDE)
     const u = parameters(target)
-    u.set([run.start, run.count, columns, rows], 36)
+    u.set([run.start, run.count, columns, rows, Number(this.solidBinBases.get(base))], 36)
     const uniform = this.uniform(u)
     pipeline.encode(this.encoder, uniform, this.curves, this.bindingCache.view(base.resource as GPUTexture),
       this.bindingCache.view(output.resource as GPUTexture), columns, rows)
@@ -4064,7 +4066,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       u[16] === 0 && u[242] === 0 && u.subarray(0, 16).every(v => Number.isInteger(v) && Math.abs(v) <= 1048576) &&
         inputs.length === 1 && bases.has(inputs[0]))
     this.encodePass(target,u,inputs,region,channels,filter,clearOutside)
-    if (solidBase) bases.add(target)
+    if (solidBase) bases.set(target, false)
   }
   passFilterWindow(target: Texture, uniforms: Float32Array, inputs: Texture[], physicalWindow: Readonly<Rect>,
     channels: number, filter: {kind: 'tent'; radius: number}, availableBytes: number): boolean {
@@ -4712,13 +4714,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.msaa.clear()
     this.transientBytes = 0
     if (bytePreview && linear) {
-      straightRgba = new Uint8Array(linear.length)
-      for (let i = 0; i < linear.length; i++)
-        straightRgba[i] = Math.round(Math.max(0, Math.min(1, linear[i])) * 255)
+      straightRgba = linearToStraightRgba8(linear)
       linear = undefined
     }
     if (rgba && preview && preview.scale < 1) {
-      straightRgba = minifiedPreviewRgba8(rgba)
+      straightRgba = import.meta.env.VITE_DESIGN_WASM_THREADS === '1' ? await resolvePreviewBytes(rgba) : minifiedPreviewRgba8(rgba)
       rgba = undefined
     }
     let bitmap = present && !captured ? withRenderFailureStage(10, () => this.canvas.transferToImageBitmap()) : undefined

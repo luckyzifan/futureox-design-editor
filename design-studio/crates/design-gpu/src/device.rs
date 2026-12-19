@@ -4211,21 +4211,12 @@ pub(crate) fn present_bytes(
             futureox_design_kernel::figma_sampling::unpremultiply_rgba8_in_place(&mut rgba)?;
             return Ok((rgba, None));
         }
-        for p in rgba.chunks_exact_mut(4) {
-            if straight_bytes {
-                // Minified pixel preview has a Q12 premultiplied-byte resolve
-                // followed by the CPU preview's half-up integer conversion.
-                // Ordinary Metal byte display uses a different reciprocal/tie
-                // contract, yielding [67,135,202,136] where Q12 gives [68,135,203,136].
-                let alpha = u32::from(p[3]);
-                for c in 0..3 {
-                    p[c] = if alpha == 0 {
-                        0
-                    } else {
-                        ((u32::from(p[c]) * 510 + alpha) / (alpha * 2)).min(255) as u8
-                    };
-                }
-            } else {
+        if straight_bytes {
+            // Minified Q12 uses the CPU preview's integer half-up boundary.
+            // Ordinary Metal byte display above has a different tie contract.
+            futureox_design_kernel::native_accel::preview_q12::resolve(&mut rgba)?;
+        } else {
+            for p in rgba.chunks_exact_mut(4) {
                 p.copy_from_slice(&futureox_design_kernel::software_raster::straight_rgba8([
                     p[0], p[1], p[2], p[3],
                 ]));
