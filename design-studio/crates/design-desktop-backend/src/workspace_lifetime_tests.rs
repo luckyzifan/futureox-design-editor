@@ -191,6 +191,7 @@ async fn delta_cache_keeps_multiple_documents_and_lru_evicts_within_budget() {
     );
 
     let head = |id: &str| CachedDeltaHead {
+        directory: None,
         opened: Opened {
             entry: Entry {
                 id: id.into(),

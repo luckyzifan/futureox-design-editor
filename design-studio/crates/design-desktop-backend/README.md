@@ -121,7 +121,7 @@ same mutation ID with different content, operation or expected revision returns
 does not exist; a number requires that exact durable head. A mismatch returns
 `WORKSPACE_CONFLICT`. Updating a trashed document returns `WORKSPACE_DELETED` until
 it is explicitly restored. Trash and history restore create monotonically newer
-revisions; they never delete snapshots or rewind the head. IDs that do not exist
+revisions, subject to the history retention policy. They never rewind the head. IDs that do not exist
 cannot be implicitly created by those operations. Restore does not touch a `.forma`
 source or any path contained in authored JSON. After any successful acknowledgment,
 the editor must mark only the submitted generation durable; newer live edits stay
@@ -129,12 +129,15 @@ dirty. A failed or disconnected write must not be displayed as successfully save
 
 ### Transaction, preservation and resource contract
 
-- SQLite schema 2 has `documents` heads, immutable application-owned `revisions`,
+- SQLite schema 9 has `documents` heads, immutable application-owned `revisions`,
   mutation receipts, content-addressed `assets` and `revision_assets` references.
   Creation/migration is transactional. Existing schema 1 snapshot BLOBs retain
   their original bytes and use legacy encoding 1; only new revisions use encoding
-  2. Read-only integrity
-  and version preflight occurs before changing journal mode. Corrupt, unversioned
+  2. Writable open migrates schema 8 by adding block tables and a retention
+  trigger without rewriting existing snapshots. Read-only access to schema 8
+  remains supported. Older clients reject schema 9. Back up the complete
+  workspace before testing with shared data. Read-only integrity and version
+  preflight occur before changing journal mode. Corrupt, unversioned
   nonempty, unsupported future schema and missing-revision databases are retained
   and rejected, never silently reset.
 - A single SQLx connection and `BEGIN IMMEDIATE` serialize durable writes. WAL,
@@ -156,6 +159,13 @@ dirty. A failed or disconnected write must not be displayed as successfully save
   placeholders and match the revision's foreign-key reference index. Expansion is
   bounded before materializing repeated strings. Unknown fields and arbitrary
   user text never become references, even when they look like a reference token.
+- New encoding 2 envelopes of at least 1 MiB after asset extraction use a
+  private FXB1 header and a per-revision ordered directory in `revision_blocks`.
+  Content-defined blocks (64–256 KiB, possibly shorter at the end) are shared
+  within one document in `snapshot_blocks`. A revision is independently readable.
+  The read transaction checks ordinals, block sizes and hashes in windows of
+  eight before streaming to the JSON parser. The public hash, asset and document
+  validations still apply. Saves still encode and hash the full document.
 - Documents use trusted resource-aware admission; individual IPC frames remain 64 MiB with bounded multipart transport. The SQLite
   main database uses SQLite/filesystem capacity rather than a 4 GiB product quota, and at most 10,000 indexed documents, including
   trash. These limits are not total RSS or WAL-size limits. History is paginated
@@ -163,9 +173,10 @@ dirty. A failed or disconnected write must not be displayed as successfully save
   documents and new revisions. Small values and old schema 1 snapshots remain
   inline. Resource insertion/reuse validation, revision references, head and
   mutation receipt commit in the same transaction; failed writes leave no orphan
-  assets. No automatic history pruning, asset transcoding, unprompted trash purge
-  or lossy storage fallback occurs. Incremental document patches and avoiding the
-  full JSON IPC transfer remain separate work.
+  assets or blocks. History retention applies to automatic revisions. Deleting
+  a revision releases its block references in the same transaction. A block
+  survives until the last reference is removed. No asset transcoding, unprompted
+  trash purge or lossy storage fallback occurs.
 - Live edits, selection, camera and interactive undo remain in the editor and
   Rust/WASM. SQLite holds acknowledged durable versions; no second renderer or
   semantic editing implementation is introduced in the sidecar.
