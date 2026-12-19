@@ -1769,7 +1769,10 @@ mod tests {
         let resolved = read
             .values
             .iter()
-            .filter_map(|value| resolve_registry_font(&base, value).map(|(path, _)| path))
+            .filter_map(|value| {
+                resolve_registry_font_with_env(&base, None, None, None, None, value)
+                    .map(|(path, _)| path)
+            })
             .filter(|path| path.is_file())
             .count();
         eprintln!(

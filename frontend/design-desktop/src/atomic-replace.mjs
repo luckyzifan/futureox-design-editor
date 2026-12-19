@@ -8,7 +8,13 @@ import { mkdir, open, rename as renameAsync, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 const TRANSIENT_RENAME_CODES = new Set(['EACCES', 'EPERM', 'EBUSY', 'EEXIST'])
-const ATTEMPTS = 3
+// Writers replacing one file at once each lose the race to the others, so the
+// awaited form keeps retrying while they settle (measured on Windows: 5-10 of
+// 16 concurrent diagnostic writers needed up to six attempts, within 60 ms).
+const ATTEMPTS = 10
+// The synchronous form runs while the host tears down and only ever races
+// other processes, so it keeps its former short budget.
+const SYNC_ATTEMPTS = 3
 
 const transient = (error, platform) => platform === 'win32' && TRANSIENT_RENAME_CODES.has(error?.code)
 const pause = attempt => new Promise(resolve => setTimeout(resolve, attempt * 2))
@@ -51,7 +57,7 @@ export function renameWithRetrySync(from, to, { rename = renameSync, platform = 
   for (let attempt = 1; ; attempt += 1) {
     try { return rename(from, to) }
     catch (error) {
-      if (attempt >= ATTEMPTS || !transient(error, platform)) throw error
+      if (attempt >= SYNC_ATTEMPTS || !transient(error, platform)) throw error
       // The host may be tearing the process down; spin briefly to stay synchronous.
       const until = Date.now() + attempt * 2
       while (Date.now() < until) { /* bounded backoff */ }

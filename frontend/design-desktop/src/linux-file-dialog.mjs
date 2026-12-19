@@ -277,6 +277,7 @@ const DIALOG_JS = `(() => {
   const el = id => document.getElementById(id)
   let config = null
   let currentDir = '/'
+  let parentDir = '/'
   let entries = []
   let selectedPaths = new Set()
   let activeIndex = -1
@@ -527,6 +528,7 @@ const DIALOG_JS = `(() => {
       return
     }
     currentDir = res.dir
+    parentDir = res.parentDir
     entries = res.entries
     // The filter is scoped to one directory; carrying a parent query into the
     // next folder hides every entry whose name does not repeat that query (#3726).
@@ -721,8 +723,7 @@ const DIALOG_JS = `(() => {
     el('overwrite-back').addEventListener('click', () => hideOverwrite())
     el('overwrite-confirm').addEventListener('click', () => void submit(true))
     el('up-btn').addEventListener('click', () => {
-      const parent = currentDir === '/' ? '/' : currentDir.slice(0, currentDir.lastIndexOf('/')) || '/'
-      void loadDir(parent)
+      void loadDir(parentDir)
     })
     el('path-wrap').addEventListener('dblclick', () => openPathEditor())
     el('path-input').addEventListener('keydown', event => {
@@ -951,7 +952,7 @@ export async function listDialogDirectory(targetPath) {
     if (left.isDirectory !== right.isDirectory) return left.isDirectory ? -1 : 1
     return left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' })
   })
-  return { ok: true, dir, entries }
+  return { ok: true, dir, parentDir: path.dirname(dir), entries }
 }
 
 export function resolveSaveTargetFilename(filename, extensions = []) {
