@@ -79,6 +79,14 @@ export type PluginHooks = {
 }
 
 const BINARY_HOST_OPS = new Set(['imageCreate', 'base64Encode', 'base64Decode'])
+// Parameter input executes before the user elects to run the plugin. Only
+// these observation and local-listener operations are available in this phase.
+const PARAMETER_DISCOVERY_OPS = new Set([
+  'meta', 'listen', 'log', 'logClear', 'readDocument', 'readNode', 'children',
+  'viewportRead', 'styleList', 'styleRead', 'collectionList', 'collectionRead',
+  'variableList', 'variableRead',
+])
+
 
 export class PluginController {
   readonly notifications: readonly string[]
@@ -113,7 +121,7 @@ export class PluginController {
     this.signal?.addEventListener('abort', this.stopOnAbort, { once: true })
   }
 
-  static async open(bundle: PluginBundle, editor: Parameters<typeof createPluginSession>[0], hooks?: PluginHooks) {
+  static async open(bundle: PluginBundle, editor: Parameters<typeof createPluginSession>[0], hooks?: PluginHooks, parameterDiscovery = false) {
     assertPluginBundle(bundle)
     const launch = pluginLaunchContext(bundle.manifest, hooks?.mode ?? 'default')
     hooks?.signal?.throwIfAborted()
@@ -162,6 +170,8 @@ export class PluginController {
       const host = context.newFunction('__host', (opHandle, payloadHandle) => {
         try {
           const op = context.getString(opHandle)
+          if (parameterDiscovery && !PARAMETER_DISCOVERY_OPS.has(op))
+            throw new PluginApiError('unsupported_api', 'Parameter suggestions can only read document context')
           if (hooks?.rejectOps?.has(op)) throw new PluginApiError('unsupported_api', `${op} is not supported by use_figma`)
           const payloadText = context.getString(payloadHandle)
           const limit = op === 'postMessage' ? postMessagePayloadCap : BINARY_HOST_OPS.has(op) ? PLUGIN_LIMITS.binaryPayloadBytes : PLUGIN_LIMITS.payloadBytes
@@ -194,9 +204,11 @@ export class PluginController {
       const pending = controller.evaluate(PLUGIN_PRELUDE + '\n;\n' + bundle.main)
       if (pending) await pending
       hooks?.signal?.throwIfAborted()
-      await controller.deliverRun()
-      hooks?.signal?.throwIfAborted()
-      controller.finishTurn()
+      if (!parameterDiscovery) {
+        await controller.deliverRun()
+        hooks?.signal?.throwIfAborted()
+        controller.finishTurn()
+      }
       return controller
     } catch (error) {
       // A failed turn drops only the unflushed queue. commitUndo, closePlugin,
@@ -734,4 +746,26 @@ async function platformFetchBounded(
 
 export async function openPlugin(editor: Parameters<typeof createPluginSession>[0], bundle: PluginBundle, hooks?: PluginHooks) {
   return PluginController.open(bundle, editor, hooks)
+}
+
+/** Load parameter handlers without starting the command or granting guest
+ * writes, network, UI, storage, or file operations. Callers own the lifetime. */
+export async function openPluginParameterDiscovery(
+  editor: Parameters<typeof createPluginSession>[0],
+  bundle: PluginBundle,
+  hooks?: Pick<PluginHooks, 'command' | 'mode' | 'signal' | 'isModeCurrent'>,
+) {
+  const controller = await PluginController.open(bundle, editor, hooks, true)
+  return {
+    suggest: (key: string, query: string, values?: Readonly<Record<string, string | boolean>>) => {
+      const bounded = Object.fromEntries(Object.entries(values ?? {}).slice(0, 16)
+        .filter(([name, value]) => name.length <= 80 && (typeof value === 'boolean' || (typeof value === 'string' && value.length <= 16_384))))
+      const result = controller.suggestParameters(key.slice(0, 80), query.slice(0, 512), bounded)
+      const suggestions = result.suggestions.filter(({ name, data }) =>
+        name.length <= 512 && (typeof data === 'boolean' || (typeof data === 'string' && data.length <= 16_384)))
+        .map(({ name, data }) => ({ name, data: data as string | boolean }))
+      return { ...result, suggestions }
+    },
+    close: () => controller.close(),
+  }
 }

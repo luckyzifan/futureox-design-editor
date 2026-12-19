@@ -16,7 +16,7 @@ import {
   type PluginBundle, type PluginEditorType, type PluginLaunchMode,
 } from './rich-host/manifest'
 import type { PluginFetch } from './rich-host/network'
-import { openPlugin, type PluginController } from './rich-host/runtime'
+import { openPlugin, openPluginParameterDiscovery, type PluginController } from './rich-host/runtime'
 import type { PluginCodegenOutput, PluginPromptRequest, PluginPromptResult } from './rich-host/session'
 import { buildSketchPluginBundle, isSketchPluginManifest, parseSketchManifest } from './rich-host/sketch-plugin'
 import { pluginEditorEvents } from './rich-host/ui-document'
@@ -157,6 +157,41 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     step: 'commands' | 'parameters'
   } | null>(null)
   const [paramValues, setParamValues] = useState<Record<string, string | boolean>>({})
+  const [paramLabels, setParamLabels] = useState<Record<string, string>>({})
+  const [paramChoices, setParamChoices] = useState<{key: string; items: Array<{name: string; data: string | boolean}>; error: string | null} | null>(null)
+  const discovery = useRef<Promise<Awaited<ReturnType<typeof openPluginParameterDiscovery>> | null> | null>(null)
+  const discoverySequence = useRef(0)
+  const parameterDialog = pending?.step === 'parameters' ? pending : null
+
+  useEffect(() => {
+    if (!open || !parameterDialog || parameterDialog.bundle.sketchAdapter) return
+    const abort = new AbortController()
+    const handle = openPluginParameterDiscovery(editor, parameterDialog.bundle, {
+      command: parameterDialog.command, mode: parameterDialog.launch, signal: abort.signal,
+    }).catch(() => null)
+    discovery.current = handle
+    return () => {
+      ++discoverySequence.current
+      discovery.current = null
+      abort.abort()
+      void handle.then(context => context?.close())
+    }
+  }, [editor, open, parameterDialog])
+
+  async function lookupParam(key: string, query: string, values: Record<string, string | boolean>) {
+    const sequence = ++discoverySequence.current
+    const handle = discovery.current
+    if (!handle) return
+    try {
+      const context = await handle
+      if (!context || sequence !== discoverySequence.current || handle !== discovery.current) return
+      const found = context.suggest(key, query, values)
+      setParamChoices({ key, items: found.suggestions, error: found.error?.slice(0, 512) ?? null })
+    } catch {
+      if (sequence === discoverySequence.current) setParamChoices(null)
+    }
+  }
+
   const [promptState, setPromptState] = useState<{
     request: PluginPromptRequest
     value: string
@@ -286,11 +321,11 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       const previous = watch
       watch = next
       const active = controller.current
-      if (!active || active.closed) return
       if (next.documentId !== previous.documentId || next.session !== previous.session) {
-        stopRef.current()
+        if (active || discovery.current) stopRef.current()
         return
       }
+      if (!active || active.closed) return
       const events = pluginEditorEvents(previous, next, active.applying)
       const failed = (failure: unknown) => {
         if (controller.current !== active) return
@@ -372,6 +407,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         defaults[param.key] = param.type === 'boolean' ? false : ''
       }
       setParamValues(defaults)
+      setParamLabels({})
+      setParamChoices(null)
       setPending({ bundle, source, launch, command, step: 'parameters' })
       setStatus('')
       setRunning(false)
@@ -732,15 +769,36 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                     type="text"
                     data-testid={`plugin-param-${param.key}`}
                     aria-label={param.name}
-                    value={String(paramValues[param.key] ?? '')}
+                    value={paramLabels[param.key] ?? String(paramValues[param.key] ?? '')}
+                    onFocus={() => void lookupParam(param.key, paramLabels[param.key] ?? String(paramValues[param.key] ?? ''), paramValues)}
                     onChange={event => {
                       const value = event.currentTarget.value
-                      setParamValues(prev => ({ ...prev, [param.key]: value }))
+                      const next = { ...paramValues, [param.key]: value }
+                      setParamLabels(prev => { const copy = { ...prev }; delete copy[param.key]; return copy })
+                      setParamValues(next)
+                      void lookupParam(param.key, value, next)
                     }}
                   />
                 )}
               </label>
             ))}
+            {paramChoices && (paramChoices.items.length > 0 || paramChoices.error) && (
+              <div>
+                {paramChoices.error && <small role="status">{paramChoices.error}</small>}
+                {paramChoices.items.length > 0 && <ul role="listbox" aria-label={paramChoices.key} className="plugin-local-list">
+                  {paramChoices.items.map(({ name, data }, index) => (
+                    <li key={index}>
+                      <button type="button" role="option" aria-selected={false} onClick={() => {
+                        ++discoverySequence.current
+                        setParamValues(prev => ({ ...prev, [paramChoices.key]: data }))
+                        setParamLabels(prev => ({ ...prev, [paramChoices.key]: name }))
+                        setParamChoices(null)
+                      }}>{name}</button>
+                    </li>
+                  ))}
+                </ul>}
+              </div>
+            )}
             <button type="submit" className="plugin-panel-primary" data-testid="plugin-parameters-submit" disabled={running}>
               {text.runWithParams}
             </button>
