@@ -10,17 +10,17 @@ afterEach(() => {
 /** Unmanaged GPU driver with a recording queue. The byte upload path is the
  * non-managed `writeTexture` branch; managed sampling converts to float32 and is
  * covered by its own suites. */
-function fixture() {
+function fixture(managed = false) {
   vi.stubEnv('VITE_DESIGN_GAUSSIAN_AUTO', '0')
   vi.stubGlobal('OffscreenCanvas', class {})
   vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, RENDER_ATTACHMENT: 2, COPY_SRC: 4, COPY_DST: 8, STORAGE_BINDING: 16 })
-  const writes: Array<{ target: unknown; data: unknown }> = []
-  const driver = new WebGpuDriver(false)
+  const writes: Array<{ target: unknown; data: unknown; layout?: unknown; size?: unknown }> = []
+  const driver = new WebGpuDriver(managed)
   Object.assign(driver, {
     device: {
       limits: { maxTextureDimension2D: 8192 },
       createTexture: () => ({ createView: () => ({}), destroy() {} }),
-      queue: { writeTexture: (target: unknown, data: unknown) => { writes.push({ target, data }) } },
+      queue: { writeTexture: (target: unknown, data: unknown, layout?: unknown, size?: unknown) => { writes.push({ target, data, layout, size }) } },
     },
   })
   return { driver, writes }
@@ -78,6 +78,29 @@ test('the atlas upload skips the copy for an ArrayBuffer and snapshots a shared 
   f.driver.uploadAtlasRgba8(target, 0, 0, 2, 1, shared)
   const data = f.writes.at(-1)!.data as Uint8Array
   expect(data).not.toBe(shared)
+  expect(data.buffer instanceof ArrayBuffer).toBe(true)
+  expect([...data]).toEqual([...bytes])
+})
+
+test('the straight upload keeps compact rows and only snapshots shared bytes', () => {
+  const f = fixture(true), width = 272, height = 2, bytes = bytesOf(width * height * 4)
+  f.driver.uploadStraightSrgb8(bytes, width, height)
+  expect(f.writes[0].layout).toEqual({ bytesPerRow: width * 4 })
+  expect((f.writes[0].layout as { bytesPerRow: number }).bytesPerRow % 256).not.toBe(0)
+  expect(f.writes[0].size).toEqual([width, height])
+  expect(f.writes[0].data).toBe(bytes)
+  expect((f.writes[0].data as Uint8Array).buffer).toBe(bytes.buffer)
+  expect(f.writes[0].data).toBeInstanceOf(Uint8Array)
+  expect([...(f.writes[0].data as Uint8Array)]).toEqual([...bytes])
+  expect(f.writes[1].data).toBeInstanceOf(Uint8Array)
+  expect(f.writes[1].layout).toEqual({ bytesPerRow: 1024 })
+
+  const shared = new Uint8Array(new SharedArrayBuffer(bytes.length))
+  shared.set(bytes)
+  f.driver.uploadStraightSrgb8(shared, width, height)
+  const data = f.writes[2].data as Uint8Array
+  expect(data).not.toBe(shared)
+  expect(data.buffer).not.toBe(shared.buffer)
   expect(data.buffer instanceof ArrayBuffer).toBe(true)
   expect([...data]).toEqual([...bytes])
 })
