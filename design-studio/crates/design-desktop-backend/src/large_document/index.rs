@@ -42,6 +42,9 @@ struct Navigation {
     children: Vec<usize>,
     roots: Vec<usize>,
     names: Vec<Option<String>>,
+    // Built only for a native JSON nodes collection. Reuse row IDs in
+    // place, without retaining another copy of IDs or the source bytes.
+    node_order: std::sync::OnceLock<(usize, Box<[usize]>)>,
 }
 /// Lowercase name table budget. Every row name is already capped at 160
 /// characters, so the cache stays bounded whatever the document size.
@@ -434,6 +437,7 @@ impl DiskIndex {
             children,
             roots,
             names,
+            node_order: Default::default(),
         });
     }
     pub fn children(&self, parent: Option<usize>) -> &[usize] {
@@ -444,6 +448,35 @@ impl DiskIndex {
                     [self.navigation.offsets[n] as usize..self.navigation.offsets[n + 1] as usize]
             }
         }
+    }
+    pub(super) fn json_nodes(&self, directory: &Path) -> Result<usize> {
+        let span = self.entry(0, directory)?.fields.into_iter()
+            .find(|field| field.key == "nodes")
+            .ok_or_else(|| issue("Source nodes metadata unavailable"))?.value;
+        self.children(Some(0)).iter().copied().find(|row| self.entries[*row].span == span)
+            .ok_or_else(|| issue("Source nodes index unavailable"))
+    }
+    /// Search exact authored IDs. Navigation is rebuilt on every row change,
+    /// including ordinal shifts, undo and recovery. Never trust a stale key.
+    pub(super) fn json_node(&self, map: usize, id: &str) -> Result<Option<usize>> {
+        let (owner, order) = self.navigation.node_order.get_or_init(|| {
+            // Include every ordinal so an ID collision outside the node map
+            // is still rejected when rebinding a previously selected root.
+            let mut rows: Vec<_> = (0..self.entries.len()).collect();
+            rows.sort_unstable_by(|a, b| self.entries[*a].id.cmp(&self.entries[*b].id));
+            (map, rows.into_boxed_slice())
+        });
+        if *owner != map {
+            return Err(issue("Source nodes index owner changed"));
+        }
+        let start = order.partition_point(|n| self.entries[*n].id.as_str() < id);
+        let Some(&row) = order.get(start).filter(|n| self.entries[**n].id == id) else {
+            return Ok(None);
+        };
+        if order.get(start + 1).is_some_and(|n| self.entries[*n].id == id) {
+            return Err(issue("Ambiguous source node identity"));
+        }
+        Ok((self.entries[row].parent == Some(map)).then_some(row))
     }
     pub fn has_children(&self, n: usize) -> bool {
         self.navigation.offsets[n] != self.navigation.offsets[n + 1]
@@ -485,6 +518,52 @@ impl DiskIndex {
         entry.name = row.name.clone();
         Ok(entry)
     }
+    /// Validate every fallible offset change before persistence. A property
+    /// update preserves all row ordinals and metadata-record locations. Only
+    /// size changes need a span pass. The common same-size path touches
+    /// neither the row table nor the index's edit log.
+    pub(super) fn prepare_scalars(
+        &mut self,
+        edits: &[(Span, Vec<u8>)],
+        names: Vec<(usize, String)>,
+        cancel: &AtomicBool,
+    ) -> Result<ScalarPlan> {
+        let mut bytes = self.bytes;
+        let mut shifts = Vec::new();
+        for (span, data) in edits {
+            let length = data.len() as u64;
+            if length != span.len() {
+                bytes = bytes.checked_sub(span.len()).and_then(|n| n.checked_add(length))
+                    .ok_or_else(|| issue("Source index size overflow"))?;
+                shifts.push(Edit { span: *span, length });
+            }
+        }
+        // Edits are disjoint and descending in original byte coordinates.
+        // Prefix sums let each endpoint account for all earlier replacements
+        // in one lookup rather than rescanning the index once per field.
+        let mut offsets = Vec::with_capacity(shifts.len());
+        let mut delta = 0i128;
+        for edit in shifts.iter().rev() {
+            delta += i128::from(edit.length) - i128::from(edit.span.len());
+            offsets.push((edit.span, delta));
+        }
+        let plan = ScalarPlan { bytes, shifts, names, offsets };
+        if !plan.shifts.is_empty() {
+            self.edits.try_reserve(plan.shifts.len()).map_err(issue)?;
+            for (n, row) in self.entries.iter().enumerate() {
+                if n % 4096 == 0 { check_cancel(cancel).map_err(issue)?; }
+                for point in [row.span.start,row.span.end,row.member.start,row.member.end] {
+                    let i=plan.offsets.partition_point(|(span,_)|span.end<=point);
+                    if plan.offsets.get(i).is_some_and(|(span,_)| span.start<point) {
+                        return Err(issue("Source anchor intersects a scalar edit"));
+                    }
+                    u64::try_from(plan.position(point)).map_err(issue)?;
+                }
+            }
+        }
+        Ok(plan)
+    }
+
     pub fn scalar_edit(&mut self, span: Span, bytes: &[u8]) -> Result<()> {
         let length = bytes.len() as u64;
         for entry in &mut self.entries {
@@ -587,6 +666,44 @@ impl DiskIndex {
         Ok(result)
     }
 }
+/// A bounded scalar update is installed only under the same session lock
+/// after the piece journal commits. The index still has its preflight rows.
+pub(super) struct ScalarPlan {
+    bytes: u64,
+    shifts: Vec<Edit>,
+    offsets: Vec<(Span, i128)>,
+    names: Vec<(usize, String)>,
+}
+
+impl ScalarPlan {
+    fn position(&self, point:u64) -> i128 {
+        let i = self.offsets.partition_point(|(span,_)|span.end<=point);
+        i128::from(point) + if i==0 {0} else {self.offsets[i-1].1}
+    }
+    pub(super) fn install(self, index: &mut DiskIndex) {
+        if !self.shifts.is_empty() {
+            for row in &mut index.entries {
+                for span in [&mut row.span, &mut row.member] {
+                    span.start = self.position(span.start) as u64;
+                    span.end = self.position(span.end) as u64;
+                }
+            }
+            index.bytes = self.bytes;
+            index.edits.extend(self.shifts);
+        }
+        if !self.names.is_empty() {
+            for (ordinal,name) in &self.names {
+                index.entries[*ordinal].name.clone_from(name);
+            }
+            if let Some(nav) = Arc::get_mut(&mut index.navigation) {
+                for (ordinal,_) in self.names { nav.names[ordinal] = None; }
+            } else {
+                index.refresh_navigation();
+            }
+        }
+    }
+}
+
 fn adjust(value: &mut Span, span: Span, length: u64) -> Result<()> {
     let delta = length as i128 - span.len() as i128;
     let shift = |n: u64| u64::try_from(n as i128 + delta).map_err(issue);
@@ -737,7 +854,7 @@ mod name_cache_tests {
         let roots = index.navigation.roots.clone();
         for table in [full, empty] {
             let cached = table.iter().filter(|n| n.is_some()).count();
-            index.navigation = Arc::new(Navigation { offsets: offsets.clone(), children: children.clone(), roots: roots.clone(), names: table });
+            index.navigation = Arc::new(Navigation { offsets: offsets.clone(), children: children.clone(), roots: roots.clone(), names: table, node_order: Default::default() });
             for n in 0..index.entries.len() {
                 for query in ["istanbul", "çok uzun", "ασ λογοσ", "with mixed case", "missing", "s"] {
                     assert_eq!(

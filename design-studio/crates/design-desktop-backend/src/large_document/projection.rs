@@ -1,6 +1,7 @@
 //! Small, admitted working sets use the existing scene codec and editor. Cold
 //! source data remains in the source spool; it is never represented as missing
 //! live scene nodes or implicitly deleted by a working-set commit.
+mod json_delta;
 use super::*;
 use futureox_design_kernel::{interop, scene::Document};
 use std::collections::HashMap;
@@ -71,6 +72,7 @@ impl SketchContext {
 
 #[cfg_attr(test, derive(Clone, Debug, PartialEq))]
 pub(super) struct Projection {
+    encoded_bytes: usize,
     key: String,
     revision: u64,
     document: Document,
@@ -521,33 +523,52 @@ pub(super) fn import_source_roots(roots: Vec<Value>, masters: BTreeMap<String,Va
     let report = interop::import_sketch_source_bitmap_window(&entries,save_metadata,document,&pages,&page_references,&bitmaps).map_err(issue)?;
     Ok((report.document, report.warnings))
 }
+/// The JSON source tree starts at the file envelope. The editable catalogue
+/// starts at direct members of its node map, never metadata or paint records.
+/// Paging without search can address the compact navigation slice directly.
+pub(super) fn list_json_nodes(s: &Session, request: &Request, query: Option<&str>) -> Result<Value> {
+    let [part] = s.parts.as_slice() else { return Err(issue("Invalid JSON source parts")) };
+    let index = &part.index;
+    let map = index.json_nodes(&s.directory)?;
+    let offset = request.offset;
+    let limit = request.limit.unwrap_or(100).clamp(1, 200);
+    let rows = index.children(Some(map));
+    let mut items = Vec::new();
+    let item = |n: usize| {
+        let row = &index.entries[n];
+        json!({"key":format!("0:{n}"),"id":row.id,"name":row.name,"kind":row.kind,
+            "bytes":row.span.len(),"part":part.name,"hasChildren":false})
+    };
+    let total = if request.key.is_some() {
+        // Source node records are flat. Their authored children are resolved
+        // by the working-set dependency walk when the row is opened.
+        0
+    } else if let Some(query) = query {
+        let mut count = 0;
+        for &n in rows {
+            if index.name_matches(n, query) || index.entries[n].id.eq_ignore_ascii_case(query) {
+                if count >= offset && items.len() < limit { items.push(item(n)); }
+                count += 1;
+            }
+        }
+        count
+    } else {
+        items.extend(rows.iter().skip(offset).take(limit).map(|n| item(*n)));
+        rows.len()
+    };
+    let has_more = offset.saturating_add(items.len()) < total;
+    Ok(json!({"owner":s.owner,"revision":s.revision,"items":items,"total":total,"offset":offset,"hasMore":has_more}))
+}
+
 fn json_projection(s: &Session, p: usize, n: usize) -> Result<(Document, Vec<String>)> {
     let entry = &s.parts[p].index.entries[n];
-    let nodes_span = s.parts[p]
-        .index
-        .entry(0, &s.directory)?
-        .fields
-        .into_iter()
-        .find(|f| f.key == "nodes")
-        .ok_or_else(|| issue("This JSON object is not a shared design node; use JSON properties"))?
-        .value;
-    let nodes_map = s.parts[p]
-        .index
-        .entries
-        .iter()
-        .position(|e| e.span == nodes_span)
-        .ok_or_else(|| issue("Source nodes index unavailable"))?;
-    let lookup: HashMap<&str, usize> = s.parts[p]
-        .index
-        .entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.parent == Some(nodes_map))
-        .map(|(n, e)| (e.id.as_str(), n))
-        .collect();
-    if lookup.get(entry.id.as_str()) != Some(&n) {
+    let index = &s.parts[p].index;
+    let nodes_map = index.json_nodes(&s.directory)?;
+    if index.json_node(nodes_map, &entry.id)? != Some(n) {
         return Err(issue("Select a design node from the nodes collection"));
     }
+    // Open the immutable source once for the complete dependency walk.
+    let mut file = File::open(s.directory.join(&s.parts[p].file)).map_err(issue)?;
     let schema: Value = serde_json::from_slice(&field(s, p, 0, "schemaVersion")?).map_err(issue)?;
     let mut nodes = serde_json::Map::new();
     let mut pending = vec![entry.id.clone()];
@@ -556,16 +577,14 @@ fn json_projection(s: &Session, p: usize, n: usize) -> Result<(Document, Vec<Str
         if nodes.contains_key(&id) {
             continue;
         }
-        let index = *lookup
-            .get(id.as_str())
+        let ordinal = index.json_node(nodes_map, &id)?
             .ok_or_else(|| issue("Working-set dependency is missing from source nodes"))?;
-        let raw = read_span(s, p, s.parts[p].index.entries[index].span)?;
-        bytes += raw.len();
-        if bytes > 2 * 1024 * 1024 {
-            return Err(issue(
-                "Choose a smaller canvas subtree/dependency working set",
-            ));
+        let span = index.entries[ordinal].span;
+        if span.len() > 2 * 1024 * 1024 - bytes {
+            return Err(issue("Choose a smaller canvas subtree/dependency working set"));
         }
+        let raw = s.state.changes[p].fragment(&mut file, span, s.parts[p].base_bytes).map_err(issue)?;
+        bytes += span.len();
         let node: Value = serde_json::from_slice(&raw).map_err(issue)?;
         if let Some(children) = node.get("children").and_then(Value::as_array) {
             for child in children {
@@ -622,13 +641,15 @@ pub(super) fn project(s: &mut Session, request: Request) -> Result<Value> {
             "Choose a smaller object; the canvas working set exceeds 2 MiB",
         ));
     }
+    let nodes = document.nodes.len();
     s.projection = Some(Projection {
+        encoded_bytes: json.len(),
         key: request.key.clone().unwrap(),
         revision: s.revision,
         document,
     });
     Ok(
-        json!({"owner":s.owner,"revision":s.revision,"key":request.key,"json":json,"warnings":warnings}),
+        json!({"owner":s.owner,"revision":s.revision,"key":request.key,"json":json,"warnings":warnings,"nodes":nodes}),
     )
 }
 fn source_layer_views(
@@ -1471,8 +1492,12 @@ pub(super) fn commit_canvas(
         .as_deref()
         .filter(|s| s.len() <= 2 * 1024 * 1024)
         .ok_or_else(|| issue("Canvas working set exceeds 2 MiB"))?;
-    futureox_design_kernel::validate_document_json(text).map_err(issue)?;
+    if s.format == "json" && text.trim_start().starts_with('[') {
+        return json_delta::apply(s, p, n, text, cancel);
+    }
+    futureox_design_kernel::capacity::check_document_bytes(text.len()).map_err(issue)?;
     let document: Document = serde_json::from_str(text).map_err(issue)?;
+    document.validate().map_err(issue)?;
     if s.format == "sketch" {
         let links = super::bitmaps::existing_links(s, &projection.document, cancel)?;
         // Check every new ID, including descendants, before the existing-node
@@ -1581,56 +1606,33 @@ pub(super) fn commit_canvas(
             .map_err(issue)?;
         branch_index(s, p, n, &bytes)?
     } else {
-        let nodes_span = s.parts[p]
-            .index
-            .entry(0, &s.directory)?
-            .fields
-            .into_iter()
-            .find(|f| f.key == "nodes")
-            .ok_or_else(|| issue("Source nodes metadata unavailable"))?
-            .value;
-        let map = s.parts[p]
-            .index
-            .entries
-            .iter()
-            .position(|e| e.span == nodes_span)
-            .ok_or_else(|| issue("Source nodes index unavailable"))?;
-        let fields: Vec<_> = s.parts[p]
-            .index
-            .entries
-            .iter()
-            .filter(|e| e.parent == Some(map))
-            .map(|e| (e.id.as_str(), e.span, e.member))
-            .collect();
-        let field_by_id: HashMap<&str, usize> = fields
-            .iter()
-            .enumerate()
-            .map(|(idx, f)| (f.0, idx))
-            .collect();
+        let source = &s.parts[p].index;
+        let map = source.json_nodes(&s.directory)?;
+        let fields = source.children(Some(map));
         let mut edits = Vec::new();
         let mut removed = Vec::new();
         let mut inserted = Vec::new();
         for (id, node) in &projection.document.nodes {
-            let field = field_by_id
-                .get(id.as_str())
-                .copied()
+            let ordinal = source.json_node(map, id)?
                 .ok_or_else(|| issue("Working node left source scope"))?;
             if let Some(after) = document.nodes.get(id) {
                 if node != after {
                     let before = serde_json::to_value(node).map_err(issue)?;
                     let after = serde_json::to_value(after).map_err(issue)?;
                     if !equal(Some(&before), Some(&after)) {
-                        let original = read_span(s, p, fields[field].1)?;
-                        edits.push((fields[field].1, raw_object(&original, &before, &after)?));
+                        let span = source.entries[ordinal].span;
+                        let original = read_span(s, p, span)?;
+                        edits.push((span, raw_object(&original, &before, &after)?));
                     }
                 }
             } else {
-                removed.push(field);
+                removed.push(fields.binary_search(&ordinal)
+                    .map_err(|_| issue("Working node left source scope"))?);
             }
         }
         for (id, node) in &document.nodes {
             if !projection.document.nodes.contains_key(id) {
-                if field_by_id.contains_key(id.as_str()) {
+                if source.json_node(map, id)?.is_some() {
                     return Err(issue(
                         "New working node conflicts with an unloaded source node",
                     ));
@@ -1651,18 +1653,18 @@ pub(super) fn commit_canvas(
         for (start, end) in ranges {
             let span = if end + 1 < fields.len() {
                 Span {
-                    start: fields[start].2.start,
-                    end: fields[end + 1].2.start,
+                    start: source.entries[fields[start]].member.start,
+                    end: source.entries[fields[end + 1]].member.start,
                 }
             } else if start > 0 {
                 Span {
-                    start: fields[start - 1].1.end,
-                    end: fields[end].1.end,
+                    start: source.entries[fields[start - 1]].span.end,
+                    end: source.entries[fields[end]].span.end,
                 }
             } else {
                 Span {
-                    start: fields[start].2.start,
-                    end: fields[end].1.end,
+                    start: source.entries[fields[start]].member.start,
+                    end: source.entries[fields[end]].span.end,
                 }
             };
             edits.push((span, Vec::new()));
@@ -1706,9 +1708,11 @@ pub(super) fn commit_canvas(
         return Err(issue("Source canvas identity is ambiguous; reload the source before saving"));
     }
     let next_key = format!("{p}:{}", roots[0]);
+    let encoded_bytes = if s.format == "json" { super::scene::serialized_size(&document)? } else { text.len() };
     let mut value = commit(s, next, HistoryTransition::PushEdit, Some((p, index)), cancel)?;
     value["key"] = json!(next_key);
     s.projection = Some(Projection {
+        encoded_bytes,
         key: next_key,
         revision: s.revision,
         document,

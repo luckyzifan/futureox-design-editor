@@ -1252,10 +1252,11 @@ fn children(s: &Session, request: Request) -> Result<Value> {
         .as_deref()
         .map(|key| location(s, Some(key)))
         .transpose()?;
-    // The canvas browser lists authored pages/layers, not JSON metadata. Apply
-    // its scope BEFORE counting/pagination so metadata cannot consume a page.
-    // Generic JSON inspection keeps the existing complete catalog.
-    let canvas_only = request.canvas_only && s.format == "sketch";
+    // Filter metadata before pagination. Generic inspection still sees every row.
+    if request.canvas_only && s.format == "json" {
+        return projection::list_json_nodes(s, &request, query.as_deref());
+    }
+    let canvas_only = request.canvas_only;
     let layer_span = if canvas_only {
         parent
             .map(|(p, n)| {
@@ -2536,6 +2537,7 @@ fn write_export(
 
 #[cfg(test)]
 mod tests {
+    mod json_projection;
     // Keep the historical large-fixture size independent of host capacity.
     const MAX_EXPANDED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
     use super::*;
@@ -3204,10 +3206,10 @@ mod tests {
         const SOURCE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
         let f = Fixture::new();
         let path = f.root.join("five-gib.json");
-        let head = br#"{"edit":{"name":"before","n":-0.0},"payload":""#;
+        let head = json_projection::padded_head();
         let tail = b"\"}";
         let mut file = BufWriter::new(File::create(&path).unwrap());
-        file.write_all(head).unwrap();
+        file.write_all(&head).unwrap();
         let bytes = [b'x'; 1024 * 1024];
         let mut remaining = SOURCE_BYTES - head.len() as u64 - tail.len() as u64;
         while remaining > 0 {
@@ -3222,21 +3224,13 @@ mod tests {
         assert_eq!(fs::metadata(&path).unwrap().len(), 5_368_709_120);
         let status = f.open(path.clone());
         assert_eq!(status["expandedBytes"], 5_368_709_120u64);
-        let read = call(&f, &status, "large.read", json!({"key":"0:1"}));
-        let name_span = field_span(&f, "0:1", "name");
-        let changed = read["json"].as_str().unwrap().replace("before", "after!");
-        let status = call(
-            &f,
-            &status,
-            "large.apply",
-            json!({"key":"0:1","json":changed,"expectedHash":read["hash"],"requestId":"four-gib-edit"}),
-        );
+        let (status, name_span) = json_projection::edit_padded_source(&f, &status);
         let output = f.root.join("exported.json");
         call(&f, &status, "large.export", json!({"path":output}));
         assert_eq!(fs::metadata(&output).unwrap().len(), SOURCE_BYTES);
         equal_outside(&path, &output, name_span);
         let mut input = File::open(&output).unwrap();
-        let mut prefix = [0u8; 80];
+        let mut prefix = vec![0u8; head.len()];
         input.read_exact(&mut prefix).unwrap();
         assert!(String::from_utf8_lossy(&prefix).contains("after!"));
         assert!(String::from_utf8_lossy(&prefix).contains("-0.0"));
@@ -3283,7 +3277,7 @@ mod tests {
             .collect();
         let mut output = BufWriter::new(File::create(&path).unwrap());
         let mut written = 0u64;
-        let head = b"{\"pages\":[";
+        let head = br#"{"schemaVersion":1,"nodes":{},"pages":["#;
         output.write_all(head).unwrap();
         written += head.len() as u64;
         let mut count = 0;

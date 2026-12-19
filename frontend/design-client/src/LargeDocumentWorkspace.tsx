@@ -23,6 +23,7 @@ import { doubleClickFollowUp } from './figma-basic-ops'
 import { interfacePreference } from './interface-preference'
 import { initializePicking } from './kernel/picking'
 import { sketchSectionCoversViewport } from './sketch-sections'
+import { jsonCanvasEdit } from './large-document-delta'
 import { sourceSceneEdits, sourceSubtreeEdits } from './source-scene-patch'
 import { sourceErrorKind, sourceErrorSummary } from './source-error-text'
 import { useInterfacePreferences } from './interface-preference'
@@ -196,6 +197,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const navigationIntent=useRef(0),preparingOverview=useRef(false)
   const queuedLoad=useRef<CanvasSelection|null>(null),loadingRowRef=useRef<CanvasSelection|null>(null),drainingLoads=useRef(false),preparingSource=useRef(false)
   const alive=useRef(true),started=useRef(false),baseline=useRef<DesignDocument|null>(null),canvas=useRef<HTMLDivElement>(null),abort=useRef<AbortController|null>(null)
+  const reboundJsonId = useRef<string | undefined>(undefined)
   const admittedOpen=useRef<LargeDocumentStatus|null>(null)
   const openOutcome=useRef<'idle'|'pending'|'ok'|'cancelled'|'error'>('idle')
   const rebindTried=useRef(false)
@@ -312,8 +314,10 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       ?itemsForSnapshot.current.filter(item=>item.pageId===row.id).map(item=>`${item.pageId}:${item.id}`)
       :row.pageId?[`${row.pageId}:${row.id}`]:[]
     if(statusRef.current?.format==='json') {
-      const next=admitted(await bridge.commitCanvas({...request(),key:row.key,json:JSON.stringify(current)}))
-      if(!validSourceObjectKey(next.key))throw Error('保存回执缺少有效的源对象位置；当前画布已保留，请刷新源文件状态后重选。')
+      const base=request()
+      const next=admitted(await bridge.commitCanvas({...base,key:row.key,json:jsonCanvasEdit(original,current,reboundJsonId.current)}))
+      if(next.owner.documentId!==base.owner.documentId || next.owner.sessionEpoch!==base.owner.sessionEpoch ||
+          next.revision!==base.expectedRevision+1 || !validSourceObjectKey(next.key))throw Error('保存回执缺少有效的源对象位置；当前画布已保留，请刷新源文件状态后重选。')
       updateStatus(next,editedKeys.length?editedKeys:undefined);const rebound={...row,key:next.key};activeRef.current=rebound;setActive(rebound)
       baseline.current=current
       if(!automatic&&(editor.authoredDocument!==current||hasPendingEdits(editor)))throw Error('编辑仍在进行，自动保存完成后可切换。')
@@ -467,6 +471,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     const {afterLoad:_ignoredAfterLoad,preserveCameraOffset:_ignoredCameraOffset,pageDirection:_dir,...loaded}=row
     editor.setPasteRootContainer(loaded.kind!=='page'?loaded.id:undefined)
     baseline.current=editor.authoredDocument
+    reboundJsonId.current=undefined
     const loadedMetadata=editor.authoredDocument.designSystem?.sketchContainers?.nodeMetadata
     initialNodeMetadataRef.current=loadedMetadata&&typeof loadedMetadata==='object'&&!Array.isArray(loadedMetadata)
       ?structuredClone(loadedMetadata as Record<string,{bindings?:Record<string,string>;styleRefs?:Record<string,string>;[key:string]:unknown}>)
@@ -494,7 +499,17 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
         }else if(previousRow.kind==='page'&&liveRange&&prevOffset>=liveRange.totalRoots){
           throw Error(`${failed}；当前分段已清空，请切换到其他分段或重新载入页面。`)
         }else{
-          try{admitted(await bridge.scene({...owner,...sceneRequest(previousRow)}))}
+          try{
+            const restored=admitted(await bridge.scene({...owner,...sceneRequest(previousRow)}))
+            // Reprojection after a failed switch issues a fresh native ID.
+            // Keep the user's Editor and undo stack, and bind subsequent
+            // writes to the restored key in the same source revision only.
+            const source=statusRef.current
+            if(source?.format==='json'&&source.owner===owner.owner&&source.revision===owner.expectedRevision&&
+                activeRef.current===previousRow&&restored.key===previousRow.key&&
+                'workingDocumentId' in restored&&typeof restored.workingDocumentId==='string')
+              reboundJsonId.current=restored.workingDocumentId
+          }
           catch(restoreError){throw Error(`${failed}；原画布仍保留，但保存基线恢复失败，请重新载入原页面：${restoreError instanceof Error?restoreError.message:String(restoreError)}`)}
         }
       }
