@@ -102,7 +102,7 @@ real hardware by this change.
 
 ## Quick start
 
-Prepare Git, [the Rust toolchain](rust-toolchain.toml), Bun 1.4+, Node.js 24+, and Python 3.
+Prepare Git, [the Rust toolchain](rust-toolchain.toml), Bun 1.4+, Node.js 26+, and Python 3.
 
 Native builds also need the platform toolchain. Use Xcode Command Line Tools on macOS, MSVC with the Windows SDK on Windows, or GCC/Clang with development headers on Linux. Native builds require C++17 support. Zig is optional for cross-compilation checks.
 
