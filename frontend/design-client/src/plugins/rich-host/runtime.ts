@@ -137,6 +137,7 @@ export class PluginController {
         name: bundle.manifest.name,
         pluginId: bundle.manifest.id,
         sketchCompatibility: bundle.sketchAdapter === true,
+        sketchResources: bundle.sketchAdapter === true ? bundle.sketchResources : undefined,
         storageScope: effectiveStorageScope,
         command: hooks?.command,
         mode: launch.mode,
