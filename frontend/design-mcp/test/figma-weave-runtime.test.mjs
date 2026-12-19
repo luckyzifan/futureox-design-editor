@@ -183,7 +183,16 @@ test('PNG encoder writes exact chunk CRCs and nearest-neighbor resize preserves 
 test('encoded PNG chunks match the reference CRC32 and remain byte-identical', () => {
   const rgba = Buffer.from([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255])
   const encoded = encodeRgbaPng(2, 2, rgba)
-  assert.equal(encoded.toString('base64'), 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR4nGP4z8DwHwwZGP7//w9kAABHygj4/BTyWgAAAABJRU5ErkJggg==')
+  // DEFLATE bytes depend on the linked zlib build: official Node releases
+  // bundle zlib 1.3.x, while Homebrew macOS node@26 links system zlib 1.2.12.
+  // Pin the exact PNG bytes for both implementations.
+  const fixtures = [
+    { base64: 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR4nGP4z8DwHwwZGP7//w9kAABHygj4/BTyWgAAAABJRU5ErkJggg==', idatLength: 22 },
+    { base64: 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP4z8DwHwyBNBAw/AcAR8oI+ItOQ4UAAAAASUVORK5CYII=', idatLength: 20 },
+  ]
+  const encodedBase64 = encoded.toString('base64')
+  const fixture = fixtures.find(item => item.base64 === encodedBase64)
+  assert.ok(fixture, `unexpected PNG encoding: ${encodedBase64}`)
   const referenceCrc32 = buf => {
     let c = 0xffffffff
     for (const b of buf) {
@@ -210,7 +219,7 @@ test('encoded PNG chunks match the reference CRC32 and remain byte-identical', (
   assert.equal(offset, encoded.length)
   assert.deepEqual(chunks, [
     { type: 'IHDR', length: 13 },
-    { type: 'IDAT', length: 22 },
+    { type: 'IDAT', length: fixture.idatLength },
     { type: 'IEND', length: 0 },
   ])
   assert.equal(encoded.readUInt32BE(encoded.length - 4), 0xae426082)
