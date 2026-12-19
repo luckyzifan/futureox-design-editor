@@ -212,6 +212,8 @@ test('the real vector module specializes every constant compositor mode and exac
   ]
   const specialization = compositorSpecialization(code, requests)
   assert.equal(specialization.entries, requests.length - 1)
+  // Re-specializing the same module reproduces the cached analysis and bytes.
+  assert.equal(compositorSpecialization(code, requests).code, specialization.code)
   for (const request of requests.slice(0, -1)) {
     const entry = specialization.entry(request.entryPoint, request.constants)
     assert.equal(entry.constants, undefined)

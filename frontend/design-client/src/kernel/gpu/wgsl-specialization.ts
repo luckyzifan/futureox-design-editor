@@ -272,6 +272,21 @@ function specializer(source: string) {
       }
     }
   }
+  // Calls, override locals and clone reachability are properties of the module
+  // and of the binding names, not of the bound integer values. Index them once
+  // and reuse them across all entries/constants of this compositor module.
+  const callsByFn = new Map<string, WgslCall[]>()
+  const callsOf = (fn: WgslFunction) => {
+    let list = callsByFn.get(fn.name)
+    if (list === undefined) {
+      list = calls(bodyOf(fn), functions)
+      callsByFn.set(fn.name, list)
+    }
+    return list
+  }
+  const localCache = new Map<string, string | Error>()
+  const reachCache = new Map<string, Set<string>>()
+  const neededCaches = new Map<string, Map<string, boolean>>()
   return (entryPoint: string, specs: readonly WgslSpecialization[]): Clones | undefined => {
     // An entry this module does not define has nothing to specialize.
     const entry = functions.get(entryPoint)
@@ -289,15 +304,27 @@ function specializer(source: string) {
     // The one immutable local a function declares from an override, if any.
     const overrideLocal = (fn: WgslFunction) => {
       if (!override) return undefined
-      const body = bodyOf(fn), found: string[] = []
-      for (const match of body.matchAll(/\blet\s+([A-Za-z_]\w*)\s*=/g))
-        if (wholeWord(override.name).test(body.slice(match.index, statement(body, match.index).end))) found.push(match[1]!)
-      // A second declaration, or a mutable one, could change the bound value.
-      if (found.length > 1 || (found.length && [...body.matchAll(new RegExp(`\\b(?:let|var)\\s+${escape(found[0]!)}\\b`, 'g'))].length !== 1))
-        throw Error(`WGSL specialization cannot bind ${override.name} in ${fn.name}`)
-      // An override that reaches a function any other way would keep its default.
-      if (!found.length && wholeWord(override.name).test(body)) throw Error(`WGSL specialization cannot bind ${override.name} in ${fn.name}`)
-      return found[0]
+      const key = fn.name + '\0' + override.name
+      const cached = localCache.get(key)
+      if (cached !== undefined) {
+        if (cached instanceof Error) throw cached
+        return cached
+      }
+      try {
+        const body = bodyOf(fn), found: string[] = []
+        for (const match of body.matchAll(/\blet\s+([A-Za-z_]\w*)\s*=/g))
+          if (wholeWord(override.name).test(body.slice(match.index, statement(body, match.index).end))) found.push(match[1]!)
+        // A second declaration, or a mutable one, could change the bound value.
+        if (found.length > 1 || (found.length && [...body.matchAll(new RegExp(`\\b(?:let|var)\\s+${escape(found[0]!)}\\b`, 'g'))].length !== 1))
+          throw Error(`WGSL specialization cannot bind ${override.name} in ${fn.name}`)
+        // An override that reaches a function any other way would keep its default.
+        if (!found.length && wholeWord(override.name).test(body)) throw Error(`WGSL specialization cannot bind ${override.name} in ${fn.name}`)
+        if (found[0] !== undefined) localCache.set(key, found[0]!)
+        return found[0]
+      } catch (error) {
+        localCache.set(key, error instanceof Error ? error : Error(String(error)))
+        throw error
+      }
     }
     // The argument's own function is bound only through calls that pass the literal.
     const isArgument = (fn: WgslFunction) => fn.name === argument?.fn
@@ -313,29 +340,41 @@ function specializer(source: string) {
       if (local && override) return [{ variable: local, value: override.value }]
       return isArgument(fn) && argument ? [{ variable: argument.variable, value: argument.value }] : []
     }
-    // A function needs a clone when an override binding changes it or when it
-    // is on a path from the entry to such a function or to a bound call.
-    const memo = new Map<string, boolean>()
+    // The binding names + argument signature decide which functions need a
+    // clone; the bound integer values only decide the clone bodies. Share the
+    // reachability pass across all constants of the same entry/signature.
+    const contextKey = [override?.name ?? '', argument?.fn ?? '', argument?.variable ?? '', argument?.value ?? ''].join('\0')
+    let memo = neededCaches.get(contextKey)
+    if (memo === undefined) {
+      memo = new Map()
+      neededCaches.set(contextKey, memo)
+    }
     const needed = (fn: WgslFunction): boolean => {
-      const cached = memo.get(fn.name)
+      const cached = memo!.get(fn.name)
       if (cached !== undefined) return cached
-      memo.set(fn.name, false)
-      const result = (bindings(fn).length > 0 && !isArgument(fn)) || calls(bodyOf(fn), functions)
+      memo!.set(fn.name, false)
+      const result = (bindings(fn).length > 0 && !isArgument(fn)) || callsOf(fn)
         .some(call => { const callee = functions.get(call.callee); return !!callee && (literalCall(fn, call) || needed(callee)) })
-      memo.set(fn.name, result)
+      memo!.set(fn.name, result)
       return result
     }
     if (!needed(entry)) return undefined
-    const cloned = new Set<string>()
-    const visit = (fn: WgslFunction, byLiteral: boolean) => {
-      if ((!byLiteral && !needed(fn)) || cloned.has(fn.name)) return
-      cloned.add(fn.name)
-      for (const call of calls(bodyOf(fn), functions)) {
-        const callee = functions.get(call.callee)
-        if (callee && (literalCall(fn, call) || needed(callee))) visit(callee, literalCall(fn, call))
+    const reachKey = entry.name + '\0' + contextKey
+    let cloned = reachCache.get(reachKey)
+    if (cloned === undefined) {
+      const next = new Set<string>()
+      const visit = (fn: WgslFunction, byLiteral: boolean) => {
+        if ((!byLiteral && !needed(fn)) || next.has(fn.name)) return
+        next.add(fn.name)
+        for (const call of callsOf(fn)) {
+          const callee = functions.get(call.callee)
+          if (callee && (literalCall(fn, call) || needed(callee))) visit(callee, literalCall(fn, call))
+        }
       }
+      visit(entry, false)
+      reachCache.set(reachKey, next)
+      cloned = next
     }
-    visit(entry, false)
 
     const suffix = '_' + specs.map(spec => `${spec.kind === 'override' ? spec.name : spec.variable}${spec.value}`).join('_')
     const clones: string[] = []
@@ -361,7 +400,7 @@ function specializer(source: string) {
       }
       // A call reaches the clone of a function that has one; only a call that
       // passes the bound literal may leave the generic argument function.
-      body = apply(body, calls(body, functions).flatMap(call => {
+      body = apply(body, (bound ? calls(body, functions) : callsOf(fn)).flatMap(call => {
         const callee = functions.get(call.callee)!
         const literal = literalCall(fn, call)
         if (!cloned.has(callee.name) || (isArgument(callee) && !literal)) return []
