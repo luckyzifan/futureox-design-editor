@@ -407,3 +407,78 @@ test('JSON projection uses the native node count and rejects mismatched working-
     await assert.rejects(host.scene(request), /Invalid canvas working set/)
   }
 })
+
+test('JSON scene streams past 2 MiB under a host-owned identity and never publishes a foreign chunk', async () => {
+  const { createHash } = await import('node:crypto')
+  const bytes = Buffer.from(JSON.stringify({ payload: '画布🖌'.repeat(260000) }))
+  const hash = createHash('sha256').update(bytes).digest('hex')
+  const window = {isDestroyed: () => false}
+  let receipt, invalid = true, charge = 0
+  const host = new LargeDocumentHost(async (method, params) => {
+    if (method === 'large.open') return status({documentId:params.documentId,sessionEpoch:params.sessionEpoch})
+    if (method === 'large.project') {
+      receipt = { owner: params.owner, key: params.key, revision: 0, workingDocumentId: params.workingDocumentId, bytes: bytes.length, warnings: [], nodes: 3, hash }
+      return receipt
+    }
+    if (method === 'large.commitCanvas') {
+      assert.equal(params.json, bytes.toString())
+      return { ...status(params.owner, 1), key: params.key }
+    }
+    assert.equal(method, 'large.sceneRead')
+    assert.equal(params.workingDocumentId, receipt.workingDocumentId)
+    assert.equal(params.expectedHash, hash)
+    assert.equal(charge, bytes.length * 2)
+    return { ...receipt, revision: invalid ? 1 : 0, offset:params.offset,
+      data:bytes.subarray(params.offset, params.offset + 512*1024).toString('base64') }
+  }, { showOpenDialog: async () => ({ canceled:false, filePaths:['/approved/source.json'] }) }, () => window,
+  undefined, undefined, undefined, undefined, { reserve(n) { charge += n; return () => { charge -= n } } })
+  const {owner} = await host.open()
+  const req = { owner, expectedRevision:0, key:'0:1' }
+  await assert.rejects(host.scene(req), /Stale canvas transfer/)
+  assert.equal(charge, 0)
+  invalid = false
+  const loaded = await host.scene(req)
+  assert.equal(loaded.json, bytes.toString())
+  assert.equal(charge, 0)
+  assert.equal((await host.commitCanvas({...req, json:loaded.json})).revision, 1)
+})
+
+test('native JSON canvas streams a multi-megabyte working set across the real sidecar and persists a delta',
+  { skip: !process.env.FUTUREOX_BACKEND_TEST_BINARY }, async t => {
+    const { Sidecar } = await import('../src/sidecar.mjs')
+    const { DesktopTransferBudget } = await import('../src/transfer-budget.mjs')
+    const { createTestScratch } = await import('../../../scripts/lib/test-scratch.mjs')
+    const { randomUUID } = await import('node:crypto')
+    const { writeFile } = await import('node:fs/promises')
+    const path = await import('node:path')
+    const scratch = await createTestScratch('projection-')
+    const budget = new DesktopTransferBudget(512 * 1024 ** 2)
+    const sidecar = new Sidecar(process.env.FUTUREOX_BACKEND_TEST_BINARY, path.join(scratch.root, 'recovery'), { transferBudget:budget })
+    t.after(async () => { await sidecar.stop(); await scratch.remove() })
+    const source = path.join(scratch.root,'fixture.json')
+    const root = randomUUID(), ids = Array.from({length:20}, () => randomUUID())
+    const nodes = { [root]:{ id:root, name:'Page group', kind:'frame', width:10, height:10, children:ids } }
+    for (const id of ids) nodes[id] = { id, kind:'rectangle', width:4, height:5, name:'Layer', text:'设计🔧'.repeat(22000) }
+    await writeFile(source, JSON.stringify({ schemaVersion:1, pages:[], nodes }))
+    const win = { isDestroyed:() => false }
+    let reads = 0
+    const host = new LargeDocumentHost((method,params) => {
+      if (method === 'large.sceneRead') reads++
+      return sidecar.request(method,params)
+    }, { showOpenDialog:async () => ({ canceled:false, filePaths:[source] }) }, () => win,
+    undefined, undefined, undefined, undefined, budget)
+    const {owner} = await host.open()
+    const req = {owner,expectedRevision:0}
+    const page = await sidecar.request('large.children',{...req, canvasOnly:true,query:root})
+    const key = page.items[0].key
+    const scene = await host.scene({...req,key})
+    assert.ok(scene.bytes > 4*1024**2)
+    assert.equal(reads,Math.ceil(scene.bytes/(512*1024)))
+    assert.equal(JSON.parse(scene.json).nodes[ids[1]].text,nodes[ids[1]].text)
+    const json = JSON.stringify(['futureox.large-properties.v1', {workingDocumentId:scene.workingDocumentId,nodeId:ids[0],set:{width:91}}])
+    const result = await host.commitCanvas({...req,key,json})
+    assert.equal(result.revision,1)
+    const again = await host.scene({owner,key:result.key,expectedRevision:1})
+    assert.equal(JSON.parse(again.json).nodes[ids[0]].width,91)
+    assert.equal(budget.bytes,0)
+  })

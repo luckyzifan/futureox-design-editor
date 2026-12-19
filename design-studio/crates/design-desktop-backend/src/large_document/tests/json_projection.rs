@@ -262,18 +262,16 @@ fn canvas_lists_direct_nodes_before_pagination_and_filters_metadata() {
     assert_eq!(query["items"][0]["id"], COLD);
     let generic = call(&f, &status, "large.children", json!({}));
     assert_eq!(generic["items"][0]["key"], "0:0");
-    assert!(
-        f.sessions
-            .dispatch(
-                "large.project",
-                request(
-                    &status,
-                    json!({"key":query["items"][0]["key"],"workingDocumentId":WORKING})
-                ),
-                &AtomicBool::new(false)
-            )
-            .is_err()
+    // Unknown source fields count against the trusted source allowance,
+    // but stay out of the typed working set and survive a local edit.
+    let chosen = call(
+        &f,
+        &status,
+        "large.project",
+        json!({"key":query["items"][0]["key"],"workingDocumentId":WORKING}),
     );
+    assert_eq!(chosen["nodes"], 1);
+    assert!(!chosen["json"].as_str().unwrap().contains("coldPayload"));
 }
 
 #[test]
@@ -342,4 +340,100 @@ fn multi_node_properties_are_one_atomic_revision_with_correct_shifted_offsets() 
     let doc: Value = serde_json::from_str(page["json"].as_str().unwrap()).unwrap();
     assert_ne!(doc["nodes"][ROOT]["width"], 9123.125);
     assert_ne!(doc["nodes"][CHILD]["name"], "叶");
+}
+
+#[test]
+fn streamed_projection_is_sequential_versioned_and_released_before_edit() {
+    let f = Fixture::new();
+    let path = f.root.join("projection.json");
+    let mut node = sample_node(ROOT, "frame");
+    let mut nodes = json!({});
+    for i in 10..30 {
+        let id = format!("20000000-0000-4000-8000-{i:012}");
+        let mut child = sample_node(&id, "rectangle");
+        child.text = "设计🔧".repeat(22_000);
+        nodes[&id] = json!(child);
+        node.children.push(id);
+    }
+    nodes[ROOT] = json!(node);
+    nodes[ROOT]["untouched"] = json!("🪐".repeat(1_100_000));
+    let source = json!({"schemaVersion":1,"pages":[],"nodes":nodes});
+    fs::write(&path, serde_json::to_vec(&source).unwrap()).unwrap();
+    let status = f.open(path);
+    let key =
+        call(&f, &status, "large.children", json!({"canvasOnly":true}))["items"][0]["key"].clone();
+    let req = json!({"key":key,"workingDocumentId":WORKING});
+    let meta = call(&f, &status, "large.project", req);
+    let size = meta["bytes"].as_u64().unwrap() as usize;
+    assert!(size > 4 * 1024 * 1024 && meta.get("json").is_none());
+    let chunk = |offset: usize| json!({"key":key,"workingDocumentId":WORKING,"expectedHash":meta["hash"],"offset":offset});
+    for field in ["key", "workingDocumentId", "expectedHash", "offset"] {
+        let mut invalid = chunk(0);
+        invalid[field] = if field == "offset" {
+            json!(20)
+        } else {
+            json!("stale")
+        };
+        assert!(
+            f.sessions
+                .dispatch(
+                    "large.sceneRead",
+                    request(&status, invalid),
+                    &AtomicBool::new(false)
+                )
+                .is_err()
+        );
+    }
+    let edit = delta(&key, ROOT, json!({"name":"changed"}));
+    assert!(
+        f.sessions
+            .dispatch(
+                "large.commitCanvas",
+                request(&status, edit.clone()),
+                &AtomicBool::new(false)
+            )
+            .is_err()
+    );
+    let mut data = Vec::new();
+    while data.len() < size {
+        let read = call(&f, &status, "large.sceneRead", chunk(data.len()));
+        let piece = futureox_design_runtime::native_accel::canonical_base64_decode(
+            read["data"].as_str().unwrap().as_bytes(),
+        )
+        .unwrap();
+        assert!(!piece.is_empty() && piece.len() <= 512 * 1024);
+        data.extend(piece);
+    }
+    assert_eq!(crate::hash(&data), meta["hash"]);
+    assert!(
+        f.sessions
+            .dispatch(
+                "large.sceneRead",
+                request(&status, chunk(0)),
+                &AtomicBool::new(false)
+            )
+            .is_err()
+    );
+    let first = call(&f, &status, "large.commitCanvas", edit);
+    let mut projected: Value = serde_json::from_slice(&data).unwrap();
+    projected["nodes"][ROOT]["name"] = json!("changed");
+    projected["nodes"][ROOT]["text"] = json!("🪐".repeat(100));
+    let second = call(
+        &f,
+        &first,
+        "large.commitCanvas",
+        json!({"key":first["key"],"json":projected.to_string(),"requestId":"large-full"}),
+    );
+    let exported = f.root.join("full.json");
+    call(&f, &second, "large.export", json!({"path":exported}));
+    let saved: Value = serde_json::from_slice(&fs::read(exported).unwrap()).unwrap();
+    assert_eq!(
+        saved["nodes"][ROOT]["untouched"].as_str().unwrap().len(),
+        4_400_000
+    );
+    assert_eq!(
+        saved["nodes"][ROOT]["text"],
+        projected["nodes"][ROOT]["text"]
+    );
+    assert_eq!(saved["nodes"][ROOT]["name"], "changed");
 }

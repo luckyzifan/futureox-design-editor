@@ -608,7 +608,8 @@ pub(super) fn load(s: &mut Session, request: Request, cancel: &AtomicBool) -> Re
     });
     Ok(result)
 }
-pub(super) fn read(s: &Session, request: Request) -> Result<Value> {
+pub(super) fn read(s: &mut Session, request: Request) -> Result<Value> {
+    if s.format == "json" { return super::projection::read_chunk(s, request); }
     let scene = s
         .scene
         .as_ref()

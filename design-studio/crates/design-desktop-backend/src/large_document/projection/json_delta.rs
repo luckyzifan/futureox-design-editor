@@ -1,7 +1,7 @@
 //! Bounded property commits against the native projection. The delta
 //! cannot add IDs, remove fields or change ownership, pages or topology.
 use super::super::{HistoryTransition, Session, check_cancel, commit, issue, rebuild_index, scene};
-use super::{Projection, branch_index, equal, raw_object, read_span};
+use super::{Projection, branch_index, equal, json_stream, raw_object, read_window};
 use crate::Result;
 use futureox_design_kernel::{capacity, large_json, scene::Node};
 use serde::Deserialize;
@@ -139,8 +139,8 @@ fn apply_to_projection(
         .encoded_bytes
         .checked_sub(removed)
         .and_then(|rest| rest.checked_add(added))
-        .filter(|size| *size <= 2 * 1024 * 1024)
-        .ok_or_else(|| issue("Canvas working set exceeds 2 MiB"))?;
+        .filter(|size| *size <= json_stream::limit())
+        .ok_or_else(|| issue("Canvas working set exceeds the session allowance"))?;
     capacity::check_document_bytes(encoded_bytes).map_err(issue)?;
 
     // All identities and values are checked. Swap only touched records, then
@@ -222,7 +222,7 @@ fn persist_delta(
             if equal(Some(&before), Some(&after)) {
                 continue;
             }
-            let raw = read_span(s, p, record.span)?;
+            let raw = read_window(s, p, record.span, json_stream::limit() as u64)?;
             edits.push((record.span, raw_object(&raw, &before, &after)?));
             replace_branch = Some(ordinal);
         } else if old.name != after.name {
@@ -239,15 +239,25 @@ fn persist_delta(
     }
     let mut next = s.state.clone();
     for (span, bytes) in &edits {
-        next.changes[p]
-            .replace(*span, bytes.clone(), s.parts[p].base_bytes)
-            .map_err(issue)?;
+        if bytes.len() as u64 > super::MAX_FRAGMENT_BYTES {
+            json_stream::splice(
+                &mut next.changes[p],
+                *span,
+                bytes.clone(),
+                s.parts[p].base_bytes,
+                cancel,
+            )?;
+        } else {
+            next.changes[p]
+                .replace(*span, bytes.clone(), s.parts[p].base_bytes)
+                .map_err(issue)?;
+        }
     }
     if let Some(ordinal) = replace_branch {
         // An omitted default adds a JSON field. Only a single replacement
         // may reuse the existing branch splice. Mixed structural splices
         // require re-indexing the new stream before publishing anything.
-        let index = if edits.len() == 1 {
+        let index = if edits.len() == 1 && edits[0].1.len() as u64 <= super::MAX_FRAGMENT_BYTES {
             branch_index(s, p, ordinal, &edits[0].1)?
         } else {
             rebuild_index(s, p, &next.changes[p], cancel)?

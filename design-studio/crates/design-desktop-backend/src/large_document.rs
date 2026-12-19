@@ -1147,7 +1147,7 @@ impl Sessions {
                 )
             }
             "large.apply" => apply(s, request, cancel),
-            "large.project" => projection::project(s, request),
+            "large.project" => projection::project(s, request, cancel),
             "large.scene" => scene::load(s, request, cancel),
             "large.sceneRead" => scene::read(s, request),
             "large.sceneCommit" => scene::commit_nodes(s, request, cancel),

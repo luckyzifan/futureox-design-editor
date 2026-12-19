@@ -2,6 +2,8 @@
 //! source data remains in the source spool; it is never represented as missing
 //! live scene nodes or implicitly deleted by a working-set commit.
 mod json_delta;
+mod json_stream;
+pub(super) use json_stream::read_chunk;
 use super::*;
 use futureox_design_kernel::{interop, scene::Document};
 use std::collections::HashMap;
@@ -73,6 +75,7 @@ impl SketchContext {
 #[cfg_attr(test, derive(Clone, Debug, PartialEq))]
 pub(super) struct Projection {
     encoded_bytes: usize,
+    transfer: Option<json_stream::Transfer>,
     key: String,
     revision: u64,
     document: Document,
@@ -560,7 +563,7 @@ pub(super) fn list_json_nodes(s: &Session, request: &Request, query: Option<&str
     Ok(json!({"owner":s.owner,"revision":s.revision,"items":items,"total":total,"offset":offset,"hasMore":has_more}))
 }
 
-fn json_projection(s: &Session, p: usize, n: usize) -> Result<(Document, Vec<String>)> {
+fn json_projection(s: &Session, p: usize, n: usize, cancel: &AtomicBool) -> Result<(Document, Vec<String>)> {
     let entry = &s.parts[p].index.entries[n];
     let index = &s.parts[p].index;
     let nodes_map = index.json_nodes(&s.directory)?;
@@ -572,19 +575,24 @@ fn json_projection(s: &Session, p: usize, n: usize) -> Result<(Document, Vec<Str
     let schema: Value = serde_json::from_slice(&field(s, p, 0, "schemaVersion")?).map_err(issue)?;
     let mut nodes = serde_json::Map::new();
     let mut pending = vec![entry.id.clone()];
-    let mut bytes = 0;
+    let mut remaining = json_stream::limit() as u64;
+    let mut input = s.state.changes[p].reader(&mut file, s.parts[p].base_bytes).map_err(issue)?;
+    let mut raw = Vec::new();
     while let Some(id) = pending.pop() {
+        check_cancel(cancel).map_err(issue)?;
         if nodes.contains_key(&id) {
             continue;
         }
         let ordinal = index.json_node(nodes_map, &id)?
             .ok_or_else(|| issue("Working-set dependency is missing from source nodes"))?;
         let span = index.entries[ordinal].span;
-        if span.len() > 2 * 1024 * 1024 - bytes {
-            return Err(issue("Choose a smaller canvas subtree/dependency working set"));
-        }
-        let raw = s.state.changes[p].fragment(&mut file, span, s.parts[p].base_bytes).map_err(issue)?;
-        bytes += span.len();
+        remaining = remaining.checked_sub(span.len())
+            .ok_or_else(|| issue("Choose a smaller canvas subtree/dependency working set"))?;
+        raw.clear();
+        raw.try_reserve(span.len() as usize).map_err(issue)?;
+        input.seek(SeekFrom::Start(span.start)).map_err(issue)?;
+        input.by_ref().take(span.len()).read_to_end(&mut raw).map_err(issue)?;
+        if raw.len() as u64 != span.len() { return Err(issue("Truncated source node")); }
         let node: Value = serde_json::from_slice(&raw).map_err(issue)?;
         if let Some(children) = node.get("children").and_then(Value::as_array) {
             for child in children {
@@ -611,7 +619,7 @@ fn json_projection(s: &Session, p: usize, n: usize) -> Result<(Document, Vec<Str
     document.validate().map_err(issue)?;
     Ok((document, Vec::new()))
 }
-pub(super) fn project(s: &mut Session, request: Request) -> Result<Value> {
+pub(super) fn project(s: &mut Session, request: Request, cancel: &AtomicBool) -> Result<Value> {
     let (p, n) = location(s, request.key.as_deref())?;
     let working_id = request
         .working_document_id
@@ -621,7 +629,7 @@ pub(super) fn project(s: &mut Session, request: Request) -> Result<Value> {
     let (mut document, warnings) = if s.format == "sketch" {
         sketch_projection(s, p, n)?
     } else {
-        json_projection(s, p, n)?
+        json_projection(s, p, n, cancel)?
     };
     document.id = working_id.into();
     // Match the existing editing-adoption profile normalization. Otherwise a
@@ -635,22 +643,7 @@ pub(super) fn project(s: &mut Session, request: Request) -> Result<Value> {
         });
     }
     document.validate().map_err(issue)?;
-    let json = serde_json::to_string(&document).map_err(issue)?;
-    if json.len() > 2 * 1024 * 1024 {
-        return Err(issue(
-            "Choose a smaller object; the canvas working set exceeds 2 MiB",
-        ));
-    }
-    let nodes = document.nodes.len();
-    s.projection = Some(Projection {
-        encoded_bytes: json.len(),
-        key: request.key.clone().unwrap(),
-        revision: s.revision,
-        document,
-    });
-    Ok(
-        json!({"owner":s.owner,"revision":s.revision,"key":request.key,"json":json,"warnings":warnings,"nodes":nodes}),
-    )
+    json_stream::publish(s, request, document, warnings, cancel)
 }
 fn source_layer_views(
     session: &Session,
@@ -1487,11 +1480,12 @@ pub(super) fn commit_canvas(
         .as_ref()
         .filter(|p| p.revision == s.revision && Some(p.key.as_str()) == request.key.as_deref())
         .ok_or_else(|| issue("Reload the canvas working set after a source edit"))?;
-    let text = request
-        .json
-        .as_deref()
-        .filter(|s| s.len() <= 2 * 1024 * 1024)
-        .ok_or_else(|| issue("Canvas working set exceeds 2 MiB"))?;
+    if projection.transfer.is_some() {
+        return Err(issue("Finish reading the projected document first"));
+    }
+    let limit = json_stream::canvas_limit(s);
+    let text = request.json.as_deref().filter(|s| s.len() <= limit)
+        .ok_or_else(|| issue("Canvas working set exceeds the session allowance"))?;
     if s.format == "json" && text.trim_start().starts_with('[') {
         return json_delta::apply(s, p, n, text, cancel);
     }
@@ -1621,7 +1615,7 @@ pub(super) fn commit_canvas(
                     let after = serde_json::to_value(after).map_err(issue)?;
                     if !equal(Some(&before), Some(&after)) {
                         let span = source.entries[ordinal].span;
-                        let original = read_span(s, p, span)?;
+                        let original = read_window(s, p, span, limit as u64)?;
                         edits.push((span, raw_object(&original, &before, &after)?));
                     }
                 }
@@ -1687,9 +1681,7 @@ pub(super) fn commit_canvas(
         }
         edits.sort_by_key(|(span, _)| std::cmp::Reverse(span.start));
         for (span, bytes) in edits {
-            next.changes[p]
-                .splice(span, bytes, s.parts[p].base_bytes)
-                .map_err(issue)?;
+            json_stream::splice(&mut next.changes[p], span, bytes, s.parts[p].base_bytes, cancel)?;
         }
         rebuild_index(s, p, &next.changes[p], cancel)?
     };
@@ -1709,10 +1701,12 @@ pub(super) fn commit_canvas(
     }
     let next_key = format!("{p}:{}", roots[0]);
     let encoded_bytes = if s.format == "json" { super::scene::serialized_size(&document)? } else { text.len() };
+    if encoded_bytes > limit { return Err(issue("Expanded canvas exceeds the session allowance")); }
     let mut value = commit(s, next, HistoryTransition::PushEdit, Some((p, index)), cancel)?;
     value["key"] = json!(next_key);
     s.projection = Some(Projection {
         encoded_bytes,
+        transfer: None,
         key: next_key,
         revision: s.revision,
         document,
