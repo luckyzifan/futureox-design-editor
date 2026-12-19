@@ -190,6 +190,120 @@ fn in_place_box_matches_original_bits_including_edges_and_ties() {
 }
 
 #[test]
+fn vertical_column_tiling_matches_reference_and_falls_back_on_tight_budget() {
+    let rect = Rect::new(-5, 7, 41, 19);
+    let mut source = Surface::new(rect).unwrap();
+    for (i, pixel) in source.pixels.iter_mut().enumerate() {
+        *pixel = Pixel(std::array::from_fn(|c| {
+            let bits = [
+                0.0_f32,
+                1.,
+                0.5,
+                f32::from_bits(1),
+                1. / 255.,
+                0.12345679,
+                -0.0,
+            ];
+            bits[(i * 7 + c * 3 + i / 5) % bits.len()]
+        }));
+    }
+    let surface_bytes = rect.pixels() as usize * std::mem::size_of::<Pixel>();
+    let columns = super::BOX_VERTICAL_BLOCK.min(rect.w as usize);
+    for radius in [1, 2, 8, 32] {
+        let expected = box_pass_reference(&source, radius, false).unwrap();
+        let taps = (2 * radius as usize + 1) * std::mem::size_of::<f32>();
+        let lines = 2 * rect.h as usize * std::mem::size_of::<[f32; 4]>();
+        let mut tiled = source.try_clone().unwrap();
+        box_pass_in_place_domain::<4>(&mut tiled, radius, false, true).unwrap();
+        for (a, b) in tiled.pixels.iter().zip(&expected.pixels) {
+            assert_eq!(a.0.map(f32::to_bits), b.0.map(f32::to_bits));
+        }
+        let tight = Budget::new(surface_bytes + taps + lines);
+        let mut fallback = Surface::new_in(rect, &tight).unwrap();
+        fallback.pixels.copy_from_slice(&source.pixels);
+        box_pass_in_place_domain::<4>(&mut fallback, radius, false, true).unwrap();
+        for (a, b) in fallback.pixels.iter().zip(&expected.pixels) {
+            assert_eq!(a.0.map(f32::to_bits), b.0.map(f32::to_bits));
+        }
+        assert!(tight.usage().peak_bytes <= surface_bytes + taps + lines);
+        let tiled_lines = lines * columns;
+        let generous = Budget::new(surface_bytes + taps + tiled_lines);
+        let mut budgeted = Surface::new_in(rect, &generous).unwrap();
+        budgeted.pixels.copy_from_slice(&source.pixels);
+        box_pass_in_place_domain::<4>(&mut budgeted, radius, false, true).unwrap();
+        for (a, b) in budgeted.pixels.iter().zip(&expected.pixels) {
+            assert_eq!(a.0.map(f32::to_bits), b.0.map(f32::to_bits));
+        }
+        assert_eq!(
+            generous.usage().peak_bytes,
+            surface_bytes + taps + tiled_lines
+        );
+
+        let alpha_lines = 2 * rect.h as usize * std::mem::size_of::<f32>();
+        let alpha_base = taps + rect.h as usize * std::mem::size_of::<f32>();
+        let mut alpha = source.try_clone().unwrap();
+        box_pass_in_place_domain::<1>(&mut alpha, radius, false, true).unwrap();
+        for (a, b) in alpha.pixels.iter().zip(&expected.pixels) {
+            assert_eq!(a.0[3].to_bits(), b.0[3].to_bits());
+        }
+        let tight_alpha = Budget::new(surface_bytes + alpha_base);
+        let mut alpha_fallback = Surface::new_in(rect, &tight_alpha).unwrap();
+        alpha_fallback.pixels.copy_from_slice(&source.pixels);
+        box_pass_in_place_domain::<1>(&mut alpha_fallback, radius, false, true).unwrap();
+        for (a, b) in alpha_fallback.pixels.iter().zip(&expected.pixels) {
+            assert_eq!(a.0[3].to_bits(), b.0[3].to_bits());
+        }
+        assert!(tight_alpha.usage().peak_bytes <= surface_bytes + alpha_base);
+        let tiled_alpha_lines = alpha_lines * columns;
+        let generous_alpha = Budget::new(surface_bytes + taps + tiled_alpha_lines);
+        let mut alpha_budgeted = Surface::new_in(rect, &generous_alpha).unwrap();
+        alpha_budgeted.pixels.copy_from_slice(&source.pixels);
+        box_pass_in_place_domain::<1>(&mut alpha_budgeted, radius, false, true).unwrap();
+        for (a, b) in alpha_budgeted.pixels.iter().zip(&expected.pixels) {
+            assert_eq!(a.0[3].to_bits(), b.0[3].to_bits());
+        }
+        assert_eq!(
+            generous_alpha.usage().peak_bytes,
+            surface_bytes + taps + tiled_alpha_lines
+        );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn parallel_vertical_tiling_falls_back_when_budget_only_admits_untiled_lines() {
+    let rect = Rect::new(0, 0, 512, 512);
+    if !crate::scanline_parallel::worth(u64::from(rect.w) * u64::from(rect.h), rect.h) {
+        return;
+    }
+    let mut source = Surface::new(rect).unwrap();
+    for (i, pixel) in source.pixels.iter_mut().enumerate() {
+        let value = ((i * 23) % 251) as f32 / 255.;
+        *pixel = Pixel([value, 1. - value, 0.25, if i % 9 == 0 { 0. } else { 1. }]);
+    }
+    let _serial = crate::scanline_parallel::ForceSerial::new();
+    let mut expected = source.try_clone().unwrap();
+    box_pass_in_place_domain::<4>(&mut expected, 2, false, true).unwrap();
+    drop(_serial);
+
+    let workers = crate::scanline_parallel::workers().min(rect.h as usize);
+    let surface_bytes = rect.pixels() as usize * std::mem::size_of::<Pixel>();
+    let scanlines = 2 * rect.h as usize * std::mem::size_of::<[f32; 4]>();
+    let taps = (2 * 2 + 1) * std::mem::size_of::<f32>();
+    let row_borrows = rect.h as usize * std::mem::size_of::<&mut [Pixel]>();
+    let base_bytes = workers * (scanlines + taps + row_borrows);
+    let budget = Budget::new(surface_bytes + base_bytes);
+    let mut actual = Surface::new_in(rect, &budget).unwrap();
+    actual.pixels.copy_from_slice(&source.pixels);
+    box_pass_in_place_domain::<4>(&mut actual, 2, false, true).unwrap();
+    for (a, b) in actual.pixels.iter().zip(&expected.pixels) {
+        assert_eq!(a.0.map(f32::to_bits), b.0.map(f32::to_bits));
+    }
+    assert_eq!(budget.usage().peak_bytes, surface_bytes + base_bytes);
+    assert_eq!(budget.usage().live_bytes, surface_bytes);
+}
+
+#[test]
 fn unit_box_rounding_handles_widely_separated_exponents_and_keeps_the_proven_fast_path() {
     assert!(exact_unit_line(&[0., 1., 1. / 255., 0.12345679], 1026));
     assert!(!exact_unit_line(&[1., f32::from_bits(1)], 1026));

@@ -1528,6 +1528,114 @@ fn exact_sample_span(values: impl IntoIterator<Item = f32>, window: i32) -> bool
     largest - smallest + 1 + extra as i32 <= 52
 }
 
+// Vertical passes gather a bounded block of adjacent columns per row pass;
+// eight columns measured best among 4/8/16 and bounds the added scratch.
+const BOX_VERTICAL_BLOCK: usize = 8;
+
+fn scratch_admitted(input: &Surface, bytes: usize) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        input.admits_scratch(bytes)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (input, bytes);
+        false
+    }
+}
+
+fn filter_unit_alpha_line(
+    source_line: &[f32],
+    r: i32,
+    kernel: &crate::rational_filter::RationalKernel,
+    taps: &mut [f32],
+    skip: Option<(i32, i32)>,
+    mut write: impl FnMut(usize, f32),
+) -> Result<(), String> {
+    let len = source_line.len() as i32;
+    let denominator = f64::from(2 * r + 1);
+    let window = denominator;
+    let exact_line = exact_unit_line(source_line, 2 * r + 2);
+    let mut sum = 0_f64;
+    let mut nonzeros = 0_usize;
+    for k in -r..=r {
+        let value = unit_line_at(source_line, k);
+        sum += f64::from(value);
+        nonzeros += usize::from(nonzero(value));
+    }
+    let mut since_sync = 0_i32;
+    let mut at = 0;
+    while at < len {
+        if let Some((x0, x1)) = skip {
+            if at == x0 {
+                for fill in at..x1 {
+                    write(fill as usize, 1.);
+                }
+                at = x1;
+                if at >= len {
+                    break;
+                }
+                sum = 0.;
+                nonzeros = 0;
+                for k in -r..=r {
+                    let value = unit_line_at(source_line, at + k);
+                    sum += f64::from(value);
+                    nonzeros += usize::from(nonzero(value));
+                }
+                since_sync = 0;
+                continue;
+            }
+        }
+        let written = if nonzeros == 0 {
+            sum = 0.;
+            since_sync = 0;
+            Some(0_f32)
+        } else if let Some(value) = certify_unit(sum, since_sync, window, denominator, exact_line) {
+            Some(value)
+        } else {
+            sum = 0.;
+            for k in -r..=r {
+                sum += f64::from(unit_line_at(source_line, at + k));
+            }
+            since_sync = 0;
+            certify_unit(sum, 0, window, denominator, exact_line)
+        };
+        if let Some(value) = written {
+            write(at as usize, value);
+        } else {
+            for (i, tap) in taps.iter_mut().enumerate() {
+                *tap = unit_line_at(source_line, at - r + i as i32);
+            }
+            let value = f64::from(kernel.convolve(taps)?).clamp(0., 1.) as f32;
+            write(at as usize, value);
+        }
+        let add = unit_line_at(source_line, at + r + 1);
+        let remove = unit_line_at(source_line, at - r);
+        nonzeros = nonzeros + usize::from(nonzero(add)) - usize::from(nonzero(remove));
+        sum += f64::from(add);
+        sum -= f64::from(remove);
+        since_sync += 1;
+        at += 1;
+    }
+    Ok(())
+}
+
+fn scatter_unit_alpha_block(
+    input: &mut Surface,
+    width: usize,
+    base: usize,
+    columns: usize,
+    height: usize,
+    values: &[f32],
+) {
+    for row in 0..height {
+        let start = row * width + base;
+        for c in 0..columns {
+            input.pixels[start + c].0[3] = values[c * height + row];
+        }
+    }
+}
+
 fn box_pass_unit_alpha(
     input: &mut Surface,
     r: i32,
@@ -1543,130 +1651,117 @@ fn box_pass_unit_alpha(
     } else {
         (rect.w as i32, rect.h as i32)
     };
-    let denominator = f64::from(2 * r + 1);
-    let window = denominator;
     let kernel = crate::rational_filter::RationalKernel::uniform_box(r as u32)?;
     let _scratch = input.reserve_scratch::<f32>((2 * r + 1) as usize)?;
     let mut taps = vec![0.; (2 * r + 1) as usize];
     let _line_allocation = input.reserve_scratch::<f32>(len as usize)?;
-    let mut source_line = vec![0_f32; len as usize];
-    let width = rect.w as usize;
-    for line in 0..lines {
-        crate::render_cancellation::checkpoint()?;
-        let skip = solid_core.and_then(|core| {
-            if horizontal {
-                let y = rect.y + line;
-                if y < core.y || y >= core.bottom() {
-                    return None;
-                }
-                let x0 = (core.x - rect.x).clamp(0, len);
-                let x1 = (core.right() - rect.x).clamp(0, len);
-                (x0 < x1).then_some((x0, x1))
-            } else {
-                let x = rect.x + line;
-                if x < core.x || x >= core.right() {
-                    return None;
-                }
-                let y0 = (core.y - rect.y).clamp(0, len);
-                let y1 = (core.bottom() - rect.y).clamp(0, len);
-                (y0 < y1).then_some((y0, y1))
+    let mut vertical_block = 1_usize;
+    let mut _block_allocation = None;
+    if !horizontal && lines > 0 && len > 0 {
+        let want = BOX_VERTICAL_BLOCK.min(lines as usize);
+        if want > 1 {
+            let extra = (2 * want - 1) * len as usize;
+            let extra_bytes = extra.saturating_mul(std::mem::size_of::<f32>());
+            if scratch_admitted(input, extra_bytes) {
+                _block_allocation = input.reserve_scratch::<f32>(extra)?;
+                vertical_block = want;
             }
-        });
-        // The proved core is exact alpha 1 on every pass. A horizontal line
-        // can paint that span into the scratch without reading it back.
-        if horizontal {
+        }
+    }
+    let capacity = vertical_block * len as usize;
+    let mut source_lines = vec![0_f32; capacity];
+    let mut dest_lines = if vertical_block > 1 {
+        vec![0_f32; capacity]
+    } else {
+        Vec::new()
+    };
+    let width = rect.w as usize;
+    if horizontal {
+        for line in 0..lines {
+            crate::render_cancellation::checkpoint()?;
+            let skip = scanline_core_skip(rect, solid_core, true, line, len);
+            // The proved core is exact alpha 1 on every pass. A horizontal line
+            // can paint that span into the scratch without reading it back.
             let row = line as usize * width;
             if let Some((x0, x1)) = skip {
                 for at in 0..x0 as usize {
-                    source_line[at] = input.pixels[row + at].0[3];
+                    source_lines[at] = input.pixels[row + at].0[3];
                 }
-                source_line[x0 as usize..x1 as usize].fill(1.);
+                source_lines[x0 as usize..x1 as usize].fill(1.);
                 for at in x1 as usize..len as usize {
-                    source_line[at] = input.pixels[row + at].0[3];
+                    source_lines[at] = input.pixels[row + at].0[3];
                 }
             } else {
                 for at in 0..len as usize {
-                    source_line[at] = input.pixels[row + at].0[3];
+                    source_lines[at] = input.pixels[row + at].0[3];
                 }
             }
-        } else {
+            filter_unit_alpha_line(
+                &source_lines[..len as usize],
+                r,
+                &kernel,
+                &mut taps,
+                skip,
+                |at, value| input.pixels[row + at].0[3] = value,
+            )?;
+        }
+        return Ok(());
+    }
+    if vertical_block == 1 {
+        for line in 0..lines {
+            crate::render_cancellation::checkpoint()?;
             for at in 0..len as usize {
-                source_line[at] = input.pixels[at * width + line as usize].0[3];
+                source_lines[at] = input.pixels[at * width + line as usize].0[3];
+            }
+            let skip = scanline_core_skip(rect, solid_core, false, line, len);
+            filter_unit_alpha_line(
+                &source_lines[..len as usize],
+                r,
+                &kernel,
+                &mut taps,
+                skip,
+                |at, value| {
+                    input.pixels[at * width + line as usize].0[3] = value;
+                },
+            )?;
+        }
+        return Ok(());
+    }
+    let height = len as usize;
+    let columns = lines as usize;
+    let mut base = 0;
+    while base < columns {
+        let count = vertical_block.min(columns - base);
+        crate::render_cancellation::checkpoint()?;
+        for at in 0..height {
+            let row = at * width + base;
+            for c in 0..count {
+                source_lines[c * height + at] = input.pixels[row + c].0[3];
             }
         }
-        let exact_line = exact_unit_line(&source_line, 2 * r + 2);
-        let mut sum = 0_f64;
-        let mut nonzeros = 0_usize;
-        for k in -r..=r {
-            let value = unit_line_at(&source_line, k);
-            sum += f64::from(value);
-            nonzeros += usize::from(nonzero(value));
-        }
-        let mut since_sync = 0_i32;
-        let mut at = 0;
-        while at < len {
-            if let Some((x0, x1)) = skip {
-                if at == x0 {
-                    for fill in at..x1 {
-                        let index = if horizontal {
-                            line as usize * width + fill as usize
-                        } else {
-                            fill as usize * width + line as usize
-                        };
-                        input.pixels[index].0[3] = 1.;
-                    }
-                    at = x1;
-                    if at >= len {
-                        break;
-                    }
-                    sum = 0.;
-                    nonzeros = 0;
-                    for k in -r..=r {
-                        let value = unit_line_at(&source_line, at + k);
-                        sum += f64::from(value);
-                        nonzeros += usize::from(nonzero(value));
-                    }
-                    since_sync = 0;
-                    continue;
+        for c in 0..count {
+            if c > 0 {
+                if let Err(error) = crate::render_cancellation::checkpoint() {
+                    scatter_unit_alpha_block(input, width, base, c, height, &dest_lines);
+                    return Err(error);
                 }
             }
-            let index = if horizontal {
-                line as usize * width + at as usize
-            } else {
-                at as usize * width + line as usize
+            let line = (base + c) as i32;
+            let skip = scanline_core_skip(rect, solid_core, false, line, len);
+            let result = {
+                let source = &source_lines[c * height..(c + 1) * height];
+                let dest = &mut dest_lines[c * height..(c + 1) * height];
+                filter_unit_alpha_line(source, r, &kernel, &mut taps, skip, |at, value| {
+                    dest[at] = value;
+                })
             };
-            let written = if nonzeros == 0 {
-                sum = 0.;
-                since_sync = 0;
-                Some(0_f32)
-            } else if let Some(value) =
-                certify_unit(sum, since_sync, window, denominator, exact_line)
-            {
-                Some(value)
-            } else {
-                sum = 0.;
-                for k in -r..=r {
-                    sum += f64::from(unit_line_at(&source_line, at + k));
-                }
-                since_sync = 0;
-                certify_unit(sum, 0, window, denominator, exact_line)
-            };
-            if let Some(value) = written {
-                input.pixels[index].0[3] = value;
-            } else {
-                for (i, tap) in taps.iter_mut().enumerate() {
-                    *tap = unit_line_at(&source_line, at - r + i as i32);
-                }
-                input.pixels[index].0[3] = f64::from(kernel.convolve(&taps)?).clamp(0., 1.) as f32;
+            if let Err(error) = result {
+                scatter_unit_alpha_block(input, width, base, c, height, &dest_lines);
+                return Err(error);
             }
-            let add = unit_line_at(&source_line, at + r + 1);
-            let remove = unit_line_at(&source_line, at - r);
-            nonzeros = nonzeros + usize::from(nonzero(add)) - usize::from(nonzero(remove));
-            sum += f64::from(add);
-            sum -= f64::from(remove);
-            since_sync += 1;
-            at += 1;
         }
+        scatter_unit_alpha_block(input, width, base, count, height, &dest_lines);
+        base += count;
     }
     Ok(())
 }
@@ -1719,6 +1814,22 @@ fn load_filtered_line<const CHANNELS: usize>(
 ) {
     for (pixel, value) in pixels.iter().zip(values.iter_mut()) {
         *value = std::array::from_fn(|c| pixel.0[4 - CHANNELS + c]);
+    }
+}
+
+fn scatter_filtered_columns<const CHANNELS: usize>(
+    pixels: &mut [crate::blend::Pixel],
+    width: usize,
+    base: usize,
+    columns: usize,
+    height: usize,
+    values: &[[f32; CHANNELS]],
+) {
+    for row in 0..height {
+        let start = row * width + base;
+        for c in 0..columns {
+            pixels[start + c].0[4 - CHANNELS..].copy_from_slice(&values[c * height + row]);
+        }
     }
 }
 
@@ -1776,6 +1887,7 @@ fn parallel_box_lines<const CHANNELS: usize>(
     clamp_edges: bool,
     kernel: &crate::rational_filter::RationalKernel,
     worker_count: usize,
+    vertical_block: usize,
 ) -> Result<(), String> {
     use std::sync::atomic::AtomicBool;
     let rect = input.rect;
@@ -1820,6 +1932,7 @@ fn parallel_box_lines<const CHANNELS: usize>(
         vertical_band::<CHANNELS>(
             &mut rows,
             index * band,
+            vertical_block,
             radius,
             rect,
             bounded,
@@ -1833,9 +1946,25 @@ fn parallel_box_lines<const CHANNELS: usize>(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn scatter_vertical_band_columns<const CHANNELS: usize>(
+    rows: &mut [&mut [crate::blend::Pixel]],
+    base: usize,
+    columns: usize,
+    length: usize,
+    values: &[[f32; CHANNELS]],
+) {
+    for (at, row) in rows.iter_mut().enumerate() {
+        for c in 0..columns {
+            row[base + c].0[4 - CHANNELS..].copy_from_slice(&values[c * length + at]);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn vertical_band<const CHANNELS: usize>(
     rows: &mut [&mut [crate::blend::Pixel]],
     start: usize,
+    column_block: usize,
     radius: i32,
     rect: Rect,
     bounded: bool,
@@ -1847,10 +1976,12 @@ fn vertical_band<const CHANNELS: usize>(
 ) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     let length = rows.len();
-    let mut source_line = vec![[0_f32; CHANNELS]; length];
-    let mut dest_line = vec![[0_f32; CHANNELS]; length];
+    let columns = rows[0].len();
+    let capacity = column_block * length;
+    let mut source_lines = vec![[0_f32; CHANNELS]; capacity];
+    let mut dest_lines = vec![[0_f32; CHANNELS]; capacity];
     let mut taps = vec![0_f32; (2 * radius + 1) as usize];
-    for column in 0..rows[0].len() {
+    let check_cancel = |caller: bool| -> Result<(), String> {
         if cancel.load(Ordering::Relaxed) {
             return Err(crate::error_codes::PREVIEW_CANCELLED.into());
         }
@@ -1858,24 +1989,49 @@ fn vertical_band<const CHANNELS: usize>(
             cancel.store(true, Ordering::Release);
             return Err(crate::error_codes::PREVIEW_CANCELLED.into());
         }
-        for (row, source) in rows.iter().zip(&mut source_line) {
-            *source = std::array::from_fn(|c| row[column].0[4 - CHANNELS + c]);
+        Ok(())
+    };
+    let mut base = 0;
+    while base < columns {
+        let count = column_block.min(columns - base);
+        check_cancel(caller)?;
+        for (at, row) in rows.iter().enumerate() {
+            let pixels = &row[base..base + count];
+            for (c, pixel) in pixels.iter().enumerate() {
+                source_lines[c * length + at] =
+                    std::array::from_fn(|channel| pixel.0[4 - CHANNELS + channel]);
+            }
         }
-        let line = (start + column) as i32;
-        let skip = scanline_core_skip(rect, solid_core, false, line, length as i32);
-        filter_owned_line::<CHANNELS>(
-            &source_line,
-            &mut dest_line,
-            radius,
-            kernel,
-            &mut taps,
-            clamp_edges,
-            bounded,
-            skip,
-        )?;
-        for (row, values) in rows.iter_mut().zip(&dest_line) {
-            row[column].0[4 - CHANNELS..].copy_from_slice(values);
+        for c in 0..count {
+            if c > 0
+                && let Err(error) = check_cancel(caller)
+            {
+                scatter_vertical_band_columns(rows, base, c, length, &dest_lines);
+                return Err(error);
+            }
+            let line = (start + base + c) as i32;
+            let skip = scanline_core_skip(rect, solid_core, false, line, length as i32);
+            let result = {
+                let source = &source_lines[c * length..(c + 1) * length];
+                let dest = &mut dest_lines[c * length..(c + 1) * length];
+                filter_owned_line::<CHANNELS>(
+                    source,
+                    dest,
+                    radius,
+                    kernel,
+                    &mut taps,
+                    clamp_edges,
+                    bounded,
+                    skip,
+                )
+            };
+            if let Err(error) = result {
+                scatter_vertical_band_columns(rows, base, c, length, &dest_lines);
+                return Err(error);
+            }
         }
+        scatter_vertical_band_columns(rows, base, count, length, &dest_lines);
+        base += count;
     }
     Ok(())
 }
@@ -1915,8 +2071,23 @@ fn box_pass_in_place_domain_core<const CHANNELS: usize>(
         } else {
             rect.h as usize * std::mem::size_of::<&mut [crate::blend::Pixel]>()
         };
-        let bytes = workers * (scanlines + taps + row_borrows);
-        if input.admits_scratch(bytes) {
+        let band = (lines as usize).div_ceil(workers);
+        let want = if horizontal {
+            1
+        } else {
+            BOX_VERTICAL_BLOCK.min(band).max(1)
+        };
+        let base_bytes = workers * (scanlines + taps + row_borrows);
+        let mut vertical_block = 1;
+        let mut bytes = base_bytes;
+        if want > 1 {
+            let tiled_bytes = workers * (want * scanlines + taps + row_borrows);
+            if scratch_admitted(input, tiled_bytes) {
+                vertical_block = want;
+                bytes = tiled_bytes;
+            }
+        }
+        if scratch_admitted(input, bytes) {
             let _scratch = input.reserve_scratch::<u8>(bytes)?;
             return parallel_box_lines::<CHANNELS>(
                 input,
@@ -1927,6 +2098,7 @@ fn box_pass_in_place_domain_core<const CHANNELS: usize>(
                 clamp_edges,
                 &kernel,
                 workers,
+                vertical_block,
             );
         }
     }
@@ -1934,48 +2106,93 @@ fn box_pass_in_place_domain_core<const CHANNELS: usize>(
     let _scratch = input.reserve_scratch::<f32>(tap_count)?;
     let mut taps = vec![0.; tap_count];
     let _line_allocation = input.reserve_scratch::<[f32; CHANNELS]>(2 * len as usize)?;
-    let mut source_line = vec![[0.; CHANNELS]; len as usize];
-    let mut dest_line = vec![[0.; CHANNELS]; len as usize];
+    let mut vertical_block = 1_usize;
+    let mut _block_lines = None;
+    if !horizontal && lines > 0 && len > 0 {
+        let want = BOX_VERTICAL_BLOCK.min(lines as usize);
+        if want > 1 {
+            let extra_columns = 2 * (want - 1) * len as usize;
+            let extra_bytes = extra_columns.saturating_mul(std::mem::size_of::<[f32; CHANNELS]>());
+            if scratch_admitted(input, extra_bytes) {
+                _block_lines = input.reserve_scratch::<[f32; CHANNELS]>(extra_columns)?;
+                vertical_block = want;
+            }
+        }
+    }
+    let capacity = vertical_block * len as usize;
+    let mut source_lines = vec![[0.; CHANNELS]; capacity];
+    let mut dest_lines = vec![[0.; CHANNELS]; capacity];
     let width = rect.w as usize;
-    for line in 0..lines {
-        crate::render_cancellation::checkpoint()?;
-        if horizontal {
+    if horizontal {
+        for line in 0..lines {
+            crate::render_cancellation::checkpoint()?;
             let row = line as usize * width;
             load_filtered_line::<CHANNELS>(
                 &input.pixels[row..row + len as usize],
-                &mut source_line[..len as usize],
+                &mut source_lines[..len as usize],
             );
-        } else {
-            for at in 0..len as usize {
-                source_line[at] = std::array::from_fn(|c| {
-                    input.pixels[at * width + line as usize].0[4 - CHANNELS + c]
-                });
-            }
-        }
-        let skip = scanline_core_skip(rect, solid_core, horizontal, line, len);
-        filter_owned_line::<CHANNELS>(
-            &source_line[..len as usize],
-            &mut dest_line[..len as usize],
-            r,
-            &kernel,
-            &mut taps,
-            clamp_edges,
-            bounded,
-            skip,
-        )?;
-        if horizontal {
-            let row = line as usize * width;
+            let skip = scanline_core_skip(rect, solid_core, true, line, len);
+            filter_owned_line::<CHANNELS>(
+                &source_lines[..len as usize],
+                &mut dest_lines[..len as usize],
+                r,
+                &kernel,
+                &mut taps,
+                clamp_edges,
+                bounded,
+                skip,
+            )?;
             store_filtered_line::<CHANNELS>(
                 &mut input.pixels[row..row + len as usize],
-                &dest_line[..len as usize],
+                &dest_lines[..len as usize],
             );
-        } else {
-            for at in 0..len as usize {
-                for c in 0..CHANNELS {
-                    input.pixels[at * width + line as usize].0[4 - CHANNELS + c] = dest_line[at][c];
-                }
+        }
+        return Ok(());
+    }
+    let height = len as usize;
+    let columns = lines as usize;
+    let mut base = 0;
+    while base < columns {
+        let count = vertical_block.min(columns - base);
+        crate::render_cancellation::checkpoint()?;
+        for at in 0..height {
+            let row = at * width + base;
+            let pixels = &input.pixels[row..row + count];
+            for (c, pixel) in pixels.iter().enumerate() {
+                source_lines[c * height + at] =
+                    std::array::from_fn(|channel| pixel.0[4 - CHANNELS + channel]);
             }
         }
+        for c in 0..count {
+            if c > 0
+                && let Err(error) = crate::render_cancellation::checkpoint()
+            {
+                scatter_filtered_columns(&mut input.pixels, width, base, c, height, &dest_lines);
+                return Err(error);
+            }
+            let line = (base + c) as i32;
+            let skip = scanline_core_skip(rect, solid_core, false, line, len);
+            let result = {
+                let source = &source_lines[c * height..(c + 1) * height];
+                let dest = &mut dest_lines[c * height..(c + 1) * height];
+                filter_owned_line::<CHANNELS>(
+                    source,
+                    dest,
+                    r,
+                    &kernel,
+                    &mut taps,
+                    clamp_edges,
+                    bounded,
+                    skip,
+                )
+            };
+            if let Err(error) = result {
+                scatter_filtered_columns(&mut input.pixels, width, base, c, height, &dest_lines);
+                return Err(error);
+            }
+        }
+        scatter_filtered_columns(&mut input.pixels, width, base, count, height, &dest_lines);
+        base += count;
     }
     Ok(())
 }
