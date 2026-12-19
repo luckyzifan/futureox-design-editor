@@ -752,7 +752,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const canvas = previewContentCanvas(host.current)
       if (!canvas || !canvas.width || !canvas.height || editor.state.doc !== snapshot || editor.interactionActive) return
       let captured:Awaited<ReturnType<typeof captureContentPlane>>
-      try{captured=await captureContentPlane(canvas)}catch(error){console.debug('[startup-preview] content capture unavailable',error);return}
+      try{captured=await captureContentPlane(canvas)}catch(error){if(import.meta.env.DEV)console.debug('[startup-preview] content capture unavailable',error);return}
       if(cancelled||editor.state.doc!==snapshot||captured.frame&&(captured.frame.document!==snapshot||captured.frame.view.x!==view.x||captured.frame.view.y!==view.y||captured.frame.view.zoom!==view.zoom)){captured.bitmap.close();return}
       // Idle complete frames only: camera motion never performs a readback.
       const scratch = window.document.createElement('canvas')

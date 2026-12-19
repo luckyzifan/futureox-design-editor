@@ -695,7 +695,7 @@ struct Compositor<'a, 'b, 'c> {
     blur_fixes: Vec<futureox_design_kernel::fidelity::FalseHalfFix>,
     /// Tints inherited from Sketch groups/instances. They paint on each child
     /// before that child's effects so descendant shadows keep authored colour.
-    inherited_tints: Vec<GpuPaint>,
+    inherited_tints: Vec<&'c GpuPaint>,
 }
 /// Atlas pages carry a zero border per slot: an out-of-bounds neighbour fetch
 /// reads zero either way, so packed output is byte-identical to standalone
@@ -863,7 +863,7 @@ fn replay_clip_input(
 ) -> Result<Surface, String> {
     if clipped { atlas() } else { Ok(placeholder) }
 }
-impl Compositor<'_, '_, '_> {
+impl<'c> Compositor<'_, '_, 'c> {
     fn paint_level(&self, n: &GpuNode, p: &GpuPaint, dims: [u32; 2]) -> u32 {
         if n.sketch_layer_gaussian
             .as_ref()
@@ -961,7 +961,7 @@ impl Compositor<'_, '_, '_> {
     }
     fn scalar_node(
         &mut self,
-        n: &GpuNode,
+        n: &'c GpuNode,
         backdrop: Surface,
         depth: usize,
     ) -> Result<(Surface, Vec<(Surface, String)>), String> {
@@ -978,13 +978,15 @@ impl Compositor<'_, '_, '_> {
         let tint_depth = self.inherited_tints.len();
         let inherited_tints = self.inherited_tints.clone();
         let has_children = !n.children.is_empty();
-        let own_tints: Vec<GpuPaint> = if n.tints.is_empty() {
-            n.tint.iter().cloned().collect()
+        let own_tints: &'c [GpuPaint] = if !n.tints.is_empty() {
+            &n.tints
+        } else if let Some(tint) = &n.tint {
+            std::slice::from_ref(tint)
         } else {
-            n.tints.clone()
+            &[]
         };
         if has_children {
-            self.inherited_tints.extend(own_tints.iter().cloned());
+            self.inherited_tints.extend(own_tints.iter());
         }
         if let Some(fx) = futureox_design_kernel::scene::selected_backdrop(&n.effects) {
             let sketch_backdrop = fx.sketch_backdrop
@@ -1127,7 +1129,7 @@ impl Compositor<'_, '_, '_> {
             self.frame.release(&[painted]);
         }
         if has_children && !inherited_tints.is_empty() {
-            let next = self.apply_tint_list(layer, &inherited_tints)?;
+            let next = self.apply_tint_list(layer, inherited_tints.iter().copied())?;
             if next.id != layer.id {
                 self.frame.release(&[layer]);
             }
@@ -1162,13 +1164,13 @@ impl Compositor<'_, '_, '_> {
             };
             mask_surface = Some(masked);
         }
-        let children: Vec<_> = n
-            .children
-            .iter()
-            .filter(|id| Some(*id) != mask_id)
-            .cloned()
-            .collect();
         if mask_surface.is_some() {
+            let children: Vec<_> = n
+                .children
+                .iter()
+                .filter(|id| Some(*id) != mask_id)
+                .cloned()
+                .collect();
             let copy = if n.passthrough {
                 self.copy(layer, layer.rect)?
             } else {
@@ -1186,7 +1188,7 @@ impl Compositor<'_, '_, '_> {
             }
             layer = combined;
         } else {
-            layer = self.draw_scalar(&children, layer, clip, depth + 1)?;
+            layer = self.draw_scalar(&n.children, layer, clip, depth + 1)?;
         }
         if let Some(clip) = clip
             && clip.id != fill.id
@@ -1212,12 +1214,8 @@ impl Compositor<'_, '_, '_> {
             }
         }
         if !has_children {
-            let all_tints: Vec<GpuPaint> = inherited_tints
-                .iter()
-                .chain(own_tints.iter())
-                .cloned()
-                .collect();
-            layer = self.apply_tint_list(layer, &all_tints)?;
+            layer = self.apply_tint_list(layer, inherited_tints.iter().copied())?;
+            layer = self.apply_tint_list(layer, own_tints)?;
         }
         self.inherited_tints.truncate(tint_depth);
         let sc = n.matrix.max_scale();
@@ -3253,13 +3251,13 @@ impl Compositor<'_, '_, '_> {
                         .collect::<Result<Vec<_>, _>>()?
                 });
             }
-            let visible_fills: Vec<&GpuPaint> =
-                n.fills.iter().filter(|paint| paint.visible).collect();
+            let mut visible_fills = n.fills.iter().filter(|paint| paint.visible).peekable();
             let fused_fills = self.plane_fusion()
                 && !scene.float_compositing
-                && !visible_fills.is_empty()
-                && visible_fills
+                && visible_fills.peek().is_some()
+                && n.fills
                     .iter()
+                    .filter(|paint| paint.visible)
                     .all(|paint| paint.blend == "normal" && paint.constant_color().is_some())
                 && Self::plane_set(&layers).is_some()
                 && Self::plane_set(&masks).is_some();
@@ -3290,13 +3288,15 @@ impl Compositor<'_, '_, '_> {
             let tint_depth = self.inherited_tints.len();
             let inherited_tints = self.inherited_tints.clone();
             let has_children = !n.children.is_empty();
-            let own_tints: Vec<GpuPaint> = if n.tints.is_empty() {
-                n.tint.iter().cloned().collect()
+            let own_tints: &'c [GpuPaint] = if !n.tints.is_empty() {
+                &n.tints
+            } else if let Some(tint) = &n.tint {
+                std::slice::from_ref(tint)
             } else {
-                n.tints.clone()
+                &[]
             };
             if has_children {
-                self.inherited_tints.extend(own_tints.iter().cloned());
+                self.inherited_tints.extend(own_tints.iter());
                 if !inherited_tints.is_empty() {
                     let mut shared = HashMap::new();
                     for layer in &mut layers {
@@ -3304,7 +3304,7 @@ impl Compositor<'_, '_, '_> {
                         let next = if let Some(cached) = shared.get(&old.id) {
                             *cached
                         } else {
-                            let out = self.apply_tint_list(old, &inherited_tints)?;
+                            let out = self.apply_tint_list(old, inherited_tints.iter().copied())?;
                             shared.insert(old.id, out);
                             out
                         };
@@ -3432,25 +3432,19 @@ impl Compositor<'_, '_, '_> {
                     }
                 }
             }
-            if !has_children {
-                let all_tints: Vec<GpuPaint> = inherited_tints
-                    .iter()
-                    .chain(own_tints.iter())
-                    .cloned()
-                    .collect();
-                if !all_tints.is_empty() {
-                    let mut shared = HashMap::new();
-                    for layer in &mut layers {
-                        let old = *layer;
-                        let next = if let Some(cached) = shared.get(&old.id) {
-                            *cached
-                        } else {
-                            let out = self.apply_tint_list(old, &all_tints)?;
-                            shared.insert(old.id, out);
-                            out
-                        };
-                        *layer = next;
-                    }
+            if !has_children && (!inherited_tints.is_empty() || !own_tints.is_empty()) {
+                let mut shared = HashMap::new();
+                for layer in &mut layers {
+                    let old = *layer;
+                    let next = if let Some(cached) = shared.get(&old.id) {
+                        *cached
+                    } else {
+                        let tinted = self.apply_tint_list(old, inherited_tints.iter().copied())?;
+                        let out = self.apply_tint_list(tinted, own_tints)?;
+                        shared.insert(old.id, out);
+                        out
+                    };
+                    *layer = next;
                 }
             }
             self.inherited_tints.truncate(tint_depth);
@@ -4556,10 +4550,10 @@ impl Compositor<'_, '_, '_> {
         }
         Ok(out)
     }
-    fn apply_tint_list(
+    fn apply_tint_list<'a>(
         &mut self,
         mut input: Surface,
-        tints: &[GpuPaint],
+        tints: impl IntoIterator<Item = &'a GpuPaint>,
     ) -> Result<Surface, String> {
         for tint in tints {
             input = self.apply_tint(input, tint)?;
