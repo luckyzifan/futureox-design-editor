@@ -80,6 +80,7 @@ function isPlaceholderStops(paint: RecordValue, value: unknown): boolean {
 type CompactMode =
   | 'raw' | 'document' | 'nodes' | 'node' | 'patch' | 'patchNodes'
   | 'fills' | 'strokes' | 'paint' | 'stroke'
+  | 'booleanFills' | 'booleanStrokes' | 'booleanPaint' | 'booleanStroke'
   | 'sizing' | 'layout' | 'constraints' | 'textStyle'
   | 'instance' | 'component' | 'overrides' | 'overrideFields' | 'designSystem' | 'styles' | 'style' | 'sharedTextStyle'
   | 'sketchContainers' | 'textSourceLayouts' | 'textSourceLayoutEntry' | 'layoutInstances' | 'textLayoutSignature'
@@ -114,7 +115,12 @@ function compactChildMode(mode: CompactMode, key: string, value: unknown, holder
     case 'patchNodes':
       return isNodeLike(value) ? 'node' : 'raw'
     case 'node':
-      if (key === 'fills' || key === 'strokes') return Array.isArray(value) ? key : 'raw'
+      if (key === 'fills' || key === 'strokes') {
+        if (!Array.isArray(value)) return 'raw'
+        // Rust makes omitted stops explicitly empty. Boolean results inherit
+        // the source paint's editable stops, even while the paint is solid.
+        return holder?.booleanOperation ? key === 'fills' ? 'booleanFills' : 'booleanStrokes' : key
+      }
       if (key === 'textStyle') return isRecord(value) ? 'textStyle' : 'raw'
       if (key === 'layout') return isRecord(value) ? 'layout' : 'raw'
       if (key === 'sizing') return isRecord(value) ? 'sizing' : 'raw'
@@ -133,11 +139,14 @@ function compactChildMode(mode: CompactMode, key: string, value: unknown, holder
       if (key === 'constraints') return isRecord(value) ? 'constraints' : 'raw'
       return 'raw'
     case 'fills':
-      return isPaintLike(value) ? 'paint' : 'raw'
+    case 'booleanFills':
+      return isPaintLike(value) ? mode === 'fills' ? 'paint' : 'booleanPaint' : 'raw'
     case 'strokes':
-      return isStrokeLike(value) ? 'stroke' : 'raw'
+    case 'booleanStrokes':
+      return isStrokeLike(value) ? mode === 'strokes' ? 'stroke' : 'booleanStroke' : 'raw'
     case 'stroke':
-      return key === 'paint' && isRecord(value) ? 'paint' : 'raw'
+    case 'booleanStroke':
+      return key === 'paint' && isRecord(value) ? mode === 'stroke' ? 'paint' : 'booleanPaint' : 'raw'
     case 'designSystem':
       if (key === 'styles' && isRecord(value)) return 'styles'
       if (key === 'sketchContainers' && isRecord(value)) return 'sketchContainers'
@@ -203,13 +212,15 @@ function isDefaultOmission(mode: CompactMode, key: string, value: unknown, holde
     case 'node':
       return isNodeDefaultOmission(key, value)
     case 'paint':
+    case 'booleanPaint':
       if (key === 'opacity') return value === 1
       if (key === 'visible') return value === true
-      if (key === 'stops') return !!holder && isPlaceholderStops(holder, value)
+      if (key === 'stops') return mode === 'paint' && !!holder && isPlaceholderStops(holder, value)
       if (key === 'fit') return value === 'cover'
       if (key === 'blend') return value === 'normal'
       return false
     case 'stroke':
+    case 'booleanStroke':
       if (key === 'align') return value === 'center'
       if (key === 'cap' || key === 'join') return value === 'round'
       if (key === 'dash') return value === ''
