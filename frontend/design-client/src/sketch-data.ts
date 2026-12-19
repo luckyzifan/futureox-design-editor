@@ -804,37 +804,52 @@ export function refreshSketchData(
   return { refreshed }
 }
 
-/** A one-shot plain-text supplier request, owned by the current editor turn.
- * No native file handles, image paths, overrides or persistent bindings. */
-export function prepareSketchTextSupplier(editor: Editor) {
+type SketchSupplierKind = 'text' | 'image'
+
+/** A one-shot local supplier request owned by the current editor turn. */
+export function prepareSketchDataSupplier(editor: Editor, kind: SketchSupplierKind, resolveImage?: (resource: string) => string) {
   const { doc, page, selection, version } = editor.state
   const generation = editor.sessionGeneration
-  const ids = orderedTargetIds(doc, page, selection).filter(id => doc.nodes[id].kind === 'text')
-  if (!ids.length) throw new Error('Choose at least one editable text layer for this data supplier')
-  if (ids.length > 128) throw new Error('This data supplier can fill at most 128 text layers per request')
+  const supported = (node: DesignNode) => kind === 'text' ? node.kind === 'text'
+    : ['rectangle', 'ellipse', 'polygon', 'star', 'vector'].includes(node.kind)
+  const ids = orderedTargetIds(doc, page, selection).filter(id => supported(doc.nodes[id]))
+  if (!ids.length) throw new Error(kind === 'text'
+    ? 'Choose at least one editable text layer for this data supplier'
+    : 'Choose at least one editable shape for this image supplier')
+  if (ids.length > 128) throw new Error('This data supplier can fill at most 128 layers per request')
   let used = false
   return {
     count: ids.length,
     apply(values: unknown) {
-      if (used) throw new Error('The text supplier request has ended')
+      if (used) throw new Error('The supplier request has ended')
       used = true
       if (!Array.isArray(values) || values.length !== ids.length ||
         Array.from(values).some(value => typeof value !== 'string' || value.length > 4096)) {
-        throw new Error('The text supplier must return one string (up to 4096 characters) per text layer')
+        throw new Error('The supplier must return one string (up to 4096 characters) per layer')
       }
-      const state = editor.state
-      if (state.doc.id !== doc.id || state.page !== page || state.version !== version || editor.sessionGeneration !== generation ||
-        state.selection.length !== selection.length || state.selection.some((id, i) => id !== selection[i])) {
-        throw new Error('The document or selection changed during the text supplier request')
+      const current = () => {
+        const state = editor.state
+        return state.doc.id === doc.id && state.page === page && state.version === version &&
+          editor.sessionGeneration === generation && state.selection.length === selection.length &&
+          state.selection.every((id, i) => id === selection[i])
       }
-      changeDataset(editor, 'Sketch Data: supply text', draft => {
+      if (!current()) throw new Error('The document or selection changed during the supplier request')
+      if (kind === 'image' && !resolveImage) throw new Error('Image resource resolver is unavailable')
+      const materialized = kind === 'image' ? values.map(value => resolveImage!(value)) : values
+      if (!current()) throw new Error('The document or selection changed during the supplier request')
+      changeDataset(editor, kind === 'image' ? 'Sketch Data: supply images' : 'Sketch Data: supply text', draft => {
         for (let i = 0; i < ids.length; i++) {
           const target = draft.nodes[ids[i]]
-          if (!target || target.kind !== 'text') throw new Error('The text supplier target changed')
-          target.text = values[i]
-          clampTextRuns(target)
+          if (!target || !supported(target)) throw new Error('The supplier target changed')
+          if (kind === 'image') applyImageFillToNode(target, materialized[i])
+          else {
+            target.text = materialized[i]
+            clampTextRuns(target)
+          }
         }
       })
     },
   }
 }
+
+export function prepareSketchTextSupplier(editor: Editor) { return prepareSketchDataSupplier(editor, 'text') }

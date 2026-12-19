@@ -1,4 +1,6 @@
-import { prepareSketchTextSupplier } from '../../sketch-data'
+import { prepareSketchDataSupplier } from '../../sketch-data'
+import { VectorEngine } from '../../generated/design-kernel/design_kernel'
+import { bytesToBase64 } from '../../shared/encoding'
 import { createEditorDesignAutomation } from '../../automation'
 import { capturePluginRegion } from '../../automation/export'
 import { AutomationError } from '../../automation/types'
@@ -129,6 +131,7 @@ export type PluginSessionOptions = {
   name: string
   pluginId: string
   sketchCompatibility?: boolean
+  sketchResources?: ReadonlyMap<string, Uint8Array>
   /** Isolated storage namespace for Web clientStorage (host-derived, never raw manifest.id alone). */
   storageScope?: string
   command?: string
@@ -511,7 +514,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let flushing = false
   let flushes = 0
   let textSupplyStarted = false
-  let textSupply: ReturnType<typeof prepareSketchTextSupplier> | undefined
+  let textSupply: ReturnType<typeof prepareSketchDataSupplier> | undefined
   let calls = 0
   let applying = 0
   let pluginStore: PluginDataStore = {}
@@ -2038,7 +2041,35 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (op === 'sketchTextSupplyPrepare') {
           if (textSupplyStarted) throw new PluginApiError('invalid_value', 'Only one Sketch text supplier request is allowed per run')
           textSupplyStarted = true
-          textSupply = prepareSketchTextSupplier(editor)
+          if (body.kind !== 'text' && body.kind !== 'image')
+            throw new PluginApiError('invalid_value', 'Only text and package raster suppliers are supported')
+          const cached = new Map<string, string>()
+          let admittedPixels = 0
+          textSupply = prepareSketchDataSupplier(editor, body.kind, token => {
+            const prefix = 'sketch-bundle-resource:'
+            const name = token.startsWith(prefix) ? token.slice(prefix.length) : token
+            const existing = cached.get(name)
+            if (existing) return existing
+            const bytes = options.sketchResources?.get(name)
+            if (!bytes) throw new PluginApiError('not_found', 'Sketch package resource is missing')
+            const mime = imageMime(bytes)
+            if (mime !== 'image/jpeg' && mime !== 'image/png' && mime !== 'image/webp')
+              throw new PluginApiError('unsupported_api', 'Source must be a bundled PNG, JPEG or WebP')
+            const { width, height } = imageSize(bytes, mime)
+            const pixels = width * height
+            if (!pixels || pixels > 1_048_576 || admittedPixels + pixels > 8_388_608)
+              throw new PluginApiError('plugin_limit', 'Sketch supplier image exceeds its pixel budget')
+            const url = dataUrlForImage(mime, bytesToBase64(bytes))
+            try {
+              const decoder = new VectorEngine()
+              try { decoder.image_info(url) } finally { decoder.free() }
+            } catch {
+              throw new PluginApiError('invalid_value', 'Sketch package image could not be decoded')
+            }
+            admittedPixels += pixels
+            cached.set(name, url)
+            return url
+          })
           return textSupply.count
         }
         if (!textSupply || commands.length) throw new PluginApiError('invalid_value', 'No isolated text supplier request is pending')
@@ -3123,6 +3154,26 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         markCommandsDirty()
         return null
+      }
+      if (op === 'sketchResourceUrl' || op === 'sketchResourceImage') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Bundled resources are available to local Sketch plugins only')
+        const name = shortText(body.name, 'resource name', 160)
+        const bytes = options.sketchResources?.get(name)
+        if (op === 'sketchResourceUrl') return bytes ? 'sketch-bundle-resource:' + name : null
+        if (!bytes) throw new PluginApiError('not_found', 'Sketch package resource is missing')
+        if (bytes.byteLength > hostLimits.imageBytes) throw new PluginApiError('plugin_limit', 'Sketch package image exceeds the plugin image limit')
+        const mime = imageMime(bytes)
+        if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp')
+          throw new PluginApiError('unsupported_api', 'Sketch bundle can place PNG, JPEG and WebP resources; PDF resource placement is unavailable')
+        const hash = imageContentId(bytes)
+        if (!images.has(hash)) {
+          let binary = ''
+          for (const byte of bytes) binary += String.fromCharCode(byte)
+          const base64 = btoa(binary)
+          images.set(hash, { mime, bytes, base64 })
+          imageUrls.set(dataUrlForImage(mime, base64), hash)
+        }
+        return { hash }
       }
       if (op === 'imageCreate') {
         if (typeof body.base64 !== 'string' || !body.base64) throw new PluginApiError('invalid_value', 'createImage expects image bytes')
