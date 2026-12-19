@@ -192,6 +192,35 @@ pub fn srgb_encode(v: f64) -> f64 {
         }
 }
 
+/// Every `#RRGGBB` component is one of 256 binary32 values. Both tables are
+/// filled with the exact scalar expressions used by the general path, so
+/// callers avoid three `powf` evaluations per parsed color without any
+/// approximation or change to the resulting bits.
+fn srgb8_linear_lut() -> &'static [f32; 256] {
+    static LUT: LazyLock<[f32; 256]> = LazyLock::new(|| {
+        std::array::from_fn(|i| srgb_decode(f64::from(i as u8 as f32 / 255.)) as f32)
+    });
+    &LUT
+}
+
+fn srgb8_encoded_lut() -> &'static [f32; 256] {
+    static LUT: LazyLock<[f32; 256]> =
+        LazyLock::new(|| std::array::from_fn(|i| i as u8 as f32 / 255.));
+    &LUT
+}
+
+fn parse_hex_rgb(s: &str) -> Result<[u8; 3], String> {
+    if s.len() != 7 || !s.starts_with('#') {
+        return Err("Invalid color".into());
+    }
+    let v = u32::from_str_radix(&s[1..], 16).map_err(|_| "Invalid color".to_string())?;
+    Ok([
+        ((v >> 16) & 255) as u8,
+        ((v >> 8) & 255) as u8,
+        (v & 255) as u8,
+    ])
+}
+
 /// Encoded sRGB straight RGB to encoded Display P3. Alpha is coverage and is
 /// not converted. Values inside sRGB stay inside P3; this is not a second
 /// compositing space.
@@ -380,6 +409,27 @@ impl ColorSettings {
     /// Working-space components before premultiplication. GPU material
     /// constants must not be reconstructed by dividing a rounded Pixel by alpha.
     pub fn parse_straight(&self, s: &str) -> Result<[f32; 4], String> {
+        if !self.uses_encoded_p3()
+            && s.len() == 7
+            && s.starts_with('#')
+            && matches!(
+                self.document_space,
+                ColorSpace::Srgb | ColorSpace::LinearSrgb
+            )
+        {
+            let [r, g, b] = parse_hex_rgb(s)?;
+            let lut = if self.document_space == ColorSpace::Srgb {
+                srgb8_linear_lut()
+            } else {
+                srgb8_encoded_lut()
+            };
+            return Ok([
+                lut[usize::from(r)],
+                lut[usize::from(g)],
+                lut[usize::from(b)],
+                1.,
+            ]);
+        }
         let (space, components, alpha) = parse(s, self.document_space)?;
         let rgb = self.to_working(components, space);
         if rgb.iter().any(|v| !v.is_finite() || v.abs() > 65504.) {
@@ -627,6 +677,16 @@ pub fn parse(s: &str, default_space: ColorSpace) -> Result<(ColorSpace, [f64; 3]
 /// Explicit sRGB alpha is portable even in an unmanaged document; wide-gamut
 /// and extended-range expressions must still opt into colour management.
 pub fn unmanaged_straight(s: &str) -> Result<[f32; 4], String> {
+    if s.len() == 7 && s.starts_with('#') {
+        let [r, g, b] = parse_hex_rgb(s)?;
+        let lut = srgb8_encoded_lut();
+        return Ok([
+            lut[usize::from(r)],
+            lut[usize::from(g)],
+            lut[usize::from(b)],
+            1.,
+        ]);
+    }
     let (space, rgb, alpha) = parse(s, ColorSpace::Srgb)?;
     if space != ColorSpace::Srgb || rgb.iter().any(|v| !(0. ..=1.).contains(v)) {
         return Err("Unmanaged color requires bounded sRGB components".into());
@@ -687,6 +747,41 @@ mod parse_tests {
             return Err("PQ/HLG signals must be in [0, 1]".into());
         }
         Ok((space, rgb, a))
+    }
+
+    #[test]
+    fn hex_fast_paths_match_general_color_pipeline_bits() {
+        let srgb = ColorSettings::default();
+        let linear = ColorSettings {
+            document_space: ColorSpace::LinearSrgb,
+            ..ColorSettings::default()
+        };
+        for i in 0_u8..=255 {
+            let s = format!("#{:02x}{:02x}{:02x}", i, 255 - i, i.rotate_left(3));
+            for settings in [srgb, linear] {
+                let (space, components, alpha) = parse(&s, settings.document_space).unwrap();
+                let working = settings.to_working(components, space);
+                let expected = [
+                    working[0] as f32,
+                    working[1] as f32,
+                    working[2] as f32,
+                    alpha as f32,
+                ];
+                let actual = settings.parse_straight(&s).unwrap();
+                assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+            }
+            let (_, components, _) = parse(&s, ColorSpace::Srgb).unwrap();
+            let expected = [
+                components[0] as f32,
+                components[1] as f32,
+                components[2] as f32,
+                1.,
+            ];
+            let actual = unmanaged_straight(&s).unwrap();
+            assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+        }
+        assert_eq!(parse_hex_rgb("#12345g").unwrap_err(), "Invalid color");
+        assert!(srgb.parse_straight("#12345").is_err());
     }
 
     #[test]
