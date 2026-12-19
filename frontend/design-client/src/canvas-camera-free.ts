@@ -1,4 +1,5 @@
-/** Camera-free canvas shell (strict opt-in VITE_DESIGN_CANVAS_CAMERA_FREE).
+/** Camera-free canvas shell (default-on VITE_DESIGN_CANVAS_CAMERA_FREE,
+ * with the exact `'0'` kill switch for negative controls).
  * Pure stores and predicates, no DOM or React, so the contracts run in node.
  * The shell stops re-rendering for a same-zoom pan; the exact frame handoff in
  * referenceOverlayCamera is untouched and every other change still renders. */
