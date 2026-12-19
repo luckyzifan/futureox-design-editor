@@ -123,64 +123,6 @@ fn plain_box_fill_device_hit_matches_full_path_reference() {
 }
 
 #[test]
-#[ignore = "microbenchmark; run with --ignored --nocapture"]
-fn bench_box_device_hit_fast_path() {
-    use std::hint::black_box;
-    use std::time::Instant;
-    let node: Node = serde_json::from_value(json!({
-        "id":"box", "kind":"frame", "width":100., "height":60., "fills":[]
-    }))
-    .unwrap();
-    let matrix = Transform([32., 8., 24., 32., -0.125, 0.375]);
-    let point = matrix.point(Point::new(25., 15.));
-    assert_eq!(
-        hit_test_device(&node, point, matrix, 5.).unwrap(),
-        box_hit_device_reference(&node, point, matrix)
-    );
-    let iterations = 200_000u32;
-    for (label, reference) in [("reference", true), ("fast", false)] {
-        let started = Instant::now();
-        let mut hits = 0u32;
-        for _ in 0..iterations {
-            let hit = if reference {
-                box_hit_device_reference(black_box(&node), black_box(point), black_box(matrix))
-            } else {
-                hit_test_device(black_box(&node), black_box(point), black_box(matrix), 5.).unwrap()
-            };
-            hits += hit as u32;
-        }
-        black_box(hits);
-        let elapsed = started.elapsed();
-        println!(
-            "box hit {label}: {} iterations, {:.3} ms total, {:.1} ns/call, hits={hits}",
-            iterations,
-            elapsed.as_secs_f64() * 1000.,
-            elapsed.as_nanos() as f64 / f64::from(iterations),
-        );
-    }
-    for (label, reference) in [("reference", true), ("fast", false)] {
-        let started = Instant::now();
-        let mut hits = 0u32;
-        for _ in 0..iterations {
-            let hit = if reference {
-                plain_box_fill_reference(black_box(&node), black_box(point), black_box(matrix))
-            } else {
-                hit_test_fill_device(black_box(&node), black_box(point), black_box(matrix)).unwrap()
-            };
-            hits += hit as u32;
-        }
-        black_box(hits);
-        let elapsed = started.elapsed();
-        println!(
-            "box fill hit {label}: {} iterations, {:.3} ms total, {:.1} ns/call, hits={hits}",
-            iterations,
-            elapsed.as_secs_f64() * 1000.,
-            elapsed.as_nanos() as f64 / f64::from(iterations),
-        );
-    }
-}
-
-#[test]
 fn box_device_hit_matches_path_reference_across_affine_and_degenerate_cases() {
     let mut node: Node = serde_json::from_value(json!({
         "id":"box", "kind":"frame", "width":100., "height":60., "fills":[]
