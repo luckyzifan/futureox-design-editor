@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
 import { blank, node, uid } from './model'
 import { dispatchEditorCommand } from './editor-commands'
-import { cameraAtAnimationProgress, CAMERA_ANIMATION_FRAMES } from './canvas-camera-animation'
+import { cameraAtAnimationProgress, CAMERA_ANIMATION_DURATION_MS, CAMERA_ANIMATION_FRAMES } from './canvas-camera-animation'
 import { wheelCamera, worldToScreen } from './canvas-camera'
 import { WheelCameraGesture } from './wheel-camera-gesture'
 import { CanvasGuides } from './CanvasGuides'
@@ -51,21 +51,29 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-/** Deterministic display frames: the editor coalesces writes through rAF too. */
-function installFrameClock() {
+/** Deterministic display frames: the editor coalesces writes through rAF too.
+ * All callbacks scheduled for one display frame receive the same timestamp. */
+function installFrameClock(frameMs = 1000 / 60) {
   const queue: { id: number; run: FrameRequestCallback }[] = []
   const cancelled = new Set<number>()
-  let id = 0
+  let id = 0, now = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
   vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => { queue.push({ id: ++id, run }); return id })
   vi.stubGlobal('cancelAnimationFrame', (frame: number) => { cancelled.add(frame) })
+  const frame = () => {
+    const jobs = queue.splice(0)
+    now += frameMs
+    for (const next of jobs) if (!cancelled.has(next.id)) next.run(now)
+    return jobs.length > 0
+  }
   return {
+    frameMs,
+    now: () => now,
+    frame,
     pending: () => queue.filter(item => !cancelled.has(item.id)).length,
-    pump(limit = CAMERA_ANIMATION_FRAMES * 3) {
+    pump(limit = CAMERA_ANIMATION_FRAMES * 6) {
       let frames = 0
-      while (queue.length && frames++ < limit) {
-        const next = queue.shift()!
-        if (!cancelled.has(next.id)) next.run(frames * 16)
-      }
+      while (queue.length && frames++ < limit) frame()
       return frames
     },
   }
@@ -83,6 +91,21 @@ test('#3053-4 Animate Zoom eases between cameras and still lands on the exact co
   expect(editor.effectiveView().zoom).toBeLessThan(2)
   clock.pump()
   expect(editor.state.view.zoom).toBe(2)
+})
+
+test.each([30, 60, 120, 144])('#3053-4c camera transition keeps its wall-clock duration at %i Hz', async hz => {
+  const clock = installFrameClock(1000 / hz)
+  interfacePreference.set({ uiMode: 'sketch', sketchAnimateZoom: true })
+  await dispatchEditorCommand(editor, 'zoom-in')
+  let frames = 0
+  while (editor.state.view.zoom !== 2 && frames < 120) { clock.frame(); frames++ }
+  expect(editor.state.view.zoom).toBe(2)
+  expect(clock.now()).toBeGreaterThanOrEqual(CAMERA_ANIMATION_DURATION_MS - 1e-6)
+  expect(clock.now()).toBeLessThan(CAMERA_ANIMATION_DURATION_MS + clock.frameMs + 1e-6)
+  expect(frames).toBe(Math.ceil(CAMERA_ANIMATION_DURATION_MS / clock.frameMs - 1e-9))
+  if (hz >= 120) expect(frames).toBeGreaterThan(CAMERA_ANIMATION_FRAMES)
+  else if (hz === 60) expect(frames).toBe(CAMERA_ANIMATION_FRAMES)
+  else expect(frames).toBeLessThan(CAMERA_ANIMATION_FRAMES)
 })
 
 test('#3053-4b reduced motion skips the transition and never animates zooms in Figma', async () => {
