@@ -97,6 +97,9 @@ export interface WorkspaceRootBridge {
   activate(request: { selectionId: string }): Promise<DesktopResult<{ restarting: boolean }>>
 }
 export interface WorkspaceBridge {
+  nodes?(request: { id: string; revision: number; nodeIds: readonly string[] }): Promise<DesktopResult<{
+    id: string; revision: number; nodes: Readonly<Record<string, import('./model').DesignNode>>
+  }>>
   list(request?: { includeDeleted?: boolean; limit?: number }): Promise<DesktopResult<{ documents: WorkspaceDocument[] }>>
   head?(request: { id: string }): Promise<DesktopResult<WorkspaceDocument>>
   open(request: { id: string; revision?: number }): Promise<DesktopResult<WorkspaceOpened>>

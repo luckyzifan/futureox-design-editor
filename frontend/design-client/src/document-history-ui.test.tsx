@@ -10,7 +10,7 @@ function find(tree: any, predicate: (v: any) => boolean): any {
   for (const child of [tree.props?.children].flat(Infinity)) { const match = find(child, predicate); if (match) return match }
 }
 function text(tree: any): string { return typeof tree === 'string' || typeof tree === 'number' ? String(tree) : [tree?.props?.children].flat(Infinity).map(v => v ? text(v) : '').join('') }
-function fixture(unsaved = false, beforeLocalRestore?: () => () => boolean) {
+function fixture(unsaved = false, beforeLocalRestore?: () => () => boolean, selection?: string[]) {
   const doc = blank(), api = {
     route: 'local', list: vi.fn(async () => ({ entries: [{ revision: 2, createdAt: 2 }, { revision: 1, createdAt: 1 }], hasMore: false })),
     load: vi.fn(async (_id: string, revision: number) => ({ document: { ...doc, name: `Version ${revision}` }, revision })),
@@ -20,7 +20,7 @@ function fixture(unsaved = false, beforeLocalRestore?: () => () => boolean) {
   const slots: any[] = []; let cursor = 0
   const hooks = { useId() { return 'history-' + cursor++ }, useState(initial: any) { const i = cursor++; if (!(i in slots)) slots[i] = initial; return [slots[i], (v: any) => slots[i] = v] }, useRef(initial: any) { const i = cursor++; return slots[i] ??= { current: initial } }, useMemo(fn: any) { cursor++; return fn() }, useEffect() { cursor++ }, useLayoutEffect() { cursor++ }, useSyncExternalStore(_subscribe: any, snapshot: () => any) { cursor++; return snapshot() } }
   const onClose = vi.fn(), onLocalAdopt = vi.fn(async () => true)
-  const render = () => { cursor = 0; const internals = (React as any).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE, old = internals.H; internals.H = hooks; try { return DocumentHistoryDialog({ documentId: doc.id, documentName: doc.name, unsaved, beforeLocalRestore, onClose, onLocalAdopt }) } finally { internals.H = old } }
+  const render = () => { cursor = 0; const internals = (React as any).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE, old = internals.H; internals.H = hooks; try { return DocumentHistoryDialog({ selection, documentId: doc.id, documentName: doc.name, unsaved, beforeLocalRestore, onClose, onLocalAdopt }) } finally { internals.H = old } }
   const button = (name: string) => find(render(), v => v.type === 'button' && (v.props['aria-label'] === name || text(v) === name))
   const ready = async () => { button('刷新').props.onClick(); await vi.waitFor(() => expect(button('恢复版本 1')).toBeDefined()) }
   return { doc, api, render, button, ready, onClose, onLocalAdopt }
@@ -162,4 +162,21 @@ test('RevisionPreview defaults to first user-visible page instead of hidden Inte
   const settingsBtn = find(multiTree, v => v.type === 'button' && text(v) === secondUserPage.name)
   expect(homeBtn.props['aria-pressed']).toBe(true)
   expect(settingsBtn.props['aria-pressed']).toBe(false)
+})
+
+test('selected layer comparison reads only projected rows and keeps missing revisions out of the editor', async () => {
+  const f = fixture(false, undefined, ['layer'])
+  const loadNodes = vi.fn(async (_id: string, revision: number) =>
+    ({ layer: { id: 'layer', name: 'Card', width: revision * 100 } }) as Record<string, unknown> | null)
+  Object.assign(f.api, { route: 'desktop', loadNodes })
+  await f.ready()
+  f.button('只对比所选图层属性').props.onClick()
+  await vi.waitFor(() => expect(text(f.render())).toContain('100 → 200'))
+  expect(loadNodes.mock.calls).toEqual([[f.doc.id, 1, ['layer']], [f.doc.id, 2, ['layer']]])
+  expect(f.button('并排对比')).toBeUndefined()
+  loadNodes.mockResolvedValueOnce(null)
+  f.button('只对比所选图层属性').props.onClick()
+  await vi.waitFor(() => expect(text(f.render())).toContain('未同时出现在两个版本中'))
+  expect(f.api.load).not.toHaveBeenCalled()
+  expect(f.onLocalAdopt).not.toHaveBeenCalled()
 })
