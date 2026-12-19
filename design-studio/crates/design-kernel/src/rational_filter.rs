@@ -114,6 +114,8 @@ pub struct RationalKernel {
     denominator: Nat,
     weights: Vec<Nat>,
     approximations: Vec<f64>,
+    /// Every weight is one and the denominator is the tap count.
+    uniform: bool,
 }
 
 /// Q64 interior plan shared with the GPU prefix. `None` keeps the general
@@ -133,6 +135,7 @@ impl RationalKernel {
             denominator: Nat::from_u64(u64::from(scale)),
             weights: weights.iter().map(|&weight| Nat::from_u64(u64::from(weight))).collect(),
             approximations: weights.iter().map(|&weight| f64::from(weight) / f64::from(scale)).collect(),
+            uniform: false,
         }
     }
     pub fn tent(radius: f64) -> Result<Self, String> {
@@ -218,6 +221,7 @@ impl RationalKernel {
             denominator,
             weights,
             approximations,
+            uniform: false,
         })
     }
     /// Uniform rational weights for each stage of the three-box Gaussian.
@@ -235,7 +239,64 @@ impl RationalKernel {
             denominator: Nat::from_u64(u64::from(denominator)),
             weights: vec![Nat::from_u64(1); radius as usize + 1],
             approximations: vec![1. / f64::from(denominator); radius as usize + 1],
+            uniform: true,
         })
+    }
+    /// Exact binary32 mean of one window of this box, or `None` when the window
+    /// needs the general evaluator: another kernel, non-finite or incomplete
+    /// taps, or an exponent span whose integer sum does not fit 128 bits.
+    ///
+    /// A binary32 sample is a 24-bit integer times a power of two, so the
+    /// window sum is one signed integer and the mean is one exact division.
+    /// This is [`Self::exact`] for the unit weights without its fixed-size
+    /// limbs: ties round to even, exact zero is +0 and a strictly negative
+    /// mean that rounds to zero keeps its sign.
+    pub(crate) fn exact_uniform_box(&self, values: &[f32]) -> Option<f32> {
+        if !self.uniform || values.len() != self.reach() * 2 + 1 {
+            return None;
+        }
+        let (mut low, mut high) = (u32::MAX, 0);
+        for value in values {
+            let bits = value.to_bits();
+            let exponent = (bits >> 23) & 255;
+            if exponent == 255 {
+                return None;
+            }
+            if bits & 0x7fff_ffff != 0 {
+                low = low.min(exponent.max(1));
+                high = high.max(exponent.max(1));
+            }
+        }
+        if high == 0 {
+            return Some(0.);
+        }
+        let span = high - low;
+        // Every term is below 2^24 · 2^span, so the sum stays inside 128 bits
+        // only while taps · (2^24 - 1) · 2^span does. One term of span 104
+        // already leaves 128 bits, and a wider span must not reach a shift.
+        if span > 103 || u128::from(values.len() as u32) * 0xff_ffff > (i128::MAX as u128) >> span {
+            return None;
+        }
+        let mut sum = 0_i128;
+        for value in values {
+            let bits = value.to_bits();
+            let exponent = (bits >> 23) & 255;
+            let mantissa =
+                i128::from((bits & 0x7f_ffff) | if exponent == 0 { 0 } else { 0x80_0000 });
+            if mantissa == 0 {
+                continue;
+            }
+            let term = mantissa << (exponent.max(1) - low);
+            if bits >> 31 == 0 {
+                sum += term;
+            } else {
+                sum -= term;
+            }
+        }
+        let mean = round_dyadic_quotient(sum, low as i32 - 150, values.len() as u32);
+        #[cfg(test)]
+        INTEGER_MEANS.with(|hits| hits.set(hits.get() + 1));
+        Some(mean)
     }
     pub fn reach(&self) -> usize {
         self.weights.len() - 1
@@ -498,8 +559,74 @@ impl RationalKernel {
         if candidate.is_finite() && lo.to_bits() == hi.to_bits() {
             return Ok(lo);
         }
+        // A box has one exact answer for every window its integer sum keeps,
+        // so only the others reach the limb-by-limb division.
+        if let Some(mean) = self.exact_uniform_box(values) {
+            return Ok(mean);
+        }
         Ok(self.exact(values))
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static INTEGER_MEANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// Windows a uniform box answered with its integer mean. Test-only.
+#[cfg(test)]
+pub(crate) fn integer_means() -> usize {
+    INTEGER_MEANS.with(std::cell::Cell::get)
+}
+
+/// Round `numerator · 2^quantum / divisor` to binary32 without native float
+/// arithmetic. Ties round to even. Exact zero is +0; a strictly negative value
+/// rounding to zero remains -0. `divisor` is positive and `quantum` is at
+/// least -149, which keeps every shifted operand below 2^128.
+fn round_dyadic_quotient(numerator: i128, quantum: i32, divisor: u32) -> f32 {
+    if numerator == 0 {
+        return 0.;
+    }
+    let negative = numerator < 0;
+    let magnitude = numerator.unsigned_abs();
+    // |numerator / divisor| lies in [2^h, 2^(h+1)), so |value| lies in
+    // [2^(h+quantum), 2^(h+quantum+1)).
+    let top = i32::try_from(127 - magnitude.leading_zeros()).unwrap();
+    let divisor_top = i32::try_from(31 - divisor.leading_zeros()).unwrap();
+    let mut h = top - divisor_top;
+    // Compare with divisor · 2^h without letting the product leave 128 bits.
+    let below = if h >= 0 {
+        magnitude >> h < u128::from(divisor)
+    } else {
+        magnitude << -h < u128::from(divisor)
+    };
+    if below {
+        h -= 1;
+    }
+    let (scale, unit) = if h + quantum >= -126 {
+        (23 - h, h + quantum - 23)
+    } else {
+        (quantum + 149, -149)
+    };
+    let (dividend, divisor) = if scale >= 0 {
+        (magnitude << scale, u128::from(divisor))
+    } else {
+        (magnitude, u128::from(divisor) << -scale)
+    };
+    let mut quotient = u32::try_from(dividend / divisor).expect("quotient fits 24 bits");
+    let doubled = (dividend % divisor) << 1;
+    quotient += u32::from(doubled > divisor || (doubled == divisor && quotient & 1 != 0));
+    let bits = if unit == -149 {
+        // A subnormal count of 2^-149, or the smallest normal when it rounds up.
+        quotient
+    } else {
+        let mut exponent = (unit + 150) as u32;
+        if quotient >= 0x100_0000 {
+            quotient >>= 1;
+            exponent += 1;
+        }
+        (exponent << 23) | quotient & 0x7f_ffff
+    };
+    f32::from_bits(bits | u32::from(negative) << 31)
 }
 
 /// Round an exact signed integer * 2^quantum without native float operations.
@@ -758,5 +885,247 @@ mod wide_shadow_prefix_tests {
                 assert_eq!(got.0.map(f32::to_bits), want.0.map(f32::to_bits), "r={radius} pixel={index}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod uniform_box_tests {
+    use super::RationalKernel;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    /// Sample classes placed around binary32 rounding boundaries: byte values,
+    /// coarse and full mantissas in the binades below 1, signed byte values,
+    /// arbitrary finite words, signed subnormals next to zero, and full
+    /// mantissas above 2.
+    fn sample(rng: &mut Rng, kind: usize) -> f32 {
+        match kind {
+            0 => (rng.next() % 256) as f32 / 255.,
+            1 => f32::from_bits(0x3f00_0000 | (rng.next() & 0x007f_0000) as u32),
+            2 => {
+                let value = (rng.next() % 256) as f32 / 255.;
+                if rng.next() & 1 == 0 { value } else { -value }
+            }
+            3 => f32::from_bits(0x3f00_0000 | (rng.next() & 0x00ff_ffff) as u32),
+            4 => loop {
+                let value = f32::from_bits((rng.next() & 0xffff_ffff) as u32);
+                if value.is_finite() {
+                    return value;
+                }
+            },
+            5 => f32::from_bits(((rng.next() & 0x0000_01ff) | (rng.next() & 1) << 31) as u32),
+            _ => f32::from_bits(((rng.next() & 0x807f_ffff) | 0x4000_0000) as u32),
+        }
+    }
+
+    /// Whether the exact mean is a binary32 midpoint. The mean of a window
+    /// whose exponents span at most 26 binades is exact in binary64 before the
+    /// division, so an exact division lands on the midpoint itself.
+    fn is_midpoint(window: &[f32]) -> bool {
+        let units = window
+            .iter()
+            .filter(|v| v.to_bits() & 0x7fff_ffff != 0)
+            .map(|v| ((v.to_bits() >> 23) & 255).max(1))
+            .collect::<Vec<_>>();
+        let Some(span) = units
+            .iter()
+            .max()
+            .zip(units.iter().min())
+            .map(|(high, low)| high - low)
+        else {
+            return false;
+        };
+        if span > 26 {
+            return false;
+        }
+        let center =
+            (window.iter().map(|v| f64::from(*v)).sum::<f64>() / window.len() as f64).abs();
+        // A midpoint rounds to either neighbour, so step below it first.
+        let near = center as f32;
+        let lower = if f64::from(near) > center {
+            f32::from_bits(near.to_bits() - 1)
+        } else {
+            near
+        };
+        let upper = f32::from_bits(lower.to_bits() + 1);
+        (f64::from(lower) + f64::from(upper)) / 2. == center
+    }
+
+    fn assert_same(kernel: &RationalKernel, window: &[f32]) -> f32 {
+        let mean = kernel
+            .exact_uniform_box(window)
+            .expect("uniform box with finite taps");
+        // `convolve` takes the integer mean itself, so the limb-by-limb
+        // evaluator is the reference that stays independent of it.
+        assert_eq!(mean.to_bits(), kernel.exact(window).to_bits(), "{window:?}");
+        assert_eq!(mean.to_bits(), kernel.convolve(window).unwrap().to_bits());
+        mean
+    }
+
+    #[test]
+    fn integer_mean_matches_the_general_evaluator_on_random_windows() {
+        let mut rng = Rng(0x1b87_3593_8c4c_9a15);
+        let (mut answered, mut declined) = (0_usize, 0_usize);
+        for radius in [0_u32, 1, 2, 3, 5, 9, 17, 63, 255, 512] {
+            let kernel = RationalKernel::uniform_box(radius).unwrap();
+            for trial in 0..8_000 {
+                let kind = trial % 8;
+                let values: Vec<f32> = (0..kernel.reach() * 2 + 1)
+                    .map(|_| sample(&mut rng, kind))
+                    .collect();
+                if kernel.exact_uniform_box(&values).is_some() {
+                    assert_same(&kernel, &values);
+                    answered += 1;
+                } else {
+                    // Declined windows keep the binary64 certificate and the
+                    // limb-by-limb division, which agree with `exact` as well.
+                    assert_eq!(
+                        kernel.convolve(&values).unwrap().to_bits(),
+                        kernel.exact(&values).to_bits(),
+                        "{values:?}"
+                    );
+                    declined += 1;
+                }
+            }
+        }
+        assert!(
+            answered > 60_000,
+            "only {answered} windows took the integer mean"
+        );
+        assert!(declined > 1_000, "only {declined} windows were declined");
+    }
+
+    #[test]
+    fn integer_mean_matches_the_general_evaluator_on_exhaustive_small_windows() {
+        let pool = [
+            -2.,
+            -1.5,
+            -1.,
+            -0.5,
+            -0.,
+            0.,
+            0.5,
+            1.,
+            1.5,
+            2.,
+            f32::from_bits(1),
+            f32::from_bits(0x8000_0001),
+        ];
+        let (mut compared, mut answered) = (0_usize, 0_usize);
+        for (radius, pool) in [(1_u32, &pool[..]), (2, &pool[..10]), (3, &pool[..6])] {
+            let kernel = RationalKernel::uniform_box(radius).unwrap();
+            let taps = radius as usize * 2 + 1;
+            let mut window = vec![0_f32; taps];
+            for code in 0..pool.len().pow(taps as u32) {
+                let mut digits = code;
+                for tap in &mut window {
+                    *tap = pool[digits % pool.len()];
+                    digits /= pool.len();
+                }
+                // A window that reaches from a subnormal to 2 spans more
+                // binades than the integer sum keeps. It stays declined.
+                if let Some(mean) = kernel.exact_uniform_box(&window) {
+                    assert_eq!(
+                        mean.to_bits(),
+                        kernel.exact(&window).to_bits(),
+                        "{window:?}"
+                    );
+                    answered += 1;
+                }
+                compared += 1;
+            }
+        }
+        assert_eq!(compared, 12_usize.pow(3) + 10_usize.pow(5) + 6_usize.pow(7));
+        assert!(
+            answered > 300_000,
+            "only {answered} windows took the integer mean"
+        );
+    }
+
+    /// Windows of one sample below the binade of the others. With `o` odd and
+    /// `o = 2^25 (mod taps)` the mean `((taps - 1) · 2^25 + o) / (taps · 2^25)`
+    /// is an odd multiple of `2^-25`: exactly between two binary32 values.
+    fn midpoint_windows(taps: usize, count: usize) -> Vec<Vec<f32>> {
+        let mut windows = Vec::new();
+        for o in (1_u64..1 << 23).step_by(2).map(|odd| odd + (1 << 23)) {
+            if !((taps as u64 - 1) * (1 << 25) + o).is_multiple_of(taps as u64) {
+                continue;
+            }
+            let mut window = vec![1.; taps];
+            *window.last_mut().unwrap() = f32::from_bits((125 << 23) | (o as u32 - 0x80_0000));
+            assert!(is_midpoint(&window), "{window:?}");
+            windows.push(window);
+            if windows.len() == count {
+                break;
+            }
+        }
+        assert_eq!(windows.len(), count, "no midpoints for {taps} taps");
+        windows
+    }
+
+    #[test]
+    fn integer_mean_rounds_exact_midpoints_to_even_like_the_general_evaluator() {
+        for taps in [3_usize, 5, 9, 19, 51, 511] {
+            let kernel = RationalKernel::uniform_box(taps as u32 / 2).unwrap();
+            for window in midpoint_windows(taps, 8) {
+                let mean = assert_same(&kernel, &window);
+                // The two neighbours have adjacent mantissas, so the even one
+                // is the one the exact evaluator returns.
+                assert_eq!(mean.to_bits() & 1, 0, "{window:?}");
+                let negative: Vec<f32> = window.iter().map(|v| -v).collect();
+                assert_eq!(assert_same(&kernel, &negative).to_bits(), (-mean).to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn integer_mean_declines_what_needs_the_general_evaluator() {
+        let ones = vec![1.; 19];
+        // Another kernel, an incomplete window and a non-finite tap.
+        assert!(
+            RationalKernel::tent(4.)
+                .unwrap()
+                .exact_uniform_box(&ones)
+                .is_none()
+        );
+        let kernel = RationalKernel::uniform_box(9).unwrap();
+        assert!(kernel.exact_uniform_box(&ones[..18]).is_none());
+        assert!(kernel.exact_uniform_box(&[1.; 20]).is_none());
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let window: Vec<f32> = ones.iter().copied().chain([bad]).collect();
+            assert!(kernel.exact_uniform_box(&window).is_none());
+            assert!(kernel.convolve(&window).is_err());
+        }
+        // An exponent span whose integer sum would not fit 128 bits. The
+        // largest radius has 2,049 taps of 24 significant bits.
+        let wide = RationalKernel::regional_box(1024).unwrap();
+        let low = f32::from_bits(0x037f_ffff);
+        for (span, answered) in [(91_u32, true), (92, false)] {
+            let high = f32::from_bits(0x037f_ffff + (span << 23));
+            let window: Vec<f32> = [high].into_iter().chain([low; 2048]).collect();
+            assert_eq!(
+                wide.exact_uniform_box(&window).is_some(),
+                answered,
+                "span {span}"
+            );
+            if let Some(mean) = wide.exact_uniform_box(&window) {
+                assert_eq!(mean.to_bits(), wide.exact(&window).to_bits(), "span {span}");
+            }
+        }
+        // One small sample next to zeros: the quotient stays below the binade
+        // of its sample.
+        let tiny = vec![0.; 18]
+            .into_iter()
+            .chain([f32::from_bits(0x037f_0000)])
+            .collect::<Vec<_>>();
+        assert_same(&kernel, &tiny);
     }
 }

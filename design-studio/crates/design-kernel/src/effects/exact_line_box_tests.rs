@@ -3,12 +3,14 @@
 //! `filter_owned_line` takes the exact-line path only when
 //! `exact_line_by_exponents` admits the line. These tests check that the
 //! admission is sound and that both paths produce identical binary32 bits.
+//! The general path is also held to the exact evaluator itself, pixel by
+//! pixel, including the pixels its resynced sums cannot certify.
 
 use super::{exact_line_by_exponents, exact_sample_span, filter_certified_line, filter_owned_line};
 use crate::{
     blend::{Pixel, Surface},
     math::Rect,
-    rational_filter::RationalKernel,
+    rational_filter::{RationalKernel, integer_means},
 };
 
 struct Rng(u64);
@@ -305,5 +307,159 @@ fn exact_line_fast_path_matches_blur_and_byte_backdrop_stacks() {
                 .all(|(a, b)| a.0.map(f32::to_bits) == b.0.map(f32::to_bits));
             assert!(equal, "sigma {sigma} kind {kind}");
         }
+    }
+}
+
+/// The exact evaluator's mean of every window, pixel by pixel and channel by
+/// channel. A skipped span is solid white. This is what the general path owes
+/// each output, whether or not its resynced sums certify the pixel.
+fn exact_means<const CHANNELS: usize>(
+    source: &[[f32; CHANNELS]],
+    r: i32,
+    kernel: &RationalKernel,
+    clamp_edges: bool,
+    bounded: bool,
+    skip: Option<(i32, i32)>,
+) -> Result<Vec<[f32; CHANNELS]>, String> {
+    let len = source.len() as i32;
+    let mut taps = vec![0.; (2 * r + 1) as usize];
+    let mut out = source.to_vec();
+    for (at, pixel) in out.iter_mut().enumerate() {
+        let at = at as i32;
+        if skip.is_some_and(|(x0, x1)| (x0..x1).contains(&at)) {
+            *pixel = [1.; CHANNELS];
+            continue;
+        }
+        for (c, value) in pixel.iter_mut().enumerate() {
+            for (i, tap) in taps.iter_mut().enumerate() {
+                let index = at - r + i as i32;
+                *tap = if clamp_edges {
+                    source[index.clamp(0, len - 1) as usize][c]
+                } else if (0..len).contains(&index) {
+                    source[index as usize][c]
+                } else {
+                    0.
+                };
+            }
+            let mean = f64::from(kernel.convolve(&taps)?);
+            *value = (if bounded { mean.clamp(0., 1.) } else { mean }) as f32;
+        }
+    }
+    Ok(out)
+}
+
+#[test]
+fn certified_path_returns_the_exact_mean_of_every_window() {
+    let mut rng = Rng(0xbb67_ae85_84ca_a73b);
+    let (mut compared, mut tie_channels) = (0_usize, 0_usize);
+    // Non-negative classes only. A signed line can cancel in its sliding
+    // sums, and a cancelled sum is outside what their error bound covers.
+    for trial in 0..3_000 {
+        let r = 1 + (rng.next() % 64) as i32;
+        let len = 1 + (rng.next() % 300) as usize;
+        let kind = [0_usize, 1, 2, 6, 8, 9][trial % 6];
+        let mut source: Vec<[f32; 4]> = line(&mut rng, kind, len);
+        if kind == 9 {
+            // Full mantissas in the two binades above 1, four values per
+            // channel. The window sums carry 25 significant bits, so a mean
+            // lands exactly between two binary32 values for about one window
+            // in two tap counts.
+            let values: [f32; 4] = std::array::from_fn(|_| {
+                f32::from_bits(
+                    0x3f80_0001 | (rng.next() & 0x007f_0000) as u32 | (rng.next() as u32 & 1) << 23,
+                )
+            });
+            for pixel in &mut source {
+                *pixel = std::array::from_fn(|_| values[(rng.next() & 3) as usize]);
+            }
+        }
+        // A non-finite tap is rejected from a pixel that needs the exact
+        // evaluator only. That rejection has its own test.
+        if source.iter().flatten().any(|v| !v.is_finite()) {
+            continue;
+        }
+        let skip = (len > 8 && trial % 3 == 0).then_some((3, len as i32 - 2));
+        let kernel = RationalKernel::uniform_box(r as u32).unwrap();
+        for clamp_edges in [false, true] {
+            for bounded in [true, false] {
+                let mut taps = vec![0.; (2 * r + 1) as usize];
+                let mut candidate = source.clone();
+                let before = integer_means();
+                filter_certified_line(
+                    &source,
+                    &mut candidate,
+                    r,
+                    &kernel,
+                    &mut taps,
+                    clamp_edges,
+                    bounded,
+                    skip,
+                )
+                .unwrap();
+                tie_channels += integer_means() - before;
+                let reference =
+                    exact_means(&source, r, &kernel, clamp_edges, bounded, skip).unwrap();
+                assert!(
+                    same_bits(&reference, &candidate),
+                    "trial {trial} kind {kind} r {r} len {len} clamp {clamp_edges} bounded {bounded} skip {skip:?}"
+                );
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared > 10_000, "only {compared} lines were compared");
+    // Most windows the line certificate declines still pass the cheaper
+    // certificate inside `convolve`. The means that lie exactly between two
+    // binary32 values go on to the integer division.
+    assert!(
+        tie_channels > 200,
+        "only {tie_channels} windows took the integer mean"
+    );
+}
+
+#[test]
+fn non_finite_channel_of_an_uncertified_pixel_is_rejected() {
+    // Eighteen samples of 1 and one sample a binade below make the mean of the
+    // first channel `((18 · 2^25 + 2^23 + 1) / 19) · 2^-25`: an odd multiple
+    // of `2^-25` in [0.5, 1), so the pixel needs the exact evaluator.
+    let r = 9_i32;
+    let kernel = RationalKernel::uniform_box(r as u32).unwrap();
+    let below = f32::from_bits((125 << 23) | 1);
+    let mut source = vec![[1_f32; 4]; 2 * r as usize + 2];
+    source[0][0] = below;
+    // Outside every window that holds `below`. It keeps the line off the
+    // exact-line evaluation, which has no exact-evaluator fallback.
+    source[2 * r as usize + 1][2] = 2.;
+    let mut taps = vec![0.; (2 * r + 1) as usize];
+    let mut candidate = source.clone();
+    let before = integer_means();
+    filter_certified_line(
+        &source,
+        &mut candidate,
+        r,
+        &kernel,
+        &mut taps,
+        false,
+        false,
+        None,
+    )
+    .unwrap();
+    assert_eq!(candidate[r as usize][0].to_bits() & 1, 0);
+    assert_eq!(integer_means() - before, 1);
+    // The same pixel with a non-finite tap in another channel fails closed.
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        source[r as usize][1] = bad;
+        let mut candidate = source.clone();
+        let run = filter_certified_line(
+            &source,
+            &mut candidate,
+            r,
+            &kernel,
+            &mut taps,
+            false,
+            false,
+            None,
+        );
+        assert!(run.is_err(), "{bad}");
     }
 }
