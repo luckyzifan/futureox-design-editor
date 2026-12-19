@@ -395,3 +395,44 @@ fn tent_on_content_union_matches_padded_halo_inside_the_viewport() {
         }
     }
 }
+
+#[test]
+fn repeated_scanlines_require_bit_identical_samples() {
+    let mut rows = [[0.25, 0.0, 0.5, 1.0]; 18];
+    let pixels = rows[..9].iter().copied().map(Pixel).collect::<Vec<_>>();
+    let mut output = [[0.25, 0.0, 0.5, 1.0]; 18];
+    output[9..].fill([0.; 4]);
+    assert!(same_row(&pixels, &rows[9..]));
+    assert!(repeat_column(&rows, &mut output, 1, 9));
+    assert_eq!(output[..9], output[9..]);
+    for offset in [0, 4, 8] {
+        for value in [-0.0, f32::from_bits(1)] {
+            rows[9 + offset][1] = value;
+            assert!(!same_row(&pixels, &rows[9..]));
+            assert!(!repeat_column(&rows, &mut output, 1, 9));
+            rows[9 + offset][1] = 0.0;
+        }
+    }
+}
+
+#[test]
+fn repeated_bands_with_a_one_pixel_change_match_the_reference() {
+    let rect = Rect::new(-3, -12, 97, 73);
+    let mut surface = Surface::new(rect).unwrap();
+    for (i, pixel) in surface.pixels.iter_mut().enumerate() {
+        if (17..62).contains(&(i / 97)) && (9..86).contains(&(i % 97)) {
+            *pixel = Pixel([0.125, 0.25, 0.75, 1.0]);
+        }
+    }
+    surface.pixels[32 * 97 + 19].0[0] = 0.126;
+    for horizontal in [false, true] {
+        for radius in [1, 7, 24] {
+            let expected = box_pass_reference(&surface, radius, horizontal).unwrap();
+            let mut actual = surface.try_clone().unwrap();
+            box_pass_in_place_domain::<4>(&mut actual, radius, horizontal, true).unwrap();
+            for (a, b) in actual.pixels.iter().zip(&expected.pixels) {
+                assert_eq!(a.0.map(f32::to_bits), b.0.map(f32::to_bits));
+            }
+        }
+    }
+}

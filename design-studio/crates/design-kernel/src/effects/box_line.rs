@@ -321,3 +321,45 @@ pub(super) fn filter_certified_line<const CHANNELS: usize>(
     }
     Ok(())
 }
+
+/// A pass has one kernel and edge policy. After the cancellation check, an
+/// identical source line may reuse the already completed result. Callers
+/// decline this path when a solid-core interval could depend on line position.
+pub(super) fn same_row<const C: usize>(
+    pixels: &[crate::blend::Pixel],
+    previous: &[[f32; C]],
+) -> bool {
+    if pixels.len() != previous.len() || pixels.is_empty() {
+        return false;
+    }
+    let matches = |p: &crate::blend::Pixel, prior: &[f32; C]| {
+        (0..C).all(|ch| p.0[4 - C + ch].to_bits() == prior[ch].to_bits())
+    };
+    // Reject different interiors before walking a shared transparent margin.
+    let mid = pixels.len() / 2;
+    matches(&pixels[mid], &previous[mid])
+        && pixels.iter().zip(previous).all(|(p, v)| matches(p, v))
+}
+
+pub(super) fn repeat_column<const C: usize>(
+    source: &[[f32; C]],
+    dest: &mut [[f32; C]],
+    column: usize,
+    height: usize,
+) -> bool {
+    if column == 0 || height == 0 {
+        return false;
+    }
+    let start = column * height;
+    let a = &source[start - height..start];
+    let b = &source[start..start + height];
+    let bits = |row: &[f32; C]| row.map(f32::to_bits);
+    if bits(&a[height / 2]) != bits(&b[height / 2])
+        || bytemuck::cast_slice::<f32, u32>(a.as_flattened())
+            != bytemuck::cast_slice::<f32, u32>(b.as_flattened())
+    {
+        return false;
+    }
+    dest.copy_within(start - height..start, start);
+    true
+}

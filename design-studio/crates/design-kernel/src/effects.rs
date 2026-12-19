@@ -1575,7 +1575,7 @@ fn scanline_core_skip(
 }
 
 mod box_line;
-use box_line::filter_owned_line;
+use box_line::{filter_owned_line, repeat_column, same_row};
 #[cfg(test)]
 use box_line::{exact_line_by_exponents, filter_certified_line};
 
@@ -1791,6 +1791,9 @@ fn vertical_band<const CHANNELS: usize>(
                 scatter_vertical_band_columns(rows, base, c, length, &dest_lines);
                 return Err(error);
             }
+            if solid_core.is_none() && repeat_column(&source_lines, &mut dest_lines, c, length) {
+                continue;
+            }
             let line = (start + base + c) as i32;
             let skip = scanline_core_skip(rect, solid_core, false, line, length as i32);
             let result = {
@@ -1909,25 +1912,16 @@ fn box_pass_in_place_domain_core<const CHANNELS: usize>(
         for line in 0..lines {
             crate::render_cancellation::checkpoint()?;
             let row = line as usize * width;
-            load_filtered_line::<CHANNELS>(
-                &input.pixels[row..row + len as usize],
-                &mut source_lines[..len as usize],
-            );
-            let skip = scanline_core_skip(rect, solid_core, true, line, len);
-            filter_owned_line::<CHANNELS>(
-                &source_lines[..len as usize],
-                &mut dest_lines[..len as usize],
-                r,
-                &kernel,
-                &mut taps,
-                clamp_edges,
-                bounded,
-                skip,
-            )?;
-            store_filtered_line::<CHANNELS>(
-                &mut input.pixels[row..row + len as usize],
-                &dest_lines[..len as usize],
-            );
+            let pixels = &mut input.pixels[row..row + width];
+            if line == 0 || solid_core.is_some() || !same_row(pixels, &source_lines) {
+                load_filtered_line::<CHANNELS>(pixels, &mut source_lines);
+                let skip = scanline_core_skip(rect, solid_core, true, line, len);
+                filter_owned_line::<CHANNELS>(
+                    &source_lines, &mut dest_lines, r, &kernel, &mut taps,
+                    clamp_edges, bounded, skip,
+                )?;
+            }
+            store_filtered_line::<CHANNELS>(pixels, &dest_lines);
         }
         return Ok(());
     }
@@ -1951,6 +1945,9 @@ fn box_pass_in_place_domain_core<const CHANNELS: usize>(
             {
                 scatter_filtered_columns(&mut input.pixels, width, base, c, height, &dest_lines);
                 return Err(error);
+            }
+            if solid_core.is_none() && repeat_column(&source_lines, &mut dest_lines, c, height) {
+                continue;
             }
             let line = (base + c) as i32;
             let skip = scanline_core_skip(rect, solid_core, false, line, len);
