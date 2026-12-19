@@ -231,9 +231,11 @@ impl StagedRevision {
             )?,
         })
     }
+    // Delta commits pass their one resource-path scan; other callers scan once in the wrapper.
     fn from_in_place_with_known(
         document: &mut Value,
         digest: String,
+        paths: Option<BTreeMap<String, AssetKind>>,
         known_pointers: &BTreeMap<String, (String, AssetKind)>,
         verified_assets: &BTreeSet<(String, AssetKind)>,
         can_reuse_pointer: impl Fn(&str) -> bool,
@@ -246,12 +248,10 @@ impl StagedRevision {
             .as_str()
             .ok_or_else(|| invalid("Missing document name"))?
             .into();
-        let (snapshot, next_pointers) = crate::workspace_snapshot::encode_in_place_with_known(
-            document,
-            known_pointers,
-            verified_assets,
-            can_reuse_pointer,
-        )?;
+        let (snapshot, next_pointers) = match paths {
+            Some(paths) => crate::workspace_snapshot::encode_in_place_with_known_paths(document, paths, known_pointers, verified_assets, can_reuse_pointer)?,
+            None => crate::workspace_snapshot::encode_in_place_with_known(document, known_pointers, verified_assets, can_reuse_pointer)?,
+        };
         Ok((
             Self {
                 id,
@@ -2060,13 +2060,13 @@ impl WorkspaceStore {
                 }
                 if let Some(deleted) = &delta.deleted_nodes {
                     for node_id in deleted {
-                        touched_node_segments
-                            .insert(crate::workspace_snapshot::segment(node_id).into_owned());
+                        touched_node_segments.insert(crate::workspace_snapshot::segment(node_id).into_owned());
                     }
                 }
                 delta.apply(&mut base.document)?;
+                let paths = crate::workspace_snapshot::resource_paths(&base.document);
                 let (staged, doc_bytes, next_pointers) =
-                    if !crate::workspace_snapshot::has_resource_paths(&base.document) {
+                    if paths.is_empty() {
                         let (snapshot, digest, doc_bytes) =
                             crate::workspace_snapshot::encode_plain_with_digest(&base.document)?;
                         let id = base.document["id"]
@@ -2091,7 +2091,7 @@ impl WorkspaceStore {
                         let (doc_bytes, digest) = document_digest_and_bytes(&base.document)?;
                         let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
                             &mut base.document,
-                            digest,
+                            digest, Some(paths),
                             &pointer_assets,
                             &verified_assets,
                             |pointer| {
@@ -2430,7 +2430,7 @@ impl WorkspaceStore {
         lifetime_tests::before_encode(&source.document);
         let (staged, _) = StagedRevision::from_in_place_with_known(
             &mut source.document,
-            digest,
+            digest, None,
             &BTreeMap::new(),
             &verified_assets,
             |_| false,
@@ -2697,7 +2697,7 @@ impl WorkspaceStore {
             let digest = source.entry.hash.clone();
             let (staged, _) = StagedRevision::from_in_place_with_known(
                 &mut source.document,
-                digest,
+                digest, None,
                 &BTreeMap::new(),
                 &verified_assets,
                 |_| false,
