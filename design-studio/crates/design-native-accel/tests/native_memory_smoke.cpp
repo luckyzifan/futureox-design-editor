@@ -7,6 +7,7 @@
 #include "android_font_ndk.h"
 #include "cpu_features.h"
 #include "gpu_buffer_simd.hpp"
+#include "image_mipmap_simd.hpp"
 #include "pixel_simd.hpp"
 #include "platform_shm.h"
 #include "sha256_hw.h"
@@ -25,6 +26,7 @@
 
 extern "C" {
 size_t futureox_simd_json_plain_ascii_prefix(const uint8_t* buf, size_t len);
+size_t futureox_simd_json_whitespace_prefix(const uint8_t* buf, size_t len);
 int64_t futureox_simd_base64_decoded_len(const uint8_t* buf, size_t len);
 int64_t futureox_simd_base64_decode(
     const uint8_t* src,
@@ -182,6 +184,18 @@ static void exercise_pixel_and_buffer_kernels() {
     CHECK(unorm[255] == static_cast<float>(rgba[255]) / 255.0f);
     CHECK(futureox_simd_diff_span_4b(nullptr, 0, new_buf.data(), new_buf.size(), &start, &end) == 1);
 
+    // Exact tight-surface mipmap reductions (byte and linear domains).
+    std::vector<float> mip_src(9u * 7u * 4u);
+    for (size_t i = 0; i < mip_src.size(); ++i) {
+        mip_src[i] = (i % 29u) == 0u ? 0.0f : (static_cast<float>((i * 17u) % 255u) / 255.0f);
+    }
+    std::vector<float> mip_byte(5u * 4u * 4u, 0.0f), mip_linear(5u * 4u * 4u, 0.0f);
+    CHECK(futureox_cpp_simd_mipmap_byte_tight(mip_src.data(), 9u, 7u, mip_byte.data()) == 1);
+    CHECK(futureox_cpp_simd_mipmap_linear_tight(mip_src.data(), 9u, 7u, mip_linear.data()) == 1);
+    CHECK(std::isfinite(mip_byte[0]) && std::isfinite(mip_linear[0]));
+    CHECK(futureox_cpp_simd_mipmap_byte_tight(nullptr, 9u, 7u, mip_byte.data()) == 0);
+    CHECK(futureox_cpp_simd_mipmap_linear_tight(mip_src.data(), 0u, 7u, mip_linear.data()) == 0);
+
     // Strided row packing.
     const size_t rows = 37, row_bytes = 37, stride = 64;
     std::vector<uint8_t> padded(rows * stride, 0xCC), packed(rows * row_bytes, 0);
@@ -196,6 +210,10 @@ static void exercise_scanners_and_sha() {
     std::vector<uint8_t> json(257, 'a');
     json[129] = '"';
     CHECK(futureox_simd_json_plain_ascii_prefix(json.data(), json.size()) == 129);
+    std::vector<uint8_t> whitespace(131, ' ');
+    whitespace[65] = '\n';
+    whitespace[66] = 'x';
+    CHECK(futureox_simd_json_whitespace_prefix(whitespace.data(), whitespace.size()) == 66);
 
     // Base64 encode/decode roundtrip across block and tail lengths; invalid input fails closed.
     for (size_t len : {0u, 1u, 2u, 3u, 11u, 12u, 23u, 24u, 47u, 48u, 49u, 255u, 1024u, 4099u}) {

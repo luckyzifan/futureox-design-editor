@@ -43,7 +43,10 @@ fn main() {
         "csrc/gpu_buffer_simd.cpp",
         "csrc/spatial_simd.hpp",
         "csrc/spatial_simd.cpp",
+        "csrc/image_mipmap_simd.hpp",
+        "csrc/image_mipmap_simd.cpp",
         "csrc/aarch64_kernels.S",
+        "csrc/aarch64_diff_kernels.S",
     ] {
         println!("cargo::rerun-if-changed={file}");
     }
@@ -110,6 +113,7 @@ fn main() {
         asm_build
             .include("csrc")
             .file("csrc/aarch64_kernels.S")
+            .file("csrc/aarch64_diff_kernels.S")
             .opt_level(3);
         asm_build.compile("futureox_native_accel_asm");
     }
@@ -122,6 +126,7 @@ fn main() {
         .file("csrc/pixel_simd.cpp")
         .file("csrc/gpu_buffer_simd.cpp")
         .file("csrc/spatial_simd.cpp")
+        .file("csrc/image_mipmap_simd.cpp")
         .opt_level(3);
     if aarch64_asm {
         cpp_build.define("FUTUREOX_HAVE_AARCH64_ASM", None);
