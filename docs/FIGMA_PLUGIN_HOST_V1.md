@@ -178,6 +178,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `TextNode.textAlignVertical` | partial | TOP, CENTER, or BOTTOM. |
 | `TextNode.lineHeight` | partial | PERCENT, PIXELS, or AUTO. Stored as a unitless multiplier from 0.1 to 10. PIXELS divides by the node font size. |
 | `TextNode.letterSpacing` | partial | PIXELS or PERCENT of the font size, stored as pixels from -1000 to 1000. |
+| `EllipseNode.arcData` | supported | Finite radian endpoints, up to one turn, inner radius 0–1; stored as editable arc geometry. |
 | `PolygonNode.pointCount` | supported | 3 to 128. |
 | `StarNode.innerRadius` | supported | 0.01 to 1. |
 | `SceneNode.parent` | supported | Parent node or page. |
