@@ -97,6 +97,13 @@ const copy = {
       cancelled: '已取消插件目录请求',
       notFound: '找不到该插件，它可能已被移除',
       notDownloadable: '该插件不支持应用内下载',
+      invalid: '插件目录请求或返回内容无效',
+      download: '插件下载失败或超出允许的大小限制',
+      archive: '插件压缩包无效或超出允许的限制',
+      manifest: '插件压缩包必须包含一个有效的插件清单',
+      unusable: '插件包缺少清单所需的文件，无法加载',
+      conflict: '已安装其他使用相同插件 ID 的插件，请先移除',
+      limit: '已达到本机插件数量上限，请先移除插件',
       installFailed: '安装插件失败，请重试',
       generic: '插件目录请求失败',
     },
@@ -171,6 +178,13 @@ const copy = {
       cancelled: 'The plugin catalog request was cancelled',
       notFound: 'That plugin was not found. It may have been removed',
       notDownloadable: 'This plugin cannot be downloaded in the app',
+      invalid: 'The plugin catalog response or request was invalid.',
+      download: 'The plugin download failed or exceeded the allowed size limit.',
+      archive: 'The plugin archive is invalid or exceeds the allowed limits.',
+      manifest: 'The plugin archive must contain one valid plugin manifest.',
+      unusable: 'The plugin package does not contain the files its manifest requires.',
+      conflict: 'Another installed plugin already uses the same plugin id. Remove it before installing this catalog plugin.',
+      limit: 'The local plugin limit has been reached. Remove a plugin before installing another.',
       installFailed: 'Could not install the plugin. Try again.',
       generic: 'The plugin catalog request failed.',
     },
@@ -197,13 +211,19 @@ const CATALOG_ERROR_COPY: Record<string, CatalogErrorKey> = {
   PLUGIN_CATALOG_INTEGRITY_FAILED: 'installFailed',
   PLUGIN_CATALOG_VERIFY_FAILED: 'installFailed',
   PLUGIN_CATALOG_TOO_LARGE: 'installFailed',
-  PLUGIN_CATALOG_LIMIT: 'installFailed',
+  PLUGIN_CATALOG_LIMIT: 'limit',
+  PLUGIN_CATALOG_INVALID: 'invalid',
+  PLUGIN_CATALOG_DOWNLOAD: 'download',
+  PLUGIN_CATALOG_ARCHIVE: 'archive',
+  PLUGIN_CATALOG_MANIFEST: 'manifest',
+  PLUGIN_CATALOG_UNUSABLE: 'unusable',
+  PLUGIN_CATALOG_CONFLICT: 'conflict',
 }
 
 function formatCatalogError(code: string | undefined, message: string, text: PluginCopy, locale: 'zh-CN' | 'en'): string {
   if (code?.startsWith('PLUGIN_CATALOG_')) {
     const key = CATALOG_ERROR_COPY[code]
-    return text.catalogErrors[key ?? 'generic']
+    if (key) return text.catalogErrors[key]
   }
   return formatPluginError(message || text.catalogErrors.generic, locale)
 }
