@@ -838,14 +838,10 @@ pub(crate) fn figma_dithered_pixel(
     if !(alpha > 0.) {
         return Ok(Pixel::default());
     }
-    let phase = [px.rem_euclid(512) as u32, py.rem_euclid(512) as u32];
     // The exporters use the same 2× lattice and folding rule, but different
     // sine arithmetic. Coverage, filter weights and UNORM rounding are shared.
-    let noise = if profile == RasterProfile::FigmaMcp {
-        crate::figma_gradient::software_dither_offset(phase)
-    } else {
-        crate::figma_gradient::dither_offset(phase).map_err(|error| error.to_string())?
-    };
+    let noise =
+        crate::figma_gradient::reduced_dither_offset(px, py, profile == RasterProfile::FigmaMcp);
     let mut rgba = pixel
         .0
         .map(|value| (value.clamp(0., 1.) + noise).abs().min(1.));

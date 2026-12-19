@@ -1197,12 +1197,11 @@ impl Painter<'_> {
                                             )?;
                                             continue;
                                         }
-                                        let phase = [
-                                            (x0 + x as i32).rem_euclid(512) as u32,
-                                            (y0 + y as i32).rem_euclid(512) as u32,
-                                        ];
-                                        let noise = crate::figma_gradient::dither_offset(phase)
-                                            .map_err(|error| error.to_string())?;
+                                        let noise = crate::figma_gradient::reduced_dither_offset(
+                                            x0 + x as i32,
+                                            y0 + y as i32,
+                                            false,
+                                        );
                                         let mut rgba =
                                             pixel.0.map(|value| (value + noise).abs().min(1.));
                                         if alpha == 1. {
