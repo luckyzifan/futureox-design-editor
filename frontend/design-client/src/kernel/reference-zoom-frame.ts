@@ -144,14 +144,14 @@ export function nextReferenceSlot(
   for (let index = 0; index < frames.length; index++) {
     const frame = frames[index]
     if (!frame) continue
-    if (widest < 0 || frame.view.zoom < frames[widest]!.view.zoom - 1e-9) widest = index
+    if (frame.view.zoom < (frames[widest]?.view.zoom ?? Infinity) - 1e-9) widest = index
   }
   let chosen = -1
   for (let index = 0; index < frames.length; index++) {
     if (index === displayedSlot || index === widest) continue
     const frame = frames[index]
     if (!frame) return index
-    if (chosen < 0 || frame.view.zoom > frames[chosen]!.view.zoom + 1e-9) chosen = index
+    if (frame.view.zoom > (frames[chosen]?.view.zoom ?? -Infinity) + 1e-9) chosen = index
   }
   if (chosen >= 0) return chosen
   return frames.findIndex((_, index) => index !== displayedSlot)

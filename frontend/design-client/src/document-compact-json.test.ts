@@ -247,3 +247,16 @@ test('shared-style values stay opaque authored JSON while typed strokes hydrate'
 function instanceOf(doc: DesignDocument): string {
   return Object.values(doc.nodes).find(node => node.instance)!.id
 }
+
+test('opaque metadata keeps empty keys and node properties retain their JSON descriptors', () => {
+  const doc = richDocument()
+  const leaf = Object.values(doc.nodes)[0]
+  const raw = { '': { kind: 'frame', id: 'opaque', width: 2, height: 4, visible: true, opacity: 1 } }
+  Object.assign(leaf, { customRaw: raw })
+  Object.defineProperty(leaf, '__proto__', { value: { custom: 'data' }, enumerable: true })
+  const restored = parseDocumentJson(serializeDocumentJson(doc)).nodes[leaf.id]
+  expect(restored.customRaw).toEqual(raw)
+  expect(Object.getPrototypeOf(restored)).toBe(Object.prototype)
+  expect(Object.hasOwn(restored, '__proto__')).toBe(true)
+  expect(restored.__proto__).toEqual({ custom: 'data' })
+})

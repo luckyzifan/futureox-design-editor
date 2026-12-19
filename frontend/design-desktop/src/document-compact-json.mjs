@@ -214,9 +214,12 @@ export function serializeDocumentJson(value) {
   const setMode = (candidate, mode) => {
     if (isObjectValue(candidate)) modes.set(candidate, mode)
   }
+  // Only the first call is the synthetic root. Raw metadata may also use an empty key.
+  let atRoot = true
   const replacer = function (key, fieldValue) {
     assertPlainHolderValue(this, key)
-    if (key === '') {
+    if (atRoot) {
+      atRoot = false
       setMode(fieldValue, rootCompactMode(fieldValue))
       return fieldValue
     }

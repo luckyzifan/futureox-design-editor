@@ -313,13 +313,13 @@ function specializer(source: string) {
       try {
         const body = bodyOf(fn), found: string[] = []
         for (const match of body.matchAll(/\blet\s+([A-Za-z_]\w*)\s*=/g))
-          if (wholeWord(override.name).test(body.slice(match.index, statement(body, match.index).end))) found.push(match[1]!)
+          if (match[1] && wholeWord(override.name).test(body.slice(match.index, statement(body, match.index).end))) found.push(match[1])
         // A second declaration, or a mutable one, could change the bound value.
-        if (found.length > 1 || (found.length && [...body.matchAll(new RegExp(`\\b(?:let|var)\\s+${escape(found[0]!)}\\b`, 'g'))].length !== 1))
+        if (found.length > 1 || (found[0] !== undefined && [...body.matchAll(new RegExp(`\\b(?:let|var)\\s+${escape(found[0])}\\b`, 'g'))].length !== 1))
           throw Error(`WGSL specialization cannot bind ${override.name} in ${fn.name}`)
         // An override that reaches a function any other way would keep its default.
         if (!found.length && wholeWord(override.name).test(body)) throw Error(`WGSL specialization cannot bind ${override.name} in ${fn.name}`)
-        if (found[0] !== undefined) localCache.set(key, found[0]!)
+        if (found[0] !== undefined) localCache.set(key, found[0])
         return found[0]
       } catch (error) {
         localCache.set(key, error instanceof Error ? error : Error(String(error)))
@@ -344,18 +344,15 @@ function specializer(source: string) {
     // clone; the bound integer values only decide the clone bodies. Share the
     // reachability pass across all constants of the same entry/signature.
     const contextKey = [override?.name ?? '', argument?.fn ?? '', argument?.variable ?? '', argument?.value ?? ''].join('\0')
-    let memo = neededCaches.get(contextKey)
-    if (memo === undefined) {
-      memo = new Map()
-      neededCaches.set(contextKey, memo)
-    }
+    const memo = neededCaches.get(contextKey) ?? new Map<string, boolean>()
+    neededCaches.set(contextKey, memo)
     const needed = (fn: WgslFunction): boolean => {
-      const cached = memo!.get(fn.name)
+      const cached = memo.get(fn.name)
       if (cached !== undefined) return cached
-      memo!.set(fn.name, false)
+      memo.set(fn.name, false)
       const result = (bindings(fn).length > 0 && !isArgument(fn)) || callsOf(fn)
         .some(call => { const callee = functions.get(call.callee); return !!callee && (literalCall(fn, call) || needed(callee)) })
-      memo!.set(fn.name, result)
+      memo.set(fn.name, result)
       return result
     }
     if (!needed(entry)) return undefined
@@ -464,16 +461,21 @@ export function translatorSamplingSource(code: string): string {
  * with a caller that reaches only one. Bound constants still change `shade`'s
  * body and therefore its clone identity. */
 function shareClones(groups: readonly { suffix: string; clones: string[] }[]) {
-  const nameOf = (text: string) => text.match(/^(?:@[\w()=, \t]+\s*)*fn\s+(\w+)/)![1]!
+  const nameOf = (text: string) => text.match(/^(?:@[\w()=, \t]+\s*)*fn\s+(\w+)/)?.[1]
   type Clone = { name: string; base: string; suffix: string; text: string }
   const records = new Map<string, Clone>()
   for (const group of groups) for (const text of group.clones) {
     const name = nameOf(text)
-    if (!name.endsWith(group.suffix)) throw Error(`WGSL specialization clone ${name} lacks ${group.suffix}`)
+    if (!name || !name.endsWith(group.suffix)) throw Error(`WGSL specialization clone ${name} lacks ${group.suffix}`)
     if (records.has(name)) throw Error(`WGSL specialization duplicate clone ${name}`)
     records.set(name, { name, base: name.slice(0, -group.suffix.length), suffix: group.suffix, text })
   }
-  const idOf = (name: string) => ids.get(name)!
+  function lookup<K, V>(table: Map<K, V>, key: K) {
+    const value = table.get(key)
+    if (value === undefined) throw Error('Incomplete WGSL specialization clone map')
+    return value
+  }
+  const idOf = (name: string) => lookup(ids, name)
   let ids = new Map<string, number>()
   for (let round = 0; ; round++) {
     const keys = new Map<string, number>()
@@ -500,17 +502,17 @@ function shareClones(groups: readonly { suffix: string; clones: string[] }[]) {
     if (!canonical.has(id)) canonical.set(id, record.name)
   }
   const renamed = new Map<string, string>()
-  for (const record of records.values()) renamed.set(record.name, canonical.get(idOf(record.name))!)
+  for (const record of records.values()) renamed.set(record.name, lookup(canonical, idOf(record.name)))
   const kept = new Map<string, string>()
   const oldNames = [...renamed.keys()].sort((a, b) => b.length - a.length)
   for (const record of records.values()) {
-    const name = renamed.get(record.name)!
+    const name = lookup(renamed, record.name)
     if (kept.has(name)) continue
     const present = oldNames.filter(old => old !== name && record.text.includes(old))
     let text = record.text
     if (present.length) {
       const pattern = new RegExp(`\\b(?:${present.map(escape).join('|')})\\b`, 'g')
-      text = text.replace(pattern, old => renamed.get(old)!)
+      text = text.replace(pattern, old => lookup(renamed, old))
     }
     kept.set(name, text)
   }

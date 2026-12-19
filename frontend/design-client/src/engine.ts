@@ -1,3 +1,4 @@
+import { freehandRecipe } from './freehand-placement'
 import { serializeDocumentJson } from './document-compact-json'
 import { pointNetworkPatch } from './vector-point-corners'
 import { movePreviewPoseLimit } from './kernel/render-flag-policy'
@@ -2624,63 +2625,10 @@ export class Editor {
   addFreehand(n: DesignNode) {
     const action = beginEditorAction(this, CanvasAction.create, ActionSource.unknown, 203)
     try {
-    // change() settles any pending property edit before its recipe runs. A
-    // newly appended leaf cannot add a drop target or change the preceding mask
-    // chain. When no property preview is pending or resolving, resolve its drop
-    // frame and transform on the published immutable snapshot instead of walking
-    // every frame through Immer draft proxies on pointer release. A pending
-    // preview can still settle a fresh snapshot inside change(), so that case
-    // keeps the legacy in-recipe path.
-    const source = this.propertyPreview || this.propertyPreviewWrite ? undefined : this.state.doc
-    const sourcePage = source && !Object.hasOwn(source.nodes, n.id) &&
-      !n.children.length && (n.kind === 'vector' || n.kind === 'ellipse')
-      ? source.pages.find(page => page.id === this.state.page) : undefined
-    let dropIndex: CanvasDropIndex | undefined
-    let placedParent: string | undefined
-    let placedTransform: Matrix | undefined
-    if (source && sourcePage) {
-      dropIndex = createCanvasDropIndex(source, sourcePage.id, this.parentMap(source))
-      const overlay: DesignDocument = { ...source, nodes: { ...source.nodes, [n.id]: n } }
-      const center = apply(n.transform, { x: n.width / 2, y: n.height / 2 })
-      placedParent = canvasDropFrame(overlay, sourcePage.id, [n.id], center, false, dropIndex)
-      if (placedParent) placedTransform = multiply(inverse(worldMatrix(source, placedParent, dropIndex.parents)), n.transform)
-    }
-    this.change(
-      '绘制铅笔路径',
-      (d) => {
-        d.nodes[n.id] = cloneValue(n)
-        const page = d.pages.find((p) => p.id === this.state.page)!
-        if (n.vectorBrush && d.schemaVersion < 15) d.schemaVersion = 15
-        if (sourcePage && placedParent) {
-          // Nest like every other created layer. The frame cannot be inside an
-          // open page mask, so the authored tree needs no mask-chain rewrite.
-          d.nodes[placedParent].children.push(n.id)
-          d.nodes[n.id].transform = [...placedTransform!] as Matrix
-          return
-        }
-        page.children.push(n.id)
-        if (!sourcePage) {
-          const center = apply(n.transform, { x: n.width / 2, y: n.height / 2 })
-          const parent = canvasDropFrame(d, page.id, [n.id], center, false)
-          if (parent) {
-            page.children.splice(page.children.indexOf(n.id), 1)
-            d.nodes[parent].children.push(n.id)
-            d.nodes[n.id].transform = multiply(inverse(worldMatrix(d, parent)), n.transform)
-          } else breakOpenPageMaskChain(d, page.children, d.nodes[n.id], d)
-          return
-        }
-        // No frame claimed the center: preserve the page-root placement and
-        // break an unrelated open page mask chain exactly as before.
-        const center = apply(n.transform, { x: n.width / 2, y: n.height / 2 })
-        const parent = canvasDropFrame(d, page.id, [n.id], center, false, dropIndex)
-        if (parent) {
-          page.children.splice(page.children.indexOf(n.id), 1)
-          d.nodes[parent].children.push(n.id)
-          d.nodes[n.id].transform = multiply(inverse(worldMatrix(d, parent, dropIndex?.parents)), n.transform)
-        } else breakOpenPageMaskChain(d, sourcePage.children, d.nodes[n.id], source)
-      },
-      [n.id],
-    )
+      // A pending property edit can settle a different snapshot inside change().
+      const source = this.propertyPreview || this.propertyPreviewWrite ? undefined : this.state.doc
+      const recipe = freehandRecipe(n, this.state.page, source, doc => this.parentMap(doc))
+      this.change('绘制铅笔路径', recipe, [n.id])
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }

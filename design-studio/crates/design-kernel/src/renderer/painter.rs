@@ -2360,13 +2360,11 @@ impl Painter<'_> {
         let mut stored =
             capture.map_or_else(Vec::new, |(_, _, _, count)| Vec::with_capacity(count));
         let mut rows = capture.map_or_else(Vec::new, |_| Vec::with_capacity(area.h as usize));
-        let plane = match (key.as_ref(), phase_x, phase_y) {
-            (Some(key), Some((floor_x, _)), Some((floor_y, _))) => self
-                .image_planes
-                .lookup(&image, key)
-                .map(|plane| (plane, floor_x, floor_y)),
-            _ => None,
-        };
+        let plane = key.as_ref().zip(phase_x).zip(phase_y).and_then(
+            |((key, (floor_x, _)), (floor_y, _))| {
+                self.image_planes.lookup(&image, key).map(|p| (p, floor_x, floor_y))
+            },
+        );
         for y in area.y..area.bottom() {
             let row = plain.y_sample(y as f64 + sy);
             let cache_row = plane.as_ref().and_then(|(plane, floor_x, floor_y)| {

@@ -5,7 +5,7 @@
 // 10+ concurrent agents without duplicating multi-GB target directories on disk.
 import { isMainScript } from './lib/invoked.mjs'
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -49,33 +49,15 @@ export function discoverWarmTarget(cwd = repoRoot) {
   return null
 }
 
-/** Cargo compares source mtimes against seeded outputs. Copy-on-write clones
- * preserve the source checkout's older timestamps, which would rebuild every
- * first-party crate in a fresh worktree. Advance only clone-side metadata. */
-export function syncSeededMtimes(root, mtime = Date.now(), touch = utimesSync) {
-  const stamp = new Date(mtime)
-  let touched = 0
-  const visit = directory => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const target = path.join(directory, entry.name)
-      if (entry.isSymbolicLink()) continue
-      if (entry.isDirectory()) { visit(target); continue }
-      if (!entry.isFile() && !lstatSync(target).isFile()) continue
-      touch(target, stamp, stamp)
-      touched++
-    }
-  }
-  visit(root)
-  return touched
-}
-
+// Preserve artifact times. A warm checkout may have different source bytes,
+// so advancing fingerprints to checkout time can mask required recompiles.
 function cloneTreeCoW(src, dst, platform = process.platform) {
   if (platform === 'darwin') {
-    execFileSync('cp', ['-cR', src, dst], { stdio: 'pipe' })
+    execFileSync('cp', ['-cpR', src, dst], { stdio: 'pipe' })
     return 'apfs-clonefile'
   }
   if (platform === 'linux') {
-    execFileSync('cp', ['--reflink=always', '-R', src, dst], { stdio: 'pipe' })
+    execFileSync('cp', ['--reflink=always', '--preserve=timestamps', '-R', src, dst], { stdio: 'pipe' })
     return 'linux-reflink'
   }
   throw new Error(`Copy-on-write directory clone is not supported on ${platform}`)
@@ -87,8 +69,6 @@ export function seedCargoTarget({
   profile = 'desktop-dev',
   platform = process.platform,
   cloneImpl = cloneTreeCoW,
-  mtimeNow = Date.now(),
-  touchImpl = utimesSync,
 } = {}) {
   const resolvedDest = path.resolve(dest)
   const resolvedSource = source ? path.resolve(source) : discoverWarmTarget(repoRoot)
@@ -115,11 +95,9 @@ export function seedCargoTarget({
   }
   let strategy = null
   const cloned = []
-  let syncedMtimes = 0
   for (const { srcDir, dstDir, dstBase } of pairs) {
     mkdirSync(dstBase, { recursive: true })
     strategy = cloneImpl(srcDir, dstDir, platform)
-    syncedMtimes += syncSeededMtimes(dstDir, mtimeNow, touchImpl)
     cloned.push(path.relative(resolvedDest, dstDir))
   }
   const tagPath = path.join(resolvedDest, 'CACHEDIR.TAG')
@@ -129,7 +107,7 @@ export function seedCargoTarget({
       'Signature: 8a477f597d28d172789f06886806bc55\n# Created by Futureox seed-cargo-target.mjs\n',
     )
   }
-  return { seeded: true, strategy, profile, source: resolvedSource, dest: resolvedDest, cloned, syncedMtimes }
+  return { seeded: true, strategy, profile, source: resolvedSource, dest: resolvedDest, cloned }
 }
 
 const isMain = isMainScript(import.meta.url)

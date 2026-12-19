@@ -4013,13 +4013,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         setRubber({ ...p, width: 0, height: 0 })
       }
     }
-    if (['move', 'resize', 'scale', 'rotate'].includes(dragKind) &&
-        (editor.selectionSplitsLocked() || !ids.length ||
-          ids.some(id => isEffectivelyLocked(s.doc, id, editor.parentMap(s.doc))))) {
+    const sourceDocument = editor.state.doc, sourceParents = editor.parentMap(sourceDocument)
+    if (['move', 'resize', 'scale', 'rotate'].includes(dragKind) && (!ids.length || editor.selectionSplitsLocked() || ids.some(id => isEffectivelyLocked(sourceDocument, id, sourceParents)))) {
       if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
       return
     }
-    const sourceDocument=editor.state.doc,sourceParents=editor.parentMap(sourceDocument)
     const sourceEntries=sourceDocument===state.doc?entries:scene(sourceDocument,s.page)
     const matrices = Object.fromEntries(ids.map((id) => [id, worldMatrix(sourceDocument, id,sourceParents)]))
     const currentBox = ids.length === 0 ? emptyBox

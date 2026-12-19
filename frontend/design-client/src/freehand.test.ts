@@ -320,3 +320,24 @@ test('freehand release with a pending color preview settles it and keeps exact f
     expect(editor.state.doc.nodes[board.id].fills[0]).toMatchObject({ color: '#ff0000', opacity: .5 })
   } finally { editor.dispose() }
 })
+
+test('a detached stroke outside the frame breaks an open mask chain and stays in page coordinates', () => {
+  const doc = blank()
+  const mask = node('rectangle', 0, 0, 100, 100)
+  mask.mask = true
+  const board = node('frame', 0, 0, 32, 32)
+  doc.nodes = { [board.id]: board, [mask.id]: mask }
+  doc.pages[0].children = [board.id, mask.id]
+  const editor = new Editor(doc)
+  try {
+    const stroke = freehandNode(uid(), [{ x: 120, y: 150, pressure: 0.5 }, { x: 160, y: 170, pressure: 0.5 }],
+      defaultPencil(), 1, 'pencil', 'figma', 'en')
+    const original = [...stroke.transform]
+    editor.addFreehand(stroke)
+    const result = editor.state.doc
+    expect(result.pages[0].children).toEqual([board.id, mask.id, stroke.id])
+    expect(result.nodes[stroke.id].maskChain).toBe('break')
+    expect(result.nodes[stroke.id].transform).toEqual(original)
+    expect(stroke.maskChain).toBeUndefined()
+  } finally { editor.dispose() }
+})

@@ -1,3 +1,4 @@
+import { isHardwareAdapterDescription } from './hardware-adapter-description'
 import { planAdaptivePanTiles } from './adaptive-pan-tiles'
 import { navigationOverview, overviewWarmBatch } from './navigation-overview'
 import { isKernelErrorCode, KERNEL_ERROR_CODES } from './error-codes'
@@ -87,19 +88,6 @@ import { captureViewportPreview, reusableViewportPreview, viewportPreviewDeviceK
 
 let nextTerminalQualitySequence = 0
 const NATIVE_HISTORY_MIN_SETTLE_MS = 1000
-
-const SYNTHETIC_COMMIT_DESCRIPTIONS = new Set([
-  'WebGPU',
-  'exact local repair',
-  'exact whole viewport',
-  'exact zoom focus viewport',
-  'native commit viewport',
-  'retained native page translation',
-])
-
-function isHardwareAdapterDescription(description: string | undefined): description is string {
-  return typeof description === 'string' && description.length > 0 && !SYNTHETIC_COMMIT_DESCRIPTIONS.has(description)
-}
 
 /** O(1)-bounded check (`<= limit + 1` node visits) detecting whether at least
  * one selected container owns a multi-node subtree exceeding `limit` nodes.

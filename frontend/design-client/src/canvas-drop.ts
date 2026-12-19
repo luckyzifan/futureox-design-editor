@@ -73,15 +73,18 @@ function dropFrameGeometry(doc: DesignDocument, page: string, node: DesignNode, 
 /** Frame-local geometry handles rotation. The optional gesture index avoids a
  * full scene walk on every pointermove; it never caches camera-space pixels. */
 export function canvasDropFrame(doc: DesignDocument, page: string, roots: readonly string[], point: Point, force = false, index?: CanvasDropIndex,
-  { pruneClippedRoots = false, allowOversize = false }: { pruneClippedRoots?: boolean; allowOversize?: boolean } = {}): string | undefined {
+  { pruneClippedRoots = false, allowOversize = false, detachedRoot }: { pruneClippedRoots?: boolean; allowOversize?: boolean; detachedRoot?: DesignNode } = {}): string | undefined {
   const gesture = index?.document === doc.id && index.page === page ? index : undefined
   const indexed = gesture ?? createCanvasDropIndex(doc, page)
   const moving=new Set(roots),parents=indexed.parents
   const uiMode = interfacePreference.getSnapshot().uiMode
-  const sketchRoots = uiMode === 'sketch' ? roots.map(id => doc.nodes[id]) : undefined
+  // An unpublished stroke uses page coordinates. Resolve just that root
+  // directly so a pointer release never has to copy the document node map.
+  const rootNode = (id: string) => detachedRoot?.id === id ? detachedRoot : doc.nodes[id]
+  const sketchRoots = uiMode === 'sketch' ? roots.map(rootNode) : undefined
   // Figma Sections sit on the page or inside another Section; they never
   // become children of a frame.
-  const figmaSections = uiMode === 'figma' && roots.some(id => doc.nodes[id]?.kind === 'section')
+  const figmaSections = uiMode === 'figma' && roots.some(id => rootNode(id)?.kind === 'section')
   let lastRoot: string | undefined, outsideRoot = false
   for(const entry of indexed.frames) {
     if (pruneClippedRoots) {
@@ -107,7 +110,7 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
     if(!kernelFillWorld(n,point,world,1))continue
     if(entry.ancestors.some(id=>doc.nodes[id].clip&&!kernelFillWorld(doc.nodes[id],point,worldMatrix(doc,id,parents),1)))continue
     if(!force&&!allowOversize&&roots.some(id=>{
-      const child=doc.nodes[id],matrix=multiply(inv,worldMatrix(doc,id,parents))
+      const child = rootNode(id), matrix = multiply(inv, child === detachedRoot ? child.transform : worldMatrix(doc, id, parents))
       const size=bounds(boxPoints({x:0,y:0,width:child.width,height:child.height}).map(p=>apply(matrix,p)))
       return size.width>n.width+1e-9||size.height>n.height+1e-9
     }))continue

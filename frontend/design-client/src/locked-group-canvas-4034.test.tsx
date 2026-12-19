@@ -1,5 +1,4 @@
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom } from './test-dom'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -12,16 +11,14 @@ vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
   return { KernelSurface(props: import('./kernel/Surface').SurfaceProps) {
     useLayoutEffect(() => {
-      props.onPresentation?.({ ...props, epoch: props.presentationEpoch!, pixelRatio: 1, managed: false })
+      props.onPresentation?.({ ...props, epoch: props.presentationEpoch ?? 0, pixelRatio: 1, managed: false })
     }, [props.document, props.pageId, props.view, props.width, props.height, props.presentationEpoch, props.onPresentation])
     return <div data-testid="surface-boundary" />
   } }
 })
 let dom: any, root: Root, mount: HTMLDivElement, editor: Editor
 beforeEach(async () => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLCanvasElement', 'Element', 'Node', 'Event', 'MouseEvent', 'WheelEvent', 'KeyboardEvent', 'FocusEvent', 'localStorage'])
-    vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLCanvasElement', 'Element', 'Node', 'Event', 'MouseEvent', 'WheelEvent', 'KeyboardEvent', 'FocusEvent', 'localStorage'])
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Linux x86_64' })
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.stubGlobal('devicePixelRatio', 1)
   vi.stubGlobal('CSS', { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, character => `\\${character}`) })
@@ -44,7 +41,11 @@ afterEach(async () => {
   await act(async () => root.unmount()); editor.dispose(); interfacePreference.reset(); dom.window.close()
   vi.unstubAllGlobals(); vi.restoreAllMocks()
 })
-const host = () => mount.querySelector<HTMLElement>('[data-testid="canvas"]')!
+function host() {
+  const element = mount.querySelector<HTMLElement>('[data-testid="canvas"]')
+  if (!element) throw new Error('Canvas did not mount')
+  return element
+}
 async function render(nodes: DesignNode[], roots = nodes.map(n => n.id)) {
   const doc = blank('Locked group'); doc.nodes = Object.fromEntries(nodes.map(n => [n.id, n])); doc.pages[0].children = roots
   editor.load(doc); editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false })

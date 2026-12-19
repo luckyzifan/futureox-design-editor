@@ -186,7 +186,7 @@ test('apply damage before selecting misses, retaining untouched painted resident
 })
 
 test('damage retirement keeps the displayed bitmap alive until its frame leaves the display', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const close = vi.fn(), bitmap = { close } as unknown as ImageBitmap
   const seeds = ['4:0:0:0:0', '4:0:0:1:0'].map((key, i) => ({
     key, x: i * 512 - 1, y: -1, width: 514, height: 514, zoom: 4,
@@ -285,7 +285,7 @@ test('the first low-zoom frame requests native detail before any coarse preview'
 
 test('zoom cannot treat unowned WebGPU handles as covering resident pixels', async () => {
   worker.zooming = true
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   const h = harness(); h.render({ width: 512, view: { x: -512, y: 0, zoom: 4 } })
   await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
@@ -300,7 +300,7 @@ test('zoom cannot treat unowned WebGPU handles as covering resident pixels', asy
 
 test('partly exposed views keep continuity when existing WebGPU ownership is unknown', async () => {
   worker.zooming = true
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   const h = harness(); h.render()
   await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
@@ -315,7 +315,7 @@ test('partly exposed views keep continuity when existing WebGPU ownership is unk
 
 test('a low-zoom cold motion preview continues into exact tiles without another camera event', async () => {
   worker.zooming = true
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   const h = harness(); h.render({ view: {x:0,y:0,zoom:.2} })
   await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
@@ -331,7 +331,7 @@ test('a low-zoom cold motion preview continues into exact tiles without another 
 
 test('normal zoom continues to native pixels after an unowned-backing continuity capture', async () => {
   worker.zooming = true; worker.forceLod = true
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   const h = harness(); h.render()
   await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
@@ -359,7 +359,7 @@ test('metadata synchronization certifies retained pixels without requesting a ra
 })
 
 test('a hidden replacement backend still composes its ready tiles before handoff',async()=>{
-  vi.stubGlobal('WebGL2RenderingContext',class {})
+  installWebGl()
   vi.stubGlobal('navigator',{gpu:{}})
   const h=harness();h.render({visible:false})
   await vi.waitFor(()=>expect(worker.calls).toHaveLength(1))
@@ -412,7 +412,7 @@ test.each([{ presentationEpoch: 1 }, { rasterProfile: 'figmaSubpixel' as const }
 )
 
 test('settled zoom replaces motion density while the pan signal remains active', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   worker.zooming = true; worker.cameraMoving = true
   const h = harness(), options = { backend: 'webgl2' as const, view: { x: 0, y: 0, zoom: 31.5 } }
   h.render(options)
@@ -436,7 +436,7 @@ async function flushRasterWork() {
 }
 
 test('covered filtered navigation reprojects residents and resumes exact work when it settles', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const h = harness(), blur = makeNode('rectangle')
   blur.effects = [makeEffect('blur')]
   h.doc.nodes[blur.id] = blur; h.doc.pages[0].children.push(blur.id)
@@ -454,7 +454,7 @@ test('covered filtered navigation reprojects residents and resumes exact work wh
 })
 
 test('filtered navigation still renders a preview when retained pixels leave a gap', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const h = harness(), blur = makeNode('rectangle')
   blur.effects = [makeEffect('blur')]
   h.doc.nodes[blur.id] = blur; h.doc.pages[0].children.push(blur.id)
@@ -467,7 +467,7 @@ test('filtered navigation still renders a preview when retained pixels leave a g
 })
 
 test('held filtered pan reuses exact residents and bounded previews, then schedules only the latest exact release phase', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const h = harness(), blur = makeNode('rectangle')
   blur.effects = [makeEffect('blur')]
   h.doc.nodes[blur.id] = blur; h.doc.pages[0].children.push(blur.id)
@@ -512,7 +512,7 @@ test('held filtered pan reuses exact residents and bounded previews, then schedu
  * raster transport/planner boundaries are doubles; this counts work admission,
  * not GPU speed or pixel fidelity. */
 test.each([60, 120])('continuous 0.1x to 32x zoom at %i Hz skips intermediate exact plans', async hz => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
   const h = harness(), policy = new NavigationZoom({ x: 0, y: 0, zoom: .1 })
@@ -545,7 +545,7 @@ test.each([60, 120])('continuous 0.1x to 32x zoom at %i Hz skips intermediate ex
 })
 
 test('unoptimized per-camera policy admits many intermediate plans for the same one-second gesture', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
   const h = harness()
@@ -559,7 +559,7 @@ test('unoptimized per-camera policy admits many intermediate plans for the same 
 })
 
 test('same preview sample is not resubmitted on every pan event, but resizing admits its new extent', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   worker.navigation = { active: true, suspended: false,
     sample: { active: true, sequence: 1, view: { x: 0, y: 0, zoom: 32 } } }
   const h = harness()
@@ -574,7 +574,7 @@ test('same preview sample is not resubmitted on every pan event, but resizing ad
 })
 
 test('hidden navigation cancels previews and admits no exact work until visible', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   worker.navigation = { active: true, suspended: false,
     sample: { active: true, sequence: 1, view: { x: 0, y: 0, zoom: 32 } } }
   const h = harness(), options = { backend: 'webgl2', view: { x: 0, y: 0, zoom: 32 } }
@@ -589,7 +589,7 @@ test('hidden navigation cancels previews and admits no exact work until visible'
 })
 
 test('fractional pan settles onto native phase once, while identical camera renders add no jobs', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   worker.cameraMoving = true
   const h = harness(), options = { backend: 'webgl2', view: { x: .1, y: -.375, zoom: 32 } }
   let output = h.render(options); await flushRasterWork()
@@ -628,7 +628,7 @@ test('fractional pan settles onto native phase once, while identical camera rend
 })
 
 test('integer-pixel pan keeps canonical resident hits without a settle reraster', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   worker.cameraMoving = true
   const h = harness(), options = { backend: 'webgl2', view: { x: 1, y: -2, zoom: 4 } }
   h.render(options); await flushRasterWork()
@@ -655,7 +655,7 @@ async function acknowledgedNavigationCapture(h: ReturnType<typeof harness>, opti
 }
 
 async function navigationReturnFixture() {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   vi.stubGlobal('requestAnimationFrame', () => 1); vi.stubGlobal('cancelAnimationFrame', () => {})
   const h = harness(false), first = { backend: 'webgpu', width: 512, height: 256,
@@ -704,7 +704,7 @@ test.each(['document', 'dpr', 'device-owner'] as const)('whole-navigation revisi
 })
 
 test.each(['text', 'plain-image'] as const)('default %s navigation reuses covering physical-density tiles before a redundant coarse capture', async kind => {
-  vi.stubGlobal('WebGL2RenderingContext', class {}); vi.stubGlobal('navigator', { gpu: {} })
+  installWebGl(); vi.stubGlobal('navigator', { gpu: {} })
   vi.stubGlobal('requestAnimationFrame', () => 1); vi.stubGlobal('cancelAnimationFrame', () => {})
   const h = harness(), source = makeNode(kind === 'text' ? 'text' : 'rectangle')
   if (kind === 'plain-image') source.fills[0] = { ...source.fills[0], kind: 'image', image: 'data:image/png;base64,unchanged-source' }
@@ -730,7 +730,7 @@ test.each(['text', 'plain-image'] as const)('default %s navigation reuses coveri
 })
 
 test.each(['under-density', 'partial-coverage'] as const)('navigation still captures when cached tiles have %s', async kind => {
-  vi.stubGlobal('WebGL2RenderingContext', class {}); vi.stubGlobal('navigator', { gpu: {} })
+  installWebGl(); vi.stubGlobal('navigator', { gpu: {} })
   vi.stubGlobal('requestAnimationFrame', () => 1); vi.stubGlobal('cancelAnimationFrame', () => {})
   const h = harness(), options = { backend: 'webgpu', width: 512, height: 256, view: { x: 0, y: 0, zoom: 4 } }
   h.render(options); await flushRasterWork(); h.render(options)
@@ -749,7 +749,7 @@ test.each(['under-density', 'partial-coverage'] as const)('navigation still capt
 })
 
 test('navigation cannot reuse old-device native tiles after a new owner acknowledges its frame', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {}); vi.stubGlobal('navigator', { gpu: {} })
+  installWebGl(); vi.stubGlobal('navigator', { gpu: {} })
   vi.stubGlobal('requestAnimationFrame', () => 1); vi.stubGlobal('cancelAnimationFrame', () => {})
   const h = harness(), options = { backend: 'webgpu', width: 512, height: 256, view: { x: 0, y: 0, zoom: 4 } }
   h.render(options); await flushRasterWork(); h.render(options)
@@ -775,7 +775,7 @@ test('navigation cannot reuse old-device native tiles after a new owner acknowle
 })
 
 test('many resizes of a blocked navigation sample retain only the latest waiting extent', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   worker.navigation = { active: true, suspended: false,
     sample: { active: true, sequence: 1, view: { x: 0, y: 0, zoom: 32 } } }
   const h = harness(), options = { backend: 'webgl2', view: { x: 0, y: 0, zoom: 32 } }
@@ -790,7 +790,7 @@ test('many resizes of a blocked navigation sample retain only the latest waiting
 })
 
 test('navigation budget errors containing real device loss still report failure', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   worker.navigation = { active: true, suspended: false,
     sample: { active: true, sequence: 1, view: { x: 0, y: 0, zoom: 32 } } }
   const h = harness(), onRenderFailure = vi.fn()
@@ -801,7 +801,7 @@ test('navigation budget errors containing real device loss still report failure'
 })
 
 test('language changes refresh the visible GPU status and compositor label on the current canvas', () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const h = harness(false)
   for (const locale of ['en', 'zh-CN', 'en'] as const) {
     const tree = h.render({ locale })
@@ -874,7 +874,7 @@ test.each(['no pixels', 'covered preview'])('%s keeps center-first native reques
 })
 
 test('superseded gap repair stops old batches and reuses tiles delivered while the latest plan waits', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', {})
   const bounds = { x: 0, y: 0, width: 3072, height: 3072 }
   worker.plan = planTiles(bounds, 1); worker.cameraMoving = true
@@ -914,7 +914,7 @@ test('superseded gap repair stops old batches and reuses tiles delivered while t
 })
 
 test('cold startup first paints one full viewport preview, then atomically reveals all exact tiles', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const h = harness(false), options = { backend: 'webgl2', view: { x: 0, y: 0, zoom: 4 } }
   h.render(options)
   await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
@@ -957,7 +957,7 @@ test('cold startup first paints one full viewport preview, then atomically revea
 })
 
 test('optional startup budget failure continues exact work without repeated previews or partial exposure', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const h = harness(false), options = { backend: 'webgl2', view: { x: 0, y: 0, zoom: 32 } }, failure = vi.fn()
   h.render({ ...options, onRenderFailure: failure })
   await vi.waitFor(() => expect(worker.calls).toHaveLength(1)); worker.calls[0].resolve()
@@ -975,7 +975,7 @@ test('optional startup budget failure continues exact work without repeated prev
 })
 
 test('late startup preview from another document is released and never becomes visible', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const h = harness(false), options = { backend: 'webgl2', view: { x: 0, y: 0, zoom: 4 } }
   h.render(options)
   await vi.waitFor(() => expect(worker.calls).toHaveLength(1)); worker.calls[0].resolve()
@@ -992,7 +992,7 @@ test('late startup preview from another document is released and never becomes v
 })
 
 test('reversed zoom with optional budget pressure retains the previous whole viewport preview', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const h = harness(false), options = { backend: 'webgl2' }
   worker.navigation = { active: true, suspended: false,
     sample: { active: true, sequence: 1, view: { x: 0, y: 0, zoom: 32 } } }
@@ -1019,7 +1019,7 @@ test('reversed zoom with optional budget pressure retains the previous whole vie
 // A navigation capture is provisional and therefore not in displayed.residents.
 // Reusing its key must not tear down its pixels before the next upload is ready.
 test.each(['webgl2', 'webgpu'] as const)('pending %s navigation replacement preserves acknowledged pixels at the live camera', async backend => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
   const h = harness(false)
@@ -1054,7 +1054,7 @@ test.each(['webgl2', 'webgpu'] as const)('pending %s navigation replacement pres
 })
 
 test('repeated viewport extents of one navigation sample cannot replace an uploading capture', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const h = harness(false), view = { x: -.25, y: .75, zoom: 2 }
   worker.navigation = { active: true, suspended: false, sample: { active: true, sequence: 1, view } }
   const captures: any[] = []
@@ -1072,7 +1072,7 @@ test('repeated viewport extents of one navigation sample cannot replace an uploa
 })
 
 test('navigation history remains byte-budgeted during a long gesture', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
   const h = harness(false)
@@ -1101,7 +1101,7 @@ test('navigation history remains byte-budgeted during a long gesture', async () 
 
 
 test.each(['document', 'page', 'epoch'] as const)('a pending navigation capture cannot survive a %s contract change', async change => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const h = harness(false), view = { x: -.25, y: .75, zoom: 2 }
   worker.navigation = { active: true, suspended: false, sample: { active: true, sequence: 1, view } }
   h.render({ backend: 'webgl2', view })
@@ -1119,7 +1119,7 @@ test.each(['document', 'page', 'epoch'] as const)('a pending navigation capture 
 })
 
 test('overlapping captures with translucent scene pixels never double-compose during handoff', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const h = harness(false), view = { x: -.25, y: .75, zoom: 2 }
   let compositor: any
   for (const sequence of [1, 2]) {
@@ -1142,7 +1142,7 @@ test('overlapping captures with translucent scene pixels never double-compose du
 })
 
 test('page A → B → A reuses bounded mounted pixels without another raster request', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const h = harness()
   h.doc.pages.push({ ...h.doc.pages[0], id: 'page-b', name: 'B', children: [] })
   h.render()
@@ -1165,7 +1165,7 @@ test('page A → B → A reuses bounded mounted pixels without another raster re
 })
 
 test('a cached page still synchronizes a new document whose local edit has not reached the worker', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const doc = blank('two pages')
   const first = doc.pages[0].id
   const shape = makeNode('rectangle', 20, 20, 100, 100)
@@ -1193,7 +1193,7 @@ test('a cached page still synchronizes a new document whose local edit has not r
 })
 
 test('inactive page pixels are discarded on an edit, including undo/font/resource replacements', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const h = harness()
   h.doc.pages.push({ ...h.doc.pages[0], id: 'page-b', name: 'B', children: [] })
   h.render()
@@ -1208,7 +1208,7 @@ test('inactive page pixels are discarded on an edit, including undo/font/resourc
 })
 
 test('fast zoom-out prefers the wider phase-native viewport while the new wide capture is delayed', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
   const h = harness(false)
@@ -1242,7 +1242,7 @@ test('fast zoom-out prefers the wider phase-native viewport while the new wide c
 // A pinned whole-page overview proves geometry coverage, not navigation-tier
 // sampling quality. It must remain visible without suppressing the next sample.
 test('coarse filtered-page overview cannot indefinitely suppress navigation-tier refresh', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const overview: RasterTile = { key: 'overview:coarse', x: -1, y: -1, width: 514, height: 514, zoom: 1 / 32 }
   const h = harness([overview]), blur = makeNode('rectangle')
   blur.effects = [makeEffect('blur')]
@@ -1257,7 +1257,7 @@ test('coarse filtered-page overview cannot indefinitely suppress navigation-tier
 })
 
 test('settled native repair refines coarse-only edges before an already-sharp center', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const bounds = { x: 0, y: 0, width: 1536, height: 512 }
   worker.plan = planTiles(bounds, 1)
   const center = worker.plan.find(tile => tile.x === 511)!
@@ -1280,7 +1280,7 @@ test('settled native repair refines coarse-only edges before an already-sharp ce
 
 const compileBudget = () => markRenderFailure(new Error('PREVIEW_BUDGET: GPU surface budget exceeded'), { failureCategory: 3, failureCode: 64, failureStage: 5 })
 test('budget latch suppresses same sampled target despite thirteen changing live inputs, then admits changed target', async () => {
- vi.stubGlobal('WebGL2RenderingContext', class {})
+ installWebGl()
  const h=harness(false), sample={x: -18431.35,y: -17471.41,zoom:31.913}
  worker.navigation={active:true,suspended:false,sample:{active:true,sequence:1,view:sample}}
  h.render({backend:'webgl2',view:sample}); await vi.waitFor(()=>expect(worker.calls).toHaveLength(1))
@@ -1292,7 +1292,7 @@ test('budget latch suppresses same sampled target despite thirteen changing live
  h.render({backend:'webgl2',view:next});await vi.waitFor(()=>expect(worker.calls).toHaveLength(2))
 })
 test('budget latch cannot poison final exact fill after navigation exit', async () => {
- vi.stubGlobal('WebGL2RenderingContext', class {})
+ installWebGl()
  const h=harness(false), view={x:0,y:0,zoom:32}
  worker.navigation={active:true,suspended:false,sample:{active:true,sequence:1,view}}
  h.render({backend:'webgl2',view});await vi.waitFor(()=>expect(worker.calls).toHaveLength(1))
@@ -1305,7 +1305,7 @@ test('budget latch cannot poison final exact fill after navigation exit', async 
 async function settleRejected(){for(let i=0;i<32;i++)await Promise.resolve()}
 
 test('old navigation rejection cannot clear newer admission or its budget latch', async () => {
- vi.stubGlobal('WebGL2RenderingContext', class {})
+ installWebGl()
  const h=harness(false), first={x:0,y:0,zoom:32},next={x:10,y:0,zoom:32}
  worker.navigation={active:true,suspended:false,sample:{active:true,sequence:1,view:first}}
  h.render({backend:'webgl2',view:first});await vi.waitFor(()=>expect(worker.calls).toHaveLength(1))
@@ -1320,7 +1320,7 @@ test('old navigation rejection cannot clear newer admission or its budget latch'
  expect(worker.calls).toHaveLength(2)
 })
 test.each(['document','fonts','epoch'] as const)('failed navigation budget is invalidated by %s',async change=>{
- vi.stubGlobal('WebGL2RenderingContext', class {})
+ installWebGl()
  const h=harness(false),view={x:0,y:0,zoom:32}
  worker.navigation={active:true,suspended:false,sample:{active:true,sequence:1,view}}
  h.render({backend:'webgl2',view});await vi.waitFor(()=>expect(worker.calls).toHaveLength(1))
@@ -1331,7 +1331,7 @@ test.each(['document','fonts','epoch'] as const)('failed navigation budget is in
 
 
 test('real Editor page switching drives Surface reuse without new raster work or a new worker', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const doc = blank('real page switch'), second = blank('second').pages[0]
   doc.pages.push(second)
   const editor = new Editor(doc), first = editor.state.page
@@ -1356,7 +1356,7 @@ test('real Editor page switching drives Surface reuse without new raster work or
 
 
 test('a cold 3200% capture yields to a fourfold zoom-out before coverage is ready',async()=>{
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator',{gpu:{}})
   vi.stubGlobal('requestAnimationFrame',()=>1);vi.stubGlobal('cancelAnimationFrame',()=>{})
   const h=harness(false),first={x:0,y:0,zoom:32},next={x:0,y:0,zoom:1}
@@ -1375,7 +1375,7 @@ test('a cold 3200% capture yields to a fourfold zoom-out before coverage is read
 })
 
 test.each(['webgl2', 'webgpu'] as const)('pending %s preview survives raw pan and later samples, then starts only the latest waiting camera', async backend => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   vi.stubGlobal('requestAnimationFrame', () => 1); vi.stubGlobal('cancelAnimationFrame', () => {})
   const h = harness(false), first = { x: 0, y: 0, zoom: 32 }
@@ -1414,7 +1414,7 @@ test.each(['webgl2', 'webgpu'] as const)('pending %s preview survives raw pan an
 
 test.each(['edit', 'undo', 'fonts', 'page', 'epoch', 'dpr', 'extent', 'pause', 'hidden', 'suspended'] as const)(
   'a running and queued navigation capture lose ownership on %s, releasing a late result exactly once', async change => {
-    vi.stubGlobal('WebGL2RenderingContext', class {})
+    installWebGl()
     const h = harness(false), first = { x: -.25, y: .75, zoom: 2 }, next = { ...first, x: -20 }
     const base = { backend: 'webgl2', view: first }
     worker.navigation = { active: true, suspended: false, sample: { active: true, sequence: 1, view: first } }
@@ -1466,7 +1466,7 @@ test('a changed acknowledged GPU owner cancels the running navigation capture be
 })
 
 test('a completed old-camera capture under cache pressure cannot evict the held frame or borrow the latest foreground reserve', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('requestAnimationFrame', () => 1); vi.stubGlobal('cancelAnimationFrame', () => {})
   // Real admission arithmetic, without allocating fake 128 MiB pixels. The
   // transport double supplies only handles; these two held sources consume
@@ -1508,7 +1508,7 @@ test('a completed old-camera capture under cache pressure cannot evict the held 
  * assertions prove work admission, not actual wheel timing or sharp pixels. */
 function nativeNavigationHost() {
   vi.stubEnv('VITE_DESIGN_NATIVE_NAVIGATION', '1'); vi.stubEnv('VITE_DESIGN_EXACT_CLAMP_PREFIX', '1')
-  vi.stubGlobal('WebGL2RenderingContext', class {}); vi.stubGlobal('navigator', { gpu: {} })
+  installWebGl(); vi.stubGlobal('navigator', { gpu: {} })
   vi.stubGlobal('requestAnimationFrame', () => 1); vi.stubGlobal('cancelAnimationFrame', () => {})
   Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true }); worker.dpr = 2
 }
@@ -1673,7 +1673,7 @@ test('native navigation budget rejection cannot resubmit a lower-density preview
 
 function sharpSurfaceHost() {
   vi.stubEnv('VITE_DESIGN_SHARP_ZOOM', '1')
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
@@ -2250,7 +2250,7 @@ test('unmount cancels a pending sequential capture and never publishes its late 
 // Cold zoom-out acceptance here is orchestration/geometry only. No child GPU
 // compositor, texture pixels or physical display completion is simulated.
 async function highZoomCoverageFixture() {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('requestAnimationFrame', () => 1); vi.stubGlobal('cancelAnimationFrame', () => {})
   worker.dynamicPlan = true
   const seeds = planTiles({ x: 0, y: 0, width: 1024 / 32, height: 512 / 32 }, 32)
@@ -2337,7 +2337,7 @@ test.each(['document', 'page', 'session', 'paused'] as const)('late running zoom
 
 
 test('a large pan during an active shrink sample draws the live camera, not the stale sample', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
   const h = harness(false)
@@ -2376,7 +2376,7 @@ test('a large pan during an active shrink sample draws the live camera, not the 
 })
 
 test('releasing a pan after shrink yields the pre-pan capture that misses the final viewport', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
@@ -2410,7 +2410,7 @@ test('releasing a pan after shrink yields the pre-pan capture that misses the fi
 })
 
 test('a long pan while the zoom sample still lags draws the live camera', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
   const h = harness(false)
@@ -2485,7 +2485,7 @@ test('zoom-out coverage budget rejection immediately resumes native repair witho
 
 
 test('device replacement discards a late settled coverage result and wakes current-view repair', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {}); vi.stubGlobal('navigator', { gpu: {} })
+  installWebGl(); vi.stubGlobal('navigator', { gpu: {} })
   vi.stubGlobal('requestAnimationFrame', () => 1); vi.stubGlobal('cancelAnimationFrame', () => {})
   worker.dynamicPlan = true
   const seeds = planTiles({ x: 0, y: 0, width: 1024 / 32, height: 512 / 32 }, 32).map((tile, index) => ({ ...tile, gpuTile: 8900 + index }))
@@ -2513,7 +2513,7 @@ test('device replacement discards a late settled coverage result and wakes curre
 })
 
 async function editedViewportPreviewFixture(background = '#ff0000') {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
@@ -2648,7 +2648,7 @@ test.each(['0','1'])('cold resident preview repairs by replacement while exact t
   vi.stubEnv('VITE_DESIGN_PROGRESSIVE_NATIVE_REPAIR',flag)
   vi.stubEnv('VITE_DESIGN_WHOLE_VIEWPORT_REFINE','0')
   vi.stubEnv('VITE_DESIGN_ATOMIC_VIEWPORT_REFINE','0')
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   worker.plan = planTiles({ x: 0, y: 0, width: 512, height: 256 }, 4)
   const h = harness(false), options = { backend: 'webgpu', width: 2048, height: 1024, view: { x: 0, y: 0, zoom: 4 } }
@@ -2756,7 +2756,7 @@ test('a rejected viewport crop retries the original cells at the same density', 
 })
 
 test('whole-page translation fills original native world misses through the bounded existing canvas owner',async()=>{
-  vi.stubGlobal('WebGL2RenderingContext',class {});vi.stubGlobal('navigator',{gpu:{}})
+  installWebGl();vi.stubGlobal('navigator',{gpu:{}})
   Object.assign(worker.policy,{desktopFullMath:true,desktopDisplay:true});worker.dpr=2;worker.dynamicPlan=true
   const seeds=planTiles({x:0,y:0,width:128,height:128},2).map((tile,i)=>({...tile,gpuTile:700+i}))
   const h=harness(seeds),options:any={backend:'webgpu',width:128,height:128,view:{x:0,y:0,zoom:1}}
@@ -2928,7 +2928,7 @@ test.each(['same','camera','dpr','epoch','policy','document','device'] as const)
 })
 
 test('continuous zoom keeps shown residents when a matching preview arrives and the wheel moves again', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
@@ -3046,7 +3046,7 @@ test.each(['native reuse', 'camera change', 'feature disabled', 'quick refresh']
 )
 
 test('default-on wholeViewportCommit commits atomically with physical camera, accepts 150% ULP coverage, and hits cache on revisit', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
@@ -3124,7 +3124,7 @@ test.each([
   { zoom: 1 / 8, profile: 'analytic', whole: true },
   { zoom: 1 / 16, profile: 'figmaSubpixel', whole: true },
 ])('initial overview at $zoom with $profile chooses the exact native-density plan', async ({ zoom, profile, whole }) => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
   worker.cameraMoving = false
@@ -3201,7 +3201,7 @@ test.each([
   })
 
 test('wholeViewportCommit budget fallback delivers replacement tiles atomically without piecemeal partial exposure', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
   worker.zooming = false
@@ -3237,7 +3237,7 @@ test('wholeViewportCommit budget fallback delivers replacement tiles atomically 
 })
 
 test('optional navigation preview Compositing memory budget exceeded recovers cleanly without failing the canvas', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
   worker.dpr = 2
@@ -3262,7 +3262,7 @@ test.each([
     'Decoded image budget exceeded: private payload', false],
   ['unrelated render error remains a red failure', 'Page not found', false],
 ] as const)('%s', async (_name, message, retained) => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   const h = harness(), onRenderFailure = vi.fn(), options = { locale: 'zh-CN' as const, onRenderFailure }
   h.render(options)
   await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
@@ -3281,7 +3281,7 @@ test.each([
 })
 
 test('unmanaged analytic Sketch backdrop-blur pages skip wholeViewportCommit while shadow and managed/figmaSubpixel pages keep it', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
   worker.zooming = false
@@ -3334,7 +3334,7 @@ test('unmanaged analytic Sketch backdrop-blur pages skip wholeViewportCommit whi
 })
 
 test('desktop WebGPU cold start skips sub-1x startup/continuity previews and submits exact native tiles directly', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
   worker.zooming = false
@@ -3365,7 +3365,7 @@ test('desktop WebGPU cold start skips sub-1x startup/continuity previews and sub
 })
 
 test('a settled desktop WebGPU viewport change skips the continuity preview and starts exact native tiles immediately', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   vi.stubGlobal('requestAnimationFrame', () => 1)
   vi.stubGlobal('cancelAnimationFrame', () => {})
@@ -3418,13 +3418,13 @@ test('a settled desktop WebGPU viewport change skips the continuity preview and 
   const requests = worker.calls.slice(before)
   expect(requests.some(call => call.options.renderIntent === 'preview' || call.options.livePreview)).toBe(false)
   const exact = requests.find(call => Array.isArray(call.options.tileViewport) && call.options.tileViewport.length > 0)
-  expect(exact).toBeDefined()
-  expect(exact!.options.renderIntent).toBe('canvas')
-  expect(exact!.options.tileViewport.every((tile: RasterTile) => tile.zoom === next.view.zoom * worker.dpr)).toBe(true)
+  if (!exact) throw new Error('Missing exact tile request')
+  expect(exact.options.renderIntent).toBe('canvas')
+  expect(exact.options.tileViewport.every((tile: RasterTile) => tile.zoom === next.view.zoom * worker.dpr)).toBe(true)
 })
 
 test('cancelled optional coverage preview still proceeds to exact tile fill when the request stays current', async () => {
-  vi.stubGlobal('WebGL2RenderingContext', class {})
+  installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })
   Object.assign(worker.policy, { desktopFullMath: false, desktopDisplay: false })
   worker.zooming = false
@@ -3538,3 +3538,7 @@ test.each([false, true])('selection arriving before a stroke reuses only the mat
     expect(request.options.tileViewport.length).toBeLessThan(seeds.length)
   }
 })
+
+function installWebGl() {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+}

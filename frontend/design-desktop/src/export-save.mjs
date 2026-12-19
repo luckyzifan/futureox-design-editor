@@ -461,3 +461,19 @@ export function startValidatedExportDrag(webContents, staged, icon) {
   webContents.startDrag(payload)
   return { fileCount: staged.paths.length, names: staged.names }
 }
+
+export function folderExportFailure(error, text) {
+  if (error?.code === 'EXPORT_FOLDER_PARTIAL') {
+    return {
+      status: 'error',
+      code: 'EXPORT_FOLDER_PARTIAL',
+      message: text.exportFolderPartial(error.writtenNames, error.failedName),
+      writtenFiles: error.writtenNames,
+      failedFile: error.failedName,
+    }
+  }
+  if (error?.code === 'EXPORT_SAVE_REJECTED') {
+    return { status: 'error', code: 'EXPORT_SAVE_REJECTED', message: text.exportSaveRejected }
+  }
+  throw error
+}

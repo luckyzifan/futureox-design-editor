@@ -643,7 +643,7 @@ export class WebGlDriver implements Driver {
     }
     try {
       if (this.managed && u[16] === 22) {
-        const channelLocation = (this.filterChannel ??= gl.getUniformLocation(this.filterProgram!, 'filterChannel'))
+        const channelLocation = (this.filterChannel ??= gl.getUniformLocation(program, 'filterChannel'))
         let draws = 0
         for (let channel = 0; channel < 4; channel++) {
           if (!(channels & (1 << channel))) continue

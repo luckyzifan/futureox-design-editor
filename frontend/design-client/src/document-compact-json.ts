@@ -271,8 +271,11 @@ export function serializeDocumentJson(value: unknown): string {
   const setMode = (candidate: unknown, mode: CompactMode) => {
     if (isObjectValue(candidate)) modes.set(candidate, mode)
   }
+  // Only the first call is the synthetic root. Raw metadata may also use an empty key.
+  let atRoot = true
   const replacer = function(this: unknown, key: string, fieldValue: unknown): unknown {
-    if (key === '') {
+    if (atRoot) {
+      atRoot = false
       setMode(fieldValue, rootCompactMode(fieldValue))
       return fieldValue
     }
@@ -309,7 +312,10 @@ function normalizeDefaults(target: RecordValue, defaults: RecordValue, omittable
   const keys = Object.keys(target)
   for (const key of keys) {
     const omitted = omittable ? omittable.has(key) : true
-    if (!omitted || !isDefaultField(key, target[key], defaults)) result[key] = target[key]
+    if (key === '__proto__') {
+      // Preserve a JSON data property without changing the prototype.
+      Object.defineProperty(result, key, { value: target[key], enumerable: true, configurable: true, writable: true })
+    } else if (!omitted || !isDefaultField(key, target[key], defaults)) result[key] = target[key]
   }
   for (const key of Object.keys(defaults)) {
     if (omittable && !omittable.has(key)) {
