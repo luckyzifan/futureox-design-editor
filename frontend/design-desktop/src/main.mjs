@@ -19,6 +19,7 @@ import { createDesignKnowledgeHost } from './knowledge-host.mjs'
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from './render-terminal-diagnostics.mjs'
 import { createPetHost } from './pet/host.mjs'
 import { diagnosticFileAdapter } from './diagnostic-file.mjs'
+import { HOST_ERROR_LOG_DIRECTORY, createHostErrorReporter, hostErrorLogEnabled } from './host-error-log.mjs'
 import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout } from './keyboard-shortcuts.mjs'
 import { registerAutomationBridge } from './automation-bridge.mjs'
 import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'
@@ -131,13 +132,11 @@ import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
 import { createPrototypeWindow } from './prototype-window.mjs'
 import { createAssistantWindow } from './assistant-window.mjs'
-
 // V8 compile cache for the host module graph. Warm launches reuse compiled
 // bytecode instead of re-parsing every host module. Best-effort by design: an
 // unavailable or read-only cache directory is an optimization miss, never a
 // startup failure or a policy decision.
 try { module.enableCompileCache?.() } catch { /* compile cache unavailable */ }
-
 let interfaceLocale = detectSystemLocale(app)
 const fileDialog = createLinuxDialogFacade({
   dialog,
@@ -347,6 +346,7 @@ if(peerWindowId!==undefined){
 }
 const localChildren=new Set()
 let pendingPeerLaunches = 0
+const hostErrors = createHostErrorReporter({ enabled: hostErrorLogEnabled(process.env), directory: path.join(app.getPath('userData'), HOST_ERROR_LOG_DIRECTORY), scope: 'desktop-main' })
 if (!desktopProfile && peerWindowId === undefined) {
   // 3917bba91 renamed the app (Forma* → futureox-desgin*), which re-homes every
   // durable store under the new productName. Carry the old profile's catalog,
@@ -359,7 +359,7 @@ if (!desktopProfile && peerWindowId === undefined) {
     }))
     if (migrated) console.log(`LEGACY_USER_DATA_MIGRATED ${migrated.source} ${migrated.copied.length}`)
   } catch (error) {
-    console.warn(`Legacy user data migration skipped: ${error}`)
+    hostErrors.warn('Legacy user data migration skipped', error, { operation: 'legacy-user-data-migration' })
   }
 }
 if (!desktopProfile && peerWindowId === undefined && typeof app.setPath === 'function') {
@@ -449,7 +449,7 @@ async function createSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
   try { pluginStorageDb = path.join(await realpath(sharedProfileRoot), 'plugin-storage-v1.sqlite3') }
   catch {
     try { pluginStorageDb = path.join(await realpath(app.getPath('userData')), 'plugin-storage-v1.sqlite3') }
-    catch { console.warn('Local plugin storage profile is unavailable') }
+    catch (error) { hostErrors.warn('Local plugin storage profile is unavailable', error, { operation: 'plugin-storage-profile' }) }
   }
   backendEpoch += 1
   const sidecar = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec, transferBudget, startupTimeoutMs: 150_000 })
@@ -750,13 +750,13 @@ const windowlessOpenFilters = () => [
 function noteRecent(filePath) {
   if (!isSupportedLaunchFilePath(filePath, process.platform)) return
   if (process.platform === 'darwin' || process.platform === 'win32') {
-    try { app.addRecentDocument(filePath) } catch (error) { console.warn('Could not update recent documents:', error.message) }
+    try { app.addRecentDocument(filePath) } catch (error) { hostErrors.warn('Could not update recent documents', error, { operation: 'recent-documents-add' }) }
   }
   recentDocuments.add(filePath)
   if (hostReady && process.platform !== 'darwin') rebuildApplicationMenu()
 }
 function clearRecentDocuments() {
-  try { app.clearRecentDocuments?.() } catch (error) { console.warn('Could not clear recent documents:', error.message) }
+  try { app.clearRecentDocuments?.() } catch (error) { hostErrors.warn('Could not clear recent documents', error, { operation: 'recent-documents-clear' }) }
   recentDocuments.clear()
   if (hostReady) rebuildApplicationMenu()
 }
@@ -815,7 +815,7 @@ function refreshWindowsJumpList() {
   try {
     app.setUserTasks?.(windowsJumpListTasks({ execPath: process.execPath, locale: interfaceLocale }))
   } catch (error) {
-    console.warn('Could not register Windows Jump List tasks:', error.message)
+    hostErrors.warn('Could not register Windows Jump List tasks', error, { operation: 'windows-jump-list' })
   }
 }
 function reportPendingOverflow() {
@@ -827,7 +827,7 @@ function reportPendingOverflow() {
 // this queue; the renderer cannot submit paths or consume one before accepting it.
 app.on('open-file', (event, filePath) => { event.preventDefault(); enqueueNativeFile(filePath) })
 app.on('open-url', (event, rawUrl) => { event.preventDefault(); enqueueDeepLink(rawUrl) })
-function reportWindowError(error) { console.error('Could not open desktop window:', error.message) }
+function reportWindowError(error) { hostErrors.error('Could not open desktop window', error, { operation: 'window-open' }) }
 const desktopWindowLayout = () => interfaceMode
 
 function constrainEditorWindow(target, { fitBounds = true } = {}) {
@@ -852,7 +852,7 @@ function saveWindowState(target) {
   if (!target || target.isDestroyed()) return windowStateWrites
   const state = currentWindowState(target)
   windowStateWrites = windowStateWrites.then(() => writeWindowState(path.join(app.getPath('userData'), 'window-state-v1.json'), state))
-    .catch(error => { console.warn('Could not save window preferences:', error.message) })
+    .catch(error => { hostErrors.warn('Could not save window preferences', error, { operation: 'window-state-save' }) })
   return windowStateWrites
 }
 // Per-resource asynchronous lanes replace the old single global mutex. Operations
@@ -1306,7 +1306,7 @@ function sendCommand(command) {
   if (closePending || quitRequested || shutdownComplete) return
   if (!window || window.isDestroyed() || !rendererReady) {
     if (pendingCommands.length < 32) pendingCommands.push(command)
-    else console.warn('Desktop command queue is full; wait for the editor to finish loading')
+    else hostErrors.warn('Desktop command queue is full; wait for the editor to finish loading', { code: 'COMMAND_QUEUE_FULL' }, { operation: 'command-queue' })
     if ((!window || window.isDestroyed()) && hostReady) void createWindow().catch(reportWindowError)
     return
   }
@@ -2803,7 +2803,7 @@ async function buildWindow() {
   await windowStateWrites
   let saved
   try { saved = await readWindowState(path.join(app.getPath('userData'), 'window-state-v1.json')) }
-  catch (error) { console.warn('Could not restore window preferences:', error.message) }
+  catch (error) { hostErrors.warn('Could not restore window preferences', error, { operation: 'window-state-restore' }) }
   if (desktopWindowLayout() && saved?.layout) {
     interfaceMode = saved.layout
     windowLayoutWidths = saved.layoutWidths
@@ -3050,7 +3050,7 @@ async function buildWindow() {
           writeWindowStateSync(path.join(app.getPath('userData'), 'window-state-v1.json'), currentWindowState(ownedWindow))
         },
         quitAfterFlush: () => ownedWindow.close(),
-        warn: () => console.warn('Could not flush the session-end window state'),
+        warn: error => hostErrors.warn('Could not flush the session-end window state', error, { operation: 'session-end-state' }),
       })
     })
   }
@@ -3101,7 +3101,7 @@ async function buildWindow() {
           await writeFile(screenshot, (await window.webContents.capturePage()).toPNG())
           console.log(`DESKTOP_GUI_SCREENSHOT ${screenshot}`)
         } catch (error) {
-          console.error('Desktop GUI screenshot failed:', error)
+          hostErrors.error('Desktop GUI screenshot failed', error, { operation: 'gui-screenshot' })
         }
       },
       figmaMenu,
@@ -3284,7 +3284,7 @@ else {
       await createWindow()
       if (pendingFiles.length) sendCommand('openPending')
       let pluginLoadPromise
-      if (!quitRequested) pluginLoadPromise = pluginHost.loadDeclaredPlugins().catch(() => console.warn('Local plugin scan skipped'))
+      if (!quitRequested) pluginLoadPromise = pluginHost.loadDeclaredPlugins().catch(error => hostErrors.warn('Local plugin scan skipped', error, { operation: 'plugin-scan' }))
       activePluginLoadPromise = pluginLoadPromise
       if (!quitRequested && !smoke && !renderCheck) {
         void externalMcp.autoConnectSaved().catch(() => {})
@@ -3309,7 +3309,7 @@ else {
       if (smoke) await runSmoke()
     })
     .catch(async (error) => {
-      console.error('Desktop startup failed:', error.message)
+      hostErrors.error('Desktop startup failed', error, { operation: 'startup' })
       pluginHost.closeWatcher()
       await backend?.stop()
       await sqliteCodec.close()
@@ -3337,9 +3337,9 @@ async function shutdown() {
       sourceWatch?.close()
       await Promise.all([...grants.keys()].map(handle => releaseGrant(handle)))
       let leaseTimer
-      if(backend)try{await Promise.race([backend.request('workspace.leave',{id:localSessionId}),new Promise((_,reject)=>{leaseTimer=setTimeout(()=>reject(new Error('Local lease cleanup timed out')),3000)})])}catch(error){console.warn('Local presence lease will expire:',error.message)}finally{clearTimeout(leaseTimer)}
+      if(backend)try{await Promise.race([backend.request('workspace.leave',{id:localSessionId}),new Promise((_,reject)=>{leaseTimer=setTimeout(()=>reject(new Error('Local lease cleanup timed out')),3000)})])}catch(error){hostErrors.warn('Local presence lease will expire', error, { operation: 'workspace-leave' })}finally{clearTimeout(leaseTimer)}
       if (backend && !(await backend.stop()))
-        console.error('Backend termination did not complete within the timeout')
+        hostErrors.error('Backend termination did not complete within the timeout', { code: 'BACKEND_STOP_TIMEOUT' }, { operation: 'shutdown' })
       // Detached peer windows own independent save/close flows and clean up their
       // own profiles on exit; never force-kill unsaved child windows here.
       await sqliteCodec.close()
