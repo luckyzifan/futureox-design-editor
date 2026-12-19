@@ -17,6 +17,10 @@ export const EXPERIMENTAL_OPT_IN_FLAGS = [
   'VITE_DESIGN_CANVAS_TEXTURE_PROCEDURAL',
   'VITE_DESIGN_CONSTANT_COVERAGE',
   'VITE_DESIGN_CPU_TILE_POOL',
+  'VITE_DESIGN_ADAPTIVE_TILE_BUDGET',
+  'VITE_DESIGN_DOUBLE_BUFFER_PRESENT',
+  'VITE_DESIGN_PRESENTER_TEXTURE_POOL',
+  'VITE_DESIGN_RESIDENT_VERTEX_BANKS',
   'VITE_DESIGN_DEFER_DRAG_REPARENT',
   'VITE_DESIGN_DEFERRED_PANEL_RELEASE',
   'VITE_DESIGN_DISPLAY_HALF_FLOAT',
@@ -117,9 +121,10 @@ export const RUST_KERNEL_DEFAULT_ON_FLAGS = [
   'FUTUREOX_POSE_GEOMETRY',
 ] as const
 
-/** Strict opt-in Rust kernel diagnostic flags (`=== '1'`), cached once per process. */
+/** Strict opt-in Rust kernel flags (`=== '1'`), cached once per process. */
 export const RUST_KERNEL_OPT_IN_FLAGS = [
   'FUTUREOX_LINE_BASIS_STRICT',
+  'FUTUREOX_PARALLEL_TILE_GEOMETRY',
 ] as const
 
 export type ExperimentalOptInFlag = (typeof EXPERIMENTAL_OPT_IN_FLAGS)[number]

@@ -82,6 +82,7 @@ import { MAX_SOLID_INSTANCES, SOLID_INSTANCE_FLOATS } from './solid-batch'
 import { ANALYTIC_GRADIENT_FLOATS, ANALYTIC_SOLID_FLOATS, ANALYTIC_SOLID_LIMIT, acceptAnalyticGradientBatch } from './analytic-solid-batch'
 import { GpuBindingCache } from './binding-cache'
 import { ResidentGeometry } from './resident-geometry'
+import { ResidentVertices } from './resident-vertices'
 import { ResidentPrograms, type ProgramPlan } from './resident-programs'
 import { PipelineRegistry } from './pipeline-registry'
 import { encodeSolidBinScene, SolidBinPipeline, SOLID_BIN_MAX_SIDE, SOLID_BIN_SIDE, type SolidBinScene } from './solid-bins'
@@ -312,7 +313,8 @@ export class WebGpuDriver implements Driver {
   private pipelines = new PipelineRegistry()
   private readonly emptySceneComposeEnabled = import.meta.env.VITE_DESIGN_EMPTY_SCENE_COMPOSE === '1'
   private curveMirror = new ResidentGeometry()
-  private vertexMirror = new ResidentGeometry()
+  private vertexMirror = new ResidentVertices()
+  private bankVertices = false
   private sparseVertexUpload = false
   private geometryUploadBytes = 0
   private rasterReadbackBytes = 0
@@ -1632,7 +1634,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
     })
   }
   async prepareScene(scene: GpuScene, displayOnly = false, gradientFusion?: boolean) {
-    this.sparseVertexUpload = false
+    this.sparseVertexUpload = this.bankVertices = false
     this.encodedP3 = scene.colorManagement?.compositingSpace === 'display-p3'
     this.solidBinScene = undefined
     if (this.solidBinBases && displayOnly && this.managed && !this.hdr && !this.displayMath && !this.encodedP3 &&
@@ -1881,8 +1883,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       }
     })() : undefined
     await Promise.all([modesPrepared, blurTail])
-    this.sparseVertexUpload = import.meta.env.VITE_DESIGN_SPARSE_VERTEX_UPLOAD === '1' &&
-      displayOnly && !this.hdr && !scene.softwareRaster && !scene.resolve && !scene.presentation
+    const residentDisplay = displayOnly && !this.hdr && !scene.softwareRaster && !scene.resolve && !scene.presentation
+    this.sparseVertexUpload = residentDisplay && import.meta.env.VITE_DESIGN_SPARSE_VERTEX_UPLOAD === '1'
+    this.bankVertices = residentDisplay && import.meta.env.VITE_DESIGN_RESIDENT_VERTEX_BANKS === '1'
   }
   async prepareSourceDisplay(){
     if(!this.managed||this.hdr||this.displayMath)return
@@ -2625,8 +2628,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.collectRetiredImageTables(tables)
   }
   begin(vertices: Float32Array, curves = new Float32Array(0)) {
-    const sparseVertices = this.sparseVertexUpload
-    this.sparseVertexUpload = false
+    const sparseVertices = this.sparseVertexUpload, bankVertices = this.bankVertices
+    this.sparseVertexUpload = this.bankVertices = false
     this.admissionCompletion = undefined
     if (this.releaseFence) throw Error('GPU pose completion is pending')
     this.drawWork?.reset(gpuDiagnosticsEnabled())
@@ -2745,29 +2748,19 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.byteTentRecordingFailed = false
     this.prefix?.resetCounters(this.encoder)
     this.trackCapacityDemand(vertices.byteLength, this.vertexCapacity, this.vertexShrink, 256)
-    if (vertices.byteLength > this.vertexCapacity) {
-      this.vertices?.destroy()
-      this.vertexMirror.reset()
-      this.vertexCapacity = Math.max(
-        256,
-        2 ** Math.ceil(Math.log2(Math.max(1, vertices.byteLength))),
-      )
-      this.vertices = this.device.createBuffer({
-        size: this.vertexCapacity,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-      })
-    }
-    if (!this.vertices) {
-      this.vertexCapacity = 256
-      this.vertices = this.device.createBuffer({
-        size: 256,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-      })
-    }
-    this.geometryUploadBytes += this.vertexMirror.upload(vertices, sparseVertices, (offset, data) =>
-      this.device.queue.writeBuffer(this.vertices!, offset, data))
+    if (!this.vertices || vertices.byteLength > this.vertexCapacity)
+      this.resizeVertices(Math.max(256, 2 ** Math.ceil(Math.log2(Math.max(1, vertices.byteLength)))))
+    this.geometryUploadBytes += this.vertexMirror.upload(vertices, this.vertexCapacity, bankVertices, sparseVertices,
+      (offset, data) => this.device.queue.writeBuffer(this.vertices!, offset, data))
     this.device.pushErrorScope('validation')
     this.frameScopeOpen = true
+  }
+  private resizeVertices(size: number) {
+    const buffer = this.device.createBuffer({ size, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+    this.vertices?.destroy()
+    this.vertexMirror.reset()
+    this.vertexCapacity = size
+    this.vertices = buffer
   }
   /** Track consecutive frames whose demand stays ≥4× below the capacity,
    * remembering the window's peak demand so a shrink targets the next
@@ -2792,13 +2785,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       const target = Math.max(256, 2 ** Math.ceil(Math.log2(Math.max(1, this.vertexShrink.maxDemand))))
       if (target < this.vertexCapacity) {
         console.debug(`DESIGN_GPU_SHRINK ${JSON.stringify({ buffer: 'vertices', from: this.vertexCapacity, to: target })}`)
-        this.vertices.destroy()
-        this.vertexMirror.reset()
-        this.vertexCapacity = target
-        this.vertices = this.device.createBuffer({
-          size: target,
-          usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-        })
+        this.resizeVertices(target)
       }
       this.vertexShrink = { frames: 0, maxDemand: 0 }
     }
@@ -3817,7 +3804,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         })
         pass.setBindGroup(0, bind)
         pass.setPipeline(this.maskPipelines.get(path.rule)!)
-        pass.setVertexBuffer(0, this.vertices!)
+        pass.setVertexBuffer(0, this.vertices!, this.vertexMirror.offset)
         pass.setStencilReference(path.rule === 'union' ? 1 : 0)
         pass.draw(path.count, 1, path.first)
         this.noteDraw(63)
@@ -4453,7 +4440,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         const content=this.contentScene && this.tileCamera && !preview && !this.linearCapture && !samples &&
           outputRect?.w===width && outputRect.h===height
           ? {...this.contentScene,raster:{view:this.tileCamera,rect:{...outputRect}}} : this.contentScene
-        captured=withRenderFailureStage(10,()=>this.presenter!.capture(width,height,background,content,this.linearCapture,samples?4:1))
+        captured=withRenderFailureStage(10,()=>this.presenter!.capture(width,height,background,content,this.linearCapture,samples?4:1,true))
       }
     }
     if (this.canvas.width !== width) this.canvas.width = width
