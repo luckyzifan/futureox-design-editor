@@ -48,6 +48,46 @@
 
 HTTP 客户端可从「复制连接详情」取 **原样的 `figmaMcp.url`**，每次请求带 `Authorization: Bearer <本次 token>`。回环监听器以 JSON 响应 MCP POST 请求，GET 事件流返回 `405`。该入口一次服务一个 HTTP 客户端会话，不同客户端可各用独立 stdio。 [Figma 兼容入口的工具和参数](FIGMA_MCP_FACADE.md)
 
+## 让 AI 按区域定位图层
+
+使用 `design_node_find` 的 `params.regions`，一次传入 1–32 个世界坐标矩形。返回与任一区域接触的图层，多个区域重叠也只返回一次。零宽、零高对应点选。依据与 `node.get` 一致的世界包围盒，包含祖先变换。阴影扩展、裁剪与遮挡不属于包围盒命中规则。
+
+```json
+{
+  "name": "design_node_find",
+  "arguments": {
+    "params": {
+      "regions": [{"x": 0, "y": 0, "width": 480, "height": 320}],
+      "visible": true,
+      "locked": false,
+      "limit": 50
+    }
+  }
+}
+```
+
+要修改多个目标，可使用上一步返回的标识构造 `design_batch_apply`。编辑后重新读取版本，再导出。
+
+## 从同一版本交付 FD、Sketch 和 FIG
+
+在完整 Design 工具目录中使用 `design_document_exportFiles`。这是受独立授权的只读操作。完成编辑后重新调用 `design_document_get`，把返回的文档标识、会话和版本填入下面的示例。按实际交付需求选择一到三种格式，每种只填一次。
+
+```json
+{
+  "name": "design_document_exportFiles",
+  "arguments": {
+    "documentId": "替换为当前文档标识",
+    "session": 3,
+    "expectedRevision": 14,
+    "params": { "formats": ["fd", "sketch", "fig"] }
+  }
+}
+```
+
+桌面文件线程使用同一份已提交文档快照编码。按 `files[].field` 对应 `resources[].field`，用 `resources/read` 读取文件并按回执中的文件名保存。若有 `$metadata`，先读该资源取得完整清单。操作不接受磁盘路径，文件内容不会直接写入模型文本。请在会话结束或资源被淘汰前保存。
+
+FD 为本机 FXDK v2 原生格式。Sketch 与 FIG 为可编辑兼容转换，请逐文件查看 `warnings` 中的字体、渐变、预设等差异。任何一种格式被拒绝、工作期间版本改变或整体超出 32 MiB 传输预算时，本次不发布任何文件。不会自动烘焙或丢弃 FIG 特性。若希望仅保留原稿，可明确请求 `["fd"]`。
+
 ## 包内位置和排错
 
 | 现象 | 处理 |

@@ -37,6 +37,27 @@ describe('real Editor automation boundary', () => {
     expect(editor.state.doc.nodes[n.id].name).not.toBe('Tampered')
     expect(success(read('document.get')).nodeCount).toBe(1)
   })
+  it('finds authored regions after moving an ancestor, undo and reparent, without duplicate hits', () => {
+    const { n, call, read } = fixture()
+    const parent = '11111111-1111-4111-8111-111111111111'
+    success(call('batch.apply', { operations: [
+      { method: 'node.create', params: { id: parent, kind: 'frame', x: 0, y: 0, width: 200, height: 200 } },
+      { method: 'node.move', params: { ids: [n.id], parentId: parent } },
+    ] }))
+    const find = (x: number) => success(read('node.find', { rootId: parent, kind: 'rectangle',
+      regions: [{ x, y: 25, width: 0, height: 0 }, { x, y: 20, width: 4, height: 5 }] }))
+    expect(find(10)).toMatchObject({ total: 1, nodes: [{ id: n.id }] })
+    success(call('node.update', { ids: [parent], patch: { transform: [1, 0, 0, 1, 400, 0] } }))
+    expect(find(10).total).toBe(0)
+    expect(find(410).total).toBe(1)
+    success(call('history.undo'))
+    expect(find(10).total).toBe(1)
+    expect(find(410).total).toBe(0)
+    success(call('history.undo'))
+    failure(read('node.find', { rootId: parent, regions: [{ x: 10, y: 20, width: 0, height: 0 }] }), 'not_found')
+    expect(read('node.find', { regions: [{ x: 0, y: 0, width: -1, height: 2 }] }).ok).toBe(false)
+    expect(read('node.find', { regions: [] }).ok).toBe(false)
+  })
   it('commits a complete batch as one native undo entry', () => {
     const { editor, n, call } = fixture(), before = editor.state.doc, version = editor.state.version
     const out = success(call('batch.apply', { operations: [

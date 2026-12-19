@@ -306,3 +306,14 @@ test('capture and export requests receive an extended 60s timeout while ordinary
   assert.equal(exported.result.ok, true)
   assert.equal(exported.result.result.method, 'document.export')
 })
+
+test('read-only editable delivery requires a revision and can use the large response envelope', async t => {
+  const f = fixture(t, { dispatch: async () => ({ ok: true, result: { content: 'x'.repeat(9 * 1024 * 1024) } }) })
+  f.state.editor.methods.push({ name: 'document.exportFiles', description: 'Export files', inputSchema: {}, mutates: false })
+  await f.auth()
+  const exportRequest = { ...request(), method: 'document.exportFiles', params: { formats: ['fd', 'fig'] } }
+  delete exportRequest.expectedRevision
+  assert.equal((await f.send('execute', exportRequest)).error.code, 'REVISION_REQUIRED')
+  const delivered = await f.send('execute', { ...exportRequest, expectedRevision: 1 })
+  assert.equal(delivered.result.result.content.length, 9 * 1024 * 1024)
+})

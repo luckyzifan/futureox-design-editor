@@ -1,6 +1,6 @@
 import { hydrateDocumentValue, parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
 import { assertDocumentJson, documentCapacity } from '../document-capacity'
-import { export_sketch_json, import_sketch_json } from '../generated/design-kernel/design_kernel'
+import { export_sketch_report_json, import_sketch_json } from '../generated/design-kernel/design_kernel'
 import { kernelModuleReady } from '../kernel/module'
 import { uid, validateDocument, type DesignDocument } from '../model'
 import { emptySystem } from '../design-system'
@@ -152,14 +152,7 @@ export function exportSketchDocument(document: DesignDocument) {
   validateDocument(document)
   const json = serializeDocumentJson(document)
   assertDocumentJson(json)
-  let bytes: Uint8Array
-  try { bytes = new Uint8Array(export_sketch_json(json)) }
-  catch (error) { throw new AutomationError('unsupported_fidelity', 'The shared Sketch codec could not export this document', { reason: error instanceof Error ? error.message : String(error) }) }
-  if (Math.ceil(bytes.byteLength / 3) * 4 > SKETCH_LIMITS.transferBytes)
-    throw new AutomationError('response_limit', 'Sketch archive exceeds the 32 MiB base64 transfer budget (64 KiB reserved)')
-  const reopened = readArchive(bytes)
-  const warnings = [{ ...compatibility }, ...codecWarnings(reopened.warnings)]
-  if (hasUnembeddedTextFonts(document)) warnings.push({ ...fonts })
+  const { bytes, warnings } = encodeSketchSnapshot(document, json)
   return {
     format: 'futureox.design-sketch.v1', sourceFormat: 'sketch', filename: 'design.sketch',
     mimeType: 'application/zip', encoding: 'base64', base64: bytesToBase64(bytes), bytes: bytes.byteLength,
@@ -167,6 +160,25 @@ export function exportSketchDocument(document: DesignDocument) {
     embeddedFontCount: Object.keys(document.fonts ?? {}).length,
     fidelity: 'compatibility', lossless: false, warnings,
   }
+}
+
+/** Encode and verify the already admitted authored snapshot. */
+export function encodeSketchSnapshot(document: DesignDocument, json: string) {
+  let bytes: Uint8Array, notices: string[]
+  try {
+    const [archive, report] = export_sketch_report_json(json)
+    if (!(archive instanceof Uint8Array) || !Array.isArray(report) || report.some(item => typeof item !== 'string'))
+      throw new Error('Invalid Sketch export report')
+    bytes = archive
+    notices = report
+  }
+  catch (error) { throw new AutomationError('unsupported_fidelity', 'The shared Sketch codec could not export this document', { reason: error instanceof Error ? error.message : String(error) }) }
+  if (Math.ceil(bytes.byteLength / 3) * 4 > SKETCH_LIMITS.transferBytes)
+    throw new AutomationError('response_limit', 'Sketch archive exceeds the 32 MiB base64 transfer budget (64 KiB reserved)')
+  const reopened = readArchive(bytes)
+  const warnings = [{ ...compatibility }, ...codecWarnings(notices), ...codecWarnings(reopened.warnings)]
+  if (hasUnembeddedTextFonts(document)) warnings.push({ ...fonts })
+  return { bytes, warnings }
 }
 
 export const sketchExtensions: AutomationExtension[] = [

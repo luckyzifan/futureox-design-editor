@@ -6,7 +6,7 @@
  * saves. Encoding is pure over the validated document JSON; decoding fails
  * explicitly on checksum or format errors instead of yielding partial files.
  */
-import { forma_decode_json, forma_encode_json } from '../generated/design-kernel/design_kernel'
+import { forma_decode_json, forma_encode_json, export_fig_report_json } from '../generated/design-kernel/design_kernel'
 import { kernelModuleReady } from './module'
 import { parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
 import type { DesignDocument } from '../model'
@@ -31,4 +31,15 @@ export function encodeDocumentJsonBinary(json: string): Uint8Array {
 export function decodeDocumentBinary(bytes: Uint8Array): unknown {
   if (!kernelModuleReady()) throw new Error('二进制文档内核尚未就绪')
   return parseDocumentJson(forma_decode_json(bytes))
+}
+
+/** Strict whole-document FIG. Thumbnails are optional, so headless
+ * operations need no file or network access to the default font. */
+export function encodeDocumentJsonFig(json: string) {
+  if (!kernelModuleReady()) throw new Error('二进制文档内核尚未就绪')
+  const [bytes, omittedPresetFormats, fidelityNotes] = export_fig_report_json(json, undefined, undefined)
+  if (!(bytes instanceof Uint8Array) || !Array.isArray(omittedPresetFormats) || !Array.isArray(fidelityNotes) ||
+      omittedPresetFormats.some(item => typeof item !== 'string') || fidelityNotes.some(item => typeof item !== 'string'))
+    throw new Error('Invalid FIG export report')
+  return { bytes, omittedPresetFormats: omittedPresetFormats as string[], fidelityNotes: fidelityNotes as string[] }
 }

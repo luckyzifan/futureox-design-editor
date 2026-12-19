@@ -18,6 +18,7 @@ type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; 
   | { document: DesignDocument; format: 'sketch-export-image-appearance' }
   | { document: DesignDocument; format: 'fig-export'; pageId?: string; cancellation?: SharedArrayBuffer }
   | { document: DesignDocument; format: 'fig-export-relaxed'; pageId?: string; cancellation?: SharedArrayBuffer }
+  | { format: 'editable-files'; job: import('./automation/design-files').DesignFilesJob }
   | { document: DesignDocument; format: 'fd-export' }
   | { name: string; format: 'sketch-with-libraries'; project: ArrayBuffer | File; libraries: Array<ArrayBuffer | File> }
 
@@ -106,6 +107,19 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const bytes = new Uint8Array(archive).buffer
       const affectedLayers = JSON.parse(diagnostics)
       self.postMessage({ bytes, affectedLayers }, { transfer: [bytes] })
+      return
+    }
+    if (event.data.format === 'editable-files') {
+      const { document, params, context } = event.data.job
+      await initializeKernelModule()
+      const { exportDesignFiles } = await import('./automation/design-files')
+      const { AutomationError } = await import('./automation/types')
+      try {
+        self.postMessage({ result: exportDesignFiles(document, params, context) })
+      } catch (error) {
+        if (!(error instanceof AutomationError)) throw error
+        self.postMessage({ failure: { code: error.code, message: error.message } })
+      }
       return
     }
     if (event.data.format === 'fd-export') {
