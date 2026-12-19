@@ -28,7 +28,7 @@
     "frontend/design-client/src/kernel/ProgressiveSurface.tsx": 4928,
     "frontend/design-client/src/kernel/gpu/renderer.ts": 8683,
     "frontend/design-client/src/kernel/gpu/webgpu.ts": 5002,
-    "frontend/design-client/src/kernel/render-worker.ts": 5543,
+    "frontend/design-client/src/kernel/render-worker.ts": 5542,
     "frontend/design-client/src/plugins/rich-host/session.ts": 3353,
     "frontend/design-desktop/src/main.mjs": 3395
   },

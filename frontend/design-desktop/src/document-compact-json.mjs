@@ -1,20 +1,19 @@
-// Compact authored-document JSON for the desktop codec workers. Mirrors
-// frontend/design-client/src/document-compact-json.ts: omit only canonical
-// model/kernel defaults at typed document positions. Raw containers such as
-// sketchContainers and instance overrides are preserved byte-for-byte.
+// Shared wire rules for renderer documents, native codec workers and patches.
+// Only typed fields omit defaults. Unknown extension containers stay opaque.
 const GRADIENT_KINDS = new Set(['linear', 'radial', 'angular', 'diamond', 'mesh'])
+export const isGradientKind = kind => GRADIENT_KINDS.has(kind)
 const PAINT_KINDS = new Set(['solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh', 'pattern'])
 const IDENTITY = [1, 0, 0, 1, 0, 0]
-const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+export const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const isObjectValue = value => value !== null && typeof value === 'object'
-const isNodeLike = value => isRecord(value) && typeof value.kind === 'string' && typeof value.id === 'string' &&
+export const isNodeLike = value => isRecord(value) && typeof value.kind === 'string' && typeof value.id === 'string' &&
   typeof value.width === 'number' && typeof value.height === 'number'
-const isPaintLike = value => isRecord(value) && typeof value.kind === 'string' && PAINT_KINDS.has(value.kind) && typeof value.color === 'string'
-const isStrokeLike = value => isRecord(value) && isPaintLike(value.paint) && typeof value.width === 'number' &&
+export const isPaintLike = value => isRecord(value) && typeof value.kind === 'string' && PAINT_KINDS.has(value.kind) && typeof value.color === 'string'
+export const isStrokeLike = value => isRecord(value) && isPaintLike(value.paint) && typeof value.width === 'number' &&
   !('kind' in value) && !('children' in value)
 const isIdentityTransform = value => Array.isArray(value) && value.length === 6 && value.every((v, i) => v === IDENTITY[i])
 const isZeroRadii = value => Array.isArray(value) && value.length === 4 && value.every(v => v === 0)
-const isPlaceholderStops = (paint, value) => {
+export const isPlaceholderStops = (paint, value) => {
   if (GRADIENT_KINDS.has(paint.kind) || !Array.isArray(value) || value.length !== 2) return false
   const first = value[0], second = value[1]
   return isRecord(first) && isRecord(second) &&
@@ -57,7 +56,12 @@ function compactChildMode(mode, key, value, holder) {
     case 'patchNodes':
       return isNodeLike(value) ? 'node' : 'raw'
     case 'node':
-      if (key === 'fills' || key === 'strokes') return Array.isArray(value) ? key : 'raw'
+      if (key === 'fills' || key === 'strokes') {
+        if (!Array.isArray(value)) return 'raw'
+        // Rust makes omitted stops explicitly empty. Boolean results inherit
+        // the source paint's editable stops, even while the paint is solid.
+        return holder?.booleanOperation ? key === 'fills' ? 'booleanFills' : 'booleanStrokes' : key
+      }
       if (key === 'textStyle') return isRecord(value) ? 'textStyle' : 'raw'
       if (key === 'layout') return isRecord(value) ? 'layout' : 'raw'
       if (key === 'sizing') return isRecord(value) ? 'sizing' : 'raw'
@@ -76,11 +80,14 @@ function compactChildMode(mode, key, value, holder) {
       if (key === 'constraints') return isRecord(value) ? 'constraints' : 'raw'
       return 'raw'
     case 'fills':
-      return isPaintLike(value) ? 'paint' : 'raw'
+    case 'booleanFills':
+      return isPaintLike(value) ? mode === 'fills' ? 'paint' : 'booleanPaint' : 'raw'
     case 'strokes':
-      return isStrokeLike(value) ? 'stroke' : 'raw'
+    case 'booleanStrokes':
+      return isStrokeLike(value) ? mode === 'strokes' ? 'stroke' : 'booleanStroke' : 'raw'
     case 'stroke':
-      return key === 'paint' && isRecord(value) ? 'paint' : 'raw'
+    case 'booleanStroke':
+      return key === 'paint' && isRecord(value) ? mode === 'stroke' ? 'paint' : 'booleanPaint' : 'raw'
     case 'designSystem':
       if (key === 'styles' && isRecord(value)) return 'styles'
       if (key === 'sketchContainers' && isRecord(value)) return 'sketchContainers'
@@ -146,13 +153,15 @@ function isDefaultOmission(mode, key, value, holder) {
     case 'node':
       return isNodeDefaultOmission(key, value)
     case 'paint':
+    case 'booleanPaint':
       if (key === 'opacity') return value === 1
       if (key === 'visible') return value === true
-      if (key === 'stops') return !!holder && isPlaceholderStops(holder, value)
+      if (key === 'stops') return mode === 'paint' && !!holder && isPlaceholderStops(holder, value)
       if (key === 'fit') return value === 'cover'
       if (key === 'blend') return value === 'normal'
       return false
     case 'stroke':
+    case 'booleanStroke':
       if (key === 'align') return value === 'center'
       if (key === 'cap' || key === 'join') return value === 'round'
       if (key === 'dash') return value === ''
@@ -209,7 +218,17 @@ function isDefaultOmission(mode, key, value, holder) {
   }
 }
 
+// Host admission always verifies plain data, including toJSON and prototype
+// checks. A second caller argument must never weaken these checks.
 export function serializeDocumentJson(value) {
+  return encode(value, assertPlainHolderValue)
+}
+
+export function serializeEditorDocument(value) {
+  return encode(value)
+}
+
+function encode(value, validate) {
   const modes = new WeakMap()
   const setMode = (candidate, mode) => {
     if (isObjectValue(candidate)) modes.set(candidate, mode)
@@ -219,7 +238,7 @@ export function serializeDocumentJson(value) {
   const figSource = value?.designSystem?.sketchContainers?.figDocument?.source === 'figma'
   let atRoot = true
   const replacer = function (key, fieldValue) {
-    assertPlainHolderValue(this, key)
+    validate?.(this, key)
     if (atRoot) {
       atRoot = false
       setMode(fieldValue, rootCompactMode(fieldValue))
