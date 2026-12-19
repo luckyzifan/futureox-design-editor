@@ -37,7 +37,8 @@ import { defaultLayout, defaultSizing, validNodeTransform, validateVariableModes
 import { connectorIntoSubtree, hasAutoCorners, hasSketchSmartLayout, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
 import { translationOnlyChanges } from './translation-preview'
 import { immutableDocument } from '../immutable-document'
-import { hydrateNodePatches, parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
+import { hydrateNodePatches, parseDocumentJson } from '../document-compact-json'
+import { serializeLayoutDocument as serializeDocumentJson } from '../../../design-desktop/src/document-compact-json.mjs'
 import { poseOrigin } from './interaction-document-source'
 import { repeatExpandedOrigin } from '../repeat-transforms'
 

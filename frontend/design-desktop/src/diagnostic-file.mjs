@@ -1,11 +1,13 @@
-import { randomUUID } from 'node:crypto'
-import { mkdir, open, rm, stat } from 'node:fs/promises'
+import { open, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { renameWithRetry } from './atomic-replace.mjs'
+import { writeFileAtomic } from './atomic-replace.mjs'
 import { DIAGNOSTIC_BYTES, parseDiagnostics } from './diagnostic-store.mjs'
 /** Fixed app-owned path, never a renderer-provided filesystem path. */
 export function diagnosticFileAdapter(directory) {
   const filename = path.join(directory, 'local-errors-v1.json')
+  // Keep the destination exclusively owned by one writer during replacement.
+  // A rejected write must not block the next independent diagnostic snapshot.
+  let tail = Promise.resolve()
   return {
     async read() {
       try {
@@ -16,21 +18,9 @@ export function diagnosticFileAdapter(directory) {
     },
     async write(raw) {
       const safe = JSON.stringify(parseDiagnostics(raw))
-      await mkdir(directory, { recursive: true })
-      const tmp = path.join(directory, `.local-errors-v1.${process.pid}.${randomUUID()}.tmp`)
-      const file = await open(tmp, 'wx', 0o600)
-      try {
-        try {
-          await file.writeFile(safe)
-          await file.sync()
-        } finally {
-          await file.close()
-        }
-        await renameWithRetry(tmp, filename)
-      } catch (error) {
-        await rm(tmp, { force: true }).catch(() => {})
-        throw error
-      }
+      const write = tail.then(() => writeFileAtomic(filename, safe))
+      tail = write.catch(() => {})
+      return write
     },
   }
 }

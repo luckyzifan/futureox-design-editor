@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { blank, node, type DesignDocument } from './model'
 import { Editor } from './engine'
@@ -97,7 +98,7 @@ test('Sketch cross-family swap preserves FD slot content by matching host and de
     expect(after.nodes[id(110)]).toEqual(before.nodes[id(110)])
     expect(after.nodes[id(110)].transform).toEqual([1,0,0,1,4,4])
     const payload=forma_decode_json(forma_encode_json(JSON.stringify(after)))
-    const restored=JSON.parse(payload)
+    const restored=parseDocumentJson(payload)
     expect(restored.nodes[id(8)].instance.slotContents.right).toEqual([id(110)])
     expect(()=>export_sketch_json(payload)).toThrow(/assigned component slot/)
     editor.undo()

@@ -5,15 +5,15 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { blank } from '../model'
 
 const state = vi.hoisted(() => ({
-  cancelPreviewCalls: 0,
+  navigating: true,
   sequence: 1,
 }))
 
 vi.mock('./use-navigation-zoom', () => ({
   useNavigationZoom: (view: unknown, _identity: string, enabled: boolean) => ({
-    active: enabled,
+    active: enabled && state.navigating,
     suspended: false,
-    sample: enabled ? { sequence: state.sequence, view } : undefined,
+    sample: enabled && state.navigating ? { sequence: state.sequence, view } : undefined,
   }),
 }))
 vi.mock('./TileCompositeSurface', () => ({ TileCompositeSurface: () => null }))
@@ -27,7 +27,7 @@ vi.mock('./presentation', async original => ({
 
 beforeEach(() => {
   vi.stubEnv('VITE_DESIGN_NATIVE_NAVIGATION', '0')
-  state.cancelPreviewCalls = 0
+  state.navigating = true
   state.sequence = 1
 })
 
@@ -38,7 +38,7 @@ afterEach(() => {
   delete (window as unknown as { coreDesktop?: unknown }).coreDesktop
 })
 
-test('Surface cancels in-flight preview on unmount even on its initial non-held render (#2664 / #1917)', async () => {
+test('Surface coalesces CPU motion, cancels at rest and disposes on unmount (#2664 / #1917)', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('WebGL2RenderingContext', function () {})
   vi.stubGlobal('matchMedia', () => ({
@@ -71,6 +71,7 @@ test('Surface cancels in-flight preview on unmount even on its initial non-held 
 
   const { KernelClient } = await import('./client')
   const cancelSpy = vi.spyOn(KernelClient.prototype, 'cancelPreview')
+  const disposeSpy = vi.spyOn(KernelClient.prototype, 'dispose')
   const { KernelSurface } = await import('./Surface')
   const doc = blank('Surface unmount')
   const container = document.createElement('div')
@@ -91,14 +92,18 @@ test('Surface cancels in-flight preview on unmount even on its initial non-held 
     await vi.waitFor(() => expect(WorkerStub.instances.length).toBeGreaterThan(0))
     const callsBeforeChange = cancelSpy.mock.calls.length
 
-    // Changing the view key right after the initial non-held render MUST invoke
-    // the normal-path `return () => { releaseSchedule() }` cleanup (#2664 / #1917).
+    // Repeated camera changes must not starve a running CPU frame.
     state.sequence = 2
     await act(async () => { root.render(<KernelSurface {...props} view={{ x: 40, y: 0, zoom: 2 }} />) })
+    expect(cancelSpy.mock.calls.length).toBe(callsBeforeChange)
+    state.navigating = false
+    await act(async () => { root.render(<KernelSurface {...props} view={{ x: 60, y: 0, zoom: 2 }} />) })
     expect(cancelSpy.mock.calls.length).toBeGreaterThan(callsBeforeChange)
   } finally {
-    cancelSpy.mockRestore()
     await act(async () => { root.unmount() })
+    expect(disposeSpy).toHaveBeenCalledOnce()
+    disposeSpy.mockRestore()
+    cancelSpy.mockRestore()
   }
 })
 
