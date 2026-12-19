@@ -11,6 +11,16 @@ import { EDITABLE_TEXT_WARNING } from './svg-editable-text'
 export const SVG_ARTIFACT_LIMITS = Object.freeze({ fontBytes: 24 * 1024 * 1024, bytes: 64 * 1024 * 1024, estimatedTransientBytes: 256 * 1024 * 1024 })
 const HAN_TEXT = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]/
 const base64 = (bytes: Uint8Array) => { let binary = ''; for (let at=0;at<bytes.length;at+=8192) binary += String.fromCharCode(...bytes.subarray(at,at+8192)); return btoa(binary) }
+// Compare in base64 quanta without constructing a second whole font string.
+function matchesFontBytes(data: string, bytes: Uint8Array) {
+  if (data.length !== Math.ceil(bytes.length / 3) * 4) return false
+  const step = 12 * 1024
+  for (let offset = 0; offset < bytes.length; offset += step) {
+    const encoded = base64(bytes.subarray(offset, offset + step))
+    if (!data.startsWith(encoded, offset / 3 * 4)) return false
+  }
+  return true
+}
 /** The only provider is a fixed bundled same-origin asset, never a font URL from a document. */
 export type BundledFontProvider = (signal: AbortSignal) => Promise<Uint8Array>
 export const bundledSvgFont: BundledFontProvider = signal => readKernelAsset('/fonts/NotoSansSC.ttf', SVG_ARTIFACT_LIMITS.fontBytes, signal)
@@ -21,6 +31,7 @@ export async function createSvgArtifact(document: DesignDocument, pageId: string
   const selected = target.kind === 'selection' ? new Set(target.nodeIds) : undefined
   const entries = scene(doc,pageId).filter(e => !selected || selected.has(e.id) || e.ancestors.some(id => selected.has(id)))
   const used = new Set(entries.filter(e=>doc.nodes[e.id].kind === 'text').flatMap(e => { const n=doc.nodes[e.id]; return [n.textStyle?.fontId || 'default', ...(n.textStyle?.fallbacks || []), ...(n.textRuns || []).map(r=>r.fontId || n.textStyle?.fontId || 'default')] }))
+  const hasExplicitDefault = used.has('default')
   // The bundled default is the CJK fallback face. Latin-only documents using a
   // local font never render it, so embedding 17.8 MiB here only wasted budget.
   if (entries.some(e=>{ const n=doc.nodes[e.id]; return n.kind === 'text' && HAN_TEXT.test(n.text) })) used.add('default')
@@ -40,11 +51,17 @@ export async function createSvgArtifact(document: DesignDocument, pageId: string
       if (doc.fonts?.__svg_bundled_default) throw new Error('Reserved bundled SVG font ID conflicts with document font')
       const bytes = await loadDefault(signal)
       signal.throwIfAborted()
-      if (bytes.length > SVG_ARTIFACT_LIMITS.fontBytes - decodedFontBytes) throw new Error('SVG artifact fonts exceed 24 MiB including bundled default')
-      const data=base64(bytes)
-      inspectSvgFont(data,0,SVG_ARTIFACT_LIMITS.fontBytes)
-      decodedFontBytes += bytes.length
-      fonts.__svg_bundled_default={family:'Noto Sans SC',data,index:0}
+      const [only, second] = Object.values(fonts)
+      // A sole explicitly chosen face already supplies the same glyphs as its
+      // automatic fallback. Keep the fallback entry when it is explicitly used
+      // or a different face needs it; never infer identity from a family name.
+      if (hasExplicitDefault || second || only?.index !== 0 || !matchesFontBytes(only.data, bytes)) {
+        if (bytes.length > SVG_ARTIFACT_LIMITS.fontBytes - decodedFontBytes) throw new Error('SVG artifact fonts exceed 24 MiB including bundled default')
+        const data=base64(bytes)
+        inspectSvgFont(data,0,SVG_ARTIFACT_LIMITS.fontBytes)
+        decodedFontBytes += bytes.length
+        fonts.__svg_bundled_default={family:'Noto Sans SC',data,index:0}
+      }
     }
     if (Object.keys(fonts).length > 32) throw new Error('SVG artifact exceeds 32 fonts including bundled default')
     embeddedFonts=fonts

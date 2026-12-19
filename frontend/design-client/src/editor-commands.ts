@@ -874,6 +874,14 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const undoLabel = sketch ? (includeCorners ? '粘贴样式及圆角' : '粘贴样式') : '粘贴属性'
       editor.change(undoLabel, d => pasteProperties(d, ids, value, { includeCorners }))
     }
+    const readAfterCopy = () => {
+      const pending = pendingClipboardWrites.get(editor)
+      if (!pending) return readClipboard()
+      return pending.then(() => {
+        if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
+        return readClipboard()
+      })
+    }
     const readClipboardPropertyPacket = (content: Awaited<ReturnType<typeof readClipboard>>): PropertyClipboardPacket | null => {
       if (content?.text?.startsWith(PROPERTY_PREFIX)) {
         assertSize(content.text)
@@ -914,8 +922,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       action.result(ActionOutcome.observed);editor.notify('已复制属性', { key: 'propertiesCopied' });return
     }
     if (command === 'paste-properties' || command === 'paste-properties-with-corners') {
-      await pendingClipboardWrites.get(editor)
-      const content = await readClipboard()
+      const content = await readAfterCopy()
       if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
       const forceWithCorners = command === 'paste-properties-with-corners'
       if (content?.text?.startsWith(PROPERTY_PREFIX)) {
@@ -934,8 +941,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       return
     }
     if (isSketchSelectivePasteCommand(command)) {
-      await pendingClipboardWrites.get(editor)
-      const content = await readClipboard()
+      const content = await readAfterCopy()
       if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
       const ids = editor.topSelection()
       if (!ids.length || lockedSelectionIds(editor).length) throw Error('请选择未锁定的粘贴目标')
@@ -952,8 +958,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       return
     }
     if (command === 'paste-as-rich-text') {
-      await pendingClipboardWrites.get(editor)
-      const content = await readClipboard()
+      const content = await readAfterCopy()
       if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
       if (!content) throw Error('剪贴板为空')
       const encoded = content.forma !== undefined ? content.forma : (content.text?.startsWith(TEXT_PREFIX) ? content.text.slice(TEXT_PREFIX.length) : undefined)
@@ -1032,9 +1037,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       if (command === 'paste-here' && (!options.worldPoint || !Number.isFinite(options.worldPoint.x) || !Number.isFinite(options.worldPoint.y))) throw new Error('粘贴位置无效')
       // A fast copy → paste chord must wait until the OS clipboard carries the
       // packet this copy produced instead of pasting the previous clipboard.
-      await pendingClipboardWrites.get(editor)
-      if (!current()) throw new Error('读取剪贴板期间设计已变化，请重新粘贴')
-      const content = await readClipboard()
+      const content = await readAfterCopy()
       if (!current()) throw new Error('读取剪贴板期间设计已变化，请重新粘贴')
       let normalized: string | undefined
       let pastedPlainText: { width: number; height: number } | undefined

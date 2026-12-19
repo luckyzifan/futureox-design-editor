@@ -162,7 +162,9 @@ describe('issue #2170: ExportPanel fail-closed vectorIssues & extended fig strok
     const editor = new Editor(blank('Export Fail Closed'))
     await act(async () => root.render(<ExportPanel editor={editor} onClose={() => {}} />))
 
-    const vectorOpt = mount.querySelector<HTMLOptionElement>('option[value="pdf-vector"]')!
+    const format = mount.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="Export image format"], [role="combobox"][aria-label="导出图像格式"]')!
+    await act(async () => format.click())
+    const vectorOpt = document.querySelector<HTMLButtonElement>('[role="option"][data-value="pdf-vector"]')!
     expect(vectorOpt.disabled).toBe(true)
     const alert = mount.querySelector('[role="alert"]')
     expect(alert?.textContent).toContain('corrupt-path-bounds')

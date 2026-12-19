@@ -13,7 +13,21 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-19 Windows 字体注册表目录：避免宿主重复查询](WIN_FONT_REGISTRY_DISCOVERY_20261219.zh-CN.md)（Windows host spec 不再同步启动 reg.exe；活注册表目录仍由 Rust Win32 system_roots 合并；未在 Windows 实机运行）
+- [2026-12-19 客户端整图/整瓦片 RGBA 字节复制消除](CLIENT_COPY_ELIMINATION_20261219.zh-CN.md)（WebGPU straight 上传紧凑 bytesPerRow、CPU 瓦片与 importPresentation 借用 ImageData 视图；JS 单测、typecheck、契约/ratchet 与 helper 微基准；未测真实 Electron/WebGPU 上传与帧时）
+- [2026-12-19 滑窗模糊的倒数除法实验](SHADER_BOX_MEAN_DIVISION_20261219.zh-CN.md)（集成版本按奇数窗口取最近整数，包含穷举和 Metal 读回验证。）
+- [2026-12-19 WASM 构建输入与解压后端对照](WASM_INPUT_GRAPH_20261219.zh-CN.md)（保留字体指纹、原生文件排除与直接依赖清理。集成时保留 zlib-rs。）
+- [2026-12-19 字体启动状态与字形覆盖缓冲共享](FONT_CACHE_SHARING_20261219.zh-CN.md)（pristine 时两条 preparation lane 共享 `Fonts` 字节与全部派生缓存、平台 fallback 只扫描一次，非 pristine 仍逐 lane 配置；`GlyphBitmap.coverage` 改为 `Arc<[u8]>`，缓存命中零复制；单测与 wasm/移动 FFI 编译检查；未测真实 CoreText/fontconfig/DirectWrite、Electron/GPU 与启动计时）
+- [2026-12-19 托管 8-bit PNG 行解码的精确 sRGB8 LUT](IMAGE_ROW_SRGB_LUT_20261219.zh-CN.md)（8-bit RGB/RGBA 的非 encoded-P3 `Settings` 行与 band window 复用 256 项表；default/非默认设置逐位对拍、encoded-P3 负对照；灰度因 `image` crate 的 1 ulp 归一化差异保留原路径；沿用 1024² CPU 微基准，未测 Electron/GPU）
+- [2026-12-19 第二阶段画布并行与呈现](PHASE2_PRESENT_20261219.zh-CN.md)
+
+- [2026-12-19 固定渐变 locate 跳过未使用的仿射坐标映射](FIXED_GRADIENT_COORDINATES_20261219.zh-CN.md)（用 `inverse_device_limit` 证书方形跳过固定渐变无用的 `inverse.point`，方形外/非有限 device 保留原 gate；bit-level 对拍、95 个 paint 单测、gradient_3881_3876、1024×800 CPU 单函数微基准与 radial 对照；未测 GPU/Electron/WASM 运行，`gradient_grid`/`far_gradient_axes` target 未注册）
+- [2026-12-19 页面驻留缓存淘汰的增量驻留账本](RESIDENCY_CACHE_ACCOUNTING_20261219.zh-CN.md)（内置 `estimatedTileResidencyBytes` 时复用 `values()`/`bytes` 快照并失效，`trim` 每轮只建一次 `TileResidencyLedger` 并 O(1) 读取；淘汰顺序、回调与退休时机不变；共享 buffer/GPU/bitmap 随机对拍、typecheck/contracts/ratchets；Bun CPU 微基准 trim 约 2.5–2.9×、bytes 约 32–37×，调用方 `overBudget` 枚举未计入该复杂度，未测 Electron/GPU 帧时）
+- [2026-12-19 文本 ending truncation 的两处索引化扫描](TEXT_TRUNCATION_LINEAR_SCAN_20261219.zh-CN.md)（可见行 glyph 过滤 O(G·L)→O(G log L)；LTR 尾空白 trim O(W·G)→O(G)；保留半开区间与重复 cluster 首个匹配语义、旧输出摘要对拍；仅 Rust font lib 单测，未做微基准，未测 Electron/GPU 帧时）
+- [2026-12-19 组件实例解析的单次索引](COMPONENT_INSTANCE_INDEX_20261219.zh-CN.md)（每轮 resolve 复用 component-set/模板索引，验证与 Builder 不再按实例重建模板或全表扫描 owner；1000 实例共享 set 与旧 oracle 对照、无 set 回归、跨页变体 `.fig` page 导出；Rust 单测范围，未测 Electron/GPU 帧时）
+- [2026-12-19 字体 fallback 候选惰性解析](FONT_FALLBACK_LAZY_CHAIN_20261219.zh-CN.md)（primary miss 后不再按 cluster 构造完整 fallback 链；按原顺序惰性探测 + `HashSet` 等价 platform 去重，保留 `style.fallbacks` 重复、nearest-then-rest 权重平手与 default 条件；font 单测 117 passed、suite_text 44 passed、desktop-dev/wasm32 check、契约/ratchet/rustfmt 通过；未做 CPU 微基准，未跑实窗/GPU/真实 Windows 字体目录）
 - [2026-12-19 常见混合模式的 C++17 SIMD 合成](BLEND_MODE_SIMD_20261219.zh-CN.md)（NEON/SSE2/portable scalar；multiply、screen、overlay、darken、lighten、hard-light、difference、exclusion、linear-burn/plus-darker、linear-dodge、plus-lighter；逐位对拍、wasm 编译检查与 1024×1024 CPU 合成微基准；x86_64 仅交叉编译与 Rosetta 临时 SSE2 harness，未跑 x86 Rust 测试，未测 Electron/GPU 帧时）
+- [2026-12-19 渐变模糊复合与端点插值的 C++17 SIMD 内核](GRADIENT_BLUR_SIMD_20261219.zh-CN.md)（aarch64 NEON 与运行时 FMA 的 x86_64 SSE/FMA 路径；逐位 parity 测试、交叉编译与 1024×1024 CPU 微基准；未测 x86_64 运行、其他 arm64 平台与 Electron）
 - [2026-12-18 画布数据通路性能分析与三平台优化](CANVAS_DATA_PATH_PERF_20261218.zh-CN.md)（线程搬运、CPU↔GPU、着色器、缓存与调度的静态审计；蒙版键缓存、WebGL 回退上传镜像与一处逐位等价的着色器删减；真实 Metal 上原生侧完整语料、网页侧定向输入与 22 例语料的基线/候选原始像素逐字节一致，网页侧其余语料因系统 Chrome 的 GPU Hang 未完成；未测 Windows / Linux 与帧时间）
 - [2026-12-15 原生 GPU 浮点上传借用字节视图](GPU_FLOAT_UPLOAD_BORROW_20261215.zh-CN.md)（小端跳过临时 `Vec<u8>` 分配与复制、大端保留显式转换；Rust 单测范围，未测真实 GPU / 帧时）
 - [2026-12-15 离桶精确视口的有界稳定复用](OFF_BUCKET_EXACT_VIEWPORT_20261215.zh-CN.md)（#3112：离桶 analytic 相机第二次 miss 才准入 exact viewport cache；连续相机不写整帧、诚实复用/重栅格统计；未测实窗/GPU）

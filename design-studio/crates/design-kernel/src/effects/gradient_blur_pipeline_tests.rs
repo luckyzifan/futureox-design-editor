@@ -506,3 +506,484 @@ fn off_axis_projection_clamps_to_segment() {
     let b = target.pixels[rect.index(5, 9).unwrap()].0;
     assert_eq!(a, b);
 }
+
+// --- Gradient blur SIMD parity ------------------------------------------------
+//
+// These tests pin the native C++17 kernels to the pre-optimisation scalar
+// loops bit-for-bit: every channel comparison uses `to_bits()`, so NaN
+// payloads and signed zeroes are covered as well as ordinary values.
+
+fn next_u32(state: &mut u32) -> u32 {
+    let mut s = *state;
+    s ^= s << 13;
+    s ^= s >> 17;
+    s ^= s << 5;
+    *state = s;
+    s
+}
+
+fn next_unit(state: &mut u32) -> f32 {
+    (next_u32(state) >> 8) as f32 / 16_777_216.0
+}
+
+fn random_surface(rect: Rect, seed: &mut u32, hdr: bool) -> Surface {
+    let mut surface = Surface::new(rect).unwrap();
+    for pixel in &mut surface.pixels {
+        let mut rgba = [0.0f32; 4];
+        for channel in 0..4 {
+            let value = next_unit(seed);
+            rgba[channel] = if hdr {
+                match next_u32(seed) & 7 {
+                    0 => 0.0,
+                    1 => -0.0,
+                    2 => 1.0,
+                    3 => -1.0,
+                    4 => 0.5,
+                    5 => 255.0 + value * 32.0,
+                    6 => -17.0 * value,
+                    _ => (value * 2.0 - 1.0) * 24.0,
+                }
+            } else {
+                value
+            };
+        }
+        if hdr {
+            match next_u32(seed) & 7 {
+                0 => rgba[3] = 0.0,
+                1 => rgba[3] = 1.0,
+                2 => rgba[3] = 0.5,
+                _ => {}
+            }
+        }
+        pixel.0 = rgba;
+    }
+    surface
+}
+
+fn assert_surface_bits_eq(left: &Surface, right: &Surface, label: &str) {
+    assert_eq!(left.rect, right.rect, "{label}: rect");
+    assert_eq!(left.pixels.len(), right.pixels.len(), "{label}: length");
+    for (index, (a, b)) in left.pixels.iter().zip(&right.pixels).enumerate() {
+        for channel in 0..4 {
+            let (av, bv) = (a.0[channel], b.0[channel]);
+            assert_eq!(
+                av.to_bits(),
+                bv.to_bits(),
+                "{label}: pixel {index} channel {channel}: {av:?} ({:#010x}) != {bv:?} ({:#010x})",
+                av.to_bits(),
+                bv.to_bits()
+            );
+        }
+    }
+}
+
+fn scalar_gradient_blur_composite_at(
+    target: &mut Surface,
+    blurred: &Surface,
+    inverse: &Transform,
+    params: &crate::scene::GradientBlurParameters,
+    origin: crate::math::Point,
+) {
+    let field = crate::gradient_blur::CompositeField::new(inverse, params);
+    for y in target.rect.y..target.rect.bottom() {
+        for x in target.rect.x..target.rect.right() {
+            let (ti, bi) = match (target.rect.index(x, y), blurred.rect.index(x, y)) {
+                (Some(a), Some(b)) => (a, b),
+                _ => continue,
+            };
+            target.pixels[ti].0 = field.composite(
+                target.pixels[ti].0,
+                blurred.pixels[bi].0,
+                (x as f32 + 0.5) + origin.x as f32,
+                (y as f32 + 0.5) + origin.y as f32,
+            );
+        }
+    }
+}
+
+fn scalar_gradient_endpoint_mix_at(
+    start: &mut Surface,
+    end: &Surface,
+    inverse: &Transform,
+    params: &crate::scene::GradientBlurParameters,
+    origin: crate::math::Point,
+) {
+    let field = crate::gradient_blur::CompositeField::new(inverse, params);
+    for y in start.rect.y..start.rect.bottom() {
+        for x in start.rect.x..start.rect.right() {
+            let (si, ei) = match (start.rect.index(x, y), end.rect.index(x, y)) {
+                (Some(a), Some(b)) => (a, b),
+                _ => continue,
+            };
+            let px = (x as f32 + 0.5) + origin.x as f32;
+            let py = (y as f32 + 0.5) + origin.y as f32;
+            let t = field
+                .a
+                .mul_add(px, field.b.mul_add(py, field.c))
+                .clamp(0., 1.);
+            let left = start.pixels[si].0;
+            let right = end.pixels[ei].0;
+            start.pixels[si].0 =
+                std::array::from_fn(|channel| left[channel] + (right[channel] - left[channel]) * t);
+        }
+    }
+}
+
+#[test]
+fn native_gradient_composite_matches_scalar_bitwise_across_shapes() {
+    let mut seed = 0x593a_a001u32;
+    let sizes = [
+        (1u32, 1u32),
+        (3, 1),
+        (4, 1),
+        (4, 4),
+        (5, 3),
+        (7, 2),
+        (13, 9),
+        (64, 17),
+        (100, 3),
+    ];
+    let rect_origins = [(0, 0), (7, -5), (-9, 11)];
+    let mut case = 0u32;
+    let mut saw_sharp = false;
+    let mut saw_blend = false;
+    for (width, height) in sizes {
+        for &(rx, ry) in &rect_origins {
+            let rect = Rect::new(rx, ry, width, height);
+            let blurred = random_surface(rect, &mut seed, true);
+            let target = random_surface(rect, &mut seed, true);
+            for smooth in [true, false] {
+                let params = crate::scene::GradientBlurParameters {
+                    start: [-3.5 + f64::from(case) * 0.37, 8.25],
+                    end: [
+                        f64::from(width) * 1.15 + f64::from(rx),
+                        f64::from(height) * 0.8 - 2.5,
+                    ],
+                    start_count: 0.75,
+                    end_count: 11.5,
+                    smooth,
+                    sketch: None,
+                };
+                let inverse = Transform([1.13, 0.21, -0.17, 0.89, 4.6, -7.2]);
+                let origin = crate::math::Point::new(-3.75 + f64::from(case) * 0.125, 12.25);
+                let field = crate::gradient_blur::CompositeField::new(&inverse, &params);
+                for y in rect.y..rect.bottom() {
+                    for x in rect.x..rect.right() {
+                        let b = field.strength_f32(
+                            (x as f32 + 0.5) + origin.x as f32,
+                            (y as f32 + 0.5) + origin.y as f32,
+                        );
+                        if b < 1.0 {
+                            saw_sharp = true;
+                        } else {
+                            saw_blend = true;
+                        }
+                    }
+                }
+                let mut native = target.try_clone().unwrap();
+                let mut reference = target.try_clone().unwrap();
+                gradient_blur_composite_at(&mut native, &blurred, &inverse, &params, origin);
+                scalar_gradient_blur_composite_at(
+                    &mut reference,
+                    &blurred,
+                    &inverse,
+                    &params,
+                    origin,
+                );
+                assert_surface_bits_eq(
+                    &native,
+                    &reference,
+                    &format!("composite {width}x{height} @({rx},{ry}) smooth={smooth} case={case}"),
+                );
+                case += 1;
+            }
+        }
+    }
+    assert!(saw_sharp, "test matrix must cover b < 1");
+    assert!(saw_blend, "test matrix must cover b >= 1");
+}
+
+#[test]
+fn native_gradient_endpoint_matches_scalar_bitwise_across_shapes() {
+    let mut seed = 0x0ddc_0ffe_u32;
+    let sizes = [
+        (1u32, 1u32),
+        (2, 1),
+        (4, 4),
+        (5, 3),
+        (7, 2),
+        (13, 9),
+        (100, 3),
+    ];
+    let rect_origins = [(0, 0), (7, -5), (-9, 11)];
+    let mut case = 0u32;
+    let mut saw_low = false;
+    let mut saw_high = false;
+    for (width, height) in sizes {
+        for &(rx, ry) in &rect_origins {
+            let rect = Rect::new(rx, ry, width, height);
+            let end = random_surface(rect, &mut seed, true);
+            let start = random_surface(rect, &mut seed, true);
+            let params = crate::scene::GradientBlurParameters {
+                start: [f64::from(rx) - 2.25, f64::from(ry) + 4.5],
+                end: [
+                    f64::from(rx) + f64::from(width) * 0.86,
+                    f64::from(ry) + f64::from(height) * 1.41,
+                ],
+                start_count: 0.75,
+                end_count: 11.5,
+                smooth: case % 2 == 0,
+                sketch: None,
+            };
+            let inverse = Transform([0.91, -0.22, 0.31, 1.07, -6.4, 3.3]);
+            let origin = crate::math::Point::new(1.125 - f64::from(case) * 0.25, -4.75);
+            let field = crate::gradient_blur::CompositeField::new(&inverse, &params);
+            for y in rect.y..rect.bottom() {
+                for x in rect.x..rect.right() {
+                    let px = (x as f32 + 0.5) + origin.x as f32;
+                    let py = (y as f32 + 0.5) + origin.y as f32;
+                    let t = field
+                        .a
+                        .mul_add(px, field.b.mul_add(py, field.c))
+                        .clamp(0., 1.);
+                    if t < 0.5 {
+                        saw_low = true;
+                    } else {
+                        saw_high = true;
+                    }
+                }
+            }
+            let mut native = start.try_clone().unwrap();
+            let mut reference = start.try_clone().unwrap();
+            gradient_endpoint_mix_at(&mut native, &end, &inverse, &params, origin);
+            scalar_gradient_endpoint_mix_at(&mut reference, &end, &inverse, &params, origin);
+            assert_surface_bits_eq(
+                &native,
+                &reference,
+                &format!("endpoint {width}x{height} @({rx},{ry}) case={case}"),
+            );
+            case += 1;
+        }
+    }
+    assert!(
+        saw_low && saw_high,
+        "test matrix must cover both endpoint plateaus"
+    );
+}
+
+#[test]
+fn native_gradient_blur_rect_mismatch_falls_back_to_scalar() {
+    let target_rect = Rect::new(3, -2, 17, 9);
+    let other_rect = Rect::new(5, -1, 13, 7);
+    let mut seed = 0xabcd_1234u32;
+    let mut target = random_surface(target_rect, &mut seed, true);
+    let blurred = random_surface(other_rect, &mut seed, true);
+    let params = crate::scene::GradientBlurParameters {
+        start: [2.0, 3.0],
+        end: [20.25, 9.75],
+        start_count: 0.5,
+        end_count: 10.0,
+        smooth: true,
+        sketch: None,
+    };
+    let inverse = Transform([1.1, 0.17, -0.03, 0.93, 2.2, -1.9]);
+    let origin = crate::math::Point::new(0.375, -2.125);
+
+    let field = crate::gradient_blur::CompositeField::new(&inverse, &params);
+    let before = target.try_clone().unwrap();
+    assert!(!field.composite_native(&mut target, &blurred, origin));
+    assert_surface_bits_eq(&target, &before, "mismatch composite must not be touched");
+    assert!(!field.endpoint_native(&mut target, &blurred, origin));
+    assert_surface_bits_eq(&target, &before, "mismatch endpoint must not be touched");
+
+    let mut native = before.try_clone().unwrap();
+    let mut reference = before.try_clone().unwrap();
+    gradient_blur_composite_at(&mut native, &blurred, &inverse, &params, origin);
+    scalar_gradient_blur_composite_at(&mut reference, &blurred, &inverse, &params, origin);
+    assert_surface_bits_eq(&native, &reference, "mismatched composite fallback");
+
+    let mut end = random_surface(other_rect, &mut seed, true);
+    let mut native = before.try_clone().unwrap();
+    let mut reference = before.try_clone().unwrap();
+    gradient_endpoint_mix_at(&mut native, &end, &inverse, &params, origin);
+    scalar_gradient_endpoint_mix_at(&mut reference, &end, &inverse, &params, origin);
+    assert_surface_bits_eq(&native, &reference, "mismatched endpoint fallback");
+    end.pixels.clear();
+    assert!(!field.endpoint_native(&mut target, &end, origin));
+}
+
+#[test]
+fn native_gradient_blur_matches_scalar_for_non_finite_inputs() {
+    let rect = Rect::new(-4, 3, 19, 7);
+    let mut seed = 0x7ff0_0001u32;
+    let blurred = random_surface(rect, &mut seed, true);
+    let start = random_surface(rect, &mut seed, true);
+    let special = [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        -0.0,
+        f32::from_bits(0x7fc0_0001),
+        f32::from_bits(0xffc1_2345),
+        f32::from_bits(0x7f80_0001),
+        f32::MIN_POSITIVE,
+        f32::MAX,
+        f32::MIN,
+    ];
+    let mut target = start.try_clone().unwrap();
+    let mut end = blurred.try_clone().unwrap();
+    for (i, value) in special.iter().enumerate() {
+        let ti = (i * 37) % target.pixels.len();
+        let bi = (i * 53 + 3) % end.pixels.len();
+        target.pixels[ti].0[i % 4] = *value;
+        end.pixels[bi].0[(i + 1) % 4] = *value;
+    }
+    let params = crate::scene::GradientBlurParameters {
+        start: [-1.25, 2.5],
+        end: [17.75, 9.0],
+        start_count: 0.5,
+        end_count: 9.25,
+        smooth: true,
+        sketch: None,
+    };
+    let inverse = Transform([0.87, 0.31, -0.12, 1.21, 3.7, -8.1]);
+    let origin = crate::math::Point::new(0.625, -1.375);
+
+    let mut native = target.try_clone().unwrap();
+    let mut reference = target.try_clone().unwrap();
+    gradient_blur_composite_at(&mut native, &end, &inverse, &params, origin);
+    scalar_gradient_blur_composite_at(&mut reference, &end, &inverse, &params, origin);
+    assert_surface_bits_eq(&native, &reference, "non-finite pixel composite");
+
+    let mut native = target.try_clone().unwrap();
+    let mut reference = target.try_clone().unwrap();
+    gradient_endpoint_mix_at(&mut native, &end, &inverse, &params, origin);
+    scalar_gradient_endpoint_mix_at(&mut reference, &end, &inverse, &params, origin);
+    assert_surface_bits_eq(&native, &reference, "non-finite pixel endpoint");
+
+    // Non-finite field counts and origin must take the untouched scalar path.
+    let field = crate::gradient_blur::CompositeField {
+        a: 0.125,
+        b: -0.25,
+        c: 0.5,
+        start_count: f32::NAN,
+        end_count: f32::INFINITY,
+        smooth: true,
+    };
+    let before = target.try_clone().unwrap();
+    assert!(!field.composite_native(&mut target, &end, origin));
+    assert_surface_bits_eq(&target, &before, "non-finite field fallback");
+
+    let endpoint_field = crate::gradient_blur::CompositeField {
+        a: f32::NAN,
+        b: -0.25,
+        c: 0.5,
+        start_count: 0.0,
+        end_count: 0.0,
+        smooth: true,
+    };
+    assert!(!endpoint_field.endpoint_native(&mut target, &end, origin));
+    assert_surface_bits_eq(&target, &before, "non-finite field endpoint fallback");
+
+    let field = crate::gradient_blur::CompositeField::new(&inverse, &params);
+    for origin in [
+        crate::math::Point::new(f64::NAN, 0.0),
+        crate::math::Point::new(0.0, f64::INFINITY),
+        crate::math::Point::new(f64::from(f32::MAX) * 2.0, 0.0),
+    ] {
+        let before = target.try_clone().unwrap();
+        assert!(!field.composite_native(&mut target, &end, origin));
+        assert_surface_bits_eq(&target, &before, "non-finite origin fallback");
+        assert!(!field.endpoint_native(&mut target, &end, origin));
+        assert_surface_bits_eq(&target, &before, "non-finite origin endpoint fallback");
+    }
+}
+
+#[test]
+fn native_gradient_blur_matches_scalar_for_extreme_finite_bits() {
+    let rect = Rect::new(-6, 2, 23, 11);
+    let mut seed = 0xdead_beef_u32;
+    let mut make_extreme = || {
+        let mut surface = Surface::new(rect).unwrap();
+        for pixel in &mut surface.pixels {
+            for channel in 0..4 {
+                loop {
+                    let value = f32::from_bits(next_u32(&mut seed));
+                    if value.is_finite() {
+                        pixel.0[channel] = value;
+                        break;
+                    }
+                }
+            }
+        }
+        surface
+    };
+    let target = make_extreme();
+    let blurred = make_extreme();
+    let mut params = crate::scene::GradientBlurParameters {
+        start: [-1.0, 2.0],
+        end: [17.0, 6.0],
+        start_count: 0.25,
+        end_count: 5.0,
+        smooth: true,
+        sketch: None,
+    };
+    for i in 0..8 {
+        let value = f64::from(f32::from_bits(next_u32(&mut seed)));
+        if value.is_finite() {
+            if i % 2 == 0 {
+                params.start_count = value;
+            } else {
+                params.end_count = value;
+            }
+        }
+    }
+    let inverse = Transform([0.97, 0.13, -0.21, 1.09, 2.75, -5.5]);
+    let origin = crate::math::Point::new(0.0625, -2.75);
+    let mut native = target.try_clone().unwrap();
+    let mut reference = target.try_clone().unwrap();
+    gradient_blur_composite_at(&mut native, &blurred, &inverse, &params, origin);
+    scalar_gradient_blur_composite_at(&mut reference, &blurred, &inverse, &params, origin);
+    assert_surface_bits_eq(&native, &reference, "extreme finite composite");
+
+    let mut native = target.try_clone().unwrap();
+    let mut reference = target.try_clone().unwrap();
+    gradient_endpoint_mix_at(&mut native, &blurred, &inverse, &params, origin);
+    scalar_gradient_endpoint_mix_at(&mut reference, &blurred, &inverse, &params, origin);
+    assert_surface_bits_eq(&native, &reference, "extreme finite endpoint");
+}
+
+#[test]
+fn native_gradient_blur_kernel_reports_handled_for_full_rects() {
+    let rect = Rect::new(-2, 1, 5, 3);
+    let mut seed = 0x1234_5678u32;
+    let target = random_surface(rect, &mut seed, false);
+    let other = random_surface(rect, &mut seed, false);
+    let params = crate::scene::GradientBlurParameters {
+        start: [0.0, 0.0],
+        end: [5.0, 3.0],
+        start_count: 0.0,
+        end_count: 8.0,
+        smooth: true,
+        sketch: None,
+    };
+    let inverse = Transform([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    let origin = crate::math::Point::new(0.25, -0.5);
+    let field = crate::gradient_blur::CompositeField::new(&inverse, &params);
+    let mut left = target.try_clone().unwrap();
+    let mut right = other.try_clone().unwrap();
+    let handled = field.composite_native(&mut left, &other, origin);
+    #[cfg(target_arch = "aarch64")]
+    assert!(handled, "aarch64 must use the NEON composite kernel");
+    #[cfg(not(target_arch = "aarch64"))]
+    let _ = handled;
+    let mut endpoint = right.try_clone().unwrap();
+    let handled = field.endpoint_native(&mut endpoint, &other, origin);
+    #[cfg(target_arch = "aarch64")]
+    assert!(handled, "aarch64 must use the NEON endpoint kernel");
+    #[cfg(not(target_arch = "aarch64"))]
+    let _ = handled;
+    let mut left_reference = target.try_clone().unwrap();
+    scalar_gradient_blur_composite_at(&mut left_reference, &other, &inverse, &params, origin);
+    assert_surface_bits_eq(&left, &left_reference, "handled composite parity");
+}

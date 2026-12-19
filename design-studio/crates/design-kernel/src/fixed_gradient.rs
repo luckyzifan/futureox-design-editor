@@ -5,6 +5,7 @@
 use crate::{
     math::{Point, Rect, Transform},
     scene::Paint,
+    spatial::PaintProjection,
 };
 use serde::Serialize;
 
@@ -17,7 +18,30 @@ pub struct FixedGradient {
     /// evaluation without reassembling the wire words on every sample.
     #[serde(skip)]
     values: [i64; 3],
+    /// Square of device coordinates where the original `inverse.point` finite
+    /// gate is guaranteed to pass without evaluating the unused affine point.
+    #[serde(skip)]
+    inverse_limit: f64,
 }
+
+/// Device-coordinate magnitude at which the affine inverse point is guaranteed
+/// finite without evaluating it. Every product and partial sum stays below
+/// 3/64 of `f64::MAX` (plus rounding); non-finite coefficients never certify
+/// a point and always force the original gate.
+pub(crate) fn inverse_device_limit(inverse: Transform) -> f64 {
+    let mut scale = 0_f64;
+    for coefficient in inverse.0 {
+        if !coefficient.is_finite() {
+            return f64::NAN;
+        }
+        scale = scale.max(coefficient.abs());
+    }
+    if scale == 0. {
+        return f64::MAX;
+    }
+    ((f64::MAX / 64.) / scale).min(f64::MAX)
+}
+
 impl FixedGradient {
     pub fn new(
         paint: &Paint,
@@ -90,6 +114,7 @@ impl FixedGradient {
                 words: fixed
                     .map(|v| std::array::from_fn(|i| ((v as u64 >> (i * 16)) & 65535) as u16)),
                 values: fixed,
+                inverse_limit: inverse_device_limit(inverse),
             }));
         }
         Ok(None)
@@ -101,6 +126,29 @@ impl FixedGradient {
     }
     pub(crate) fn unclamped(&self, point: Point) -> f64 {
         self.numerator(point) as f64 / (1_i64 << (self.bits + 3)) as f64
+    }
+    /// Fixed gradients sample `device` directly; the affine inverse point and
+    /// projected local point only served the original finite gate. Skip that
+    /// unused mapping only inside the certified square; everywhere else
+    /// (non-finite inputs included) run the unchanged gate.
+    #[inline]
+    pub(crate) fn gated_parameter(
+        &self,
+        device: Point,
+        inverse: &Transform,
+        projection: Option<&PaintProjection>,
+    ) -> Option<f32> {
+        let certified = projection.is_none()
+            && device.x.abs() <= self.inverse_limit
+            && device.y.abs() <= self.inverse_limit;
+        if !certified {
+            let point = inverse.point(device);
+            let local = projection.map_or(point, |projection| projection.point(point));
+            if !local.finite() {
+                return None;
+            }
+        }
+        Some(self.parameter(device))
     }
     pub fn parameter(&self, point: Point) -> f32 {
         let value = self.numerator(point);
@@ -200,6 +248,47 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn nonfinite_inverse_coefficients_never_certify_the_affine_gate() {
+        let paint = paint(serde_json::json!({
+            "kind": "linear", "color": "#000000", "angle": 0.,
+            "stops": [
+                {"offset": 0, "color": "#000000"},
+                {"offset": 1, "color": "#ffffff"}
+            ]
+        }));
+        let bounds = Rect::new(0, 0, 31, 23);
+        let mut gradient = FixedGradient::new(&paint, Transform::default(), [31., 23.], bounds)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            gradient.gated_parameter(Point::new(3.25, 4.5), &Transform::default(), None),
+            Some(gradient.parameter(Point::new(3.25, 4.5)))
+        );
+        for inverse in [
+            Transform([f64::NAN, 0., 0., 1., 0., 0.]),
+            Transform([f64::INFINITY, 0., 0., 1., 0., 0.]),
+            Transform([0., 0., 0., f64::NEG_INFINITY, 0., 0.]),
+        ] {
+            gradient.inverse_limit = inverse_device_limit(inverse);
+            assert!(gradient.inverse_limit.is_nan());
+            for device in [
+                Point::new(0., 0.),
+                Point::new(3.25, 4.5),
+                Point::new(-32768., 32768.),
+            ] {
+                // The original inverse point is non-finite here, so the gate
+                // must reject even though `parameter(device)` alone is finite.
+                assert!(gradient.parameter(device).is_finite());
+                assert_eq!(
+                    gradient.gated_parameter(device, &inverse, None),
+                    None,
+                    "{inverse:?} at {device:?}"
+                );
             }
         }
     }

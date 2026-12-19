@@ -1,5 +1,6 @@
 import { serializeDocumentJson } from '../document-compact-json'
 import { transferableTileBuffer } from './tile-readback-transfer'
+import { rgba8ImageData } from './rgba8-image-data'
 import { desktopClippedViewportReuse, sameBoardViewport } from './clipped-board-drag'
 import { includesKernelErrorCode, isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from './error-codes'
 import { settledPoseDamage, type PoseDamage } from './interaction-pose-damage'
@@ -77,11 +78,12 @@ import { recoverPreviewBudget, isRecoverablePreviewBudget } from './preview-budg
 import { MAX_PREVIEW_TILE_SIDE, PreviewAdmission, isCompilerSpatialBudget, isSamplingFieldBudget, prepareWindowRetriable } from './preview-tiles'
 import { isDisplayBudgetError, isFloatImageBudgetError } from './gpu/display-budget'
 import { equalValue, applyDocumentPatch, documentPatch, type DocumentPatch } from '../document-patch'
+import { documentNodeCount } from '../document-node-count'
 import type { DesignDocument, Matrix } from '../model'
 import { preparePreviewSelection, previewTranslationDelta, translatePreviewScene } from './gpu/translated-scene'
 import { FrozenResidentOverlayPoses, resolveResidentOverlayFrame, stickyPresentedAffines, residentContentAffines, type RenderedRootPose } from './gpu/resident-affine-pose'
 import { ClippedPhaseReplay } from './gpu/clipped-phase-replay'
-import { expandBitmapRotationPatch, expandTransformOnlyPatch, interactionPatchTransforms, isBitmapPoseLayer, isBitmapTranslationPatch, isInnerShadowFill, isInnerShadowPosePatch, isProgressiveBlurEditPatch } from './interaction-patch-transforms'
+import { expandBitmapRotationPatch, expandTransformOnlyPatch, interactionPatchTransforms, isBitmapPoseLayer, isBitmapTranslationPatch, isInnerShadowFill, isInnerShadowPosePatch, isProgressiveBlurEditPatch, parseCompactTransformWire } from './interaction-patch-transforms'
 import { capturePoseOrigins, captureTranslationBasis, residentPoseShift } from './gpu/resident-pose-origin'
 import { affineContentRoot, affineContentRoots, MotionAffineQuietWindow, motionAffineEligible, motionTranslationEligible } from './motion-affine-preview'
 import { tilePrepareViewport, localDisplayPrepareScope, tileLocalPrepareViewport } from './tile-prepare-viewport'
@@ -94,6 +96,7 @@ import {residentFrameSignature} from './gpu/resident-frame'
 import { canCommitResidentFrame, matchesResidentFrame } from './gpu/retained-commit'
 import { pageTranslationCommit } from './gpu/page-translation-commit'
 import { bindContentOwner, pixelSourceContract } from './gpu/page-background'
+import { CameraSeqlockMailbox, deferWorkerPan, sameDisplayViewport, workerOffscreenPresentEnabled } from './gpu/worker-offscreen-presenter'
 import { PreparationChannel } from './preparation-channel'
 import { RenderKernel, type ScenePacketTransport } from './render-kernel'
 import { sourceRenderSnapshot } from './source-render-snapshot'
@@ -160,6 +163,7 @@ function noteRetiredDevice(renderer: GpuRenderer | undefined) {
 }
 let displayCanvas: OffscreenCanvas | undefined
 let atomicDisplay = false
+let workerCamera: CameraSeqlockMailbox | undefined
 let displayFrame: import('./gpu/resident-presenter').ResidentFrame | undefined
 // Private version for coverage-relevant frame replacement. Overlay-only
 // updates do not change the gap proof used by an already prepared tile.
@@ -515,7 +519,6 @@ function invalidateTileCache() {
   fullDensityGaussianWindow = ''
   cacheGeneration++
 }
-
 function invalidateOwnerTileCache() {
   terminalDiagnostics.record('cache-invalidate',{requestId:diagnosticRequestId,generation:cacheGeneration,reasonCode:1,tileCacheBytes:tileCaches.bytes})
   tileCache.clear()
@@ -848,10 +851,6 @@ function releaseHeldCanvasViewport(present = false) {
   }
 }
 
-function sameDisplayViewport(a: NonNullable<typeof displayFrame>, b: NonNullable<typeof displayFrame>) {
-  return a.width === b.width && a.height === b.height && a.dpr === b.dpr &&
-    a.view.x === b.view.x && a.view.y === b.view.y && a.view.zoom === b.view.zoom
-}
 function resumeBitmapViewport() {
   const previous = heldBitmapViewport
   heldBitmapViewport = undefined
@@ -2017,6 +2016,9 @@ self.onmessage = (e) => {
       }
       executionPolicy=pinRenderPolicy(executionPolicy,request.executionPolicy)
       if(!allowsResidentSdr(executionPolicy))throw Error('Resident SDR display is not allowed by this host policy')
+      workerCamera = !request.atomic && workerOffscreenPresentEnabled(import.meta.env ?? {}) &&
+        typeof SharedArrayBuffer !== 'undefined' && request.cameraBuffer instanceof SharedArrayBuffer
+        ? new CameraSeqlockMailbox(request.cameraBuffer) : undefined
       displayCanvas=request.canvas;atomicDisplay=request.atomic===true;reportedResidentAttachment='';prepareDisplay()
       if(!gpu)reportDisplay({residentAttached:false,residentAttachmentReason:'pending-gpu'})
     }catch(error){reportDisplay({residentAttached:false,residentAttachmentReason:String(error),error:String(error)})}
@@ -2088,10 +2090,8 @@ self.onmessage = (e) => {
       }
       resumeBitmapViewport()
     }
-    // The pose worker may already have submitted this immutable frame before
-    // the main thread reflected its sample. Keep later poses from waiting
-    // behind another transfer of the same texture, clip, and chrome.
-if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask || poseSession.renderedRoot) && !poseSession.stopped &&
+    // Do not resubmit an immutable pose already shown before the UI reflected it.
+    if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask || poseSession.renderedRoot) && !poseSession.stopped &&
         previous?.interaction && previous.input?.sequence && displayFrame?.interaction &&
         previous.input.sequence === displayFrame.input?.sequence &&
         displayFrame.items.some(item => item.active && item.tile.gpuTile === poseSession?.slot) &&
@@ -2101,7 +2101,8 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
         equalValue(previous.overlayPose,displayFrame.overlayPose)) return
     displayCoverageVersion = {}
     if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-        displayFrame && !displayFrame.interaction && !displayFramePending && !displayBurstActive) {
+        displayFrame && !displayFrame.interaction && !displayFramePending && !displayBurstActive &&
+        !deferWorkerPan(workerCamera, displayFrame)) {
       const attachment = displayAttachment
       if (attachment && attachment.canvas === displayCanvas && !obsoleteBitmapFrame(displayFrame) &&
           !(heldBitmapViewport?.frame === displayFrame && heldBitmapViewport.driver === attachment.driver)) {
@@ -2386,9 +2387,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
           policy?.desktopFullMath === true && reqBackend === 'webgpu' && !policy.hdrCompositing && !request.referenceGpu
         pendingCanvasCommit = {
           id: request.id, source: proof,
-          wire: request.transformOnly === true
-            ? JSON.stringify(expandTransformOnlyPatch(proof.document, JSON.parse(request.documentPatch)))
-            : request.documentPatch,
+          wire: request.documentPatch,
           baseRevision: request.baseDocumentRevision,
           analyticZoom: analytic ? zoom : undefined,
         }
@@ -2808,7 +2807,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         const replacedDocumentId = laneState.loadedDocumentId !== '' && laneState.loadedDocumentId !== laneState.interactionDocument.id
           ? laneState.loadedDocumentId : undefined
         laneState.loadedDocumentId = laneState.interactionDocument.id
-        laneState.loadedNodeCount = Object.keys(laneState.interactionDocument.nodes).length
+        laneState.loadedNodeCount = documentNodeCount(laneState.interactionDocument.nodes)
         laneState.synchronizedInteractionDocument=laneState.interactionDocument
 
         if (derived || request.document !== laneState.loadedDocument || request.documentRevision !== laneState.loadedRevision) {
@@ -2875,7 +2874,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
             actualBefore !== preparedSource?.document)) throw Error('STALE_AUTHORED_PATCH_BASE')
         const patch = (bitmapRotation ? bitmapCommit?.patch : undefined) ?? failureAttempt(4, () => {
           if (bitmapRotation) return expandBitmapRotationPatch(laneState.interactionDocument, JSON.parse(request.documentPatch))
-          if (transformOnly) return expandTransformOnlyPatch(laneState.interactionDocument, JSON.parse(request.documentPatch))
+          if (transformOnly) return expandTransformOnlyPatch(laneState.interactionDocument, parseCompactTransformWire(request.documentPatch))
           return readAuthoredPatch(request.documentPatch)
         })
         if (laneState.interactionDocument) {
@@ -2885,7 +2884,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
             if (moved) translated = { options: laneState.compiledScene.options, scene: moved }
           }
           laneState.interactionDocument = next
-          laneState.loadedNodeCount = Object.keys(next.nodes).length
+          laneState.loadedNodeCount = documentNodeCount(next.nodes)
         }
         // Translation already passed geometry/clipping/resource validation and
         // uses the identical compile options. Avoid re-running Rust document
@@ -2939,7 +2938,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         const applyPatch = async () => {
           if (prepared?.damage.status === 'rejected') throw prepared.damage.reason
           return prepared?.damage.value ?? kernel.apply_document_patch_with_damage(
-            transformOnly ? JSON.stringify(patch) : request.documentPatch,
+            request.documentPatch,
             canGuard ? request.patchBaseReceipt : undefined, bitmapRotation ? patch : undefined,
             requestAnalyticDamage ? renderOptions.view.zoom : undefined)
         }
@@ -4874,11 +4873,9 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               !!request.sourceSnapshot && renderIntent==='preview' && !exportFormat && !renderOptions.exportRegion &&
                 !renderOptions.pixelPreview && !executionPolicy.hdrCompositing)
             let bitmap: ImageBitmap | undefined
-            if (divisor && typeof createImageBitmap === 'function') {
-              try {
-                bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(bytes), width, height))
-              } catch { bitmap = undefined }
-            }
+            if (divisor && typeof createImageBitmap === 'function') try {
+              bitmap = await createImageBitmap(rgba8ImageData(bytes, width, height))
+            } catch { bitmap = undefined }
             if (admitAction(liveChoice(false)) === 'cancel') {
               bitmap?.close()
               throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)

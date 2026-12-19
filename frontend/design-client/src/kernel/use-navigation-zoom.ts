@@ -1,3 +1,4 @@
+import { useLazyRef } from '../use-lazy-ref'
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { CanvasCamera } from '../canvas-camera'
 import { NavigationZoom, type NavigationZoomOptions, type NavigationZoomSample } from './navigation-zoom'
@@ -13,7 +14,7 @@ export function useNavigationZoom(view: CanvasCamera, identity: string, enabled:
     return () => document.removeEventListener('visibilitychange', changed)
   }, [])
   enabled = enabled && visible
-  const state = useRef(new NavigationZoom(view, { includeTranslation, sampleOnFrame, adaptiveQuiet, settleAtMaximumZoom })), owner = useRef(identity),
+  const state = useLazyRef(() => new NavigationZoom(view, { includeTranslation, sampleOnFrame, adaptiveQuiet, settleAtMaximumZoom })), owner = useRef(identity),
     translationOwner = useRef(includeTranslation), schedulingOwner = useRef(sampleOnFrame), quietOwner = useRef(adaptiveQuiet),
     maximumZoomOwner = useRef(settleAtMaximumZoom), wasEnabled = useRef(enabled)
   const [published, setPublished] = useState<NavigationZoomSample>(state.current.sample)

@@ -1,3 +1,4 @@
+import { useLazyRef } from '../use-lazy-ref'
 import { isHardwareAdapterDescription } from './hardware-adapter-description'
 import { planAdaptivePanTiles } from './adaptive-pan-tiles'
 import { navigationOverview, overviewWarmBatch } from './navigation-overview'
@@ -89,8 +90,7 @@ import { captureViewportPreview, reusableViewportPreview, viewportPreviewDeviceK
 let nextTerminalQualitySequence = 0
 const NATIVE_HISTORY_MIN_SETTLE_MS = 1000
 
-/** O(1)-bounded check (`<= limit + 1` node visits) detecting whether at least
- * one selected container owns a multi-node subtree exceeding `limit` nodes.
+/** Inspect at most `limit + 1` nodes for a selected container over budget.
  * Single or <=16 leaf selections stay false so localized leaf edits preserve
  * their 512px world-tile cache; complex artboard/group transforms (`Products`,
  * 9k+ nodes) become eligible for atomic `wholeViewportCommit` once >=75% of the
@@ -553,7 +553,7 @@ export function ProgressiveSurfaceImpl(
   const [tiles, setTiles] = useState<Map<string, PaintedTile>>(() => new Map())
   const tileRef = useRef(tiles),
     ready = useRef(new Set<string>())
-  const presentationOwnership = useRef(new PresentationOwnership())
+  const presentationOwnership = useLazyRef(() => new PresentationOwnership())
   const previewDevice = useRef<{ client: object | null; key?: string }>({ client: null })
   const previewReuseSequence = useRef(0)
   const [bitmapRetirement] = useState(() => new BitmapRetirement())
@@ -577,7 +577,7 @@ export function ProgressiveSurfaceImpl(
     fit?: { client: KernelClient; view: CanvasCamera; from: CanvasCamera; width: number; height: number; dpr: number } } | null>(null)
   const overviewReuses = useRef(0)
   const protectedKeys = useRef(new Set<string>())
-  const coverageRetention = useRef(new CoverageRetention())
+  const coverageRetention = useLazyRef(() => new CoverageRetention())
   const coverageBootstrap = useRef(0)
   const revision = useRef(0),
     serial = useRef(0),

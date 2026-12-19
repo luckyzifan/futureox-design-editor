@@ -1202,3 +1202,448 @@ fn issue_2637_figma_drop_shadow_spread_preserves_rounded_circle_corners() {
         "diagonal outside circular spread radius must stay pure white"
     );
 }
+
+// Fixed-gradient sampling maps `device` directly; the affine inverse point
+// only served its finiteness gate. `legacy_gradient_locate` is the original
+// pre-optimization formula verbatim, so the fast path is checked bit for bit
+// (stop indices and f32 fraction bits) instead of by a tolerance.
+fn gradient_paint_fixture(
+    kind: &str,
+    angle: f64,
+    transform: Option<[f64; 6]>,
+    spread: Option<&str>,
+) -> Paint {
+    let mut value = serde_json::json!({
+        "kind": kind,
+        "color": "#000000",
+        "angle": angle,
+        "stops": [
+            {"offset": 0.0, "color": "#102030"},
+            {"offset": 0.37, "color": "#8090a0"},
+            {"offset": 0.37, "color": "#405060"},
+            {"offset": 0.5, "color": "#8090a0"},
+            {"offset": 1.0, "color": "#ffeedd"}
+        ]
+    });
+    if let Some(transform) = transform {
+        value["transform"] = serde_json::json!(transform);
+    }
+    if let Some(spread) = spread {
+        value["spreadMethod"] = serde_json::json!(spread);
+    }
+    serde_json::from_value(value).unwrap()
+}
+
+fn gradient_fixtures() -> Vec<(String, Paint)> {
+    let mut paints = vec![
+        (
+            "linear-angle-0".to_string(),
+            gradient_paint_fixture("linear", 0., None, None),
+        ),
+        (
+            "linear-angle-37.5".to_string(),
+            gradient_paint_fixture("linear", 37.5, None, None),
+        ),
+        (
+            "linear-angle-220".to_string(),
+            gradient_paint_fixture("linear", 220., None, None),
+        ),
+        (
+            "linear-repeat".to_string(),
+            gradient_paint_fixture("linear", 37.5, None, Some("repeat")),
+        ),
+        (
+            "linear-reflect".to_string(),
+            gradient_paint_fixture("linear", 220., None, Some("reflect")),
+        ),
+        (
+            "radial".to_string(),
+            gradient_paint_fixture("radial", 0., None, None),
+        ),
+        (
+            "radial-repeat".to_string(),
+            gradient_paint_fixture("radial", 0., None, Some("repeat")),
+        ),
+        (
+            "angular".to_string(),
+            gradient_paint_fixture("angular", 33., None, None),
+        ),
+        (
+            "diamond".to_string(),
+            gradient_paint_fixture("diamond", 21., None, None),
+        ),
+    ];
+    for (name, transform) in [
+        ("linear-transform-identity", [1., 0., 0., 1., 0., 0.]),
+        (
+            "linear-transform-rotate",
+            [0.6, 0.8, -0.8, 0.6, 21.5, -13.25],
+        ),
+        (
+            "linear-transform-nonuniform",
+            [1.75, 0., 0., 0.5, -3.25, 7.5],
+        ),
+        (
+            "linear-transform-skew",
+            [0.8, 0.25, -0.35, 1.15, 12.375, -9.625],
+        ),
+    ] {
+        paints.push((
+            name.to_string(),
+            gradient_paint_fixture("linear", 0., Some(transform), None),
+        ));
+    }
+    for kind in ["radial", "angular", "diamond"] {
+        paints.push((
+            format!("{kind}-transform"),
+            gradient_paint_fixture(
+                kind,
+                33.,
+                Some([0.8, 0.25, -0.35, 1.15, 12.375, -9.625]),
+                None,
+            ),
+        ));
+    }
+    paints
+}
+
+fn legacy_gradient_locate(
+    coordinates: &GradientCoordinates,
+    device: Point,
+) -> Option<(usize, usize, f32)> {
+    if coordinates.offsets.is_empty() {
+        return None;
+    }
+    let point = coordinates.inverse.point(device);
+    let local = coordinates
+        .projection
+        .map_or(point, |projection| projection.point(point));
+    if !local.finite() {
+        return None;
+    }
+    let raw = coordinates.fixed_gradient.as_ref().map_or_else(
+        || {
+            let uv = Point::new(local.x / coordinates.w, local.y / coordinates.h);
+            let uv = coordinates.paint_inverse.map_or(uv, |m| m.point(uv));
+            coordinates.gradient_t(uv.x, uv.y)
+        },
+        |g| f64::from(g.parameter(device)),
+    );
+    let t = spread_parameter(raw, coordinates.spread);
+    let index = coordinates.offsets.partition_point(|offset| *offset < t);
+    if index < coordinates.offsets.len() && coordinates.offsets[index] == t {
+        let after = coordinates.offsets.partition_point(|offset| *offset <= t);
+        if after - index > 1 {
+            return Some((after - 1, after - 1, 0.));
+        }
+    }
+    if index == 0 {
+        Some((0, 0, 0.))
+    } else if index == coordinates.offsets.len() {
+        Some((index - 1, index - 1, 0.))
+    } else {
+        Some((
+            index - 1,
+            index,
+            ((t - coordinates.offsets[index - 1])
+                / (coordinates.offsets[index] - coordinates.offsets[index - 1])) as f32,
+        ))
+    }
+}
+
+fn assert_locate_matches_legacy(
+    label: &str,
+    device: Point,
+    legacy: Option<(usize, usize, f32)>,
+    current: Option<(usize, usize, f32)>,
+) {
+    match (legacy, current) {
+        (None, None) => {}
+        (Some(expected), Some(actual)) => {
+            assert_eq!(expected.0, actual.0, "{label} at {device:?}: left stop");
+            assert_eq!(expected.1, actual.1, "{label} at {device:?}: right stop");
+            assert_eq!(
+                expected.2.to_bits(),
+                actual.2.to_bits(),
+                "{label} at {device:?}: fraction bits"
+            );
+        }
+        _ => panic!("{label} at {device:?}: legacy {legacy:?} vs current {current:?}"),
+    }
+}
+
+fn legacy_gradient_parameters(
+    rect: Rect,
+    coordinates: &GradientCoordinates,
+    sample: Option<usize>,
+) -> Vec<f32> {
+    let offset = match sample {
+        Some(i) => crate::fidelity::SAMPLE_OFFSETS[i],
+        None => (0.5, 0.5),
+    };
+    crate::sampling::parameter_grid(rect, |x, y| {
+        Ok(legacy_gradient_locate(
+            coordinates,
+            Point::new(f64::from(x) + offset.0, f64::from(y) + offset.1),
+        )
+        .map_or([-1., -1., 0., 0.], |(a, b, k)| [a as f32, b as f32, k, 0.]))
+    })
+    .unwrap()
+}
+
+#[test]
+fn gradient_locate_matches_legacy_for_fixed_and_general_paths() {
+    let fixtures = gradient_fixtures();
+    let matrices = [
+        ("identity", Transform::default()),
+        ("translate", Transform([1., 0., 0., 1., 17.25, -9.5])),
+        ("rotate", Transform([0.6, 0.8, -0.8, 0.6, 31.5, 12.75])),
+        (
+            "nonuniform-skew",
+            Transform([1.6, 0.2, -0.3, 0.75, -11.5, 23.25]),
+        ),
+    ];
+    let bounds = [
+        Rect::new(0, 0, 31, 23),
+        Rect::new(-19, 7, 37, 29),
+        Rect::new(40000, 40000, 27, 21),
+        Rect::new(-40000, -40000, 25, 19),
+    ];
+    let sizes = [[31., 23.], [1037.065673828125, 574.8040771484375]];
+    let offsets = [
+        (0., 0.),
+        (0.125, -0.375),
+        (0.375, 0.125),
+        (0.5, 0.5),
+        (0.875, 0.375),
+        (-0.25, 0.75),
+    ];
+    let mut fixed = 0usize;
+    let mut general = 0usize;
+    for (paint_name, paint) in &fixtures {
+        for (matrix_name, matrix) in matrices {
+            for bounds in bounds {
+                for size in sizes {
+                    let label = format!("{paint_name}/{matrix_name}/{bounds:?}/{size:?}");
+                    let coordinates = GradientCoordinates::new(paint, size, matrix, bounds)
+                        .unwrap_or_else(|error| panic!("{label}: {error}"));
+                    if coordinates.fixed_gradient.is_some() {
+                        fixed += 1;
+                    } else {
+                        general += 1;
+                    }
+                    for y in bounds.y - 2..bounds.bottom() + 2 {
+                        for x in bounds.x - 2..bounds.right() + 2 {
+                            for (ox, oy) in offsets {
+                                let device = Point::new(f64::from(x) + ox, f64::from(y) + oy);
+                                assert_locate_matches_legacy(
+                                    &label,
+                                    device,
+                                    legacy_gradient_locate(&coordinates, device),
+                                    coordinates.locate(device),
+                                );
+                            }
+                        }
+                    }
+                    for device in [
+                        Point::new(-32768., -32768.),
+                        Point::new(32768., 32768.),
+                        Point::new(-100000., 12345.75),
+                        Point::new(100000., -12345.75),
+                        Point::new(f64::NAN, 0.5),
+                        Point::new(0.5, f64::NAN),
+                        Point::new(f64::INFINITY, 0.5),
+                        Point::new(0.5, f64::NEG_INFINITY),
+                    ] {
+                        assert_locate_matches_legacy(
+                            &label,
+                            device,
+                            legacy_gradient_locate(&coordinates, device),
+                            coordinates.locate(device),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(fixed > 0, "sweep must exercise the fixed-gradient path");
+    assert!(general > 0, "sweep must exercise the general gradient path");
+}
+
+#[test]
+fn gradient_parameters_and_grid_match_legacy_bits() {
+    let fixtures = gradient_fixtures();
+    let cases = [
+        (Rect::new(0, 0, 17, 13), Transform::default(), [17., 13.]),
+        (
+            Rect::new(-9, 6, 19, 11),
+            Transform([0.6, 0.8, -0.8, 0.6, 13.25, -7.5]),
+            [1037.065673828125, 574.8040771484375],
+        ),
+        (
+            Rect::new(40001, 40003, 13, 9),
+            Transform([1.6, 0.2, -0.3, 0.75, -11.5, 23.25]),
+            [37., 29.],
+        ),
+    ];
+    for (paint_name, paint) in &fixtures {
+        for (rect, matrix, size) in cases {
+            let coordinates = GradientCoordinates::new(paint, size, matrix, rect).unwrap();
+            for sample in [None, Some(0), Some(1), Some(2), Some(3)] {
+                let legacy = legacy_gradient_parameters(rect, &coordinates, sample);
+                let candidate = gradient_parameters(rect, &coordinates, sample).unwrap();
+                assert_eq!(legacy.len(), candidate.len());
+                for (index, (expected, actual)) in legacy.iter().zip(&candidate).enumerate() {
+                    assert_eq!(
+                        expected.to_bits(),
+                        actual.to_bits(),
+                        "{paint_name} sample {sample:?} index {index}"
+                    );
+                }
+                let grid = gradient_sampling_grid(rect, matrix, size, paint, sample).unwrap();
+                assert_eq!(grid.len(), legacy.len());
+                for (index, (expected, actual)) in legacy.iter().zip(&grid).enumerate() {
+                    assert_eq!(
+                        expected.to_bits(),
+                        actual.to_bits(),
+                        "grid {paint_name} sample {sample:?} index {index}"
+                    );
+                }
+            }
+        }
+    }
+    let empty: Paint = serde_json::from_value(serde_json::json!({
+        "kind": "linear", "color": "#000000", "angle": 0., "stops": []
+    }))
+    .unwrap();
+    let rect = Rect::new(0, 0, 4, 3);
+    let coordinates =
+        GradientCoordinates::new(&empty, [4., 3.], Transform::default(), rect).unwrap();
+    assert_eq!(coordinates.locate(Point::new(0.5, 0.5)), None);
+    assert_eq!(
+        legacy_gradient_locate(&coordinates, Point::new(0.5, 0.5)),
+        None
+    );
+    assert_eq!(
+        gradient_sampling_grid(rect, Transform::default(), [4., 3.], &empty, None).unwrap(),
+        [-1., -1., 0., 0.].repeat(12)
+    );
+}
+
+#[test]
+fn fixed_gradient_inverse_domain_limit_matches_legacy_gate_boundaries() {
+    // Composed-inverse fallback: inverse = diag(1e10), while size 1e10 keeps
+    // the fixed-point coefficients O(1). With angle 90 the x coefficient is
+    // zero (angle 0: the y coefficient), so arbitrary finite x (y) can reach
+    // the inverse overflow boundary without overflowing the integer numerator.
+    let matrix = Transform([1e-10, 0., 0., 1e-10, 0., 0.]);
+    let bounds = Rect::new(0, 0, 16, 16);
+    let size = [1e10, 1e10];
+    for (angle, huge, zero_axis) in [
+        (90., Point::new(1e297, 0.), 0usize),
+        (0., Point::new(0., 1e297), 1usize),
+    ] {
+        let paint = gradient_paint_fixture("linear", angle, None, None);
+        let coordinates = GradientCoordinates::new(&paint, size, matrix, bounds).unwrap();
+        let fixed = coordinates
+            .fixed_gradient
+            .as_ref()
+            .expect("extreme finite inverse must keep the fixed gradient");
+        assert!(
+            fixed.words[zero_axis].iter().all(|word| *word == 0),
+            "angle {angle} must have a zero fixed coefficient on its safe axis"
+        );
+        let limit = crate::fixed_gradient::inverse_device_limit(coordinates.inverse);
+        assert!(
+            limit.is_finite() && limit > 0. && limit < 1e297,
+            "angle {angle} limit={limit:e}"
+        );
+        assert!(coordinates.inverse.point(Point::new(limit, limit)).finite());
+        assert!(huge.x.abs() > limit || huge.y.abs() > limit);
+        assert!(legacy_gradient_locate(&coordinates, huge).is_some());
+        assert_locate_matches_legacy(
+            "finite point beyond the certified square",
+            huge,
+            legacy_gradient_locate(&coordinates, huge),
+            coordinates.locate(huge),
+        );
+        let overflow = huge * 100.;
+        assert!(!coordinates.inverse.point(overflow).finite());
+        assert_eq!(legacy_gradient_locate(&coordinates, overflow), None);
+        assert_locate_matches_legacy(
+            "non-finite inverse point",
+            overflow,
+            legacy_gradient_locate(&coordinates, overflow),
+            coordinates.locate(overflow),
+        );
+        for device in [
+            Point::new(f64::NAN, 0.),
+            Point::new(f64::INFINITY, 0.),
+            Point::new(0., f64::NEG_INFINITY),
+            Point::new(f64::INFINITY, f64::INFINITY),
+        ] {
+            assert_eq!(legacy_gradient_locate(&coordinates, device), None);
+            assert_locate_matches_legacy(
+                "non-finite device",
+                device,
+                legacy_gradient_locate(&coordinates, device),
+                coordinates.locate(device),
+            );
+        }
+    }
+    for inverse in [
+        Transform::default(),
+        Transform([0.6, 0.8, -0.8, 0.6, 31.5, 12.75]),
+        Transform([1.6, 0.2, -0.3, 0.75, -11.5, 23.25]),
+        Transform([1e10, 0., 0., 1e10, 0., 0.]),
+        Transform([f64::MIN_POSITIVE, 0., 0., f64::MIN_POSITIVE, 0., 0.]),
+        Transform([0.; 6]),
+    ] {
+        let limit = crate::fixed_gradient::inverse_device_limit(inverse);
+        assert!(!limit.is_nan() && limit > 0.);
+        for x in [-limit, limit] {
+            for y in [-limit, 0., limit] {
+                let point = inverse.point(Point::new(x, y));
+                assert!(
+                    point.finite(),
+                    "{inverse:?} limit {limit:e} produced {point:?}"
+                );
+            }
+        }
+    }
+    for inverse in [
+        Transform([f64::NAN, 0., 0., 1., 0., 0.]),
+        Transform([f64::INFINITY, 0., 0., 1., 0., 0.]),
+        Transform([0., 0., 0., f64::NEG_INFINITY, 0., 0.]),
+    ] {
+        assert!(crate::fixed_gradient::inverse_device_limit(inverse).is_nan());
+    }
+}
+
+#[test]
+fn fixed_gradient_certified_samples_skip_the_affine_mapping() {
+    let paint = gradient_paint_fixture("linear", 0., None, None);
+    let bounds = Rect::new(0, 0, 31, 23);
+    let mut coordinates =
+        GradientCoordinates::new(&paint, [31., 23.], Transform::default(), bounds).unwrap();
+    assert!(coordinates.fixed_gradient.is_some());
+    let limit = crate::fixed_gradient::inverse_device_limit(coordinates.inverse);
+    let device = Point::new(3.25, 4.5);
+    assert!(device.x.abs() <= limit && device.y.abs() <= limit && !limit.is_nan());
+    let expected = coordinates.locate(device);
+    assert!(expected.is_some());
+    // White-box: corrupt only the affine inverse. A certified sample must not
+    // consult it, so the result is unchanged while the old formula rejects it.
+    coordinates.inverse = Transform([f64::NAN; 6]);
+    assert_eq!(legacy_gradient_locate(&coordinates, device), None);
+    assert_locate_matches_legacy(
+        "certified fast path",
+        device,
+        expected,
+        coordinates.locate(device),
+    );
+    // An uncertified sample still runs the original gate and is rejected.
+    let outside = Point::new(limit * 2., 0.);
+    assert!(outside.x.abs() > limit);
+    assert_eq!(coordinates.locate(outside), None);
+}

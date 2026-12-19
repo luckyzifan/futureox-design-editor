@@ -1,9 +1,10 @@
+import { useLazyRef } from '../use-lazy-ref'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { FrameDebouncedValue } from './frame-debounced-value'
 import type { CanvasCamera } from '../canvas-camera'
 
 function useActivity(value: number | string, identity: string) {
-  const state = useRef(new FrameDebouncedValue<number | string>(2)),
+  const state = useLazyRef(() => new FrameDebouncedValue<number | string>(2)),
     owner = useRef(identity)
   const [settled, setSettled] = useState({ value, identity })
   const settledRef = useRef(settled)

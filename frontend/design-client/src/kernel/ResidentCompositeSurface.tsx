@@ -1,3 +1,4 @@
+import { useLazyRef } from '../use-lazy-ref'
 import { desktopClippedViewportReuse } from './clipped-board-drag'
 import { createHandoffTrace, gestureCode, type HandoffTrace } from './handoff-trace'
 import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react'
@@ -24,6 +25,7 @@ import {allowIncompletePanPreview,suppressCameraPreviewForZoom,type PanPreviewBa
 import { previewCameraScaleWithinLimit, zoomOutBeyondPreview } from './tile-preview'
 import { tilesCoverBounds } from './tile-cache'
 import { allowsReducedSampling } from './render-quality'
+import { directWorkerCanvas } from './gpu/worker-offscreen-presenter'
 import {CameraReprojection,atomicPresentationContext,coalescedSameZoomPan,consumePresentationBitmap,keepCompleteCameraBacking,nativePanBackingCovers,subscribeCoalescedPan,type PanFollowOwner} from './camera-reprojection'
 import { canDeferActiveZoomComposite, canProjectCoalescedZoom, keepReversibleZoomBasis, redundantActiveZoomComposite } from './navigation-backing'
 
@@ -102,24 +104,24 @@ export function ResidentCompositeSurface(props: {
   latest.current = props
   const host = useRef<HTMLDivElement>(null)
   const interaction = useRef<InteractionRenderer | null>(null),
-    published = useRef(new Map<number, { key: string; gpuTile: number }>())
+    published = useLazyRef(() => new Map<number, { key: string; gpuTile: number }>())
   const pageTranslation = useRef<PageTranslation | null>(null),
     usePageTranslation = useRef(false)
   const standbyControl = useRef<GpuMoveControl | null>(null)
   const repaint = useRef(() => {}),
     attached = useRef(false)
-  const importing = useRef(new Map<number, object>())
+  const importing = useLazyRef(() => new Map<number, object>())
   const importSession = useRef<object>({})
   const interactionStarted = useRef(false)
   const interactionOwner = useRef<{ client: KernelClient; documentId: string; epoch?: number } | undefined>(undefined)
   const inputTrace = useRef<{ sequence: number; latency: number }[]>([])
-  const inputScope=useRef(crypto.randomUUID()),inputOwner=useRef('')
+  const inputScope=useLazyRef(() => crypto.randomUUID()),inputOwner=useRef('')
   const lastFrameSignature = useRef('')
   const deferredZoomSubmission = useRef(false)
   const deferredPanBacking = useRef(false)
   const lastPublishedProjection = useRef<{ backing: ResidentAcknowledgement; x: number; y: number; zoom: number } | undefined>(undefined)
   const panDelivery = useRef<{handle:number; client:KernelClient; frame:ResidentAcknowledgement; source?:PresentedFrame; device?:ViewportPreviewDevice}|undefined>(undefined)
-  const presentation = useRef(new ResidentPresentation())
+  const presentation = useLazyRef(() => new ResidentPresentation())
   const actualPresentation=useRef<ResidentAcknowledgement|undefined>(undefined)
   const acceptedChrome=useRef<{source:PresentedFrame;actual:ResidentAcknowledgement;client:KernelClient}|undefined>(undefined)
   const cameraProjection=useRef<CameraReprojection|undefined>(undefined)
@@ -482,7 +484,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         dpr: p.dpr,
         interaction: !!moved,
         zoomUnderlay,
-        panGesture: (!moved && p.panGestureActive && !!projected?.allowed && camera?.actual.view.zoom === p.view.zoom &&
+        panGesture: (!moved && p.panGestureActive &&
+          (projected?.allowed || !!canvas.current && directWorkerCanvas(canvas.current)) &&
+          camera?.actual.view.zoom === p.view.zoom &&
           (import.meta.env.VITE_DESIGN_PAN_BITMAP_PIPELINE === '1' ||
             (renderExecutionPolicy.desktopDisplay && import.meta.env.VITE_DESIGN_NATIVE_PAN_BACKING !== '0'))) || undefined,
         gestureGuides:!!p.interaction?.active && p.interaction.gestureKind === 'move',
@@ -541,7 +545,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       }
     p.client.releasePresented([...release])
     if (canvas.current && moving)
-      Object.assign(canvas.current.dataset, {
+      updateFrameAttributes(canvas.current, {
         interactionReady: String(moving.ready),
         interactionActive: String(!!(translation && moving === translation
           ? translation.items(p.view, liveDocument)
@@ -577,7 +581,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     })
     host.current!.append(el)
     canvas.current = el
-    const bitmapContext=atomicPresentationContext(el)
+    const bitmapContext = directWorkerCanvas(el) ? null : atomicPresentationContext(el)
     atomicCanvas.current=!!bitmapContext
     cameraProjection.current=new CameraReprojection(el,host.current!,()=>{
       // A discarded narrow image may have been the worker's last submission.
@@ -634,7 +638,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         }
         for (const [key, value] of Object.entries(stats))
           if (key !== 'bitmap' && key !== 'presented' && key !== 'input' && key !== 'residentSample' && key !== 'missingGpuTiles')
-            el.dataset[key] = String(value)
+            writeFrameAttribute(el, key, String(value))
         // A coverage rejection carries pose identity only for recovery. It
         // has not displayed that input and must not advance feedback or ACKs.
         const input = stats.coverageDeferred ? undefined : stats.input as { sequence: number; at: number;owner?:string } | undefined
@@ -919,4 +923,15 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
       }}
     />
   )
+}
+
+// Repeating unchanged DOMStringMap writes emits attribute mutation records for
+// every frame. Compare the actual element so a newly mounted canvas is complete.
+function writeFrameAttribute(el: HTMLCanvasElement, key: string, value: string) {
+  if (el.dataset[key] !== value) el.dataset[key] = value
+}
+function updateFrameAttributes(el: HTMLCanvasElement, fields: Record<string, unknown>) {
+  for (const key in fields) {
+    if (Object.hasOwn(fields, key)) writeFrameAttribute(el, key, String(fields[key]))
+  }
 }

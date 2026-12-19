@@ -62,7 +62,7 @@ test.each(['figma', 'sketch'] as const)('%s CPU fallback updates its accessible 
       const children = [render(props).props.children].flat(Infinity)
       const canvases = children.filter(element => element?.type === 'canvas')
       const english = locale === 'en'
-      expect(canvases.map(c => c.key)).toEqual(['0:false', '0:true', '1:false', '1:true'])
+      expect(canvases.map(c => c.key)).toEqual(['0:false', '0:true', '1:false', '1:true', '2:false', '2:true'])
       expect(new Set(canvases.map(c => c.props['aria-label']))).toEqual(new Set(english
         ? ['Vector renderer output', 'Wide-gamut HDR output']
         : ['自研矢量渲染输出', '广色域 HDR 显示输出']))

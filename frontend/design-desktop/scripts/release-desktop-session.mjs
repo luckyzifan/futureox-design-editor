@@ -73,6 +73,19 @@ async function prepareOriginal(source, destination) {
   return destination
 }
 
+// Document admission enforces the filesystem's read-only bit. Keep the
+// original protected for the refusal check and edit a separate private file.
+// Do not use copyFile here: on some hosts it would carry the read-only mode.
+export async function prepareEditableFixture(originalPath, admit) {
+  const file = path.join(path.dirname(originalPath), 'editable.fd')
+  await writeFile(file, await readFile(originalPath), { flag: 'wx', mode: 0o600 })
+  // The desktop backend creates a persistent sibling lock on first writable
+  // open. Establish it before taking the directory baseline, just as we do
+  // for original.fd. Never filter unexpected files from the comparison.
+  await admit(file)
+  return file
+}
+
 export function retainDisplayAuthority(env, privateHome, authorityFile, platform = process.platform) {
   const next = { ...env }
   delete next.FUTUREOX_ACCEPTANCE_PROFILE
@@ -122,20 +135,21 @@ function launchEnv(profile, launch = {}) {
   return env
 }
 
-async function readCanvas(page) {
-  return page.evaluate(async () => {
+async function readCanvas(page, documentId) {
+  return page.evaluate(async documentId => {
     const presentation = document.querySelector('.kernel-presentation')
     const shell = document.querySelector('.app-shell')
     const list = await window.coreDesktop.workspace.list()
     if (list.status !== 'ok') throw new Error(list.message || list.code || 'workspace list failed')
-    const entry = list.documents.filter(document => !document.deleted).sort((left, right) => right.updatedAt - left.updatedAt)[0]
-    let name = document.querySelector('[aria-label="文档名称"]')?.value || null
+    const entry = list.documents.filter(document => !document.deleted && (!documentId || document.id === documentId)).sort((left, right) => right.updatedAt - left.updatedAt)[0]
+    let name = null, revision = null
     let ids = []
     if (entry) {
       const opened = await window.coreDesktop.workspace.open({ id: entry.id })
       if (opened.status !== 'ok') throw new Error(opened.message || opened.code || 'workspace open failed')
       const parsed = JSON.parse(opened.documentJson)
       name = parsed.name
+      revision = opened.revision
       ids = Object.keys(parsed.nodes || {})
     }
     return {
@@ -145,9 +159,34 @@ async function readCanvas(page) {
       presentationReady: presentation?.getAttribute('data-presentation-ready') === 'true',
       name,
       ids,
+      documentId: entry?.id,
+      revision,
       renderer: document.querySelector('canvas.kernel-surface')?.getAttribute('data-renderer') || null,
     }
-  })
+  }, documentId)
+}
+
+// Observe the editor first. Reopening SQLite on every UI poll competes with
+// the autosave under test and can read a different, recently touched tab.
+export async function waitForSavedEdit(page, previous, name, { undo = false, timeout = 30000 } = {}) {
+  const stage = undo ? 'undo' : 'edit'
+  if (!previous.documentId || !Number.isSafeInteger(previous.revision)) throw Error('Missing workspace baseline')
+  await page.waitForFunction(({ name, undo }) => {
+    const title = document.querySelector('[aria-label="文档名称"]')
+    const shell = document.querySelector('.app-shell')
+    const status = document.querySelector('.save-status')?.textContent || ''
+    return title?.value === name && document.activeElement !== title &&
+      shell?.getAttribute('aria-busy') !== 'true' && !status.includes('失败') &&
+      (status.includes('已自动保存') || (undo && status.includes('已保存到磁盘文件')))
+  }, { name, undo }, { timeout, polling: 150 })
+  return waitFor(
+    () => readCanvas(page, previous.documentId),
+    current => current.documentId === previous.documentId && Number.isSafeInteger(current.revision) &&
+      current.revision > previous.revision && current.name === name &&
+      nodeKey(current.ids) === nodeKey(previous.ids) && !current.save.includes('失败') &&
+      (current.save.includes('已自动保存') || (undo && current.save.includes('已保存到磁盘文件'))),
+    timeout, stage + ' workspace revision',
+  )
 }
 
 async function waitFor(read, ready, timeout, label) {
@@ -162,6 +201,9 @@ async function waitFor(read, ready, timeout, label) {
       last = error?.message || String(error)
     }
     await new Promise(resolve => setTimeout(resolve, 250))
+  }
+  if (last && typeof last === 'object' && Array.isArray(last.ids)) {
+    throw new Error(`${label} timed out (ready=${last.ready}, presentation=${last.presentationReady}, nodes=${last.ids.length}, revision=${last.revision})`)
   }
   throw new Error(`${label} timed out: ${typeof last === 'string' ? last : JSON.stringify(last)}`)
 }
@@ -742,15 +784,22 @@ async function main() {
       observation.originalFixtureReason = error.message
     }
     await chmod(originalPath, 0o444)
+    const editablePath = await prepareEditableFixture(originalPath, file =>
+      withSidecar(sidecarBinary, recovery, sidecar => sidecar.request('open', { path: file })))
     const originalDirectory = path.dirname(originalPath)
     const namesBefore = await directoryNames(originalDirectory)
     const originalBefore = hashReadonlyFile(originalPath)
+    const editableBefore = hashReadonlyFile(editablePath)
+    if (editableBefore.sha256 !== originalBefore.sha256) throw Error('The editable fixture differs from the protected original')
     observation.originals = {
-      paths: [originalPath],
+      paths: [originalPath, editablePath],
       sourcePath: originalSource,
       sourceUnchanged: null,
       sourceHashBefore,
-      files: [{ path: originalPath, sha256Before: originalBefore.sha256, sha256After: null }],
+      files: [
+        { path: originalPath, sha256Before: originalBefore.sha256, sha256After: null },
+        { path: editablePath, sha256Before: editableBefore.sha256, sha256After: null },
+      ],
       namesBefore,
       unchanged: null,
       directoryUnchanged: null,
@@ -783,7 +832,7 @@ async function main() {
       // The macOS host accepts Finder file events and its Open menu. Launching
       // the executable directly does not synthesize a Finder open-file event.
       const openOnArgv = process.platform !== 'darwin' && (contract?.argvFiles ?? true)
-      ;({ app, page } = await launchPackaged(electron, executable, profile, openOnArgv ? [originalPath] : [], logs, launchOptions))
+      ;({ app, page } = await launchPackaged(electron, executable, profile, openOnArgv ? [editablePath] : [], logs, launchOptions))
       launched = true
       launchOptions.onStage('measure_packaged_runtime')
       observation.install.launchedFromInstall = true
@@ -835,7 +884,7 @@ async function main() {
       launchOptions.onStage('open_design')
       if (process.platform === 'darwin') {
         await page.locator('.app-shell[data-desktop-ready="true"]').waitFor({ timeout: 60000 })
-        await app.evaluate(({ app }, file) => app.emit('open-file', { preventDefault() {} }, file), originalPath)
+        await app.evaluate(({ app }, file) => app.emit('open-file', { preventDefault() {} }, file), editablePath)
         observation.openMethod = 'native_open_file_event'
       } else if (!openOnArgv) {
         await page.locator('.app-shell[data-desktop-ready="true"]').waitFor({ timeout: 60000 })
@@ -845,7 +894,7 @@ async function main() {
             dialog.showOpenDialog = original
             return { canceled: false, filePaths: [file] }
           }
-        }, originalPath)
+        }, editablePath)
         await page.getByRole('button', { name: /^(打开设计文件|Open design file)$/i }).click()
         observation.openMethod = 'native_open_home'
       } else {
@@ -873,14 +922,18 @@ async function main() {
       }
       observation.navigate = { zoomBefore, zoomAfter }
       await page.waitForFunction(() => document.querySelector('.app-shell')?.getAttribute('data-history-backend') === 'graph-api', null, { timeout: 20000 })
-      const beforeEdit = await readCanvas(page)
+      await page.locator('.app-shell[data-editor-ready="true"]:not([aria-busy="true"])').waitFor({ timeout: 30000 })
+      const beforeEdit = await readCanvas(page, opened.documentId)
       const editedName = `${beforeEdit.name} acceptance`
       reached.edit = true
       launchOptions.onStage('edit')
       const title = page.getByLabel('文档名称', { exact: true })
+      const canvas = page.locator('[data-testid="canvas"]')
+      await title.focus()
       await title.fill(editedName)
       await title.press('Enter')
-      const afterEdit = await waitFor(async () => readCanvas(page), value => value.name === editedName, 20000, 'edit name')
+      await canvas.focus()
+      const afterEdit = await waitForSavedEdit(page, beforeEdit, editedName)
       observation.edit = {
         beforeName: beforeEdit.name,
         afterName: afterEdit.name,
@@ -891,25 +944,15 @@ async function main() {
       }
       reached.undo = true
       launchOptions.onStage('undo')
-      const canvas = page.locator('[data-testid="canvas"]')
       await canvas.focus()
       await page.keyboard.press(`${modifier}+z`)
-      const undone = await waitFor(
-        async () => readCanvas(page),
-        value => value.name === beforeEdit.name && nodeKey(value.ids) === observation.edit.nodeKeyBefore,
-        20000,
-        'undo',
-      )
+      const undone = await waitForSavedEdit(page, afterEdit, beforeEdit.name, { undo: true })
       observation.undo = { nodeCount: undone.ids.length, nodeKey: nodeKey(undone.ids), name: undone.name }
       reached.autosave = true
       launchOptions.onStage('autosave')
-      const saved = await waitFor(
-        async () => readCanvas(page),
-        value => value.save.includes('已自动保存') && !value.save.includes('失败') && nodeKey(value.ids) === observation.undo.nodeKey,
-        30000,
-        'autosave',
-      )
-      observation.autosave = { text: saved.save }
+      // Undo can return to the exact source bytes. The editor then says
+      // "saved to disk", even though the workspace just advanced again.
+      observation.autosave = { text: afterEdit.save, editRevision: afterEdit.revision, undoRevision: undone.revision }
       await closeApp(app)
       app = undefined
       ;({ app, page } = await launchPackaged(electron, executable, profile, [], logs, launchOptions))
@@ -953,7 +996,7 @@ async function main() {
         magic: 'FXDK',
         sha256: hashReadonlyFile(exportPath).sha256,
         path: exportPath,
-        independent: exportPath !== originalPath,
+        independent: exportPath !== originalPath && exportPath !== editablePath,
         dialog: 'electron_dialog_boundary',
         writer: 'sidecar.save',
         sidecarOpened: true,
@@ -970,7 +1013,8 @@ async function main() {
     const originalAfter = hashReadonlyFile(originalPath)
     const sourceHashAfter = hashReadonlyFile(originalSource).sha256
     observation.originals.files[0].sha256After = originalAfter.sha256
-    observation.originals.unchanged = originalAfter.sha256 === originalBefore.sha256
+    observation.originals.files[1].sha256After = hashReadonlyFile(editablePath).sha256
+    observation.originals.unchanged = observation.originals.files.every(file => file.sha256After === file.sha256Before)
     observation.originals.directoryUnchanged = namesBefore.join('\n') === namesAfter.join('\n')
     observation.originals.sourceUnchanged = sourceHashAfter === observation.originals.sourceHashBefore
     observation.originals.namesAfter = namesAfter

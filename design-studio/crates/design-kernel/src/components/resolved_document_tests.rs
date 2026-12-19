@@ -412,3 +412,303 @@ fn instance_supports_repeat_override_and_can_clear_master_repeat() {
     );
     assert!(master_rep_doc.nodes["instance"].repeat.is_none());
 }
+
+fn shared_set_document(instances: usize) -> Document {
+    let mut nodes = serde_json::Map::new();
+    nodes.insert(
+        "set".into(),
+        json!({
+            "id": "set", "name": "Set", "kind": "section", "width": 300, "height": 120,
+            "componentSet": true, "children": ["v1", "v2"],
+            "componentSetProperties": {
+                "caption": {
+                    "name": "Caption", "kind": "text", "targetKey": "title",
+                    "variantTargets": {"v1": ["title", "sub"], "v2": ["title"]},
+                    "defaultValue": "Default"
+                }
+            }
+        }),
+    );
+    nodes.insert(
+        "v1".into(),
+        json!({
+            "id": "v1", "name": "State=Primary", "kind": "frame", "width": 120, "height": 40,
+            "children": ["title1", "sub1"],
+            "component": {"variants": {"State": "Primary"}}
+        }),
+    );
+    nodes.insert(
+        "title1".into(),
+        json!({"id":"title1","name":"Title","kind":"text","componentKey":"title","width":100,"height":20,"text":"Primary title"}),
+    );
+    nodes.insert(
+        "sub1".into(),
+        json!({"id":"sub1","name":"Sub","kind":"text","componentKey":"sub","width":100,"height":20,"text":"Primary sub"}),
+    );
+    nodes.insert(
+        "v2".into(),
+        json!({
+            "id": "v2", "name": "State=Secondary", "kind": "frame", "width": 120, "height": 40,
+            "children": ["title2"],
+            "component": {"variants": {"State": "Secondary"}}
+        }),
+    );
+    nodes.insert(
+        "title2".into(),
+        json!({"id":"title2","name":"Title","kind":"text","componentKey":"title","width":100,"height":20,"text":"Secondary title"}),
+    );
+    let mut children: Vec<String> = vec!["set".into()];
+    for i in 0..instances {
+        let id = format!("instance-{i:04}");
+        let mut instance = json!({
+            "id": id, "name": id, "kind": "frame", "width": 120, "height": 40,
+            "instance": {"componentId": "v1"}
+        });
+        if i % 7 != 0 {
+            instance["instance"]["propertyValues"] = json!({"caption": format!("Instance {i}")});
+        }
+        if i % 11 == 0 {
+            instance["instance"]["overrides"] = json!({"title": {"text": format!("Local {i}")}});
+        }
+        nodes.insert(id.clone(), instance);
+        children.push(id);
+    }
+    serde_json::from_value(json!({
+        "schemaVersion": 15, "id": "shared-set", "name": "shared set",
+        "pages": [{"id": "page", "name": "page", "background": "#ffffff", "children": children}],
+        "nodes": nodes
+    }))
+    .unwrap()
+}
+
+#[test]
+fn thousand_instance_shared_component_set_matches_linear_oracle() {
+    let mut doc = shared_set_document(1_000);
+    doc.validate().unwrap();
+
+    // The index must agree with the retained linear scan for every node.
+    let sets = component_set_index(&doc);
+    for id in doc.nodes.keys().map(String::as_str) {
+        assert_eq!(
+            sets.get(id).map(|set| set.id.as_str()),
+            component_set_of(&doc, id).map(|set| set.id.as_str()),
+            "{id}"
+        );
+    }
+    let validated = validated_templates(&doc).unwrap();
+    for id in ["v1", "v2"] {
+        let legacy_template = template_nodes(&doc, id).unwrap();
+        assert_eq!(validated.templates[id], legacy_template);
+        assert_eq!(validated.templates[id], template_nodes(&doc, id).unwrap());
+        let legacy = effective_properties(&doc, id).unwrap();
+        assert_eq!(
+            effective_properties_indexed(&doc, &sets, id).unwrap(),
+            legacy
+        );
+        assert_eq!(
+            effective_properties_with_template(&doc, &validated.sets, &validated.templates[id], id)
+                .unwrap(),
+            legacy
+        );
+    }
+
+    // The legacy lookup path is the oracle: template_nodes + effective_properties
+    // followed by the authoritative property and local-override merge.
+    let legacy_template = template_nodes(&doc, "v1").unwrap();
+    let legacy_properties = effective_properties(&doc, "v1").unwrap();
+    let mut expected = Vec::new();
+    for i in 0..1_000 {
+        let id = format!("instance-{i:04}");
+        let spec = doc.nodes[&id].instance.as_ref().unwrap();
+        let mut overrides = bound_overrides(
+            &doc,
+            &legacy_template,
+            &legacy_properties,
+            &spec.property_values,
+            "",
+        )
+        .unwrap();
+        let local: Overrides = spec
+            .overrides
+            .iter()
+            .map(|(k, v)| (qualify("", k), v.clone()))
+            .collect();
+        merge(&mut overrides, &local);
+        for target in ["title", "sub"] {
+            let canonical = legacy_template
+                .get(target)
+                .and_then(|id| doc.nodes.get(*id))
+                .map(key)
+                .unwrap_or(target);
+            expected.push((
+                id.clone(),
+                canonical.to_owned(),
+                overrides[canonical]["text"].as_str().unwrap().to_owned(),
+            ));
+        }
+    }
+
+    COMPONENT_TEMPLATE_CALLS.with(|count| count.set(0));
+    COMPONENT_SET_OF_CALLS.with(|count| count.set(0));
+    resolve(&mut doc).unwrap();
+    assert_eq!(
+        COMPONENT_SET_OF_CALLS.with(|count| count.get()),
+        0,
+        "resolve must not run the linear component-set scan"
+    );
+    assert_eq!(
+        COMPONENT_TEMPLATE_CALLS.with(|count| count.get()),
+        2,
+        "one template per shared variant, independent of the instance count"
+    );
+
+    let generated: BTreeMap<(String, String), String> = doc
+        .nodes
+        .values()
+        .filter_map(|node| {
+            let origin = node.instance_origin.as_deref()?;
+            Some((
+                (origin.owner.clone(), origin.key.clone()),
+                node.text.clone(),
+            ))
+        })
+        .collect();
+    assert_eq!(generated.len(), 2_000);
+    for (owner, path, text) in expected {
+        assert_eq!(generated.get(&(owner, path)), Some(&text));
+    }
+}
+
+#[test]
+fn instances_without_a_component_set_keep_resolving_without_template_rebuilds() {
+    let mut doc = component_document();
+    let base = doc.nodes["instance"].clone();
+    for i in 0..999 {
+        let mut node = base.clone();
+        let id = format!("extra-{i:04}");
+        node.id = id.clone();
+        node.name = id.clone();
+        node.instance
+            .as_mut()
+            .unwrap()
+            .overrides
+            .get_mut("label")
+            .unwrap()
+            .insert("text".into(), json!(format!("extra {i}")));
+        doc.nodes.insert(id.clone(), node);
+        doc.pages[0].children.push(id);
+    }
+    doc.validate().unwrap();
+    assert!(component_set_index(&doc).is_empty());
+    for id in doc.nodes.keys().map(String::as_str) {
+        assert!(component_set_of(&doc, id).is_none());
+    }
+
+    COMPONENT_TEMPLATE_CALLS.with(|count| count.set(0));
+    COMPONENT_SET_OF_CALLS.with(|count| count.set(0));
+    resolve(&mut doc).unwrap();
+    assert_eq!(
+        COMPONENT_SET_OF_CALLS.with(|count| count.get()),
+        0,
+        "documents without a componentSet must not run the linear scan"
+    );
+    assert_eq!(
+        COMPONENT_TEMPLATE_CALLS.with(|count| count.get()),
+        1,
+        "the shared master template is built once for 1000 instances"
+    );
+    for i in 0..999 {
+        let owner = format!("extra-{i:04}");
+        let text = doc
+            .nodes
+            .values()
+            .find(|node| {
+                node.instance_origin
+                    .as_ref()
+                    .is_some_and(|origin| origin.owner == owner && origin.key == "label")
+            })
+            .expect("materialized label");
+        assert_eq!(text.text, format!("extra {i}"));
+    }
+    let first = doc
+        .nodes
+        .values()
+        .find(|node| {
+            node.instance_origin
+                .as_ref()
+                .is_some_and(|origin| origin.owner == "instance" && origin.key == "label")
+        })
+        .expect("materialized label");
+    assert_eq!(first.text, "override text");
+}
+
+#[test]
+fn fig_page_export_carries_cross_page_variant_set_dependencies() {
+    let mut doc = shared_set_document(1);
+    doc.pages[0].children.retain(|id| id == "instance-0000");
+    let page_b: crate::scene::Page = serde_json::from_value(json!({
+        "id": "page-b", "name": "B", "background": "#ffffff",
+        "children": ["set", "unrelated"]
+    }))
+    .unwrap();
+    doc.pages.push(page_b);
+    let unrelated: Node = serde_json::from_value(json!({
+        "id": "unrelated", "name": "Unrelated", "kind": "rectangle",
+        "width": 10, "height": 10
+    }))
+    .unwrap();
+    doc.nodes.insert("unrelated".into(), unrelated);
+    doc.validate().unwrap();
+
+    let bytes = crate::fig::export_fig_page(doc, "page").expect("cross-page variant set export");
+    let reopened = crate::fig::import_fig_native(&bytes).expect("page export reopens");
+    reopened.validate().unwrap();
+    assert!(
+        reopened
+            .nodes
+            .values()
+            .any(|node| node.component_set && node.name == "Set"),
+        "the owning component set is a dependency root"
+    );
+    assert!(
+        reopened
+            .nodes
+            .values()
+            .any(|node| node.name == "State=Secondary")
+    );
+    assert!(
+        reopened
+            .nodes
+            .values()
+            .any(|node| node.text == "Secondary title"),
+        "the unused sibling variant travels with its set"
+    );
+    assert!(
+        reopened
+            .nodes
+            .values()
+            .any(|node| node.text == "Primary sub"),
+        "the shared alsoTargets layer travels with the variant"
+    );
+    assert!(
+        reopened.nodes.values().all(|node| node.name != "Unrelated"),
+        "unrelated content on the dependency page stays out"
+    );
+    let sources = reopened
+        .pages
+        .iter()
+        .find(|page| page.name == "Component sources")
+        .expect("cross-page dependency page");
+    assert_eq!(
+        sources.children.len(),
+        1,
+        "one deduplicated dependency root"
+    );
+    assert!(
+        sources.children.iter().any(|id| reopened
+            .nodes
+            .get(id)
+            .is_some_and(|node| node.component_set)),
+        "the dependency root is the component set, not just its variant"
+    );
+}

@@ -1480,3 +1480,244 @@ fn compact_transforms_patch_matches_full_node_patch_and_rejects_invalid_entries(
             .is_err()
     );
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn bundled_font_bytes(relative: &str) -> Vec<u8> {
+    std::fs::read(format!(
+        "{}/../../../frontend/design-client/public/fonts/{relative}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn platform_fallback_fixture() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("preparation-font-sharing-{}", session_owner()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../frontend/design-client/public/fonts/NotoSansSC.ttf");
+    let target = dir.join("fallback-cjk.ttf");
+    if std::fs::hard_link(&source, &target).is_err() {
+        std::fs::copy(&source, &target).unwrap();
+    }
+    dir
+}
+
+fn text_document(text: &str) -> Value {
+    json!({"schemaVersion":16,"id":"preparation-font-sharing","name":"preparation font sharing",
+            "pages":[{"id":"p","name":"p","children":["t"],"background":"#ffffff"}],
+            "nodes":{"t":{"id":"t","kind":"text","text":text,"fontSize":36,
+                "width":140,"height":64,"transform":[1,0,0,1,8,4],
+                "textStyle":{"fontId":"default"},
+                "fills":[{"kind":"solid","color":"#111111"}]}},
+            "fonts":{}})
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn glyph_font_ids(session: &Preparation, lane: usize) -> Vec<(u16, String)> {
+    let engine = &session.lanes[lane].engine;
+    let node = engine.authored_document().unwrap().nodes.get("t").unwrap();
+    let layout = engine.fonts.node_measure(node, None).unwrap();
+    layout
+        .glyphs
+        .iter()
+        .map(|glyph| (glyph.id, glyph.font_id.clone()))
+        .collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pristine_lane_font_configuration_shares_allocations_and_matches_per_lane_baseline() {
+    let primary = bundled_font_bytes("abeezee/ABeeZee-Regular.ttf");
+    let dir = platform_fallback_fixture();
+    let spec = json!({"dirs": [dir], "families": ["Noto Sans SC"]}).to_string();
+
+    let mut shared = Preparation::new(&primary).unwrap();
+    let mut baseline = Preparation::new(&primary).unwrap();
+    for lane in &mut baseline.lanes {
+        lane.engine.fonts.enable_local_sketch_ui();
+    }
+    for lane in &mut baseline.lanes {
+        lane.engine.fonts.enable_local_source_fonts();
+    }
+    let first = baseline.lanes[0]
+        .engine
+        .fonts
+        .install_platform_fallbacks_json(&spec);
+    let second = baseline.lanes[1]
+        .engine
+        .fonts
+        .install_platform_fallbacks_json(&spec);
+    assert_eq!((first, second), (1, 1));
+
+    shared.enable_local_sketch_ui();
+    shared.enable_local_source_fonts();
+    assert_eq!(shared.install_platform_fallbacks_json(&spec), 2 * first);
+    assert!(shared.lanes[0].engine.fonts.local_source_fonts_enabled());
+    assert!(shared.lanes[1].engine.fonts.local_source_fonts_enabled());
+    assert!(
+        shared.lanes[0]
+            .engine
+            .fonts
+            .shares_font_allocations(&shared.lanes[1].engine.fonts)
+    );
+    assert!(
+        shared.lanes[0].engine.fonts.source_stamp() == shared.lanes[1].engine.fonts.source_stamp()
+    );
+    let (canvas_default, _, _) = shared.lanes[0]
+        .engine
+        .fonts
+        .owned_face_bytes("default")
+        .unwrap();
+    let (interaction_default, _, _) = shared.lanes[1]
+        .engine
+        .fonts
+        .owned_face_bytes("default")
+        .unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &canvas_default,
+        &interaction_default
+    ));
+    assert!(
+        !baseline.lanes[0]
+            .engine
+            .fonts
+            .shares_font_allocations(&baseline.lanes[1].engine.fonts)
+    );
+
+    let document = text_document("你").to_string();
+    for lane in ["interaction", "canvas"] {
+        shared
+            .request(lane, "load_document", &[json!(document.as_str())])
+            .unwrap();
+        baseline
+            .request(lane, "load_document", &[json!(document.as_str())])
+            .unwrap();
+    }
+    let shared_canvas = glyph_font_ids(&shared, 0);
+    assert_eq!(shared_canvas, glyph_font_ids(&shared, 1));
+    assert_eq!(shared_canvas, glyph_font_ids(&baseline, 0));
+    assert_eq!(shared_canvas, glyph_font_ids(&baseline, 1));
+    assert!(
+        shared_canvas
+            .iter()
+            .all(|(_, font_id)| font_id.starts_with("\0host:")),
+        "{shared_canvas:?}"
+    );
+    assert!(
+        shared.lanes[0]
+            .engine
+            .fonts
+            .shares_font_allocations(&shared.lanes[1].engine.fonts)
+    );
+
+    let options = json!({"pageId":"p","width":144,"height":72,"view":{"x":0,"y":0,"zoom":1},
+        "rasterProfile":"analytic"})
+    .to_string();
+    let mut frames = Vec::new();
+    for session in [&mut shared, &mut baseline] {
+        for lane in ["interaction", "canvas"] {
+            frames.push(
+                session
+                    .request(lane, "render_png", &[json!(options.as_str())])
+                    .unwrap()
+                    .bytes,
+            );
+        }
+    }
+    assert_eq!(frames.len(), 4);
+    assert!(frames.iter().all(|frame| frame == &frames[0]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn non_pristine_interaction_lane_keeps_embedded_fonts_and_configures_each_lane() {
+    use base64::Engine as _;
+
+    let primary = bundled_font_bytes("abeezee/ABeeZee-Regular.ttf");
+    let mut document = text_document("Hello");
+    document["nodes"]["t"]["textStyle"]["fontId"] = json!("embedded");
+    document["fonts"] = json!({
+        "embedded": {
+            "family": "ABeeZee",
+            "data": base64::engine::general_purpose::STANDARD.encode(&primary),
+            "index": 0
+        }
+    });
+    let document = document.to_string();
+    let options = json!({"pageId":"p","width":144,"height":72,"view":{"x":0,"y":0,"zoom":1},
+        "rasterProfile":"analytic"})
+    .to_string();
+    let mut session = Preparation::new(&primary).unwrap();
+    session
+        .request("interaction", "load_document", &[json!(document.as_str())])
+        .unwrap();
+    assert!(session.sequence > 0);
+    let receipt = session.lanes[1].receipt.clone();
+    assert!(receipt.is_some());
+    let before_ids = glyph_font_ids(&session, 1);
+    assert!(
+        before_ids.iter().all(|(_, font_id)| font_id == "embedded"),
+        "{before_ids:?}"
+    );
+    let before = session
+        .request("interaction", "render_png", &[json!(options.as_str())])
+        .unwrap()
+        .bytes;
+
+    session.enable_local_sketch_ui();
+    session.enable_local_source_fonts();
+    assert_eq!(session.lanes[1].receipt, receipt);
+    assert_eq!(session.lanes[1].source.as_deref(), Some(document.as_str()));
+    assert!(session.lanes[1].reusable);
+    assert!(session.lanes[1].engine.authored_document().is_some());
+    assert!(session.lanes[0].engine.fonts.local_source_fonts_enabled());
+    assert!(session.lanes[1].engine.fonts.local_source_fonts_enabled());
+    assert!(
+        session.lanes[0].engine.fonts.source_stamp()
+            != session.lanes[1].engine.fonts.source_stamp()
+    );
+    assert!(
+        !session.lanes[0]
+            .engine
+            .fonts
+            .shares_font_allocations(&session.lanes[1].engine.fonts)
+    );
+    assert_eq!(glyph_font_ids(&session, 1), before_ids);
+    assert_eq!(
+        session
+            .request("interaction", "render_png", &[json!(options.as_str())])
+            .unwrap()
+            .bytes,
+        before
+    );
+
+    let dir = platform_fallback_fixture();
+    let spec = json!({"dirs": [dir], "families": ["Noto Sans SC"]}).to_string();
+    assert_eq!(session.install_platform_fallbacks_json(&spec), 2);
+    assert!(
+        !session.lanes[0]
+            .engine
+            .fonts
+            .shares_font_allocations(&session.lanes[1].engine.fonts)
+    );
+    assert_eq!(glyph_font_ids(&session, 1), before_ids);
+    assert_eq!(
+        session
+            .request("interaction", "render_png", &[json!(options.as_str())])
+            .unwrap()
+            .bytes,
+        before
+    );
+    let canvas = session
+        .request("canvas", "host_platform_fonts_v1", &[])
+        .unwrap();
+    let interaction = session
+        .request("interaction", "host_platform_fonts_v1", &[])
+        .unwrap();
+    assert_eq!(canvas.bytes, interaction.bytes);
+    assert_eq!(canvas.metadata["fontPayload"]["faces"], 1);
+    assert_eq!(interaction.metadata["fontPayload"]["faces"], 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
