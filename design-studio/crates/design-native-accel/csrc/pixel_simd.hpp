@@ -83,6 +83,40 @@ void futureox_cpp_simd_composite_over_normal_masked_f32x4(
     float opacity
 );
 
+// Premultiplied Source-Over for common non-Normal blend modes.
+//
+// `mode` is one of the stable `BLEND_MODE_*` tags in
+// `design-native-accel/src/pixel_simd.rs` (NOT the Rust enum discriminant).
+// The kernel evaluates the same IEEE-754 operation order as the pure-Rust
+// `Pixel::over_mode` reference with no FMA contraction, processes 4 pixels
+// per iteration on NEON/SSE2 (portable scalar on other native targets), and
+// falls back to the scalar tail for the remaining pixels.
+//
+// `retry_flags` (length == pixel_count) marks pixels the kernel left
+// untouched because their result could differ from Rust's scalar oracle:
+// signed-zero min/max ties, NaN/infinity, or any non-finite result. The Rust
+// wrapper re-runs exactly those pixels through `over_mode`. The return value
+// is nonzero when any pixel was flagged.
+unsigned futureox_cpp_simd_composite_over_mode_f32x4(
+    float* dst_f32x4,
+    const float* src_f32x4,
+    size_t pixel_count,
+    uint32_t mode,
+    float opacity,
+    uint8_t* retry_flags
+);
+
+// Masked variant: each pixel's source is scaled by `opacity * masks_f32[i]`.
+unsigned futureox_cpp_simd_composite_over_mode_masked_f32x4(
+    float* dst_f32x4,
+    const float* src_f32x4,
+    const float* masks_f32,
+    size_t pixel_count,
+    uint32_t mode,
+    float opacity,
+    uint8_t* retry_flags
+);
+
 // Multiply all 4 channels of `pixel_count` float32 RGBA pixels by `factor`.
 void futureox_cpp_simd_scale_f32x4(
     float* pixels_f32x4,
