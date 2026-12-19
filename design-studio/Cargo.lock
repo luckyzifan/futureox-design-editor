@@ -860,6 +860,9 @@ version = "0.1.0"
 dependencies = [
  "harfrust",
  "skrifa",
+ "ttf-parser",
+ "unicode-linebreak",
+ "unicode-segmentation",
 ]
 
 [[package]]
