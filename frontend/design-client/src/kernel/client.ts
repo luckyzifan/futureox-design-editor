@@ -1,4 +1,5 @@
 import { MAX_STRETCH_HINT_UNITS } from './render-work-queue'
+import { rgba8ImageData } from './rgba8-image-data'
 import { documentCapacity } from '../document-capacity'
 import { isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from './error-codes'
 import { markRenderFailure, renderFailureFields } from './render-failure-telemetry'
@@ -691,7 +692,7 @@ export class KernelClient {
   stopResidentInteraction(slot:number) {this.worker?.postMessage({command:'interaction-pose-stop',slot})}
   async importPresentation(tile: {bitmap?:ImageBitmap;bytes:Uint8Array;width:number;height:number}):Promise<number> {
     const ownedBitmap = !tile.bitmap
-    const bitmap = tile.bitmap || await createImageBitmap(new ImageData(new Uint8ClampedArray(tile.bytes), tile.width, tile.height))
+    const bitmap = tile.bitmap || await createImageBitmap(rgba8ImageData(tile.bytes, tile.width, tile.height))
     let transferred = false
     try {
       const request = this.request({ command: 'display-import', bitmap }, undefined, [bitmap])

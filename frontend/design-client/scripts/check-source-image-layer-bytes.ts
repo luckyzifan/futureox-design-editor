@@ -79,6 +79,8 @@ function caseFor(width: number, height: number) {
     linear.set(premul(rgba[0], rgba[1], rgba[2], rgba[3]), (y * width + x) * 4)
   }
   const packed = straightImageUploadRows(pixels, width, height)
+  if (packed.bytes !== pixels || packed.bytesPerRow !== width * 4)
+    throw Error('Straight sRGB upload must use the compact caller view')
   const columns: Column[] = [
     { srcX: 0, fx: 0, valid: 1 },
     { srcX: 1, fx: 0, valid: 1 },
