@@ -2,7 +2,7 @@ import { zipSync, strToU8 } from 'fflate'
 import { desktopBridge } from './desktop'
 import { saveSingleExport } from './export-delivery'
 import { exportDesignCode, type CodeExportOptions } from './automation/export'
-import { base64ToBytes } from './png-rgba'
+import { base64ToBytes } from './shared/encoding'
 import type { DesignDocument } from './model'
 
 export type DesignCodeResult = ReturnType<typeof exportDesignCode>

@@ -6,6 +6,7 @@ import {assertClipboardSize} from './clipboard-adapter'
 import { desktopBridge } from './desktop'
 import { commitExportEdits, ExportOwner } from './export-ownership'
 import { sketchCssAttributes } from './automation/export'
+import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 const active = new WeakMap<Editor, ExportOwner>()
 function allowsSdrClipboard(doc: DesignDocument, selected: readonly string[]) {
   if (!doc.colorManagement) return true
@@ -112,20 +113,6 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
       : `已复制 ${format.toUpperCase()}${format==='png'?'（2×）':''}`)
   } finally {owner.dispose();if(active.get(editor)===owner)active.delete(editor)}
 }
-async function readBlobBytes(blob: Blob): Promise<Uint8Array> {
-  if (typeof blob.arrayBuffer === 'function') {
-    return new Uint8Array(await blob.arrayBuffer())
-  }
-  if (typeof FileReader === 'function') {
-    return await new Promise<Uint8Array>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer))
-      reader.onerror = () => reject(reader.error ?? new Error('Failed to read blob'))
-      reader.readAsArrayBuffer(blob)
-    })
-  }
-  return new Uint8Array(await new Response(blob).arrayBuffer())
-}
 async function readBlobText(blob: Blob): Promise<string> {
   if (typeof blob.text === 'function') return await blob.text()
   const bytes = await readBlobBytes(blob)
@@ -133,9 +120,7 @@ async function readBlobText(blob: Blob): Promise<string> {
 }
 async function dataUrl(blob: Blob) {
   if(blob.size>24*1024*1024) throw new Error('剪贴板图像超过大小限制，请使用 PNG 导出')
-  const bytes = await readBlobBytes(blob); let binary=''
-  for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768))
-  return 'data:image/png;base64,'+btoa(binary)
+  return bytesToDataUrl(await readBlobBytes(blob), 'image/png')
 }
 
 /** Generate Sketch external clipboard representations (vector SVG + 2× PNG)

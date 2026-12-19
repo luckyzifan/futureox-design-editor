@@ -20,6 +20,7 @@ import {
 } from './export-transcode'
 import { filename } from './export-names'
 import { layerExportEncoder } from './layer-export-choices'
+import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import type { DesignDocument, ExportSetting } from './model'
 
 export type DragExportFile = {
@@ -52,30 +53,6 @@ function uniqueFilename(base: string, ext: string, used: Set<string>): string {
   return candidate
 }
 
-async function blobToBytes(blob: Blob): Promise<Uint8Array> {
-  if (typeof blob.arrayBuffer === 'function') {
-    return new Uint8Array(await blob.arrayBuffer())
-  }
-  if (typeof FileReader === 'function') {
-    return await new Promise<Uint8Array>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer))
-      reader.onerror = () => reject(reader.error ?? new Error('Failed to read blob'))
-      reader.readAsArrayBuffer(blob)
-    })
-  }
-  return new Uint8Array(await new Response(blob).arrayBuffer())
-}
-
-function bytesToDataUrl(bytes: Uint8Array, mime: string): string {
-  let binary = ''
-  const chunk = 0x8000
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
-  }
-  return `data:${mime};base64,${btoa(binary)}`
-}
-
 /** Generate export files for dragging one or more layers from the Layer List
  * to Finder/Desktop/another app (#3145):
  * - When `pdf` is true (⌥ Option drag): exports each layer as PDF.
@@ -105,7 +82,7 @@ export async function buildLayerDragExportFiles(
       const fmt = issues.length ? 'pdf' : 'pdf-vector'
       const colorOutput = layerExportColorOutput(doc, layer.id, 'srgb')
       const asset = await exportImage(doc, pageId, fmt, 1, colorOutput, options.signal, target)
-      const bytes = await blobToBytes(asset.blob)
+      const bytes = await readBlobBytes(asset.blob)
       files.push({
         filename: uniqueFilename(layer.name || 'layer', 'pdf', usedNames),
         bytes,
@@ -154,7 +131,7 @@ export async function buildLayerDragExportFiles(
         const transcoded = await transcodePngBlob(asset.blob, format as 'png' | 'jpeg' | 'webp', scale, rasterOpts)
         blob = transcoded.blob
       }
-      const bytes = await blobToBytes(blob)
+      const bytes = await readBlobBytes(blob)
       if (!iconPng && format === 'png') iconPng = bytes
       const ext = setting.format === 'jpeg' ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
       const affixMode = settingIndex >= 0 ? readSketchExportAffixMode(doc, layer, settingIndex) : 'suffix'
@@ -204,7 +181,7 @@ export async function buildPreviewDragExportFile(
   if (customPng || customJpeg || customWebp) {
     blob = (await transcodePngBlob(asset.blob, format as 'png' | 'jpeg' | 'webp', options.scale, rasterOpts)).blob
   }
-  const bytes = await blobToBytes(blob)
+  const bytes = await readBlobBytes(blob)
   const ext = format === 'jpeg' ? 'jpg' : format === 'pdf-vector' ? 'pdf' : format
   const safeName = uniqueFilename(options.name || 'export', ext, new Set())
   return {

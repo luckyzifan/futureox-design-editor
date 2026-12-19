@@ -7,6 +7,7 @@ import { cloneValue } from './draft'
 import { paint, uid, type DesignDocument, type DesignNode } from './model'
 import { graphemeBoundarySnapDown } from './intl-text'
 import { bytesToBase64 } from './shared/encoding'
+import { adler32, crc32 } from './shared/checksums'
 
 export type SketchDataKind = 'text' | 'json' | 'images'
 export type SketchDataOrder = 'sequential' | 'random'
@@ -36,32 +37,6 @@ const MAX_IMAGE_FILE_BYTES = 8 * 1024 * 1024
 const MAX_DATASET_RECORDS = 5000
 const MAX_IMAGE_COUNT = 128
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
-
-const crc32Table = (() => {
-  const table = new Uint32Array(256)
-  for (let n = 0; n < 256; n++) {
-    let c = n
-    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1)
-    table[n] = c >>> 0
-  }
-  return table
-})()
-
-function crc32(bytes: Uint8Array): number {
-  let c = 0xffffffff
-  for (let i = 0; i < bytes.length; i++) c = crc32Table[(c ^ bytes[i]) & 0xff] ^ (c >>> 8)
-  return (c ^ 0xffffffff) >>> 0
-}
-
-function adler32(bytes: Uint8Array): number {
-  let a = 1
-  let b = 0
-  for (let i = 0; i < bytes.length; i++) {
-    a = (a + bytes[i]) % 65521
-    b = (b + a) % 65521
-  }
-  return ((b << 16) | a) >>> 0
-}
 
 function pngChunk(type: string, data: Uint8Array): Uint8Array {
   const out = new Uint8Array(12 + data.length)

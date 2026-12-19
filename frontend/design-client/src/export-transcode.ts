@@ -1,3 +1,4 @@
+import { readBlobBytes } from './shared/encoding'
 import {
   kernelTranscodeExportPng,
   kernelTranscodeExportPngFull,
@@ -102,21 +103,6 @@ export async function encodeLossyWebpFromPng(pngBlob: Blob, quality: number): Pr
   } finally {
     bitmap?.close?.()
   }
-}
-
-async function readBlobBytes(blob: Blob): Promise<Uint8Array> {
-  if (typeof blob.arrayBuffer === 'function') {
-    return new Uint8Array(await blob.arrayBuffer())
-  }
-  if (typeof FileReader === 'function') {
-    return await new Promise<Uint8Array>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer))
-      reader.onerror = () => reject(reader.error ?? new Error('Failed to read blob'))
-      reader.readAsArrayBuffer(blob)
-    })
-  }
-  return new Uint8Array(await new Response(blob).arrayBuffer())
 }
 
 export async function transcodePngBlob(

@@ -1,4 +1,5 @@
 import { desktopBridge, type DesktopClipboard } from './desktop'
+import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 
 export const MAX_CLIPBOARD_BYTES = 32 * 1024 * 1024
 export const MAX_CLIPBOARD_IMAGE_BYTES = 24 * 1024 * 1024
@@ -72,10 +73,7 @@ export function assertClipboardSize(value: string) {
 function unsupported(error: unknown) { return error instanceof Error && error.name === 'NotSupportedError' }
 async function imageDataUrl(blob: Blob, mime: string) {
   if (blob.size > MAX_CLIPBOARD_IMAGE_BYTES) throw new Error('剪贴板图像超过 24 MiB')
-  const bytes = new Uint8Array(await blob.arrayBuffer())
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
-  return `data:${mime};base64,${btoa(binary)}`
+  return bytesToDataUrl(await readBlobBytes(blob), mime)
 }
 
 /** Read a single lossless representation. Never downgrade denied/invalid rich
