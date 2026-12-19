@@ -6,6 +6,7 @@ import { allParents, apply, bounds, boxPoints, inverse, multiply, translate, uni
 import { fitBounds } from '../../canvas-camera'
 import { selectionParentBounds } from '../../canvas-view'
 import { frameCropPatches } from '../../selection-properties'
+import { prepareSelectionScaleBake, SelectionScaleError } from '../../selection-scale'
 import type { CommittedEditReceipt, Editor } from '../../engine'
 import { hasSchema38Features } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
@@ -56,6 +57,7 @@ type Command =
   | { type: 'create'; id: string; kind: Kind; assignments: Assignment[] }
   | { type: 'update'; id: string; assignments: Assignment[] }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
+  | { type: 'rescaleGeometry'; id: string; patch: Partial<DesignNode>; working: Working }
   | { type: 'textRange'; id: string; text: string; fontSize: number; textStyle: TextStyle | null; textStyleChanged?: boolean; textRuns: TextRun[] }
   | ({ type: 'vectorNetwork'; id: string } & FittedVectorNetwork)
   | { type: 'remove'; id: string }
@@ -1319,6 +1321,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const patch = compileAssignments(working, command.assignments, command.id, parentLayoutModeOf(command.id))
         synthetic.set(command.id, working)
         if (Object.keys(patch).length) ops.push({ method: 'node.update', params: { ids: [command.id], patch } })
+      } else if (command.type === 'rescaleGeometry') {
+        synthetic.set(command.id, cloneWorking(command.working))
+        ops.push({ method: 'node.update', params: { ids: [command.id], patch: command.patch } })
       } else if (command.type === 'sketchFitGeometry') {
         const working = synthetic.get(command.id) ?? fromDocument(command.id)
         Object.assign(working, command.patch)
@@ -2829,6 +2834,38 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         for (const { target, patch, value } of staged) {
           commands.push({ type: 'sketchFitGeometry', id: target, patch })
           workingPreview.set(target, value)
+        }
+        markCommandsDirty()
+        return null
+      }
+      if (op === 'rescale') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        const factor = finite(body.factor, 'scale factor', 0.01, 1e4)
+        const view = stagedView()
+        let plan: ReturnType<typeof prepareSelectionScaleBake>
+        try {
+          // Figma's Scale tool preserves the node's local top-left point.
+          plan = prepareSelectionScaleBake(view.document, view.pageId, [id], factor, 0,
+            { fresh: !commands.length && !pluginStoreDirty })
+        } catch (error) {
+          if (error instanceof SelectionScaleError) throw new PluginApiError(error.code, error.message)
+          throw error
+        }
+        const edits = Object.entries(plan.patches)
+        if (!edits.length) return null
+        const ops = compile(commands, editor.state.page)
+        if (pluginStoreDirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
+        if (ops.length + edits.length > PLUGIN_LIMITS.batchOps)
+          throw new PluginApiError('plugin_limit', 'Rescale exceeds the plugin edit batch limit')
+        for (const [nodeId, patch] of edits) {
+          ops.push({ method: 'node.update', params: { ids: [nodeId], patch } })
+        }
+        const preview = api.preview(ops)
+        for (const [nodeId, patch] of edits) {
+          const working = workingFromNode(nodeId, preview.document.nodes[nodeId])
+          commands.push({ type: 'rescaleGeometry', id: nodeId, patch, working })
+          workingPreview.set(nodeId, working)
         }
         markCommandsDirty()
         return null
