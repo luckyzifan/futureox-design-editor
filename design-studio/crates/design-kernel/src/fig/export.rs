@@ -5953,6 +5953,7 @@ fn scope_dependencies(
     let mut component_root_set: HashSet<String> = HashSet::new();
     let mut scan: Vec<String> = page_nodes.iter().cloned().collect();
     scan.sort();
+    let sets = crate::components::component_set_index(doc);
     let mut scanned: HashSet<String> = HashSet::new();
     let mut cursor = 0usize;
     while cursor < scan.len() {
@@ -5993,10 +5994,9 @@ fn scope_dependencies(
                 // Let final validation report the missing/removed main component.
                 continue;
             }
-            let root = crate::components::component_set_of(doc, &component_id)
-                .map(|set| set.id.as_str())
-                .filter(|set_id| !retained.contains(*set_id))
-                .unwrap_or(component_id.as_str());
+            let owner = sets.get(component_id.as_str()).copied();
+            let root = owner.filter(|set| !retained.contains(set.id.as_str()));
+            let root = root.map_or(component_id.as_str(), |set| set.id.as_str());
             include_dependency_root(
                 doc,
                 root,

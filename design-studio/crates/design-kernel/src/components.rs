@@ -16,6 +16,11 @@ pub type Overrides = BTreeMap<String, BTreeMap<String, Value>>;
 #[cfg(test)]
 thread_local! { static COMPONENT_BYTE_MEASUREMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(test)]
+thread_local! {
+    static COMPONENT_TEMPLATE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COMPONENT_SET_OF_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
 pub(crate) fn byte_measurements() -> usize {
     COMPONENT_BYTE_MEASUREMENTS.with(std::cell::Cell::get)
 }
@@ -441,6 +446,8 @@ fn qualify(prefix: &str, local: &str) -> String {
 type TemplateNodes<'a> = BTreeMap<&'a str, &'a str>;
 
 fn template_nodes<'a>(d: &'a Document, root: &'a str) -> Result<TemplateNodes<'a>, String> {
+    #[cfg(test)]
+    COMPONENT_TEMPLATE_CALLS.with(|count| count.set(count.get() + 1));
     fn walk<'a>(
         d: &'a Document,
         id: &'a str,
@@ -487,6 +494,8 @@ fn property_value(d: &Document, p: &Property, v: &Value) -> bool {
 }
 /// Find the owning `componentSet` node for a variant member, if any.
 pub(crate) fn component_set_of<'a>(d: &'a Document, component_id: &str) -> Option<&'a Node> {
+    #[cfg(test)]
+    COMPONENT_SET_OF_CALLS.with(|count| count.set(count.get() + 1));
     d.nodes.values().find(|n| {
         n.component_set
             && variant_members(d, n)
@@ -520,7 +529,7 @@ pub(crate) fn effective_properties(
     d: &Document,
     component_id: &str,
 ) -> Result<BTreeMap<String, Property>, String> {
-    effective_properties_in(d, component_id, || component_set_of(d, component_id))
+    effective_properties_in(d, component_id, || component_set_of(d, component_id), None)
 }
 
 pub(crate) fn effective_properties_indexed(
@@ -528,13 +537,28 @@ pub(crate) fn effective_properties_indexed(
     sets: &ComponentSets<'_>,
     component_id: &str,
 ) -> Result<BTreeMap<String, Property>, String> {
-    effective_properties_in(d, component_id, || sets.get(component_id).copied())
+    effective_properties_in(d, component_id, || sets.get(component_id).copied(), None)
+}
+
+fn effective_properties_with_template<'a, 't>(
+    d: &'a Document,
+    sets: &ComponentSets<'a>,
+    template: &'t TemplateNodes<'a>,
+    component_id: &str,
+) -> Result<BTreeMap<String, Property>, String> {
+    effective_properties_in(
+        d,
+        component_id,
+        || sets.get(component_id).copied(),
+        Some(template),
+    )
 }
 
 fn effective_properties_in<'a>(
     d: &'a Document,
     component_id: &str,
     set_of: impl FnOnce() -> Option<&'a Node>,
+    template: Option<&TemplateNodes<'a>>,
 ) -> Result<BTreeMap<String, Property>, String> {
     let Some(comp_node) = d.nodes.get(component_id) else {
         return Ok(BTreeMap::new());
@@ -549,7 +573,14 @@ fn effective_properties_in<'a>(
     if set.component_set_properties.is_empty() {
         return Ok(out);
     }
-    let template = template_nodes(d, component_id)?;
+    let owned_template;
+    let template = match template {
+        Some(template) => template,
+        None => {
+            owned_template = template_nodes(d, component_id)?;
+            &owned_template
+        }
+    };
     for (prop_id, set_prop) in &set.component_set_properties {
         let mut resolved = set_prop.clone();
         if let Some(targets) = set_prop.variant_targets.get(component_id)
@@ -597,7 +628,26 @@ fn effective_properties_in<'a>(
     Ok(out)
 }
 
-fn validate_instance(d: &Document, sets: &ComponentSets<'_>, i: &Instance) -> Result<(), String> {
+fn template_for<'a, 't>(
+    d: &'a Document,
+    templates: &'t mut Templates<'a>,
+    component_id: &'a str,
+) -> Result<&'t TemplateNodes<'a>, String> {
+    if !templates.contains_key(component_id) {
+        let keys = template_nodes(d, component_id)?;
+        templates.insert(component_id, keys);
+    }
+    templates
+        .get(component_id)
+        .ok_or("Missing component node".into())
+}
+
+fn validate_instance<'a>(
+    d: &'a Document,
+    sets: &ComponentSets<'a>,
+    templates: &mut Templates<'a>,
+    i: &'a Instance,
+) -> Result<(), String> {
     if d.nodes
         .get(&i.component_id)
         .is_none_or(|n| n.component.is_none())
@@ -656,7 +706,15 @@ fn validate_instance(d: &Document, sets: &ComponentSets<'_>, i: &Instance) -> Re
             }
         }
     }
-    let props = effective_properties_indexed(d, sets, &i.component_id)?;
+    let props = if sets
+        .get(i.component_id.as_str())
+        .is_some_and(|set| !set.component_set_properties.is_empty())
+    {
+        let template = template_for(d, templates, &i.component_id)?;
+        effective_properties_with_template(d, sets, template, &i.component_id)?
+    } else {
+        effective_properties_indexed(d, sets, &i.component_id)?
+    };
     for (k, v) in &i.property_values {
         if !valid_key(k) || props.get(k).is_some_and(|p| !property_value(d, p, v)) {
             return Err("Invalid instance property value".into());
@@ -742,15 +800,22 @@ fn slot_owned_nodes(d: &Document) -> Result<BTreeSet<String>, String> {
     Ok(owned)
 }
 type Templates<'a> = BTreeMap<&'a str, TemplateNodes<'a>>;
+struct ValidatedTemplates<'a> {
+    templates: Templates<'a>,
+    sets: ComponentSets<'a>,
+}
 
 pub fn validate(d: &Document) -> Result<(), String> {
     validated_templates(d).map(|_| ())
 }
 
-fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
+fn validated_templates(d: &Document) -> Result<ValidatedTemplates<'_>, String> {
     let mut templates = Templates::new();
     if !has_components(d) {
-        return Ok(templates);
+        return Ok(ValidatedTemplates {
+            templates,
+            sets: ComponentSets::new(),
+        });
     }
     let _owned = slot_owned_nodes(d)?;
     let sets = component_set_index(d);
@@ -814,7 +879,7 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
             {
                 return Err("Invalid component properties".into());
             }
-            let keys = template_nodes(d, &n.id)?;
+            let keys = template_for(d, &mut templates, &n.id)?;
             if c.slots.len() > 128 {
                 return Err("Slot declaration budget exceeded".into());
             }
@@ -888,7 +953,6 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
                     }
                 }
             }
-            templates.insert(n.id.as_str(), keys);
         }
         if !n.component_set && !n.component_set_properties.is_empty() {
             return Err("Component set properties require a component set".into());
@@ -931,7 +995,7 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
                     if !member_ids.contains(variant_id.as_str()) || target_keys.len() > 33 {
                         return Err("Invalid component set property variant target".into());
                     }
-                    let keys = template_nodes(d, variant_id)?;
+                    let keys = template_for(d, &mut templates, variant_id)?;
                     for target_key in target_keys {
                         if target_key == "$root" {
                             return Err("Invalid component set property binding".into());
@@ -950,7 +1014,7 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
             }
         }
         if let Some(i) = &n.instance {
-            validate_instance(d, &sets, i)?
+            validate_instance(d, &sets, &mut templates, i)?
         }
         if let Some(o) = &n.instance_origin {
             if !valid_key(&o.key)
@@ -996,7 +1060,7 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
                 visit(d, sets, templates, &i.component_id, visiting, done)?
             }
         }
-        for p in effective_properties_indexed(d, sets, id)?.values() {
+        for p in effective_properties_with_template(d, sets, keys, id)?.values() {
             if p.kind == PropertyKind::InstanceSwap {
                 visit(
                     d,
@@ -1016,7 +1080,7 @@ fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
     for n in d.nodes.values().filter(|n| n.component.is_some()) {
         visit(d, &sets, &templates, &n.id, &mut BTreeSet::new(), &mut done)?
     }
-    Ok(templates)
+    Ok(ValidatedTemplates { templates, sets })
 }
 fn generated_id(owner: &str, path: &str) -> String {
     let mut hash = Sha256::new();
@@ -1181,15 +1245,13 @@ fn adopt_wrapped_rectangle_corners(target: &mut Node, source: &Node) {
 
 fn bound_overrides(
     d: &Document,
-    component_id: &str,
-    _component: &Component,
+    template: &TemplateNodes<'_>,
+    properties: &BTreeMap<String, Property>,
     values: &BTreeMap<String, Value>,
     prefix: &str,
 ) -> Result<Overrides, String> {
-    let template = template_nodes(d, component_id)?;
-    let properties = effective_properties(d, component_id)?;
     let mut result = Overrides::new();
-    for (id, p) in &properties {
+    for (id, p) in properties {
         let v = values.get(id).unwrap_or(&p.default_value);
         if !property_value(d, p, v) {
             return Err("Invalid component property value".into());
@@ -1316,6 +1378,8 @@ struct LayerContext<'a> {
 }
 struct Builder<'a> {
     source: &'a Document,
+    templates: &'a Templates<'a>,
+    sets: &'a ComponentSets<'a>,
     output: crate::scene::DocumentNodes,
     owner: String,
     stack: Vec<String>,
@@ -1483,10 +1547,20 @@ impl Builder<'_> {
                     .map_err(|e| e.to_string())?,
             )
         }
+        let template_keys = self
+            .templates
+            .get(spec.component_id.as_str())
+            .ok_or("Missing component node")?;
+        let properties = effective_properties_with_template(
+            self.source,
+            self.sets,
+            template_keys,
+            &spec.component_id,
+        )?;
         let mut overrides = bound_overrides(
             self.source,
-            &spec.component_id,
-            component,
+            template_keys,
+            &properties,
             &actual.property_values,
             prefix,
         )?;
@@ -1920,7 +1994,7 @@ pub(crate) fn resolve_roots_budgeted(
     if !has_components(doc) {
         return Ok(());
     }
-    let templates = validated_templates(doc)?;
+    let mut validated = validated_templates(doc)?;
     let mut source = Cow::Borrowed(&*doc);
     // Definition defaults modify authored targets. Nested properties stay on their
     // nested component; a containing definition exposes a swap on the nested root.
@@ -1935,7 +2009,7 @@ pub(crate) fn resolve_roots_budgeted(
         .map(|n| n.id.clone())
         .collect();
     for id in definitions {
-        let keys = &templates[id.as_str()];
+        let keys = &validated.templates[id.as_str()];
         let properties = source.nodes[&id]
             .component
             .as_ref()
@@ -1969,10 +2043,11 @@ pub(crate) fn resolve_roots_budgeted(
             }
         }
     }
-    drop(templates);
     if matches!(source, Cow::Owned(_)) {
-        validate(&source)?;
+        drop(validated);
+        validated = validated_templates(&source)?;
     }
+    let ValidatedTemplates { templates, sets } = validated;
     let owned = slot_owned_nodes(&source)?;
     let roots: Vec<_> = source
         .nodes
@@ -2061,6 +2136,8 @@ pub(crate) fn resolve_roots_budgeted(
         }
         let mut builder = Builder {
             source: &source,
+            templates: &templates,
+            sets: &sets,
             output: Default::default(),
             owner: id.clone(),
             stack: Vec::new(),
@@ -2092,6 +2169,8 @@ pub(crate) fn resolve_roots_budgeted(
             result.insert(key, Cow::Owned(n));
         }
     }
+    drop(templates);
+    drop(sets);
     if let Some(limit) = byte_limit {
         if let Some(before) = known_bytes {
             // Only replacement/removal entries differ. Keep JSON's escaped key
