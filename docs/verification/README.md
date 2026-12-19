@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-19 原生平台字体匹配、精确渐变场与十六进制颜色 LUT](NATIVE_FONT_COLOR_DATA_20261219.zh-CN.md)（CoreText / DirectWrite / fontconfig / Android AFontMatcher 名称到路径加速与 grapheme 安全截断、逐位等价稠密渐变场、8-bit 十六进制颜色 LUT；宿主单测与 Zig 交叉编译，未在 Windows / Linux / Android / iOS 实机、Electron 或 GPU 上运行）
 - [2026-12-19 Windows 字体注册表目录：避免宿主重复查询](WIN_FONT_REGISTRY_DISCOVERY_20261219.zh-CN.md)（Windows host spec 不再同步启动 reg.exe；活注册表目录仍由 Rust Win32 system_roots 合并；未在 Windows 实机运行）
 - [2026-12-19 客户端整图/整瓦片 RGBA 字节复制消除](CLIENT_COPY_ELIMINATION_20261219.zh-CN.md)（WebGPU straight 上传紧凑 bytesPerRow、CPU 瓦片与 importPresentation 借用 ImageData 视图；JS 单测、typecheck、契约/ratchet 与 helper 微基准；未测真实 Electron/WebGPU 上传与帧时）
 - [2026-12-19 滑窗模糊的倒数除法实验](SHADER_BOX_MEAN_DIVISION_20261219.zh-CN.md)（集成版本按奇数窗口取最近整数，包含穷举和 Metal 读回验证。）

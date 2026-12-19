@@ -11,6 +11,8 @@ futureox-design-foundation = { path = "../design-foundation" }
 half.workspace = true
 # Portable SHA-256 implementation for the pure-Rust/WASM scalar oracle.
 sha2.workspace = true
+# Grapheme-safe clamping of Android AFontMatcher UTF-16 sample prefixes.
+unicode-segmentation.workspace = true
 
 [build-dependencies]
 cc = "1.11.0"

@@ -14,13 +14,14 @@
 typedef struct {
     CTFontRef font;
     int32_t units;
+    uint32_t glyph_count;
     CGFloat normalization;
     bool valid;
 } CachedCoreTextFace;
 
 static pthread_once_t g_faces_once = PTHREAD_ONCE_INIT;
-static CachedCoreTextFace g_text_face = {NULL, 0, 0.0, false};
-static CachedCoreTextFace g_display_face = {NULL, 0, 0.0, false};
+static CachedCoreTextFace g_text_face = {NULL, 0, 0, 0.0, false};
+static CachedCoreTextFace g_display_face = {NULL, 0, 0, 0.0, false};
 
 #define SYSTEM_FACE_CACHE_CAP 32
 #define SYSTEM_FACE_NAME_MAX 128
@@ -62,6 +63,7 @@ static void init_pingfang_face(CachedCoreTextFace *out, CGFloat size, const char
     }
     out->font = font;
     out->units = (int32_t)units;
+    out->glyph_count = (uint32_t)CTFontGetGlyphCount(font);
     out->normalization = (CGFloat)units / size;
     out->valid = true;
 }
@@ -75,6 +77,7 @@ static void init_named_face(CachedCoreTextFace *out, const char *postscript, CGF
     out->valid = false;
     out->font = NULL;
     out->units = 0;
+    out->glyph_count = 0;
     out->normalization = 0.0;
     if (!postscript || postscript[0] == '\0' || !(size > 0.0 && size < 4096.0)) {
         return;
@@ -101,6 +104,7 @@ static void init_named_face(CachedCoreTextFace *out, const char *postscript, CGF
     }
     out->font = font;
     out->units = (int32_t)units;
+    out->glyph_count = (uint32_t)CTFontGetGlyphCount(font);
     out->normalization = (CGFloat)units / size;
     out->valid = true;
 }
@@ -176,8 +180,7 @@ static int32_t extract_face_outline(
     if (face->units != expected_units) {
         return -1;
     }
-    CFIndex glyph_count = CTFontGetGlyphCount(face->font);
-    if (glyph == 0 || (CFIndex)glyph >= glyph_count) {
+    if (glyph == 0 || (uint32_t)glyph >= face->glyph_count) {
         return 0;
     }
     CGPathRef path = CTFontCreatePathForGlyph(face->font, (CGGlyph)glyph, NULL);
@@ -259,7 +262,7 @@ int32_t futureox_macos_system_font_outline(
     }
     CGFloat bucket_size = (CGFloat)size_tenths / 10.0;
 
-    CachedCoreTextFace local_face = {NULL, 0, 0.0, false};
+    CachedCoreTextFace local_face = {NULL, 0, 0, 0.0, false};
     pthread_mutex_lock(&g_system_face_mu);
     int found = -1;
     int free_idx = -1;
@@ -289,7 +292,7 @@ int32_t futureox_macos_system_font_outline(
         pthread_mutex_unlock(&g_system_face_mu);
     } else {
         pthread_mutex_unlock(&g_system_face_mu);
-        CachedCoreTextFace created = {NULL, 0, 0.0, false};
+        CachedCoreTextFace created = {NULL, 0, 0, 0.0, false};
         init_named_face(&created, postscript, bucket_size);
 
         pthread_mutex_lock(&g_system_face_mu);
@@ -333,5 +336,143 @@ int32_t futureox_macos_system_font_outline(
     int32_t res = extract_face_outline(&local_face, glyph, expected_units, out_cmds, capacity, out_advance);
     CFRelease(local_face.font);
     return res;
+}
+
+static size_t normalize_font_name(const char *input, char *output, size_t capacity) {
+    if (!input || !output || capacity < 2u) {
+        return 0u;
+    }
+    size_t out = 0u;
+    for (size_t i = 0u; input[i] != '\0';) {
+        unsigned char c = (unsigned char)input[i];
+        if (c == 0xC2u && (unsigned char)input[i + 1u] == 0xA0u) {
+            i += 2u;
+            continue;
+        }
+        i += 1u;
+        if (c == ' ' || c == '_' || c == '-') {
+            continue;
+        }
+        if (c >= 'A' && c <= 'Z') {
+            c = (unsigned char)(c - 'A' + 'a');
+        }
+        if (out + 1u >= capacity) {
+            return 0u;
+        }
+        output[out++] = (char)c;
+    }
+    output[out] = '\0';
+    return out;
+}
+
+/*
+ * Compact family/PostScript identity exactly like the kernel's source-name
+ * matching (ASCII case fold, drop space/underscore/hyphen/NBSP) and verify
+ * the requested name resolved to a real face instead of CoreText's fallback
+ * substitution, then copy the font file URL path. Returns the UTF-8 byte
+ * length written to `out_path`, or 0 when unresolved/rejected.
+ */
+size_t futureox_macos_match_system_font(
+    const char *name_utf8,
+    char *out_path,
+    size_t out_path_cap
+) {
+    if (!name_utf8 || !out_path || out_path_cap < 8u) {
+        return 0u;
+    }
+    size_t name_len = 0u;
+    while (name_len < SYSTEM_FACE_NAME_MAX && name_utf8[name_len] != '\0') {
+        name_len++;
+    }
+    if (name_len == 0u || name_len >= SYSTEM_FACE_NAME_MAX) {
+        return 0u;
+    }
+    char wanted[SYSTEM_FACE_NAME_MAX];
+    if (normalize_font_name(name_utf8, wanted, sizeof(wanted)) == 0u) {
+        return 0u;
+    }
+    CFStringRef requested = CFStringCreateWithCString(
+        kCFAllocatorDefault,
+        name_utf8,
+        kCFStringEncodingUTF8
+    );
+    if (!requested) {
+        return 0u;
+    }
+    CTFontRef font = CTFontCreateWithName(requested, 16.0, NULL);
+    CFRelease(requested);
+    if (!font) {
+        return 0u;
+    }
+
+    bool name_matches = false;
+    CFStringRef candidates[3] = {
+        CTFontCopyPostScriptName(font),
+        CTFontCopyFamilyName(font),
+        CTFontCopyFullName(font),
+    };
+    for (int i = 0; i < 3 && !name_matches; i++) {
+        if (!candidates[i]) {
+            continue;
+        }
+        char actual[SYSTEM_FACE_NAME_MAX];
+        if (CFStringGetCString(
+                candidates[i],
+                actual,
+                (CFIndex)sizeof(actual),
+                kCFStringEncodingUTF8
+            )) {
+            char normalized[SYSTEM_FACE_NAME_MAX];
+            if (normalize_font_name(actual, normalized, sizeof(normalized)) > 0u &&
+                strcmp(wanted, normalized) == 0) {
+                name_matches = true;
+            }
+        }
+    }
+    for (int i = 0; i < 3; i++) {
+        if (candidates[i]) {
+            CFRelease(candidates[i]);
+        }
+    }
+
+    size_t written = 0u;
+    if (name_matches) {
+        CFTypeRef attribute = CTFontCopyAttribute(font, kCTFontURLAttribute);
+        if (attribute) {
+            if (CFGetTypeID(attribute) == CFURLGetTypeID()) {
+                CFStringRef path = CFURLCopyFileSystemPath(
+                    (CFURLRef)attribute,
+                    kCFURLPOSIXPathStyle
+                );
+                if (path) {
+                    char buffer[1024];
+                    if (CFStringGetCString(
+                            path,
+                            buffer,
+                            (CFIndex)sizeof(buffer),
+                            kCFStringEncodingUTF8
+                        )) {
+                        const size_t len = strlen(buffer);
+                        bool valid = len > 0u && len < out_path_cap && buffer[0] == '/';
+                        for (size_t i = 0u; valid && i < len; i++) {
+                            const unsigned char c = (unsigned char)buffer[i];
+                            if (c < 0x20u || c == 0x7fu) {
+                                valid = false;
+                            }
+                        }
+                        if (valid) {
+                            memcpy(out_path, buffer, len);
+                            out_path[len] = '\0';
+                            written = len;
+                        }
+                    }
+                    CFRelease(path);
+                }
+            }
+            CFRelease(attribute);
+        }
+    }
+    CFRelease(font);
+    return written;
 }
 #endif
