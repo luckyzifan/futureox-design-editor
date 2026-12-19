@@ -801,11 +801,15 @@ dependencies = [
 name = "futureox-design-model"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "futureox-design-color",
  "futureox-design-foundation",
  "futureox-design-geometry",
  "futureox-design-native-accel",
  "futureox-design-text",
  "image",
+ "moxcms",
+ "png",
  "serde",
  "serde_json",
  "unicode-segmentation",
