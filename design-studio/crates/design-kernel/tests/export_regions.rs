@@ -542,3 +542,60 @@ fn managed_eight_bit_png_is_byte_identical_to_legacy_transcode() {
         );
     }
 }
+
+#[test]
+fn multi_page_pdf_book_streams_each_page_content_once_with_valid_xref() {
+    use futureox_design_kernel::pdf_export::{PdfBookPageSpec, encode_pdf_vector_pages};
+    use futureox_design_kernel::scene::Document;
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 1, "id": "book", "name": "book",
+        "pages": [{"id": "p", "name": "page", "children": ["a", "b"], "background": "#ffffff"}],
+        "nodes": {
+            "a": {"id": "a", "kind": "rectangle", "width": 20.0, "height": 10.0,
+                  "fills": [{"kind": "solid", "color": "#ff0000"}]},
+            "b": {"id": "b", "kind": "rectangle", "width": 20.0, "height": 10.0,
+                  "transform": [1.0, 0.0, 0.0, 1.0, 30.0, 0.0],
+                  "fills": [{"kind": "solid", "color": "#0000ff"}]}
+        }
+    }))
+    .unwrap();
+    let spec = |width: f64, background: Option<&str>| PdfBookPageSpec {
+        page_id: "p".into(),
+        node_ids: Vec::new(),
+        origin_x: 0.0,
+        origin_y: 0.0,
+        width,
+        height: 20.0,
+        background: background.map(str::to_owned),
+        raster_png_data_uri: None,
+        world_to_page: None,
+    };
+    let pdf = encode_pdf_vector_pages(
+        &doc,
+        &[spec(50.0, None), spec(80.0, Some("#000000"))],
+    )
+    .unwrap();
+    assert!(pdf.starts_with(b"%PDF-1.7"));
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("/Kids [3 0 R 5 0 R] /Count 2"));
+    assert!(text.contains("/Contents 4 0 R"));
+    assert!(text.contains("/Contents 6 0 R"));
+    assert!(text.contains("/MediaBox [0 0 50 20]"));
+    assert!(text.contains("/MediaBox [0 0 80 20]"));
+    assert_eq!(text.matches("/Type /Page ").count(), 2, "two page objects");
+    let marker = b"startxref\n";
+    let at = pdf.windows(marker.len()).rposition(|window| window == marker).unwrap() + marker.len();
+    let newline = pdf[at..].iter().position(|b| *b == b'\n').unwrap();
+    let xref: usize = std::str::from_utf8(&pdf[at..at + newline]).unwrap().parse().unwrap();
+    assert_eq!(&pdf[xref..xref + 5], b"xref\n");
+    let mut lines = pdf[xref..].split(|b| *b == b'\n');
+    lines.next();
+    let header = std::str::from_utf8(lines.next().unwrap()).unwrap();
+    let entries: usize = header.split_whitespace().nth(1).unwrap().parse().unwrap();
+    lines.next();
+    for (index, line) in lines.take(entries - 1).enumerate() {
+        let offset: usize = std::str::from_utf8(&line[..10]).unwrap().parse().unwrap();
+        let object = format!("{} 0 obj", index + 1);
+        assert!(pdf[offset..].starts_with(object.as_bytes()), "{object}");
+    }
+}
