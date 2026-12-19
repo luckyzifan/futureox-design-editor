@@ -1,5 +1,5 @@
 import { MAX_TRANSITION_IDS, rememberDocumentTransition, type DocumentPatch } from '../document-patch'
-import { captureImmutableTransforms, freezeOwnedDocument, immutableDocument, restoreHistoryRows, sameHistoryTableOrder } from '../immutable-document'
+import { captureImmutableTransforms, projectionRoot, immutableDocument, restoreHistoryRows, sameHistoryTableOrder, projectedNode, hasProjectedNode, hasSharedRoster } from '../immutable-document'
 import type { DesignDocument, DesignNode, Matrix } from '../model'
 
 /** Rust owns the atomic op timeline. The authored projection must retain
@@ -15,15 +15,15 @@ export type HistoryProjection = { full: DesignDocument } | {
 export function historyProjection(target: DesignDocument, base: DesignDocument, patch: DocumentPatch, native = false): HistoryProjection {
   const ids = Object.keys(patch.nodes)
   if (!ids.length || ids.length > MAX_TRANSITION_IDS || Object.keys(patch.fields).length ||
-      !immutableDocument(target) || !immutableDocument(base) || !sameHistoryTableOrder(target.nodes, base.nodes))
+      !immutableDocument(target) || !immutableDocument(base) || (!hasSharedRoster(target,base) && !sameHistoryTableOrder(target.nodes, base.nodes)))
     return { full: target }
   const rows = new Map<string, DesignNode>()
   let poses = native && ids.length <= 4096
   let bytes = 2
   for (const id of ids) {
-    if (!Object.hasOwn(target.nodes, id) || !Object.hasOwn(base.nodes, id) || target.nodes[id].id !== id)
+    if (!hasProjectedNode(target,id) || !hasProjectedNode(base,id) || projectedNode(target,id).id !== id)
       return { full: target }
-    const source = target.nodes[id], next = base.nodes[id]
+    const source = projectedNode(target,id), next = projectedNode(base,id)
     rows.set(id, source)
     if (poses) {
       bytes += 6 * id.length + 3
@@ -39,7 +39,8 @@ export function historyProjection(target: DesignDocument, base: DesignDocument, 
   // IDs plus root metadata suffice for a native transform edit. The graph
   // snapshot is the sole strong owner of the historic transform values.
   if (poses) rows.clear()
-  return { exact: new WeakRef(target), root: { ...target, nodes: undefined }, rows, transforms: poses ? ids : undefined }
+  const root = projectionRoot(target)
+  return { exact: new WeakRef(target), root, rows, transforms: poses ? ids : undefined }
 }
 
 export function materializeHistory(entry: HistoryProjection, base: DesignDocument,
@@ -54,7 +55,7 @@ export function materializeHistory(entry: HistoryProjection, base: DesignDocumen
     for (let i = 0; i < ids.length; i++) {
       const id = ids[i], at = i * 6
       for (let j = 0; j < 6; j++) {
-        if (!Number.isFinite(values[at+j]) || (retained && !Object.is(retained.nodes[id].transform[j], values[at+j])))
+        if (!Number.isFinite(values[at+j]) || (retained && !Object.is(projectedNode(retained,id).transform[j], values[at+j])))
           throw Error('Graph history projection mismatch')
       }
       if (!retained) poses.push([id, Array.from(values.subarray(at, at + 6)) as Matrix])
@@ -66,8 +67,7 @@ export function materializeHistory(entry: HistoryProjection, base: DesignDocumen
     return result
   }
   if (retained) return retained
-  const restored = { ...entry.root, nodes: restoreHistoryRows(base, entry.rows) }
-  if (!freezeOwnedDocument(restored)) throw Error('Invalid history projection')
+  const restored = restoreHistoryRows(base, entry.rows, entry.root)
   rememberDocumentTransition(base, restored, [...entry.rows.keys()])
   return restored
 }

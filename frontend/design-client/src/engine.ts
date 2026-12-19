@@ -161,7 +161,7 @@ import { shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumen
 import { documentCodeBlockIds, documentFreeConnectorIds, documentHasSpatial } from './document-derived'
 import { createEditingHistory } from './kernel/graph-history'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
-import {captureImmutable,captureImmutableTransition,immutableDocument} from './immutable-document'
+import {captureImmutable,captureImmutableTransition,immutableDocument,tableIdentity,projectedNode} from './immutable-document'
 import {poseDocumentSource,producePoseDocument,retirePoseDocument,scenePoseSource} from './pose-document'
 import { rigidSelectionTranslation, rigidSiblingInterval } from './kernel/rigid-sibling-repair'
 /** Text/image/visibility/instance fields whose native Sketch override can be
@@ -444,14 +444,14 @@ export class Editor {
   }
   // Published documents are immutable snapshots. Keep topology and clip/mask
   // transforms with that snapshot, never with a mutable edit draft or a point.
-  private pickContexts = new WeakMap<DesignDocument, { nodes: DesignDocument['nodes']; pages: DesignDocument['pages']; version?: number; parents: PoseTopology; matrices: Map<string, Matrix>; maskScene?: DesignDocument; ownedPose?: boolean }>()
+  private pickContexts = new WeakMap<DesignDocument, { nodes: object; pages: DesignDocument['pages']; version?: number; parents: PoseTopology; matrices: Map<string, Matrix>; maskScene?: DesignDocument; ownedPose?: boolean }>()
   private pickContext(document: DesignDocument) {
     const version = document === this.state.doc ? this.state.version : undefined
     let context = this.pickContexts.get(document)
-    if (!context || context.nodes !== document.nodes || context.pages !== document.pages ||
+    if (!context || context.nodes !== tableIdentity(document) || context.pages !== document.pages ||
       (version !== undefined && context.version !== version)) {
-      const ownedPose = context?.ownedPose && context.nodes === document.nodes && context.pages === document.pages && immutableDocument(document)
-      context = { nodes: document.nodes, pages: document.pages, version,
+      const ownedPose = context?.ownedPose && context.nodes === tableIdentity(document) && context.pages === document.pages && immutableDocument(document)
+      context = { nodes: tableIdentity(document), pages: document.pages, version,
         parents: ownedPose ? context!.parents : new PoseTopology(document), matrices: new Map(), ownedPose }
       this.pickContexts.set(document, context)
     }
@@ -517,7 +517,7 @@ export class Editor {
             let preservesRefsAndGuides = true
             for (const id of witnessed) {
               if (scopeSet && !scopeSet.has(id)) { preservesWholeDoc = false; break }
-              const oldNode = source.nodes[id], nextNode = captured.nodes[id]
+              const oldNode = projectedNode(source,id), nextNode = projectedNode(captured,id)
               if (!oldNode || !nextNode || oldNode.children.length !== nextNode.children.length) {
                 preservesWholeDoc = false; break
               }
@@ -554,7 +554,7 @@ export class Editor {
     // Shape masks keep the original live-document handoff; their coverage window
     // has a separate pixel receipt. A visible effect stays on the node, so a
     // transform-only pose is still that node's authored document.
-    if (Object.keys(patches).some(id => !before.nodes[id] || before.nodes[id].mask)) return
+    if (Object.keys(patches).some(id => !projectedNode(before,id) || projectedNode(before,id).mask)) return
     const next=producePoseDocument(before,patches,reuseOwnedPose,this.transaction ? this.state.doc : undefined)
     if(next&&this.publicationValid(before)&&immutableDocument(next))this.validatedPublications.add(next)
     const origin = next && next !== before
@@ -564,7 +564,7 @@ export class Editor {
         })())
       : undefined
     if (next && origin && (reuseOwnedPose || immutableDocument(next))) {
-      this.pickContexts.set(next, { nodes: next.nodes, pages: next.pages, version: this.state.version,
+      this.pickContexts.set(next, { nodes: tableIdentity(next), pages: next.pages, version: this.state.version,
         parents: new PoseTopology(next, { document: origin, topology: this.pickContext(origin).parents }),
         matrices: new Map(), ownedPose: true })
     }
@@ -1836,7 +1836,7 @@ export class Editor {
   private certifiedGesturePose(base: DesignDocument, patches: Record<string,Partial<DesignNode>>, reuseOwnedPose = false) {
     if (!this.publicationValid(base)) return
     const ids=Object.keys(patches)
-    if (!ids.length || ids.length>movePreviewPoseLimit(import.meta.env?.VITE_DESIGN_WIDE_MOVE_PREVIEW) || ids.some(id=>!base.nodes[id] || base.nodes[id].mask || Object.keys(patches[id]).length!==1 || !Object.hasOwn(patches[id],'transform'))) return
+    if (!ids.length || ids.length>movePreviewPoseLimit(import.meta.env?.VITE_DESIGN_WIDE_MOVE_PREVIEW) || ids.some(id=>!projectedNode(base,id) || projectedNode(base,id).mask || Object.keys(patches[id]).length!==1 || !Object.hasOwn(patches[id],'transform'))) return
     const key=JSON.stringify(ids),epoch=pickingGeometryEpoch()
     const reusePlan = this.posePreview && this.posePreview.epoch === epoch && this.posePreview.key === key &&
       (this.posePreview.base === base || (this.posePreview.allowed && poseDocumentSource(this.posePreview.base, base)))
@@ -1866,7 +1866,7 @@ export class Editor {
   private publishTranslationPreview(base: DesignDocument, patches: Record<string, Partial<DesignNode>>, move: CanvasMoveIntent, previewOwner: Editor['transaction'], previewStarted: number, reuseOwnedPose = false) {
     const multiple = move.ids.length > 1
     if (!multiple && !this.canvasMovePreservesParents(move.ids, move.point, move.force, move.preserveParent, undefined, move.allowOversize)) return false
-    if (Object.entries(patches).some(([id, patch]) => !base.nodes[id] || Object.keys(patch).some(key => key !== 'transform'))) return false
+    if (Object.entries(patches).some(([id, patch]) => !projectedNode(base,id) || Object.keys(patch).some(key => key !== 'transform'))) return false
     const rigid = multiple && this.rigidGroupMove(base, patches, move)
     const pose = this.certifiedGesturePose(base, patches, reuseOwnedPose || rigid)
     let candidate = pose
