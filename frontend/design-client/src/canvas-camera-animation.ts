@@ -1,11 +1,17 @@
 import type { Editor, View } from './engine'
 
-/** Eight display frames, about 133 ms at 60 Hz: enough context, never a wait. */
+/** Eight display frames at 60 Hz, about 133 ms: enough context, never a wait. */
 export const CAMERA_ANIMATION_FRAMES = 8
+/** Wall-clock transition duration. Deriving progress from rAF timestamps keeps
+ * the same ~133 ms feel on 120/144 Hz displays instead of compressing it to
+ * 8 raw frames (half speed on a 120 Hz panel) or stretching it on 30 Hz. */
+export const CAMERA_ANIMATION_DURATION_MS = (CAMERA_ANIMATION_FRAMES * 1000) / 60
 type Run = {
-  frame: number; last: View; session: number; docId: string; page: string
-  cancelled: boolean; scheduled: number | null; unsubscribe: () => void
+  last: View; session: number; docId: string; page: string
+  startedAt: number; cancelled: boolean; scheduled: number | null; unsubscribe: () => void
 }
+const nowMs = () =>
+  typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()
 const runs = new WeakMap<Editor, Run>()
 const finite = (view: View) => Number.isFinite(view.x) && Number.isFinite(view.y) && Number.isFinite(view.zoom) && view.zoom > 0
 const same = (a: View, b: View) => a.x === b.x && a.y === b.y && a.zoom === b.zoom
@@ -40,22 +46,26 @@ export function animateCanvasCamera(editor: Editor, target: View): boolean {
   cancelCanvasCameraAnimation(editor)
   if (same(from, target)) { editor.setViewFromCommand(target); return true }
   const run: Run = {
-    frame: 0, last: from, session: editor.sessionGeneration, docId: editor.state.doc.id, page: editor.state.page,
-    cancelled: false, scheduled: null, unsubscribe: () => {},
+    last: from, session: editor.sessionGeneration, docId: editor.state.doc.id, page: editor.state.page,
+    startedAt: nowMs(), cancelled: false, scheduled: null, unsubscribe: () => {},
   }
   const ownsCamera = () =>
     editor.sessionGeneration === run.session && editor.state.doc.id === run.docId && editor.state.page === run.page
-  const step = () => {
+  const step = (timestamp: number) => {
     run.scheduled = null
     if (run.cancelled || runs.get(editor) !== run) return
     if (!ownsCamera() || !same(editor.effectiveView(), run.last)) { cancelCanvasCameraAnimation(editor); return }
-    run.frame += 1
-    if (run.frame >= CAMERA_ANIMATION_FRAMES) {
+    // rAF timestamps share performance.now()'s time origin. Guard an
+    // environment whose callback clock starts below the call-time reading.
+    const at = Number.isFinite(timestamp) ? timestamp : nowMs()
+    if (at < run.startedAt) run.startedAt = at
+    const elapsed = Math.max(0, at - run.startedAt)
+    if (elapsed >= CAMERA_ANIMATION_DURATION_MS - 1e-6) {
       cancelCanvasCameraAnimation(editor)
       editor.setViewFromCommand(target)
       return
     }
-    const next = cameraAtAnimationProgress(from, target, run.frame / CAMERA_ANIMATION_FRAMES)
+    const next = cameraAtAnimationProgress(from, target, elapsed / CAMERA_ANIMATION_DURATION_MS)
     run.last = next
     editor.setViewCoalesced(next)
     if (!run.cancelled && runs.get(editor) === run) run.scheduled = requestAnimationFrame(step)
