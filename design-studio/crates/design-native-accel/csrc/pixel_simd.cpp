@@ -149,6 +149,19 @@ inline void color_matrix_3x3_pixel_scalar(float* p, const float m[9]) noexcept {
     p[2] = (m[6] * r + m[7] * g) + m[8] * b;
 }
 
+inline void color_matrix_3x4_pixel_scalar(float* p, const float m[12]) noexcept {
+    const float r = p[0];
+    const float g = p[1];
+    const float b = p[2];
+    const float a = p[3];
+    if (a == 0.0f) {
+        return;
+    }
+    p[0] = ((m[0] * r + m[1] * g) + m[2] * b) + m[3] * a;
+    p[1] = ((m[4] * r + m[5] * g) + m[6] * b) + m[7] * a;
+    p[2] = ((m[8] * r + m[9] * g) + m[10] * b) + m[11] * a;
+}
+
 #if defined(FUTUREOX_PIXEL_NEON)
 [[maybe_unused]] inline float32x4_t f32x4_clamp_unit_preserve_nan(float32x4_t v) noexcept {
     const float32x4_t zero = vdupq_n_f32(0.0f);
@@ -189,6 +202,24 @@ inline void color_matrix_3x3_pixel_neon(
         vmulq_laneq_f32(col2, px, 2)
     );
     vst1q_f32(p, vsetq_lane_f32(vgetq_lane_f32(px, 3), rgb, 3));
+}
+inline void color_matrix_3x4_pixel_neon(
+    float* p,
+    float32x4_t col0,
+    float32x4_t col1,
+    float32x4_t col2,
+    float32x4_t col3
+) noexcept {
+    const float32x4_t px = vld1q_f32(p);
+    const float32x4_t alpha = vdupq_laneq_f32(px, 3);
+    const float32x4_t rgb = vaddq_f32(
+        vaddq_f32(
+            vaddq_f32(vmulq_laneq_f32(col0, px, 0), vmulq_laneq_f32(col1, px, 1)),
+            vmulq_laneq_f32(col2, px, 2)),
+        vmulq_f32(col3, alpha));
+    const float32x4_t with_alpha = vsetq_lane_f32(vgetq_lane_f32(px, 3), rgb, 3);
+    const uint32x4_t zero_alpha = vceqq_f32(alpha, vdupq_n_f32(0.0f));
+    vst1q_f32(p, vbslq_f32(zero_alpha, px, with_alpha));
 }
 #endif
 
@@ -421,6 +452,100 @@ void color_matrix_3x3_f32x4_avx512(
     }
     for (; i < pixel_count; ++i) {
         color_matrix_3x3_pixel_scalar(pixels_f32x4 + i * 4, m);
+    }
+}
+
+FUTUREOX_TARGET_AVX2
+void color_matrix_3x4_f32x4_avx2(
+    float* pixels_f32x4,
+    size_t pixel_count,
+    const float m[12]
+) noexcept {
+    const __m256 col0 = _mm256_setr_ps(
+        m[0], m[4], m[8], 0.0f,
+        m[0], m[4], m[8], 0.0f);
+    const __m256 col1 = _mm256_setr_ps(
+        m[1], m[5], m[9], 0.0f,
+        m[1], m[5], m[9], 0.0f);
+    const __m256 col2 = _mm256_setr_ps(
+        m[2], m[6], m[10], 0.0f,
+        m[2], m[6], m[10], 0.0f);
+    const __m256 col3 = _mm256_setr_ps(
+        m[3], m[7], m[11], 0.0f,
+        m[3], m[7], m[11], 0.0f);
+    const __m256i r_idx = _mm256_setr_epi32(0, 0, 0, 0, 4, 4, 4, 4);
+    const __m256i g_idx = _mm256_setr_epi32(1, 1, 1, 1, 5, 5, 5, 5);
+    const __m256i b_idx = _mm256_setr_epi32(2, 2, 2, 2, 6, 6, 6, 6);
+    const __m256i a_idx = _mm256_setr_epi32(3, 3, 3, 3, 7, 7, 7, 7);
+    const __m256 zero = _mm256_setzero_ps();
+    size_t i = 0;
+    for (; i + 2 <= pixel_count; i += 2) {
+        float* p = pixels_f32x4 + i * 4;
+        const __m256 v = _mm256_loadu_ps(p);
+        const __m256 r = _mm256_permutevar8x32_ps(v, r_idx);
+        const __m256 g = _mm256_permutevar8x32_ps(v, g_idx);
+        const __m256 b = _mm256_permutevar8x32_ps(v, b_idx);
+        const __m256 a = _mm256_permutevar8x32_ps(v, a_idx);
+        const __m256 rgb = _mm256_add_ps(
+            _mm256_add_ps(
+                _mm256_add_ps(_mm256_mul_ps(col0, r), _mm256_mul_ps(col1, g)),
+                _mm256_mul_ps(col2, b)),
+            _mm256_mul_ps(col3, a));
+        const __m256 with_alpha = _mm256_blend_ps(rgb, v, 0x88);
+        const __m256 zero_alpha = _mm256_cmp_ps(a, zero, _CMP_EQ_OQ);
+        _mm256_storeu_ps(p, _mm256_blendv_ps(with_alpha, v, zero_alpha));
+    }
+    for (; i < pixel_count; ++i) {
+        color_matrix_3x4_pixel_scalar(pixels_f32x4 + i * 4, m);
+    }
+}
+
+FUTUREOX_TARGET_AVX512F
+void color_matrix_3x4_f32x4_avx512(
+    float* pixels_f32x4,
+    size_t pixel_count,
+    const float m[12]
+) noexcept {
+    const __m512 col0 = _mm512_setr_ps(
+        m[0], m[4], m[8], 0.0f, m[0], m[4], m[8], 0.0f,
+        m[0], m[4], m[8], 0.0f, m[0], m[4], m[8], 0.0f);
+    const __m512 col1 = _mm512_setr_ps(
+        m[1], m[5], m[9], 0.0f, m[1], m[5], m[9], 0.0f,
+        m[1], m[5], m[9], 0.0f, m[1], m[5], m[9], 0.0f);
+    const __m512 col2 = _mm512_setr_ps(
+        m[2], m[6], m[10], 0.0f, m[2], m[6], m[10], 0.0f,
+        m[2], m[6], m[10], 0.0f, m[2], m[6], m[10], 0.0f);
+    const __m512 col3 = _mm512_setr_ps(
+        m[3], m[7], m[11], 0.0f, m[3], m[7], m[11], 0.0f,
+        m[3], m[7], m[11], 0.0f, m[3], m[7], m[11], 0.0f);
+    const __m512i r_idx = _mm512_setr_epi32(
+        0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12);
+    const __m512i g_idx = _mm512_setr_epi32(
+        1, 1, 1, 1, 5, 5, 5, 5, 9, 9, 9, 9, 13, 13, 13, 13);
+    const __m512i b_idx = _mm512_setr_epi32(
+        2, 2, 2, 2, 6, 6, 6, 6, 10, 10, 10, 10, 14, 14, 14, 14);
+    const __m512i a_idx = _mm512_setr_epi32(
+        3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15);
+    const __m512 zero = _mm512_setzero_ps();
+    size_t i = 0;
+    for (; i + 4 <= pixel_count; i += 4) {
+        float* p = pixels_f32x4 + i * 4;
+        const __m512 v = _mm512_loadu_ps(p);
+        const __m512 r = _mm512_permutexvar_ps(r_idx, v);
+        const __m512 g = _mm512_permutexvar_ps(g_idx, v);
+        const __m512 b = _mm512_permutexvar_ps(b_idx, v);
+        const __m512 a = _mm512_permutexvar_ps(a_idx, v);
+        const __m512 rgb = _mm512_add_ps(
+            _mm512_add_ps(
+                _mm512_add_ps(_mm512_mul_ps(col0, r), _mm512_mul_ps(col1, g)),
+                _mm512_mul_ps(col2, b)),
+            _mm512_mul_ps(col3, a));
+        const __m512 with_alpha = _mm512_mask_blend_ps(0x8888u, rgb, v);
+        const __mmask16 zero_alpha = _mm512_cmp_ps_mask(a, zero, _CMP_EQ_OQ);
+        _mm512_storeu_ps(p, _mm512_mask_blend_ps(zero_alpha, with_alpha, v));
+    }
+    for (; i < pixel_count; ++i) {
+        color_matrix_3x4_pixel_scalar(pixels_f32x4 + i * 4, m);
     }
 }
 
@@ -1026,6 +1151,73 @@ extern "C" void futureox_cpp_simd_color_matrix_3x3_f32x4(
 #else
     for (size_t i = 0; i < pixel_count; ++i) {
         color_matrix_3x3_pixel_scalar(pixels_f32x4 + i * 4, m);
+    }
+#endif
+}
+
+extern "C" void futureox_cpp_simd_color_matrix_3x4_f32x4(
+    float* pixels_f32x4,
+    size_t pixel_count,
+    const float m[12]
+) {
+    if (pixels_f32x4 == nullptr || m == nullptr || pixel_count == 0) {
+        return;
+    }
+#if defined(FUTUREOX_PIXEL_NEON)
+    alignas(16) const float c0_arr[4] = {m[0], m[4], m[8], 0.0f};
+    alignas(16) const float c1_arr[4] = {m[1], m[5], m[9], 0.0f};
+    alignas(16) const float c2_arr[4] = {m[2], m[6], m[10], 0.0f};
+    alignas(16) const float c3_arr[4] = {m[3], m[7], m[11], 0.0f};
+    const float32x4_t col0 = vld1q_f32(c0_arr);
+    const float32x4_t col1 = vld1q_f32(c1_arr);
+    const float32x4_t col2 = vld1q_f32(c2_arr);
+    const float32x4_t col3 = vld1q_f32(c3_arr);
+    size_t i = 0;
+    for (; i + 4 <= pixel_count; i += 4) {
+        float* p = pixels_f32x4 + i * 4;
+        color_matrix_3x4_pixel_neon(p + 0, col0, col1, col2, col3);
+        color_matrix_3x4_pixel_neon(p + 4, col0, col1, col2, col3);
+        color_matrix_3x4_pixel_neon(p + 8, col0, col1, col2, col3);
+        color_matrix_3x4_pixel_neon(p + 12, col0, col1, col2, col3);
+    }
+    for (; i < pixel_count; ++i) {
+        color_matrix_3x4_pixel_scalar(pixels_f32x4 + i * 4, m);
+    }
+#elif defined(FUTUREOX_PIXEL_X86_64)
+    const uint32_t x86_features = futureox_cpu_features();
+    if (pixel_count >= 4 && (x86_features & FUTUREOX_CPU_X86_AVX512F) != 0u) {
+        color_matrix_3x4_f32x4_avx512(pixels_f32x4, pixel_count, m);
+        return;
+    }
+    if (pixel_count >= 2 && (x86_features & FUTUREOX_CPU_X86_AVX2) != 0u) {
+        color_matrix_3x4_f32x4_avx2(pixels_f32x4, pixel_count, m);
+        return;
+    }
+    const __m128 col0 = _mm_setr_ps(m[0], m[4], m[8], 0.0f);
+    const __m128 col1 = _mm_setr_ps(m[1], m[5], m[9], 0.0f);
+    const __m128 col2 = _mm_setr_ps(m[2], m[6], m[10], 0.0f);
+    const __m128 col3 = _mm_setr_ps(m[3], m[7], m[11], 0.0f);
+    for (size_t i = 0; i < pixel_count; ++i) {
+        float* p = pixels_f32x4 + i * 4;
+        const float a = p[3];
+        if (a == 0.0f) {
+            continue;
+        }
+        const __m128 r = _mm_set1_ps(p[0]);
+        const __m128 g = _mm_set1_ps(p[1]);
+        const __m128 b = _mm_set1_ps(p[2]);
+        const __m128 av = _mm_set1_ps(a);
+        const __m128 rgb = _mm_add_ps(
+            _mm_add_ps(
+                _mm_add_ps(_mm_mul_ps(col0, r), _mm_mul_ps(col1, g)),
+                _mm_mul_ps(col2, b)),
+            _mm_mul_ps(col3, av));
+        _mm_storeu_ps(p, rgb);
+        p[3] = a;
+    }
+#else
+    for (size_t i = 0; i < pixel_count; ++i) {
+        color_matrix_3x4_pixel_scalar(pixels_f32x4 + i * 4, m);
     }
 #endif
 }

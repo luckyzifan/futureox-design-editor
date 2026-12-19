@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
 import { FloatDisplayError } from '../float-canvas-configuration.ts'
 import {
   LINEAR_SRGB_TO_DISPLAY_P3_MAT3,
@@ -116,4 +117,12 @@ test('configureResidentHdrSwapchain verifies retained browser config and fails c
     err => err instanceof FloatDisplayError && err.code === 'tone-mapping',
   )
   assert.equal(unconfigured, 1)
+})
+
+test('resident presenter samples retained textures at an explicit level zero', () => {
+  const source = readFileSync(new URL('./resident-presenter.ts', import.meta.url), 'utf8')
+  assert.doesNotMatch(source, /\btextureSample\(/)
+  assert.match(source, /let value=textureSampleLevel\(pixels,filtering,v\.uv,0\.\)/)
+  assert.match(source, /var value=textureSampleLevel\(pixels,filtering,v\.uv,i32\(u\.sample\),0\.\)/)
+  assert.match(source, /return textureSampleLevel\(pixels,filtering,v\.uv,0\.\)/)
 })

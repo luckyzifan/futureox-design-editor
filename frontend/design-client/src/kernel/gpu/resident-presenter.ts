@@ -132,7 +132,7 @@ struct V { @builtin(position) p:vec4<f32>, @location(0) uv:vec2<f32> }
  return V(vec4(p.x*2.-1.,1.-p.y*2.,0.,1.),u.uv.xy+q*u.uv.zw);
 }
 @fragment fn fragment(v:V)->@location(0) vec4<f32>{
- let value=textureSample(pixels,filtering,v.uv);
+ let value=textureSampleLevel(pixels,filtering,v.uv,0.);
  if(COLOR_MODE==0){return value;}if(value.a<=0.){return vec4<f32>(0);}
  let c=clamp(value.rgb/value.a,vec3<f32>(0),vec3<f32>(1));
  if(COLOR_MODE==1){let linear=select(pow((c+0.055)/1.055,vec3<f32>(2.4)),c/12.92,c<=vec3<f32>(0.04045));return vec4(linear*value.a,value.a);}
@@ -142,10 +142,10 @@ struct V { @builtin(position) p:vec4<f32>, @location(0) uv:vec2<f32> }
 // Preserve coverage/background correlation between independent retained
 // layers. Each raster phase is composed before the single final resolve.
 const sampleSource = source.replace('pixels:texture_2d<f32>', 'pixels:texture_2d_array<f32>')
-  .replace('let value=textureSample(pixels,filtering,v.uv);', `
- var value=textureSample(pixels,filtering,v.uv,i32(u.sample));
- if(COLOR_MODE==2){value=(textureSample(pixels,filtering,v.uv,0)+textureSample(pixels,filtering,v.uv,1)+
- textureSample(pixels,filtering,v.uv,2)+textureSample(pixels,filtering,v.uv,3))*0.25;}`)
+  .replace('let value=textureSampleLevel(pixels,filtering,v.uv,0.);', `
+ var value=textureSampleLevel(pixels,filtering,v.uv,i32(u.sample),0.);
+ if(COLOR_MODE==2){value=(textureSampleLevel(pixels,filtering,v.uv,0,0.)+textureSampleLevel(pixels,filtering,v.uv,1,0.)+
+ textureSampleLevel(pixels,filtering,v.uv,2,0.)+textureSampleLevel(pixels,filtering,v.uv,3,0.))*0.25;}`)
 
 /** Motion-preview affine content quad. The same box/uv placement as the normal
  * raster, but each viewport-space corner is additionally mapped by a 2x3 affine
@@ -164,7 +164,7 @@ struct V { @builtin(position) p:vec4<f32>, @location(0) uv:vec2<f32> }
  let n=ap/u.viewport;
  return V(vec4(n.x*2.-1.,1.-n.y*2.,0.,1.),u.uv.xy+q*u.uv.zw);
 }
-@fragment fn fragment(v:V)->@location(0) vec4<f32>{return textureSample(pixels,filtering,v.uv);}`
+@fragment fn fragment(v:V)->@location(0) vec4<f32>{return textureSampleLevel(pixels,filtering,v.uv,0.);}`
 /** Replace exposed device pixels with the same clear the full pass would have stored.
  * The color lives in the second vec4 so it shares the resident uniform slot size. */
 const clearSource = `struct U { box:vec4<f32>, color:vec4<f32>, viewport:vec2<f32>, sample:f32, pad:f32 }
