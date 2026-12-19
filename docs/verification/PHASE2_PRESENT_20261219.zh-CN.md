@@ -38,6 +38,7 @@ node frontend/design-client/scripts/check-present-pipeline.mjs
 
 ```sh
 cargo test --locked --offline --profile desktop-dev -j 2 --manifest-path design-studio/Cargo.toml -p futureox-design-kernel --lib -- gpu::warm::tests gpu::pose_area_warm_tests
+cargo test --locked --offline --profile desktop-dev -j 2 --manifest-path design-studio/Cargo.toml -p futureox-design-kernel --lib -- gpu:: preparation::tests --test-threads=2
 bun run --cwd frontend/design-client typecheck
 bun run --cwd frontend/design-client test:render-contracts
 bun run --cwd frontend/design-client test:renderer-contracts
@@ -47,7 +48,9 @@ node --test scripts/repo-contracts.test.mjs scripts/check-ratchets.test.mjs scri
 bun run --cwd frontend/design-mcp test
 ```
 
+- Rust 的两项串并行对照通过，扩大到内核 GPU 编译与准备进程模块后共 154 项通过，3 项独立基准按原设置忽略。局部修补使用 64 个椭圆与两块需求区域，候选并行准备 28 项，最终绘制包逐字节一致。首次对照只在两个独立会话的身份字段上发现差异。测试构建为两个独立冷编译器指定相同的模拟会话身份，仍比较完整包，不更改生产会话生成与校验。
 - 17 个客户端定向 Vitest 文件共 240 项通过，1 项依赖外部 9,403 节点素材的计时用例跳过。客户端生成绑定复用了本机已有的 desktop-dev SIMD WASM，未用该产物证明新增原生并行路径。
+- 额外启用双缓冲、纹理池、顶点驻留和自适应调度的配置下，20 个文件共 109 项通过。单独启用 Worker 直连后，5 个文件共 84 项通过、4 项依赖外部素材的用例跳过。各轮有重复用例，不能直接相加。
 - 相机邮箱独立检查 3 项通过。渲染契约 125 项、渲染器契约 55 项、仓库入口与约束检查 45 项通过。
 - Node 24.12.0 下 MCP 243 项通过。Node 26.0.0 下固定 PNG 编码字节断言失败，已在未修改的基线重现，本次未改动 MCP 编码。
 - 未做 Windows、Linux、完整发布包、真实大文档和高刷新率实屏验收，未宣称 120/144/240 Hz 达标。启用前应将相同输入下的主线程回调、相机变化的 Worker 提交、物理呈现和松手到精确帧延迟分开记录，并单独核对导出、PNG、读回、HDR 和软件参考。

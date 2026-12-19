@@ -216,6 +216,15 @@ impl Preparation {
             .ok_or("No immutable source demand owner")?
             .viewport(&mut lane.engine, camera, viewport, cancel)
     }
+    /// Independent cold compilers need identical test-only wire scopes
+    /// to compare every packet byte, including the resource receipt.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn for_packet_comparison(font: &[u8]) -> Result<Self, String> {
+        Ok(Self {
+            owner: "packet-comparison".to_owned(),
+            ..Self::new(font)?
+        })
+    }
     pub fn new(font: &[u8]) -> Result<Self, String> {
         let mut canvas = Lane::default();
         canvas.engine.load_font(font)?;
