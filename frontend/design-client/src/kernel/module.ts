@@ -1,5 +1,5 @@
 import { documentCapacity, pinDocumentCapacity } from '../document-capacity'
-import initKernel, { viewport_rectangle_programs, validate_document_json, configure_document_capacity } from '../generated/design-kernel/design_kernel'
+import initKernel, { VectorEngine, viewport_rectangle_programs, validate_document_json, configure_document_capacity } from '../generated/design-kernel/design_kernel'
 import { InitializationGate, compileKernelAssetStreaming, readKernelAsset } from './initialization'
 import { admissibleSharedKernelModule, type SharedKernelModule } from './module-sharing'
 
@@ -147,4 +147,10 @@ export function compileViewportRectangles(world: Float64Array, view: Float64Arra
   const values = viewport_rectangle_programs(world, view, extent)
   if (values && values.buffer instanceof ArrayBuffer)
     return new Float32Array(values.buffer, values.byteOffset, values.length)
+}
+
+/** Validate a bounded in-memory image with the same decoder used by the editor. */
+export function verifyKernelImage(dataUrl: string) {
+  const engine = new VectorEngine()
+  try { engine.image_info(dataUrl) } finally { engine.free() }
 }

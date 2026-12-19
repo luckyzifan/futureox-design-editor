@@ -475,25 +475,38 @@ function inspectFont(data: unknown, indexValue: unknown = 0) {
   return { face, faces, decodedBytes: bytes.length, embeddingFlags, restricted }
 }
 
+/** Validate a font.import payload against a document's existing font table
+ * without mutating it. Shared by the automation extension and the plugin
+ * transaction queue so deferred imports retain identical admission checks. */
+export function planFontImport(fonts: DesignDocument['fonts'], p: Params) {
+  if (p.embeddingAllowed !== true) throw new Error('Explicit permission to embed these caller-provided font bytes is required')
+  if (typeof p.data !== 'string' || p.data.length > Math.ceil(INLINE_FONT_BYTES / 3) * 4) throw new Error('Inline font import exceeds 20 MiB')
+  const id = newId(fonts || {}, p.id)
+  if (id === 'default' || new TextEncoder().encode(id).length > 128) throw new Error('Invalid font resource ID')
+  if (Object.keys(fonts || {}).length >= 32) throw new Error('Document exceeds 32 fonts')
+  const parsed = inspectFont(p.data, p.faceIndex ?? 0)
+  if (parsed.decodedBytes > INLINE_FONT_BYTES) throw new Error('Inline font import exceeds 20 MiB')
+  if (parsed.restricted) throw new Error('Font embedding flags prohibit editable outline embedding')
+  const total = parsed.decodedBytes + Object.values(fonts || {}).reduce((n, f) => n + decodeFont(f.data).length, 0)
+  if (total > DOCUMENT_FONT_BYTES) throw new Error('Document font resources exceed 24 MiB')
+  const family = `${parsed.face.family} ${parsed.face.style}`.trim().slice(0, 200)
+  if (!family) throw new Error('Font is missing a usable family identity')
+  const resource: NonNullable<DesignDocument['fonts']>[string] = {
+    family, data: p.data, index: parsed.face.index,
+    ...(parsed.face.postscript ? { postscript: parsed.face.postscript } : {}),
+  }
+  const result = { id, family, index: parsed.face.index, postscript: parsed.face.postscript, decodedBytes: parsed.decodedBytes, embeddingFlags: parsed.embeddingFlags }
+  return { id, resource, result }
+}
+
 export const designSystemExtensions: AutomationExtension[] = [
   extension('font.list', 'List embedded and used document font metadata, requested weights, and unresolved source-font diagnostics without font bytes or OS font access.', {}, [], false, d => listDocumentFonts(d)),
   extension('font.import', 'Register caller-provided TTF/OTF/TTC bytes up to 20 MiB after exact-face parsing and embedding checks. Requires explicit embedding rights and the bounded 32 MiB transport envelope. Never reads system fonts or fetches URLs.', {
     id: str, data: { type: 'string', minLength: 1, maxLength: Math.ceil(INLINE_FONT_BYTES / 3) * 4 }, faceIndex: { type: 'integer', minimum: 0, maximum: 255 }, embeddingAllowed: { type: 'boolean', enum: [true] },
   }, ['data', 'embeddingAllowed'], true, (d, p) => {
-    if (p.embeddingAllowed !== true) throw new Error('Explicit permission to embed these caller-provided font bytes is required')
-    if (typeof p.data !== 'string' || p.data.length > Math.ceil(INLINE_FONT_BYTES / 3) * 4) throw new Error('Inline font import exceeds 20 MiB')
-    const id = newId(d.fonts || {}, p.id)
-    if (id === 'default' || new TextEncoder().encode(id).length > 128) throw new Error('Invalid font resource ID')
-    if (Object.keys(d.fonts || {}).length >= 32) throw new Error('Document exceeds 32 fonts')
-    const parsed = inspectFont(p.data, p.faceIndex ?? 0)
-    if (parsed.decodedBytes > INLINE_FONT_BYTES) throw new Error('Inline font import exceeds 20 MiB')
-    if (parsed.restricted) throw new Error('Font embedding flags prohibit editable outline embedding')
-    const total = parsed.decodedBytes + Object.values(d.fonts || {}).reduce((n, f) => n + decodeFont(f.data).length, 0)
-    if (total > DOCUMENT_FONT_BYTES) throw new Error('Document font resources exceed 24 MiB')
-    const family = `${parsed.face.family} ${parsed.face.style}`.trim().slice(0, 200)
-    if (!family) throw new Error('Font is missing a usable family identity')
-    d.fonts = { ...d.fonts, [id]: { family, data: p.data as string, index: parsed.face.index, ...(parsed.face.postscript ? { postscript: parsed.face.postscript } : {}) } }
-    return { id, family, index: parsed.face.index, postscript: parsed.face.postscript, decodedBytes: parsed.decodedBytes, embeddingFlags: parsed.embeddingFlags }
+    const plan = planFontImport(d.fonts, p)
+    d.fonts = { ...d.fonts, [plan.id]: plan.resource }
+    return plan.result
   }),
   extension('font.validate', 'Validate document font bytes, selected faces, and references without returning binary data. Unknown source names are reported separately from broken references.', { fontId: str }, [], false, (d, p) => {
     const selected = p.fontId === undefined ? Object.entries(d.fonts || {}) : [[key(p.fontId), resource(d.fonts, p.fontId, 'font')]] as Array<[string, NonNullable<DesignDocument['fonts']>[string]]>
