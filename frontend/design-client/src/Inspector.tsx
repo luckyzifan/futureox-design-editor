@@ -38,7 +38,8 @@ import { SketchStartPoints } from './SketchStartPoints'
 import { SolidFillColorInput } from './ColorPickerPopover'
 import { PaintEditor, PAINT_BLENDS as blends, PencilCapSection } from './PaintEditor'
 import { colorSpaceName } from './color'
-import { detachSharedStyleFieldInDraft, FigmaSharedStylePicker, type SharedStyleField } from './FigmaSharedStylePicker'
+import { FigmaSharedStylePicker } from './FigmaSharedStylePicker'
+import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { StrokeProfilePanel, syncSingleSideStrokeWeight } from './StrokeProfilePanel'
 import { TextInput } from './TextEditor'
@@ -117,32 +118,14 @@ const effects: Record<Effect['kind'], string> = {
   'color-controls': '颜色调整',
   'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊',
 }
+const effectKinds = Object.keys(effects) as Effect['kind'][]
+const sketchEffectKinds = effectKinds.filter(kind => kind !== 'blur' && kind !== 'zoom-blur')
+const vectorPointKinds = ['vector','rectangle','line','ellipse','star','polygon']
+const stackNames = { fills: '填充', strokes: '描边', effects: '效果' } as const
 
 // Sweep is an extent. Normalizing a complete turn to zero hides a full ellipse.
 function formatArcDegrees(value: number) {
   return String(Number((Math.round(value * 100) / 100).toFixed(2)))
-}
-
-type SharedStyleSnapshot = { fills: string; strokes: string; effects: string; textStyle: string; fontSize: number; layoutGrids: string }
-function sharedStyleSnapshot(node: DesignNode): SharedStyleSnapshot {
-  return {
-    fills: JSON.stringify(node.fills), strokes: JSON.stringify(node.strokes),
-    effects: JSON.stringify(node.effects), textStyle: JSON.stringify(node.textStyle),
-    fontSize: node.fontSize,
-    layoutGrids: JSON.stringify(node.layoutGrids ?? (node.layoutGrid ? [node.layoutGrid] : [])),
-  }
-}
-/** A local edit wins over a linked Figma style. Detach the edited field in the
- * same change so resolve_node cannot overwrite the edit on commit (#2622). */
-function detachEditedSharedStyles(node: DesignNode, before: SharedStyleSnapshot) {
-  if (!node.styleRefs) return
-  const changed: SharedStyleField[] = []
-  if (before.fills !== JSON.stringify(node.fills)) changed.push('fills')
-  if (before.strokes !== JSON.stringify(node.strokes)) changed.push('strokes')
-  if (before.effects !== JSON.stringify(node.effects)) changed.push('effects')
-  if (before.textStyle !== JSON.stringify(node.textStyle) || before.fontSize !== node.fontSize) changed.push('textStyle')
-  if (before.layoutGrids !== JSON.stringify(node.layoutGrids ?? (node.layoutGrid ? [node.layoutGrid] : []))) changed.push('layoutGrids')
-  for (const field of changed) detachSharedStyleFieldInDraft(node, field)
 }
 
 // Camera presentation updates re-render the parent shell. The controls consume
@@ -203,10 +186,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   })
   const editTargets = (targets: string[], fn: Parameters<Editor['updateProperties']>[1], label: string) =>
     editor.updateProperties(targets, (node, doc) => {
-      const before = sketchStyles ? undefined : sharedStyleSnapshot(node)
+      const styleEdit = sketchStyles ? undefined : beginSharedStyleEdit(node)
       if (typeof fn === 'function') fn(node, doc)
       else Object.assign(node, fn)
-      if (before) detachEditedSharedStyles(node, before)
+      if (styleEdit) detachEditedSharedStyles(node, styleEdit)
     }, label)
   const update = (fn: Parameters<Editor['updateProperties']>[1], label = '修改属性') => editTargets(ids, fn, label)
   const [glassToOpen, setGlassToOpen] = useState<string | null>(null)
@@ -488,7 +471,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     setNodePosition(node, axis, displayLocal, doc, units)
   })
   const frameEdges = frameDistance && frameNode ? sketchFrameEdges(position, frameDistance, frameNode) : undefined
-  const vectorPointKinds = ['vector','rectangle','line','ellipse','star','polygon']
   const sketchPoints = sketchStyles && (s.tool === 'vector' || s.tool === 'paint-bucket' || s.tool === 'cut') && ids.length === 1 && vectorPointKinds.includes(n.kind)
   const figmaVectorPoints = !sketchStyles && s.tool === 'vector' && ids.length === 1 && vectorPointKinds.includes(n.kind)
   const booleanParentId = parents.get(n.id)
@@ -611,7 +593,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       {tr("裁剪超出内容")}
     </label>}
   </>
-  const stackNames = { fills: '填充', strokes: '描边', effects: '效果' }
   const clearStack = (field: StyleField) => {
     if (field === 'effects') onEditBlur?.(null)
     update(node => clearStyleStack(node, field), `移除全部${stackNames[field]}`)
@@ -782,8 +763,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     else if (nativeBlurSettings(kind)) setBlurToOpen(added.id)
   }
   const effectAddItems = [
-    ...(Object.keys(effects) as Effect['kind'][]).filter(kind =>
-      uiMode !== 'sketch' || kind !== 'blur' && kind !== 'zoom-blur').map(kind => ({
+    ...(uiMode === 'sketch' ? sketchEffectKinds : effectKinds).map(kind => ({
       value: kind,
       label: tr(uiMode === 'sketch' && kind === 'motion-blur' ? '运动和缩放模糊' :
         uiMode === 'sketch' && kind === 'gaussian-blur' ? effects.blur : effects[kind]),
