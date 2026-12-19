@@ -34,6 +34,9 @@ const nativeFeatures = [
 ]
 const experiments = renderExperiments()
 const ifStale = process.argv.includes('--if-stale')
+// A preview inventory needs JS module provenance even with fast Rust binaries.
+const rendererSourceMaps = process.argv.includes('--with-source-maps') ||
+  (profile === 'release' && process.env.VITE_SOURCEMAP !== '0')
 const hasExplicitOutDir = process.argv.some(arg => arg.startsWith('--out-dir='))
 const bun = process.env.BUN_EXECUTABLE || 'bun'
 const inputs = await buildInputs(core)
@@ -42,6 +45,7 @@ if (ifStale && !triple && !hasExplicitOutDir) {
     core,
     output,
     expectedProfile: profile,
+    expectedRendererSourceMaps: rendererSourceMaps,
     expectedTarget: null,
     expectedNativeFeatures: nativeFeatures,
     expectedRenderExperiments: experiments,
@@ -97,14 +101,13 @@ const kernelBuildFlags = [
 const kernelBuildArgs = kernelBuildFlags.length
   ? ['run', 'build:kernel', '--', ...kernelBuildFlags]
   : ['run', 'build:kernel']
-// Compute the renderer diagnostic identity once from the already-hashed source
-// inventory, then hand it to Vite so config evaluation does not re-read the
-// whole input tree. Standalone Vite builds keep the original fallback.
-const renderIdentity = await renderDiagnosticBuildIdentity(core, 'build', { sources: async () => inputs })
-// The WASM/WASM-bindgen build and the native Cargo/host bundle use independent
-// target/profile trees. Start the kernel build now and only chain renderer
-// staging (typecheck + Vite) after it; native Cargo and bundle-host overlap.
+// The kernel can replace an older, valid WASM in this checkout. Capture
+// the public asset only after its producer succeeds, before Vite copies it.
 const kernelBuild = runBuildCommandAsync(bun, kernelBuildArgs, path.join(core, 'frontend/design-client'))
+const identity = renderDiagnosticBuildIdentity(core, 'build', {
+  sources: async () => inputs,
+  kernelReady: kernelBuild,
+})
 // 'debug' needs no flag (cargo dev profile); 'desktop-dev' and 'release' are
 // selected explicitly. Artifacts land in target/<profile>/ for all three, or
 // target/<triple>/<profile>/ for an explicit cross target.
@@ -130,7 +133,7 @@ const nativeCargoEnv = (() => {
 // stageRendererBuild so a typecheck failure still aborts before the staged
 // renderer is swapped into output/renderer.
 await Promise.all([
-  kernelBuild.then(() => stageCheckedRenderer(
+  identity.then(renderIdentity => stageCheckedRenderer(
     output,
     () => runBuildCommandAsync(bun, ['run', 'typecheck:build'], path.join(core, 'frontend/design-client')),
     stagedRenderer => runBuildCommandAsync(
@@ -151,7 +154,7 @@ await Promise.all([
         VITE_DESIGN_ADAPTIVE_PAN_TILES: experiments.includes('VITE_DESIGN_ADAPTIVE_PAN_TILES') ? '1' : '0',
         VITE_DESIGN_RIGID_SIBLING_SELECTION: experiments.includes('VITE_DESIGN_RIGID_SIBLING_SELECTION') ? '1' : '0',
         VITE_DESIGN_SPATIAL_SOLID_BATCH: experiments.includes('VITE_DESIGN_SPATIAL_SOLID_BATCH') ? '1' : '0',
-        ...(profile === 'release' ? {} : { VITE_SOURCEMAP: '0' }) } },
+        VITE_SOURCEMAP: rendererSourceMaps ? '1' : '0' } },
     ),
   )),
   // Single-file host startup artifacts (dist/main.mjs, dist/preload.cjs).
@@ -298,6 +301,7 @@ await writeFile(
       profile,
       nativeFeatures,
       renderExperiments: experiments,
+      rendererSourceMaps,
       sources: inputs,
       hostBundles: await hostBundleHashes(output),
     },

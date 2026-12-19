@@ -70,10 +70,9 @@ fn main() {
         .file("csrc/sha256_hw.c")
         .file("csrc/platform_shm.c")
         .file("csrc/android_font_ndk.c")
+        // simd_scan.c requires _Static_assert and _Alignas on MSVC too.
+        .std("c11")
         .opt_level(3);
-    if target_env != "msvc" {
-        c_build.flag("-std=c11");
-    }
     if aarch64_asm {
         c_build.define("FUTUREOX_HAVE_AARCH64_ASM", None);
     }

@@ -7,7 +7,7 @@ Open `.fd` for the native editable document. The file menu opens native `.fd` an
 ## Develop and test
 
 Prerequisites: the repository's Rust toolchain and `wasm32-unknown-unknown` target,
-`wasm-bindgen-cli` **0.2.130**, Bun **1.4.0+**, Node **24+**, and supported OS display libraries.
+`wasm-bindgen-cli` **0.2.130**, Bun **1.5.0** (pinned in `.bun-version`), Node **24+**, and supported OS display libraries.
 Electron is pinned to **44.7.0** and the official packager to **20.3.0**.
 
 Each package owns its lockfile. From `frontend/`:
@@ -698,3 +698,10 @@ paint/node transforms. This is boundary validation, not a new renderer or shader
 A real Rust inspect fixture covers four axis directions plus 2/16-stop limits;
 one CPU validator case also rejects malformed stops/colors/transforms/programs.
 Actual desktop GPU gradient presentation remains unverified.
+
+### Local preview with dependency attribution
+
+Use `node scripts/build.mjs --fast --if-stale --with-source-maps` before
+`node scripts/package.mjs --preview` and `node scripts/verify-package.mjs --preview`.
+The maps identify bundled JS dependencies and omit source contents.
+The map choice participates in reuse checks. Ordinary fast builds omit the maps.

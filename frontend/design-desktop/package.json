@@ -1,6 +1,7 @@
 {
   "name": "@futureox/design-desktop",
   "version": "0.1.0",
+  "packageManager": "bun@1.5.0",
   "private": true,
   "license": "MIT",
   "type": "module",

@@ -363,7 +363,10 @@ test('#2766: legacy-user-data migrates sqlite3-journal, refuses overwriting exis
 
     // Clean target succeeds and copies -journal + writes marker cleanly with no leftover .tmp files.
     const cleanTarget = path.join(appData, 'futureox-desgin-clean')
-    const cleanPlan = planLegacyUserDataMigration({ appData, userData: cleanTarget })
+    // The simulated racing writer above also creates a valid, newer legacy
+    // source on Windows. Keep this check on the database with the journal.
+    const cleanPlan = planLegacyUserDataMigration({ appData, userData: cleanTarget, productNames: ['Forma Local'] })
+    assert.equal(cleanPlan.source, legacy)
     const result = runLegacyUserDataMigration(cleanPlan)
     assert.ok(result.copied.includes('workspace-v1.sqlite3-journal'))
     assert.equal(readFileSync(path.join(cleanTarget, 'workspace-v1.sqlite3-journal'), 'utf8'), 'journal-bytes')

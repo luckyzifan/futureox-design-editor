@@ -50,7 +50,7 @@ function checkWorker() {
         }
       } catch (error) {
         failed += 1
-        console.error(`[syntax] ${path.relative(desktop, file)}: ${error?.message ?? error}`)
+        console.error(`[syntax] ${path.relative(desktop, file).split(path.sep).join('/')}: ${error?.message ?? error}`)
       }
     }
   } catch (error) {
@@ -77,7 +77,7 @@ async function checkWithNodePool(files) {
       })
       if (result.code !== 0) {
         failed += 1
-        console.error(`[syntax] ${path.relative(desktop, file)}: ${result.stderr.trim()}`)
+        console.error(`[syntax] ${path.relative(desktop, file).split(path.sep).join('/')}: ${result.stderr.trim()}`)
       }
     }
   }

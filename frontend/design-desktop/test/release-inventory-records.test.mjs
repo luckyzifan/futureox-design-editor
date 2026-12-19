@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildComponentInventory } from '../scripts/release-component-inventory.mjs'
+import { buildComponentInventory, parseTreeLine } from '../scripts/release-component-inventory.mjs'
 import { readOpenTypeVersion } from '../scripts/release-package-bytes.mjs'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
@@ -73,4 +73,13 @@ test('font version comes from the shipped TTF name table when no manifest is ava
   assert.equal(readOpenTypeVersion(bytes), '1.003')
   assert.equal(readOpenTypeVersion(Buffer.from('not a font')), null)
   assert.equal(readOpenTypeVersion(bytes.subarray(0, 11)), null)
+})
+test('local Cargo paths retain package identity on Windows and Unix runners', () => {
+  for (const folder of ['/tmp/project', 'D:\\a\\repo name', 'D:/workspace', '\\\\server\\repo']) {
+    const entry = parseTreeLine(`editor v0.1.0 (${folder})\tMIT (*)`)
+    assert.equal(entry.id, 'editor@0.1.0')
+    assert.equal(entry.manifestDir, folder)
+    assert.equal(entry.license, 'MIT')
+  }
+  assert.equal(parseTreeLine('lib v1.2.3 (proc-macro)\tMIT').procMacro, true)
 })

@@ -1,26 +1,14 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { existsSync } from 'node:fs'
+import { builtAgent } from './agent-binary.mjs'
 import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { createDesignAgentHost } from '../src/design-agent-host.mjs'
 import { createDesignSkillsHost } from '../src/skills-host.mjs'
 import { createDesignMemoryHost } from '../src/memory-host.mjs'
 import { createDesignKnowledgeHost } from '../src/knowledge-host.mjs'
-
-function builtAgent() {
-  const rel = p => p && fileURLToPath(new URL(p, import.meta.url))
-  return [
-    process.env.DESIGN_AGENT_BIN,
-    rel('../dist/bin/futureox-design-agent'),
-    rel('../../../design-studio/target/desktop-dev/futureox-design-agent'),
-    rel('../../../design-studio/target/release/futureox-design-agent'),
-    rel('../../../design-studio/target/debug/futureox-design-agent'),
-  ].find(c => c && existsSync(c))
-}
 
 let portCursor = 34000 + (process.pid % 10000)
 const nextPort = () => portCursor++
