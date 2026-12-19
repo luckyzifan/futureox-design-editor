@@ -5,6 +5,8 @@ import { act, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { ColorInput } from './ColorInput'
+import { ColorEditSession } from './color-edit-session'
+import { ColorPickerPopover } from './ColorPickerPopover'
 import { Inspector } from './Inspector'
 import { Editor } from './engine'
 import { blank, node, stroke, validateDocument } from './model'
@@ -376,6 +378,32 @@ test('I inside the picker starts the canvas sampler without committing', async (
   expect(editor.state.tool).toBe('eyedropper')
   expect(editor.state.doc).toBe(base)
   expect(editor.state.version).toBe(0)
+})
+
+test('color previews keep authored file swatches stable and refresh them after commit', async () => {
+  const other = node('rectangle', 120, 0, 40, 40)
+  other.fills[0].color = '#00aa00'
+  editor.change('add file color', doc => { doc.nodes[other.id] = other; doc.pages[0].children.push(other.id) })
+  const target = { kind: 'solid-fill' as const, nodeId: id, fillId: editor.authoredDocument.nodes[id].fills[0].id, fillIndex: 0 }
+  const session = ColorEditSession.open(editor, target)!
+  const trigger = { current: document.createElement('button') }
+  const closed = vi.fn()
+  await act(async () => root.render(<PendingEditContext.Provider value={editor}>
+    <ColorPickerPopover session={session} trigger={trigger} onClose={closed} />
+  </PendingEditContext.Provider>))
+  const swatches = () => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="document-colors-grid"] button')].map(swatch => swatch.title)
+  const authored = editor.authoredDocument
+  expect(swatches()).toEqual(['#123456', '#00AA00'])
+  await act(async () => { session.update({ color: '#ff0000' }) })
+  await act(async () => { session.update({ color: '#00ff00' }) })
+  expect(editor.state.doc.nodes[id].fills[0].color).toBe('#00ff00')
+  expect(editor.authoredDocument).toBe(authored)
+  expect(swatches()).toEqual(['#123456', '#00AA00'])
+  await act(async () => { expect(session.checkpoint()).toBe(true) })
+  expect(editor.authoredDocument.nodes[id].fills[0].color).toBe('#00ff00')
+  expect(swatches()).toEqual(['#00FF00', '#00AA00'])
+  expect(closed).not.toHaveBeenCalled()
+  await act(async () => { session.dispose() })
 })
 
 test('Display P3 keeps the saturation square, flat models, and gamut controls', async () => {
