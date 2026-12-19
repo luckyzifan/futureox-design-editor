@@ -467,7 +467,14 @@ function shareClones(groups: readonly { suffix: string; clones: string[] }[]) {
   for (const group of groups) for (const text of group.clones) {
     const name = nameOf(text)
     if (!name || !name.endsWith(group.suffix)) throw Error(`WGSL specialization clone ${name} lacks ${group.suffix}`)
-    if (records.has(name)) throw Error(`WGSL specialization duplicate clone ${name}`)
+    // One name under one binding is one clone. The managed desktop driver asks
+    // for its paint entry's mode again through the constant compositor modes,
+    // and every exact entry that blends reaches the same `over_mode0`.
+    const seen = records.get(name)
+    if (seen) {
+      if (seen.text !== text) throw Error(`WGSL specialization duplicate clone ${name}`)
+      continue
+    }
     records.set(name, { name, base: name.slice(0, -group.suffix.length), suffix: group.suffix, text })
   }
   function lookup<K, V>(table: Map<K, V>, key: K) {

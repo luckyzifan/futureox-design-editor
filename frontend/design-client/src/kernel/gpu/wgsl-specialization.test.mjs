@@ -3,6 +3,7 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { compositorSpecialization, specializeWgslEntry, translatorSamplingSource } from './wgsl-specialization.ts'
 import { baseCompositorModes, constantCompositorModes, SKETCH_LAYER_GAUSSIAN_MODE } from './compositor-modes.ts'
+import { managedBackgroundEntryPoint } from './managed-background.ts'
 
 const shaderRoot = new URL('../../../../../design-studio/crates/design-gpu-packet/shaders/', import.meta.url)
 const read = name => readFileSync(new URL(name, shaderRoot), 'utf8')
@@ -230,6 +231,48 @@ test('the real vector module specializes every constant compositor mode and exac
   assert.equal(body(specialization.code, overName).includes('sketchGradientOver'), false)
   assert.equal(new Set(names(added)).size, names(added).length)
   assert.doesNotMatch(added, /\bCOMPOSITOR_MODE\b/)
+})
+
+test('the managed desktop request list keeps repeated bindings and shared exact clones once', () => {
+  // The same module with two exact entries that both blend through `over`.
+  const code = 'const BYTE_SURFACE:bool=true;\n' + read('byte-sampling.wgsl') +
+    '\nfn rationalBlur(point:vec2<f32>,axis:vec2<f32>)->vec4<f32>{return vec4<f32>(0);}' +
+    '\nfn bsCorner4(a:vec4<f32>,b:vec4<f32>,c:vec4<f32>,d:vec4<f32>)->vec4<f32>{return a;}\n' + read('vector.wgsl') + `
+@fragment fn exactNormal()->@location(0) vec4<f32>{let a=smp(sourceA,u(0).xy,u(1));let dst=smp(sourceB,u(0).xy,u(2));return over(dst,a,0);}
+@fragment fn exactPresent()->@location(0) vec4<f32>{return over(vec4<f32>(0.),smp(sourceA,u(0).xy,u(1)),0);}
+@fragment fn exactResolveStep()->@location(0) vec4<f32>{return at(sourceA,u(0).xy,u(1));}
+`
+  // The managed driver asks for its paint entry with mode 12; the ordinary
+  // paint entry is `fragment`, which the constant modes then ask for again,
+  // and each blending exact entry reaches the same `over_mode0`. A repeated
+  // clone name used to give up on specialization altogether, and Windows then
+  // compiled the generic entries.
+  const paintEntryPoint = managedBackgroundEntryPoint(true, false, undefined)
+  assert.equal(paintEntryPoint, 'fragment')
+  const exact = ['exactNormal', 'exactPresent', 'exactResolveStep']
+  const requests = [
+    { entryPoint: paintEntryPoint, constants: { COMPOSITOR_MODE: 12 } },
+    ...constantCompositorModes.map(mode => ({ entryPoint: 'fragment', constants: { COMPOSITOR_MODE: mode } })),
+    ...exact.map(entryPoint => ({ entryPoint })),
+  ]
+  const specialization = compositorSpecialization(code, requests)
+  // Every distinct binding has its specialized entry; the repeat adds none.
+  assert.equal(specialization.entries, constantCompositorModes.length + 2)
+  for (const mode of constantCompositorModes) {
+    assert.deepEqual(specialization.entry('fragment', { COMPOSITOR_MODE: mode }), { entryPoint: `fragment_COMPOSITOR_MODE${mode}_mode0` })
+  }
+  assert.deepEqual(specialization.entry('exactNormal'), { entryPoint: 'exactNormal_mode0' })
+  assert.deepEqual(specialization.entry('exactPresent'), { entryPoint: 'exactPresent_mode0' })
+  assert.deepEqual(specialization.entry('exactResolveStep'), { entryPoint: 'exactResolveStep' })
+  const added = names(specialization.code).slice(names(code).length)
+  assert.equal(new Set(added).size, added.length)
+  // `over` is the same program for every mode and for the exact entries.
+  assert.equal(added.filter(name => name.startsWith('over_')).length, 1)
+  // Shared clones take the name seen first, so only counts can be compared.
+  const repeat = 1 + constantCompositorModes.indexOf(12)
+  const without = compositorSpecialization(code, requests.filter((_, index) => index !== repeat))
+  assert.equal(names(without.code).length, names(specialization.code).length)
+  assert.equal(without.entries, specialization.entries)
 })
 
 test('constantCompositorModes lists every mode the scene can bind to the compositor entry', () => {

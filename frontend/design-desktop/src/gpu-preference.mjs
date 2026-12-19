@@ -84,14 +84,17 @@ export const GPU_SHADER_CACHE_FEATURES = Object.freeze(['AggressiveShaderCacheLi
 export const GPU_SHADER_CACHE_LIMITS = Object.freeze(['auto', 'on', 'off'])
 const WINDOWS_SHADER_CACHE_FEATURE = GPU_SHADER_CACHE_FEATURES[0]
 
-/** Apply the opt-in Chromium program cache setting only to a Windows GPU launch.
- * Default (`auto` / unset / `off`) leaves Chromium's default shader cache limits
- * untouched on every platform; explicit `CORE_GPU_SHADER_CACHE_LIMITS=on` on a
- * Windows GPU launch enables `AggressiveShaderCacheLimits` while preserving
- * existing `enable-features` entries and respecting `disable-features`. */
+/** Apply the Chromium program cache setting to a Windows GPU launch.
+ * Windows gives up its first GPU programs at the launch cold-start budget and
+ * relies on Dawn's disk cache for later launches, and Chromium's default cache
+ * limits do not keep this product's larger programs. `auto` (unset) and `on`
+ * therefore enable `AggressiveShaderCacheLimits` there, while preserving
+ * existing `enable-features` entries and respecting `disable-features`.
+ * `off` keeps Chromium's default limits as the negative control; other
+ * platforms and `--core-cpu-only` launches never modify Chromium's features. */
 export function applyWindowsShaderCacheFeatures(commandLine, value, { platform, cpuOnly }) {
-  if (platform !== 'win32' || cpuOnly || value === undefined || value === 'auto' || value === 'off') return
-  if (value !== 'on') throw new TypeError('CORE_GPU_SHADER_CACHE_LIMITS must be auto, on or off')
+  if (platform !== 'win32' || cpuOnly || value === 'off') return
+  if (value !== undefined && value !== 'auto' && value !== 'on') throw new TypeError('CORE_GPU_SHADER_CACHE_LIMITS must be auto, on or off')
   const features = name => commandLine.getSwitchValue(name).split(',').map(entry => entry.trim()).filter(Boolean)
   const includesCacheFeature = entries => entries.some(entry => entry.split(/[<:]/, 1)[0] === WINDOWS_SHADER_CACHE_FEATURE)
   const enabled = features('enable-features')

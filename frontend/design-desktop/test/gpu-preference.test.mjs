@@ -39,39 +39,47 @@ test('only the named preference reaches the Chromium command line', () => {
   assert.deepEqual(gpuPreferenceSwitches(undefined), [])
 })
 
-test('the larger program cache is opt-in for Windows GPU launches', () => {
+test('the larger program cache defaults on for Windows GPU launches and stays off elsewhere', () => {
   assert.deepEqual([...GPU_SHADER_CACHE_FEATURES], ['AggressiveShaderCacheLimits'])
   assert.deepEqual([...GPU_SHADER_CACHE_LIMITS], ['auto', 'on', 'off'])
   const commandLine = {
     getSwitchValue() { assert.fail('Inactive configurations must leave Chromium switches untouched') },
     appendSwitch() { assert.fail('Inactive configurations must leave Chromium switches untouched') },
   }
+  // macOS Metal and Linux Vulkan do not depend on a warm program cache, and a
+  // strict CPU launch has no programs to cache; `off` is the Windows control.
   for (const platform of ['darwin', 'linux']) {
-    applyWindowsShaderCacheFeatures(commandLine, 'on', { platform, cpuOnly: false })
+    for (const value of [undefined, 'auto', 'on', 'off']) {
+      applyWindowsShaderCacheFeatures(commandLine, value, { platform, cpuOnly: false })
+    }
   }
-  applyWindowsShaderCacheFeatures(commandLine, 'on', { platform: 'win32', cpuOnly: true })
-  for (const value of [undefined, 'auto', 'off']) {
-    applyWindowsShaderCacheFeatures(commandLine, value, { platform: 'win32', cpuOnly: false })
+  for (const value of [undefined, 'auto', 'on', 'off']) {
+    applyWindowsShaderCacheFeatures(commandLine, value, { platform: 'win32', cpuOnly: true })
   }
-  assert.throws(
-    () => applyWindowsShaderCacheFeatures(commandLine, 'true', { platform: 'win32', cpuOnly: false }),
-    /CORE_GPU_SHADER_CACHE_LIMITS/,
-  )
+  applyWindowsShaderCacheFeatures(commandLine, 'off', { platform: 'win32', cpuOnly: false })
+  for (const value of ['true', 'false', '1', '', 'ON', ' on']) {
+    assert.throws(
+      () => applyWindowsShaderCacheFeatures(commandLine, value, { platform: 'win32', cpuOnly: false }),
+      /CORE_GPU_SHADER_CACHE_LIMITS/,
+    )
+  }
 })
 
-test('an opted-in Windows launch retains existing features and respects explicit disabling', () => {
+test('a Windows launch retains existing features and respects explicit disabling', () => {
   const options = { platform: 'win32', cpuOnly: false }
   const switches = new Map([['enable-features', 'First<Trial,Second:level/2']])
   const commandLine = {
     getSwitchValue: name => switches.get(name) ?? '',
     appendSwitch: (name, value) => switches.set(name, value),
   }
-  applyWindowsShaderCacheFeatures(commandLine, 'on', options)
-  applyWindowsShaderCacheFeatures(commandLine, 'on', options)
+  for (const value of [undefined, 'auto', 'on']) {
+    applyWindowsShaderCacheFeatures(commandLine, value, options)
+    applyWindowsShaderCacheFeatures(commandLine, value, options)
+  }
   assert.equal(switches.get('enable-features'), 'First<Trial,Second:level/2,AggressiveShaderCacheLimits')
   switches.set('enable-features', 'First<Trial')
   switches.set('disable-features', 'Other,AggressiveShaderCacheLimits')
-  applyWindowsShaderCacheFeatures(commandLine, 'on', options)
+  for (const value of [undefined, 'auto', 'on']) applyWindowsShaderCacheFeatures(commandLine, value, options)
   assert.equal(switches.get('enable-features'), 'First<Trial')
 })
 
