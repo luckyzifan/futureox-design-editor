@@ -249,8 +249,19 @@ impl StagedRevision {
             .ok_or_else(|| invalid("Missing document name"))?
             .into();
         let (snapshot, next_pointers) = match paths {
-            Some(paths) => crate::workspace_snapshot::encode_in_place_with_known_paths(document, paths, known_pointers, verified_assets, can_reuse_pointer)?,
-            None => crate::workspace_snapshot::encode_in_place_with_known(document, known_pointers, verified_assets, can_reuse_pointer)?,
+            Some(paths) => crate::workspace_snapshot::encode_in_place_with_known_paths(
+                document,
+                paths,
+                known_pointers,
+                verified_assets,
+                can_reuse_pointer,
+            )?,
+            None => crate::workspace_snapshot::encode_in_place_with_known(
+                document,
+                known_pointers,
+                verified_assets,
+                can_reuse_pointer,
+            )?,
         };
         Ok((
             Self {
@@ -2060,49 +2071,50 @@ impl WorkspaceStore {
                 }
                 if let Some(deleted) = &delta.deleted_nodes {
                     for node_id in deleted {
-                        touched_node_segments.insert(crate::workspace_snapshot::segment(node_id).into_owned());
+                        touched_node_segments
+                            .insert(crate::workspace_snapshot::segment(node_id).into_owned());
                     }
                 }
                 delta.apply(&mut base.document)?;
                 let paths = crate::workspace_snapshot::resource_paths(&base.document);
-                let (staged, doc_bytes, next_pointers) =
-                    if paths.is_empty() {
-                        let (snapshot, digest, doc_bytes) =
-                            crate::workspace_snapshot::encode_plain_with_digest(&base.document)?;
-                        let id = base.document["id"]
-                            .as_str()
-                            .ok_or_else(|| invalid("Missing document ID"))?
-                            .into();
-                        let name = base.document["name"]
-                            .as_str()
-                            .ok_or_else(|| invalid("Missing document name"))?
-                            .into();
-                        (
-                            StagedRevision {
-                                id,
-                                name,
-                                digest,
-                                snapshot,
-                            },
-                            doc_bytes,
-                            BTreeMap::new(),
-                        )
-                    } else {
-                        let (doc_bytes, digest) = document_digest_and_bytes(&base.document)?;
-                        let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
-                            &mut base.document,
-                            digest, Some(paths),
-                            &pointer_assets,
-                            &verified_assets,
-                            |pointer| {
-                                !pointer
-                                    .strip_prefix("/nodes/")
-                                    .and_then(|rest| rest.split('/').next())
-                                    .is_some_and(|seg| touched_node_segments.contains(seg))
-                            },
-                        )?;
-                        (staged, doc_bytes, next_pointers)
-                    };
+                let (staged, doc_bytes, next_pointers) = if paths.is_empty() {
+                    let (snapshot, digest, doc_bytes) =
+                        crate::workspace_snapshot::encode_plain_with_digest(&base.document)?;
+                    let id = base.document["id"]
+                        .as_str()
+                        .ok_or_else(|| invalid("Missing document ID"))?
+                        .into();
+                    let name = base.document["name"]
+                        .as_str()
+                        .ok_or_else(|| invalid("Missing document name"))?
+                        .into();
+                    (
+                        StagedRevision {
+                            id,
+                            name,
+                            digest,
+                            snapshot,
+                        },
+                        doc_bytes,
+                        BTreeMap::new(),
+                    )
+                } else {
+                    let (doc_bytes, digest) = document_digest_and_bytes(&base.document)?;
+                    let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
+                        &mut base.document,
+                        digest,
+                        Some(paths),
+                        &pointer_assets,
+                        &verified_assets,
+                        |pointer| {
+                            !pointer
+                                .strip_prefix("/nodes/")
+                                .and_then(|rest| rest.split('/').next())
+                                .is_some_and(|seg| touched_node_segments.contains(seg))
+                        },
+                    )?;
+                    (staged, doc_bytes, next_pointers)
+                };
                 Ok::<_, BackendError>((
                     staged,
                     base.entry,
@@ -2430,7 +2442,8 @@ impl WorkspaceStore {
         lifetime_tests::before_encode(&source.document);
         let (staged, _) = StagedRevision::from_in_place_with_known(
             &mut source.document,
-            digest, None,
+            digest,
+            None,
             &BTreeMap::new(),
             &verified_assets,
             |_| false,
@@ -2697,7 +2710,8 @@ impl WorkspaceStore {
             let digest = source.entry.hash.clone();
             let (staged, _) = StagedRevision::from_in_place_with_known(
                 &mut source.document,
-                digest, None,
+                digest,
+                None,
                 &BTreeMap::new(),
                 &verified_assets,
                 |_| false,

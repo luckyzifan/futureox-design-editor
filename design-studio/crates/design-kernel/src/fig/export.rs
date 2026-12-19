@@ -742,8 +742,15 @@ fn fig_editable_corner_network(
     let source = geometry.corner_source.as_ref()?;
     if source.scale != [1., 1.]
         || source.smoothing != 0.
-        || source.smoothings.as_ref().is_some_and(|values| values.iter().any(|&v| v != 0.))
-        || source.network.curve_modes.as_ref().is_some_and(|m| !m.is_empty())
+        || source
+            .smoothings
+            .as_ref()
+            .is_some_and(|values| values.iter().any(|&v| v != 0.))
+        || source
+            .network
+            .curve_modes
+            .as_ref()
+            .is_some_and(|m| !m.is_empty())
         || !source.radii.iter().any(|&r| r > 0.)
         || source.validate().is_err()
     {
@@ -3225,11 +3232,16 @@ impl<'a> FigExporter<'a> {
             } else if let Some(vg) = &n.vector_geometry {
                 let (fill_path, stroke_path) = vg.paths().map_err(Error::Malformed)?;
                 let editable = (fig_type == "VECTOR"
-                    && n.strokes.iter().all(|s| s.start_marker.is_none() && s.end_marker.is_none()))
-                    .then(|| fig_editable_corner_network(vg))
-                    .flatten();
+                    && n.strokes
+                        .iter()
+                        .all(|s| s.start_marker.is_none() && s.end_marker.is_none()))
+                .then(|| fig_editable_corner_network(vg))
+                .flatten();
                 let (net_blob_id, style_table) = if let Some((net, styles, table)) = editable {
-                    (self.push_blob(encode_network_blob(net, Some(&styles))?), Some(table))
+                    (
+                        self.push_blob(encode_network_blob(net, Some(&styles))?),
+                        Some(table),
+                    )
                 } else {
                     let net = path_to_stroke_network(&stroke_path);
                     (self.push_blob(encode_network_blob(&net, None)?), None)

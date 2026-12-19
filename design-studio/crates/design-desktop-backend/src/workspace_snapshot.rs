@@ -798,13 +798,9 @@ mod tests {
         assert_eq!(paths.len(), 7);
 
         let mut general = document.clone();
-        let expected = encode_in_place_with_known(
-            &mut general,
-            &BTreeMap::new(),
-            &BTreeSet::new(),
-            |_| false,
-        )
-        .unwrap();
+        let expected =
+            encode_in_place_with_known(&mut general, &BTreeMap::new(), &BTreeSet::new(), |_| false)
+                .unwrap();
         let mut precomputed = document.clone();
         let actual = encode_in_place_with_known_paths(
             &mut precomputed,
