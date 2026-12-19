@@ -4969,7 +4969,7 @@ pub(super) fn export_prepared_layer(
                     Value::Object(preserved_source_faces),
                 );
             }
-            let mut model = json!({"native":native_text_projection(&Value::Object(layer.clone())),"style":n.text_style,"runs":n.text_runs});
+            let mut model = json!({"native":native_text_projection(&Value::Object(layer.clone())),"style":n.text_style,"runs":n.text_runs,"fontSize":n.font_size});
             if sketch_binding(doc, n, crate::fig::weight::KEY).is_some() {
                 model["weightSlots"] = json!(crate::fig::weight::WeightSlots::read(doc, n));
             }

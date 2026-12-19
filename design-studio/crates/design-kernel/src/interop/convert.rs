@@ -2905,7 +2905,7 @@ impl<'a> Importer<'a> {
                                     run.font_id = Some(name.clone());
                                 }
                             }
-                            node.text_style = saved_style.map(Box::new);
+                            (node.font_size, node.text_style) = text_features::restore_text_defaults(&node, receipt, saved_style, &restored_runs);
                             node.text_runs = restored_runs.into();
                             // The receipt can store the editable fallback while the
                             // native descriptor still names the original source face.
