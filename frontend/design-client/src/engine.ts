@@ -501,10 +501,10 @@ export class Editor {
     // preserving immutable node sharing and producer transition witnesses.
     if (immutableDocument(source)) {
       const witnessed = documentTransitionNodeIds(source, document)
-      const captured = (witnessed ? captureImmutableTransition(source, document, [...witnessed]) : undefined)
+      const captured = immutableDocument(document) ? document : (witnessed ? captureImmutableTransition(source, document, [...witnessed]) : undefined)
         ?? (!scope ? captureImmutable(document) : undefined)
       if (captured) {
-        inheritDocumentTransition(document, captured)
+        if (document !== captured) inheritDocumentTransition(document, captured)
         let effectiveScope = scope
         let wholeDocPreserved = false
         if (witnessed && this.publicationValid(source) && source.pages === captured.pages) {

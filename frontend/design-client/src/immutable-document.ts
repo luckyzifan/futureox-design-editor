@@ -89,22 +89,45 @@ function copyPoseTable(source: DesignDocument['nodes']) {
   return copy
 }
 
-/** The base already owns every unchanged value. Build and freeze just the
- * new node records, the copied node table and its document wrapper. */
+// A worker handoff and the editor can ask for the same pose independently.
+// Share only an exact, immutable node table. Each caller still publishes
+// its own document and transition proof. No matrix or snapshot is pinned.
+const latestPose = new WeakMap<DesignDocument, {
+  ids: string[]
+  nodes: WeakRef<DesignDocument['nodes']>
+}>()
+
 export function captureImmutableTransforms(before: DesignDocument,
   transforms: readonly [string, Matrix][]): DesignDocument | undefined {
   if (!immutableDocument(before)) return
-  const nodes = copyPoseTable(before.nodes)
+  const prior = latestPose.get(before), shared = prior?.nodes.deref()
+  let reuse = !!shared && prior?.ids.length === transforms.length
+  const prepared: [string, Matrix][] = []
   for (const [id, input] of transforms) {
     if (!Object.hasOwn(before.nodes, id)) return
     const transform = captureImmutable(input)
     if (!transform) return
-    const node = Object.freeze({ ...before.nodes[id], transform })
-    immutable.add(node)
-    Object.defineProperty(nodes, id, { value: node, enumerable: true, writable: true, configurable: true })
+    if (reuse && shared && prior) {
+      const previous = shared[id]?.transform
+      reuse = prior.ids[prepared.length] === id && Array.isArray(previous) && Array.isArray(transform) &&
+        previous.length === 6 && transform.length === 6 && Object.keys(transform).length === 6 &&
+        Object.keys(previous).length === 6 && transform.every((v, i) => Object.is(v, previous[i]))
+    }
+    prepared.push([id, transform])
   }
-  Object.freeze(nodes)
-  immutable.add(nodes)
+  let nodes = reuse ? shared : undefined
+  if (!nodes) {
+    nodes = copyPoseTable(before.nodes)
+    for (const [id, transform] of prepared) {
+      const node = Object.freeze({ ...before.nodes[id], transform })
+      immutable.add(node)
+      Object.defineProperty(nodes, id, { value: node, enumerable: true, writable: true, configurable: true })
+    }
+    Object.freeze(nodes)
+    immutable.add(nodes)
+    if (prepared.length > 0 && prepared.length <= 4096)
+      latestPose.set(before, { ids: prepared.map(pair => pair[0]), nodes: new WeakRef(nodes) })
+  }
   const after = Object.freeze({ ...before, nodes })
   immutable.add(after)
   return after

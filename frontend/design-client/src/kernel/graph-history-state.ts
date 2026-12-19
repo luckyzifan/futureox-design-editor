@@ -18,6 +18,7 @@ export interface EditingGraph {
   free(): void
   replaceDocument(json: string, scope?: EditScope): number
   appendPageLeaf?(pageId: string, index: number, nodeJson: string, scope: EditScope): void
+  historyTransforms?(ids: readonly string[], redo: boolean): Float64Array
   undo(): boolean
   redo(): boolean
   undoDepth(): number
@@ -172,8 +173,8 @@ export function createGraphHistoryState(
       // Preserve its original target before submitting the new Rust batch.
       const prior = undoSnaps.at(-1)
       const inverse: HistoryProjection | undefined = scope.ignoreUndoRedo
-        ? prior && { full: materializeHistory(prior, current) }
-        : historyProjection(current, after, changed)
+        ? prior && { full: materializeHistory(prior, current, graph) }
+        : historyProjection(current, after, changed, !!graph.historyTransforms)
       commitOps(after, scope, changed)
       if (scope.ignoreUndoRedo) {
         if (inverse) undoSnaps[undoSnaps.length - 1] = inverse
@@ -191,7 +192,7 @@ export function createGraphHistoryState(
       if (expectedRevision !== revision) throw Error('编辑历史版本冲突')
       if (candidate.id !== current.id) throw Error('编辑操作不能改变文件标识')
       const entry = undoSnaps.at(-1)
-      const previous = entry && materializeHistory(entry, current)
+      const previous = entry && materializeHistory(entry, current, graph)
       if (!previous) return this.apply(expectedRevision, candidate, scope)
       const after = shareDocument(previous, candidate), changed = documentPatch(previous, after)
       if (!graph.undo()) throw Error('内核未完成撤销')
@@ -215,10 +216,10 @@ export function createGraphHistoryState(
       assertLive()
       if (graph.undoDepth() !== undoSnaps.length) throw Error('编辑历史与内核撤销记录不一致')
       const entry = undoSnaps.at(-1)
-      const previous = entry && materializeHistory(entry, current)
+      const previous = entry && materializeHistory(entry, current, graph)
       if (!previous) return result()
       const patch = documentPatch(current, previous)
-      const inverse = historyProjection(current, previous, patch)
+      const inverse = historyProjection(current, previous, patch, !!graph.historyTransforms)
       if (!graph.undo()) throw Error('内核未完成撤销')
       undoSnaps.pop()
       redoSnaps.push(inverse)
@@ -230,10 +231,10 @@ export function createGraphHistoryState(
       assertLive()
       if (graph.redoDepth() !== redoSnaps.length) throw Error('编辑历史与内核重做记录不一致')
       const entry = redoSnaps.at(-1)
-      const next = entry && materializeHistory(entry, current)
+      const next = entry && materializeHistory(entry, current, graph, true)
       if (!next) return result()
       const patch = documentPatch(current, next)
-      const inverse = historyProjection(current, next, patch)
+      const inverse = historyProjection(current, next, patch, !!graph.historyTransforms)
       if (!graph.redo()) throw Error('内核未完成重做')
       redoSnaps.pop()
       undoSnaps.push(inverse)
