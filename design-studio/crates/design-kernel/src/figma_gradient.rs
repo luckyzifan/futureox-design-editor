@@ -162,12 +162,7 @@ impl Coordinates {
             6 => 1. - v,
             _ => (u + (1. - v)) * 0.5,
         };
-        let pixel = [x.rem_euclid(512) as u32, y.rem_euclid(512) as u32];
-        let noise = if self.software {
-            software_dither_offset(pixel)
-        } else {
-            dither_offset(pixel).map_err(|e| e.to_string())?
-        };
+        let noise = reduced_dither_offset(x, y, self.software);
         Ok([t, noise, 0., 0.])
     }
 }
@@ -327,4 +322,81 @@ pub fn software_dither_offset(pixel: [u32; 2]) -> f32 {
     let wave = crate::software_raster::trigonometry::sin(argument);
     let scrambled = wave * 43_758.547_f32;
     ((scrambled - scrambled.floor()) - 0.5) * 0.007843_f32
+}
+
+const DITHER_PHASE: i32 = 512;
+const DITHER_PHASE_SIDE: usize = 512;
+const DITHER_PHASE_LEN: usize = DITHER_PHASE_SIDE * DITHER_PHASE_SIDE;
+
+fn dither_table(software: bool) -> &'static [f32] {
+    static NATIVE: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    static SOFTWARE: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    let cell = if software { &SOFTWARE } else { &NATIVE };
+    cell.get_or_init(|| {
+        let mut table = Vec::with_capacity(DITHER_PHASE_LEN);
+        for y in 0..DITHER_PHASE as u32 {
+            for x in 0..DITHER_PHASE as u32 {
+                table.push(if software {
+                    software_dither_offset([x, y])
+                } else {
+                    dither_offset([x, y]).expect("512-phase dither coordinate is representable")
+                });
+            }
+        }
+        table
+    })
+}
+
+/// Exact dither value at pixel coordinates reduced modulo 512 with Euclidean
+/// remainder. Each table entry is computed by the scalar functions above, so
+/// negative coordinates and both raster modes keep their bit patterns.
+pub(crate) fn reduced_dither_offset(x: i32, y: i32, software: bool) -> f32 {
+    let x = x.rem_euclid(DITHER_PHASE) as usize;
+    let y = y.rem_euclid(DITHER_PHASE) as usize;
+    dither_table(software)[y * DITHER_PHASE_SIDE + x]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reduced_dither_lut_is_bit_exact_over_all_512x512_phases() {
+        for y in 0..DITHER_PHASE {
+            for x in 0..DITHER_PHASE {
+                let phase = [x as u32, y as u32];
+                let native = dither_offset(phase).unwrap();
+                let software = software_dither_offset(phase);
+                for (sx, sy) in [
+                    (x, y),
+                    (x - DITHER_PHASE, y),
+                    (x, y - DITHER_PHASE * 2),
+                    (x - DITHER_PHASE * 3, y - DITHER_PHASE * 4),
+                ] {
+                    assert_eq!(
+                        reduced_dither_offset(sx, sy, false).to_bits(),
+                        native.to_bits(),
+                        "native ({sx}, {sy})"
+                    );
+                    assert_eq!(
+                        reduced_dither_offset(sx, sy, true).to_bits(),
+                        software.to_bits(),
+                        "software ({sx}, {sy})"
+                    );
+                }
+            }
+        }
+        for (x, y) in [(i32::MIN, i32::MAX), (-1, -1), (-511, -513)] {
+            let [rx, ry] = [x.rem_euclid(512) as u32, y.rem_euclid(512) as u32];
+            let phase = [rx, ry];
+            assert_eq!(
+                reduced_dither_offset(x, y, false).to_bits(),
+                dither_offset(phase).unwrap().to_bits()
+            );
+            assert_eq!(
+                reduced_dither_offset(x, y, true).to_bits(),
+                software_dither_offset(phase).to_bits()
+            );
+        }
+    }
 }
