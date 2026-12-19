@@ -174,6 +174,52 @@ class BuildWebTests(unittest.TestCase):
             with self.subTest(declarer=relative):
                 self.assertIn(relative, hashed)
 
+    def test_test_only_and_binary_sources_are_excluded_from_the_wasm_fingerprint(self):
+        args = build_web.argument_parser().parse_args([])
+        samples = (
+            'design-studio/crates/design-kernel/src/renderer_tests/cpu_frame.rs',
+            'design-studio/crates/design-kernel/src/font/tests/ending_truncation_tests.rs',
+            'design-studio/crates/design-kernel/src/paint/tests.rs',
+            'design-studio/crates/design-color/src/blend_prepared_tests.rs',
+            'design-studio/crates/design-kernel/src/bin/render.rs',
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            before = build_web.kernel_input_fingerprint(args, root)
+            for relative in samples:
+                with self.subTest(relative=relative):
+                    path = root / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text('test-only source', encoding='utf8')
+                    self.assertTrue(build_web._is_test_or_binary_source(relative))
+                    self.assertEqual(before, build_web.kernel_input_fingerprint(args, root))
+                    path.write_text('edited test-only source', encoding='utf8')
+                    self.assertEqual(before, build_web.kernel_input_fingerprint(args, root))
+            # Production sources in the same directories remain inputs.
+            for relative in (
+                'design-studio/crates/design-kernel/src/lib.rs',
+                'design-studio/crates/design-kernel/src/renderer.rs',
+            ):
+                with self.subTest(relative=relative):
+                    self.assertFalse(build_web._is_test_or_binary_source(relative))
+            prod = root / 'design-studio/crates/design-kernel/src/renderer.rs'
+            prod.write_text('production', encoding='utf8')
+            self.assertNotEqual(before, build_web.kernel_input_fingerprint(args, root))
+            # Vendor helper macros are production code even if their filename starts with test_.
+            self.assertFalse(build_web._is_test_or_binary_source(
+                'vendor/flo_curves/src/test_assert.rs'))
+        hashed = {relative for relative, _ in build_web._kernel_input_paths(build_web.ROOT)}
+        for relative in samples:
+            self.assertTrue((build_web.ROOT / relative).is_file(), relative)
+            self.assertNotIn(relative, hashed)
+        for relative in (
+            'design-studio/crates/design-kernel/src/lib.rs',
+            'design-studio/crates/design-kernel/src/renderer.rs',
+            'design-studio/crates/design-kernel/src/paint.rs',
+            'vendor/flo_curves/src/test_assert.rs',
+        ):
+            self.assertIn(relative, hashed)
+
     def test_only_optional_names_removed(self):
         header = b'\0asm\1\0\0\0'
         kept = [section(1, b'\0'), section(7, b'\0'), custom(b'target_features', b'features'),
