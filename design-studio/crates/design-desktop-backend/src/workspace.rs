@@ -428,41 +428,9 @@ fn conflict() -> BackendError {
         "The local document changed. Keep the current edits and reopen or save a copy.",
     )
 }
-fn validate_id(id: &str) -> Result<()> {
-    if id.len() != 36
-        || !id.bytes().enumerate().all(|(i, c)| {
-            if [8, 13, 18, 23].contains(&i) {
-                c == b'-'
-            } else {
-                c.is_ascii_hexdigit()
-            }
-        })
-    {
-        return Err(invalid("Document ID must be a UUID"));
-    }
-    Ok(())
-}
-fn validate_mutation(id: &str) -> Result<()> {
-    if id.is_empty()
-        || id.len() > 128
-        || !id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-    {
-        return Err(invalid(
-            "mutationId must contain 1–128 ASCII letters, digits, hyphens or underscores",
-        ));
-    }
-    Ok(())
-}
-fn validate_revision(revision: i64) -> Result<()> {
-    if !(1..=MAX_REVISION).contains(&revision) {
-        return Err(invalid(
-            "Revision must be a positive JavaScript-safe integer",
-        ));
-    }
-    Ok(())
-}
+mod identity;
+use identity::{validate_id, validate_mutation, validate_revision};
+
 fn now() -> Result<i64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

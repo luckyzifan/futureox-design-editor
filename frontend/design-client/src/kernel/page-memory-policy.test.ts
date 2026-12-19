@@ -181,3 +181,19 @@ test('custom residency measures keep the full enumeration path without snapshot 
   expect(cache.values()).not.toBe(first)
   expect(cache.values()).toEqual(first)
 })
+
+test('a no-pressure trim remeasures shared handles before trusting a cached byte count', () => {
+  const a = { gpuTile: 1, width: 10, height: 10, bytes: new Uint8Array(0) }
+  const b = { ...a }
+  const retired: number[] = []
+  const cache = new PageResidencyCache<typeof a>(800, 3, tile => retired.push(tile.gpuTile), estimatedTileResidencyBytes)
+  cache.store('first', [a], 400)
+  cache.store('second', [b], 400)
+  expect(cache.bytes).toBe(400)
+  b.gpuTile = 2
+  expect(cache.trim(800)).toBe(false)
+  expect(cache.bytes).toBe(800)
+  expect(cache.trim(400)).toBe(true)
+  expect(retired).toEqual([1])
+  expect(cache.values()).toEqual([b])
+})

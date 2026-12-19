@@ -138,6 +138,13 @@ export class PageResidencyCache<T> {
       }
       return before !== this.entries.size
     }
+    // Most inserts are already within both limits. Measure the live union
+    // once on that path. Allocation tickets only pay off during eviction.
+    if (!overBudget && this.measure && this.entries.size <= this.maxPages) {
+      const bytes = this.measure(this.values())
+      this.cachedBytes = bytes
+      if (bytes <= budget) return false
+    }
     // The built-in estimator is incremental: build the transaction ledger once,
     // then charge each victim's allocations back at O(allocations) per tile.
     let revision = this.revision, ledger = this.buildLedger()
