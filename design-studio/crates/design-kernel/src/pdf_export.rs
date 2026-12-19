@@ -43,9 +43,9 @@ use crate::{
 };
 use std::{collections::BTreeMap, fmt::Write as _, io::Write as _};
 
-mod text_source;
 #[path = "pdf_fade.rs"]
 mod fade;
+mod text_source;
 use fade::coverage_alpha;
 #[path = "pdf_gradient.rs"]
 mod gradient;
@@ -2817,8 +2817,7 @@ fn embed_image(pdf: &mut Pdf, uri: &str) -> Result<(usize, u32, u32), String> {
 }
 
 mod jpeg_profile;
-use jpeg_profile::{jpeg_icc};
-
+use jpeg_profile::jpeg_icc;
 
 /// Untagged samples stay byte-for-byte and are declared sRGB. A cICP space
 /// other than sRGB, or an ICC profile, is converted before that declaration.

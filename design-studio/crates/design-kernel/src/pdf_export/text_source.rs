@@ -31,7 +31,9 @@ pub(super) fn aliased_glyph_sources(
             continue;
         }
         let mut scalar = char::decode_utf16(source.iter().copied());
-        let Some(Ok(ch)) = scalar.next() else { continue };
+        let Some(Ok(ch)) = scalar.next() else {
+            continue;
+        };
         if ch.is_control() || scalar.next().is_some() {
             continue;
         }

@@ -1137,11 +1137,11 @@ fn vector_pdf_zero_offset_explicit_rgb_keeps_terminal_alpha_4087() {
         ] {
             let doc = document(
                 json!({"r": {"id":"r","kind":"rectangle","width":40.,"height":16.,
-                    "fills":[{"kind":"linear","color":"#000000","colorInterpolation":"rgb",
-                              "transform":transform,"stops":[
-                                  {"offset":0.,"color":"#000000"},
-                                  {"offset":0.,"color":color}
-                              ]}]}}),
+                "fills":[{"kind":"linear","color":"#000000","colorInterpolation":"rgb",
+                          "transform":transform,"stops":[
+                              {"offset":0.,"color":"#000000"},
+                              {"offset":0.,"color":color}
+                          ]}]}}),
                 &["r"],
             );
             let bytes = encode_pdf_vector(&doc, "p", 40., 16., None).unwrap();
@@ -1712,7 +1712,12 @@ fn aliased_cjk_glyph_keeps_each_authored_scalar() {
     for text in ["文⽂", "⽂文", "A文 B⽂ C文"] {
         let pdf = export_text(text_node(text, json!({})));
         let content = content_stream(&pdf);
-        assert_eq!(content.matches("/Span << /ActualText <FEFF6587> >> BDC").count(), text.matches('文').count());
+        assert_eq!(
+            content
+                .matches("/Span << /ActualText <FEFF6587> >> BDC")
+                .count(),
+            text.matches('文').count()
+        );
         assert_eq!(content.matches("EMC\n").count(), text.matches('文').count());
         assert!(!content.contains("/ActualText <FEFF2F42>"));
     }
