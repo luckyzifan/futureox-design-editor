@@ -2599,11 +2599,12 @@ pub struct Sampler {
     gradient_coordinates: Option<GradientCoordinates>,
     color_ramp: Option<Box<crate::gradient_color::Ramp>>,
     mesh_sampler: Option<crate::mesh_gradient::MeshSampler>,
-    /// Authored image adjustments; `None` covers absent and identity. The
-    /// storage domain flag (managed = linear working space, else sRGB bytes)
-    /// selects the image-adjust bookend variant — captured before
-    /// `prepare_sampled` can flip `linear_sampling`.
-    adjust: Option<(crate::image_adjust::ImageAdjust, bool)>,
+    /// Prepared authored image adjustments; `None` covers absent and identity.
+    /// The texel-invariant powers and f32 sliders are resolved once here
+    /// instead of per sampled texel. The storage domain flag (managed = linear
+    /// working space, else sRGB bytes) selects the image-adjust bookend
+    /// variant — captured before `prepare_sampled` can flip `linear_sampling`.
+    adjust: Option<(crate::image_adjust::PreparedImageAdjust, bool)>,
     /// Device rectangles whose source rows are loaded one window at a time.
     /// `None` keeps the two-line scan, including every axis-aligned image.
     rotated_windows: Option<Vec<RotatedWindow>>,
@@ -2813,7 +2814,7 @@ impl Sampler {
     /// unpremultiply (the shader adjusts straight RGB), run the ported math in
     /// the texel's storage domain, premultiply again.
     fn adjusted(&self, pixel: Pixel) -> Pixel {
-        let Some((adjust, linear)) = &self.adjust else {
+        let Some((prepared, linear)) = &self.adjust else {
             return pixel;
         };
         let alpha = pixel.0[3];
@@ -2822,9 +2823,9 @@ impl Sampler {
         }
         let straight = [pixel.0[0] / alpha, pixel.0[1] / alpha, pixel.0[2] / alpha];
         let straight = if *linear {
-            adjust.apply_linear(straight)
+            prepared.apply_linear(straight)
         } else {
-            adjust.apply_srgb(straight)
+            prepared.apply_srgb(straight)
         };
         Pixel([
             straight[0] * alpha,
@@ -3048,7 +3049,8 @@ impl Sampler {
             opacity: p.opacity.clamp(0., 1.) as f32,
             adjust: p
                 .adjust
-                .filter(|a| !a.is_identity())
+                .as_ref()
+                .and_then(crate::image_adjust::ImageAdjust::prepare_owned)
                 // Encoded Display P3 texels use the sRGB transfer curve; running
                 // the linear adjustment on them brightens by ~113/255.
                 .map(|a| (a, images.settings.is_some_and(|s| !s.uses_encoded_p3()))),
@@ -3404,10 +3406,26 @@ impl Sampler {
                         .flatten();
                     let sampled = if let Some(filtered) = filtered {
                         filtered
-                    } else if self.linear_sampling {
-                        crate::blend::sample_linear_from(q.x, q.y, |x, y| image.at(x, y))
                     } else {
-                        crate::blend::sample_from(q.x, q.y, |x, y| image.at(x, y))
+                        match image {
+                            SampleImage::Surface(surface) => {
+                                if self.linear_sampling {
+                                    surface.sample_linear(q.x, q.y)
+                                } else {
+                                    surface.sample(q.x, q.y)
+                                }
+                            }
+                            #[cfg(not(target_arch = "wasm32"))]
+                            SampleImage::Rows(_) => {
+                                if self.linear_sampling {
+                                    crate::blend::sample_linear_from(q.x, q.y, |x, y| {
+                                        image.at(x, y)
+                                    })
+                                } else {
+                                    crate::blend::sample_from(q.x, q.y, |x, y| image.at(x, y))
+                                }
+                            }
+                        }
                     };
                     self.adjusted(sampled)
                 }

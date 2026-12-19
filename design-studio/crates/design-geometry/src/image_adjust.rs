@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::marker::PhantomData;
 
 /// Rec. 709 luminance weights, GLSL `const vec3 a=vec3(0.2126,0.7152,0.0722)`.
 const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
@@ -260,13 +261,18 @@ impl ImageAdjust {
     /// whole image. Per texel this is `apply_srgb` and `apply_linear` bit for
     /// bit.
     pub fn prepare(&self) -> PreparedAdjust<'_> {
-        let exposure = self.exposure as f32;
         PreparedAdjust {
-            adjust: self,
-            threshold_pow: (self.highlight_shadow_threshold as f32).powf(2.2),
-            exposure: (self.highlights == 0.0 && self.shadows == 0.0)
-                .then_some((exposure, 10_f32.powf(2.0 * exposure) - 1.0)),
+            core: PreparedCore::new(self, self.is_identity()),
+            _marker: PhantomData,
         }
+    }
+    /// Owning prepared form for a sampler that keeps one authored adjustment
+    /// across many pixels. Identity has no prepared form because it stays on
+    /// the untouched fast path.
+    pub fn prepare_owned(&self) -> Option<PreparedImageAdjust> {
+        (!self.is_identity()).then(|| PreparedImageAdjust {
+            core: PreparedCore::new(self, false),
+        })
     }
     /// Full image-adjust `ah` pipeline for sRGB-encoded input (SDR byte texels):
     /// gamma 2.2 bookends around the linear core.
@@ -291,57 +297,114 @@ impl ImageAdjust {
 /// NaN lift included, still takes its own power.
 #[derive(Clone, Copy, Debug)]
 pub struct PreparedAdjust<'a> {
-    adjust: &'a ImageAdjust,
-    threshold_pow: f32,
-    /// `(j, 10^(2j) - 1)` when no lift can change `j`.
-    exposure: Option<(f32, f32)>,
+    core: PreparedCore,
+    _marker: PhantomData<&'a ImageAdjust>,
 }
 
 impl PreparedAdjust<'_> {
     /// Full image-adjust `ah` pipeline for sRGB-encoded input (SDR byte
     /// texels): gamma 2.2 bookends around the linear core.
     pub fn apply_srgb(&self, rgb: [f32; 3]) -> [f32; 3] {
-        if self.adjust.is_identity() {
-            return rgb;
-        }
-        let c = rgb.map(|v| v.clamp(0.0, 1.0));
-        linear_to_srgb(self.apply_core(srgb_to_linear(c)))
+        self.core.apply_srgb(rgb)
     }
     /// Linear core only, for texels stored in the linear working space
     /// (color-managed documents). Input clamps to [0,1] like the shader's
     /// `clamp(sample.xyz, vec3(0), vec3(1))` boundary.
     pub fn apply_linear(&self, rgb: [f32; 3]) -> [f32; 3] {
-        if self.adjust.is_identity() {
+        self.core.apply_linear(rgb)
+    }
+}
+
+/// Owning prepared form for callers that retain an adjustment across many
+/// texels, such as the kernel sampler. Stores the same texel-invariant powers
+/// as [`PreparedAdjust`] plus every slider pre-cast to the f32 pipeline inputs,
+/// and represents only non-identity adjustments.
+#[derive(Clone, Copy, Debug)]
+pub struct PreparedImageAdjust {
+    core: PreparedCore,
+}
+
+impl PreparedImageAdjust {
+    /// Full image-adjust `ah` pipeline for sRGB-encoded input (SDR byte
+    /// texels): gamma 2.2 bookends around the linear core.
+    pub fn apply_srgb(&self, rgb: [f32; 3]) -> [f32; 3] {
+        self.core.apply_srgb(rgb)
+    }
+    /// Linear core only, for texels stored in the linear working space
+    /// (color-managed documents). Input clamps to [0,1] like the shader's
+    /// `clamp(sample.xyz, vec3(0), vec3(1))` boundary.
+    pub fn apply_linear(&self, rgb: [f32; 3]) -> [f32; 3] {
+        self.core.apply_linear(rgb)
+    }
+}
+
+/// Shared texel-invariant values and core math for both prepared forms.
+#[derive(Clone, Copy, Debug)]
+struct PreparedCore {
+    identity: bool,
+    threshold_pow: f32,
+    /// `(j, 10^(2j) - 1)` when no lift can change `j`.
+    exposure_power: Option<(f32, f32)>,
+    exposure: f32,
+    contrast: f32,
+    temperature: f32,
+    tint: f32,
+    highlights: f32,
+    shadows: f32,
+    threshold: f32,
+    color: f32,
+}
+
+impl PreparedCore {
+    fn new(adjust: &ImageAdjust, identity: bool) -> Self {
+        let exposure = adjust.exposure as f32;
+        Self {
+            identity,
+            threshold_pow: (adjust.highlight_shadow_threshold as f32).powf(2.2),
+            exposure_power: (adjust.highlights == 0.0 && adjust.shadows == 0.0)
+                .then_some((exposure, 10_f32.powf(2.0 * exposure) - 1.0)),
+            exposure,
+            contrast: adjust.contrast as f32,
+            temperature: adjust.temperature as f32,
+            tint: adjust.tint as f32,
+            highlights: adjust.highlights as f32,
+            shadows: adjust.shadows as f32,
+            threshold: adjust.highlight_shadow_threshold as f32,
+            color: adjust.color as f32,
+        }
+    }
+    fn apply_srgb(&self, rgb: [f32; 3]) -> [f32; 3] {
+        if self.identity {
+            return rgb;
+        }
+        let c = rgb.map(|v| v.clamp(0.0, 1.0));
+        linear_to_srgb(self.apply_core(srgb_to_linear(c)))
+    }
+    fn apply_linear(&self, rgb: [f32; 3]) -> [f32; 3] {
+        if self.identity {
             return rgb;
         }
         let c = rgb.map(|v| v.clamp(0.0, 1.0));
         self.apply_core(c)
     }
-
     /// The linear-light core shared by both storage domains: GLSL `ah` minus
     /// the two gamma bookends.
     fn apply_core(&self, c: [f32; 3]) -> [f32; 3] {
-        let adjust = self.adjust;
-        let delta = highlight_shadow_delta(
-            c,
-            adjust.shadows as f32,
-            adjust.highlights as f32,
-            self.threshold_pow,
-        );
+        let delta = highlight_shadow_delta(c, self.shadows, self.highlights, self.threshold_pow);
         let c = lab_adjust(
             c,
-            adjust.temperature as f32,
-            adjust.tint as f32,
-            adjust.contrast as f32,
-            adjust.highlight_shadow_threshold as f32,
+            self.temperature,
+            self.tint,
+            self.contrast,
+            self.threshold,
         );
-        let j = adjust.exposure as f32 + delta;
-        let k = match self.exposure {
+        let j = self.exposure + delta;
+        let k = match self.exposure_power {
             Some((at, k)) if j == at => k,
             _ => 10_f32.powf(2.0 * j) - 1.0,
         };
         let c = exposure_adjust(c, j, k);
-        let c = saturation_adjust(c, (adjust.color as f32).clamp(-1.0, 1.0));
+        let c = saturation_adjust(c, self.color.clamp(-1.0, 1.0));
         // The shader leaves `o`'s ≤1e-6 gamut-epsilon overshoot unclamped (the
         // framebuffer clips it); storage here clamps for the same effect.
         c.map(|v| v.clamp(0.0, 1.0))
@@ -439,6 +502,8 @@ mod prepared_tests {
         let mut checked = 0u64;
         fn compare(state: &mut u64, checked: &mut u64, adjust: &ImageAdjust) {
             let prepared = adjust.prepare();
+            let owned = adjust.prepare_owned();
+            assert_eq!(owned.is_some(), !adjust.is_identity());
             for _ in 0..8 {
                 let rgb = [next(state), next(state), next(state)];
                 for srgb in [true, false] {
@@ -458,6 +523,17 @@ mod prepared_tests {
                         adjust.apply_linear(rgb)
                     };
                     assert!(same(direct, expected), "{adjust:?} {rgb:?} srgb={srgb}");
+                    if let Some(owned) = owned {
+                        let owned_actual = if srgb {
+                            owned.apply_srgb(rgb)
+                        } else {
+                            owned.apply_linear(rgb)
+                        };
+                        assert!(
+                            same(owned_actual, expected),
+                            "owned {adjust:?} {rgb:?} srgb={srgb} {owned_actual:?} vs {expected:?}"
+                        );
+                    }
                     *checked += 1;
                 }
             }
