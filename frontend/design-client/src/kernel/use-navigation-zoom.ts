@@ -5,7 +5,7 @@ import { NavigationZoom, type NavigationZoomOptions, type NavigationZoomSample }
 
 export function useNavigationZoom(view: CanvasCamera, identity: string, enabled: boolean,
   includeTranslation = false, pointerHeld = false, sampleOnFrame = false,
-  { adaptiveQuiet = false, settleAtMaximumZoom = false }: Pick<NavigationZoomOptions, 'adaptiveQuiet' | 'settleAtMaximumZoom'> = {}) {
+  { adaptiveQuiet = false, settleAtMaximumZoom = false, viewportReplay = false }: Pick<NavigationZoomOptions, 'adaptiveQuiet' | 'settleAtMaximumZoom'> & { viewportReplay?: boolean } = {}) {
   const [visible, setVisible] = useState(() => typeof document === 'undefined' || !document.hidden)
   useLayoutEffect(() => {
     if (typeof document === 'undefined') return
@@ -60,14 +60,15 @@ export function useNavigationZoom(view: CanvasCamera, identity: string, enabled:
     let handle: number | undefined
     const tick = () => {
       if (!owns()) return
-      const hz = import.meta.env.VITE_DESIGN_CAMERA_CADENCE === '1'
-        ? currentTileSchedulePolicy().displayFrequencyHz : undefined
-      publish(current.frame(performance.now(), hz))
+      const paced = import.meta.env.VITE_DESIGN_CAMERA_CADENCE === '1'
+      const early = viewportReplay && import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && adaptiveQuiet === true
+      const hz = paced || early ? currentTileSchedulePolicy().displayFrequencyHz : undefined
+      publish(current.frame(performance.now(), paced ? hz : undefined, early ? hz : undefined))
       if (current.active) handle = requestAnimationFrame(tick)
     }
     if (enabled && current.active) handle = requestAnimationFrame(tick)
     return () => { live = false; if (handle !== undefined) cancelAnimationFrame(handle) }
-  }, [view.x, view.y, view.zoom, identity, enabled, includeTranslation, pointerHeld, sampleOnFrame, adaptiveQuiet, settleAtMaximumZoom])
+  }, [view.x, view.y, view.zoom, identity, enabled, includeTranslation, pointerHeld, sampleOnFrame, adaptiveQuiet, settleAtMaximumZoom, viewportReplay])
   const sameOwner = owner.current === identity && translationOwner.current === includeTranslation &&
     schedulingOwner.current === sampleOnFrame && quietOwner.current === adaptiveQuiet && maximumZoomOwner.current === settleAtMaximumZoom
   // The input render must suppress exact work before its layout effect

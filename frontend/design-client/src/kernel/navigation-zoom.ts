@@ -38,6 +38,7 @@ export class NavigationZoom {
   private stableFrames = 0
   private intervals: number[] = []
   private resumedBeforeQuiet = false
+  private resumeGap = Infinity
   private direction?: 'in' | 'out' | 'pan-after-out'
   private lastZoomDirection?: 'in' | 'out'
   private sampledDirection?: 'in' | 'out'
@@ -115,7 +116,10 @@ export class NavigationZoom {
       // bounds speculative exact work to one extra frame even when rendering
       // completes faster than the next burst. Only a real quiet gap resets it.
       if (now - this.changedAt >= NAVIGATION_ZOOM_QUIET_MS) this.resumedBeforeQuiet = false
-      else if (!this.active) this.resumedBeforeQuiet = true
+      else if (!this.active) {
+        this.resumedBeforeQuiet = true
+        this.resumeGap = now - this.changedAt
+      }
       if (!this.active || reversedZoomDirection) this.intervals = []
       else if (now > this.changedAt) {
         this.intervals.push(now - this.changedAt)
@@ -127,7 +131,7 @@ export class NavigationZoom {
     if (!this.options.sampleOnFrame && this.active && this.shouldSample(now)) return this.publish(true, now)
     return this.sample
   }
-  frame(now: number, displayHz?: number): NavigationZoomSample {
+  frame(now: number, displayHz?: number, settleHz?: number): NavigationZoomSample {
     if (!this.active) return this.sample
     // Observe stability during the quiet interval, rather than adding another
     // frame after it. A zoom update resets this counter, including reversals.
@@ -148,7 +152,12 @@ export class NavigationZoom {
     const adaptive = this.options.adaptiveQuiet === true || outwardPan ||
       filtered && (this.direction === 'in' || this.direction === 'out')
     let quiet = NAVIGATION_ZOOM_QUIET_MS
-    if (adaptive && !this.resumedBeforeQuiet && this.intervals.length >= CADENCE_REQUIRED_INTERVALS) {
+    // Only the unfiltered fast path can re-arm after an independent burst.
+    // A short resumption still suppresses speculative work until full quiet.
+    const fastHz = this.options.adaptiveQuiet === true && settleHz !== undefined && settleHz > 60 && settleHz <= 1000 &&
+      (this.direction === 'in' || this.direction === 'out') ? settleHz : 0
+    const rearmed = fastHz > 0 && this.resumeGap >= Math.max(48, 6000 / fastHz)
+    if (adaptive && (!this.resumedBeforeQuiet || rearmed) && this.intervals.length >= CADENCE_REQUIRED_INTERVALS) {
       const slowest = Math.max(...this.intervals)
       const zoom = this.direction === 'in' || this.direction === 'out'
       // For sustained, unfiltered high-rate zoom, wait four missing input
@@ -158,6 +167,9 @@ export class NavigationZoom {
         : NAVIGATION_ZOOM_DENSE_QUIET_MS
       quiet = Math.min(NAVIGATION_ZOOM_QUIET_MS,
         Math.max(floor, outwardPan ? slowest * 2 + 8 : slowest * CADENCE_QUIET_MULTIPLIER))
+      // A cheap viewport replay can tolerate one speculative repair after
+      // three missed display ticks. A short resume restores the full delay.
+      if (fastHz) quiet = Math.min(quiet, Math.max(24, 3000 / fastHz))
     }
     if (!this.held && this.stableFrames >= 2 && now - this.changedAt >= quiet) {
       this.direction = undefined

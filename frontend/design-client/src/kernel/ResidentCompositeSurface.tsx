@@ -80,6 +80,7 @@ export function ResidentCompositeSurface(props: {
   commandCamera?:boolean
   livePanCamera?:SurfaceProps['livePanCamera']
   preserveZoomBasis?: boolean
+  viewportReplay?: boolean
   zoomInputActive?: boolean
   overview?: import('../model').Bounds
   overviewTiles?: readonly (import('./tile-cache').RasterTile & {gpuTile?:number})[]
@@ -368,7 +369,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       const tiles = activeCompositeItems.map(item => ({ gpuTile: item.tile.gpuTile!, zoom: item.tile.zoom }))
       deferZoomComposite = redundantActiveZoomComposite(camera.actual, target, tiles) ||
         canDeferActiveZoomComposite(camera.actual, target, tiles, () =>
-          !!p.overview && !!cameraProjection.current?.history.canProject(camera.actual, target, p.overview))
+          !!p.overview && !!cameraProjection.current?.history.canProject(camera.actual, target, p.overview),
+          p.viewportReplay ? () => !!p.overview && !!cameraProjection.current?.history.coversPage(camera.actual,target,p.overview) : undefined)
     }
     const narrowCandidate: ResidentAcknowledgement = {
       view: p.view, width: p.width, height: p.height, dpr: p.dpr, interaction: false, ids: [],

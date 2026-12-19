@@ -25,6 +25,8 @@ export type RasterTile = {
   nativeCapture?: true
   /** Immutable snapshot of a validated final native-density interaction. */
   committedViewport?: true
+  /** Last worker capture proved a bounded flat replay. Scheduling hint only. */
+  viewportReplay?: true
 }
 export const TILE_SIDE = 512
 export const MIN_DISPLAY_TILE_BYTES = 128 * 1024 * 1024

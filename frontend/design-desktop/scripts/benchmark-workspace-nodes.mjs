@@ -10,7 +10,7 @@ import { isMainScript } from '../../../scripts/lib/invoked.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { assertCompleteRendererOutput } from './renderer-staging.mjs'
 
-async function compare(dense) {
+async function compare({ dense, overlap, negative }) {
   const count = dense ? 8192 : 640, columns = dense ? 128 : 32
   const workspace = window.coreDesktop.workspace
   const id = crypto.randomUUID(), root = crypto.randomUUID()
@@ -20,7 +20,9 @@ async function compare(dense) {
     nodeIds.push(key)
     const paint = { id:key.replace(/^3/,'4'), kind:'solid', color:'#3185fe', opacity:1, visible:true,
       angle:90, stops:[], fit:'cover', blend:'normal' }
-    nodes[key] = { id:key, kind:'rectangle', width:20, height:20, name:'Synthetic ' + n, unknown:'a'.repeat(dense ? 128 : 2600),
+    if (overlap) paint.color = ['#ff2940','#3185fe','#e08917','#29aa76','#153564'][n % 5]
+    if (negative) paint.opacity = .65
+    nodes[key] = { id:key, kind:'rectangle', width:overlap ? 30.125 : 20, height:overlap ? 28.75 : 20, name:'Synthetic ' + n, unknown:'a'.repeat(dense ? 128 : 2600),
       transform:[1,0,0,1,(n % columns)*24,Math.floor(n / columns)*24], visible:true, locked:false, opacity:1,
       children:[], fills:[paint], strokes:[], effects:[], radii:[0,0,0,0], smoothing:0, clip:false, mask:false,
       blend:'normal', points:6, innerRadius:0.45, text:'', fontSize:28 }
@@ -76,7 +78,7 @@ async function compare(dense) {
   return { count, bytes:new TextEncoder().encode(documentJson).length, full, point, warmDelta:times, width:innerWidth, height:innerHeight }
 }
 
-async function camera(page) {
+async function camera(page, continuous) {
   await page.reload()
   await page.waitForSelector('.app-shell[data-desktop-ready="true"]', { timeout:45000 })
   if (await page.getByTestId('home-new-design').isVisible())
@@ -84,13 +86,14 @@ async function camera(page) {
   await page.waitForFunction(() => [...document.querySelectorAll('input')].some(el => el.value === 'Synthetic'), null, { timeout:20000 })
   const settle = () => page.waitForFunction(() => {
     const surface = document.querySelector('.kernel-presentation')?.dataset
-    return surface?.presentationReady === 'true' &&
-      document.querySelector('.kernel-tiles')?.dataset.detailReady === 'true' &&
+    const tile = document.querySelector('.kernel-tiles')?.dataset
+    return surface?.presentationReady === 'true' && tile?.detailReady === 'true' &&
+      tile.rasterPhaseExact === 'true' && tile.samplingMode === 'native' &&
       surface.cameraZoom && surface.cameraZoom === surface.requestedCameraZoom
   }, null, { timeout:45000 })
   await settle()
-  // Check the actual published surface before motion, outside timed reads.
-  const pixels = await page.evaluate(async () => {
+  // Read initial and settled pixels only after stopping each latency timer.
+  const snapshot = () => page.evaluate(async () => {
     const source = document.querySelector('.kernel-presentation canvas[data-frame-visible="true"]')
     if (!(source instanceof HTMLCanvasElement) || !source.width || !source.height) throw Error('Missing drawing canvas')
     const copy = document.createElement('canvas')
@@ -102,7 +105,7 @@ async function camera(page) {
     const digest = await crypto.subtle.digest('SHA-256', bytes)
     return { rgbaBytes:bytes.length, digest:Array.from(new Uint8Array(digest), b=>b.toString(16).padStart(2,'0')).join('') }
   })
-  console.log(JSON.stringify(pixels))
+  console.log(JSON.stringify(await snapshot()))
   const pos = await page.getByTestId('canvas').boundingBox()
   assert.ok(pos)
   await page.mouse.move(pos.x + pos.width / 2, pos.y + pos.height / 2)
@@ -145,12 +148,37 @@ async function camera(page) {
     }
   })
   const settledZooms = new Set([zoom])
-  const releaseToDetailMs = []
+  const releaseToDetailMs = [], motion = []
   for (const step of [-5, -5, 5, -5]) {
     const before = await page.locator('.kernel-presentation').getAttribute('data-requested-camera-zoom')
     await page.keyboard.down('Control')
     try {
-      for (let i = 0; i < 15; i++) {
+      if (continuous) {
+        // Deliberately synthetic. Exercise the actual wheel/React/worker path
+        // once per rAF, independent of Playwright pointer dispatch latency.
+        motion.push(await page.getByTestId('canvas').evaluate(async (el,delta) => {
+          const rect = el.getBoundingClientRect()
+          const count = () => Number(document.querySelector('.kernel-compositor[data-compositor-frames]')?.dataset.compositorFrames)
+          const initial = count(), first = performance.now(), views = new Set()
+          const ticks = [], visual = new Set(), placements = new Set()
+          for (let i=0;i<120;i++) {
+            ticks.push(await new Promise(resolve => requestAnimationFrame(resolve)))
+            const surface = document.querySelector('.kernel-presentation')
+            views.add(surface?.dataset.requestedCameraZoom)
+            if (surface?.dataset.visualCameraX) visual.add(surface.dataset.visualCameraX)
+            const placed = surface?.querySelector('canvas[data-camera-reprojected="true"]')?.style.transform
+            if (placed) placements.add(placed)
+            el.dispatchEvent(new WheelEvent('wheel',{ bubbles:true, cancelable:true, ctrlKey:true, deltaY:delta/8,
+              clientX:rect.left+rect.width/2, clientY:rect.top+rect.height/2 }))
+          }
+          const elapsedMs = performance.now() - first, submitted = count() - initial
+          const gaps = ticks.slice(1).map((t,i) => t-ticks[i]).sort((a,b)=>a-b)
+          if (!Number.isSafeInteger(submitted) || submitted<0 || views.size<2) throw Error('Missing motion observations')
+          return { elapsedMs, inputs:ticks.length, distinctRequests:views.size, distinctVisualX:visual.size,
+            distinctCssTransforms:placements.size, compositorFrameDelta:submitted,
+            uiP50ms:gaps[59], uiP95ms:gaps[113] }
+        },step))
+      } else for (let i = 0; i < 15; i++) {
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())))
         await page.mouse.wheel(0, step)
       }
@@ -159,9 +187,17 @@ async function camera(page) {
     await page.waitForFunction(start => document.querySelector('.kernel-presentation')?.dataset.requestedCameraZoom !== start, before, { timeout:8000 })
     await settle()
     releaseToDetailMs.push(performance.now()-released)
+    const timings = await page.evaluate(() => {
+      const { compileMs, graphMs, checkpointMs, finishMs, refineMs, tilesRendered } =
+        document.querySelector('.kernel-tiles').dataset
+      return Object.fromEntries(Object.entries({ compileMs, graphMs, checkpointMs, finishMs, refineMs, tilesRendered })
+        .filter(([,value]) => value && Number.isFinite(Number(value))).map(([key,value]) => [key, Number(value)]))
+    })
+    console.log(JSON.stringify({ exact:await snapshot(), timings }))
     settledZooms.add(await page.locator('.kernel-presentation').getAttribute('data-camera-zoom'))
   }
   const result = await page.evaluate(() => window.endCameraObservation())
+  if (continuous) console.log(JSON.stringify({ motion }))
   const adapter = await page.evaluate(async () => (await navigator.gpu?.requestAdapter())?.info?.architecture)
   console.log(JSON.stringify({ ...result, adapter, releaseToDetailMs, distinctSettledZooms:settledZooms.size }))
   assert.equal(result.renderer, 'webgpu')
@@ -195,8 +231,11 @@ async function run() {
     assert.equal(metrics.temporary, true)
     console.log(JSON.stringify(metrics))
     await page.waitForSelector('.app-shell[data-desktop-ready="true"]', { timeout:45000 })
-    console.log(JSON.stringify(await page.evaluate(compare,process.argv.includes('--dense'))))
-    console.log(JSON.stringify(await camera(page)))
+    const dense = process.argv.includes('--dense'), continuous = process.argv.includes('--continuous')
+    const overlap = process.argv.includes('--overlap'), negative = process.argv.includes('--negative')
+    console.log(JSON.stringify({ dense, continuous, overlap, negative }))
+    console.log(JSON.stringify(await page.evaluate(compare,{ dense, overlap, negative })))
+    console.log(JSON.stringify(await camera(page,continuous)))
   } finally {
     await closeTestElectron(scratch,app,child,{closeTimeoutMs:15000})
   }

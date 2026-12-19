@@ -732,3 +732,27 @@ test.each([120,144,240])('an active %d Hz zoom samples the latest drifting targe
     expect(owner.frame(190,frequency)).toMatchObject({ active:false,view:newest })
   }
 })
+
+test('early viewport repair requires sustained unfiltered zoom and backs off after a short resume', () => {
+  const burst = (adaptiveQuiet: true | 'filtered' = true, length = 9) => {
+    const nav = new NavigationZoom(camera(1), { adaptiveQuiet })
+    for (let i = 0; i < length; i++) nav.update(camera(1.01 + i / 100), 80 - (length - i - 1) * 10)
+    nav.frame(88)
+    return nav
+  }
+  const nav = burst()
+  expect(nav.frame(104, undefined, 120).active).toBe(true)
+  expect(nav.frame(105, undefined, 120).active).toBe(false)
+  for (let i = 0; i < 9; i++) nav.update(camera(1.11 + i / 100), 110 + 10 * i)
+  nav.frame(198)
+  expect(nav.frame(240, undefined, 120).active).toBe(true)
+  expect(nav.frame(350, undefined, 120).active).toBe(false)
+  const next = burst()
+  next.frame(105, undefined, 120)
+  for (let i = 0; i < 9; i++) next.update(camera(1.11 + i / 100), 180 + 10 * i)
+  next.frame(268, undefined, 120)
+  expect(next.frame(285, undefined, 120).active).toBe(false)
+  for (const hz of [undefined, 60, NaN, Infinity]) expect(burst().frame(105, undefined, hz).active).toBe(true)
+  expect(burst('filtered').frame(105, undefined, 120).active).toBe(true)
+  expect(burst(true, 8).frame(105, undefined, 120).active).toBe(true)
+})

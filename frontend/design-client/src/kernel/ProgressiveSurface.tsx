@@ -58,7 +58,7 @@ import { clippedBoardPrefetch, clippedBoardSource, clippedCommitTiles, tileOnBoa
 import { PresentationOwnership } from './presentation-ownership'
 import { PageResidencyCache, pageResidencyScope, prioritizePageResidents } from './page-residency-cache'
 import { pageEditScope } from '../page-edit-scope'
-import { captureImmutable, immutableDocument } from '../immutable-document'
+import { captureImmutable, immutableDocument, projectedNode, tableIdentity } from '../immutable-document'
 import { equalValue } from '../document-patch'
 import { BitmapRetirement } from './bitmap-retirement'
 import { estimatedTileResidencyBytes, TileResidencyLedger, PAGE_MEMORY_POLICIES, pageResidencyBudget } from './page-memory-policy'
@@ -103,7 +103,7 @@ function selectionSubtreeExceeds(
   if (!selection?.length || selection.length > 4096) return false
   let hasContainer = false
   for (const id of selection) {
-    if ((doc.nodes[id]?.children.length ?? 0) > 0) {
+    if ((projectedNode(doc,id)?.children.length ?? 0) > 0) {
       hasContainer = true
       break
     }
@@ -116,16 +116,11 @@ function selectionSubtreeExceeds(
     const id = stack.pop()!
     if (seen.has(id)) continue
     seen.add(id)
-    const entry = doc.nodes[id]
+    const entry = projectedNode(doc,id)
     if (!entry) continue
     count += 1
     if (count > limit) return true
-    for (let i = 0; i < entry.children.length; i += 1) {
-      stack.push(entry.children[i])
-      if (seen.size + stack.length > limit * 4 && count + entry.children.length - i > limit) {
-        // Keep verifying actual unique nodes in `doc.nodes` up to `limit + 1`.
-      }
-    }
+    for (let i = 0; i < entry.children.length; i += 1) stack.push(entry.children[i])
   }
   return false
 }
@@ -517,7 +512,7 @@ export function ProgressiveSurfaceImpl(
   const residentEditHistory = import.meta.env.VITE_DESIGN_RESIDENT_HISTORY !== '0' && residentDisplay &&
     rasterProfile === 'analytic' && !doc.colorManagement && !props.grid && !props.checkerboard && !props.animation &&
     usesDesktopDisplay(renderExecutionPolicy, { renderIntent: 'canvas', rasterProfile, pixelPreview: props.pixelPreview })
-  const historyLeaf = props.interaction?.selection.length === 1 ? doc.nodes[props.interaction.selection[0]] : undefined
+  const historyLeaf = props.interaction?.selection.length === 1 ? projectedNode(doc,props.interaction.selection[0]) : undefined
   const nativeLeafHistory = import.meta.env.VITE_DESIGN_NATIVE_LEAF_HISTORY !== '0' && !!historyLeaf &&
     (historyLeaf.kind === 'vector' || historyLeaf.kind === 'text') && !historyLeaf.children.length &&
     historyLeaf.effects.every(effect => !effect.visible || effect.kind === 'inner-shadow')
@@ -853,13 +848,17 @@ export function ProgressiveSurfaceImpl(
   const pacedFigmaZoom = cameraDependent && rasterProfile === 'figma' && !nativeNavigation &&
     !hdrCompositing && !props.grid && !props.checkerboard && !props.pixelPreview && !props.animation &&
     import.meta.env.VITE_DESIGN_RASTER_BACKPRESSURE !== '0' && import.meta.env.VITE_DESIGN_RASTER_QUEUE_PACING !== '0'
+  const replayOwner = useRef<{doc: WeakRef<typeof doc>; pageId: string; client: WeakRef<KernelClient>; width:number; height:number; dpr:number} | undefined>(undefined)
+  const viewportReplay = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && replayOwner.current?.doc.deref() === doc &&
+    replayOwner.current.pageId === pageId && replayOwner.current.client.deref() === rasterClient &&
+    replayOwner.current.width === width && replayOwner.current.height === height && replayOwner.current.dpr === dpr
   const navigationGesture = useNavigationZoom(view, identity, navigationEnabled && !commandCamera,
     residentDisplay && filteredContent, props.panGestureActive === true, nativeNavigation,
     {
       adaptiveQuiet: import.meta.env.VITE_DESIGN_NAVIGATION_ADAPTIVE_QUIET!=='0' && residentDisplay &&
         (!filteredContent || (progressiveNativeRepair && !cameraDependent ? 'filtered'
           : pacedFigmaZoom ? 'camera-dependent' : false)),
-      settleAtMaximumZoom,
+      settleAtMaximumZoom, viewportReplay,
     })
   // The navigation state already knows this camera is final. The two-frame
   // activity signals must not restart its exact fill after it has begun.
@@ -877,7 +876,7 @@ export function ProgressiveSurfaceImpl(
     [
       // Names do not affect pixels. Preserve the raster epoch, but publish a
       // new document reference only after its worker synchronization completes.
-      doc.id, doc.schemaVersion, doc.nodes, doc.pages, doc.fonts,
+      doc.id, doc.schemaVersion, tableIdentity(doc), doc.pages, doc.fonts,
       doc.designSystem, doc.colorManagement, doc.rasterProfile, doc.animations,
       pageId,
       backend,
@@ -1994,6 +1993,7 @@ export function ProgressiveSurfaceImpl(
           total:tile.milliseconds||0,compile:tile.compileMs||0,graph:tile.graphMs||0,finish:tile.finishMs||0,checkpoint:tile.checkpointMs||0})
         if(rasterTrace.current.length>256)rasterTrace.current.shift()
       }
+      if (tile.committedViewport) replayOwner.current = tile.viewportReplay ? { doc:new WeakRef(doc),pageId,client:new WeakRef(c),width,height,dpr } : undefined
       const entry: PaintedTile = {
         ...tile,
         overview: overviewKeys.current.has(tile.key) || nativePageBacking.current?.contract === contract && nativePageBacking.current.keys.has(tile.key),
@@ -3142,7 +3142,8 @@ export function ProgressiveSurfaceImpl(
         if (navigationZoom.active && !nativePanRepair && !adaptivePan) {
           const sample = navigationZoom.sample
           if (!sample) return
-          if (reusePageOverview) {
+          if (reusePageOverview || viewportReplay && reusableFrame && !nativeNavigation && !cameraDependent &&
+              !props.panGestureActive && syncedDoc.current === doc && hasReadyCoverage()) {
             navigationIntentOwner.reset(c)
             return
           }
@@ -3177,8 +3178,7 @@ export function ProgressiveSurfaceImpl(
             void navigationRefinement.request()
             return
           }
-          // A same-camera restart must not queue a second copy of the capture
-          // which was allowed to finish over pointer release/quiet.
+          // Do not duplicate a capture that can finish over release or quiet.
           const pendingNative = nativeNavigation ? nativeNavigationHandoff.forIdentity(identity) : undefined
           if (pendingNative && (pendingNative.state === 'running' || tileRef.current.has(viewportPreviewKey(identity)))) {
             const finishing = coverageFlight.current
@@ -4687,7 +4687,7 @@ export function ProgressiveSurfaceImpl(
           allowPanPreview={import.meta.env.VITE_DESIGN_PAN_PRESENT_PREVIEW!=='0'}
           commandCamera={commandCamera}
           preserveZoomBasis={props.interaction?.figmaBoardPreview}
-          zoomInputActive={navigationGesture.active}
+          zoomInputActive={navigationGesture.active} viewportReplay={viewportReplay}
           panBacking={reusableFrame&&displayed&&!displayed.preview?displayed:undefined}
           onTranslatedCoverage={residentDisplay ? (source,offset,sequence,failed,region)=>translationCoverage.current?.({source,offset,sequence,failed,region})===true : undefined}
           onComposited={residentDisplay ? undefined : frame => { observeBacking(frame); props.onPresentation?.(frame) }}

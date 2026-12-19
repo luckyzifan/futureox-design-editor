@@ -116,16 +116,8 @@ import * as spatialFilterOps from './renderer-spatial-filters'
 import * as progressiveBlurOps from './renderer-progressive-blur'
 import * as glassReplayOps from './renderer-glass-and-replay'
 
-function gradientSamplingParameters(p: GpuPaint) {
-  return {
-    kind: p.kind,
-    color: '#000000',
-    angle: p.angle,
-    transform: p.transform,
-    stops: p.stops.map(s => ({ offset: s.offset, color: '#000000' })),
-    ...(p.spreadMethod && p.spreadMethod !== 'pad' ? { spreadMethod: p.spreadMethod } : {}),
-  }
-}
+import { gradientSamplingParameters } from './gradient-paint-over'
+import { canBatchSolids, viewportSolids } from './viewport-solids'
 export class GpuRenderer {
   private canvasBlurEnabled = import.meta.env.VITE_DESIGN_CANVAS_BLUR_FLOAT !== '0'
   private encodeYield = new EncodeYield()
@@ -3639,13 +3631,7 @@ export class GpuRenderer {
     }
     return {targets,end}
   }
-  private analyticSolidBatchEnabled(){
-    return import.meta.env.VITE_DESIGN_ANALYTIC_SOLID_BATCH!=='0'&&this.optimized&&this.driver.name==='webgpu'&&
-      !!this.driver.managed&&!this.driver.hdr&&!this.driver.displayMath&&!!this.driver.drawAnalyticSolids&&
-      !!this.driver.analyticSolidsReady&&!this.scene.coherentSamples&&!this.scene.interactionRetained&&
-      !this.scene.softwareRaster&&!this.scene.resolve&&!this.scene.presentation&&
-      this.outputFrame?.present===true&&this.outputFrame.readback!==true
-  }
+  private analyticSolidBatchEnabled(){ return canBatchSolids(this.driver,this.scene,this.optimized,this.outputFrame) }
   private analyticGradientBatchEnabled(){
     return this.analyticSolidBatchEnabled()&&import.meta.env.VITE_DESIGN_ANALYTIC_GRADIENT_BATCH!=='0'
   }
@@ -3671,10 +3657,7 @@ export class GpuRenderer {
       target.texture.width===target.rect.w&&target.texture.height===target.rect.h&&
       target.rect.w>0&&target.rect.h>0&&target.rect.w*target.rect.h<=ANALYTIC_SOLID_TARGET_PIXELS
   }
-  private curveWords(){
-    const curves=this.scene.curves
-    return curves&&typeof curves.length==='number'?Math.floor(curves.length/4):0
-  }
+  private curveWords(){return Math.floor((this.scene.curves?.length ?? 0)/4)}
   private async drawAnalyticSolidRun(ids:string[],start:number,target:Surface,clip?:Surface){
     if(!this.analyticSolidBatchEnabled()||!this.analyticSolidTarget(target)||clip&&(clip.texture===target.texture||!!clip.logicalBounds))return
     const words=this.curveWords()
@@ -3893,6 +3876,22 @@ export class GpuRenderer {
             return composed
           }
         } finally { this.activeNode = previous }
+      }
+    }
+    if (import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && !start && !scope && !clip && !skip && !focus && !repair &&
+        !this.poseDemand && !this.interactionCapturing && !target.logicalBounds && target.texture.uniformColor &&
+        children === this.scene.roots && this.analyticSolidBatchEnabled() && !this.surfaceNeedsAdmission(target.rect)) {
+      const plan = viewportSolids(this.scene, target.rect, this.driver.analyticSolidRemaining?.() ?? 0, v=>this.color(v),v=>this.alpha(v))
+      if (plan && this.driver.drawAnalyticSolids) {
+        this.checkFrameCurrent()
+        const out = this.acquire(target.rect,false,false,SurfaceAllocationSite.passOutput,78)
+        if (this.driver.drawAnalyticSolids(out.texture,target.texture,target.rect,undefined,undefined,plan.data,plan.count,false)) {
+          this.release(target)
+          this.passPixels += out.rect.w*out.rect.h
+          this.fastWork.add('analyticSolidBatches');this.fastWork.add('analyticSolidNodes',plan.count)
+          return out
+        }
+        this.release(out)
       }
     }
     if (this.optimized && !start && !clip && !skip && !focus && !repair && !target.logicalBounds &&

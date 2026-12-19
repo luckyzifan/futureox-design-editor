@@ -140,6 +140,7 @@ export function canDeferActiveZoomComposite(
   target: CameraWindow & { dpr: number },
   activeGpuTiles: readonly { gpuTile: number; zoom: number }[],
   hasOutwardHistory: boolean | (() => boolean),
+  completeReversal?: () => boolean,
 ) {
   if (!backing || backing.interaction || !activeGpuTiles.length ||
       backing.dpr !== target.dpr ||
@@ -171,6 +172,12 @@ export function canDeferActiveZoomComposite(
   // History coverage can walk many saved regions. It is relevant only for
   // zoom-out margins that the accepted frame cannot cover by itself.
   if (!(typeof hasOutwardHistory === 'function' ? hasOutwardHistory() : hasOutwardHistory)) return false
+  // A verified, replayable viewport may already have every newly exposed
+  // pixel in the acknowledged history. Keep the CSS camera live instead of
+  // repeatedly replacing its backing with an intermediate motion preview.
+  // Sharper tiles, incomplete history, and every settled camera still submit.
+  if (completeReversal && !backing.preview && previewCameraScaleWithinLimit(backing.view.zoom,target.view.zoom) &&
+      activeGpuTiles.every(tile => tile.zoom <= backingDensity + 1e-6) && completeReversal()) return true
   const minNearDensity = target.view.zoom * target.dpr * 0.5
   const hasNewNearTile = activeGpuTiles.some(tile => !accepted.has(tile.gpuTile) && tile.zoom >= minNearDensity - 1e-6)
   return !hasNewNearTile

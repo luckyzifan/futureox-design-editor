@@ -393,3 +393,15 @@ test('hasCapturedCompleteOverview distinguishes full viewport capture from low-r
   expect(drawImage).toHaveBeenCalledTimes(2)
   backing.dispose()
 })
+
+test('outward motion defers only a redundant intermediate frame with full page coverage', () => {
+  const backing = { view:{ x:-20,y:-20,zoom:1.2 }, width:200,height:200,dpr:2,interaction:false,ids:[1] }
+  const target = { view:{ x:0,y:0,zoom:1 }, width:200,height:200,dpr:2 }
+  const candidates = [{gpuTile:2,zoom:2}]
+  expect(canDeferActiveZoomComposite(backing,target,candidates,true)).toBe(false)
+  expect(canDeferActiveZoomComposite(backing,target,candidates,true,()=>false)).toBe(false)
+  expect(canDeferActiveZoomComposite(backing,target,candidates,true,()=>true)).toBe(true)
+  expect(canDeferActiveZoomComposite(backing,target,[{gpuTile:2,zoom:3}],true,()=>true)).toBe(false)
+  expect(canDeferActiveZoomComposite({...backing,interaction:true},target,candidates,true,()=>true)).toBe(false)
+  expect(canDeferActiveZoomComposite({...backing,preview:true},target,candidates,true,()=>true)).toBe(false)
+})
