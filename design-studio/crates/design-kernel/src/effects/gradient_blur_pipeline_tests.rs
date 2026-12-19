@@ -665,8 +665,7 @@ fn native_gradient_composite_matches_scalar_bitwise_across_shapes() {
                     sketch: None,
                 };
                 let inverse = Transform([1.13, 0.21, -0.17, 0.89, 4.6, -7.2]);
-                let origin =
-                    crate::math::Point::new(-3.75 + f64::from(case) * 0.125, 12.25);
+                let origin = crate::math::Point::new(-3.75 + f64::from(case) * 0.125, 12.25);
                 let field = crate::gradient_blur::CompositeField::new(&inverse, &params);
                 for y in rect.y..rect.bottom() {
                     for x in rect.x..rect.right() {
@@ -707,7 +706,15 @@ fn native_gradient_composite_matches_scalar_bitwise_across_shapes() {
 #[test]
 fn native_gradient_endpoint_matches_scalar_bitwise_across_shapes() {
     let mut seed = 0x0ddc_0ffe_u32;
-    let sizes = [(1u32, 1u32), (2, 1), (4, 4), (5, 3), (7, 2), (13, 9), (100, 3)];
+    let sizes = [
+        (1u32, 1u32),
+        (2, 1),
+        (4, 4),
+        (5, 3),
+        (7, 2),
+        (13, 9),
+        (100, 3),
+    ];
     let rect_origins = [(0, 0), (7, -5), (-9, 11)];
     let mut case = 0u32;
     let mut saw_low = false;
@@ -758,7 +765,10 @@ fn native_gradient_endpoint_matches_scalar_bitwise_across_shapes() {
             case += 1;
         }
     }
-    assert!(saw_low && saw_high, "test matrix must cover both endpoint plateaus");
+    assert!(
+        saw_low && saw_high,
+        "test matrix must cover both endpoint plateaus"
+    );
 }
 
 #[test]

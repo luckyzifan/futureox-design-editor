@@ -1000,8 +1000,20 @@ pub fn gradient_blur_composite_f32x4(
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (
-            target, blurred, width, height, rect_x, rect_y, origin_x, origin_y, field_a,
-            field_b, field_c, start_count, end_count, smooth,
+            target,
+            blurred,
+            width,
+            height,
+            rect_x,
+            rect_y,
+            origin_x,
+            origin_y,
+            field_a,
+            field_b,
+            field_c,
+            start_count,
+            end_count,
+            smooth,
         );
         false
     }
