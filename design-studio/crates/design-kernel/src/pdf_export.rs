@@ -41,7 +41,7 @@ use crate::{
     path::{Command, Path},
     scene::{Document, Node, Paint, Stroke},
 };
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{collections::BTreeMap, fmt::Write as _, io::Write as _};
 
 #[path = "pdf_fade.rs"]
 mod fade;
@@ -2428,13 +2428,6 @@ impl Pdf {
         }
         let space = self.working_color_space()?;
         let resources = self.resource_dictionary(&space, None);
-        let stream = |dictionary: String, data: Vec<u8>| {
-            let mut object =
-                format!("<< {dictionary} /Length {} >>\nstream\n", data.len()).into_bytes();
-            object.extend(data);
-            object.extend_from_slice(b"\nendstream");
-            object
-        };
         let kids: Vec<String> = (0..pages.len())
             .map(|index| format!("{} 0 R", 3 + 2 * index))
             .collect();
@@ -2443,11 +2436,37 @@ impl Pdf {
             kids.join(" "),
             pages.len()
         );
-        let mut objects = Vec::with_capacity(2 + 2 * pages.len() + self.objects.len());
-        objects.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
-        objects.push(pages_root.into_bytes());
+        let object_count = 2 + 2 * pages.len() + self.objects.len();
+        let estimated = 64usize
+            .saturating_add(
+                pages
+                    .iter()
+                    .map(|page| page.content.len().saturating_add(256))
+                    .sum::<usize>(),
+            )
+            .saturating_add(
+                self.objects
+                    .iter()
+                    .map(|object| object.len().saturating_add(48))
+                    .sum::<usize>(),
+            )
+            .saturating_add(object_count.saturating_mul(24));
+        let mut output = Vec::with_capacity(estimated);
+        output.extend_from_slice(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n");
+        let mut offsets = Vec::with_capacity(object_count + 1);
+        offsets.push(0);
+        let catalog = b"<< /Type /Catalog /Pages 2 0 R >>";
+        offsets.push(output.len());
+        let _ = write!(output, "1 0 obj\n");
+        output.extend_from_slice(catalog);
+        output.extend_from_slice(b"\nendobj\n");
+        offsets.push(output.len());
+        let _ = write!(output, "2 0 obj\n");
+        output.extend_from_slice(pages_root.as_bytes());
+        output.extend_from_slice(b"\nendobj\n");
         for (index, page_spec) in pages.into_iter().enumerate() {
-            let content_number = 4 + 2 * index;
+            let page_number = 3 + 2 * index;
+            let content_number = page_number + 1;
             // Calculate blend functions before the reader converts to the
             // display profile. Otherwise the same PDF changes appearance on
             // P3 and sRGB screens despite the color tags on its sources.
@@ -2456,26 +2475,28 @@ impl Pdf {
             } else {
                 String::new()
             };
-            let content = format!(
-                "q 1 0 0 -1 0 {} cm\n{}Q\n",
-                num(page_spec.height)?,
-                page_spec.content
-            );
             let page = format!(
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] {group}/Resources <<{resources}>> /Contents {content_number} 0 R >>",
                 num(page_spec.width)?,
                 num(page_spec.height)?
             );
-            objects.push(page.into_bytes());
-            objects.push(stream(String::new(), content.into_bytes()));
-        }
-        objects.append(&mut self.objects);
-        let mut output = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec();
-        let mut offsets = vec![0];
-        for (index, object) in objects.into_iter().enumerate() {
             offsets.push(output.len());
-            output.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
-            output.extend(object);
+            let _ = write!(output, "{page_number} 0 obj\n");
+            output.extend_from_slice(page.as_bytes());
+            output.extend_from_slice(b"\nendobj\n");
+            let content_prefix = format!("q 1 0 0 -1 0 {} cm\n", num(page_spec.height)?);
+            let content_length = content_prefix.len() + page_spec.content.len() + 2;
+            offsets.push(output.len());
+            let _ = write!(output, "{content_number} 0 obj\n");
+            let _ = write!(output, "<<  /Length {content_length} >>\nstream\n");
+            output.extend_from_slice(content_prefix.as_bytes());
+            output.extend_from_slice(page_spec.content.as_bytes());
+            output.extend_from_slice(b"Q\n\nendstream\nendobj\n");
+        }
+        for (index, object) in self.objects.iter().enumerate() {
+            offsets.push(output.len());
+            let _ = write!(output, "{} 0 obj\n", self.first_resource_object + index);
+            output.extend_from_slice(object);
             output.extend_from_slice(b"\nendobj\n");
         }
         let xref = output.len();
