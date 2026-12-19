@@ -20,10 +20,9 @@ struct WinDxgiShmHandle {
 
 extern "C" void* futureox_win_dxgi_shm_create(
     const uint16_t* wide_name,
-    size_t byte_capacity,
-    size_t* out_actual_capacity
+    size_t byte_capacity
 ) {
-    if (wide_name == nullptr || byte_capacity == 0 || out_actual_capacity == nullptr) {
+    if (wide_name == nullptr || byte_capacity == 0) {
         return nullptr;
     }
     const uint64_t cap64 = static_cast<uint64_t>(byte_capacity);
@@ -65,15 +64,11 @@ extern "C" void* futureox_win_dxgi_shm_create(
     slot->mapping = mapping;
     slot->view = view;
     slot->capacity = mbi.RegionSize;
-    *out_actual_capacity = mbi.RegionSize;
     return slot;
 }
 
-extern "C" void* futureox_win_dxgi_shm_open(
-    const uint16_t* wide_name,
-    size_t* out_actual_capacity
-) {
-    if (wide_name == nullptr || out_actual_capacity == nullptr) {
+extern "C" void* futureox_win_dxgi_shm_open(const uint16_t* wide_name) {
+    if (wide_name == nullptr) {
         return nullptr;
     }
     HANDLE mapping = OpenFileMappingW(
@@ -105,8 +100,15 @@ extern "C" void* futureox_win_dxgi_shm_open(
     slot->mapping = mapping;
     slot->view = view;
     slot->capacity = mbi.RegionSize;
-    *out_actual_capacity = mbi.RegionSize;
     return slot;
+}
+
+extern "C" size_t futureox_win_dxgi_shm_capacity(const void* slot_handle) {
+    if (slot_handle == nullptr) {
+        return 0;
+    }
+    const auto* slot = static_cast<const WinDxgiShmHandle*>(slot_handle);
+    return slot->capacity;
 }
 
 extern "C" int futureox_win_dxgi_shm_write(

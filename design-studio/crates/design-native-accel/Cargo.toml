@@ -8,13 +8,8 @@ description = "Hardware SIMD byte scanners & codecs (C11 NEON/AVX2/SSE2 + WASM s
 
 [dependencies]
 futureox-design-foundation = { path = "../design-foundation" }
-
-[dev-dependencies]
-# Independent streaming SHA-256 oracle for the native `Sha256Stream` parity tests.
+# Portable SHA-256 implementation for the pure-Rust/WASM scalar oracle.
 sha2.workspace = true
 
 [build-dependencies]
 cc = "1.11.0"
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-memmap2 = { workspace = true }

@@ -10,6 +10,9 @@ fn main() {
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let aarch64_asm = target_arch == "aarch64"
+        && target_env != "msvc"
+        && matches!(target_os.as_str(), "macos" | "ios" | "linux" | "android");
 
     // Mirror the files actually selected for the target below, including
     // every checked-in header referenced by the active translation units.
@@ -29,6 +32,7 @@ fn main() {
         "csrc/gpu_buffer_simd.cpp",
         "csrc/spatial_simd.hpp",
         "csrc/spatial_simd.cpp",
+        "csrc/aarch64_kernels.S",
     ] {
         println!("cargo::rerun-if-changed={file}");
     }
@@ -70,6 +74,9 @@ fn main() {
     if target_env != "msvc" {
         c_build.flag("-std=c11");
     }
+    if aarch64_asm {
+        c_build.define("FUTUREOX_HAVE_AARCH64_ASM", None);
+    }
 
     if target_os == "macos" || target_os == "ios" {
         c_build.file("csrc/coretext_outline.c");
@@ -88,6 +95,15 @@ fn main() {
 
     c_build.compile("futureox_native_accel");
 
+    if aarch64_asm {
+        let mut asm_build = cc::Build::new();
+        asm_build
+            .include("csrc")
+            .file("csrc/aarch64_kernels.S")
+            .opt_level(3);
+        asm_build.compile("futureox_native_accel_asm");
+    }
+
     let mut cpp_build = cc::Build::new();
     cpp_build
         .cpp(true)
@@ -97,6 +113,9 @@ fn main() {
         .file("csrc/gpu_buffer_simd.cpp")
         .file("csrc/spatial_simd.cpp")
         .opt_level(3);
+    if aarch64_asm {
+        cpp_build.define("FUTUREOX_HAVE_AARCH64_ASM", None);
+    }
     if target_os == "windows" {
         cpp_build.file("csrc/dwrite_outline.cpp");
         cpp_build.file("csrc/win_dxgi_shared.cpp");

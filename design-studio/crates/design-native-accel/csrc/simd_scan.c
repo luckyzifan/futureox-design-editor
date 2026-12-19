@@ -12,6 +12,10 @@
  */
 _Static_assert(sizeof(uint32_t) == 4, "Base64 accumulator requires 32-bit uint32_t");
 
+#if defined(FUTUREOX_HAVE_AARCH64_ASM)
+int32_t futureox_asm_aarch64_rgba8_is_fully_opaque(const uint8_t *rgba, size_t byte_len);
+#endif
+
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #define FUTUREOX_HAVE_NEON 1
@@ -921,6 +925,9 @@ size_t futureox_simd_base64_encode(const uint8_t *src, size_t src_len, uint8_t *
  * pixel's alpha channel (`rgba[4*k + 3]`) is 0xFF.
  */
 int32_t futureox_simd_rgba8_is_fully_opaque(const uint8_t *rgba, size_t byte_len) {
+#if defined(FUTUREOX_HAVE_AARCH64_ASM)
+    return futureox_asm_aarch64_rgba8_is_fully_opaque(rgba, byte_len);
+#else
     if ((byte_len & 3u) != 0) {
         return 0;
     }
@@ -983,4 +990,5 @@ int32_t futureox_simd_rgba8_is_fully_opaque(const uint8_t *rgba, size_t byte_len
         }
     }
     return 1;
+#endif
 }

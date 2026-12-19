@@ -7,44 +7,32 @@ mod imp {
     use std::ptr::NonNull;
 
     unsafe extern "C" {
-        fn futureox_iosurface_create_rgba8(
-            width: u32,
-            height: u32,
-            out_surface_id: *mut u32,
-            out_bytes_per_row: *mut usize,
-            out_alloc_size: *mut usize,
-        ) -> *mut c_void;
-        fn futureox_iosurface_lookup_rgba8(
-            surface_id: u32,
-            out_width: *mut u32,
-            out_height: *mut u32,
-            out_bytes_per_row: *mut usize,
-            out_alloc_size: *mut usize,
-        ) -> *mut c_void;
-        fn futureox_iosurface_write_linear_rgba8(
-            surface_handle: *mut c_void,
+        fn futureox_iosurface_slot_create_rgba8(width: u32, height: u32) -> *mut c_void;
+        fn futureox_iosurface_slot_lookup_rgba8(surface_id: u32) -> *mut c_void;
+        fn futureox_iosurface_slot_surface_id(slot: *const c_void) -> u32;
+        fn futureox_iosurface_slot_width(slot: *const c_void) -> u32;
+        fn futureox_iosurface_slot_height(slot: *const c_void) -> u32;
+        fn futureox_iosurface_slot_bytes_per_row(slot: *const c_void) -> usize;
+        fn futureox_iosurface_slot_alloc_size(slot: *const c_void) -> usize;
+        fn futureox_iosurface_slot_write_linear_rgba8(
+            slot: *mut c_void,
             src_rgba: *const u8,
             byte_len: usize,
         ) -> i32;
-        fn futureox_iosurface_read_linear_rgba8(
-            surface_handle: *mut c_void,
+        fn futureox_iosurface_slot_read_linear_rgba8(
+            slot: *const c_void,
             dst_rgba: *mut u8,
             byte_len: usize,
         ) -> i32;
-        fn futureox_iosurface_destroy(surface_handle: *mut c_void);
+        fn futureox_iosurface_slot_destroy(slot: *mut c_void);
     }
 
     pub struct AppleIoSurfaceSlot {
         handle: NonNull<c_void>,
-        surface_id: u32,
-        width: u32,
-        height: u32,
-        bytes_per_row: usize,
-        alloc_size: usize,
     }
 
-    // SAFETY: `IOSurfaceRef` is a thread-safe kernel-backed CoreFoundation object
-    // with internal lock/seed synchronization (`IOSurfaceLock`/`IOSurfaceUnlock`).
+    // SAFETY: `FutureoxIoSurfaceSlot` owns a thread-safe kernel-backed
+    // CoreFoundation IOSurface object with internal lock/seed synchronization.
     unsafe impl Send for AppleIoSurfaceSlot {}
     unsafe impl Sync for AppleIoSurfaceSlot {}
 
@@ -53,100 +41,68 @@ mod imp {
             if width == 0 || height == 0 || width > 16384 || height > 16384 {
                 return Err("IOSurface dimensions must be within 1..=16384".into());
             }
-            let mut surface_id = 0_u32;
-            let mut bytes_per_row = 0_usize;
-            let mut alloc_size = 0_usize;
-            // SAFETY: Output pointers are valid stack locals; returned handle is owned.
-            let raw = unsafe {
-                futureox_iosurface_create_rgba8(
-                    width,
-                    height,
-                    &mut surface_id,
-                    &mut bytes_per_row,
-                    &mut alloc_size,
-                )
-            };
+            // SAFETY: The C bridge validates dimensions and returns an owned slot.
+            let raw = unsafe { futureox_iosurface_slot_create_rgba8(width, height) };
             let handle = NonNull::new(raw)
                 .ok_or_else(|| "Failed to allocate RGBA8 IOSurface".to_string())?;
-            Ok(Self {
-                handle,
-                surface_id,
-                width,
-                height,
-                bytes_per_row,
-                alloc_size,
-            })
+            Ok(Self { handle })
         }
 
         pub fn lookup_rgba8(surface_id: u32) -> Result<Self, String> {
             if surface_id == 0 {
                 return Err("IOSurface ID must be non-zero".into());
             }
-            let mut width = 0_u32;
-            let mut height = 0_u32;
-            let mut bytes_per_row = 0_usize;
-            let mut alloc_size = 0_usize;
-            // SAFETY: Output pointers are valid stack locals; returned handle is retained.
-            let raw = unsafe {
-                futureox_iosurface_lookup_rgba8(
-                    surface_id,
-                    &mut width,
-                    &mut height,
-                    &mut bytes_per_row,
-                    &mut alloc_size,
-                )
-            };
+            // SAFETY: The C bridge retains the looked-up IOSurface in an owned slot.
+            let raw = unsafe { futureox_iosurface_slot_lookup_rgba8(surface_id) };
             let handle = NonNull::new(raw).ok_or_else(|| {
                 format!("IOSurface ID {surface_id} could not be opened or is not RGBA8")
             })?;
-            Ok(Self {
-                handle,
-                surface_id,
-                width,
-                height,
-                bytes_per_row,
-                alloc_size,
-            })
+            Ok(Self { handle })
         }
 
         #[inline]
         pub fn surface_id(&self) -> u32 {
-            self.surface_id
+            // SAFETY: `self.handle` is a live owned slot.
+            unsafe { futureox_iosurface_slot_surface_id(self.handle.as_ptr()) }
         }
 
         #[inline]
         pub fn width(&self) -> u32 {
-            self.width
+            // SAFETY: `self.handle` is a live owned slot.
+            unsafe { futureox_iosurface_slot_width(self.handle.as_ptr()) }
         }
 
         #[inline]
         pub fn height(&self) -> u32 {
-            self.height
+            // SAFETY: `self.handle` is a live owned slot.
+            unsafe { futureox_iosurface_slot_height(self.handle.as_ptr()) }
         }
 
         #[inline]
         pub fn bytes_per_row(&self) -> usize {
-            self.bytes_per_row
+            // SAFETY: `self.handle` is a live owned slot.
+            unsafe { futureox_iosurface_slot_bytes_per_row(self.handle.as_ptr()) }
         }
 
         #[inline]
         pub fn alloc_size(&self) -> usize {
-            self.alloc_size
+            // SAFETY: `self.handle` is a live owned slot.
+            unsafe { futureox_iosurface_slot_alloc_size(self.handle.as_ptr()) }
         }
 
         /// Logical tightly-packed RGBA8 capacity (`width * height * 4`).
         #[inline]
         pub fn logical_capacity(&self) -> usize {
-            (self.width as usize) * (self.height as usize) * 4
+            (self.width() as usize) * (self.height() as usize) * 4
         }
 
         pub fn write_linear_rgba8(&mut self, rgba: &[u8]) -> Result<(), String> {
             if rgba.is_empty() || rgba.len() > self.logical_capacity() {
                 return Err("RGBA frame does not fit IOSurface logical capacity".into());
             }
-            // SAFETY: `self.handle` is live and `rgba` is valid for `rgba.len()` reads.
+            // SAFETY: `self.handle` is live and `rgba` is valid for its length.
             let rc = unsafe {
-                futureox_iosurface_write_linear_rgba8(
+                futureox_iosurface_slot_write_linear_rgba8(
                     self.handle.as_ptr(),
                     rgba.as_ptr(),
                     rgba.len(),
@@ -163,9 +119,9 @@ mod imp {
             if dst.is_empty() || dst.len() > self.logical_capacity() {
                 return Err("Destination slice exceeds IOSurface logical capacity".into());
             }
-            // SAFETY: `self.handle` is live and `dst` is valid for `dst.len()` writes.
+            // SAFETY: `self.handle` is live and `dst` is valid for its length.
             let rc = unsafe {
-                futureox_iosurface_read_linear_rgba8(
+                futureox_iosurface_slot_read_linear_rgba8(
                     self.handle.as_ptr(),
                     dst.as_mut_ptr(),
                     dst.len(),
@@ -181,10 +137,8 @@ mod imp {
 
     impl Drop for AppleIoSurfaceSlot {
         fn drop(&mut self) {
-            // SAFETY: `self.handle` was retained by `IOSurfaceCreate` or `IOSurfaceLookup`.
-            unsafe {
-                futureox_iosurface_destroy(self.handle.as_ptr());
-            }
+            // SAFETY: `self.handle` was created or retained by the C slot bridge.
+            unsafe { futureox_iosurface_slot_destroy(self.handle.as_ptr()) };
         }
     }
 }

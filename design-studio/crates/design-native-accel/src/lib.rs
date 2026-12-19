@@ -45,9 +45,10 @@ pub use pixel_simd::{
 pub use platform_shm::MappedFrameBuffer;
 pub use platform_shm::{host_perf_core_count, os_page_size};
 pub use sha256_hw::{
-    Sha256Stream, digest32_to_hex, legacy_sha256_digest, legacy_sha256_hex, sha256_digest,
-    sha256_hex, sha256_hw_supported,
+    Sha256Stream, digest32_to_hex, sha256_digest, sha256_hex, sha256_hw_supported,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use sha256_hw::{legacy_sha256_digest, legacy_sha256_hex};
 pub use spatial_simd::{
     morton_encode_2d_batch, scalar_aabb_intersect_soa, scalar_morton_encode_2d_batch,
     scalar_morton_encode_2d_u32, simd_aabb_intersect_soa,
@@ -593,10 +594,18 @@ pub use readonly_mmap::ReadOnlyMapping;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod readonly_mmap {
-    //! Audited read-only file mapping. The only `unsafe` here is the
-    //! `memmap2::Mmap::map` call itself; callers receive an immutable byte
-    //! slice and never see a raw pointer.
-    use std::{io, path::Path};
+    //! Audited read-only file mapping backed by the C11 bridge in
+    //! `csrc/platform_shm.c`; callers receive an immutable byte slice and never
+    //! see a raw pointer.
+    use std::{ffi::c_void, io, path::Path, ptr::NonNull};
+
+    unsafe extern "C" {
+        #[cfg(windows)]
+        fn futureox_readonly_map_handle(os_file_handle: isize, length: usize) -> *mut c_void;
+        #[cfg(not(windows))]
+        fn futureox_readonly_map_fd(fd: i32, length: usize) -> *mut c_void;
+        fn futureox_readonly_unmap(addr: *mut c_void, length: usize);
+    }
 
     /// A read-only memory mapping of a regular file.
     ///
@@ -606,8 +615,14 @@ mod readonly_mmap {
     /// replacement build publishes a new inode; existing mappings keep the old
     /// one. Violating that contract (in-place truncation) can raise SIGBUS.
     pub struct ReadOnlyMapping {
-        map: memmap2::Mmap,
+        base: NonNull<c_void>,
+        len: usize,
     }
+
+    // SAFETY: The mapping is immutable and owned until `Drop`; pages may be
+    // shared across threads for reads only.
+    unsafe impl Send for ReadOnlyMapping {}
+    unsafe impl Sync for ReadOnlyMapping {}
 
     impl ReadOnlyMapping {
         /// Map a published immutable asset of the expected size. Only an
@@ -627,16 +642,37 @@ mod readonly_mmap {
             if !metadata.is_file() || metadata.len() != expected_bytes {
                 return Err(invalid());
             }
-            // SAFETY: `file` is an open regular file. The resource publisher
-            // installs this file by atomic rename and never truncates it in
-            // place, so the mapping cannot observe a shrinking file. The map
-            // is read-only; no mutable aliasing of the pages exists.
-            let map = unsafe { memmap2::Mmap::map(&file) }?;
-            Ok(Some(Self { map }))
+            let len = usize::try_from(expected_bytes).map_err(|_| invalid())?;
+            #[cfg(unix)]
+            let raw = {
+                use std::os::fd::AsRawFd as _;
+                // SAFETY: `file` stays open for the mapping call; the mapping
+                // owns its own reference to the underlying vnode while alive.
+                unsafe { futureox_readonly_map_fd(file.as_raw_fd(), len) }
+            };
+            #[cfg(windows)]
+            let raw = {
+                use std::os::windows::io::AsRawHandle as _;
+                // SAFETY: `file` stays open for the mapping call; the view owns
+                // its own section reference while alive.
+                unsafe { futureox_readonly_map_handle(file.as_raw_handle() as isize, len) }
+            };
+            let base = NonNull::new(raw).ok_or_else(io::Error::last_os_error)?;
+            Ok(Some(Self { base, len }))
         }
 
         pub fn bytes(&self) -> &[u8] {
-            &self.map
+            // SAFETY: `self.base` is a live read-only mapping of `self.len` bytes.
+            unsafe { std::slice::from_raw_parts(self.base.as_ptr().cast::<u8>(), self.len) }
+        }
+    }
+
+    impl Drop for ReadOnlyMapping {
+        fn drop(&mut self) {
+            // SAFETY: `self.base` was returned by `futureox_readonly_map_*`.
+            unsafe {
+                futureox_readonly_unmap(self.base.as_ptr(), self.len);
+            }
         }
     }
 }

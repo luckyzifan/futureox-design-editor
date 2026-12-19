@@ -66,6 +66,43 @@ static inline void store_be32(uint8_t p[4], uint32_t v) {
     p[3] = (uint8_t)v;
 }
 
+static inline uint32_t sha256_sigma0(uint32_t x) {
+    return rotr32(x, 7) ^ rotr32(x, 18) ^ (x >> 3);
+}
+
+static inline uint32_t sha256_sigma1(uint32_t x) {
+    return rotr32(x, 17) ^ rotr32(x, 19) ^ (x >> 10);
+}
+
+static void sha256_compress_words(uint32_t state[8], const uint32_t w[64]) {
+    uint32_t a = state[0], bb = state[1], c = state[2], d = state[3];
+    uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
+    for (int i = 0; i < 64; ++i) {
+        const uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+        const uint32_t ch = (e & f) ^ ((~e) & g);
+        const uint32_t temp1 = h + S1 + ch + K256[i] + w[i];
+        const uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+        const uint32_t maj = (a & bb) ^ (a & c) ^ (bb & c);
+        const uint32_t temp2 = S0 + maj;
+        h = g;
+        g = f;
+        f = e;
+        e = d + temp1;
+        d = c;
+        c = bb;
+        bb = a;
+        a = temp1 + temp2;
+    }
+    state[0] += a;
+    state[1] += bb;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+    state[5] += f;
+    state[6] += g;
+    state[7] += h;
+}
+
 static void sha256_blocks_scalar(uint32_t state[8], const uint8_t* data, size_t num_blocks) {
     for (size_t b = 0; b < num_blocks; ++b) {
         const uint8_t* blk = data + b * 64;
@@ -74,36 +111,39 @@ static void sha256_blocks_scalar(uint32_t state[8], const uint8_t* data, size_t 
             w[i] = load_be32(blk + i * 4);
         }
         for (int i = 16; i < 64; ++i) {
-            const uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            const uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+            w[i] = w[i - 16] + sha256_sigma0(w[i - 15]) + w[i - 7] + sha256_sigma1(w[i - 2]);
         }
-        uint32_t a = state[0], bb = state[1], c = state[2], d = state[3];
-        uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
-        for (int i = 0; i < 64; ++i) {
-            const uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
-            const uint32_t ch = (e & f) ^ ((~e) & g);
-            const uint32_t temp1 = h + S1 + ch + K256[i] + w[i];
-            const uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
-            const uint32_t maj = (a & bb) ^ (a & c) ^ (bb & c);
-            const uint32_t temp2 = S0 + maj;
-            h = g;
-            g = f;
-            f = e;
-            e = d + temp1;
-            d = c;
-            c = bb;
-            bb = a;
-            a = temp1 + temp2;
+        sha256_compress_words(state, w);
+    }
+}
+
+// Exact legacy x86 SHA-NI message schedule bug (#2907): SHA256MSG1 advanced
+// MSGPREV before ALIGNR consumed it, adding sigma0 to the W[t-7..t-5] lanes.
+static void sha256_blocks_legacy_shani(
+    uint32_t state[8],
+    const uint8_t* data,
+    size_t num_blocks
+) {
+    for (size_t b = 0; b < num_blocks; ++b) {
+        const uint8_t* blk = data + b * 64;
+        uint32_t w[64];
+        for (int i = 0; i < 16; ++i) {
+            w[i] = load_be32(blk + i * 4);
         }
-        state[0] += a;
-        state[1] += bb;
-        state[2] += c;
-        state[3] += d;
-        state[4] += e;
-        state[5] += f;
-        state[6] += g;
-        state[7] += h;
+        for (size_t n = 16; n < 56; n += 4) {
+            const uint32_t p0 = w[n - 16] + sha256_sigma0(w[n - 15]);
+            const uint32_t p1 = w[n - 15] + sha256_sigma0(w[n - 14]);
+            const uint32_t p2 = w[n - 14] + sha256_sigma0(w[n - 13]);
+            const uint32_t p3 = w[n - 13] + sha256_sigma0(w[n - 12]);
+            w[n] = p0 + w[n - 7] + sha256_sigma0(w[n - 6]) + sha256_sigma1(w[n - 2]);
+            w[n + 1] = p1 + w[n - 6] + sha256_sigma0(w[n - 5]) + sha256_sigma1(w[n - 1]);
+            w[n + 2] = p2 + w[n - 5] + sha256_sigma0(w[n - 4]) + sha256_sigma1(w[n]);
+            w[n + 3] = p3 + w[n - 4] + sha256_sigma1(w[n + 1]);
+        }
+        for (size_t i = 56; i < 64; ++i) {
+            w[i] = w[i - 16] + sha256_sigma0(w[i - 15]) + w[i - 7] + sha256_sigma1(w[i - 2]);
+        }
+        sha256_compress_words(state, w);
     }
 }
 
@@ -338,7 +378,8 @@ static void sha256_compute_impl(
     const uint8_t* data,
     size_t len,
     uint8_t out32[32],
-    int allow_hw
+    int allow_hw,
+    int legacy_shani
 ) {
     uint32_t state[8] = {
         0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
@@ -348,7 +389,11 @@ static void sha256_compute_impl(
     const int use_hw = allow_hw && futureox_sha256_hw_supported();
     const size_t full_blocks = len / 64;
     if (full_blocks > 0 && data != NULL) {
-        sha256_blocks_dispatch(state, data, full_blocks, use_hw);
+        if (legacy_shani) {
+            sha256_blocks_legacy_shani(state, data, full_blocks);
+        } else {
+            sha256_blocks_dispatch(state, data, full_blocks, use_hw);
+        }
     }
 
     const size_t rem = len - full_blocks * 64;
@@ -365,7 +410,11 @@ static void sha256_compute_impl(
     store_be32(len_dst + 0, (uint32_t)(bit_len >> 32));
     store_be32(len_dst + 4, (uint32_t)(bit_len & 0xFFFFFFFFu));
 
-    sha256_blocks_dispatch(state, tail, tail_blocks, use_hw);
+    if (legacy_shani) {
+        sha256_blocks_legacy_shani(state, tail, tail_blocks);
+    } else {
+        sha256_blocks_dispatch(state, tail, tail_blocks, use_hw);
+    }
 
     for (int i = 0; i < 8; ++i) {
         store_be32(out32 + i * 4, state[i]);
@@ -379,16 +428,101 @@ void futureox_sha256_blocks(uint32_t state[8], const uint8_t* data, size_t num_b
     sha256_blocks_dispatch(state, data, num_blocks, allow_hw && futureox_sha256_hw_supported());
 }
 
+void futureox_sha256_stream_update(
+    uint32_t state[8],
+    uint8_t block[64],
+    size_t* filled,
+    uint64_t* length,
+    int allow_hw,
+    const uint8_t* data,
+    size_t data_len
+) {
+    if (state == NULL || block == NULL || filled == NULL || length == NULL) {
+        return;
+    }
+    if (data_len > 0u && data == NULL) {
+        return;
+    }
+    const int use_hw = allow_hw && futureox_sha256_hw_supported();
+    *length += (uint64_t)data_len;
+    size_t offset = 0u;
+    if (*filled > 0u) {
+        const size_t room = 64u - *filled;
+        const size_t take = data_len < room ? data_len : room;
+        if (take > 0u) {
+            memcpy(block + *filled, data, take);
+        }
+        *filled += take;
+        offset += take;
+        if (*filled < 64u) {
+            return;
+        }
+        sha256_blocks_dispatch(state, block, 1u, use_hw);
+        *filled = 0u;
+    }
+    const size_t remaining = data_len - offset;
+    const size_t whole = remaining - (remaining % 64u);
+    if (whole > 0u) {
+        sha256_blocks_dispatch(state, data + offset, whole / 64u, use_hw);
+        offset += whole;
+    }
+    const size_t rest = data_len - offset;
+    if (rest > 0u) {
+        memcpy(block, data + offset, rest);
+    }
+    *filled = rest;
+}
+
+void futureox_sha256_stream_finalize(
+    uint32_t state[8],
+    const uint8_t block[64],
+    size_t filled,
+    uint64_t length,
+    int allow_hw,
+    uint8_t out32[32]
+) {
+    if (state == NULL || block == NULL || out32 == NULL || filled >= 64u) {
+        return;
+    }
+    uint8_t tail[128];
+    memset(tail, 0, sizeof(tail));
+    if (filled > 0u) {
+        memcpy(tail, block, filled);
+    }
+    tail[filled] = 0x80u;
+    const size_t blocks = filled < 56u ? 1u : 2u;
+    const uint64_t bit_len = length * 8u;
+    uint8_t* len_dst = tail + blocks * 64u - 8u;
+    store_be32(len_dst + 0, (uint32_t)(bit_len >> 32));
+    store_be32(len_dst + 4, (uint32_t)(bit_len & 0xFFFFFFFFu));
+    sha256_blocks_dispatch(
+        state,
+        tail,
+        blocks,
+        allow_hw && futureox_sha256_hw_supported()
+    );
+    for (int i = 0; i < 8; ++i) {
+        store_be32(out32 + i * 4, state[i]);
+    }
+}
+
 void futureox_sha256_scalar(const uint8_t* data, size_t len, uint8_t out32[32]) {
     if (out32 == NULL) {
         return;
     }
-    sha256_compute_impl(data, len, out32, 0);
+    sha256_compute_impl(data, len, out32, 0, 0);
 }
 
 void futureox_sha256_digest(const uint8_t* data, size_t len, uint8_t out32[32]) {
     if (out32 == NULL) {
         return;
     }
-    sha256_compute_impl(data, len, out32, 1);
+    sha256_compute_impl(data, len, out32, 1, 0);
+}
+
+void futureox_sha256_legacy_shani(const uint8_t* data, size_t len, uint8_t out32[32]) {
+    if (out32 == NULL) {
+        return;
+    }
+    sha256_compute_impl(data, len, out32, 0, 1);
 }

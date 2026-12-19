@@ -52,6 +52,11 @@ export const WIN_DXGI_ZIG_TARGETS = Object.freeze([
   'aarch64-windows-gnu',
 ])
 
+export const AARCH64_ASM_ZIG_TARGETS = Object.freeze([
+  'aarch64-macos',
+  'aarch64-linux-gnu',
+])
+
 // Every translation unit `design-native-accel/build.rs` can compile. Portable
 // units build on each non-wasm target; the rest belong to one OS and are
 // cross-checked for that OS only.
@@ -63,6 +68,7 @@ export const CHECKED_UNITS = Object.freeze([
   'linux_dmabuf.c',
   'dwrite_outline.cpp',
   'win_dxgi_shared.cpp',
+  'aarch64_kernels.S',
 ])
 
 // Units named by `.file("csrc/...")` in the build script source.
@@ -141,6 +147,7 @@ export function verifyNativeAccelCross({
   const dwriteOutline = path.join(csrcDir, 'dwrite_outline.cpp')
   const linuxDmabuf = path.join(csrcDir, 'linux_dmabuf.c')
   const winDxgiShared = path.join(csrcDir, 'win_dxgi_shared.cpp')
+  const aarch64Asm = path.join(csrcDir, 'aarch64_kernels.S')
 
   const requiredFiles = [
     ...PORTABLE_C11_UNITS.map(u => path.join(csrcDir, u)),
@@ -165,6 +172,7 @@ export function verifyNativeAccelCross({
     dwriteOutline,
     linuxDmabuf,
     winDxgiShared,
+    aarch64Asm,
   ]
   for (const unit of requiredFiles) {
     if (!existsSync(unit)) {
@@ -218,6 +226,19 @@ export function verifyNativeAccelCross({
           throw new Error('host cc abi_layout.h (C11) produced no object output')
         }
         checked.push({ tool: ccBin, unit: 'abi_layout.h', target: 'host' })
+
+        if (process.arch === 'arm64') {
+          const hostObj = path.join(scratch, 'host-aarch64_kernels.o')
+          runCompile(
+            ccBin,
+            ['-c', aarch64Asm, '-o', hostObj],
+            'host cc aarch64_kernels.S',
+          )
+          if (!existsSync(hostObj) || statSync(hostObj).size <= 0) {
+            throw new Error('host cc aarch64_kernels.S produced no object output')
+          }
+          checked.push({ tool: ccBin, unit: 'aarch64_kernels.S', target: 'host' })
+        }
 
         if (process.platform === 'darwin') {
           for (const [label, srcPath] of [
@@ -361,6 +382,19 @@ export function verifyNativeAccelCross({
             throw new Error(`zig c++ (${target}) futureox_jni_bridge.cpp produced no object output`)
           }
           checked.push({ tool: `${zigBin} c++`, unit: 'futureox_jni_bridge.cpp', target })
+        }
+
+        for (const target of AARCH64_ASM_ZIG_TARGETS) {
+          const outObj = path.join(scratch, `aarch64_kernels-${target}.o`)
+          runCompile(
+            zigBin,
+            ['cc', '-target', target, '-c', aarch64Asm, '-o', outObj],
+            `zig cc (${target}) aarch64_kernels.S`,
+          )
+          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
+            throw new Error(`zig cc (${target}) aarch64_kernels.S produced no object output`)
+          }
+          checked.push({ tool: `${zigBin} cc`, unit: 'aarch64_kernels.S', target })
         }
 
         for (const target of DWRITE_ZIG_TARGETS) {
