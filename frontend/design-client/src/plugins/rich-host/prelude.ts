@@ -1235,6 +1235,9 @@ globalThis.__deliverPluginEvent = function (type, changes) {
     dead.clear()
     event = changes || { documentChanges: [] }
     event.documentChanges = event.documentChanges.map(function (change) {
+      if (change.type === 'STYLE_CREATE' || change.type === 'STYLE_DELETE' || change.type === 'STYLE_PROPERTY_CHANGE') {
+        return Object.assign(change, { style: change.type === 'STYLE_DELETE' ? null : figma.getStyleById(change.id), origin: 'LOCAL' })
+      }
       const node = change.type === 'DELETE' ? { id: change.id, removed: true, type: change.nodeType } : wrap(change.id)
       if (change.type === 'DELETE') delete change.nodeType
       return Object.assign(change, { node: node, origin: 'LOCAL' })
