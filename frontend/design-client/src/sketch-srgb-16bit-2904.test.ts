@@ -1,4 +1,4 @@
-import { parseDocumentJson } from './document-compact-json'
+import { hydrateDocumentValue, parseDocumentJson } from './document-compact-json'
 import { strToU8, zipSync } from 'fflate'
 import { expect, test } from 'vitest'
 import { import_sketch_document, import_sketch_json, VectorEngine } from './generated/design-kernel/design_kernel'
@@ -88,7 +88,8 @@ test('#2904 preparation image decoder carries the sRGB declaration', async () =>
 test('per-layer transfer preserves every member of the small Sketch codec report', () => {
   const bytes = archive(1)
   const next = import_sketch_document(bytes)
-  const previous = parseDocumentJson(import_sketch_json(bytes))
-  expect(next).toEqual(previous)
+  const serialized = import_sketch_json(bytes)
+  expect(next).toEqual(JSON.parse(serialized))
+  expect(hydrateDocumentValue(next)).toEqual(parseDocumentJson(serialized))
   expect(embeddedBytes(embeddedUri(next.document))).toEqual(Uint8Array.from(Buffer.from(PNG16, 'base64')))
 })

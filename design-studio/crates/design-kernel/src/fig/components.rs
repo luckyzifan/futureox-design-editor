@@ -1273,7 +1273,7 @@ fn apply_layout(
         }
     }
     if scratch.sizing != template.sizing {
-        if let Ok(value) = serde_json::to_value(scratch.sizing) {
+        if let Ok(value) = crate::layout::override_sizing_value(scratch.sizing.as_ref()) {
             fields.insert("sizing".into(), value);
         }
     }
@@ -3937,7 +3937,7 @@ fn apply_uniform_scale_overrides(
                 changed = true;
             }
             if changed {
-                entry.insert("sizing".into(), serde_json::to_value(s).unwrap());
+                entry.insert("sizing".into(), crate::layout::override_sizing_value(Some(&s)).expect("validated sizing"));
             }
         }
         if !entry.contains_key("effects") && !tpl.effects.is_empty() {

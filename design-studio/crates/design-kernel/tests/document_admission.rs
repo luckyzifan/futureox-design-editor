@@ -105,8 +105,10 @@ fn compact_authored_serialization_omits_defaults_and_restores_exact_scene() {
     })).unwrap());
     doc.nodes.get_mut("c").unwrap().component = Some(Box::new(Default::default()));
     let json = serde_json::to_string(&doc).unwrap();
+    // An explicitly empty stop array must not become editor placeholder stops.
+    let wire: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(wire["nodes"]["r"]["fills"][0]["stops"], serde_json::json!([]));
     assert!(!json.contains("\"opacity\":1"));
-    assert!(!json.contains("\"stops\":[]"));
     assert!(!json.contains("\"transform\""));
     assert!(!json.contains("\"text\":\"\""));
     assert!(!json.contains("\"minWidth\""));

@@ -333,7 +333,7 @@ impl GraphApi {
     }
 
     pub fn document_json(&self) -> String {
-        serde_json::to_string(&self.store.to_document(&self.base)).expect("document serializes")
+        crate::scene::wire_defaults::graph_json(&self.store.to_document(&self.base)).expect("document serializes")
     }
 
     // -- handle plumbing ----------------------------------------------------

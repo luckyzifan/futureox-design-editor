@@ -317,11 +317,11 @@ fn derive_materialized_children(
         let template = template_id.as_deref().and_then(|id| doc.nodes.get(id));
         if let Some(template) = template {
             if !path.is_empty() {
-                let child_fields = serde_json::to_value(child)
+                let child_fields = crate::scene::wire_defaults::materialized(child)
                     .ok()
                     .and_then(|value| value.as_object().cloned())
                     .unwrap_or_default();
-                let template_fields = serde_json::to_value(template)
+                let template_fields = crate::scene::wire_defaults::materialized(template)
                     .ok()
                     .and_then(|value| value.as_object().cloned())
                     .unwrap_or_default();

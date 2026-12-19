@@ -9,11 +9,11 @@ export function supportsIndividualStrokes(n: Pick<DesignNode, 'kind' | 'network'
 }
 
 /** Authored schema admission shared by edits and previews; not a renderer downgrade. */
-export function hasSchema15Features(d: DesignDocument): boolean {
-  for (const n of Object.values(d.nodes)) {
+export function hasSchema15Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+  for (const n of nodes) {
     if (!n) continue
     if (n.repeat !== undefined || n.vectorBrush !== undefined || n.dynamicStroke !== undefined ||
-      Object.keys(n.component?.slots || {}).length || Object.keys(n.instance?.slotContents || {}).length ||
+      (n.component?.slots && Object.keys(n.component.slots).length) || (n.instance?.slotContents && Object.keys(n.instance.slotContents).length) ||
       (n.textStyle?.textCase !== undefined && n.textStyle.textCase !== 'original') ||
       n.textRuns?.some(r => r.textCase !== undefined)) return true
   }
@@ -71,7 +71,7 @@ export function hasSchema42Features(d: DesignDocument, nodes = Object.values(d.n
 export function hasTextRangeAxes(n: DesignDocument['nodes'][string] | null | undefined): boolean {
   if (!n) return false
   return !!n.textRuns?.some(run => run?.variations !== undefined) ||
-    Object.values(n.instance?.overrides ?? {}).some(fields =>
+    !!n.instance?.overrides && Object.values(n.instance.overrides).some(fields =>
       Array.isArray(fields?.textRuns) && fields.textRuns.some(run => run?.variations !== undefined))
 }
 
@@ -92,7 +92,7 @@ export function hasSchema41Features(d: DesignDocument, nodes = Object.values(d.n
   return false
 }
 
-export function hasSchema38Features(d: DesignDocument): boolean {
+export function hasSchema38Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   if (Object.keys(d.designSystem?.sketchDatasets ?? {}).length) return true
   const hasBinding = (bindings: unknown) =>
     !!bindings && typeof bindings === 'object' && Object.keys(bindings as Record<string, unknown>).some(k => k.startsWith('strokeWeights.'))
@@ -109,7 +109,7 @@ export function hasSchema38Features(d: DesignDocument): boolean {
       Boolean((b as { tiltAngle?: number }).tiltAngle) ||
       Boolean((b as { tiltScale?: number }).tiltScale)
     )
-  for (const n of Object.values(d.nodes)) {
+  for (const n of nodes) {
     if (!n) continue
     if (
       hasTextRangeAxes(n) ||

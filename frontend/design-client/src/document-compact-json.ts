@@ -272,6 +272,8 @@ export function serializeDocumentJson(value: unknown): string {
     if (isObjectValue(candidate)) modes.set(candidate, mode)
   }
   // Only the first call is the synthetic root. Raw metadata may also use an empty key.
+  // Pasted FIG text boxes can live in a document without FIG provenance.
+  const figSource = (value as RecordValue | null)?.designSystem?.sketchContainers?.figDocument?.source === 'figma'
   let atRoot = true
   const replacer = function(this: unknown, key: string, fieldValue: unknown): unknown {
     if (atRoot) {
@@ -285,7 +287,7 @@ export function serializeDocumentJson(value: unknown): string {
       setMode(fieldValue, 'raw')
       return fieldValue
     }
-    if (isDefaultOmission(mode, key, fieldValue, holder)) return undefined
+    if ((key !== 'format' || figSource) && isDefaultOmission(mode, key, fieldValue, holder)) return undefined
     const childMode = compactChildMode(mode, key, fieldValue, holder)
     setMode(fieldValue, childMode)
     return fieldValue

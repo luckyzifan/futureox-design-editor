@@ -48,20 +48,18 @@ fn round() -> String {
 fn cover() -> String {
     "cover".into()
 }
+pub(crate) mod wire_defaults;
 fn is_true(value: &bool) -> bool {
     *value
 }
 fn is_one(value: &f64) -> bool {
     *value == 1.
 }
-fn is_identity_transform(value: &Transform) -> bool {
-    *value == Transform::default()
-}
 fn is_zero_radii(value: &[f64; 4]) -> bool {
-    value.iter().all(|radius| *radius == 0.)
+    wire_defaults::compact() && value.iter().all(|radius| *radius == 0.)
 }
 fn is_default_font_size(value: &f64) -> bool {
-    *value == 28.
+    wire_defaults::compact() && *value == 28.
 }
 fn is_default_inner_radius(value: &f64) -> bool {
     *value == 0.45
@@ -401,13 +399,13 @@ pub struct Node {
     pub kind: String,
     #[serde(default)]
     pub name: String,
-    #[serde(default, skip_serializing_if = "is_identity_transform")]
+    #[serde(default, skip_serializing_if = "wire_defaults::identity")]
     pub transform: Transform,
     pub width: f64,
     pub height: f64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "wire_defaults::empty")]
     pub children: Vec<String>,
-    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    #[serde(default = "yes", skip_serializing_if = "wire_defaults::visible")]
     pub visible: bool,
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub locked: bool,
@@ -415,14 +413,14 @@ pub struct Node {
     pub opacity: f64,
     #[serde(default = "normal", skip_serializing_if = "is_normal_blend")]
     pub blend: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "wire_defaults::empty")]
     pub fills: Vec<Paint>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "wire_defaults::empty")]
     pub strokes: Vec<Stroke>,
     /// Optional per-side border weights `[top, right, bottom, left]` (schema 38).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke_weights: Option<Box<[f64; 4]>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "wire_defaults::empty")]
     pub effects: Vec<Effect>,
     #[serde(default, skip_serializing_if = "is_zero_radii")]
     pub radii: [f64; 4],
@@ -448,7 +446,7 @@ pub struct Node {
     pub network: Option<std::sync::Arc<Network>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_geometry: Option<std::sync::Arc<crate::vector_geometry::VectorGeometry>>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "wire_defaults::empty_text")]
     pub text: String,
     #[serde(default = "font_size", skip_serializing_if = "is_default_font_size")]
     pub font_size: f64,
@@ -587,13 +585,13 @@ pub struct Paint {
     pub id: String,
     pub kind: String,
     pub color: String,
-    #[serde(default = "one", skip_serializing_if = "is_one")]
+    #[serde(default = "one", skip_serializing_if = "wire_defaults::opaque")]
     pub opacity: f64,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub visible: bool,
     #[serde(default)]
     pub angle: f64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub stops: Vec<Stop>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Immutable image payloads are shared by authored/resolved snapshots.

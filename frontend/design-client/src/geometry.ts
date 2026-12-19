@@ -861,39 +861,58 @@ export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> 
     const range = boundedCellRange(b, 4096)
     if (!range)
       return this.entries.filter((e) => intersects(e.hitBounds || e.bounds, b))
+    // Each cell contains an entry at most once. A single-cell query without
+    // oversized entries needs neither generation marks nor rank lookups for misses.
+    if (range.width === 1 && range.height === 1 && !this.large.length) {
+      const cell = this.lookupCell(spatialCellKey(range.x, range.y))
+      if (!cell) return []
+      const hits: T[] = []
+      for (let i = 0; i < cell.length; i++) {
+        const entry = cell[i]
+        if (intersects(entry.hitBounds || entry.bounds, b)) hits.push(entry)
+      }
+      return hits.length <= 1 ? hits : hits.sort((a, b) => (this.ranks.get(a.id) ?? -1) - (this.ranks.get(b.id) ?? -1))
+    }
     if (this.queryMarks.length < this.entries.length) {
       this.queryMarks = new Uint32Array(this.entries.length)
       this.queryGeneration = 0
     }
-    if (++this.queryGeneration === 0) {
+    // Match Uint32Array storage even across long-running sessions.
+    this.queryGeneration = (this.queryGeneration + 1) >>> 0
+    if (this.queryGeneration === 0) {
       this.queryMarks.fill(0)
       this.queryGeneration = 1
     }
     const generation = this.queryGeneration
     const marks = this.queryMarks
     const found: T[] = []
+    let lastRank = -1, ordered = true
     for (let x = 0; x < range.width; x++) {
       const cx = range.x + x
       for (let y = 0; y < range.height; y++) {
         const cell = this.lookupCell(spatialCellKey(cx, range.y + y))
         if (!cell) continue
         for (const e of cell) {
-          const rank = this.ranks.get(e.id)!
-          if (marks[rank] !== generation && intersects(e.hitBounds || e.bounds, b)) {
-            marks[rank] = generation
-            found.push(e)
-          }
+          const rank = this.ranks.get(e.id)
+          if (rank === undefined || marks[rank] === generation) continue
+          marks[rank] = generation
+          if (!intersects(e.hitBounds || e.bounds, b)) continue
+          if (rank < lastRank) ordered = false
+          lastRank = rank
+          found.push(e)
         }
       }
     }
     for (const e of this.large) {
-      const rank = this.ranks.get(e.id)!
-      if (marks[rank] !== generation && intersects(e.hitBounds || e.bounds, b)) {
-        marks[rank] = generation
-        found.push(e)
-      }
+      const rank = this.ranks.get(e.id)
+      if (rank === undefined || marks[rank] === generation) continue
+      marks[rank] = generation
+      if (!intersects(e.hitBounds || e.bounds, b)) continue
+      if (rank < lastRank) ordered = false
+      lastRank = rank
+      found.push(e)
     }
-    if (found.length <= 1) return found
-    return found.sort((a, b) => this.ranks.get(a.id)! - this.ranks.get(b.id)!)
+    if (ordered) return found
+    return found.sort((a, b) => (this.ranks.get(a.id) ?? -1) - (this.ranks.get(b.id) ?? -1))
   }
 }

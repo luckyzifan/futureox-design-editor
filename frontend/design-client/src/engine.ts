@@ -1339,7 +1339,7 @@ export class Editor {
       if (!local && !scope && !certifiedPose && !authoredTopologyPreserved) validateStructure(authored)
       let cachedFeatureNodes: DesignNode[] | undefined
       let cachedFeatureDoc: DesignDocument | undefined
-      const featureScopeIds = scope ? scope.ids : (authoredTopologyPreserved ? [...authoredWitness!] : undefined)
+      const featureScopeIds = scope?.ids ?? (authoredTopologyPreserved && authoredWitness ? [...authoredWitness] : undefined)
       const featureNodesOf = (_doc: DesignDocument) => cachedFeatureNodes ??= (featureScopeIds ? featureScopeIds.map(id => authored.nodes[id]).filter((n): n is DesignNode => !!n) : Object.values(authored.nodes))
       const featureDocOf = (_doc: DesignDocument) => cachedFeatureDoc ??= (featureScopeIds ? documentForSchema(authored, featureScopeIds) : authored)
       let components = false
@@ -1354,31 +1354,31 @@ export class Editor {
       let detached = false
       const d = certifiedPose ?? (local ? authored : produceDocumentDraft(authored, (draft) => {
         draft.schemaVersion = Math.max(2, draft.schemaVersion) as 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
-        if (draft.schemaVersion < 15 && hasSchema15Features(featureDocOf(authored))) draft.schemaVersion = 15
+        if (draft.schemaVersion < 15 && hasSchema15Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = 15
         if(draft.schemaVersion < 16 && featureNodesOf(authored).some(n=>n.vectorGeometry ||
           n.booleanOperation === 'compoundEvenodd' || n.booleanOperation === 'compoundNonzero'))draft.schemaVersion=16
-        if(draft.schemaVersion < 17 && hasSchema17Features(featureDocOf(authored)))draft.schemaVersion=17
-        if(draft.schemaVersion < 18 && hasSchema18Features(featureDocOf(authored)))draft.schemaVersion=18
-        if(draft.schemaVersion < 20 && hasSchema20Features(featureDocOf(authored)))draft.schemaVersion=20
-        if(draft.schemaVersion < 21 && hasSchema21Features(featureDocOf(authored)))draft.schemaVersion=21
-        if(draft.schemaVersion < 22 && hasSchema22Features(featureDocOf(authored)))draft.schemaVersion=22
+        if(draft.schemaVersion < 17 && hasSchema17Features(featureDocOf(authored), featureNodesOf(authored)))draft.schemaVersion=17
+        if(draft.schemaVersion < 18 && hasSchema18Features(featureDocOf(authored), featureNodesOf(authored)))draft.schemaVersion=18
+        if(draft.schemaVersion < 20 && hasSchema20Features(featureDocOf(authored), featureNodesOf(authored)))draft.schemaVersion=20
+        if(draft.schemaVersion < 21 && hasSchema21Features(featureDocOf(authored), featureNodesOf(authored)))draft.schemaVersion=21
+        if(draft.schemaVersion < 22 && hasSchema22Features(featureDocOf(authored), featureNodesOf(authored)))draft.schemaVersion=22
         if(draft.schemaVersion < 23 && featureNodesOf(authored).some(n => n.graphic)) draft.schemaVersion = 23
         if(draft.schemaVersion < 24 && featureNodesOf(authored).some(n => n.spatial)) draft.schemaVersion = 24
         if(draft.schemaVersion < 25 && featureNodesOf(authored).some(n => n.spatial?.preserve3d)) draft.schemaVersion = 25
         if(draft.schemaVersion < 26 && featureNodesOf(authored).some(n => n.sketchLayerStyleOverridden)) draft.schemaVersion = 26
-        if(draft.schemaVersion < 27 && hasSchema27Features(featureDocOf(authored))) draft.schemaVersion = 27
+        if(draft.schemaVersion < 27 && hasSchema27Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = 27
         if (draft.schemaVersion < 28 && featureNodesOf(authored).some(n => n.network?.curveModes || n.vectorGeometry?.cornerSource?.network.curveModes)) draft.schemaVersion = 28
         if (draft.schemaVersion < 29 && featureNodesOf(authored).some(n =>
           n.sizing?.widthRatio !== undefined || n.sizing?.heightRatio !== undefined)) draft.schemaVersion = 29
         if (draft.schemaVersion < 30 && featureNodesOf(authored).some(n => n.layout?.bordersAffectLayout)) draft.schemaVersion = 30
         if (draft.schemaVersion < 31 && featureNodesOf(authored).some(n => n.layout?.stackingOrder)) draft.schemaVersion = 31
         if (draft.schemaVersion < 32 && featureNodesOf(authored).some(n => n.sketchTemplate)) draft.schemaVersion = 32
-        if (draft.schemaVersion < 33 && hasSchema33Features(featureDocOf(authored))) draft.schemaVersion = 33
+        if (draft.schemaVersion < 33 && hasSchema33Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = 33
         if (draft.schemaVersion < 34 && featureNodesOf(authored).some(n =>
           [...(n.fills || []), ...(n.strokes || []).map(s => s.paint)].some(p => p?.video))) draft.schemaVersion = 34
-        if (draft.schemaVersion < 37 && hasSchema37Features(featureDocOf(authored))) draft.schemaVersion = 37
+        if (draft.schemaVersion < 37 && hasSchema37Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = 37
         if (draft.schemaVersion < 37 && featureNodesOf(authored).some(n => n.devStatus)) draft.schemaVersion = 37
-        if (draft.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDocOf(authored))) draft.schemaVersion = INDIVIDUAL_STROKE_SCHEMA
+        if (draft.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = INDIVIDUAL_STROKE_SCHEMA
         // Reuse the same complete feature scope for both gates. Enumerating
         // the full node table for each version adds work to every stroke.
         if (draft.schemaVersion < VERTEX_CORNER_SMOOTHING_SCHEMA && hasSchema41Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = VERTEX_CORNER_SMOOTHING_SCHEMA
@@ -1395,7 +1395,7 @@ export class Editor {
             Object.values(authored.designSystem?.variables ?? {}).some(variable => isMotionVariable(variable.kind)))
           draft.schemaVersion = MOTION_VARIABLE_SCHEMA
         promoteLayoutSpacingSchema(draft as DesignDocument)
-        if(draft.schemaVersion < 19 && hasSchema19Features(featureDocOf(authored)))draft.schemaVersion=19
+        if(draft.schemaVersion < 19 && hasSchema19Features(featureDocOf(authored), featureNodesOf(authored)))draft.schemaVersion=19
         // Schema 25 exists for preserve3d and 24 for the projected fields.
         // Removing the last spatial effect must not leave that band behind.
         // Later schemas carry other features and keep their declaration.
@@ -1449,11 +1449,11 @@ export class Editor {
           draft.schemaVersion = Math.max(draft.schemaVersion, 5) as 5 | 6 | 7 | 8 | 9 | 10
         detached = !!(components && !componentScope && Components.detachMissing(before.doc, draft as DesignDocument))
         if (components) Components.captureOverrides(before.doc, draft as DesignDocument, componentScope)
-        if (draft.schemaVersion < 6 && hasLocalVariableModes(featureDocOf(authored))) draft.schemaVersion = Math.max(draft.schemaVersion, 6) as 6 | 7 | 8 | 9 | 10
+        if (draft.schemaVersion < 6 && hasLocalVariableModes(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = Math.max(draft.schemaVersion, 6) as 6 | 7 | 8 | 9 | 10
         if (draft.schemaVersion < 7 && (featureNodesOf(authored).some(n => n.arc || n.cornerRadius || n.constrainProportions) ||
           draft.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => k.value.arc || k.value.cornerRadius))))) draft.schemaVersion = Math.max(7, draft.schemaVersion) as 7 | 8 | 9 | 10
-        if (draft.schemaVersion < 9 && hasGradientBlur(featureDocOf(authored))) draft.schemaVersion = Math.max(9,draft.schemaVersion) as 9 | 10
-        if(draft.schemaVersion < 10 && hasLocalTools(featureDocOf(authored)))draft.schemaVersion=Math.max(10,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 11 && hasRulerGuides(featureDocOf(authored)))draft.schemaVersion=Math.max(11,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 12 && hasSchema12FrameProperties(featureDocOf(authored)))draft.schemaVersion=Math.max(12,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 13 && hasImageAdjusts(featureDocOf(authored)))draft.schemaVersion=Math.max(13,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 14 && hasPatternTiles(featureDocOf(authored)))draft.schemaVersion=Math.max(14,draft.schemaVersion) as DesignDocument['schemaVersion']
+        if (draft.schemaVersion < 9 && hasGradientBlur(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = Math.max(9,draft.schemaVersion) as 9 | 10
+        if(draft.schemaVersion < 10 && hasLocalTools(featureDocOf(authored), featureNodesOf(authored)))draft.schemaVersion=Math.max(10,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 11 && hasRulerGuides(featureDocOf(authored), featureNodesOf(authored)))draft.schemaVersion=Math.max(11,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 12 && hasSchema12FrameProperties(featureDocOf(authored), featureNodesOf(authored)))draft.schemaVersion=Math.max(12,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 13 && hasImageAdjusts(featureDocOf(authored), featureNodesOf(authored)))draft.schemaVersion=Math.max(13,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 14 && hasPatternTiles(featureDocOf(authored), featureNodesOf(authored)))draft.schemaVersion=Math.max(14,draft.schemaVersion) as DesignDocument['schemaVersion']
         // Synchronize free connector endpoints when a free connector or an
         // ancestor group/frame moves or transforms without explicitly editing
         // `connector`, so `connectors::resolve` never snaps it back.
@@ -1550,7 +1550,7 @@ export class Editor {
           draft.reviews=draft.reviews.filter(r=>draft.pages.some(p=>p.id===r.pageId))
           for(const r of draft.reviews)if(r.nodeId&&!draft.nodes[r.nodeId]){if(before.doc.nodes[r.nodeId])r.position=apply(worldMatrix(before.doc,r.nodeId),r.position);delete r.nodeId}
         }
-        if (draft.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf(authored)) || hasLayerExports(featureDocOf(authored)))) draft.schemaVersion = Math.max(8,draft.schemaVersion) as 8 | 9 | 10
+        if (draft.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf(authored), featureNodesOf(authored)) || hasLayerExports(featureDocOf(authored), featureNodesOf(authored)))) draft.schemaVersion = Math.max(8,draft.schemaVersion) as 8 | 9 | 10
         if (!skipDeletedScan || hasInvalidMotionPathTrim(draft as DesignDocument)) pruneAnimations(draft as DesignDocument)
         if (!skipDeletedScan) prunePrototypeReferences(before.doc, draft as DesignDocument)
       }))
@@ -2627,7 +2627,7 @@ export class Editor {
     try {
       // A pending property edit can settle a different snapshot inside change().
       const source = this.propertyPreview || this.propertyPreviewWrite ? undefined : this.state.doc
-      const recipe = freehandRecipe(n, this.state.page, source, doc => this.parentMap(doc))
+      const recipe = freehandRecipe(n, this.state.page, source)
       this.change('绘制铅笔路径', recipe, [n.id])
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }

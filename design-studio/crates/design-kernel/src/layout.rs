@@ -220,6 +220,25 @@ pub struct Sizing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_start: Option<usize>,
 }
+/// FIG overrides are raw JSON patches. A default-valued field explicitly
+/// replaces the master's value, whereas a missing field inherits it.
+pub(crate) fn override_sizing_value(sizing: Option<&Sizing>) -> serde_json::Result<serde_json::Value> {
+    let mut value = serde_json::to_value(sizing)?;
+    if let Some(s) = sizing {
+        value["width"] = serde_json::to_value(s.width)?;
+        value["height"] = serde_json::to_value(s.height)?;
+        value["minWidth"] = s.min_width.into();
+        value["minHeight"] = s.min_height.into();
+        value["maxWidth"] = s.max_width.into();
+        value["maxHeight"] = s.max_height.into();
+        value["absolute"] = s.absolute.into();
+        value["alignSelf"] = serde_json::to_value(s.align_self)?;
+        value["columnSpan"] = s.column_span.into();
+        value["rowSpan"] = s.row_span.into();
+    }
+    Ok(value)
+}
+
 impl Default for Sizing {
     fn default() -> Self {
         Self {

@@ -38,3 +38,21 @@ test('direct rectangle coverage matches the tile-object mapping across fractiona
   expect(rectsCoverBounds(grid, 16, 16)).toBe(true)
   expect(rectsCoverBounds(grid.slice(0, -1), 16, 16)).toBe(false)
 })
+
+test('native and mixed rectangle sweeps match independent tile coverage on clipped fragments', () => {
+  let seed = 38071
+  const pick = (limit: number) => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % limit
+  for (let sample = 0; sample < 2000; sample++) {
+    const rows = Array.from({ length: pick(24) }, (_, index) => ({
+      x: pick(21) - 4, y: pick(21) - 4, width: pick(19), height: pick(19),
+      blend: pick(5) === 0, native: sample % 3 === 0 || pick(3) > 0,
+      key: String(index), zoom: 1, gutter: 0,
+    }))
+    const owners = rows.filter(row => !row.blend)
+    const bounds = { x: 0, y: 0, width: 16, height: 16 }
+    expect(physicalCoverage(rows, 16, 16)).toEqual({
+      pixelCoverageComplete: tilesCoverBounds(owners, bounds),
+      nativeCoverageComplete: tilesCoverBounds(owners.filter(row => row.native), bounds),
+    })
+  }
+})

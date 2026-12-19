@@ -3181,12 +3181,11 @@ impl Engine {
             None => crate::editing::serialized_document_size(source).map_err(|e| e.to_string())?,
         };
         for (id, next) in &patch.nodes {
-            // Only the always-serialized transform changes in this validated
-            // lane; every other byte of the node is identical.
+            // The transform may enter or leave the compact representation.
             bytes = bytes
-                - crate::editing::serialized_size(&source.nodes[id].transform)
+                - crate::scene::wire_defaults::transform_bytes(&source.nodes[id].transform)
                     .map_err(|e| e.to_string())?
-                + crate::editing::serialized_size(&next.as_ref().unwrap().transform)
+                + crate::scene::wire_defaults::transform_bytes(&next.as_ref().unwrap().transform)
                     .map_err(|e| e.to_string())?;
         }
         crate::capacity::check_document_bytes(bytes)?;
@@ -3421,8 +3420,8 @@ impl Engine {
             let next = next.as_ref().unwrap();
             if old.transform != next.transform {
                 bytes = bytes
-                    - crate::editing::serialized_size(&old.transform).map_err(|e| e.to_string())?
-                    + crate::editing::serialized_size(&next.transform)
+                    - crate::scene::wire_defaults::transform_bytes(&old.transform).map_err(|e| e.to_string())?
+                    + crate::scene::wire_defaults::transform_bytes(&next.transform)
                         .map_err(|e| e.to_string())?;
             }
             if old.instance != next.instance {
@@ -3717,7 +3716,7 @@ impl Engine {
             } else {
                 subtree_ids.push(id.clone());
             }
-            let old_sz = crate::editing::serialized_size(&old_node.transform)
+            let old_sz = crate::scene::wire_defaults::transform_bytes(&old_node.transform)
                 .and_then(|t| {
                     Ok(t + if same_size {
                         0
@@ -3727,7 +3726,7 @@ impl Engine {
                     })
                 })
                 .map_err(|e| e.to_string())?;
-            let new_sz = crate::editing::serialized_size(&next_node.transform)
+            let new_sz = crate::scene::wire_defaults::transform_bytes(&next_node.transform)
                 .and_then(|t| {
                     Ok(t + if same_size {
                         0

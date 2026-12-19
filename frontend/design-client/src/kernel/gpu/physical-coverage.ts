@@ -1,4 +1,4 @@
-import { rectsCoverBounds, tilesCoverBounds } from '../tile-cache'
+import { rectsCoverBounds } from '../tile-cache'
 type PhysicalRect = { x:number;y:number;width:number;height:number;blend?:boolean }
 /** Complete overwrite coverage of actual available, clipped draw rectangles.
  * This is not an Alpha test: a fully covered authored-transparent page is valid. */
@@ -7,10 +7,13 @@ export function physicalPixelCoverage(rows: readonly PhysicalRect[], width: numb
 }
 /** Integer scissor ownership, not a sparse screen sample. A one-pixel gap
  * must keep native coverage false even if none of the diagnostic probes hit it. */
-export function physicalCoverage(rows: readonly { x:number;y:number;width:number;height:number;native:boolean;blend?:boolean }[],width:number,height:number) {
-  const items=rows.filter(r=>!r.blend).map((r,i)=>({...r,key:String(i),zoom:1,gutter:0}))
-  const bounds={x:0,y:0,width,height}
-  return {pixelCoverageComplete:tilesCoverBounds(items,bounds),nativeCoverageComplete:tilesCoverBounds(items.filter(r=>r.native),bounds)}
+export function physicalCoverage(rows: readonly (PhysicalRect & { native: boolean })[], width: number, height: number) {
+  const pixelCoverageComplete = rectsCoverBounds(rows, width, height)
+  // Blended rows never own pixels. When every owner is native, both gates
+  // have identical input and can share the first sweep, including holes.
+  const mixed = rows.some(row => !row.blend && !row.native)
+  const nativeCoverageComplete = mixed ? rectsCoverBounds(rows, width, height, true) : pixelCoverageComplete
+  return { pixelCoverageComplete, nativeCoverageComplete }
 }
 
 /** Exact uncovered physical rectangles. Adjacent strips can stay separate:

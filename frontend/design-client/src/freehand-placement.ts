@@ -1,18 +1,19 @@
 import { canvasDropFrame, createCanvasDropIndex } from './canvas-drop'
+import { snapshotParents } from './page-edit-scope'
 import { cloneValue } from './draft'
-import { apply, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
+import { apply, inverse, multiply, worldMatrix } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 import { breakOpenPageMaskChain } from './shape-creation'
 
 export function freehandRecipe(
-  node: DesignNode, pageId: string, source: DesignDocument | undefined, parents: (doc: DesignDocument) => ParentMap,
+  node: DesignNode, pageId: string, source: DesignDocument | undefined,
 ) {
   const { id, transform, width, height } = node
   const center = apply(transform, { x: width / 2, y: height / 2 })
   // A new leaf cannot alter the preceding mask chain or create a drop target.
   const original = source && !Object.hasOwn(source.nodes, id) && !node.children.length &&
     (node.kind === 'vector' || node.kind === 'ellipse') ? source.pages.find(page => page.id === pageId) : undefined
-  const index = source && original ? createCanvasDropIndex(source, pageId, parents(source)) : undefined
+  const index = source && original ? createCanvasDropIndex(source, pageId, snapshotParents(source)) : undefined
   const target = source && index ? canvasDropFrame(source, pageId, [id], center, false, index, { detachedRoot: node }) : undefined
   const local = source && index && target ? multiply(inverse(worldMatrix(source, target, index.parents)), transform) : undefined
 

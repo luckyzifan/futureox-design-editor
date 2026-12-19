@@ -331,9 +331,10 @@ export function tilesCoverBounds(
 
 /** Pixel-rectangle coverage without per-frame tile-object/String-key churn. */
 export function rectsCoverBounds(
-  rows: readonly { x: number; y: number; width: number; height: number; blend?: boolean }[],
+  rows: readonly { x: number; y: number; width: number; height: number; blend?: boolean; native?: boolean }[],
   width: number,
   height: number,
+  nativeOnly = false,
 ) {
   const bounds = { x: 0, y: 0, width, height }
   const right = width
@@ -343,13 +344,13 @@ export function rectsCoverBounds(
   let finiteY = true
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i]
-    if (r.blend) continue
+    if (r.blend || (nativeOnly && !r.native)) continue
     const x = r.x, xEnd = x + r.width
     if (xEnd < 0 || x > right) continue
     const y = r.y, yEnd = y + r.height
     if (x <= 0 && xEnd >= right && y <= 0 && yEnd >= bottom &&
         right > 0 && bottom > 0 &&
-        Number.isFinite(right * 2) && Number.isFinite(0)) return true
+        Number.isFinite(right * 2)) return true
     if (count === sweepCapacity) reserveSweep(count + 1, count)
     sweepX[count] = x
     sweepY[count] = y

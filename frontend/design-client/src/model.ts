@@ -221,39 +221,39 @@ function findDocumentEffect(d: DesignDocument, nodes: DesignNode[], match: (e: E
     if (effect) return effect
   }
 }
-export function hasSchema17Features(d: DesignDocument): boolean {
-  return !!findDocumentEffect(d, Object.values(d.nodes), usesColorControls)
+export function hasSchema17Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+  return !!findDocumentEffect(d, nodes, usesColorControls)
 }
-export function hasSchema18Features(d: DesignDocument): boolean {
-  return !!findDocumentEffect(d, Object.values(d.nodes), usesSpatialBlur)
+export function hasSchema18Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+  return !!findDocumentEffect(d, nodes, usesSpatialBlur)
 }
-export function hasSchema19Features(d: DesignDocument): boolean {
-  return !!findDocumentEffect(d, Object.values(d.nodes), usesZoomBlur)
+export function hasSchema19Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+  return !!findDocumentEffect(d, nodes, usesZoomBlur)
 }
 export function hasSchema21Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   const runs = (r: any) => Array.isArray(r) && r.some(run => run && (run.letterSpacing !== undefined || run.lineHeight !== undefined))
-  return nodes.some(n => runs(n?.textRuns) || Object.values(n?.instance?.overrides || {}).some(o => runs(o.textRuns)))
+  return nodes.some(n => runs(n?.textRuns) || n?.instance?.overrides && Object.values(n.instance.overrides).some(o => runs(o.textRuns)))
 }
 export function hasSchema27Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   const runs = (r: any) => Array.isArray(r) && r.some(run => run && run.italic === true)
-  return nodes.some(n => runs(n?.textRuns) || Object.values(n?.instance?.overrides || {}).some(o => runs(o.textRuns)))
+  return nodes.some(n => runs(n?.textRuns) || n?.instance?.overrides && Object.values(n.instance.overrides).some(o => runs(o.textRuns)))
 }
-export function hasSchema22Features(d: DesignDocument): boolean {
-  return Object.values(d.nodes).some(node => node?.layout?.reverseFlow === true)
+export function hasSchema22Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+  return nodes.some(node => node?.layout?.reverseFlow === true)
 }
-export function hasSchema37Features(d: DesignDocument): boolean {
+export function hasSchema37Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   const marked = (style: { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown } | null | undefined) =>
     !!style && (style.wrapStyle === 'balance' || style.wrapStyle === 'pretty' || style.truncation === 'ending' || style.maxLines !== undefined)
-  return Object.values(d.nodes).some(node => marked(node?.textStyle) ||
-    Object.values(node?.instance?.overrides || {}).some(override => marked(override.textStyle as { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown } | undefined)))
+  return nodes.some(node => marked(node?.textStyle) ||
+    node?.instance?.overrides && Object.values(node.instance.overrides).some(override => marked(override.textStyle as { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown } | undefined)))
     || Object.values(d.designSystem?.styles || {}).some(style => style.kind === 'text' && marked(style.value as { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown }))
 }
-export function hasSchema33Features(d: DesignDocument): boolean {
+export function hasSchema33Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   const listed = (style: { list?: unknown; listLevel?: unknown } | null | undefined) =>
     !!style && (style.list !== undefined || style.listLevel !== undefined)
   const runs = (value: unknown) => Array.isArray(value) && value.some(run => listed(run?.paragraph))
-  return Object.values(d.nodes).some(node => listed(node?.textStyle) || runs(node?.textRuns) ||
-    Object.values(node?.instance?.overrides || {}).some(override => listed(override.textStyle as { list?: unknown } | undefined) || runs(override.textRuns)))
+  return nodes.some(node => listed(node?.textStyle) || runs(node?.textRuns) ||
+    node?.instance?.overrides && Object.values(node.instance.overrides).some(override => listed(override.textStyle as { list?: unknown } | undefined) || runs(override.textRuns)))
 }
 export function hasSchema20Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   const action = (a: import('./prototype').PrototypeAction): boolean => a.transitionStyle !== undefined || !!a.thenActions?.some(action) || !!a.elseActions?.some(action)
@@ -1045,38 +1045,38 @@ export function copyName(name: string, suffix: string) {
   return result + suffix
 }
 /** Empty node maps are legacy-compatible; an explicit override (even {}) has semantics. */
-export function hasLocalTools(d:DesignDocument){return !!d.reviews?.length || !!d.designSystem?.annotationCategories?.length || Object.values(d.nodes).some(n=>!!n?.board||!!n?.connector||!!n?.textPath||!!n?.pathOffset||n?.kind==='slice'||n?.network?.filledFaces!==undefined||n?.exportSettings?.some(s=>!['png','svg'].includes(s.format)))}
-export function hasRulerGuides(d:DesignDocument){return d.pages.some(p=>!!p.guides?.length)||Object.values(d.nodes).some(n=>!!n?.guides?.length)}
+export function hasLocalTools(d:DesignDocument, nodes = Object.values(d.nodes)){return !!d.reviews?.length || !!d.designSystem?.annotationCategories?.length || nodes.some(n=>!!n?.board||!!n?.connector||!!n?.textPath||!!n?.pathOffset||n?.kind==='slice'||n?.network?.filledFaces!==undefined||n?.exportSettings?.some(s=>!['png','svg'].includes(s.format)))}
+export function hasRulerGuides(d:DesignDocument, nodes = Object.values(d.nodes)){return d.pages.some(p=>!!p.guides?.length)||nodes.some(n=>!!n?.guides?.length)}
 /** Frame guides and prototype overflow are frame-level schema 12 fields. */
-export function hasSchema12FrameProperties(d: Pick<DesignDocument, 'nodes'>): boolean {
-  return Object.values(d.nodes).some(n => n?.layoutGrid != null || n?.layoutGrids?.length || n?.prototypeOverflow != null)
+export function hasSchema12FrameProperties(d: Pick<DesignDocument, 'nodes'>, nodes = Object.values(d.nodes)): boolean {
+  return nodes.some(n => n?.layoutGrid != null || n?.layoutGrids?.length || n?.prototypeOverflow != null)
 }
-export function hasGradientBlur(d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>): boolean {
+export function hasGradientBlur(d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>, nodes = Object.values(d.nodes)): boolean {
   const hasSettings = (effect: Effect) => !!(effect.gradientBlur || effect.inactiveGradientBlur)
-  return Object.values(d.nodes).some(n => n?.effects?.some(hasSettings) ||
-    Object.values(n?.instance?.overrides || {}).some(o => Array.isArray(o.effects) && o.effects.some(hasSettings))) ||
+  return nodes.some(n => n?.effects?.some(hasSettings) ||
+    n?.instance?.overrides && Object.values(n.instance.overrides).some(o => Array.isArray(o.effects) && o.effects.some(hasSettings))) ||
     !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => k.value.effects.some(hasSettings)))) ||
     Object.values(d.designSystem?.styles || {}).some(s => s.kind === 'effect' && Array.isArray(s.value) && s.value.some(hasSettings))
 }
-export function hasLocalVariableModes(d: Pick<DesignDocument, 'nodes'> & { pages?: Page[] }): boolean {
-  return (d.pages?.some((p) => Object.keys(p.variableModes || {}).length > 0) ?? false) || Object.values(d.nodes).some(
+export function hasLocalVariableModes(d: Pick<DesignDocument, 'nodes'> & { pages?: Page[] }, nodes = Object.values(d.nodes)): boolean {
+  return (d.pages?.some((p) => Object.keys(p.variableModes || {}).length > 0) ?? false) || nodes.some(
     (n) =>
-      Object.keys(n?.variableModes || {}).length > 0 ||
-      Object.values(n?.instance?.overrides || {}).some(
+      (n?.variableModes && Object.keys(n.variableModes).length > 0) ||
+      n?.instance?.overrides && Object.values(n.instance.overrides).some(
         (fields) => isObject(fields) && Object.hasOwn(fields, 'variableModes'),
       ),
   )
 }
 /** Validate before resolution as well as on save, including preview fast paths. */
 /** Schema-13 authored image adjustments (Figma imageColorAdjust). */
-export function hasImageAdjusts(d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>): boolean {
+export function hasImageAdjusts(d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>, nodes = Object.values(d.nodes)): boolean {
   const adjusted = (paints: unknown) =>
     Array.isArray(paints) && paints.some((p: Paint) => p?.kind === 'image' && p.adjust != null)
-  return Object.values(d.nodes).some(
+  return nodes.some(
       (n) =>
         adjusted(n?.fills) ||
         adjusted(n?.strokes?.map((s: Stroke) => s?.paint)) ||
-        Object.values(n?.instance?.overrides || {}).some(
+        n?.instance?.overrides && Object.values(n.instance.overrides).some(
           (fields) => isObject(fields) && (adjusted(fields.fills) || adjusted(fields.strokes)),
         ),
     ) ||
@@ -1084,14 +1084,14 @@ export function hasImageAdjusts(d: Pick<DesignDocument,'nodes'|'animations'|'des
     Object.values(d.designSystem?.styles || {}).some(s => s.kind === 'paint' && Array.isArray(s.value) && adjusted(s.value))
 }
 /** Schema-14 authored pattern tiling (pattern fill). */
-export function hasPatternTiles(d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>): boolean {
+export function hasPatternTiles(d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>, nodes = Object.values(d.nodes)): boolean {
   const tiled = (paints: unknown) =>
     Array.isArray(paints) && paints.some((p: Paint) => p?.kind === 'image' && p.tile != null)
-  return Object.values(d.nodes).some(
+  return nodes.some(
       (n) =>
         tiled(n?.fills) ||
         tiled(n?.strokes?.map((s: Stroke) => s?.paint)) ||
-        Object.values(n?.instance?.overrides || {}).some(
+        n?.instance?.overrides && Object.values(n.instance.overrides).some(
           (fields) => isObject(fields) && (tiled(fields.fills) || tiled(fields.strokes)),
         ),
     ) ||
@@ -1238,11 +1238,11 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       for(const m of r.messages){if(!m||typeof m.id!=='string'||!m.id||m.id.length>128||ids.has(m.id)||typeof m.author!=='string'||!m.author||m.author.length>200||typeof m.text!=='string'||!m.text.trim()||m.text.length>10000||!Number.isSafeInteger(m.createdAt)||m.createdAt<0)throw new Error('本地评论消息无效');ids.add(m.id)}
     }
   }
-  if(d.schemaVersion<10&&hasLocalTools(featureDoc))throw new Error('本地扩展工具需要设计文件版本10')
+  if(d.schemaVersion<10&&hasLocalTools(featureDoc, nodes))throw new Error('本地扩展工具需要设计文件版本10')
   validateNodeVariableModes(featureDoc, nodes)
-  if (d.schemaVersion < 9 && hasGradientBlur(featureDoc)) throw new Error('渐变模糊需要设计文件版本 9')
-  if (d.schemaVersion < 13 && hasImageAdjusts(featureDoc)) throw new Error('图片调整需要设计文件版本 13')
-  if (d.schemaVersion < 14 && hasPatternTiles(featureDoc)) throw new Error('图案平铺需要设计文件版本 14')
+  if (d.schemaVersion < 9 && hasGradientBlur(featureDoc, nodes)) throw new Error('渐变模糊需要设计文件版本 9')
+  if (d.schemaVersion < 13 && hasImageAdjusts(featureDoc, nodes)) throw new Error('图片调整需要设计文件版本 13')
+  if (d.schemaVersion < 14 && hasPatternTiles(featureDoc, nodes)) throw new Error('图案平铺需要设计文件版本 14')
   if (d.schemaVersion < 20 && hasSchema20Features(featureDoc, nodes)) throw new Error('段落和文本垂直对齐需要设计文件版本 20')
   if (d.schemaVersion < 19) {
     const unsupported = findDocumentEffect(d, nodes, e => usesZoomBlur(e) ||
@@ -1253,19 +1253,19 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       throw new Error('颜色调整需要设计文件版本 17')
     }
   }
-  if (d.schemaVersion < 15 && hasSchema15Features(featureDoc)) throw new Error('此设计功能需要设计文件版本 15')
-  if (d.schemaVersion < 8 && (hasStrokeMarkers(featureDoc) || hasLayerExports(featureDoc))) throw new Error('描边端点需要设计文件版本 8')
+  if (d.schemaVersion < 15 && hasSchema15Features(featureDoc, nodes)) throw new Error('此设计功能需要设计文件版本 15')
+  if (d.schemaVersion < 8 && (hasStrokeMarkers(featureDoc, nodes) || hasLayerExports(featureDoc, nodes))) throw new Error('描边端点需要设计文件版本 8')
   if (d.schemaVersion < 21 && hasSchema21Features(featureDoc, nodes)) throw new Error('片段字距或行高需要设计文件版本 21')
   if (d.schemaVersion < 27 && hasSchema27Features(featureDoc, nodes)) throw new Error('斜体文字区间需要设计文件版本 27')
-  if (d.schemaVersion < 33 && hasSchema33Features(featureDoc)) throw new Error('文字列表需要设计文件版本 33')
-  if (d.schemaVersion < 37 && hasSchema37Features(featureDoc)) throw new Error('文字换行样式和末尾截断需要设计文件版本 37')
+  if (d.schemaVersion < 33 && hasSchema33Features(featureDoc, nodes)) throw new Error('文字列表需要设计文件版本 33')
+  if (d.schemaVersion < 37 && hasSchema37Features(featureDoc, nodes)) throw new Error('文字换行样式和末尾截断需要设计文件版本 37')
   for (const style of Object.values(featureDoc.designSystem?.styles ?? {})) {
     if (style.sketchCorners !== undefined &&
         (d.schemaVersion < 38 || style.kind !== 'paint' || !validSharedCorners(style.sketchCorners)))
       throw new Error('共享样式的角属性无效或文件版本低于 38')
   }
-  if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDoc)) {
-    if (Object.values(featureDoc.nodes).some(hasTextRangeAxes)) throw new Error('文字区间的可变字体轴需要设计文件版本 38')
+  if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDoc, nodes)) {
+    if (nodes.some(hasTextRangeAxes)) throw new Error('文字区间的可变字体轴需要设计文件版本 38')
     throw new Error('独立四边描边需要设计文件版本 38')
   }
   if (d.schemaVersion < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(featureDoc, nodes))
@@ -2172,13 +2172,13 @@ export function validateAnimatedLayoutSpacing(d: DesignDocument) {
     }
   }
 }
-export function hasStrokeMarkers(d: DesignDocument): boolean {
+export function hasStrokeMarkers(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   const marked = (value: unknown) => Array.isArray(value) && value.some(s => s &&
     ((s.startMarker != null && s.startMarker !== 'none') || (s.endMarker != null && s.endMarker !== 'none')))
-  return Object.values(d.nodes).some(n => marked(n?.strokes) || Object.values(n?.instance?.overrides || {}).some(o => marked(o.strokes))) ||
+  return nodes.some(n => marked(n?.strokes) || n?.instance?.overrides && Object.values(n.instance.overrides).some(o => marked(o.strokes))) ||
     !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => marked(k.value.strokes))))
 }
 
-export function hasLayerExports(d: DesignDocument): boolean {
-  return Object.values(d.nodes).some(n => n?.exportSettings?.length || Object.values(n?.instance?.overrides || {}).some(o => Array.isArray(o.exportSettings) && o.exportSettings.length))
+export function hasLayerExports(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+  return nodes.some(n => n?.exportSettings?.length || n?.instance?.overrides && Object.values(n.instance.overrides).some(o => Array.isArray(o.exportSettings) && o.exportSettings.length))
 }

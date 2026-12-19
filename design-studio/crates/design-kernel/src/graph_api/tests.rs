@@ -1,6 +1,26 @@
 use super::*;
 use crate::facet::sample_node;
 
+// Graph projections include explicit defaults. A compact replacement must
+// recover the exact input bytes, including signed zero, after a graph read.
+// Check both projections so extra, missing or reordered graph fields also fail.
+fn checked_compact_snapshot(api: &GraphApi) -> String {
+    let graph = api.document_json();
+    let decoded: Document = serde_json::from_str(&graph).unwrap();
+    assert_eq!(graph, crate::scene::wire_defaults::graph_json(&decoded).unwrap());
+    let raw: serde_json::Value = serde_json::from_str(&graph).unwrap();
+    for (id, node) in &decoded.nodes {
+        let entry = &raw["nodes"][id];
+        assert_eq!(entry["visible"], node.visible);
+        assert_eq!(entry["transform"], serde_json::to_value(node.transform).unwrap());
+        assert_eq!(entry["children"], serde_json::to_value(&node.children).unwrap());
+        for (index, paint) in node.fills.iter().enumerate() {
+            assert_eq!(entry["fills"][index]["opacity"], paint.opacity);
+        }
+    }
+    serde_json::to_string(&decoded).unwrap()
+}
+
 fn document_json() -> String {
     let mut doc = Document {
         reviews: Vec::new(),
@@ -53,7 +73,7 @@ fn page_leaf_append_matches_replacement_and_preserves_the_journal() {
     };
     api.append_page_leaf_scoped("p1", 1, &json, scope).unwrap();
     let committed = api.document_json();
-    assert_eq!(committed, serde_json::to_string(&expected).unwrap());
+    assert_eq!(checked_compact_snapshot(&api), serde_json::to_string(&expected).unwrap());
     assert_eq!(api.store.arc_ptr("f1"), frame);
     assert_eq!(api.last_commit_scope().unwrap().source, EditSource::Ai);
     assert_eq!(api.undo_depth(), 1);
@@ -752,7 +772,7 @@ fn replacement_reuses_unchanged_nodes_and_preserves_metadata() {
         "whole replacements must share unchanged native nodes"
     );
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&api.document_json()).unwrap(),
+        serde_json::from_str::<serde_json::Value>(&checked_compact_snapshot(&api)).unwrap(),
         expected
     );
     assert_eq!(api.undo_depth(), 1);
@@ -761,7 +781,7 @@ fn replacement_reuses_unchanged_nodes_and_preserves_metadata() {
     assert_eq!(api.store.arc_ptr("f1").unwrap(), unchanged);
     assert!(api.redo().unwrap());
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&api.document_json()).unwrap(),
+        serde_json::from_str::<serde_json::Value>(&checked_compact_snapshot(&api)).unwrap(),
         expected
     );
 }
@@ -790,14 +810,14 @@ fn replacement_full_node_equality_does_not_hide_changes() {
         assert_ne!(api.store.arc_ptr("f1").unwrap(), old);
         assert_eq!(api.store.arc_ptr("p1").unwrap(), page);
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&api.document_json()).unwrap(),
+            serde_json::from_str::<serde_json::Value>(&checked_compact_snapshot(&api)).unwrap(),
             expected
         );
         assert!(api.undo().unwrap());
         assert_eq!(api.document_json(), before);
         assert!(api.redo().unwrap());
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&api.document_json()).unwrap(),
+            serde_json::from_str::<serde_json::Value>(&checked_compact_snapshot(&api)).unwrap(),
             expected
         );
     }
@@ -823,7 +843,7 @@ fn replacement_deletion_and_readdition_preserve_exact_history() {
     );
     assert_eq!(api.document_json(), original);
     assert!(api.undo().unwrap());
-    assert_eq!(api.document_json(), removed_json);
+    assert_eq!(checked_compact_snapshot(&api), removed_json);
     assert!(api.undo().unwrap());
     assert_eq!(api.store.arc_ptr("f1").unwrap(), old);
     assert_eq!(api.document_json(), original);
@@ -887,7 +907,7 @@ fn replacement_preserves_signed_zero_bits_and_exact_history() {
         let after = serde_json::to_string(&source).unwrap();
         api.replace_document(&after).unwrap();
         assert_eq!(api.store.get("f1").unwrap().opacity.to_bits(), to.to_bits());
-        assert_eq!(api.document_json(), after);
+        assert_eq!(checked_compact_snapshot(&api), after);
         assert_ne!(
             api.store.arc_ptr("f1").unwrap(),
             old,
@@ -898,9 +918,9 @@ fn replacement_preserves_signed_zero_bits_and_exact_history() {
             api.store.get("f1").unwrap().opacity.to_bits(),
             from.to_bits()
         );
-        assert_eq!(api.document_json(), before);
+        assert_eq!(checked_compact_snapshot(&api), before);
         assert!(api.redo().unwrap());
-        assert_eq!(api.document_json(), after);
+        assert_eq!(checked_compact_snapshot(&api), after);
     }
 }
 #[test]
@@ -942,14 +962,14 @@ fn replacement_preserves_nested_json_signed_zero() {
         .property_values["nested"]["items"][0];
     assert_eq!(value.as_f64().unwrap().to_bits(), (-0.0_f64).to_bits());
     assert_eq!(
-        api.document_json(),
+        checked_compact_snapshot(&api),
         after,
         "Value::PartialEq is not a signed-zero oracle"
     );
     assert!(api.undo().unwrap());
-    assert_eq!(api.document_json(), before);
+    assert_eq!(checked_compact_snapshot(&api), before);
     assert!(api.redo().unwrap());
-    assert_eq!(api.document_json(), after);
+    assert_eq!(checked_compact_snapshot(&api), after);
 }
 
 #[test]
@@ -981,11 +1001,11 @@ fn replacement_preserves_underflow_negative_zero_and_ignores_string_tokens() {
         (-0.0_f64).to_bits()
     );
     assert_eq!(
-        api.document_json(),
+        checked_compact_snapshot(&api),
         serde_json::to_string(&normalized).unwrap()
     );
     assert!(api.undo().unwrap());
-    assert_eq!(api.document_json(), metadata);
+    assert_eq!(checked_compact_snapshot(&api), metadata);
     assert_eq!(api.store.arc_ptr("f1").unwrap(), old);
     assert!(api.redo().unwrap());
     assert_eq!(
@@ -1011,14 +1031,14 @@ fn replacement_after_typed_op_does_not_reuse_uncertain_float_bits() {
         api.store.get("f1").unwrap().opacity.to_bits(),
         0.0_f64.to_bits()
     );
-    assert_eq!(api.document_json(), positive);
+    assert_eq!(checked_compact_snapshot(&api), positive);
     assert!(api.undo().unwrap());
     assert_eq!(
         api.store.get("f1").unwrap().opacity.to_bits(),
         (-0.0_f64).to_bits()
     );
     assert!(api.redo().unwrap());
-    assert_eq!(api.document_json(), positive);
+    assert_eq!(checked_compact_snapshot(&api), positive);
     let restored = api.store.arc_ptr("f1").unwrap();
     source.name = "proof restored by redo".into();
     api.replace_document(&serde_json::to_string(&source).unwrap())

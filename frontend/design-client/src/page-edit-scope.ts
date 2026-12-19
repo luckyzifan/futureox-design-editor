@@ -28,7 +28,7 @@ function pageChildrenMatch(doc: DesignDocument, index: EditIndex) {
 }
 
 function nodeHasPoseDisqualifier(n: DesignNode): boolean {
-  return !!n.repeat || !!n.textPath || Object.keys(n.instance?.slotContents || {}).length > 0
+  return !!n.repeat || !!n.textPath || (!!n.instance?.slotContents && Object.keys(n.instance.slotContents).length > 0)
 }
 
 function buildIndex(doc: DesignDocument, knownParents?: ParentMap): EditIndex {
@@ -317,6 +317,10 @@ export function pageEditScope(before: DesignDocument, after: DesignDocument): Pa
  * field and unchanged node. This bypasses layout only. Admission, bounds,
  * undo and render damage still see the complete structural edit. */
 export function independentStrokeAppend(before: DesignDocument, after: DesignDocument, id: string): boolean {
+  return !!strokeAppendOwner(before, after, id)
+}
+
+function strokeAppendOwner(before: DesignDocument, after: DesignDocument, id: string): false | { frame?: string } {
   const added = after.nodes[id]
   if (!added || Object.hasOwn(before.nodes, id) || added.id !== id || added.children.length ||
       !(added.kind === 'vector' && added.network || added.kind === 'ellipse') ||
@@ -366,7 +370,8 @@ export function independentStrokeAppend(before: DesignDocument, after: DesignDoc
     if (metadata?.[key]?.bindings?.sketchInferredGroupLayout) return false
     owner = true
   }
-  return owner
+  if (!owner) return false
+  return { frame: changedIds.find(key => key !== id) }
 }
 
 /** Scope for a freehand leaf append proven by independentStrokeAppend. The
@@ -378,22 +383,14 @@ export function appendedStrokeScope(
   after: DesignDocument,
   id: string,
 ): PageEditScope | undefined {
-  if (before === after || before.id !== after.id) return
+  // Page-root appends alter a page record, so they still require full
+  // admission. Decline before diffing every node or building an edit index.
+  if (before === after || before.pages !== after.pages || before.id !== after.id) return
   if (before.animations?.length || after.animations?.length) return
-  if (!independentStrokeAppend(before, after, id)) return
-  const changed = Object.keys(peekChangedNodes(before, after))
-  const owner = changed.find(key => key !== id)
-  if (changed.length !== (owner === undefined ? 1 : 2) || (owner === undefined ? changed[0] !== id : !changed.includes(id))) return
-  // Page-root appends also change a page record, which does not carry the
-  // immutable node transition witness used by publisher capture. Keep them on
-  // the existing full-admission path; a frame append changes only node records.
-  if (owner === undefined) return
-  const oldOwner = before.nodes[owner], nextOwner = after.nodes[owner]
-  if (!oldOwner || !nextOwner || oldOwner.kind !== 'frame' ||
-      nextOwner.children.length !== oldOwner.children.length + 1 ||
-      nextOwner.children[nextOwner.children.length - 1] !== id ||
-      !oldOwner.children.every((child, index) => nextOwner.children[index] === child)) return
+  const verified = strokeAppendOwner(before, after, id)
+  if (!verified || verified.frame === undefined) return
+  const owner = verified.frame
   const pages = before.pages.filter(page => page.children.includes(owner))
-  if (pages.length !== 1 || before.pages !== after.pages) return
+  if (pages.length !== 1) return
   return { pageId: pages[0].id, ids: [id, owner], layout: false }
 }

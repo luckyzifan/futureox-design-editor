@@ -176,3 +176,12 @@ test('repeated pointer queries reuse generation marks without retaining stale or
   expect(index.query(box(0, 0, 256, 256)).map((e) => e.id)).toEqual(
     linear(current, box(0, 0, 256, 256)).map((e) => e.id))
 })
+
+test('query stamps wrap in the same 32-bit domain as the per-entry marks', () => {
+  const entries = [entry('wide', box(0, 0, 900, 500)), entry('inner', box(200, 100, 20, 10))]
+  const index = new SpatialIndex(entries)
+  const query = box(0, 0, 1024, 512)
+  expect(index.query(query)).toEqual(entries)
+  Reflect.set(index, 'queryGeneration', 0xffff_fffe)
+  for (let i = 0; i < 4; i++) expect(index.query(query)).toEqual(entries)
+})
