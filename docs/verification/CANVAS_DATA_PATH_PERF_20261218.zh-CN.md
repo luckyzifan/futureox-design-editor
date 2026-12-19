@@ -127,7 +127,7 @@
 
 | 命令或检查 | 结果 | 验证范围 |
 | --- | --- | --- |
-| `bun run test --maxWorkers=2`（受影响的 30 个 Vitest 文件：蒙版、覆盖率、渲染器、瓦片调度、原生源表面等） | 349 项通过 | JS 单测与 jsdom |
+| `bun run test --maxWorkers=2`（受影响的 30 个 Vitest 文件：蒙版、覆盖率、渲染器、瓦片调度、原生源表面等） | 349 项通过 | JS 单测与 jsdom；main 自身另有 6 个与本分支无关的失败用例，见下文 GitHub Actions 一项 |
 | `bun run typecheck` | 通过 | `tsc --noEmit` |
 | `node scripts/check-repo-contracts.mjs` | 0 违规 | 仓库契约 |
 | `node scripts/check-ratchets.mjs` | 15 项棘轮保持或下降，文件行数预算满足 | 仓库棘轮（CI 的 `repo-contracts` 作业会跑同一脚本） |
@@ -165,4 +165,7 @@
 - WebGL 回退的上传镜像有记录型 GL 替身的单测，网页侧已完成的部分（定向输入与 22 例语料）覆盖它在真实 WebGL2 上的上传路径，但只在 macOS 的系统 Chrome（ANGLE Metal 后端）上跑过；Windows 的 ANGLE/D3D 与 Linux 的 ANGLE/Vulkan、Mesa 没有运行。没有单独计时。
 - 原生套件在未改动的 main 上并非全绿。本 PR 的原生结论是“与基线逐字节相同”，不是“套件通过”。
 - 像素对拍跑在去掉两行注释之前的候选上：`ProgressiveSurface.tsx` 里为 `console.debug` 改动加的两行注释后来为了满足文件行数棘轮被删除，其余源码与本分支相同。
-- GitHub Actions 由 PR 自动触发，本机没有另行触发。已知两项：`repo-contracts` 作业的行数棘轮曾因上述两行注释失败（4931 行，上限 4929），删除后通过；`rust-test` 与 `rust-clippy` 在本分支和当天的其他分支上同样失败，原因是 main 上既有的 `design-native-accel/csrc/pixel_simd.cpp:439` 在 x86_64 GCC 下编译错误（`cannot convert 'const __m128' to '__m128i'`），本分支没有改动该文件。其余作业的结果以 PR 页面为准。
+- GitHub Actions 由 PR 自动触发，本机没有另行触发。`repo-contracts`（Linux）的行数棘轮曾因上述两行注释失败（4931 行，上限 4929），删除后通过。去掉注释后的提交上，`desktop-linux`、`desktop-macos`、`frontend-typecheck`、`frontend-tests (4)`、Linux 与 macOS 的 `repo-contracts`、`rust-format`、`wasm-kernel-windows` 通过；`wasm-kernel` 有一次因 crates.io 下载超时失败，同一提交的另一次运行通过。其余失败的作业都与本分支无关：
+  - `rust-test`、`rust-clippy`：main 上既有的 `design-native-accel/csrc/pixel_simd.cpp:439` 在 x86_64 GCC 下编译错误（`cannot convert 'const __m128' to '__m128i'`）。本分支没有改动该文件，当天其他分支同样失败。
+  - `frontend-tests (1)(2)(3)`：6 个用例，分布在 `stroke-normalization`（三个精度契约）、`wave3c-perf-hygiene-2170`、`import-fig-issues-2817-2820`、`theme-hover-overlay-2734-2748`。其他分支的 CI 上同样失败；本机在未改动的 main `12cfb6265` 和本分支上运行这 4 个文件，结果相同（各 6 个失败、34 个通过，失败位置一致）。
+  - `repo-contracts-windows`、`repo-contracts-windows-2022`：`design-desktop` 宿主套件里一个关于语法错误信息的断言失败；同一作业里的行数棘轮通过。
