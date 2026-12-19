@@ -43,60 +43,36 @@ pub(super) fn exact_line_by_exponents<const CHANNELS: usize>(
 ) -> bool {
     const BLOCK: usize = 64;
     let extra = 32 - ((window as u32).saturating_sub(1)).leading_zeros();
-    let (mut max_bits, mut min_nonzero_bits) = (0_u32, u32::MAX);
-    // Checked once per block, so the scan over a block has no data-dependent
-    // branch and a line that cannot qualify is left after one block at most.
-    let rejected = |max_bits: u32, min_nonzero_bits: u32| {
-        // A sign, a value above 1, infinity and NaN all exceed the pattern of
-        // 1. A subnormal is a nonzero sample below the smallest normal.
-        max_bits > 0x3f80_0000
-            || min_nonzero_bits < 0x0080_0000
-            || i64::from(max_bits >> 23) - i64::from(min_nonzero_bits >> 23) + 24 + i64::from(extra)
-                > 52
-    };
-    let mut blocks = line.as_flattened().chunks_exact(BLOCK);
-    for block in &mut blocks {
-        scan_patterns(block, &mut max_bits, &mut min_nonzero_bits);
-        if rejected(max_bits, min_nonzero_bits) {
+    // A zero word wraps to MAX and cannot lower the minimum. Restore
+    // the original word after the reduction, keeping MAX for an all-zero
+    // line. Signs, infinities and NaNs are rejected by the maximum.
+    let mut hi = [0_u32; 4];
+    let mut lo = [u32::MAX; 4];
+    let (blocks, tail) = line.as_flattened().as_chunks::<BLOCK>();
+    for block in blocks {
+        let (chunks, _) = block.as_chunks::<4>();
+        for chunk in chunks {
+            for lane in 0..4 {
+                let bits = chunk[lane].to_bits();
+                hi[lane] = hi[lane].max(bits);
+                lo[lane] = lo[lane].min(bits.wrapping_sub(1));
+            }
+        }
+        if hi.iter().any(|&value| value > 0x3f80_0000) {
             return false;
         }
     }
-    let remainder = blocks.remainder();
-    scan_patterns(remainder, &mut max_bits, &mut min_nonzero_bits);
-    !rejected(max_bits, min_nonzero_bits)
-}
-
-/// Two reductions over the sample patterns: the largest raw pattern of any
-/// sample and the smallest pattern of a nonzero one. Four words at a time.
-fn scan_patterns(values: &[f32], max_bits: &mut u32, min_nonzero_bits: &mut u32) {
-    const LANES: usize = 4;
-    let mut max_lane = [0_u32; LANES];
-    let mut min_lane = [u32::MAX; LANES];
-    let mut chunks = values.chunks_exact(LANES);
-    for chunk in &mut chunks {
-        let chunk: [f32; LANES] = chunk.try_into().unwrap();
-        let bits: [u32; LANES] = chunk.map(f32::to_bits);
-        for lane in 0..LANES {
-            // Zero must not lower the smallest nonzero pattern.
-            let zero = u32::from(bits[lane] == 0).wrapping_neg();
-            max_lane[lane] = max_lane[lane].max(bits[lane]);
-            min_lane[lane] = min_lane[lane].min(bits[lane] | zero);
-        }
+    let mut max_bits = hi.into_iter().max().unwrap();
+    let mut min_bits = lo.into_iter().min().unwrap();
+    for value in tail {
+        let bits = value.to_bits();
+        max_bits = max_bits.max(bits);
+        min_bits = min_bits.min(bits.wrapping_sub(1));
     }
-    for lane in 0..LANES {
-        *max_bits = (*max_bits).max(max_lane[lane]);
-        *min_nonzero_bits = (*min_nonzero_bits).min(min_lane[lane]);
-    }
-    for &value in chunks.remainder() {
-        scan_patterns_short(value, max_bits, min_nonzero_bits);
-    }
-}
-
-fn scan_patterns_short(value: f32, max_bits: &mut u32, min_nonzero_bits: &mut u32) {
-    let bits = value.to_bits();
-    let zero = u32::from(bits == 0).wrapping_neg();
-    *max_bits = (*max_bits).max(bits);
-    *min_nonzero_bits = (*min_nonzero_bits).min(bits | zero);
+    let min_nonzero_bits = min_bits.saturating_add(1);
+    max_bits <= 0x3f80_0000
+        && min_nonzero_bits >= 0x0080_0000
+        && i64::from(max_bits >> 23) - i64::from(min_nonzero_bits >> 23) + 24 + i64::from(extra) <= 52
 }
 
 /// Exact lines only ([`exact_line_by_exponents`]). The window sums are exact,

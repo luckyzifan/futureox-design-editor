@@ -463,3 +463,30 @@ fn non_finite_channel_of_an_uncertified_pixel_is_rejected() {
         assert!(run.is_err(), "{bad}");
     }
 }
+
+#[test]
+fn block_exponents_match_scalar_bounds_including_partial_blocks() {
+    let cases = [
+        0_u32, 0x8000_0000, 1, 0x007f_ffff, 0x0080_0000, 0x3f80_0000,
+        0x3f80_0001, 0x7f80_0000, 0x7fc0_0017, 0xffff_ffff,
+    ];
+    for len in [0, 1, 3, 4, 63, 64, 65, 127, 128, 129, 512] {
+        let mut line = vec![[0_f32]; len];
+        assert!(exact_line_by_exponents(&line, 64));
+        if len == 0 {
+            continue;
+        }
+        line.fill([1.0]);
+        for word in cases.into_iter().chain((1..=127).map(|e| e << 23)) {
+            for pos in [0, len / 2, len - 1] {
+                line[pos][0] = f32::from_bits(word);
+                let max = line.iter().map(|v| v[0].to_bits()).max().unwrap();
+                let min = line.iter().map(|v| v[0].to_bits()).filter(|&x| x != 0).min().unwrap_or(u32::MAX);
+                let expected = max <= 0x3f80_0000 && min >= 0x0080_0000
+                    && (max >> 23) as i32 - (min >> 23) as i32 + 24 + 6 <= 52;
+                assert_eq!(exact_line_by_exponents(&line, 64), expected);
+                line[pos][0] = 1.0;
+            }
+        }
+    }
+}
