@@ -27,6 +27,14 @@ FREETYPE2_NO_PKG_CONFIG = { value = "1", force = true }
 # array values such as `rustflags` are concatenated, so each flag would be
 # applied twice and every seeded fingerprint would be rebuilt.
 
+# MSVC 14.50 leaves __STDC_NO_ATOMICS__ undefined in its default C mode but
+# ships a <stdatomic.h> that fails with C1189 unless /std:c11 is given.
+# libdeflate, the .fig inflater in design-formats, includes that header
+# whenever the macro is absent, which stops every Windows native build on that
+# toolset. State what /std:c11 states so libdeflate keeps its volatile fallback.
+CFLAGS_x86_64_pc_windows_msvc = { value = "-D__STDC_NO_ATOMICS__", force = true }
+CFLAGS_aarch64_pc_windows_msvc = { value = "-D__STDC_NO_ATOMICS__", force = true }
+
 # Link the MSVC C/C++ runtime statically into Windows native executables so
 # sidecar, design-render, design-prepare, and futureox-design-agent start on
 # clean Windows machines without VC++ 2015-2022 Redistributable preinstalled.
