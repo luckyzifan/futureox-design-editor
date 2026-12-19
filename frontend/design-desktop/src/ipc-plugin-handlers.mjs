@@ -19,6 +19,7 @@ function publicDeclaredPlugin(plugin) {
     manifestText: plugin.manifestText,
     ...(plugin.sketchFiles ? { sketchFiles: plugin.sketchFiles, manifestPath: plugin.manifestPath } : {}),
     ...(plugin.sketchResources ? { sketchResources: plugin.sketchResources } : {}),
+    ...(plugin.native ? { native: true, nativePlatforms: plugin.nativePlatforms, manifestPath: plugin.manifestPath } : {}),
   }
 }
 
@@ -51,7 +52,11 @@ export function createDesktopPluginHost({
   const pluginRuntimeNetwork = createPluginRuntimeNetwork()
 
   function pluginDirectoryHost() {
-    if (!pluginDirectories) pluginDirectories = createPluginDirectoryHost()
+    if (!pluginDirectories) {
+      pluginDirectories = createPluginDirectoryHost({
+        nativePolicyPath: path.join(getProfileRoot(), 'native-plugin-policy.json'),
+      })
+    }
     return pluginDirectories
   }
 
@@ -146,7 +151,7 @@ export function createDesktopPluginHost({
     const selected = await dialog.showOpenDialog({
       title: text[sketch ? 'openPluginArchiveSketch' : 'openPluginArchiveFigma'],
       properties: ['openFile'],
-      filters: [{ name: text.pluginArchiveFilter, extensions: ['zip', 'figma', 'sketchplugin'] }],
+      filters: [{ name: text.pluginArchiveFilter, extensions: ['zip', 'figma', 'sketchplugin', 'nativeplugin'] }],
     })
     if (selected.canceled || selected.filePaths.length !== 1) return { status: 'cancelled' }
     return { status: 'ok', ...await pluginDirectoryHost().takeArchive(selected.filePaths[0]) }
@@ -163,6 +168,11 @@ export function createDesktopPluginHost({
   register('plugins-read-resources', async value => {
     record(value, ['grant', 'paths'])
     return { status: 'ok', ...await pluginDirectoryHost().readResources(value.grant, value.paths) }
+  }, false)
+  register('plugins-native-run', async value => {
+    const { grant, input } = record(value, ['grant', 'input'])
+    if (typeof grant !== 'string') throw new Error('Invalid native plugin grant')
+    return { status: 'ok', ...await pluginDirectoryHost().runNative(grant, input) }
   }, false)
   register('plugins-compile-source', async value => {
     const { source } = record(value, ['source'])

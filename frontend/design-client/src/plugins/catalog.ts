@@ -1,5 +1,6 @@
 import { parsePluginManifest, type PluginEditorType, type PluginManifest } from './rich-host/manifest'
 import { isSketchPluginManifest, parseSketchManifest } from './rich-host/sketch-plugin'
+import { isNativePluginManifest, parseNativePluginManifest } from './rich-host/native-plugin'
 
 export type DeclaredPlugin = {
   grant: string
@@ -11,6 +12,8 @@ export type DeclaredPlugin = {
   capabilities: string[]
   sketchFiles?: string[]
   sketchResources?: string[]
+  native?: true
+  nativePlatforms?: string[]
   manifestPath?: string
 }
 
@@ -46,6 +49,25 @@ export function acceptedDeclaredPlugins(
     if (typeof manifestText !== 'string' || new TextEncoder().encode(manifestText).byteLength > 64 * 1024) continue
     let raw: unknown
     try { raw = JSON.parse(manifestText) } catch { continue }
+    if (isNativePluginManifest(raw)) {
+      let native: ReturnType<typeof parseNativePluginManifest>
+      try { native = parseNativePluginManifest(raw) } catch { continue }
+      if (!wanted.includes('figma') && !wanted.includes('dev')) continue
+      seen.add(grant)
+      plugins.push({
+        grant,
+        id: native.id,
+        name: native.name,
+        displayName: native.name,
+        manifestText,
+        editorType: ['figma', 'dev'],
+        capabilities: [],
+        native: true,
+        nativePlatforms: Object.keys(native.executables),
+        ...(manifestPath ? { manifestPath } : {}),
+      })
+      continue
+    }
     if (isSketchPluginManifest(raw, manifestPath)) {
       let sketch: ReturnType<typeof parseSketchManifest>
       try { sketch = parseSketchManifest(raw) } catch { continue }

@@ -306,6 +306,7 @@ contextBridge.exposeInMainWorld(
       read: value => invoke('plugins-read', value),
       readResources: value => invoke('plugins-read-resources', value),
       execSync: value => ipcRenderer.sendSync('design-desktop:plugins-exec', value),
+      runNative: value => invoke('plugins-native-run', value),
       compileSource: value => invoke('plugins-compile-source', value),
       fetch: value => invoke('plugins-fetch', value),
       storage: Object.freeze({

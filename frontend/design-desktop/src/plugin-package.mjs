@@ -6,6 +6,10 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { crc32 as nodeCrc32, inflateRawSync } from 'node:zlib'
 import { compilePluginTypeScript, PLUGIN_SOURCE_BYTES } from './plugin-source.mjs'
+import {
+  NATIVE_PLUGIN_EXECUTABLE_BYTES, isNativePluginManifestObject, nativePlatformKey, parseNativePluginManifestValue,
+  resolveNativeFolderExecutable, runNativePlugin,
+} from './native-plugin-host.mjs'
 
 export const PLUGIN_MANIFEST_BYTES = 64 * 1024
 export const PLUGIN_FILE_BYTES = 1024 * 1024
@@ -275,6 +279,9 @@ export function parseDeclaredPluginManifest(text, { manifestPath = 'manifest.jso
   let value
   try { value = JSON.parse(text) } catch { throw new Error('Invalid plugin manifest') }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid plugin manifest')
+  if (isNativePluginManifestObject(value)) {
+    return parseNativePluginManifestValue(value)
+  }
   if (isSketchPluginManifestObject(value, manifestPath)) {
     return parseSketchDeclaredManifest(value)
   }
@@ -314,6 +321,12 @@ async function readLocalManifestDescriptor(root) {
   let manifest
   try { manifest = JSON.parse(text) } catch { return { manifestText: text, manifestPath, sketchPrefix } }
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return { manifestText: text, manifestPath, sketchPrefix }
+  }
+  if (isNativePluginManifestObject(manifest)) {
+    if (typeof manifest.id === 'string' && manifest.id.trim().startsWith(LOCAL_FOLDER_ID_PREFIX)) {
+      throw new Error('Reserved local plugin id')
+    }
     return { manifestText: text, manifestPath, sketchPrefix }
   }
   if (isSketchPluginManifestObject(manifest, manifestPath)) {
@@ -405,7 +418,21 @@ export async function scanDeclaredPlugins(root, options = {}) {
       const { manifestText, manifestPath, sketchPrefix } = await readLocalManifestDescriptor(folderReal)
       const manifest = parseDeclaredPluginManifest(manifestText, { manifestPath })
       if (seen.has(manifest.id)) { skipped += 1; continue }
-      if (manifest.sketch) {
+      if (manifest.native) {
+        const platformKey = nativePlatformKey()
+        if (!platformKey) throw new Error('Native plugin platform is unsupported')
+        resolveNativeFolderExecutable(folderReal, manifest, platformKey, { readBytes: false })
+        seen.add(manifest.id)
+        plugins.push({
+          id: manifest.id,
+          name: manifest.name,
+          manifestText,
+          manifestPath,
+          root: folderReal,
+          native: true,
+          nativePlatforms: Object.keys(manifest.executables),
+        })
+      } else if (manifest.sketch) {
         const sketchRoot = sketchPrefix ? path.join(folderReal, sketchPrefix) : folderReal
         if (options.watchFolders && sketchPrefix) {
           await watchSourceParent(folderReal, manifestPath, options.watchFolders, false)
@@ -803,7 +830,9 @@ async function readArchiveFileBytes(filePath) {
 function buildGrantMetadata(manifestText, manifestPath, sketchFiles = [], sketchResources = []) {
   const parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
   const declaredFiles = new Set()
-  if (parsed.sketch) {
+  if (parsed.native) {
+    // Native plugins execute only through runNative() and never expose script files.
+  } else if (parsed.sketch) {
     for (const s of parsed.scripts) declaredFiles.add(s)
     for (const s of sketchFiles) declaredFiles.add(s)
     if (sketchResources.length > PLUGIN_SKETCH_RESOURCES) throw new Error('Sketch plugin resources exceed the host limit')
@@ -823,7 +852,7 @@ function buildGrantMetadata(manifestText, manifestPath, sketchFiles = [], sketch
   }
 }
 
-export function createPluginDirectoryHost() {
+export function createPluginDirectoryHost({ nativePolicyPath = null } = {}) {
   const grants = new Map()
   let declared = new Map()
   let picked = null
@@ -833,6 +862,11 @@ export function createPluginDirectoryHost() {
       const rootReal = await realpath(root)
       const { manifestText, manifestPath, sketchPrefix } = await readLocalManifestDescriptor(rootReal)
       const parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+      if (parsed.native) {
+        const platformKey = nativePlatformKey()
+        if (!platformKey) throw Object.assign(new Error('Native plugins are unsupported on this platform'), { code: 'NATIVE_PLATFORM_UNSUPPORTED' })
+        resolveNativeFolderExecutable(rootReal, parsed, platformKey, { readBytes: false })
+      }
       const sketchRoot = sketchPrefix ? path.join(rootReal, sketchPrefix) : rootReal
       const sketchFiles = parsed.sketch ? await enumerateSketchFolderFiles(sketchRoot) : undefined
       const sketchResources = parsed.sketch ? await enumerateSketchFolderResources(rootReal, manifestPath) : undefined
@@ -856,6 +890,7 @@ export function createPluginDirectoryHost() {
         displayName: path.basename(rootReal),
         ...(sketchFiles ? { sketchFiles, manifestPath } : {}),
         ...(sketchResources ? { sketchResources } : {}),
+        ...(parsed.native ? { manifestPath, native: true, nativePlatforms: Object.keys(parsed.executables) } : {}),
       }
     },
     /** Admit a user-picked .zip / .figma / .sketchplugin archive directly in main process.
@@ -877,8 +912,24 @@ export function createPluginDirectoryHost() {
       const sketchFiles = parsed.sketch ? [] : undefined
       const sketchResources = parsed.sketch ? [] : undefined
       const resourceFiles = parsed.sketch ? new Map() : undefined
+      const nativeFiles = parsed.native ? new Map() : undefined
       let resourceBytes = 0
-      for (const [fullPath, buf] of entries) {
+      if (parsed.native) {
+        const declaredPaths = new Set(Object.values(parsed.executables))
+        for (const [fullPath, buf] of entries) {
+          if (!fullPath.startsWith(archiveRoot) || fullPath === manifestPath) continue
+          const rel = fullPath.slice(archiveRoot.length)
+          if (!declaredPaths.has(rel)) continue
+          if (nativeFiles.has(rel) || buf.length <= 0 || buf.length > NATIVE_PLUGIN_EXECUTABLE_BYTES) {
+            throw new Error('Invalid native plugin executable')
+          }
+          nativeFiles.set(rel, Buffer.from(buf))
+        }
+        for (const rel of declaredPaths) {
+          if (!nativeFiles.has(rel)) throw new Error('Native plugin archive is missing a declared executable')
+        }
+      }
+      for (const [fullPath, buf] of parsed.native ? [] : entries) {
         if (parsed.sketch) {
           const resource = sketchBundleResourceName(manifestPath, fullPath)
           if (resource) {
@@ -918,6 +969,7 @@ export function createPluginDirectoryHost() {
         sketchFiles,
         sketchResources,
         resourceFiles,
+        nativeFiles,
         archiveFiles,
         ...meta,
       })
@@ -927,6 +979,7 @@ export function createPluginDirectoryHost() {
         displayName: path.basename(real),
         ...(sketchFiles ? { sketchFiles, manifestPath } : {}),
         ...(sketchResources ? { sketchResources } : {}),
+        ...(parsed.native ? { manifestPath, native: true, nativePlatforms: Object.keys(parsed.executables) } : {}),
       }
     },
     /** Refresh declarations and retain grants for unchanged packages and the picked folder. */
@@ -969,6 +1022,9 @@ export function createPluginDirectoryHost() {
           }
         }
         next.set(plugin.id, { grant, root: plugin.root, manifestText: plugin.manifestText, manifestPath })
+        const nativeMeta = meta.parsed.native
+          ? { manifestPath, native: true, nativePlatforms: Object.keys(meta.parsed.executables) }
+          : {}
         enabled.push({
           grant,
           id: plugin.id,
@@ -977,6 +1033,7 @@ export function createPluginDirectoryHost() {
           manifestText: plugin.manifestText,
           ...(sketchFiles ? { sketchFiles, manifestPath } : {}),
           ...(sketchResources ? { sketchResources } : {}),
+          ...nativeMeta,
         })
       }
       for (const [id, entry] of declared) {
@@ -1082,6 +1139,31 @@ export function createPluginDirectoryHost() {
       } finally {
         if (tempDir) rmSync(tempDir, { recursive: true, force: true })
       }
+    },
+    /** Execute one host-authorized native CLI plugin. Execution is always
+     * re-authorized from the host policy file and the exact executable bytes. */
+    async runNative(id, input) {
+      const entry = grants.get(id)
+      if (!entry || !entry.parsed.native) throw Object.assign(new Error('Plugin is not an authorized native plugin'), { code: 'PLUGIN_GRANT' })
+      const platformKey = nativePlatformKey()
+      if (!platformKey) throw Object.assign(new Error('Native plugins are unsupported on this platform'), { code: 'NATIVE_PLATFORM_UNSUPPORTED' })
+      const relative = entry.parsed.executables[platformKey]
+      if (!relative) throw Object.assign(new Error(`Native plugin has no executable for ${platformKey}`), { code: 'NATIVE_PLATFORM_UNSUPPORTED' })
+      let executableBytes, executableName
+      if (entry.kind === 'archive') {
+        executableBytes = entry.nativeFiles?.get(relative)
+        if (!executableBytes) throw Object.assign(new Error('Native plugin executable is missing'), { code: 'NATIVE_EXECUTABLE_MISSING' })
+        executableName = path.basename(relative)
+      } else {
+        const resolved = resolveNativeFolderExecutable(entry.root, entry.parsed, platformKey)
+        executableBytes = resolved.bytes
+        executableName = resolved.basename
+      }
+      if (grants.get(id) !== entry) throw Object.assign(new Error('Plugin is no longer authorized'), { code: 'PLUGIN_GRANT' })
+      return await runNativePlugin({
+        manifest: entry.parsed, platformKey, executableBytes, executableName,
+        policyPath: nativePolicyPath, input,
+      })
     },
     /** Host-owned network allowlist derived strictly from the admitted manifest. */
     allowedDomains(id) {

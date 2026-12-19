@@ -557,6 +557,56 @@ test('PluginPanel loads Sketch bundle resources and forwards synchronous process
   } finally { current.dispose() }
 })
 
+test('PluginPanel lists native CLI plugins and runs them through the desktop host bridge', async () => {
+  interfacePreference.set({ locale: 'en' })
+  const nativeGrant = '44444444-4444-4444-8444-444444444444'
+  const nativeManifest = JSON.stringify({
+    schema: 'futureox.native-plugin@1',
+    id: 'com.example.native.echo',
+    name: 'Native Echo',
+    version: '1.0.0',
+    executables: { 'darwin-arm64': 'bin/echo' },
+    permissions: ['notify'],
+  })
+  const calls: unknown[] = []
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok' as const, plugins: [{
+        grant: nativeGrant,
+        id: 'com.example.native.echo',
+        name: 'Native Echo',
+        displayName: 'Native Echo',
+        manifestText: nativeManifest,
+        manifestPath: 'manifest.json',
+        native: true,
+        nativePlatforms: ['darwin-arm64'],
+      }] }),
+      runNative: async (request: unknown) => {
+        calls.push(request)
+        return { status: 'ok' as const, messages: [{ type: 'notify' as const, text: 'native done' }], result: { ok: true } }
+      },
+      openUi: async () => ({ status: 'ok' as const }),
+      closeUi: async () => ({ status: 'ok' as const }),
+      postUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: () => () => {},
+      onUiClosed: () => () => {},
+      onLaunch: () => () => {},
+      onChanged: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  const { Editor: EditorClass } = await import('../engine')
+  const { blank } = await import('../model')
+  const current = new EditorClass(blank('Native plugin panel'))
+  try {
+    await act(async () => {
+      root.render(<PluginPanel editor={current} desktop={desktop} launch={{ grant: nativeGrant, token: 1 }} onClose={() => {}} />)
+    })
+    await vi.waitFor(() => expect(calls).toEqual([{ grant: nativeGrant, input: {} }]))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('native done'))
+    expect(document.body.textContent).toContain('Native Echo')
+  } finally { current.dispose() }
+})
+
 test('#2679 permanently mounted PluginPanel refreshes stale catalog on reopen and on menu launch, and runs .sketchplugin bundles', async () => {
   interfacePreference.set({ locale: 'en' })
   const sketchGrant = '22222222-2222-4222-8222-222222222222'

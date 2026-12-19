@@ -19,6 +19,7 @@ import type { PluginFetch } from './rich-host/network'
 import { openPlugin, type PluginController } from './rich-host/runtime'
 import type { PluginCodegenOutput, PluginPromptRequest, PluginPromptResult } from './rich-host/session'
 import { buildSketchPluginBundle, isSketchPluginManifest, parseSketchManifest } from './rich-host/sketch-plugin'
+import { isNativePluginManifest, parseNativePluginManifest, type NativePluginManifest } from './rich-host/native-plugin'
 import { pluginEditorEvents } from './rich-host/ui-document'
 import { samplePlugin } from './sample-plugin'
 import './plugin-panel.css'
@@ -58,6 +59,7 @@ const copy = {
     none: '未找到本机插件。放入插件文件夹后重新打开此面板。',
     rescan: '重新扫描',
     missing: '当前编辑模式无法运行这个本机插件。',
+    nativeUnavailable: '原生插件需要桌面宿主执行。',
   },
   en: {
     title: 'Plugins',
@@ -93,6 +95,7 @@ const copy = {
     none: 'No local plugins found. Add a plugin folder and reopen this panel.',
     rescan: 'Rescan',
     missing: 'That local plugin is unavailable in this editor mode.',
+    nativeUnavailable: 'Native plugins require the desktop host.',
   },
 } as const
 
@@ -541,6 +544,30 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     await run(samplePlugin.manifestText, samplePlugin.mainSource, samplePlugin.uiHtml, [], 'run')
   }
 
+  async function runNativeGrant(grant: string, manifest: NativePluginManifest, command?: string) {
+    stop()
+    const token = generation.current
+    setError('')
+    setWarnings([])
+    setStatus('')
+    const runNative = desktop?.plugins?.runNative
+    if (!runNative) { setError(text.nativeUnavailable); return }
+    setRunning(true)
+    try {
+      const reply = await runNative({ grant, input: command === undefined ? {} : { command } })
+      if (token !== generation.current) return
+      if (reply.status === 'cancelled') { setRunning(false); return }
+      if (reply.status !== 'ok') { setError(reply.message); setRunning(false); return }
+      const message = reply.messages.length ? reply.messages[reply.messages.length - 1].text : ''
+      setStatus(message || manifest.name)
+      setRunning(false)
+    } catch (cause) {
+      if (token !== generation.current) return
+      setError(cause instanceof Error ? cause.message : String(cause))
+      setRunning(false)
+    }
+  }
+
   async function runManifest(
     grant: string,
     manifestText: string,
@@ -553,6 +580,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const plugins = desktop?.plugins
     if (!plugins) return
     const rawManifest = JSON.parse(manifestText)
+    if (isNativePluginManifest(rawManifest)) {
+      await runNativeGrant(grant, parseNativePluginManifest(rawManifest), command)
+      return
+    }
     if (isSketchPluginManifest(rawManifest, manifestPath ?? '')) {
       const parsed = parseSketchManifest(rawManifest)
       const paths = sketchFiles && sketchFiles.length > 0
@@ -611,7 +642,13 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }
 
   async function runListed(plugin: DeclaredPlugin, launch: PluginLaunchMode = mode, command?: string) {
-    try { await runManifest(plugin.grant, plugin.manifestText, launch, plugin.sketchFiles, plugin.manifestPath, command, plugin.sketchResources) }
+    try {
+      if (plugin.native) {
+        await runNativeGrant(plugin.grant, parseNativePluginManifest(JSON.parse(plugin.manifestText)), command)
+        return
+      }
+      await runManifest(plugin.grant, plugin.manifestText, launch, plugin.sketchFiles, plugin.manifestPath, command, plugin.sketchResources)
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); stop() }
   }
   runListedRef.current = runListed
