@@ -1,4 +1,5 @@
 import type { DesignDocument, Matrix } from '../../model'
+import { documentNodeCount } from '../../document-node-count'
 import { equalValue } from '../../document-patch'
 import type { GpuPaint, GpuScene, PathMesh, Rect } from './types'
 
@@ -56,7 +57,7 @@ export function previewTranslationDelta(scene: GpuScene, id: string, transform: 
 export function translatePreviewScene(scene: GpuScene, before: DesignDocument, after: DesignDocument): GpuScene | null {
   if (scene.softwareRaster || scene.rootInputBox || (scene.shadowSpreadPaths && Object.keys(scene.shadowSpreadPaths).length > 0) || before.animations?.length || after.id !== before.id ||
       Object.keys(before).length !== Object.keys(after).length ||
-      Object.keys(before.nodes).length !== Object.keys(after.nodes).length ||
+      documentNodeCount(before.nodes) !== documentNodeCount(after.nodes) ||
       Object.keys(after).some(k => k !== 'nodes' && !equalValue(after[k as keyof DesignDocument], before[k as keyof DesignDocument])) ||
       Object.values(scene.nodes).some(n => n.captureReplay || n.textureReplay || n.backdropOutputBox || n.shadowOutputBox || n.childrenInputBox || n.postCompositeBox)) return null
   const offsets = new Map<string, [number, number]>()
