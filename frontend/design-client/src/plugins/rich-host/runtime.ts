@@ -1,3 +1,4 @@
+import { isPluginParameterValue, type PluginParameterValue } from './parameter-values'
 import { newQuickJSWASMModuleFromVariant, shouldInterruptAfterDeadline, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime, type QuickJSWASMModule } from 'quickjs-emscripten-core'
 import RELEASE_SYNC from '@jitl/quickjs-wasmfile-release-sync'
 import { AutomationError } from '../../automation/types'
@@ -51,7 +52,7 @@ export type PluginHooks = {
   /** Manifest menu command. Omitted when the plugin has no menu. */
   command?: string
   /** Quick-action values supplied by the host. Without a prompt the run event omits parameters. */
-  parameters?: Readonly<Record<string, string | boolean>>
+  parameters?: Readonly<Record<string, PluginParameterValue>>
   /** Launch context the editor asks for. The manifest and capabilities choose the final one. */
   mode?: PluginLaunchMode
   isModeCurrent?: () => boolean
@@ -263,11 +264,11 @@ export class PluginController {
   suggestParameters(
     key: string,
     query: string,
-    parameters: Readonly<Record<string, string | boolean>> = {},
+    parameters: Readonly<Record<string, PluginParameterValue>> = {},
   ): { suggestions: Array<{ name: string; data: unknown }>; error: string | null; loadingMessage: string | null } {
     if (!this.context || this.session.closed) return { suggestions: [], error: null, loadingMessage: null }
     const handle = this.evalGuest(
-      `globalThis.__deliverPluginParameterInput(${JSON.stringify(key)}, ${JSON.stringify(query)}, ${JSON.stringify(parameters)})`,
+      `globalThis.__deliverPluginParameterInput(${JSON.stringify(key)}, ${JSON.stringify(query)}, JSON.parse(${JSON.stringify(JSON.stringify(parameters))}))`,
       'plugin-parameters.js',
     )
     if (!handle) return { suggestions: [], error: null, loadingMessage: null }
@@ -757,13 +758,12 @@ export async function openPluginParameterDiscovery(
 ) {
   const controller = await PluginController.open(bundle, editor, hooks, true)
   return {
-    suggest: (key: string, query: string, values?: Readonly<Record<string, string | boolean>>) => {
+    suggest: (key: string, query: string, values?: Readonly<Record<string, PluginParameterValue>>) => {
       const bounded = Object.fromEntries(Object.entries(values ?? {}).slice(0, 16)
-        .filter(([name, value]) => name.length <= 80 && (typeof value === 'boolean' || (typeof value === 'string' && value.length <= 16_384))))
+        .filter(([name, value]) => name.length <= 80 && isPluginParameterValue(value)))
       const result = controller.suggestParameters(key.slice(0, 80), query.slice(0, 512), bounded)
-      const suggestions = result.suggestions.filter(({ name, data }) =>
-        name.length <= 512 && (typeof data === 'boolean' || (typeof data === 'string' && data.length <= 16_384)))
-        .map(({ name, data }) => ({ name, data: data as string | boolean }))
+      const suggestions = result.suggestions.filter((item): item is { name: string; data: PluginParameterValue } =>
+        item.name.length <= 512 && isPluginParameterValue(item.data))
       return { ...result, suggestions }
     },
     close: () => controller.close(),

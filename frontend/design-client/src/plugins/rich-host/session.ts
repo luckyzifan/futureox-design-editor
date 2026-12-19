@@ -1,3 +1,4 @@
+import { isPluginParameterValue, type PluginParameterValue } from './parameter-values'
 import { createEditorDesignAutomation } from '../../automation'
 import { capturePluginRegion } from '../../automation/export'
 import { AutomationError } from '../../automation/types'
@@ -142,7 +143,7 @@ export type PluginSessionOptions = {
   /** Manifest permission names. They are recorded, and only teamlibrary reads an empty local catalog. */
   permissions?: readonly string[]
   /** Values supplied by the host for a quick-action run. No parameter prompt is opened. */
-  parameters?: Readonly<Record<string, string | boolean>> | null
+  parameters?: Readonly<Record<string, PluginParameterValue>> | null
   /** Open-document file key for a use_figma run. The Plugins panel leaves this unset. */
   fileKey?: string | null
   fetch?: PluginFetch
@@ -204,13 +205,12 @@ function parameterValues(value: PluginSessionOptions['parameters']) {
   if (value == null) return null
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new PluginApiError('invalid_value', 'Plugin parameters must be an object')
-  const result: Record<string, string | boolean> = {}
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry !== 'string' && typeof entry !== 'boolean')
-      throw new PluginApiError('invalid_value', 'Plugin parameter values must be strings or booleans')
-    result[key] = entry
+  const entries = Object.entries(value)
+  for (const [, entry] of entries) {
+    if (typeof entry !== 'string' && !isPluginParameterValue(entry))
+      throw new PluginApiError('invalid_value', 'Plugin parameter values must be bounded JSON data')
   }
-  return result
+  return Object.fromEntries(entries)
 }
 
 function finite(value: unknown, label: string, min: number, max: number): number {

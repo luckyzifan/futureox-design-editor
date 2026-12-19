@@ -1,3 +1,4 @@
+import { type PluginParameterValue } from './rich-host/parameter-values'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Editor } from '../engine'
 import { desktopBridge, type DesktopBridge, type PluginStorageOrigin } from '../desktop'
@@ -156,9 +157,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     command?: string
     step: 'commands' | 'parameters'
   } | null>(null)
-  const [paramValues, setParamValues] = useState<Record<string, string | boolean>>({})
+  const [paramValues, setParamValues] = useState<Record<string, PluginParameterValue>>({})
   const [paramLabels, setParamLabels] = useState<Record<string, string>>({})
-  const [paramChoices, setParamChoices] = useState<{key: string; items: Array<{name: string; data: string | boolean}>; error: string | null} | null>(null)
+  const [paramChoices, setParamChoices] = useState<{key: string; items: Array<{name: string; data: PluginParameterValue}>; error: string | null} | null>(null)
   const discovery = useRef<Promise<Awaited<ReturnType<typeof openPluginParameterDiscovery>> | null> | null>(null)
   const discoverySequence = useRef(0)
   const parameterDialog = pending?.step === 'parameters' ? pending : null
@@ -178,7 +179,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     }
   }, [editor, open, parameterDialog])
 
-  async function lookupParam(key: string, query: string, values: Record<string, string | boolean>) {
+  async function lookupParam(key: string, query: string, values: Record<string, PluginParameterValue>) {
     const sequence = ++discoverySequence.current
     const handle = discovery.current
     if (!handle) return
@@ -383,7 +384,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     source?: PluginStorageOrigin,
     command?: string,
     launch: PluginLaunchMode = mode,
-    parameters?: Record<string, string | boolean>,
+    parameters?: Record<string, PluginParameterValue>,
   ) {
     stop()
     const token = generation.current
@@ -402,7 +403,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     }
     // Collect manifest parameters in the panel before starting the plugin.
     if (parameters === undefined && bundle.manifest.parameters.length > 0) {
-      const defaults: Record<string, string | boolean> = {}
+      const defaults: Record<string, PluginParameterValue> = {}
       for (const param of bundle.manifest.parameters) {
         defaults[param.key] = param.type === 'boolean' ? false : ''
       }
