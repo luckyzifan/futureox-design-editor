@@ -201,9 +201,25 @@ function isExcludedBuildInput(name) {
   )
 }
 
+// These are compile-time host switches. Always forward explicit zeros so
+// neither Vite defaults nor a previously bundled experiment leak into a run.
+const renderSwitches = [
+  'VITE_DESIGN_ADAPTIVE_PAN_TILES',
+  'VITE_DESIGN_ADAPTIVE_TILE_BUDGET',
+  'VITE_DESIGN_DOUBLE_BUFFER_PRESENT',
+  'VITE_DESIGN_PRESENTER_TEXTURE_POOL',
+  'VITE_DESIGN_RESIDENT_VERTEX_BANKS',
+  'VITE_DESIGN_RIGID_SIBLING_SELECTION',
+  'VITE_DESIGN_SPATIAL_SOLID_BATCH',
+  'VITE_DESIGN_WORKER_OFFSCREEN_PRESENT',
+]
+
 export function renderExperiments(env = process.env) {
-  return ['VITE_DESIGN_ADAPTIVE_PAN_TILES', 'VITE_DESIGN_RIGID_SIBLING_SELECTION', 'VITE_DESIGN_SPATIAL_SOLID_BATCH']
-    .filter(name => env[name] === '1')
+  return renderSwitches.filter(name => env[name] === '1')
+}
+
+export function rendererSwitchEnvironment(experiments) {
+  return Object.fromEntries(renderSwitches.map(name => [name, experiments.includes(name) ? '1' : '0']))
 }
 
 export async function buildInputs(core) {

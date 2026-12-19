@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildInputs, buildOutput, buildProfile, buildTarget, nativeBuildEnvironment, cargoArtifactDirectory, hostBundleHashes, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, targetCrtContract, targetDetails } from './build-inputs.mjs'
+import { buildInputs, buildOutput, buildProfile, buildTarget, nativeBuildEnvironment, cargoArtifactDirectory, hostBundleHashes, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, rendererSwitchEnvironment, targetCrtContract, targetDetails } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar, installSidecarLink } from './install-sidecar.mjs'
 import { assertStaticMsvcCrtFile } from './pe-imports.mjs'
@@ -141,9 +141,7 @@ await Promise.all([
       path.join(core, 'frontend/design-client'),
       { env: { ...process.env,
         FUTUREOX_RENDER_DIAGNOSTIC_BUILD_IDENTITY: JSON.stringify(renderIdentity),
-        VITE_DESIGN_ADAPTIVE_PAN_TILES: experiments.includes('VITE_DESIGN_ADAPTIVE_PAN_TILES') ? '1' : '0',
-        VITE_DESIGN_RIGID_SIBLING_SELECTION: experiments.includes('VITE_DESIGN_RIGID_SIBLING_SELECTION') ? '1' : '0',
-        VITE_DESIGN_SPATIAL_SOLID_BATCH: experiments.includes('VITE_DESIGN_SPATIAL_SOLID_BATCH') ? '1' : '0',
+        ...rendererSwitchEnvironment(experiments),
         VITE_SOURCEMAP: rendererSourceMaps ? '1' : '0' } },
     ),
   )),
