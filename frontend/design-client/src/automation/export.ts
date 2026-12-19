@@ -1,5 +1,6 @@
 import { parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
 import { assertDocumentJson } from '../document-capacity'
+import { immutableDocument } from '../immutable-document'
 import { EMBEDDED_FONT_WARNING } from '../svg-font-embedding'
 import { hasLogic } from '../prototype-logic'
 import { EDITABLE_TEXT_WARNING } from '../svg-editable-text'
@@ -51,8 +52,8 @@ const HTML_ESCAPE: Readonly<Record<string, string>> = Object.freeze({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })
 const htmlEscape = (value: string) => value.replace(/[&<>"']/g, char => HTML_ESCAPE[char]!)
-const CSS_STRING_SAFE = /^[a-z\d _-]$/i
-const cssString = (value: string) => `"${Array.from(value, char => CSS_STRING_SAFE.test(char) ? char : `\\${char.codePointAt(0)!.toString(16)} `).join('')}"`
+const CSS_STRING_NEEDS_ESCAPE = /[^A-Za-z\d _-]/gu
+const cssString = (value: string) => `"${value.replace(CSS_STRING_NEEDS_ESCAPE, char => `\\${char.codePointAt(0)!.toString(16)} `)}"`
 const number = (value: number) => {
   if (!Number.isFinite(value) || Math.abs(value) > 1e12) throw new AutomationError('invalid_params', 'Export contains invalid geometry')
   return String(Math.round(value * 1e6) / 1e6)
@@ -314,18 +315,21 @@ function sliceContentSelection(document: DesignDocument, pageId: string, scope: 
 
 /** The menu and the automation export share the same resolved properties.
  * Collect declarations before they are bundled with HTML-only selectors. */
+const resolveAutomationLayout = (document: DesignDocument) =>
+  kernelLayout(document, immutableDocument(document) ? document : undefined)
 function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     collect?: (node:DesignNode,declarations:readonly string[],border?:string)=>void) {
   const options = codeOptions(input as Record<string, unknown>)
   // An explicit region is bounded after intersecting page layers are pruned;
   // checking the whole page budget first would reject large canvases whose
   // region only owns a handful of nodes.
+  let sourceContext: ReturnType<typeof contextEntries> | undefined
   if (!input.region) {
-    const source = contextEntries(document, { ...options, maxDepth: 64, limit: 500 })
-    if (source.omittedByDepth) throw new AutomationError('invalid_params', 'Code export exceeds 64 levels; select a smaller subtree')
-    if (source.entries.length > options.maxNodes!) throw new AutomationError('invalid_params', `Code export exceeds maxNodes (${options.maxNodes}); select a smaller subtree`)
+    sourceContext = contextEntries(document, { ...options, maxDepth: 64, limit: 500 })
+    if (sourceContext.omittedByDepth) throw new AutomationError('invalid_params', 'Code export exceeds 64 levels; select a smaller subtree')
+    if (sourceContext.entries.length > options.maxNodes!) throw new AutomationError('invalid_params', `Code export exceeds maxNodes (${options.maxNodes}); select a smaller subtree`)
   }
-  const resolved = kernelLayout(document)
+  const resolved = resolveAutomationLayout(document)
   const sliceScope = sliceExportScope(resolved, options.nodeIds) ?? (input.region ? regionExportScope(input.region) : undefined)
   const scopePage = sliceScope
     ? resolved.pages.find(item => item.id === (options.pageId ?? resolved.pages[0]?.id)) : undefined
@@ -336,11 +340,13 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   const sliceSelection = sliceScope && scopePage ? sliceContentSelection(resolved, scopePage.id, sliceScope) : undefined
   const scopedIds = sliceSelection?.roots
   const emptySliceScope = Boolean(sliceScope && sliceSelection && !sliceSelection.roots.length)
-  const resolvedContext = emptySliceScope ? undefined : contextEntries(resolved, {
-    ...options,
-    ...(scopedIds?.length ? { nodeIds: scopedIds } : sliceScope ? { nodeIds: sliceScope.ids } : {}),
-    maxDepth: 64, limit: 500,
-  })
+  const resolvedContext = emptySliceScope ? undefined
+    : !sliceScope && sourceContext && resolved === document ? sourceContext
+    : contextEntries(resolved, {
+      ...options,
+      ...(scopedIds?.length ? { nodeIds: scopedIds } : sliceScope ? { nodeIds: sliceScope.ids } : {}),
+      maxDepth: 64, limit: 500,
+    })
   const page = resolvedContext?.page ?? scopePage!
   const omittedByDepth = resolvedContext?.omittedByDepth ?? 0
   const entries = resolvedContext
@@ -356,8 +362,12 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   const slicePrunedParents = sliceSelection?.prunedParents ?? new Set<string>()
   if (entries.length > options.maxNodes! || omittedByDepth) throw new AutomationError('invalid_params', 'Resolved component subtree exceeds export limits; select a smaller subtree')
   const warnings: DesignAutomationWarning[] = []
+  const warnedKeys = new Set<string>()
   const warn = (code: string, message: string, nodeId?: string) => {
-    if (!warnings.some(w => w.code === code && w.nodeId === nodeId)) warnings.push({ code, message, ...(nodeId ? { nodeId } : {}) })
+    const key = `${code}\0${nodeId ?? ''}`
+    if (warnedKeys.has(key)) return
+    warnedKeys.add(key)
+    warnings.push({ code, message, ...(nodeId ? { nodeId } : {}) })
   }
   if (sliceScope) {
     const id = sliceScope.ids.length === 1 ? sliceScope.ids[0] : undefined
@@ -1176,11 +1186,11 @@ export function sketchCssAttributes(document:DesignDocument,pageId:string,nodeId
 /** Vector serialization reuses the existing native SVG path exporter. Unsupported
  * effects are rejected, never silently rasterized or claimed to be editable SVG. */
 export function exportDesignSvg(document: DesignDocument, input: CodeExportOptions & SvgExportOptions = {}) {
+  const resolved = resolveAutomationLayout(document)
   for (const key of Object.keys(input)) if (!['pageId', 'nodeIds', 'maxNodes', 'scale', 'precision', 'compression', 'textMode', 'fontMode', 'fontEmbeddingAllowed'].includes(key)) throw new AutomationError('invalid_params', `Unsupported SVG option: ${key}`)
   let svgOptions: ReturnType<typeof validateSvgOptions>
   try { svgOptions = validateSvgOptions({ scale: input.scale, precision: input.precision, compression: input.compression, textMode: input.textMode, fontMode: input.fontMode, fontEmbeddingAllowed: input.fontEmbeddingAllowed }) } catch (error) { throw new AutomationError('invalid_params', String(error)) }
   const options = codeOptions(input as Record<string, unknown>)
-  const resolved = kernelLayout(document)
   const selected = contextEntries(resolved, { ...options, maxDepth: 64 })
   if (selected.entries.length > options.maxNodes! || selected.omittedByDepth) throw new AutomationError('response_limit', 'SVG export scope exceeds node/depth limits')
   for (const { node } of selected.entries) for (const paint of [...node.fills, ...node.strokes.map(s => s.paint)]) {
@@ -1223,7 +1233,7 @@ async function renderProductRegion(document: DesignDocument, options: ProductReg
   if (options.nodeIds && options.nodeIds.length > PREVIEW_LIMITS.nodeIds) throw new AutomationError('invalid_params', 'Preview supports at most 256 node ids')
   const { exportImage, exportRasterBatch, rasterExportBounds } = await import('../export')
   options.signal?.throwIfAborted()
-  const prepared = kernelLayout(document)
+  const prepared = resolveAutomationLayout(document)
   const target = options.nodeIds ? { kind: 'selection' as const, nodeIds: selection.roots } : { kind: 'page' as const, padding: 0 }
   const bounds = rasterExportBounds(prepared, selection.page.id, target, format)
   const longest = Math.max(bounds.width, bounds.height)
