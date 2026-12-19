@@ -77,6 +77,7 @@ import { recoverPreviewBudget, isRecoverablePreviewBudget } from './preview-budg
 import { MAX_PREVIEW_TILE_SIDE, PreviewAdmission, isCompilerSpatialBudget, isSamplingFieldBudget, prepareWindowRetriable } from './preview-tiles'
 import { isDisplayBudgetError, isFloatImageBudgetError } from './gpu/display-budget'
 import { equalValue, applyDocumentPatch, documentPatch, type DocumentPatch } from '../document-patch'
+import { documentNodeCount } from '../document-node-count'
 import type { DesignDocument, Matrix } from '../model'
 import { preparePreviewSelection, previewTranslationDelta, translatePreviewScene } from './gpu/translated-scene'
 import { FrozenResidentOverlayPoses, resolveResidentOverlayFrame, stickyPresentedAffines, residentContentAffines, type RenderedRootPose } from './gpu/resident-affine-pose'
@@ -515,7 +516,6 @@ function invalidateTileCache() {
   fullDensityGaussianWindow = ''
   cacheGeneration++
 }
-
 function invalidateOwnerTileCache() {
   terminalDiagnostics.record('cache-invalidate',{requestId:diagnosticRequestId,generation:cacheGeneration,reasonCode:1,tileCacheBytes:tileCaches.bytes})
   tileCache.clear()
@@ -2808,7 +2808,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         const replacedDocumentId = laneState.loadedDocumentId !== '' && laneState.loadedDocumentId !== laneState.interactionDocument.id
           ? laneState.loadedDocumentId : undefined
         laneState.loadedDocumentId = laneState.interactionDocument.id
-        laneState.loadedNodeCount = Object.keys(laneState.interactionDocument.nodes).length
+        laneState.loadedNodeCount = documentNodeCount(laneState.interactionDocument.nodes)
         laneState.synchronizedInteractionDocument=laneState.interactionDocument
 
         if (derived || request.document !== laneState.loadedDocument || request.documentRevision !== laneState.loadedRevision) {
@@ -2885,7 +2885,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
             if (moved) translated = { options: laneState.compiledScene.options, scene: moved }
           }
           laneState.interactionDocument = next
-          laneState.loadedNodeCount = Object.keys(next.nodes).length
+          laneState.loadedNodeCount = documentNodeCount(next.nodes)
         }
         // Translation already passed geometry/clipping/resource validation and
         // uses the identical compile options. Avoid re-running Rust document
