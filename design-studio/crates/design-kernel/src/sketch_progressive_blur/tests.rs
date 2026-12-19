@@ -1083,3 +1083,550 @@ fn lowest_plate_linear_ramp_and_rotated_local_vector_capture_preserve_seam_order
         }
     }
 }
+
+fn fill_varied(surface: &mut Surface) {
+    let w = surface.rect.w as usize;
+    for y in 0..surface.rect.h as usize {
+        for x in 0..w {
+            surface.pixels[y * w + x] = Pixel([
+                ((x * 37 + y * 19) % 251) as f32 / 250.,
+                ((x * 11 + y * 43) % 241) as f32 / 240.,
+                ((x * 29 + y * 7 + (x * y) % 53) % 239) as f32 / 238.,
+                if (x + 3 * y) % 5 == 0 { 0.35 } else { 1. },
+            ]);
+        }
+    }
+}
+
+fn varied_surface(rect: Rect) -> Surface {
+    let mut surface = Surface::new(rect).unwrap();
+    fill_varied(&mut surface);
+    surface
+}
+
+fn varied_surface_in(rect: Rect, budget: &crate::memory::Budget) -> Surface {
+    let mut surface = Surface::new_in(rect, budget).unwrap();
+    fill_varied(&mut surface);
+    surface
+}
+
+fn field_strength_reference(field: &Field, x: f32, y: f32) -> f32 {
+    let project = |[a, b, c]: [f32; 3]| a.mul_add(x, b.mul_add(y, c));
+    let along = project(field.along);
+    let position = if field.radial {
+        let across = project(field.across);
+        (along * along + across * across).sqrt()
+    } else {
+        along
+    }
+    .clamp(0., 1.);
+    let after = field.stops.partition_point(|stop| stop[0] <= position);
+    if after == 0 {
+        return field.stops[0][1];
+    }
+    let [low, strength] = field.stops[after - 1];
+    let Some(&[high, end]) = field.stops.get(after) else {
+        return strength;
+    };
+    strength + (end - strength) * ((position - low) / (high - low))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_optical_plates_reference(
+    mut output: Surface,
+    original: &Surface,
+    origin: Point,
+    sigma: f32,
+    clamp_edges: bool,
+    byte: bool,
+    field: &Field,
+) -> Result<Surface, String> {
+    let strongest = field.stops.iter().map(|stop| stop[1]).fold(0f32, f32::max);
+    let levels = plate_sigmas(sigma * strongest, clamp_edges);
+    let (w, h) = (output.rect.w as usize, output.rect.h as usize);
+    let max_line = w.max(h);
+    let _prefix = output.reserve_scratch::<[f64; 4]>(max_line + 1)?;
+    let _line = output.reserve_scratch::<[f32; 4]>(max_line)?;
+    let mut scratch = PlateScratch {
+        prefix: vec![[0.; 4]; max_line + 1],
+        original: vec![[0.; 4]; max_line],
+    };
+    let mut current = original.new_like(original.rect)?;
+    let filter_words = levels
+        .iter()
+        .map(|level| {
+            let radius = (4. * level * optical_scale(clamp_edges)).round() as usize;
+            if radius <= 192 { 3 + radius } else { 2 }
+        })
+        .max()
+        .unwrap_or(0);
+    let _weights = output.reserve_scratch::<f32>(filter_words)?;
+    let mut prev_sigma = 0f32;
+    for &level in levels.iter().skip(1) {
+        blur_uniform_plate(
+            original,
+            &mut current,
+            &mut scratch,
+            level,
+            clamp_edges,
+            byte,
+        )?;
+        let lo = if prev_sigma > 0. {
+            prev_sigma
+        } else {
+            level * (0.7 / 1.5)
+        };
+        let interval = if prev_sigma > 0. {
+            (level / lo).log2()
+        } else {
+            level - lo
+        };
+        for y in 0..h {
+            crate::render_cancellation::checkpoint()?;
+            for x in 0..w {
+                let wx = output.rect.x as f32 + x as f32 + 0.5 + origin.x as f32;
+                let wy = output.rect.y as f32 + y as f32 + 0.5 + origin.y as f32;
+                let local = sigma * field_strength_reference(field, wx, wy);
+                if local > lo {
+                    let index = y * w + x;
+                    if local >= level {
+                        output.pixels[index] = current.pixels[index];
+                    } else {
+                        let t = if prev_sigma > 0. {
+                            ((local / lo).log2() / interval).clamp(0., 1.)
+                        } else {
+                            ((local - lo) / interval).clamp(0., 1.)
+                        };
+                        output.pixels[index] =
+                            Pixel(lerp4(output.pixels[index].0, current.pixels[index].0, t));
+                    }
+                }
+            }
+        }
+        prev_sigma = level;
+    }
+    if byte {
+        output.quantize_rgba8();
+    }
+    Ok(output)
+}
+
+fn apply_reference(
+    source: Surface,
+    params: &GradientBlurParameters,
+    matrix: Transform,
+    origin: Point,
+    sigma: f64,
+    clamp_edges: bool,
+    byte: bool,
+) -> Result<Surface, String> {
+    if !sigma.is_finite() || !(0. ..=512.).contains(&sigma) {
+        return Err("Sketch progressive blur sigma must be in [0,512]".into());
+    }
+    if source.rect.empty() || sigma == 0. {
+        return Ok(source);
+    }
+    let guard = Rect::new(
+        source.rect.x + origin.x.floor() as i32,
+        source.rect.y + origin.y.floor() as i32,
+        source.rect.w + 1,
+        source.rect.h + 1,
+    );
+    let field = Field::new(params, matrix, guard)?;
+    let sigma = sigma as f32;
+    let strongest = field.stops.iter().map(|stop| stop[1]).fold(0f32, f32::max);
+    if sigma * strongest * optical_scale(clamp_edges) <= 0.75 {
+        return Ok(source);
+    }
+    let original = source.try_clone()?;
+    apply_optical_plates_reference(source, &original, origin, sigma, clamp_edges, byte, &field)
+}
+
+fn assert_pixels_bit_equal(actual: &Surface, expected: &Surface, context: &str) {
+    assert_eq!(actual.rect, expected.rect, "{context}: rect");
+    assert_eq!(
+        actual.pixels.len(),
+        expected.pixels.len(),
+        "{context}: length"
+    );
+    for (index, (a, b)) in actual.pixels.iter().zip(&expected.pixels).enumerate() {
+        assert_eq!(
+            a.0.map(f32::to_bits),
+            b.0.map(f32::to_bits),
+            "{context}: pixel {index}"
+        );
+    }
+}
+
+fn block_ledger_bytes(
+    params: &GradientBlurParameters,
+    matrix: Transform,
+    rect: Rect,
+    origin: Point,
+    sigma: f32,
+    clamp_edges: bool,
+) -> usize {
+    let guard = Rect::new(
+        rect.x + origin.x.floor() as i32,
+        rect.y + origin.y.floor() as i32,
+        rect.w + 1,
+        rect.h + 1,
+    );
+    let field = Field::new(params, matrix, guard).unwrap();
+    let strongest = field.stops.iter().map(|stop| stop[1]).fold(0f32, f32::max);
+    let levels = plate_sigmas(sigma * strongest, clamp_edges);
+    let (w, h) = (rect.w as usize, rect.h as usize);
+    let max_line = w.max(h);
+    let filter_words = levels
+        .iter()
+        .map(|level| {
+            let radius = (4. * level * optical_scale(clamp_edges)).round() as usize;
+            if radius <= 192 { 3 + radius } else { 2 }
+        })
+        .max()
+        .unwrap_or(0);
+    // source + original clone + current surface, then scratch reservations.
+    3 * w * h * std::mem::size_of::<Pixel>()
+        + (max_line + 1) * std::mem::size_of::<[f64; 4]>()
+        + max_line * std::mem::size_of::<[f32; 4]>()
+        + filter_words * std::mem::size_of::<f32>()
+}
+
+#[test]
+fn field_row_bases_match_scalar_strength_bits() {
+    let mut linear = ramp(
+        "linear",
+        0.,
+        &[[0., 0.05], [0.35, 1.], [0.7, 0.2], [1., 0.85]],
+    );
+    linear.start = [-11.3, 17.75];
+    linear.end = [143.2, -29.4];
+    let mut radial = ramp(
+        "radial",
+        0.55,
+        &[[0., 0.2], [0.4, 1.], [0.75, 0.1], [1., 0.8]],
+    );
+    radial.start = [17.2, -8.4];
+    radial.end = [-93.7, 51.9];
+    let matrix = Transform([1.25, -0.22, 0.18, 0.91, 13.7, -5.2]);
+    for params in [&linear, &radial] {
+        let field = Field::new(params, matrix, Rect::new(-40, -30, 320, 240)).unwrap();
+        for y in [-13.25f32, -0.5, 0., 7.75, 137.125] {
+            let bases = field.row_bases(y);
+            for x in [-19.7f32, 0., 0.25, 41.5, 211.375] {
+                let expected = field_strength_reference(&field, x, y);
+                assert_eq!(
+                    field.strength(x, y).to_bits(),
+                    expected.to_bits(),
+                    "strength x={x} y={y}"
+                );
+                assert_eq!(
+                    field.strength_with_bases(x, bases).to_bits(),
+                    expected.to_bits(),
+                    "row strength x={x} y={y}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn optical_plate_cache_is_bit_exact_across_modes() {
+    let configs = [
+        (
+            "negative-origin",
+            Rect::new(0, 0, 11, 9),
+            Point::new(-3.25, 2.5),
+            Transform::default(),
+            [-4., 6.],
+            [10., 6.],
+        ),
+        (
+            "negative-rect-rotated",
+            Rect::new(-5, -3, 13, 10),
+            Point::new(5.75, -4.25),
+            Transform([0.94, 0.2, -0.2, 0.94, 1.5, -2.]),
+            [-2., -2.],
+            [18., -2.],
+        ),
+    ];
+    let sigmas = [0.5, 4.5, 18., 64., 512.];
+    for (config_name, rect, origin, matrix, linear_start, linear_end) in configs {
+        for clamp_edges in [false, true] {
+            for byte in [false, true] {
+                let mut ramps = Vec::new();
+                let mut steep = ramp("linear", 0., &[[0., 0.15], [0.45, 0.95], [1., 0.]]);
+                steep.start = linear_start;
+                steep.end = linear_end;
+                ramps.push(("linear-steep", steep));
+
+                let mut smooth = ramp(
+                    "linear",
+                    0.,
+                    &[[0., 0.05], [0.3, 0.9], [0.65, 0.35], [1., 1.]],
+                );
+                smooth.start = linear_start;
+                smooth.end = linear_end;
+                ramps.push(("linear-smooth", smooth));
+
+                let mut radial = ramp("radial", 1.4, &[[0., 0.2], [0.5, 1.], [1., 0.4]]);
+                radial.start = [linear_start[0] + 7., linear_start[1]];
+                radial.end = [linear_start[0] + 14., linear_start[1]];
+                ramps.push(("radial", radial));
+
+                let mut radial_sharp = ramp(
+                    "radial",
+                    0.6,
+                    &[[0., 0.], [0.3, 0.85], [0.302, 0.08], [1., 1.]],
+                );
+                radial_sharp.start = [linear_start[0] + 6., linear_start[1]];
+                radial_sharp.end = [linear_start[0] + 12., linear_start[1]];
+                ramps.push(("radial-sharp-stop", radial_sharp));
+
+                let mut constant = ramp("linear", 0., &[[0., 1.], [1., 1.]]);
+                constant.start = linear_start;
+                constant.end = linear_end;
+                ramps.push(("constant", constant));
+
+                for (ramp_name, params) in ramps {
+                    for sigma in sigmas {
+                        let context = format!(
+                            "{config_name}/{ramp_name}/clamp={clamp_edges}/byte={byte}/sigma={sigma}"
+                        );
+                        let actual = apply(
+                            varied_surface(rect),
+                            &params,
+                            matrix,
+                            origin,
+                            sigma,
+                            clamp_edges,
+                            byte,
+                            false,
+                        )
+                        .unwrap();
+                        let expected = apply_reference(
+                            varied_surface(rect),
+                            &params,
+                            matrix,
+                            origin,
+                            sigma,
+                            clamp_edges,
+                            byte,
+                        )
+                        .unwrap();
+                        assert_pixels_bit_equal(&actual, &expected, &context);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn optical_plate_cache_handles_unreferenced_tail_and_zero_edge_cases() {
+    let mut params = ramp("linear", 0., &[[0., 0.], [1., 1.]]);
+    params.start = [0., 4.];
+    params.end = [192., 4.];
+    let rect = Rect::new(0, 0, 9, 7);
+    for (sigma, clamp_edges, byte) in [
+        (1., false, false),
+        (1., true, true),
+        (64., false, true),
+        (64., true, false),
+    ] {
+        for origin in [Point::default(), Point::new(-2.25, 3.5)] {
+            let context =
+                format!("tail sigma={sigma} clamp={clamp_edges} byte={byte} origin={origin:?}");
+            let actual = apply(
+                varied_surface(rect),
+                &params,
+                Transform::default(),
+                origin,
+                sigma,
+                clamp_edges,
+                byte,
+                false,
+            )
+            .unwrap();
+            let expected = apply_reference(
+                varied_surface(rect),
+                &params,
+                Transform::default(),
+                origin,
+                sigma,
+                clamp_edges,
+                byte,
+            )
+            .unwrap();
+            assert_pixels_bit_equal(&actual, &expected, &context);
+        }
+    }
+
+    // sigma == 0, below-threshold sigma, and empty surfaces take the early exits.
+    let source = varied_surface(rect);
+    for sigma in [0., 0.5] {
+        let actual = apply(
+            source.try_clone().unwrap(),
+            &params,
+            Transform::default(),
+            Point::default(),
+            sigma,
+            false,
+            true,
+            false,
+        )
+        .unwrap();
+        let expected = apply_reference(
+            source.try_clone().unwrap(),
+            &params,
+            Transform::default(),
+            Point::default(),
+            sigma,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_pixels_bit_equal(&actual, &expected, &format!("early sigma={sigma}"));
+    }
+    let empty_rect = Rect::new(0, 0, 0, 0);
+    let actual = apply(
+        varied_surface(empty_rect),
+        &params,
+        Transform::default(),
+        Point::default(),
+        12.,
+        true,
+        false,
+        false,
+    )
+    .unwrap();
+    let expected = apply_reference(
+        varied_surface(empty_rect),
+        &params,
+        Transform::default(),
+        Point::default(),
+        12.,
+        true,
+        false,
+    )
+    .unwrap();
+    assert_pixels_bit_equal(&actual, &expected, "empty surface");
+
+    // All plate levels unreferenced: cancellation still fails closed, and a
+    // non-cancelled call returns the original pixels bit-for-bit.
+    let cancelled = crate::render_cancellation::with_probe(
+        || true,
+        || {
+            apply(
+                source.try_clone().unwrap(),
+                &params,
+                Transform::default(),
+                Point::default(),
+                1.,
+                false,
+                false,
+                false,
+            )
+        },
+    );
+    assert_eq!(cancelled.err().expect("cancelled"), "PREVIEW_CANCELLED");
+    let reference_cancelled = crate::render_cancellation::with_probe(
+        || true,
+        || {
+            apply_reference(
+                source.try_clone().unwrap(),
+                &params,
+                Transform::default(),
+                Point::default(),
+                1.,
+                false,
+                false,
+            )
+        },
+    );
+    assert_eq!(
+        reference_cancelled.err().expect("cancelled"),
+        "PREVIEW_CANCELLED"
+    );
+    let unchanged = apply(
+        source.try_clone().unwrap(),
+        &params,
+        Transform::default(),
+        Point::default(),
+        1.,
+        false,
+        false,
+        false,
+    )
+    .unwrap();
+    assert_pixels_bit_equal(&unchanged, &source, "all unreferenced");
+}
+
+#[test]
+fn optical_plate_cache_charges_budget_and_falls_back_bit_exact() {
+    let mut params = ramp("linear", 0., &[[0., 0.05], [0.5, 1.], [1., 0.1]]);
+    params.start = [0., 4.];
+    params.end = [12., 4.];
+    let rect = Rect::new(0, 0, 12, 9);
+    let origin = Point::new(-1.25, 2.75);
+    let matrix = Transform::default();
+    let sigma = 18.;
+    for (clamp_edges, byte) in [(false, false), (true, true)] {
+        let baseline = block_ledger_bytes(&params, matrix, rect, origin, sigma as f32, clamp_edges);
+        let cache = rect.w as usize * rect.h as usize * std::mem::size_of::<f32>();
+        let expected = apply_reference(
+            varied_surface(rect),
+            &params,
+            matrix,
+            origin,
+            sigma,
+            clamp_edges,
+            byte,
+        )
+        .unwrap();
+
+        // Just below the cache reservation: old allocations fit, cache falls back.
+        let budget = crate::memory::Budget::new(baseline + cache - 1);
+        let actual = apply(
+            varied_surface_in(rect, &budget),
+            &params,
+            matrix,
+            origin,
+            sigma,
+            clamp_edges,
+            byte,
+            false,
+        )
+        .unwrap();
+        assert_pixels_bit_equal(&actual, &expected, "small-budget fallback");
+        let usage = budget.usage();
+        assert_eq!(usage.rejections, 0, "fallback must not record a rejection");
+        assert!(
+            usage.peak_bytes <= baseline,
+            "fallback peak {} exceeded baseline {baseline}",
+            usage.peak_bytes
+        );
+
+        // Exact cache budget: the field cache is charged and released.
+        let budget = crate::memory::Budget::new(baseline + cache);
+        let actual = apply(
+            varied_surface_in(rect, &budget),
+            &params,
+            matrix,
+            origin,
+            sigma,
+            clamp_edges,
+            byte,
+            false,
+        )
+        .unwrap();
+        assert_pixels_bit_equal(&actual, &expected, "cached budget");
+        let usage = budget.usage();
+        assert_eq!(usage.rejections, 0, "admitted cache must not reject");
+        assert_eq!(
+            usage.peak_bytes,
+            baseline + cache,
+            "field cache must be charged to the scratch ledger"
+        );
+    }
+}
