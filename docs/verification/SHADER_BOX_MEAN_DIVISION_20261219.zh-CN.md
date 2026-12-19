@@ -1,5 +1,7 @@
 # 滑窗盒式模糊的精确倒数除法 · 2026-12-19
 
+**集成结论**　#4139 的原整数修正在 Metal 上收益不稳定。最终着色器利用奇数窗口与半整数的最小间距，按 [WGSL 浮点精度](https://www.w3.org/TR/WGSL/#floating-point-accuracy) 取最近整数。测试覆盖全部 513 个合法窗口、每个字节和、倒数上下三个相邻浮点步长的边界。超过 1025 的窗口保留整数除法。C++ Dawn 和 Electron 在 M2 Pro 上的 32 组读回都与参考像素一致。下文记录原方案。
+
 ## 范围
 
 分支 `perf/shader-exact-box-mean-20261219`，基线 `origin/main` `70a0646cb`（`git fetch origin main` 后仍为该提交）。只修改隔离 worktree 内：

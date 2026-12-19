@@ -786,19 +786,15 @@ dependencies = [
  "wasm-bindgen",
  "winreg",
  "zip",
- "zmij",
 ]
 
 [[package]]
 name = "futureox-design-mobile-ffi"
 version = "0.1.0"
 dependencies = [
- "futureox-design-foundation",
  "futureox-design-geometry",
  "futureox-design-kernel",
  "futureox-design-native-accel",
- "futureox-design-runtime",
- "serde_json",
 ]
 
 [[package]]
@@ -855,7 +851,6 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
- "sha2",
  "sysinfo",
 ]
 
