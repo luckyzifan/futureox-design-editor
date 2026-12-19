@@ -12,7 +12,7 @@ import type { PluginStorageRequest } from './rich-host/client-storage'
 import { pluginDocumentChanges } from './rich-host/document-changes'
 import { PLUGIN_LIMITS } from './rich-host/limits'
 import {
-  assertPluginSource, missingPluginSource, parsePluginManifest as parseRichManifest, pluginBundleFromSources, pluginEditorType, pluginLaunchContext, pluginUiPaths,
+  assertPluginSource, missingPluginSource, parsePluginManifest as parseRichManifest, pluginBundleFromSources, pluginEditorType, pluginLaunchContext, pluginParametersForCommand, pluginUiPaths,
   type PluginBundle, type PluginEditorType, type PluginLaunchMode,
 } from './rich-host/manifest'
 import type { PluginFetch } from './rich-host/network'
@@ -366,9 +366,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       return
     }
     // Collect manifest parameters in the panel before starting the plugin.
-    if (parameters === undefined && bundle.manifest.parameters.length > 0) {
+    const definitions = pluginParametersForCommand(bundle.manifest, command)
+    if (parameters === undefined && definitions.length > 0) {
       const defaults: Record<string, string | boolean> = {}
-      for (const param of bundle.manifest.parameters) {
+      for (const param of definitions) {
         defaults[param.key] = param.type === 'boolean' ? false : ''
       }
       setParamValues(defaults)
@@ -712,7 +713,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             }}
           >
             <h3>{text.parameters}</h3>
-            {pending.bundle.manifest.parameters.map(param => (
+            {pluginParametersForCommand(pending.bundle.manifest, pending.command).map(param => (
               <label key={param.key} style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
                 <span>{param.name}</span>
                 {param.description ? <small style={{ color: 'var(--workspace-muted)' }}>{param.description}</small> : null}
