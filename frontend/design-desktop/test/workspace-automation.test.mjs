@@ -104,6 +104,68 @@ test('bounded mutation receipts deduplicate concurrent retries and retain uncert
   assert.equal(bad.grant.receipts.size, 1)
 })
 
+test('request snapshots detach mutable params without structured-cloning primitive payloads', async () => {
+  const f = await fixture({ workspace: 'write', settings: 'write' }), base = { rootHandle: f.grant.rootHandle }
+  const patch = { snap: false }, originalDispatch = f.host.dispatch
+  let seenPatch
+  f.host.dispatch = async payload => {
+    if (payload.hostOperation.method === 'settings.update') {
+      seenPatch = payload.hostOperation.params.patch
+      patch.snap = true
+    }
+    return originalDispatch(payload)
+  }
+  const nativeClone = globalThis.structuredClone, cloned = []
+  globalThis.structuredClone = value => { cloned.push(value); return nativeClone(value) }
+  try {
+    const params = { ...base, patch, expectedSettingsRevision: 0, mutationId: 'detach' }
+    const updated = await f.run('settings.update', params)
+    assert.equal(updated.result.values.snap, false)
+    assert.equal(seenPatch.snap, false)
+    assert.notEqual(seenPatch, patch)
+    const saved = await f.run('workspace.save', { ...base, expectedStorageRevision: 2, mutationId: 'snapshot' })
+    assert.equal(saved.result.storageRevision, 3)
+    assert.equal(cloned.length, 1)
+    assert(!cloned.some(value => value === params || value === patch ||
+      (value && typeof value === 'object' && ('rootHandle' in value || 'patch' in value))))
+    await assert.rejects(f.run('workspace.list', { ...base, extra: () => {} }), error => error.name === 'DataCloneError')
+  } finally { globalThis.structuredClone = nativeClone }
+})
+
+test('workspace.importCopy validates large request payloads without structured-cloning content', async () => {
+  let saved, committed
+  const f = await fixture({ workspace: 'write' }, {
+    storage: async (method, params) => {
+      if (method === 'workspace.commit') {
+        committed = params.document
+        saved = { id: params.document.id, name: 'copy', revision: 1, updatedAt: 2, hash: 'b'.repeat(64), deleted: false }
+        return saved
+      }
+      if (method === 'workspace.open') return { ...saved, document: committed }
+      throw new Error(`Unexpected storage method ${method}`)
+    },
+    dispatch: async payload => {
+      const { method, params } = payload.hostOperation
+      if (method === 'inspect') return {
+        documentId: f.state.documentId, session: f.state.session, revision: f.state.revision, storageRevision: f.state.storageRevision,
+        dirty: f.state.dirty, busy: f.state.busy, pendingEdits: f.state.pendingEdits, interactionActive: f.state.interactionActive,
+      }
+      if (method === 'workspace.importCopy') return { format: 'native-json', id: params.newDocumentId, documentJson: JSON.stringify({ id: params.newDocumentId }) }
+      throw new Error(`Unexpected host method ${method}`)
+    },
+  })
+  const content = JSON.stringify({ id: 'placeholder', data: 'x'.repeat(1024 * 1024) })
+  const nativeClone = globalThis.structuredClone
+  let clones = 0
+  globalThis.structuredClone = value => { clones++; return nativeClone(value) }
+  try {
+    const imported = await f.run('workspace.importCopy', { rootHandle: f.grant.rootHandle, format: 'native-json', content, mutationId: 'import-copy' })
+    assert.equal(imported.result.activated, false)
+    assert.equal(imported.result.completion.status, 'committed')
+    assert.equal(clones, 0)
+  } finally { globalThis.structuredClone = nativeClone }
+})
+
 test('settings CAS and idempotence apply to the same explicit scope without document write access', async () => {
   const f = await fixture({ settings: 'write' }), read = (await f.run('settings.get')).result
   const params = { rootHandle: read.rootHandle, patch: { snap: false, shortcutProfile: 'sketch-like' }, expectedSettingsRevision: read.settingsRevision, mutationId: 'settings-one' }
