@@ -39,6 +39,9 @@ export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | 
 export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string; sketchFiles?: string[]; sketchResources?: string[]; native?: true; nativePlatforms?: string[]; manifestPath?: string }
 export type NativePluginMessage = { type: 'notify'; text: string }
 export type NativePluginRunResult = { messages: NativePluginMessage[]; result: unknown }
+export type NativePluginHostRequest = { token: string; id: string; method: string; params: unknown }
+export type NativePluginHostResponse = { token: string; id: string; ok: boolean; result?: unknown; error?: string }
+export type NativePluginHostEvent = { token: string; event: string; payload: unknown }
 export type PluginProcessReply = { status: 'ok'; result: { status: number; stdout: string; stderr: string } } | { status: 'error' | 'conflict'; code: string; message: string }
 export type PluginStorageOrigin = { folderGrant: string } | { archiveDigest: string } | { sample: true }
 export interface PluginBridge {
@@ -50,6 +53,9 @@ export interface PluginBridge {
   readResources?(request: { grant: string; paths: string[] }): Promise<DesktopResult<{ files: Record<string, string> }>>
   execSync?(request: { grant?: string; file: string; args: string[]; cwd?: string; timeoutMs?: number; input?: string; encoding?: string }): PluginProcessReply
   runNative?(request: { grant: string; input?: unknown }): Promise<DesktopResult<NativePluginRunResult>>
+  onNativeHostRequest?(callback: (request: NativePluginHostRequest) => void): () => void
+  respondNativeHostRequest?(request: NativePluginHostResponse): Promise<DesktopResult>
+  sendNativeHostEvent?(request: NativePluginHostEvent): Promise<DesktopResult>
   compileSource?(request: { source: string }): Promise<DesktopResult<{ script: string }>>
   fetch?(request: { grant?: string; url: string; method: string; headers?: Record<string, string>; body?: string | null }): Promise<DesktopResult<{ response: { status: number; headers: Record<string, string>; url: string; base64: string } }>>
   storage?: {

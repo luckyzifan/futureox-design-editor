@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Editor } from '../engine'
-import { desktopBridge, type DesktopBridge, type PluginStorageOrigin } from '../desktop'
+import { desktopBridge, type DesktopBridge, type NativePluginHostRequest, type PluginStorageOrigin } from '../desktop'
 import { interfacePreference, useInterfacePreferences } from '../interface-preference'
 import { figmaDevMode, useFigmaDevMode } from '../figma-dev-mode'
 import { modalKeyDown } from '../modal-keyboard'
@@ -20,6 +20,7 @@ import { openPlugin, type PluginController } from './rich-host/runtime'
 import type { PluginCodegenOutput, PluginPromptRequest, PluginPromptResult } from './rich-host/session'
 import { buildSketchPluginBundle, isSketchPluginManifest, parseSketchManifest } from './rich-host/sketch-plugin'
 import { isNativePluginManifest, parseNativePluginManifest, type NativePluginManifest } from './rich-host/native-plugin'
+import { readNativeDocument, writeNativeDocument } from './native-plugin-rpc'
 import { pluginEditorEvents } from './rich-host/ui-document'
 import { samplePlugin } from './sample-plugin'
 import './plugin-panel.css'
@@ -550,21 +551,82 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     setError('')
     setWarnings([])
     setStatus('')
-    const runNative = desktop?.plugins?.runNative
+    const plugins = desktop?.plugins
+    const runNative = plugins?.runNative
     if (!runNative) { setError(text.nativeUnavailable); return }
+    let uiUnsubscribe: (() => void) | null = null
+    let uiOpened = false
+    let nativeToken = ''
+    const cleanupNative = () => {
+      uiUnsubscribe?.()
+      uiUnsubscribe = null
+      if (uiOpened) { uiOpened = false; void desktop?.plugins?.closeUi?.() }
+    }
+    const handleRequest = async (request: NativePluginHostRequest) => {
+      const respond = plugins?.respondNativeHostRequest
+      if (!respond) return
+      nativeToken = request.token
+      try {
+        let result: unknown
+        if (request.method === 'document.read') result = readNativeDocument(editor, request.params)
+        else if (request.method === 'document.write') result = writeNativeDocument(editor, request.params)
+        else if (request.method === 'ui.open') {
+          if (!plugins?.openUi) throw new Error('Plugin UI window is unavailable')
+          const raw = request.params && typeof request.params === 'object' && !Array.isArray(request.params)
+            ? request.params as Record<string, unknown> : {}
+          const html = typeof raw.html === 'string' ? raw.html : ''
+          if (!html || html.length > PLUGIN_LIMITS.uiBytes) throw new Error('Native plugin UI document is invalid')
+          const width = typeof raw.width === 'number' && Number.isFinite(raw.width) ? Math.max(80, Math.min(2400, Math.floor(raw.width))) : 300
+          const height = typeof raw.height === 'number' && Number.isFinite(raw.height) ? Math.max(40, Math.min(1600, Math.floor(raw.height))) : 200
+          const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0, 120) : manifest.name
+          const opened = await plugins.openUi({ html, width, height, title, ...(raw.visible === false ? { visible: false } : {}), grant })
+          if (opened.status === 'cancelled') throw new Error('Plugin UI opening was cancelled')
+          if (opened.status !== 'ok') throw new Error(opened.message)
+          if (!uiUnsubscribe && plugins.onUiMessage) {
+            uiUnsubscribe = plugins.onUiMessage(message => {
+              if (!nativeToken) return
+              void plugins.sendNativeHostEvent?.({ token: nativeToken, event: 'ui.message', payload: message.pluginMessage })
+            })
+          }
+          uiOpened = true
+          result = { opened: true }
+        } else if (request.method === 'ui.post') {
+          const raw = request.params && typeof request.params === 'object' && !Array.isArray(request.params)
+            ? request.params as Record<string, unknown> : {}
+          const posted = await plugins?.postUi?.({ pluginMessage: raw.message ?? null })
+          if (posted && posted.status === 'error') throw new Error(posted.message)
+          result = { posted: true }
+        } else if (request.method === 'ui.close') {
+          await plugins?.closeUi?.()
+          uiUnsubscribe?.()
+          uiUnsubscribe = null
+          uiOpened = false
+          result = { closed: true }
+        } else {
+          throw Object.assign(new Error('Unsupported native plugin host method'), { code: 'NATIVE_PROTOCOL_ERROR' })
+        }
+        await respond({ token: request.token, id: request.id, ok: true, result })
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message.slice(0, 300) : 'Native plugin host request failed'
+        try { await respond({ token: request.token, id: request.id, ok: false, error: message }) }
+        catch (error) { if (token === generation.current) setError(error instanceof Error ? error.message : 'Native plugin host request failed') }
+      }
+    }
+    const offRequest = plugins?.onNativeHostRequest?.(request => { void handleRequest(request) })
     setRunning(true)
     try {
       const reply = await runNative({ grant, input: command === undefined ? {} : { command } })
       if (token !== generation.current) return
-      if (reply.status === 'cancelled') { setRunning(false); return }
-      if (reply.status !== 'ok') { setError(reply.message); setRunning(false); return }
+      if (reply.status === 'cancelled') return
+      if (reply.status !== 'ok') { setError(reply.message); return }
       const message = reply.messages.length ? reply.messages[reply.messages.length - 1].text : ''
       setStatus(message || manifest.name)
-      setRunning(false)
     } catch (cause) {
-      if (token !== generation.current) return
-      setError(cause instanceof Error ? cause.message : String(cause))
-      setRunning(false)
+      if (token === generation.current) setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      offRequest?.()
+      cleanupNative()
+      if (token === generation.current) setRunning(false)
     }
   }
 

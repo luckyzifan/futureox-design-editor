@@ -1,32 +1,49 @@
-# 原生 CLI 插件 ABI 与插件支持矩阵 · 2026-12-20
+# 原生 CLI 插件 ABI v2 与插件支持矩阵 · 2026-12-20
 
 ## 范围与基线
 
-- 分支：`fix/sketch-plugin-compat-1219`（在 #4203 的 Sketch 资源/进程兼容提交之上继续提交）。
+- 分支：`fix/sketch-plugin-compat-1219`（在 #4203 的 Sketch 资源/进程兼容与原生 ABI v1 提交之上继续提交）。
 - 机器：macOS arm64（Apple Silicon），Node 24，离线 QuickJS / Node 测试；未在真实 Electron 窗口、Windows/Linux 实机或 Sketch/Figma 应用运行。
-- 新增文档：[插件格式/API/平台支持矩阵与缺口清单](../PLUGIN_SUPPORT_MATRIX_20261220.zh-CN.md)、[Native CLI plugin ABI v1](../NATIVE_PLUGIN_ABI_20261220.zh-CN.md)。
-- 新增示例源码：`testing/fixtures/native-plugin/`（C++17、Swift、C#，不含编译产物）。
+- 文档：[插件格式/API/平台支持矩阵与缺口清单](../PLUGIN_SUPPORT_MATRIX_20261220.zh-CN.md)、[Native CLI plugin ABI（协议 v1/v2）](../NATIVE_PLUGIN_ABI_20261220.zh-CN.md)。
+- 示例源码：`testing/fixtures/native-plugin/`（C++17、Swift、C#，不提交编译产物）。
 
-## 实现
+## 本轮新增实现
 
-1. **原生 CLI 插件格式 `.nativeplugin`**
-   - 包：文件夹或 ZIP，`manifest.json` 使用 `futureox.native-plugin@1`，按 `platform-arch` 声明包内可执行文件；桌面宿主与 renderer 分别校验 schema、ID、可移植路径、平台键、权限和大小。
-   - 仅允许当前平台、包内普通可执行文件（无符号链接/路径越界；POSIX 要求可执行位；Windows 要求 `.exe`）；归档在 `takeArchive` 保留声明可执行文件字节。
-   - 本地插件扫描、`PluginPanel` 目录、桌面 grant、`publicDeclaredPlugin` 和 `plugins-list` 支持 native 元数据；文件选择器新增 `.nativeplugin` 归档扩展名。
-2. **宿主策略、签名与权限**
-   - 策略只读自 `<userData>/native-plugin-policy.json`（每次运行重读，128 KiB 上限，禁止符号链接）；插件清单/文档/renderer 不能提供策略。
-   - 强制 `enabled: true`、插件 ID + 当前平台存在、可执行文件精确 SHA-256（timing-safe）；可选 Ed25519 签名按原始可执行字节验证，公钥 DER SPKI 只来自宿主策略。
-   - v1 权限只有 `notify`，由策略与清单取交集；`timeoutMs`（100–30000，默认 5000）和 `maxOutputBytes`（256–1048576，默认 65536）有宿主上限。
-3. **进程协议与隔离边界**
-   - stdin 一个 JSON 请求（上限 64 KiB）：`protocol: 1`、`plugin`、`host`、调用方 `input`；stdout 一个 JSON 响应：`ok`、可选 `messages`（最多 32 条 `notify`，每条 1–500 字符）和 `result`；也支持 `{ protocol:1, ok:false, error }`。
-   - 宿主无 shell、无命令行参数、净化环境变量、独立临时可执行副本（0700）和空工作目录、超时/输出上限、退出码/无效 JSON/协议错误 fail-closed；stderr 只做有界计数，不原样透传。
-   - 明确不做进程内 `.dylib`/`.dll`/`.so` 加载；库形式需 CLI 包装器。明确 v1 **不是** OS 内核级文件/网络沙箱，原生进程仍以当前用户权限运行（详见 ABI 文档安全模型）。
-4. **桌面 → renderer 链路**
-   - 新增 `plugins-native-run` IPC 与 `preload.runNative`、`desktop.ts` 类型、`catalog.ts` native 清单验证/收录；`PluginPanel` 通过 `runNative` 执行并显示最后一条 `notify` 或插件名，错误显示有本地化映射。
-   - 新增 native 错误码的 `security.mjs` 中英文消息（`NATIVE_POLICY_DENIED`、`NATIVE_DIGEST_MISMATCH`、`NATIVE_SIGNATURE_DENIED`、`NATIVE_PERMISSION_DENIED`、`NATIVE_TIMEOUT` 等）。
-5. **支持矩阵与缺口**
-   - 固定 Figma / Sketch / Native CLI 三种本地插件格式的入口、能力、限制；记录 Figma/Sketch 公共 API 仍是两套独立兼容适配器，不等于上游完整一致；记录桌面原生层是 Electron + Rust/WASM + C11/C++17 平台文件，Swift 只在移动 FFI，仓库没有 C# 桌面实现。
-   - 明确缺口：Figma partial/unsupported API、Sketch 私有 ObjC 文档对象/print-export/action 自动派发/drop 合成、native v1 无文档 RPC/UI/storage/network/OS 内核沙箱、Windows/Linux 实机验收与原生插件签名管理 UI。
+1. **Native 协议 v2 双向 host RPC**（`native-plugin-host.mjs`）
+   - manifest 新增 `protocol: 1|2`（默认 1 保持 v1 兼容）和请求域名 `networkDomains`；权限扩展为
+     `notify`、`document.read`、`document.write`、`storage`、`network`、`ui`。
+   - v2 使用 JSON Lines 双工：初始请求、`host-request`/`host-response`、`host-event`、最终
+     `result`；行/响应上限 256 KiB、单次最多 256 个宿主请求、唯一 id、退出码/协议校验 fail-closed。
+   - 宿主方法：
+     - `document.read` / `document.write`：通过桌面 renderer 的 `onNativeHostRequest` /
+       `respondNativeHostRequest` 转发；读取快照最多 500 节点并省略图片 data URL；写入 1–64 个
+       update/create operation，在同一 editor undo 事务中执行，非法操作整体拒绝；
+     - `storage.get/set/delete/keys`：宿主文件 `<userData>/native-plugin-storage.json`，原子临时文件替换、
+       0600、单值 128 KiB、单插件 1 MiB、最多 512 keys、整文件 4 MiB；
+     - `network.fetch`：只经宿主 `plugin-ui-network` 代理，有效 allowlist 为清单与策略
+       `networkDomains` 交集，沿用 public HTTPS/无凭据/无重定向/1 MiB 限制；
+     - `ui.open/ui.post/ui.close`：复用现有 Electron 沙箱插件窗口（隔离/无 Node），支持
+       `ui.message` host-event 事件转发。
+   - 桌面主进程维护 session token，仅转发给发起窗口 `webContents`；响应 IPC 校验 token/id/sender，
+     `onWindowClosed` 清理 pending 请求。
+2. **宿主策略与可选内核沙箱包装器**
+   - 策略条目新增 `networkDomains`、`permissions` 交集和可选 `sandbox: { command: [...] }`；
+     wrapper 命令必须为宿主策略提供的绝对可执行路径，宿主以无 shell argv 方式
+     `command[0] [...args, executable]` 启动；缺失/非法配置 `NATIVE_POLICY_DENIED`。
+   - 本机 macOS 使用 `/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)'` 实测通过；
+     Linux bwrap/Windows 包装器需要目标平台提供并验证，本轮未声称实机验证。
+3. **客户端与桌面桥**
+   - 新增 `native-plugin-rpc.ts` 文档快照/受限写入实现及单元测试；`PluginPanel` 在 native 运行期间
+     订阅宿主请求、处理 document/UI 请求、转发 `ui.message` 事件并在结束时清理 UI 订阅/窗口。
+   - `desktop.ts`、`preload.cjs` 暴露 `onNativeHostRequest`、`respondNativeHostRequest`、
+     `sendNativeHostEvent`；`ipc-plugin-handlers.mjs` 新增 `plugins-native-host-response`、
+     `plugins-native-event` 与宿主 session 管理；`security.mjs` 新增 native storage/network/host
+     错误码的中英文消息。
+4. **支持矩阵与缺口修正**
+   - 更新支持矩阵的 native 列（文档读写/UI/storage/network/宿主沙箱）与剩余缺口；仍明确
+     Figma/Sketch 是独立兼容适配器、不是上游 API 完整一致；协作/云端/Web 后端不支持。
+   - Sketch 私有 Objective-C 文档对象和 `print-export` 原生 Xcode framework/nib 仍需独立原生宿主或
+     宿主替代实现，本轮没有伪造这些能力。
 
 ## 实际测试（离线）
 
@@ -45,22 +62,36 @@ bun run --cwd frontend/design-client test -- --maxWorkers=1 --reporter=dot \
   src/plugins/plugin-panel.test.tsx src/plugins/plugin-panel-host.test.tsx \
   src/plugins/plugin-panel-coverage-3982-3983.test.tsx \
   src/plugins/plugin-panel-coverage-4011-4013.test.tsx src/plugins/plugin-ui-2168.test.tsx
+bun run --cwd frontend/design-client test -- --maxWorkers=1 --reporter=dot \
+  src/plugins/native-plugin-rpc.test.ts src/plugins/rich-host/native-plugin.test.ts
 ```
 
-- `native-plugin-host.test.mjs`：4 passed；覆盖清单 schema/路径/权限校验、扫描/授予、无策略拒绝、SHA-256 摘要不匹配、Ed25519 签名成功/失败、权限交集、禁用策略、超时、输出上限、无效协议、非零退出、输入上限、ZIP `.nativeplugin` 归档、IPC `plugins-native-run` 请求形状与目录元数据；Windows 上 POSIX shebang 执行用例按平台跳过，测试不声称 Windows 实机执行。
-- 桌面相关 4 个测试文件（含前轮 Sketch 资源/对话框回归）：**27 passed**；`preload.test.mjs` + `plugin-storage.test.mjs`：**53 passed, 1 skipped**。
-- 客户端 `rich-host`：**28 files / 260 tests passed**（含前轮 Figma/Sketch 夹具、资源/进程桥、native 清单解析）。
-- 插件面板/覆盖/UI 5 个文件：**29 passed**（新增 native 插件通过桌面桥运行并在面板显示 `notify` 状态）。
-- `tsc --noEmit` 通过；`check-repo-contracts.mjs` 0 violations；`check-ratchets.mjs` 15 项 held/fell；`build:host` 174 个 host 模块语法检查通过。
-- 手工编译验证：
-  - C++17 `clang++ -std=c++17 -O2 testing/fixtures/native-plugin/cpp/main.cpp` 编译产物放进 `.nativeplugin` 包并通过 `createPluginDirectoryHost().take` + `runNative` 执行，返回 `{"messages":[{"type":"notify","text":"native cpp ok"}],"result":{"language":"cpp"}}`。
-  - Swift `swiftc testing/fixtures/native-plugin/swift/main.swift -O` 编译产物通过同一宿主策略执行，返回 `native swift ok`。
-  - 本机没有 `dotnet` 工具链，C# 示例只保留源码并记录构建命令，未声称已编译/运行。
+- `native-plugin-host.test.mjs`：**7 passed**；覆盖清单/schema/路径/权限校验、策略缺失/禁用、
+  SHA-256/Ed25519、权限与域名交集、storage 读写 keys、network.fetch 代理回调、document/UI 回调、
+  v2 host-request/response/event 顺序、macOS `sandbox-exec` 包装器成功与非法策略拒绝、归档 `.nativeplugin`、
+  桌面 IPC session 转发与响应校验；Windows 上 POSIX shebang 执行用例按平台跳过。
+- 桌面 native + plugin-host + 资源 + 对话框 4 文件：**30 passed**；preload + storage：
+  **53 passed, 1 skipped**。
+- 客户端 `rich-host`：**28 files / 260 tests passed**（含前轮 Figma/Sketch 夹具与资源/进程桥、
+  native 清单解析）。
+- 插件面板/覆盖/UI 5 文件：**30 passed**（新增 native 插件运行、document.write + UI open 宿主桥、
+  `ui.message` 事件转发）。
+- 客户端 native RPC/清单定向：**4 passed**（`native-plugin-rpc.test.ts` 2 项 + `native-plugin.test.ts` 2 项）。
+- `tsc --noEmit` 通过；`check-repo-contracts.mjs` 0 violations；`check-ratchets.mjs` 15 项 held/fell；
+  `build:host` 174 个 host 模块语法检查通过。
+- 前轮手工编译验证保留：C++17 `clang++` 与 Swift `swiftc` 示例二进制通过宿主策略执行返回预期 notify；
+  本机没有 `dotnet`，C# 示例只保留源码与构建命令，未声称编译/运行。
+- 本机 macOS `sandbox-exec` 包装器已通过实际进程运行；Linux/Windows 包装器未在本机验证。
 
 ## 保留边界
 
-- 没有在 Windows/Linux 实机、真实 Electron 窗口或 Sketch/Figma 应用中验收；跨平台可执行文件由目标平台构建。
-- 原生 v1 没有操作系统级文件/网络隔离；它是宿主策略/摘要/签名/权限/进程限制模型。要强制文件系统隔离需额外平台沙箱包装器。
-- 原生 v1 不提供文档读写、UI、storage、network host RPC；如需这些能力应作为协议 v2 设计，并继续从宿主策略取权限。
-- 原生库插件（`.dylib`/`.dll`/`.so`）有意不支持进程内加载；需包装为 CLI 可执行文件。
-- Figma/Sketch 上游 API 未完全实现，缺口见支持矩阵与 `coverage.ts`；本 PR 不声称全部上游插件兼容。
+- 未在真实 Electron 窗口、Windows/Linux 实机、Sketch/Figma 应用中验收；native 协议 v2 的真实系统
+  集成只做了 Node 离线进程/IPC 模拟。
+- Native v2 文档写入仍是受限 update/create 字段集合，不是完整 Figma/Sketch 节点/组件/变量 API；
+  UI 仅 `ui.open/post/close` 与 `ui.message` 事件，UI 窗口不授予网络；storage 是本机 JSON 文件而非
+  SQLite 事务存储；没有进程内动态库插件加载（CLI 包装器为唯一支持方式）。
+- 内核沙箱只有宿主策略显式配置 `sandbox.command` 才启用；未提供默认跨平台 profile，Linux/Windows 需
+  宿主环境提供包装器并实机验证。
+- Figma/Sketch partial/unsupported API、Sketch 私有 Objective-C 文档对象、`print-export` 原生
+  framework/nib、真实 action 自动派发与文件拖放事件合成仍未完全实现；缺口以支持矩阵和 `coverage.ts` 为准。
+- 协作、云端团队库、Web 后端和 PWA 不在本仓库支持范围。

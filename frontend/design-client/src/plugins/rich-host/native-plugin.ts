@@ -2,15 +2,17 @@ import { PluginApiError } from './errors'
 
 export const NATIVE_PLUGIN_SCHEMA = 'futureox.native-plugin@1'
 export const NATIVE_PLUGIN_PLATFORMS = ['darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64'] as const
-export const NATIVE_PLUGIN_PERMISSIONS = ['notify'] as const
+export const NATIVE_PLUGIN_PERMISSIONS = ['notify', 'document.read', 'document.write', 'storage', 'network', 'ui'] as const
 
 export type NativePluginManifest = {
   schema: typeof NATIVE_PLUGIN_SCHEMA
   id: string
   name: string
   version: string
+  protocol: number
   executables: Record<string, string>
   permissions: string[]
+  networkDomains: string[]
 }
 
 const platformSet = new Set<string>(NATIVE_PLUGIN_PLATFORMS)
@@ -66,7 +68,7 @@ export function parseNativePluginManifest(raw: unknown): NativePluginManifest {
     executables[platform] = relativeExecutable(file)
   }
   const rawPermissions = raw.permissions === undefined ? [] : raw.permissions
-  if (!Array.isArray(rawPermissions) || rawPermissions.length > 8) {
+  if (!Array.isArray(rawPermissions) || rawPermissions.length > 16) {
     throw new PluginApiError('invalid_manifest', 'Native plugin permissions are invalid')
   }
   const permissions: string[] = []
@@ -76,5 +78,13 @@ export function parseNativePluginManifest(raw: unknown): NativePluginManifest {
     }
     permissions.push(item)
   }
-  return { schema: NATIVE_PLUGIN_SCHEMA, id, name, version, executables, permissions }
+  const protocol = raw.protocol === undefined ? 1 : raw.protocol
+  if (protocol !== 1 && protocol !== 2) throw new PluginApiError('invalid_manifest', 'Native plugin protocol is unsupported')
+  const rawDomains = raw.networkDomains === undefined ? [] : raw.networkDomains
+  if (!Array.isArray(rawDomains) || rawDomains.length > 40 || rawDomains.some(item =>
+    typeof item !== 'string' || !item.trim() || item.length > 200 || /[\u0000-\u001f\u007f]/.test(item))) {
+    throw new PluginApiError('invalid_manifest', 'Native plugin network domains are invalid')
+  }
+  const networkDomains = [...new Set(rawDomains.map(item => item.trim()))]
+  return { schema: NATIVE_PLUGIN_SCHEMA, id, name, version, protocol, executables, permissions, networkDomains }
 }

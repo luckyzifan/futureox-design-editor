@@ -282,10 +282,10 @@ test('desktop IPC exposes native plugin catalog metadata and requires a narrowly
       register: (name, fn) => handlers.set(name, fn),
       sqliteCodec: null,
       getBackend: () => ({ request: async () => [] }),
-      getWindow: () => ({ isDestroyed: () => true, webContents: { send() {} } }),
+      getWindow: () => ({ isDestroyed: () => false, webContents: { send() {} } }),
       getProfileRoot: () => root,
       getInterfaceLocale: () => 'en',
-      isRendererReady: () => false,
+      isRendererReady: () => true,
       isClosingOrQuitting: () => false,
       isQuitRequested: () => false,
       rebuildApplicationMenu: () => {},
@@ -303,6 +303,234 @@ test('desktop IPC exposes native plugin catalog metadata and requires a narrowly
       assert.deepEqual(ran.messages, [{ type: 'notify', text: 'native:com.example.native.echo:notify' }])
       await assert.rejects(() => handlers.get('plugins-native-run')({ grant, input: {}, extra: true }), /Invalid desktop request/)
       await assert.rejects(() => handlers.get('plugins-native-run')({ input: {} }), /Invalid native plugin grant/)
+    } finally {
+      desktopHost.onWindowClosed()
+      desktopHost.closeWatcher()
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+function v2Script() {
+  return `#!/usr/bin/env node
+const readline = require('node:readline')
+const rl = readline.createInterface({ input: process.stdin })
+let waiting = null
+const queue = []
+const events = []
+function request(id, method, params) {
+  return new Promise(resolve => {
+    const send = () => {
+      waiting = { id, resolve }
+      process.stdout.write(JSON.stringify({ type: 'host-request', id, method, params }) + '\\n')
+    }
+    if (waiting) queue.push(send)
+    else send()
+  })
+}
+async function run(context) {
+  const requests = Array.isArray(context.input && context.input.requests) ? context.input.requests : []
+  const results = {}
+  for (const item of requests) {
+    results[item.id] = await request(item.id, item.method, item.params)
+  }
+  process.stdout.write(JSON.stringify({
+    type: 'result',
+    protocol: 2,
+    ok: true,
+    messages: [{ type: 'notify', text: 'native v2 ok' }],
+    result: { results, events },
+  }) + '\\n')
+  process.exit(0)
+}
+rl.on('line', line => {
+  let message
+  try { message = JSON.parse(line) } catch { return }
+  if (message.type === 'host-response' && waiting) {
+    const current = waiting
+    waiting = null
+    current.resolve(message)
+    const next = queue.shift()
+    if (next) next()
+    return
+  }
+  if (message.type === 'host-event') { events.push(message); return }
+  if (message.protocol === 2) void run(message)
+})
+`
+}
+
+test('native protocol 2 host RPC supports storage, network, document and UI services with permission narrowing', posix, async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'futureox-native-v2-'))
+  try {
+    const manifest = nativeManifest({
+      id: 'com.example.native.v2',
+      name: 'Native V2',
+      protocol: 2,
+      permissions: ['notify', 'storage', 'network', 'document.read', 'document.write', 'ui'],
+      networkDomains: ['https://api.example.test'],
+    })
+    const plugin = makePlugin(root, { manifest, script: v2Script() })
+    const policyPath = path.join(root, 'policy.json')
+    const storagePath = path.join(root, 'native-storage.json')
+    const calls = []
+    let writer = null
+    writePolicy(policyPath, manifest, plugin.bytes, {
+      permissions: ['notify', 'storage', 'network', 'document.read', 'document.write', 'ui'],
+    })
+    const rawPolicy = JSON.parse(readFileSync(policyPath, 'utf8'))
+    rawPolicy.plugins[manifest.id].platforms[platformKey].networkDomains = ['https://api.example.test']
+    writeFileSync(policyPath, JSON.stringify(rawPolicy))
+    const host = createPluginDirectoryHost({ nativePolicyPath: policyPath, nativeStoragePath: storagePath })
+    const opened = await host.take(plugin.directory)
+    const result = await host.runNative(opened.grant, {
+      requests: [
+        { id: 's1', method: 'storage.set', params: { key: 'alpha', value: { n: 1 } } },
+        { id: 's2', method: 'storage.get', params: { key: 'alpha' } },
+        { id: 's3', method: 'storage.keys', params: {} },
+        { id: 'n1', method: 'network.fetch', params: { url: 'https://api.example.test/data', method: 'GET', headers: {}, body: null } },
+        { id: 'd1', method: 'document.read', params: { limit: 2 } },
+        { id: 'd2', method: 'document.write', params: { operations: [{ type: 'update', id: 'node-1', changes: { name: 'Renamed' } }] } },
+        { id: 'u1', method: 'ui.open', params: { html: '<p>native ui</p>', width: 320, height: 200 } },
+      ],
+    }, {
+      networkFetch: async (request, domains) => {
+        calls.push({ network: request, domains })
+        return { status: 200, headers: { 'content-type': 'application/json' }, url: request.url, base64: Buffer.from('{"ok":true}').toString('base64') }
+      },
+      hostRequest: async (method, params) => {
+        calls.push({ method, params })
+        if (method === 'document.read') return { pageId: 'page-1', nodes: [] }
+        if (method === 'document.write') return { applied: 1 }
+        if (method === 'ui.open') { writer('ui.message', { hello: 'ui' }); return { opened: true } }
+        throw new Error('Unsupported host method')
+      },
+      onEventWriter: value => { writer = value },
+    })
+    assert.deepEqual(result.messages, [{ type: 'notify', text: 'native v2 ok' }])
+    const responses = result.result.results
+    assert.deepEqual(responses.s1, { type: 'host-response', id: 's1', ok: true, result: { saved: true } })
+    assert.deepEqual(responses.s2, { type: 'host-response', id: 's2', ok: true, result: { found: true, value: { n: 1 } } })
+    assert.deepEqual(responses.s3, { type: 'host-response', id: 's3', ok: true, result: { keys: ['alpha'] } })
+    assert.equal(responses.n1.ok, true)
+    assert.deepEqual(responses.d1.result, { pageId: 'page-1', nodes: [] })
+    assert.deepEqual(responses.d2.result, { applied: 1 })
+    assert.deepEqual(responses.u1.result, { opened: true })
+    assert.deepEqual(calls.find(item => item.network)?.domains, ['https://api.example.test'])
+    assert.deepEqual(calls.filter(item => item.method).map(item => item.method), ['document.read', 'document.write', 'ui.open'])
+    assert.deepEqual(result.result.events, [{ type: 'host-event', event: 'ui.message', payload: { hello: 'ui' } }])
+
+    // Host policy narrows both permissions and network domains.
+    writePolicy(policyPath, manifest, plugin.bytes, { permissions: ['notify', 'network'] })
+    const rawNarrow = JSON.parse(readFileSync(policyPath, 'utf8'))
+    rawNarrow.plugins[manifest.id].platforms[platformKey].networkDomains = ['https://evil.example.test']
+    writeFileSync(policyPath, JSON.stringify(rawNarrow))
+    const denied = await host.runNative(opened.grant, {
+      requests: [
+        { id: 's1', method: 'storage.get', params: { key: 'alpha' } },
+        { id: 'n1', method: 'network.fetch', params: { url: 'https://api.example.test/data', method: 'GET', headers: {}, body: null } },
+        { id: 'd1', method: 'document.read', params: {} },
+      ],
+    }, {
+      networkFetch: async () => { throw new Error('should not be called') },
+      hostRequest: async () => ({ shouldNotRun: true }),
+    })
+    assert.equal(denied.result.results.s1.ok, false)
+    assert.equal(denied.result.results.s1.code, 'NATIVE_PERMISSION_DENIED')
+    assert.equal(denied.result.results.n1.ok, false)
+    assert.equal(denied.result.results.n1.code, 'NATIVE_NETWORK_DENIED')
+    assert.equal(denied.result.results.d1.ok, false)
+    assert.equal(denied.result.results.d1.code, 'NATIVE_PERMISSION_DENIED')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('native host policy can require a host-owned platform sandbox wrapper', { skip: process.platform !== 'darwin' ? 'macOS sandbox-exec probe' : false }, async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'futureox-native-sandbox-'))
+  try {
+    const manifest = nativeManifest({ id: 'com.example.native.sandbox' })
+    const plugin = makePlugin(root, { manifest })
+    const policyPath = path.join(root, 'policy.json')
+    const host = createPluginDirectoryHost({ nativePolicyPath: policyPath })
+    const opened = await host.take(plugin.directory)
+    writePolicy(policyPath, manifest, plugin.bytes)
+    const raw = JSON.parse(readFileSync(policyPath, 'utf8'))
+    raw.plugins[manifest.id].platforms[platformKey].sandbox = {
+      command: ['/usr/bin/sandbox-exec', '-p', '(version 1)(allow default)(deny network*)'],
+    }
+    writeFileSync(policyPath, JSON.stringify(raw))
+    const ran = await host.runNative(opened.grant, { command: 'notify' })
+    assert.deepEqual(ran.messages, [{ type: 'notify', text: 'native:com.example.native.sandbox:notify' }])
+
+    raw.plugins[manifest.id].platforms[platformKey].sandbox = { command: ['relative-sandbox'] }
+    writeFileSync(policyPath, JSON.stringify(raw))
+    await assert.rejects(() => host.runNative(opened.grant, {}), error => error.code === 'NATIVE_POLICY_DENIED')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('desktop IPC forwards protocol 2 host requests to the renderer and awaits the response', posix, async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'futureox-native-ipc-rpc-'))
+  try {
+    const pluginsRoot = path.join(root, 'plugins')
+    mkdirSync(pluginsRoot)
+    const manifest = nativeManifest({
+      id: 'com.example.native.ipc-rpc', protocol: 2, permissions: ['notify', 'document.read'],
+    })
+    const plugin = makePlugin(pluginsRoot, { manifest, script: v2Script() })
+    writePolicy(path.join(root, 'native-plugin-policy.json'), manifest, plugin.bytes, { permissions: ['notify', 'document.read'] })
+    const handlers = new Map()
+    const sent = []
+    const win = {
+      isDestroyed: () => false,
+      webContents: { send: (channel, value) => sent.push({ channel, value }) },
+    }
+    const desktopHost = createDesktopPluginHost({
+      app: { getPath: () => root },
+      BrowserWindow: class {},
+      dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+      ipcMain: { on() {}, handle() {} },
+      session: {},
+      here: root,
+      register: (name, fn) => handlers.set(name, fn),
+      sqliteCodec: null,
+      getBackend: () => ({ request: async () => [] }),
+      getWindow: () => win,
+      getProfileRoot: () => root,
+      getInterfaceLocale: () => 'en',
+      isRendererReady: () => true,
+      isClosingOrQuitting: () => false,
+      isQuitRequested: () => false,
+      rebuildApplicationMenu: () => {},
+      sendCommand: () => {},
+    })
+    try {
+      const listed = await handlers.get('plugins-list')(undefined)
+      const grant = listed.plugins[0].grant
+      const pending = handlers.get('plugins-native-run')({
+        grant,
+        input: { requests: [{ id: 'd1', method: 'document.read', params: { limit: 1 } }] },
+      })
+      await new Promise(resolve => {
+        const wait = () => sent.some(item => item.channel === 'design-desktop:native-plugin-host-request') ? resolve() : setTimeout(wait, 5)
+        wait()
+      })
+      const request = sent.find(item => item.channel === 'design-desktop:native-plugin-host-request')?.value
+      assert.equal(request.method, 'document.read')
+      assert.deepEqual(request.params, { limit: 1 })
+      await assert.rejects(() => handlers.get('plugins-native-host-response')({
+        token: request.token, id: 'unknown', ok: true, result: null,
+      }), /Unknown native plugin host request/)
+      const responded = await handlers.get('plugins-native-host-response')({
+        token: request.token, id: request.id, ok: true, result: { nodes: [], pageId: 'page-1' },
+      })
+      assert.equal(responded.status, 'ok')
+      const ran = await pending
+      assert.equal(ran.status, 'ok')
+      assert.deepEqual(ran.result.results.d1.result, { nodes: [], pageId: 'page-1' })
     } finally {
       desktopHost.onWindowClosed()
       desktopHost.closeWatcher()

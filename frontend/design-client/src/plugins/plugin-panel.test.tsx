@@ -607,6 +607,96 @@ test('PluginPanel lists native CLI plugins and runs them through the desktop hos
   } finally { current.dispose() }
 })
 
+test('PluginPanel mediates native host RPC requests for document writes and sandboxed UI', async () => {
+  interfacePreference.set({ locale: 'en' })
+  const nativeGrant = '55555555-5555-4555-8555-555555555555'
+  const nativeToken = '66666666-6666-4666-8666-666666666666'
+  const nativeManifest = JSON.stringify({
+    schema: 'futureox.native-plugin@1',
+    id: 'com.example.native.rpc',
+    name: 'Native RPC',
+    version: '1.0.0',
+    protocol: 2,
+    executables: { 'darwin-arm64': 'bin/native' },
+    permissions: ['notify', 'document.write', 'ui'],
+  })
+  let requestCallback: ((request: unknown) => void) | null = null
+  let uiMessageCallback: ((message: { pluginMessage: unknown }) => void) | null = null
+  const hostEvents: unknown[] = []
+  const responses: unknown[] = []
+  const uiCalls: unknown[] = []
+  const { node } = await import('../model')
+  const { Editor: EditorClass } = await import('../engine')
+  const { blank } = await import('../model')
+  const doc = blank('Native RPC panel')
+  const target = node('rectangle', 0, 0, 10, 10)
+  doc.nodes[target.id] = target
+  doc.pages[0].children.push(target.id)
+  const current = new EditorClass(doc)
+  let resolveSecond: ((value: unknown) => void) | null = null
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok' as const, plugins: [{
+        grant: nativeGrant,
+        id: 'com.example.native.rpc',
+        name: 'Native RPC',
+        displayName: 'Native RPC',
+        manifestText: nativeManifest,
+        manifestPath: 'manifest.json',
+        native: true,
+        nativePlatforms: ['darwin-arm64'],
+      }] }),
+      openUi: async (request: unknown) => { uiCalls.push(request); return { status: 'ok' as const } },
+      closeUi: async () => ({ status: 'ok' as const }),
+      postUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: (callback: (message: { pluginMessage: unknown }) => void) => {
+        uiMessageCallback = callback
+        return () => { uiMessageCallback = null }
+      },
+      sendNativeHostEvent: async (request: unknown) => { hostEvents.push(request); return { status: 'ok' as const } },
+      onUiClosed: () => () => {},
+      onNativeHostRequest: (callback: (request: unknown) => void) => {
+        requestCallback = callback
+        return () => { requestCallback = null }
+      },
+      respondNativeHostRequest: async (response: { token: string; id: string; ok: boolean; result?: unknown; error?: string }) => {
+        responses.push(response)
+        if (!response.ok) throw new Error(response.error || 'host request failed')
+        if (response.id === '1') {
+          uiMessageCallback?.({ pluginMessage: { hello: 'ui' } })
+          requestCallback?.({
+            token: nativeToken, id: '2', method: 'document.write',
+            params: { operations: [{ type: 'update', id: target.id, changes: { name: 'Native Renamed' } }] },
+          })
+        } else if (response.id === '2') {
+          resolveSecond?.({ status: 'ok' as const, messages: [{ type: 'notify' as const, text: 'native rpc done' }], result: { ok: true } })
+        }
+        return { status: 'ok' as const }
+      },
+      runNative: async () => new Promise(resolve => {
+        resolveSecond = resolve
+        requestCallback?.({
+          token: nativeToken, id: '1', method: 'ui.open',
+          params: { html: '<p>native ui</p>', width: 300, height: 180, title: 'Native UI' },
+        })
+      }),
+    },
+  } as unknown as DesktopBridge
+  try {
+    await act(async () => {
+      root.render(<PluginPanel editor={current} desktop={desktop} launch={{ grant: nativeGrant, token: 1 }} onClose={() => {}} />)
+    })
+    await vi.waitFor(() => expect(current.authoredDocument.nodes[target.id].name).toBe('Native Renamed'))
+    expect(responses).toEqual([
+      { token: nativeToken, id: '1', ok: true, result: { opened: true } },
+      { token: nativeToken, id: '2', ok: true, result: { applied: 1, createdIds: [], revision: current.state.version } },
+    ])
+    expect(uiCalls).toEqual([{ html: '<p>native ui</p>', width: 300, height: 180, title: 'Native UI', grant: nativeGrant }])
+    await vi.waitFor(() => expect(hostEvents).toEqual([{ token: nativeToken, event: 'ui.message', payload: { hello: 'ui' } }]))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('native rpc done'))
+  } finally { current.dispose() }
+})
+
 test('#2679 permanently mounted PluginPanel refreshes stale catalog on reopen and on menu launch, and runs .sketchplugin bundles', async () => {
   interfacePreference.set({ locale: 'en' })
   const sketchGrant = '22222222-2222-4222-8222-222222222222'

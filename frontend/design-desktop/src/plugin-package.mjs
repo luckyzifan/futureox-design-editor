@@ -852,7 +852,7 @@ function buildGrantMetadata(manifestText, manifestPath, sketchFiles = [], sketch
   }
 }
 
-export function createPluginDirectoryHost({ nativePolicyPath = null } = {}) {
+export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStoragePath = null } = {}) {
   const grants = new Map()
   let declared = new Map()
   let picked = null
@@ -1142,7 +1142,7 @@ export function createPluginDirectoryHost({ nativePolicyPath = null } = {}) {
     },
     /** Execute one host-authorized native CLI plugin. Execution is always
      * re-authorized from the host policy file and the exact executable bytes. */
-    async runNative(id, input) {
+    async runNative(id, input, services = {}) {
       const entry = grants.get(id)
       if (!entry || !entry.parsed.native) throw Object.assign(new Error('Plugin is not an authorized native plugin'), { code: 'PLUGIN_GRANT' })
       const platformKey = nativePlatformKey()
@@ -1163,6 +1163,7 @@ export function createPluginDirectoryHost({ nativePolicyPath = null } = {}) {
       return await runNativePlugin({
         manifest: entry.parsed, platformKey, executableBytes, executableName,
         policyPath: nativePolicyPath, input,
+        services: { storagePath: nativeStoragePath, ...services },
       })
     },
     /** Host-owned network allowlist derived strictly from the admitted manifest. */

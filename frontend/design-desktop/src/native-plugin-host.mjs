@@ -1,17 +1,22 @@
-import { constants, closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { constants, closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { createHash, createPublicKey, timingSafeEqual, verify } from 'node:crypto'
+import { createHash, createPublicKey, randomUUID, timingSafeEqual, verify } from 'node:crypto'
 
 export const NATIVE_PLUGIN_SCHEMA = 'futureox.native-plugin@1'
 export const NATIVE_PLUGIN_PROTOCOL = 1
+export const NATIVE_PLUGIN_PROTOCOL_V2 = 2
+export const NATIVE_PLUGIN_RPC_BYTES = 256 * 1024
+export const NATIVE_PLUGIN_STORAGE_FILE_BYTES = 4 * 1024 * 1024
+export const NATIVE_PLUGIN_STORAGE_SCOPE_BYTES = 1024 * 1024
+export const NATIVE_PLUGIN_MAX_HOST_REQUESTS = 256
 export const NATIVE_PLUGIN_EXECUTABLE_BYTES = 64 * 1024 * 1024
 export const NATIVE_PLUGIN_POLICY_BYTES = 128 * 1024
 export const NATIVE_PLUGIN_INPUT_BYTES = 64 * 1024
 export const NATIVE_PLUGIN_OUTPUT_BYTES = 1024 * 1024
 export const NATIVE_PLUGIN_TIMEOUT_MS = 30_000
-export const NATIVE_PLUGIN_PERMISSIONS = Object.freeze(['notify'])
+export const NATIVE_PLUGIN_PERMISSIONS = Object.freeze(['notify', 'document.read', 'document.write', 'storage', 'network', 'ui'])
 export const NATIVE_PLUGIN_PLATFORMS = Object.freeze([
   'darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64',
 ])
@@ -73,7 +78,7 @@ export function parseNativePluginManifestValue(value) {
     executables[platform] = relativeExecutable(file)
   }
   const rawPermissions = value.permissions === undefined ? [] : value.permissions
-  if (!Array.isArray(rawPermissions) || rawPermissions.length > 8) throw new Error('Invalid native plugin permissions')
+  if (!Array.isArray(rawPermissions) || rawPermissions.length > 16) throw new Error('Invalid native plugin permissions')
   const permissions = []
   for (const item of rawPermissions) {
     if (typeof item !== 'string' || !permissionSet.has(item) || permissions.includes(item)) {
@@ -81,7 +86,15 @@ export function parseNativePluginManifestValue(value) {
     }
     permissions.push(item)
   }
-  return { id, name, version, native: true, executables, permissions, allowedDomains: [] }
+  const protocol = value.protocol === undefined ? NATIVE_PLUGIN_PROTOCOL : value.protocol
+  if (protocol !== NATIVE_PLUGIN_PROTOCOL && protocol !== NATIVE_PLUGIN_PROTOCOL_V2) throw new Error('Invalid native plugin protocol')
+  const rawNetworkDomains = value.networkDomains === undefined ? [] : value.networkDomains
+  if (!Array.isArray(rawNetworkDomains) || rawNetworkDomains.length > 40 ||
+      rawNetworkDomains.some(item => typeof item !== 'string' || !item.trim() || item.length > 200 || /[\u0000-\u001f\u007f]/.test(item))) {
+    throw new Error('Invalid native plugin network domains')
+  }
+  const networkDomains = [...new Set(rawNetworkDomains.map(item => item.trim()))]
+  return { id, name, version, native: true, protocol, executables, permissions, networkDomains, allowedDomains: [] }
 }
 
 export function parseNativePluginManifest(text, { manifestPath = 'manifest.json' } = {}) {
@@ -235,7 +248,7 @@ function resolvePolicyGrant(policy, manifest, platformKey, bytes) {
     }
   }
   const rawPermissions = entry.permissions === undefined ? [] : entry.permissions
-  if (!Array.isArray(rawPermissions) || rawPermissions.length > 8) {
+  if (!Array.isArray(rawPermissions) || rawPermissions.length > 16) {
     throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin host policy is invalid')
   }
   const permissions = new Set()
@@ -245,8 +258,34 @@ function resolvePolicyGrant(policy, manifest, platformKey, bytes) {
     }
     if (manifest.permissions.includes(permission)) permissions.add(permission)
   }
+  const rawDomains = entry.networkDomains === undefined ? [] : entry.networkDomains
+  if (!Array.isArray(rawDomains) || rawDomains.length > 40 ||
+      rawDomains.some(item => typeof item !== 'string' || !item.trim() || item.length > 200 || /[\u0000-\u001f\u007f]/.test(item))) {
+    throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin host policy is invalid')
+  }
+  const declaredDomains = new Set(manifest.networkDomains ?? [])
+  const networkDomains = [...new Set(rawDomains.map(item => item.trim()).filter(item => declaredDomains.has(item)))]
+  let sandbox = null
+  if (entry.sandbox !== undefined && entry.sandbox !== 'none') {
+    if (!plainRecord(entry.sandbox) || !Array.isArray(entry.sandbox.command) ||
+        entry.sandbox.command.length < 1 || entry.sandbox.command.length > 32 ||
+        entry.sandbox.command.some(item => typeof item !== 'string' || !item || item.length > 4000 || /[\u0000-\u001f\u007f]/.test(item)) ||
+        !path.isAbsolute(entry.sandbox.command[0])) {
+      throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin sandbox policy is invalid')
+    }
+    let stat
+    try { stat = statSync(realpathSync(entry.sandbox.command[0])) } catch {
+      throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin sandbox command is unavailable')
+    }
+    if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o111) === 0)) {
+      throw nativePluginError('NATIVE_POLICY_DENIED', 'Native plugin sandbox command is invalid')
+    }
+    sandbox = { command: [...entry.sandbox.command] }
+  }
   return {
     permissions,
+    networkDomains,
+    sandbox,
     timeoutMs: boundedInteger(entry.timeoutMs, 5000, 100, NATIVE_PLUGIN_TIMEOUT_MS),
     maxOutputBytes: boundedInteger(entry.maxOutputBytes, 65_536, 256, NATIVE_PLUGIN_OUTPUT_BYTES),
   }
@@ -264,11 +303,177 @@ function cleanNativeEnv(manifest, platformKey, source) {
   return env
 }
 
-function runChild(executable, cwd, env, request, timeoutMs, maxOutputBytes, spawnImpl) {
+function plainRecord(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function normalizeStorageKey(key) {
+  if (typeof key !== 'string' || !key || key.length > 200 || /[\u0000-\u001f\u007f]/.test(key) || reservedKeys.has(key)) {
+    throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Invalid native plugin storage key')
+  }
+  return key
+}
+
+function emptyNativeStorage() {
+  return { version: 1, plugins: {} }
+}
+
+function loadNativeStorage(storagePath) {
+  if (typeof storagePath !== 'string' || !storagePath) {
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin storage is unavailable')
+  }
+  let stat
+  try { stat = lstatSync(storagePath) } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return emptyNativeStorage()
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin storage is unavailable')
+  }
+  if (!stat.isFile() || stat.isSymbolicLink()) throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin storage is invalid')
+  let bytes
+  try {
+    bytes = readBoundedBytes(storagePath, NATIVE_PLUGIN_STORAGE_FILE_BYTES, { missingCode: 'NATIVE_STORAGE_DENIED', sizeCode: 'NATIVE_STORAGE_DENIED' })
+  } catch { throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin storage is invalid') }
+  let value
+  try { value = JSON.parse(bytes.toString('utf8')) } catch { throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin storage is invalid') }
+  if (!plainRecord(value) || value.version !== 1 || !plainRecord(value.plugins)) {
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin storage is invalid')
+  }
+  return value
+}
+
+function saveNativeStorage(storagePath, data) {
+  if (typeof storagePath !== 'string' || !storagePath) throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin storage is unavailable')
+  const text = JSON.stringify(data)
+  if (Buffer.byteLength(text, 'utf8') > NATIVE_PLUGIN_STORAGE_FILE_BYTES) {
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin storage limit exceeded')
+  }
+  mkdirSync(path.dirname(storagePath), { recursive: true, mode: 0o700 })
+  const temp = `${storagePath}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temp, text, { mode: 0o600 })
+    renameSync(temp, storagePath)
+  } catch {
+    try { rmSync(temp, { force: true }) } catch { /* best effort */ }
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin storage could not be saved')
+  }
+}
+
+function storageEntryBytes(entry) {
+  return Buffer.byteLength(JSON.stringify(entry), 'utf8')
+}
+
+function handleNativeStorage(method, storagePath, pluginId, params) {
+  const data = loadNativeStorage(storagePath)
+  const existing = Object.hasOwn(data.plugins, pluginId) && plainRecord(data.plugins[pluginId]) ? data.plugins[pluginId] : null
+  const entries = Array.isArray(existing?.entries) ? existing.entries.filter(entry => plainRecord(entry) && typeof entry.key === 'string') : []
+  if (method === 'storage.keys') {
+    if (!plainRecord(params)) throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Invalid native plugin storage parameters')
+    return { keys: entries.map(entry => entry.key).sort((left, right) => left.localeCompare(right, 'en')).slice(0, 512) }
+  }
+  if (!plainRecord(params)) throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Invalid native plugin storage parameters')
+  const key = normalizeStorageKey(params.key)
+  const index = entries.findIndex(entry => entry.key === key)
+  if (method === 'storage.get') {
+    return index < 0 ? { found: false, value: null } : { found: true, value: entries[index].value ?? null }
+  }
+  if (method === 'storage.delete') {
+    if (index >= 0) entries.splice(index, 1)
+    data.plugins[pluginId] = { entries }
+    saveNativeStorage(storagePath, data)
+    return { deleted: index >= 0 }
+  }
+  if (method === 'storage.set') {
+    if (!Object.hasOwn(params, 'value')) throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Native plugin storage set requires a value')
+    let serialized
+    try { serialized = JSON.stringify(params.value) } catch { throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Native plugin storage value must be JSON serializable') }
+    if (typeof serialized !== 'string' || Buffer.byteLength(serialized, 'utf8') > 128 * 1024) {
+      throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin storage value is too large')
+    }
+    const next = index >= 0 ? { key, value: JSON.parse(serialized) } : { key, value: JSON.parse(serialized) }
+    if (index >= 0) entries[index] = next
+    else {
+      if (entries.length >= 512) throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin storage key limit exceeded')
+      entries.push(next)
+    }
+    if (entries.reduce((sum, entry) => sum + storageEntryBytes(entry), 0) > NATIVE_PLUGIN_STORAGE_SCOPE_BYTES) {
+      throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin storage scope limit exceeded')
+    }
+    data.plugins[pluginId] = { entries }
+    saveNativeStorage(storagePath, data)
+    return { saved: true }
+  }
+  throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Unsupported native plugin storage method')
+}
+
+const HOST_METHOD_PERMISSIONS = Object.freeze({
+  'document.read': 'document.read',
+  'document.write': 'document.write',
+  'storage.get': 'storage',
+  'storage.set': 'storage',
+  'storage.delete': 'storage',
+  'storage.keys': 'storage',
+  'network.fetch': 'network',
+  'ui.open': 'ui',
+  'ui.post': 'ui',
+  'ui.close': 'ui',
+})
+
+async function invokeHostRequest(method, params, { manifest, grant, services }) {
+  const permission = Object.hasOwn(HOST_METHOD_PERMISSIONS, method) ? HOST_METHOD_PERMISSIONS[method] : null
+  if (!permission) throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Unsupported native plugin host method')
+  if (!grant.permissions.has(permission)) {
+    throw nativePluginError('NATIVE_PERMISSION_DENIED', `Native plugin permission ${permission} was not granted by host policy`)
+  }
+  if (method.startsWith('storage.')) return handleNativeStorage(method, services.storagePath, manifest.id, params)
+  if (method === 'network.fetch') {
+    if (!grant.networkDomains.length) throw nativePluginError('NATIVE_NETWORK_DENIED', 'Native plugin network access is not authorized')
+    if (typeof services.networkFetch !== 'function') throw nativePluginError('NATIVE_NETWORK_DENIED', 'Native plugin network bridge is unavailable')
+    if (!plainRecord(params)) throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Invalid native plugin network parameters')
+    try { return await services.networkFetch(params, grant.networkDomains) }
+    catch { throw nativePluginError('NATIVE_NETWORK_DENIED', 'Native plugin network request is not authorized') }
+  }
+  if (typeof services.hostRequest !== 'function') throw nativePluginError('NATIVE_HOST_ERROR', 'Native plugin host bridge is unavailable')
+  try { return await services.hostRequest(method, params ?? null) }
+  catch (error) {
+    const message = error instanceof Error ? error.message.slice(0, 300) : 'Native plugin host request failed'
+    const code = typeof error?.code === 'string' && /^NATIVE_[A-Z_]+$/.test(error.code) ? error.code : 'NATIVE_HOST_ERROR'
+    throw nativePluginError(code, message)
+  }
+}
+
+function validateResponse(response, protocol, grant) {
+  if (!plainRecord(response) || response.protocol !== protocol || typeof response.ok !== 'boolean') {
+    throw nativePluginError('NATIVE_PROTOCOL_ERROR', `Native plugin response does not match protocol ${protocol}`)
+  }
+  if (!response.ok) {
+    const message = typeof response.error === 'string' && response.error.trim()
+      ? response.error.trim().slice(0, 500)
+      : 'Native plugin reported failure'
+    throw nativePluginError('NATIVE_PLUGIN_FAILED', message)
+  }
+  const rawMessages = response.messages === undefined ? [] : response.messages
+  if (!Array.isArray(rawMessages) || rawMessages.length > 32) {
+    throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Native plugin response has invalid messages')
+  }
+  const messages = []
+  for (const item of rawMessages) {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || item.type !== 'notify' ||
+        typeof item.text !== 'string' || !item.text || item.text.length > 500 ||
+        /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(item.text)) {
+      throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Native plugin response has invalid messages')
+    }
+    messages.push({ type: 'notify', text: item.text })
+  }
+  if (messages.length && !grant.permissions.has('notify')) {
+    throw nativePluginError('NATIVE_PERMISSION_DENIED', 'Native plugin permission "notify" was not granted by host policy')
+  }
+  return { messages, result: response.result === undefined ? null : response.result }
+}
+
+function runChild(executable, cwd, env, request, timeoutMs, maxOutputBytes, spawnImpl, sandbox = null) {
   return new Promise((resolve, reject) => {
     let child
     try {
-      child = spawnImpl(executable, [], {
+      child = spawnImpl(sandbox ? sandbox.command[0] : executable, sandbox ? [...sandbox.command.slice(1), executable] : [], {
         cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: false,
       })
     } catch {
@@ -311,6 +516,137 @@ function runChild(executable, cwd, env, request, timeoutMs, maxOutputBytes, spaw
   })
 }
 
+function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, spawnImpl, { manifest, grant, services, sandbox = null }) {
+  return new Promise((resolve, reject) => {
+    let child
+    try {
+      child = spawnImpl(sandbox ? sandbox.command[0] : executable, sandbox ? [...sandbox.command.slice(1), executable] : [], {
+        cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: false,
+      })
+    } catch {
+      reject(nativePluginError('NATIVE_PLUGIN_FAILED', 'Native plugin could not be started'))
+      return
+    }
+    let settled = false
+    let outBytes = 0
+    let errBytes = 0
+    let pendingLine = Buffer.alloc(0)
+    let finalResponse = null
+    let requestCount = 0
+    const seenIds = new Set()
+    const finish = (fn) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      fn()
+    }
+    const fail = (code, message) => {
+      try { child.kill('SIGKILL') } catch { /* already gone */ }
+      finish(() => reject(nativePluginError(code, message)))
+    }
+    const timer = setTimeout(() => fail('NATIVE_TIMEOUT', 'Native plugin timed out'), timeoutMs)
+    timer.unref?.()
+    const writeLine = (value) => {
+      if (settled || !child.stdin?.writable) return false
+      let text
+      try { text = JSON.stringify(value) } catch { return false }
+      if (Buffer.byteLength(text, 'utf8') > NATIVE_PLUGIN_RPC_BYTES) return false
+      try { child.stdin.write(text + '\n', 'utf8'); return true } catch { return false }
+    }
+    const sendEvent = (event, payload) => {
+      if (typeof event !== 'string' || !event || event.length > 80 || /[\u0000-\u001f\u007f]/.test(event)) {
+        throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Invalid native plugin event')
+      }
+      return writeLine({ type: 'host-event', event, payload: payload ?? null })
+    }
+    if (typeof services.onEventWriter === 'function') {
+      try { services.onEventWriter(sendEvent) } catch { /* the run still fails closed on its own */ }
+    }
+    const handleHostRequest = async (message) => {
+      const rawId = message.id
+      const id = typeof rawId === 'string' || typeof rawId === 'number' ? String(rawId) : ''
+      if (!id || id.length > 80 || seenIds.has(id) || typeof message.method !== 'string' || message.method.length > 80) {
+        fail('NATIVE_PROTOCOL_ERROR', 'Native plugin sent an invalid host request')
+        return
+      }
+      seenIds.add(id)
+      requestCount += 1
+      if (requestCount > NATIVE_PLUGIN_MAX_HOST_REQUESTS) {
+        fail('NATIVE_PLUGIN_FAILED', 'Native plugin exceeded the host request limit')
+        return
+      }
+      try {
+        const result = await invokeHostRequest(message.method, message.params, { manifest, grant, services })
+        let response
+        try { response = JSON.stringify({ type: 'host-response', id: rawId, ok: true, result: result === undefined ? null : result }) }
+        catch { throw nativePluginError('NATIVE_HOST_ERROR', 'Native plugin host response is not JSON serializable') }
+        if (Buffer.byteLength(response, 'utf8') > NATIVE_PLUGIN_RPC_BYTES) {
+          throw nativePluginError('NATIVE_OUTPUT_LIMIT', 'Native plugin host response is too large')
+        }
+        writeLine({ type: 'host-response', id: rawId, ok: true, result: result === undefined ? null : result })
+      } catch (error) {
+        const code = typeof error?.code === 'string' && /^NATIVE_[A-Z_]+$/.test(error.code) ? error.code : 'NATIVE_HOST_ERROR'
+        const messageText = error instanceof Error ? error.message.slice(0, 300) : 'Native plugin host request failed'
+        writeLine({ type: 'host-response', id: rawId, ok: false, code, error: messageText })
+      }
+    }
+    const handleLine = (raw) => {
+      if (settled) return
+      if (!raw.trim()) return
+      if (Buffer.byteLength(raw, 'utf8') > NATIVE_PLUGIN_RPC_BYTES) { fail('NATIVE_PROTOCOL_ERROR', 'Native plugin response line is too large'); return }
+      let message
+      try { message = JSON.parse(raw) } catch { fail('NATIVE_PROTOCOL_ERROR', 'Native plugin returned invalid JSON'); return }
+      if (!plainRecord(message) || typeof message.type !== 'string') {
+        fail('NATIVE_PROTOCOL_ERROR', 'Native plugin response does not match protocol 2')
+        return
+      }
+      if (message.type === 'host-request') { void handleHostRequest(message); return }
+      if (message.type === 'result') {
+        if (finalResponse) { fail('NATIVE_PROTOCOL_ERROR', 'Native plugin returned more than one result'); return }
+        finalResponse = message
+        try { child.stdin.end() } catch { /* already closed */ }
+        return
+      }
+      fail('NATIVE_PROTOCOL_ERROR', 'Native plugin response does not match protocol 2')
+    }
+    child.on('error', () => fail('NATIVE_PLUGIN_FAILED', 'Native plugin could not be started'))
+    child.stdout.on('data', chunk => {
+      if (settled) return
+      outBytes += chunk.length
+      if (outBytes > maxOutputBytes) { fail('NATIVE_OUTPUT_LIMIT', 'Native plugin output exceeded the host limit'); return }
+      pendingLine = pendingLine.length ? Buffer.concat([pendingLine, chunk]) : Buffer.from(chunk)
+      while (!settled) {
+        const index = pendingLine.indexOf(0x0a)
+        if (index < 0) break
+        if (index > NATIVE_PLUGIN_RPC_BYTES) { fail('NATIVE_PROTOCOL_ERROR', 'Native plugin response line is too large'); return }
+        const line = pendingLine.subarray(0, index).toString('utf8')
+        pendingLine = pendingLine.subarray(index + 1)
+        handleLine(line)
+      }
+      if (!settled && pendingLine.length > NATIVE_PLUGIN_RPC_BYTES) fail('NATIVE_PROTOCOL_ERROR', 'Native plugin response line is too large')
+    })
+    child.stderr.on('data', chunk => {
+      if (settled) return
+      errBytes += chunk.length
+      if (errBytes > maxOutputBytes) fail('NATIVE_OUTPUT_LIMIT', 'Native plugin output exceeded the host limit')
+    })
+    child.on('close', (code) => {
+      if (settled) return
+      if (pendingLine.length) {
+        const tail = pendingLine.toString('utf8')
+        pendingLine = Buffer.alloc(0)
+        handleLine(tail)
+      }
+      if (settled) return
+      if (code !== 0) { fail('NATIVE_PLUGIN_FAILED', `Native plugin exited with code ${code ?? 'unknown'}`); return }
+      if (!finalResponse) { fail('NATIVE_PROTOCOL_ERROR', 'Native plugin exited without a result'); return }
+      finish(() => resolve({ code, response: finalResponse }))
+    })
+    child.stdin.on('error', () => {})
+    try { child.stdin.write(request + '\n', 'utf8') } catch { fail('NATIVE_PLUGIN_FAILED', 'Native plugin input could not be written') }
+  })
+}
+
 /** Run a host-authorized native plugin executable. Execution policy, digest
  * pinning, optional Ed25519 verification, permissions, timeout and output caps
  * all come only from the host-owned policy file. */
@@ -323,6 +659,7 @@ export async function runNativePlugin({
   input,
   spawnImpl = spawn,
   env = process.env,
+  services = {},
 }) {
   if (!platformKey) throw nativePluginError('NATIVE_PLATFORM_UNSUPPORTED', 'Native plugins are unsupported on this platform')
   if (!executableBytes || typeof executableBytes.byteLength !== 'number' || executableBytes.byteLength <= 0 ||
@@ -339,10 +676,11 @@ export async function runNativePlugin({
   }
   const policy = readHostPolicy(policyPath)
   const grant = resolvePolicyGrant(policy, manifest, platformKey, bytes)
+  const protocol = manifest.protocol === NATIVE_PLUGIN_PROTOCOL_V2 ? NATIVE_PLUGIN_PROTOCOL_V2 : NATIVE_PLUGIN_PROTOCOL
   let request
   try {
     request = JSON.stringify({
-      protocol: NATIVE_PLUGIN_PROTOCOL,
+      protocol,
       plugin: { id: manifest.id, name: manifest.name, version: manifest.version },
       host: { platform: process.platform, arch: process.arch },
       input: input === undefined ? null : input,
@@ -359,41 +697,19 @@ export async function runNativePlugin({
     mkdirSync(workDir, { mode: 0o700 })
     const executable = path.join(directory, executableName)
     writeFileSync(executable, bytes, { mode: 0o700 })
-    const result = await runChild(executable, workDir, cleanNativeEnv(manifest, platformKey, env), request, grant.timeoutMs, grant.maxOutputBytes, spawnImpl)
-    if (result.code !== 0) {
-      throw nativePluginError('NATIVE_PLUGIN_FAILED', `Native plugin exited with code ${result.code ?? 'unknown'}`)
+    const environment = cleanNativeEnv(manifest, platformKey, env)
+    if (protocol === NATIVE_PLUGIN_PROTOCOL_V2) {
+      const result = await runChildV2(executable, workDir, environment, request, grant.timeoutMs, grant.maxOutputBytes, spawnImpl, { manifest, grant, services, sandbox: grant.sandbox })
+      if (result.code !== 0) throw nativePluginError('NATIVE_PLUGIN_FAILED', `Native plugin exited with code ${result.code ?? 'unknown'}`)
+      return validateResponse(result.response, protocol, grant)
     }
+    const result = await runChild(executable, workDir, environment, request, grant.timeoutMs, grant.maxOutputBytes, spawnImpl, grant.sandbox)
+    if (result.code !== 0) throw nativePluginError('NATIVE_PLUGIN_FAILED', `Native plugin exited with code ${result.code ?? 'unknown'}`)
     let response
     try { response = JSON.parse(result.stdout.toString('utf8')) } catch {
       throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Native plugin returned invalid JSON')
     }
-    if (!response || typeof response !== 'object' || Array.isArray(response) ||
-        response.protocol !== NATIVE_PLUGIN_PROTOCOL || typeof response.ok !== 'boolean') {
-      throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Native plugin response does not match protocol 1')
-    }
-    if (!response.ok) {
-      const message = typeof response.error === 'string' && response.error.trim()
-        ? response.error.trim().slice(0, 500)
-        : 'Native plugin reported failure'
-      throw nativePluginError('NATIVE_PLUGIN_FAILED', message)
-    }
-    const rawMessages = response.messages === undefined ? [] : response.messages
-    if (!Array.isArray(rawMessages) || rawMessages.length > 32) {
-      throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Native plugin response has invalid messages')
-    }
-    const messages = []
-    for (const item of rawMessages) {
-      if (!item || typeof item !== 'object' || Array.isArray(item) || item.type !== 'notify' ||
-          typeof item.text !== 'string' || !item.text || item.text.length > 500 ||
-          /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(item.text)) {
-        throw nativePluginError('NATIVE_PROTOCOL_ERROR', 'Native plugin response has invalid messages')
-      }
-      messages.push({ type: 'notify', text: item.text })
-    }
-    if (messages.length && !grant.permissions.has('notify')) {
-      throw nativePluginError('NATIVE_PERMISSION_DENIED', 'Native plugin permission "notify" was not granted by host policy')
-    }
-    return { messages, result: response.result === undefined ? null : response.result }
+    return validateResponse(response, protocol, grant)
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }

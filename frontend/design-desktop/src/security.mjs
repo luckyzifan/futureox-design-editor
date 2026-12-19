@@ -233,6 +233,9 @@ const englishMessages = {
   NATIVE_OUTPUT_LIMIT: 'The native plugin output exceeded the host limit.',
   NATIVE_TIMEOUT: 'The native plugin timed out.',
   NATIVE_INPUT_LIMIT: 'The native plugin input exceeded the host limit.',
+  NATIVE_STORAGE_DENIED: 'Native plugin storage is unavailable or over its limit.',
+  NATIVE_NETWORK_DENIED: 'Native plugin network access is outside its host policy.',
+  NATIVE_HOST_ERROR: 'The native plugin host request failed.',
   INVALID_VALUE: 'The plugin value is invalid.',
 }
 
@@ -313,6 +316,9 @@ const zhMessages = {
   NATIVE_OUTPUT_LIMIT: '原生插件输出超出宿主限制。',
   NATIVE_TIMEOUT: '原生插件运行超时。',
   NATIVE_INPUT_LIMIT: '原生插件输入超出宿主限制。',
+  NATIVE_STORAGE_DENIED: '原生插件存储不可用或超出限制。',
+  NATIVE_NETWORK_DENIED: '原生插件网络访问超出宿主策略范围。',
+  NATIVE_HOST_ERROR: '原生插件宿主请求失败。',
   INVALID_VALUE: '插件参数值无效。',
 }
 
