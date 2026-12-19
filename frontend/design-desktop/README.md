@@ -238,14 +238,16 @@ does not wait for its GPU frame. Programs that finished compiling stay in Dawn's
 disk cache for later launches. On such a machine raise the budget or set `off`.
 A machine that needs minutes gets the CPU frame either way, only sooner.
 
-For a Windows GPU launch, set `CORE_GPU_SHADER_CACHE_LIMITS=on` to opt into
-Chromium's `AggressiveShaderCacheLimits` feature (doubling Chromium's GPU disk
-cache limits from 6 MiB / 768 KiB per entry to 12 MiB / 1.5 MiB per entry so
-larger compiled WebGPU shaders can be retained across restarts). `auto`, `off`,
-and an unset value keep Chromium's normal cache policy on every platform, and
-non-Windows or `--core-cpu-only` launches never modify Chromium's feature flags.
-The setting applies before the first window and respects an explicit Chromium
-`disable-features` entry.
+For a Windows GPU launch, `CORE_GPU_SHADER_CACHE_LIMITS` defaults to enabled
+(`auto` or unset, same as `on`): it enables Chromium's
+`AggressiveShaderCacheLimits` feature (doubling Chromium's GPU disk cache
+limits from 6 MiB / 768 KiB per entry to 12 MiB / 1.5 MiB per entry so larger
+compiled WebGPU/DXIL programs can be retained across launches instead of
+recompiling cold every time). Set `CORE_GPU_SHADER_CACHE_LIMITS=off` as the
+negative control to leave Chromium's normal cache policy untouched. Non-Windows
+or `--core-cpu-only` launches never modify Chromium's feature flags, and
+invalid values fail on Windows GPU launches. The setting applies before the
+first window and respects an explicit Chromium `disable-features` entry.
 
 ### Windows: the CPU picture first, then the GPU
 

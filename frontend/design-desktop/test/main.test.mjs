@@ -2902,7 +2902,7 @@ test('renderer console-message never forwards raw GPU/imageLevel logs when CORE_
   }
 })
 
-test('the real host gates Windows shader cache opt-in and cold-start launch flags by platform', async () => {
+test('the real host defaults the Windows shader cache on and gates cold-start launch flags by platform', async () => {
   const savedCache = process.env.CORE_GPU_SHADER_CACHE_LIMITS
   const savedReference = process.env.CORE_GPU_COLD_START_REFERENCE
   const savedPrograms = process.env.CORE_GPU_COLD_START_PROGRAMS
@@ -2910,7 +2910,8 @@ test('the real host gates Windows shader cache opt-in and cold-start launch flag
     delete process.env.CORE_GPU_COLD_START_REFERENCE
     delete process.env.CORE_GPU_COLD_START_PROGRAMS
     for (const [platform, value, expectedCache, expectedColdStart] of [
-      ['win32', undefined, undefined, true],
+      ['win32', undefined, 'AggressiveShaderCacheLimits', true],
+      ['win32', 'auto', 'AggressiveShaderCacheLimits', true],
       ['win32', 'on', 'AggressiveShaderCacheLimits', true],
       ['win32', 'off', undefined, true],
       ['darwin', undefined, undefined, false],
