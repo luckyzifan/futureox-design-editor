@@ -508,3 +508,68 @@ async fn second_window_cannot_commit_or_trash_until_it_claims_the_lease() {
         "WORKSPACE_LOCKED"
     );
 }
+
+#[tokio::test]
+async fn unchanged_idle_presence_polls_avoid_wal_commits_but_keep_refresh_and_lease() {
+    let f = Fixture::new();
+    let a = WorkspaceStore::open(&f.db()).await.unwrap();
+    let b = WorkspaceStore::open(&f.db()).await.unwrap();
+    let first = observe(&a, "", presence(1)).await.unwrap();
+    assert_eq!(first["writable"], true);
+    let hash = first["viewHash"].as_str().unwrap().to_owned();
+    let updated_at = |id: String| {
+        let store = &a;
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT updated_at FROM local_sessions WHERE id=?")
+                .bind(id)
+                .fetch_one(&store.sqlite().await)
+                .await
+                .unwrap()
+        }
+    };
+    let before = updated_at(presence(1).id).await;
+    let wal = || fs::metadata(f.0.join("workspace.sqlite3-wal")).map(|m| m.len()).unwrap_or(0);
+    let wal_before = wal();
+    for _ in 0..20 {
+        let out = observe(&a, &hash, presence(1)).await.unwrap();
+        assert_eq!(out["writable"], true);
+        assert_eq!(out["peers"], json!([]));
+        assert_eq!(out["changed"], false);
+    }
+    assert_eq!(wal(), wal_before, "unchanged idle polls must not append WAL frames");
+    assert_eq!(
+        updated_at(presence(1).id).await,
+        before,
+        "heartbeat stays coalesced inside the refresh interval"
+    );
+    // Once the heartbeat is older than the coalescing interval but still live,
+    // observing refreshes updated_at through the durable write path.
+    sqlx::query("UPDATE local_sessions SET updated_at=updated_at-6000 WHERE id=?")
+        .bind(&presence(1).id)
+        .execute(&a.sqlite().await)
+        .await
+        .unwrap();
+    let aged = updated_at(presence(1).id).await;
+    observe(&a, &hash, presence(1)).await.unwrap();
+    assert!(updated_at(presence(1).id).await > aged);
+    // A peer payload change is visible immediately, and claim_write moves the
+    // lease while both unchanged polls observe the stored writing flag.
+    let mut peer = presence(2);
+    peer.cursor = Some([9., 8.]);
+    let second = observe(&b, &hash, peer).await.unwrap();
+    assert_eq!(second["writable"], false);
+    let first_window = observe(&a, &hash, presence(1)).await.unwrap();
+    assert_eq!(first_window["peers"][0]["cursor"], json!([9., 8.]));
+    assert_eq!(first_window["writable"], true);
+    assert!(a.claim_write(ID, &presence(2).id).await.unwrap());
+    let after_claim = observe(&a, &hash, presence(1)).await.unwrap();
+    assert_eq!(after_claim["writable"], false);
+    let claimed = observe(&b, &hash, presence(2)).await.unwrap();
+    assert_eq!(claimed["writable"], true);
+    b.leave_session(&presence(2).id).await.unwrap();
+    let released = observe(&a, &hash, presence(1)).await.unwrap();
+    assert_eq!(released["writable"], true);
+    assert_eq!(released["peers"], json!([]));
+    a.close().await;
+    b.close().await;
+}
