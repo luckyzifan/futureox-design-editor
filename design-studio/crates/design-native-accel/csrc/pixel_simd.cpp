@@ -967,3 +967,621 @@ extern "C" void futureox_cpp_simd_color_matrix_3x3_f32x4(
     }
 #endif
 }
+
+// ---------------------------------------------------------------------------
+// Source-over kernels for common non-Normal blend modes.
+//
+// Every formula mirrors the operand order of `design-foundation/src/pixel.rs`
+// (`2. * b * s` is `(2 * b) * s`, `b + s - b * s` is `(b + s) - (b * s)`,
+// etc.) and never contracts into FMA. The vector masks select between the
+// same branch bodies the scalar reference uses. Min/max operands that are
+// NaN, or equal values with different bit patterns (signed-zero ties, whose
+// Rust result is target-dependent), mark the pixel group as unsafe. Unsafe
+// pixel groups are left untouched and reported through `retry_flags`; the
+// Rust wrapper recomputes them with the scalar `over_mode` oracle.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+enum FutureoxBlendMode : uint32_t {
+    FUTUREOX_BLEND_MULTIPLY = 1,
+    FUTUREOX_BLEND_SCREEN = 2,
+    FUTUREOX_BLEND_OVERLAY = 3,
+    FUTUREOX_BLEND_DARKEN = 4,
+    FUTUREOX_BLEND_LIGHTEN = 5,
+    FUTUREOX_BLEND_HARD_LIGHT = 6,
+    FUTUREOX_BLEND_DIFFERENCE = 7,
+    FUTUREOX_BLEND_EXCLUSION = 8,
+    FUTUREOX_BLEND_LINEAR_BURN = 9,
+    FUTUREOX_BLEND_LINEAR_DODGE = 10,
+    FUTUREOX_BLEND_PLUS_LIGHTER = 11
+};
+
+inline bool futureox_blend_mode_known(uint32_t mode) noexcept {
+    return mode >= FUTUREOX_BLEND_MULTIPLY && mode <= FUTUREOX_BLEND_PLUS_LIGHTER;
+}
+
+inline bool blend_same_bits(float a, float b) noexcept {
+    uint32_t ua = 0;
+    uint32_t ub = 0;
+    memcpy(&ua, &a, sizeof(ua));
+    memcpy(&ub, &b, sizeof(ub));
+    return ua == ub;
+}
+
+inline float blend_abs_bits(float v) noexcept {
+    uint32_t u = 0;
+    memcpy(&u, &v, sizeof(u));
+    u &= 0x7fffffffu;
+    float out = 0.0f;
+    memcpy(&out, &u, sizeof(out));
+    return out;
+}
+
+inline bool blend_is_finite(float v) noexcept {
+    return v < INFINITY && v > -INFINITY;
+}
+
+inline float blend_min_checked(float a, float b, bool& retry) noexcept {
+    if (!(a == a) || !(b == b) || (a == b && !blend_same_bits(a, b))) {
+        retry = true;
+    }
+    return a < b ? a : b;
+}
+
+inline float blend_max_checked(float a, float b, bool& retry) noexcept {
+    if (!(a == a) || !(b == b) || (a == b && !blend_same_bits(a, b))) {
+        retry = true;
+    }
+    return a > b ? a : b;
+}
+
+inline void blend_scalar_rgb_of(const float* p, float out[3]) noexcept {
+    const float a = p[3];
+    if (a <= 1e-10f) {
+        out[0] = 0.0f;
+        out[1] = 0.0f;
+        out[2] = 0.0f;
+        return;
+    }
+    out[0] = p[0] / a;
+    out[1] = p[1] / a;
+    out[2] = p[2] / a;
+}
+
+inline float blend_scalar_channel(float b, float s, uint32_t mode, bool& retry) noexcept {
+    switch (mode) {
+    case FUTUREOX_BLEND_MULTIPLY:
+        return b * s;
+    case FUTUREOX_BLEND_SCREEN:
+        return b + s - b * s;
+    case FUTUREOX_BLEND_OVERLAY:
+        if (b <= 0.5f) {
+            return 2.0f * b * s;
+        }
+        return 1.0f - 2.0f * (1.0f - b) * (1.0f - s);
+    case FUTUREOX_BLEND_DARKEN:
+        return blend_min_checked(b, s, retry);
+    case FUTUREOX_BLEND_LIGHTEN:
+        return blend_max_checked(b, s, retry);
+    case FUTUREOX_BLEND_HARD_LIGHT:
+        if (s <= 0.5f) {
+            return 2.0f * b * s;
+        }
+        return 1.0f - 2.0f * (1.0f - b) * (1.0f - s);
+    case FUTUREOX_BLEND_DIFFERENCE:
+        return blend_abs_bits(b - s);
+    case FUTUREOX_BLEND_EXCLUSION:
+        return b + s - 2.0f * b * s;
+    case FUTUREOX_BLEND_LINEAR_BURN:
+        return blend_max_checked(
+            b + s - 1.0f,
+            blend_min_checked(blend_min_checked(b, s, retry), 0.0f, retry),
+            retry
+        );
+    case FUTUREOX_BLEND_LINEAR_DODGE:
+        if (b > 1.0f || s > 1.0f) {
+            return b + s;
+        }
+        return blend_min_checked(b + s, 1.0f, retry);
+    default:
+        retry = true;
+        return s;
+    }
+}
+
+inline void blend_scalar_finite_check(const float d[4], bool& retry) noexcept {
+    for (int c = 0; c < 4; ++c) {
+        if (!blend_is_finite(d[c])) {
+            retry = true;
+        }
+    }
+}
+
+// Apply `over_mode(*dst, src.opacity(alpha), mode)` to one pixel.
+inline void blend_scalar_pixel(
+    float* d,
+    const float* src_raw,
+    uint32_t mode,
+    float alpha,
+    bool& retry
+) noexcept {
+    float s[4];
+    s[0] = src_raw[0] * alpha;
+    s[1] = src_raw[1] * alpha;
+    s[2] = src_raw[2] * alpha;
+    s[3] = src_raw[3] * alpha;
+
+    if (s[3] <= 0.0f) {
+        return;
+    }
+    if (d[3] <= 0.0f) {
+        d[0] = s[0];
+        d[1] = s[1];
+        d[2] = s[2];
+        d[3] = s[3];
+        blend_scalar_finite_check(d, retry);
+        return;
+    }
+    if (mode == FUTUREOX_BLEND_PLUS_LIGHTER) {
+        float out[4];
+        for (int c = 0; c < 3; ++c) {
+            const float sum = s[c] + d[c];
+            if (s[c] > 1.0f || d[c] > 1.0f) {
+                out[c] = sum;
+            } else {
+                out[c] = blend_min_checked(sum, 1.0f, retry);
+            }
+        }
+        out[3] = blend_min_checked(s[3] + d[3], 1.0f, retry);
+        d[0] = out[0];
+        d[1] = out[1];
+        d[2] = out[2];
+        d[3] = out[3];
+        blend_scalar_finite_check(d, retry);
+        return;
+    }
+
+    float br[3];
+    float sr[3];
+    blend_scalar_rgb_of(d, br);
+    blend_scalar_rgb_of(s, sr);
+    float mixed[3];
+    mixed[0] = blend_scalar_channel(br[0], sr[0], mode, retry);
+    mixed[1] = blend_scalar_channel(br[1], sr[1], mode, retry);
+    mixed[2] = blend_scalar_channel(br[2], sr[2], mode, retry);
+
+    const float sa = s[3];
+    const float da = d[3];
+    const float inv_da = 1.0f - da;
+    const float inv_sa = 1.0f - sa;
+    const float sa_da = sa * da;
+    float out[4];
+    out[0] = (s[0] * inv_da + sa_da * mixed[0]) + d[0] * inv_sa;
+    out[1] = (s[1] * inv_da + sa_da * mixed[1]) + d[1] * inv_sa;
+    out[2] = (s[2] * inv_da + sa_da * mixed[2]) + d[2] * inv_sa;
+    out[3] = sa + da * inv_sa;
+    d[0] = out[0];
+    d[1] = out[1];
+    d[2] = out[2];
+    d[3] = out[3];
+    blend_scalar_finite_check(d, retry);
+}
+
+#if defined(FUTUREOX_PIXEL_NEON)
+using blend_v4f = float32x4_t;
+using blend_v4m = uint32x4_t;
+
+static inline blend_v4f bv_splat(float v) noexcept { return vdupq_n_f32(v); }
+static inline blend_v4f bv_load(const float* p) noexcept { return vld1q_f32(p); }
+static inline blend_v4f bv_add(blend_v4f a, blend_v4f b) noexcept { return vaddq_f32(a, b); }
+static inline blend_v4f bv_sub(blend_v4f a, blend_v4f b) noexcept { return vsubq_f32(a, b); }
+static inline blend_v4f bv_mul(blend_v4f a, blend_v4f b) noexcept { return vmulq_f32(a, b); }
+static inline blend_v4f bv_div(blend_v4f a, blend_v4f b) noexcept { return vdivq_f32(a, b); }
+static inline blend_v4f bv_abs(blend_v4f v) noexcept {
+    return vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(v), vdupq_n_u32(0x7fffffffu)));
+}
+static inline blend_v4m bv_lt(blend_v4f a, blend_v4f b) noexcept { return vcltq_f32(a, b); }
+static inline blend_v4m bv_le(blend_v4f a, blend_v4f b) noexcept { return vcleq_f32(a, b); }
+static inline blend_v4m bv_gt(blend_v4f a, blend_v4f b) noexcept { return vcgtq_f32(a, b); }
+static inline blend_v4m bv_eq(blend_v4f a, blend_v4f b) noexcept { return vceqq_f32(a, b); }
+static inline blend_v4m bv_eq_bits(blend_v4f a, blend_v4f b) noexcept {
+    return vceqq_u32(vreinterpretq_u32_f32(a), vreinterpretq_u32_f32(b));
+}
+static inline blend_v4m bv_false_mask() noexcept { return vdupq_n_u32(0u); }
+static inline blend_v4m bv_and(blend_v4m a, blend_v4m b) noexcept { return vandq_u32(a, b); }
+static inline blend_v4m bv_or(blend_v4m a, blend_v4m b) noexcept { return vorrq_u32(a, b); }
+static inline blend_v4m bv_not(blend_v4m m) noexcept {
+    return veorq_u32(m, vdupq_n_u32(0xffffffffu));
+}
+static inline blend_v4f bv_select(blend_v4m m, blend_v4f when_true, blend_v4f when_false) noexcept {
+    return vbslq_f32(m, when_true, when_false);
+}
+static inline bool bv_any(blend_v4m m) noexcept {
+    return (vgetq_lane_u32(m, 0) | vgetq_lane_u32(m, 1) | vgetq_lane_u32(m, 2) |
+            vgetq_lane_u32(m, 3)) != 0u;
+}
+static inline void bv_load_pixels4(
+    const float* p,
+    blend_v4f& r,
+    blend_v4f& g,
+    blend_v4f& b,
+    blend_v4f& a
+) noexcept {
+    const float32x4x4_t t = vld4q_f32(p);
+    r = t.val[0];
+    g = t.val[1];
+    b = t.val[2];
+    a = t.val[3];
+}
+static inline void bv_store_pixels4(
+    float* p,
+    blend_v4f r,
+    blend_v4f g,
+    blend_v4f b,
+    blend_v4f a
+) noexcept {
+    float32x4x4_t t;
+    t.val[0] = r;
+    t.val[1] = g;
+    t.val[2] = b;
+    t.val[3] = a;
+    vst4q_f32(p, t);
+}
+#elif defined(FUTUREOX_PIXEL_X86_64)
+using blend_v4f = __m128;
+using blend_v4m = __m128;
+
+static inline blend_v4f bv_splat(float v) noexcept { return _mm_set1_ps(v); }
+static inline blend_v4f bv_load(const float* p) noexcept { return _mm_loadu_ps(p); }
+static inline blend_v4f bv_add(blend_v4f a, blend_v4f b) noexcept { return _mm_add_ps(a, b); }
+static inline blend_v4f bv_sub(blend_v4f a, blend_v4f b) noexcept { return _mm_sub_ps(a, b); }
+static inline blend_v4f bv_mul(blend_v4f a, blend_v4f b) noexcept { return _mm_mul_ps(a, b); }
+static inline blend_v4f bv_div(blend_v4f a, blend_v4f b) noexcept { return _mm_div_ps(a, b); }
+static inline blend_v4f bv_abs(blend_v4f v) noexcept {
+    return _mm_and_ps(v, _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff)));
+}
+static inline blend_v4m bv_lt(blend_v4f a, blend_v4f b) noexcept { return _mm_cmplt_ps(a, b); }
+static inline blend_v4m bv_le(blend_v4f a, blend_v4f b) noexcept { return _mm_cmple_ps(a, b); }
+static inline blend_v4m bv_gt(blend_v4f a, blend_v4f b) noexcept { return _mm_cmpgt_ps(a, b); }
+static inline blend_v4m bv_eq(blend_v4f a, blend_v4f b) noexcept { return _mm_cmpeq_ps(a, b); }
+static inline blend_v4m bv_eq_bits(blend_v4f a, blend_v4f b) noexcept {
+    return _mm_castsi128_ps(_mm_cmpeq_epi32(_mm_castps_si128(a), _mm_castps_si128(b)));
+}
+static inline blend_v4m bv_false_mask() noexcept { return _mm_setzero_ps(); }
+static inline blend_v4m bv_and(blend_v4m a, blend_v4m b) noexcept { return _mm_and_ps(a, b); }
+static inline blend_v4m bv_or(blend_v4m a, blend_v4m b) noexcept { return _mm_or_ps(a, b); }
+static inline blend_v4m bv_not(blend_v4m m) noexcept {
+    return _mm_xor_ps(m, _mm_castsi128_ps(_mm_set1_epi32(-1)));
+}
+static inline blend_v4f bv_select(blend_v4m m, blend_v4f when_true, blend_v4f when_false) noexcept {
+    return _mm_or_ps(_mm_and_ps(m, when_true), _mm_andnot_ps(m, when_false));
+}
+static inline bool bv_any(blend_v4m m) noexcept { return _mm_movemask_ps(m) != 0; }
+static inline void bv_load_pixels4(
+    const float* p,
+    blend_v4f& r,
+    blend_v4f& g,
+    blend_v4f& b,
+    blend_v4f& a
+) noexcept {
+    r = _mm_loadu_ps(p);
+    g = _mm_loadu_ps(p + 4);
+    b = _mm_loadu_ps(p + 8);
+    a = _mm_loadu_ps(p + 12);
+    _MM_TRANSPOSE4_PS(r, g, b, a);
+}
+static inline void bv_store_pixels4(
+    float* p,
+    blend_v4f r,
+    blend_v4f g,
+    blend_v4f b,
+    blend_v4f a
+) noexcept {
+    _MM_TRANSPOSE4_PS(r, g, b, a);
+    _mm_storeu_ps(p, r);
+    _mm_storeu_ps(p + 4, g);
+    _mm_storeu_ps(p + 8, b);
+    _mm_storeu_ps(p + 12, a);
+}
+#endif
+
+#if defined(FUTUREOX_PIXEL_NEON) || defined(FUTUREOX_PIXEL_X86_64)
+
+static inline blend_v4f bv_min_checked(blend_v4f a, blend_v4f b, blend_v4m& retry) noexcept {
+    // Signed-zero ties and NaN operands have target-dependent Rust lowering;
+    // flag them so the Rust wrapper re-runs the group through `over_mode`.
+    const blend_v4m eq = bv_eq(a, b);
+    retry = bv_or(retry, bv_and(eq, bv_not(bv_eq_bits(a, b))));
+    blend_v4f out = bv_select(bv_lt(a, b), a, b);
+    out = bv_select(bv_not(bv_eq(a, a)), b, out);
+    out = bv_select(bv_not(bv_eq(b, b)), a, out);
+    return out;
+}
+
+static inline blend_v4f bv_max_checked(blend_v4f a, blend_v4f b, blend_v4m& retry) noexcept {
+    const blend_v4m eq = bv_eq(a, b);
+    retry = bv_or(retry, bv_and(eq, bv_not(bv_eq_bits(a, b))));
+    blend_v4f out = bv_select(bv_gt(a, b), a, b);
+    out = bv_select(bv_not(bv_eq(a, a)), b, out);
+    out = bv_select(bv_not(bv_eq(b, b)), a, out);
+    return out;
+}
+
+static inline blend_v4f bv_unpremul(blend_v4f c, blend_v4f a) noexcept {
+    // Rust: alpha <= 1e-10 -> 0; alpha == 1 with finite RGB -> raw RGB
+    // (division by 1.0 is bit-identical); otherwise component / alpha.
+    const blend_v4m use_divide = bv_not(bv_le(a, bv_splat(1e-10f)));
+    return bv_select(use_divide, bv_div(c, a), bv_splat(0.0f));
+}
+
+static inline blend_v4f bv_blend_channel(
+    blend_v4f b,
+    blend_v4f s,
+    uint32_t mode,
+    blend_v4m& retry
+) noexcept {
+    const blend_v4f one = bv_splat(1.0f);
+    const blend_v4f two = bv_splat(2.0f);
+    switch (mode) {
+    case FUTUREOX_BLEND_MULTIPLY:
+        return bv_mul(b, s);
+    case FUTUREOX_BLEND_SCREEN:
+        return bv_sub(bv_add(b, s), bv_mul(b, s));
+    case FUTUREOX_BLEND_OVERLAY: {
+        const blend_v4m low = bv_le(b, bv_splat(0.5f));
+        const blend_v4f lo = bv_mul(bv_mul(two, b), s);
+        const blend_v4f hi = bv_sub(
+            one,
+            bv_mul(bv_mul(two, bv_sub(one, b)), bv_sub(one, s))
+        );
+        return bv_select(low, lo, hi);
+    }
+    case FUTUREOX_BLEND_DARKEN:
+        return bv_min_checked(b, s, retry);
+    case FUTUREOX_BLEND_LIGHTEN:
+        return bv_max_checked(b, s, retry);
+    case FUTUREOX_BLEND_HARD_LIGHT: {
+        const blend_v4m low = bv_le(s, bv_splat(0.5f));
+        const blend_v4f lo = bv_mul(bv_mul(two, b), s);
+        const blend_v4f hi = bv_sub(
+            one,
+            bv_mul(bv_mul(two, bv_sub(one, b)), bv_sub(one, s))
+        );
+        return bv_select(low, lo, hi);
+    }
+    case FUTUREOX_BLEND_DIFFERENCE:
+        return bv_abs(bv_sub(b, s));
+    case FUTUREOX_BLEND_EXCLUSION:
+        return bv_sub(bv_add(b, s), bv_mul(bv_mul(two, b), s));
+    case FUTUREOX_BLEND_LINEAR_BURN: {
+        const blend_v4f q = bv_min_checked(bv_min_checked(b, s, retry), bv_splat(0.0f), retry);
+        return bv_max_checked(bv_sub(bv_add(b, s), one), q, retry);
+    }
+    case FUTUREOX_BLEND_LINEAR_DODGE: {
+        const blend_v4f sum = bv_add(b, s);
+        const blend_v4m wide = bv_or(bv_gt(b, one), bv_gt(s, one));
+        return bv_select(wide, sum, bv_min_checked(sum, one, retry));
+    }
+    default:
+        retry = bv_or(retry, bv_not(bv_false_mask()));
+        return s;
+    }
+}
+
+template <bool MASKED>
+static unsigned composite_over_mode_impl(
+    float* dst,
+    const float* src,
+    const float* masks,
+    size_t count,
+    uint32_t mode,
+    float opacity,
+    uint8_t* retry_flags
+) noexcept {
+    const blend_v4f one = bv_splat(1.0f);
+    const blend_v4f zero = bv_splat(0.0f);
+    const blend_v4f infinity = bv_splat(INFINITY);
+    const blend_v4f opacity_v = bv_splat(opacity);
+    bool any_retry = false;
+    size_t i = 0;
+    for (; i + 4 <= count; i += 4) {
+        blend_v4f dr, dg, db, da;
+        blend_v4f sr, sg, sb, sa;
+        bv_load_pixels4(dst + i * 4, dr, dg, db, da);
+        bv_load_pixels4(src + i * 4, sr, sg, sb, sa);
+        blend_v4f alpha = opacity_v;
+        if (MASKED) {
+            alpha = bv_mul(opacity_v, bv_load(masks + i));
+        }
+        sr = bv_mul(sr, alpha);
+        sg = bv_mul(sg, alpha);
+        sb = bv_mul(sb, alpha);
+        sa = bv_mul(sa, alpha);
+
+        blend_v4m group_retry = bv_false_mask();
+        blend_v4f out_r;
+        blend_v4f out_g;
+        blend_v4f out_b;
+        blend_v4f out_a;
+        if (mode == FUTUREOX_BLEND_PLUS_LIGHTER) {
+            const blend_v4f sum_r = bv_add(sr, dr);
+            const blend_v4f sum_g = bv_add(sg, dg);
+            const blend_v4f sum_b = bv_add(sb, db);
+            out_r = bv_select(
+                bv_or(bv_gt(sr, one), bv_gt(dr, one)),
+                sum_r,
+                bv_min_checked(sum_r, one, group_retry)
+            );
+            out_g = bv_select(
+                bv_or(bv_gt(sg, one), bv_gt(dg, one)),
+                sum_g,
+                bv_min_checked(sum_g, one, group_retry)
+            );
+            out_b = bv_select(
+                bv_or(bv_gt(sb, one), bv_gt(db, one)),
+                sum_b,
+                bv_min_checked(sum_b, one, group_retry)
+            );
+            out_a = bv_min_checked(bv_add(sa, da), one, group_retry);
+        } else {
+            const blend_v4f br = bv_unpremul(dr, da);
+            const blend_v4f bg = bv_unpremul(dg, da);
+            const blend_v4f bb = bv_unpremul(db, da);
+            const blend_v4f srr = bv_unpremul(sr, sa);
+            const blend_v4f srg = bv_unpremul(sg, sa);
+            const blend_v4f srb = bv_unpremul(sb, sa);
+            const blend_v4f mr = bv_blend_channel(br, srr, mode, group_retry);
+            const blend_v4f mg = bv_blend_channel(bg, srg, mode, group_retry);
+            const blend_v4f mb = bv_blend_channel(bb, srb, mode, group_retry);
+            const blend_v4f inv_da = bv_sub(one, da);
+            const blend_v4f inv_sa = bv_sub(one, sa);
+            const blend_v4f sa_da = bv_mul(sa, da);
+            out_r = bv_add(
+                bv_add(bv_mul(sr, inv_da), bv_mul(sa_da, mr)),
+                bv_mul(dr, inv_sa)
+            );
+            out_g = bv_add(
+                bv_add(bv_mul(sg, inv_da), bv_mul(sa_da, mg)),
+                bv_mul(dg, inv_sa)
+            );
+            out_b = bv_add(
+                bv_add(bv_mul(sb, inv_da), bv_mul(sa_da, mb)),
+                bv_mul(db, inv_sa)
+            );
+            out_a = bv_add(sa, bv_mul(da, inv_sa));
+        }
+
+        const blend_v4m src_zero = bv_le(sa, zero);
+        const blend_v4m dst_zero = bv_le(da, zero);
+        out_r = bv_select(src_zero, dr, bv_select(dst_zero, sr, out_r));
+        out_g = bv_select(src_zero, dg, bv_select(dst_zero, sg, out_g));
+        out_b = bv_select(src_zero, db, bv_select(dst_zero, sb, out_b));
+        out_a = bv_select(src_zero, da, bv_select(dst_zero, sa, out_a));
+
+        group_retry = bv_or(group_retry, bv_not(bv_lt(bv_abs(out_r), infinity)));
+        group_retry = bv_or(group_retry, bv_not(bv_lt(bv_abs(out_g), infinity)));
+        group_retry = bv_or(group_retry, bv_not(bv_lt(bv_abs(out_b), infinity)));
+        group_retry = bv_or(group_retry, bv_not(bv_lt(bv_abs(out_a), infinity)));
+
+        if (bv_any(group_retry)) {
+            any_retry = true;
+            retry_flags[i] = 1u;
+            retry_flags[i + 1] = 1u;
+            retry_flags[i + 2] = 1u;
+            retry_flags[i + 3] = 1u;
+        } else {
+            bv_store_pixels4(dst + i * 4, out_r, out_g, out_b, out_a);
+        }
+    }
+    for (; i < count; ++i) {
+        const float alpha = MASKED ? opacity * masks[i] : opacity;
+        float* d = dst + i * 4;
+        const float d0 = d[0];
+        const float d1 = d[1];
+        const float d2 = d[2];
+        const float d3 = d[3];
+        bool retry = false;
+        blend_scalar_pixel(d, src + i * 4, mode, alpha, retry);
+        if (retry) {
+            // `blend_scalar_pixel` already mutated `d`; restore the original
+            // pixel so the Rust oracle recomputes from the true input.
+            d[0] = d0;
+            d[1] = d1;
+            d[2] = d2;
+            d[3] = d3;
+            retry_flags[i] = 1u;
+            any_retry = true;
+        }
+    }
+    return any_retry ? 1u : 0u;
+}
+
+#endif // FUTUREOX_PIXEL_NEON || FUTUREOX_PIXEL_X86_64
+
+template <bool MASKED>
+static unsigned composite_over_mode_scalar_impl(
+    float* dst,
+    const float* src,
+    const float* masks,
+    size_t count,
+    uint32_t mode,
+    float opacity,
+    uint8_t* retry_flags
+) noexcept {
+    bool any_retry = false;
+    for (size_t i = 0; i < count; ++i) {
+        const float alpha = MASKED ? opacity * masks[i] : opacity;
+        float* d = dst + i * 4;
+        const float d0 = d[0];
+        const float d1 = d[1];
+        const float d2 = d[2];
+        const float d3 = d[3];
+        bool retry = false;
+        blend_scalar_pixel(d, src + i * 4, mode, alpha, retry);
+        if (retry) {
+            d[0] = d0;
+            d[1] = d1;
+            d[2] = d2;
+            d[3] = d3;
+            retry_flags[i] = 1u;
+            any_retry = true;
+        }
+    }
+    return any_retry ? 1u : 0u;
+}
+
+} // namespace
+
+extern "C" unsigned futureox_cpp_simd_composite_over_mode_f32x4(
+    float* dst_f32x4,
+    const float* src_f32x4,
+    size_t pixel_count,
+    uint32_t mode,
+    float opacity,
+    uint8_t* retry_flags
+) {
+    if (pixel_count == 0) {
+        return 0u;
+    }
+    if (dst_f32x4 == nullptr || src_f32x4 == nullptr || retry_flags == nullptr ||
+        !futureox_blend_mode_known(mode)) {
+        return 1u;
+    }
+#if defined(FUTUREOX_PIXEL_NEON) || defined(FUTUREOX_PIXEL_X86_64)
+    return composite_over_mode_impl<false>(
+        dst_f32x4, src_f32x4, nullptr, pixel_count, mode, opacity, retry_flags
+    );
+#else
+    return composite_over_mode_scalar_impl<false>(
+        dst_f32x4, src_f32x4, nullptr, pixel_count, mode, opacity, retry_flags
+    );
+#endif
+}
+
+extern "C" unsigned futureox_cpp_simd_composite_over_mode_masked_f32x4(
+    float* dst_f32x4,
+    const float* src_f32x4,
+    const float* masks_f32,
+    size_t pixel_count,
+    uint32_t mode,
+    float opacity,
+    uint8_t* retry_flags
+) {
+    if (pixel_count == 0) {
+        return 0u;
+    }
+    if (dst_f32x4 == nullptr || src_f32x4 == nullptr || masks_f32 == nullptr ||
+        retry_flags == nullptr || !futureox_blend_mode_known(mode)) {
+        return 1u;
+    }
+#if defined(FUTUREOX_PIXEL_NEON) || defined(FUTUREOX_PIXEL_X86_64)
+    return composite_over_mode_impl<true>(
+        dst_f32x4, src_f32x4, masks_f32, pixel_count, mode, opacity, retry_flags
+    );
+#else
+    return composite_over_mode_scalar_impl<true>(
+        dst_f32x4, src_f32x4, masks_f32, pixel_count, mode, opacity, retry_flags
+    );
+#endif
+}

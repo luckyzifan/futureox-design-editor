@@ -4,7 +4,9 @@
 //! Every SIMD path is verified bit-for-bit (0 ULP / 0 byte difference) against
 //! the exported scalar reference implementations.
 
-use futureox_design_foundation::pixel::Pixel;
+#[cfg(not(target_arch = "wasm32"))]
+use futureox_design_foundation::pixel::over_mode;
+use futureox_design_foundation::pixel::{BlendMode, Pixel};
 
 // Cross-language pixel memory layout contract mirrored by the static assertions
 // in `csrc/pixel_simd.cpp` and the documentation in `csrc/pixel_simd.hpp`.
@@ -50,12 +52,93 @@ unsafe extern "C" {
         pixel_count: usize,
         opacity: f32,
     );
+    fn futureox_cpp_simd_composite_over_mode_f32x4(
+        dst_f32x4: *mut f32,
+        src_f32x4: *const f32,
+        pixel_count: usize,
+        mode: u32,
+        opacity: f32,
+        retry_flags: *mut u8,
+    ) -> u32;
+    fn futureox_cpp_simd_composite_over_mode_masked_f32x4(
+        dst_f32x4: *mut f32,
+        src_f32x4: *const f32,
+        masks_f32: *const f32,
+        pixel_count: usize,
+        mode: u32,
+        opacity: f32,
+        retry_flags: *mut u8,
+    ) -> u32;
     fn futureox_cpp_simd_scale_f32x4(pixels_f32x4: *mut f32, pixel_count: usize, factor: f32);
     fn futureox_cpp_simd_color_matrix_3x3_f32x4(
         pixels_f32x4: *mut f32,
         pixel_count: usize,
         m: *const f32,
     );
+}
+
+// Numeric blend-mode tags shared with the C++ `FutureoxBlendMode` enum in
+// `csrc/pixel_simd.cpp`. They are intentionally independent of Rust's
+// `BlendMode` enum discriminants so the FFI contract cannot drift when modes
+// are reordered. `plus-darker` shares linear-burn's formula in the scalar
+// reference and therefore shares this tag as well.
+pub const BLEND_MODE_MULTIPLY: u32 = 1;
+pub const BLEND_MODE_SCREEN: u32 = 2;
+pub const BLEND_MODE_OVERLAY: u32 = 3;
+pub const BLEND_MODE_DARKEN: u32 = 4;
+pub const BLEND_MODE_LIGHTEN: u32 = 5;
+pub const BLEND_MODE_HARD_LIGHT: u32 = 6;
+pub const BLEND_MODE_DIFFERENCE: u32 = 7;
+pub const BLEND_MODE_EXCLUSION: u32 = 8;
+pub const BLEND_MODE_LINEAR_BURN: u32 = 9;
+pub const BLEND_MODE_LINEAR_DODGE: u32 = 10;
+pub const BLEND_MODE_PLUS_LIGHTER: u32 = 11;
+
+/// Blend modes handled by the native C++ kernels. `None` keeps the existing
+/// Rust paths: Normal has its own optimized kernels, Hue/Saturation/Color/
+/// Luminosity and unknown names have no native tag, and wasm32 always stays
+/// on the scalar path.
+pub fn blend_mode_code(mode: BlendMode) -> Option<u32> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = mode;
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Some(match mode {
+            BlendMode::Multiply => BLEND_MODE_MULTIPLY,
+            BlendMode::Screen => BLEND_MODE_SCREEN,
+            BlendMode::Overlay => BLEND_MODE_OVERLAY,
+            BlendMode::Darken => BLEND_MODE_DARKEN,
+            BlendMode::Lighten => BLEND_MODE_LIGHTEN,
+            BlendMode::HardLight => BLEND_MODE_HARD_LIGHT,
+            BlendMode::Difference => BLEND_MODE_DIFFERENCE,
+            BlendMode::Exclusion => BLEND_MODE_EXCLUSION,
+            BlendMode::LinearBurn | BlendMode::PlusDarker => BLEND_MODE_LINEAR_BURN,
+            BlendMode::LinearDodge => BLEND_MODE_LINEAR_DODGE,
+            BlendMode::PlusLighter => BLEND_MODE_PLUS_LIGHTER,
+            _ => return None,
+        })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn blend_mode_from_code(code: u32) -> Option<BlendMode> {
+    Some(match code {
+        BLEND_MODE_MULTIPLY => BlendMode::Multiply,
+        BLEND_MODE_SCREEN => BlendMode::Screen,
+        BLEND_MODE_OVERLAY => BlendMode::Overlay,
+        BLEND_MODE_DARKEN => BlendMode::Darken,
+        BLEND_MODE_LIGHTEN => BlendMode::Lighten,
+        BLEND_MODE_HARD_LIGHT => BlendMode::HardLight,
+        BLEND_MODE_DIFFERENCE => BlendMode::Difference,
+        BLEND_MODE_EXCLUSION => BlendMode::Exclusion,
+        BLEND_MODE_LINEAR_BURN => BlendMode::LinearBurn,
+        BLEND_MODE_LINEAR_DODGE => BlendMode::LinearDodge,
+        BLEND_MODE_PLUS_LIGHTER => BlendMode::PlusLighter,
+        _ => return None,
+    })
 }
 
 #[inline(always)]
@@ -946,6 +1029,119 @@ pub fn composite_pixels_over_normal_masked(
     );
 }
 
+/// Pixels handled per C++ call by the blend-mode wrappers. Four-pixel SIMD
+/// groups never straddle a chunk; the retry buffer stays on the stack.
+#[cfg(not(target_arch = "wasm32"))]
+const BLEND_MODE_CHUNK: usize = 1024;
+
+/// Zero-copy `Pixel` slice wrapper around
+/// `composite_over_mode_f32x4`. Returns `true` for a mode supported by the
+/// native kernels; unsupported codes leave `dst` untouched and return
+/// `false`. Pixels whose native result could not be proven bit-identical to
+/// the Rust scalar oracle are left unchanged by C++ and recomputed here with
+/// `over_mode`.
+pub fn composite_pixels_over_mode(
+    dst: &mut [Pixel],
+    src: &[Pixel],
+    mode: u32,
+    opacity: f32,
+) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (dst, src, mode, opacity);
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(blend_mode) = blend_mode_from_code(mode) else {
+            return false;
+        };
+        let count = dst.len().min(src.len());
+        let mut offset = 0usize;
+        while offset < count {
+            let chunk = (count - offset).min(BLEND_MODE_CHUNK);
+            let mut retry = [0u8; BLEND_MODE_CHUNK];
+            // SAFETY: `dst[offset..]` and `src[offset..]` each contain at
+            // least `chunk` `Pixel`s (16 bytes, 4-byte aligned) and `retry`
+            // has `chunk` writable bytes. The slices are disjoint because
+            // `src` is a shared borrow while `dst` is mutable.
+            let flagged = unsafe {
+                futureox_cpp_simd_composite_over_mode_f32x4(
+                    dst[offset..].as_mut_ptr().cast::<f32>(),
+                    src[offset..].as_ptr().cast::<f32>(),
+                    chunk,
+                    mode,
+                    opacity,
+                    retry.as_mut_ptr(),
+                )
+            };
+            if flagged != 0 {
+                for (index, &mark) in retry[..chunk].iter().enumerate() {
+                    if mark != 0 {
+                        let i = offset + index;
+                        dst[i] = over_mode(dst[i], src[i].opacity(opacity), blend_mode);
+                    }
+                }
+            }
+            offset += chunk;
+        }
+        true
+    }
+}
+
+/// Masked counterpart of `composite_pixels_over_mode`: each pixel's source
+/// is scaled by `opacity * masks[i]` (`src.opacity(opacity * mask)`).
+pub fn composite_pixels_over_mode_masked(
+    dst: &mut [Pixel],
+    src: &[Pixel],
+    masks: &[f32],
+    mode: u32,
+    opacity: f32,
+) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (dst, src, masks, mode, opacity);
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(blend_mode) = blend_mode_from_code(mode) else {
+            return false;
+        };
+        let count = dst.len().min(src.len()).min(masks.len());
+        let mut offset = 0usize;
+        while offset < count {
+            let chunk = (count - offset).min(BLEND_MODE_CHUNK);
+            let mut retry = [0u8; BLEND_MODE_CHUNK];
+            // SAFETY: `dst[offset..]` and `src[offset..]` each contain at
+            // least `chunk` `Pixel`s, `masks[offset..]` at least `chunk`
+            // `f32`s, and `retry` has `chunk` writable bytes. The slices are
+            // disjoint because `src`/`masks` are shared borrows.
+            let flagged = unsafe {
+                futureox_cpp_simd_composite_over_mode_masked_f32x4(
+                    dst[offset..].as_mut_ptr().cast::<f32>(),
+                    src[offset..].as_ptr().cast::<f32>(),
+                    masks[offset..].as_ptr(),
+                    chunk,
+                    mode,
+                    opacity,
+                    retry.as_mut_ptr(),
+                )
+            };
+            if flagged != 0 {
+                for (index, &mark) in retry[..chunk].iter().enumerate() {
+                    if mark != 0 {
+                        let i = offset + index;
+                        dst[i] = over_mode(dst[i], src[i].opacity(opacity * masks[i]), blend_mode);
+                    }
+                }
+            }
+            offset += chunk;
+        }
+        true
+    }
+}
+
 /// Zero-copy `Pixel` slice wrapper around `scale_f32x4`.
 #[inline]
 pub fn scale_pixels(pixels: &mut [Pixel], factor: f32) {
@@ -1470,5 +1666,303 @@ mod tests {
             &expected_back,
             "straight_rgba8_to_pixels",
         );
+    }
+
+    const SIMPLE_NATIVE_MODES: [(u32, BlendMode); 11] = [
+        (BLEND_MODE_MULTIPLY, BlendMode::Multiply),
+        (BLEND_MODE_SCREEN, BlendMode::Screen),
+        (BLEND_MODE_OVERLAY, BlendMode::Overlay),
+        (BLEND_MODE_DARKEN, BlendMode::Darken),
+        (BLEND_MODE_LIGHTEN, BlendMode::Lighten),
+        (BLEND_MODE_HARD_LIGHT, BlendMode::HardLight),
+        (BLEND_MODE_DIFFERENCE, BlendMode::Difference),
+        (BLEND_MODE_EXCLUSION, BlendMode::Exclusion),
+        (BLEND_MODE_LINEAR_BURN, BlendMode::LinearBurn),
+        (BLEND_MODE_LINEAR_DODGE, BlendMode::LinearDodge),
+        (BLEND_MODE_PLUS_LIGHTER, BlendMode::PlusLighter),
+    ];
+
+    fn blend_test_next(state: &mut u32) -> u32 {
+        *state ^= *state << 13;
+        *state ^= *state >> 17;
+        *state ^= *state << 5;
+        *state
+    }
+
+    fn blend_test_unit(state: &mut u32) -> f32 {
+        (blend_test_next(state) >> 8) as f32 / 16_777_216.0
+    }
+
+    fn blend_test_channel(state: &mut u32) -> f32 {
+        blend_test_unit(state) * 4.0 - 1.5
+    }
+
+    fn blend_test_finite_pixel(state: &mut u32, index: usize) -> Pixel {
+        let alpha = match index % 14 {
+            0 => 0.0,
+            1 => -0.0,
+            2 => 1.0,
+            3 => 1e-12,
+            4 => 1e-10,
+            5 => 1e-8,
+            6 => 0.5,
+            7 => -0.25,
+            8 => 2.0,
+            9 => f32::MIN_POSITIVE,
+            10 => -f32::MIN_POSITIVE,
+            11 => 0.999_999_94,
+            12 => 1.000_000_1,
+            _ => blend_test_unit(state),
+        };
+        let premul = if index % 3 == 0 { alpha } else { 1.0 };
+        Pixel([
+            blend_test_channel(state) * premul,
+            blend_test_channel(state) * premul,
+            blend_test_channel(state) * premul,
+            alpha,
+        ])
+    }
+
+    fn blend_test_finite_pixels(len: usize, seed: u32) -> Vec<Pixel> {
+        let mut state = seed | 1;
+        (0..len)
+            .map(|index| blend_test_finite_pixel(&mut state, index))
+            .collect()
+    }
+
+    fn blend_test_scalar(dst: &mut [Pixel], src: &[Pixel], mode: BlendMode, opacity: f32) {
+        for (d, s) in dst.iter_mut().zip(src) {
+            *d = over_mode(*d, s.opacity(opacity), mode);
+        }
+    }
+
+    fn blend_test_scalar_masked(
+        dst: &mut [Pixel],
+        src: &[Pixel],
+        masks: &[f32],
+        mode: BlendMode,
+        opacity: f32,
+    ) {
+        for ((d, s), &mask) in dst.iter_mut().zip(src).zip(masks) {
+            *d = over_mode(*d, s.opacity(opacity * mask), mode);
+        }
+    }
+
+    #[test]
+    fn cpp_simd_blend_modes_match_scalar_for_tails_alpha_and_opacity() {
+        let mut lengths: Vec<usize> = (1..=20).collect();
+        lengths.extend([33, 64, 257, 1030, 4099]);
+        for &(code, mode) in &SIMPLE_NATIVE_MODES {
+            for opacity in [1.0_f32, 0.73, 0.0] {
+                for &len in &lengths {
+                    let seed = 0x9e37_79b9u32 ^ (len as u32).wrapping_mul(0x45d9_f3b) ^ code;
+                    let src = blend_test_finite_pixels(len, seed);
+                    let initial = blend_test_finite_pixels(len, seed.rotate_left(7) ^ 0x51ed_2701);
+                    let mut actual = initial.clone();
+                    let mut expected = initial.clone();
+                    assert!(composite_pixels_over_mode(&mut actual, &src, code, opacity));
+                    blend_test_scalar(&mut expected, &src, mode, opacity);
+                    assert_f32x4_bits_eq(
+                        pixels_as_f32x4(&actual),
+                        pixels_as_f32x4(&expected),
+                        &format!("unmasked mode {code} opacity {opacity} len {len}"),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cpp_simd_masked_blend_modes_match_scalar_for_masks_and_tails() {
+        let mut lengths: Vec<usize> = (1..=20).collect();
+        lengths.extend([65, 257, 1030]);
+        for &(code, mode) in &SIMPLE_NATIVE_MODES {
+            for opacity in [1.0_f32, 0.73] {
+                for &len in &lengths {
+                    let seed = 0xa511_e9b3u32 ^ (len as u32).wrapping_mul(0x9e37_79b9) ^ code;
+                    let src = blend_test_finite_pixels(len, seed);
+                    let initial = blend_test_finite_pixels(len, seed.rotate_left(5) ^ 0x3c6e_f35f);
+                    let masks: Vec<f32> = (0..len)
+                        .map(|index| match index % 8 {
+                            0 => 0.0,
+                            1 => -0.0,
+                            2 => 1.0,
+                            3 => 0.25,
+                            4 => 0.73,
+                            5 => 1e-12,
+                            6 => 2.0,
+                            _ => ((index * 37) % 19) as f32 / 18.0,
+                        })
+                        .collect();
+                    let mut actual = initial.clone();
+                    let mut expected = initial.clone();
+                    assert!(composite_pixels_over_mode_masked(
+                        &mut actual,
+                        &src,
+                        &masks,
+                        code,
+                        opacity
+                    ));
+                    blend_test_scalar_masked(&mut expected, &src, &masks, mode, opacity);
+                    assert_f32x4_bits_eq(
+                        pixels_as_f32x4(&actual),
+                        pixels_as_f32x4(&expected),
+                        &format!("masked mode {code} opacity {opacity} len {len}"),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cpp_simd_blend_modes_fall_back_to_scalar_for_nonfinite_values() {
+        let specials = [
+            0.0_f32,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            -0.5,
+            f32::MAX,
+            f32::MIN,
+            f32::MIN_POSITIVE,
+            -f32::MIN_POSITIVE,
+            f32::from_bits(1),
+            1e-11,
+            1e-10,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            f32::from_bits(0x7fc0_0001),
+            f32::from_bits(0xffc0_1234),
+            1e30,
+            -1e30,
+            3.5,
+            -2.25,
+        ];
+        let mut state = 0x1357_9bdfu32;
+        let mut src = Vec::new();
+        let mut initial = Vec::new();
+        for index in 0..96 {
+            let mut pick =
+                || specials[(blend_test_next(&mut state) as usize + index) % specials.len()];
+            src.push(Pixel([pick(), pick(), pick(), pick()]));
+            initial.push(Pixel([pick(), pick(), pick(), pick()]));
+        }
+        let masks: Vec<f32> = (0..src.len())
+            .map(|index| match index % 5 {
+                0 => 0.0,
+                1 => 1.0,
+                2 => 0.73,
+                _ => specials[(index * 7) % specials.len()],
+            })
+            .collect();
+        for &(code, mode) in &SIMPLE_NATIVE_MODES {
+            for opacity in [1.0_f32, 0.73, f32::NAN, f32::INFINITY] {
+                let mut actual = initial.clone();
+                let mut expected = initial.clone();
+                assert!(composite_pixels_over_mode(&mut actual, &src, code, opacity));
+                blend_test_scalar(&mut expected, &src, mode, opacity);
+                assert_f32x4_bits_eq(
+                    pixels_as_f32x4(&actual),
+                    pixels_as_f32x4(&expected),
+                    &format!("nonfinite mode {code} opacity {opacity}"),
+                );
+
+                let mut actual = initial.clone();
+                let mut expected = initial.clone();
+                assert!(composite_pixels_over_mode_masked(
+                    &mut actual,
+                    &src,
+                    &masks,
+                    code,
+                    opacity
+                ));
+                blend_test_scalar_masked(&mut expected, &src, &masks, mode, opacity);
+                assert_f32x4_bits_eq(
+                    pixels_as_f32x4(&actual),
+                    pixels_as_f32x4(&expected),
+                    &format!("nonfinite masked mode {code} opacity {opacity}"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cpp_simd_blend_mode_codes_only_cover_supported_modes() {
+        for &(code, mode) in &SIMPLE_NATIVE_MODES {
+            assert_eq!(blend_mode_code(mode), Some(code));
+            assert_eq!(blend_mode_from_code(code), Some(mode));
+        }
+        assert_eq!(
+            blend_mode_code(BlendMode::PlusDarker),
+            Some(BLEND_MODE_LINEAR_BURN)
+        );
+        for mode in [
+            BlendMode::Normal,
+            BlendMode::Hue,
+            BlendMode::Saturation,
+            BlendMode::Color,
+            BlendMode::Luminosity,
+            BlendMode::ColorDodge,
+            BlendMode::ColorBurn,
+            BlendMode::SoftLight,
+            BlendMode::Other,
+        ] {
+            assert_eq!(blend_mode_code(mode), None, "{mode:?}");
+        }
+
+        let src = blend_test_finite_pixels(8, 0x1234_5679);
+        for code in [0u32, 12, 999, u32::MAX] {
+            let mut dst = blend_test_finite_pixels(8, 0xabcd_ef01);
+            let before = dst.clone();
+            assert!(!composite_pixels_over_mode(&mut dst, &src, code, 0.73));
+            assert_f32x4_bits_eq(
+                pixels_as_f32x4(&dst),
+                pixels_as_f32x4(&before),
+                &format!("unsupported unmasked code {code}"),
+            );
+            let mut dst = before.clone();
+            let masks = [0.0, 0.25, 1.0, 0.5, 0.0, 1.0, 0.75, 0.5];
+            assert!(!composite_pixels_over_mode_masked(
+                &mut dst, &src, &masks, code, 0.73
+            ));
+            assert_f32x4_bits_eq(
+                pixels_as_f32x4(&dst),
+                pixels_as_f32x4(&before),
+                &format!("unsupported masked code {code}"),
+            );
+        }
+    }
+
+    #[test]
+    fn cpp_simd_blend_modes_accept_four_byte_aligned_buffers() {
+        let src = blend_test_finite_pixels(9, 0x77aa_55cc);
+        for &(code, mode) in &SIMPLE_NATIVE_MODES {
+            let mut backing = vec![0.0_f32; 1 + 9 * 4 + 1];
+            backing[0] = 123.25;
+            for (i, slot) in backing[1..1 + 9 * 4].iter_mut().enumerate() {
+                *slot = (i as f32 - 17.0) / 13.0;
+            }
+            let suffix = backing[1 + 9 * 4];
+            // SAFETY: `backing` is 4-byte aligned and holds 1 + 9 * 4 + 1
+            // floats; `ptr` is offset by one f32 (still 4-byte aligned) and
+            // is valid for 9 `[f32; 4]` pixels (the natural Pixel alignment).
+            let pixels = unsafe {
+                std::slice::from_raw_parts_mut(backing.as_mut_ptr().add(1).cast::<Pixel>(), 9)
+            };
+            assert_eq!(pixels.as_ptr() as usize % 16, 4);
+            let mut expected = pixels.to_vec();
+            blend_test_scalar(&mut expected, &src, mode, 0.73);
+
+            composite_pixels_over_mode(pixels, &src, code, 0.73);
+            assert_f32x4_bits_eq(
+                pixels_as_f32x4(pixels),
+                pixels_as_f32x4(&expected),
+                &format!("four-byte aligned kernel mode {code}"),
+            );
+            assert_eq!(backing[0].to_bits(), 123.25_f32.to_bits());
+            assert_eq!(backing[1 + 9 * 4].to_bits(), suffix.to_bits());
+        }
     }
 }

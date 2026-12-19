@@ -443,6 +443,32 @@ impl Surface {
             }
             return;
         }
+        if let Some(code) = futureox_design_native_accel::blend_mode_code(mode) {
+            let width = r.w as usize;
+            let mut masks = [0.0_f32; 256];
+            for y in r.y..r.bottom() {
+                let dst_index = self.rect.index(r.x, y).expect("intersection");
+                let src_index = source.rect.index(r.x, y).expect("intersection");
+                let dst = &mut self.pixels[dst_index..dst_index + width];
+                let src = &source.pixels[src_index..src_index + width];
+                let mut offset = 0;
+                while offset < width {
+                    let count = (width - offset).min(masks.len());
+                    for (index, value) in masks[..count].iter_mut().enumerate() {
+                        *value = mask(r.x + (offset + index) as i32, y);
+                    }
+                    futureox_design_native_accel::composite_pixels_over_mode_masked(
+                        &mut dst[offset..offset + count],
+                        &src[offset..offset + count],
+                        &masks[..count],
+                        code,
+                        opacity,
+                    );
+                    offset += count;
+                }
+            }
+            return;
+        }
         for y in r.y..r.bottom() {
             let dst = self.rect.index(r.x, y).expect("intersection");
             let src = source.rect.index(r.x, y).expect("intersection");
@@ -496,6 +522,24 @@ impl Surface {
                 futureox_design_native_accel::composite_pixels_over_normal_opacity(
                     &mut self.pixels[dst..dst + width],
                     &source.pixels[src..src + width],
+                    opacity,
+                );
+            }
+            return;
+        }
+        if let Some(code) = futureox_design_native_accel::blend_mode_code(mode) {
+            if self.paint_rows(source, r, |_y, dst, src| {
+                futureox_design_native_accel::composite_pixels_over_mode(dst, src, code, opacity);
+            }) {
+                return;
+            }
+            for y in r.y..r.bottom() {
+                let dst = self.rect.index(r.x, y).expect("intersection");
+                let src = source.rect.index(r.x, y).expect("intersection");
+                futureox_design_native_accel::composite_pixels_over_mode(
+                    &mut self.pixels[dst..dst + width],
+                    &source.pixels[src..src + width],
+                    code,
                     opacity,
                 );
             }
@@ -658,3 +702,7 @@ fn encode_straight_row(pixels: &[Pixel], dest: &mut [u8]) {
 #[cfg(test)]
 #[path = "blend_prepared_tests.rs"]
 mod prepared_blend_tests;
+
+#[cfg(test)]
+#[path = "blend_simd_tests.rs"]
+mod blend_simd_tests;
