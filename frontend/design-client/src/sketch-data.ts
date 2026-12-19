@@ -803,3 +803,38 @@ export function refreshSketchData(
   })
   return { refreshed }
 }
+
+/** A one-shot plain-text supplier request, owned by the current editor turn.
+ * No native file handles, image paths, overrides or persistent bindings. */
+export function prepareSketchTextSupplier(editor: Editor) {
+  const { doc, page, selection, version } = editor.state
+  const generation = editor.sessionGeneration
+  const ids = orderedTargetIds(doc, page, selection).filter(id => doc.nodes[id].kind === 'text')
+  if (!ids.length) throw new Error('Choose at least one editable text layer for this data supplier')
+  if (ids.length > 128) throw new Error('This data supplier can fill at most 128 text layers per request')
+  let used = false
+  return {
+    count: ids.length,
+    apply(values: unknown) {
+      if (used) throw new Error('The text supplier request has ended')
+      used = true
+      if (!Array.isArray(values) || values.length !== ids.length ||
+        Array.from(values).some(value => typeof value !== 'string' || value.length > 4096)) {
+        throw new Error('The text supplier must return one string (up to 4096 characters) per text layer')
+      }
+      const state = editor.state
+      if (state.doc.id !== doc.id || state.page !== page || state.version !== version || editor.sessionGeneration !== generation ||
+        state.selection.length !== selection.length || state.selection.some((id, i) => id !== selection[i])) {
+        throw new Error('The document or selection changed during the text supplier request')
+      }
+      changeDataset(editor, 'Sketch Data: supply text', draft => {
+        for (let i = 0; i < ids.length; i++) {
+          const target = draft.nodes[ids[i]]
+          if (!target || target.kind !== 'text') throw new Error('The text supplier target changed')
+          target.text = values[i]
+          clampTextRuns(target)
+        }
+      })
+    },
+  }
+}
