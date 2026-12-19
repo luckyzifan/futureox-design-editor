@@ -42,6 +42,7 @@ pub struct Replay {
     pub parent_size: [f64; 2],
     pub node_transform: Transform,
     pub node_size: [f64; 2],
+    #[serde(serialize_with = "crate::scene::wire_defaults::gpu_paint")]
     pub paint: Paint,
     pub radius: f32,
     pub noise_size: [f32; 2],
@@ -55,6 +56,7 @@ pub struct SourcePlan {
     pub side: u32,
     pub coverage: Rect,
     pub quad: FiniteQuad,
+    #[serde(serialize_with = "crate::scene::wire_defaults::gpu_paint")]
     pub paint: Paint,
     pub direction: u32,
 }

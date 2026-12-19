@@ -65,7 +65,7 @@ fn is_default_inner_radius(value: &f64) -> bool {
     *value == 0.45
 }
 fn is_cover(value: &str) -> bool {
-    value == "cover"
+    wire_defaults::compact() && value == "cover"
 }
 fn is_center(value: &str) -> bool {
     value == "center"
@@ -587,7 +587,7 @@ pub struct Paint {
     pub color: String,
     #[serde(default = "one", skip_serializing_if = "wire_defaults::opaque")]
     pub opacity: f64,
-    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    #[serde(default = "yes", skip_serializing_if = "wire_defaults::visible")]
     pub visible: bool,
     #[serde(default)]
     pub angle: f64,
@@ -611,7 +611,7 @@ pub struct Paint {
     pub video_settings: Option<VideoPlaybackSettings>,
     #[serde(default = "cover", skip_serializing_if = "is_cover")]
     pub fit: String,
-    #[serde(default = "normal", skip_serializing_if = "is_normal_blend")]
+    #[serde(default = "normal", skip_serializing_if = "wire_defaults::paint_blend")]
     pub blend: String,
     /// Image adjustments (exposure/contrast/…) on image paints; absent is the
     /// identity so pre-schema-13 documents render unchanged.

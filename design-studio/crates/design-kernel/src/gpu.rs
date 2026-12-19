@@ -1314,7 +1314,7 @@ pub struct AreaPath {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuPaint {
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "crate::scene::wire_defaults::gpu_paint")]
     pub paint: Paint,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub constant_color: Option<String>,

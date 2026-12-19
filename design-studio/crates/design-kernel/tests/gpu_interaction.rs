@@ -226,7 +226,17 @@ fn binary_packet_preserves_every_geometry_word_and_scene_field() {
     let word = |offset| u32::from_le_bytes(packet[offset..offset+4].try_into().unwrap()) as usize;
     assert_eq!(&packet[..4], b"FGSC"); assert_eq!(word(4), 1);
     assert_eq!(word(12), expected_vertices.len()); assert_eq!(word(16), expected_curves.len());
-    frame_scene::assert_fields(&frame_scene::scene(&packet),&metadata);
+    let frame = frame_scene::scene(&packet);
+    frame_scene::assert_fields(&frame, &metadata);
+    // JSON and FGSC must not agree on an incomplete projection. Neither
+    // consumer applies authored document defaults to compiled paints.
+    for source in [&metadata, &frame] {
+        let fill = &source["nodes"]["near"]["fills"][0];
+        assert_eq!(fill["visible"], true);
+        assert_eq!(fill["opacity"].as_f64(), Some(1.0));
+        assert_eq!(fill["fit"], "cover");
+        assert_eq!(fill["blend"], "normal");
+    }
     let actual=frame_scene::geometry_words(&packet);
     let expected: Vec<_> = expected_vertices.iter().chain(&expected_curves).map(|v| v.to_bits()).collect();
     assert_eq!(actual, expected);

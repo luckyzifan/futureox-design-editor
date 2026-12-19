@@ -19,6 +19,20 @@ fn explicit<T>(serialize: impl FnOnce() -> T) -> T {
     serialize()
 }
 
+/// A compiled paint is consumed directly by GPU backends, without the
+/// authored-document hydration step. Keep its required fields on both
+/// the binary frame and JSON paths, including replay and filter paints.
+pub(crate) fn gpu_paint<S: serde::Serializer>(
+    paint: &super::Paint,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    explicit(|| serde::Serialize::serialize(paint, serializer))
+}
+
+pub(super) fn paint_blend(mode: &str) -> bool {
+    compact() && super::is_normal_blend(mode)
+}
+
 pub(crate) fn graph_json(doc: &super::Document) -> serde_json::Result<String> {
     explicit(|| serde_json::to_string(doc))
 }
