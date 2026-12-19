@@ -1143,10 +1143,21 @@ function __createSketchRuntime(figma) {
     find: findLayers,
     export: exportLayers,
     getSelectedDocument: makeDocument,
+    // Sketch exposes these names through both sketch and sketch/dom. The
+    // presence of a type name does not admit the corresponding native API.
+    Types: Object.freeze(Object.fromEntries([
+      'Group', 'Page', 'Artboard', 'Shape', 'Style', 'Blur', 'Border',
+      'BorderOptions', 'BorderSides', 'Fill', 'Gradient', 'GradientStop',
+      'Shadow', 'Image', 'Text', 'Document', 'Library', 'StackLayout',
+      'SymbolMaster', 'SymbolInstance', 'Override', 'ImageData', 'Flow',
+      'HotSpot', 'ImportableObject', 'SharedStyle', 'DataOverride',
+      'ShapePath', 'Slice', 'ExportFormat', 'CurvePoint', 'ColorAsset',
+      'GradientAsset', 'Swatch', 'VariantProperty',
+    ].map(function (type) { return [type, type] }))),
     fromNative: function (nativeObj) {
       if (!nativeObj) return makeDocument()
-      if (nativeObj._figmaNode) return wrapLayer(nativeObj._figmaNode)
       if (nativeObj.type === 'Document') return nativeObj
+      if (nativeObj._figmaNode) return wrapLayer(nativeObj._figmaNode)
       if (nativeObj.id) return wrapLayer(figma.getNodeById(nativeObj.id) || nativeObj)
       return makeDocument()
     },
