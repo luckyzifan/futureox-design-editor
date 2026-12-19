@@ -1500,7 +1500,8 @@ export class ResidentPresenter {
         this.clippedReplays.has(row.entry.texture))
   }
   /** Ordinary-zoom reuse of the backbuffer. Undefined keeps the full clear. */
-  private planPresentReuse(rows: DisplayRow[], frame: ResidentFrame, w: number, h: number, clear: readonly number[]) {
+  private planPresentReuse(rows: DisplayRow[], frame: ResidentFrame, w: number, h: number, clear: readonly number[],
+    presentFragments: () => PresentFragment[]) {
     if (!this.supportsPresentReuse(rows, frame)) {
       this.dirtyTileSkip = 1
       return
@@ -1516,7 +1517,7 @@ export class ResidentPresenter {
       this.dirtyTileSkip = 3
       return
     }
-    const plan = dirtyPresentRegions(lattice.fragments, this.presentFragments(rows), w, h)
+    const plan = dirtyPresentRegions(lattice.fragments, presentFragments(), w, h)
     if (!plan) {
       this.dirtyTileSkip = 4
       return
@@ -1554,14 +1555,15 @@ export class ResidentPresenter {
       return false
     }
   }
-  private rememberPresent(rows: DisplayRow[], frame: ResidentFrame, w: number, h: number, clear: readonly number[], exact: boolean) {
+  private rememberPresent(rows: DisplayRow[], frame: ResidentFrame, w: number, h: number, clear: readonly number[], exact: boolean,
+    presentFragments: () => PresentFragment[]) {
     if (!exact || !this.supportsPresentReuse(rows, frame)) {
       this.presentLattice = undefined
       return
     }
     this.presentLattice = {
       zoom: frame.view.zoom, x: frame.view.x, y: frame.view.y, dpr: frame.dpr,
-      width: frame.width, height: frame.height, w, h, fragments: this.presentFragments(rows), clear,
+      width: frame.width, height: frame.height, w, h, fragments: presentFragments(), clear,
     }
   }
   private submitRows(rows: DisplayRow[], frame: ResidentFrame, w: number, h: number,
@@ -1640,8 +1642,10 @@ export class ResidentPresenter {
     if (!capture && this.canvas.width !== w) this.canvas.width = w
     if (!capture && this.canvas.height !== h) this.canvas.height = h
     const byteClear = !linear && frame.allowEmpty ? opaqueByteClear(frame.pageBackground) ?? [0, 0, 0, 0] : [0, 0, 0, 0]
+    let cachedFragments: PresentFragment[] | undefined
+    const presentFragments = () => cachedFragments ??= this.presentFragments(rows)
     let dirty = !retainedViewport && !replaceBack && !capture && !linear && !preview && !freshZoomBasis
-      ? this.planPresentReuse(rows, frame, w, h, byteClear) : undefined
+      ? this.planPresentReuse(rows, frame, w, h, byteClear, presentFragments) : undefined
     if (dirty?.length && !this.ensureClearPipeline()) dirty = undefined
     const shadeDirty = !!dirty?.length
     let shadedDraws = drawCount
@@ -1805,7 +1809,7 @@ export class ResidentPresenter {
     catch (error) { alpha?.cancel(); throw error }
     alpha?.submitted()
     if (dirty) this.dirtyTilePresents++
-    if (!capture) this.rememberPresent(rows, frame, w, h, byteClear, !retainedViewport && !preview && !linear)
+    if (!capture) this.rememberPresent(rows, frame, w, h, byteClear, !retainedViewport && !preview && !linear, presentFragments)
     return { drawCount: dirty ? shadedDraws : drawCount, uploadBytes, linear, bitmapPayload }
   }
   private drawOverlay(encoder: GPUCommandEncoder, output: GPUTexture, frame: ResidentFrame) {
