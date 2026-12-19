@@ -13,6 +13,10 @@ Mechanical checks live in `node scripts/check-repo-contracts.mjs`, `node scripts
 
 Check the revision before using a benchmark or a build recipe. Follow the [development skill](.agents/skills/futureox-design-development/SKILL.md) for shared operations and platform boundaries, the [rendering skill](.agents/skills/futureox-rendering-first/SKILL.md) for frame timing and exact output, and the [test runner](.agents/skills/futureox-incremental-test-runner/SKILL.md) for focused checks. Keep UI callback rate, worker submission rate and physical presentation separate.
 
+## Windows worktree removal
+
+Isolated worktrees on this project may hold NTFS junctions that point `frontend/*/node_modules`, `public/kernel`, and `src/generated` back into the main checkout. `git worktree remove --force` (Git for Windows 2.45) follows a junction and deletes the target's contents, which has emptied the main checkout's dependencies and kernel artifacts. Remove a worktree only through `futureox-worktree-cleanup`, which deletes the links themselves and never descends into them, and do not create junctions into another checkout.
+
 ## Verification Commands
 
 - `node scripts/check-repo-contracts.mjs`
