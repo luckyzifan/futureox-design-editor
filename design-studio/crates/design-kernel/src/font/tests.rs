@@ -165,3 +165,7 @@ mod wave_b1_regressions;
 #[cfg(test)]
 #[path = "tests/issues_2150_2223_regressions.rs"]
 mod issues_2150_2223_regressions;
+
+#[cfg(test)]
+#[path = "tests/ending_truncation_tests.rs"]
+mod ending_truncation_tests;

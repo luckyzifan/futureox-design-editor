@@ -1,3 +1,4 @@
+import { useLazyRef } from '../use-lazy-ref'
 import { useLayoutEffect, useRef } from 'react'
 import type { CanvasCamera } from '../canvas-camera'
 import { TileCompositor, type CompositeItem } from './gpu/tile-compositor'
@@ -27,7 +28,7 @@ export function TileCompositeSurface({ items, view, width, height, dpr, onReady,
     navigationInputOwner?: object }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const compositor = useRef<TileCompositor | null>(null)
-  const published = useRef(new Map<number, string>())
+  const published = useLazyRef(() => new Map<number, string>())
   const interactionRenderer = useRef<InteractionRenderer | null>(null)
   const repaint = useRef<() => void>(() => {})
   const latest = useRef({ items, view, width, height, dpr, presentation, onComposited, sourceDocument, contentRevision, allowPanPreview, panBacking, retainedZoom })

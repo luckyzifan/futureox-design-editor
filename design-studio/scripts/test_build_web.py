@@ -101,6 +101,79 @@ class BuildWebTests(unittest.TestCase):
                     path.unlink()
                     self.assertNotEqual(key, build_web.kernel_input_fingerprint(args, root))
 
+    def test_embedded_fonts_invalidate_the_reuse_key_individually(self):
+        args = build_web.argument_parser().parse_args([])
+        fonts = (
+            'frontend/design-client/public/fonts/abeezee/ABeeZee-Italic.ttf',
+            'frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf',
+            'frontend/design-client/public/fonts/inter/Inter-Regular.ttf',
+        )
+        for relative in fonts:
+            self.assertIn(relative, build_web.KERNEL_INPUT_FILES)
+            self.assertNotIn(relative, build_web.KERNEL_INPUT_EXCLUDES)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            empty = build_web.kernel_input_fingerprint(args, root)
+            for relative in fonts:
+                with self.subTest(relative=relative):
+                    path = root / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b'original font')
+                    original = build_web.kernel_input_fingerprint(args, root)
+                    self.assertNotEqual(empty, original)
+                    path.write_bytes(b'edited font')
+                    self.assertNotEqual(original, build_web.kernel_input_fingerprint(args, root))
+                    # A removed font cannot reuse the old WASM artifacts; the
+                    # following cargo build then fails closed on include_bytes!.
+                    path.unlink()
+                    self.assertEqual(empty, build_web.kernel_input_fingerprint(args, root))
+        # The real checkout must hash all three embedded fonts.
+        hashed = {relative for relative, _ in build_web._kernel_input_paths(build_web.ROOT)}
+        for relative in fonts:
+            self.assertTrue((build_web.ROOT / relative).is_file(), relative)
+            self.assertIn(relative, hashed)
+
+    def test_native_only_rust_sources_are_excluded_from_the_wasm_fingerprint(self):
+        args = build_web.argument_parser().parse_args([])
+        excluded = build_web.KERNEL_INPUT_EXCLUDES
+        self.assertEqual(len(excluded), len(set(excluded)))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            before = build_web.kernel_input_fingerprint(args, root)
+            for relative in excluded:
+                with self.subTest(relative=relative):
+                    path = root / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b'native-only source')
+                    self.assertEqual(before, build_web.kernel_input_fingerprint(args, root))
+                    path.write_bytes(b'edited native-only source')
+                    self.assertEqual(before, build_web.kernel_input_fingerprint(args, root))
+                    path.unlink()
+        hashed = {relative for relative, _ in build_web._kernel_input_paths(build_web.ROOT)}
+        for relative in excluded:
+            with self.subTest(relative=relative):
+                self.assertTrue(relative.endswith('.rs'))
+                self.assertTrue((build_web.ROOT / relative).is_file())
+                self.assertTrue(any(relative.startswith(directory + '/')
+                                    for directory in build_web.KERNEL_INPUT_DIRS))
+                self.assertNotIn(relative, hashed)
+                self.assertNotIn(relative, build_web.KERNEL_INPUT_FILES)
+        # Files that contain the cfg-gated `mod` declarations are WASM inputs.
+        for relative in (
+            'design-studio/crates/design-color/src/blend.rs',
+            'design-studio/crates/design-kernel/src/font.rs',
+            'design-studio/crates/design-kernel/src/interop/convert.rs',
+            'design-studio/crates/design-kernel/src/lib.rs',
+            'design-studio/crates/design-kernel/src/paint.rs',
+            'design-studio/crates/design-kernel/src/preparation.rs',
+            'design-studio/crates/design-kernel/src/renderer.rs',
+            'design-studio/crates/design-native-accel/src/lib.rs',
+            'design-studio/crates/design-noise/src/lib.rs',
+            'design-studio/crates/design-runtime/src/lib.rs',
+        ):
+            with self.subTest(declarer=relative):
+                self.assertIn(relative, hashed)
+
     def test_only_optional_names_removed(self):
         header = b'\0asm\1\0\0\0'
         kept = [section(1, b'\0'), section(7, b'\0'), custom(b'target_features', b'features'),

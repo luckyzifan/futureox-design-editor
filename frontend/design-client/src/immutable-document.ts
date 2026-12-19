@@ -1,4 +1,5 @@
 import type { DesignDocument, Matrix } from './model'
+import { documentNodeCount, rememberDocumentNodeCount } from './document-node-count'
 
 /** Only graphs traversed here can be shared as immutable. A shallow freeze
  * from a caller neither proves the children immutable nor validates a document. */
@@ -79,6 +80,7 @@ function copyPoseTable(source: DesignDocument['nodes']) {
   if (!keys) {
     keys = Object.keys(source)
     poseTableKeys.set(source, keys)
+    rememberDocumentNodeCount(source, keys.length)
   }
   // The null prototype makes even "__proto__" an ordinary own data key.
   // Restore the plain object shape of object spread before publishing.
@@ -105,6 +107,7 @@ export function captureImmutableTransforms(before: DesignDocument,
   }
   Object.freeze(nodes)
   immutable.add(nodes)
+  rememberDocumentNodeCount(nodes, documentNodeCount(before.nodes))
   const after = Object.freeze({ ...before, nodes })
   immutable.add(after)
   return after
@@ -145,17 +148,20 @@ export function captureImmutableTransition(
   }
   let nodes: DesignDocument['nodes']
   if (after.nodes === before.nodes || changedIds.length === 0) {
-    if (after.nodes !== before.nodes && Object.keys(after.nodes).length !== Object.keys(before.nodes).length) return
+    if (after.nodes !== before.nodes && documentNodeCount(after.nodes) !== documentNodeCount(before.nodes)) return
     nodes = before.nodes
   } else {
     const table = { ...before.nodes }
+    let count = documentNodeCount(before.nodes)
     for (let i = 0; i < changedIds.length; i++) {
       const id = changedIds[i]
       if (!Object.hasOwn(after.nodes, id)) {
+        if (Object.prototype.propertyIsEnumerable.call(table, id)) count--
         delete table[id]
       } else if (after.nodes[id] !== before.nodes[id]) {
         const frozenNode = captureImmutable(after.nodes[id])
         if (!frozenNode) return
+        if (!Object.prototype.propertyIsEnumerable.call(table, id)) count++
         Object.defineProperty(table, id, {
           value: frozenNode,
           enumerable: true,
@@ -164,9 +170,10 @@ export function captureImmutableTransition(
         })
       }
     }
-    if (Object.keys(table).length !== Object.keys(after.nodes).length) return
+    if (count !== documentNodeCount(after.nodes)) return
     Object.freeze(table)
     immutable.add(table)
+    rememberDocumentNodeCount(table, count)
     nodes = table
   }
   Object.defineProperty(rootCopy, 'nodes', {

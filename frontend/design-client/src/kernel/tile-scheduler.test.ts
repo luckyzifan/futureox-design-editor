@@ -585,3 +585,23 @@ describe('host-owned frame budget policy', () => {
     expect(offenders).toEqual([])
   })
 })
+
+test.each([undefined, '0', '1'])('adaptive budget reserves observed cost only for subsequent work (%s)', async flag => {
+  vi.stubEnv('VITE_DESIGN_ADAPTIVE_TILE_BUDGET', flag)
+  try {
+    const timer = clock(), frames = manualDriver(), calls: RasterTile[] = []
+    const near = rimTile(1100, 0), required = tile(3000, 0)
+    const scheduler = new TileFillScheduler({
+      viewport, driver: frames.driver, budget: { now: timer.now, timeBudgetMs: 8 },
+      submit: batch => { calls.push(...batch); timer.advance(5) },
+    })
+    const done = scheduler.fill([near, required])
+    await settleMicrotasks()
+    expect(calls).toEqual(flag === '1' ? [required] : [near, required])
+    expect(frames.pendingFrames()).toBe(Number(flag === '1'))
+    frames.flush()
+    await done
+    expect(calls).toHaveLength(2)
+    expect(calls).toContain(near)
+  } finally { vi.unstubAllEnvs() }
+})

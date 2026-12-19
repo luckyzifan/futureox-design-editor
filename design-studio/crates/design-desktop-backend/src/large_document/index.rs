@@ -119,11 +119,22 @@ struct RecoveryRecordBuffer {
 
 impl Write for RecoveryRecordBuffer {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let full = || io::Error::new(io::ErrorKind::StorageFull, "Source recovery index exceeds its memory allowance");
-        let end = self.bytes.len().checked_add(bytes.len()).filter(|end| *end <= self.limit).ok_or_else(full)?;
+        let full = || {
+            io::Error::new(
+                io::ErrorKind::StorageFull,
+                "Source recovery index exceeds its memory allowance",
+            )
+        };
+        let end = self
+            .bytes
+            .len()
+            .checked_add(bytes.len())
+            .filter(|end| *end <= self.limit)
+            .ok_or_else(full)?;
         if end > self.bytes.capacity() {
             let requested = end.next_power_of_two().min(self.limit);
-            self.bytes.try_reserve_exact(requested - self.bytes.len())
+            self.bytes
+                .try_reserve_exact(requested - self.bytes.len())
                 .map_err(|error| io::Error::new(io::ErrorKind::StorageFull, error))?;
             if self.bytes.capacity() > self.limit {
                 return Err(full());
@@ -133,7 +144,9 @@ impl Write for RecoveryRecordBuffer {
         Ok(bytes.len())
     }
 
-    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 struct UnpublishedRecords(Option<PathBuf>);
@@ -148,10 +161,19 @@ impl Drop for UnpublishedRecords {
 
 const STREAM_CHUNK: usize = 64 * 1024;
 const ENTRY_MAGIC: &[u8; 4] = b"FXE1";
-fn push_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }
-fn push_u64(out: &mut Vec<u8>, value: u64) { out.extend_from_slice(&value.to_le_bytes()); }
+fn push_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+fn push_u64(out: &mut Vec<u8>, value: u64) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
 fn push_str(out: &mut Vec<u8>, value: &str) -> io::Result<()> {
-    let len = u32::try_from(value.len()).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Index record string is too long"))?;
+    let len = u32::try_from(value.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Index record string is too long",
+        )
+    })?;
     push_u32(out, len);
     out.extend_from_slice(value.as_bytes());
     Ok(())
@@ -173,12 +195,23 @@ fn encode_entry(entry: &large_json::Entry, out: &mut Vec<u8>) -> io::Result<()> 
     match entry.parent {
         Some(parent) => {
             out.push(1);
-            push_u64(out, u64::try_from(parent).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Index parent does not fit"))?);
+            push_u64(
+                out,
+                u64::try_from(parent).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "Index parent does not fit")
+                })?,
+            );
         }
         None => out.push(0),
     }
-    push_u64(out, u64::try_from(entry.depth).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Index depth does not fit"))?);
-    let count = u32::try_from(entry.fields.len()).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Index field count does not fit"))?;
+    push_u64(
+        out,
+        u64::try_from(entry.depth)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Index depth does not fit"))?,
+    );
+    let count = u32::try_from(entry.fields.len()).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidData, "Index field count does not fit")
+    })?;
     push_u32(out, count);
     for field in &entry.fields {
         push_str(out, &field.key)?;
@@ -187,34 +220,58 @@ fn encode_entry(entry: &large_json::Entry, out: &mut Vec<u8>) -> io::Result<()> 
     }
     Ok(())
 }
-struct EntryCursor<'a> { bytes: &'a [u8], at: usize }
+struct EntryCursor<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
 impl EntryCursor<'_> {
     fn take(&mut self, n: usize) -> io::Result<&[u8]> {
-        let end = self.at.checked_add(n).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid index record"))?;
-        if end > self.bytes.len() { return Err(io::Error::new(io::ErrorKind::InvalidData, "Truncated index record")); }
+        let end = self
+            .at
+            .checked_add(n)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid index record"))?;
+        if end > self.bytes.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Truncated index record",
+            ));
+        }
         let value = &self.bytes[self.at..end];
         self.at = end;
         Ok(value)
     }
-    fn u32(&mut self) -> io::Result<u32> { Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap())) }
-    fn u64(&mut self) -> io::Result<u64> { Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap())) }
+    fn u32(&mut self) -> io::Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn u64(&mut self) -> io::Result<u64> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
     fn string(&mut self) -> io::Result<String> {
         let n = self.u32()? as usize;
         let bytes = self.take(n)?;
-        String::from_utf8(bytes.to_vec()).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Index record is not UTF-8"))
+        String::from_utf8(bytes.to_vec())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Index record is not UTF-8"))
     }
     fn span(&mut self) -> io::Result<large_json::Span> {
         let start = self.u64()?;
         let end = self.u64()?;
         if end < start {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Reversed index span"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Reversed index span",
+            ));
         }
         Ok(large_json::Span { start, end })
     }
 }
 fn decode_entry(bytes: &[u8]) -> io::Result<large_json::Entry> {
     let mut cursor = EntryCursor { bytes, at: 0 };
-    if cursor.take(4)? != ENTRY_MAGIC { return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid index record")); }
+    if cursor.take(4)? != ENTRY_MAGIC {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid index record",
+        ));
+    }
     let id = cursor.string()?;
     let name = cursor.string()?;
     let kind = cursor.string()?;
@@ -222,29 +279,61 @@ fn decode_entry(bytes: &[u8]) -> io::Result<large_json::Entry> {
     let span = cursor.span()?;
     let parent = match cursor.take(1)? {
         [0] => None,
-        [1] => Some(usize::try_from(cursor.u64()?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Index parent does not fit"))?),
-        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid index parent")),
+        [1] => Some(usize::try_from(cursor.u64()?).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "Index parent does not fit")
+        })?),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid index parent",
+            ));
+        }
     };
-    let depth = usize::try_from(cursor.u64()?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Index depth does not fit"))?;
+    let depth = usize::try_from(cursor.u64()?)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Index depth does not fit"))?;
     let count = cursor.u32()? as usize;
     // Even an empty key needs its length and two full spans.
     const MIN_FIELD_BYTES: usize = 4 + 2 * (8 + 8);
     if count > (bytes.len() - cursor.at) / MIN_FIELD_BYTES {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid index field count"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid index field count",
+        ));
     }
     let mut fields = Vec::new();
     fields.try_reserve_exact(count).map_err(io::Error::other)?;
     for _ in 0..count {
-        fields.push(large_json::Field { key: cursor.string()?, member: cursor.span()?, value: cursor.span()? });
+        fields.push(large_json::Field {
+            key: cursor.string()?,
+            member: cursor.span()?,
+            value: cursor.span()?,
+        });
     }
-    if cursor.at != bytes.len() { return Err(io::Error::new(io::ErrorKind::InvalidData, "Index record has trailing bytes")); }
-    Ok(large_json::Entry { member, id, name, kind, parent, depth, span, fields })
+    if cursor.at != bytes.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Index record has trailing bytes",
+        ));
+    }
+    Ok(large_json::Entry {
+        member,
+        id,
+        name,
+        kind,
+        parent,
+        depth,
+        span,
+        fields,
+    })
 }
 /// New indexes write compact records. A working copy saved by an older build
 /// still has JSON records; both decode to the same Entry.
 fn decode_stored_entry(bytes: &[u8]) -> io::Result<large_json::Entry> {
-    if bytes.starts_with(ENTRY_MAGIC) { decode_entry(bytes) }
-    else { serde_json::from_slice(bytes).map_err(io::Error::other) }
+    if bytes.starts_with(ENTRY_MAGIC) {
+        decode_entry(bytes)
+    } else {
+        serde_json::from_slice(bytes).map_err(io::Error::other)
+    }
 }
 pub(super) struct ChunkReader {
     receiver: std::sync::mpsc::Receiver<Vec<u8>>,
@@ -258,7 +347,10 @@ enum RecordReader<'a> {
 
 /// One immutable index owner and its record reader. A layout pass borrows
 /// this rather than opening the same index once for every scalar field.
-pub(super) struct Records<'a> { index: &'a DiskIndex, reader: RecordReader<'a> }
+pub(super) struct Records<'a> {
+    index: &'a DiskIndex,
+    reader: RecordReader<'a>,
+}
 impl Records<'_> {
     pub fn entry(&mut self, n: usize) -> Result<Entry> {
         match &mut self.reader {
@@ -269,10 +361,14 @@ impl Records<'_> {
 }
 impl Read for ChunkReader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if out.is_empty() { return Ok(0); }
+        if out.is_empty() {
+            return Ok(0);
+        }
         loop {
             let n = self.current.read(out)?;
-            if n > 0 { return Ok(n); }
+            if n > 0 {
+                return Ok(n);
+            }
             match self.receiver.recv() {
                 Ok(bytes) => self.current = std::io::Cursor::new(bytes),
                 Err(_) => return Ok(0),
@@ -282,35 +378,47 @@ impl Read for ChunkReader {
 }
 
 /// Decode/spool/hash on this thread while one bounded consumer parses the same bytes.
-pub(super) fn pipe<T:Send>(mut reader:impl Read,consume:impl FnOnce(ChunkReader)->Result<T>+Send)->Result<T> {
+pub(super) fn pipe<T: Send>(
+    mut reader: impl Read,
+    consume: impl FnOnce(ChunkReader) -> Result<T> + Send,
+) -> Result<T> {
     std::thread::scope(|scope| {
-            let (sender, receiver) = std::sync::mpsc::sync_channel(2);
-            let parser = scope.spawn(move || consume(ChunkReader {
-                receiver, current: std::io::Cursor::new(Vec::new()),
-            }));
-            let producer = (|| -> io::Result<()> {
-                loop {
-                    let mut bytes = vec![0; STREAM_CHUNK];
-                    let count = reader.read(&mut bytes)?;
-                    if count == 0 { return Ok(()); }
-                    bytes.truncate(count);
-                    // A parser rejection drops its receiver; stop decoding
-                    // promptly instead of consuming the rest of a huge member.
-                    if sender.send(bytes).is_err() { return Ok(()); }
+        let (sender, receiver) = std::sync::mpsc::sync_channel(2);
+        let parser = scope.spawn(move || {
+            consume(ChunkReader {
+                receiver,
+                current: std::io::Cursor::new(Vec::new()),
+            })
+        });
+        let producer = (|| -> io::Result<()> {
+            loop {
+                let mut bytes = vec![0; STREAM_CHUNK];
+                let count = reader.read(&mut bytes)?;
+                if count == 0 {
+                    return Ok(());
                 }
-            })();
-            drop(sender);
-            let parsed = parser.join().map_err(|_| issue("Source index worker failed"))?;
-            // A valid JSON prefix does not excuse a later archive CRC/read
-            // failure. Preserve cancellation and I/O errors from the producer.
-            producer.map_err(issue)?;
-            parsed
-        })
-    }
+                bytes.truncate(count);
+                // A parser rejection drops its receiver; stop decoding
+                // promptly instead of consuming the rest of a huge member.
+                if sender.send(bytes).is_err() {
+                    return Ok(());
+                }
+            }
+        })();
+        drop(sender);
+        let parsed = parser
+            .join()
+            .map_err(|_| issue("Source index worker failed"))?;
+        // A valid JSON prefix does not excuse a later archive CRC/read
+        // failure. Preserve cancellation and I/O errors from the producer.
+        producer.map_err(issue)?;
+        parsed
+    })
+}
 
 impl DiskIndex {
-    pub fn build_pipelined(reader:impl Read, limit:u64, directory:&Path)->Result<Self> {
-        pipe(reader,|stream|Self::build(stream,limit,directory))
+    pub fn build_pipelined(reader: impl Read, limit: u64, directory: &Path) -> Result<Self> {
+        pipe(reader, |stream| Self::build(stream, limit, directory))
     }
     pub fn build(reader: impl Read, limit: u64, directory: &Path) -> Result<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -388,8 +496,15 @@ impl DiskIndex {
 
     /// Rebuild verified checkpoint field tables when neither volume can host
     /// a disposable file. Charge all in-memory parts to one recovery allowance.
-    pub(super) fn build_in_memory(reader: impl Read, limit: u64, remaining: &mut usize) -> Result<Self> {
-        let mut writer = RecoveryRecordBuffer { bytes: Vec::new(), limit: *remaining };
+    pub(super) fn build_in_memory(
+        reader: impl Read,
+        limit: u64,
+        remaining: &mut usize,
+    ) -> Result<Self> {
+        let mut writer = RecoveryRecordBuffer {
+            bytes: Vec::new(),
+            limit: *remaining,
+        };
         let mut index = Self::scan_records(reader, limit, &mut writer)?;
         *remaining -= writer.bytes.capacity();
         index.backing = RecordBacking::RecoveryMemory(Arc::new(writer.bytes));
@@ -450,10 +565,17 @@ impl DiskIndex {
         }
     }
     pub(super) fn json_nodes(&self, directory: &Path) -> Result<usize> {
-        let span = self.entry(0, directory)?.fields.into_iter()
+        let span = self
+            .entry(0, directory)?
+            .fields
+            .into_iter()
             .find(|field| field.key == "nodes")
-            .ok_or_else(|| issue("Source nodes metadata unavailable"))?.value;
-        self.children(Some(0)).iter().copied().find(|row| self.entries[*row].span == span)
+            .ok_or_else(|| issue("Source nodes metadata unavailable"))?
+            .value;
+        self.children(Some(0))
+            .iter()
+            .copied()
+            .find(|row| self.entries[*row].span == span)
             .ok_or_else(|| issue("Source nodes index unavailable"))
     }
     /// Search exact authored IDs. Navigation is rebuilt on every row change,
@@ -473,7 +595,10 @@ impl DiskIndex {
         let Some(&row) = order.get(start).filter(|n| self.entries[**n].id == id) else {
             return Ok(None);
         };
-        if order.get(start + 1).is_some_and(|n| self.entries[*n].id == id) {
+        if order
+            .get(start + 1)
+            .is_some_and(|n| self.entries[*n].id == id)
+        {
             return Err(issue("Ambiguous source node identity"));
         }
         Ok((self.entries[row].parent == Some(map)).then_some(row))
@@ -488,15 +613,22 @@ impl DiskIndex {
         )
     }
     pub fn entry(&self, n: usize, directory: &Path) -> Result<Entry> {
-        if n >= self.entries.len() { return Err(issue("Unknown source object")); }
+        if n >= self.entries.len() {
+            return Err(issue("Unknown source object"));
+        }
         self.records(directory)?.entry(n)
     }
     pub fn records(&self, directory: &Path) -> Result<Records<'_>> {
         let reader = match &self.backing {
-            RecordBacking::RecoveryMemory(bytes) => RecordReader::Memory(io::Cursor::new(bytes.as_slice())),
+            RecordBacking::RecoveryMemory(bytes) => {
+                RecordReader::Memory(io::Cursor::new(bytes.as_slice()))
+            }
             _ => RecordReader::File(File::open(self.records_path(directory)).map_err(issue)?),
         };
-        Ok(Records { index: self, reader })
+        Ok(Records {
+            index: self,
+            reader,
+        })
     }
     fn entry_from(&self, n: usize, reader: &mut (impl Read + Seek)) -> Result<Entry> {
         let row = self
@@ -533,9 +665,14 @@ impl DiskIndex {
         for (span, data) in edits {
             let length = data.len() as u64;
             if length != span.len() {
-                bytes = bytes.checked_sub(span.len()).and_then(|n| n.checked_add(length))
+                bytes = bytes
+                    .checked_sub(span.len())
+                    .and_then(|n| n.checked_add(length))
                     .ok_or_else(|| issue("Source index size overflow"))?;
-                shifts.push(Edit { span: *span, length });
+                shifts.push(Edit {
+                    span: *span,
+                    length,
+                });
             }
         }
         // Edits are disjoint and descending in original byte coordinates.
@@ -547,14 +684,30 @@ impl DiskIndex {
             delta += i128::from(edit.length) - i128::from(edit.span.len());
             offsets.push((edit.span, delta));
         }
-        let plan = ScalarPlan { bytes, shifts, names, offsets };
+        let plan = ScalarPlan {
+            bytes,
+            shifts,
+            names,
+            offsets,
+        };
         if !plan.shifts.is_empty() {
             self.edits.try_reserve(plan.shifts.len()).map_err(issue)?;
             for (n, row) in self.entries.iter().enumerate() {
-                if n % 4096 == 0 { check_cancel(cancel).map_err(issue)?; }
-                for point in [row.span.start,row.span.end,row.member.start,row.member.end] {
-                    let i=plan.offsets.partition_point(|(span,_)|span.end<=point);
-                    if plan.offsets.get(i).is_some_and(|(span,_)| span.start<point) {
+                if n % 4096 == 0 {
+                    check_cancel(cancel).map_err(issue)?;
+                }
+                for point in [
+                    row.span.start,
+                    row.span.end,
+                    row.member.start,
+                    row.member.end,
+                ] {
+                    let i = plan.offsets.partition_point(|(span, _)| span.end <= point);
+                    if plan
+                        .offsets
+                        .get(i)
+                        .is_some_and(|(span, _)| span.start < point)
+                    {
                         return Err(issue("Source anchor intersects a scalar edit"));
                     }
                     u64::try_from(plan.position(point)).map_err(issue)?;
@@ -619,13 +772,19 @@ impl DiskIndex {
             // fails, the candidate's owned directory is removed on drop.
             let temporary = TemporaryIndexDirectory::create(directory)?;
             result.data = "records".into();
-            let mut file = OpenOptions::new().create_new(true).append(true)
-                .open(temporary.0.join(&result.data)).map_err(save_io)?;
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .append(true)
+                .open(temporary.0.join(&result.data))
+                .map_err(save_io)?;
             file.write_all(bytes).map_err(save_io)?;
             result.backing = RecordBacking::Temporary(temporary);
             file
         } else {
-            OpenOptions::new().append(true).open(self.records_path(directory)).map_err(issue)?
+            OpenOptions::new()
+                .append(true)
+                .open(self.records_path(directory))
+                .map_err(issue)?
         };
         let mut at = file.metadata().map_err(issue)?.len();
         for (j, mut e) in local.entries.into_iter().enumerate() {
@@ -676,9 +835,9 @@ pub(super) struct ScalarPlan {
 }
 
 impl ScalarPlan {
-    fn position(&self, point:u64) -> i128 {
-        let i = self.offsets.partition_point(|(span,_)|span.end<=point);
-        i128::from(point) + if i==0 {0} else {self.offsets[i-1].1}
+    fn position(&self, point: u64) -> i128 {
+        let i = self.offsets.partition_point(|(span, _)| span.end <= point);
+        i128::from(point) + if i == 0 { 0 } else { self.offsets[i - 1].1 }
     }
     pub(super) fn install(self, index: &mut DiskIndex) {
         if !self.shifts.is_empty() {
@@ -692,11 +851,13 @@ impl ScalarPlan {
             index.edits.extend(self.shifts);
         }
         if !self.names.is_empty() {
-            for (ordinal,name) in &self.names {
+            for (ordinal, name) in &self.names {
                 index.entries[*ordinal].name.clone_from(name);
             }
             if let Some(nav) = Arc::get_mut(&mut index.navigation) {
-                for (ordinal,_) in self.names { nav.names[ordinal] = None; }
+                for (ordinal, _) in self.names {
+                    nav.names[ordinal] = None;
+                }
             } else {
                 index.refresh_navigation();
             }
@@ -723,18 +884,31 @@ fn adjust(value: &mut Span, span: Span, length: u64) -> Result<()> {
     Ok(())
 }
 
-
 #[cfg(test)]
 mod stream_pipeline_tests {
     use super::*;
     struct Directory(PathBuf);
-    impl Directory { fn new() -> Self {
-        static NEXT:AtomicUsize=AtomicUsize::new(0);
-        let p=std::env::temp_dir().join(format!("futureox-index-pipeline-{}-{}-{}",std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),NEXT.fetch_add(1,Ordering::Relaxed)));
-        fs::create_dir(&p).unwrap();Self(p)
-    }}
-    impl Drop for Directory {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    impl Directory {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let p = std::env::temp_dir().join(format!(
+                "futureox-index-pipeline-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
     #[test]
     fn recovery_records_charge_their_allocation_and_stage_structure_edits_on_disk() {
         let d = Directory::new();
@@ -747,7 +921,9 @@ mod stream_pipeline_tests {
         };
         assert_eq!(remaining, 4096 - bytes.capacity());
         let mut short = bytes.len() - 1;
-        let shortage = DiskIndex::build_in_memory(source.as_slice(), 4096, &mut short).err().unwrap();
+        let shortage = DiskIndex::build_in_memory(source.as_slice(), 4096, &mut short)
+            .err()
+            .unwrap();
         assert_eq!(shortage.code, "SOURCE_STORAGE_FULL");
         assert_eq!(short, bytes.len() - 1);
         assert_eq!(fs::read_dir(&d.0).unwrap().count(), 0);
@@ -761,52 +937,119 @@ mod stream_pipeline_tests {
         assert!(!staged_records.exists());
     }
 
-    #[test] fn compact_records_keep_identity_fields_and_reject_trailing_bytes() {
-        let d=Directory::new();
-        let source=json!({"_class":"page","do_objectID":"page","name":"页 🙂","layers":[
+    #[test]
+    fn compact_records_keep_identity_fields_and_reject_trailing_bytes() {
+        let d = Directory::new();
+        let source = json!({"_class":"page","do_objectID":"page","name":"页 🙂","layers":[
             {"_class":"group","do_objectID":"g","name":"组","layers":[
                 {"_class":"rectangle","do_objectID":"r","name":"矩形","frame":{"x":1,"y":2,"width":3,"height":4},"rotation":12.5}
             ]}
         ]});
-        let bytes=serde_json::to_vec(&source).unwrap();
-        let scanned=large_json::index(bytes.as_slice(),1024*1024).unwrap();
-        let index=DiskIndex::build(bytes.as_slice(),1024*1024,&d.0).unwrap();
-        assert_eq!(index.entries.len(),scanned.entries.len());
-        for (i,expected) in scanned.entries.iter().enumerate() {
-            let actual=index.entry(i,&d.0).unwrap();
-            assert_eq!(serde_json::to_value(&actual).unwrap(),serde_json::to_value(expected).unwrap());
+        let bytes = serde_json::to_vec(&source).unwrap();
+        let scanned = large_json::index(bytes.as_slice(), 1024 * 1024).unwrap();
+        let index = DiskIndex::build(bytes.as_slice(), 1024 * 1024, &d.0).unwrap();
+        assert_eq!(index.entries.len(), scanned.entries.len());
+        for (i, expected) in scanned.entries.iter().enumerate() {
+            let actual = index.entry(i, &d.0).unwrap();
+            assert_eq!(
+                serde_json::to_value(&actual).unwrap(),
+                serde_json::to_value(expected).unwrap()
+            );
         }
-        let mut torn=Vec::new();
-        encode_entry(&scanned.entries[0],&mut torn).unwrap();
+        let mut torn = Vec::new();
+        encode_entry(&scanned.entries[0], &mut torn).unwrap();
         torn.push(1);
         assert!(decode_entry(&torn).is_err());
         torn.pop();
-        assert_eq!(serde_json::to_value(decode_entry(&torn).unwrap()).unwrap(),serde_json::to_value(&scanned.entries[0]).unwrap());
-        let legacy=serde_json::to_vec(&scanned.entries[0]).unwrap();
-        assert_eq!(serde_json::to_value(decode_stored_entry(&legacy).unwrap()).unwrap(),serde_json::to_value(&scanned.entries[0]).unwrap());
-        let fieldless = large_json::Entry { fields: Vec::new(), ..scanned.entries[0].clone() };
+        assert_eq!(
+            serde_json::to_value(decode_entry(&torn).unwrap()).unwrap(),
+            serde_json::to_value(&scanned.entries[0]).unwrap()
+        );
+        let legacy = serde_json::to_vec(&scanned.entries[0]).unwrap();
+        assert_eq!(
+            serde_json::to_value(decode_stored_entry(&legacy).unwrap()).unwrap(),
+            serde_json::to_value(&scanned.entries[0]).unwrap()
+        );
+        let fieldless = large_json::Entry {
+            fields: Vec::new(),
+            ..scanned.entries[0].clone()
+        };
         encode_entry(&fieldless, &mut torn).unwrap();
         let count = torn.len() - 4;
         torn[count..].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert_eq!(decode_entry(&torn).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            decode_entry(&torn).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
-    #[test] fn pipelined_index_matches_records_across_unicode_chunk_boundaries() {
-        let d=Directory::new();let bytes=serde_json::to_vec(&json!({"nodes":{"n":{"id":"n","name":"Node","opaque":format!("{}🙂tail","a".repeat(65500)),"children":[]}}})).unwrap();
-        let a=DiskIndex::build(bytes.as_slice(),1024*1024,&d.0).unwrap();let b=DiskIndex::build_pipelined(bytes.as_slice(),1024*1024,&d.0).unwrap();
-        assert_eq!(a.bytes,b.bytes);assert_eq!(serde_json::to_value(&a.entries).unwrap(),serde_json::to_value(&b.entries).unwrap());
-        for i in 0..a.entries.len(){assert_eq!(serde_json::to_value(a.entry(i,&d.0).unwrap()).unwrap(),serde_json::to_value(b.entry(i,&d.0).unwrap()).unwrap());}
+    #[test]
+    fn pipelined_index_matches_records_across_unicode_chunk_boundaries() {
+        let d = Directory::new();
+        let bytes=serde_json::to_vec(&json!({"nodes":{"n":{"id":"n","name":"Node","opaque":format!("{}🙂tail","a".repeat(65500)),"children":[]}}})).unwrap();
+        let a = DiskIndex::build(bytes.as_slice(), 1024 * 1024, &d.0).unwrap();
+        let b = DiskIndex::build_pipelined(bytes.as_slice(), 1024 * 1024, &d.0).unwrap();
+        assert_eq!(a.bytes, b.bytes);
+        assert_eq!(
+            serde_json::to_value(&a.entries).unwrap(),
+            serde_json::to_value(&b.entries).unwrap()
+        );
+        for i in 0..a.entries.len() {
+            assert_eq!(
+                serde_json::to_value(a.entry(i, &d.0).unwrap()).unwrap(),
+                serde_json::to_value(b.entry(i, &d.0).unwrap()).unwrap()
+            );
+        }
     }
-    #[test] fn archive_failure_after_valid_json_cannot_publish_an_index() {
-        struct TailFailure {remaining:std::io::Cursor<Vec<u8>>}
-        impl Read for TailFailure {fn read(&mut self,out:&mut [u8])->io::Result<usize>{let n=self.remaining.read(out)?;if n==0{Err(io::Error::other("injected CRC failure"))}else{Ok(n)}}}
-        let d=Directory::new();let error=DiskIndex::build_pipelined(TailFailure{remaining:std::io::Cursor::new(b"{\"nodes\":{}}".to_vec())},1024,&d.0).err().unwrap();
+    #[test]
+    fn archive_failure_after_valid_json_cannot_publish_an_index() {
+        struct TailFailure {
+            remaining: std::io::Cursor<Vec<u8>>,
+        }
+        impl Read for TailFailure {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                let n = self.remaining.read(out)?;
+                if n == 0 {
+                    Err(io::Error::other("injected CRC failure"))
+                } else {
+                    Ok(n)
+                }
+            }
+        }
+        let d = Directory::new();
+        let error = DiskIndex::build_pipelined(
+            TailFailure {
+                remaining: std::io::Cursor::new(b"{\"nodes\":{}}".to_vec()),
+            },
+            1024,
+            &d.0,
+        )
+        .err()
+        .unwrap();
         assert!(error.message.contains("injected CRC failure"));
     }
-    #[test] fn malformed_prefix_stops_read_ahead_at_the_bounded_queue() {
-        struct Counting {bytes:usize}
-        impl Read for Counting {fn read(&mut self,out:&mut [u8])->io::Result<usize>{out.fill(b'x');if self.bytes==0{out[0]=b'!';}self.bytes+=out.len();Ok(out.len())}}
-        let d=Directory::new();let mut reader=Counting{bytes:0};assert!(DiskIndex::build_pipelined(&mut reader,16*1024*1024,&d.0).is_err());
-        assert!(reader.bytes<=4*STREAM_CHUNK,"read ahead {}",reader.bytes);
+    #[test]
+    fn malformed_prefix_stops_read_ahead_at_the_bounded_queue() {
+        struct Counting {
+            bytes: usize,
+        }
+        impl Read for Counting {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                out.fill(b'x');
+                if self.bytes == 0 {
+                    out[0] = b'!';
+                }
+                self.bytes += out.len();
+                Ok(out.len())
+            }
+        }
+        let d = Directory::new();
+        let mut reader = Counting { bytes: 0 };
+        assert!(DiskIndex::build_pipelined(&mut reader, 16 * 1024 * 1024, &d.0).is_err());
+        assert!(
+            reader.bytes <= 4 * STREAM_CHUNK,
+            "read ahead {}",
+            reader.bytes
+        );
     }
 }
 
@@ -820,7 +1063,10 @@ mod name_cache_tests {
             let p = std::env::temp_dir().join(format!(
                 "futureox-index-names-{}-{}-{}",
                 std::process::id(),
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             fs::create_dir(&p).unwrap();
@@ -828,7 +1074,9 @@ mod name_cache_tests {
         }
     }
     impl Drop for Directory {
-        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
@@ -839,24 +1087,55 @@ mod name_cache_tests {
             {"id":"a","name":"Short"},
             {"id":"b","name":long},
             {"id":"c","name":"ΑΣ ΛΟΓΟΣ"},
-        ]})).unwrap();
+        ]}))
+        .unwrap();
         let mut index = DiskIndex::build(source.as_slice(), 1024 * 1024, &d.0).unwrap();
         let full = cached_names(&index.entries, NAME_CACHE_BYTES);
         let empty = cached_names(&index.entries, 0);
-        let short = index.entries.iter().position(|row| row.name == "Short").unwrap();
-        let uncached = index.entries.iter().position(|row| row.name == long).unwrap();
-        assert!(full.iter().all(Option::is_some), "the default budget caches every capped row name");
-        assert!(empty[short].is_some(), "short names stay cached without a budget");
-        assert_eq!(empty[uncached], None, "long names are not cached without budget");
+        let short = index
+            .entries
+            .iter()
+            .position(|row| row.name == "Short")
+            .unwrap();
+        let uncached = index
+            .entries
+            .iter()
+            .position(|row| row.name == long)
+            .unwrap();
+        assert!(
+            full.iter().all(Option::is_some),
+            "the default budget caches every capped row name"
+        );
+        assert!(
+            empty[short].is_some(),
+            "short names stay cached without a budget"
+        );
+        assert_eq!(
+            empty[uncached], None,
+            "long names are not cached without budget"
+        );
         assert_eq!(full[uncached].clone().unwrap(), long.to_lowercase());
         let offsets = index.navigation.offsets.clone();
         let children = index.navigation.children.clone();
         let roots = index.navigation.roots.clone();
         for table in [full, empty] {
             let cached = table.iter().filter(|n| n.is_some()).count();
-            index.navigation = Arc::new(Navigation { offsets: offsets.clone(), children: children.clone(), roots: roots.clone(), names: table, node_order: Default::default() });
+            index.navigation = Arc::new(Navigation {
+                offsets: offsets.clone(),
+                children: children.clone(),
+                roots: roots.clone(),
+                names: table,
+                node_order: Default::default(),
+            });
             for n in 0..index.entries.len() {
-                for query in ["istanbul", "çok uzun", "ασ λογοσ", "with mixed case", "missing", "s"] {
+                for query in [
+                    "istanbul",
+                    "çok uzun",
+                    "ασ λογοσ",
+                    "with mixed case",
+                    "missing",
+                    "s",
+                ] {
                     assert_eq!(
                         index.name_matches(n, query),
                         index.entries[n].name.to_lowercase().contains(query),

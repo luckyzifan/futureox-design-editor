@@ -471,9 +471,8 @@ impl SidecarProcess {
             if line.is_empty() {
                 continue;
             }
-            let parsed: Value = serde_json::from_str(&line).unwrap_or_else(|e| {
-                panic!("invalid JSON from sidecar ({e}): {line}")
-            });
+            let parsed: Value = serde_json::from_str(&line)
+                .unwrap_or_else(|e| panic!("invalid JSON from sidecar ({e}): {line}"));
             if predicate(&parsed) {
                 return parsed;
             }
@@ -603,7 +602,11 @@ async fn subprocess_sigkill_mid_autosave_reopens_last_cas_revision_and_cleans_st
                 .unwrap()
                 .join(".workspace.sqlite3.reopen-space-v1.tmp");
             fs::write(&orphan_reserve_tmp, b"interrupted-reserve-staging").unwrap();
-            fs::write(rec_dir.join(".fd-write-truncated-crash.tmp"), b"{\"recoveryId\":").unwrap();
+            fs::write(
+                rec_dir.join(".fd-write-truncated-crash.tmp"),
+                b"{\"recoveryId\":",
+            )
+            .unwrap();
 
             // Hold an external IMMEDIATE transaction so the sidecar's commit-3 enters
             // execution and blocks mid-autosave, then kill the sidecar with SIGKILL.
@@ -616,10 +619,11 @@ async fn subprocess_sigkill_mid_autosave_reopens_last_cas_revision_and_cleans_st
                     .build()
                     .unwrap();
                 rt.block_on(async move {
-                    let mut conn =
-                        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&lock_db))
-                            .await
-                            .unwrap();
+                    let mut conn = SqliteConnection::connect_with(
+                        &SqliteConnectOptions::new().filename(&lock_db),
+                    )
+                    .await
+                    .unwrap();
                     conn.execute("BEGIN IMMEDIATE").await.unwrap();
                     locked_tx.send(()).unwrap();
                     let _ = release_rx.recv();
@@ -657,7 +661,8 @@ async fn subprocess_sigkill_mid_autosave_reopens_last_cas_revision_and_cleans_st
         .unwrap()
     };
 
-    ws.sources.assert_untouched("immediately after SIGKILL mid-autosave");
+    ws.sources
+        .assert_untouched("immediately after SIGKILL mid-autosave");
 
     // Reopen via a fresh sidecar subprocess against the exact same SQLite DB & recovery dir.
     let db_path = ws.db();
@@ -690,8 +695,11 @@ async fn subprocess_sigkill_mid_autosave_reopens_last_cas_revision_and_cleans_st
         assert_eq!(opened["result"]["document"], expected_doc);
 
         // Aborted revision 3 and its mutation receipt must not exist.
-        let rev3_lookup =
-            reopened.call("open-r3", "workspace.open", json!({ "id": DOC_A, "revision": 3 }));
+        let rev3_lookup = reopened.call(
+            "open-r3",
+            "workspace.open",
+            json!({ "id": DOC_A, "revision": 3 }),
+        );
         assert_wire_failure(&rev3_lookup, "WORKSPACE_NOT_FOUND", "not_found", 404, false);
 
         let receipt = reopened.call(
@@ -734,11 +742,13 @@ async fn subprocess_sigkill_mid_autosave_reopens_last_cas_revision_and_cleans_st
     .await
     .unwrap();
 
-    ws.sources.assert_untouched("after reopen and clean revision 3 commit");
+    ws.sources
+        .assert_untouched("after reopen and clean revision 3 commit");
 }
 
 #[tokio::test]
-async fn crashed_hot_rollback_journal_and_unindexed_wal_recover_on_reopen_without_source_mutation() {
+async fn crashed_hot_rollback_journal_and_unindexed_wal_recover_on_reopen_without_source_mutation()
+{
     let ws = TestWorkspace::new("hot-journal-and-wal");
     let rev1 = authored_doc(DOC_A, "Rev 1", &ws.sources, 1024);
     let rev2 = authored_doc(DOC_A, "Rev 2 Durable", &ws.sources, 1024);
@@ -755,15 +765,18 @@ async fn crashed_hot_rollback_journal_and_unindexed_wal_recover_on_reopen_withou
     let hot_db = hot_dir.join("workspace.sqlite3");
     fs::copy(ws.db(), &hot_db).unwrap();
     {
-        let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&hot_db))
-            .await
-            .unwrap();
+        let mut conn =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&hot_db))
+                .await
+                .unwrap();
         conn.execute("PRAGMA journal_mode=DELETE").await.unwrap();
         conn.execute("PRAGMA cache_size=1").await.unwrap();
         conn.execute("BEGIN IMMEDIATE").await.unwrap();
-        conn.execute("UPDATE documents SET head_revision=99 WHERE id='10000000-0000-0000-0000-000000000086'")
-            .await
-            .unwrap();
+        conn.execute(
+            "UPDATE documents SET head_revision=99 WHERE id='10000000-0000-0000-0000-000000000086'",
+        )
+        .await
+        .unwrap();
         // Spill cache pages into `workspace.sqlite3` so a genuine hot `-journal` is flushed.
         for i in 0..64 {
             sqlx::query("INSERT INTO local_sessions(id,document_id,payload,updated_at) VALUES(?,?,zeroblob(4096),1)")
@@ -816,9 +829,10 @@ async fn crashed_hot_rollback_journal_and_unindexed_wal_recover_on_reopen_withou
     let wal_db = wal_dir.join("workspace.sqlite3");
     fs::copy(ws.db(), &wal_db).unwrap();
     {
-        let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&wal_db))
-            .await
-            .unwrap();
+        let mut conn =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&wal_db))
+                .await
+                .unwrap();
         conn.execute("PRAGMA journal_mode=WAL").await.unwrap();
         conn.execute("PRAGMA wal_autocheckpoint=0").await.unwrap();
         let rev3 = authored_doc(DOC_A, "Rev 3 In WAL", &ws.sources, 1024);
@@ -969,9 +983,12 @@ async fn sqlite_quota_exhaustion_and_storage_full_report_507_preserve_revision_a
         }))
         .unwrap();
         let b1 = Arc::clone(&backend);
-        let reply1 =
-            serde_json::to_value(tokio::task::spawn_blocking(move || protocol::handle_frame(&b1, &frame)).await.unwrap())
-                .unwrap();
+        let reply1 = serde_json::to_value(
+            tokio::task::spawn_blocking(move || protocol::handle_frame(&b1, &frame))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         assert_wire_failure(
             &reply1,
             "WORKSPACE_STORAGE_FULL",
@@ -1073,9 +1090,10 @@ async fn sqlite_quota_exhaustion_and_storage_full_report_507_preserve_revision_a
     let quota_v1_db = ws.root.join("quota-v1.sqlite3");
     File::create(&quota_v1_db).unwrap();
     {
-        let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&quota_v1_db))
-            .await
-            .unwrap();
+        let mut conn =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&quota_v1_db))
+                .await
+                .unwrap();
         for sql in [
             "CREATE TABLE documents(id TEXT PRIMARY KEY,head_revision INTEGER NOT NULL)",
             "CREATE TABLE revisions(document_id TEXT NOT NULL REFERENCES documents(id),revision INTEGER NOT NULL,name TEXT NOT NULL,hash TEXT NOT NULL,snapshot BLOB NOT NULL,updated_at INTEGER NOT NULL,deleted INTEGER NOT NULL,PRIMARY KEY(document_id,revision))",
@@ -1112,7 +1130,11 @@ async fn sqlite_quota_exhaustion_and_storage_full_report_507_preserve_revision_a
             .as_database_error()
             .and_then(|d| d.code())
             .and_then(|c| c.parse::<i32>().ok());
-        assert_eq!(code.map(|c| c & 0xff), Some(13), "expected SQLITE_FULL (13) at max_page_count={clamped}");
+        assert_eq!(
+            code.map(|c| c & 0xff),
+            Some(13),
+            "expected SQLITE_FULL (13) at max_page_count={clamped}"
+        );
         conn.close().await.unwrap();
     }
 
@@ -1178,7 +1200,9 @@ async fn readonly_permissions_corrupted_or_symlinked_staging_and_sqlite_busy_rep
 
     // 3. Corrupted/unlinked reopen-reserve while store is live -> replenished automatically when writable
     let live = WorkspaceStore::open(&ws.db()).await.unwrap();
-    let reserve_file = ws.workspace_dir().join(".workspace.sqlite3.reopen-space-v1");
+    let reserve_file = ws
+        .workspace_dir()
+        .join(".workspace.sqlite3.reopen-space-v1");
     assert!(reserve_file.is_file());
     fs::remove_file(&reserve_file).unwrap();
     let rev3 = authored_doc(DOC_A, "Rev 3 Replenished Reserve", &ws.sources, 1024);
@@ -1277,7 +1301,10 @@ async fn readonly_permissions_corrupted_or_symlinked_staging_and_sqlite_busy_rep
     )
     .result
     .unwrap();
-    let target_key = children_resp["items"][0]["key"].as_str().unwrap().to_owned();
+    let target_key = children_resp["items"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let read_resp = protocol::handle_frame(
         &backend,
         &serde_json::to_vec(&json!({
@@ -1353,7 +1380,9 @@ async fn readonly_permissions_corrupted_or_symlinked_staging_and_sqlite_busy_rep
         }))
         .unwrap(),
     );
-    let committed_large = apply_ok.result.expect("clean large.apply after removing symlink");
+    let committed_large = apply_ok
+        .result
+        .expect("clean large.apply after removing symlink");
     assert_eq!(committed_large["revision"], 1);
     assert!(!session_dir.join("journal.next").exists());
 
@@ -1419,8 +1448,18 @@ async fn cas_conflicts_and_idempotent_mutation_receipts_preserve_consistent_hist
         1,
         "exactly one concurrent writer may win CAS revision 2"
     );
-    let conflict_err = res_left.as_ref().err().or(res_right.as_ref().err()).unwrap();
-    assert_structured_failure(conflict_err, "WORKSPACE_CONFLICT", "cas_conflict", 409, false);
+    let conflict_err = res_left
+        .as_ref()
+        .err()
+        .or(res_right.as_ref().err())
+        .unwrap();
+    assert_structured_failure(
+        conflict_err,
+        "WORKSPACE_CONFLICT",
+        "cas_conflict",
+        409,
+        false,
+    );
     let (winner_doc, winner_mut) = if res_left.is_ok() {
         (&cand_left, "cas-race-left")
     } else {
@@ -1430,7 +1469,11 @@ async fn cas_conflicts_and_idempotent_mutation_receipts_preserve_consistent_hist
     // Stale expectedRevision (Some(1) when head is 2), null expectedRevision on existing doc,
     // and future expectedRevision (Some(99)) all fail with cas_conflict (409).
     let stale_attempt = authored_doc(DOC_A, "Stale Overwrite", &ws.sources, 1024);
-    for (bad_expected, mut_id) in [(None, "cas-null"), (Some(1), "cas-stale"), (Some(99), "cas-future")] {
+    for (bad_expected, mut_id) in [
+        (None, "cas-null"),
+        (Some(1), "cas-stale"),
+        (Some(99), "cas-future"),
+    ] {
         let err = store_a
             .commit(&stale_attempt, bad_expected, mut_id)
             .await
@@ -1531,9 +1574,30 @@ async fn legacy_schema_upgrades_v1_through_v5_migrate_atomically_roll_back_on_fa
             .await
             .unwrap();
         for (id, rev, name, hash, bytes, ts) in [
-            (DOC_A, 1_i64, "Legacy v1 Doc A Rev 1", &a1_hash, &a1_bytes, 1000_i64),
-            (DOC_A, 2_i64, "Legacy v1 Doc A Rev 2", &a2_hash, &a2_bytes, 2000_i64),
-            (DOC_B, 1_i64, "Legacy v1 Doc B Rev 1", &b1_hash, &b1_bytes, 1500_i64),
+            (
+                DOC_A,
+                1_i64,
+                "Legacy v1 Doc A Rev 1",
+                &a1_hash,
+                &a1_bytes,
+                1000_i64,
+            ),
+            (
+                DOC_A,
+                2_i64,
+                "Legacy v1 Doc A Rev 2",
+                &a2_hash,
+                &a2_bytes,
+                2000_i64,
+            ),
+            (
+                DOC_B,
+                1_i64,
+                "Legacy v1 Doc B Rev 1",
+                &b1_hash,
+                &b1_bytes,
+                1500_i64,
+            ),
         ] {
             sqlx::query("INSERT INTO revisions VALUES(?,?,?,?,?,?,0)")
                 .bind(id)
@@ -1597,7 +1661,9 @@ async fn legacy_schema_upgrades_v1_through_v5_migrate_atomically_roll_back_on_fa
             leftover_tables, 0,
             "failed v1->v6 migration must roll back every intermediate v2..v6 table"
         );
-        conn.execute("DROP TABLE automation_audit_v5").await.unwrap();
+        conn.execute("DROP TABLE automation_audit_v5")
+            .await
+            .unwrap();
         conn.close().await.unwrap();
     }
 
@@ -1628,7 +1694,11 @@ async fn legacy_schema_upgrades_v1_through_v5_migrate_atomically_roll_back_on_fa
         fs::remove_file(&filler).unwrap();
         let upgraded_after_free = WorkspaceStore::open(&full_v1_db).await.unwrap();
         assert_eq!(
-            upgraded_after_free.read(DOC_A, None).await.unwrap().document,
+            upgraded_after_free
+                .read(DOC_A, None)
+                .await
+                .unwrap()
+                .document,
             doc_a_r2
         );
         upgraded_after_free.close().await;
@@ -1684,9 +1754,18 @@ async fn legacy_schema_upgrades_v1_through_v5_migrate_atomically_roll_back_on_fa
 
     // Reopen again and inspect SQLite schema version, encodings, asset deduplication, and FK health.
     let reopened = WorkspaceStore::open(&ws.db()).await.unwrap();
-    assert_eq!(reopened.read(DOC_A, Some(1)).await.unwrap().document, doc_a_r1);
-    assert_eq!(reopened.read(DOC_A, Some(2)).await.unwrap().document, doc_a_r2);
-    assert_eq!(reopened.read(DOC_A, Some(3)).await.unwrap().document, doc_a_r3);
+    assert_eq!(
+        reopened.read(DOC_A, Some(1)).await.unwrap().document,
+        doc_a_r1
+    );
+    assert_eq!(
+        reopened.read(DOC_A, Some(2)).await.unwrap().document,
+        doc_a_r2
+    );
+    assert_eq!(
+        reopened.read(DOC_A, Some(3)).await.unwrap().document,
+        doc_a_r3
+    );
     assert_eq!(reopened.read(DOC_A, None).await.unwrap().document, doc_a_r4);
     assert_eq!(reopened.read(DOC_B, None).await.unwrap().document, doc_b_r1);
     reopened.close().await;

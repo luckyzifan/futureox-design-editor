@@ -296,7 +296,10 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
                 node_ids: Vec<String>,
             }
             let req = parse_params::<ReadNodes>(params)?;
-            backend.workspace()?.read_nodes(&req.id, req.revision, req.node_ids).await
+            backend
+                .workspace()?
+                .read_nodes(&req.id, req.revision, req.node_ids)
+                .await
         }
         "workspace.open" => {
             #[derive(Deserialize)]

@@ -17,7 +17,7 @@ struct Stamp {
     top: i32,
     width: i32,
     rows: i32,
-    coverage: Vec<u8>,
+    coverage: Arc<[u8]>,
 }
 
 fn rasterize_glyph(
@@ -84,10 +84,15 @@ fn sketch_authored_text(doc: &Document, source: &Node) -> bool {
 /// Unspecified Sketch line boxes store no spacing binding; the plain style
 /// font receipt is what still marks them as the native text that Quartz drew.
 pub(crate) fn derived_span_source<'a>(doc: &Document, source: &'a Node) -> Option<&'a Node> {
-    let [span_id] = source.children.as_slice() else { return None };
+    let [span_id] = source.children.as_slice() else {
+        return None;
+    };
     // Same-color runs paint as one span. A bold marker plus a regular column
     // is still one mask; a second color is a different span and stays outlined.
-    let color = source.text_runs.first().and_then(|run| run.color.as_ref())?;
+    let color = source
+        .text_runs
+        .first()
+        .and_then(|run| run.color.as_ref())?;
     let mut covered = 0usize;
     for run in &source.text_runs {
         if run.start != covered
@@ -105,23 +110,42 @@ pub(crate) fn derived_span_source<'a>(doc: &Document, source: &'a Node) -> Optio
         return None;
     }
     let span = doc.nodes.get(span_id)?;
-    let [fill] = span.fills.as_slice() else { return None };
+    let [fill] = span.fills.as_slice() else {
+        return None;
+    };
     // Sketch can explicitly enable its default color controls on a text layer.
     // The adjustment is authored, but its identity matrix does not change coverage.
     let neutral_adjustments = source.effects.iter().all(|effect| {
-        effect.kind == "color-controls" && effect.blend == "normal" && effect.opacity == 1.
-            && effect.color_controls.is_some_and(|controls| controls.is_identity())
+        effect.kind == "color-controls"
+            && effect.blend == "normal"
+            && effect.opacity == 1.
+            && effect
+                .color_controls
+                .is_some_and(|controls| controls.is_identity())
     });
-    (source.derived_text_paint && source.kind == "group" && !source.clip && !source.mask
-        && neutral_adjustments && source.opacity == 1. && source.blend == "normal"
-        && sketch_mask_metrics(source) && sketch_authored_text(doc, source)
+    (source.derived_text_paint
+        && source.kind == "group"
+        && !source.clip
+        && !source.mask
+        && neutral_adjustments
+        && source.opacity == 1.
+        && source.blend == "normal"
+        && sketch_mask_metrics(source)
+        && sketch_authored_text(doc, source)
         && doc.color_management.is_none()
-        && span.kind == "vector" && span.derived_path.is_some() && span.children.is_empty()
-        && span.transform == Transform::default() && span.strokes.is_empty() && span.effects.is_empty()
-        && fill.visible && fill.kind == "solid" && fill.opacity == 1. && fill.blend == "normal"
+        && span.kind == "vector"
+        && span.derived_path.is_some()
+        && span.children.is_empty()
+        && span.transform == Transform::default()
+        && span.strokes.is_empty()
+        && span.effects.is_empty()
+        && fill.visible
+        && fill.kind == "solid"
+        && fill.opacity == 1.
+        && fill.blend == "normal"
         && fill.color == *color
         && crate::color::pixel(None, color, 1.).is_ok_and(|pixel| pixel.0[3] == 1.))
-        .then_some(source)
+    .then_some(source)
 }
 
 fn coverage_rects(
@@ -229,7 +253,8 @@ pub(crate) fn device_mask_from_layout(
         // Recover a quarter boundary displaced by arithmetic on exact font
         // units before truncating to FreeType's device subpixel phase.
         let boundary = (device.x * 4.).round() * 0.25;
-        let x = if boundary.is_finite() && device.x < boundary
+        let x = if boundary.is_finite()
+            && device.x < boundary
             && device.x.next_up().next_up() >= boundary
         {
             boundary

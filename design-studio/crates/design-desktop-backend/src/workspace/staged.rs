@@ -57,6 +57,7 @@ impl StagedRevision {
         schema: i64,
         document: &mut Value,
         digest: String,
+        paths: Option<BTreeMap<String, AssetKind>>,
         known_pointers: &BTreeMap<String, (String, AssetKind)>,
         verified_assets: &BTreeSet<(String, AssetKind)>,
         can_reuse_pointer: impl Fn(&str) -> bool,
@@ -69,12 +70,21 @@ impl StagedRevision {
             .as_str()
             .ok_or_else(|| invalid("Missing document name"))?
             .into();
-        let (snapshot, next_pointers) = crate::workspace_snapshot::encode_in_place_with_known(
-            document,
-            known_pointers,
-            verified_assets,
-            can_reuse_pointer,
-        )?;
+        let (snapshot, next_pointers) = match paths {
+            Some(paths) => crate::workspace_snapshot::encode_in_place_with_known_paths(
+                document,
+                paths,
+                known_pointers,
+                verified_assets,
+                can_reuse_pointer,
+            )?,
+            None => crate::workspace_snapshot::encode_in_place_with_known(
+                document,
+                known_pointers,
+                verified_assets,
+                can_reuse_pointer,
+            )?,
+        };
         Ok((
             Self {
                 id,

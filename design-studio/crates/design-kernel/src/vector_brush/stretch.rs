@@ -1112,25 +1112,32 @@ impl Mapper {
         let frame = self.frame(self.s_of(x), incoming, work)?;
         Ok(frame.point + frame.normal * self.h_at(x, y, false))
     }
-    #[allow(clippy::too_many_arguments)]
-    fn map_derivative(
+    // Position and tangent refer to the same one-sided guide sample. Project
+    // it once. Width interpolation still uses distinct sides at profile knots.
+    fn map_endpoint(
         &self,
-        x: f64,
-        y: f64,
-        dx: f64,
-        dy: f64,
+        p: Point,
+        derivative: Point,
         incoming: bool,
         low_side: bool,
         work: &mut usize,
-    ) -> Result<Point, String> {
-        let frame = self.frame(self.s_of(x), incoming, work)?;
-        let h = self.h_at(x, y, low_side);
-        let ds = self.sx * dx;
-        let dh = self.dh_at(x, y, dx, dy, low_side);
+    ) -> Result<(Point, Point), String> {
+        let frame = self.frame(self.s_of(p.x), incoming, work)?;
         if !frame.kappa.is_finite() || !frame.kappa_s.is_finite() {
             return Err("Vector brush stretch precision budget exceeded".into());
         }
-        Ok(frame.tangent * ((1. - frame.kappa * h) * ds) + frame.normal * dh)
+        let height = self.h_at(p.x, p.y, false);
+        let side_height = if low_side {
+            self.h_at(p.x, p.y, true)
+        } else {
+            height
+        };
+        let ds = self.sx * derivative.x;
+        let dh = self.dh_at(p.x, p.y, derivative.x, derivative.y, low_side);
+        Ok((
+            frame.point + frame.normal * height,
+            frame.tangent * ((1. - frame.kappa * side_height) * ds) + frame.normal * dh,
+        ))
     }
 
     fn straight_affine(&self, s0: f64, s1: f64) -> Option<(Point, Point, f64)> {
@@ -1587,19 +1594,8 @@ impl Mapper {
             let (p1, d1_src) = kind.at(u1);
             let start_low = p1.x < p0.x;
             let end_low = p0.x < p1.x;
-            let g0 = self.map_point(p0.x, p0.y, start_incoming, work)?;
-            let g1 = self.map_point(p1.x, p1.y, end_incoming, work)?;
-            let d0 = self.map_derivative(
-                p0.x,
-                p0.y,
-                d0_src.x,
-                d0_src.y,
-                start_incoming,
-                start_low,
-                work,
-            )?;
-            let d1 =
-                self.map_derivative(p1.x, p1.y, d1_src.x, d1_src.y, end_incoming, end_low, work)?;
+            let (g0, d0) = self.map_endpoint(p0, d0_src, start_incoming, start_low, work)?;
+            let (g1, d1) = self.map_endpoint(p1, d1_src, end_incoming, end_low, work)?;
             let c1 = g0 + d0 * (du / 3.);
             let c2 = g1 - d1 * (du / 3.);
             let mut samples_ok = c1.finite() && c2.finite();

@@ -66,7 +66,6 @@ futureox-design-text = { path = "../design-text" }
 futureox-design-model = { path = "../design-model" }
 serde.workspace = true
 serde_json.workspace = true
-zmij = "1.0.23"
 bytemuck = "1.25.2"
 thin-vec = { version = "=0.2.19", features = ["serde"], optional = true }
 image.workspace = true

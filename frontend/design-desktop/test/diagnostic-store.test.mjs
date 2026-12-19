@@ -92,6 +92,7 @@ test('CPU: concurrent diagnostic file writes use unique temp files without ENOEN
  const parsed = JSON.parse(text)
  assert.equal(parsed.schema, 1)
  assert.equal(parsed.records.length, 1)
+ assert.equal(parsed.dropped, 15)
  const files = await readdir(dir)
  assert.deepEqual(files, ['local-errors-v1.json'])
 })

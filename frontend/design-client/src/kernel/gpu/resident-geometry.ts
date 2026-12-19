@@ -83,6 +83,11 @@ export class ResidentGeometry {
   private words = new Uint32Array(0)
   private length = 0
   get bytes() { return this.words.byteLength }
+  matches(values: Float32Array) {
+    if (values.length !== this.length) return false
+    const next = new Uint32Array(values.buffer, values.byteOffset, values.length)
+    return !pageHasDirtyWords(this.words, this.length, next, 0, next.length)
+  }
   reset() { this.words = new Uint32Array(0); this.length = 0 }
   upload(values: Float32Array, sparse: boolean,
     write: (offset: number, data: Uint32Array<ArrayBuffer>) => void): number {

@@ -1,3 +1,4 @@
+import { serializeDocumentJson, parseDocumentJson } from './document-compact-json'
 import { expect,test } from 'vitest'
 import { deflateSync, inflateSync } from 'node:zlib'
 import { ResidentDocumentEncoder, hasMaterializedDocumentJson, sameDocumentText, type CodecDelta } from './resident-document-encoder'
@@ -12,13 +13,14 @@ test('immutable snapshots use changed values and remain exact through undo and w
  const before=blank(),shape=node('rectangle',0,0,20,30);before.nodes[shape.id]=shape;before.pages[0].children=[shape.id]
  before.fonts=[{id:'font',data:'x'.repeat(100000)}] as any
  const changed=applyDocumentPatch(before,{nodes:{[shape.id]:{...shape,width:80}},fields:{}})
- expect(await encoder.encode(before)).toBe(JSON.stringify(before))
- expect(await encoder.encode(changed)).toBe(JSON.stringify(changed))
+ expect(await encoder.encode(before)).toBe(serializeDocumentJson(before))
+ expect(await encoder.encode(changed)).toBe(serializeDocumentJson(changed))
+ expect(parseDocumentJson(await encoder.encode(changed))).toStrictEqual(changed)
  expect(JSON.stringify(sent[1]).length).toBeLessThan(3000)
  expect(sent[1].fields).toEqual([])
- expect(await encoder.encode(before)).toBe(JSON.stringify(before))
+ expect(await encoder.encode(before)).toBe(serializeDocumentJson(before))
  codec=new ResidentDocumentCodec(2**20)
- expect(await encoder.encode(changed)).toBe(JSON.stringify(changed))
+ expect(await encoder.encode(changed)).toBe(serializeDocumentJson(changed))
  expect(sent.at(-1)?.install).toBe(true)
 })
 test('queued edits own their snapshots and bad receipts cannot advance the base',async()=>{
@@ -34,15 +36,15 @@ test('certified import bytes seed the first changed save without cloning cold no
  let codec=new ResidentDocumentCodec(2**20);const sent:CodecDelta[]=[]
  const before=blank(),shape=node('rectangle',0,0,20,30),cold=node('rectangle',40,0,20,30)
  before.nodes[shape.id]=shape;before.nodes[cold.id]=cold;before.pages[0].children=[shape.id,cold.id]
- const json=JSON.stringify(before),encoder=new ResidentDocumentEncoder(async request=>{sent.push(request);return codec.encode(request)},{document:before,json})
+ const json=serializeDocumentJson(before),encoder=new ResidentDocumentEncoder(async request=>{sent.push(request);return codec.encode(request)},{document:before,json})
  expect(await encoder.encode(before)).toBe(json);expect(sent).toHaveLength(0)
  const changed=applyDocumentPatch(before,{nodes:{[shape.id]:{...shape,opacity:.75}},fields:{}})
- expect(await encoder.encode(changed)).toBe(JSON.stringify(changed))
+ expect(await encoder.encode(changed)).toBe(serializeDocumentJson(changed))
  expect(sent[0].installJson).toBe(json);expect(sent[0].nodes.map(([id])=>id)).toEqual([shape.id]);expect(sent[0].fields).toEqual([])
  expect(await encoder.encode(before)).toBe(json);expect(sent[1].installJson).toBeUndefined()
  codec=new ResidentDocumentCodec(2**20)
- expect(await encoder.encode(changed)).toBe(JSON.stringify(changed));expect(sent.at(-1)?.install).toBe(true)
- const other={...before,id:crypto.randomUUID()};expect(await encoder.encode(other)).toBe(JSON.stringify(other))
+ expect(await encoder.encode(changed)).toBe(serializeDocumentJson(changed));expect(sent.at(-1)?.install).toBe(true)
+ const other={...before,id:crypto.randomUUID()};expect(await encoder.encode(other)).toBe(serializeDocumentJson(other))
 })
 
 test('keeps a compressed receipt tied to the exact JSON used for persistence', async () => {
@@ -54,11 +56,11 @@ test('keeps a compressed receipt tied to the exact JSON used for persistence', a
     return { owner, sequence, documentDeflate: new Uint8Array(deflateSync(json)) }
   })
   const original = await encoder.encodeText(before)
-  expect(original.json).toBe(JSON.stringify(before))
+  expect(original.json).toBe(serializeDocumentJson(before))
   expect(original.chunks?.join('')).toBe(original.json)
   expect(await encoder.encode(after)).toBe(JSON.stringify(after))
   expect(inflateSync(original.documentDeflate!).toString()).toBe(original.json)
-  expect(await encoder.encode(before)).toBe(JSON.stringify(before))
+  expect(await encoder.encode(before)).toBe(serializeDocumentJson(before))
 })
 
 test('releaseRetainedText drops cached JSON and the next edit stays incremental', async () => {
@@ -71,7 +73,7 @@ test('releaseRetainedText drops cached JSON and the next edit stays incremental'
   encoder.releaseRetainedText()
   expect(encoder.retainedTextBytes()).toBe(0)
   const changed = { ...before, name: 'next' }
-  expect(await encoder.encode(changed)).toBe(JSON.stringify(changed))
+  expect(await encoder.encode(changed)).toBe(serializeDocumentJson(changed))
   expect(sent.at(-1)?.install).toBe(false)
 })
 

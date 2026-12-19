@@ -6,7 +6,13 @@
 // Segoe UI Symbol for emoji presentation, while retaining all installed
 // fallback families in tail order. macOS resolves its system fallback faces
 // internally and returns undefined.
-import { execFileSync } from 'node:child_process'
+//
+// The host only supplies the trusted standard directories. The Rust font
+// catalog already reads the per-machine and per-user font registry keys with
+// Win32 APIs and merges those bounded roots before scanning. Do not launch a
+// registry-query subprocess here as well: this module runs in both the main
+// process and the preparation worker, so duplicated discovery blocked those
+// event loops.
 import { statSync } from 'node:fs'
 
 export const WINDOWS_FAMILIES = Object.freeze([
@@ -61,10 +67,6 @@ const MAX_FALLBACK_DIRS = 8
 const MAX_REGISTRY_VALUES = 4096
 const MAX_REGISTRY_PATH_CHARS = 512
 const FONT_EXT_RE = /\.(?:ttf|otf|ttc|otc)$/i
-const WINDOWS_FONTS_REG_KEYS = Object.freeze([
-  'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts',
-  'HKCU\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts',
-])
 
 export function isRootedWindowsPath(value) {
   if (typeof value !== 'string') return false
@@ -124,31 +126,6 @@ export function parseWindowsRegistryQueryOutput(stdout) {
     if (match && match[1]) values.push(match[1])
   }
   return values
-}
-
-let cachedHostWindowsRegistryValues = null
-function readLiveWindowsRegistryFontValues() {
-  if (cachedHostWindowsRegistryValues !== null) return cachedHostWindowsRegistryValues
-  const collected = []
-  for (const key of WINDOWS_FONTS_REG_KEYS) {
-    try {
-      const out = execFileSync('reg.exe', ['query', key], {
-        encoding: 'utf8',
-        timeout: 1500,
-        windowsHide: true,
-        maxBuffer: 2 * 1024 * 1024,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      })
-      for (const val of parseWindowsRegistryQueryOutput(out)) {
-        if (collected.length >= MAX_REGISTRY_VALUES) break
-        collected.push(val)
-      }
-    } catch {
-      // Unreadable or absent registry hive is never fatal; directory roots still apply.
-    }
-  }
-  cachedHostWindowsRegistryValues = collected
-  return collected
 }
 
 function defaultIsDir(candidate) {
@@ -264,7 +241,7 @@ export function platformFontFallbackSpec({
       ? registryValues
       : typeof readRegistry === 'function'
         ? readRegistry()
-        : (process.platform === 'win32' ? readLiveWindowsRegistryFontValues() : [])
+        : []
     if (Array.isArray(regValues) && regValues.length > 0 && dirs.length < MAX_FALLBACK_DIRS) {
       const regDirs = windowsRegistryFontDirectories({
         values: regValues,

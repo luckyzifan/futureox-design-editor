@@ -42,8 +42,12 @@ function screen(target: CameraWindow): ScreenRect {
  * without a gap list still has these margins: hiding them is the gray ring
  * around a 3200% crop. Internal preview holes stay unknown. */
 function frameMargins(frame: CameraWindow, target: CameraWindow): ScreenRect[] {
-  const viewport = screen(target), rect = project(frame, target), inside = intersect(viewport, rect)
-  if (!inside) return [viewport]
+  const viewport = screen(target), inside = intersect(viewport, project(frame, target))
+  return inside ? outsideStrips(inside, target) : [viewport]
+}
+
+function outsideStrips(inside: ScreenRect, target: CameraWindow): ScreenRect[] {
+  if (inside.x === 0 && inside.y === 0 && inside.width === target.width && inside.height === target.height) return []
   const right = inside.x + inside.width, bottom = inside.y + inside.height
   return [
     { x: 0, y: 0, width: inside.x, height: target.height },
@@ -53,14 +57,14 @@ function frameMargins(frame: CameraWindow, target: CameraWindow): ScreenRect[] {
   ].filter(gap => gap.width > 0 && gap.height > 0)
 }
 
-function missing(frame: ResidentAcknowledgement, target: CameraWindow): ScreenRect[] | undefined {
+function missing(frame: ResidentAcknowledgement, target: CameraWindow, marginsOnlyIfUnknown = false): ScreenRect[] | undefined {
   const viewport = screen(target), rect = project(frame, target), inside = intersect(viewport, rect)
   // A preview that misses the viewport still owes the whole screen. Unknown
   // internal holes must not hide that fact.
   if (!inside) return [viewport]
-  const gaps = frameMargins(frame, target)
+  const gaps = outsideStrips(inside, target)
   if (frame.preview) {
-    if (!frame.previewGaps || frame.previewGaps.length > MAX_NAVIGATION_GAPS) return
+    if (!frame.previewGaps || frame.previewGaps.length > MAX_NAVIGATION_GAPS) return marginsOnlyIfUnknown ? gaps : undefined
     const scale = target.view.zoom / (frame.view.zoom * frame.dpr)
     for (const gap of frame.previewGaps) {
       const area = intersect(inside, { x: rect.x + gap.x * scale, y: rect.y + gap.y * scale,
@@ -511,15 +515,20 @@ export class NavigationBacking {
 
   show(backing: ResidentAcknowledgement, target: CameraWindow) {
     if (!this.frame || !this.clip || !this.surface) return
-    const rect = project(this.frame, target)
     // A far atlas is blurry, not a reason to leave the hole blank. Camera
     // reprojection hides this layer once a closer covering image exists.
     // A preview crop often has no gap list. `missing` then refuses to certify
     // the interior, which also used to hide the wide page in the margin.
-    const holes = missing(backing, target) ?? frameMargins(backing, target)
-    const covered = this.coverage(target)
-    const repairs = holes?.flatMap(hole => covered.flatMap(region => intersect(region,hole) ?? []))
-    if (!repairs?.length) { this.hide(); return }
+    const holes = missing(backing, target, true)
+    if (!holes?.length) { this.hide(); return }
+    const rect = project(this.frame, target)
+    const covered = this.atlas && !this.atlas.complete ? this.coverage(target) : [rect]
+    const repairs: ScreenRect[] = []
+    for (const hole of holes) for (const region of covered) {
+      const area = intersect(region, hole)
+      if (area) repairs.push(area)
+    }
+    if (!repairs.length) { this.hide(); return }
     const path = repairs.map(({x,y,width,height}) => `M${x} ${y}h${width}v${height}h${-width}Z`).join(' ')
     const key = [rect.x,rect.y,rect.width,rect.height,path].join('/')
     if (key === this.lastClip) return
@@ -532,7 +541,7 @@ export class NavigationBacking {
   }
 
   hide() {
-    if (this.clip) this.clip.style.display = 'none'
+    if (this.clip && this.clip.style.display !== 'none') this.clip.style.display = 'none'
     this.lastClip = ''
   }
   dispose() {
