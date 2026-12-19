@@ -176,12 +176,19 @@ dirty. A failed or disconnected write must not be displayed as successfully save
   edits merge byte spans once and rebuild offsets. The public SHA-256 uses a
   verified prefix checkpoint every 256 KiB and hashes the remaining suffix.
   A change near the start can still require hashing the entire public image.
-  The cache is charged to the existing 128 MiB delta-head LRU. Seeding is
-  limited to documents between 256 KiB and one third of that budget. Asset
-  snapshots require both private and public bytes. Missing cache entries,
-  node upserts, deletions and unsupported layouts use the full encoder.
-  Complete typed validation, head CAS, block checks and durable retry
-  receipts remain mandatory. These in-memory offsets are never persisted.
+  The delta-head LRU retains its 128 MiB accounting limit. Admitted documents
+  from 256 KiB through the host document allowance can seed an incremental
+  image. If the charge exceeds the LRU limit, one head may park its private
+  and optional public image in anonymous scratch files. Range metadata and
+  checksum storage count against the limit. The decoded model is dropped
+  when necessary. Reopening verifies every 256 KiB segment before using
+  offsets and reconstructs the model if needed. This bounds retained cache
+  charges, not peak memory during validation, reconstruction or staging.
+  SQLite remains the only durable source. A failed scratch allocation
+  leaves the next edit cold. A corrupt cache read rejects the operation
+  before publication. Missing entries, node upserts, deletions and
+  unsupported layouts use the full encoder. Complete typed validation,
+  head CAS, block checks and durable retry receipts remain mandatory.
 - `revision_node_ranges` indexes groups of up to 128 consecutive node records
   without duplicating node bodies. A group targets 192 KiB. A single larger
   node can span multiple blocks. A read verifies the relevant blocks, range

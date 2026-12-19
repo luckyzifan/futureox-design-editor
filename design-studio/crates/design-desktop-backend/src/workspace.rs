@@ -715,6 +715,16 @@ impl DeltaHeadCache {
         if bytes > limit {
             return;
         }
+        if head.encoding.as_ref().is_some_and(incremental::Cache::parked) {
+            // Bound temporary file ownership independently of metadata bytes.
+            if let Some(i) = self.entries.iter().position(|slot| {
+                slot.head.encoding.as_ref().is_some_and(incremental::Cache::parked)
+            }) {
+                self.bytes -= self.entries.remove(i).bytes;
+                #[cfg(test)]
+                { self.evictions += 1; }
+            }
+        }
         self.entries.push(DeltaHeadSlot { id, bytes, head });
         self.bytes += bytes;
         while self.bytes > limit {
@@ -1986,17 +1996,20 @@ impl WorkspaceStore {
         let (mut staged, base_entry, base_document, doc_bytes, next_pointers, verified_assets, encoding) =
             tokio::task::spawn_blocking(move || {
                 let mut base = base;
+                if let Some(cache) = &mut encoding {
+                    cache.resume(&mut base.document)?;
+                }
                 delta.apply(&mut base.document)?;
                 let (staged, doc_bytes, next_pointers) = if let Some(cache) =
                     encoding.as_mut().filter(|cache| cache.handles(&base.entry, &delta))
                 {
-                    let (staged,size)=cache.apply(schema,&base.document,&delta,&pointer_assets)?;
-                    (staged,size,pointer_assets)
-                }else{
-                    let (staged,doc_bytes,next_pointers,public)=incremental::cold(schema,
-                        &mut base.document, &delta, &pointer_assets,&verified_assets, previous_bytes)?;
-                    encoding=incremental::Cache::seed(&staged, public, doc_bytes);
-                    (staged,doc_bytes,next_pointers)
+                    let (staged, size) = cache.apply(schema, &base.document, &delta, &pointer_assets)?;
+                    (staged, size, pointer_assets)
+                } else {
+                    let (staged, doc_bytes, next_pointers, public) = incremental::cold(schema,
+                        &mut base.document, &delta, &pointer_assets, &verified_assets, previous_bytes)?;
+                    encoding = incremental::Cache::seed(&staged, public, doc_bytes);
+                    (staged, doc_bytes, next_pointers)
                 };
                 Ok::<_, BackendError>((
                     staged,
@@ -2014,9 +2027,6 @@ impl WorkspaceStore {
             })??;
         staged.snapshot.previous = previous;
         let directory = staged.snapshot.directory();
-        let cache_bytes =
-            doc_bytes.saturating_add(directory.as_ref().map_or(0, blocks::Directory::bytes))
-                .saturating_add(encoding.as_ref().map_or(0,incremental::Cache::charge));
         let committed = self
             .publish_staged(
                 staged,
@@ -2032,22 +2042,22 @@ impl WorkspaceStore {
         for (asset_hash, kind) in next_pointers.values() {
             verified_assets.insert((asset_hash.clone(), *kind));
         }
-        self.delta_head.lock().await.insert(
-            committed.id.clone(),
-            cache_bytes,
-            CachedDeltaHead {
-                encoded_size:doc_bytes,
-                encoding,
-                directory,
-                opened: Opened {
-                    entry: committed.clone(),
-                    document: base_document,
-                },
-                verified_assets,
-                pointer_assets: next_pointers,
+        let head = CachedDeltaHead {
+            encoded_size: doc_bytes,
+            encoding,
+            directory,
+            opened: Opened {
+                entry: committed.clone(),
+                document: base_document,
             },
-            MAX_DELTA_HEAD_CACHE_BYTES,
-        );
+            verified_assets,
+            pointer_assets: next_pointers,
+        };
+        if let Some((bytes,head)) = head.fit(MAX_DELTA_HEAD_CACHE_BYTES).await {
+            self.delta_head.lock().await.insert(
+                committed.id.clone(), bytes, head, MAX_DELTA_HEAD_CACHE_BYTES,
+            );
+        }
         Ok(committed)
     }
 

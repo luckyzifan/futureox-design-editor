@@ -1,10 +1,11 @@
 //! A cached canonical image belongs to one verified delta head. It is
 //! consumed on lookup and only returned to the LRU after a durable write.
 use super::{
-    AssetKind, BTreeMap, Entry, MAX_DELTA_HEAD_CACHE_BYTES, Result, StagedRevision, Value,
-    WorkspaceDelta, blocks, hash, invalid,
+    AssetKind, BTreeMap, Entry, Result, StagedRevision, Value, WorkspaceDelta, blocks, hash,
+    invalid,
 };
 use crate::workspace_snapshot::Asset;
+mod overflow;
 use futureox_design_kernel::native_accel::Sha256Stream;
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -36,6 +37,7 @@ struct Image {
     fields: [Span; 3],
     rows: Vec<([u8; 36], Span)>,
     equal_width: Option<Vec<Span>>,
+    backing: Option<overflow::Backing>,
 }
 impl Image {
     fn new(bytes: Arc<Vec<u8>>, envelope: bool) -> Option<Self> {
@@ -64,6 +66,7 @@ impl Image {
             body,
             rows,
             equal_width: None,
+            backing: None,
             fields,
         })
     }
@@ -158,6 +161,13 @@ impl Image {
             if private.is_some() {
                 self.equal_width = Some(edits.iter().map(|(r, _)| r.clone()).collect());
             }
+            if let Some(backing) = &mut self.backing {
+                // The cache slot was removed before staging. Failed optional
+                // cache writes cannot publish changes or damage SQLite.
+                if !backing.update(&edits) {
+                    self.backing = None;
+                }
+            }
             let bytes = Arc::make_mut(&mut self.bytes);
             for (span, data) in edits {
                 bytes[span].copy_from_slice(&data);
@@ -186,6 +196,7 @@ impl Image {
             {
                 *r = translate(r.start)?..translate(r.end)?;
             }
+            self.backing = None;
             self.bytes = Arc::new(next);
         }
         Ok(Some(first))
@@ -203,7 +214,7 @@ pub(super) struct Cache {
 }
 impl Cache {
     fn eligible(bytes: usize) -> bool {
-        (STRIDE..=MAX_DELTA_HEAD_CACHE_BYTES / 3).contains(&bytes)
+        (STRIDE..=crate::document_byte_limit()).contains(&bytes)
     }
     pub(super) fn seed(
         staged: &StagedRevision,
@@ -229,8 +240,7 @@ impl Cache {
             last_prefix: 0,
         };
         cache.refresh(0);
-        (cache.digest == staged.digest && cache.charge() + size < MAX_DELTA_HEAD_CACHE_BYTES)
-            .then_some(cache)
+        (cache.digest == staged.digest).then_some(cache)
     }
     pub(super) fn charge(&self) -> usize {
         self.private.charge()
@@ -365,14 +375,15 @@ pub(super) fn cold(
                 BTreeMap::new(),
             )
         } else {
-            let (doc_bytes, digest) = if previous_bytes.is_some_and(Cache::eligible) {
-                let bytes = crate::document_bytes(document)?;
-                let info = (bytes.len(), hash(&bytes));
-                public = Some(bytes);
-                info
-            } else {
-                crate::document_digest_and_bytes(document)?
-            };
+            let (doc_bytes, digest) =
+                if previous_bytes.is_none_or(Cache::eligible) && !verified_assets.is_empty() {
+                    let bytes = crate::document_bytes(document)?;
+                    let info = (bytes.len(), hash(&bytes));
+                    public = Some(bytes);
+                    info
+                } else {
+                    crate::document_digest_and_bytes(document)?
+                };
             let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
                 schema,
                 document,

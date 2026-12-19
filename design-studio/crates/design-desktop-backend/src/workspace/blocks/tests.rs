@@ -439,3 +439,77 @@ async fn warm_serialization_matches_canonical_digest_and_shifts_across_groups() 
     }
     store.close().await;
 }
+
+async fn exercise_backing(bytes: usize, force_limit: Option<usize>) {
+    let fixture = Fixture::new();
+    let store = fixture.open().await;
+    let mut doc = document();
+    let node = "30000000-0000-4000-8000-000000000002";
+    doc["extensions"]["unknown"] = json!("Z".repeat(bytes));
+    doc["pages"][0]["children"] = json!([node]);
+    doc["nodes"][node] = json!({"id":node,"kind":"rectangle","name":"zero","width":10,"height":11});
+    let initial = store.commit(&doc, None, "init").await.unwrap();
+    let mut head = initial.clone();
+    for (i, name) in ["edit", "next", "期间变长", "final", "zero"]
+        .into_iter()
+        .enumerate()
+    {
+        let delta = serde_json::from_value(json!({"nodes":{(node):{"name":name}}})).unwrap();
+        let started = std::time::Instant::now();
+        head = store
+            .commit_delta(ID, head.revision, &format!("overflow-{i}"), delta)
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+        doc["nodes"][node]["name"] = json!(name);
+        assert_eq!(head.hash, crate::document_digest(&doc).unwrap());
+        assert_eq!(
+            store
+                .read_nodes(ID, head.revision, vec![node.into()])
+                .await
+                .unwrap()["nodes"][node],
+            doc["nodes"][node]
+        );
+        let limit = force_limit.unwrap_or(crate::workspace::MAX_DELTA_HEAD_CACHE_BYTES);
+        if force_limit.is_some() {
+            let slot = store.delta_head.lock().await.take(ID).unwrap();
+            let (size, slot) = slot.fit(limit).await.unwrap();
+            assert!(slot.opened.document.is_null());
+            store
+                .delta_head
+                .lock()
+                .await
+                .insert(ID.into(), size, slot, limit);
+        }
+        let cache = store.delta_head.lock().await;
+        let slot = &cache.entries[0];
+        let image = slot.head.encoding.as_ref().unwrap();
+        assert!(image.parked());
+        assert!(cache.bytes <= limit);
+        if i > 0 {
+            assert!(image.last_prefix >= bytes);
+        }
+        println!(
+            "blob_bytes={bytes} cache_charge={} edit={i} prefix={} elapsed_ms={:.2}",
+            cache.bytes,
+            image.last_prefix,
+            elapsed.as_secs_f64() * 1000.
+        );
+    }
+    assert_eq!(initial.hash, head.hash);
+    store.close().await;
+    let fresh = fixture.open().await;
+    assert_eq!(fresh.read(ID, None).await.unwrap().document, doc);
+    fresh.close().await;
+}
+
+#[tokio::test]
+async fn spilled_delta_rehydrates_evicted_model_and_validates_both_asset_views() {
+    exercise_backing(2 * THRESHOLD, Some(192 * 1024)).await;
+}
+
+#[tokio::test]
+#[ignore = "writes several large temporary snapshots, run explicitly with local capacity"]
+async fn real_over_budget_incremental_encoding() {
+    exercise_backing(48 * THRESHOLD, None).await;
+}
