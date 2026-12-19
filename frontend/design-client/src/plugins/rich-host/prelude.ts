@@ -711,6 +711,12 @@ const figma = {
       get id() { return id },
       get name() { return readDocument().name },
       get children() { return readDocument().pages.map(function (page) { return pageProxy(page.id) }) },
+      findChildren: function (callback) {
+        const pages = readDocument().pages
+        if (pages.length > FIND_LIMIT) throw new Error('findChildren visited more than ' + FIND_LIMIT + ' pages')
+        return pages.map(function (page) { return pageProxy(page.id) })
+          .filter(function (page) { return !callback || callback(page) })
+      },
       getPluginData: data.getPluginData,
       setPluginData: data.setPluginData,
       getPluginDataKeys: data.getPluginDataKeys,
