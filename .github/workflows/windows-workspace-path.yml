@@ -55,6 +55,8 @@ jobs:
     timeout-minutes: 150
     env:
       FREETYPE2_NO_PKG_CONFIG: '1'
+      # Cargo invoked from runner.temp cannot see .cargo/config.toml.
+      CFLAGS_x86_64_pc_windows_msvc: '/std:c11'
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262

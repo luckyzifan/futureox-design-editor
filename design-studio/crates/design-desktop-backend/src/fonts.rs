@@ -582,25 +582,19 @@ fn rooted_font_path(value: &str) -> bool {
 /// unsupported extensions and malformed data (DirectWrite-only labels such as
 /// Office cloud families resolve to a missing path later instead).
 #[cfg(any(target_os = "windows", test))]
-fn resolve_registry_font_with_env(
-    base: &Path,
-    user_base: Option<&Path>,
-    windir: Option<&Path>,
-    local_app_data: Option<&Path>,
-    user_profile: Option<&Path>,
-    value: &str,
-) -> Option<(PathBuf, String)> {
+fn resolve_registry_font(source: &RegistrySource, value: &str) -> Option<(PathBuf, String)> {
+    let base = &source.base;
     let value = value.trim();
     if value.is_empty() || value.len() > REGISTRY_PATH_LIMIT || value.chars().any(char::is_control)
     {
         return None;
     }
-    let inferred_windir = windir.or_else(|| base.parent());
+    let inferred_windir = source.windir.as_deref().or_else(|| base.parent());
     let expanded = futureox_design_kernel::font::expand_windows_font_env(
         value,
         inferred_windir,
-        local_app_data,
-        user_profile,
+        source.local_app_data.as_deref(),
+        source.user_profile.as_deref(),
     )?;
     let path = if rooted_font_path(&expanded) {
         PathBuf::from(&expanded)
@@ -608,7 +602,7 @@ fn resolve_registry_font_with_env(
         let primary = base.join(&expanded);
         if primary.is_file() {
             primary
-        } else if let Some(user_dir) = user_base {
+        } else if let Some(user_dir) = &source.user_base {
             let user_candidate = user_dir.join(&expanded);
             if user_candidate.is_file() {
                 user_candidate
@@ -1029,14 +1023,7 @@ impl ScanSession {
         self.entries += 1;
         let value = merge.values[merge.index].clone();
         merge.index += 1;
-        let Some((candidate, extension)) = resolve_registry_font_with_env(
-            &source.base,
-            source.user_base.as_deref(),
-            source.windir.as_deref(),
-            source.local_app_data.as_deref(),
-            source.user_profile.as_deref(),
-            &value,
-        ) else {
+        let Some((candidate, extension)) = resolve_registry_font(source, &value) else {
             self.output.skipped_invalid += 1;
             return true;
         };
@@ -1758,18 +1745,18 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_registry_font_values_are_bounded_and_resolve_installed_files() {
-        let read = WindowsRegistryReader.read();
+        let source = system_registry_source().expect("Windows registry source");
+        let read = source.reader.read();
         assert!(read.values.len() <= REGISTRY_VALUE_LIMIT);
         assert!(!read.truncated, "value bound must cover a stock install");
         assert!(read.values.len() + read.unreadable_keys <= REGISTRY_VALUE_LIMIT + 2);
         if read.values.is_empty() {
             return;
         }
-        let base = windows_font_directory();
         let resolved = read
             .values
             .iter()
-            .filter_map(|value| resolve_registry_font(&base, value).map(|(path, _)| path))
+            .filter_map(|value| resolve_registry_font(&source, value).map(|(path, _)| path))
             .filter(|path| path.is_file())
             .count();
         eprintln!(

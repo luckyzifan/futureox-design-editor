@@ -393,3 +393,27 @@ test('hasCapturedCompleteOverview distinguishes full viewport capture from low-r
   expect(drawImage).toHaveBeenCalledTimes(2)
   backing.dispose()
 })
+
+test('a fully covered camera skips the atlas walk and hides a previous strip, even at the same pose', () => {
+  vi.spyOn(HTMLCanvasElement.prototype as { getContext(kind: '2d'): CanvasRenderingContext2D | null }, 'getContext')
+    .mockReturnValue({ clearRect() {}, drawImage() {} } as unknown as CanvasRenderingContext2D)
+  const host = document.createElement('main')
+  const cache = new NavigationBacking(host)
+  const target = { view: { x: 0, y: 0, zoom: 1 }, width: 200, height: 100 }
+  const backing = { ...target, dpr: 1, interaction: false, ids: [1], navigationBackingBytes: NAVIGATION_BACKING_BYTES }
+  cache.bind({})
+  const image = document.createElement('canvas')
+  image.width = 200
+  image.height = 100
+  cache.capture(image, backing)
+  const clip = host.querySelector<HTMLElement>('[data-camera-history]')!
+  const crop = { ...backing, preview: true, previewGaps: [{ x: 10, y: 0, width: 10, height: 100 }] }
+  cache.show(crop, target)
+  expect(clip.style.display).toBe('block')
+  cache.show(backing, target)
+  expect(clip.style.display).toBe('none')
+  cache.show(crop, target)
+  expect(clip.style.display).toBe('block')
+  expect(cache.coversPage({ ...backing, preview: true }, target, { x: 0, y: 0, width: 200, height: 100 })).toBe(false)
+  cache.dispose()
+})

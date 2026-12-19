@@ -174,7 +174,10 @@ export class InteractionRenderer {
     document: DesignDocument; pageId: string; epoch: number; view: CanvasCamera
     width: number; height: number; dpr: number; id?: string
   }
-  private captureAbort = new AbortController()
+  // Navigation can retire an empty generation on every camera publication.
+  // Only captures that actually borrow a signal need a controller.
+  private captureAbort?: AbortController
+  private captureSignal() { return (this.captureAbort ??= new AbortController()).signal }
   private poseCaptureAbort?: AbortController
   private nextGeneration() {
     // A shared worker may serve other interaction owners. Retire only requests
@@ -185,7 +188,9 @@ export class InteractionRenderer {
     this.navigationWarmRequest=undefined
     this.handoff = undefined
     this.handoffCommitUnseen = false
-    this.captureAbort.abort(); this.captureAbort = new AbortController()
+    const previous = this.captureAbort
+    this.captureAbort = undefined
+    previous?.abort()
     return ++this.generation
   }
   private holdReleasedDocument(resident: ResidentInteraction, document: DesignDocument) {
@@ -1589,7 +1594,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     const current = () => !this.disposed && this.generation === token
     this.client ??= this.sharedClient || new KernelClient()
     const client = this.client, tiles: CompositeTile[] = []
-    const signal = this.sharedClient ? this.captureAbort.signal : undefined
+    const signal = this.sharedClient ? this.captureSignal() : undefined
     let backgroundLinear:KernelResult['backgroundLinear']
     let accepted=false, rebase:DesignDocument|undefined
     void (async () => {
@@ -1982,7 +1987,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     this.liveRunning = true
     const token = this.generation, resident = this.resident!, captureViewport = this.viewportRevision
     const poseCapture = new AbortController()
-    const parentAbort = this.captureAbort.signal
+    const parentAbort = this.captureSignal()
     const abortPose = () => poseCapture.abort()
     if (parentAbort.aborted) poseCapture.abort()
     else parentAbort.addEventListener('abort', abortPose, { once: true })

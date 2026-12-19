@@ -288,7 +288,7 @@ describe('Issue #2817: containers, Zstd/zlib, ZIP64/prefix/paths, fail-closed im
     }
   })
 
-  test('fails closed on 16-bit PNG in unmanaged sRGB, >12 MiB encoded image, fake RIFF, SVG, and corrupt PNG', () => {
+  test('rejects unsafe image budgets and isolates unreadable assets without admitting their bytes (#3783)', () => {
     const hugeRaw = new Uint8Array(9_500_000) // >9 MiB raw -> >12.6 MiB base64 URI
     hugeRaw.set(PNG_1X1_RED, 0)
     const cases: Array<[string, Uint8Array]> = [
@@ -306,7 +306,15 @@ describe('Issue #2817: containers, Zstd/zlib, ZIP64/prefix/paths, fail-closed im
         fillPaints: [{ type: 'IMAGE', image: { hash: [0x11, 0x22] }, imageScaleMode: 'FILL' }],
       }])
       const zip = buildZip([{ name: 'canvas.fig', data: canvas }, { name: 'images/1122', data: bytes }])
-      expect(() => importFig(zip), `${label} must fail closed at import`).toThrow()
+      if (bytes === hugeRaw || label === '16-bit sRGB PNG') {
+        expect(() => importFig(zip), `${label} must fail closed at import`).toThrow()
+      } else {
+        const { document, warnings } = importFig(zip)
+        const layer = Object.values(document.nodes).find(node => node.name === label)!
+        expect(layer.fills).toMatchObject([{ kind: 'solid', color: '#e5e7eb' }])
+        expect(layer.fills[0]).not.toHaveProperty('image')
+        expect(warnings.some(w => w.includes('无法解码') && w.includes('占位'))).toBe(true)
+      }
     }
   })
 

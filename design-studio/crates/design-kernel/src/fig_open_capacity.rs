@@ -8,16 +8,20 @@ fn rectangles(count: usize) -> crate::scene::Document {
     for index in 0..count {
         let id = format!("n{index}");
         children.push(id.clone());
-        nodes.insert(id.clone(), serde_json::json!({
-            "id": id, "name": id, "kind": "rectangle", "width": 8, "height": 8,
-            "transform": [1, 0, 0, 1, 0, 0]
-        }));
+        nodes.insert(
+            id.clone(),
+            serde_json::json!({
+                "id": id, "name": id, "kind": "rectangle", "width": 8, "height": 8,
+                "transform": [1, 0, 0, 1, 0, 0]
+            }),
+        );
     }
     serde_json::from_value(serde_json::json!({
         "schemaVersion": 1, "id": "d", "name": "vectors",
         "pages": [{"id": "page", "name": "V20000", "background": "#ffffff", "children": children}],
         "nodes": nodes
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
 #[test]
@@ -25,7 +29,8 @@ fn twenty_thousand_vector_leaves_are_not_a_fixed_product_quota() {
     // Issue #1339 counts 20,000 vector leaves plus groups, the other page and
     // containers. A flat 20,001-node page is the lower bound of that file.
     let doc = rectangles(20_001);
-    doc.validate().expect("session node allowance must admit 20,001 rectangles");
+    doc.validate()
+        .expect("session node allowance must admit 20,001 rectangles");
     assert_eq!(doc.nodes.len(), 20_001);
 }
 
@@ -34,12 +39,20 @@ fn node_allowance_still_rejects_one_past_the_session_limit() {
     const CHILD: &str = "FIG_NODE_LIMIT_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "fig_open_capacity::node_allowance_still_rejects_one_past_the_session_limit", "--nocapture"])
+            .args([
+                "--exact",
+                "fig_open_capacity::node_allowance_still_rejects_one_past_the_session_limit",
+                "--nocapture",
+            ])
             .env(CHILD, "1")
             .env("CORE_DOCUMENT_MEMORY_BYTES", (1000u64 * 4096).to_string())
             .output()
             .unwrap();
-        let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(output.status.success(), "{text}");
         assert!(text.contains("node allowance child"), "{text}");
         return;
@@ -61,9 +74,16 @@ fn gold_preview_expansion_is_measured_against_the_desktop_allowance() {
             .env("CORE_DOCUMENT_MEMORY_BYTES", (1024u64 * 1024 * 1024).to_string())
             .output()
             .unwrap();
-        let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(output.status.success(), "{text}");
-        assert!(text.contains("gold-preview imported=") || text.contains("gold-preview fixture absent"), "{text}");
+        assert!(
+            text.contains("gold-preview imported=") || text.contains("gold-preview fixture absent"),
+            "{text}"
+        );
         eprintln!("{text}");
         return;
     }
@@ -85,9 +105,16 @@ fn gold_preview_expansion_is_measured_against_the_desktop_allowance() {
     let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("read {path}: {error}"));
     assert_eq!(bytes.len(), 550_091);
     let digest = Sha256::digest(&bytes);
-    let digest = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    assert_eq!(digest, "8e54efe5f1e11a1bf3cce669a4de8e3fa42047f4325472da2d8cd3b152c2da33");
-    let measured = crate::fig::import_fig_native(&bytes).unwrap_or_else(|error| panic!("import: {error}"));
+    let digest = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    assert_eq!(
+        digest,
+        "8e54efe5f1e11a1bf3cce669a4de8e3fa42047f4325472da2d8cd3b152c2da33"
+    );
+    let measured =
+        crate::fig::import_fig_native(&bytes).unwrap_or_else(|error| panic!("import: {error}"));
     let imported = measured.nodes.len();
     let authored = serde_json::to_vec(&measured).unwrap().len();
     let limit = crate::capacity::document_byte_limit();
@@ -95,7 +122,9 @@ fn gold_preview_expansion_is_measured_against_the_desktop_allowance() {
     let resolved = crate::components::resolve(&mut expanded);
     let expanded_nodes = expanded.nodes.len();
     let expanded_bytes = serde_json::to_vec(&expanded).map(|bytes| bytes.len());
-    eprintln!("gold-preview imported={imported} authored_bytes={authored} limit={limit} resolve={resolved:?} expanded_nodes={expanded_nodes} expanded_bytes={expanded_bytes:?}");
+    eprintln!(
+        "gold-preview imported={imported} authored_bytes={authored} limit={limit} resolve={resolved:?} expanded_nodes={expanded_nodes} expanded_bytes={expanded_bytes:?}"
+    );
     // gold-preview.fig stores 33 shared style definitions (19 FILL/EFFECT
     // ROUNDED_RECTANGLE + 14 TEXT) on its 0:2 Internal Only Canvas. Since
     // `include_in_scene` keeps internalOnly shared styles in
@@ -118,11 +147,18 @@ fn gold_preview_expansion_is_measured_against_the_desktop_allowance() {
     // Compact default-omitting authored JSON measures the same 38,290-node
     // expansion below the former full-default wire size, still far above a
     // small synthetic document.
-    assert!(expanded_bytes > 80_000_000, "expected the measured heavy expansion, got {expanded_bytes}");
-    assert!(expanded_bytes <= limit, "expanded JSON is {expanded_bytes} bytes and the 1 GiB session allowance is {limit}");
+    assert!(
+        expanded_bytes > 80_000_000,
+        "expected the measured heavy expansion, got {expanded_bytes}"
+    );
+    assert!(
+        expanded_bytes <= limit,
+        "expanded JSON is {expanded_bytes} bytes and the 1 GiB session allowance is {limit}"
+    );
 
     // Issue #1367: verify instance editing, undo, and .fd round-trip on the expanded document.
-    let mut editor = crate::editing::DocumentEditor::new(expanded).expect("editor admits gold-preview");
+    let mut editor =
+        crate::editing::DocumentEditor::new(expanded).expect("editor admits gold-preview");
     let inst_id = editor
         .document()
         .nodes
@@ -171,20 +207,32 @@ fn internal_only_shared_styles_stay_library_entries_while_masters_expand() {
                 "symbolData": {"symbolID": {"sessionID": 1, "localID": 11}}}
         ]
     });
-    let mut doc = crate::fig::document_from_canvas(&tree, std::collections::BTreeMap::new(), Vec::new())
-        .expect("import document with internalOnly shared style and master");
+    let mut doc =
+        crate::fig::document_from_canvas(&tree, std::collections::BTreeMap::new(), Vec::new())
+            .expect("import document with internalOnly shared style and master");
     assert!(
         !doc.nodes.contains_key("fig-1-10"),
         "internalOnly shared style must not duplicate as a scene node"
     );
-    assert_eq!(doc.nodes.len(), 3, "only master, master child, and instance enter scene");
     assert_eq!(
-        doc.design_system.as_ref().map(|s| s.styles.len()).unwrap_or(0),
+        doc.nodes.len(),
+        3,
+        "only master, master child, and instance enter scene"
+    );
+    assert_eq!(
+        doc.design_system
+            .as_ref()
+            .map(|s| s.styles.len())
+            .unwrap_or(0),
         1,
         "internalOnly shared style must still be imported into design_system.styles"
     );
     crate::components::resolve(&mut doc).expect("resolve instance backed by internalOnly master");
-    assert_eq!(doc.nodes.len(), 4, "instance expands the master child cleanly");
+    assert_eq!(
+        doc.nodes.len(),
+        4,
+        "instance expands the master child cleanly"
+    );
 }
 
 #[test]
@@ -210,61 +258,69 @@ fn synthetic_over_64_mib_embedded_image_fig_archive_imports_on_4_gib_session() {
         assert!(text.contains("over-64-mib archive imported"), "{text}");
         return;
     }
-    let template = include_bytes!("../../../../testing/fixtures/design/figma-materials-native-2026-10-08.fig");
+    let template =
+        include_bytes!("../../../../testing/fixtures/design/figma-materials-native-2026-10-08.fig");
     let template_files = crate::interop::read_zip_public(template).unwrap();
     let template_canvas = &template_files["canvas.fig"];
-    let hash_a = [0x11u8; 20];
-    let hash_b = [0x22u8; 20];
-    let hex = |h: &[u8]| h.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let tree = serde_json::json!({
-        "blobs": [],
-        "nodeChanges": [
-            {"guid": {"sessionID": 1, "localID": 1}, "type": "DOCUMENT", "name": "Document"},
-            {"guid": {"sessionID": 1, "localID": 2}, "type": "CANVAS", "name": "Page 1", "parentIndex": {"guid": {"sessionID": 1, "localID": 1}, "position": "a"}},
-            {"guid": {"sessionID": 1, "localID": 3}, "type": "RECTANGLE", "name": "Hero A",
-                "parentIndex": {"guid": {"sessionID": 1, "localID": 2}, "position": "a"},
-                "size": {"x": 400.0, "y": 300.0},
-                "fillPaints": [{"type": "IMAGE", "opacity": 1.0, "visible": true, "image": {"hash": hash_a.to_vec()}}]},
-            {"guid": {"sessionID": 1, "localID": 4}, "type": "RECTANGLE", "name": "Hero B",
-                "parentIndex": {"guid": {"sessionID": 1, "localID": 2}, "position": "b"},
-                "size": {"x": 400.0, "y": 300.0},
-                "fillPaints": [{"type": "IMAGE", "opacity": 1.0, "visible": true, "image": {"hash": hash_b.to_vec()}}]}
-        ]
-    });
-    let canvas_bytes = crate::fig::rewrite_canvas(template_canvas, &tree).unwrap();
-    // Construct a minimal valid 1x1 PNG header + deterministic padding chunk so each image is ~34 MiB (total > 68 MiB > 64 MiB).
-    let minimal_png: &[u8] = &[
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
-        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 8, 215, 99, 248, 207, 192, 0, 0,
-        3, 1, 1, 0, 24, 221, 141, 176, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
-    ];
-    let mut big_png = Vec::with_capacity(34 * 1024 * 1024 + 128);
-    big_png.extend_from_slice(&minimal_png[..minimal_png.len() - 12]);
-    let pad_len = 34u32 * 1024 * 1024;
-    big_png.extend_from_slice(&pad_len.to_be_bytes());
-    big_png.extend_from_slice(b"tEXt");
-    big_png.resize(big_png.len() + pad_len as usize, b'A');
-    big_png.extend_from_slice(&0u32.to_be_bytes());
-    big_png.extend_from_slice(&minimal_png[minimal_png.len() - 12..]);
-
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    // Exercise the archive allowance independently of the per-image data
+    // URI limit. Nine distinct PNGs have >68 MiB of *referenced* payload.
+    use serde_json::json;
     use std::io::Write;
+    let mut changes = vec![
+        json!({"guid":{"sessionID":1,"localID":1},"type":"DOCUMENT","name":"Document"}),
+        json!({"guid":{"sessionID":1,"localID":2},"type":"CANVAS","name":"Page 1",
+               "parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"a"}}),
+    ];
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for index in 0..9u8 {
+        let hash = [index + 1; 20];
+        changes.push(json!({
+            "guid":{"sessionID":1,"localID":index+3},"type":"RECTANGLE","name":format!("Hero {index}"),
+            "parentIndex":{"guid":{"sessionID":1,"localID":2},"position":char::from(b'a'+index).to_string()},
+            "size":{"x":400.0,"y":300.0},
+            "fillPaints":[{"type":"IMAGE","opacity":1.0,"visible":true,"image":{"hash":hash.to_vec()}}]
+        }));
+        let png = crate::export::encode_rgba(1, 1, &[index, 17, 45, 255]).unwrap();
+        let end = png.len() - 12;
+        let padding = vec![index; 8 * 1024 * 1024];
+        let hex = hash.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        zip.start_file(format!("images/{hex}"), stored).unwrap();
+        zip.write_all(&png[..end]).unwrap();
+        zip.write_all(&(padding.len() as u32).to_be_bytes())
+            .unwrap();
+        zip.write_all(b"fuOx").unwrap();
+        zip.write_all(&padding).unwrap();
+        zip.write_all(&futureox_design_formats::png_crc32(b"fuOx", &padding).to_be_bytes())
+            .unwrap();
+        zip.write_all(&png[end..]).unwrap();
+    }
+    let tree = json!({"blobs": [], "nodeChanges": changes});
+    let canvas_bytes = crate::fig::rewrite_canvas(template_canvas, &tree).unwrap();
     zip.start_file("canvas.fig", stored).unwrap();
     zip.write_all(&canvas_bytes).unwrap();
     zip.start_file("meta.json", stored).unwrap();
-    zip.write_all(br#"{"file_name":"Synthetic 68MiB Playground"}"#).unwrap();
-    zip.start_file(format!("images/{}", hex(&hash_a)), stored).unwrap();
-    zip.write_all(&big_png).unwrap();
-    zip.start_file(format!("images/{}", hex(&hash_b)), stored).unwrap();
-    zip.write_all(&big_png).unwrap();
+    zip.write_all(br#"{"file_name":"Synthetic 68MiB Playground"}"#)
+        .unwrap();
     let archive_bytes = zip.finish().unwrap().into_inner();
     assert!(archive_bytes.len() > 68 * 1024 * 1024);
-
     let doc = crate::fig::import_fig_native(&archive_bytes).expect("import >64 MiB .fig archive");
     assert_eq!(doc.name, "Synthetic 68MiB Playground");
     doc.validate().unwrap();
-    assert_eq!(doc.nodes.len(), 2);
+    assert_eq!(doc.nodes.len(), 9);
+    assert!(
+        doc.nodes
+            .values()
+            .all(|n| n.fills.len() == 1 && n.fills[0].kind == "image")
+    );
+    let mut oversized = crate::export::encode_rgba(1, 1, &[0, 0, 0, 255]).unwrap();
+    oversized.resize(10 * 1024 * 1024, 0);
+    assert!(
+        crate::scene::validate_embedded_image_bytes(&oversized, false, false)
+            .unwrap_err()
+            .contains("encoded limit")
+    );
     eprintln!("over-64-mib archive imported bytes={}", archive_bytes.len());
 }
 
@@ -330,8 +386,9 @@ fn synthetic_two_page_twenty_three_thousand_vector_fig_imports_edits_and_roundtr
         }
     }
     let tree = serde_json::json!({"nodeChanges": changes});
-    let doc = crate::fig::document_from_canvas(&tree, std::collections::BTreeMap::new(), Vec::new())
-        .expect("import 23,127-node 2-page vector document");
+    let doc =
+        crate::fig::document_from_canvas(&tree, std::collections::BTreeMap::new(), Vec::new())
+            .expect("import 23,127-node 2-page vector document");
     doc.validate().unwrap();
     assert_eq!(doc.pages.len(), 2);
     assert_eq!(doc.nodes.len(), 23_127);
@@ -361,7 +418,10 @@ fn figma_draw_playground_real_fixture_opens_when_present() {
                 "--nocapture",
             ])
             .env(CHILD, "1")
-            .env("CORE_DOCUMENT_MEMORY_BYTES", (3072u64 * 1024 * 1024).to_string())
+            .env(
+                "CORE_DOCUMENT_MEMORY_BYTES",
+                (3072u64 * 1024 * 1024).to_string(),
+            )
             .output()
             .unwrap();
         let text = format!(
@@ -371,7 +431,8 @@ fn figma_draw_playground_real_fixture_opens_when_present() {
         );
         assert!(output.status.success(), "{text}");
         assert!(
-            text.contains("draw-playground imported=") || text.contains("draw-playground fixture absent"),
+            text.contains("draw-playground imported=")
+                || text.contains("draw-playground fixture absent"),
             "{text}"
         );
         return;
@@ -392,11 +453,15 @@ fn figma_draw_playground_real_fixture_opens_when_present() {
         digest,
         "cae93e80a516c494dc866a1f092c29bdbef3427ec92044651cdeb0be8e48da90"
     );
-    let mut doc = crate::fig::import_fig_native(&bytes).expect("native import of Figma Draw Playground");
+    let mut doc =
+        crate::fig::import_fig_native(&bytes).expect("native import of Figma Draw Playground");
     let imported = doc.nodes.len();
     crate::components::resolve(&mut doc).expect("expand Figma Draw Playground components");
     crate::design_system::resolve(&mut doc).expect("resolve Figma Draw Playground variables");
-    doc.validate().expect("validate expanded Figma Draw Playground");
-    eprintln!("draw-playground imported={imported} expanded={}", doc.nodes.len());
+    doc.validate()
+        .expect("validate expanded Figma Draw Playground");
+    eprintln!(
+        "draw-playground imported={imported} expanded={}",
+        doc.nodes.len()
+    );
 }
-

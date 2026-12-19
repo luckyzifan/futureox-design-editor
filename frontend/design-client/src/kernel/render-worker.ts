@@ -1,5 +1,6 @@
 import { serializeDocumentJson } from '../document-compact-json'
 import { transferableTileBuffer } from './tile-readback-transfer'
+import { rgba8ImageData } from './rgba8-image-data'
 import { desktopClippedViewportReuse, sameBoardViewport } from './clipped-board-drag'
 import { includesKernelErrorCode, isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from './error-codes'
 import { settledPoseDamage, type PoseDamage } from './interaction-pose-damage'
@@ -4874,11 +4875,9 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               !!request.sourceSnapshot && renderIntent==='preview' && !exportFormat && !renderOptions.exportRegion &&
                 !renderOptions.pixelPreview && !executionPolicy.hdrCompositing)
             let bitmap: ImageBitmap | undefined
-            if (divisor && typeof createImageBitmap === 'function') {
-              try {
-                bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(bytes), width, height))
-              } catch { bitmap = undefined }
-            }
+            if (divisor && typeof createImageBitmap === 'function') try {
+              bitmap = await createImageBitmap(rgba8ImageData(bytes, width, height))
+            } catch { bitmap = undefined }
             if (admitAction(liveChoice(false)) === 'cancel') {
               bitmap?.close()
               throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)

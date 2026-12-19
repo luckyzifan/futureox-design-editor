@@ -3094,7 +3094,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // an unorm conversion before the sRGB table could be reconstructed.
     const texture=this.createByteImage(width,height+2)
     try{
-      this.device.queue.writeTexture({texture:texture.resource as GPUTexture},image.bytes as Uint8Array<ArrayBuffer>,{bytesPerRow:image.bytesPerRow},[width,height])
+      this.device.queue.writeTexture({texture:texture.resource as GPUTexture},synchronousUploadView(image.bytes),{bytesPerRow:image.bytesPerRow},[width,height])
       this.device.queue.writeTexture({texture:texture.resource as GPUTexture,origin:[0,height]},table,{bytesPerRow:1024},[256,2])
       this.straightSources.add(texture);return texture
     }catch(e){this.destroy(texture);throw e}

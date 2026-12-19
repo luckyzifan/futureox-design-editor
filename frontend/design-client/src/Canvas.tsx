@@ -1,3 +1,4 @@
+import { useLazyRef } from './use-lazy-ref'
 import { isEffectivelyLocked } from './layer-lock'
 import { blurStopOffset } from './blur-settings'
 
@@ -227,10 +228,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   onCapturePreview?: (document: import('./model').DesignDocument, version: number, pixels: PreviewPixels) => Promise<void>
 }) {
   const canvasChromeSelector = 'button,input,select,textarea,[contenteditable="true"],.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor'
-  // Camera-free shell (strict opt-in VITE_DESIGN_CANVAS_CAMERA_FREE). While it
-  // is active the subscription excludes the camera: a same-zoom pan moves the
-  // stage imperatively (syncCamera) and never renders this component, while a
-  // zoom change still publishes through the committed zoom.
+  // Opt-in pans move the stage imperatively. Zoom still publishes through the committed camera.
   const cameraFreeFlag = isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')
   // Decided at the end of each render; the subscription selectors read it.
   const cameraFreeActiveRef = useRef(false)
@@ -341,7 +339,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }
   const [gpuReadyRevision, gpuReadyChanged] = useState(0)
   const interactionReady = useMemo(() => () => gpuReadyChanged(value => value + 1), [])
-  const gpuMovedOverlays = useRef(new Map<SVGElement, string>())
+  const gpuMovedOverlays = useLazyRef(() => new Map<SVGElement, string>())
   const gpuMovedBaseDoc = useRef<typeof state.doc | null>(null)
   const shownPixelDocumentRef = useRef<typeof state.doc | null>(null)
   const heldGpuRelease = useRef<{ epoch: number; pageId: string; ids: string[]; target: typeof state.doc } | null>(null)
@@ -364,7 +362,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
   }
   const fallbackMove = useRef<{ document: typeof state.doc; epoch: number; pageId: string; ids: string[] } | null>(null)
-  const fallbackHiddenOverlays = useRef(new Map<SVGElement, string>())
+  const fallbackHiddenOverlays = useLazyRef(() => new Map<SVGElement, string>())
   const clearFallbackMove = () => {
     fallbackMove.current = null
     restoreCanvasFeedbackVisibility(fallbackHiddenOverlays.current)
@@ -619,7 +617,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (event.session === editor.sessionGeneration && (event.kind === 'undo' || event.kind === 'redo')) listener()
   }), [editor])
   const prepareStroke = useRef<((geometry: string) => void) | null>(null)
-  const documentCommitListeners = useRef(new Set<(event: { kind: 'edit' | 'undo' | 'redo'; document: DesignDocument; pageId: string; session: number }) => void>())
+  const documentCommitListeners = useLazyRef(() => new Set<(event: { kind: 'edit' | 'undo' | 'redo'; document: DesignDocument; pageId: string; session: number }) => void>())
   const preflightSurfaceEligible = useRef(false)
   const notifyDocumentCommit = (kind: 'edit' | 'undo' | 'redo') => {
     if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '0' ||
@@ -1371,8 +1369,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     dimensions?: readonly (ResizeDimensionMatch & { box: Bounds })[]
   }
   const [guides, setGuides] = useState<MoveGuides>({})
-  const guidePoses = useRef(new Map<number, { drag: Drag; document: import('./model').DesignDocument; control:GpuMoveControl; guides: MoveGuides }>())
-  const guideDocuments = useRef(new WeakMap<import('./model').DesignDocument, { drag: Drag; guides: MoveGuides }>())
+  const guidePoses = useLazyRef(() => new Map<number, { drag: Drag; document: import('./model').DesignDocument; control:GpuMoveControl; guides: MoveGuides }>())
+  const guideDocuments = useLazyRef(() => new WeakMap<import('./model').DesignDocument, { drag: Drag; guides: MoveGuides }>())
   function showMoveGuides(next: MoveGuides) {
     const same = (a?: SmartGuideSegment, b?: SmartGuideSegment) => a === b || !!a && !!b &&
       a.axis === b.axis && a.position === b.position && a.start === b.start && a.end === b.end
@@ -3385,7 +3383,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   useEffect(() => {
     const el = host.current!
     const wheelGesture=new WheelCameraGesture()
-    let wheelScope=''
+    let wheelScope = '', measured: { rect: DOMRect | null; size: typeof size } | undefined
     const wheel = (e: WheelEvent) => {
       if (pencil.current || (drag.current && drag.current.kind !== 'pan')) {
         e.preventDefault()
@@ -3402,7 +3400,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       // keydown. Track keyboard modifiers separately so Ctrl/⌘+wheel keeps
       // its mouse-wheel step instead of being magnified as a pinch.
       const pinch = isNativePinch(e, wheelModifiers.at(e.timeStamp))
-      const wheelSize = { width: el.clientWidth, height: el.clientHeight }
+      const rect = hostRect.current
+      if (!rect || measured?.rect !== rect || e.deltaMode === 2) measured = { rect, size: { width: el.clientWidth, height: el.clientHeight } }
+      const wheelSize = measured.size
       const scope=`${editor.sessionGeneration}/${editor.state.page}`
       if(scope!==wheelScope){wheelGesture.reset();wheelScope=scope}
       const anchor = screenPoint(e)

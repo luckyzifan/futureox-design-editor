@@ -17,6 +17,10 @@ index = "sparse+https://rsproxy.cn/index/"
 git-fetch-with-cli = true
 
 [env]
+# libdeflate's C translation units include stdatomic.h on recent MSVC.
+CFLAGS_x86_64_pc_windows_msvc = "/std:c11"
+CFLAGS_aarch64_pc_windows_msvc = "/std:c11"
+
 # Link the FreeType shipped by freetype-sys so packaged applications do not
 # require a Homebrew or system FreeType installation.
 FREETYPE2_NO_PKG_CONFIG = { value = "1", force = true }
