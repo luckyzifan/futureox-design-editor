@@ -13,6 +13,9 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-19 空间索引、AI 编辑和可编辑文件交付](SOA_EDITABLE_EXPORT_20261219.zh-CN.md)
+- [2026-12-19 桌面原生 PGO 与 Zig 交叉编译](NATIVE_PGO_AND_ZIG_20261219.zh-CN.md)
+
 - [2026-12-19 常见混合模式的 C++17 SIMD 合成](BLEND_MODE_SIMD_20261219.zh-CN.md)（NEON/SSE2/portable scalar；multiply、screen、overlay、darken、lighten、hard-light、difference、exclusion、linear-burn/plus-darker、linear-dodge、plus-lighter；逐位对拍、wasm 编译检查与 1024×1024 CPU 合成微基准；x86_64 仅交叉编译与 Rosetta 临时 SSE2 harness，未跑 x86 Rust 测试，未测 Electron/GPU 帧时）
 - [2026-12-18 画布数据通路性能分析与三平台优化](CANVAS_DATA_PATH_PERF_20261218.zh-CN.md)（线程搬运、CPU↔GPU、着色器、缓存与调度的静态审计；蒙版键缓存、WebGL 回退上传镜像与一处逐位等价的着色器删减；真实 Metal 上原生侧完整语料、网页侧定向输入与 22 例语料的基线/候选原始像素逐字节一致，网页侧其余语料因系统 Chrome 的 GPU Hang 未完成；未测 Windows / Linux 与帧时间）
 - [2026-12-15 原生 GPU 浮点上传借用字节视图](GPU_FLOAT_UPLOAD_BORROW_20261215.zh-CN.md)（小端跳过临时 `Vec<u8>` 分配与复制、大端保留显式转换；Rust 单测范围，未测真实 GPU / 帧时）
