@@ -84,14 +84,16 @@ export const GPU_SHADER_CACHE_FEATURES = Object.freeze(['AggressiveShaderCacheLi
 export const GPU_SHADER_CACHE_LIMITS = Object.freeze(['auto', 'on', 'off'])
 const WINDOWS_SHADER_CACHE_FEATURE = GPU_SHADER_CACHE_FEATURES[0]
 
-/** Apply the opt-in Chromium program cache setting only to a Windows GPU launch.
- * Default (`auto` / unset / `off`) leaves Chromium's default shader cache limits
- * untouched on every platform; explicit `CORE_GPU_SHADER_CACHE_LIMITS=on` on a
- * Windows GPU launch enables `AggressiveShaderCacheLimits` while preserving
- * existing `enable-features` entries and respecting `disable-features`. */
+/** Apply Chromium's larger program cache setting only to a Windows GPU launch.
+ * `auto` / unset / `on` enable `AggressiveShaderCacheLimits` so larger compiled
+ * WebGPU/DXIL programs are retained across launches; explicit `off` is the
+ * negative control that leaves Chromium's default shader cache limits untouched.
+ * Non-Windows and cpuOnly launches never modify Chromium features. Existing
+ * `enable-features` entries are preserved and an explicit `disable-features`
+ * entry is respected. */
 export function applyWindowsShaderCacheFeatures(commandLine, value, { platform, cpuOnly }) {
-  if (platform !== 'win32' || cpuOnly || value === undefined || value === 'auto' || value === 'off') return
-  if (value !== 'on') throw new TypeError('CORE_GPU_SHADER_CACHE_LIMITS must be auto, on or off')
+  if (platform !== 'win32' || cpuOnly || value === 'off') return
+  if (value !== undefined && value !== 'auto' && value !== 'on') throw new TypeError('CORE_GPU_SHADER_CACHE_LIMITS must be auto, on or off')
   const features = name => commandLine.getSwitchValue(name).split(',').map(entry => entry.trim()).filter(Boolean)
   const includesCacheFeature = entries => entries.some(entry => entry.split(/[<:]/, 1)[0] === WINDOWS_SHADER_CACHE_FEATURE)
   const enabled = features('enable-features')
