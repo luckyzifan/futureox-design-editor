@@ -2,7 +2,6 @@
   "lineBudget": 3000,
   "fileLines": {
     "design-studio/crates/design-desktop-backend/src/large_document.rs": 4143,
-    "design-studio/crates/design-desktop-backend/src/workspace.rs": 3033,
     "design-studio/crates/design-gpu/src/compositor.rs": 5316,
     "design-studio/crates/design-gpu/src/device.rs": 4863,
     "design-studio/crates/design-kernel/src/dirty_region.rs": 3419,
@@ -29,7 +28,7 @@
     "frontend/design-client/src/kernel/gpu/renderer.ts": 8683,
     "frontend/design-client/src/kernel/gpu/webgpu.ts": 4989,
     "frontend/design-client/src/kernel/render-worker.ts": 5539,
-    "frontend/design-client/src/plugins/rich-host/session.ts": 3353,
+    "frontend/design-client/src/plugins/rich-host/session.ts": 3195,
     "frontend/design-desktop/src/main.mjs": 3370
   },
   "counts": {

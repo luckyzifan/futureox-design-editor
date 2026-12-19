@@ -162,3 +162,48 @@ test('an async plugin rejection is shown and does not commit the queued rectangl
   expect(sample?.disabled).toBe(false)
   expect(stop?.disabled).toBe(true)
 })
+
+test('command schema overrides defaults, sends entered values only to the chosen command, and an empty schema suppresses the form', async () => {
+  await renderPanel()
+  const raw = {
+    name: 'Command parameters', id: 'qa.panel.command-params', api: '1.0.0', main: 'code.js', editorType: ['figma'],
+    parameters: [{name:'Defaults',key:'defaults'}],
+    menu: [{name:'Nested',menu:[
+      {name:'Resize',command:'resize',parameters:[{name:'Width',key:'width'},{name:'Locked',key:'locked',type:'boolean'}]},
+      {name:'Default command',command:'default'},
+      {name:'No prompt',command:'skip',parameters:[]},
+    ]}],
+  }
+  const code = `
+    figma.on('run', function(e) {
+      const keys=Object.keys(e.parameters||{}).sort().join(',')
+      figma.createRectangle().name=e.command+':'+keys+':'+String(e.parameters && e.parameters.locked)
+      figma.closePlugin()
+    })
+  `
+  async function choose(label: string) {
+    await loadZip(pluginZip(raw,code))
+    const choice=[...document.querySelectorAll('button')].find(button=>button.textContent===label)
+    expect(choice).toBeTruthy()
+    await act(async()=>{choice!.click()})
+  }
+
+  await choose('Resize')
+  expect(document.querySelector('[data-testid="plugin-param-defaults"]')).toBeNull()
+  const width=document.querySelector<HTMLInputElement>('[data-testid="plugin-param-width"]')!
+  const locked=document.querySelector<HTMLInputElement>('[data-testid="plugin-param-locked"]')!
+  expect(width.type).toBe('text')
+  expect(locked.type).toBe('checkbox')
+  await act(async()=>{locked.click()})
+  const form=document.querySelector<HTMLFormElement>('[data-testid="plugin-parameters-form"]')!
+  await act(async()=>{form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))})
+  await act(async()=>{await vi.waitFor(()=>expect(Object.values(editor.state.doc.nodes).some(n=>n.name==='resize:locked,width:true')).toBe(true))})
+
+  await choose('Default command')
+  expect(document.querySelector('[data-testid="plugin-param-defaults"]')).not.toBeNull()
+  expect(document.querySelector('[data-testid="plugin-param-width"]')).toBeNull()
+
+  await choose('No prompt')
+  expect(document.querySelector('[data-testid="plugin-parameters-form"]')).toBeNull()
+  await act(async()=>{await vi.waitFor(()=>expect(Object.values(editor.state.doc.nodes).some(n=>n.name==='skip::undefined')).toBe(true))})
+})
