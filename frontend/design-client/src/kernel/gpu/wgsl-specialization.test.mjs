@@ -161,8 +161,8 @@ test('the compositor driver resolves each request and keeps shared clones once',
   assert.deepEqual(specialization.entry('other'), { entryPoint: 'other' })
   const added = names(specialization.code).slice(names(source).length)
   assert.equal(new Set(added).size, added.length)
-  // `over` is bound the same way for every mode, so each mode has its own copy.
-  assert.equal(added.filter(name => name.startsWith('over_')).length, 3)
+  // `over` is structurally identical for every mode, so one shared copy serves all.
+  assert.equal(added.filter(name => name.startsWith('over_')).length, 1)
   assert.equal(compositorSpecialization(source, [{ entryPoint: 'plain' }]).code, source)
 })
 
@@ -212,6 +212,8 @@ test('the real vector module specializes every constant compositor mode and exac
   ]
   const specialization = compositorSpecialization(code, requests)
   assert.equal(specialization.entries, requests.length - 1)
+  // Re-specializing the same module reproduces the cached analysis and bytes.
+  assert.equal(compositorSpecialization(code, requests).code, specialization.code)
   for (const request of requests.slice(0, -1)) {
     const entry = specialization.entry(request.entryPoint, request.constants)
     assert.equal(entry.constants, undefined)
@@ -223,8 +225,9 @@ test('the real vector module specializes every constant compositor mode and exac
   assert.match(shade, /^let mode=12;/)
   assert.match(shade, /u\(12\)\.rgb\*u\(12\)\.a/)
   assert.doesNotMatch(shade, /sketchLayerGaussian\(|curveMask\(|proceduralNoise\(/)
-  assert.equal(body(specialization.code, 'over_mode0').includes('sketchGradientOver'), false)
   const added = specialization.code.slice(code.length)
+  const overName = names(added).find(name => name.startsWith('over_'))
+  assert.equal(body(specialization.code, overName).includes('sketchGradientOver'), false)
   assert.equal(new Set(names(added)).size, names(added).length)
   assert.doesNotMatch(added, /\bCOMPOSITOR_MODE\b/)
 })
