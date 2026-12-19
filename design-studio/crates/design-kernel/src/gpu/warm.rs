@@ -263,7 +263,7 @@ mod tests {
         let compile = |enabled| {
             TEST_TILE_POLICY.set(Some(enabled));
             TILE_JOBS.set(0);
-            let mut native = crate::preparation::Preparation::new(&font).unwrap();
+            let mut native = crate::preparation::Preparation::for_packet_comparison(&font).unwrap();
             native
                 .request("canvas", "load_document", &[json!(doc)])
                 .unwrap();
@@ -281,6 +281,11 @@ mod tests {
             assert_eq!(jobs, 28);
         }
         assert!(!control.is_empty());
-        assert_eq!(candidate, control);
+        assert_eq!(candidate.len(), control.len());
+        assert_eq!(
+            candidate.iter().zip(&control).position(|(a, b)| a != b),
+            None,
+            "serial and parallel packets differ at this byte"
+        );
     }
 }
