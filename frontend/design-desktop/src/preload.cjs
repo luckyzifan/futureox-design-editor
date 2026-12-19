@@ -315,6 +315,8 @@ contextBridge.exposeInMainWorld(
       list: () => invoke('plugins-list'),
       read: value => invoke('plugins-read', value),
       compileSource: value => invoke('plugins-compile-source', value),
+      catalog: value => invoke('plugins-catalog', value),
+      installCatalog: value => invoke('plugins-install-catalog', value),
       fetch: value => invoke('plugins-fetch', value),
       storage: Object.freeze({
         begin: value => invoke('plugins-storage-begin', value),

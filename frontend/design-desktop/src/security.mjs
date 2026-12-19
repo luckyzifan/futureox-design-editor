@@ -220,6 +220,15 @@ const englishMessages = {
   PLUGIN_SOURCE_LIMIT: 'The plugin TypeScript entry exceeds the source limit.',
   PLUGIN_SOURCE_UNSUPPORTED: 'This TypeScript entry needs a built JavaScript bundle.',
   PLUGIN_NETWORK_DENIED: 'The plugin request is outside its network permissions.',
+  PLUGIN_CATALOG_NETWORK: 'The official plugin catalog could not be reached. Try again later.',
+  PLUGIN_CATALOG_INVALID: 'The plugin catalog response or request was invalid.',
+  PLUGIN_CATALOG_UNAVAILABLE: 'That plugin is not available in the official catalog.',
+  PLUGIN_CATALOG_DOWNLOAD: 'The plugin download failed or exceeded the allowed size limit.',
+  PLUGIN_CATALOG_ARCHIVE: 'The plugin archive is invalid or exceeds the allowed limits.',
+  PLUGIN_CATALOG_MANIFEST: 'The plugin archive must contain one valid plugin manifest.',
+  PLUGIN_CATALOG_UNUSABLE: 'The plugin package does not contain the files its manifest requires.',
+  PLUGIN_CATALOG_CONFLICT: 'Another installed plugin already uses the same plugin id. Remove it before installing this catalog plugin.',
+  PLUGIN_CATALOG_LIMIT: 'The local plugin limit has been reached. Remove a plugin before installing another.',
 }
 
 const HOST_PATH_OR_OS_ERROR_RE = /(?:^|[\s"'(:=])(?:\/[^\s"'`<>|:,;)]+\/[^\s"'`<>|:,;)]*|[A-Za-z]:[\\/][^\s"'`<>|:,;)]*|\\\\[^\\\s"'`<>|]+\\[^\s"'`<>|:,;)]*|file:\/\/[^\s"'`<>|]+)|\(os error \d+\)|\b(?:ENOENT|EACCES|EPERM|EROFS|ENOSPC|EIO|EISDIR|ENOTDIR|ELOOP)\b|permission denied|no such file or directory/i
@@ -286,6 +295,15 @@ const zhMessages = {
   PLUGIN_SOURCE_LIMIT: '插件 TypeScript 入口超出源码大小限制。',
   PLUGIN_SOURCE_UNSUPPORTED: '此 TypeScript 入口需要已构建的 JavaScript 产物。',
   PLUGIN_NETWORK_DENIED: '插件请求超出其声明的网络权限范围。',
+  PLUGIN_CATALOG_NETWORK: '无法连接官方插件目录，请稍后重试。',
+  PLUGIN_CATALOG_INVALID: '插件目录请求或返回内容无效。',
+  PLUGIN_CATALOG_UNAVAILABLE: '官方插件目录中没有该插件。',
+  PLUGIN_CATALOG_DOWNLOAD: '插件下载失败或超出允许的大小限制。',
+  PLUGIN_CATALOG_ARCHIVE: '插件压缩包无效或超出允许的限制。',
+  PLUGIN_CATALOG_MANIFEST: '插件压缩包必须包含一个有效的插件清单。',
+  PLUGIN_CATALOG_UNUSABLE: '插件包缺少清单所需的文件，无法加载。',
+  PLUGIN_CATALOG_CONFLICT: '已安装的其他插件使用了相同的插件 ID，请先移除后再安装此目录插件。',
+  PLUGIN_CATALOG_LIMIT: '已达到本机插件数量上限，请先移除插件后再安装。',
 }
 
 export function resultError(error, locale = 'zh-CN') {
