@@ -7,7 +7,7 @@ import { SourceOverviewImage } from './source-overview-image'
 import { SourceOpeningSurface, sourcePageClip, type OpeningView, type SourceThumbnailCoverage } from './source-opening-preview'
 import { acceptedSourceNativeRegions, visibleSourceNativeRegions, type SourceNativeCoverage } from './source-native-coverage'
 import { MATERIAL_MARGIN } from './kernel/source-overview-window'
-import { renderExecutionPolicy } from './kernel/client'
+import { currentTileSchedulePolicy, renderExecutionPolicy } from './kernel/client'
 import { hoverRefreshDelayMs } from './kernel/power-policy'
 import { currentPowerSnapshot } from './kernel/power-source'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
@@ -1881,7 +1881,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const timer = setTimeout(() => {
         if (pointer === hoverPoint.current && hover === editor.state.hover && hoverSource === editor.state.hoverSource)
           refreshHover.current()
-      }, hoverRefreshDelayMs(currentPowerSnapshot(), desktopBridge()?.displayFrequencyHz))
+      }, hoverRefreshDelayMs(currentPowerSnapshot(), currentTileSchedulePolicy().displayFrequencyHz))
       return () => clearTimeout(timer)
     } else refreshHover.current()
   }, [editor, view, presented, eagerDisplayedIndex, displayedSnapshot?.document, textEdit, state.tool, measureKeys.deep, figmaHandHoverSuspended, devInspect])
