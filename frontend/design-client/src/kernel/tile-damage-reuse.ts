@@ -245,9 +245,12 @@ type PageGraphScan = PageGraphTopology & {
   subtreeRoots: Set<string>
   traverseIds: Set<string>
   traverseRoots: readonly string[]
+  directChildren: ReadonlyMap<string, readonly string[]>
   affectedSubtreeIds: Set<string>
 }
 
+// Weak keys are immutable, ordered child arrays. A reorder gets a fresh key.
+const childRanks = new WeakMap<readonly string[], Map<string, number>>()
 const MAX_TOPOLOGY_HOPS = 32
 
 /** Immutable snapshots share one page scan while parent links, page membership
@@ -638,15 +641,43 @@ function validatePageGraph(
   }
   // `traverseIds` is upward-closed, so the only page roots the scene walk can
   // reach are those whose parent is the page itself. Emit them in page order.
-  const traverseRootSet = new Set<string>()
+  const roots: string[] = []
+  // A pure ancestor contributes only its transform. Group the already
+  // certified edges by parent so a one-leaf edit never walks a 50k-sibling
+  // array on every pointer sample. Preserve the parent's paint order for
+  // multiple paths. Full affected and backdrop subtrees still visit every child.
+  const directChildren = new Map<string, string[]>()
   for (const id of traverseIds) {
-    if (parentById.get(id) === pageId) traverseRootSet.add(id)
+    const parent = parentById.get(id)
+    if (parent === pageId) roots.push(id)
+    else if (parent && doc.nodes[parent].children.length >= 64) {
+      const list = directChildren.get(parent)
+      if (list) list.push(id)
+      else directChildren.set(parent, [id])
+    }
   }
-  const traverseRoots = [...traverseRootSet].sort(
+  for (const [parent, relevant] of directChildren) {
+    if (relevant.length < 2) continue
+    const children = doc.nodes[parent].children
+    // Dense walks are cheaper in their original order and use no sort.
+    if (relevant.length * 4 >= children.length || !immutableDocument(doc) || children.length > 65536) {
+      directChildren.delete(parent)
+      continue
+    }
+    let order = childRanks.get(children)
+    if (!order) {
+      order = new Map()
+      for (let i = 0; i < children.length; i++) order.set(children[i], i)
+      childRanks.set(children, order)
+    }
+    const ranks = order
+    relevant.sort((a, b) => (ranks.get(a) ?? -1) - (ranks.get(b) ?? -1))
+  }
+  const traverseRoots = roots.sort(
     (a, b) => (topology.rootOrder.get(a) ?? -1) - (topology.rootOrder.get(b) ?? -1),
   )
 
-  return { ...topology, subtreeRoots, traverseIds, traverseRoots, affectedSubtreeIds }
+  return { ...topology, subtreeRoots, traverseIds, traverseRoots, directChildren, affectedSubtreeIds }
 }
 
 type CollectedEntries = {
@@ -768,7 +799,7 @@ function collectRelevantSceneEntries(
 
     if (!isAffectedNow && !isBackdropNow) {
       // Pure ancestor of a target subtree: propagate world transform without computing sibling bounds.
-      for (const childId of n.children) {
+      for (const childId of scan.directChildren.get(id) ?? n.children) {
         visit(childId, wm, nodeLocked, false, false, hidden, childHalo, childValid)
         if (aborted) return null
       }
