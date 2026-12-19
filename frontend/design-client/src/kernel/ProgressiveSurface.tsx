@@ -3887,7 +3887,18 @@ export function ProgressiveSurfaceImpl(
         // distinct from low-zoom LOD and final/native sampling policy. No retry
         // ladder progressively degrades it; exact repair follows immediately.
         const coldDesktopExactStartup = directDesktopExactStartup && !reusableFrame && !displayed && !hasCurrentIntersectingTile()
-        const continuityAllowed = !adaptivePan && !coldDesktopExactStartup && !canWholeViewportRefine && !retainedEditViewport && !nativePanRepair && !sharpNavigation && !gestureHeadroom && !nativeNavigation && !nativeVisibleTiles && singleCanvas &&
+        // On a settled desktop WebGPU frame the exact native tile plan starts
+        // immediately below. A preview-density whole-viewport continuity capture
+        // would occupy the same serialized worker before those tiles and then be
+        // replaced; the first exact tile supplies sharper continuity instead.
+        const settledNativeTilesImmediate = residentDisplay && backend === 'webgpu' && progressiveNativeRepair &&
+          !hdrCompositing && syncedDoc.current === doc && !navigationZoom.active && !cameraMoving && !zooming &&
+          !props.panGestureActive && !props.interaction?.active && !props.animation &&
+          !!displayed && !displayed.preview && displayed.document === doc && displayed.revision === contract.revision &&
+          displayed.epoch === (props.presentationEpoch || 0) && displayed.pageId === pageId &&
+          displayed.width === width && displayed.height === height && displayed.dpr === dpr &&
+          renderScale === detailLevel && stableDensity === detailLevel && phaseExact && plan.length > 0
+        const continuityAllowed = !adaptivePan && !coldDesktopExactStartup && !settledNativeTilesImmediate && !canWholeViewportRefine && !retainedEditViewport && !nativePanRepair && !sharpNavigation && !gestureHeadroom && !nativeNavigation && !nativeVisibleTiles && singleCanvas &&
           !hdrCompositing && !props.grid && !props.checkerboard && !props.pixelPreview && !props.interaction?.active
         const previewDensity = residentDisplay && renderExecutionPolicy.desktopDisplay && backend === 'webgpu'
           ? navigationPreviewDensity(dpr, width, height, false, requestedView.zoom)

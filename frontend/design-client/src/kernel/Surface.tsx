@@ -195,6 +195,8 @@ export function ReferenceSurface(
   const referenceScheduleMounted = useRef(false)
   const referenceScheduleRuns = useRef(0)
   const referenceScheduleHolds = useRef(0)
+  const referenceNavigationActive = useRef(false)
+  referenceNavigationActive.current = referenceNavigation.active
   const referenceHost = useRef<HTMLDivElement>(null)
   const referenceDocument = useRef(document)
   if (referenceDocument.current !== document) {
@@ -610,11 +612,19 @@ export function ReferenceSurface(
       node.dataset.navigationScheduleRuns = String(referenceScheduleRuns.current)
       node.dataset.navigationScheduleHolds = String(referenceScheduleHolds.current)
     }
+    // A CPU/WASM frame cannot be interrupted inside the worker's synchronous
+    // raster call. Rejecting it on every wheel frame immediately starts the
+    // next request, queuing every superseded full frame ahead of the final
+    // one. Let the running frame finish while `pending.current` coalesces the
+    // live camera; the drain loop submits only the latest request when it
+    // returns. Once navigation is idle, a camera jump or suspension still
+    // cancels obsolete work on the faster path.
+    const cpuCoalesced = backend === 'cpu' || renderExecutionPolicy.cpuOnly
     const releaseSchedule = () => {
       const owned = referenceScheduleOwned.current
       if (referenceScheduleMounted.current && referenceSchedulePending.current === owned && owned !== null) return
       referenceScheduleOwned.current = null
-      client.current?.cancelPreview()
+      if (!cpuCoalesced || !referenceNavigationActive.current) client.current?.cancelPreview()
     }
     if (props.paused) {
       pending.current = null
