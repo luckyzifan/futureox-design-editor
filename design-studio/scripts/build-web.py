@@ -12,10 +12,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 
 # Binaryen 108 rewrote the wasm-bindgen externref table so the optimized
@@ -296,9 +298,61 @@ def _kernel_input_paths(root):
     return paths
 
 
+def _fastscan_binary():
+    """Optional prebuilt Go fastscan binary; disabled by FUTUREOX_FASTSCAN=0."""
+    if os.environ.get('FUTUREOX_FASTSCAN') == '0':
+        return None
+    override = os.environ.get('FUTUREOX_FASTSCAN_BIN')
+    if override:
+        return override if os.path.isfile(override) and os.access(override, os.X_OK) else None
+    exe = 'fastscan.exe' if os.name == 'nt' else 'fastscan'
+    local = ROOT / 'tools/fastscan' / exe
+    if local.is_file() and os.access(local, os.X_OK):
+        return str(local)
+    cache_root = os.environ.get('FUTUREOX_BUILD_CACHE_DIR')
+    if cache_root == '0':
+        return None
+    base = Path(cache_root).expanduser() if cache_root else Path.home() / '.cache' / 'futureox-build'
+    host = sys.platform if sys.platform in ('darwin', 'linux', 'win32') else sys.platform
+    arch = {'aarch64': 'arm64', 'arm64': 'arm64', 'x86_64': 'x64', 'amd64': 'x64'}.get(
+        platform.machine().lower(), platform.machine().lower())
+    cached = base / 'tools' / f'{host}-{arch}-{exe}'
+    if cached.is_file() and os.access(cached, os.X_OK):
+        return str(cached)
+    return None
+
+
+def _fastscan_fingerprint(root, options_text, files):
+    binary = _fastscan_binary()
+    if binary is None:
+        return None
+    request = json.dumps({'root': str(Path(root).resolve()), 'options': options_text, 'files': files}).encode('utf-8')
+    try:
+        completed = subprocess.run(
+            [binary, '--wasm-fingerprint'],
+            input=request,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=120,
+        )
+    except OSError as error:
+        raise RuntimeError(f'fastscan wasm-fingerprint failed to start: {error}') from error
+    if completed.returncode != 0:
+        detail = completed.stderr.decode('utf-8', 'replace').strip()
+        raise RuntimeError(f'fastscan wasm-fingerprint exited {completed.returncode}'
+                           + (f': {detail}' if detail else ''))
+    try:
+        digest = completed.stdout.decode('ascii', 'strict').strip()
+    except UnicodeDecodeError as error:
+        raise RuntimeError('fastscan wasm-fingerprint returned non-ASCII output') from error
+    if len(digest) != 64 or any(char not in '0123456789abcdef' for char in digest):
+        raise RuntimeError('fastscan wasm-fingerprint returned an invalid digest')
+    return digest
+
+
 def kernel_input_fingerprint(args, root=ROOT):
     """Hash all Rust/vendor/config inputs and build options affecting the WASM kernel."""
-    digest = hashlib.sha256()
     options = {
         'profile': args.profile,
         'simd': bool(args.simd),
@@ -306,9 +360,15 @@ def kernel_input_fingerprint(args, root=ROOT):
         'keepNames': bool(args.keep_names),
         'minimalCore': bool(getattr(args, 'minimal_core', False)),
     }
-    digest.update(json.dumps(options, sort_keys=True).encode('utf-8'))
+    options_text = json.dumps(options, sort_keys=True)
+    paths = _kernel_input_paths(root)
+    fast = _fastscan_fingerprint(root, options_text, [rel for rel, _ in paths])
+    if fast is not None:
+        return fast
+    digest = hashlib.sha256()
+    digest.update(options_text.encode('utf-8'))
     digest.update(b'\0')
-    for rel, file_path in _kernel_input_paths(root):
+    for rel, file_path in paths:
         digest.update(rel.encode('utf-8'))
         digest.update(b'\0')
         digest.update(_sha256_file(file_path).encode('ascii'))
