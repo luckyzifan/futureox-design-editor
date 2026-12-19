@@ -3066,7 +3066,14 @@ impl<'a> FigExporter<'a> {
                 }
                 BooleanOp::Subtract => "SUBTRACT",
                 BooleanOp::Intersect => "INTERSECT",
-                BooleanOp::Exclude | BooleanOp::CompoundEvenodd => "XOR",
+                BooleanOp::Exclude => "XOR",
+                BooleanOp::CompoundEvenodd => {
+                    // The native XOR fallback cannot represent contour parity
+                    // within one operand. Preserve the local operation separately.
+                    m.insert("futureoxCompoundEvenodd".into(), json!(true));
+                    self.note_fidelity("compound-evenodd-exported-as-xor-in-fig");
+                    "XOR"
+                }
             };
             m.insert("booleanOperation".into(), json!(op));
         }
