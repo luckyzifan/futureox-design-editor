@@ -163,3 +163,22 @@ test('mismatched or error chunk acknowledgments fail closed and drop the child c
   await pending
   assert.equal(f.bridge.closed, true)
 })
+
+test('the native upload accounts for the full request while its chunk gate is active', async t => {
+  let bytes = 0, blocked = false
+  const transferBudget = { reserve(size) {
+    if (blocked) throw Object.assign(Error('busy'), { code: 'BUSY' })
+    bytes += size
+    return () => { bytes -= size }
+  } }
+  const f = chunkFixture(t, { transferBudget, loadChunkBytes: 64, maxDocumentBytes: 8192 })
+  const doc = JSON.stringify({ name: '设计'.repeat(40) })
+  const load = f.bridge.load(doc)
+  assert.equal(bytes, Buffer.byteLength(doc))
+  await load
+  assert.equal(bytes, 0)
+  const writes = f.writes.length
+  blocked = true
+  await assert.rejects(f.bridge.load(doc), { code: 'BUSY' })
+  assert.equal(f.writes.length, writes)
+})

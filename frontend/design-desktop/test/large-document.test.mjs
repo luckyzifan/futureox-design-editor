@@ -338,3 +338,72 @@ test('opening base material thumbnails admit 384px side matching native MAX_THUM
  h.writeUInt32BE(385,16)
  await assert.rejects(()=>host.openingView({owner,offset:0,cursor:0}),/Invalid material PNG/)
 })
+
+test('scene transfer streams split UTF-8, rejects corrupt bytes and releases its shared reservation on every exit', async () => {
+  const { createHash } = await import('node:crypto')
+  const window = { isDestroyed: () => false }
+  let charged = 0, reads = 0, busy = false, wrongHash = false
+  const budget = { reserve(bytes) {
+    if (busy) throw Object.assign(Error('busy'), { code: 'BUSY' })
+    charged += bytes
+    return () => { charged -= bytes }
+  } }
+  const scene = '{"text":"设计🖌️"}'
+  let bytes = Buffer.from(scene)
+  const host = new LargeDocumentHost(async (method, params) => {
+    if (method === 'large.open')
+      return { ...status({ documentId: params.documentId, sessionEpoch: params.sessionEpoch }), format: 'sketch' }
+    const hash = wrongHash ? 'f'.repeat(64) : createHash('sha256').update(bytes).digest('hex')
+    if (method === 'large.scene') return { hash, bytes: bytes.length, warnings: [] }
+    if (method === 'large.sceneRead') {
+      reads++
+      assert.equal(charged, bytes.length * 2)
+      return { hash, offset: params.offset, bytes: bytes.length, data: bytes.subarray(params.offset, params.offset + 1).toString('base64') }
+    }
+    throw Error(method)
+  }, { showOpenDialog: async () => ({ canceled: false, filePaths: ['/approved/source.sketch'] }) },
+  () => window, undefined, undefined, undefined, undefined, budget)
+  const { owner } = await host.open()
+  const request = { owner, expectedRevision: 0, key: '1:0' }
+  busy = true
+  await assert.rejects(host.scene(request), { code: 'BUSY' })
+  assert.equal(reads, 0)
+  busy = false
+  assert.equal((await host.scene(request)).json, scene)
+  assert.equal(reads, bytes.length)
+  assert.equal(charged, 0)
+  wrongHash = true
+  await assert.rejects(host.scene(request), /hash/)
+  assert.equal(charged, 0)
+  wrongHash = false
+  bytes = Buffer.from([0xf0, 0x9f])
+  await assert.rejects(host.scene(request), TypeError)
+  assert.equal(charged, 0)
+})
+
+test('JSON projection uses the native node count and rejects mismatched working-set receipts', async () => {
+  const window = { isDestroyed: () => false }
+  let result, opened, workingDocumentId
+  const host = new LargeDocumentHost(async (method, params) => {
+    if (method === 'large.open') return status({documentId: params.documentId, sessionEpoch: params.sessionEpoch})
+    assert.equal(method, 'large.project')
+    assert.equal(typeof params.workingDocumentId, 'string')
+    workingDocumentId=params.workingDocumentId
+    return result
+  }, { showOpenDialog: async () => ({ canceled:false, filePaths:['/approved/source.json'] }) }, () => window)
+  opened = await host.open()
+  const key = '0:3'
+  const request = { owner: opened.owner, expectedRevision: 0, key }
+  const receipt = { owner: opened.owner, revision: 0, key, json: '{"nodes":{"a":{"name":"测试"}}}', nodes: 1, warnings: [] }
+  result = receipt
+  const original = JSON.parse
+  try {
+    JSON.parse = () => { throw Error('The host must not parse projected document bytes') }
+    assert.deepEqual(await host.scene(request), {status:'ok', ...receipt, bytes:Buffer.byteLength(receipt.json), workingDocumentId})
+  } finally { JSON.parse = original }
+  for (const bad of [{nodes:-1}, {nodes:1.5}, {nodes:undefined}, {key:'0:4'}, {revision:1},
+    {owner:{...opened.owner,sessionEpoch:2}}, {owner:{...opened.owner,documentId:'other'}}]) {
+    result = {...receipt,...bad}
+    await assert.rejects(host.scene(request), /Invalid canvas working set/)
+  }
+})

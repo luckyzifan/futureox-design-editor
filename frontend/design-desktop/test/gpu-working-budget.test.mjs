@@ -71,3 +71,23 @@ test('opted-in battery power state halves automatic GPU working budgets while AC
   assert.equal(selectGpuWorkingBudgetMiB('auto', { ...win, powerSnapshot: acAdaptive }), 768)
   assert.equal(selectGpuWorkingBudgetMiB('768', { ...win, powerSnapshot: batteryAdaptive }), 768)
 })
+
+test('Linux auto derives launch MiB from physical pixels, cgroup limits and power without widening the old ceiling', () => {
+  const GiB = 1024 ** 3
+  const host = { platform: 'linux', total: 32 * GiB, available: 12 * GiB,
+    viewport: { width: 1920, height: 1080 }, scaleFactor: 1 }
+  for (const arch of ['x64', 'arm64']) {
+    const current = { ...host, arch }
+    assert.equal(selectGpuWorkingBudgetMiB(undefined, current), 512)
+    assert.equal(selectGpuWorkingBudgetMiB('auto', { ...current, scaleFactor: 2 }), 768)
+    assert.equal(selectGpuWorkingBudgetMiB('auto', { ...current, scaleFactor: 4 }), 1024)
+    assert.equal(selectGpuWorkingBudgetMiB('auto', { ...current, constrained: 2 * GiB }), 256)
+    assert.equal(selectGpuWorkingBudgetMiB('auto', { ...current, available: GiB }), 256)
+    assert.equal(selectGpuWorkingBudgetMiB('auto', { ...current, scaleFactor: 4,
+      powerSnapshot: { state: 'battery', adaptive: true } }), 512)
+    assert.equal(selectGpuWorkingBudgetMiB('1536', { ...current, constrained: GiB }), 1536)
+    assert.equal(selectGpuWorkingBudgetMiB('auto', { ...current, viewport: undefined }), undefined)
+    assert.equal(selectGpuWorkingBudgetMiB('auto', { ...current, scaleFactor: NaN }), 512)
+  }
+  assert.equal(selectGpuWorkingBudgetMiB('auto', { ...host, arch: 'unsupported' }), undefined)
+})

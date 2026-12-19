@@ -111,7 +111,8 @@ import { renderCheckConfig, renderCheckHandler } from './render-check.mjs'
 import { WorkspaceRoots, workspaceRootError } from './workspace-roots.mjs'
 import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
 import { createPowerHost } from './power-policy.mjs'
-import { createMemoryGovernor, selectMemoryGovernorPolicy } from './memory-policy.mjs'
+import { startDesktopMemoryGovernor, selectMemoryGovernorPolicy } from './memory-policy.mjs'
+import { DesktopTransferBudget } from './transfer-budget.mjs'
 import { rendererJsFlags, selectRendererMaxOldSpaceMb } from './renderer-memory-policy.mjs'
 import {
   applyWindowsShaderCacheFeatures,
@@ -218,9 +219,10 @@ const rendererMaxOldSpaceMb = selectRendererMaxOldSpaceMb(process.env.CORE_RENDE
 // document allowance the kernel admits against. Invalid host configuration
 // fails closed at startup instead of silently disabling the governor.
 const desktopMemoryPolicy = selectMemoryGovernorPolicy({
-  documentMemoryBytes: DOCUMENT_MEMORY_BYTES,
+  ...STARTUP_MEMORY, documentMemoryBytes: DOCUMENT_MEMORY_BYTES,
   configured: process.env.CORE_DESKTOP_MEMORY_BUDGET_MIB,
 })
+const transferBudget = new DesktopTransferBudget(desktopMemoryPolicy.rendererBudgetBytes)
 const guiTest = process.argv.includes('--desktop-gui-test')
 // Manual/native UI validation uses its own catalog/recovery without running
 // the scripted GUI test menu or touching a developer's regular profile.
@@ -449,7 +451,7 @@ async function createSessionBackend({ recoveryDir, catalogDb, workspaceDb }) {
     catch { console.warn('Local plugin storage profile is unavailable') }
   }
   backendEpoch += 1
-  const sidecar = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec, startupTimeoutMs: 150_000 })
+  const sidecar = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec, transferBudget, startupTimeoutMs: 150_000 })
   sidecar.on?.('unavailable', () => { backendEpoch += 1 })
   return sidecar
 }
@@ -459,7 +461,7 @@ const workspaceRoots = new WorkspaceRoots({
   canSwitch: () => peerWindowId === undefined && localChildren.size === 0 && pendingPeerLaunches === 0,
   // A workspace switch probes the candidate while the current session stays open.
   probe: async ({ recoveryDir, catalogDb, workspaceDb }, signal) => {
-    const candidate = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, sqliteCodec, startupTimeoutMs: signal ? 150_000 : 0 })
+    const candidate = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, sqliteCodec, transferBudget, startupTimeoutMs: signal ? 150_000 : 0 })
     try {
       await checkWorkspaceBackend(candidate, signal)
     } finally {
@@ -494,7 +496,7 @@ const automationBridge = registerAutomationBridge({
   }),
 })
 const sketchSessions = new SketchSessionHost((method, params) => backend.request(method, params), fileDialog, () => window, () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('sketch', filePath))
-const largeDocuments = new LargeDocumentHost((method, params) => backend.request(method, params), fileDialog, () => window, () => backend.cancelLargeDocument(), () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('large', filePath))
+const largeDocuments = new LargeDocumentHost((method, params) => backend.request(method, params), fileDialog, () => window, () => backend.cancelLargeDocument(), () => interfaceLocale, () => backendEpoch, filePath => watchExternalSource('large', filePath), transferBudget)
 let detachMemoryWindow = () => {}
 const memoryCleaner = createElectronMemoryCleaner({
   getWindow: () => window,
@@ -1357,6 +1359,7 @@ register('renderer-ready', (locale) => {
 // for real GPU frames and the E6 four-bucket memory ledger. The renderer's
 // default WASM worker path is unaffected.
 const closeNativeRender = registerNativeRender(ipcMain, {
+  transferBudget,
   resourcesRoot: app.isPackaged ? process.resourcesPath : assets,
   cpuOnly,
   timeoutMs: nativeRenderTimeoutMs,
@@ -1366,6 +1369,7 @@ const closeNativeRender = registerNativeRender(ipcMain, {
   assertSender: (event) => assertSender(event, window),
 })
 const closeNativePreparation = registerNativePreparation(ipcMain, {
+  transferBudget,
   resourcesRoot: app.isPackaged ? process.resourcesPath : assets,
   assertSender: event => assertSender(event, window),
   resolveSourceSnapshot: (token, senderId) => largeDocuments.resolveCanvasSnapshot(token, senderId),
@@ -1574,8 +1578,9 @@ register('workspace-open-current', async (value) => {
 }, false)
 // Large document writes share the same off-thread validation and framing.
 async function requestDocumentWrite(method, { documentJson, documentDeflate }, params) {
+  let bytes
   if (documentDeflate === undefined) {
-    const bytes = typeof documentJson === 'string' ? Buffer.byteLength(documentJson, 'utf8') : Infinity
+    bytes = typeof documentJson === 'string' ? Buffer.byteLength(documentJson, 'utf8') : Infinity
     if (bytes > DOCUMENT_BYTE_LIMIT)
       throw new Error('Document exceeds the available document working-memory allowance')
     if (bytes < SQLITE_OFFTHREAD_BYTES)
@@ -1585,9 +1590,7 @@ async function requestDocumentWrite(method, { documentJson, documentDeflate }, p
     throw new Error('Invalid compressed document')
   }
   const input = documentDeflate === undefined ? { documentJson } : { documentDeflate }
-  const id = randomUUID()
-  const encoded = await sqliteCodec.encodeRequest(id, method, { ...params, ...input })
-  return backend.requestFrame(method, id, encoded.frame, encoded.wireBytes)
+  return transferBudget.encodeWrite(sqliteCodec, backend, randomUUID(), method, params, input, bytes)
 }
 register('workspace-commit', async (value) => {
   const r = record(value, ['documentJson', 'documentDeflate', 'expectedRevision', 'mutationId'])
@@ -2829,7 +2832,7 @@ async function buildWindow() {
   const placement = fitWindowState(saved, screen.getAllDisplays(), screen.getPrimaryDisplay(), {
     layout, preferredWidth: windowLayoutWidths[layout],
   })
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' || process.platform === 'linux') {
     const display = screen.getDisplayMatching?.(placement.bounds) ?? screen.getPrimaryDisplay()
     latestGpuBudgetDisplay = { viewport: placement.bounds, scaleFactor: display.scaleFactor }
   }
@@ -2893,6 +2896,7 @@ async function buildWindow() {
       additionalArguments: [
         ...(explicitInterfaceLocale ? [`--core-interface-locale=${interfaceLocale}`] : []),
         `--core-document-memory-bytes=${DOCUMENT_MEMORY_BYTES}`,
+        `--core-cpu-tile-workers=${desktopMemoryPolicy.cpuTileWorkers}`,
         ...(cpuOnly ? ['--core-cpu-only'] : []),
         ...(gpuPreference === undefined || cpuOnly ? [] : [`--core-gpu-adapter-preference=${gpuPreference}`]),
         ...(hdrDisplay ? ['--desktop-hdr-display'] : []),
@@ -2956,17 +2960,7 @@ async function buildWindow() {
   for (const event of ['resize', 'move', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'])
     window.on(event, () => { clearTimeout(windowStateTimer); windowStateTimer = setTimeout(() => void saveWindowState(ownedWindow), 200) })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  // Bounded, aggregate-only pressure sampling. Only the editor renderer's own
-  // working set counts; it hears about a level, never pids or byte detail.
-  const memoryGovernor = createMemoryGovernor({
-    policy: desktopMemoryPolicy,
-    metrics: () => app.getAppMetrics?.(),
-    processId: () => ownedWindow.webContents.getOSProcessId?.(),
-    notify: ({ level }) => {
-      if (!ownedWindow.isDestroyed()) ownedWindow.webContents.send('design-desktop:memory-pressure', { level })
-    },
-  })
-  memoryGovernor.start()
+  const memoryGovernor = startDesktopMemoryGovernor(app, ownedWindow, desktopMemoryPolicy, transferBudget, largeDocuments)
 
   // Only forward explicitly opted-in, allowlist-sanitized render diagnostic records.
   window.webContents.on('console-message', (_event, _level, message) => {

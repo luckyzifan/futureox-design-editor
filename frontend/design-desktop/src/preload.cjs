@@ -13,6 +13,16 @@ if (gpuBudgetArguments.length) {
   gpuWorkingBudgetMiB = Number(raw)
   if (!Number.isSafeInteger(gpuWorkingBudgetMiB) || String(gpuWorkingBudgetMiB) !== raw || gpuWorkingBudgetMiB < 256 || gpuWorkingBudgetMiB > 4096) throw invalid()
 }
+// This can only lower the default pool ceiling. It never enables the pool.
+const workerPrefix = '--core-cpu-tile-workers='
+const workerArguments = process.argv.filter(value => value === '--core-cpu-tile-workers' || value.startsWith(workerPrefix))
+let cpuTileWorkers
+if (workerArguments.length) {
+  const raw = workerArguments[0].slice(workerPrefix.length)
+  if (workerArguments.length !== 1 || !/^[1-8]$/.test(raw))
+    throw new TypeError('--core-cpu-tile-workers must occur once with a decimal integer from 1 to 8')
+  cpuTileWorkers = Number(raw)
+}
 // Same canonical numeric argument and launch bounds as the host's pure parser.
 const gpuColdStartPrefix = '--core-gpu-cold-start-fallback-ms='
 const gpuColdStartArguments = process.argv.filter(value => value.startsWith(gpuColdStartPrefix))
@@ -435,6 +445,7 @@ contextBridge.exposeInMainWorld(
       // allowed to dither; texture passes (exports/readbacks) stay exact.
       ...(displayDither ? { displayDither: true } : {}),
       ...(Object.keys(displayCapability).length ? { display: displayCapability } : {}),
+      ...(cpuTileWorkers === undefined ? {} : { cpuTileWorkers }),
       ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
       ...(gpuAdapterPreference === undefined ? {} : { gpuAdapterPreference }),
     }),

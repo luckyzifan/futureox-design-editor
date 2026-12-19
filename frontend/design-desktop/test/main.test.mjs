@@ -606,6 +606,17 @@ test('the window display frequency is re-reported on cross-display moves and met
   } finally { await state.dispose() }
 })
 
+test('Linux window launch pins the GPU and CPU tile limits from trusted startup policy', async () => {
+  const GiB = 1024 ** 3
+  const state = await host({ platform: 'linux', gpuWorkingBudget: 'auto',
+    gpuStartupMemory: { total: 32 * GiB, available: 12 * GiB, constrained: 2 * GiB } })
+  try {
+    const args = state.window.options.webPreferences.additionalArguments
+    assert.deepEqual(args.filter(arg => arg.startsWith('--core-gpu-working-budget-mib=')), ['--core-gpu-working-budget-mib=256'])
+    assert.equal(args.filter(arg => /^--core-cpu-tile-workers=[1-8]$/.test(arg)).length, 1)
+  } finally { await state.dispose() }
+})
+
 test('host forwards the automatic ceiling for a Mac with sufficient unified memory', async () => {
   const state = await host({ gpuWorkingBudget: 'auto', gpuStartupMemory: { total: 16 * 1024 ** 3, available: 4 * 1024 ** 3 } })
   try {

@@ -4,6 +4,7 @@ import { documentChildEnvironment, DOCUMENT_TRANSFER_BYTES, assertDocumentSerial
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { createRenderDiagnostics, PREFIX } from './render-terminal-diagnostics.mjs'
+import { MAX_LANE_BYTES } from './transfer-budget.mjs'
 import { rendererHostMethods } from './preparation-protocol.mjs'
 // Renderer-visible names come from preparation-methods-v1.ts. Private source
 // snapshots stay on loadSourceSnapshot, and codec names stay in the Node worker.
@@ -14,11 +15,12 @@ const cpuRenderMethods=new Set(['render_linear','render_png','render_color_png',
 // rejects callers immediately but holds their leases until the worker exits:
 // rejecting a promise does not free a clone already queued in another thread.
 export class PreparationAdmission {
- constructor(limit=DOCUMENT_TRANSFER_BYTES+8*1024*1024){this.limit=limit;this.bytes=0}
+ constructor(limit=MAX_LANE_BYTES,transferBudget){this.limit=limit;this.bytes=0;this.transferBudget=transferBudget}
  reserve(bytes){
   if(!Number.isSafeInteger(bytes)||bytes<0||bytes>this.limit-this.bytes)throw Error('Native preparation request budget exceeded')
+  const release=this.transferBudget?.reserve(bytes)
   this.bytes+=bytes;let released=false
-  return ()=>{if(!released){released=true;this.bytes-=bytes}}
+  return ()=>{if(!released){released=true;this.bytes-=bytes;release?.()}}
  }
 }
 const sharedAdmission=new PreparationAdmission()
@@ -311,7 +313,8 @@ export function bindCanvasCompilePort(port,worker,current,retire){
  port.start();movesBuffers=portMovesArrayBuffers(port,{canvasCompileReady:true})
 }
 
-export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,resolveSourceSnapshot,sourceBitmaps,utilityProcess,isPackaged}){
+export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,resolveSourceSnapshot,sourceBitmaps,utilityProcess,isPackaged,transferBudget}){
+ const admission=transferBudget?new PreparationAdmission(MAX_LANE_BYTES,transferBudget):sharedAdmission
  const utilityFork=utilityProcess?.fork?(modulePath,args,options)=>utilityProcess.fork(modulePath,args,options):null
  const sessions=new Map(),owners=new Set(),retiring=new Set(),codecs=new Map()
  const close=worker=>{const done=worker.close();retiring.add(done);void done.finally(()=>retiring.delete(done));return done}
@@ -337,7 +340,7 @@ export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,re
    return reply.value
   }
   let codec=codecs.get(owner)
-  if(!codec||codec.closed){codec=new NativePreparation(undefined,undefined,true,sharedAdmission,null,{isPackaged});codecs.set(owner,codec)}
+  if(!codec||codec.closed){codec=new NativePreparation(undefined,undefined,true,admission,null,{isPackaged});codecs.set(owner,codec)}
   const reply=await codec.request({lane:'canvas',method,args:[value]})
   if(reply.error)throw Error(reply.error)
   return reply.value
@@ -345,7 +348,7 @@ export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,re
  ipcMain.handle('native-preparation:open',event=>{
   assertSender(event)
   if(sessions.size>=4)throw Error('Native preparation session limit exceeded')
-  const id=randomUUID(),worker=new NativePreparation(path.join(resourcesRoot,'bin',`design-prepare${process.platform==='win32'?'.exe':''}`),path.join(resourcesRoot,'fonts','NotoSansSC.ttf'),false,sharedAdmission,utilityFork,{isPackaged})
+  const id=randomUUID(),worker=new NativePreparation(path.join(resourcesRoot,'bin',`design-prepare${process.platform==='win32'?'.exe':''}`),path.join(resourcesRoot,'fonts','NotoSansSC.ttf'),false,admission,utilityFork,{isPackaged})
   const owner=observeOwner(event)
   sessions.set(id,{owner,worker})
   return id
