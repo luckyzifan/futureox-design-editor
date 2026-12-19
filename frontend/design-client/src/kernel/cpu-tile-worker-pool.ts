@@ -253,6 +253,11 @@ export class CpuTileWorkerPool {
       }
       return
     }
+    // The shared render worker acknowledges document admission and paint
+    // damage before rasterizing a tile. Those id-bearing metadata envelopes
+    // are not tile completion: only a backend result or an explicit error
+    // retires the pending request.
+    if (data.error === undefined && data.backend === undefined) return
     clearTimeout(pending.timer)
     slot.pending = undefined
     slot.busy = false

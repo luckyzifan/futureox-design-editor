@@ -100,6 +100,18 @@ function figmaExportPngProfile(
 // The immutable preload bridge is installed before this module evaluates.
 // Neither localStorage nor a render request can relax this launch policy.
 const desktopHost = typeof window !== 'undefined' ? window.coreDesktop : undefined
+/** Hand a committed compiled kernel module to a fresh worker before its first
+ * request. A certified packaged digest uses the verified handshake; otherwise
+ * the existing compiled module object skips a duplicate fetch and compile in
+ * the new realm while an uninitialized realm keeps the ordinary byte path. */
+function shareCompiledKernelWithWorker(worker: { postMessage(message: unknown): void }) {
+  const certifiedSha = certifiedKernelModuleSha256()
+  if (certifiedSha) postKernelModuleShare(worker, kernelModuleShareDescriptor(), certifiedSha)
+  else {
+    const precompiledWasm = compiledKernelModule()
+    if (precompiledWasm) worker.postMessage({ command: 'wasm-module', wasmModule: precompiledWasm })
+  }
+}
 const wasmHostFontSource = () =>
   !desktopHost?.preparation && desktopHost?.fonts ? createDesktopHostFontSource(desktopHost.fonts) : undefined
 
@@ -801,11 +813,7 @@ export class KernelClient {
     this.workerBuildsPrograms = false
     if (this.terminalDiagnostics.enabled) worker.postMessage({command:'terminal-diagnostics',session:this.diagnosticSession,detail:this.terminalDiagnostics.detail})
     const certifiedSha = certifiedKernelModuleSha256()
-    if (certifiedSha) postKernelModuleShare(worker, kernelModuleShareDescriptor(), certifiedSha)
-    else {
-      const precompiledWasm = compiledKernelModule()
-      if (precompiledWasm) worker.postMessage({ command: 'wasm-module', wasmModule: precompiledWasm })
-    }
+    shareCompiledKernelWithWorker(worker)
     if (desktopHost?.preparation) {
       const channel = new MessageChannel()
       const native = connectNativePreparation(desktopHost.preparation, channel.port1, error => {
@@ -1261,6 +1269,11 @@ export class KernelClient {
           maxWorkers: cpuPoolWorkers,
           executionPolicy: renderExecutionPolicy,
           documentMemoryBytes: documentCapacity().memoryBytes,
+          createWorker: () => {
+            const worker = new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' })
+            shareCompiledKernelWithWorker(worker)
+            return worker
+          },
         })
       }
       const rasterProfile =

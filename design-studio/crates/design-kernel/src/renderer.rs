@@ -1445,6 +1445,10 @@ pub struct Engine {
     analytic_backdrop_page: Option<(u64, String, bool)>,
     /// Cached per-revision scene effect facts (see `SceneFeatures`).
     scene_features: Option<(u64, SceneFeatures)>,
+    /// Page halo is translation-independent: effect support depends on the
+    /// camera's linear scale, rotation and node geometry, never its origin.
+    /// Tile batches at one zoom share this proof across every tile.
+    page_halo_cache: Option<(u64, String, u64, bool, Arc<PageHalo>)>,
     /// Cached per-revision root cull classification for the unplanned path.
     plain_root_cache: Option<(
         u64,
@@ -1525,6 +1529,7 @@ impl Engine {
             image_planes: crate::image_plane::ImagePlaneCache::default(),
             analytic_backdrop_page: None,
             scene_features: None,
+            page_halo_cache: None,
             plain_root_cache: None,
             pose_prefix: None,
             settled_cuts: Arc::new(Mutex::new(SettledCuts::default())),
@@ -1661,6 +1666,7 @@ impl Engine {
         self.plain_root_cache = None;
         self.analytic_backdrop_page = None;
         self.scene_features = None;
+        self.page_halo_cache = None;
     }
 
     pub(crate) fn with_png_region<T>(
@@ -1787,6 +1793,7 @@ impl Engine {
         self.display_budget_cache = None;
         self.analytic_backdrop_page = None;
         self.scene_features = None;
+        self.page_halo_cache = None;
         self.plain_root_cache = None;
         self.image_planes = crate::image_plane::ImagePlaneCache::default();
         // Page projections own a separate engine. Unlike the installed
@@ -5352,6 +5359,50 @@ impl Engine {
         }
         Some(roots)
     }
+    fn page_halo_for(
+        &mut self,
+        page_id: &str,
+        zoom: f64,
+        coherent: bool,
+    ) -> Result<Arc<PageHalo>, String> {
+        let revision = self.geo_revision;
+        let zoom_bits = zoom.to_bits();
+        if let Some((cached_revision, page, cached_zoom, cached_coherent, halo)) =
+            &self.page_halo_cache
+            && *cached_revision == revision
+            && page == page_id
+            && *cached_zoom == zoom_bits
+            && *cached_coherent == coherent
+        {
+            return Ok(Arc::clone(halo));
+        }
+        let halo = {
+            let doc = self
+                .doc
+                .as_ref()
+                .ok_or("Load a document before rendering")?;
+            let page = doc
+                .pages
+                .iter()
+                .find(|page| page.id == page_id)
+                .ok_or("Page not found")?;
+            let camera = Transform([zoom, 0., 0., zoom, 0., 0.]);
+            Arc::new(PageHalo::build(doc, &page.children, camera, coherent)?)
+        };
+        if self.layout_dirty {
+            // A dirty layout may still rewrite the document graph; use the
+            // proof for this call without publishing it as a revision cache.
+            return Ok(halo);
+        }
+        self.page_halo_cache = Some((
+            revision,
+            page_id.to_owned(),
+            zoom_bits,
+            coherent,
+            Arc::clone(&halo),
+        ));
+        Ok(halo)
+    }
     /// Page-level backdrop presence, cached per revision and page. False
     /// proves `export::visit_backdrops` emits nothing and every backdrop
     /// padding term is zero for this page.
@@ -6120,8 +6171,14 @@ impl Engine {
         // One cached per-revision scan replaces the effect-presence, zoom and
         // extended-target walks that each used to traverse every node.
         let scene = self.scene_features();
+        let coherent = synchronized && coverage_compatible;
         let cached_plain_roots = if plan.is_none() {
             self.plain_roots_for(&options.page_id)
+        } else {
+            None
+        };
+        let cached_halo = if plan.is_none() && scene.visible_effects {
+            Some(self.page_halo_for(&options.page_id, options.view.zoom, coherent)?)
         } else {
             None
         };
@@ -6143,8 +6200,10 @@ impl Engine {
             options.view.y,
         ]);
         self.stats = Stats::default();
-        let coherent = synchronized && coverage_compatible;
-        let tile_halo;
+        let fallback_halo = PageHalo {
+            pixels: 0,
+            concealed: HashSet::new(),
+        };
         let (halo, zoom_result, mut geometry) = match plan {
             Some(frame) => {
                 let (analysis, geometry) =
@@ -6165,14 +6224,7 @@ impl Engine {
                 // Without any visible effect the page halo is zero and no
                 // surface is concealed, and `has_zoom` cannot find a camera
                 // source. Both walks are skipped on that proof.
-                tile_halo = if scene.visible_effects {
-                    PageHalo::build(doc, &page.children, camera, coherent)?
-                } else {
-                    PageHalo {
-                        pixels: 0,
-                        concealed: HashSet::new(),
-                    }
-                };
+                let halo = cached_halo.as_deref().unwrap_or(&fallback_halo);
                 let zoom = if scene.zoom {
                     crate::zoom_support::scene_guard(
                         doc,
@@ -6184,7 +6236,7 @@ impl Engine {
                 } else {
                     Ok(None)
                 };
-                (&tile_halo, zoom, None)
+                (halo, zoom, None)
             }
         };
         let guard = required.unwrap_or_else(|| viewport.expand(extra_halo + halo.pixels));
@@ -6290,13 +6342,17 @@ impl Engine {
             cache.retire_if_finished();
         }
         // Expand before clipping so offscreen content can contribute to filters.
+        // Entries with no halo or no live viewport intersection return zero
+        // from effect_halo_in_view; skip their string-keyed document lookup.
         let max_halo = prepared
             .iter()
-            .map(|(id, prepared_node)| {
+            .filter(|(_, prepared_node)| {
+                prepared_node.halo > 0 && !prepared_node.bounds.intersect(viewport).empty()
+            })
+            .filter_map(|(id, prepared_node)| {
                 doc.nodes
                     .get(id)
                     .map(|node| effect_halo_in_view(doc, node, prepared_node, viewport))
-                    .unwrap_or(0)
             })
             .max()
             .unwrap_or(0);
@@ -7972,6 +8028,7 @@ impl Engine {
             image_planes: crate::image_plane::ImagePlaneCache::default(),
             analytic_backdrop_page: self.analytic_backdrop_page.clone(),
             scene_features: self.scene_features,
+            page_halo_cache: self.page_halo_cache.clone(),
             plain_root_cache: self.plain_root_cache.clone(),
             pose_prefix: self.pose_prefix.clone(),
             settled_cuts: Arc::clone(&self.settled_cuts),

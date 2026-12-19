@@ -33,7 +33,7 @@ pub enum SmoothCoverageBias {
     /// One smoothing shoulder. The value is the fitted smoothing in 0..=1.
     Shoulder(f64),
 }
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Default)]
 pub struct Path {
     pub commands: Vec<Command>,
     /// Parallel to `commands` when a smooth rectangle carries a coverage residual.
@@ -41,6 +41,27 @@ pub struct Path {
     pub coverage_bias: Vec<Option<SmoothCoverageBias>>,
     /// Local-space center used only to orient [`SmoothCoverageBias`].
     pub coverage_center: Option<Point>,
+    /// Derived immutable local control-point hull `[min_x, min_y, max_x, max_y]`.
+    /// Lazy and excluded from equality; never authored or serialized.
+    #[doc(hidden)]
+    pub local_control_hull: std::sync::OnceLock<Option<[f64; 4]>>,
+}
+impl Clone for Path {
+    fn clone(&self) -> Self {
+        Self {
+            commands: self.commands.clone(),
+            coverage_bias: self.coverage_bias.clone(),
+            coverage_center: self.coverage_center,
+            local_control_hull: std::sync::OnceLock::new(),
+        }
+    }
+}
+impl PartialEq for Path {
+    fn eq(&self, other: &Self) -> bool {
+        self.commands == other.commands
+            && self.coverage_bias == other.coverage_bias
+            && self.coverage_center == other.coverage_center
+    }
 }
 /// Immutable local fill/stroke paths. Ordinary shapes may use one uniform path
 /// for both channels without cloning the command list; text may use one shared
@@ -655,38 +676,113 @@ impl Path {
         out
     }
     pub fn control_bounds(&self, m: Transform) -> crate::math::Rect {
-        crate::math::Rect::from_points(
-            self.commands
-                .iter()
-                .flat_map(|c| match *c {
-                    Command::Move(p) | Command::Line(p) => [Some(p), None, None, None],
-                    Command::Quad(a, b) => [Some(a), Some(b), None, None],
-                    Command::Cubic(a, b, c) => [Some(a), Some(b), Some(c), None],
+        let mut min = Point::new(f64::INFINITY, f64::INFINITY);
+        let mut max = Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut add = |p: Point| {
+            let q = m.point(p);
+            min.x = min.x.min(q.x);
+            min.y = min.y.min(q.y);
+            max.x = max.x.max(q.x);
+            max.y = max.y.max(q.y);
+        };
+        for command in &self.commands {
+            match *command {
+                Command::Move(p) | Command::Line(p) => add(p),
+                Command::Quad(a, b) => {
+                    add(a);
+                    add(b);
+                }
+                Command::Cubic(a, b, c) => {
+                    add(a);
+                    add(b);
+                    add(c);
+                }
+                Command::Arc {
+                    center: c,
+                    radius: r,
+                    ..
+                } => {
+                    add(c - r);
+                    add(c + r);
+                    add(c + Point::new(r.x, -r.y));
+                    add(c + Point::new(-r.x, r.y));
+                }
+                Command::SmoothCorner(corner) => {
+                    let c = corner.center;
+                    let r = Point::new(corner.radius, corner.radius);
+                    add(c - r);
+                    add(c + r);
+                    add(c + Point::new(r.x, -r.y));
+                    add(c + Point::new(-r.x, r.y));
+                }
+                Command::Close => {}
+            }
+        }
+        if !min.finite() || !max.finite() {
+            return crate::math::Rect::default();
+        }
+        const BOUND: f64 = 536_870_912.;
+        let x = min.x.clamp(-BOUND, BOUND).floor() as i32;
+        let y = min.y.clamp(-BOUND, BOUND).floor() as i32;
+        let right = max.x.clamp(-BOUND, BOUND).ceil() as i32;
+        let bottom = max.y.clamp(-BOUND, BOUND).ceil() as i32;
+        crate::math::Rect::new(x, y, (right - x).max(1) as u32, (bottom - y).max(1) as u32)
+    }
+    /// Local control-point hull shared by transformed early-reject proofs.
+    /// A caller transforms the four hull corners through the exact affine
+    /// matrix, which encloses `control_bounds(matrix)` with conservative
+    /// monotonic arithmetic and never allocates a flattened path.
+    pub fn local_control_hull(&self) -> Option<[f64; 4]> {
+        *self.local_control_hull.get_or_init(|| {
+            let mut min_x = f64::INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            let mut add = |p: Point| {
+                min_x = min_x.min(p.x);
+                min_y = min_y.min(p.y);
+                max_x = max_x.max(p.x);
+                max_y = max_y.max(p.y);
+            };
+            for command in &self.commands {
+                match *command {
+                    Command::Move(p) | Command::Line(p) => add(p),
+                    Command::Quad(a, b) => {
+                        add(a);
+                        add(b);
+                    }
+                    Command::Cubic(a, b, c) => {
+                        add(a);
+                        add(b);
+                        add(c);
+                    }
                     Command::Arc {
                         center: c,
                         radius: r,
                         ..
-                    } => [
-                        Some(c - r),
-                        Some(c + r),
-                        Some(c + Point::new(r.x, -r.y)),
-                        Some(c + Point::new(-r.x, r.y)),
-                    ],
+                    } => {
+                        add(c - r);
+                        add(c + r);
+                        add(c + Point::new(r.x, -r.y));
+                        add(c + Point::new(-r.x, r.y));
+                    }
                     Command::SmoothCorner(corner) => {
                         let c = corner.center;
                         let r = Point::new(corner.radius, corner.radius);
-                        [
-                            Some(c - r),
-                            Some(c + r),
-                            Some(c + Point::new(r.x, -r.y)),
-                            Some(c + Point::new(-r.x, r.y)),
-                        ]
+                        add(c - r);
+                        add(c + r);
+                        add(c + Point::new(r.x, -r.y));
+                        add(c + Point::new(-r.x, r.y));
                     }
-                    Command::Close => [None, None, None, None],
-                })
-                .flatten()
-                .map(|p| m.point(p)),
-        )
+                    Command::Close => {}
+                }
+            }
+            if !(min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite()) {
+                None
+            } else {
+                Some([min_x, min_y, max_x, max_y])
+            }
+        })
     }
     pub fn flatten(&self, m: Transform, tolerance: f64) -> Result<Vec<Contour>, String> {
         self.flatten_impl(m, tolerance, None, false)
