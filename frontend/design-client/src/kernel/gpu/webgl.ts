@@ -6,6 +6,7 @@ import { resolvePreviewBytes } from './preview-q12'
 import sampling from './sampling.glsl?raw'
 import { exactFilterGlsl, rationalStubGlsl } from './exact-filter'
 import { compositorModes } from './compositor-modes'
+import { sceneNodeCount } from './scene-node-count'
 import { areaShaderGlsl } from './area-shader'
 import type { Driver, Texture, PathMesh, Rect, GpuScene } from './types'
 import { parameters, previewUniforms, type PreviewPresentation } from './types'
@@ -187,7 +188,7 @@ export class WebGlDriver implements Driver {
     this.encodedP3 = scene.colorManagement?.compositingSpace === 'display-p3'
     this.softwareRaster = !!scene.softwareRaster && !this.managed
     const modes = this.managed ? compositorModes(scene) : new Set([...compositorModes(scene)].filter(mode => mode === 61 || mode === 62 || mode === 65))
-    if (Object.keys(scene.nodes).length) modes.add(3)
+    if (sceneNodeCount(scene.nodes)) modes.add(3)
     this.allowedModes = modes
   }
   private compositorProgram(mode: number) {
