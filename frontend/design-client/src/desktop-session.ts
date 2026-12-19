@@ -59,7 +59,7 @@ export type DesktopStatus = {
   /** The canvas has edits that were not written back to `sourceName`. */
   sourceDirty?: boolean
 }
-type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & Partial<Pick<Editor, 'interactionActive' | 'sessionGeneration' | 'preservedViewSession' | 'requestInitialFit' | 'authoredDocument' | 'propertyPreviewActive' | 'settleOwnedPropertyPreview' | 'forgetSketchSmartLayoutPause' | 'forgetDocumentHistory' | 'setMutationRestriction'>>
+type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & Partial<Pick<Editor, 'interactionActive' | 'sessionGeneration' | 'preservedViewSession' | 'requestInitialFit' | 'authoredDocument' | 'propertyPreviewActive' | 'settleOwnedPropertyPreview' | 'forgetSketchSmartLayoutPause' | 'forgetDocumentHistory' | 'forgetWorkspaceTabView' | 'setMutationRestriction'>>
 // These backend responses prove this request was rejected, rather than leaving
 // an uncertain write. INVALID_REQUEST validation precedes commit/transaction
 // completion. A reported full disk, read-only/write failure, or failed upgrade
@@ -147,6 +147,11 @@ export class DesktopSession {
     this.tabListeners.forEach(listener => listener())
     return true
   }
+  // A tab that leaves the workspace reopens at the default fit unless the user
+  // asked to remember each document's view. Switching between open tabs is unaffected.
+  private forgetTabView(id: string) {
+    if (!interfacePreference.getSnapshot().rememberViewport) this.editor.forgetWorkspaceTabView?.(id)
+  }
   async closeWorkspaceTab(id: string) {
     let discardDraft = false
     if (id !== this.currentDocument.id && this.tabNeedsConfirmation(id)) {
@@ -168,6 +173,7 @@ export class DesktopSession {
       this.editedDocuments.delete(id)
       this.editor.forgetSketchSmartLayoutPause?.(id)
       this.editor.forgetDocumentHistory?.(id)
+      this.forgetTabView(id)
       this.forgetWorkspaceSnapshot(id)
       this.workspaceHeads.delete(id)
       this.workspacePreviews.delete(id)
@@ -218,6 +224,7 @@ export class DesktopSession {
     this.presentedWorkspaceRevisions.delete(id)
     this.editor.forgetSketchSmartLayoutPause?.(id)
     this.editor.forgetDocumentHistory?.(id)
+    this.forgetTabView(id)
     this.releaseSourceBinding(id)
     this.sourceSavedGeneration.delete(id)
     this.sourceSavedText.delete(id)
@@ -326,6 +333,7 @@ export class DesktopSession {
       const remaining = this.tabsValue.filter(tab => tab.id !== document.id)
       if (remaining.length !== this.tabsValue.length) {
         this.tabsValue = remaining
+        this.forgetTabView(document.id)
         this.tabListeners.forEach(listener => listener())
       }
     }
@@ -342,6 +350,7 @@ export class DesktopSession {
     this.presentedWorkspaceRevisions.delete(id)
     this.editor.forgetSketchSmartLayoutPause?.(id)
     this.editor.forgetDocumentHistory?.(id)
+    this.forgetTabView(id)
     this.sourceBindings.delete(id)
     this.sourceSavedGeneration.delete(id)
     this.sourceSavedText.delete(id)

@@ -129,3 +129,30 @@ export function referenceOverlayCamera(input: {
   }
   return input.presented
 }
+
+
+/** Select the next CPU reference slot while keeping the visible frame and the
+ * widest retained frame. A third slot prevents a rapid zoom-in from evicting
+ * the fit view, so zooming back out does not expose a tight partial crop. */
+export function nextReferenceSlot(
+  frames: readonly (ShownReferenceFrame | null)[],
+  displayedSlot: number,
+): number {
+  for (let index = 0; index < frames.length; index++)
+    if (index !== displayedSlot && !frames[index]) return index
+  let widest = -1
+  for (let index = 0; index < frames.length; index++) {
+    const frame = frames[index]
+    if (!frame) continue
+    if (widest < 0 || frame.view.zoom < frames[widest]!.view.zoom - 1e-9) widest = index
+  }
+  let chosen = -1
+  for (let index = 0; index < frames.length; index++) {
+    if (index === displayedSlot || index === widest) continue
+    const frame = frames[index]
+    if (!frame) return index
+    if (chosen < 0 || frame.view.zoom > frames[chosen]!.view.zoom + 1e-9) chosen = index
+  }
+  if (chosen >= 0) return chosen
+  return frames.findIndex((_, index) => index !== displayedSlot)
+}

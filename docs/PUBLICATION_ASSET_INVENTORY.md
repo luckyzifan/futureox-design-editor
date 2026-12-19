@@ -55,7 +55,23 @@ node frontend/design-desktop/scripts/release-component-inventory.mjs \
   --require-package \
   --write-report=<absolute/inventory.json>
 
+# Or audit a staged unpacked bundle without claiming a signed installer.
+node scripts/release-component-inventory.mjs \
+  --bundle-dir=<absolute/frontend/design-desktop/dist> \
+  --electron-dist=<absolute/electron-dist> \
+  --require-bundle \
+  --write-report=<absolute/staged-inventory.json>
+# For published installers, bind a detached companion notice set:
+node frontend/design-desktop/scripts/release-notice-companion.mjs \
+  --source-root=<repo-root> \
+  --release-verification=<absolute/package-verification.json> \
+  --installers-dir=<absolute/installers-dir> \
+  --release-dir=<absolute/extracted-package> \
+  --output=<new-companion-directory>
+
 node --test frontend/design-desktop/test/release-inventory-records.test.mjs
+node --test frontend/design-desktop/test/release-staged-bundle-inventory.test.mjs
+node --test frontend/design-desktop/test/release-notice-companion.test.mjs
 node --test frontend/design-desktop/test/release-acceptance.test.mjs
 ```
 

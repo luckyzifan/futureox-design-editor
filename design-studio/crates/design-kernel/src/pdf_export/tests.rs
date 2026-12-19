@@ -1125,6 +1125,39 @@ fn vector_pdf_hard_stop_stitches_two_constant_sides_3911() {
 }
 
 #[test]
+fn vector_pdf_zero_offset_explicit_rgb_keeps_terminal_alpha_4087() {
+    for transform in [
+        json!([0.5, 0., 0., 1., 0.25, 0.]),
+        json!([-0.5, 0., 0., 1., 0.75, 0.]),
+    ] {
+        for (color, alpha) in [
+            ("color(srgb 0 0 0 / 0.25)", Some("0.25")),
+            ("color(srgb 1 0 0 / 0)", Some("0")),
+            ("color(srgb 1 0 0 / 1)", None),
+        ] {
+            let doc = document(
+                json!({"r": {"id":"r","kind":"rectangle","width":40.,"height":16.,
+                    "fills":[{"kind":"linear","color":"#000000","colorInterpolation":"rgb",
+                              "transform":transform,"stops":[
+                                  {"offset":0.,"color":"#000000"},
+                                  {"offset":0.,"color":color}
+                              ]}]}}),
+                &["r"],
+            );
+            let bytes = encode_pdf_vector(&doc, "p", 40., 16., None).unwrap();
+            assert_xref_offsets(&bytes);
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("/ShadingType"), "{text}");
+            assert!(!text.contains("/Subtype /Image"), "{text}");
+            match alpha {
+                Some(value) => assert!(text.contains(&format!("/ca {value}")), "{text}"),
+                None => assert!(!text.contains("/ca "), "{text}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn vector_pdf_single_sided_coincident_endpoint_3916() {
     for stops in [
         json!([{"offset":0.,"color":"#000000"},{"offset":0.,"color":"#ff0000"},{"offset":1.,"color":"#ff0000"}]),

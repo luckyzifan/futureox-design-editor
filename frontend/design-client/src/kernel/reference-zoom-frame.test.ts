@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { acceptFinishedReferenceFrame, coveringReferenceIndex, referenceFrameCoveragePx, referenceOverlayCamera, retainMovedReferenceFrame } from './reference-zoom-frame'
+import { acceptFinishedReferenceFrame, coveringReferenceIndex, nextReferenceSlot, referenceFrameCoveragePx, referenceOverlayCamera, retainMovedReferenceFrame } from './reference-zoom-frame'
 
 const view = { width: 800, height: 600 }
 
@@ -83,4 +83,23 @@ test('the first finished frame is shown when nothing is on screen', () => {
     finished: { x: 10, y: -4, zoom: 1 }, requested: { x: 40, y: 12, zoom: 0.2 }, displayed: null,
     frameWidth: 400, frameHeight: 300, viewportWidth: 400, viewportHeight: 300,
   })).toBe(true)
+})
+
+
+test('a third retained reference slot keeps the fit view across rapid zoom-in and zoom-out', () => {
+  const fit = { width: 900, height: 700, view: { x: 120, y: 80, zoom: 0.707 } }
+  const hundred = { width: 900, height: 700, view: { x: 20, y: 10, zoom: 1 } }
+  const tight = { width: 900, height: 700, view: { x: -200, y: -100, zoom: 4 } }
+  const frames: (typeof fit | null)[] = [null, null, null]
+  let displayed = -1
+  for (const frame of [fit, hundred, tight, { ...tight, view: { x: -300, y: -200, zoom: 8 } }]) {
+    const slot = nextReferenceSlot(frames, displayed)
+    expect(slot).toBeGreaterThanOrEqual(0)
+    expect(slot).not.toBe(displayed)
+    frames[slot] = frame
+    displayed = slot
+  }
+  expect(frames.filter(frame => frame?.view.zoom === fit.view.zoom)).toHaveLength(1)
+  const liveOut = { x: 60, y: 30, zoom: 0.67 }
+  expect(coveringReferenceIndex(liveOut, frames, 900, 700, displayed)).toBe(frames.indexOf(fit))
 })

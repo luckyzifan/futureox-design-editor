@@ -340,6 +340,7 @@ export function resolveDesktopEditorCommand(name: string): EditorCommand | undef
   return editorCommands.includes(canonical as EditorCommand) ? canonical as EditorCommand : undefined
 }
 const copiedPackets = new WeakMap<Editor, string>()
+const pendingClipboardWrites = new WeakMap<Editor, Promise<void>>()
 function packet(document: DesignDocument) { return JSON.stringify({ format:'forma-nodes', version:1, document, roots:document.pages[0].children }) }
 function finiteBox(box: Bounds | undefined): box is Bounds {
   return !!box && [box.x, box.y, box.width, box.height].every(Number.isFinite) && box.width > 0 && box.height > 0
@@ -913,6 +914,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       action.result(ActionOutcome.observed);editor.notify('已复制属性', { key: 'propertiesCopied' });return
     }
     if (command === 'paste-properties' || command === 'paste-properties-with-corners') {
+      await pendingClipboardWrites.get(editor)
       const content = await readClipboard()
       if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
       const forceWithCorners = command === 'paste-properties-with-corners'
@@ -932,6 +934,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       return
     }
     if (isSketchSelectivePasteCommand(command)) {
+      await pendingClipboardWrites.get(editor)
       const content = await readClipboard()
       if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
       const ids = editor.topSelection()
@@ -949,6 +952,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       return
     }
     if (command === 'paste-as-rich-text') {
+      await pendingClipboardWrites.get(editor)
       const content = await readClipboard()
       if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
       if (!content) throw Error('剪贴板为空')
@@ -985,32 +989,37 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       if (!forma) return
       assertSize(forma)
       const plainText = editor.state.selection.map(id => { const n = editor.state.doc.nodes[id]; return n?.kind === 'text' ? n.text : n?.name || '' }).join('\n')
-      let sketchAssets: { svg?: string; image?: string } = {}
-      if (interfacePreference.getSnapshot().uiMode === 'sketch') {
-        const { renderSketchClipboardRepresentations } = await import('./clipboard-export')
-        sketchAssets = await renderSketchClipboardRepresentations(editor.state.doc, editor.state.page, editor.state.selection)
-        if (!current()) throw new Error('复制期间选择已变化，原图层已保留')
-        // Keep combined clipboard payload under the 32 MiB host limit; internal `forma` always wins.
-        const encoder = new TextEncoder()
-        const baseBytes = encoder.encode(forma).byteLength + encoder.encode(plainText).byteLength
-        const svgBytes = sketchAssets.svg ? encoder.encode(sketchAssets.svg).byteLength : 0
-        const imgBytes = sketchAssets.image ? encoder.encode(sketchAssets.image).byteLength : 0
-        if (baseBytes + svgBytes + imgBytes > 30 * 1024 * 1024) {
-          sketchAssets = baseBytes + svgBytes <= 30 * 1024 * 1024 ? { svg: sketchAssets.svg } : {}
+      const writeClipboard = async () => {
+        let sketchAssets: { svg?: string; image?: string } = {}
+        if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+          const { renderSketchClipboardRepresentations } = await import('./clipboard-export')
+          sketchAssets = await renderSketchClipboardRepresentations(editor.state.doc, editor.state.page, editor.state.selection)
+          if (!current()) throw new Error('复制期间选择已变化，原图层已保留')
+          // Keep combined clipboard payload under the 32 MiB host limit; internal `forma` always wins.
+          const encoder = new TextEncoder()
+          const baseBytes = encoder.encode(forma).byteLength + encoder.encode(plainText).byteLength
+          const svgBytes = sketchAssets.svg ? encoder.encode(sketchAssets.svg).byteLength : 0
+          const imgBytes = sketchAssets.image ? encoder.encode(sketchAssets.image).byteLength : 0
+          if (baseBytes + svgBytes + imgBytes > 30 * 1024 * 1024) {
+            sketchAssets = baseBytes + svgBytes <= 30 * 1024 * 1024 ? { svg: sketchAssets.svg } : {}
+          }
         }
+        const native = desktopBridge()?.clipboard
+        if (native) {
+          const result = await native.write({
+            forma,
+            text: plainText,
+            ...(sketchAssets.svg ? { svg: sketchAssets.svg } : {}),
+            ...(sketchAssets.image ? { image: sketchAssets.image } : {}),
+          })
+          if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '复制已取消' : result.message)
+        } else await writeWebGraphClipboard(forma, sketchAssets.svg || sketchAssets.image ? { text: plainText, ...sketchAssets } : undefined)
+        copiedPackets.set(editor, forma)
       }
-      const native = desktopBridge()?.clipboard
-      if (native) {
-        const result = await native.write({
-          forma,
-          text: plainText,
-          ...(sketchAssets.svg ? { svg: sketchAssets.svg } : {}),
-          ...(sketchAssets.image ? { image: sketchAssets.image } : {}),
-        })
-        if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '复制已取消' : result.message)
-      } else await writeWebGraphClipboard(forma, sketchAssets.svg || sketchAssets.image ? { text: plainText, ...sketchAssets } : undefined)
+      const pending = writeClipboard()
+      pendingClipboardWrites.set(editor, pending)
+      try { await pending } finally { if (pendingClipboardWrites.get(editor) === pending) pendingClipboardWrites.delete(editor) }
       action.result(command === 'copy' ? ActionOutcome.observed : ActionOutcome.unchanged)
-      copiedPackets.set(editor, forma)
       if (command === 'cut') {
         if (!current()) throw new Error('复制期间选择已变化，原图层已保留')
         const version = editor.state.version
@@ -1021,6 +1030,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     }
     if (command === 'paste' || command === 'paste-to-replace' || command === 'paste-in-place' || command === 'paste-over-selection' || command === 'paste-here') {
       if (command === 'paste-here' && (!options.worldPoint || !Number.isFinite(options.worldPoint.x) || !Number.isFinite(options.worldPoint.y))) throw new Error('粘贴位置无效')
+      // A fast copy → paste chord must wait until the OS clipboard carries the
+      // packet this copy produced instead of pasting the previous clipboard.
+      await pendingClipboardWrites.get(editor)
+      if (!current()) throw new Error('读取剪贴板期间设计已变化，请重新粘贴')
       const content = await readClipboard()
       if (!current()) throw new Error('读取剪贴板期间设计已变化，请重新粘贴')
       let normalized: string | undefined

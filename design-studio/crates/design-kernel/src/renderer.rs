@@ -4886,14 +4886,25 @@ impl Engine {
         Ok(())
     }
     pub fn render(&mut self, options: &RenderOptions) -> Result<Vec<u8>, String> {
+        self.render_degradable(options).map(|(bytes, _)| bytes)
+    }
+    /// Display byte frame plus whether resource pressure selected the
+    /// degraded path. Exact callers keep [`Self::render_exact`].
+    pub(crate) fn render_degradable(
+        &mut self,
+        options: &RenderOptions,
+    ) -> Result<(Vec<u8>, bool), String> {
         if self.should_budget_display(options) {
-            return self.finish_degraded_display(options);
+            return self
+                .finish_degraded_display(options)
+                .map(|bytes| (bytes, true));
         }
         match self.render_exact(options) {
-            Ok(bytes) => Ok(bytes),
-            Err(error) if display_pressure(&error) && !self.display_degrade => {
-                self.finish_degraded_display(options).map_err(|_| error)
-            }
+            Ok(bytes) => Ok((bytes, false)),
+            Err(error) if display_pressure(&error) && !self.display_degrade => self
+                .finish_degraded_display(options)
+                .map(|bytes| (bytes, true))
+                .map_err(|_| error),
             Err(error) => Err(error),
         }
     }

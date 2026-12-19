@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { VectorEngine, import_sketch_json, export_fig_report_json } from './generated/design-kernel/design_kernel'
 import { importFig } from './import-fig'
-import type { DesignDocument } from './model'
+import { paint, type DesignDocument } from './model'
 
 test('FIG keeps Sketch-only master backgrounds out of icon instances, including resized symbols, and reports nonzero compound Booleans as union', () => {
   const file = new URL('../../../testing/fixtures/sketch-public-20261105/ui-design-kit/WFP Favicons.sketch', import.meta.url)
@@ -32,4 +32,25 @@ test('FIG keeps Sketch-only master backgrounds out of icon instances, including 
   const antialiasedEdgeResidualBudget = 3
   const residual = after[0].reduce((sum,b,i) => sum + Math.abs(b - before[0][i]), 0)
   expect(residual).toBeLessThanOrEqual(antialiasedEdgeResidualBudget)
+}, 30000)
+
+
+test('FIG reports dropped Sketch instance tint fills when the master background is excluded', () => {
+  const file = new URL('../../../testing/fixtures/sketch-public-20261105/ui-design-kit/WFP Favicons.sketch', import.meta.url)
+  const doc: DesignDocument = JSON.parse(import_sketch_json(readFileSync(file))).document
+  for (const node of Object.values(doc.nodes)) {
+    if (!node.instance) continue
+    const tint = paint()
+    tint.id = 'sketch-instance-tint'
+    tint.kind = 'solid'
+    tint.color = '#00aa88'
+    tint.opacity = 0.35
+    tint.visible = true
+    node.fills = [tint]
+  }
+  const board = Object.values(doc.nodes).find(n => n.name === '192x192')!
+  const page = doc.pages.find(p => p.children.includes(board.id))!
+  const [fig,,notes] = export_fig_report_json(JSON.stringify(doc), page.id)
+  expect(notes).toContain('sketch-instance-tint-omitted-in-fig')
+  expect(importFig(fig).document.pages.length).toBeGreaterThan(0)
 }, 30000)

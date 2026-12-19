@@ -10,6 +10,29 @@ use crate::{
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
+/// Convert one parametric arc into at most quarter-circle cubics.
+pub(crate) fn arc_to_cubics(
+    center: Point,
+    radius: Point,
+    start: f64,
+    sweep: f64,
+    out: &mut Vec<Command>,
+) {
+    let steps = (sweep.abs() / std::f64::consts::FRAC_PI_2).ceil().max(1.) as usize;
+    for step in 0..steps {
+        let a = start + sweep * step as f64 / steps as f64;
+        let b = start + sweep * (step + 1) as f64 / steps as f64;
+        let k = 4. / 3. * ((b - a) / 4.).tan();
+        let p = |t: f64| Point::new(center.x + radius.x * t.cos(), center.y + radius.y * t.sin());
+        let tangent = |t: f64| Point::new(-radius.x * t.sin(), radius.y * t.cos());
+        out.push(Command::Cubic(
+            p(a) + tangent(a) * k,
+            p(b) - tangent(b) * k,
+            p(b),
+        ));
+    }
+}
+
 struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
@@ -956,23 +979,7 @@ pub(crate) fn corner_geometry(
                 radius,
                 start,
                 sweep,
-            } => {
-                let steps = (sweep.abs() / std::f64::consts::FRAC_PI_2).ceil().max(1.) as usize;
-                for step in 0..steps {
-                    let a = start + sweep * step as f64 / steps as f64;
-                    let b = start + sweep * (step + 1) as f64 / steps as f64;
-                    let k = 4. / 3. * ((b - a) / 4.).tan();
-                    let p = |t: f64| {
-                        Point::new(center.x + radius.x * t.cos(), center.y + radius.y * t.sin())
-                    };
-                    let tangent = |t: f64| Point::new(-radius.x * t.sin(), radius.y * t.cos());
-                    path.commands.push(Command::Cubic(
-                        p(a) + tangent(a) * k,
-                        p(b) - tangent(b) * k,
-                        p(b),
-                    ));
-                }
-            }
+            } => arc_to_cubics(center, radius, start, sweep, &mut path.commands),
             command => path.commands.push(command),
         }
     }

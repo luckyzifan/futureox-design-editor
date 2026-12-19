@@ -423,8 +423,8 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   color: var(--workspace-muted);
 }
 .editor-shell .properties-tab-buttons > [role=tab][aria-selected=true] {
-  background: #fff;
-  color: #233e8d;
+  background: var(--workspace-panel);
+  color: var(--workspace-accent);
   box-shadow: inset 0 -2px 0 var(--workspace-accent);
 }
 .editor-shell[data-ui-mode] .properties-content .inspector :is(h3, h4) {

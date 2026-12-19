@@ -2227,6 +2227,9 @@ export class Editor {
     return !!this.state.sketchSmartLayoutPaused && interfacePreference.getSnapshot().uiMode === 'sketch'
   }
   private readonly workspaceTabViews = new Map<string, { page: string; selection: string[]; view: View }>()
+  forgetWorkspaceTabView(id: string) {
+    this.workspaceTabViews.delete(id)
+  }
   load(value: unknown, preserveView=false, restoreTabView=false, restoreHistory=false) {
     if (this.disposed) return false
     this.clearDeferredPanelCommit()
@@ -2457,6 +2460,9 @@ export class Editor {
     // Exclusions depend on the query point and density; topology and world
     // matrices depend only on the immutable document, not the camera.
     const context = this.pickContext(d), {parents} = context
+    const currentParents = liveParents ?? this.parentMap()
+    const liveLocked = (id: string) =>
+      isEffectivelyLocked(this.state.doc, repeatSourceId(d, id), currentParents)
     const rendered = context.parents.hasSketchMasks ? (context.maskScene ??= sketchMaskScene(d)) : d
     const {parents: renderParents, matrices} = this.pickContext(rendered)
     const matrixFor = (id: string): Matrix => {
@@ -2543,7 +2549,7 @@ export class Editor {
       .query({ x: p.x - tol, y: p.y - tol, width: tol * 2, height: tol * 2 })
       .reverse()) {
       const n = d.nodes[e.id]
-      if ((e.locked && !includeLocked) || n.kind === 'group' || !live(e.id) || (eligible&&!eligible(n))) continue
+      if (((e.locked || liveLocked(e.id)) && !includeLocked) || n.kind === 'group' || !live(e.id) || (eligible&&!eligible(n))) continue
       const renderedSelf = rendered.nodes[e.id] ?? n
       const shallowMaskGroup = !deep && !n.locked && !n.instanceOrigin && n.maskChain === undefined && d.nodes[parents.get(e.id) ?? '']?.kind === 'group'
       if (!shallowMaskGroup && renderedSelf.mask && renderedSelf.maskType !== 'shape' && renderedSelf.maskType !== 'outline' && (renderedSelf.opacity <= 0 || isEmptyLeafAlphaMask(renderedSelf))) continue

@@ -809,28 +809,9 @@ fn validate_profile_for_brush(ps: &[WidthPoint], closed: bool) -> Result<(), Str
     if ps.is_empty() {
         return Ok(());
     }
-    if ps.len() > 512
-        || ps.iter().any(|p| {
-            !p.position.is_finite()
-                || !(0. ..=1.).contains(&p.position)
-                || !p.left.is_finite()
-                || !(0. ..=4.).contains(&p.left)
-                || !p.right.is_finite()
-                || !(0. ..=4.).contains(&p.right)
-        })
-        || ps.windows(2).any(|p| p[1].position - p[0].position < 1e-6)
-    {
-        return Err(
-            "Width profile requires ordered, distinct positions (0–1) and widths (0–4)".into(),
-        );
-    }
-    if closed
-        && let (Some(a), Some(b)) = (ps.first(), ps.last())
-        && a.position == 0.
-        && b.position == 1.
-        && ((a.left - b.left).abs() > 1e-9 || (a.right - b.right).abs() > 1e-9)
-    {
-        return Err("Closed stroke profile must have matching widths at 0 and 1".into());
+    crate::stroke::validate_width_profile(ps)?;
+    if closed {
+        crate::stroke::validate_seam(ps)?;
     }
     Ok(())
 }

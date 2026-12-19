@@ -29,6 +29,7 @@ export default defineConfig(async ({ command }) => {
   const identity = parseRenderDiagnosticBuildIdentity(process.env.FUTUREOX_RENDER_DIAGNOSTIC_BUILD_IDENTITY) ??
     await renderDiagnosticBuildIdentity(fileURLToPath(new URL('../../', import.meta.url)), command)
   return {
+    cacheDir: fileURLToPath(new URL('./.cache/vite', import.meta.url)),
     define: { __CORE_RENDER_DIAGNOSTIC_BUILD__: JSON.stringify(identity) },
     plugins: [
       react(),

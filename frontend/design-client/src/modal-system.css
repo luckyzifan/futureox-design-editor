@@ -49,6 +49,73 @@ body[data-ui-mode="figma"] :is(
   --workspace-shadow: 0 12px 32px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08);
 }
 
+:root[data-figma-appearance="dark"] body[data-ui-mode="figma"] :is(
+  .modal-backdrop,
+  .settings-backdrop,
+  .feature-backdrop,
+  .plugin-panel-backdrop,
+  .frame-preset-backdrop,
+  .batch-rename-backdrop,
+  .shape-builder-backdrop,
+  .specification-backdrop,
+  .check-designs-backdrop,
+  .command-search-backdrop,
+  .page-menu,
+  .rotate-copies-floating-layer,
+  .multi-boolean-menu,
+  .figma-font-popover,
+  .figma-shared-style-popover,
+  .property-color-popover,
+  .tool-popover-content,
+  .file-menu,
+  .sketch-fade-popup,
+  .canvas-context-menu,
+  .gradient-stop-context-menu,
+  .nomi-settings-backdrop,
+  .nomi-settings-modal,
+  .nomi-model-popover,
+  .nomi-ctx-ring-tip,
+  .local-window-popover,
+  .sketch-grid-backdrop,
+  .gpu-memory-panel
+) {
+  --workspace-panel: #2c2c2c;
+  --workspace-canvas: #1e1e1e;
+  --workspace-surface: #2c2c2c;
+  --workspace-surface-subtle: #1e1e1e;
+  --workspace-bg: #2c2c2c;
+  --workspace-ink: #ffffff;
+  --workspace-text: #ffffff;
+  --workspace-text-muted: #b3b3b3;
+  --workspace-muted: #b3b3b3;
+  --workspace-border: rgba(255, 255, 255, 0.12);
+  --workspace-hover: #383838;
+  --workspace-field: #383838;
+  --workspace-control: #383838;
+  --workspace-accent: #0c8ce9;
+  --workspace-accent-hover: #0a78ca;
+  --workspace-selected: rgba(12, 140, 233, 0.28);
+  --workspace-selected-ink: #ffffff;
+  --workspace-danger: #f0655c;
+  --workspace-shadow: 0 12px 32px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --text-muted: #b3b3b3;
+  --muted: #b3b3b3;
+  --control-bg: #383838;
+  --panel: #2c2c2c;
+  --text: #ffffff;
+  --border: rgba(255, 255, 255, 0.12);
+  color-scheme: dark;
+  color: var(--workspace-text);
+}
+
+:root[data-figma-appearance="dark"] body[data-ui-mode="figma"] :is(
+  .modal-backdrop, .settings-backdrop, .feature-backdrop
+) :is(.remote-modal, .design-tools, .settings-dialog, .plugin-panel, .frame-preset-panel, .batch-rename-dialog, .shape-builder-dialog) [role="alert"] {
+  background: #3b1619;
+  border-color: #7f2a2f;
+  color: #ffb4b4;
+}
+
 :root:not([data-sketch-appearance=dark]) body[data-ui-mode="sketch"] :is(
   .modal-backdrop,
   .settings-backdrop,

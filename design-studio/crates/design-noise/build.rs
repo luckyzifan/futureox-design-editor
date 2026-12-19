@@ -1,5 +1,6 @@
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// The immutable numeric LUTs, in canonical resource order.
 const ASSETS: &[&str] = &[
@@ -22,10 +23,26 @@ const VERSION: u32 = 1;
 /// Per-asset manifest record: offset u64, length u64, SHA-256 [u8; 32].
 const RECORD_BYTES: usize = 48;
 
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok().and_then(|meta| meta.modified().ok())
+}
+
+fn fresh_output(source: Option<SystemTime>, output: &Path) -> bool {
+    let Some(source) = source else {
+        return false;
+    };
+    std::fs::metadata(output)
+        .ok()
+        .filter(|meta| meta.len() > 0)
+        .and_then(|meta| meta.modified().ok())
+        .is_some_and(|output| output >= source)
+}
+
 fn compress_asset(raw: &[u8], name: &str, out_dir: &Path) {
     let compressed = miniz_oxide::deflate::compress_to_vec(raw, 7);
     let tmp = out_dir.join(format!("{name}.deflate.tmp"));
-    std::fs::write(&tmp, &compressed).unwrap_or_else(|e| panic!("write {}: {e}", tmp.display()));
+    std::fs::write(&tmp, &compressed)
+        .unwrap_or_else(|e| panic!("write {}: {e}", tmp.display()));
     let dst = out_dir.join(format!("{name}.deflate"));
     std::fs::rename(&tmp, &dst)
         .unwrap_or_else(|e| panic!("rename {} -> {}: {e}", tmp.display(), dst.display()));
@@ -43,33 +60,57 @@ fn compress_asset(raw: &[u8], name: &str, out_dir: &Path) {
 /// Both shapes come from the same source bytes, so native mapping and the WASM
 /// fallback are bit-identical by construction.
 fn main() {
-    let src_dir =
-        Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("src");
+    let manifest_dir =
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let src_dir = manifest_dir.join("src");
     let out_dir = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("texture_noise");
     std::fs::create_dir_all(&out_dir).expect("create OUT_DIR/texture_noise");
     let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    println!("cargo::rerun-if-changed=build.rs");
 
-    let mut raw_assets: Vec<Vec<u8>> = Vec::with_capacity(ASSETS.len());
+    let build_time = modified(&manifest_dir.join("build.rs"));
+    let mut source_times = Vec::with_capacity(ASSETS.len());
     let mut stale: Vec<usize> = Vec::new();
     for (index, name) in ASSETS.iter().enumerate() {
         let src = src_dir.join(name);
         println!("cargo::rerun-if-changed={}", src.display());
-        let raw = std::fs::read(&src)
-            .unwrap_or_else(|e| panic!("read texture_noise asset {}: {e}", src.display()));
-
-        // Shape 1: per-asset deflate for the embedded (WASM) path.
+        let source_time = modified(&src);
         let dst = out_dir.join(format!("{name}.deflate"));
-        let up_to_date = match (std::fs::metadata(&src), std::fs::metadata(&dst)) {
-            (Ok(s), Ok(d)) if d.len() > 0 => match (s.modified(), d.modified()) {
-                (Ok(sm), Ok(dm)) => dm >= sm,
-                _ => false,
-            },
-            _ => false,
-        };
-        if !up_to_date {
+        if !fresh_output(source_time, &dst) {
             stale.push(index);
         }
-        raw_assets.push(raw);
+        source_times.push(source_time);
+    }
+
+    let wasm = target_arch == "wasm32";
+    let resource_path = out_dir.join("futureox-noise-luts.v1.bin");
+    let resource_fresh = !wasm
+        && build_time.is_some_and(|build| {
+            fresh_output(Some(build), &resource_path)
+                && source_times
+                    .iter()
+                    .all(|source| fresh_output(*source, &resource_path))
+        });
+    if stale.is_empty() && (wasm || resource_fresh) {
+        return;
+    }
+
+    let mut raw_assets: Vec<Option<Vec<u8>>> = (0..ASSETS.len()).map(|_| None).collect();
+    let mut load = |index: usize| {
+        if raw_assets[index].is_none() {
+            let src = src_dir.join(ASSETS[index]);
+            let raw = std::fs::read(&src)
+                .unwrap_or_else(|e| panic!("read texture_noise asset {}: {e}", src.display()));
+            raw_assets[index] = Some(raw);
+        }
+    };
+    for &index in &stale {
+        load(index);
+    }
+    if !wasm && !resource_fresh {
+        for index in 0..ASSETS.len() {
+            load(index);
+        }
     }
 
     // Independent assets compress deterministically; use bounded workers instead
@@ -86,23 +127,29 @@ fn main() {
                 let out_dir = &out_dir;
                 scope.spawn(move || {
                     for &index in chunk {
-                        compress_asset(&raw_assets[index], ASSETS[index], out_dir);
+                        let raw = raw_assets[index].as_deref().expect("stale asset loaded");
+                        compress_asset(raw, ASSETS[index], out_dir);
                     }
                 });
             }
         });
     } else if let Some(&index) = stale.first() {
-        compress_asset(&raw_assets[index], ASSETS[index], &out_dir);
+        let raw = raw_assets[index].as_deref().expect("stale asset loaded");
+        compress_asset(raw, ASSETS[index], &out_dir);
     }
 
     // Shape 2: the single read-only resource file with a SHA-256 manifest.
     // The WASM module never opens this filesystem resource; skip building the
     // ~30 MiB file and its SHA-256 manifest for wasm32 targets.
-    if target_arch == "wasm32" {
+    if wasm || resource_fresh {
         return;
     }
+    let raw_assets: Vec<&[u8]> = raw_assets
+        .iter()
+        .map(|raw| raw.as_deref().expect("resource asset loaded"))
+        .collect();
     let header_bytes = 12 + ASSETS.len() * RECORD_BYTES;
-    let payload_bytes: usize = raw_assets.iter().map(Vec::len).sum();
+    let payload_bytes: usize = raw_assets.iter().map(|raw| raw.len()).sum();
     let mut resource = Vec::with_capacity(header_bytes + payload_bytes);
     resource.extend_from_slice(MAGIC);
     resource.extend_from_slice(&VERSION.to_le_bytes());
@@ -119,9 +166,8 @@ fn main() {
         resource.extend_from_slice(raw);
     }
     debug_assert_eq!(resource.len(), header_bytes + payload_bytes);
-    let dst = out_dir.join("futureox-noise-luts.v1.bin");
     let tmp = out_dir.join("futureox-noise-luts.v1.bin.tmp");
     std::fs::write(&tmp, &resource).unwrap_or_else(|e| panic!("write {}: {e}", tmp.display()));
-    std::fs::rename(&tmp, &dst)
-        .unwrap_or_else(|e| panic!("rename {} -> {}: {e}", tmp.display(), dst.display()));
+    std::fs::rename(&tmp, &resource_path)
+        .unwrap_or_else(|e| panic!("rename {} -> {}: {e}", tmp.display(), resource_path.display()));
 }

@@ -32,7 +32,11 @@ pub fn validate(s: &Stroke) -> Result<(), String> {
     if !s.dash_offset.is_finite() || s.dash_offset.abs() > 1e7 {
         return Err("Invalid dash offset".into());
     }
-    let ps = &s.width_profile;
+    validate_width_profile(&s.width_profile)?;
+    Ok(())
+}
+
+pub(crate) fn validate_width_profile(ps: &[WidthPoint]) -> Result<(), String> {
     if ps.len() > 512
         || ps.iter().any(|p| {
             !p.position.is_finite()
@@ -89,7 +93,7 @@ impl Node {
     }
 }
 
-fn validate_seam(ps: &[WidthPoint]) -> Result<(), String> {
+pub(crate) fn validate_seam(ps: &[WidthPoint]) -> Result<(), String> {
     if let (Some(a), Some(b)) = (ps.first(), ps.last())
         && a.position == 0.
         && b.position == 1.
