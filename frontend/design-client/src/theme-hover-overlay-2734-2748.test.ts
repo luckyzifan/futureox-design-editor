@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { rotatedResizeCursor } from './rotated-cursor'
 
-const read = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8')
+// Checked-out sources keep the platform line endings; these contracts are about the rules.
+const read = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const source = {
   fields: read('./fields.tsx'),
   keyboard: read('./modal-keyboard.ts'),

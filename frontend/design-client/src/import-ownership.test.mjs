@@ -306,7 +306,7 @@ test('a busy rejected direct switch does not retire the already accepted request
 
 test('actual native cancel effects invalidate ownership and detach from replaced input refs', () => {
   for (const name of ['App.tsx', 'TextStylePanel.tsx', 'DesignTools.tsx']) {
-    const source = readFileSync(new URL(name, import.meta.url), 'utf8')
+    const source = readFileSync(new URL(name, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
     const match = source.match(/  useEffect\(\(\) => \{\n    const input = file\.current\n    const onCancel = \(\) => (?:fileImports|imports)\.invalidate\(\)[\s\S]*?\n  \}\)/g)
     assert.equal(match?.length, 1, `${name} native cancel effect changed`)
     const owner = new ImportOwner(), current = editor(), inputA = new EventTarget(), inputB = new EventTarget()
