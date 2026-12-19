@@ -14,6 +14,7 @@ import {
   haveHostCc,
   haveZig,
   verifyNativeAccelCross,
+  verifyNativeAccelCrossParallel,
 } from './verify-native-accel-cross.mjs'
 
 test('the checker covers every translation unit the native-accel build script compiles', () => {
@@ -23,8 +24,10 @@ test('the checker covers every translation unit the native-accel build script co
   assert.deepEqual(buildRsUnits('b.include("csrc").file("csrc/a.c").file("csrc/b.cpp")'), ['a.c', 'b.cpp'])
 })
 
-test('host C/C++ compilers build native-accel C11 and C++17 units cleanly with -Werror', { skip: !haveHostCc() }, () => {
+test('host C/C++ compilers build native-accel C11 and C++17 units cleanly with -Werror', { skip: !haveHostCc() }, async () => {
   const result = verifyNativeAccelCross({ includeHostCc: true, includeZig: false })
+  const parallel = await verifyNativeAccelCrossParallel({ includeHostCc: true, includeZig: false, concurrency: 4 })
+  assert.deepEqual(parallel, result)
   assert.equal(result.ok, true)
   for (const unit of PORTABLE_C11_UNITS) {
     assert.ok(result.checked.some(entry => entry.unit === unit && entry.target === 'host'), `missing host build for ${unit}`)
@@ -38,8 +41,8 @@ test('host C/C++ compilers build native-accel C11 and C++17 units cleanly with -
   assert.ok(result.checked.some(entry => entry.unit === 'abi_layout.h' && entry.target === 'host'))
 })
 
-test('Zig cross-compiles all C11 SIMD/Crypto/SHM and C++17 Pixel/DirectWrite units across 6 OS/CPU targets with -Werror', { skip: !haveZig() }, () => {
-  const result = verifyNativeAccelCross({ includeHostCc: false, includeZig: true, requireZig: true })
+test('Zig cross-compiles all C11 SIMD/Crypto/SHM and C++17 Pixel/DirectWrite units across 6 OS/CPU targets with -Werror', { skip: !haveZig() }, async () => {
+  const result = await verifyNativeAccelCrossParallel({ includeHostCc: false, includeZig: true, requireZig: true })
   assert.equal(result.ok, true)
   assert.deepEqual(result.skipped, [])
   for (const unit of [...PORTABLE_C11_UNITS, ...PORTABLE_CPP17_UNITS]) {
