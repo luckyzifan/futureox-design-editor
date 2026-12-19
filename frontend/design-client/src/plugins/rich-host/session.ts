@@ -3,7 +3,7 @@ import { parameterValues, unpackHostBinaryMessage, type PluginParameterValue } f
 import { prepareSketchDataSupplier } from '../../sketch-data'
 import { bundledResource, supplierImage } from './sketch-resource-images'
 import { createEditorDesignAutomation } from '../../automation'
-import { planFontImport } from '../../automation/design-system'
+import { planSystemFont } from './system-font-import'
 import { capturePluginRegion } from '../../automation/export'
 import { AutomationError } from '../../automation/types'
 import { emptySystem, variableValue as resolveVariableValue } from '../../design-system'
@@ -541,17 +541,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     let fontId = systemFaceImports.get(face.id)
     if (!fontId) {
       if (pendingOpCount() >= PLUGIN_LIMITS.batchOps) flushQueued()
-      const slug = (text: string) => text.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'font'
-      const id = `font:sys:${slug(job.family)}-${slug(job.style)}`
-      const params = { id, data, faceIndex: face.index ?? 0, embeddingAllowed: true }
-      const fonts: NonNullable<DesignDocument['fonts']> = { ...(editor.authoredDocument.fonts || {}) }
-      for (const pending of pendingFonts.values()) fonts[pending.id] = pending.resource
-      const plan = planFontImport(fonts, params)
+      const plan = planSystemFont(editor.authoredDocument.fonts, pendingFonts.values(), job, data, face.index ?? 0)
       fontId = plan.id
-      pendingFonts.set(fontId, { id: fontId, family: plan.result.family, resource: plan.resource, params })
+      if (plan.pending) {
+        pendingFonts.set(fontId, plan.pending)
+        fontFamilies = null
+        markCommandsDirty()
+      }
       systemFaceImports.set(face.id, fontId)
-      fontFamilies = null
-      markCommandsDirty()
     }
     const key = job.family.trim().toLowerCase()
     systemFontAliases.set(`${key}|${parsed.weight}|${parsed.italic ? 'i' : 'n'}`, fontId)
