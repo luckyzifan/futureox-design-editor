@@ -66,7 +66,7 @@ jobs:
       - name: Install Bun for the repository build
         shell: pwsh
         run: |
-          npm install --global bun@1.4.0
+          npm install --global bun@1.5.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           bun --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -98,14 +98,14 @@ jobs:
       - name: Install the locked client and desktop dependencies
         shell: pwsh
         run: |
-          npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
+          npm exec --yes --package=bun@1.5.0 -- bun install --cwd frontend/design-client --frozen-lockfile
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
+          npm exec --yes --package=bun@1.5.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build the base package from this checkout
         shell: pwsh
         run: |
-          npm exec --yes --package=bun@1.4.0 -- node frontend/design-desktop/scripts/build.mjs --release
+          npm exec --yes --package=bun@1.5.0 -- node frontend/design-desktop/scripts/build.mjs --release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node frontend/design-desktop/scripts/package.mjs --build-tag=ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

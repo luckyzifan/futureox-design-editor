@@ -60,6 +60,22 @@ class BuildWebTests(unittest.TestCase):
             self.assertNotEqual(build_web.kernel_input_fingerprint(args, root),
                                 build_web.kernel_input_fingerprint(toggled, root))
 
+    def test_native_slide_shader_is_not_a_wasm_dependency(self):
+        args = build_web.argument_parser().parse_args([])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shaders = root / 'design-studio/crates/design-gpu-packet/shaders'
+            shaders.mkdir(parents=True)
+            before = build_web.kernel_input_fingerprint(args, root)
+            (shaders / 'slide-blur.wgsl').write_text('native', encoding='utf8')
+            self.assertEqual(before, build_web.kernel_input_fingerprint(args, root))
+            (shaders / 'new.wgsl').write_text('new', encoding='utf8')
+            self.assertNotEqual(before, build_web.kernel_input_fingerprint(args, root))
+        # If a WASM input starts referencing it, restore it to the fingerprint.
+        for relative, path in build_web._kernel_input_paths(build_web.ROOT):
+            if relative.endswith('.rs'):
+                self.assertNotIn(b'slide-blur.wgsl', path.read_bytes(), relative)
+
     def test_external_and_gpu_packet_inputs_invalidate_the_reuse_key(self):
         args = build_web.argument_parser().parse_args([])
         with tempfile.TemporaryDirectory() as directory:

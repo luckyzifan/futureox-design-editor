@@ -227,7 +227,12 @@ def _kernel_input_paths(root):
                         pending.append(Path(entry.path))
                     elif entry.is_file():
                         file_path = Path(entry.path)
-                        paths.append((file_path.relative_to(root).as_posix(), file_path))
+                        relative = file_path.relative_to(root).as_posix()
+                        # Only the native wgpu device includes this source. All
+                        # shared and future shaders remain hashed by default.
+                        if relative == 'design-studio/crates/design-gpu-packet/shaders/slide-blur.wgsl':
+                            continue
+                        paths.append((relative, file_path))
     paths.sort(key=lambda item: item[0])
     return paths
 
