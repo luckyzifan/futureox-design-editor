@@ -90,6 +90,10 @@ try {
   })
   await page.locator('.app-shell[data-editor-ready="true"]').waitFor({ timeout: 45000 })
   canvas = page.getByTestId('canvas')
+  // The page background can be opaque while every fill is missing. Only
+  // use content-specific thresholds on these exact, known opening fixtures.
+  const dashboard = 'd494693eadf269e7fa29e4cc56e893f5890c02f4d96f4561065c851818a85d70'
+  const corners = '2d1aa94b4fffa882bb229dfebd7c5e30ed6fc9ae3390071cb40c953ff2d942b6'
   const shot = async name => {
     const checkCpuSurfaceOnly = !verifyCompositor && acceptCpu &&
       await canvas.locator('canvas.kernel-surface[data-frame-visible="true"]').count() > 0
@@ -109,7 +113,14 @@ try {
         ctx.drawImage(el, 0, 0)
         const rgba = ctx.getImageData(0, 0, width, height).data
         const sha = new Uint8Array(await crypto.subtle.digest('SHA-256', rgba))
-        return { width, height, hasColor: rgba.some((v, index) => index % 4 !== 3 && v !== 0),
+        let dark = 0, grayFill = 0
+        for (let i = 0; i < rgba.length; i += 4) {
+          if (rgba[i + 3] < 250) continue
+          const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2]
+          if (Math.max(r, g, b) < 100) dark++
+          if (r >= 210 && r <= 225 && Math.abs(r - g) < 3 && Math.abs(g - b) < 3) grayFill++
+        }
+        return { width, height, dark, grayFill, hasColor: rgba.some((v, index) => index % 4 !== 3 && v !== 0),
           nonzero: rgba.some(v => v !== 0),
           sha256: Array.from(sha, value => value.toString(16).padStart(2, '0')).join('') }
       })))
@@ -117,6 +128,12 @@ try {
       if (checkCpuSurfaceOnly) assert.ok(frames.some(frame => frame.nonzero), 'The exact CPU fallback bitmap was empty')
       result.compositorPixels ??= {}
       result.compositorPixels[name] = frames
+      if (name === 'open' && !material) {
+        if (result.input.sha256 === dashboard)
+          assert.ok(frames.some(f => f.dark > f.width * f.height * 0.05), 'Missing dark dashboard artwork')
+        if (result.input.sha256 === corners)
+          assert.ok(frames.some(f => f.grayFill > f.width * f.height * 0.005), 'Missing gray corner fills')
+      }
     }
     const bounds = await canvas.boundingBox()
     assert.ok(bounds?.width > 100 && bounds.height > 100, 'Missing visible canvas')
@@ -465,7 +482,11 @@ try {
       const to = { x: from.x + delta.x, y: from.y + delta.y }
       const heldHash = await drag(from, to, name)
       result.steps.push({ name: `${name}-held`, pixelHash: heldHash })
-      const after = await settleEdit(name, before, (a, b) => Math.hypot(a.transform[4] - b.transform[4], a.transform[5] - b.transform[5]) > 5)
+      // The pointer delta is in CSS pixels. At 513% a 20px move is
+      // smaller than four document units even when committed exactly.
+      const zoom = (await state()).view.zoom
+      const after = await settleEdit(name, before, (a, b) =>
+        Math.hypot(a.transform[4] - b.transform[4], a.transform[5] - b.transform[5]) * zoom > 5)
       const current = midpoint(await geometry()), scale = (await state()).view.zoom
       assert.ok(Math.abs(current.x - outlineCenter.x - (after.transform[4] - before.transform[4]) * scale) <= 2 &&
         Math.abs(current.y - outlineCenter.y - (after.transform[5] - before.transform[5]) * scale) <= 2,
@@ -494,7 +515,7 @@ try {
     const edge = await handle('resize-edge', 1)
     const resizeHeld = await drag(edge, { x: edge.x + 23, y: edge.y }, 'resize')
     result.steps.push({ name: 'resize-held', pixelHash: resizeHeld })
-    const resized = await settleEdit('resize', reversed, (a, b) => a.width > b.width + 2)
+    const resized = await settleEdit('resize', reversed, (a, b) => (a.width - b.width) * editZoom / 100 > 2)
     const movedAgain = await move('move-after-resize', resized, { x: -16, y: 12 })
 
     stage = 'inspector, history and cancel'

@@ -208,3 +208,14 @@ test('CurveArenaSlot diff-copy reuse matches fresh decode byte-for-byte across l
     const d=compile();sameScene(d.reused,d.fresh)
   }finally{f.engine.free()}
 })
+
+test('WASM packets retain visible image fills and the compositing defaults after a compact handoff', () => {
+  const { engine, shape, options } = fixture()
+  try {
+    const scene = decodeScenePacket(engine.compile_gpu_packet(JSON.stringify(options)))
+    const fills = scene.nodes[shape.id].fills
+    expect(fills).toHaveLength(2)
+    expect(fills[0]).toMatchObject({ visible: true, opacity: 1, fit: 'cover', blend: 'normal', image: png })
+    expect(fills[1]).toMatchObject({ visible: true, opacity: 0.5, fit: 'cover', blend: 'normal', image: png })
+  } finally { engine.free() }
+})

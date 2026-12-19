@@ -30,7 +30,7 @@ import { usesNativePreviewTiles } from './native-preview-tiles-policy'
 import { createRenderDiagnostics, snapshotResourceFields, setGpuDiagnosticSink, setGpuDiagnosticsDetail } from '../../../design-desktop/src/render-terminal-diagnostics.mjs'
 import { NavigationJournal, validateNavigationJournalOptions } from './navigation-journal'
 import { renderFailureEnvelope, renderErrorWithBudget } from './render-diagnostics'
-import { readAuthoredSnapshot } from './authored-snapshot'
+import { readAuthoredPatch, readAuthoredSnapshot } from './authored-snapshot'
 import {
   transcode_export_png as raw_transcode_export_png,
   transcode_export_png_with_quality as raw_transcode_export_png_with_quality,
@@ -2874,10 +2874,9 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         if (prepared && (prepared.kernel !== kernel || predecessor !== preparedSource ||
             actualBefore !== preparedSource?.document)) throw Error('STALE_AUTHORED_PATCH_BASE')
         const patch = (bitmapRotation ? bitmapCommit?.patch : undefined) ?? failureAttempt(4, () => {
-          const value = JSON.parse(request.documentPatch)
-          if (bitmapRotation) return expandBitmapRotationPatch(laneState.interactionDocument, value)
-          if (transformOnly) return expandTransformOnlyPatch(laneState.interactionDocument, value)
-          return value as DocumentPatch
+          if (bitmapRotation) return expandBitmapRotationPatch(laneState.interactionDocument, JSON.parse(request.documentPatch))
+          if (transformOnly) return expandTransformOnlyPatch(laneState.interactionDocument, JSON.parse(request.documentPatch))
+          return readAuthoredPatch(request.documentPatch)
         })
         if (laneState.interactionDocument) {
           const next = failureAttempt(4, () => applyDocumentPatch(laneState.interactionDocument!, patch))

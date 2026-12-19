@@ -1,7 +1,8 @@
+import { serializeDocumentJson } from '../document-compact-json'
 import { expect, test } from 'vitest'
 import { blank, node } from '../model'
 import { applyDocumentPatch, equalValue } from '../document-patch'
-import { readAuthoredSnapshot } from './authored-snapshot'
+import { readAuthoredPatch, readAuthoredSnapshot } from './authored-snapshot'
 
 test('identical validated envelopes share authored records while edits stay isolated',()=>{
   const doc=blank(),a=node('rectangle',0,0,20,20),b=node('rectangle',40,0,20,20)
@@ -16,4 +17,23 @@ test('identical validated envelopes share authored records while edits stay isol
   const changed=JSON.stringify({...doc,name:'another revision'})
   expect(readAuthoredSnapshot(changed,{json,document:canvas})).not.toBe(canvas)
   expect(()=>readAuthoredSnapshot('',{json:'',document:canvas})).toThrow()
+})
+
+test('a native compact resize restores authored defaults and preserves deletions', () => {
+  const doc = blank()
+  const board = node('frame', 0, 0, 100, 100)
+  const removed = node('rectangle', 5, 5, 20, 20)
+  doc.nodes = { [board.id]: board, [removed.id]: removed }
+  doc.pages[0].children = [board.id]
+  const next = { ...board, width: 112 }
+  const patch = { nodes: { [board.id]: next, [removed.id]: null }, fields: {} }
+  const compact = serializeDocumentJson(patch)
+  expect(JSON.parse(compact).nodes[board.id]).not.toHaveProperty('children')
+  const full = applyDocumentPatch(doc, patch)
+  const restored = applyDocumentPatch(doc, readAuthoredPatch(compact))
+  expect(restored).toEqual(full)
+  expect(restored.nodes[board.id].children).toHaveLength(0)
+  expect(restored.nodes[board.id].effects).toEqual([])
+  expect(restored.nodes[removed.id]).toBeUndefined()
+  expect(doc.nodes[board.id].width).toBe(100)
 })
