@@ -24,6 +24,29 @@ FO_SYM(futureox_asm_aarch64_rgba8_is_fully_opaque):
     mov x2, #0
     mov w3, #255
     dup v0.16b, w3
+.Lopaque_vec256_loop:
+    sub x4, x1, x2
+    cmp x4, #256
+    b.lo .Lopaque_vec_loop
+    add x5, x0, x2
+    ld4 {v1.16b, v2.16b, v3.16b, v4.16b}, [x5]
+    mov v5.16b, v4.16b
+    add x6, x5, #64
+    ld4 {v1.16b, v2.16b, v3.16b, v4.16b}, [x6]
+    and v5.16b, v5.16b, v4.16b
+    add x6, x5, #128
+    ld4 {v1.16b, v2.16b, v3.16b, v4.16b}, [x6]
+    and v5.16b, v5.16b, v4.16b
+    add x6, x5, #192
+    ld4 {v1.16b, v2.16b, v3.16b, v4.16b}, [x6]
+    and v5.16b, v5.16b, v4.16b
+    cmeq v5.16b, v5.16b, v0.16b
+    uminv b5, v5.16b
+    umov w4, v5.b[0]
+    cmp w4, #255
+    b.ne .Lopaque_no
+    add x2, x2, #256
+    b .Lopaque_vec256_loop
 .Lopaque_vec_loop:
     sub x4, x1, x2
     cmp x4, #64
