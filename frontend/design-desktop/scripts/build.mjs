@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildInputs, buildOutput, buildProfile, buildTarget, cargoArtifactDirectory, hostBundleHashes, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, targetCrtContract, targetDetails } from './build-inputs.mjs'
+import { buildInputs, buildOutput, buildProfile, buildTarget, nativeBuildEnvironment, cargoArtifactDirectory, hostBundleHashes, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, targetCrtContract, targetDetails } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar, installSidecarLink } from './install-sidecar.mjs'
 import { assertStaticMsvcCrtFile } from './pe-imports.mjs'
@@ -117,16 +117,6 @@ const cargoProfileFlags =
     : profile === 'desktop-dev'
       ? ['--profile', 'desktop-dev']
       : []
-const nativeCargoEnv = (() => {
-  if (profile !== 'release') return process.env
-  const env = { ...process.env }
-  if (env.CARGO_ENCODED_RUSTFLAGS) {
-    env.CARGO_ENCODED_RUSTFLAGS = `${env.CARGO_ENCODED_RUSTFLAGS}\x1f-C\x1fstrip=symbols`
-  } else {
-    env.RUSTFLAGS = [env.RUSTFLAGS, '-C', 'strip=symbols'].filter(Boolean).join(' ')
-  }
-  return env
-})()
 // Run frontend typecheck + Vite bundle, the host entry bundling, and native
 // Cargo builds in parallel, once the WASM kernel build has produced the current
 // generated bindings/public WASM. Typecheck and Vite run concurrently inside
@@ -197,7 +187,7 @@ await Promise.all([
       ...(nativeFeatures.length ? ['--features', nativeFeatures.join(',')] : []),
     ],
     design,
-    { env: nativeCargoEnv },
+    { env: nativeBuildEnvironment(profile) },
   ),
 ])
 const targetRoot = process.env.CARGO_TARGET_DIR

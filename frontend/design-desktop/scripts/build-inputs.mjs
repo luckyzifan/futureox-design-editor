@@ -103,6 +103,12 @@ export const BUILD_FILES = [
   'frontend/design-desktop/vendor/ffmpeg/win32-x64/source.json',
 ]
 
+// Cargo chooses RUSTFLAGS before target-specific rustflags, which would
+// discard the repository's +crt-static on MSVC. Only set the profile key.
+export function nativeBuildEnvironment(profile, env = process.env) {
+  return profile === 'release' ? { ...env, CARGO_PROFILE_RELEASE_STRIP: 'symbols' } : env
+}
+
 export function buildProfile(args) {
   const chosen = ['--debug', '--fast', '--release'].filter((flag) => args.includes(flag))
   if (chosen.length > 1) throw Error(`Choose one of --debug, --fast or --release (got ${chosen.join(' + ')})`)
