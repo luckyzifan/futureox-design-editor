@@ -30,7 +30,7 @@ import {
   toFigmaEffects, toFigmaFills, type PluginImage,
 } from './figma-paints'
 import { PluginApiError, PluginClosed } from './errors'
-import { createSketchHostSupport } from './sketch-host'
+import { createSketchHostSupport, parameterValues, unpackHostBinaryMessage } from './sketch-host'
 import type { SketchProcessRunner } from './sketch-process'
 import { figmaType } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
@@ -208,19 +208,6 @@ const WEIGHT_NAMES: [number, string][] = [[100, 'Thin'], [200, 'Extra Light'], [
 /** There is no account or collaboration session; the plugin still sees a stable local identity. */
 const LOCAL_USER = Object.freeze({ id: 'local', name: 'Local user', color: '#0D99FF', photoUrl: null })
 
-function parameterValues(value: PluginSessionOptions['parameters']) {
-  if (value == null) return null
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new PluginApiError('invalid_value', 'Plugin parameters must be an object')
-  const result: Record<string, string | boolean> = {}
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry !== 'string' && typeof entry !== 'boolean')
-      throw new PluginApiError('invalid_value', 'Plugin parameter values must be strings or booleans')
-    result[key] = entry
-  }
-  return result
-}
-
 function clampSize(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
 }
@@ -228,24 +215,6 @@ function styleName(weight: number): string {
   let best = WEIGHT_NAMES[3]
   for (const entry of WEIGHT_NAMES) if (Math.abs(entry[0] - weight) < Math.abs(best[0] - weight)) best = entry
   return best[1]
-}
-function unpackHostBinaryMessage(value: unknown, depth = 0): unknown {
-  if (depth > 32 || value === null || typeof value !== 'object') return value
-  if (Array.isArray(value)) return value.map(item => unpackHostBinaryMessage(item, depth + 1))
-  const rec = value as Record<string, unknown>
-  const keys = Object.keys(rec)
-  if (keys.length === 1 && keys[0] === '__futureox_u8__' && typeof rec.__futureox_u8__ === 'string') {
-    const binary = atob(rec.__futureox_u8__)
-    const out = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
-    return out
-  }
-  const out: Record<string, unknown> = {}
-  for (const key of keys) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
-    out[key] = unpackHostBinaryMessage(rec[key], depth + 1)
-  }
-  return out
 }
 export type PluginSession = ReturnType<typeof createPluginSession>
 

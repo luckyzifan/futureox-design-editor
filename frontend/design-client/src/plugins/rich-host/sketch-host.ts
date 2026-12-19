@@ -25,6 +25,38 @@ type HostSupportOptions = {
   runSketchCommand?: SketchProcessRunner
 }
 
+export function parameterValues(value: Readonly<Record<string, string | boolean>> | null | undefined) {
+  if (value == null) return null
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new PluginApiError('invalid_value', 'Plugin parameters must be an object')
+  const result: Record<string, string | boolean> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry !== 'string' && typeof entry !== 'boolean')
+      throw new PluginApiError('invalid_value', 'Plugin parameter values must be strings or booleans')
+    result[key] = entry
+  }
+  return result
+}
+
+export function unpackHostBinaryMessage(value: unknown, depth = 0): unknown {
+  if (depth > 32 || value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map(item => unpackHostBinaryMessage(item, depth + 1))
+  const rec = value as Record<string, unknown>
+  const keys = Object.keys(rec)
+  if (keys.length === 1 && keys[0] === '__futureox_u8__' && typeof rec.__futureox_u8__ === 'string') {
+    const binary = atob(rec.__futureox_u8__)
+    const out = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
+    return out
+  }
+  const out: Record<string, unknown> = {}
+  for (const key of keys) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+    out[key] = unpackHostBinaryMessage(rec[key], depth + 1)
+  }
+  return out
+}
+
 function finiteText(value: unknown, label: string, max: number): string {
   if (typeof value !== 'string' || !value || value.length > max || /[\u0000-\u001f]/.test(value))
     throw new PluginApiError('invalid_value', `${label} is invalid`)
