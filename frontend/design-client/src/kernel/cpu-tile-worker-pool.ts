@@ -377,6 +377,10 @@ export class CpuTileWorkerPool {
       !isCancelled()
 
     const started = performance.now()
+    // Spawn/boot workers before document serialization so worker module
+    // bootstrap overlaps serialization and the first tile request.
+    const poolSize = Math.min(this.maxWorkers, request.tiles.length)
+    this.ensureWorkers(poolSize)
     let serializeMs = 0
     if (request.document !== this.documentSnapshot || this.serializedDocument === undefined) {
       const serializeStart = performance.now()
@@ -395,8 +399,6 @@ export class CpuTileWorkerPool {
     const revision = this.documentRevision
     const serialized = this.serializedDocument
     const localFonts = this.serializedLocalFonts
-    const poolSize = Math.min(this.maxWorkers, request.tiles.length)
-    this.ensureWorkers(poolSize)
     const activeSlots = this.workers.slice(0, poolSize)
 
     const tileStarted = performance.now()
@@ -507,6 +509,17 @@ export class CpuTileWorkerPool {
 
     try {
       await batchPromise
+    } catch (error) {
+      if (
+        !this.disposed &&
+        !isCancelled() &&
+        !(error instanceof Error && error.message === KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
+      ) {
+        // One failed/timed-out slot must not leave sibling workers consuming
+        // CPU for a batch whose result is already discarded.
+        this.cancelGeneration('tile-fill')
+      }
+      throw error
     } finally {
       batchAbortCleanup?.()
     }

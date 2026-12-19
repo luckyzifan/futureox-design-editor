@@ -39,7 +39,7 @@ import { isZoomSourceHaloAdmission } from './zoom-source-preview'
 import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render-snapshot'
 import { createDesktopHostFontSource, resolveHostFontPayload } from './host-font-resolver'
 import { CpuTileWorkerPool, selectCpuTileWorkerCount } from './cpu-tile-worker-pool'
-import { isOptInFlagEnabled } from './render-flag-policy'
+import { isDefaultOnFlagEnabled } from './render-flag-policy'
 import { compiledKernelModule, kernelModuleShareDescriptor } from './module'
 import { subscribeDesktopMemoryPressure } from './memory-pressure'
 import { clearVerifiedBundledFontCache } from '../bundled-import-fonts'
@@ -1251,8 +1251,10 @@ export class KernelClient {
     const cancelled = () => signal?.aborted || ((!!options.tileViewport || options.livePreview === true) && this.previewEpochs[channel] !== previewEpoch) ||
       (channel === 'canvas' && !!options.tileViewport && this.tileFillEpoch !== tileEpoch) ||
       (channel === 'interaction' && this.interactionScope !== interactionScope)
-    // Bounded multi-worker CPU tile dispatch: activates strictly for multi-tile
-    // CPU batches (never on GPU paths, PNG exports, readbacks, or single tiles).
+    // Default-on bounded multi-worker CPU tile dispatch: activates strictly for
+    // multi-tile CPU batches (never on GPU paths, PNG exports, readbacks, or
+    // single tiles). The explicit build kill switch VITE_DESIGN_CPU_TILE_POOL=0
+    // restores the single primary worker for negative-control bisection.
     const cpuPoolWorkers =
       backend === 'cpu' &&
       !png &&
@@ -1267,7 +1269,7 @@ export class KernelClient {
         ? selectCpuTileWorkerCount({
             hardwareConcurrency: typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : 1,
             hostCap: desktopHost?.renderPolicy?.cpuTileWorkers,
-            enabled: isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_CPU_TILE_POOL'),
+            enabled: isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_CPU_TILE_POOL'),
           })
         : 1
     if (cpuPoolWorkers > 1 && Array.isArray(options.tileViewport)) {

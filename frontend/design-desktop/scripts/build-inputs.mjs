@@ -201,8 +201,11 @@ function isExcludedBuildInput(name) {
   )
 }
 
-// These are compile-time host switches. Always forward explicit zeros so
-// neither Vite defaults nor a previously bundled experiment leak into a run.
+// These are compile-time strict opt-in host switches. Always forward explicit
+// zeros so neither Vite defaults nor a previously bundled experiment leak into
+// a run. Promoted default-on flags (such as VITE_DESIGN_CPU_TILE_POOL) are
+// deliberately excluded so an explicit process.env value of '0' passes through
+// unchanged as the negative-control kill switch without erasing the default.
 const renderSwitches = [
   'VITE_DESIGN_ADAPTIVE_PAN_TILES',
   'VITE_DESIGN_ADAPTIVE_TILE_BUDGET',

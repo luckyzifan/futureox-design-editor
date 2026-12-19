@@ -40,6 +40,8 @@ test('opt-in and promoted default-on flag registries are disjoint and sorted', (
   assert.ok(RUST_KERNEL_DEFAULT_ON_FLAGS.includes('FUTUREOX_POSE_GEOMETRY'))
   assert.ok(RUST_KERNEL_DEFAULT_ON_FLAGS.includes('FUTUREOX_LINE_BASIS'))
   assert.ok(RUST_KERNEL_OPT_IN_FLAGS.includes('FUTUREOX_LINE_BASIS_STRICT'))
+  assert.ok(PROMOTED_DEFAULT_ON_FLAGS.includes('VITE_DESIGN_CPU_TILE_POOL'))
+  assert.equal(EXPERIMENTAL_OPT_IN_FLAGS.includes('VITE_DESIGN_CPU_TILE_POOL'), false)
 })
 
 test('opt-in flags require exact string "1" and promoted flags disable only on exact "0"', () => {
@@ -50,8 +52,10 @@ test('opt-in flags require exact string "1" and promoted flags disable only on e
 
   for (const on of [undefined, '', '1', 'true', 'false', 0]) {
     assert.equal(isDefaultOnFlagEnabled({ VITE_DESIGN_DYNAMIC_UNIFORMS: on }, 'VITE_DESIGN_DYNAMIC_UNIFORMS'), true)
+    assert.equal(isDefaultOnFlagEnabled({ VITE_DESIGN_CPU_TILE_POOL: on }, 'VITE_DESIGN_CPU_TILE_POOL'), true)
   }
   assert.equal(isDefaultOnFlagEnabled({ VITE_DESIGN_DYNAMIC_UNIFORMS: '0' }, 'VITE_DESIGN_DYNAMIC_UNIFORMS'), false)
+  assert.equal(isDefaultOnFlagEnabled({ VITE_DESIGN_CPU_TILE_POOL: '0' }, 'VITE_DESIGN_CPU_TILE_POOL'), false)
 })
 
 test('generation freshness rejects invalid/future generations and marks stale generations independent of feature flags', () => {

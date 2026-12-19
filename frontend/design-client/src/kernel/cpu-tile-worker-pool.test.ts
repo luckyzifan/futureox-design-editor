@@ -135,6 +135,33 @@ test('selectCpuTileWorkerCount enforces host-owned bounds and negative-control f
   expect(selectCpuTileWorkerCount({ hardwareConcurrency: 20, enabled: false })).toBe(1)
 })
 
+test('multi-tile CPU pool boots workers before serializing the document', async () => {
+  const doc = blank('boot overlap')
+  const events: string[] = []
+  const pool = new CpuTileWorkerPool({
+    maxWorkers: 1,
+    executionPolicy: createRenderPolicy(true),
+    documentMemoryBytes: 512 * 1024 * 1024,
+    createWorker: () => {
+      events.push('create-worker')
+      return new SyntheticTileWorker(0)
+    },
+  })
+  try {
+    const pending = pool.renderTiles({
+      document: doc,
+      serializeDocument: async d => {
+        events.push('serialize-document')
+        return JSON.stringify(d)
+      },
+      options: baseOptions,
+      tiles: makeTiles(1, 4),
+    })
+    expect(events).toEqual(['create-worker', 'serialize-document'])
+    await pending
+  } finally { pool.dispose() }
+})
+
 test('multi-tile CPU pool distributes across bounded workers and produces bit-identical pixels to single-worker mode', async () => {
   const doc = blank('CPU pool parity')
   const tiles = makeTiles(6, 4)
@@ -319,20 +346,26 @@ test('cancelling a stale CPU tile generation drops late worker deliveries and cl
   pool.dispose()
 })
 
-test('worker failure rejects the active tile and removes the failed worker without hanging', async () => {
+test('worker failure rejects the active tile, cancels sibling work, and removes the failed worker without hanging', async () => {
   const doc = blank('Worker failure')
   const tiles = makeTiles(2, 4)
   const workers: CpuTileWorkerLike[] = []
+  const siblingMessages: any[] = []
   const pool = new CpuTileWorkerPool({
     maxWorkers: 2,
     executionPolicy: createRenderPolicy(true),
     documentMemoryBytes: 512 * 1024 * 1024,
     createWorker: () => {
+      const index = workers.length
       const worker: CpuTileWorkerLike = {
         onmessage: null,
         onerror: null,
-        postMessage: () => {
-          queueMicrotask(() => worker.onerror?.({ message: 'CPU worker crashed' }))
+        postMessage: (message: any) => {
+          if (index === 0) {
+            queueMicrotask(() => worker.onerror?.({ message: 'CPU worker crashed' }))
+          } else {
+            siblingMessages.push(message)
+          }
         },
         terminate: vi.fn(),
       }
@@ -347,12 +380,16 @@ test('worker failure rejects the active tile and removes the failed worker witho
       options: baseOptions,
       tiles,
     })).rejects.toThrow(/CPU worker crashed/)
-    expect(pool.workerCount).toBe(0)
-    expect(workers.every(worker => worker.terminate)).toBe(true)
+    expect(pool.workerCount).toBe(1)
+    expect(workers[0].terminate).toHaveBeenCalledTimes(1)
+    // The healthy sibling is told to stop its now-discarded in-flight tile.
+    expect(siblingMessages.some(message => message.command === 'cancel-tile-fill')).toBe(true)
   } finally { pool.dispose() }
+  expect(workers.every(worker => worker.terminate)).toBe(true)
+  expect(pool.workerCount).toBe(0)
 })
 
-test('KernelClient keeps the CPU pool off by default and lazily dispatches explicitly enabled CPU batches', async () => {
+test('KernelClient defaults the bounded CPU pool on, keeps GPU/single-tile/PNG paths unchanged, respects host cap, and honors the zero kill switch', async () => {
   vi.stubEnv('VITE_DESIGN_CPU_TILE_POOL', undefined)
   vi.resetModules()
   const { initializeKernelModule } = await import('./module')
@@ -402,7 +439,8 @@ test('KernelClient keeps the CPU pool off by default and lazily dispatches expli
 
   vi.stubGlobal('Worker', MockWorker as unknown as typeof Worker)
   vi.stubGlobal('navigator', { hardwareConcurrency: 8 })
-  vi.stubGlobal('window', { coreDesktop: { version: 1, renderPolicy: { cpuOnly: false } } })
+  const renderPolicy: { cpuOnly: boolean; cpuTileWorkers?: number } = { cpuOnly: false }
+  vi.stubGlobal('window', { coreDesktop: { version: 1, renderPolicy } })
 
   const { KernelClient } = await import('./client')
   const client = new KernelClient()
@@ -418,12 +456,11 @@ test('KernelClient keeps the CPU pool off by default and lazily dispatches expli
   await client.render(doc, { ...baseOptions, tileViewport: tiles }, true, 'cpu')
   expect(fakeWorkers.length).toBe(1)
 
-  // 3. A default CPU fallback still uses the established primary worker.
-  await client.render(doc, { ...baseOptions, tileViewport: tiles }, false, 'cpu')
+  // 3. A single-tile CPU render keeps the established primary worker path.
+  await client.render(doc, { ...baseOptions, tileViewport: tiles.slice(0, 1) }, false, 'cpu')
   expect(fakeWorkers.length).toBe(1)
 
-  // 4. Explicit opt-in lazily spawns bounded pool workers (min(7, 4) = 4).
-  vi.stubEnv('VITE_DESIGN_CPU_TILE_POOL', '1')
+  // 4. Default-on multi-tile CPU batch lazily spawns bounded pool workers (min(7, 4) = 4).
   const delivered: TileResult[] = []
   const cpuRes = await client.render(doc, { ...baseOptions, tileViewport: tiles }, false, 'cpu', false, false, undefined, tile => delivered.push(tile))
   expect(cpuRes.backend).toBe('cpu')
@@ -435,4 +472,24 @@ test('KernelClient keeps the CPU pool off by default and lazily dispatches expli
   // 5. dispose() terminates all pool workers cleanly.
   client.dispose()
   expect(fakeWorkers.slice(1).every(w => w.terminated)).toBe(true)
+
+  // 6. Host-owned cpuTileWorkers cap bounds default activation (min(7, 2) = 2).
+  renderPolicy.cpuTileWorkers = 2
+  const cappedWorkersBefore = fakeWorkers.length
+  const capped = new KernelClient()
+  const cappedDelivered: TileResult[] = []
+  await capped.render(doc, { ...baseOptions, tileViewport: tiles }, false, 'cpu', false, false, undefined, tile => cappedDelivered.push(tile))
+  expect(cappedDelivered.length).toBe(4)
+  expect(fakeWorkers.length - cappedWorkersBefore).toBe(1 + 2)
+  capped.dispose()
+  expect(fakeWorkers.slice(cappedWorkersBefore).every(w => w.terminated)).toBe(true)
+
+  // 7. Explicit build kill switch '0' restores the single primary worker path.
+  vi.stubEnv('VITE_DESIGN_CPU_TILE_POOL', '0')
+  const killSwitchWorkersBefore = fakeWorkers.length
+  const killSwitch = new KernelClient()
+  await killSwitch.render(doc, { ...baseOptions, tileViewport: tiles }, false, 'cpu')
+  expect(fakeWorkers.length - killSwitchWorkersBefore).toBe(1)
+  killSwitch.dispose()
+  expect(fakeWorkers[killSwitchWorkersBefore].terminated).toBe(true)
 })
