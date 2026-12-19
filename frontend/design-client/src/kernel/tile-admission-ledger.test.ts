@@ -219,3 +219,24 @@ test('tracker refresh and map replacement keep accounting in sync after in-place
   expect(actual.diagnostic).toEqual(expected.diagnostic)
   expect(tracker.bytesWith([a])).toBe(estimatedTileResidencyBytes([...actual.map.values(), ...actual.held, a]))
 })
+
+test('alias plans keep history and inactive page accounting valid until reset or a canonical delivery', () => {
+  const make = (key: string) => ({ key, width: 3, height: 4, bytes: new Uint8Array(12) })
+  const tile = make('a'), old = make('x'), next = make('x'), extra = make('z')
+  const aliasMap = new Map([['a', tile], ['alias', tile], ['x', old], ['z', extra]])
+  const tracker = new TileAdmissionTracker<typeof tile>()
+  const options = { budget: 4096, used: new Set<typeof tile>(), held: [old], pinned: () => false }
+  const control = planTileAdmission(aliasMap, next, options)
+  const plan = planTileAdmission(aliasMap, next, { ...options, tracker })
+  expect(plan).toEqual(control)
+  expect(tracker.bytes).toBe(plan.bytes)
+  tile.bytes = new Uint8Array(0)
+  tracker.refresh(tile)
+  expect(tracker.bytesWith([extra, old], [tile])).toBe(
+    estimatedTileResidencyBytes([...control.map.values(), ...control.held, extra]))
+  const canonical = planTileAdmission(new Map([['a', tile]]), next, { ...options, tracker })
+  expect(tracker.bytesWith([tile])).toBe(canonical.bytes)
+  tracker.reset()
+  expect(tracker.bytes).toBe(0)
+  expect(() => tracker.bytesWith([])).toThrow('not initialized')
+})

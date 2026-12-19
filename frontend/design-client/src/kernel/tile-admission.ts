@@ -77,15 +77,17 @@ function tileResidencyBytes(tile: Payload) {
 }
 
 function tileAllocations(tile: Payload): [object | number, number][] {
-  const allocations = new Map<object | number, number>()
-  if (tile.bytes?.byteLength) allocations.set(tile.bytes.buffer, tile.bytes.buffer.byteLength)
-  if (tile.linear?.byteLength) allocations.set(tile.linear.buffer, tile.linear.buffer.byteLength)
-  if (tile.gpuTile !== undefined) allocations.set(tile.gpuTile, tile.width * tile.height * 4)
+  const allocations: [object | number, number][] = []
+  const buffer = tile.bytes?.byteLength ? tile.bytes.buffer : undefined
+  if (buffer) allocations.push([buffer, buffer.byteLength])
+  if (tile.linear?.byteLength && tile.linear.buffer !== buffer)
+    allocations.push([tile.linear.buffer, tile.linear.buffer.byteLength])
+  if (tile.gpuTile !== undefined) allocations.push([tile.gpuTile, tile.width * tile.height * 4])
   else {
-    if (tile.bitmap) allocations.set(tile.bitmap, tile.width * tile.height * 4)
-    allocations.set(tile, tile.width * tile.height * (tile.color ? 8 : 4))
+    if (tile.bitmap) allocations.push([tile.bitmap, tile.width * tile.height * 4])
+    allocations.push([tile, tile.width * tile.height * (tile.color ? 8 : 4)])
   }
-  return [...allocations]
+  return allocations
 }
 
 /** Persistent admission ledger for repeated surface deliveries. Callers pass
@@ -101,14 +103,17 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
   private residenceBytes = 0
   private minOrder = 0
   private maxOrder = -1
-  private aligned = true
+  private untracked?: T[]
 
   get bytes() { return this.residenceBytes }
 
-  private reset() {
+  reset() {
+    this.untracked = undefined
+    this.residenceBytes = 0
+    if (!this.mapRef && !this.entries.size && !this.resources.size) return
     this.mapRef = undefined; this.mapSize = 0; this.entries.clear(); this.heldTickets = []
-    this.ticketByTile.clear(); this.resources.clear(); this.residenceBytes = 0
-    this.minOrder = 0; this.maxOrder = -1; this.aligned = true
+    this.ticketByTile.clear(); this.resources.clear()
+    this.minOrder = 0; this.maxOrder = -1
   }
 
   private addNode(node: TrackerNode<T>, front: boolean) {
@@ -211,8 +216,7 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
   private initialize(live: ReadonlyMap<string, T>): boolean {
     this.reset()
     for (const [key, tile] of live) {
-      if (this.ticketByTile.has(tile)) { this.reset(); return false }
-      if (key !== tile.key) this.aligned = false
+      if (key !== tile.key) { this.reset(); return false }
       const ticket = this.addTicket(tile, ++this.maxOrder, false)
       this.entries.set(key, { tile, ticket })
     }
@@ -223,6 +227,7 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
   /** Update one resident tile after its bytes/linear/bitmap/gpuTile/color or
    * geometry changed in place. Cost is bounded by that tile's allocations. */
   refresh(tile: T) {
+    if (this.untracked) { this.residenceBytes = estimatedTileResidencyBytes(this.untracked); return }
     const ticket = this.ticketByTile.get(tile)
     if (!ticket) return
     for (const node of ticket.nodes) this.removeNode(node)
@@ -237,6 +242,11 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
   /** Exact union bytes of the current residents followed by extra iterables,
    * without enumerating or allocating nodes for the current residents. */
   bytesWith(...groups: Iterable<Payload>[]): number {
+    if (this.untracked) {
+      const all: Payload[] = this.untracked.slice()
+      for (const group of groups) for (const tile of group) all.push(tile)
+      return estimatedTileResidencyBytes(all)
+    }
     if (this.mapRef === undefined) throw Error('Tile admission tracker is not initialized')
     let bytes = this.residenceBytes
     const objects = new Set<Payload>(), resources = new Set<object | number>()
@@ -254,20 +264,24 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
   plan(live: ReadonlyMap<string, T>, incoming: T, options: TileAdmissionOptions<T>): TileAdmissionPlan<T> {
     try {
       if (this.mapRef !== live || this.mapSize !== live.size) {
-        if (!this.initialize(live)) return planTileAdmissionUntracked(live, incoming, options)
+        if (live.size < 4 || !this.initialize(live)) {
+          // Tiny sets cost less to recount than to index.
+          if (live.size < 4) this.reset()
+          // Noncanonical keys may refer to one tile more than once. Recount
+          // that plan for the inactive-page and history budgets as well.
+          const plan = planTileAdmissionUntracked(live, incoming, options)
+          this.untracked = [...plan.map.values(), ...plan.held]
+          this.residenceBytes = plan.bytes
+          return plan
+        }
       }
       for (const ticket of this.heldTickets) this.removeTicket(ticket)
       this.heldTickets = []
       const retired = new Set<T>()
       const selected: { key: string; tile: T; ticket: TrackerTicket<T> }[] = []
-      if (this.aligned) {
-        for (const tile of options.used) {
-          const entry = this.entries.get(tile.key)
-          if (entry && entry.tile === tile) selected.push({ key: tile.key, tile, ticket: entry.ticket })
-        }
-      } else {
-        for (const [key, entry] of this.entries)
-          if (options.used.has(entry.tile)) selected.push({ key, tile: entry.tile, ticket: entry.ticket })
+      for (const tile of options.used) {
+        const entry = this.entries.get(tile.key)
+        if (entry && entry.tile === tile) selected.push({ key: tile.key, tile, ticket: entry.ticket })
       }
       selected.sort((left, right) => left.ticket.order - right.ticket.order)
       const reorder = selected.length > 0 && selected.length !== live.size

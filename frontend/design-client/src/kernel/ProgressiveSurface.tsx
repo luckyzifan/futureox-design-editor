@@ -1155,6 +1155,7 @@ export function ProgressiveSurfaceImpl(
     }
     bitmapRetirement.retire(victims.map(([, tile]) => tile), [...map.values(), ...pageResidency.values(),
       ...(heldDisplay.current?.residents.values() || [])])
+    admissionTracker.reset()
     tileRef.current = map
     if (!silent) setTiles(map)
     return true
@@ -1381,6 +1382,7 @@ export function ProgressiveSurfaceImpl(
         tile.revision = contract.revision
         return [tile.key, tile] as const
       }))
+      admissionTracker.reset()
       tileRef.current = map
       ready.current = new Set(map.keys())
       activePlan.current = null
@@ -2924,6 +2926,7 @@ export function ProgressiveSurfaceImpl(
             ]))
             editHistoryFrame.current = null
             const previousTiles = tileRef.current
+            admissionTracker.reset()
             tileRef.current = restored
             desired.current = [...restored.keys()]
             ready.current = new Set(desired.current)
