@@ -76,9 +76,13 @@ async function prepareOriginal(source, destination) {
 // Document admission enforces the filesystem's read-only bit. Keep the
 // original protected for the refusal check and edit a separate private file.
 // Do not use copyFile here: on some hosts it would carry the read-only mode.
-export async function prepareEditableFixture(originalPath) {
+export async function prepareEditableFixture(originalPath, admit) {
   const file = path.join(path.dirname(originalPath), 'editable.fd')
   await writeFile(file, await readFile(originalPath), { flag: 'wx', mode: 0o600 })
+  // The desktop backend creates a persistent sibling lock on first writable
+  // open. Establish it before taking the directory baseline, just as we do
+  // for original.fd. Never filter unexpected files from the comparison.
+  await admit(file)
   return file
 }
 
@@ -780,7 +784,8 @@ async function main() {
       observation.originalFixtureReason = error.message
     }
     await chmod(originalPath, 0o444)
-    const editablePath = await prepareEditableFixture(originalPath)
+    const editablePath = await prepareEditableFixture(originalPath, file =>
+      withSidecar(sidecarBinary, recovery, sidecar => sidecar.request('open', { path: file })))
     const originalDirectory = path.dirname(originalPath)
     const namesBefore = await directoryNames(originalDirectory)
     const originalBefore = hashReadonlyFile(originalPath)
