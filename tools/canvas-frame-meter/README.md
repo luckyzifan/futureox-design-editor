@@ -31,3 +31,13 @@ backing and do not count worker submissions. Settle time includes input release
 and polling until the desktop frame contract is ready. Run both orders, away
 from builds and competing GPU jobs. Keep failed runs separate and investigate
 any missing content or pixel mismatches before comparing performance.
+
+Append `--sustained` for the longer comparison. Discard the two trials marked
+`warmup`, one per gesture. Each of the next four trials drives four complete
+round trips over eight seconds. Check the entire compositor digest both on
+native readiness and 400 ms later, outside the measured gesture.
+
+Run separately with `--check-pan-release` to hold up to two real presentation
+messages during each drag and deliver them after pointer release. The check
+requires a projected image with a delayed response, rejects a false ready
+state, and checks the final pixels twice. This mode does not record FPS.

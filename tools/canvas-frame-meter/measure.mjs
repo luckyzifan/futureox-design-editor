@@ -13,7 +13,10 @@ import { waitForNativeZoomFrame, assertNativeZoomFrame } from '../../frontend/de
 
 const require = createRequire(new URL('../../frontend/design-client/package.json', import.meta.url))
 const { _electron } = require('@playwright/test')
-const [meterPath, binary, filename] = process.argv.slice(2)
+const [meterPath, binary, filename, mode] = process.argv.slice(2)
+assert.ok(!mode || mode === '--sustained' || mode === '--check-pan-release', 'unknown measurement mode')
+const sustained = mode === '--sustained'
+const panProbe = mode === '--check-pan-release' ? await import('./pan-release.mjs') : undefined
 assert.ok(meterPath && binary && filename, 'Expected METER PACKAGED_EXECUTABLE NEW_RESULT_JSON')
 const fixture = fileURLToPath(new URL('../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url))
 const digest = async () => createHash('sha256').update(await readFile(fixture)).digest('hex')
@@ -43,6 +46,7 @@ try {
       electron: process.versions.electron, chromium: process.versions.chrome, size: win.getContentSize() }
   })
   await page.locator('.app-shell[data-editor-ready="true"]').waitFor({ timeout: 45000 })
+  if (panProbe) await panProbe.installPanDelay(page)
   const canvas = page.getByTestId('canvas')
   await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
   await page.waitForFunction(() => !document.querySelector('.local-home'), null, { timeout: 90000 })
@@ -76,88 +80,100 @@ try {
   const cdp = await page.context().newCDPSession(page)
   await canvas.focus()
   await page.mouse.move(x, y)
-  meter = spawn(resolve(meterPath), [String(child.pid)], { stdio: ['pipe', 'pipe', 'inherit'] })
-  meter.stdin.on("error", () => {})
-  const reader = createInterface({ input: meter.stdout })[Symbol.asyncIterator]()
-  const receive = async () => {
-    let timeout
-    try {
-      const { done, value } = await Promise.race([reader.next(), new Promise((_, reject) => {
-        timeout = setTimeout(() => reject(Error('window capture timeout')), 15000)
-      })])
-      if (done) throw Error('window meter exited ' + meter.exitCode)
-      return value
-    } finally { clearTimeout(timeout) }
-  }
-  assert.equal(await receive(), 'ready')
-  async function capture(fn) {
-    meter.stdin.write('begin\n')
-    assert.equal(await receive(), 'begin')
-    await fn()
-    meter.stdin.write('end\n')
-    return JSON.parse(await receive())
-  }
-  await pause(600)
-  result.idle = await capture(() => pause(700))
-  assert.ok(result.idle.changedMs.length <= 2, 'unstable idle viewport')
-  for (const kind of ['pan', 'zoom', 'pan', 'zoom']) {
-    const pan = kind === 'pan'
-    await canvas.focus()
-    await page.mouse.move(x, y)
-    await page.keyboard.down(pan ? 'Space' : 'Control')
-    if (pan) await page.mouse.down()
-    await pause(150)
-    await page.evaluate(() => {
-      const intervals = []
-      let prior, stop = false, minZoom = Infinity, maxZoom = 0, minX = Infinity, maxX = -Infinity, changes = 0, last
-      const sample = t => {
-        if (stop) return
-        if (prior) intervals.push(t - prior)
-        prior = t
-        const p = document.querySelector('.kernel-presentation')?.dataset
-        if (p) {
-          const zoom = Number(p.requestedCameraZoom), pos = Number(p.visualCameraX ?? p.cameraX)
-          if (isFinite(zoom)) { minZoom = Math.min(zoom, minZoom); maxZoom = Math.max(zoom, maxZoom) }
-          if (isFinite(pos)) { minX = Math.min(pos, minX); maxX = Math.max(pos, maxX) }
-          const key = pos + '/' + zoom
-          if (last && last !== key) changes++
-          last = key
+  if (panProbe) {
+    await pause(400)
+    result.panRelease = await panProbe.checkPanRelease({ page, canvas, cdp, x, y, ready, pixels, open: result.open })
+    assert.equal(pageErrors, 0)
+  } else await measure()
+
+  async function measure() {
+    meter = spawn(resolve(meterPath), [String(child.pid)], { stdio: ['pipe', 'pipe', 'inherit'] })
+    meter.stdin.on("error", () => {})
+    const reader = createInterface({ input: meter.stdout })[Symbol.asyncIterator]()
+    const receive = async () => {
+      let timeout
+      try {
+        const { done, value } = await Promise.race([reader.next(), new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(Error('window capture timeout')), 15000)
+        })])
+        if (done) throw Error('window meter exited ' + meter.exitCode)
+        return value
+      } finally { clearTimeout(timeout) }
+    }
+    assert.equal(await receive(), 'ready')
+    async function capture(fn) {
+      meter.stdin.write('begin\n')
+      assert.equal(await receive(), 'begin')
+      await fn()
+      meter.stdin.write('end\n')
+      return JSON.parse(await receive())
+    }
+    await pause(600)
+    result.idle = await capture(() => pause(700))
+    assert.ok(result.idle.changedMs.length <= 2, 'unstable idle viewport')
+    const gestures = sustained ? ['pan', 'zoom', 'pan', 'zoom', 'pan', 'zoom'] : ['pan', 'zoom', 'pan', 'zoom']
+    for (const kind of gestures) {
+      const warmup = sustained && result.trials.length < 2
+      const count = sustained && !warmup ? 960 : 240
+      const pan = kind === 'pan'
+      await canvas.focus()
+      await page.mouse.move(x, y)
+      await page.keyboard.down(pan ? 'Space' : 'Control')
+      if (pan) await page.mouse.down()
+      await pause(150)
+      await page.evaluate(() => {
+        const intervals = []
+        let prior, stop = false, minZoom = Infinity, maxZoom = 0, minX = Infinity, maxX = -Infinity, changes = 0, last
+        const sample = t => {
+          if (stop) return
+          if (prior) intervals.push(t - prior)
+          prior = t
+          const p = document.querySelector('.kernel-presentation')?.dataset
+          if (p) {
+            const zoom = Number(p.requestedCameraZoom), pos = Number(p.visualCameraX ?? p.cameraX)
+            if (isFinite(zoom)) { minZoom = Math.min(zoom, minZoom); maxZoom = Math.max(zoom, maxZoom) }
+            if (isFinite(pos)) { minX = Math.min(pos, minX); maxX = Math.max(pos, maxX) }
+            const key = pos + '/' + zoom
+            if (last && last !== key) changes++
+            last = key
+          }
+          requestAnimationFrame(sample)
         }
         requestAnimationFrame(sample)
-      }
-      requestAnimationFrame(sample)
-      window.finishTrial = () => { stop = true; return { intervals, changes, minZoom, maxZoom, minX, maxX } }
-    })
-    const run = await capture(async () => {
-      const start = performance.now()
-      const ops = []
-      for (let i = 1; i <= 240; ++i) {
-        const delay = start + (i - 1) * 1000 / 120 - performance.now()
-        if (delay > 0) await pause(delay)
-        const n = Math.min(i, 240 - i)
-        const params = pan ? { type: 'mouseMoved', button: 'left', buttons: 1, x: x + n, y: y + Math.round(n / 3) }
-          : { type: 'mouseWheel', modifiers: 2, deltaX: 0, deltaY: i <= 120 ? -3 : 3, x, y }
-        ops.push(cdp.send('Input.dispatchMouseEvent', params))
-      }
-      await Promise.all(ops)
-    })
-    const release = performance.now()
-    if (pan) await page.mouse.up()
-    await page.keyboard.up(pan ? 'Space' : 'Control')
-    const camera = await page.evaluate(() => window.finishTrial())
-    const settled = await ready()
-    const settleMs = performance.now() - release
-    const frame = await pixels()
-    const intervals = run.changedMs.slice(1).map((t, i) => t - run.changedMs[i])
-    const trial = { kind, ...run, fps: 1000 * run.changedMs.length / run.durationMs, p95Ms: percentile(intervals, .95),
-      stalls: intervals.filter(t => t > 33.34).length, settleMs, camera, frame,
-      finalZoom: Number(settled.cameraZoom), initialZoom: Number(first.cameraZoom) }
-    result.trials.push(trial)
-    console.log(JSON.stringify({ ...trial, changedMs: run.changedMs.length, camera: { ...camera, intervals: camera.intervals.length } }))
-    assert.ok(run.changedMs.length > 3 && (pan ? camera.maxX - camera.minX > 30 : camera.maxZoom / camera.minZoom > 1.5))
-    assert.ok(frame.dark > frame.width * frame.height * .05 && pageErrors === 0)
-    assert.deepEqual(frame, result.open, 'round trip changed compositor pixels')
-    await pause(400)
+        window.finishTrial = () => { stop = true; return { intervals, changes, minZoom, maxZoom, minX, maxX } }
+      })
+      const run = await capture(async () => {
+        const start = performance.now()
+        const ops = []
+        for (let i = 1; i <= count; ++i) {
+          const delay = start + (i - 1) * 1000 / 120 - performance.now()
+          if (delay > 0) await pause(delay)
+          const step = (i - 1) % 240 + 1, n = Math.min(step, 240 - step)
+          const params = pan ? { type: 'mouseMoved', button: 'left', buttons: 1, x: x + n, y: y + Math.round(n / 3) }
+            : { type: 'mouseWheel', modifiers: 2, deltaX: 0, deltaY: step <= 120 ? -3 : 3, x, y }
+          ops.push(cdp.send('Input.dispatchMouseEvent', params))
+        }
+        await Promise.all(ops)
+      })
+      const release = performance.now()
+      if (pan) await page.mouse.up()
+      await page.keyboard.up(pan ? 'Space' : 'Control')
+      const camera = await page.evaluate(() => window.finishTrial())
+      const settled = await ready()
+      const settleMs = performance.now() - release
+      const frame = await pixels()
+      const intervals = run.changedMs.slice(1).map((t, i) => t - run.changedMs[i])
+      const trial = { kind, warmup, ...run, fps: 1000 * run.changedMs.length / run.durationMs, p95Ms: percentile(intervals, .95),
+        stalls: intervals.filter(t => t > 33.34).length, settleMs, camera, frame,
+        finalZoom: Number(settled.cameraZoom), initialZoom: Number(first.cameraZoom) }
+      result.trials.push(trial)
+      console.log(JSON.stringify({ ...trial, changedMs: run.changedMs.length, camera: { ...camera, intervals: camera.intervals.length } }))
+      assert.ok(run.changedMs.length > 3 && (pan ? camera.maxX - camera.minX > 30 : camera.maxZoom / camera.minZoom > 1.5))
+      assert.ok(frame.dark > frame.width * frame.height * .05 && pageErrors === 0)
+      assert.deepEqual(frame, result.open, 'round trip changed compositor pixels')
+      await pause(400)
+      assert.deepEqual(await pixels(), result.open, 'late round trip changed compositor pixels')
+    }
   }
   assert.equal(await digest(), sha)
   await writeFile(filename, JSON.stringify(result, null, 2), { flag: 'wx' })
