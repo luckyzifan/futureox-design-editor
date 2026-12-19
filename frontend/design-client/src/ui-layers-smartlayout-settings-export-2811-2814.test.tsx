@@ -716,9 +716,11 @@ test('#2814.1 AllAssetsExport resets stale filter on scope switch, renders zero-
 test('#2814.2 ExportRegionPicker isolates background, sits above header z:48, clears Sketch 52px topbar, and renders live W × H readout', async () => {
   const shell = document.createElement('div')
   const header = document.createElement('header')
+  const preInert = document.createElement('aside')
+  preInert.setAttribute('inert', 'original')
   const canvasHost = document.createElement('div')
   vi.spyOn(canvasHost, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600, toJSON: () => ({}) })
-  shell.append(header, canvasHost)
+  shell.append(header, canvasHost, preInert)
   document.body.append(shell)
   const onPick = vi.fn()
   const onCancel = vi.fn()
@@ -728,7 +730,9 @@ test('#2814.2 ExportRegionPicker isolates background, sits above header z:48, cl
   ))
   const picker = canvasHost.querySelector<HTMLElement>('.export-region-picker')!
   expect(picker.getAttribute('aria-modal')).toBe('true')
-  expect(header.hasAttribute('inert')).toBe(true)
+  expect(header.getAttribute('inert')).toBe('')
+  expect(preInert.getAttribute('inert')).toBe('')
+  expect(document.activeElement).toBe(picker)
 
   vi.spyOn(picker, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600, toJSON: () => ({}) })
   picker.setPointerCapture = vi.fn()
@@ -747,6 +751,11 @@ test('#2814.2 ExportRegionPicker isolates background, sits above header z:48, cl
   // CSS rules: picker z-index > header (48) and Sketch prompt top clears 52px topbar.
   expect(css('modal-system.css')).toMatch(/\.export-region-picker\s*\{\s*z-index:\s*60;/)
   expect(css('sketch-workspace.css')).toContain('.export-region-prompt { top: 64px; }')
+
+  await act(async () => root.render(null))
+  expect(header.hasAttribute('inert')).toBe(false)
+  expect(preInert.getAttribute('inert')).toBe('original')
+  shell.remove()
 })
 
 test('#2814.3 FontFaceOptions & FontManagementPanel preserve document font styles, fix singular/plural confirmation, and raise .labeled-select contrast', async () => {

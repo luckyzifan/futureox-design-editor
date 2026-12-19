@@ -2,25 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { screenToWorld, type CanvasCamera } from './canvas-camera'
 import { useInterfacePreferences } from './interface-preference'
+import { isolateModalBackground } from './modal-keyboard'
 import type { Bounds, Point } from './model'
 import type { Editor } from './engine'
 
 type Drag = { pointerId: number; camera: CanvasCamera; start: Point; last: Point }
-
-function isolatePicker(container: HTMLElement) {
-  const saved: { element: Element; inert: string | null }[] = []
-  let node: HTMLElement | null = container
-  while (node?.parentElement) {
-    for (const sibling of node.parentElement.children) {
-      if (sibling === node) continue
-      saved.push({ element: sibling, inert: sibling.getAttribute('inert') })
-      sibling.setAttribute('inert', '')
-    }
-    if (node.parentElement === document.body) break
-    node = node.parentElement
-  }
-  return saved
-}
 
 export function ExportRegionPicker({ editor, canvas, english, onPick, onCancel }: {
   editor: Editor
@@ -37,14 +23,9 @@ export function ExportRegionPicker({ editor, canvas, english, onPick, onCancel }
   useLayoutEffect(() => {
     const root = overlay.current
     if (!root) return
-    const saved = isolatePicker(root)
+    const restoreBackground = isolateModalBackground(root)
     root.focus({ preventScroll: true })
-    return () => {
-      for (const { element, inert } of saved) {
-        if (inert === null) element.removeAttribute('inert')
-        else element.setAttribute('inert', inert)
-      }
-    }
+    return restoreBackground
   }, [])
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
