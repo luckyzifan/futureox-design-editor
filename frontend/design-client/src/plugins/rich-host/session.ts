@@ -959,6 +959,18 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       working.italic = resolved.italic
       patch.textStyle = working.textStyle
       if (working.text.length || resolved.italic) patch.textRuns = decorationRuns(working)
+    } else if (key === 'arcData') {
+      if (working.kind !== 'ellipse') throw new PluginApiError('invalid_kind', 'arcData is only available on ellipses')
+      const spec = record(value, 'arcData')
+      const start = finite(spec.startingAngle, 'arcData.startingAngle', -Number.MAX_VALUE, Number.MAX_VALUE)
+      const end = finite(spec.endingAngle, 'arcData.endingAngle', -Number.MAX_VALUE, Number.MAX_VALUE)
+      const innerRadius = finite(spec.innerRadius, 'arcData.innerRadius', 0, 1)
+      const turn = 2 * Math.PI
+      const sweep = end - start
+      const tolerance = Math.min(1e-9, 2 * Number.EPSILON * Math.max(1, Math.abs(start), Math.abs(end)))
+      if (!Number.isFinite(sweep) || Math.abs(sweep) > turn + tolerance)
+        throw new PluginApiError('invalid_value', 'arcData sweep must be within one turn')
+      patch.arc = { startAngle: start, sweepAngle: Math.max(-turn, Math.min(turn, sweep)), innerRadius }
     } else if (key === 'pointCount') patch.points = finite(value, 'pointCount', 3, 128)
     else if (key === 'innerRadius') patch.innerRadius = finite(value, 'innerRadius', 0, 1)
     else if (key === 'layoutMode' || key === 'itemSpacing' || key === 'paddingTop' || key === 'paddingRight' || key === 'paddingBottom' || key === 'paddingLeft' || key === 'primaryAxisAlignItems' || key === 'counterAxisAlignItems') {
@@ -1413,6 +1425,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       paragraphSpacing: node.kind === 'text' ? node.textStyle?.paragraphSpacing ?? 0 : null,
       paragraphIndent: node.kind === 'text' ? node.textStyle?.paragraphIndent ?? 0 : null,
       pointCount: node.points, innerRadius: node.innerRadius,
+      ...(node.kind === 'ellipse' ? { arcData: node.arc
+        ? { startingAngle: node.arc.startAngle, endingAngle: node.arc.startAngle + node.arc.sweepAngle, innerRadius: node.arc.innerRadius }
+        : { startingAngle: 0, endingAngle: 2 * Math.PI, innerRadius: 0 } } : {}),
       parentId: parentId ?? null, parentIsPage: parentId === pageId,
       childIds: node.children, mainComponentId: node.instance?.componentId ?? null,
     }
