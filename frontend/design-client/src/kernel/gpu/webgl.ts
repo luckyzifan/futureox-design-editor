@@ -49,6 +49,15 @@ export class WebGlDriver implements Driver {
   private uniforms: WebGLBuffer
   private vertices: WebGLBuffer
   private curves: WebGLTexture
+  /** Curve words last uploaded, padded to the texture shape, and that shape.
+   * A repeated tile batch compares against them instead of uploading again. */
+  private curveWords?: Float32Array
+  private curveWidth = 0
+  private curveHeight = 0
+  private vertexWords?: Float32Array
+  private filterChannel?: WebGLUniformLocation | null
+  private maxTextureSize?: number
+  private maxSamples?: number
   private vao: WebGLVertexArrayObject
   private quadVao: WebGLVertexArrayObject
   private textures = new Set<Texture>()
@@ -99,6 +108,7 @@ export class WebGlDriver implements Driver {
     this.canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault()
       this.lost = true
+      this.curveWords = this.vertexWords = undefined
     })
     const shader = (type: number, source: string) => {
       const s = gl.createShader(type)!
@@ -202,17 +212,45 @@ export class WebGlDriver implements Driver {
     this.triangles = 0
     const texels = Math.max(1, Math.ceil(curves.length / 4)),
       width = Math.min(1024, texels),
-      height = Math.ceil(texels / width),
-      data = new Float32Array(width * height * 4)
-    data.set(curves)
+      height = Math.ceil(texels / width)
+    // Every tile of one batch submits the same compiled geometry. Compare with
+    // the words already on the GPU instead of allocating and re-specifying the
+    // texture for each of them; the uploaded bytes stay identical.
+    const words = this.curveWords
+    let unchanged = false
+    if (words && this.curveWidth === width && this.curveHeight === height) {
+      unchanged = true
+      for (let i = 0; i < words.length; i++)
+        if (words[i] !== (i < curves.length ? curves[i] : 0)) { unchanged = false; break }
+    }
     gl.activeTexture(gl.TEXTURE3)
     gl.bindTexture(gl.TEXTURE_2D, this.curves)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, data)
+    if (!unchanged) {
+      // Reuse the previous words when the shape holds; only the tail past the
+      // new program has to return to zero.
+      const data = words?.length === width * height * 4 ? words : new Float32Array(width * height * 4)
+      data.set(curves)
+      data.fill(0, curves.length)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, data)
+      this.curveWords = data
+      this.curveWidth = width
+      this.curveHeight = height
+    }
     gl.activeTexture(gl.TEXTURE0)
+    const uploaded = this.vertexWords
+    let same = false
+    if (uploaded && uploaded.length === vertices.length) {
+      same = true
+      for (let i = 0; i < vertices.length; i++)
+        if (uploaded[i] !== vertices[i]) { same = false; break }
+    }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vertices)
-    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW)
+    if (!same) {
+      gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW)
+      this.vertexWords = vertices.slice()
+    }
     gl.disable(gl.BLEND)
     gl.disable(gl.DEPTH_TEST)
     gl.disable(gl.CULL_FACE)
@@ -223,8 +261,8 @@ export class WebGlDriver implements Driver {
     if (
       width < 1 ||
       height < 1 ||
-      width > gl.getParameter(gl.MAX_TEXTURE_SIZE) ||
-      height > gl.getParameter(gl.MAX_TEXTURE_SIZE)
+      width > this.textureSizeLimit() ||
+      height > this.textureSizeLimit()
     )
       throw new Error('WebGL 纹理尺寸不受支持')
     const bytes = textureByteLength(width, height, this.managed ? 16 : 4)
@@ -287,8 +325,8 @@ export class WebGlDriver implements Driver {
     if (
       width < 1 ||
       height < 1 ||
-      width > gl.getParameter(gl.MAX_TEXTURE_SIZE) ||
-      height > gl.getParameter(gl.MAX_TEXTURE_SIZE) ||
+      width > this.textureSizeLimit() ||
+      height > this.textureSizeLimit() ||
       values.length !== width * height * 4 ||
       values.some((v) => !Number.isFinite(v))
     )
@@ -326,7 +364,7 @@ export class WebGlDriver implements Driver {
       // one allocation alive instead of allocating a new field for each tile.
       gl.flush()
     } else {
-      if (1024 > gl.getParameter(gl.MAX_TEXTURE_SIZE)) throw new Error('纹理参数尺寸超限')
+      if (1024 > this.textureSizeLimit()) throw new Error('纹理参数尺寸超限')
       const resource = gl.createTexture()!
       gl.bindTexture(gl.TEXTURE_2D, resource)
       gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, 1024, 1024)
@@ -424,6 +462,10 @@ export class WebGlDriver implements Driver {
     this.msaa.clear()
     this.msaaBytes = 0
   }
+  /** A context's texture limit never changes while that context is alive. */
+  private textureSizeLimit() {
+    return (this.maxTextureSize ??= this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number)
+  }
   private maskBuffer(width: number, height: number, density = 2) {
     const gl = this.gl,
       key = `${density}:${width}:${height}`,
@@ -431,7 +473,7 @@ export class WebGlDriver implements Driver {
     if (existing) return existing
     const required = width * height * 4 * (density * density * 9 + 1)
     if (this.msaaBytes + required > 64 * 1024 * 1024) this.releaseMsaa()
-    const samples = Math.min(4, gl.getParameter(gl.MAX_SAMPLES))
+    const samples = Math.min(4, (this.maxSamples ??= gl.getParameter(gl.MAX_SAMPLES)))
     if (samples < 4) throw new Error('WebGL 2 需要 4x MSAA 支持 16 样本覆盖')
     const high = this.create(width * density, height * density),
       low = this.create(width, height),
@@ -601,7 +643,7 @@ export class WebGlDriver implements Driver {
     }
     try {
       if (this.managed && u[16] === 22) {
-        const channelLocation = gl.getUniformLocation(this.filterProgram!, 'filterChannel')
+        const channelLocation = (this.filterChannel ??= gl.getUniformLocation(this.filterProgram!, 'filterChannel'))
         let draws = 0
         for (let channel = 0; channel < 4; channel++) {
           if (!(channels & (1 << channel))) continue

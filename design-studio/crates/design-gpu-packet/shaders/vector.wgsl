@@ -150,7 +150,9 @@ fn channelRN(b:f32,s:f32,mode:i32)->f32{
 }
 fn blendRN(b:vec4<f32>,s:vec4<f32>,mode:i32)->vec4<f32>{
  let cb=straightRN(b);let cs=straightRN(s);
- var components=vec3<f32>(channelRN(cb.x,cs.x,mode),channelRN(cb.y,cs.y,mode),channelRN(cb.z,cs.z,mode));
+ // Modes 12-15 replace every component below, so their per-channel blend is dead work.
+ var components=vec3<f32>(0.);
+ if(mode<12||mode>15){components=vec3<f32>(channelRN(cb.x,cs.x,mode),channelRN(cb.y,cs.y,mode),channelRN(cb.z,cs.z,mode));}
  let minBound:f32=min(0.,min(min(min(cb.x,cb.y),cb.z),min(min(cs.x,cs.y),cs.z)));
  let maxBound:f32=max(1.,max(max(max(cb.x,cb.y),cb.z),max(max(cs.x,cs.y),cs.z)));
  if(mode==12){components=setLumRN(setSatRN(cs,satRN(cb)),lumRN(cb),minBound,maxBound);}

@@ -10,7 +10,14 @@ export function sourceTileRetirement<T extends {key:string;used:number}>(tiles:I
     for(let i=history.length-1;i>=0;i--)if(history[i].has(key))return preferLast?i+1:1
     return 0
   }
-  return [...tiles].sort((a,b)=>rank(a.key)-rank(b.key)||a.used-b.used)
+  // Rank each key once. The sort used to recompute it inside the comparator,
+  // so a cache over its cap paid history lookups on every comparison.
+  const ranks=new Map<string,number>()
+  return [...tiles].sort((a,b)=>{
+    let first=ranks.get(a.key);if(first===undefined)ranks.set(a.key,first=rank(a.key))
+    let second=ranks.get(b.key);if(second===undefined)ranks.set(b.key,second=rank(b.key))
+    return first-second||a.used-b.used
+  })
 }
 
 /** Coarsest completed cohort in the existing two-slot history. It is the

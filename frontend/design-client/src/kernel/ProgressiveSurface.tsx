@@ -2521,7 +2521,7 @@ export function ProgressiveSurfaceImpl(
               completedScreenTiles: counters.cutoffs.completedScreenTiles || base.cutoffs.completedScreenTiles,
             },
           } : { ...counters, cutoffs: { ...counters.cutoffs } }
-          console.debug('[tile-scheduler]', reason, {
+          if (import.meta.env.DEV) console.debug('[tile-scheduler]', reason, {
             frames: scheduleCounters.current.frames,
             deferred: scheduleCounters.current.deferredTiles,
             cacheSkipped: scheduleCounters.current.cacheSkippedTiles,

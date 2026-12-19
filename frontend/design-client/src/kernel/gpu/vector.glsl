@@ -149,7 +149,9 @@ float channelRN(float b,float s,int mode){
 // BEGIN GENERATED BLEND COMPOSITE
 vec4 blendRN(vec4 b,vec4 s,int mode){
  vec3 cb=straightRN(b);vec3 cs=straightRN(s);
- vec3 components=vec3(channelRN(cb.x,cs.x,mode),channelRN(cb.y,cs.y,mode),channelRN(cb.z,cs.z,mode));
+ // Modes 12-15 replace every component below, so their per-channel blend is dead work.
+ vec3 components=vec3(0.);
+ if(mode<12||mode>15){components=vec3(channelRN(cb.x,cs.x,mode),channelRN(cb.y,cs.y,mode),channelRN(cb.z,cs.z,mode));}
  float minBound=min(0.,min(min(min(cb.x,cb.y),cb.z),min(min(cs.x,cs.y),cs.z)));
  float maxBound=max(1.,max(max(max(cb.x,cb.y),cb.z),max(max(cs.x,cs.y),cs.z)));
  if(mode==12){components=setLumRN(setSatRN(cs,satRN(cb)),lumRN(cb),minBound,maxBound);}
