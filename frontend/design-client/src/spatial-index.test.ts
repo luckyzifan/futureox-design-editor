@@ -158,3 +158,21 @@ test.each([-1, 1])('canonical-valid nested transforms retain a finite far-away l
   expect(index.query(leafEntry.bounds)).toContain(leafEntry)
   expect(new Editor(admitted).hit({ x: 0, y: 0 })).toBe(null)
 })
+
+test('repeated pointer queries reuse generation marks without retaining stale or duplicate hits', () => {
+  const entries = Array.from({ length: 512 }, (_, i) =>
+    entry(`mark-${i}`, box((i % 32) * 64, Math.floor(i / 32) * 64, 48, 48)))
+  let index = new SpatialIndex(entries)
+  let current = [...entries]
+  for (let generation = 0; generation < 1000; generation++) {
+    const query = box((generation % 31) * 64, ((generation * 7) % 31) * 64, 190, 190)
+    expect(index.query(query).map((e) => e.id)).toEqual(linear(current, query).map((e) => e.id))
+  }
+  // A later incremental overlay must not reuse a previous query's marks.
+  const moved = entry('mark-17', box(9000, 9000, 48, 48))
+  current = current.map((e) => e.id === moved.id ? moved : e)
+  index = new SpatialIndex(current, index, { removed: [entries[17]], added: [moved] })
+  expect(index.query(box(9000, 9000, 48, 48)).map((e) => e.id)).toEqual(['mark-17'])
+  expect(index.query(box(0, 0, 256, 256)).map((e) => e.id)).toEqual(
+    linear(current, box(0, 0, 256, 256)).map((e) => e.id))
+})

@@ -745,6 +745,9 @@ export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> 
   private grid: SpatialGrid<T> = { cells: new Map(), depth: 0 }
   private large: T[] = []
   private ranks = new Map<string, number>()
+  /** Generation stamps avoid allocating a result Map for every pointer query. */
+  private queryMarks = new Uint32Array(0)
+  private queryGeneration = 0
 
   private lookupCell(key: number | string): T[] | undefined {
     let cur: SpatialGrid<T> | undefined = this.grid
@@ -858,21 +861,39 @@ export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> 
     const range = boundedCellRange(b, 4096)
     if (!range)
       return this.entries.filter((e) => intersects(e.hitBounds || e.bounds, b))
-    const found = new Map<string, T>()
+    if (this.queryMarks.length < this.entries.length) {
+      this.queryMarks = new Uint32Array(this.entries.length)
+      this.queryGeneration = 0
+    }
+    if (++this.queryGeneration === 0) {
+      this.queryMarks.fill(0)
+      this.queryGeneration = 1
+    }
+    const generation = this.queryGeneration
+    const marks = this.queryMarks
+    const found: T[] = []
     for (let x = 0; x < range.width; x++) {
       const cx = range.x + x
       for (let y = 0; y < range.height; y++) {
         const cell = this.lookupCell(spatialCellKey(cx, range.y + y))
         if (!cell) continue
         for (const e of cell) {
-          if (!found.has(e.id) && intersects(e.hitBounds || e.bounds, b)) found.set(e.id, e)
+          const rank = this.ranks.get(e.id)!
+          if (marks[rank] !== generation && intersects(e.hitBounds || e.bounds, b)) {
+            marks[rank] = generation
+            found.push(e)
+          }
         }
       }
     }
     for (const e of this.large) {
-      if (!found.has(e.id) && intersects(e.hitBounds || e.bounds, b)) found.set(e.id, e)
+      const rank = this.ranks.get(e.id)!
+      if (marks[rank] !== generation && intersects(e.hitBounds || e.bounds, b)) {
+        marks[rank] = generation
+        found.push(e)
+      }
     }
-    if (found.size <= 1) return found.size === 0 ? [] : [found.values().next().value!]
-    return [...found.values()].sort((a, b) => this.ranks.get(a.id)! - this.ranks.get(b.id)!)
+    if (found.length <= 1) return found
+    return found.sort((a, b) => this.ranks.get(a.id)! - this.ranks.get(b.id)!)
   }
 }
