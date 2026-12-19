@@ -598,14 +598,40 @@ pub fn to_sdr(
 /// The divisor 255 is odd, so an exact byte product cannot land on a half tie.
 #[inline]
 pub fn premultiplied_srgb8([r, g, b, alpha]: [u8; 4]) -> Pixel {
-    let alpha = u16::from(alpha);
-    let premultiply = |channel| f32::from((u16::from(channel) * alpha + 127) / 255) / 255.;
-    Pixel([
-        premultiply(r),
-        premultiply(g),
-        premultiply(b),
-        f32::from(alpha) / 255.,
-    ])
+    #[cfg(target_arch = "aarch64")]
+    {
+        // Compensated multiply: round(x*r_lo + x*r_hi) is bit-identical to
+        // IEEE x/255 for every byte 0..=255 (exhaustively verified), and maps
+        // to one fmul plus one fmla instead of a scalar/vector fdiv.
+        const R_HI: f32 = 1.0 / 255.0;
+        const R_LO: f32 = -2.319_175_824e-10;
+        #[inline(always)]
+        fn unorm8_to_f32(byte: u8) -> f32 {
+            let x = f32::from(byte);
+            x.mul_add(R_HI, x * R_LO)
+        }
+        let alpha_u16 = u16::from(alpha);
+        let premultiply = |channel: u8| {
+            unorm8_to_f32(((u16::from(channel) * alpha_u16 + 127) / 255) as u8)
+        };
+        Pixel([
+            premultiply(r),
+            premultiply(g),
+            premultiply(b),
+            unorm8_to_f32(alpha),
+        ])
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let alpha = u16::from(alpha);
+        let premultiply = |channel| f32::from((u16::from(channel) * alpha + 127) / 255) / 255.;
+        Pixel([
+            premultiply(r),
+            premultiply(g),
+            premultiply(b),
+            f32::from(alpha) / 255.,
+        ])
+    }
 }
 
 fn encode_sdr_channel(linear: f32) -> f32 {
@@ -730,6 +756,24 @@ mod sdr_storage_tests {
                 actual,
                 SdrStorage::shared().pixel(linear.0).0.map(f32::to_bits)
             );
+        }
+    }
+
+    #[test]
+    fn premultiplied_srgb8_compensated_multiply_matches_divide_for_all_byte_pairs() {
+        for alpha in 0..=255_u8 {
+            for channel in 0..=255_u8 {
+                let expected_alpha = f32::from(alpha) / 255.;
+                let expected_channel =
+                    f32::from((u16::from(channel) * u16::from(alpha) + 127) / 255) / 255.;
+                let actual = premultiplied_srgb8([channel, channel, channel, alpha]);
+                assert_eq!(
+                    actual.0.map(f32::to_bits),
+                    [expected_channel, expected_channel, expected_channel, expected_alpha]
+                        .map(f32::to_bits),
+                    "channel {channel} alpha {alpha}"
+                );
+            }
         }
     }
 
