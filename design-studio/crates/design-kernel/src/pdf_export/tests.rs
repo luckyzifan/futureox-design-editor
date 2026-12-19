@@ -1704,3 +1704,18 @@ fn explicit_rgb_right_pad_keeps_interior_and_exterior_even_when_all_stops_are_at
         assert!(!pdf.contains("/Subtype /Image"));
     }
 }
+
+#[test]
+fn aliased_cjk_glyph_keeps_each_authored_scalar() {
+    // Noto Sans SC has a single glyph for 文 (U+6587) and ⽂ (U+2F42).
+    // The CMap chooses the radical; only the unified ideograph needs a span.
+    for text in ["文⽂", "⽂文", "A文 B⽂ C文"] {
+        let pdf = export_text(text_node(text, json!({})));
+        let content = content_stream(&pdf);
+        assert_eq!(content.matches("/Span << /ActualText <FEFF6587> >> BDC").count(), text.matches('文').count());
+        assert_eq!(content.matches("EMC\n").count(), text.matches('文').count());
+        assert!(!content.contains("/ActualText <FEFF2F42>"));
+    }
+    let pdf = export_text(text_node("Plain Latin text", json!({})));
+    assert!(!content_stream(&pdf).contains("/ActualText"));
+}
