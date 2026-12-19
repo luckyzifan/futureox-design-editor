@@ -44,6 +44,32 @@ export function supportsExactTransformPatch(before: DesignDocument, patch: Docum
   return supportsAcknowledgedPropertyPatch(before, patch,
     (key, value) => key === 'transform' && supportedValue(key, value))
 }
+/** Exact single new childless leaf appended to an existing parent. Used only
+ * to choose the bounded inline JSON codec for the release patch; receiver
+ * validation remains authoritative and the authored property receipt is not
+ * renewed by node insertion. */
+export function supportsExactLeafAppendPatch(before: DesignDocument, patch: DocumentPatch) {
+  if (!patch?.nodes || !patch.fields || Object.keys(patch.fields).length || (before.animations?.length ?? 0) !== 0) return false
+  const ids = Object.keys(patch.nodes)
+  if (ids.length !== 2) return false
+  const addedId = !Object.hasOwn(before.nodes, ids[0]) ? ids[0] : !Object.hasOwn(before.nodes, ids[1]) ? ids[1] : undefined
+  if (addedId === undefined) return false
+  const parentId = ids[0] === addedId ? ids[1] : ids[0]
+  if (['__proto__', 'constructor', 'prototype'].includes(addedId) || ['__proto__', 'constructor', 'prototype'].includes(parentId)) return false
+  const added = patch.nodes[addedId], oldParent = before.nodes[parentId], nextParent = patch.nodes[parentId]
+  if (!added || added.id !== addedId || !Array.isArray(added.children) || added.children.length ||
+      !oldParent || !nextParent || !Array.isArray(oldParent.children) || !Array.isArray(nextParent.children)) return false
+  if (nextParent.id !== parentId || nextParent.children.length !== oldParent.children.length + 1 ||
+      nextParent.children[nextParent.children.length - 1] !== addedId ||
+      !oldParent.children.every((child, index) => nextParent.children[index] === child)) return false
+  const keys = Object.keys(oldParent) as (keyof typeof oldParent)[]
+  if (keys.length !== Object.keys(nextParent).length) return false
+  for (const key of keys) {
+    if (key === 'children') continue
+    if (!Object.hasOwn(nextParent, key) || !Object.is(oldParent[key], nextParent[key])) return false
+  }
+  return true
+}
 export function boundedPatchWire(json: string) {
   // At most three UTF-8 bytes per UTF-16 code unit (surrogate pairs use four
   // bytes for two units). Conservative bound avoids a second encoding buffer.

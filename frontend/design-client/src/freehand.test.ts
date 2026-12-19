@@ -3,7 +3,7 @@ import { beforeAll, test, expect } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { initializePicking, kernelHit } from './kernel/picking'
 import { PencilInput, freehandNode, fitFreehand, defaultPencil, defaultBrush } from './freehand'
-import { blank, uid, validateDocument } from './model'
+import { blank, node, uid, validateDocument } from './model'
 import { Editor } from './engine'
 import { freehandFixture } from './freehand-fixtures'
 beforeAll(async () =>
@@ -259,4 +259,64 @@ test('packed binary WASM freehand ABI matches freehand_json across large strokes
   const dot = [{ x: 42.5, y: -17.25, pressure: 0.65 }]
   const expectedDot = JSON.parse(kernel.freehand_json(JSON.stringify({ samples: dot, tolerance: 0.8, pressureTolerance: 0.015 })))
   expect(fitFreehand(dot, 0.8)).toEqual(expectedDot)
+})
+
+test('freehand release nests into a multi-board frame with exact world geometry and rebased epoch', () => {
+  const doc = blank()
+  const board = node('frame', 820, 0, 760, 560)
+  const other = node('rectangle', 20, 20, 40, 40)
+  doc.nodes[board.id] = board; doc.nodes[other.id] = other; board.children = [other.id]
+  doc.pages[0].children = [board.id]
+  const editor = new Editor(doc)
+  try {
+    const before = editor.state.doc, pageChildren = [...before.pages[0].children]
+    const n = freehandNode(uid(), [
+      { x: 840, y: 80, pressure: .5 }, { x: 900, y: 140, pressure: .5 }, { x: 980, y: 110, pressure: .5 },
+    ], { ...defaultPencil(), width: 2 }, 1, 'pencil', 'figma', 'en')
+    const world = n.transform.slice()
+    editor.addFreehand(n)
+    const placed = editor.state.doc.nodes[n.id]
+    const expected = [world[0], world[1], world[2], world[3], world[4] - 820, world[5]]
+    expect(placed.transform).toEqual(expected)
+    expect(editor.state.doc.nodes[board.id].children.at(-1)).toBe(n.id)
+    expect(editor.state.doc.pages[0].children).toEqual(pageChildren)
+    expect(editor.undo()?.status).toBe('committed')
+    expect(editor.state.doc).toEqual(before)
+    expect(editor.redo()?.status).toBe('committed')
+    expect(editor.state.doc.nodes[board.id].children.at(-1)).toBe(n.id)
+    const second = freehandNode(uid(), [
+      { x: 100, y: 100, pressure: .5 }, { x: 160, y: 130, pressure: .5 },
+    ], { ...defaultPencil(), width: 2 }, 1, 'pencil', 'figma', 'en')
+    editor.addFreehand(second)
+    expect(editor.state.doc.nodes[second.id].transform[4]).toBeCloseTo(100, 10)
+    expect(editor.state.doc.nodes[second.id].transform[5]).toBeCloseTo(100, 10)
+    expect(editor.state.doc.pages[0].children.at(-1)).toBe(second.id)
+  } finally { editor.dispose() }
+})
+
+test('freehand release with a pending color preview settles it and keeps exact frame placement', () => {
+  const doc = blank()
+  const board = node('frame', 820, 0, 760, 560)
+  const other = node('rectangle', 20, 20, 40, 40)
+  doc.nodes[board.id] = board; doc.nodes[other.id] = other; board.children = [other.id]
+  doc.pages[0].children = [board.id]
+  const editor = new Editor(doc)
+  try {
+    editor.select([board.id])
+    const lease = editor.acquirePropertyPreview([{ kind: 'solid-fill', nodeId: board.id, fillId: board.fills[0].id, fillIndex: 0 }])!
+    expect(lease).not.toBeNull()
+    expect(editor.previewProperty(lease, { color: '#ff0000', opacity: .5 })).toBe('preview')
+    const n = freehandNode(uid(), [
+      { x: 840, y: 80, pressure: .5 }, { x: 900, y: 140, pressure: .5 }, { x: 980, y: 110, pressure: .5 },
+    ], { ...defaultPencil(), width: 2 }, 1, 'pencil', 'figma', 'en')
+    editor.addFreehand(n)
+    expect(editor.state.version).toBe(2)
+    expect(editor.state.doc.nodes[board.id].fills[0]).toMatchObject({ color: '#ff0000', opacity: .5 })
+    expect(editor.state.doc.nodes[board.id].children.at(-1)).toBe(n.id)
+    expect(editor.state.doc.pages[0].children).toEqual([board.id])
+    expect(editor.state.doc.nodes[n.id].transform.slice(4)).toEqual([20, 80])
+    expect(editor.undo()?.status).toBe('committed')
+    expect(editor.state.doc.nodes[n.id]).toBeUndefined()
+    expect(editor.state.doc.nodes[board.id].fills[0]).toMatchObject({ color: '#ff0000', opacity: .5 })
+  } finally { editor.dispose() }
 })

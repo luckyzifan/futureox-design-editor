@@ -3647,6 +3647,55 @@ impl Document {
         }
         Ok(())
     }
+    /// Focused admission for the single plain leaf append accepted by
+    /// `DocumentPatch::apply_local_leaf_append_with_size`. The caller proved
+    /// root metadata, pages, animations and every other node are unchanged and
+    /// that the parent is a plain page root. Only the new node can introduce a
+    /// schema feature; other global validators depend on unchanged structures.
+    pub(crate) fn validate_appended_leaf_edit(
+        &self,
+        before: &Document,
+        new_id: &str,
+        new_node: &Node,
+        parent_id: &str,
+    ) -> Result<(), String> {
+        // The apply path constructs this document by cloning `before` and
+        // replacing only the new leaf and its parent's children.
+        if self.schema_version != before.schema_version {
+            return Err("Local append changed document schema".into());
+        }
+        if before.nodes.contains_key(new_id)
+            || self.nodes.len() != before.nodes.len() + 1
+            || self.pages.iter().any(|page| page.id == new_id)
+        {
+            return Err("Invalid appended leaf identity".into());
+        }
+        let parent = self.nodes.get(parent_id).ok_or("Missing append parent")?;
+        let mut map = BTreeMap::new();
+        map.insert(new_id, std::sync::Arc::new(new_node.clone()));
+        let probe = Document {
+            fd_compatibility: None,
+            reviews: Vec::new(),
+            design_system: None,
+            prototype: None,
+            schema_version: self.schema_version,
+            color_management: self.color_management,
+            raster_profile: self.raster_profile,
+            id: String::new(),
+            name: String::new(),
+            pages: Vec::new(),
+            nodes: DocumentNodes::from_shared_subset(map),
+            fonts: BTreeMap::new(),
+            animations: Vec::new(),
+        };
+        probe.validate_schema_gates_head()?;
+        probe.validate_schema_gates_tail()?;
+        let new_key = new_id.to_owned();
+        let parent_key = parent_id.to_owned();
+        self.validate_nodes([(&new_key, new_node), (&parent_key, parent)])?;
+        crate::capacity::check_document_counts(self.nodes.len(), self.pages.len())?;
+        Ok(())
+    }
     pub fn requires_schema22(&self) -> bool {
         self.nodes.values().any(|node| {
             node.layout
@@ -3684,10 +3733,7 @@ impl Document {
         self.schema_version = version;
         changed
     }
-    fn validate_edit_scope(
-        &self,
-        changed: Option<&std::collections::BTreeSet<String>>,
-    ) -> Result<(), String> {
+    fn validate_schema_gates_head(&self) -> Result<(), String> {
         if self.schema_version < 38 && self.requires_schema38() {
             if self.has_shared_corners() {
                 return Err("Shared Sketch corners require schema 38".into());
@@ -3739,11 +3785,9 @@ impl Document {
         if self.schema_version < 17 && self.requires_schema17() {
             return Err("Color controls require schema 17".into());
         }
-        if let Some(compatibility) = &self.fd_compatibility {
-            compatibility.validate()?;
-        }
-        crate::reviews::validate(self)?;
-        crate::connectors::validate(self)?;
+        Ok(())
+    }
+    fn validate_schema_gates_tail(&self) -> Result<(), String> {
         if self.schema_version < 9 {
             let has_gradient = self.nodes.values().any(|n| {
                 n.effects
@@ -3827,6 +3871,19 @@ impl Document {
         if self.schema_version < 4 && (self.design_system.is_some() || self.prototype.is_some()) {
             return Err("Design systems and prototypes require schema 4".into());
         }
+        Ok(())
+    }
+    fn validate_edit_scope(
+        &self,
+        changed: Option<&std::collections::BTreeSet<String>>,
+    ) -> Result<(), String> {
+        self.validate_schema_gates_head()?;
+        if let Some(compatibility) = &self.fd_compatibility {
+            compatibility.validate()?;
+        }
+        crate::reviews::validate(self)?;
+        crate::connectors::validate(self)?;
+        self.validate_schema_gates_tail()?;
         for page in &self.pages {
             validate_guides(&page.guides, self.schema_version)?;
         }

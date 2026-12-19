@@ -154,7 +154,7 @@ import {
 } from './kernel/picking'
 import { proveLocalEdit } from './local-edit-proof'
 import { stackOrder } from './layer-order'
-import { documentForSchema, hasAutoCorners, independentStrokeAppend, pageEditScope, singlePageScope } from './page-edit-scope'
+import { appendedStrokeScope, documentForSchema, hasAutoCorners, independentStrokeAppend, pageEditScope, singlePageScope } from './page-edit-scope'
 import { shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, produceNodeTransformsDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
 import { documentCodeBlockIds, documentFreeConnectorIds, documentHasSpatial } from './document-derived'
 import { createEditingHistory } from './kernel/graph-history'
@@ -1295,7 +1295,12 @@ export class Editor {
       // component/connector/layout walk from observing an invalid tree.
       const authored = produceDocumentDraft(before.doc, draft => { fn(draft as DesignDocument) })
       const local = proveLocalEdit(before.doc, authored)
-      const scope = local ? singlePageScope(before.doc, local.ids) : invalidatedFlowStarts(before.doc, authored).length ? undefined : pageEditScope(before.doc, authored)
+      const flowInvalid = !local && invalidatedFlowStarts(before.doc, authored).length > 0
+      const appendedScope = !local && !flowInvalid && selection?.length === 1
+        ? appendedStrokeScope(before.doc, authored, selection[0]) : undefined
+      const scope = local ? singlePageScope(before.doc, local.ids)
+        : flowInvalid ? undefined
+        : appendedScope ?? pageEditScope(before.doc, authored)
       let certifiedPose: DesignDocument | undefined
       let certifiedIds: string[] | undefined
       if (!this.pausesSmartLayout && before.doc.schemaVersion >= 2 && !!before.doc.rasterProfile &&
@@ -1451,7 +1456,7 @@ export class Editor {
         // ancestor group/frame moves or transforms without explicitly editing
         // `connector`, so `connectors::resolve` never snaps it back.
         const syncConnectorIds: string[] = []
-        for (const id of documentFreeConnectorIds(before.doc)) {
+        if (!appendedScope) for (const id of documentFreeConnectorIds(before.doc)) {
           const cur = authored.nodes[id]
           const prev = before.doc.nodes[id]
           if (
@@ -1486,13 +1491,15 @@ export class Editor {
         // Unchanged code blocks can still need a height sync when only their
         // text child changed, so inspect cached code blocks plus the exact
         // changed-node witness; an absent witness keeps the full scan.
-        const authoredChanged = documentTransitionNodeIds(before.doc, authored)
-        if (authoredChanged) {
-          const codeBlockCandidates = new Set(documentCodeBlockIds(before.doc))
-          for (const id of authoredChanged) codeBlockCandidates.add(id)
-          for (const id of codeBlockCandidates) syncCodeBlock(id)
-        } else {
-          for (const id in authored.nodes) syncCodeBlock(id)
+        if (!appendedScope) {
+          const authoredChanged = documentTransitionNodeIds(before.doc, authored)
+          if (authoredChanged) {
+            const codeBlockCandidates = new Set(documentCodeBlockIds(before.doc))
+            for (const id of authoredChanged) codeBlockCandidates.add(id)
+            for (const id of codeBlockCandidates) syncCodeBlock(id)
+          } else {
+            for (const id in authored.nodes) syncCodeBlock(id)
+          }
         }
         if (syncConnectorIds.length) {
           const beforeParents = allParents(before.doc)
@@ -2616,34 +2623,60 @@ export class Editor {
   addFreehand(n: DesignNode) {
     const action = beginEditorAction(this, CanvasAction.create, ActionSource.unknown, 203)
     try {
+    // change() settles any pending property edit before its recipe runs. A
+    // newly appended leaf cannot add a drop target or change the preceding mask
+    // chain. When no property preview is pending or resolving, resolve its drop
+    // frame and transform on the published immutable snapshot instead of walking
+    // every frame through Immer draft proxies on pointer release. A pending
+    // preview can still settle a fresh snapshot inside change(), so that case
+    // keeps the legacy in-recipe path.
+    const source = this.propertyPreview || this.propertyPreviewWrite ? undefined : this.state.doc
+    const sourcePage = source && !Object.hasOwn(source.nodes, n.id) &&
+      !n.children.length && (n.kind === 'vector' || n.kind === 'ellipse')
+      ? source.pages.find(page => page.id === this.state.page) : undefined
+    let dropIndex: CanvasDropIndex | undefined
+    let placedParent: string | undefined
+    let placedTransform: Matrix | undefined
+    if (source && sourcePage) {
+      dropIndex = createCanvasDropIndex(source, sourcePage.id, this.parentMap(source))
+      const overlay: DesignDocument = { ...source, nodes: { ...source.nodes, [n.id]: n } }
+      const center = apply(n.transform, { x: n.width / 2, y: n.height / 2 })
+      placedParent = canvasDropFrame(overlay, sourcePage.id, [n.id], center, false, dropIndex)
+      if (placedParent) placedTransform = multiply(inverse(worldMatrix(source, placedParent, dropIndex.parents)), n.transform)
+    }
     this.change(
       '绘制铅笔路径',
       (d) => {
-        // change() has settled any pending property edit. A newly appended leaf
-        // cannot add a drop target or change the preceding mask chain. Walk the
-        // source hierarchy without materializing every sibling as a draft proxy.
-        const source = this.state.doc
-        const sourcePage = !this.propertyPreviewWrite && !Object.hasOwn(source.nodes, n.id) &&
-          !n.children.length && (n.kind === 'vector' || n.kind === 'ellipse')
-          ? source.pages.find(page => page.id === this.state.page) : undefined
-        const dropIndex = sourcePage && createCanvasDropIndex(source, sourcePage.id)
         d.nodes[n.id] = cloneValue(n)
         const page = d.pages.find((p) => p.id === this.state.page)!
-        page.children.push(n.id)
         if (n.vectorBrush && d.schemaVersion < 15) d.schemaVersion = 15
-        // Freehand strokes nest like every other created layer and must not be
-        // swallowed by an unrelated open page mask.
+        if (sourcePage && placedParent) {
+          // Nest like every other created layer. The frame cannot be inside an
+          // open page mask, so the authored tree needs no mask-chain rewrite.
+          d.nodes[placedParent].children.push(n.id)
+          d.nodes[n.id].transform = [...placedTransform!] as Matrix
+          return
+        }
+        page.children.push(n.id)
+        if (!sourcePage) {
+          const center = apply(n.transform, { x: n.width / 2, y: n.height / 2 })
+          const parent = canvasDropFrame(d, page.id, [n.id], center, false)
+          if (parent) {
+            page.children.splice(page.children.indexOf(n.id), 1)
+            d.nodes[parent].children.push(n.id)
+            d.nodes[n.id].transform = multiply(inverse(worldMatrix(d, parent)), n.transform)
+          } else breakOpenPageMaskChain(d, page.children, d.nodes[n.id], d)
+          return
+        }
+        // No frame claimed the center: preserve the page-root placement and
+        // break an unrelated open page mask chain exactly as before.
         const center = apply(n.transform, { x: n.width / 2, y: n.height / 2 })
         const parent = canvasDropFrame(d, page.id, [n.id], center, false, dropIndex)
         if (parent) {
           page.children.splice(page.children.indexOf(n.id), 1)
           d.nodes[parent].children.push(n.id)
           d.nodes[n.id].transform = multiply(inverse(worldMatrix(d, parent, dropIndex?.parents)), n.transform)
-        } else breakOpenPageMaskChain(d, sourcePage?.children ?? page.children, d.nodes[n.id], sourcePage ? source : d)
-        // change() upgrades the authored schema (including tilt and corner
-        // metadata), then validates the resolved publication before history.
-        // Walking every node through the draft proxy here repeated that work
-        // on pointer-up and materialized unrelated layers of large pages.
+        } else breakOpenPageMaskChain(d, sourcePage.children, d.nodes[n.id], source)
       },
       [n.id],
     )

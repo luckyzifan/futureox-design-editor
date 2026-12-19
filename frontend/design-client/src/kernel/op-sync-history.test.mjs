@@ -447,3 +447,41 @@ test('scalar batches stay scalar ops, and a child move is not a content-only bat
   assertProjection(graph, moved)
   history.undo(); assertProjection(graph, renamed)
 })
+
+test('single childless leaf append compiles to one insertNode op without augmenting siblings', () => {
+  const freeze = value => {
+    if (value && typeof value === 'object') {
+      Object.freeze(value)
+      for (const entry of Object.values(value)) freeze(entry)
+    }
+    return value
+  }
+  const base = document()
+  const before = freeze(clone(base))
+  const plain = clone(base)
+  plain.nodes.ink = {
+    ...node('ink'), kind: 'vector', width: 24, height: 18,
+    transform: [1, 0, 0, 1, 14, 16],
+    network: {
+      vertices: [{ id: 'v0', x: 0, y: 0 }, { id: 'v1', x: 24, y: 18 }],
+      edges: [{ id: 'e0', from: 'v0', to: 'v1' }],
+      fillRule: 'nonzero',
+    },
+    strokes: [{ id: 'stroke', paint: { kind: 'solid', color: '#000000' }, width: 2, align: 'center', cap: 'round', join: 'round', visible: true }],
+  }
+  plain.nodes.frame.children.push('ink')
+  const after = freeze(plain)
+  const batch = compileEditOps(before, after)
+  assert.equal(batch.mode, 'ops')
+  assert.equal(batch.ops.length, 1)
+  assert.equal(batch.ops[0].type, 'insertNode')
+  assert.equal(batch.ops[0].parent, 'frame')
+  assert.equal(batch.ops[0].index, 2)
+  assert.equal(batch.ops[0].node.id, 'ink')
+  assert.deepEqual(batch.ops[0].node.children, [])
+  const graph = new MemoryGraph(before), history = createGraphHistoryState(before, graph)
+  history.apply(0, after)
+  assertProjection(graph, after)
+  history.undo(); assertProjection(graph, before)
+  history.redo(); assertProjection(graph, after)
+})

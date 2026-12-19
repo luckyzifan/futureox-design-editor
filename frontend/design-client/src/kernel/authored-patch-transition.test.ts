@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { blank, node } from '../model'
 import { authoredPageDocument, paperDocument } from '../sketch-appearance'
-import { boundedPatchWire, prepareAuthoredPatchTransition, supportsAcknowledgedPropertyPatch } from './authored-patch-transition'
+import { boundedPatchWire, prepareAuthoredPatchTransition, supportsAcknowledgedPropertyPatch, supportsExactLeafAppendPatch } from './authored-patch-transition'
 function fixture() {
   const before = blank(), shape = node('rectangle', 1, 2, 20, 30)
   Object.assign(shape, { extension: { absentVsNull: null, values: [-0, 'unknown'] } })
@@ -57,4 +57,20 @@ test('bounded proof rejects malformed numeric transforms and oversized edits wit
   const nodes = Object.fromEntries(Array.from({ length: 257 }, (_, i) => [`n${i}`, { ...shape, id: `n${i}` }]))
   const many = { ...before, nodes }, changed = { ...many, nodes: Object.fromEntries(Object.entries(nodes).map(([id, n]) => [id, { ...n, opacity: .5 }])) }
   expect(prepareAuthoredPatchTransition(many, changed).canAcknowledge).toBe(false)
+})
+
+test('bounded leaf append proof admits only one exact childless insertion', () => {
+  const before = blank()
+  const frame = node('frame', 0, 0, 200, 200), child = node('rectangle', 0, 0, 20, 20)
+  before.nodes[frame.id] = frame; before.nodes[child.id] = child; frame.children = [child.id]
+  before.pages[0].children = [frame.id]
+  const added = { ...node('vector', 10, 10, 40, 40), id: 'added' }
+  const after = { ...before, nodes: { ...before.nodes, [frame.id]: { ...frame, children: [...frame.children, added.id] }, [added.id]: added } }
+  const patch = prepareAuthoredPatchTransition(before, after).patch
+  expect(supportsExactLeafAppendPatch(before, patch)).toBe(true)
+  expect(supportsExactLeafAppendPatch(before, { ...patch, nodes: { ...patch.nodes, [frame.id]: { ...frame, children: [added.id, child.id] } } })).toBe(false)
+  expect(supportsExactLeafAppendPatch(before, { ...patch, nodes: { ...patch.nodes, [added.id]: { ...added, children: [child.id] } } })).toBe(false)
+  expect(supportsExactLeafAppendPatch(before, { ...patch, fields: { pages: [] } })).toBe(false)
+  expect(supportsExactLeafAppendPatch(before, { ...patch, nodes: { ...patch.nodes, [added.id]: { ...added, children: undefined as never } } })).toBe(false)
+  expect(supportsExactLeafAppendPatch(before, prepareAuthoredPatchTransition(before, { ...before, nodes: { ...before.nodes, [frame.id]: { ...frame, opacity: .5 } } }).patch)).toBe(false)
 })

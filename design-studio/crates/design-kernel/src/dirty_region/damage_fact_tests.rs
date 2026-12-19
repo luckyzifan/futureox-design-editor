@@ -129,6 +129,8 @@ fn masked(facts: DamageFacts, mask: u8) -> DamageFacts {
         no_connectors: facts.no_connectors && mask & 1 != 0,
         no_glass: facts.no_glass && mask & 2 != 0,
         no_background_blurs: facts.no_background_blurs && mask & 4 != 0,
+        no_patterns: facts.no_patterns && mask & 8 != 0,
+        no_repeats: facts.no_repeats && mask & 16 != 0,
     }
 }
 
@@ -156,7 +158,7 @@ fn proofs_of_absence_never_change_an_answer() {
                 "{name} / {edit}: the nodes a patch installs are its whole change to the facts"
             );
             let reference = patch_damage_with_fonts(&before, &after, &patch, &fonts);
-            for mask in 0..8 {
+            for mask in 0..32 {
                 let facts = masked(exact.admitting_patch(&patch), mask);
                 assert_eq!(
                     patch_damage_indexed(&before, &after, &patch, &fonts, facts),
@@ -166,7 +168,7 @@ fn proofs_of_absence_never_change_an_answer() {
             }
             // One revision on both sides.
             let same = patch_damage_with_fonts(&before, &before, &patch, &fonts);
-            for mask in 0..8 {
+            for mask in 0..32 {
                 let facts = masked(exact, mask);
                 assert_eq!(
                     patch_damage_indexed(&before, &before, &patch, &fonts, facts),
@@ -226,6 +228,8 @@ fn facts_agree_with_the_index() {
             no_connectors: true,
             no_glass: true,
             no_background_blurs: true,
+            no_patterns: true,
+            no_repeats: true,
         }
     );
     assert!(

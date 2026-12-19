@@ -178,6 +178,9 @@ impl DocumentPatch {
         if let Some(reordered) = self.apply_local_reorder_with_size(before, baseline_bytes)? {
             return Ok(Some(reordered));
         }
+        if let Some(appended) = self.apply_local_leaf_append_with_size(before, baseline_bytes)? {
+            return Ok(Some(appended));
+        }
         if !self.is_local_properties(before) { return Ok(None); }
         fn images(node: &Node) -> impl Iterator<Item=&std::sync::Arc<str>> {
             node.fills.iter().chain(node.strokes.iter().map(|s| &s.paint)).filter_map(|p| p.image.as_ref())
@@ -219,6 +222,185 @@ impl DocumentPatch {
         crate::capacity::check_document_bytes(bytes).map_err(|e| error("document_budget", e))?;
         Ok(Some(AppliedDocument { document, serialized_bytes: bytes,
             local_nodes: Some(self.nodes.keys().cloned().collect()), stable_images }))
+    }
+    /// A single new childless stroke leaf appended to an existing parent.
+    /// Keeps the exact serialized-size receipt by measuring only the new leaf
+    /// and replaced parent, while focused admission still validates node rules,
+    /// schema gates, counts and the unchanged baseline document.
+    fn apply_local_leaf_append_with_size(
+        &self,
+        before: &Document,
+        baseline_bytes: usize,
+    ) -> Result<Option<AppliedDocument>, EditError> {
+        if !self.fields.is_empty() || self.nodes.len() != 2 || !before.animations.is_empty() {
+            return Ok(None);
+        }
+        let mut added: Option<(&String, &Node)> = None;
+        let mut replaced: Option<(&String, &Node)> = None;
+        for (id, next) in &self.nodes {
+            let Some(next) = next.as_ref() else {
+                return Ok(None);
+            };
+            if before.nodes.contains_key(id) {
+                if replaced.is_some() {
+                    return Ok(None);
+                }
+                replaced = Some((id, next));
+            } else {
+                if added.is_some() {
+                    return Ok(None);
+                }
+                added = Some((id, next));
+            }
+        }
+        let (Some((new_id, new_node)), Some((parent_id, next_parent))) = (added, replaced) else {
+            return Ok(None);
+        };
+        if new_node.id != *new_id || !new_node.children.is_empty() {
+            return Ok(None);
+        }
+        if !matches!(new_node.kind.as_str(), "vector" | "ellipse") || new_node.mask {
+            return Ok(None);
+        }
+        if new_node.connector.is_some()
+            || new_node.component.is_some()
+            || new_node.component_set
+            || new_node.component_key.is_some()
+            || new_node.instance.is_some()
+            || new_node.instance_origin.is_some()
+            || new_node.boolean_operation.is_some()
+            || new_node.repeat.is_some()
+            || new_node.spatial.is_some()
+            || new_node.text_path.is_some()
+            || new_node.text_style.is_some()
+            || new_node.board.is_some()
+            || new_node.layout.is_some()
+            || new_node.sizing.is_some()
+            || new_node.constraints.is_some()
+            || new_node.sketch_data.is_some()
+            || new_node.sketch_fade.is_some()
+            || !new_node.bindings.is_empty()
+            || !new_node.variable_modes.is_empty()
+            || !new_node.style_refs.is_empty()
+            || new_node.mask_type.is_some()
+            || new_node.mask_chain.is_some()
+            || !new_node.guides.is_empty()
+            || !new_node.export_settings.is_empty()
+            || new_node.path_offset != 0.
+            || new_node.auto_corners
+            || new_node.corner_style.is_some()
+            || new_node.corner_styles.is_some()
+            || new_node.stroke_weights.is_some()
+            || new_node.sketch_layer_style_overridden
+            || new_node.graphic
+            || new_node.sketch_template
+            || new_node.fixed_to_viewport.is_some()
+            || new_node.sticky_scroll.is_some()
+            || new_node.arc.is_some()
+            || new_node.prototype_overflow.is_some()
+            || new_node.layout_grid.is_some()
+            || !new_node.layout_grids.is_empty()
+        {
+            return Ok(None);
+        }
+        if new_node
+            .fills
+            .iter()
+            .chain(new_node.strokes.iter().map(|stroke| &stroke.paint))
+            .any(|paint| paint.image.is_some())
+        {
+            return Ok(None);
+        }
+        let Some(old_parent) = before.nodes.get(parent_id) else {
+            return Ok(None);
+        };
+        if before.pages.iter().any(|page| page.id == *new_id)
+            || !before
+                .pages
+                .iter()
+                .any(|page| page.children.iter().any(|child| child == parent_id))
+            || !matches!(old_parent.kind.as_str(), "frame" | "section" | "group")
+            || old_parent.component.is_some()
+            || old_parent.component_set
+            || old_parent.component_key.is_some()
+            || old_parent.instance.is_some()
+            || old_parent.instance_origin.is_some()
+            || old_parent.boolean_operation.is_some()
+            || old_parent.mask
+            || old_parent.mask_type.is_some()
+            || old_parent.mask_chain.is_some()
+            || old_parent.repeat.is_some()
+            || old_parent.spatial.is_some()
+            || before.nodes.values().any(|node| {
+                node.component.is_some()
+                    || node.component_set
+                    || node.component_key.is_some()
+                    || node.instance.is_some()
+                    || node.instance_origin.is_some()
+            })
+            || old_parent.id != *parent_id
+            || next_parent.id != *parent_id
+            || next_parent.children.len() != old_parent.children.len() + 1
+            || next_parent.children.last() != Some(new_id)
+            || !old_parent
+                .children
+                .iter()
+                .zip(&next_parent.children)
+                .all(|(old, next)| old == next)
+        {
+            return Ok(None);
+        }
+        let mut parent = old_parent.clone();
+        parent.children = next_parent.children.clone();
+        if &parent != next_parent {
+            return Ok(None);
+        }
+        let mut node = new_node.clone();
+        node.compact_storage();
+        let old_parent_size =
+            serialized_size(old_parent).map_err(|e| error("serialization", e.to_string()))?;
+        let new_parent_size =
+            serialized_size(&parent).map_err(|e| error("serialization", e.to_string()))?;
+        let node_size =
+            serialized_size(&node).map_err(|e| error("serialization", e.to_string()))?;
+        let key_size = serde_json::to_string(new_id.as_str())
+            .map_err(|e| error("serialization", e.to_string()))?
+            .len();
+        // BTreeMap adds one entry: comma + quoted key + colon + node JSON.
+        let bytes = baseline_bytes
+            .checked_sub(old_parent_size)
+            .and_then(|size| size.checked_add(new_parent_size))
+            .and_then(|size| size.checked_add(node_size))
+            .and_then(|size| size.checked_add(key_size + 2))
+            .ok_or_else(|| error("document_budget", "Invalid incremental document size"))?;
+        crate::capacity::check_document_bytes(bytes).map_err(|e| error("document_budget", e))?;
+        let mut changes = BTreeMap::new();
+        changes.insert(parent_id.clone(), Some(parent));
+        changes.insert(new_id.clone(), Some(node));
+        let document = if let Some(nodes) = before.nodes.structural_patch(&changes) {
+            let mut document = before.clone();
+            document.nodes = nodes;
+            document
+        } else {
+            let mut document = before.clone();
+            for (id, node) in changes {
+                document.nodes.set(id.as_str(), node.unwrap());
+            }
+            document
+        };
+        let new_node = document
+            .nodes
+            .get(new_id.as_str())
+            .ok_or_else(|| error("invalid_document", "Missing appended node"))?;
+        document
+            .validate_appended_leaf_edit(before, new_id, new_node, parent_id)
+            .map_err(|e| error("invalid_document", e))?;
+        Ok(Some(AppliedDocument {
+            document,
+            serialized_bytes: bytes,
+            local_nodes: Some(vec![new_id.clone()]),
+            stable_images: true,
+        }))
     }
     fn apply_local_reorder_with_size(&self, before: &Document, baseline_bytes: usize) -> Result<Option<AppliedDocument>, EditError> {
         if self.fields.len() == 1 && self.fields.contains_key("pages") && self.nodes.is_empty() {
@@ -798,5 +980,133 @@ mod receipt_failure_boundary_tests {
         both.fields.insert("fonts".into(), json!({"bad": {"family": "Broken", "data": "!"}}));
         assert_eq!(both.apply_with_size(&before).err().unwrap().code, "document_budget",
             "the original byte-budget-before-font failure ordering is retained");
+    }
+}
+
+#[cfg(test)]
+mod local_leaf_append_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn source() -> Document {
+        serde_json::from_value(json!({
+            "schemaVersion": 2, "id": "append-doc", "name": "append",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["board"]}],
+            "nodes": {
+                "board": {"id": "board", "kind": "frame", "width": 760., "height": 560.,
+                    "clip": true, "transform": [1., 0., 0., 1., 820., 0.],
+                    "fills": [{"kind": "solid", "color": "#ffffff"}], "children": []}
+            }
+        }))
+        .unwrap()
+    }
+
+    fn stroke(id: &str) -> Node {
+        serde_json::from_value(json!({
+            "id": id, "kind": "vector", "width": 120., "height": 60.,
+            "transform": [1., 0., 0., 1., 40., 50.],
+            "network": {"vertices": [{"id": "s", "x": 0., "y": 0.}, {"id": "e", "x": 120., "y": 60.}],
+                "edges": [{"id": "edge", "from": "s", "to": "e"}]},
+            "strokes": [{"paint": {"kind": "solid", "color": "#000000"}, "width": 4.,
+                "cap": "round", "align": "center", "join": "round"}],
+            "fills": []
+        })).unwrap()
+    }
+
+    fn append_patch(before: &Document, id: &str, node: Node) -> (Document, DocumentPatch) {
+        let mut after = before.clone();
+        after.nodes.insert(id.into(), node);
+        after
+            .nodes
+            .get_mut("board")
+            .unwrap()
+            .children
+            .push(id.into());
+        let patch = DocumentPatch::between(before, &after).unwrap();
+        (after, patch)
+    }
+
+    #[test]
+    fn local_leaf_append_matches_full_apply_and_exact_size_receipt() {
+        for id in ["ink", "ink\"quoted\\slash"] {
+            let before = source();
+            let mut shared = before.clone();
+            shared.nodes.share();
+            let (after, patch) = append_patch(&before, id, stroke(id));
+            let baseline = serialized_document_size(&before).unwrap();
+            let local = patch
+                .apply_local_with_size(&shared, baseline)
+                .unwrap()
+                .expect("local leaf append");
+            let (local_doc, bytes) = local.into_parts();
+            let (full_doc, full_bytes) = patch.apply_with_size(&before).unwrap().into_parts();
+            assert_eq!(local_doc, after);
+            assert_eq!(full_doc, after);
+            assert_eq!(bytes, full_bytes);
+            assert_eq!(bytes, serialized_document_size(&local_doc).unwrap());
+            local_doc.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn local_leaf_append_rejects_or_falls_back_for_malformed_insertions() {
+        let before = source();
+        let mut shared = before.clone();
+        shared.nodes.share();
+        let baseline = serialized_document_size(&before).unwrap();
+        let canonical = serde_json::to_vec(&before).unwrap();
+
+        // Invalid opacity: local validation must reject before publication.
+        let mut bad_opacity = stroke("ink");
+        bad_opacity.opacity = 2.;
+        let (_, patch) = append_patch(&before, "ink", bad_opacity);
+        let local = patch.apply_local_with_size(&shared, baseline);
+        assert_eq!(local.err().unwrap().code, "invalid_document");
+        assert_eq!(
+            patch.apply_with_size(&before).err().unwrap().code,
+            "invalid_document"
+        );
+
+        // Invalid network reference: node validation must reject it.
+        let mut bad_network = stroke("ink");
+        std::sync::Arc::make_mut(bad_network.network.as_mut().unwrap()).edges[0].to = "missing".into();
+        let (_, patch) = append_patch(&before, "ink", bad_network);
+        assert_eq!(
+            patch
+                .apply_local_with_size(&shared, baseline)
+                .err()
+                .unwrap()
+                .code,
+            "invalid_document"
+        );
+        assert_eq!(
+            patch.apply_with_size(&before).err().unwrap().code,
+            "invalid_document"
+        );
+
+        // Node id colliding with a page id declines the local path and keeps
+        // the existing full-apply behaviour.
+        let (_, patch) = append_patch(&before, "p", stroke("p"));
+        assert!(
+            patch
+                .apply_local_with_size(&shared, baseline)
+                .unwrap()
+                .is_none()
+        );
+        assert!(patch.apply_with_size(&before).is_ok());
+
+        // A malformed parent child append falls back to the full path.
+        let mut changed = stroke("ink");
+        changed.children.push("x".into());
+        let (_, patch) = append_patch(&before, "ink", changed);
+        assert!(
+            patch
+                .apply_local_with_size(&shared, baseline)
+                .unwrap()
+                .is_none()
+        );
+        assert!(patch.apply_with_size(&before).is_err());
+
+        assert_eq!(serde_json::to_vec(&before).unwrap(), canonical);
     }
 }
