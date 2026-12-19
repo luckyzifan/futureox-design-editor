@@ -25,7 +25,7 @@ pub struct GlyphBitmap {
     pub top: i32,
     pub width: i32,
     pub rows: i32,
-    pub coverage: Vec<u8>,
+    pub coverage: Arc<[u8]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -42,7 +42,7 @@ struct CachedGlyph {
     top: i32,
     width: i32,
     rows: i32,
-    coverage: Box<[u8]>,
+    coverage: Arc<[u8]>,
     age: u64,
 }
 
@@ -127,7 +127,7 @@ fn lookup_cached_glyph(key: GlyphKey) -> Option<GlyphBitmap> {
             top: entry.top,
             width: entry.width,
             rows: entry.rows,
-            coverage: entry.coverage.to_vec(),
+            coverage: Arc::clone(&entry.coverage),
         })
     })
 }
@@ -144,7 +144,9 @@ fn store_cached_glyph(key: GlyphKey, bitmap: &GlyphBitmap) {
         };
         if let Some(old) = cache.glyphs.remove(&key) {
             cache.glyph_ages.remove(&old.age);
-            cache.glyph_bytes = cache.glyph_bytes.saturating_sub(old.coverage.len().saturating_add(64));
+            cache.glyph_bytes = cache
+                .glyph_bytes
+                .saturating_sub(old.coverage.len().saturating_add(64));
         }
         while cache.glyphs.len() >= MAX_GLYPH_ENTRIES
             || cache.glyph_bytes.saturating_add(entry_bytes) > MAX_GLYPH_BYTES
@@ -169,7 +171,7 @@ fn store_cached_glyph(key: GlyphKey, bitmap: &GlyphBitmap) {
                 top: bitmap.top,
                 width: bitmap.width,
                 rows: bitmap.rows,
-                coverage: bitmap.coverage.clone().into_boxed_slice(),
+                coverage: Arc::clone(&bitmap.coverage),
                 age,
             },
         );
@@ -302,21 +304,29 @@ pub fn rasterize(
         if pixels > 2_000_000 {
             return None;
         }
-        let mut coverage = vec![0u8; pixels];
+        let mut coverage = Arc::new_uninit_slice(pixels);
         if width > 0 && rows > 0 {
             if bitmap.buffer.is_null() {
                 return None;
             }
             let pitch = bitmap.pitch;
-            if pitch.checked_abs()? < width { return None; }
+            if pitch.checked_abs()? < width {
+                return None;
+            }
+            let destination = Arc::get_mut(&mut coverage).expect("unique coverage buffer");
             for row in 0..rows {
                 let physical_row = if pitch >= 0 { row } else { rows - 1 - row };
                 let src_offset = physical_row.checked_mul(pitch.checked_abs()?)? as usize;
                 let src = bitmap.buffer.add(src_offset);
                 let dst = (row * width) as usize;
-                ptr::copy_nonoverlapping(src, coverage.as_mut_ptr().add(dst), width as usize);
+                ptr::copy_nonoverlapping(
+                    src,
+                    destination.as_mut_ptr().add(dst) as *mut u8,
+                    width as usize,
+                );
             }
         }
+        let coverage = coverage.assume_init();
         Some(GlyphBitmap {
             left: (*slot).bitmap_left,
             top: (*slot).bitmap_top,
@@ -340,6 +350,44 @@ mod tests {
             .join("../../../frontend/design-client/public/fonts/NotoSansSC.ttf");
         let bytes = Arc::new(std::fs::read(font_path).unwrap());
         let digest = [7u8; 32];
+        // Captured from the Vec/Box coverage implementation before sharing.
+        let original = [
+            (0, 12, 10, 13),
+            (1, 12, 9, 13),
+            (1, 12, 9, 13),
+            (1, 12, 9, 13),
+        ];
+        let original_coverage: [&[u8]; 4] = [
+            &[
+                0, 0, 0, 48, 142, 147, 145, 109, 4, 0, 0, 0, 94, 133, 12, 0, 0, 55, 123, 0, 0, 36,
+                142, 0, 0, 0, 0, 0, 0, 0, 0, 143, 21, 0, 0, 0, 0, 0, 0, 0, 0, 160, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 162, 0, 0, 0, 0, 0, 0, 0, 0, 0, 160, 0, 0, 0, 0, 0, 0, 0, 0, 0, 162, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 163, 5, 0, 0, 0, 0, 0, 0, 0, 0, 80, 96, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 157, 46, 0, 0, 0, 1, 117, 10, 0, 0, 8, 137, 146, 104, 112, 157, 62, 0, 0,
+                0, 0, 0, 10, 43, 32, 0, 0, 0,
+            ],
+            &[
+                0, 0, 22, 129, 149, 143, 132, 19, 0, 0, 47, 162, 29, 0, 0, 25, 151, 2, 4, 169, 5,
+                0, 0, 0, 0, 0, 0, 82, 82, 0, 0, 0, 0, 0, 0, 0, 148, 11, 0, 0, 0, 0, 0, 0, 0, 162,
+                0, 0, 0, 0, 0, 0, 0, 0, 161, 0, 0, 0, 0, 0, 0, 0, 0, 160, 2, 0, 0, 0, 0, 0, 0, 0,
+                113, 54, 0, 0, 0, 0, 0, 0, 0, 24, 151, 0, 0, 0, 0, 0, 0, 0, 0, 111, 93, 0, 0, 0, 0,
+                77, 51, 0, 0, 102, 158, 112, 103, 148, 103, 0, 0, 0, 0, 3, 37, 40, 5, 0, 0,
+            ],
+            &[
+                0, 0, 6, 109, 150, 144, 142, 44, 0, 0, 16, 168, 55, 0, 0, 6, 141, 31, 0, 147, 32,
+                0, 0, 0, 0, 0, 0, 22, 141, 0, 0, 0, 0, 0, 0, 0, 87, 72, 0, 0, 0, 0, 0, 0, 0, 121,
+                41, 0, 0, 0, 0, 0, 0, 0, 125, 35, 0, 0, 0, 0, 0, 0, 0, 104, 58, 0, 0, 0, 0, 0, 0,
+                0, 49, 118, 0, 0, 0, 0, 0, 0, 0, 0, 170, 5, 0, 0, 0, 0, 0, 0, 0, 57, 145, 1, 0, 0,
+                0, 37, 92, 0, 0, 61, 164, 121, 99, 136, 136, 8, 0, 0, 0, 0, 29, 44, 13, 0, 0,
+            ],
+            &[
+                0, 0, 0, 79, 149, 145, 147, 76, 0, 0, 0, 145, 92, 2, 0, 0, 98, 80, 0, 93, 86, 0, 0,
+                0, 0, 0, 0, 0, 164, 0, 0, 0, 0, 0, 0, 0, 23, 136, 0, 0, 0, 0, 0, 0, 0, 57, 105, 0,
+                0, 0, 0, 0, 0, 0, 61, 99, 0, 0, 0, 0, 0, 0, 0, 40, 122, 0, 0, 0, 0, 0, 0, 0, 2,
+                165, 0, 0, 0, 0, 0, 0, 0, 0, 138, 37, 0, 0, 0, 0, 0, 0, 0, 17, 170, 16, 0, 0, 0,
+                12, 117, 0, 0, 29, 157, 133, 100, 125, 152, 29, 0, 0, 0, 0, 18, 45, 22, 0, 0,
+            ],
+        ];
         for x_frac in 0..4 {
             let cold = rasterize(&bytes, digest, 0, 36, 16.0, x_frac).unwrap();
             let warm = rasterize(&bytes, digest, 0, 36, 16.0, x_frac).unwrap();
@@ -348,6 +396,13 @@ mod tests {
             assert_eq!(cold.width, warm.width);
             assert_eq!(cold.rows, warm.rows);
             assert_eq!(cold.coverage, warm.coverage);
+            assert!(Arc::ptr_eq(&cold.coverage, &warm.coverage));
+            let (left, top, width, rows) = original[x_frac as usize];
+            assert_eq!(
+                (cold.left, cold.top, cold.width, cold.rows),
+                (left, top, width, rows)
+            );
+            assert_eq!(cold.coverage.as_ref(), original_coverage[x_frac as usize]);
         }
         CACHE.with(|slot| {
             let slot = slot.borrow();

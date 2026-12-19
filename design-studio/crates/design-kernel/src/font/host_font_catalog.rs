@@ -1218,3 +1218,32 @@ impl Fonts {
         portable
     }
 }
+
+#[cfg(test)]
+impl Fonts {
+    /// Test observation for sharing regressions: both handles alias the
+    /// immutable font byte buffers and every Arc-owned derived cache, and
+    /// carry the same resource stamp.
+    pub(crate) fn shares_font_allocations(&self, other: &Self) -> bool {
+        let same_face_bytes = |faces: &BTreeMap<String, FontData>,
+                               other: &BTreeMap<String, FontData>| {
+            faces.len() == other.len()
+                && faces.iter().all(|(id, face)| {
+                    other
+                        .get(id)
+                        .is_some_and(|peer| Arc::ptr_eq(&face.bytes, &peer.bytes))
+                })
+        };
+        Arc::ptr_eq(&self.data, &other.data)
+            && same_face_bytes(&self.named, &other.named)
+            && same_face_bytes(&self.local.faces, &other.local.faces)
+            && Arc::ptr_eq(&self.outlines, &other.outlines)
+            && Arc::ptr_eq(&self.text_paths, &other.text_paths)
+            && Arc::ptr_eq(&self.rich_text_spans, &other.rich_text_spans)
+            && Arc::ptr_eq(&self.faces, &other.faces)
+            && Arc::ptr_eq(&self.shaped_runs, &other.shaped_runs)
+            && Arc::ptr_eq(&self.shape_plans, &other.shape_plans)
+            && Arc::ptr_eq(&self.measures, &other.measures)
+            && self.resources_stamp == other.resources_stamp
+    }
+}
