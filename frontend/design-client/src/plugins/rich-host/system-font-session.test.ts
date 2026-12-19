@@ -44,6 +44,40 @@ describe('system font session', () => {
     expect(value.call('loadFont', { family: 'Editor Sans', style: 'Regular' })).toEqual({ loaded: true })
   })
 
+  it('reuses the exact saved system font after cold reopen and rejects a content conflict', () => {
+    const inter = readFileSync(new URL('../../../public/fonts/inter/Inter-Regular.ttf', import.meta.url))
+    const poppins = readFileSync(new URL('../../../public/fonts/poppins/Poppins-Regular.ttf', import.meta.url))
+    const coldFace = { id: 'sys-inter', family: 'Inter', style: 'Regular', index: 0, weight: 400, italic: false }
+    const original = new Editor(blank('Cold system font'))
+    editors.push(original)
+    const first = createPluginSession(original, { name: 't', pluginId: 't', uiHtml: null })
+    const job = { id: 'font-1', family: 'Inter', style: 'Regular' }
+    expect(first.importSystemFont(job, inter.toString('base64'), coldFace).id).toBe('font:sys:inter-regular')
+    first.flush()
+    const saved = structuredClone(original.authoredDocument)
+    const reopened = new Editor(saved)
+    editors.push(reopened)
+    const version = reopened.state.version
+    const second = createPluginSession(reopened, { name: 't', pluginId: 't', uiHtml: null, systemFonts: { list: async () => [coldFace], read: async () => null } })
+    expect(second.call('loadFont', { family: 'Inter', style: 'Regular' })).toEqual({ pending: 'font-1' })
+    const reusedJob = second.takeFontJobs()
+    expect(second.importSystemFont(reusedJob!, inter.toString('base64'), coldFace).id).toBe('font:sys:inter-regular')
+    expect(reopened.state.version).toBe(version)
+    expect(reopened.canUndo).toBe(false)
+    expect(Object.keys(reopened.state.doc.fonts ?? {})).toEqual(['font:sys:inter-regular'])
+    expect(second.call('loadFont', { family: 'Inter', style: 'Regular' })).toEqual({ loaded: true })
+
+    const conflictDoc = structuredClone(saved)
+    conflictDoc.fonts!['font:sys:inter-regular'].data = poppins.toString('base64')
+    const conflictEditor = new Editor(conflictDoc)
+    editors.push(conflictEditor)
+    const conflict = createPluginSession(conflictEditor, { name: 't', pluginId: 't', uiHtml: null, systemFonts: { list: async () => [coldFace], read: async () => null } })
+    expect(conflict.call('loadFont', { family: 'Inter', style: 'Regular' })).toEqual({ pending: 'font-1' })
+    const conflictJob = conflict.takeFontJobs()
+    expect(() => conflict.importSystemFont(conflictJob!, inter.toString('base64'), coldFace)).toThrow(/font_conflict|conflicts/)
+    expect(conflictEditor.state.doc.fonts?.['font:sys:inter-regular'].data).toBe(poppins.toString('base64'))
+  })
+
   it('drops an unused pending system font import when the plugin turn is abandoned', () => {
     const { editor, session: value } = session({ list: async () => [face], read: async () => null })
     const version = editor.state.version

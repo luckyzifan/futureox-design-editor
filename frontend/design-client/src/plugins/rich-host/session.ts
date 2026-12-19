@@ -31,6 +31,7 @@ import {
   toFigmaEffects, toFigmaFills, type PluginImage,
 } from './figma-paints'
 import { PluginApiError, PluginClosed } from './errors'
+import { unpackHostBinaryMessage } from './plugin-binary-message'
 import { WEIGHT_NAMES, formatFontStyle, matchSystemFont, parseFontStyle, styleName } from './system-font-style'
 import { figmaType } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
@@ -219,24 +220,6 @@ function parameterValues(value: PluginSessionOptions['parameters']) {
 
 function clampSize(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
-}
-function unpackHostBinaryMessage(value: unknown, depth = 0): unknown {
-  if (depth > 32 || value === null || typeof value !== 'object') return value
-  if (Array.isArray(value)) return value.map(item => unpackHostBinaryMessage(item, depth + 1))
-  const rec = value as Record<string, unknown>
-  const keys = Object.keys(rec)
-  if (keys.length === 1 && keys[0] === '__futureox_u8__' && typeof rec.__futureox_u8__ === 'string') {
-    const binary = atob(rec.__futureox_u8__)
-    const out = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
-    return out
-  }
-  const out: Record<string, unknown> = {}
-  for (const key of keys) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
-    out[key] = unpackHostBinaryMessage(rec[key], depth + 1)
-  }
-  return out
 }
 export type PluginSession = ReturnType<typeof createPluginSession>
 
@@ -571,12 +554,24 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const params = { id, data, faceIndex: face.index ?? 0, embeddingAllowed: true }
       const fonts: NonNullable<DesignDocument['fonts']> = { ...(editor.authoredDocument.fonts || {}) }
       for (const pending of pendingFonts.values()) fonts[pending.id] = pending.resource
-      const plan = planFontImport(fonts, params)
-      fontId = plan.id
-      pendingFonts.set(fontId, { id: fontId, family: plan.result.family, resource: plan.resource, params })
-      systemFaceImports.set(face.id, fontId)
-      fontFamilies = null
-      markCommandsDirty()
+      const existing = fonts[id]
+      if (existing) {
+        if (existing.data !== data || (existing.index ?? 0) !== (face.index ?? 0)) {
+          throw new PluginApiError('font_conflict', `System font ${id} conflicts with an existing document font`)
+        }
+        // Cold-reopened documents keep the embedded resource while a fresh
+        // plugin session has no in-memory face map. Reuse it only after exact
+        // bytes and face-index equality; never overwrite a different font.
+        fontId = id
+        systemFaceImports.set(face.id, fontId)
+      } else {
+        const plan = planFontImport(fonts, params)
+        fontId = plan.id
+        pendingFonts.set(fontId, { id: fontId, family: plan.result.family, resource: plan.resource, params })
+        systemFaceImports.set(face.id, fontId)
+        fontFamilies = null
+        markCommandsDirty()
+      }
     }
     const key = job.family.trim().toLowerCase()
     systemFontAliases.set(`${key}|${parsed.weight}|${parsed.italic ? 'i' : 'n'}`, fontId)
