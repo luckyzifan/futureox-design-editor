@@ -8,7 +8,7 @@ import { selectionParentBounds } from '../../canvas-view'
 import { frameCropPatches } from '../../selection-properties'
 import type { CommittedEditReceipt, Editor } from '../../engine'
 import { hasSchema38Features } from '../../schema-features'
-import { kernelLayout } from '../../kernel/picking'
+import { activateDocumentFonts, kernelLayout, kernelTextLayout } from '../../kernel/picking'
 import {
   defaultLayout, defaultSizing, defaultTextStyle, effect, paint, stroke, uid, LAYOUT_GAP_LIMIT,
   type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
@@ -2786,6 +2786,27 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         commands.push(command)
         markCommandsDirty()
         return null
+      }
+      if (op === 'readSketchTextFragments') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        const { document } = stagedView()
+        const node = document.nodes[id]
+        if (!node || node.kind !== 'text') throw new PluginApiError('invalid_value', 'Text fragments require a text layer')
+        if (node.textPath || node.textStyle?.writingMode === 'vertical')
+          throw new PluginApiError('unsupported_api', 'Line fragment boxes are not available for vertical or path text')
+        const text = node.text ?? ''
+        if (!text) return []
+        activateDocumentFonts(document)
+        const lines = kernelTextLayout(node).lines
+        if (lines.length > 1000) throw new PluginApiError('plugin_limit', 'Text layout exceeds 1000 plugin line fragments')
+        return lines.map(line => {
+          const {inlineStart, baselineOffset} = line
+          if (inlineStart === undefined || baselineOffset === undefined)
+            throw new PluginApiError('unsupported_api', 'Line metrics are not available from the installed kernel')
+          return { rect: { x: inlineStart, y: line.y, width: line.width, height: line.height }, baselineOffset,
+            range: { location: line.start, length: line.end - line.start }, text: text.slice(line.start, line.end) }
+        })
       }
       if (op === 'fitSketchGroup') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
