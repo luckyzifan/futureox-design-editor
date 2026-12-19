@@ -1,3 +1,4 @@
+import { base64ToBytes } from '../shared/encoding'
 import * as ComponentSlots from '../component-slots'
 /** Local document design-system automation. No network, renderer, or editor state. */
 import * as Components from '../components'
@@ -445,9 +446,10 @@ const INLINE_FONT_BYTES = FONT_BYTES
 const DOCUMENT_FONT_BYTES = 24 * 1024 * 1024
 function decodeFont(data: unknown): Uint8Array {
   if (typeof data !== 'string' || !data.length || data.length > Math.ceil(FONT_BYTES / 3) * 4 || data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new Error('Invalid base64 font or font exceeds 20 MiB')
-  const binary = atob(data)
-  if (binary.length > FONT_BYTES) throw new Error('Font exceeds 20 MiB')
-  return Uint8Array.from(binary, c => c.charCodeAt(0))
+  // Avoid materializing a JS array with one string per byte for large CJK faces.
+  const bytes = base64ToBytes(data)
+  if (bytes.byteLength > FONT_BYTES) throw new Error('Font exceeds 20 MiB')
+  return bytes
 }
 function inspectFont(data: unknown, indexValue: unknown = 0) {
   const bytes = decodeFont(data)

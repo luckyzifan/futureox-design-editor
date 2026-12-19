@@ -9,7 +9,6 @@ import { ResidentCompositeSurface } from './ResidentCompositeSurface'
 // no GPU/device timing is claimed. Only unrelated interaction/content services
 // and the worker transport are controlled.
 const interactionState = vi.hoisted(() => ({ tiles: [] as any[], active: false, onAcceptInput: undefined as undefined | (() => void) }))
-vi.mock('./resident-presentation', () => ({ ResidentPresentation: class { stage() { return undefined } rejectsAcknowledgement() { return false } resolve() {} snapshotResolver() { return () => undefined } } }))
 vi.mock('./content-plane', () => ({ registerContentPlane: () => () => {} }))
 vi.mock('./interaction-renderer', () => ({ InteractionRenderer: class {
   get tiles() { return interactionState.tiles }
