@@ -9,8 +9,8 @@ import { AutomationError } from '../../automation/types'
 import { emptySystem, variableValue as resolveVariableValue } from '../../design-system'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, translate, unionBounds, worldMatrix } from '../../geometry'
 import { fitBounds } from '../../canvas-camera'
-import { selectionParentBounds } from '../../canvas-view'
-import { frameCropPatches } from '../../selection-properties'
+import { readSketchNodeBinding, sketchOrdinaryGroupBinding } from '../../sketch-node-bindings'
+import { sketchGroupFitPatches, sketchOrdinaryGroupExtension } from './sketch-ordinary-group'
 import { prepareSelectionScaleBake, SelectionScaleError } from '../../selection-scale'
 import type { CommittedEditReceipt, Editor } from '../../engine'
 import { hasSchema38Features } from '../../schema-features'
@@ -66,7 +66,7 @@ type Assignment = { key: string; value: unknown }
 type GroupFitPatch = Pick<Partial<DesignNode>, 'transform' | 'width' | 'height' | 'constraints'>
 type Command =
   | { type: 'sketchSection'; id: string; parentId: string; name: string; box: { x: number; y: number; width: number; height: number }; childTransforms: Map<string, Matrix> }
-  | { type: 'create'; id: string; kind: Kind; assignments: Assignment[] }
+  | { type: 'create'; id: string; kind: Kind; assignments: Assignment[]; sketchOrdinary?: true }
   | { type: 'update'; id: string; assignments: Assignment[] }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
   | { type: 'rescaleGeometry'; id: string; patch: Partial<DesignNode>; working: Working }
@@ -215,7 +215,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let undoGroupTail: CommittedEditReceipt | undefined
   const amendLastForMutation = () => undoGroupTail
   const noteMutationCommitted = (receipt: CommittedEditReceipt | undefined) => { undoGroupTail = receipt }
-  const api = createEditorDesignAutomation(editor, undefined, [pluginDataExtension], {
+  const api = createEditorDesignAutomation(editor, undefined, [pluginDataExtension, ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension] : [])], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
   })
@@ -420,12 +420,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   function pendingOpCount() {
     return pendingFonts.size + commands.length + (options.sketchCompatibility
-      ? commands.filter(command => command.type === 'sketchSection' && command.childTransforms.size > 0).length
+      ? commands.filter(command => command.type === 'sketchSection' ? command.childTransforms.size > 0 : command.type === 'create' && command.sketchOrdinary).length
       : 0)
   }
-  function ensureRoom() {
+  function ensureRoom(cost = 1) {
     requireDesignWrite()
-    if (pendingOpCount() >= PLUGIN_LIMITS.batchOps) flushQueued()
+    if (pendingOpCount() + cost > PLUGIN_LIMITS.batchOps) flushQueued()
   }
   function hasMove(id: string) {
     return commands.some(command => command.type === 'move' && command.id === id)
@@ -1034,6 +1034,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           method: 'node.create',
           params: { id: command.id, kind: command.kind, parentId: page, x: working.transform[4], y: working.transform[5], width: working.width, height: working.height, ...(Object.keys(patch).length ? { patch } : {}) },
         })
+        if (command.sketchOrdinary) ops.push({ method: 'plugin.sketch.markOrdinaryGroup', params: { id: command.id } })
       } else if (command.type === 'sketchSection') {
         const { id, parentId, name, box, childTransforms } = command
         parentById.set(id, parentId)
@@ -1290,6 +1291,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }))
     return {
       id: node.id, type, name: node.name, x: node.transform[4], y: node.transform[5],
+      ...(options.sketchCompatibility && type === 'FRAME' && readSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding) === 'true'
+        ? { sketchOrdinaryGroup: true } : {}),
       ...(type === 'FRAME' || type === 'COMPONENT' || type === 'INSTANCE'
         ? { numberOfFixedChildren: fixedChildCount(node, doc), layoutGrids } : {}),
       width: node.width,
@@ -2446,13 +2449,16 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         for (const nodeId of [id, ...ids]) workingPreview.set(nodeId, workingFromNode(nodeId, next.nodes[nodeId]!))
         return { id }
       }
-      if (op === 'create') {
-        const kind = body.kind
+      if (op === 'create' || op === 'createSketchOrdinaryGroup') {
+        const ordinary = op === 'createSketchOrdinaryGroup'
+        if (ordinary && !options.sketchCompatibility)
+          throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const kind = ordinary ? 'frame' : body.kind
         if (typeof kind !== 'string' || !KINDS.has(kind as Kind) || kind === 'group')
           throw new PluginApiError('unsupported_api', `Cannot create ${String(kind)}`)
-        ensureRoom()
+        ensureRoom(ordinary ? 2 : 1)
         const id = crypto.randomUUID()
-        commands.push({ type: 'create', id, kind: kind as Kind, assignments: [] })
+        commands.push({ type: 'create', id, kind: kind as Kind, assignments: [], ...(ordinary ? { sketchOrdinary: true as const } : {}) })
         workingPreview.set(id, defaults(kind as Kind, id))
         markCommandsDirty()
         return { id }
@@ -2565,34 +2571,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         requireDesignWrite()
         const id = shortText(body.id, 'id', 80)
-        const doc = stagedView().document
-        const node = doc.nodes[id]
-        if (!node) throw new PluginApiError('not_found', 'Group does not exist')
-        if ((node.kind !== 'frame' && node.kind !== 'group') || (node.layout && node.layout.mode !== 'none'))
-          throw new PluginApiError('unsupported_api', 'Adjust to Fit requires an ordinary Sketch group')
-        if (!node.children.length) return null
-        const parents = allParents(doc)
-        for (let cursor: string | undefined = id; cursor !== undefined; cursor = parents.get(cursor)) {
-          if (doc.nodes[cursor]?.locked) throw new PluginApiError('locked', 'Group or its parent is locked')
-          if (cursor === id) {
-            const parent = doc.nodes[parents.get(cursor) ?? '']
-            if (parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute)
-              throw new PluginApiError('unsupported_api', 'Adjust to Fit cannot rebase a group positioned by its parent layout')
-          }
-        }
-        const box = unionBounds(node.children.map(child => selectionParentBounds(doc, child)))
-        if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0)
-          throw new PluginApiError('invalid_value', 'Group children do not have a finite non-empty bounds')
-        const near = (a: number, b: number) => Math.abs(a - b) <= 1e-10 * Math.max(1, Math.abs(b))
-        if (near(box.x, 0) && near(box.y, 0) && near(box.width, node.width) && near(box.height, node.height)) return null
-        const origin = apply(node.transform, { x: box.x, y: box.y })
-        const patches = Object.entries(frameCropPatches(doc, id, {
-          transform: [node.transform[0], node.transform[1], node.transform[2], node.transform[3], origin.x, origin.y],
-          width: box.width,
-          height: box.height,
-        }))
-        if (patches.some(([target]) => doc.nodes[target]?.locked))
-          throw new PluginApiError('locked', 'A group child is locked')
+        const patches = sketchGroupFitPatches(stagedView().document, id)
+        if (!patches.length) return null
         // Keep the group and all children in one guarded, undoable batch.
         if (compile(commands, editor.state.page).length + patches.length + Number(pluginStoreDirty) > PLUGIN_LIMITS.batchOps)
           throw new PluginApiError('plugin_limit', 'Group fit exceeds the plugin edit batch limit')

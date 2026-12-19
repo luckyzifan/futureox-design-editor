@@ -2,10 +2,12 @@ import { emptySystem } from './design-system'
 import type { DesignDocument, DesignNode } from './model'
 
 export const sketchExportPresetBindings = ['sketchExportFormatFields', 'sketchTrimTransparentPixels'] as const
+export const sketchOrdinaryGroupBinding = 'sketchPluginOrdinaryGroup'
 export const sketchInheritedCopyBindings = [
   ...sketchExportPresetBindings,
   'sketchSourceBitmap',
   'sketchSourceHotspot',
+  sketchOrdinaryGroupBinding,
 ] as const
 
 export function readSketchNodeBinding(document: DesignDocument, node: DesignNode, key: string): string | undefined {
