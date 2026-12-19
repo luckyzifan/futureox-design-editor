@@ -89,10 +89,12 @@ CORE_GPU_WORKING_BUDGET_MIB=4096 npm start
 
 This host-only setting accepts a decimal integer from 256 through 4096 MiB.
 Omitting it or setting it to `auto` selects 2048 MiB on Apple silicon Macs
-with at least 16 GiB of unified memory and 4 GiB available at startup. The
-other configurations use the 1024 MiB WebGPU default. An explicit value
-takes precedence. Invalid values fail with a clear launch error. Documents,
-renderer settings and MCP cannot set this option.
+with at least 16 GiB of unified memory and 4 GiB available at startup. On
+Windows and Linux x64/arm64 hosts, it derives 256 to 2048 MiB from startup
+memory availability and the initial window viewport at display DPR (512 MiB
+when geometry is unavailable). Unsupported configurations use the 1024 MiB
+WebGPU default. An explicit value takes precedence. Invalid values fail with a
+clear launch error. Documents, renderer settings and MCP cannot set this option.
 
 4096 MiB is an optional **4 GiB admission ceiling**, not a preallocation or a cap on
 the application's total GPU/process memory. It changes no single-texture/buffer

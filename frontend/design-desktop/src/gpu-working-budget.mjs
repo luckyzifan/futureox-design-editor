@@ -31,7 +31,7 @@ export function selectGpuWorkingBudgetMiB(value, { platform, arch, total, availa
     const base = total >= 16 * GiB && usable >= 4 * GiB ? 2048 : undefined
     return applyBatteryWorkingBudgetCap(base, powerSnapshot)
   }
-  if (platform === 'win32' && (arch === 'x64' || arch === 'arm64')) {
+  if ((platform === 'win32' || platform === 'linux') && (arch === 'x64' || arch === 'arm64')) {
     // Use only the host's launch geometry. A document or an oversized
     // export must never authorize a larger budget. Keep at least 3/4 of the
     // available memory outside this ceiling, rounded down to 256 MiB steps.
