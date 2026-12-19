@@ -1,5 +1,5 @@
 import React from 'react'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { blank } from '../model'
 import { interfacePreference } from '../interface-preference'
 import { KernelSurface, ReferenceSurface, type PresentedFrame, type SurfaceProps } from './Surface'
@@ -28,6 +28,7 @@ function harness(component = KernelSurface) {
 function child(tree: any, type: unknown) {
   return [tree.props.children].flat(Infinity).find((value: any) => value?.type === type)
 }
+beforeEach(() => { vi.stubGlobal('window', { devicePixelRatio: 2 }) })
 afterEach(() => vi.unstubAllGlobals())
 
 test('changing the interface language updates the mounted progressive canvas without changing its owner', () => {
@@ -75,7 +76,6 @@ test.each(['figma', 'sketch'] as const)('%s CPU fallback updates its accessible 
 })
 
 test('pending fallback retains GPU across pixel-preview and playback switches until exact CPU commit', () => {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
   const document = blank(), render = harness()
   let props: SurfaceProps = { document, pageId: document.pages[0].id, width: 900, height: 650, view: { x: 0, y: 0, zoom: 1 }, grid: false }
   const oldFrame: PresentedFrame = { ...props, epoch: 0, pixelRatio: 2, managed: false }
@@ -102,7 +102,6 @@ test('pending fallback retains GPU across pixel-preview and playback switches un
 })
 
 test('same-camera render-contract changes cannot mark old pixels ready or finish a fallback', () => {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
   for (const change of [
     { grid: true },
     { rasterProfile: 'figmaSoftware' as const },
@@ -131,7 +130,6 @@ test('same-camera render-contract changes cannot mark old pixels ready or finish
 })
 
 test('intentional pixel mode changes retain the previous complete strategy until the new strategy commits', () => {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
   const document = blank(), render = harness()
   let props: SurfaceProps = { document, pageId: document.pages[0].id, width: 900, height: 650,
     view: { x: 0, y: 0, zoom: 1 }, grid: false }
@@ -162,7 +160,6 @@ test('intentional pixel mode changes retain the previous complete strategy until
 })
 
 test('a held strategy cannot carry a previous document or page into a replacement', () => {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
   for (const replacement of ['document', 'page', 'epoch']) {
     const document = blank(), render = harness()
     const props: SurfaceProps = { document, pageId: document.pages[0].id, width: 900, height: 650,
@@ -180,7 +177,6 @@ test('a held strategy cannot carry a previous document or page into a replacemen
 })
 
 test('the canvas exposes only the fixed WebGPU renderer, ignoring legacy choices', () => {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
   vi.stubGlobal('localStorage', { getItem: () => 'webgl2' })
   const document = blank(), render = harness()
   const props: SurfaceProps = { document, pageId: document.pages[0].id, width: 900, height: 650,
@@ -191,7 +187,6 @@ test('the canvas exposes only the fixed WebGPU renderer, ignoring legacy choices
 })
 
 test('pending compute fallback removes old page pixels immediately on page or epoch replacement', () => {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
   for (const change of [{ pageId: 'other-page' }, { presentationEpoch: 1 }]) {
     const document = blank(), render = harness()
     const props: SurfaceProps = { document, pageId: document.pages[0].id, width: 900, height: 650,
@@ -208,7 +203,6 @@ test('pending compute fallback removes old page pixels immediately on page or ep
 
 
 test('a continuous camera stream forwards the latest view and treats a superseded frame as a preview', () => {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
   const document = blank(), render = harness()
   const props: SurfaceProps = { document, pageId: document.pages[0].id, width: 900, height: 650,
     view: { x: 0, y: 0, zoom: 1 }, grid: false }
@@ -238,7 +232,6 @@ test('a continuous camera stream forwards the latest view and treats a supersede
 })
 
 test('navigation queue invalidates immediately on document edits and advances after a failed camera', () => {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
   const document = blank(), render = harness()
   const props: SurfaceProps = { document, pageId: document.pages[0].id, width: 900, height: 650,
     view: { x: 0, y: 0, zoom: 1 }, grid: false }
@@ -257,7 +250,6 @@ test('navigation queue invalidates immediately on document edits and advances af
 })
 
 test('no-adapter recovery is one-way and never accepts a superseded CPU frame', () => {
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
   const document = blank(), render = harness()
   const props: SurfaceProps = { document, pageId: document.pages[0].id, width: 900, height: 650,
     view: { x: 0, y: 0, zoom: 1 }, grid: false }
@@ -275,4 +267,23 @@ test('no-adapter recovery is one-way and never accepts a superseded CPU frame', 
   expect(tree.props['data-fallback-phase']).toBe('cpu')
   expect(tree.props['data-presentation-ready']).toBe('true')
   expect(child(tree, ProgressiveSurface)).toBeUndefined()
+})
+
+test('returning to the original camera cannot certify a pan preview as the exact GPU image', () => {
+  const document = blank(), render = harness()
+  const props: SurfaceProps = { document, pageId: document.pages[0].id, width: 799, height: 782,
+    view: { x: 193.375, y: 55.0625, zoom: 0.375 }, grid: false }
+  const surface = child(render(props), ProgressiveSurface)
+  const exact: PresentedFrame = { ...props, epoch: 0, pixelRatio: 2, managed: false, computeBackend: surface.props.backend }
+  surface.props.onPresentation(exact)
+  expect(render(props).props['data-presentation-ready']).toBe('true')
+  const moved = { ...props, panGestureActive: true, view: { ...props.view, x: props.view.x + 120 } }
+  child(render(moved), ProgressiveSurface).props.onPresentation({ ...exact, view: moved.view, preview: true })
+  const released = render(props)
+  expect(released.props['data-preview-active']).toBe('true')
+  expect(released.props['data-presentation-ready']).toBe('false')
+  child(released, ProgressiveSurface).props.onPresentation({ ...exact, preview: true })
+  expect(render(props).props['data-presentation-ready']).toBe('false')
+  child(render(props), ProgressiveSurface).props.onPresentation(exact)
+  expect(render(props).props['data-presentation-ready']).toBe('true')
 })

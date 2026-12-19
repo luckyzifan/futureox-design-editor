@@ -132,14 +132,26 @@ export function displayCapabilityLabel(
   return `${presentation.space === 'display-p3' ? 'p3' : 'srgb'}/${presentation.extendedRange ? 'high' : 'standard'}`
 }
 
+// MediaQueryList is live. Reuse the query objects across camera renders,
+// but always read their current matches and the current host policy.
+type DisplayQueries = readonly [MediaQueryList, MediaQueryList]
+let liveQueries: { owner: Window; match: Window['matchMedia']; queries: DisplayQueries } | undefined
+
+export function displayQueries(): DisplayQueries | undefined {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+  if (liveQueries?.owner !== window || liveQueries.match !== window.matchMedia) {
+    liveQueries = {
+      owner: window, match: window.matchMedia,
+      queries: [window.matchMedia('(color-gamut: p3)'), window.matchMedia('(dynamic-range: high)')],
+    }
+  }
+  return liveQueries.queries
+}
+
 /** Live CSS signals; the only source when the host reported no capability. */
 export function cssDisplaySignals(): { p3: boolean; high: boolean } {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function')
-    return { p3: false, high: false }
-  return {
-    p3: window.matchMedia('(color-gamut: p3)').matches,
-    high: window.matchMedia('(dynamic-range: high)').matches,
-  }
+  const media = displayQueries()
+  return media ? { p3: media[0].matches, high: media[1].matches } : { p3: false, high: false }
 }
 
 /** Host capability from the immutable preload bridge, if this host reports one. */
