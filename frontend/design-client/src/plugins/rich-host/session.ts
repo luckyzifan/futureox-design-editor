@@ -10,7 +10,7 @@ import type { CommittedEditReceipt, Editor } from '../../engine'
 import { hasSchema38Features } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
 import {
-  defaultLayout, defaultSizing, defaultTextStyle, effect, paint, stroke, uid, LAYOUT_GAP_LIMIT,
+  blendModes, defaultLayout, defaultSizing, defaultTextStyle, effect, paint, stroke, uid, LAYOUT_GAP_LIMIT,
   type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
 } from '../../model'
 import { styleTextRange } from '../../text'
@@ -266,11 +266,17 @@ function mapFill(value: unknown, images?: Map<string, PluginImage>): Paint {
   const type = fill.type
   const visible = fill.visible === undefined ? true : boolean(fill.visible, 'fill.visible')
   const opacity = fill.opacity === undefined ? 1 : finite(fill.opacity, 'fill.opacity', 0, 1)
+  const rawBlend = fill.blendMode === undefined ? 'NORMAL' : fill.blendMode
+  const blend = typeof rawBlend === 'string' && Object.hasOwn(FIGMA_TO_BLEND, rawBlend)
+    ? FIGMA_TO_BLEND[rawBlend] : undefined
+  if (!blendModes.includes(blend as Paint['blend']))
+    throw new PluginApiError('invalid_value', 'fill.blendMode must name a supported paint blend mode')
   if (type === 'SOLID') {
     const color = figmaColorToHex(fill.color)
     const made = paint(color.hex)
     made.opacity = Math.min(1, opacity * color.alpha)
     made.visible = visible
+    made.blend = blend as Paint['blend']
     made.stops = [{ offset: 0, color: color.hex }, { offset: 1, color: color.hex }]
     return made
   }
@@ -289,6 +295,7 @@ function mapFill(value: unknown, images?: Map<string, PluginImage>): Paint {
     const made = paint(mapped[0].color, gradientKind)
     made.opacity = opacity
     made.visible = visible
+    made.blend = blend as Paint['blend']
     made.stops = mapped
     if (fill.gradientTransform !== undefined) {
       made.transform = parseGradientTransform(fill.gradientTransform)
@@ -308,6 +315,7 @@ function mapFill(value: unknown, images?: Map<string, PluginImage>): Paint {
     made.image = dataUrlForImage(stored.mime, stored.base64)
     made.opacity = opacity
     made.visible = visible
+    made.blend = blend as Paint['blend']
     return made
   }
   throw new PluginApiError('unsupported_api', `Fill ${String(type)} is not available. SOLID, GRADIENT_LINEAR, GRADIENT_RADIAL, GRADIENT_ANGULAR, GRADIENT_DIAMOND, and IMAGE are supported. The previous paints were left unchanged.`)
@@ -403,6 +411,8 @@ function mapEffects(value: unknown): Effect[] {
 }
 function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, urls?: Map<string, string>) {
   return fills.map(item => {
+    const blendMode = item.blend === 'plus-lighter' ? 'LINEAR_DODGE'
+      : item.blend === 'plus-darker' ? 'LINEAR_BURN' : BLEND_TO_FIGMA[item.blend]
     if (item.kind === 'image' && item.image) {
       let hash = urls?.get(item.image) ?? null
       if (!hash) {
@@ -416,11 +426,11 @@ function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, urls?: 
         }
       }
       const scale = item.fit === 'contain' ? 'FIT' : item.fit === 'stretch' ? 'CROP' : 'FILL'
-      return { type: 'IMAGE', imageHash: hash, scaleMode: scale, opacity: item.opacity, visible: item.visible }
+      return { type: 'IMAGE', imageHash: hash, scaleMode: scale, opacity: item.opacity, visible: item.visible, blendMode }
     }
     if (item.kind === 'solid') {
       const c = hexToFigmaColor(item.color)
-      return { type: 'SOLID', color: { r: c.r, g: c.g, b: c.b }, opacity: Math.min(1, item.opacity * (c.a ?? 1)), visible: item.visible }
+      return { type: 'SOLID', color: { r: c.r, g: c.g, b: c.b }, opacity: Math.min(1, item.opacity * (c.a ?? 1)), visible: item.visible, blendMode }
     }
     const gradient = item.kind === 'linear' ? 'GRADIENT_LINEAR'
       : item.kind === 'radial' ? 'GRADIENT_RADIAL'
@@ -428,7 +438,7 @@ function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, urls?: 
           : item.kind === 'diamond' ? 'GRADIENT_DIAMOND'
             : null
     if (gradient) return {
-      type: gradient, opacity: item.opacity, visible: item.visible,
+      type: gradient, opacity: item.opacity, visible: item.visible, blendMode,
       gradientTransform: item.transform
         ? [[item.transform[0], item.transform[2], item.transform[4]], [item.transform[1], item.transform[3], item.transform[5]]]
         : angleToGradientTransform(item.angle),
