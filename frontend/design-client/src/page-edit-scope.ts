@@ -322,6 +322,16 @@ export function independentStrokeAppend(before: DesignDocument, after: DesignDoc
       !(added.kind === 'vector' && added.network || added.kind === 'ellipse') ||
       before.id !== after.id || before.name !== after.name || rootFieldsChanged(before, after) ||
       before.animations?.length || before.pages.length !== after.pages.length) return false
+  const changedIds = Object.keys(peekChangedNodes(before, after))
+  if (!changedIds.includes(id) || changedIds.length > 2) return false
+  let addedCount = 0
+  for (const key of changedIds) {
+    if (!Object.hasOwn(before.nodes, key)) {
+      if (key !== id) return false
+      addedCount++
+    } else if (!Object.hasOwn(after.nodes, key)) return false
+  }
+  if (addedCount !== 1) return false
   const index = editIndex(before)
   if (index.hasPoseDisqualifiers || index.externalRefs.has(id)) return false
   const fixed = (n: DesignNode) => !crossNode(n) && !needsLayout(after, n) && !n.spatial &&
@@ -346,9 +356,8 @@ export function independentStrokeAppend(before: DesignDocument, after: DesignDoc
     if (owner || !appended(a, b)) return false
     owner = true
   }
-  let count = 0
-  for (const key in before.nodes) {
-    count++
+  for (const key of changedIds) {
+    if (key === id) continue
     const a = before.nodes[key], b = after.nodes[key]
     if (a === b) continue
     if (owner || !b || a.kind !== 'frame' || !pages.has(index.parents.get(key) ?? '') ||
@@ -357,5 +366,34 @@ export function independentStrokeAppend(before: DesignDocument, after: DesignDoc
     if (metadata?.[key]?.bindings?.sketchInferredGroupLayout) return false
     owner = true
   }
-  return owner && Object.keys(after.nodes).length === count + 1
+  return owner
+}
+
+/** Scope for a freehand leaf append proven by independentStrokeAppend. The
+ * new leaf's features still promote the authored schema, and admission still
+ * validates the new node and the changed parent; cold pages/nodes are not
+ * scanned or proxied again on pointer release. */
+export function appendedStrokeScope(
+  before: DesignDocument,
+  after: DesignDocument,
+  id: string,
+): PageEditScope | undefined {
+  if (before === after || before.id !== after.id) return
+  if (before.animations?.length || after.animations?.length) return
+  if (!independentStrokeAppend(before, after, id)) return
+  const changed = Object.keys(peekChangedNodes(before, after))
+  const owner = changed.find(key => key !== id)
+  if (changed.length !== (owner === undefined ? 1 : 2) || (owner === undefined ? changed[0] !== id : !changed.includes(id))) return
+  // Page-root appends also change a page record, which does not carry the
+  // immutable node transition witness used by publisher capture. Keep them on
+  // the existing full-admission path; a frame append changes only node records.
+  if (owner === undefined) return
+  const oldOwner = before.nodes[owner], nextOwner = after.nodes[owner]
+  if (!oldOwner || !nextOwner || oldOwner.kind !== 'frame' ||
+      nextOwner.children.length !== oldOwner.children.length + 1 ||
+      nextOwner.children[nextOwner.children.length - 1] !== id ||
+      !oldOwner.children.every((child, index) => nextOwner.children[index] === child)) return
+  const pages = before.pages.filter(page => page.children.includes(owner))
+  if (pages.length !== 1 || before.pages !== after.pages) return
+  return { pageId: pages[0].id, ids: [id, owner], layout: false }
 }

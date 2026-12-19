@@ -89,6 +89,10 @@ pub(crate) struct DamageFacts {
     pub(crate) no_glass: bool,
     /// No node has a `background-blur` backdrop effect, so no reader propagates.
     pub(crate) no_background_blurs: bool,
+    /// No paint consumes a pattern source node.
+    pub(crate) no_patterns: bool,
+    /// No node owns a repeat transform.
+    pub(crate) no_repeats: bool,
 }
 
 impl DamageFacts {
@@ -96,12 +100,20 @@ impl DamageFacts {
         no_connectors: false,
         no_glass: false,
         no_background_blurs: false,
+        no_patterns: false,
+        no_repeats: false,
     };
 
     /// Narrow by one node a patch is about to install. Only ever a proof of
     /// absence is lost; a patch cannot create one.
     pub(crate) fn admitting(mut self, node: &Node) -> Self {
         self.no_connectors &= node.connector.is_none();
+        self.no_repeats &= node.repeat.is_none();
+        self.no_patterns &= !node
+            .fills
+            .iter()
+            .chain(node.strokes.iter().map(|stroke| &stroke.paint))
+            .any(|paint| paint.kind == "pattern" && paint.source_node_id.is_some());
         match node.backdrop_effect() {
             None => {}
             Some(effect) if effect.kind == "background-blur" => self.no_background_blurs = false,
@@ -124,6 +136,8 @@ impl DamageFacts {
             no_connectors: true,
             no_glass: true,
             no_background_blurs: true,
+            no_patterns: true,
+            no_repeats: true,
         };
         for node in document.nodes.values() {
             facts = facts.admitting(node);
@@ -1350,16 +1364,20 @@ fn stroke_list_only_frame<'a>(
         || old.component_set
         || old.instance.is_some()
         || old.spatial.is_some()
+        || old.repeat.is_some()
         || old.layout.is_some()
         || old.sizing.is_some()
         || !old.effects.is_empty()
         || old.children.is_empty()
         || new.children.len() != old.children.len() + 1
         || new.children.last() != Some(id)
-        || !short
+        || short
             .pages
             .iter()
-            .any(|p| p.children.len() == 1 && p.children.first() == Some(frame_id))
+            .flat_map(|p| p.children.iter())
+            .filter(|child| *child == frame_id)
+            .count()
+            != 1
         || crate::sketch_smart_layout::has_model(short, old)
         || crate::sketch_smart_layout::has_model(long, new)
         || old.children.iter().any(|key| {
@@ -1450,6 +1468,54 @@ fn patch_damage_impl(
     }
     let mut expanded_node_ids: Vec<String> = page_reordered_roots;
     let stroke_parent = stroke_list_only_frame(before, after, patch);
+    // A plain stroke leaf appended to (or removed from) a plain page-root
+    // frame has one exact world-space footprint. Without connectors, backdrop
+    // readers, pattern consumers or repeats there is no cross-node propagation
+    // to discover, so avoid building whole-document parent maps for it.
+    if let Some(frame_id) = stroke_parent
+        && !resolved_material
+        && facts.no_connectors
+        && facts.no_glass
+        && facts.no_background_blurs
+        && facts.no_patterns
+        && facts.no_repeats
+        && before.animations.is_empty()
+        && after.animations.is_empty()
+        && let Some((stroke_id, next)) = patch
+            .nodes
+            .iter()
+            .find(|(id, _)| before.nodes.contains_key(*id) != after.nodes.contains_key(*id))
+        && next.is_some() != before.nodes.contains_key(stroke_id)
+    {
+        let (short, long) = if next.is_some() {
+            (before, after)
+        } else {
+            (after, before)
+        };
+        if !short.nodes.contains_key(stroke_id)
+            && let (Some(_stroke), Some(frame)) =
+                (long.nodes.get(stroke_id.as_str()), long.nodes.get(frame_id))
+            && let Some(bounds) =
+                subtree_bounds_from(long, stroke_id.as_str(), frame.transform, fonts, false)
+            && bounds.iter().all(|value| value.is_finite())
+            && bounds[2] >= bounds[0]
+            && bounds[3] >= bounds[1]
+        {
+            let rect = [
+                bounds[0],
+                bounds[1],
+                bounds[2] - bounds[0],
+                bounds[3] - bounds[1],
+            ];
+            return PatchDamage {
+                full: false,
+                reason: None,
+                bounds: Some(rect),
+                rects: Some(vec![rect]),
+                translation_only: None,
+            };
+        }
+    }
     for (id, next_opt) in &patch.nodes {
         if stroke_parent == Some(id.as_str()) {
             continue;
@@ -1763,12 +1829,19 @@ fn patch_damage_impl(
     };
     // A single stroke appended above every existing layer (or undo of that
     // append) cannot be an input to any earlier backdrop. The frame proof
-    // also requires a sole page root with an unchanged, plain child stack.
-    // Consumer expansion, including pattern fills, must still run first.
+    // requires a plain top-level frame with an unchanged child stack, on any
+    // page (multi-board pages included). Only a stroke in the last page root
+    // is topmost across the whole page; otherwise backdrop readers still run.
+    let stroke_topmost = stroke_parent.is_some_and(|frame| {
+        before
+            .pages
+            .iter()
+            .any(|p| p.children.last().map(String::as_str) == Some(frame))
+    });
     let final_stroke = !same_document
         && !resolved_material
         && edited.len() == 1
-        && (final_page_stroke || stroke_parent.is_some());
+        && (final_page_stroke || stroke_topmost);
     let region = dirty_region_prepared(
         before,
         after,

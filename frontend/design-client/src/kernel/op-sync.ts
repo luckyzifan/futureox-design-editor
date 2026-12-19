@@ -20,7 +20,7 @@
  * it would advance undo depth while leaving imported font/page/color data stale.
  */
 import type { Op } from './graph'
-import { documentPatch, equalValue, MAX_TRANSITION_IDS } from '../document-patch'
+import { documentPatch, equalValue, MAX_TRANSITION_IDS, peekChangedNodes } from '../document-patch'
 import { immutableDocument } from '../immutable-document'
 import { localEditProof } from '../local-edit-proof'
 import { snapshotParent } from '../page-edit-scope'
@@ -410,6 +410,8 @@ export function compileEditOps(before: DesignDocument, after: DesignDocument): C
   const { nodes: _afterNodes, ...afterBase } = after
   if (!equalValue(beforeBase, afterBase)) return replacement('document metadata changed')
   try {
+    const appended = compileSingleLeafAppend(before, after)
+    if (appended) return { mode: 'ops', ops: appended }
     const local = localEditProof(before, after)
     if (local?.ids.length === 1) {
       const ops: Op[] = []
@@ -695,4 +697,31 @@ function compile(before: DesignDocument, after: DesignDocument): CompiledEdit {
 
   const ops = [...removalOps, ...insertOps, ...reorderSweep, ...scalar]
   return { mode: 'ops', ops }
+}
+
+/** One new childless leaf appended last under an existing node (for example a
+ * freehand stroke released inside a board). Emit the exact insertNode op the
+ * structural simulator would produce without augmenting every document node. */
+function compileSingleLeafAppend(before: DesignDocument, after: DesignDocument): Op[] | undefined {
+  if (!immutableDocument(before) || !immutableDocument(after)) return
+  const changed = peekChangedNodes(before, after)
+  const ids = Object.keys(changed)
+  if (ids.length !== 2) return
+  const addedId = !Object.hasOwn(before.nodes, ids[0]) ? ids[0] : !Object.hasOwn(before.nodes, ids[1]) ? ids[1] : undefined
+  if (!addedId) return
+  const parentId = ids[0] === addedId ? ids[1] : ids[0]
+  if (parentId === PAGES_ROOT_ID || addedId === PAGES_ROOT_ID ||
+      after.pages.some(page => page.id === parentId || page.id === addedId) ||
+      Object.hasOwn(after.nodes, addedId) === false) return
+  const added = after.nodes[addedId], oldParent = before.nodes[parentId], newParent = after.nodes[parentId]
+  if (!added || added.id !== addedId || !Array.isArray(added.children) || added.children.length ||
+      !oldParent || !newParent || !Array.isArray(oldParent.children) || !Array.isArray(newParent.children)) return
+  if (newParent.children.length !== oldParent.children.length + 1 ||
+      newParent.children[newParent.children.length - 1] !== addedId ||
+      !oldParent.children.every((id, index) => newParent.children[index] === id)) return
+  const keys = Object.keys(oldParent) as (keyof DesignNode)[]
+  if (keys.length !== Object.keys(newParent).length ||
+      keys.some(key => key !== 'children' && !Object.is(oldParent[key], newParent[key]))) return
+  return [{ type: 'insertNode', parent: parentId, index: oldParent.children.length,
+    node: { ...added, children: [] } }]
 }

@@ -581,6 +581,90 @@ fn artboard_stroke_append_and_undo_keep_the_same_local_paint_footprint() {
 }
 
 #[test]
+fn multiboard_frame_stroke_append_is_local_and_matches_the_general_damage_path() {
+    let mut before = document(json!(["board", "second"]));
+    before.nodes.insert(
+        "board".into(),
+        serde_json::from_value(json!({
+            "id":"board","kind":"frame","width":760.,"height":560.,"clip":true,
+            "fills":[{"kind":"solid","color":"#ffffff"}],"children":["a","b"],
+            "transform":[1.,0.,0.,1.,820.,0.]
+        }))
+        .unwrap(),
+    );
+    before.nodes.insert(
+        "second".into(),
+        serde_json::from_value(json!({
+            "id":"second","kind":"frame","width":300.,"height":300.,"clip":true,
+            "fills":[{"kind":"solid","color":"#ffffff"}],"children":[],"transform":[1.,0.,0.,1.,1700.,0.]
+        }))
+        .unwrap(),
+    );
+    let mut after = before.clone();
+    after.nodes.insert(
+        "ink".into(),
+        serde_json::from_value(json!({
+            "id":"ink","kind":"vector","width":120.,"height":60.,
+            "transform":[1.,0.,0.,1.,40.,50.],
+            "network":{"vertices":[{"id":"s","x":0.,"y":0.},{"id":"e","x":120.,"y":60.}],
+                "edges":[{"id":"edge","from":"s","to":"e"}]},
+            "strokes":[{"paint":{"kind":"solid","color":"#000000"},"width":4.,
+                "cap":"round","align":"center","join":"round"}]
+        }))
+        .unwrap(),
+    );
+    after
+        .nodes
+        .get_mut("board")
+        .unwrap()
+        .children
+        .push("ink".into());
+    let fonts = Fonts::new();
+    for (a, b) in [(&before, &after), (&after, &before)] {
+        let delta = patch(a, b);
+        assert_eq!(stroke_list_only_frame(a, b, &delta), Some("board"));
+        let facts = DamageFacts::of_document(a).admitting_patch(&delta);
+        assert!(
+            facts.no_connectors
+                && facts.no_glass
+                && facts.no_background_blurs
+                && facts.no_patterns
+                && facts.no_repeats
+        );
+        let fast = patch_damage_impl(a, b, &delta, Some(&fonts), false, facts);
+        let general = patch_damage_impl(a, b, &delta, Some(&fonts), false, DamageFacts::UNKNOWN);
+        assert_eq!(fast, general);
+        assert!(!fast.full);
+        let [x, y, w, h] = fast.bounds.unwrap();
+        // World-space stroke footprint (board at x=820, stroke at 40,50, size 120x60 + stroke margin).
+        assert!(x > 840. && x < 870. && y > 30. && y < 60.);
+        assert!(w > 110. && w < 160. && h > 50. && h < 100.);
+    }
+    // A later background-blur reader suppresses the proof-of-absence fast path.
+    let mut blurred = before.clone();
+    add_background_blur(&mut blurred, "lens", 860., 40.);
+    blurred.nodes.get_mut("lens").unwrap().transform.0[4] = 860.;
+    blurred.nodes.get_mut("lens").unwrap().transform.0[5] = 40.;
+    let mut blurred_after = after.clone();
+    blurred_after
+        .nodes
+        .insert("lens".into(), blurred.nodes.get("lens").unwrap().clone());
+    let delta = patch(&blurred, &blurred_after);
+    let facts = DamageFacts::of_document(&blurred).admitting_patch(&delta);
+    assert!(!facts.no_background_blurs);
+    let fast = patch_damage_impl(&blurred, &blurred_after, &delta, Some(&fonts), false, facts);
+    let general = patch_damage_impl(
+        &blurred,
+        &blurred_after,
+        &delta,
+        Some(&fonts),
+        false,
+        DamageFacts::UNKNOWN,
+    );
+    assert_eq!(fast, general);
+}
+
+#[test]
 fn curved_stroke_uses_its_expanded_outline_at_native_density() {
     let mut doc = document(json!(["a"]));
     doc.nodes.insert("a".into(), serde_json::from_value(json!({

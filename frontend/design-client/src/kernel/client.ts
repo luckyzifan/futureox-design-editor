@@ -7,7 +7,7 @@ import { FrameMeasurements } from './frame-measurements'
 import { publishFrameHudWindow } from './frame-hud'
 import { bindCanvasGrid, GridMeasurements } from './grid-measurements'
 import { documentPatch } from '../document-patch'
-import { boundedPatchWire, prepareAuthoredPatchTransition, supportsExactTransformPatch } from './authored-patch-transition'
+import { boundedPatchWire, prepareAuthoredPatchTransition, supportsExactLeafAppendPatch, supportsExactTransformPatch } from './authored-patch-transition'
 import { bitmapRotationPatch, compactTransformWire } from './interaction-patch-transforms'
 import { MAX_LIVE_SELECTION } from './interaction-limit'
 import { operationCorrelation } from '../canvas-operation-terminal'
@@ -1358,17 +1358,19 @@ export class KernelClient {
                 (transition.canAcknowledge ||
                   (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
                     supportsExactTransformPatch(snapshot, transition.patch)))
+              const leafAppendPatch = supportsExactLeafAppendPatch(snapshot, transition.patch)
               const inlineRelease = import.meta.env.VITE_DESIGN_NATIVE_LEAF_RELEASE_INLINE_PATCH !== '0' &&
                 !png && !readback && !options.exportFormat && !options.exportRegion && !options.pixelPreview &&
                 (options.renderIntent === 'preview' || options.renderIntent === 'canvas') &&
-                supportsExactTransformPatch(snapshot,transition.patch)
+                (supportsExactTransformPatch(snapshot,transition.patch) || leafAppendPatch)
               const patchEntries = Object.values(transition.patch.nodes)
               const smallInlineNodes = patchEntries.length >= 1 && patchEntries.length <= MAX_LIVE_SELECTION &&
                 patchEntries.every(n => !!n && (!n.network || n.network.vertices.length <= 256) &&
                   (!n.vectorGeometry || (n.vectorGeometry.fill.length <= 256 &&
                     (!n.vectorGeometry.stroke || n.vectorGeometry.stroke.length <= 256))))
-              const inline = !compact && !interaction && !!nativeSerializer && smallInlineNodes &&
-                (inlineHistory || inlineRelease) ? JSON.stringify(transition.patch) : undefined
+              const inline = !compact && !interaction && !!nativeSerializer &&
+                ((smallInlineNodes && (inlineHistory || inlineRelease)) || (leafAppendPatch && inlineRelease))
+                ? JSON.stringify(transition.patch) : undefined
               const encodedPatch = bitmap ? JSON.stringify(bitmap)
                 : compact || (inline && boundedPatchWire(inline) ? inline
                   : serializePatchForWorker(transition.patch, nativeSerializer))
