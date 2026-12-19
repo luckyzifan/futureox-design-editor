@@ -7,6 +7,10 @@ import type { RasterTile } from './tile-cache'
 
 export const DEFAULT_MAX_CPU_TILE_WORKERS = 8
 export const HARD_MAX_CPU_TILE_WORKERS = 16
+/** Cold/first multi-tile batch workers before idle warmup ramps to the host cap. */
+export const COLD_START_CPU_TILE_WORKERS = 4
+/** Tiny documents keep the single primary worker path instead of paying pool bootstrap. */
+export const CPU_TILE_POOL_MIN_NODES = 512
 const MAX_TILES_PER_BATCH = 256
 const DEFAULT_TILE_TIMEOUT_MS = 30_000
 
@@ -52,6 +56,21 @@ export function selectCpuTileWorkerCount({
       ? Math.floor(hardwareConcurrency)
       : 1
   return Math.max(1, Math.min(ceiling, cores - 1))
+}
+
+/** Cheap bounded document-complexity gate so tiny documents do not pay N× worker
+ * font/WASM/document bootstrap for a few milliseconds of tile work. Stops
+ * counting as soon as the threshold is reached. */
+export function cpuTilePoolDocumentEligible(document: DesignDocument): boolean {
+  const nodes = document.nodes
+  if (!nodes || typeof nodes !== 'object') return false
+  let count = 0
+  for (const id in nodes) {
+    if (!Object.hasOwn(nodes, id)) continue
+    count += 1
+    if (count >= CPU_TILE_POOL_MIN_NODES) return true
+  }
+  return false
 }
 
 /**
@@ -113,6 +132,7 @@ type WorkerPendingTile = {
   progress?: (tile: TileResult) => void
   cancelled: () => boolean
   revision: number
+  warmup?: boolean
 }
 
 type WorkerSlot = {
@@ -160,6 +180,11 @@ export class CpuTileWorkerPool {
   private serializedDocument?: string
   private serializedLocalFonts?: string
   private activeBatchReject?: (error: Error) => void
+  private firstBatchCompletedRevision = 0
+  private rampTimer?: ReturnType<typeof setTimeout>
+  private rampOptions?: KernelOptions
+  private rampStopped = false
+  private warmingDocument?: DesignDocument
   private disposed = false
 
   constructor({
@@ -196,6 +221,14 @@ export class CpuTileWorkerPool {
     return this.activeGeneration
   }
 
+  /** Idle workers already synchronized to this document revision. */
+  readyWorkerCountFor(document: DesignDocument): number {
+    if (this.serializedDocument === undefined || this.documentSnapshot !== document) return 0
+    return this.workers.filter(
+      slot => !slot.busy && !slot.pending && slot.loadedRevision === this.documentRevision,
+    ).length
+  }
+
   private ensureWorkers(targetCount: number): void {
     const desired = Math.min(this.maxWorkers, Math.max(0, targetCount))
     while (this.workers.length < desired && !this.disposed) {
@@ -212,6 +245,129 @@ export class CpuTileWorkerPool {
           ),
         )
       this.workers.push(slot)
+    }
+  }
+
+  private isGenerationCurrent(generation: number): boolean {
+    return !this.disposed && evaluateRenderGeneration(generation, this.activeGeneration) === 'current'
+  }
+
+  private clearRampTimer(): void {
+    if (this.rampTimer === undefined) return
+    clearTimeout(this.rampTimer)
+    this.rampTimer = undefined
+  }
+
+  /** Stop background document warmups before a new document revision or reset. */
+  private retireWarmupSlots(): void {
+    for (const slot of [...this.workers]) {
+      if (!slot.pending?.warmup) continue
+      clearTimeout(slot.pending.timer)
+      slot.pending.reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
+      slot.pending = undefined
+      slot.busy = false
+      const idx = this.workers.indexOf(slot)
+      if (idx >= 0) this.workers.splice(idx, 1)
+      try {
+        slot.worker.terminate()
+      } catch {
+        /* best-effort worker cleanup */
+      }
+    }
+  }
+
+  /** Warm one idle worker's font/WASM/document state with a 1x1 tile request.
+   * Uses the existing render-worker protocol, so no extra worker command is
+   * needed; the synthetic tile result is discarded. */
+  private sendWarmup(
+    slot: WorkerSlot,
+    serialized: string,
+    localFonts: string | undefined,
+    revision: number,
+    options: KernelOptions,
+  ): void {
+    const id = this.nextRequestId++
+    const generation = this.activeGeneration
+    const timer = setTimeout(() => {
+      if (slot.pending?.id !== id) return
+      slot.pending = undefined
+      slot.busy = false
+      this.handleWorkerError(slot, new Error('画布瓦片预热超时，请重试'))
+    }, this.timeoutMs)
+    slot.busy = true
+    slot.pending = {
+      id,
+      generation,
+      revision,
+      resolve: () => {},
+      reject: (error) => {
+        if (error.message !== KERNEL_ERROR_CODES.PREVIEW_CANCELLED) this.rampStopped = true
+      },
+      timer,
+      cancelled: () => !this.isGenerationCurrent(generation),
+      warmup: true,
+    }
+    try {
+      slot.worker.postMessage({
+        id,
+        document: serialized,
+        ...(localFonts !== undefined ? { localFonts } : {}),
+        baseDocumentRevision: slot.loadedRevision,
+        documentRevision: revision,
+        channel: 'canvas',
+        options: {
+          ...options,
+          width: 1,
+          height: 1,
+          // Off-document view keeps the warmup render tiny; it only pays font,
+          // WASM and full-document admission so later tiles reuse this worker.
+          view: { x: 1_000_000, y: 1_000_000, zoom: 1 },
+          tileViewport: [{ key: 'cpu-tile-pool-warmup', x: 0, y: 0, width: 1, height: 1, gutter: 0, zoom: 1 }],
+        },
+        png: false,
+        backend: 'cpu',
+        readback: false,
+        executionPolicy: this.policy,
+        documentMemoryBytes: this.documentMemoryBytes,
+      })
+    } catch (error) {
+      clearTimeout(timer)
+      slot.pending = undefined
+      slot.busy = false
+      this.rampStopped = true
+      this.handleWorkerError(slot, error instanceof Error ? error : new Error(String(error)))
+    }
+  }
+
+  private scheduleRamp(): void {
+    if (this.disposed || this.rampStopped || this.rampTimer !== undefined) return
+    if (this.firstBatchCompletedRevision !== this.documentRevision || this.serializedDocument === undefined) return
+    this.rampTimer = setTimeout(() => {
+      this.rampTimer = undefined
+      this.rampStep()
+    }, 0)
+  }
+
+  /** One worker per macrotask so document broadcast clones stay off a single
+   * long main-thread task while the first warm batch starts on ready workers. */
+  private rampStep(): void {
+    if (this.disposed || this.rampStopped || this.serializedDocument === undefined || this.rampOptions === undefined) return
+    if (this.firstBatchCompletedRevision !== this.documentRevision) return
+    const revision = this.documentRevision
+    let slot = this.workers.find(candidate => !candidate.busy && !candidate.pending && candidate.loadedRevision !== revision)
+    if (!slot && this.workers.length < this.maxWorkers) {
+      this.ensureWorkers(this.workers.length + 1)
+      slot = this.workers[this.workers.length - 1]
+    }
+    if (slot && !slot.busy && !slot.pending && slot.loadedRevision !== revision) {
+      this.sendWarmup(slot, this.serializedDocument, this.serializedLocalFonts, revision, this.rampOptions)
+    }
+    if (this.workers.length < this.maxWorkers ||
+        this.workers.some(candidate => !candidate.busy && !candidate.pending && candidate.loadedRevision !== revision)) {
+      this.rampTimer = setTimeout(() => {
+        this.rampTimer = undefined
+        this.rampStep()
+      }, 0)
     }
   }
 
@@ -309,10 +465,19 @@ export class CpuTileWorkerPool {
       }
     }
     rejectBatch?.(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
+    if (!this.disposed && this.firstBatchCompletedRevision === this.documentRevision && this.rampOptions) {
+      this.scheduleRamp()
+    }
   }
 
   releaseRetainedDocument(): void {
+    this.clearRampTimer()
     this.cancelGeneration('preview')
+    this.clearRampTimer()
+    this.firstBatchCompletedRevision = 0
+    this.rampOptions = undefined
+    this.rampStopped = false
+    this.warmingDocument = undefined
     this.documentSnapshot = undefined
     this.serializedDocument = undefined
     this.serializedLocalFonts = undefined
@@ -327,6 +492,11 @@ export class CpuTileWorkerPool {
   }
 
   reset(error: Error): void {
+    this.clearRampTimer()
+    this.firstBatchCompletedRevision = 0
+    this.rampOptions = undefined
+    this.rampStopped = false
+    this.warmingDocument = undefined
     this.activeGeneration += 1
     const rejectBatch = this.activeBatchReject
     this.activeBatchReject = undefined
@@ -358,6 +528,44 @@ export class CpuTileWorkerPool {
     this.reset(new Error('渲染器已关闭'))
   }
 
+  /** Warm the full host-capped pool in the background after the warm primary
+   * worker already rendered the current document's first frame. No batch is
+   * dispatched here; later multi-tile pans reuse the warmed workers. */
+  async warmDocument(
+    request: Omit<CpuTileBatchRequest, 'tiles' | 'progress' | 'signal' | 'cancelled'>,
+  ): Promise<void> {
+    if (this.disposed || this.activeBatchReject) return
+    if (this.documentSnapshot === request.document && this.serializedDocument !== undefined) {
+      if (this.workers.length > 0 || this.rampTimer !== undefined) return
+    }
+    if (this.warmingDocument === request.document) return
+    const generation = this.activeGeneration
+    this.warmingDocument = request.document
+    try {
+      if (request.document !== this.documentSnapshot || this.serializedDocument === undefined) {
+        this.clearRampTimer()
+        this.retireWarmupSlots()
+        this.firstBatchCompletedRevision = 0
+        const serialized = await request.serializeDocument(request.document)
+        const localFonts = request.resolveLocalFonts
+          ? await request.resolveLocalFonts(serialized, request.document)
+          : undefined
+        if (this.disposed || this.activeBatchReject || !this.isGenerationCurrent(generation)) return
+        this.documentSnapshot = request.document
+        this.documentRevision += 1
+        this.serializedDocument = serialized
+        this.serializedLocalFonts = localFonts
+      }
+      if (this.disposed || this.activeBatchReject || !this.isGenerationCurrent(generation)) return
+      this.firstBatchCompletedRevision = this.documentRevision
+      this.rampOptions = { ...request.options }
+      this.rampStopped = false
+      this.scheduleRamp()
+    } finally {
+      if (this.warmingDocument === request.document) this.warmingDocument = undefined
+    }
+  }
+
   async renderTiles(request: CpuTileBatchRequest): Promise<KernelResult> {
     if (this.disposed) throw new Error('渲染器已关闭')
     if (request.tiles.length === 0 || request.tiles.length > MAX_TILES_PER_BATCH) {
@@ -377,12 +585,19 @@ export class CpuTileWorkerPool {
       !isCancelled()
 
     const started = performance.now()
-    // Spawn/boot workers before document serialization so worker module
-    // bootstrap overlaps serialization and the first tile request.
+    const documentChanged =
+      request.document !== this.documentSnapshot || this.serializedDocument === undefined
+    const coldStage = documentChanged || this.firstBatchCompletedRevision !== this.documentRevision
     const poolSize = Math.min(this.maxWorkers, request.tiles.length)
-    this.ensureWorkers(poolSize)
+    const stagedPoolSize = Math.min(poolSize, COLD_START_CPU_TILE_WORKERS)
+    if (coldStage) {
+      // Cap cold/first-batch workers before overlap bootstrap with serialization.
+      this.clearRampTimer()
+      this.retireWarmupSlots()
+      this.ensureWorkers(stagedPoolSize)
+    }
     let serializeMs = 0
-    if (request.document !== this.documentSnapshot || this.serializedDocument === undefined) {
+    if (documentChanged) {
       const serializeStart = performance.now()
       const serialized = await request.serializeDocument(request.document)
       const localFonts = request.resolveLocalFonts
@@ -399,7 +614,37 @@ export class CpuTileWorkerPool {
     const revision = this.documentRevision
     const serialized = this.serializedDocument
     const localFonts = this.serializedLocalFonts
-    const activeSlots = this.workers.slice(0, poolSize)
+    let firstBatchForRevision = coldStage
+    let activeSlots: WorkerSlot[]
+    if (!coldStage) {
+      // Reuse only workers already warmed for this revision. Unloaded slots
+      // stay out of the batch while background ramp warms them.
+      const ready = this.workers.filter(
+        slot => !slot.busy && !slot.pending && slot.loadedRevision === revision,
+      )
+      if (ready.length > 0) {
+        activeSlots = ready.slice(0, poolSize)
+      } else {
+        // All warm slots were lost; fall back to a bounded cold stage.
+        firstBatchForRevision = true
+        this.clearRampTimer()
+        this.retireWarmupSlots()
+        this.ensureWorkers(stagedPoolSize)
+        activeSlots = this.workers
+          .filter(slot => !slot.busy && !slot.pending)
+          .slice(0, stagedPoolSize)
+      }
+    } else {
+      activeSlots = this.workers
+        .filter(slot => !slot.busy && !slot.pending)
+        .slice(0, stagedPoolSize)
+      if (activeSlots.length === 0) {
+        this.ensureWorkers(stagedPoolSize)
+        activeSlots = this.workers
+          .filter(slot => !slot.busy && !slot.pending)
+          .slice(0, stagedPoolSize)
+      }
+    }
 
     const tileStarted = performance.now()
     let nextTileIndex = 0
@@ -523,6 +768,15 @@ export class CpuTileWorkerPool {
     } finally {
       batchAbortCleanup?.()
     }
+
+    if (firstBatchForRevision) {
+      this.rampStopped = false
+      this.firstBatchCompletedRevision = revision
+    }
+    this.rampOptions = { ...request.options }
+    // First batch pays only the staged worker count; ramp full host-capped
+    // pool in the background for subsequent warm/pan batches.
+    this.scheduleRamp()
 
     const finished = performance.now()
     return {

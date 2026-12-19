@@ -1,11 +1,14 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { readFile } from 'node:fs/promises'
-import { blank } from '../model'
+import { blank, node } from '../model'
 import {
+  COLD_START_CPU_TILE_WORKERS,
+  CPU_TILE_POOL_MIN_NODES,
   CpuTileWorkerPool,
   DEFAULT_MAX_CPU_TILE_WORKERS,
   HARD_MAX_CPU_TILE_WORKERS,
   assembleCpuTilePixels,
+  cpuTilePoolDocumentEligible,
   selectCpuTileWorkerCount,
   type CpuTileWorkerLike,
 } from './cpu-tile-worker-pool'
@@ -42,6 +45,7 @@ class SyntheticTileWorker implements CpuTileWorkerLike {
   onmessage: ((event: MessageEvent<any>) => void) | null = null
   onerror: ((event: { message?: string }) => void) | null = null
   terminated = false
+  completed = 0
   readonly messages: any[] = []
   private readonly seed: number
   private readonly delayForTile: (tile: RasterTile, workerIndex: number) => number
@@ -97,11 +101,30 @@ class SyntheticTileWorker implements CpuTileWorkerLike {
           reason: 'cpu-tiles',
         },
       } as MessageEvent)
+      this.completed += 1
     }, delay)
   }
 
   terminate(): void {
     this.terminated = true
+  }
+}
+
+function poolEligibleDoc(name = 'CPU pool eligible') {
+  const doc = blank(name)
+  for (let i = 0; i < CPU_TILE_POOL_MIN_NODES; i += 1) {
+    const shape = node('rectangle', (i % 32) * 8, Math.floor(i / 32) * 8, 4, 4)
+    doc.nodes[shape.id] = shape
+    doc.pages[0].children.push(shape.id)
+  }
+  return doc
+}
+
+async function waitFor(check: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error('waitFor timeout')
+    await new Promise(resolve => setTimeout(resolve, 2))
   }
 }
 
@@ -133,6 +156,25 @@ test('selectCpuTileWorkerCount enforces host-owned bounds and negative-control f
   expect(selectCpuTileWorkerCount({ hardwareConcurrency: 20, hostCap: 0 })).toBe(DEFAULT_MAX_CPU_TILE_WORKERS)
   // Negative-control kill switch forces single-worker execution.
   expect(selectCpuTileWorkerCount({ hardwareConcurrency: 20, enabled: false })).toBe(1)
+})
+
+test('tiny documents stay on the single primary worker path and eligibility is bounded', () => {
+  const tiny = blank('tiny')
+  for (const count of [0, 1, CPU_TILE_POOL_MIN_NODES - 1]) {
+    const doc = blank(`tiny-${count}`)
+    for (let i = 0; i < count; i += 1) {
+      const shape = node('rectangle', 0, 0, 4, 4)
+      doc.nodes[shape.id] = shape
+    }
+    expect(cpuTilePoolDocumentEligible(doc)).toBe(false)
+  }
+  expect(cpuTilePoolDocumentEligible(tiny)).toBe(false)
+  expect(cpuTilePoolDocumentEligible(poolEligibleDoc())).toBe(true)
+  // Inherited object keys must not count toward the document threshold.
+  const inherited = blank('inherited')
+  const prototype = Object.fromEntries(Array.from({ length: CPU_TILE_POOL_MIN_NODES }, (_, i) => [`p-${i}`, {}]))
+  Object.setPrototypeOf(inherited.nodes, prototype)
+  expect(cpuTilePoolDocumentEligible(inherited)).toBe(false)
 })
 
 test('multi-tile CPU pool boots workers before serializing the document', async () => {
@@ -189,11 +231,11 @@ test('multi-tile CPU pool distributes across bounded workers and produces bit-id
   const singlePixels = assembleCpuTilePixels(singleDelivered, 24, 4)
   singlePool.dispose()
 
-  // Multi-worker pool (maxWorkers = 3) with intentionally reversed completion latencies
+  // Multi-worker pool (maxWorkers = 5) with intentionally reversed completion latencies
   // so workers finish out of order while pixel assembly stays bit-identical.
   const multiWorkers: SyntheticTileWorker[] = []
   const multiPool = new CpuTileWorkerPool({
-    maxWorkers: 3,
+    maxWorkers: 5,
     executionPolicy: createRenderPolicy(true),
     documentMemoryBytes: 512 * 1024 * 1024,
     createWorker: () => {
@@ -216,9 +258,12 @@ test('multi-tile CPU pool distributes across bounded workers and produces bit-id
   })
   expect(result.backend).toBe('cpu')
   expect(result.previewTiles).toBe(6)
-  expect(multiPool.workerCount).toBe(3)
-  expect(multiWorkers.length).toBe(3)
-  // Every spawned worker participated in tile execution, and each was pinned cpuOnly=true.
+  // Cold first batch uses a bounded staged worker set before idle ramp.
+  expect(COLD_START_CPU_TILE_WORKERS).toBeGreaterThanOrEqual(2)
+  expect(COLD_START_CPU_TILE_WORKERS).toBeLessThanOrEqual(4)
+  expect(multiPool.workerCount).toBe(COLD_START_CPU_TILE_WORKERS)
+  expect(multiWorkers.length).toBe(COLD_START_CPU_TILE_WORKERS)
+  // Every cold-stage worker participated in tile execution and was pinned cpuOnly=true.
   for (const w of multiWorkers) {
     const tileMsgs = w.messages.filter(m => !m.command)
     expect(tileMsgs.length).toBeGreaterThanOrEqual(1)
@@ -230,25 +275,114 @@ test('multi-tile CPU pool distributes across bounded workers and produces bit-id
   const multiPixels = assembleCpuTilePixels(multiDelivered, 24, 4)
   expect(multiPixels).toEqual(singlePixels)
 
-  // A second batch on the same immutable document snapshot sends zero document JSON strings.
+  // Ramp to the full host-capped pool in the background and warm the new worker.
+  await waitFor(() =>
+    multiPool.workerCount === 5 &&
+    multiWorkers.length === 5 &&
+    multiWorkers.every(w => w.completed >= 1),
+  )
+  expect(multiWorkers[4].messages.some(m => !m.command &&
+    m.options?.tileViewport?.[0]?.key === 'cpu-tile-pool-warmup')).toBe(true)
+
+  // A warm batch reuses all ramped workers and sends zero document JSON strings.
   const secondDelivered: TileResult[] = []
+  const beforeSecond = multiWorkers.map(w => w.messages.filter(m => !m.command).length)
   await multiPool.renderTiles({
     document: doc,
     serializeDocument: async () => {
       throw new Error('Should reuse cached serialization for unchanged document snapshot')
     },
     options: baseOptions,
-    tiles: tiles.slice(0, 3),
+    tiles: tiles.slice(0, 5),
     progress: tile => secondDelivered.push(tile),
   })
-  expect(secondDelivered.length).toBe(3)
-  for (const w of multiWorkers) {
-    const docLoads = w.messages.filter(m => !m.command && typeof m.document === 'string')
-    expect(docLoads.length).toBe(1)
+  expect(secondDelivered.length).toBe(5)
+  for (const [index, w] of multiWorkers.entries()) {
+    const tileMsgs = w.messages.filter(m => !m.command)
+    const newTileMsgs = tileMsgs.slice(beforeSecond[index])
+    expect(newTileMsgs.length).toBeGreaterThanOrEqual(1)
+    expect(newTileMsgs.every(m => typeof m.document !== 'string')).toBe(true)
+    expect(tileMsgs.filter(m => typeof m.document === 'string').length).toBe(1)
   }
 
   multiPool.dispose()
   expect(multiWorkers.every(w => w.terminated)).toBe(true)
+})
+
+test('warmDocument warms the full capped pool in the background for later batches', async () => {
+  const doc = poolEligibleDoc('background warm')
+  const workers: SyntheticTileWorker[] = []
+  const pool = new CpuTileWorkerPool({
+    maxWorkers: 3,
+    executionPolicy: createRenderPolicy(true),
+    documentMemoryBytes: 512 * 1024 * 1024,
+    createWorker: () => {
+      const worker = new SyntheticTileWorker(workers.length)
+      workers.push(worker)
+      return worker
+    },
+  })
+  try {
+    let serializeCalls = 0
+    await pool.warmDocument({
+      document: doc,
+      serializeDocument: async d => { serializeCalls += 1; return JSON.stringify(d) },
+      options: baseOptions,
+    })
+    expect(serializeCalls).toBe(1)
+    await waitFor(() => pool.workerCount === 3 && workers.every(w => w.completed >= 1))
+    expect(pool.readyWorkerCountFor(doc)).toBe(3)
+    for (const w of workers) {
+      const tileMsgs = w.messages.filter(m => !m.command)
+      expect(tileMsgs.every(m => m.options?.tileViewport?.[0]?.key === 'cpu-tile-pool-warmup')).toBe(true)
+      expect(tileMsgs.filter(m => typeof m.document === 'string').length).toBe(1)
+    }
+    const delivered: TileResult[] = []
+    await pool.renderTiles({
+      document: doc,
+      serializeDocument: async () => { throw new Error('warm document must reuse cached serialization') },
+      options: baseOptions,
+      tiles: makeTiles(3, 4),
+      progress: tile => delivered.push(tile),
+    })
+    expect(delivered).toHaveLength(3)
+    for (const w of workers) {
+      const realTiles = w.messages.filter(m => !m.command &&
+        m.options?.tileViewport?.[0]?.key !== 'cpu-tile-pool-warmup')
+      expect(realTiles.length).toBeGreaterThanOrEqual(1)
+      expect(realTiles.every(m => typeof m.document !== 'string')).toBe(true)
+      expect(w.messages.filter(m => !m.command && typeof m.document === 'string').length).toBe(1)
+    }
+  } finally { pool.dispose() }
+  expect(workers.every(w => w.terminated)).toBe(true)
+})
+
+test('disposing a staged pool before idle ramp clears timers and leaks no workers', async () => {
+  const doc = blank('dispose staged')
+  const workers: SyntheticTileWorker[] = []
+  const pool = new CpuTileWorkerPool({
+    maxWorkers: 6,
+    executionPolicy: createRenderPolicy(true),
+    documentMemoryBytes: 512 * 1024 * 1024,
+    createWorker: () => {
+      const worker = new SyntheticTileWorker(workers.length)
+      workers.push(worker)
+      return worker
+    },
+  })
+  await pool.renderTiles({
+    document: doc,
+    serializeDocument: async d => JSON.stringify(d),
+    options: baseOptions,
+    tiles: makeTiles(6, 4),
+  })
+  expect(workers.length).toBe(COLD_START_CPU_TILE_WORKERS)
+  pool.dispose()
+  expect(pool.workerCount).toBe(0)
+  expect(workers.every(worker => worker.terminated)).toBe(true)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  // The cleared ramp timer must not create replacements after dispose.
+  expect(workers.length).toBe(COLD_START_CPU_TILE_WORKERS)
 })
 
 test('document admission and damage metadata from the shared worker never retire a tile request early', async () => {
@@ -460,12 +594,22 @@ test('KernelClient defaults the bounded CPU pool on, keeps GPU/single-tile/PNG p
   await client.render(doc, { ...baseOptions, tileViewport: tiles.slice(0, 1) }, false, 'cpu')
   expect(fakeWorkers.length).toBe(1)
 
-  // 4. Default-on multi-tile CPU batch lazily spawns bounded pool workers (min(7, 4) = 4).
+  // 3b. A tiny multi-tile CPU document also keeps the primary worker path.
+  await client.render(doc, { ...baseOptions, tileViewport: tiles }, false, 'cpu')
+  expect(fakeWorkers.length).toBe(1)
+
+  // 4. Default-on large multi-tile CPU batch starts staged (2 workers), then ramps to the host-capped 7.
+  const poolDoc = poolEligibleDoc('GPU vs CPU pool')
   const delivered: TileResult[] = []
-  const cpuRes = await client.render(doc, { ...baseOptions, tileViewport: tiles }, false, 'cpu', false, false, undefined, tile => delivered.push(tile))
+  const cpuRes = await client.render(poolDoc, { ...baseOptions, tileViewport: tiles }, false, 'cpu', false, false, undefined, tile => delivered.push(tile))
   expect(cpuRes.backend).toBe('cpu')
   expect(delivered.length).toBe(4)
-  expect(fakeWorkers.length).toBe(1 + 4)
+  expect(fakeWorkers.length).toBe(1 + COLD_START_CPU_TILE_WORKERS)
+  expect(fakeWorkers.slice(1).every(w => moduleShares.get(w) instanceof WebAssembly.Module)).toBe(true)
+  await waitFor(() =>
+    fakeWorkers.length === 1 + 7 &&
+    fakeWorkers.slice(1).every(w => w.completed >= 1),
+  )
   // Pool workers adopt the committed compiled module before their first tile.
   expect(fakeWorkers.slice(1).every(w => moduleShares.get(w) instanceof WebAssembly.Module)).toBe(true)
 
@@ -473,14 +617,15 @@ test('KernelClient defaults the bounded CPU pool on, keeps GPU/single-tile/PNG p
   client.dispose()
   expect(fakeWorkers.slice(1).every(w => w.terminated)).toBe(true)
 
-  // 6. Host-owned cpuTileWorkers cap bounds default activation (min(7, 2) = 2).
-  renderPolicy.cpuTileWorkers = 2
+  // 6. Host-owned cpuTileWorkers cap bounds both cold staging and ramp (min(7, 3) = 3).
+  renderPolicy.cpuTileWorkers = 3
   const cappedWorkersBefore = fakeWorkers.length
   const capped = new KernelClient()
   const cappedDelivered: TileResult[] = []
-  await capped.render(doc, { ...baseOptions, tileViewport: tiles }, false, 'cpu', false, false, undefined, tile => cappedDelivered.push(tile))
+  await capped.render(poolDoc, { ...baseOptions, tileViewport: tiles }, false, 'cpu', false, false, undefined, tile => cappedDelivered.push(tile))
   expect(cappedDelivered.length).toBe(4)
-  expect(fakeWorkers.length - cappedWorkersBefore).toBe(1 + 2)
+  expect(fakeWorkers.length - cappedWorkersBefore).toBe(1 + Math.min(COLD_START_CPU_TILE_WORKERS, 3))
+  await waitFor(() => fakeWorkers.length - cappedWorkersBefore === 1 + 3)
   capped.dispose()
   expect(fakeWorkers.slice(cappedWorkersBefore).every(w => w.terminated)).toBe(true)
 
@@ -488,8 +633,28 @@ test('KernelClient defaults the bounded CPU pool on, keeps GPU/single-tile/PNG p
   vi.stubEnv('VITE_DESIGN_CPU_TILE_POOL', '0')
   const killSwitchWorkersBefore = fakeWorkers.length
   const killSwitch = new KernelClient()
-  await killSwitch.render(doc, { ...baseOptions, tileViewport: tiles }, false, 'cpu')
+  await killSwitch.render(poolDoc, { ...baseOptions, tileViewport: tiles }, false, 'cpu')
   expect(fakeWorkers.length - killSwitchWorkersBefore).toBe(1)
   killSwitch.dispose()
   expect(fakeWorkers[killSwitchWorkersBefore].terminated).toBe(true)
+
+  // 8. A warm primary worker finishes the first post-preview multi-tile batch
+  // itself (no cold pool switch); the pool warms in the background and takes
+  // over later multi-tile batches.
+  vi.stubEnv('VITE_DESIGN_CPU_TILE_POOL', undefined)
+  renderPolicy.cpuTileWorkers = 4
+  const warmClient = new KernelClient()
+  const primaryWarmStart = fakeWorkers.length
+  await warmClient.render(poolDoc, { ...baseOptions, tileViewport: tiles.slice(0, 1) }, false, 'cpu')
+  await warmClient.render(poolDoc, { ...baseOptions, tileViewport: tiles }, false, 'cpu')
+  expect(fakeWorkers.length).toBe(primaryWarmStart)
+  await waitFor(() =>
+    fakeWorkers.length - primaryWarmStart === 4 &&
+    fakeWorkers.slice(primaryWarmStart).filter(w => w.completed >= 1).length >= 2,
+  )
+  const pooledDelivered: TileResult[] = []
+  await warmClient.render(poolDoc, { ...baseOptions, tileViewport: tiles }, false, 'cpu', false, false, undefined, tile => pooledDelivered.push(tile))
+  expect(pooledDelivered).toHaveLength(4)
+  warmClient.dispose()
+  expect(fakeWorkers.slice(primaryWarmStart).every(w => w.terminated)).toBe(true)
 })
