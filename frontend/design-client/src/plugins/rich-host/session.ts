@@ -242,9 +242,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const systemFonts = options.systemFonts
   const systemFontAliases = new Map<string, string>()
   const systemFaceImports = new Map<string, string>()
-  /** System faces loaded during the current plugin turn. Their font.import
-   * operations commit atomically with the turn's other mutations at flush, so
-   * a failed or abandoned turn leaves no unused document font or undo entry. */
+  /** A preload is available to staged layout across read-only turns. Only
+   * flush imports with authored operations. A preload alone must not change
+   * the document, create an undo entry or split a later text edit. */
   const pendingFonts = new Map<string, PendingFontImport>()
   let fontJobSerial = 0
   let exportJobSerial = 0
@@ -1135,7 +1135,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return ops
   }
   function flushQueued() {
-    if (flushing || (!commands.length && !pluginStoreDirty && !pendingFonts.size)) return
+    if (flushing || (!commands.length && !pluginStoreDirty)) return
     flushing = true
     const list = commands.splice(0)
     const dirty = pluginStoreDirty
