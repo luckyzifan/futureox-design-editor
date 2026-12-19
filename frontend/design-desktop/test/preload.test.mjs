@@ -636,7 +636,7 @@ test('display frequency pushes forward only validated decimals or undefined', ()
 test('workspace, font and clipboard APIs are frozen fixed-method bridges', async () => {
   const { api, calls } = load()
   for (const key of ['workspace', 'fonts', 'clipboard']) assert.equal(Object.isFrozen(api[key]), true)
-  for (const [name, channel] of [['list','workspace-list'],['open','workspace-open'],['commit','workspace-commit'],['trash','workspace-trash'],['revisions','workspace-revisions'],['restore','workspace-restore']]) {
+  for (const [name, channel] of [['list','workspace-list'],['open','workspace-open'],['nodes','workspace-nodes'],['commit','workspace-commit'],['trash','workspace-trash'],['revisions','workspace-revisions'],['restore','workspace-restore']]) {
     const value = { id: 'document' }
     await api.workspace[name](value)
     assert.deepEqual(calls.at(-1), [`design-desktop:${channel}`, value])

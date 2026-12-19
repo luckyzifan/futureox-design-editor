@@ -127,13 +127,14 @@ pub(super) struct Snapshot {
     bytes: Vec<u8>,
     header: [u8; HEADER],
     blocks: Vec<(Range<usize>, String)>,
+    ranges: Vec<super::node_ranges::Group>,
 }
 
-impl From<Encoded> for Snapshot {
-    fn from(Encoded { bytes, assets }: Encoded) -> Self {
+impl Snapshot {
+    pub(super) fn encode(schema: i64, Encoded { bytes, assets }: Encoded) -> Self {
         let mut blocks = Vec::new();
         let mut header = [0; HEADER];
-        if bytes.len() >= THRESHOLD {
+        if schema == super::SCHEMA_VERSION && bytes.len() >= THRESHOLD {
             let mut start = 0;
             while start < bytes.len() {
                 let end = start + boundary(&bytes[start..]);
@@ -146,6 +147,7 @@ impl From<Encoded> for Snapshot {
         }
         Self {
             previous: None,
+            ranges: super::node_ranges::index(&bytes, &blocks).unwrap_or_default(),
             assets,
             bytes,
             header,
@@ -180,6 +182,7 @@ impl Snapshot {
         connection: &mut SqliteConnection,
         id: &str,
         revision: i64,
+        document_hash: &str,
     ) -> Result<()> {
         if let Some(previous) = &self.previous {
             previous
@@ -233,6 +236,11 @@ impl Snapshot {
             .execute(&mut *connection)
             .await
             .map_err(db)?;
+        }
+        for group in &self.ranges {
+            group
+                .publish(connection, id, revision, document_hash)
+                .await?;
         }
         Ok(())
     }
@@ -302,12 +310,7 @@ impl std::io::Read for Reader {
 
 /// Only the private binary marker selects the block layout. JSON strings,
 /// attached files and unknown authored fields cannot select another reader.
-pub(crate) async fn decode<T: serde::de::DeserializeOwned + Send + 'static>(
-    connection: &mut SqliteConnection,
-    header: &[u8],
-    id: &str,
-    revision: i64,
-) -> Result<Option<T>> {
+pub(super) fn dimensions(header: &[u8]) -> Result<Option<(usize, usize)>> {
     if !header.starts_with(MAGIC) {
         return Ok(None);
     }
@@ -327,6 +330,19 @@ pub(crate) async fn decode<T: serde::de::DeserializeOwned + Send + 'static>(
     if size < THRESHOLD || count < size.div_ceil(MAX_BLOCK) || count > size.div_ceil(MIN_BLOCK) {
         return Err(invalid());
     }
+    Ok(Some((size, count)))
+}
+
+pub(crate) async fn decode<T: serde::de::DeserializeOwned + Send + 'static>(
+    connection: &mut SqliteConnection,
+    header: &[u8],
+    id: &str,
+    revision: i64,
+) -> Result<Option<T>> {
+    let Some((size, count)) = dimensions(header)? else {
+        return Ok(None);
+    };
+    let invalid = || corrupt("Invalid workspace snapshot block directory");
     let (sender, input) = tokio::sync::mpsc::channel(2);
     let parsed = tokio::task::spawn_blocking(move || {
         let reader = Reader {

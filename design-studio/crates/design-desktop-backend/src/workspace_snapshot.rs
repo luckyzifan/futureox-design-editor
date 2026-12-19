@@ -162,7 +162,7 @@ fn pose(value: &Value, pointer: &str, paths: &mut BTreeMap<String, Kind>) {
         }
     }
 }
-fn resource_paths(document: &Value) -> BTreeMap<String, Kind> {
+pub(crate) fn resource_paths(document: &Value) -> BTreeMap<String, Kind> {
     let mut paths = BTreeMap::new();
     if let Some(fonts) = document.get("fonts").and_then(Value::as_object) {
         for (id, font) in fonts {

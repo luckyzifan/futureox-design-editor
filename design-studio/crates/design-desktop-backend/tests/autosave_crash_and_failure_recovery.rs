@@ -1698,7 +1698,7 @@ async fn legacy_schema_upgrades_v1_through_v5_migrate_atomically_roll_back_on_fa
         .unwrap();
     assert_eq!(
         schema_ver,
-        futureox_design_desktop_backend::workspace::SCHEMA_VERSION
+        futureox_design_desktop_backend::workspace::COMPATIBLE_SCHEMA_VERSION
     );
     let enc_r1: i64 =
         sqlx::query_scalar("SELECT encoding FROM revisions WHERE document_id=? AND revision=1")

@@ -174,6 +174,7 @@ async fn version_eight_inline_snapshot_migrates_without_rewrite() {
     let size = scalar(&store, "SELECT length(snapshot) FROM revisions").await;
     assert!(size > HEADER as i64 && size < MIN_BLOCK as i64);
     for statement in [
+        "DROP TABLE revision_node_ranges",
         "DROP TABLE revision_blocks",
         "DROP TABLE snapshot_blocks",
         "PRAGMA user_version=8",
@@ -184,16 +185,56 @@ async fn version_eight_inline_snapshot_migrates_without_rewrite() {
             .unwrap();
     }
     store.close().await;
-    let upgraded = fixture.open().await;
+    let compatible = fixture.open().await;
+    assert_eq!(scalar(&compatible, "PRAGMA user_version").await, 8);
+    let mut large = document();
+    let second = compatible
+        .commit(&large, Some(1), "legacy-large")
+        .await
+        .unwrap();
+    assert_eq!(second.revision, 2);
+    assert!(
+        scalar(
+            &compatible,
+            "SELECT length(snapshot) FROM revisions WHERE revision=2"
+        )
+        .await
+            >= THRESHOLD as i64
+    );
+    assert_eq!(compatible.read(ID, None).await.unwrap().document, large);
+    assert_eq!(scalar(&compatible, "PRAGMA user_version").await, 8);
+    compatible.close().await;
+    let upgraded = WorkspaceStore::open_storage(&fixture.0.join("workspace.sqlite3"), true)
+        .await
+        .unwrap();
     assert_eq!(
         scalar(&upgraded, "PRAGMA user_version").await,
         SCHEMA_VERSION
     );
     assert_eq!(
-        scalar(&upgraded, "SELECT length(snapshot) FROM revisions").await,
+        scalar(
+            &upgraded,
+            "SELECT length(snapshot) FROM revisions WHERE revision=1"
+        )
+        .await,
         size
     );
-    assert_eq!(upgraded.read(ID, None).await.unwrap().document, doc);
+    assert_eq!(upgraded.read(ID, Some(1)).await.unwrap().document, doc);
+    assert_eq!(upgraded.read(ID, None).await.unwrap().document, large);
+    large["name"] = json!("upgraded");
+    upgraded
+        .commit(&large, Some(2), "block-large")
+        .await
+        .unwrap();
+    assert_eq!(
+        scalar(
+            &upgraded,
+            "SELECT length(snapshot) FROM revisions WHERE revision=3"
+        )
+        .await,
+        HEADER as i64
+    );
+    assert_eq!(upgraded.read(ID, None).await.unwrap().document, large);
     upgraded.close().await;
 }
 
@@ -260,5 +301,70 @@ async fn a_damaged_shared_block_cannot_be_republished_from_a_warm_delta_base() {
             .unwrap()
             .is_none()
     );
+    store.close().await;
+}
+
+#[tokio::test]
+async fn node_ranges_survive_reopen_preserve_unknowns_and_only_read_selected_blocks() {
+    let fixture = Fixture::new();
+    let store = fixture.open().await;
+    let mut doc = document();
+    let mut ids = Vec::new();
+    for n in 0..320 {
+        let id = format!("30000000-0000-4000-8000-{n:012}");
+        let mut layer = json!(futureox_design_kernel::facet::sample_node(&id, "rectangle"));
+        layer["unknown"] = json!({"future": -0.0,"label": "图层".repeat(850)});
+        doc["nodes"][&id] = layer;
+        ids.push(id);
+    }
+    doc["pages"][0]["children"] = json!(ids);
+    let first = ids[0].clone();
+    let last = ids.last().unwrap().clone();
+    store.commit(&doc, None, "many").await.unwrap();
+    assert!(scalar(&store, "SELECT count(*) FROM revision_node_ranges").await > 5);
+    let mut updated = doc.clone();
+    updated["nodes"][&first]["name"] = json!("new name");
+    store.commit(&updated, Some(1), "changed").await.unwrap();
+    store.close().await;
+    let store = fixture.open().await;
+    let keys = vec![first.clone(), ids[1].clone(), last.clone()];
+    let read = store.read_nodes(ID, 1, keys.clone()).await.unwrap();
+    assert_eq!(read["nodes"].as_object().unwrap().len(), keys.len());
+    for key in &keys {
+        assert_eq!(read["nodes"][key], doc["nodes"][key]);
+    }
+    assert_eq!(
+        store.read_nodes(ID, 2, keys).await.unwrap()["nodes"][&first]["name"],
+        "new name"
+    );
+    assert!(
+        store
+            .read_nodes(ID, 2, vec![first.clone(), first.clone()])
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .read_nodes(ID, 1, vec![first.clone(), ID.into()])
+            .await
+            .is_err()
+    );
+    assert!(store.read_nodes(ID, 1, ids[..129].to_vec()).await.is_err());
+    // Damage the last node's range only. An unrelated point read does not
+    // traverse it. A mixed request must reject the entire response.
+    sqlx::query(
+        "UPDATE snapshot_blocks SET payload=zeroblob(length(payload)) WHERE digest=(
+        SELECT digest FROM revision_blocks WHERE revision=1 AND ordinal=(
+            SELECT max(ordinal) FROM revision_node_ranges WHERE revision=1))",
+    )
+    .execute(&store.sqlite().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        store.read_nodes(ID, 1, vec![first.clone()]).await.unwrap()["nodes"][&first],
+        doc["nodes"][&first]
+    );
+    assert!(store.read_nodes(ID, 1, vec![first, last]).await.is_err());
+    assert!(store.read(ID, Some(1)).await.is_err());
     store.close().await;
 }

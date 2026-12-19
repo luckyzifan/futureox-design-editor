@@ -221,7 +221,7 @@ async fn autosave_recovery_failed_upgrade_keeps_prior_schema_then_retries() {
             .fetch_one(&mut connection)
             .await
             .unwrap(),
-        futureox_design_desktop_backend::workspace::SCHEMA_VERSION
+        futureox_design_desktop_backend::workspace::COMPATIBLE_SCHEMA_VERSION
     );
     connection.close().await.unwrap();
     store.close().await;
@@ -1382,7 +1382,7 @@ mod signed_package_sidecar {
         }
         assert_eq!(
             sql_i64(&database, "PRAGMA user_version"),
-            futureox_design_desktop_backend::workspace::SCHEMA_VERSION
+            futureox_design_desktop_backend::workspace::COMPATIBLE_SCHEMA_VERSION
         );
         eprintln!("MEASURE signed_upgrade reopened_revision=1 schema_retried=1");
     }

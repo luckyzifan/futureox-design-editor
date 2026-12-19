@@ -1,3 +1,4 @@
+import { registerWorkspaceReads } from './workspace-reads.mjs'
 import { desktopText, detectSystemLocale, readInterfaceLocale, writeInterfaceLocale } from './native-locale.mjs'
 import { RecentDocumentsStore, recentMenuItemLabel } from './recent-documents.mjs'
 import { buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
@@ -1555,27 +1556,7 @@ register('workspace-list', async (value) => {
   if (r.limit !== undefined && (!Number.isSafeInteger(r.limit) || r.limit < 1 || r.limit > 10000)) throw new Error('Invalid workspace list limit')
   return { status: 'ok', ...await backend.request('workspace.list', r) }
 }, false)
-register('workspace-head', async (value) => {
-  const { id } = record(value, ['id'])
-  workspaceIdentity(id)
-  return workspacePublic(await backend.request('workspace.head', { id }))
-}, false)
-// Tab switches read an already-admitted workspace row. They must not take the
-// file-dialog/write gate, or an in-progress import/open reports BUSY and the
-// current canvas cannot change. The sidecar still admits the read on its own queue.
-register('workspace-open', async (value) => {
-  const r = record(value, ['id', 'revision'])
-  workspaceIdentity(r.id)
-  if (r.revision !== undefined) workspaceRevision(r.revision)
-  return workspacePublic(await backend.request('workspace.open', r))
-}, false)
-register('workspace-open-current', async (value) => {
-  const r = record(value, ['id', 'revision', 'hash'])
-  workspaceIdentity(r.id)
-  workspaceRevision(r.revision)
-  if (typeof r.hash !== 'string' || !/^[0-9a-f]{64}$/.test(r.hash)) throw new Error('Invalid workspace digest')
-  return workspacePublic(await backend.request('workspace.openCurrent', r))
-}, false)
+registerWorkspaceReads(register, (method, params) => backend.request(method, params), workspaceIdentity, workspaceRevision, workspacePublic)
 // Large document writes share the same off-thread validation and framing.
 async function requestDocumentWrite(method, { documentJson, documentDeflate }, params) {
   let bytes

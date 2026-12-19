@@ -24,7 +24,9 @@ use tokio::sync::Mutex as AsyncMutex;
 mod reserve;
 
 pub(crate) mod blocks;
+mod node_ranges;
 pub const SCHEMA_VERSION: i64 = 9;
+pub const COMPATIBLE_SCHEMA_VERSION: i64 = 8;
 pub const MAX_DOCUMENTS: i64 = 10_000;
 /// Host-owned default retention cap for automatic (non-milestone) revisions per document.
 pub const MAX_AUTO_REVISIONS: i64 = 50;
@@ -187,84 +189,8 @@ impl WorkspaceDelta {
     }
 }
 
-struct StagedRevision {
-    id: String,
-    name: String,
-    digest: String,
-    snapshot: blocks::Snapshot,
-}
-impl StagedRevision {
-    fn new(document: &Value, digest: String) -> Result<Self> {
-        #[cfg(test)]
-        lifetime_tests::before_encode(document);
-        Ok(Self {
-            id: document["id"]
-                .as_str()
-                .ok_or_else(|| invalid("Missing document ID"))?
-                .into(),
-            name: document["name"]
-                .as_str()
-                .ok_or_else(|| invalid("Missing document name"))?
-                .into(),
-            digest,
-            snapshot: crate::workspace_snapshot::encode(document)?.into(),
-        })
-    }
-    fn from_owned(document: Value, digest: String) -> Result<Self> {
-        #[cfg(test)]
-        lifetime_tests::before_encode(&document);
-        let id = document["id"]
-            .as_str()
-            .ok_or_else(|| invalid("Missing document ID"))?
-            .into();
-        let name = document["name"]
-            .as_str()
-            .ok_or_else(|| invalid("Missing document name"))?
-            .into();
-        Ok(Self {
-            id,
-            name,
-            digest,
-            snapshot: crate::workspace_snapshot::encode_owned_with_known(
-                document,
-                &BTreeMap::new(),
-                |_| false,
-            )?
-            .into(),
-        })
-    }
-    fn from_in_place_with_known(
-        document: &mut Value,
-        digest: String,
-        known_pointers: &BTreeMap<String, (String, AssetKind)>,
-        verified_assets: &BTreeSet<(String, AssetKind)>,
-        can_reuse_pointer: impl Fn(&str) -> bool,
-    ) -> Result<(Self, BTreeMap<String, (String, AssetKind)>)> {
-        let id = document["id"]
-            .as_str()
-            .ok_or_else(|| invalid("Missing document ID"))?
-            .into();
-        let name = document["name"]
-            .as_str()
-            .ok_or_else(|| invalid("Missing document name"))?
-            .into();
-        let (snapshot, next_pointers) = crate::workspace_snapshot::encode_in_place_with_known(
-            document,
-            known_pointers,
-            verified_assets,
-            can_reuse_pointer,
-        )?;
-        Ok((
-            Self {
-                id,
-                name,
-                digest,
-                snapshot: snapshot.into(),
-            },
-            next_pointers,
-        ))
-    }
-}
+mod staged;
+use staged::StagedRevision;
 
 fn sqlite_result_code(error: &sqlx::Error) -> Option<i32> {
     error
@@ -816,6 +742,7 @@ pub struct WorkspaceStore {
     /// A checkpointed database opened without a reopen reserve. Reads return
     /// the last committed revision. Writes fail instead of extending a WAL
     /// that the next crash could not replay.
+    pub(crate) schema_version: i64,
     read_only: bool,
     reserve: Mutex<Option<fs::File>>,
     retention: Mutex<RetentionPolicy>,
@@ -870,6 +797,9 @@ impl WorkspaceStore {
     /// The app chooses this path; it is never accepted from authored documents.
     /// Opening a corrupt, unrelated or future-version DB does not repair/reset it.
     pub async fn open(path: &Path) -> Result<Self> {
+        Self::open_storage(path, false).await
+    }
+    pub(crate) async fn open_storage(path: &Path, upgrade_blocks: bool) -> Result<Self> {
         // Filesystem metadata, creation and fsync must not block a Tokio worker,
         // including callers other than the desktop executable.
         let owned_path = path.to_path_buf();
@@ -898,7 +828,7 @@ impl WorkspaceStore {
             )),
             Some(reserve::ReserveRelease::Absent) => Self::open_exhausted(path).await,
             Some(reserve::ReserveRelease::Released) | None => {
-                match Self::open_prepared(path, StartupMode::Writable).await {
+                match Self::open_prepared(path, StartupMode::Writable, upgrade_blocks).await {
                     Ok(store) => store.finish_writable().await,
                     Err(error)
                         if released.is_some()
@@ -952,9 +882,9 @@ impl WorkspaceStore {
         // The main file already contains every committed frame. Immutable mode
         // does not create a WAL or shared-memory file, so this still works
         // when the volume has no free bytes.
-        match Self::open_prepared(path, StartupMode::Immutable).await {
+        match Self::open_prepared(path, StartupMode::Immutable, false).await {
             Ok(store) => Ok(store),
-            Err(_) => match Self::open_prepared(path, StartupMode::ReadOnly).await {
+            Err(_) => match Self::open_prepared(path, StartupMode::ReadOnly, false).await {
                 Ok(store) => Ok(store),
                 Err(_) => Err(BackendError::new(
                     "WORKSPACE_STORAGE_FULL",
@@ -964,7 +894,7 @@ impl WorkspaceStore {
         }
     }
 
-    async fn open_prepared(path: &Path, mode: StartupMode) -> Result<Self> {
+    async fn open_prepared(path: &Path, mode: StartupMode, upgrade_blocks: bool) -> Result<Self> {
         // SQLite needs the extended path on Windows. Keep the input spelling
         // for the reserve marker so workspaces from earlier builds still reopen.
         let options = SqliteConnectOptions::new()
@@ -1046,7 +976,7 @@ impl WorkspaceStore {
             .await
             .map_err(db)?;
         let setup = async {
-            Self::migrate(&pool).await?;
+            let schema = Self::migrate(&pool, upgrade_blocks).await?;
             let journal: String = sqlx::query_scalar("PRAGMA journal_mode=WAL")
                 .fetch_one(&pool)
                 .await
@@ -1054,18 +984,22 @@ impl WorkspaceStore {
             if !journal.eq_ignore_ascii_case("wal") {
                 return Err(journal_unavailable());
             }
-            Ok(())
+            Ok(schema)
         }
         .await;
-        if let Err(error) = setup {
-            pool.close().await;
-            return Err(error);
-        }
+        let schema_version = match setup {
+            Ok(schema) => schema,
+            Err(error) => {
+                pool.close().await;
+                return Err(error);
+            }
+        };
         Ok(Self {
             pool: AsyncMutex::new(pool),
             database: path.to_path_buf(),
             heads_cache: Mutex::new(HeadsCache::default()),
             delta_head: AsyncMutex::new(DeltaHeadCache::default()),
+            schema_version,
             read_only: false,
             reserve: Mutex::new(None),
             retention: Mutex::new(RetentionPolicy::default()),
@@ -1124,6 +1058,7 @@ impl WorkspaceStore {
             database: path.to_path_buf(),
             heads_cache: Mutex::new(HeadsCache::default()),
             delta_head: AsyncMutex::new(DeltaHeadCache::default()),
+            schema_version: version,
             read_only: true,
             reserve: Mutex::new(None),
             retention: Mutex::new(RetentionPolicy::default()),
@@ -1207,9 +1142,14 @@ impl WorkspaceStore {
         }
         Ok(version)
     }
-    async fn migrate(pool: &SqlitePool) -> Result<()> {
-        if Self::inspect(pool).await? == SCHEMA_VERSION {
-            return Ok(());
+    async fn migrate(pool: &SqlitePool, upgrade_blocks: bool) -> Result<i64> {
+        let current = Self::inspect(pool).await?;
+        if current == SCHEMA_VERSION {
+            node_ranges::ensure(&mut *pool.acquire().await.map_err(db)?).await?;
+            return Ok(current);
+        }
+        if current == COMPATIBLE_SCHEMA_VERSION && !upgrade_blocks {
+            return Ok(current);
         }
         let mut tx = pool
             .begin_with("BEGIN IMMEDIATE")
@@ -1318,8 +1258,19 @@ impl WorkspaceStore {
                 .await
                 .map_err(migration_step)?;
         }
-        if version < 9 {
+        // Do not make a previously readable workspace incompatible with the
+        // last desktop release merely by opening it. An empty store has no
+        // previous readers. The only upgrade switch belongs to the host.
+        let target = if version == 0 || version == SCHEMA_VERSION || upgrade_blocks {
+            SCHEMA_VERSION
+        } else {
+            COMPATIBLE_SCHEMA_VERSION
+        };
+        if version < target && target == SCHEMA_VERSION {
             blocks::migrate(&mut tx).await?;
+        }
+        if target == SCHEMA_VERSION {
+            node_ranges::ensure(&mut tx).await?;
         }
         if sqlx::query("PRAGMA foreign_key_check")
             .fetch_optional(&mut *tx)
@@ -1332,7 +1283,8 @@ impl WorkspaceStore {
                 "Workspace upgrade did not finish; foreign-key integrity failed and the previous schema and documents are unchanged.",
             ));
         }
-        tx.commit().await.map_err(migration_step)
+        tx.commit().await.map_err(migration_step)?;
+        Ok(target)
     }
     pub(crate) async fn automation_pool(&self) -> SqlitePool {
         self.sqlite().await
@@ -1840,7 +1792,7 @@ impl WorkspaceStore {
         }
         sqlx::query("INSERT INTO revisions(document_id,revision,name,hash,snapshot,updated_at,deleted,encoding) VALUES(?,?,?,?,?,?,?,2)")
             .bind(id).bind(revision).bind(name).bind(&entry.hash).bind(encoded.inline()).bind(entry.updated_at).bind(deleted).execute(&mut **tx).await.map_err(db)?;
-        encoded.publish(tx, id, revision).await?;
+        encoded.publish(tx, id, revision, &entry.hash).await?;
         for asset in encoded.assets.values() {
             sqlx::query(
                 "INSERT INTO revision_assets(document_id,revision,asset_hash) VALUES(?,?,?)",
@@ -1945,9 +1897,10 @@ impl WorkspaceStore {
         // The production path encodes on the blocking pool; the scoped unit
         // ownership probe keeps encoding on its own thread so it can observe the
         // exact old-head release ordering.
+        let schema = self.schema_version;
         #[cfg(not(test))]
         let staged =
-            tokio::task::spawn_blocking(move || StagedRevision::from_owned(document, digest))
+            tokio::task::spawn_blocking(move || StagedRevision::from_owned(schema, document, digest))
                 .await
                 .map_err(|e| {
                     BackendError::new(
@@ -1956,7 +1909,7 @@ impl WorkspaceStore {
                     )
                 })??;
         #[cfg(test)]
-        let staged = StagedRevision::from_owned(document, digest)?;
+        let staged = StagedRevision::from_owned(schema, document, digest)?;
         self.publish_staged(
             staged,
             head,
@@ -2022,6 +1975,7 @@ impl WorkspaceStore {
         // Delta application, canonical hashing and in-place snapshot encoding
         // are CPU-heavy; run them on the blocking pool, off the SQLite driver
         // thread. The owned base document moves in and back out for the cache.
+        let schema = self.schema_version;
         let (mut staged, base_entry, base_document, doc_bytes, next_pointers, verified_assets) =
             tokio::task::spawn_blocking(move || {
                 let mut base = base;
@@ -2060,7 +2014,7 @@ impl WorkspaceStore {
                                 id,
                                 name,
                                 digest,
-                                snapshot: snapshot.into(),
+                                snapshot: blocks::Snapshot::encode(schema, snapshot),
                             },
                             doc_bytes,
                             BTreeMap::new(),
@@ -2068,7 +2022,7 @@ impl WorkspaceStore {
                     } else {
                         let (doc_bytes, digest) = document_digest_and_bytes(&base.document)?;
                         let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
-                            &mut base.document,
+                            schema, &mut base.document,
                             digest,
                             &pointer_assets,
                             &verified_assets,
@@ -2303,7 +2257,7 @@ impl WorkspaceStore {
         let head = old.as_ref().map(|opened| opened.entry.clone());
         drop(old);
         tx.commit().await.map_err(db)?;
-        let staged = StagedRevision::new(document, digest)?;
+        let staged = StagedRevision::new(self.schema_version, document, digest)?;
         let policy = self.retention_policy();
         let mut tx = self.begin_immediate().await?;
         if let Some(replayed) =
@@ -2412,7 +2366,7 @@ impl WorkspaceStore {
         #[cfg(test)]
         lifetime_tests::before_encode(&source.document);
         let (staged, _) = StagedRevision::from_in_place_with_known(
-            &mut source.document,
+            self.schema_version, &mut source.document,
             digest,
             &BTreeMap::new(),
             &verified_assets,
@@ -2460,8 +2414,9 @@ impl WorkspaceStore {
         let old = old.ok_or_else(not_found)?;
         // Snapshot re-encoding for the trash/undelete revision runs on the
         // blocking pool, off the SQLite driver thread.
+        let schema = self.schema_version;
         let staged = tokio::task::spawn_blocking(move || {
-            StagedRevision::from_owned(old.document, old.entry.hash)
+            StagedRevision::from_owned(schema, old.document, old.entry.hash)
         })
         .await
         .map_err(|e| {
@@ -2673,13 +2628,14 @@ impl WorkspaceStore {
         verified_assets.extend(source_assets);
         // Re-encode the restored revision in place on the blocking pool; the owned
         // source document moves in and back out for the reply without a tree clone.
+        let schema = self.schema_version;
         let (staged, source_document, verified_assets) = tokio::task::spawn_blocking(move || {
             let mut source = source;
             #[cfg(test)]
             lifetime_tests::before_encode(&source.document);
             let digest = source.entry.hash.clone();
             let (staged, _) = StagedRevision::from_in_place_with_known(
-                &mut source.document,
+                schema, &mut source.document,
                 digest,
                 &BTreeMap::new(),
                 &verified_assets,

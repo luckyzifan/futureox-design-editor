@@ -695,6 +695,11 @@ async fn protocol_enforces_required_revision_and_reports_optional_store_health()
     )
     .await;
     assert_eq!(created.result.unwrap()["revision"], 1);
+    for extra in [json!({"limit":99999}), json!({"path":"secret"})] {
+        let mut params=json!({"id":ID,"revision":1,"nodeIds":[ID]});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        assert_eq!(request(backend.clone(),"workspace.nodes",params).await.error.unwrap().code,"INVALID_REQUEST");
+    }
     assert_eq!(
         request(backend.clone(), "workspace.open", json!({"id":ID}))
             .await

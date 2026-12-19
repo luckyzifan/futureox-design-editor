@@ -103,6 +103,7 @@ file/recovery operations.
 | --- | --- | --- |
 | `workspace.list` | `{includeDeleted?: boolean}` | `{documents: [summary]}` |
 | `workspace.open` | `{id, revision?: number}` | `{...summary, document}`; omitted revision selects head |
+| `workspace.nodes` | `{id, revision, nodeIds: string[]}` | `{...summary, nodes}` for 1–128 distinct node UUIDs at a fixed revision |
 | `workspace.commit` | `{document, expectedRevision: number \| null, mutationId}` | `summary` |
 | `workspace.trash` | `{id, expectedRevision, mutationId, deleted?: boolean}` | `summary`; default deleted is true; false undeletes |
 | `workspace.revisions` | `{id, beforeRevision?: number}` | `{revisions: [summary], hasMore, nextBeforeRevision}` |
@@ -133,10 +134,13 @@ dirty. A failed or disconnected write must not be displayed as successfully save
   mutation receipts, content-addressed `assets` and `revision_assets` references.
   Creation/migration is transactional. Existing schema 1 snapshot BLOBs retain
   their original bytes and use legacy encoding 1; only new revisions use encoding
-  2. Writable open migrates schema 8 by adding block tables and a retention
-  trigger without rewriting existing snapshots. Read-only access to schema 8
-  remains supported. Older clients reject schema 9. Back up the complete
-  workspace before testing with shared data. Read-only integrity and version
+  2. New workspaces start at schema 9. Existing schema 1–8 workspaces stay
+  compatible with schema 8 by default, including subsequent large saves.
+  A trusted desktop launch with `CORE_WORKSPACE_UPGRADE_BLOCKS=1` explicitly
+  opts into the schema 9 migration for the workspaces it opens for writing.
+  Existing snapshot bytes are preserved. Older clients reject schema 9.
+  Back up the complete workspace before enabling this one-way upgrade.
+  Read-only access to schemas 8 and 9 remains supported. Read-only integrity and version
   preflight occur before changing journal mode. Corrupt, unversioned
   nonempty, unsupported future schema and missing-revision databases are retained
   and rejected, never silently reset.
@@ -159,13 +163,21 @@ dirty. A failed or disconnected write must not be displayed as successfully save
   placeholders and match the revision's foreign-key reference index. Expansion is
   bounded before materializing repeated strings. Unknown fields and arbitrary
   user text never become references, even when they look like a reference token.
-- New encoding 2 envelopes of at least 1 MiB after asset extraction use a
+- In schema 9, new encoding 2 envelopes of at least 1 MiB after asset extraction use a
   private FXB1 header and a per-revision ordered directory in `revision_blocks`.
   Content-defined blocks (64–256 KiB, possibly shorter at the end) are shared
   within one document in `snapshot_blocks`. A revision is independently readable.
   The read transaction checks ordinals, block sizes and hashes in windows of
   eight before streaming to the JSON parser. The public hash, asset and document
   validations still apply. Saves still encode and hash the full document.
+- `revision_node_ranges` indexes groups of up to 128 consecutive node records
+  without duplicating node bodies. A group targets 192 KiB. A single larger
+  node can span multiple blocks. A read verifies the relevant blocks, range
+  checksum and image references under one read transaction. An absent ID
+  rejects the batch. Older or unindexed revisions and read-only stores use
+  full verified decoding before selection. A selection is a property view.
+  It is never a complete scene, an integrity check of unrelated blocks, or an
+  authority for edits. Open and restore retain full snapshot verification.
 - Documents use trusted resource-aware admission; individual IPC frames remain 64 MiB with bounded multipart transport. The SQLite
   main database uses SQLite/filesystem capacity rather than a 4 GiB product quota, and at most 10,000 indexed documents, including
   trash. These limits are not total RSS or WAL-size limits. History is paginated
