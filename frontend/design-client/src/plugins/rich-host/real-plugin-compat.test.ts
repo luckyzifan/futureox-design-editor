@@ -1,4 +1,5 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { strToU8, zipSync } from 'fflate'
@@ -31,7 +32,14 @@ function pluginFiles(relativeDir: string): PluginFile[] {
   const directory = join(fixtureRoot, relativeDir)
   return walk(directory, directory).map(name => {
     const path = join(directory, name)
-    return { name, webkitRelativePath: name, size: statSync(path).size, text: async () => readFileSync(path, 'utf8') }
+    return {
+      name, webkitRelativePath: name, size: statSync(path).size,
+      text: async () => readFileSync(path, 'utf8'),
+      arrayBuffer: async () => {
+        const bytes = readFileSync(path)
+        return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+      },
+    }
   })
 }
 
@@ -67,7 +75,8 @@ describe('real Figma and Sketch plugin compatibility', () => {
       expect(run.closed).toBe(true)
       const ellipses = Object.values(current.state.doc.nodes).filter(node => node.kind === 'ellipse')
       expect(ellipses).toHaveLength(3)
-      const arcs = ellipses.map(node => node.arc!).sort((a, b) => a.startAngle - b.startAngle)
+      const arcs = ellipses.flatMap(node => node.arc ? [node.arc] : []).sort((a, b) => a.startAngle - b.startAngle)
+      expect(arcs).toHaveLength(3)
       expect(arcs[0].startAngle).toBeCloseTo(-Math.PI / 2, 12)
       expect(arcs[0].innerRadius).toBe(0)
       expect(arcs.reduce((sum, arc) => sum + arc.sweepAngle, 0)).toBeCloseTo(Math.PI * 2, 12)
@@ -183,6 +192,74 @@ describe('real Figma and Sketch plugin compatibility', () => {
     run.close()
   })
 
+  it('runs the built Sketch resources example with its bundled World.pdf', async () => {
+    const bundle = await pluginBundleFromFiles(pluginFiles('sketch/resources/plugin.sketchplugin'))
+    expect([...(bundle.sketchResources?.keys() ?? [])]).toEqual(['World.pdf'])
+    const current = editor()
+    const run = await openPlugin(current, bundle)
+    try {
+      expect(run.closed).toBe(true)
+      expect(run.closeMessage).toBe('')
+      const nodes = Object.values(current.state.doc.nodes)
+      const image = nodes.find(node => node.fills?.some(fill => fill.kind === 'image' && String(fill.image).startsWith('data:image/png;base64,')))
+      if (!image) throw new Error('Expected the PDF resource image layer')
+      expect(image.kind).toBe('rectangle')
+      expect(image.width).toBe(100)
+      expect(image.height).toBe(100)
+      expect(image.transform).toEqual([1, 0, 0, 1, 50, 50])
+      const group = nodes.find(node => node.kind === 'frame' && node.children?.includes(image.id))
+      if (!group) throw new Error('Expected the enclosing Group layer')
+      expect(group.width).toBe(200)
+      expect(group.height).toBe(200)
+    } finally { run.close() }
+
+    const zipped = await pluginBundleFromZip(fixtureZip('sketch/resources/plugin.sketchplugin'))
+    expect([...(zipped.sketchResources?.keys() ?? [])]).toEqual(['World.pdf'])
+    const zipEditor = editor()
+    const zipRun = await openPlugin(zipEditor, zipped)
+    expect(zipRun.closed).toBe(true)
+    zipRun.close()
+  })
+
+  it('runs the built svgo-export example through resource paths and the bundled child_process bridge', async () => {
+    const bundle = await pluginBundleFromFiles(pluginFiles('sketch/svgo-export/plugin.sketchplugin'))
+    expect(bundle.sketchResources?.has('node_modules/svgo/bin/svgo')).toBe(true)
+    const directory = mkdtempSync(join(tmpdir(), 'futureox-svgo-'))
+    try {
+      const svgPath = join(directory, 'Rectangle.svg')
+      writeFileSync(svgPath, '<svg>\n  <!-- exported -->\n  <rect width="10" height="10" />\n</svg>\n')
+      const current = editor()
+      const run = await openPlugin(current, bundle, {
+        command: 'ExportSlices',
+        sketchActionContext: { exports: [{ path: svgPath, request: { format: 'svg' } }] },
+      })
+      try {
+        expect(run.closed).toBe(true)
+        expect(run.closeMessage).toBe('')
+        expect(readFileSync(svgPath, 'utf8')).toBe('<svg><rect width="10" height="10" /></svg>')
+        expect(run.notifications).toContain('Compressing 1 SVG file')
+        expect(run.notifications).toContain('Compressed 1 SVG file')
+      } finally { run.close() }
+    } finally { rmSync(directory, { recursive: true, force: true }) }
+  })
+
+  it('loads Paddy through @import, NSUserDefaults and documentData shims while failing closed on synchronous prompts', async () => {
+    const bundle = await pluginBundleFromFiles(pluginFiles('sketch/paddy/Paddy.sketchplugin'))
+    expect(bundle.manifest.id).toBe('com.davidwilliames.sketch-plugin.paddy')
+    expect(bundle.sketchResources?.has('icon.png')).toBe(true)
+    const toggled = await openPlugin(editor(), bundle, { command: 'toggleAutomaticUpdating' })
+    try {
+      expect(toggled.closed).toBe(true)
+      expect(toggled.closeMessage).toBe('')
+      expect(toggled.notifications).toContain('Paddy automation: disabled ❌')
+    } finally { toggled.close() }
+    const selection = await openPlugin(editor(), bundle, { command: 'SelectionChanged.finish' })
+    expect(selection.closed).toBe(true)
+    selection.close()
+    await expect(openPlugin(editor(), bundle, { command: 'promptToApplyPadding' }))
+      .rejects.toThrow(/getStringFromUser prompts are unavailable/)
+  })
+
   it('expands CocoaScript @import chains and skips a cycle back edge', async () => {
     const bundle = buildSketchPluginBundle(
       {
@@ -219,7 +296,7 @@ describe('real Figma and Sketch plugin compatibility', () => {
     nested.close()
   })
 
-  it('accepts bounded Sketch archives with hundreds of bundled resource entries', async () => {
+  it('accepts 1240-entry Sketch bundles through both archive and folder loaders', async () => {
     const entries: Record<string, Uint8Array> = {
       'Contents/Sketch/manifest.json': strToU8(JSON.stringify({
         name: 'Bundled resources', identifier: 'fixture.resources',
@@ -227,9 +304,20 @@ describe('real Figma and Sketch plugin compatibility', () => {
       })),
       'Contents/Sketch/run.js': strToU8('function onRun() { figma.closePlugin() }'),
     }
-    for (let index = 0; index < 400; index++) entries[`Contents/Resources/asset-${index}.txt`] = strToU8('resource')
-    const bundle = pluginBundleFromZip(zipSync(entries))
+    for (let index = 0; index < 1238; index++) entries[`Contents/Resources/node_modules/svgo/bin/asset-${index}.txt`] = strToU8(String(index))
+    const bundle = await pluginBundleFromZip(zipSync(entries))
     expect(bundle.manifest.name).toBe('Bundled resources')
+    expect(bundle.sketchResources?.size).toBe(1238)
+    expect(bundle.sketchResources?.get('node_modules/svgo/bin/asset-7.txt')).toEqual(strToU8('7'))
+
+    const files = Object.entries(entries).map(([name, bytes]) => ({
+      name, webkitRelativePath: name, size: bytes.byteLength,
+      text: async () => new TextDecoder().decode(bytes),
+      arrayBuffer: async () => bytes.slice().buffer,
+    }))
+    const folder = await pluginBundleFromFiles(files)
+    expect(folder.sketchResources?.size).toBe(1238)
+    expect(folder.sketchResources?.get('node_modules/svgo/bin/asset-1237.txt')).toEqual(strToU8('1237'))
   })
 
   it('installs the real folder fixtures through the Figma and Sketch zip loaders', async () => {

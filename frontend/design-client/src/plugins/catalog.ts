@@ -10,6 +10,7 @@ export type DeclaredPlugin = {
   editorType: PluginEditorType[]
   capabilities: string[]
   sketchFiles?: string[]
+  sketchResources?: string[]
   manifestPath?: string
 }
 
@@ -38,6 +39,9 @@ export function acceptedDeclaredPlugins(
     const sketchFiles = Array.isArray(record.sketchFiles)
       ? record.sketchFiles.filter((file): file is string => typeof file === 'string')
       : undefined
+    const sketchResources = Array.isArray(record.sketchResources)
+      ? record.sketchResources.filter((file): file is string => typeof file === 'string')
+      : undefined
     if (typeof grant !== 'string' || !grantPattern.test(grant) || seen.has(grant)) continue
     if (typeof manifestText !== 'string' || new TextEncoder().encode(manifestText).byteLength > 64 * 1024) continue
     let raw: unknown
@@ -56,6 +60,7 @@ export function acceptedDeclaredPlugins(
         editorType: ['figma'],
         capabilities: [],
         ...(sketchFiles ? { sketchFiles } : {}),
+        ...(sketchResources ? { sketchResources } : {}),
         ...(manifestPath ? { manifestPath } : {}),
       })
       continue

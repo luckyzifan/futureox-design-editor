@@ -18,6 +18,7 @@ function publicDeclaredPlugin(plugin) {
     displayName: plugin.displayName,
     manifestText: plugin.manifestText,
     ...(plugin.sketchFiles ? { sketchFiles: plugin.sketchFiles, manifestPath: plugin.manifestPath } : {}),
+    ...(plugin.sketchResources ? { sketchResources: plugin.sketchResources } : {}),
   }
 }
 
@@ -159,6 +160,10 @@ export function createDesktopPluginHost({
     record(value, ['grant', 'paths'])
     return { status: 'ok', ...await pluginDirectoryHost().read(value.grant, value.paths) }
   }, false)
+  register('plugins-read-resources', async value => {
+    record(value, ['grant', 'paths'])
+    return { status: 'ok', ...await pluginDirectoryHost().readResources(value.grant, value.paths) }
+  }, false)
   register('plugins-compile-source', async value => {
     const { source } = record(value, ['source'])
     return { status: 'ok', script: await compilePluginTypeScript(source) }
@@ -240,6 +245,22 @@ export function createDesktopPluginHost({
     pendingPluginLaunch = grant
     sendCommand('plugins')
     flushPluginLaunch()
+  }
+
+  if (typeof ipcMain.on === 'function') {
+    ipcMain.on('design-desktop:plugins-exec', (event, value) => {
+      try {
+        const win = getWindow()
+        if (!win || win.isDestroyed() || event.sender !== win.webContents || !isRendererReady()) {
+          throw Object.assign(new Error('Plugin process sender is not authorized'), { code: 'PLUGIN_PROCESS_DENIED' })
+        }
+        const params = record(value, ['grant', 'file', 'args', 'cwd', 'timeoutMs', 'input', 'encoding'])
+        const result = pluginDirectoryHost().exec(params.grant, params)
+        event.returnValue = { status: 'ok', result }
+      } catch (error) {
+        event.returnValue = { status: 'error', code: error?.code || 'PLUGIN_PROCESS_FAILED', message: error instanceof Error ? error.message.slice(0, 500) : 'Plugin process failed' }
+      }
+    })
   }
 
   return {

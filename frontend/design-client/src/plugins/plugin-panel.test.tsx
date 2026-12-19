@@ -478,6 +478,85 @@ test('#2679 headless showUI({ visible: false }) opens a hidden sandbox window an
   }
 })
 
+test('PluginPanel loads Sketch bundle resources and forwards synchronous process execution through the desktop grant', async () => {
+  interfacePreference.set({ locale: 'en' })
+  const sketchGrant = '33333333-3333-4333-8333-333333333333'
+  const sketchManifest = JSON.stringify({
+    name: 'Resource Panel Sketch Plugin',
+    identifier: 'com.example.panel.resource',
+    commands: [{ name: 'Run Resource', identifier: 'run', script: 'script.js', handler: 'onRun' }],
+  })
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=='
+  const resourceCalls: unknown[] = []
+  const execCalls: unknown[] = []
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok' as const, plugins: [{
+        grant: sketchGrant,
+        id: 'com.example.panel.resource',
+        name: 'Resource Panel Sketch Plugin',
+        displayName: 'Resource Panel Sketch Plugin',
+        manifestText: sketchManifest,
+        manifestPath: 'Contents/Sketch/manifest.json',
+        sketchFiles: ['script.js'],
+        sketchResources: ['art/mark.png', 'tool/run.js'],
+      }] }),
+      read: async () => ({
+        status: 'ok' as const,
+        files: {
+          'script.js': `
+            const sketch = require('sketch')
+            const { execSync } = require('@skpm/child_process')
+            module.exports = function onRun(context) {
+              const image = context.plugin.urlForResourceNamed('art/mark.png')
+              const tool = context.plugin.urlForResourceNamed('tool/run.js').path()
+              const output = execSync(tool, { encoding: 'utf8' })
+              const page = sketch.getSelectedDocument().selectedPage
+              new sketch.Group({ parent: page, name: 'PanelResource', layers: [
+                { type: 'Image', name: 'Mark', frame: { x: 0, y: 0, width: 10, height: 10 }, image },
+              ] })
+              figma.closePlugin('done:' + output)
+            }`,
+        },
+      }),
+      readResources: async ({ grant, paths }: { grant: string; paths: string[] }) => {
+        resourceCalls.push({ grant, paths })
+        return { status: 'ok' as const, files: {
+          'art/mark.png': png,
+          'tool/run.js': btoa('#!/usr/bin/env node'),
+        } }
+      },
+      execSync: (request: unknown) => {
+        execCalls.push(request)
+        return { status: 'ok' as const, result: { status: 0, stdout: 'tool-out', stderr: '' } }
+      },
+      openUi: async () => ({ status: 'ok' as const }),
+      closeUi: async () => ({ status: 'ok' as const }),
+      postUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: () => () => {},
+      onUiClosed: () => () => {},
+      onLaunch: () => () => {},
+      onChanged: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  const { Editor: EditorClass } = await import('../engine')
+  const { blank } = await import('../model')
+  const current = new EditorClass(blank('Sketch panel resources'))
+  try {
+    await act(async () => {
+      root.render(<PluginPanel editor={current} desktop={desktop} launch={{ grant: sketchGrant, token: 1 }} onClose={() => {}} />)
+    })
+    await vi.waitFor(() => {
+      const image = Object.values(current.state.doc.nodes).find(node => node.name === 'Mark')
+      expect(image?.fills?.some(fill => fill.kind === 'image' && String(fill.image).startsWith('data:image/png;base64,'))).toBe(true)
+    })
+    expect(Object.values(current.state.doc.nodes).some(node => node.name === 'PanelResource')).toBe(true)
+    expect(resourceCalls).toEqual([{ grant: sketchGrant, paths: ['art/mark.png', 'tool/run.js'] }])
+    expect(execCalls).toEqual([{ grant: sketchGrant, file: 'Contents/Resources/tool/run.js', args: [], encoding: 'utf8' }])
+    await vi.waitFor(() => expect(document.body.textContent).toContain('done:tool-out'))
+  } finally { current.dispose() }
+})
+
 test('#2679 permanently mounted PluginPanel refreshes stale catalog on reopen and on menu launch, and runs .sketchplugin bundles', async () => {
   interfacePreference.set({ locale: 'en' })
   const sketchGrant = '22222222-2222-4222-8222-222222222222'

@@ -56,7 +56,8 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
     for (const file of list) {
       const full = relativePath(file)
       const resource = sketchBundleResourceName(manifestRelPath, full)
-      if (resource && file.arrayBuffer) {
+      if (resource) {
+        if (!file.arrayBuffer) throw new PluginApiError('invalid_plugin', 'Sketch plugin resource cannot be read')
         admitSketchBundleResource(sketchResources, resource, file.size)
         const data = new Uint8Array(await file.arrayBuffer())
         if (data.byteLength !== file.size) throw new PluginApiError('invalid_plugin', 'Sketch resource size changed during admission')
@@ -70,9 +71,12 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
       remaining -= file.size
       sketchFiles.set(rel, await file.text())
     }
-    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles)
+    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles, sketchResources)
     const fp = imageContentId(new TextEncoder().encode(
-      [manifestRelPath, ...[...sketchFiles.entries()].sort(([a], [b]) => a.localeCompare(b)).flatMap(([k, v]) => [k, v])].join('\0'),
+      [manifestRelPath,
+        ...[...sketchFiles.entries()].sort(([a], [b]) => a.localeCompare(b)).flatMap(([k, v]) => [k, v]),
+        ...[...sketchResources.entries()].sort(([a], [b]) => a.localeCompare(b)).flatMap(([k, v]) => [k, imageContentId(v)]),
+      ].join('\0'),
     ))
     return { ...sketchBundle, sketchResources, storageScope: `folder:${fp}:${sketchBundle.manifest.id}` }
   }

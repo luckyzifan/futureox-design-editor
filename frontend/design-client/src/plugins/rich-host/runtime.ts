@@ -12,6 +12,7 @@ import {
 } from './session'
 import type { PluginDocumentChanges } from './document-changes'
 import type { PluginEditorEvent } from './ui-document'
+import type { SketchProcessRunner } from './sketch-process'
 
 const CLOSED_PREFIX = '__futureox_plugin_closed__:'
 let quickJsModule: Promise<QuickJSWASMModule> | null = null
@@ -78,6 +79,10 @@ export type PluginHooks = {
   limits?: PluginHostLimitOverrides
   /** Optional host-owned interactive prompt handler (used by Sketch UI.getInputFromUser). */
   onPromptInput?: (request: PluginPromptRequest) => Promise<PluginPromptResult> | PluginPromptResult
+  /** Optional host-owned process bridge; only executes admitted Sketch package resources. */
+  runSketchCommand?: SketchProcessRunner
+  /** Optional serializable Sketch action context for an action-launched command. */
+  sketchActionContext?: Record<string, unknown>
 }
 
 const BINARY_HOST_OPS = new Set(['imageCreate', 'base64Encode', 'base64Decode'])
@@ -157,6 +162,8 @@ export class PluginController {
         viewport: hooks?.viewport,
         limits: hooks?.limits,
         onPromptInput: hooks?.onPromptInput,
+        runSketchCommand: hooks?.runSketchCommand,
+        sketchActionContext: hooks?.sketchActionContext,
         hooks,
       })
       const controller = new PluginController(session, runtime, context, hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput)

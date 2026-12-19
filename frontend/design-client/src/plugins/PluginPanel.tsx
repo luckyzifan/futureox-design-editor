@@ -408,6 +408,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           throw new PluginApiError(code, saved.message)
         }
       }
+      const execSketchCommand = desktop?.plugins?.execSync
       const desktopFetch: PluginFetch | undefined = desktop?.plugins?.fetch
         ? async (input, init) => {
             const fetched = await desktop.plugins!.fetch!({
@@ -438,6 +439,11 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         locale: typeof navigator === 'undefined' ? undefined : navigator.language,
         parameters,
         mode: launch,
+        runSketchCommand: execSketchCommand && grant ? request => {
+          const reply = execSketchCommand({ grant, ...request })
+          if (reply.status !== 'ok') throw new PluginApiError(reply.code === 'PLUGIN_PROCESS_DENIED' ? 'process_denied' : 'process_failed', reply.message)
+          return reply.result
+        } : undefined,
         onPromptInput: request =>
           new Promise<PluginPromptResult>(resolve => {
             if (token !== generation.current) { resolve({ cancelled: true }); return }
@@ -542,6 +548,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     sketchFiles?: string[],
     manifestPath?: string,
     command?: string,
+    sketchResources?: string[],
   ) {
     const plugins = desktop?.plugins
     if (!plugins) return
@@ -562,8 +569,26 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           if (typeof content === 'string') files.set(path, content)
         }
       }
-      const bundle = buildSketchPluginBundle(rawManifest, files)
-      await runBundle(bundle, [], { folderGrant: grant }, undefined, launch)
+      const resources = new Map<string, Uint8Array>()
+      const resourcePaths = sketchResources ?? []
+      if (resourcePaths.length && plugins.readResources) {
+        for (let first = 0; first < resourcePaths.length; first += 16) {
+          const requested = resourcePaths.slice(first, first + 16)
+          const read = await plugins.readResources({ grant, paths: requested })
+          if (read.status === 'cancelled') return
+          if (read.status !== 'ok') { setError(read.message); return }
+          for (const path of requested) {
+            const encoded = read.files[path]
+            if (typeof encoded !== 'string') continue
+            const binary = atob(encoded)
+            const bytes = new Uint8Array(binary.length)
+            for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+            resources.set(path, bytes)
+          }
+        }
+      }
+      const bundle = buildSketchPluginBundle(rawManifest, files, resources)
+      await runBundle(bundle, [], { folderGrant: grant }, command, launch)
       return
     }
     const manifest = parseRichManifest(rawManifest, { desktopFolder: true })
@@ -586,7 +611,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }
 
   async function runListed(plugin: DeclaredPlugin, launch: PluginLaunchMode = mode, command?: string) {
-    try { await runManifest(plugin.grant, plugin.manifestText, launch, plugin.sketchFiles, plugin.manifestPath, command) }
+    try { await runManifest(plugin.grant, plugin.manifestText, launch, plugin.sketchFiles, plugin.manifestPath, command, plugin.sketchResources) }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); stop() }
   }
   runListedRef.current = runListed
@@ -662,7 +687,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const picked = await pickArchive()
     if (picked.status === 'cancelled') return
     if (picked.status !== 'ok') { setError(picked.message); return }
-    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath) }
+    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources) }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); stop() }
   }
 
@@ -672,7 +697,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const picked = await plugins.pick()
     if (picked.status === 'cancelled') return
     if (picked.status !== 'ok') { setError(picked.message); return }
-    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath) }
+    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources) }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); stop() }
   }
 
