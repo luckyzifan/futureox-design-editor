@@ -88,6 +88,9 @@ pub fn gradient_blur_composite_at(
     origin: crate::math::Point,
 ) {
     let field = crate::gradient_blur::CompositeField::new(inverse, params);
+    if field.composite_native(target, blurred, origin) {
+        return;
+    }
     for y in target.rect.y..target.rect.bottom() {
         for x in target.rect.x..target.rect.right() {
             let (ti, bi) = match (target.rect.index(x, y), blurred.rect.index(x, y)) {
@@ -117,6 +120,9 @@ pub fn gradient_endpoint_mix_at(
     origin: crate::math::Point,
 ) {
     let field = crate::gradient_blur::CompositeField::new(inverse, params);
+    if field.endpoint_native(start, end, origin) {
+        return;
+    }
     for y in start.rect.y..start.rect.bottom() {
         for x in start.rect.x..start.rect.right() {
             let (si, ei) = match (start.rect.index(x, y), end.rect.index(x, y)) {
@@ -1545,7 +1551,7 @@ fn scratch_admitted(input: &Surface, bytes: usize) -> bool {
 }
 
 mod box_alpha;
-use box_alpha::{box_pass_unit_alpha};
+use box_alpha::box_pass_unit_alpha;
 
 fn scanline_core_skip(
     rect: Rect,
@@ -1575,9 +1581,9 @@ fn scanline_core_skip(
 }
 
 mod box_line;
-use box_line::{filter_owned_line, repeat_column, same_row};
 #[cfg(test)]
 use box_line::{exact_line_by_exponents, filter_certified_line};
+use box_line::{filter_owned_line, repeat_column, same_row};
 
 fn store_filtered_line<const CHANNELS: usize>(
     pixels: &mut [crate::blend::Pixel],
@@ -1917,8 +1923,14 @@ fn box_pass_in_place_domain_core<const CHANNELS: usize>(
                 load_filtered_line::<CHANNELS>(pixels, &mut source_lines);
                 let skip = scanline_core_skip(rect, solid_core, true, line, len);
                 filter_owned_line::<CHANNELS>(
-                    &source_lines, &mut dest_lines, r, &kernel, &mut taps,
-                    clamp_edges, bounded, skip,
+                    &source_lines,
+                    &mut dest_lines,
+                    r,
+                    &kernel,
+                    &mut taps,
+                    clamp_edges,
+                    bounded,
+                    skip,
                 )?;
             }
             store_filtered_line::<CHANNELS>(pixels, &dest_lines);
