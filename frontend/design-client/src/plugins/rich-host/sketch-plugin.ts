@@ -173,7 +173,6 @@ const SKETCH_TEXT_SUPPLIER_SHIM = String.raw`
 const SKETCH_RUNTIME_SHIM = String.raw`
 function __createSketchRuntime(figma) {
   const appSettings = Object.create(null)
-  const sketchGroupIds = Object.create(null)
   const sketchArtboardIds = Object.create(null)
   const selectionLayerNodes = new WeakMap()
   const frameProxies = new WeakMap()
@@ -669,7 +668,7 @@ function __createSketchRuntime(figma) {
     if (node.type === 'GROUP' || node.type === 'SECTION') return 'Group'
     if (node.type === 'SLICE') return 'Slice'
     if (node.type === 'FRAME') {
-      if (sketchGroupIds[node.id]) return 'Group'
+      if (node.sketchOrdinaryGroup === true) return 'Group'
       try { if (typeof node.getPluginData === 'function' && node.getPluginData('sketch:layerType') === 'Group') return 'Group' } catch (_e) {}
       if (sketchArtboardIds[node.id]) return 'Artboard'
       const p = node.parent
@@ -929,9 +928,7 @@ function __createSketchRuntime(figma) {
       if (!child || child._figmaNode || child.type !== 'Image') return null
       return requiredImageHash(child.image)
     }) : []
-    const f = figma.createFrame()
-    sketchGroupIds[f.id] = true
-    try { f.setPluginData('sketch:layerType', 'Group') } catch (_e) {}
+    const f = figma.getNodeById(host('createSketchOrdinaryGroup', {}).id)
     f.name = opts && opts.name ? String(opts.name) : 'Group'
     f.fills = []
     f.clipsContent = false
