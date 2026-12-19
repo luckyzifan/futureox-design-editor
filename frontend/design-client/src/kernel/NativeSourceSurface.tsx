@@ -28,7 +28,7 @@ import {NativeRenderAdmission,nativeRenderQueueFull,nativeRenderRequestSupersede
 import {previewCameraScaleWithinLimit,tileIntersectsView,tilePlacementAtView} from './tile-preview'
 import {cpuTileBlitOrigin,pasteboardCoverageColor} from './cpu-tile-frame'
 import {SourceRenderWork} from './source-render-work'
-import {sourceTileRetirement,rememberSourceTier,zoomOutRetentionCohort} from './source-tile-retirement'
+import {sourceTileRetentionPlan,rememberSourceTier,zoomOutRetentionCohort} from './source-tile-retirement'
 import {SourceQualityLadder,sourceRasterLimit} from './source-quality-ladder'
 import {isCompilerSpatialBudget} from './preview-tiles'
 import { outwardInteractionScale } from './interaction-adaptive-density'
@@ -399,11 +399,13 @@ export function NativeSourceSurface(props:Props){
         }
       }
       const keys=new Set(tiles.map(tile=>tile.key))
-      const keep=Math.max(32,tiles.length*3)
       const cohort=returnReuse?zoomOutRetentionCohort(recentNative,p.view.zoom*dpr):undefined
-      for(const tile of sourceTileRetirement(cache.values(),recentNative.values(),false,cohort)){
-        if(cache.size<=keep)break
-        if(keys.has(tile.key) || overview?.tiles.some(base=>base.key===tile.key) || stripOverview?.tiles.some(base=>base.key===tile.key))continue
+      // Count cap plus a bounded residency byte ceiling; active viewport and
+      // overview/strip keys stay protected and cohort order is unchanged.
+      const protectedTile=(tile:Tile)=>keys.has(tile.key) || !!overview?.tiles.some(base=>base.key===tile.key) || !!stripOverview?.tiles.some(base=>base.key===tile.key)
+      for(const tile of sourceTileRetentionPlan(cache.values(),recentNative.values(),false,{
+        plannedTiles:tiles.length,wider:cohort,protectedKeys:keys,isProtected:protectedTile,
+      })){
         cache.delete(tile.key);retire(tile)
       }
       const done=tiles.filter(tile=>cache.has(tile.key) && (cache.get(tile.key)?.cpuDivisor ?? 1)===1).length
@@ -450,13 +452,15 @@ export function NativeSourceSurface(props:Props){
         }
         project()
         // This is an evictable history allowance, never a source-size refusal.
-        const keep=Math.max(32,tiles.length*3)
+        // The count cap and bounded residency byte ceiling both apply; active
+        // viewport and overview/strip keys stay protected.
         const preferLast=import.meta.env.VITE_DESIGN_SOURCE_RETURN_PRIORITY!=='0' && moving &&
           !!p.overviewBoxes && !!source.materialKeys && raster.scale<=1
         const wider=returnReuse?zoomOutRetentionCohort(recentNative,p.view.zoom*density.current):undefined
-        for(const tile of cache.size>keep?sourceTileRetirement(cache.values(),recentNative.values(),preferLast,wider,zoomReturn?.keys):[]){
-          if(cache.size<=keep)break
-          if(keys.has(tile.key) || overview?.tiles.some(base=>base.key===tile.key) || stripOverview?.tiles.some(base=>base.key===tile.key))continue
+        const protectedTile=(tile:Tile)=>keys.has(tile.key) || !!overview?.tiles.some(base=>base.key===tile.key) || !!stripOverview?.tiles.some(base=>base.key===tile.key)
+        for(const tile of sourceTileRetentionPlan(cache.values(),recentNative.values(),preferLast,{
+          plannedTiles:tiles.length,wider,zoomReturn:zoomReturn?.keys,protectedKeys:keys,isProtected:protectedTile,
+        })){
           cache.delete(tile.key);retire(tile)
         }
         release()
