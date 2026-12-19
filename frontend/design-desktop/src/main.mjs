@@ -2829,7 +2829,7 @@ async function buildWindow() {
   const placement = fitWindowState(saved, screen.getAllDisplays(), screen.getPrimaryDisplay(), {
     layout, preferredWidth: windowLayoutWidths[layout],
   })
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' || process.platform === 'linux') {
     const display = screen.getDisplayMatching?.(placement.bounds) ?? screen.getPrimaryDisplay()
     latestGpuBudgetDisplay = { viewport: placement.bounds, scaleFactor: display.scaleFactor }
   }
