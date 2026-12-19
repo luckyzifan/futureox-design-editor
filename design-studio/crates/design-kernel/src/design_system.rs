@@ -37,6 +37,7 @@ pub struct DesignSystem {
 #[serde(default, deny_unknown_fields)]
 pub struct FontSource {
     pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub runs: BTreeMap<String, String>,
     /// Source names the user explicitly replaced. Provenance stays in `style`
     /// and `runs`; a built-in substitute keeps font id `default`, so this set
@@ -125,6 +126,55 @@ pub struct SharedStyle {
     /// design variables so switching modes updates all consumers of the style).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bindings: BTreeMap<String, String>,
+}
+/// Shared-style `value` is raw authored JSON and some resolution rules use
+/// field presence (`align`, `direction`, `writingMode`, ...) as an override
+/// signal. Typed import strings therefore write the same full default fields
+/// that the pre-compaction serializer emitted instead of leaving them out.
+pub(crate) fn shared_paint_value(
+    paint: &crate::scene::Paint,
+) -> Result<Value, serde_json::Error> {
+    let mut value = serde_json::to_value(paint)?;
+    if let Some(object) = value.as_object_mut() {
+        object.entry("opacity").or_insert_with(|| serde_json::json!(1.0));
+        object.entry("visible").or_insert_with(|| serde_json::json!(true));
+        object.entry("stops").or_insert_with(|| serde_json::json!([]));
+        object.entry("fit").or_insert_with(|| serde_json::json!("cover"));
+        object.entry("blend").or_insert_with(|| serde_json::json!("normal"));
+    }
+    Ok(value)
+}
+
+pub(crate) fn shared_paint_values(
+    paints: &[crate::scene::Paint],
+) -> Result<Value, serde_json::Error> {
+    let mut values = Vec::with_capacity(paints.len());
+    for paint in paints {
+        values.push(shared_paint_value(paint)?);
+    }
+    Ok(Value::Array(values))
+}
+
+pub(crate) fn shared_text_style_value(
+    style: &crate::font::TextStyle,
+) -> Result<Value, serde_json::Error> {
+    let mut value = serde_json::to_value(style)?;
+    if let Some(object) = value.as_object_mut() {
+        object.entry("paragraphSpacing").or_insert_with(|| serde_json::json!(style.paragraph_spacing));
+        object.entry("paragraphIndent").or_insert_with(|| serde_json::json!(style.paragraph_indent));
+        object.entry("fontId").or_insert_with(|| serde_json::json!(style.font_id));
+        object.entry("fallbacks").or_insert_with(|| serde_json::json!(style.fallbacks));
+        object.entry("weight").or_insert_with(|| serde_json::json!(style.weight));
+        object.entry("lineHeight").or_insert_with(|| serde_json::json!(style.line_height));
+        object.entry("letterSpacing").or_insert_with(|| serde_json::json!(style.letter_spacing));
+        object.entry("wrap").or_insert_with(|| serde_json::json!(style.wrap));
+        object.entry("align").or_insert_with(|| serde_json::json!(style.align));
+        object.entry("direction").or_insert_with(|| serde_json::json!(style.direction));
+        object.entry("features").or_insert_with(|| serde_json::json!(style.features));
+        object.entry("variations").or_insert_with(|| serde_json::json!(style.variations));
+        object.entry("writingMode").or_insert_with(|| serde_json::json!(style.writing_mode));
+    }
+    Ok(value)
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -668,9 +718,11 @@ pub fn set_path(root: &mut Value, path: &str, value: Value) -> Result<(), String
                 return Err("Binding property does not exist".into());
             }
             let next = parts[position + 1];
-            let placeholder = match next.parse::<usize>() {
-                Ok(index) => Value::Array((0..=index).map(|_| Value::Null).collect()),
-                Err(_) => Value::Object(serde_json::Map::new()),
+            let placeholder = match (*part, next.parse::<usize>()) {
+                ("radii" | "strokeWeights", Ok(_)) => serde_json::json!([0.0, 0.0, 0.0, 0.0]),
+                ("padding", Ok(_)) => serde_json::json!([16.0, 16.0, 16.0, 16.0]),
+                (_, Ok(index)) => Value::Array((0..=index).map(|_| Value::Null).collect()),
+                _ => Value::Object(serde_json::Map::new()),
             };
             target
                 .as_object_mut()
@@ -700,6 +752,7 @@ pub fn set_path(root: &mut Value, path: &str, value: Value) -> Result<(), String
     object.insert(key.to_string(), value);
     Ok(())
 }
+
 /// Node-side stroke/effect rules applied to a paint style's carried
 /// borders/shadows (mirrors scene.rs `validate_nodes` checks so a style can
 /// never inject parameters a node could not author).

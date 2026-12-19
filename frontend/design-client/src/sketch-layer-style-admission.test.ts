@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { beforeAll, expect, test } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { zipSync } from 'fflate'
@@ -43,7 +44,7 @@ beforeAll(async () => {
 })
 
 test('a Sketch layerStyle override stays editable through undo and Sketch reopen', () => {
-  const imported = JSON.parse(import_sketch_json(sketch())) as { document: DesignDocument }
+  const imported = parseDocumentJson(import_sketch_json(sketch())) as { document: DesignDocument }
   const document = imported.document
   validateDocument(document)
   expect(document.nodes[INSTANCE].instance?.overrides[SHAPE].styleRefs).toMatchObject({ fills: STYLE })
@@ -59,7 +60,7 @@ test('a Sketch layerStyle override stays editable through undo and Sketch reopen
     expect(color()).toBe('#ff0000')
     editor.redo()
     expect(color()).toBe('#00ff00')
-    const reopened = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(editor.state.doc)))) as { document: DesignDocument }
+    const reopened = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(editor.state.doc)))) as { document: DesignDocument }
     validateDocument(reopened.document)
     expect(reopened.document.nodes[INSTANCE].instance?.overrides[SHAPE].styleRefs).toMatchObject({ fills: STYLE })
     expect((reopened.document.designSystem!.styles[STYLE].value as { color: string }[])[0].color).toBe('#00ff00')

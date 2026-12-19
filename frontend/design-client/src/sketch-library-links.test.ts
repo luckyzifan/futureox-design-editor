@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { afterEach, expect, test } from 'vitest'
 import { libraryA, localLibraries } from '../scripts/parity-library-fixture'
 import { variantId as id } from '../scripts/ghent-variant-fixture'
@@ -15,7 +16,7 @@ import { assetLink, unlinkAsset } from './sketch-library-links'
 import { sketchComponentEntries } from './sketch-variants'
 
 const inputs = localLibraries()
-const load = (data: Uint8Array) => validateDocument(JSON.parse(import_sketch_json(data)).document)
+const load = (data: Uint8Array) => validateDocument(parseDocumentJson(import_sketch_json(data)).document)
 const reopen = (ed: Editor) => load(export_sketch_json(JSON.stringify(ed.authoredDocument)))
 afterEach(() => interfacePreference.reset())
 
@@ -43,7 +44,7 @@ test('all instances become local when a library is missing, but retain the same 
 })
 test('a copied family is independent. Refresh after unlink does not reconnect local overrides', async () => {
   const ed = new Editor(load(inputs.consumer))
-  const source = validateDocument(JSON.parse(import_sketch_library_json(inputs.a)).document)
+  const source = validateDocument(parseDocumentJson(import_sketch_library_json(inputs.a)).document)
   const install = async () => {
     const p = await prepareSketchLibrary(source, ed.authoredDocument)
     expect(ed.change('Refresh', d => installLibrary(d, p)).status).toBe('committed')

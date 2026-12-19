@@ -52,3 +52,78 @@ fn legacy_32mib_threshold_is_not_a_document_business_limit() {
     let encoded = futureox_design_kernel::binfmt::encode_value(&document).unwrap();
     assert_eq!(futureox_design_kernel::binfmt::decode_value(&encoded).unwrap(), document);
 }
+
+#[test]
+fn compact_authored_serialization_omits_defaults_and_restores_exact_scene() {
+    let mut doc: futureox_design_kernel::scene::Document =
+        serde_json::from_value(serde_json::json!({
+            "schemaVersion": 42,
+            "id": "compact-doc",
+            "name": "Compact",
+            "pages": [{"id": "p", "name": "Page", "children": ["r", "c", "t", "i"], "background": "#ffffff"}],
+            "nodes": {
+                "r": {"id": "r", "kind": "rectangle", "width": 10.0, "height": 10.0},
+                "c": {
+                    "id": "c", "kind": "frame", "width": 20.0, "height": 20.0,
+                    "layout": {
+                        "mode": "horizontal", "gap": 12.0, "lineGap": 12.0,
+                        "padding": [16.0, 16.0, 16.0, 16.0], "wrap": false, "justify": "start",
+                        "align": "start", "columns": 3, "fillRows": false
+                    }
+                },
+                "t": {
+                    "id": "t", "kind": "text", "width": 30.0, "height": 16.0, "text": "Hi",
+                    "textStyle": {
+                        "fontId": "default", "fallbacks": [], "weight": 400.0, "lineHeight": 1.35,
+                        "letterSpacing": 0.0, "wrap": false, "align": "start", "direction": "auto",
+                        "paragraphSpacing": 0.0, "paragraphIndent": 0.0
+                    },
+                    "sizing": {
+                        "width": "fixed", "height": "fixed", "minWidth": 0.01, "minHeight": 0.01,
+                        "maxWidth": 10000000.0, "maxHeight": 10000000.0, "absolute": false,
+                        "alignSelf": null, "columnSpan": 1, "rowSpan": 1
+                    },
+                    "constraints": {"horizontal": "start", "vertical": "start"}
+                },
+                "i": {
+                    "id": "i", "kind": "frame", "width": 20.0, "height": 20.0,
+                    "instance": {"componentId": "c", "overrides": {}, "propertyValues": {}}
+                }
+            }
+        }))
+        .unwrap();
+    let node = doc.nodes.get_mut("r").unwrap();
+    node.opacity = 0.5;
+    node.visible = false;
+    node.fills.push(serde_json::from_value(serde_json::json!({
+        "kind": "solid", "color": "#123456"
+    })).unwrap());
+    node.fills.push(serde_json::from_value(serde_json::json!({
+        "kind": "linear", "color": "#ffffff", "stops": [
+            {"offset": 0.0, "color": "#ff0000"}, {"offset": 1.0, "color": "#0000ff"}
+        ]
+    })).unwrap());
+    doc.nodes.get_mut("c").unwrap().component = Some(Box::new(Default::default()));
+    let json = serde_json::to_string(&doc).unwrap();
+    assert!(!json.contains("\"opacity\":1"));
+    assert!(!json.contains("\"stops\":[]"));
+    assert!(!json.contains("\"transform\""));
+    assert!(!json.contains("\"text\":\"\""));
+    assert!(!json.contains("\"minWidth\""));
+    assert!(!json.contains("\"lineHeight\""));
+    assert!(!json.contains("\"fontId\""));
+    assert!(!json.contains("\"direction\""));
+    assert!(!json.contains("\"justify\""));
+    assert!(!json.contains("\"columns\""));
+    assert!(!json.contains("\"padding\""));
+    assert!(json.contains("\"constraints\":{}"));
+    assert!(!json.contains("\"overrides\""));
+    assert!(!json.contains("\"propertyValues\""));
+    assert!(json.contains("\"component\":{}"));
+    assert!(json.contains("\"opacity\":0.5"));
+    assert!(json.contains("\"visible\":false"));
+    assert!(json.contains("#ff0000"));
+    let reopened: futureox_design_kernel::scene::Document = serde_json::from_str(&json).unwrap();
+    assert_eq!(reopened, doc);
+    validate_document_json(&json).unwrap();
+}

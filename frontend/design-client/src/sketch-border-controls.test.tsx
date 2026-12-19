@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { parseDocumentJson } from './document-compact-json'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, test, vi } from 'vitest'
@@ -78,7 +79,7 @@ test('Sketch Inspector edits each border independently, preserves history and sw
     await act(async () => editor.redo())
     const authored = editor.authoredDocument
     const fd = forma_decode_json(forma_encode_json(JSON.stringify(authored)))
-    const reopened = JSON.parse(import_sketch_json(export_sketch_json(fd))).document as DesignDocument
+    const reopened = parseDocumentJson(import_sketch_json(export_sketch_json(fd))).document as DesignDocument
     expect(reopened.nodes[a.id].strokes[1].sideWeights).toEqual([6, 4, 0, 0])
     expect(pixels(reopened)).toEqual(pixels(authored))
     expect(() => validateDocument({ ...authored, schemaVersion: 37 })).toThrow()
@@ -137,7 +138,7 @@ test('Sketch corner picker renders each shape, survives native re-open and targe
       expect(shape().cornerStyle).toBe(style === 'rounded' ? undefined : style)
       const actual = pixels(authored)
       expect([6, 9, 12].map(i => actual[((8 + i) * 64 + i + 8) * 4 + 3])).toEqual(alpha)
-      const reopened = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(authored)))).document
+      const reopened = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(authored)))).document
       const reopenedPixels = pixels(reopened)
       expect([6, 9, 12].map(i => reopenedPixels[((8 + i) * 64 + i + 8) * 4 + 3])).toEqual(alpha)
       if (style === 'rounded') {
@@ -206,7 +207,7 @@ test('Auto corners follow a container edit and child placement, and typing a rad
     expect(childNow().cornerStyle).toBe('angled')
     await act(async () => editor.update([child.id], { transform: [1, 0, 0, 1, 2, 4] }, 'Move'))
     expect(childNow().radii).toEqual([18, 18, 18, 18])
-    const reopened = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(editor.authoredDocument)))).document
+    const reopened = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(editor.authoredDocument)))).document
     expect(reopened.nodes[child.id].autoCorners).toBe(true)
     expect(reopened.nodes[child.id].cornerStyle).toBe('angled')
     const field = host.querySelector<HTMLInputElement>('input[aria-label="Corner radius"]')!
@@ -259,7 +260,7 @@ test('one-corner editing preserves the other three shapes, native point order, a
     expect(shape().cornerStyles).toEqual(['inside-square', null, null, null])
     expect(shape().radii).toEqual([16, 16, 16, 16])
     const bytes = export_sketch_json(JSON.stringify(editor.authoredDocument))
-    const reopened = JSON.parse(import_sketch_json(bytes)).document
+    const reopened = parseDocumentJson(import_sketch_json(bytes)).document
     expect(reopened.nodes[a.id].cornerStyles).toEqual(shape().cornerStyles)
     expect(pixels(reopened)).toEqual(pixels(editor.authoredDocument))
     await act(async () => editor.undo())

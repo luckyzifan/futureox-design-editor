@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
 import { decodeFig, importFig } from './import-fig'
@@ -57,7 +58,7 @@ describe('authored destination settings from real FIG', () => {
     expect(raw?.overlayPositionType).toBe('BOTTOM_RIGHT')
     expect(raw?.overlayBackgroundInteraction).toBe('CLOSE_ON_CLICK_OUTSIDE')
     check(importFig(fig).document)
-    check(JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(doc)))).document)
+    check(parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(doc)))).document)
   })
 })
 

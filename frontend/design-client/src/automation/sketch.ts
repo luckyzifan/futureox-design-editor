@@ -1,3 +1,4 @@
+import { hydrateDocumentValue, parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
 import { assertDocumentJson, documentCapacity } from '../document-capacity'
 import { export_sketch_json, import_sketch_json } from '../generated/design-kernel/design_kernel'
 import { kernelModuleReady } from '../kernel/module'
@@ -53,7 +54,7 @@ function readArchive(bytes: Uint8Array) {
   try { json = import_sketch_json(bytes) }
   catch (error) { throw new AutomationError('invalid_document', 'The shared Sketch codec rejected the archive', { reason: error instanceof Error ? error.message : String(error) }) }
   assertDocumentJson(json)
-  return JSON.parse(json) as { document: DesignDocument; warnings: string[] }
+  return parseDocumentJson(json) as { document: DesignDocument; warnings: string[] }
 }
 function codecWarnings(messages: string[]): DesignAutomationWarning[] {
   return messages.map(message => ({ code: 'SKETCH_CODEC_NOTICE', message }))
@@ -137,7 +138,7 @@ export function importSketchDocument(document: DesignDocument, params: Record<st
   // Bound the final destination too: multiple individually small imports must
   // not evade the shared resource-aware document admission policy. The MCP
   // frame remains bounded independently of accumulated destination size.
-  assertDocumentJson(JSON.stringify(draft))
+  assertDocumentJson(serializeDocumentJson(draft))
   Object.assign(document, draft)
   context.createdIds.push(...stagedContext.createdIds)
   return { ...imported, sourceFormat: 'sketch', fidelity: 'compatibility', lossless: false, warnings, omittedSourceContainers }
@@ -149,7 +150,7 @@ export function importSketchDocument(document: DesignDocument, params: Record<st
 export function exportSketchDocument(document: DesignDocument) {
   requireKernel()
   validateDocument(document)
-  const json = JSON.stringify(document)
+  const json = serializeDocumentJson(document)
   assertDocumentJson(json)
   let bytes: Uint8Array
   try { bytes = new Uint8Array(export_sketch_json(json)) }

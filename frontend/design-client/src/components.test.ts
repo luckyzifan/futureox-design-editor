@@ -1,3 +1,4 @@
+import { parseDocumentJson, serializeDocumentJson } from './document-compact-json'
 /// <reference types="node" />
 import { beforeAll, test, expect } from 'vitest'
 import { readFile } from 'node:fs/promises'
@@ -219,10 +220,10 @@ test('duplicate masters creates instances and cross-document paste imports depen
 })
 test('component serialization is idempotent and returns to the same pixels after reload', () => {
   const { e } = setup()
-  const saved = JSON.stringify(e.state.doc)
-  e.load(JSON.parse(saved))
-  expect(JSON.stringify(e.state.doc)).toBe(saved)
-  expect(JSON.stringify(kernelLayout(e.state.doc))).toBe(saved)
+  const saved = serializeDocumentJson(e.state.doc)
+  e.load(parseDocumentJson(saved))
+  expect(serializeDocumentJson(e.state.doc)).toBe(saved)
+  expect(serializeDocumentJson(kernelLayout(e.state.doc))).toBe(saved)
 })
 test('circular component dependencies fail without replacing the current document', () => {
   const { e, ids } = setup()

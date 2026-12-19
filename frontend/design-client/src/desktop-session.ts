@@ -1,4 +1,5 @@
 import { assertDocumentJson, utf8Bytes } from './document-capacity'
+import { hydrateDocumentValue, parseDocumentJson, serializeDocumentJson } from './document-compact-json'
 import { truncateCodePoints } from './shared/encoding'
 import { KERNEL_ERROR_CODES } from './kernel/error-codes'
 import {
@@ -407,7 +408,7 @@ export class DesktopSession {
       if (head.deleted || head.id !== id) throw new Error('本机文档响应无效')
       const json = nativeDesignJson(head.documentJson)
       assertDocumentJson(json)
-      const document: DesignDocument = JSON.parse(json)
+      const document: DesignDocument = parseDocumentJson(json)
       if (document.id !== id) throw new Error('本机文档响应无效')
       if (document.name === trimmed) return true
       const encoded = await this.encode({ ...document, name: truncateCodePoints(trimmed, 200) })
@@ -438,7 +439,7 @@ export class DesktopSession {
       if (head.deleted || head.id !== id) throw new Error('本机文档响应无效')
       const json = nativeDesignJson(head.documentJson)
       assertDocumentJson(json)
-      const document: DesignDocument = JSON.parse(json)
+      const document: DesignDocument = parseDocumentJson(json)
       if (document.id !== id) throw new Error('本机文档响应无效')
       const copy: DesignDocument = { ...document, id: crypto.randomUUID(), name: duplicateName(document.name, interfacePreference.getSnapshot().locale) }
       const encoded = await this.encode(copy)
@@ -458,7 +459,7 @@ export class DesktopSession {
     try {
       const json = nativeDesignJson(head.documentJson)
       assertDocumentJson(json)
-      const document: DesignDocument = JSON.parse(json)
+      const document: DesignDocument = parseDocumentJson(json)
       if (document.id !== id) return
       return { document, revision: head.revision }
     } catch {
@@ -608,7 +609,7 @@ export class DesktopSession {
       ? Math.max(expectedRevision, this.workspaceHeads.get(document.id) || 0)
       : (this.workspaceHeads.get(document.id) || null)
     const result = await this.bridge.workspace.createMilestone({
-      documentJson: JSON.stringify(document),
+      documentJson: serializeDocumentJson(document),
       expectedRevision: expected,
       mutationId: crypto.randomUUID(),
       title,
@@ -909,7 +910,11 @@ export class DesktopSession {
       prepared?.document === this.currentDocument ? prepared : undefined, retained)
     this.workspaceHeads.set(result.id, result.revision)
     this.previewHead = result
-    if (encoding?.json === result.documentJson && encoding?.adopted(this.currentDocument) && !this.dirty)
+    const storedMatches = !!encoding && (encoding.json === result.documentJson || (() => {
+      try { return serializeDocumentJson(parseDocumentJson(result.documentJson)) === encoding.json }
+      catch { return false }
+    })())
+    if (storedMatches && encoding?.adopted(this.currentDocument) && !this.dirty)
       this.workspaceDeltaBase = { document: this.currentDocument, revision: result.revision }
     const pixels = cache ? this.workspacePreviews.get(result.id) : undefined
     if (pixels && validStartupPreview(pixels, result.id, result.revision) && !this.dirty &&
@@ -1055,7 +1060,7 @@ export class DesktopSession {
       })
     }
     return documentStageAsync(DocumentStage.encode, async () => ({
-      json: await (codec?.encode(document) ?? Promise.resolve(JSON.stringify(document))),
+      json: await (codec?.encode(document) ?? Promise.resolve(serializeDocumentJson(document))),
     }))
   }
 
@@ -1921,9 +1926,9 @@ export class DesktopSession {
       }
     }
     const decoded = await documentStageAsync(DocumentStage.decode, async () => {
-      if (this.bridge.documentCodec) return this.bridge.documentCodec.decode(json)
+      if (this.bridge.documentCodec) return hydrateDocumentValue(await this.bridge.documentCodec.decode(json))
       assertDocumentJson(json)
-      return JSON.parse(json)
+      return parseDocumentJson(json)
     }, json.length)
     return documentStage(DocumentStage.prepare, () => prepareDocument(decoded), json.length)
   }

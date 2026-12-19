@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import {expect,test} from 'vitest'
 import {strFromU8,unzipSync} from 'fflate'
 import {variantFixture,variantId as id} from '../scripts/ghent-variant-fixture'
@@ -11,7 +12,7 @@ import {installLibrary,prepareSketchLibrary} from './design-system'
 import {interfacePreference} from './interface-preference'
 
 const source = (conflict:boolean,updated=false):DesignDocument =>
-  validateDocument(JSON.parse(import_sketch_json(variantFixture(conflict,updated))).document)
+  validateDocument(parseDocumentJson(import_sketch_json(variantFixture(conflict,updated))).document)
 const native = (doc:DesignDocument) => {
   const file=export_sketch_json(forma_decode_json(forma_encode_json(JSON.stringify(doc))))
   const parts=unzipSync(file)
@@ -74,7 +75,7 @@ test('local template-only libraries provide editable frame and graphic copies in
   const editor = new Editor(blank())
   interfacePreference.set({uiMode:'sketch'})
   const load=async(updated:boolean)=>{
-    const doc=validateDocument(JSON.parse(import_sketch_json(templateFixture(updated))).document)
+    const doc=validateDocument(parseDocumentJson(import_sketch_json(templateFixture(updated))).document)
     const library=await prepareSketchLibrary(doc,editor.authoredDocument)
     expect(editor.change('Install',draft=>installLibrary(draft,library)).status).toBe('committed')
     return library.id
@@ -99,7 +100,7 @@ test('local template-only libraries provide editable frame and graphic copies in
 test('matching layers use the parent variant set across subsections only in Sketch mode',async()=>{
   const {matchingVariantFixture}=await import('../scripts/ghent-variant-fixture')
   const {querySelection}=await import('./selection-queries')
-  const doc=validateDocument(JSON.parse(import_sketch_json(matchingVariantFixture())).document)
+  const doc=validateDocument(parseDocumentJson(import_sketch_json(matchingVariantFixture())).document)
   expect(querySelection(doc,id(2),[id(61)],'matching','sketch')).toEqual([id(61),id(63)])
   expect(querySelection(doc,id(2),[id(61)],'matching','figma')).toEqual([id(61)])
   doc.nodes[id(62)].name='Changed path'
@@ -135,7 +136,7 @@ test('editing a property swaps labels by UUID, keeps every linked source and rej
 
 test.each(['toggle','multi'])('copying a %s variant retains native values until the conflict is resolved',async mode=>{
   const {matchingVariantFixture}=await import('../scripts/ghent-variant-fixture')
-  const doc=validateDocument(JSON.parse(import_sketch_json(matchingVariantFixture())).document)
+  const doc=validateDocument(parseDocumentJson(import_sketch_json(matchingVariantFixture())).document)
   const editor=new Editor(doc), root=id(3)
   const draft=()=>readVariantDraft(editor.authoredDocument,editor.authoredDocument.nodes[root])!
   interfacePreference.set({uiMode:'sketch'})

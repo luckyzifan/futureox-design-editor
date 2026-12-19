@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { strFromU8, unzipSync } from 'fflate'
 import { binfmt_encode, export_sketch_json, forma_decode_json, forma_encode_json, import_sketch_json } from './generated/design-kernel/design_kernel'
@@ -26,7 +27,7 @@ function faces(doc: DesignDocument) {
 
 test('FD and Sketch keep range axes, explicit clears and inheritance through formatting', () => {
   const { doc, n } = fixture()
-  const reopened = JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(doc))))
+  const reopened = parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(doc))))
   expect(reopened.nodes[n.id].textRuns).toEqual(n.textRuns)
   expect(faces(reopened).map((f: any) => f.variation)).toEqual([
     { '2003265652': 2.7, '2003072104': .74 }, { '2003265652': 1.3, '2003072104': 1.26 },
@@ -37,7 +38,7 @@ test('FD and Sketch keep range axes, explicit clears and inheritance through for
   expect(runs.map((f: any) => f.variation?.['2003072104'])).toEqual([undefined, .74, 1.26])
   expect(runs.every((f: any) => f.size === 32)).toBe(true)
   applyWholeTextStyle(n, { weight: 400, variations: [] })
-  const result = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(doc)))).document
+  const result = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(doc)))).document
   expect(faces(result).every((f: any) => !f.variation)).toBe(true)
 })
 

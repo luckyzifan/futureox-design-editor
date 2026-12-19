@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { blank, node, defaultSizing, defaultTextStyle, type DesignNode } from './model'
@@ -95,7 +96,7 @@ test('appended Figma Hug text keeps its measured box until that copy is edited',
 })
 
 test.runIf(!!process.env.SKETCH_FIXTURE)('real 117 repeated three times: independent nodes, fonts, editable groups and one-step undo', async () => {
-  const raw = JSON.parse(import_sketch_json(new Uint8Array(await readFile(process.env.SKETCH_FIXTURE!))))
+  const raw = parseDocumentJson(import_sketch_json(new Uint8Array(await readFile(process.env.SKETCH_FIXTURE!))))
   const document = raw.document || raw
   document.id = crypto.randomUUID(); document.name = '117'
   const source = prepareDocumentForEditing(document), editor = new Editor(blank())
@@ -121,7 +122,7 @@ test.runIf(!!process.env.FIGMA_APPEND_TEST_FILE && !!process.env.SKETCH_FIXTURE)
     await matchBundledImportFonts(imported.document, undefined, imported.instanceTextLayouts)
     retainFigTextBoxes(imported.document)
     const separate = prepareDocumentForEditing(imported.document)
-    const target = new Editor(JSON.parse(import_sketch_json(sketch)).document)
+    const target = new Editor(parseDocumentJson(import_sketch_json(sketch)).document)
     const prior = target.state.doc, priorIds = new Set(Object.keys(prior.nodes))
     const original = hash(JSON.stringify(imported.document))
     const measure = (node: DesignNode) => [node.kind, node.name, node.transform, node.width, node.height]

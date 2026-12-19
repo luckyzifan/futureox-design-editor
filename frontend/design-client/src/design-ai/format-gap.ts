@@ -1,4 +1,5 @@
 import { userPages } from '../fig-document'
+import { parseDocumentJson } from '../document-compact-json'
 import { import_sketch_json } from '../generated/design-kernel/design_kernel'
 import type { DesignDocument } from '../model'
 import { exportSketchDocument } from '../automation/sketch'
@@ -53,7 +54,7 @@ export async function compareUserFile(current: DesignDocument, file: File): Prom
     return compareOutlines(outlineDocument(current), outlineDocument(imported.document), file.name)
   }
   if (/\.sketch$/i.test(file.name)) {
-    const opened = JSON.parse(import_sketch_json(bytes)) as { document: DesignDocument }
+    const opened = parseDocumentJson(import_sketch_json(bytes)) as { document: DesignDocument }
     return compareOutlines(outlineDocument(current), outlineDocument(opened.document), file.name)
   }
   throw new Error('请选择 .fig 或 .sketch 文件')
@@ -76,7 +77,7 @@ export function sketchRoundTripGaps(doc: DesignDocument, locale: InterfaceLocale
   try {
     const exported = exportSketchDocument(doc)
     const bytes = base64ToBytes(exported.base64)
-    const opened = JSON.parse(import_sketch_json(bytes)) as { document: DesignDocument }
+    const opened = parseDocumentJson(import_sketch_json(bytes)) as { document: DesignDocument }
     return {
       gaps: compareOutlines(outlineDocument(doc), outlineDocument(opened.document), 'Sketch 往返'),
       warnings: exported.warnings.map(warning => warning.message),

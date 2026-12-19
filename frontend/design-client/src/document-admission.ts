@@ -1,15 +1,16 @@
 import { assertDocumentJson } from './document-capacity'
+import { parseDocumentJson, serializeDocumentJson } from './document-compact-json'
 import { validateDocument, type DesignDocument } from './model'
 import { documentStage, DocumentStage } from './document-lifecycle-diagnostics'
 import { initializeKernelModule, validateKernelDocument } from './kernel/module'
 
 function captureDocument(value: unknown) {
   validateDocument(value)
-  const json = JSON.stringify(value)
+  const json = serializeDocumentJson(value)
   assertDocumentJson(json)
   // Use the exact serialized snapshot validated by Rust, never a caller-owned
   // object which can change while module initialization or storage is awaited.
-  const document = validateDocument(JSON.parse(json))
+  const document = validateDocument(parseDocumentJson(json))
   return { json, document }
 }
 
@@ -73,7 +74,7 @@ export function admitDocumentJsonSync(source: string, syntaxFailureAttempt?: obj
   if (typeof source !== 'string') throw new TypeError('设计文档 JSON 必须为字符串')
   assertDocumentJson(source)
   const parsed: unknown = documentStage(DocumentStage.decode, () => {
-    try { return JSON.parse(source) }
+    try { return parseDocumentJson(source) }
     catch (error) {
       if (syntaxFailureAttempt && error instanceof SyntaxError) jsonSyntaxFailures.set(error, syntaxFailureAttempt)
       throw error
@@ -85,9 +86,9 @@ export function admitDocumentJsonSync(source: string, syntaxFailureAttempt?: obj
     if ('toJSON' in Object.prototype || 'toJSON' in Array.prototype ||
         Object.getPrototypeOf(Array.prototype) !== Object.prototype) return admitDocumentSync(parsed)
     const document = validateDocument(parsed)
-    const json = JSON.stringify(parsed)
+    const json = serializeDocumentJson(parsed)
     assertDocumentJson(json)
-    const snapshot = isJsonRoundtripStable(parsed) ? document : validateDocument(JSON.parse(json))
+    const snapshot = isJsonRoundtripStable(parsed) ? document : validateDocument(parseDocumentJson(json))
     validateKernelDocument(json)
     return snapshot
   })

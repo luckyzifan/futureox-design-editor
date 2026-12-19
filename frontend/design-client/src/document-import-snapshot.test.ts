@@ -3,6 +3,7 @@ import { Editor } from './engine'
 import { blank, node } from './model'
 import { DesktopSession } from './desktop-session'
 import type { DesktopBridge, WorkspaceDocument } from './desktop'
+import { serializeDocumentJson } from './document-compact-json'
 
 const sessions: DesktopSession[] = []
 const ok = { status: 'ok' } as const
@@ -40,7 +41,7 @@ test('import saves the certified current bytes without encoding again and stays 
   await flush()
   expect(f.commit).toHaveBeenCalledTimes(1)
   const submitted = f.commit.mock.calls[0][0].documentJson
-  expect(submitted).toBe(JSON.stringify(f.editor.state.doc))
+  expect(submitted).toBe(serializeDocumentJson(f.editor.state.doc))
   expect(f.encode).not.toHaveBeenCalled()
   expect(f.session.dirty).toBe(true)
   finish({ ...ok, id: f.editor.state.doc.id, name: f.editor.state.doc.name, revision: 1, hash: 'saved', deleted: false, updatedAt: 1 })

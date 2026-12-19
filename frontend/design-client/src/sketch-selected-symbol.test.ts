@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -30,7 +31,7 @@ function symbolFixture() {
   }]
   entries[path] = strToU8(JSON.stringify(page))
   const source = zipSync(entries)
-  const document = JSON.parse(import_sketch_json(source)).document as DesignDocument
+  const document = parseDocumentJson(import_sketch_json(source)).document as DesignDocument
   return { source, document, masterID: master.do_objectID as string, textID }
 }
 

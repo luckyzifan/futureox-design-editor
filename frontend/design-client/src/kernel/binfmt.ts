@@ -8,6 +8,7 @@
  */
 import { forma_decode_json, forma_encode_json } from '../generated/design-kernel/design_kernel'
 import { kernelModuleReady } from './module'
+import { parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
 import type { DesignDocument } from '../model'
 
 export const BINARY_DOCUMENT_FORMAT = 2
@@ -17,7 +18,7 @@ export const BINARY_DOCUMENT_FORMAT = 2
  * A JSON string that still contains `-0.0` keeps that sign in the file. */
 export function encodeDocumentBinary(document: DesignDocument): Uint8Array {
   if (!kernelModuleReady()) throw new Error('二进制文档内核尚未就绪')
-  return forma_encode_json(JSON.stringify(document))
+  return forma_encode_json(serializeDocumentJson(document))
 }
 
 export function encodeDocumentJsonBinary(json: string): Uint8Array {
@@ -29,5 +30,5 @@ export function encodeDocumentJsonBinary(json: string): Uint8Array {
  * optional nulls, unknown extension fields, or floating-point values. */
 export function decodeDocumentBinary(bytes: Uint8Array): unknown {
   if (!kernelModuleReady()) throw new Error('二进制文档内核尚未就绪')
-  return JSON.parse(forma_decode_json(bytes))
+  return parseDocumentJson(forma_decode_json(bytes))
 }

@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { defaultColorSettings } from './color'
 import { blank, effect, node, paint } from './model'
@@ -337,7 +338,7 @@ test('rotated uniform Sketch rounded masks preserve the native SVG rect and its 
 test('an extended sRGB source is never silently flattened by vector output',async()=>{
   const {sketchColors,colorId}=await import('../scripts/sketch-color-fixture')
   const {import_sketch_json}=await import('./generated/design-kernel/design_kernel')
-  const doc=JSON.parse(import_sketch_json(sketchColors(1))).document
+  const doc=parseDocumentJson(import_sketch_json(sketchColors(1))).document
   const page=colorId(2), id=colorId(6), target={kind:'selection' as const,nodeIds:[id]}
   expect(svgExportIssues(doc,page)).toContain('扩展 sRGB 预览')
   await expect(exportPdfVector(doc,page,target)).rejects.toThrow('扩展 sRGB')

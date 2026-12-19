@@ -1,6 +1,7 @@
 // Mounted inputs + real Editor/WASM authored-state tests; not GPU/pixel evidence.
 // @ts-expect-error jsdom runtime dependency
 import { JSDOM } from 'jsdom'
+import { parseDocumentJson } from './document-compact-json'
 import { act, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -64,7 +65,7 @@ test('the 3D pivot accepts independent percentages and retains its value through
   const origin = () => editor.authoredDocument.nodes[id].spatial?.pose?.origin
   expect(origin()).toEqual([.2, .3])
   expect(mount.querySelector<HTMLSelectElement>('select[aria-label="原点"]')?.value).toBe('custom')
-  const roundTrip = JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(editor.authoredDocument))))
+  const roundTrip = parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(editor.authoredDocument))))
   expect(roundTrip.nodes[id].spatial.pose.origin).toEqual([.2, .3])
 
   await type(y, '101%'); await key(y, 'Enter')

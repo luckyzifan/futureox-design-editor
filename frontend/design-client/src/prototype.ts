@@ -1,3 +1,4 @@
+import { serializeDocumentJson } from './document-compact-json'
 import { resolveFigOverlayPosition } from './fig-overlay-settings'
 import { sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { isSketchVisibility, sketchVisibility } from './sketch-visibility'
@@ -1732,7 +1733,7 @@ function planTransition(doc: DesignDocument, from: string, to: string) {
 function planTransitionPair(beforeDoc: DesignDocument, afterDoc: DesignDocument, from: string, to: string) {
   if (from === to || !beforeDoc.nodes[from] || !afterDoc.nodes[to]) return undefined
   try {
-    const plan = JSON.parse(animation_plan_json(JSON.stringify(beforeDoc), JSON.stringify(afterDoc), from, to))
+    const plan = JSON.parse(animation_plan_json(serializeDocumentJson(beforeDoc), serializeDocumentJson(afterDoc), from, to))
     if (!plan || !Array.isArray(plan.magicMove) || !Array.isArray(plan.dissolveStart) || !Array.isArray(plan.dissolveEnd)) return undefined
     return {
       from, to,

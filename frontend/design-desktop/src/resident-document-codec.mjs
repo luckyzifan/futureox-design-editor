@@ -1,4 +1,5 @@
-import { DOCUMENT_BYTE_LIMIT, assertDocumentSerialization } from './document-capacity.mjs'
+import { DOCUMENT_BYTE_LIMIT } from './document-capacity.mjs'
+import { serializeDocumentJson } from './document-compact-json.mjs'
 
 const NODE_CHUNK_SIZE = 256
 
@@ -118,9 +119,9 @@ export class ResidentDocumentCodec {
         ) {
           throw Error('Invalid codec replacement')
         }
-        if (!prevalidated) assertDocumentSerialization(entry[1], this.limit)
-        const value = JSON.stringify(entry[1])
+        const value = serializeDocumentJson(entry[1])
         if (typeof value !== 'string') throw Error('Invalid codec value')
+        if (Buffer.byteLength(value, 'utf8') > this.limit) throw Error('Document exceeds the available working-memory allowance')
         changes.set(entry[0], makeFragment(entry[0], value))
       }
       const result = new Map()
@@ -144,9 +145,9 @@ export class ResidentDocumentCodec {
         if (!Array.isArray(entry) || entry.length !== 2 || !allowSet.has(entry[0]) || changes.has(entry[0])) {
           throw Error('Invalid codec replacement')
         }
-        if (!prevalidated) assertDocumentSerialization(entry[1], this.limit)
-        const value = JSON.stringify(entry[1])
+        const value = serializeDocumentJson(entry[1])
         if (typeof value !== 'string') throw Error('Invalid codec value')
+        if (Buffer.byteLength(value, 'utf8') > this.limit) throw Error('Document exceeds the available working-memory allowance')
         changes.set(entry[0], makeFragment(entry[0], value))
       }
       const nodeIndex = new Map()
@@ -239,9 +240,9 @@ export class ResidentDocumentCodec {
           const idx = prior.nodeIndex.get(entry[0])
           if (idx === undefined) throw Error('Invalid codec replacement')
           seenChanges.add(entry[0])
-          assertDocumentSerialization(entry[1], this.limit)
-          const value = JSON.stringify(entry[1])
+          const value = serializeDocumentJson(entry[1])
           if (typeof value !== 'string') throw Error('Invalid codec value')
+          if (Buffer.byteLength(value, 'utf8') > this.limit) throw Error('Document exceeds the available working-memory allowance')
           const frag = makeFragment(entry[0], value)
           nextPairBytes += frag.pairBytes - nextEntries[idx].pairBytes
           nextEntries[idx] = frag

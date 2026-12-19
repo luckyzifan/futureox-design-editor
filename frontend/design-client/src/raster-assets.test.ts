@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { blank, node, paint, validateDocument, type DesignDocument } from './model'
 import { emptySystem } from './design-system'
@@ -50,7 +51,7 @@ test('local raster table survives FD and supplies identical pixels across pages 
     expect(engine.render_rgba(options(doc.pages[0].id))).toEqual(expected)
     const [fig] = export_fig_report_json(JSON.stringify(restored))
     const sketch = export_sketch_json(JSON.stringify(restored))
-    for (const archive of [importFig(fig).document, JSON.parse(import_sketch_json(sketch)).document]) {
+    for (const archive of [importFig(fig).document, parseDocumentJson(import_sketch_json(sketch)).document]) {
       engine.load_document(JSON.stringify(archive))
       expect(engine.render_rgba(options(archive.pages[0].id))).toEqual(expected)
     }

@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { readdirSync, readFileSync } from 'node:fs'
 import { zipSync } from 'fflate'
 import { beforeAll, expect, test } from 'vitest'
@@ -23,7 +24,7 @@ function officialEditor(version: (typeof versions)[number]) {
   const files = Object.fromEntries(['document.json', 'meta.json', 'user.json', page].map(name =>
     [name, new Uint8Array(readFileSync(new URL(name, dir)))],
   ))
-  const document = JSON.parse(import_sketch_json(zipSync(files))).document as DesignDocument
+  const document = parseDocumentJson(import_sketch_json(zipSync(files))).document as DesignDocument
   const editor = new Editor(document)
   const child = Object.values(editor.state.doc.nodes).find(n => n.instanceOrigin && n.kind === 'text' && n.text === 'Custom label')
   if (!child?.instanceOrigin) {

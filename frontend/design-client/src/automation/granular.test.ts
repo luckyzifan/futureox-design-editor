@@ -1,3 +1,4 @@
+import { parseDocumentJson } from '../document-compact-json'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '../engine'
 import { blank, defaultLayout, defaultSizing, defaultTextStyle, node, paint, stroke, uid, type DesignDocument, type TextRun } from '../model'
@@ -60,7 +61,7 @@ describe('explicit text replacement through native Editor transactions', () => {
       'document.json': strToU8(JSON.stringify({ _class: 'document', pages: [{ _ref: 'pages/' + pageId }] })),
       ['pages/' + pageId + '.json']: strToU8(JSON.stringify(page)),
     })
-    const { document } = JSON.parse(import_sketch_json(input)) as { document: DesignDocument }
+    const { document } = parseDocumentJson(import_sketch_json(input)) as { document: DesignDocument }
     document.id = uid()
     const editor = new Editor(document)
     editors.push(editor)

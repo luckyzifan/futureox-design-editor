@@ -1,3 +1,4 @@
+import { hydrateDocumentValue, parseDocumentJson } from '../document-compact-json'
 import { afterEach, expect, it, vi } from 'vitest'
 import { PassThrough } from 'node:stream'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -92,6 +93,7 @@ async function fixture(sqlite = false, scopes: Record<string, string> = { worksp
 function snapshot(f: Awaited<ReturnType<typeof fixture>>) {
   return { json: JSON.stringify(f.editor.state.doc), identity: f.editor.state.doc, page: f.editor.state.page, selection: structuredClone(f.editor.state.selection), version: f.editor.state.version, session: f.editor.sessionGeneration, undo: f.editor.canUndo, redo: f.editor.canRedo, dirty: f.state.dirty }
 }
+function storedDocument(document: unknown) { return hydrateDocumentValue(structuredClone(document)) }
 it.each(['native-json', 'fd'])('actual NDJSON imports %s as an independent nonactivated copy preserving graph, metadata and editor undo', async format => {
   const f = await fixture()
   f.editor.change('Existing dirty edit', document => { document.name = 'Keep dirty editor' }); f.state.dirty = true
@@ -101,7 +103,7 @@ it.each(['native-json', 'fd'])('actual NDJSON imports %s as an independent nonac
   expect(response.isError).toBe(false); expect(response.structuredContent.result).toMatchObject({ activated: false, storageRevision: 1, completion: { status: 'committed', retry: 'do-not-retry' } })
   const result = response.structuredContent.result, id = f.host.resolve(f.grant, result.documentHandle, 'document')
   expect(id).not.toBe(f.source.id); expect(id).not.toBe(f.editor.state.doc.id)
-  expect(f.rows.get(id).document).toEqual({ ...f.source, id })
+  expect(storedDocument(f.rows.get(id).document)).toEqual({ ...f.source, id })
   expect(snapshot(f)).toEqual(before); expect(f.adapterExecute).not.toHaveBeenCalled(); expect(result).not.toHaveProperty('id'); expect(result).not.toHaveProperty('documentJson')
   expect(await f.call(params as any)).toEqual(response); expect(f.commits).toHaveLength(1)
   f.editor.undo(); expect(f.editor.state.doc.name).toBe('Keep original')
@@ -255,7 +257,7 @@ it('preserves embedded resources and leaves the existing active font environment
   const response = await f.call()
   expect(response.isError).toBe(false)
   const id = f.host.resolve(f.grant, response.structuredContent.result.documentHandle, 'document')
-  expect(f.rows.get(id).document).toEqual({ ...f.source, id }); expect(pickingGeometryEpoch()).toBe(epoch); expect(snapshot(f)).toEqual(before)
+  expect(storedDocument(f.rows.get(id).document)).toEqual({ ...f.source, id }); expect(pickingGeometryEpoch()).toBe(epoch); expect(snapshot(f)).toEqual(before)
 })
 it('an imported handle follows the existing separately native-confirmed open, with cancellation preserving the current document', async () => {
   const f = await fixture(), imported = await f.run(), before = snapshot(f), confirm = vi.fn(async () => false)
@@ -294,7 +296,7 @@ it('Sketch NDJSON copy preserves full decoder graph and bounded warnings through
   expect(response.isError).toBe(false)
   const result = response.structuredContent.result, id = f.host.resolve(f.grant, result.documentHandle, 'document')
   expect(result).toMatchObject({ sourceFormat: 'sketch', fidelity: 'compatibility', lossless: false, activated: false, warnings: expected.warnings, completion: { verifiedReadback: true } })
-  expect(f.rows.get(id).document).toEqual({ ...expected.document, id })
+  expect(storedDocument(f.rows.get(id).document)).toEqual({ ...expected.document, id })
   expect(f.grant.receipts.get(params.mutationId).importReport.warnings).toEqual(expected.warnings)
   expect(await f.call(params as any)).toEqual(response); expect(f.commits).toHaveLength(1)
   expect(snapshot(f)).toEqual(before); expect(pickingGeometryEpoch()).toBe(epoch)
@@ -349,7 +351,7 @@ it.skipIf(!process.env.SKETCH_FIXTURE || !process.env.FUTUREOX_BACKEND_TEST_BINA
   expect(bytes.length).toBe(5013257)
   expect(createHash('sha256').update(bytes).digest('hex')).toBe('d494693eadf269e7fa29e4cc56e893f5890c02f4d96f4561065c851818a85d70')
   const f = await fixture(true), { import_sketch_json } = await import('../generated/design-kernel/design_kernel'), { decodeSketchImportCopy } = await import('./sketch')
-  const decoded = JSON.parse(import_sketch_json(bytes)), expected = decodeSketchImportCopy(bytes.toString('base64'))
+  const decoded = parseDocumentJson(import_sketch_json(bytes)), expected = decodeSketchImportCopy(bytes.toString('base64'))
   const before = snapshot(f), epoch = pickingGeometryEpoch(), activate = vi.spyOn(picking, 'activateDocumentFonts'), layout = vi.spyOn(picking, 'kernelLayout')
   const params = { rootHandle: f.grant.rootHandle, format: 'sketch', base64: bytes.toString('base64'), mutationId: 'real117-sketch' }
   const response = await f.call(params as any)

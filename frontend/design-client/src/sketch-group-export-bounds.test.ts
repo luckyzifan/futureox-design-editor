@@ -4,6 +4,7 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
+import { parseDocumentJson } from './document-compact-json'
 import { afterEach, expect, test, vi } from 'vitest'
 import { import_sketch_json, VectorEngine } from './generated/design-kernel/design_kernel'
 import { Editor } from './engine'
@@ -79,7 +80,7 @@ function archive(origin: { x: number; y: number }) {
 }
 
 function imported(origin: { x: number; y: number }) {
-  const report = JSON.parse(import_sketch_json(archive(origin))) as { document: DesignDocument }
+  const report = parseDocumentJson(import_sketch_json(archive(origin))) as { document: DesignDocument }
   const doc = report.document
   // The file-open path replaces the codec's document id and keeps the file name.
   doc.id = DOCUMENT

@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
 import { blank, node, paint, stroke, uid, type DesignDocument } from './model'
@@ -359,8 +360,8 @@ test('Paste here preserves nested animation world frames with independent x/y of
   const kernel = new VectorEngine()
   try {
     for (const timeMs of [0, 173, 500, 1000]) {
-      const source = JSON.parse(kernel.animation_document(JSON.stringify(before), JSON.stringify({ clipId: clip.id, timeMs })))
-      const target = JSON.parse(kernel.animation_document(JSON.stringify(pasted), JSON.stringify({ clipId: imported.id, timeMs })))
+      const source = parseDocumentJson(kernel.animation_document(JSON.stringify(before), JSON.stringify({ clipId: clip.id, timeMs })))
+      const target = parseDocumentJson(kernel.animation_document(JSON.stringify(pasted), JSON.stringify({ clipId: imported.id, timeMs })))
       const expected = multiply(delta, worldMatrix(source, fixture.a.id)), actual = worldMatrix(target, id)
       actual.forEach((value, index) => expect(value).toBeCloseTo(expected[index], 10))
     }
@@ -386,8 +387,8 @@ test('Paste here into a translated frame preserves animated world poses even wit
     expect(after.nodes[frame.id].children).toContain(wrapper)
     const copiedClip = after.animations!.find(c => c.id !== clip.id)!
     for (const timeMs of [0, 173, 500, 1000]) {
-      const source = JSON.parse(kernel.animation_document(JSON.stringify(before), JSON.stringify({ clipId: clip.id, timeMs })))
-      const copy = JSON.parse(kernel.animation_document(JSON.stringify(after), JSON.stringify({ clipId: copiedClip.id, timeMs })))
+      const source = parseDocumentJson(kernel.animation_document(JSON.stringify(before), JSON.stringify({ clipId: clip.id, timeMs })))
+      const copy = parseDocumentJson(kernel.animation_document(JSON.stringify(after), JSON.stringify({ clipId: copiedClip.id, timeMs })))
       expect(worldMatrix(copy, pasted)).toEqual(worldMatrix(source, shape.id))
     }
     editor.undo()

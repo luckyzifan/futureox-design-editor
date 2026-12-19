@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
@@ -29,7 +30,7 @@ function archive() {
 }
 
 test('the actual shared Sketch codec admits plain paints, text defaults and zero-extent paths in the frontend', () => {
-  const report = JSON.parse(import_sketch_json(archive()))
+  const report = parseDocumentJson(import_sketch_json(archive()))
   report.document.id = uid()
   const document = validateDocument(report.document)
   expect(document.pages).toHaveLength(1)
@@ -40,9 +41,9 @@ test('the actual shared Sketch codec admits plain paints, text defaults and zero
 })
 
 test('a shared Sketch compatibility archive reopens as the same editable layer count', () => {
-  const report = JSON.parse(import_sketch_json(archive()))
+  const report = parseDocumentJson(import_sketch_json(archive()))
   const bytes = export_sketch_json(JSON.stringify(report.document))
-  const reopened = JSON.parse(import_sketch_json(bytes))
+  const reopened = parseDocumentJson(import_sketch_json(bytes))
   reopened.document.id = uid()
   const document = validateDocument(reopened.document)
   expect(Object.keys(document.nodes)).toHaveLength(2)
@@ -51,14 +52,14 @@ test('a shared Sketch compatibility archive reopens as the same editable layer c
 
 test('Sketch symbol text without authored font attributes uses 12 pt and retains its instance and overrides', () => {
   const source = matchingOverrideFixture(true)
-  const document = JSON.parse(import_sketch_json(source)).document as DesignDocument
+  const document = parseDocumentJson(import_sketch_json(source)).document as DesignDocument
   const texts = Object.values(document.nodes).filter(node => node.kind === 'text')
   expect(texts.length).toBeGreaterThan(0)
   expect(texts.map(node => node.fontSize)).toEqual(texts.map(() => 12))
 
   const saved = export_sketch_json(JSON.stringify(document))
   const output = unzipSync(saved)
-  const reopened = JSON.parse(import_sketch_json(saved)).document as DesignDocument
+  const reopened = parseDocumentJson(import_sketch_json(saved)).document as DesignDocument
   const reopenedTexts = Object.values(reopened.nodes).filter(node => node.kind === 'text')
   expect(reopenedTexts.map(node => node.fontSize)).toEqual(reopenedTexts.map(() => 12))
   const path = `pages/${variantId(2)}.json`
@@ -113,7 +114,7 @@ test('Sketch text distinguishes the native default from explicit run, layer and 
     [`pages/${page}.json`]: strToU8(JSON.stringify({ _class: 'page', do_objectID: page, name: 'Page', layers })),
   })
   const expected = [12, 20, 28, 20, 28, 12]
-  const document = JSON.parse(import_sketch_json(input)).document
+  const document = parseDocumentJson(import_sketch_json(input)).document
   expect(layers.map(item => document.nodes[item.do_objectID].fontSize)).toEqual(expected)
   const saved = JSON.parse(strFromU8(unzipSync(export_sketch_json(JSON.stringify(document)))[`pages/${page}.json`]))
   expect(saved.layers.map((item: { attributedString: { attributes: { attributes: { MSAttributedStringFontAttribute: { attributes: { name: string; size: number } } } }[] } }) =>
@@ -128,7 +129,7 @@ test.each([false, true])('the editor keeps the archived Sketch page through reor
     'document.json': strToU8(JSON.stringify({ _class: 'document', currentPageIndex: 1, pages: pages.map(id => ({ _ref: `pages/${id}` })) })),
     ...Object.fromEntries(pages.map(id => [`pages/${id}.json`, strToU8(JSON.stringify({ _class: 'page', name: id, layers: [] }))])),
   })
-  const imported = JSON.parse(import_sketch_json(source)).document
+  const imported = parseDocumentJson(import_sketch_json(source)).document
   imported.id = uid()
   if (legacy) delete imported.designSystem.sketchContainers.sketchCurrentPageId
   const editor = new Editor()
@@ -140,7 +141,7 @@ test.each([false, true])('the editor keeps the archived Sketch page through reor
     const bytes = export_sketch_json(JSON.stringify(editor.authoredDocument))
     const exported = JSON.parse(strFromU8(unzipSync(bytes)['document.json']))
     expect(exported.currentPageIndex).toBe(0)
-    const reopened = JSON.parse(import_sketch_json(bytes)).document
+    const reopened = parseDocumentJson(import_sketch_json(bytes)).document
     expect(reopened.pages[0].id).toBe(pages[1])
   } finally { editor.dispose() }
 })
@@ -158,7 +159,7 @@ test('native page and frame rulers reach canvas geometry and stay editable throu
         frame: { x: 40, y: 25, width: 60, height: 80 }, verticalRulerData: ruler([-3]), layers: [],
       }] })),
   })
-  const { document } = JSON.parse(import_sketch_json(bytes))
+  const { document } = parseDocumentJson(import_sketch_json(bytes))
   const editor = new Editor()
   try {
     expect(editor.load(document)).toBe(true)
@@ -170,7 +171,7 @@ test('native page and frame rulers reach canvas geometry and stay editable throu
     expect(editor.state.doc.nodes[frame].guides![0].position).toBe(-3)
     editor.redo()
     const saved = export_sketch_json(JSON.stringify(editor.authoredDocument))
-    const reopened = validateDocument(JSON.parse(import_sketch_json(saved)).document)
+    const reopened = validateDocument(parseDocumentJson(import_sketch_json(saved)).document)
     const guide = worldGuides(reopened, page).find(g => g.owner === frame)!
     expect([guide.from, guide.to]).toEqual([{ x: 40, y: 30.5 }, { x: 100, y: 30.5 }])
   } finally { editor.dispose() }
@@ -181,11 +182,11 @@ function official(path: string) {
 }
 
 test('the official complete archive crosses the actual frontend codec and model contract', () => {
-  const report = JSON.parse(import_sketch_json(official('file-format-series/color-library.sketch')))
+  const report = parseDocumentJson(import_sketch_json(official('file-format-series/color-library.sketch')))
   report.document.id = uid()
   const document = validateDocument(report.document)
   const exported = export_sketch_json(JSON.stringify(document))
-  const reopened = JSON.parse(import_sketch_json(exported))
+  const reopened = parseDocumentJson(import_sketch_json(exported))
   reopened.document.id = uid()
   expect(validateDocument(reopened.document).pages).toHaveLength(1)
 })
@@ -199,7 +200,7 @@ test('official export settings and their source metadata cross the actual fronte
     'user.json': official(`${root}/user.json`),
     [`pages/${page}.json`]: official(`${root}/pages/${page}.json`),
   })
-  const report = JSON.parse(import_sketch_json(input))
+  const report = parseDocumentJson(import_sketch_json(input))
   report.document.id = uid()
   const document = validateDocument(report.document)
   const settings = Object.values(document.nodes).flatMap(node => node.exportSettings || [])
@@ -208,7 +209,7 @@ test('official export settings and their source metadata cross the actual fronte
   expect(settings.some(setting => setting.scale === 0)).toBe(true)
   expect(JSON.stringify(document)).toContain('namingScheme')
   const exported = export_sketch_json(JSON.stringify(document))
-  const reopened = JSON.parse(import_sketch_json(exported))
+  const reopened = parseDocumentJson(import_sketch_json(exported))
   reopened.document.id = uid()
   expect(validateDocument(reopened.document).nodes).toBeTruthy()
 })

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { parseDocumentJson } from './document-compact-json'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { strFromU8, unzipSync, zipSync } from 'fflate'
@@ -232,7 +233,7 @@ test.each([
       ],
     }),
   })
-  const report = JSON.parse(import_sketch_json(bytes)) as { document: DesignDocument }
+  const report = parseDocumentJson(import_sketch_json(bytes)) as { document: DesignDocument }
   const instance = editor = new Editor(report.document)
   instance.select([childId])
   const host = document.createElement('div')

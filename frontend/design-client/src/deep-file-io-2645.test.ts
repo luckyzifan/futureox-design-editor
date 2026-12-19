@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { readFile } from 'node:fs/promises'
 import { beforeAll, expect, test, vi } from 'vitest'
 import { copySelectionAsset } from './clipboard-export'
@@ -105,7 +106,7 @@ test('#2645-1: multi-page PDF export of frames inside Sections (and nested/rotat
   expect(book.pageCount).toBe(2)
   expect(book.vectorCount).toBe(2)
   const bookBytes = new Uint8Array(await book.blob.arrayBuffer())
-  const reimported = admitPdfDoc(JSON.parse(import_pdf_report_json(bookBytes)).document)
+  const reimported = admitPdfDoc(parseDocumentJson(import_pdf_report_json(bookBytes)).document)
   expect(reimported.pages).toHaveLength(2)
 
   // Page 1: Red Slide (200x100) must sit at (0, 0) inside [0 0 200 100], NOT shifted to (-500, -400)
@@ -151,7 +152,7 @@ test('#2645-1: multi-page PDF export of frames inside Sections (and nested/rotat
         ]),
       ),
     )
-    const directDoc = JSON.parse(import_pdf_report_json(directBytes)).document
+    const directDoc = parseDocumentJson(import_pdf_report_json(directBytes)).document
     const dFrame = directDoc.nodes[directDoc.pages[0].children[0]]
     const dRed = dFrame.children
       .map((id: string) => directDoc.nodes[id])
@@ -377,7 +378,7 @@ test('#2645-3: .sketch 2026 preserves angular gradient center, node.layoutGrids,
   validateDocument(doc)
 
   const sketchBytes = new Uint8Array(export_sketch_json(JSON.stringify(doc)))
-  const report = JSON.parse(import_sketch_json(sketchBytes))
+  const report = parseDocumentJson(import_sketch_json(sketchBytes))
   const reopened = report.document
   reopened.id = uid()
   validateDocument(reopened)
@@ -417,7 +418,7 @@ test('#2645-4: Rust PDF import honors ISO 32000-1 v operator and roundtrips grad
   for (const off of offsets) pdf += `${String(off).padStart(10, '0')} 00000 n \n`
   pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
 
-  const vDoc = JSON.parse(import_pdf_report_json(new TextEncoder().encode(pdf))).document
+  const vDoc = parseDocumentJson(import_pdf_report_json(new TextEncoder().encode(pdf))).document
   const vFrame = vDoc.nodes[vDoc.pages[0].children[0]]
   const vPath = vDoc.nodes[vFrame.children[0]]
   expect(vPath.height).toBeCloseTo(100, 4)
@@ -468,7 +469,7 @@ test('#2645-4: Rust PDF import honors ISO 32000-1 v operator and roundtrips grad
         ]),
       ),
     )
-    const report = JSON.parse(import_pdf_report_json(exportedPdf))
+    const report = parseDocumentJson(import_pdf_report_json(exportedPdf))
     const importedPdf = admitPdfDoc(report.document)
     const pFrame = importedPdf.nodes[importedPdf.pages[0].children[0]]
     const shapes = pFrame.children.map((id: string) => importedPdf.nodes[id])

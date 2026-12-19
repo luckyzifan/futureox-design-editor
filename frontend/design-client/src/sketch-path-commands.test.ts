@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { afterEach, expect, test } from 'vitest'
 import { dispatchEditorCommand, resolveDesktopEditorCommand } from './editor-commands'
 import { resolveEditorShortcut } from './editor-shortcuts'
@@ -196,7 +197,7 @@ test('the desktop Join command merges two matching open paths at their shared en
 
 test('open polylines imported from a .sketch join at their shared endpoint with the merged frame', async () => {
   const { doc } = sharedEndpointDocument()
-  const imported = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(doc)))).document as DesignDocument
+  const imported = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(doc)))).document as DesignDocument
   const left = Object.values(imported.nodes).find(node => node.name === 'Left')!
   const right = Object.values(imported.nodes).find(node => node.name === 'Right')!
   const editor = new Editor(imported)

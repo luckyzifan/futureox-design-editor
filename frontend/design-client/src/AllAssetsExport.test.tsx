@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { installDom } from './test-dom'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -323,7 +324,7 @@ test('Sketch 2026 export controls respect history, FD and Sketch saves and stay 
     await render()
     expect(trim()?.checked).toBe(true)
     const fd = forma_decode_json(forma_encode_json(JSON.stringify(editor.state.doc)))
-    const reopened = JSON.parse(import_sketch_json(export_sketch_json(fd))).document
+    const reopened = parseDocumentJson(import_sketch_json(export_sketch_json(fd))).document
     expect(reopened.designSystem.sketchContainers.nodeMetadata[frame.id].bindings.sketchTrimTransparentPixels).toBe('true')
     await render(true)
     expect(trim()).toBeNull()

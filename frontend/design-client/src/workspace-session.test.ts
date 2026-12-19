@@ -1,3 +1,4 @@
+import { serializeDocumentJson } from './document-compact-json'
 import { AUTOSAVE_IDLE_MS } from './buffered-autosave'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from './engine'
@@ -152,7 +153,7 @@ describe('Rust workspace persistence session',()=>{
     await vi.advanceTimersByTimeAsync(AUTOSAVE_IDLE_MS + 50)
     expect(JSON.parse(f.rows.get(doc.id)!.documentJson).nodes[text.id].transform[4]).toBe(99.86)
     vi.mocked(f.store.commit).mockResolvedValueOnce({ status: 'error', code, message: 'Native workspace read owns the gate' })
-    f.editor.undo(); expect(JSON.stringify(f.editor.state.doc)).toBe(original)
+    f.editor.undo(); expect(serializeDocumentJson(f.editor.state.doc)).toBe(original)
     await vi.advanceTimersByTimeAsync(AUTOSAVE_IDLE_MS + 50)
     expect(f.session.dirty).toBe(true)
     expect(JSON.parse(f.rows.get(doc.id)!.documentJson).nodes[text.id].transform[4]).toBe(99.86)
@@ -177,7 +178,7 @@ describe('Rust workspace persistence session',()=>{
     expect(calls[2]).toEqual(submitted); expect(calls[3]).toEqual(submitted)
     expect(calls[4].mutationId).not.toBe(submitted.mutationId)
     expect(calls[4].expectedRevision).toBe(2)
-    expect(f.rows.get(f.editor.state.doc.id)!.documentJson).toBe(JSON.stringify(f.editor.state.doc))
+    expect(f.rows.get(f.editor.state.doc.id)!.documentJson).toBe(serializeDocumentJson(f.editor.state.doc))
     expect(f.session.status).toMatchObject({ dirty: false, revision: 3, error: undefined })
   })
   it.each(['WORKSPACE_CONFLICT', 'BACKEND_TIMEOUT', 'WORKSPACE_UNAVAILABLE'])('does not loop on non-busy outcome %s', async code => {

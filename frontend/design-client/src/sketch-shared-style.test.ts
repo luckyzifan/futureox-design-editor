@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { Editor } from './engine'
 import { emptySystem } from './design-system'
@@ -38,7 +39,7 @@ test('one local style edit follows inherited range values and restores them on u
     const preview = styleSpecimen(doc, type)
     expect(preview.doc.nodes[preview.id].fills[0].color).toBe('#1876ba')
     expect(() => validateDocument(preview.doc)).not.toThrow()
-    const {document} = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(doc))))
+    const {document} = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(doc))))
     const value = Object.values(document.designSystem.styles).find((s: any) => s.name === 'Caption') as { value: Typography }
     expect(value.value.fontSize).toBe(25)
     expect(value.value.color).toBeTruthy()

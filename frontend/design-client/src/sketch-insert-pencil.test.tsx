@@ -3,6 +3,7 @@
 // It does not open macOS Sketch or an Electron window.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
+import { parseDocumentJson } from './document-compact-json'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { act } from 'react'
@@ -249,7 +250,7 @@ test('117.sketch Insert pencil matches P, draws two paths, and undo restores the
   const fixture = new URL('../../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url)
   const bytes = readFileSync(fixture)
   expect(createHash('sha256').update(bytes).digest('hex')).toBe('d494693eadf269e7fa29e4cc56e893f5890c02f4d96f4561065c851818a85d70')
-  const imported = JSON.parse(import_sketch_json(bytes)) as { document: DesignDocument }
+  const imported = parseDocumentJson(import_sketch_json(bytes)) as { document: DesignDocument }
   expect(imported.document.nodes && Object.keys(imported.document.nodes).length).toBeGreaterThan(100)
   expect(editor.load(imported.document)).not.toBe(false)
   const page = editor.state.page

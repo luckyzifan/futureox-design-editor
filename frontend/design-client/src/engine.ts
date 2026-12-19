@@ -1,3 +1,4 @@
+import { serializeDocumentJson } from './document-compact-json'
 import { pointNetworkPatch } from './vector-point-corners'
 import { movePreviewPoseLimit } from './kernel/render-flag-policy'
 import { transferNavigationInput } from './kernel/navigation-input'
@@ -2873,7 +2874,7 @@ export class Editor {
       if (roots.length === 1 && container(this.state.doc.nodes[roots[0]])) {
         const result = this.change('设置自动布局', doc => {
           assertOwner(doc); layoutCommandAdmission(doc, ids)
-          const inferred = JSON.parse(inferred_layout_json(JSON.stringify(doc), roots[0]))
+          const inferred = JSON.parse(inferred_layout_json(serializeDocumentJson(doc), roots[0]))
           const target = doc.nodes[roots[0]]
           const hugGroup = (inferred.direction === 'horizontal' || inferred.direction === 'vertical')
             && materializeGroupContent(doc, roots[0])
@@ -2883,7 +2884,7 @@ export class Editor {
           if (!applyInferredFrame(doc, target.id, inferred) && target.kind !== 'section' && target.children.length >= 2) {
             const tree = JSON.parse(
               inferred_hierarchy_json(
-                JSON.stringify(doc),
+                serializeDocumentJson(doc),
                 JSON.stringify(target.children),
                 JSON.stringify([target.width, target.height]),
               ),
@@ -2933,11 +2934,11 @@ export class Editor {
           const srcList = doc.nodes[srcParent]?.children || doc.pages.find(page => page.id === srcParent)!.children
           const index = srcList.indexOf(id); if (index >= 0) srcList.splice(index, 1)
         }
-        const inferred = JSON.parse(inferred_layout_json(JSON.stringify(doc), frame.id))
+        const inferred = JSON.parse(inferred_layout_json(serializeDocumentJson(doc), frame.id))
         if (!applyInferredFrame(doc, frame.id, inferred) && roots.length >= 2) {
           const tree = JSON.parse(
             inferred_hierarchy_json(
-              JSON.stringify(doc),
+              serializeDocumentJson(doc),
               JSON.stringify(frame.children),
               outset > 0 ? JSON.stringify([frame.width, frame.height]) : undefined,
             ),

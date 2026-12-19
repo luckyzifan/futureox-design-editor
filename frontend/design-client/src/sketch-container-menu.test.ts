@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { afterEach, expect, test } from 'vitest'
 import { dispatchEditorCommand, resolveDesktopEditorCommand } from './editor-commands'
 import { Editor } from './engine'
@@ -46,7 +47,7 @@ test('native group → frame → graphic → group keeps IDs, pins, paint order 
     expect(box(after, a.id)).toEqual([0, 0, 50, 40]); expect(box(after, b.id)).toEqual([73, 52, 20, 16])
     expect(after.nodes[b.id].constraints).toMatchObject({ horizontal: 'stretch', vertical: 'start' })
     for (const child of [a, b]) expect(worldMatrix(after, child.id)).toEqual(worldMatrix(before, child.id))
-    const reopened = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(after)))).document
+    const reopened = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(after)))).document
     expect(reopened.nodes[parent.id].kind).toBe(kind)
     expect(Boolean(reopened.nodes[parent.id].graphic)).toBe(graphic)
     expect(reopened.nodes[parent.id].children).toEqual([a.id, b.id])

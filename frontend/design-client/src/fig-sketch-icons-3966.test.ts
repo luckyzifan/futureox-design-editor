@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { VectorEngine, import_sketch_json, export_fig_report_json } from './generated/design-kernel/design_kernel'
@@ -6,7 +7,7 @@ import type { DesignDocument } from './model'
 
 test('FIG keeps Sketch-only master backgrounds out of icon instances, including resized symbols, and reports nonzero compound Booleans as union', () => {
   const file = new URL('../../../testing/fixtures/sketch-public-20261105/ui-design-kit/WFP Favicons.sketch', import.meta.url)
-  const doc: DesignDocument = JSON.parse(import_sketch_json(readFileSync(file))).document
+  const doc: DesignDocument = parseDocumentJson(import_sketch_json(readFileSync(file))).document
   const font = readFileSync(new URL('../public/fonts/inter/Inter-Regular.ttf', import.meta.url))
   const boards = ['192x192', 'apple-touch-icon-57-precomposed', 'apple-touch-icon-76-info-precomposed', 'apple-touch-icon-144-precomposed']
     .map(name => Object.values(doc.nodes).find(n => n.name === name)!)

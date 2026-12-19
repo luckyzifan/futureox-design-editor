@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { Editor } from './engine'
 import { blank,node,paint,validateDocument, type VectorGeometry } from './model'
@@ -23,7 +24,7 @@ test('existing Editor history, resize, native FD and hit testing retain render c
     editor.undo();expect(editor.authoredDocument.nodes[shape.id].vectorGeometry).toEqual(geometry())
     editor.redo();expect(editor.authoredDocument.nodes[shape.id].vectorGeometry).toEqual(curves)
     const json=JSON.stringify(editor.authoredDocument)
-    const reopened=validateDocument(JSON.parse(forma_decode_json(forma_encode_json(json))))
+    const reopened=validateDocument(parseDocumentJson(forma_decode_json(forma_encode_json(json))))
     expect(reopened.nodes[shape.id].vectorGeometry).toEqual(curves)
     validate_document_json(JSON.stringify(reopened))
     expect(kernelSvgPaths(reopened.nodes[shape.id])!.fill).toContain('C')

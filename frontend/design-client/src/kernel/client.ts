@@ -19,6 +19,7 @@ import { NavigationJournal, validateNavigationJournalOptions } from './navigatio
 import { recordRenderDiagnostic, renderBudgetDiagnostic, renderErrorWithBudget } from './render-diagnostics'
 import type { RasterTile } from './tile-cache'
 import type { DesignDocument } from '../model'
+import { serializeDocumentJson } from '../document-compact-json'
 import type { BackendPreference } from './gpu/types'
 import type { TextureAttribution } from './gpu/resource-ledger'
 import { hostRenderPolicy, effectiveBackend, allowsResidentSdr } from './render-policy'
@@ -536,7 +537,7 @@ function serializeDocumentForWorker(
   if (serializer && Object.keys(document.nodes).length < NATIVE_SERIALIZER_MAX_NODES) {
     return serializer(document)
   }
-  return JSON.stringify(document)
+  return serializeDocumentJson(document)
 }
 function serializePatchForWorker(
   patch: ReturnType<typeof documentPatch>,

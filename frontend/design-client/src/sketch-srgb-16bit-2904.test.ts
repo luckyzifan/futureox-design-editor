@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { strToU8, zipSync } from 'fflate'
 import { expect, test } from 'vitest'
 import { import_sketch_document, import_sketch_json, VectorEngine } from './generated/design-kernel/design_kernel'
@@ -41,7 +42,7 @@ function embeddedBytes(uri: string): Uint8Array {
 }
 
 test('#2904 admits a 16-bit PNG in an explicitly sRGB Sketch archive', () => {
-  const report = JSON.parse(import_sketch_json(archive(1)))
+  const report = parseDocumentJson(import_sketch_json(archive(1)))
   expect(report.document.colorManagement ?? null).toBeNull()
   expect(report.document.designSystem.sketchContainers.sketchDocumentColorSpace).toBe(1)
   const uri = embeddedUri(report.document), bytes = embeddedBytes(uri)
@@ -64,7 +65,7 @@ test('#2904 still rejects the same bytes without an sRGB declaration', () => {
 })
 
 test('#2904 preparation image decoder carries the sRGB declaration', async () => {
-  const report = JSON.parse(import_sketch_json(archive(1)))
+  const report = parseDocumentJson(import_sketch_json(archive(1)))
   const uri = embeddedUri(report.document)
   const remote = new VectorEngine(), assets = new VectorEngine(), ports = new MessageChannel()
   const channel = new PreparationChannel(ports.port1), kernel = new RenderKernel(assets, 'canvas', channel)
@@ -87,7 +88,7 @@ test('#2904 preparation image decoder carries the sRGB declaration', async () =>
 test('per-layer transfer preserves every member of the small Sketch codec report', () => {
   const bytes = archive(1)
   const next = import_sketch_document(bytes)
-  const previous = JSON.parse(import_sketch_json(bytes))
+  const previous = parseDocumentJson(import_sketch_json(bytes))
   expect(next).toEqual(previous)
   expect(embeddedBytes(embeddedUri(next.document))).toEqual(Uint8Array.from(Buffer.from(PNG16, 'base64')))
 })

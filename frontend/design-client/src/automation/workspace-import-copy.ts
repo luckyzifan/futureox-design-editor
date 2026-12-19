@@ -1,3 +1,4 @@
+import { serializeDocumentJson } from '../document-compact-json'
 import { decodeNativeImportDocument } from './export'
 import { decodeSketchImportCopy } from './sketch'
 import { importFileInWorker } from '../import-file-worker'
@@ -30,7 +31,7 @@ export function prepareWorkspaceImportCopy(params: Record<string, unknown>) {
     // Replace it before shared admission, without remapping any node/container.
     const source = sketch ? admitDocumentSync({ ...sketch.document, id: params.newDocumentId }) : admitDocumentSync(decoded)
     const document = { ...source, id: params.newDocumentId }
-    const documentJson = JSON.stringify(document)
+    const documentJson = serializeDocumentJson(document)
     const prepared = { format: 'native-json', id: document.id, documentJson,
       ...(sketch ? { sourceFormat: sketch.sourceFormat, fidelity: sketch.fidelity, lossless: sketch.lossless, warnings: sketch.warnings } : {}) }
     if (new TextEncoder().encode(JSON.stringify(prepared)).byteLength > IMPORT_COPY_BYTES) throw Error('Expanded import exceeds transfer budget')
@@ -70,7 +71,7 @@ export async function prepareWorkspaceFigImportCopy(params: Record<string, unkno
       { code: 'FIG_COMPATIBILITY', message: 'FIG compatibility import is not lossless or pixel-fidelity import; inspect all compatibility notices before relying on the saved copy.' },
       ...report.warnings.map(message => ({ code: 'FIG_CODEC_NOTICE', message })),
     ]
-    const prepared = { format: 'native-json', id: document.id, documentJson: JSON.stringify(document),
+    const prepared = { format: 'native-json', id: document.id, documentJson: serializeDocumentJson(document),
       sourceFormat: 'fig', fidelity: 'compatibility', lossless: false, warnings,
       ...(report.droppedOccurrences === undefined ? {} : { droppedOccurrences: report.droppedOccurrences }) }
     if (encoder.encode(JSON.stringify(warnings)).byteLength > 40960 || encoder.encode(JSON.stringify(prepared)).byteLength > IMPORT_COPY_BYTES)

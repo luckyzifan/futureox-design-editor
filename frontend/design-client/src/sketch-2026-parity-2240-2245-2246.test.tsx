@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { parseDocumentJson } from './document-compact-json'
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -679,7 +680,7 @@ describe('Issue #2246: Sketch Fade inspector header, ⌘K & shared style Fade/Mo
     expect(specimen.doc.nodes[specimen.id].sketchFade?.enabled).toBe(true)
     expect(() => validateDocument(specimen.doc)).not.toThrow()
     expect(() => validateDocument(editor.authoredDocument)).not.toThrow()
-    const decoded = JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(editor.authoredDocument)))) as DesignDocument
+    const decoded = parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(editor.authoredDocument)))) as DesignDocument
     expect(readSharedStyleFade(decoded, styleId)?.enabled).toBe(true)
     expect(decoded.nodes[b.id].effects[0]?.kind).toBe('glass')
     expect(decoded.nodes[b.id].sketchFade?.enabled).toBe(true)

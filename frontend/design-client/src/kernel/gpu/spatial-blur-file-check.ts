@@ -1,4 +1,5 @@
 import fixture from '../../../../../testing/fixtures/regression/canvas-spatial-blur.sketch?url'
+import { parseDocumentJson } from '../../document-compact-json'
 import init, {import_sketch_json} from '../../generated/design-kernel/design_kernel'
 import {KernelClient} from '../client'
 import type {DesignDocument} from '../../model'
@@ -7,7 +8,7 @@ const report:{status:string;cases:unknown[];error?:string}={status:'running',cas
 const publish=()=>{output.textContent=JSON.stringify(report,null,2)}
 try {
   await init()
-  const doc=JSON.parse(import_sketch_json(new Uint8Array(await(await fetch(fixture)).arrayBuffer()))).document as DesignDocument
+  const doc=parseDocumentJson<{ document: DesignDocument }>(import_sketch_json(new Uint8Array(await(await fetch(fixture)).arrayBuffer()))).document as DesignDocument
   const frame=Object.values(doc.nodes).find(n=>n.name==='t0-r5-a0-box')!
   for(const zoom of [1,2]) {
     const options={pageId:doc.pages[0].id,width:256*zoom,height:192*zoom,view:{x:-frame.transform[4]*zoom,y:-frame.transform[5]*zoom,zoom},transparent:true,grid:false,renderIntent:'preview' as const,livePreview:true}

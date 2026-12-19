@@ -1,3 +1,4 @@
+import { serializeDocumentJson } from './document-compact-json'
 /** Animation preview: eligibility, kernel bake handles, then playback state.
  * Wall-clock playback uses absolute elapsed time; accumulated frame steps are
  * capped at 1/30 second. Scrubbing settles to a committed or aborted state. */
@@ -198,7 +199,7 @@ export function createKernelClipBakeSource(isKernelReady: () => boolean): Animat
       const session = createAnimationBakeSession()
       if (!session) return handle
       try {
-        const json = JSON.stringify(doc)
+        const json = serializeDocumentJson(doc)
         session.bake(json, json, pageId, pageId, kernelBakeRevision(doc))
       } catch {
         return null

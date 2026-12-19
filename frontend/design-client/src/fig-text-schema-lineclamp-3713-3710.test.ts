@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { emptySystem } from './design-system'
 import { Editor } from './engine'
@@ -64,7 +65,7 @@ test('#3713 ordinary italic FIG text imports at schema 27, edits, saves FD and s
     expect(editor.change('Append italic text', d => { d.nodes[id].text = 'alpha beta!' }).status).toBe('committed')
 
     const fd = forma_encode_json(JSON.stringify(editor.state.doc))
-    const reopenedFd = prepareDocumentForEditing(JSON.parse(forma_decode_json(fd)))
+    const reopenedFd = prepareDocumentForEditing(parseDocumentJson(forma_decode_json(fd)))
     expect(reopenedFd.schemaVersion).toBe(27)
     expect(reopenedFd.nodes[id].text).toBe('alpha beta!')
     expect(reopenedFd.nodes[id].textRuns?.[0]).toMatchObject({ start: 0, end: 5, italic: true })

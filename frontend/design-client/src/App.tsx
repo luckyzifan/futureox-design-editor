@@ -1,3 +1,4 @@
+import { serializeDocumentJson } from './document-compact-json'
 import { webPath } from './web-path'
 import { pageDivider } from './fig-document'
 import { isDocumentCapacityError } from './kernel/error-codes'
@@ -1963,10 +1964,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const latest = await localOpen(document.id)
       if (!adoption.isCurrent()) return false
       let documentJsonCache = ''
-      const getDocumentJson = () => (documentJsonCache ||= JSON.stringify(document))
+      const getDocumentJson = () => (documentJsonCache ||= serializeDocumentJson(document))
       let latestJsonCache = ''
-      const getLatestJson = () => (latestJsonCache ||= latest ? JSON.stringify(latest.document) : '')
-      const openingLocal = record && JSON.stringify(record.document) === getDocumentJson()
+      const getLatestJson = () => (latestJsonCache ||= latest ? serializeDocumentJson(latest.document) : '')
+      const openingLocal = record && serializeDocumentJson(record.document) === getDocumentJson()
       if (openingLocal && latest) {
         document = latest.document
         documentJsonCache = latestJsonCache

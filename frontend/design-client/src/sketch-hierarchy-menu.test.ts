@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { strFromU8, unzipSync } from 'fflate'
 import { afterEach, expect, test } from 'vitest'
 import { dispatchEditorCommand, resolveDesktopEditorCommand } from './editor-commands'
@@ -74,7 +75,7 @@ function roundTripSketchDocument(doc: DesignDocument): { reopened: DesignDocumen
   const entries = unzipSync(archive)
   const pageEntry = Object.entries(entries).find(([path]) => path.startsWith('pages/') && path.endsWith('.json'))
   expect(pageEntry).toBeDefined()
-  const reopened = JSON.parse(import_sketch_json(archive)).document as DesignDocument
+  const reopened = parseDocumentJson(import_sketch_json(archive)).document as DesignDocument
   return { reopened, rawPage: JSON.parse(strFromU8(pageEntry![1])) as Record<string, unknown> }
 }
 

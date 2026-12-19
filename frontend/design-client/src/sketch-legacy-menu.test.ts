@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { strFromU8, unzipSync } from 'fflate'
 import { afterEach, expect, test } from 'vitest'
 import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand } from './editor-commands'
@@ -41,7 +42,7 @@ test.each(['group', 'frame'] as const)('Sketch legacy menu round trips all direc
     const before = editor.authoredDocument
     await run(editor, `sketch-smart-${direction}`)
     const after = editor.authoredDocument
-    const saved = JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(after))))
+    const saved = parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(after))))
     expect(exportedLayer(saved).groupLayout).toMatchObject({ _class: 'MSImmutableInferredGroupLayout', axis, layoutAnchor: anchor })
     expect(saved.nodes[layer.id].children).toEqual([a.id, b.id])
     editor.undo()

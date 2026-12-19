@@ -1331,7 +1331,7 @@ pub(super) fn import_sketch_parts(
                             fills
                                 .iter()
                                 .filter_map(|f| importer.paint_part(f, 1., "normal", [1., 1.], false))
-                                .filter_map(|p| serde_json::to_value(p).ok())
+                                .filter_map(|p| crate::design_system::shared_paint_value(&p).ok())
                                 .collect::<Vec<_>>()
                         })
                         .unwrap_or_default();

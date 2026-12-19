@@ -4,6 +4,7 @@ import { assertDocumentBytes } from './document-capacity'
 import { forma_encode_json } from './generated/design-kernel/design_kernel'
 import { exportFdInWorker, importFileInWorker } from './import-file-worker'
 import { importDesignBytes, type StructuredImportFormat } from './import-design-bytes'
+import { serializeDocumentJson } from './document-compact-json'
 import type { DesignDocument } from './model'
 export { localSave } from './local-store'
 import { localOpen } from './local-store'
@@ -27,12 +28,12 @@ export function documentDownloadName(name: string) {
   return /\.fd$/i.test(base) ? base : `${base}.fd`
 }
 export function exportDocument(doc: DesignDocument) {
-  download(documentDownloadName(doc.name), new Blob([new Uint8Array(forma_encode_json(JSON.stringify(doc))).buffer], { type: 'application/vnd.futureox-desgin' }))
+  download(documentDownloadName(doc.name), new Blob([new Uint8Array(forma_encode_json(serializeDocumentJson(doc))).buffer], { type: 'application/vnd.futureox-desgin' }))
 }
 export async function exportDocumentAsync(doc: DesignDocument, signal?: AbortSignal) {
   const bytes = typeof Worker === 'function'
     ? await exportFdInWorker(doc, signal)
-    : new Uint8Array(forma_encode_json(JSON.stringify(doc)))
+    : new Uint8Array(forma_encode_json(serializeDocumentJson(doc)))
   download(documentDownloadName(doc.name), new Blob([bytes.buffer as ArrayBuffer], { type: 'application/vnd.futureox-desgin' }))
 }
 export async function readDocument(file: File) {

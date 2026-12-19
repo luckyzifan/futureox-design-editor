@@ -6,6 +6,7 @@
 import { readFileSync } from 'node:fs'
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
+import { parseDocumentJson } from './document-compact-json'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -57,7 +58,7 @@ let mount: HTMLDivElement
 const editors: Editor[] = []
 
 function roundtripFd(doc: DesignDocument): DesignDocument {
-  return JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(doc)))) as DesignDocument
+  return parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(doc)))) as DesignDocument
 }
 
 function makeEditor(doc: DesignDocument): Editor {

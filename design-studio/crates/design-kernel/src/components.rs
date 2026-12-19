@@ -285,7 +285,9 @@ pub struct Slot {
 pub struct Component {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub slots: BTreeMap<String, Slot>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub variants: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, Property>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
@@ -314,9 +316,9 @@ pub struct Instance {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub slot_contents: BTreeMap<String, Vec<String>>,
     pub component_id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub overrides: Overrides,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub property_values: BTreeMap<String, Value>,
 }
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]

@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { defaultColorSettings } from './color'
 import { blank, node, paint, type DesignDocument } from './model'
@@ -64,10 +65,10 @@ test('strict FIG refuses encoded Display P3 and the explicit compatible copy rep
   restored.colorManagement!.compositingSpace = 'display-p3'
   expect(render(restored)).toEqual(original)
 
-  const fd = JSON.parse(forma_decode_json(forma_encode_json(source))) as DesignDocument
+  const fd = parseDocumentJson(forma_decode_json(forma_encode_json(source))) as DesignDocument
   const [sketch, sketchNotes] = export_sketch_report_json(source)
   expect(sketchNotes).toEqual([])
-  const sketchDoc = JSON.parse(import_sketch_json(sketch)).document as DesignDocument
+  const sketchDoc = parseDocumentJson(import_sketch_json(sketch)).document as DesignDocument
   for (const retained of [fd, sketchDoc]) {
     expect(retained.colorManagement?.compositingSpace).toBe('display-p3')
     expect(render(retained)).toEqual(original)

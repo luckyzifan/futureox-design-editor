@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // Unit & mounted regression tests for #2661 (Figma Specs #2547); no Electron/GPU claim.
+import { parseDocumentJson } from './document-compact-json'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -95,7 +96,7 @@ describe('#2661 Figma Specs regressions', () => {
     expect(isSpecification(converted)).toBe(false)
     expect(() => validateDocument(structuredClone(editor.state.doc))).not.toThrow()
     const encoded = new Uint8Array(forma_encode_json(JSON.stringify(editor.state.doc)))
-    expect(JSON.parse(forma_decode_json(encoded))).toEqual(editor.state.doc)
+    expect(parseDocumentJson(forma_decode_json(encoded))).toEqual(editor.state.doc)
 
     // Multi-color rich text specification outlined into a group also clears board metadata.
     const doc2 = blank('Spec Outline Multi')
@@ -113,7 +114,7 @@ describe('#2661 Figma Specs regressions', () => {
     expect(group.board).toBeUndefined()
     expect(() => validateDocument(structuredClone(editor2.state.doc))).not.toThrow()
     const encoded2 = new Uint8Array(forma_encode_json(JSON.stringify(editor2.state.doc)))
-    expect(JSON.parse(forma_decode_json(encoded2))).toEqual(editor2.state.doc)
+    expect(parseDocumentJson(forma_decode_json(encoded2))).toEqual(editor2.state.doc)
   })
 
   test('SpecificationDialog insert mode leaves zero orphans on Cancel and writes one atomic undo step on Save', async () => {

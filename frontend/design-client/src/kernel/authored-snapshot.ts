@@ -1,4 +1,5 @@
 import type { DesignDocument } from '../model'
+import { parseDocumentJson } from '../document-compact-json'
 import { applyDocumentPatch } from '../document-patch'
 
 export type AuthoredSnapshot = { json: string; document: DesignDocument }
@@ -7,6 +8,6 @@ export type AuthoredSnapshot = { json: string; document: DesignDocument }
  * nodes; it never substitutes a document ID or a hash for complete equality. */
 export function readAuthoredSnapshot(json: string, source?: AuthoredSnapshot): DesignDocument {
   if (typeof json === 'string' && json.length > 0 && source?.json === json) return source.document
-  const document = JSON.parse(json) as DesignDocument
+  const document = parseDocumentJson(json) as DesignDocument
   return applyDocumentPatch(document, { nodes: document.nodes, fields: {} })
 }

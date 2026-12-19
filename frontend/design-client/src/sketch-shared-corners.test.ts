@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { strFromU8, unzipSync } from 'fflate'
 import { emptySystem, installLibrary, prepareSketchLibrary } from './design-system'
@@ -63,7 +64,7 @@ test('FD and native formats preserve enabled, disabled, Max and independent radi
     const raw = JSON.parse(strFromU8(unzipSync(bytes)['document.json'])).layerStyles.objects[0].value
     expect(raw.skipCorners).toBe(!enabled)
     expect(raw.corners.radii).toEqual([3.4028234663852886e38,12,16,20])
-    const { document } = JSON.parse(import_sketch_json(bytes))
+    const { document } = parseDocumentJson(import_sketch_json(bytes))
     expect(document.designSystem.styles[id].sketchCorners).toEqual(style.sketchCorners)
   }
 })
@@ -88,7 +89,7 @@ test('older schemas, invalid profiles and non-paint styles cannot activate corne
 
 test('a Sketch library refresh updates linked corners but cannot edit the library from its consumer', async () => {
   const { doc, id } = fixture()
-  const source = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(doc)))).document as DesignDocument
+  const source = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(doc)))).document as DesignDocument
   const raw = source.designSystem!.sketchContainers!.sharedStyleFidelity as Record<string, {nativeCornerSettings: {corners: Record<string,unknown>}}>
   raw[id].nativeCornerSettings.corners.futureParameter = 3
   const dest = blank(), target = node('rectangle', 0, 0, 200, 100)

@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { strToU8, zipSync } from 'fflate'
 import { import_sketch_json } from './generated/design-kernel/design_kernel'
@@ -374,7 +375,7 @@ test('an imported Sketch archive maps Roboto named faces to the loaded variable 
     [`pages/${page}.json`]: strToU8(JSON.stringify({ _class: 'page', do_objectID: page, name: 'Page',
       layers: [layer(thinId, 'Thin', 'Roboto-Thin'), layer(boldId, 'Bold', 'Roboto-Bold')] })),
   })
-  const document = JSON.parse(import_sketch_json(bytes)).document as DesignDocument
+  const document = parseDocumentJson(import_sketch_json(bytes)).document as DesignDocument
   expect(document.nodes[thinId].textStyle?.weight).toBe(400)
   expect(document.nodes[boldId].textStyle?.weight).toBe(400)
   await matchBundledImportFonts(document)
