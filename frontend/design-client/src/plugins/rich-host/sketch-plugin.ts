@@ -734,6 +734,12 @@ function __createSketchRuntime(figma) {
       get selectedPage() { return wrapPage(figma.currentPage) },
       set selectedPage(p) { if (p && p._figmaNode) figma.currentPage = p._figmaNode },
       get selectedLayers() { return makeSelection(figma.currentPage) },
+      centerOnLayer: function (layer) {
+        const node = selectionLayerNodes.get(layer)
+        if (!node || node.removed) return
+        const box = node.absoluteBoundingBox
+        if (box) figma.viewport.center = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+      },
       getLayerWithID: function (id) {
         const found = figma.getNodeById(String(id))
         return found ? wrapLayer(found) : undefined
