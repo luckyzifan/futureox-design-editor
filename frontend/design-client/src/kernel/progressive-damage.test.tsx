@@ -3364,6 +3364,65 @@ test('desktop WebGPU cold start skips sub-1x startup/continuity previews and sub
   expect(tileCall!.options.view.zoom).toBeCloseTo(0.44, 6)
 })
 
+test('a settled desktop WebGPU viewport change skips the continuity preview and starts exact native tiles immediately', async () => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  vi.stubGlobal('navigator', { gpu: {} })
+  vi.stubGlobal('requestAnimationFrame', () => 1)
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+  Object.assign(worker.policy, { desktopFullMath: true, desktopDisplay: true })
+  worker.zooming = false
+  worker.cameraMoving = false
+  worker.dpr = 2
+  worker.dynamicPlan = true
+
+  // Unmanaged analytic Sketch backdrop pages keep the tiled exact path instead
+  // of wholeViewportCommit, so a settled jump would otherwise pay for a
+  // whole-viewport continuity capture before the exact tiles.
+  const doc = blank('settled filtered viewport')
+  const card = makeNode('rectangle', 0, 0, 1920, 1080)
+  card.effects = [makeEffect('background-blur')]
+  ;(card.effects[0] as any).sketchBackdrop = true
+  doc.nodes[card.id] = card
+  doc.pages[0].children = [card.id]
+  const h = harness(false, doc)
+  const size = { width: 512, height: 256 }
+  const base = { backend: 'webgpu' as const, ...size, view: { x: 0, y: 0, zoom: 1 }, rasterProfile: 'analytic' as const }
+  h.render(base)
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  if (worker.calls[0].options.tileViewport?.length === 0) {
+    worker.calls[0].resolve()
+    await vi.waitFor(() => expect(worker.calls).toHaveLength(2))
+  }
+  const first = worker.calls.at(-1)!
+  expect(Array.isArray(first.options.tileViewport) && first.options.tileViewport.length > 0).toBe(true)
+  expect(first.options.livePreview).not.toBe(true)
+  let gpuTile = 23100
+  const firstGpuIds: number[] = []
+  for (const tile of first.options.tileViewport) {
+    const id = gpuTile++
+    firstGpuIds.push(id)
+    first.progress({ ...tile, bytes: new Uint8Array(), backend: 'webgpu', gpuTile: id, cached: false })
+  }
+  first.resolve()
+  await flushRasterWork()
+  const parts = surfaceParts(h.render(base))
+  parts.compositor.props.onPresented({ view: base.view, ...size, dpr: 2, interaction: false,
+    ids: firstGpuIds },
+    parts.compositor.props.presentation, { client: worker.clients[0], deviceWorkerScope: 1, deviceIncarnation: 1, deviceOwner: 1 })
+  expect(surfaceParts(h.render(base)).wrapper.props['data-detail-ready']).toBe('true')
+
+  const before = worker.calls.length
+  const next = { ...base, view: { x: 0, y: 0, zoom: 0.25 } }
+  h.render(next)
+  await vi.waitFor(() => expect(worker.calls.length).toBeGreaterThan(before))
+  const requests = worker.calls.slice(before)
+  expect(requests.some(call => call.options.renderIntent === 'preview' || call.options.livePreview)).toBe(false)
+  const exact = requests.find(call => Array.isArray(call.options.tileViewport) && call.options.tileViewport.length > 0)
+  expect(exact).toBeDefined()
+  expect(exact!.options.renderIntent).toBe('canvas')
+  expect(exact!.options.tileViewport.every((tile: RasterTile) => tile.zoom === next.view.zoom * worker.dpr)).toBe(true)
+})
+
 test('cancelled optional coverage preview still proceeds to exact tile fill when the request stays current', async () => {
   vi.stubGlobal('WebGL2RenderingContext', class {})
   vi.stubGlobal('navigator', { gpu: {} })

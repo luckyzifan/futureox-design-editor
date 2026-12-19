@@ -100,6 +100,37 @@ test('#3264 a cancelled live preview is not shown as a red render failure while 
   expect(onRenderFailure).toHaveBeenCalledOnce()
 })
 
+test.each([false, true])('active CPU wheel navigation coalesces camera frames without cancelling the in-flight preview (hold=%s)', async hold => {
+  vi.stubEnv('VITE_DESIGN_NAVIGATION_SCHEDULE_HOLD', hold ? '1' : '0')
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+  const doc = blank('Active zoom')
+  const host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  const props = {
+    document: doc, pageId: doc.pages[0].id, width: 800, height: 600,
+    grid: false, backend: 'cpu' as const,
+  }
+  const render = async (zoom: number) => act(async () => {
+    root!.render(<ReferenceSurface {...props} view={{ x: 0, y: 0, zoom }} />)
+  })
+  state.pending = state.zoom = true
+  state.renders = state.cancels = 0
+  await render(2)
+  expect(state.renders).toBe(1)
+  await render(3)
+  await render(1.5)
+  // The active CPU preview keeps running and the latest camera waits in the
+  // single pending slot; no replacement request or cancellation is queued.
+  expect(state.cancels).toBe(0)
+  expect(state.renders).toBe(1)
+  // Once navigation is idle, a new camera still cancels obsolete work.
+  state.zoom = false
+  await render(0.5)
+  expect(state.cancels).toBeGreaterThan(0)
+})
+
 test.each([false, true])('reference wheel quiet preserves an identical in-flight exact frame unless a sample was held (hold=%s)', async hold => {
   vi.stubEnv('VITE_DESIGN_NAVIGATION_SCHEDULE_HOLD', hold ? '1' : '0')
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
