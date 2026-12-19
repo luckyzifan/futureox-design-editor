@@ -57,14 +57,26 @@ it.each(['cancelled', 'error'])('paste read %s leaves document/history/fonts int
     expect(editor.state.doc).toBe(before); expect(editor.state.version).toBe(version)
   } finally { editor.dispose() }
 })
+// A clipboard invocation can yield before the host read starts. Signal actual
+// adapter entry so these cases change selection/document while I/O is in flight.
+function deferredClipboard() {
+  let start!: () => void
+  let finish!: (value: unknown) => void
+  const started = new Promise<void>(resolve => { start = resolve })
+  const response = new Promise<unknown>(resolve => { finish = resolve })
+  return { started, finish, invoke: () => { start(); return response } }
+}
+
 it('late clipboard read cannot paste after selection changes', async () => {
   const source = fixture(), destination = fixture(), packet = source.editor.exportClipboard()!
   activateDocumentFonts(destination.editor.state.doc)
-  let complete!: (value: unknown) => void
-  vi.stubGlobal('window', { coreDesktop: { version: 1, clipboard: { read: () => new Promise(resolve => { complete = resolve }) } } })
+  const clipboard = deferredClipboard()
+  vi.stubGlobal('window', { coreDesktop: { version: 1, clipboard: { read: clipboard.invoke } } })
   const before = destination.editor.state.doc, version = destination.editor.state.version
-  try { const pending = dispatchEditorCommand(destination.editor, 'paste'); destination.editor.select([])
-    complete({ status: 'ok', forma: packet }); await pending; expectCurrentFonts(destination.editor)
+  try { const pending = dispatchEditorCommand(destination.editor, 'paste')
+    await clipboard.started
+    destination.editor.select([])
+    clipboard.finish({ status: 'ok', forma: packet }); await pending; expectCurrentFonts(destination.editor)
     expect(destination.editor.state.doc).toBe(before); expect(destination.editor.state.version).toBe(version)
   } finally { source.editor.dispose(); destination.editor.dispose() }
 })
@@ -85,12 +97,11 @@ it.each([
   const original = documentWithText('origin'), current = documentWithText('current')
   const editor = new Editor(original.doc); editor.select([original.id])
   const packet = editor.exportClipboard()!, originalSnapshot = editor.state.doc
-  let complete!: (value: unknown) => void
-  const deferred = () => new Promise(resolve => { complete = resolve })
-  vi.stubGlobal('window', { coreDesktop: { version: 1, clipboard: { read: deferred, write: deferred } } })
+  const clipboard = deferredClipboard()
+  vi.stubGlobal('window', { coreDesktop: { version: 1, clipboard: { read: clipboard.invoke, write: clipboard.invoke } } })
   try {
     const pending = dispatchEditorCommand(editor, command)
-    expect(complete).toBeTypeOf('function')
+    await clipboard.started
     editor.load(current.doc)
     editor.update([current.id], { text: '当前字体 117' })
     const before = editor.state.doc, version = editor.state.version, session = editor.sessionGeneration
@@ -99,7 +110,7 @@ it.each([
     expect(layout.glyphs.length).toBeGreaterThan(0)
     expect(layout.glyphs.every(g => (g as unknown as { fontId: string }).fontId === 'current')).toBe(true)
     expect(editor.canUndo).toBe(true)
-    complete({ status, message: 'clipboard unavailable', forma: packet }); await pending
+    clipboard.finish({ status, message: 'clipboard unavailable', forma: packet }); await pending
     expect(editor.state.doc).toBe(before); expect(editor.state.version).toBe(version)
     expect(editor.sessionGeneration).toBe(session); expect(editor.canUndo).toBe(true); expect(editor.canRedo).toBe(false)
     expect(pickingGeometryEpoch()).toBe(epoch)
