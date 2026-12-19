@@ -73,6 +73,15 @@ async function prepareOriginal(source, destination) {
   return destination
 }
 
+// Document admission enforces the filesystem's read-only bit. Keep the
+// original protected for the refusal check and edit a separate private file.
+// Do not use copyFile here: on some hosts it would carry the read-only mode.
+export async function prepareEditableFixture(originalPath) {
+  const file = path.join(path.dirname(originalPath), 'editable.fd')
+  await writeFile(file, await readFile(originalPath), { flag: 'wx', mode: 0o600 })
+  return file
+}
+
 export function retainDisplayAuthority(env, privateHome, authorityFile, platform = process.platform) {
   const next = { ...env }
   delete next.FUTUREOX_ACCEPTANCE_PROFILE
@@ -771,15 +780,21 @@ async function main() {
       observation.originalFixtureReason = error.message
     }
     await chmod(originalPath, 0o444)
+    const editablePath = await prepareEditableFixture(originalPath)
     const originalDirectory = path.dirname(originalPath)
     const namesBefore = await directoryNames(originalDirectory)
     const originalBefore = hashReadonlyFile(originalPath)
+    const editableBefore = hashReadonlyFile(editablePath)
+    if (editableBefore.sha256 !== originalBefore.sha256) throw Error('The editable fixture differs from the protected original')
     observation.originals = {
-      paths: [originalPath],
+      paths: [originalPath, editablePath],
       sourcePath: originalSource,
       sourceUnchanged: null,
       sourceHashBefore,
-      files: [{ path: originalPath, sha256Before: originalBefore.sha256, sha256After: null }],
+      files: [
+        { path: originalPath, sha256Before: originalBefore.sha256, sha256After: null },
+        { path: editablePath, sha256Before: editableBefore.sha256, sha256After: null },
+      ],
       namesBefore,
       unchanged: null,
       directoryUnchanged: null,
@@ -812,7 +827,7 @@ async function main() {
       // The macOS host accepts Finder file events and its Open menu. Launching
       // the executable directly does not synthesize a Finder open-file event.
       const openOnArgv = process.platform !== 'darwin' && (contract?.argvFiles ?? true)
-      ;({ app, page } = await launchPackaged(electron, executable, profile, openOnArgv ? [originalPath] : [], logs, launchOptions))
+      ;({ app, page } = await launchPackaged(electron, executable, profile, openOnArgv ? [editablePath] : [], logs, launchOptions))
       launched = true
       launchOptions.onStage('measure_packaged_runtime')
       observation.install.launchedFromInstall = true
@@ -864,7 +879,7 @@ async function main() {
       launchOptions.onStage('open_design')
       if (process.platform === 'darwin') {
         await page.locator('.app-shell[data-desktop-ready="true"]').waitFor({ timeout: 60000 })
-        await app.evaluate(({ app }, file) => app.emit('open-file', { preventDefault() {} }, file), originalPath)
+        await app.evaluate(({ app }, file) => app.emit('open-file', { preventDefault() {} }, file), editablePath)
         observation.openMethod = 'native_open_file_event'
       } else if (!openOnArgv) {
         await page.locator('.app-shell[data-desktop-ready="true"]').waitFor({ timeout: 60000 })
@@ -874,7 +889,7 @@ async function main() {
             dialog.showOpenDialog = original
             return { canceled: false, filePaths: [file] }
           }
-        }, originalPath)
+        }, editablePath)
         await page.getByRole('button', { name: /^(打开设计文件|Open design file)$/i }).click()
         observation.openMethod = 'native_open_home'
       } else {
@@ -976,7 +991,7 @@ async function main() {
         magic: 'FXDK',
         sha256: hashReadonlyFile(exportPath).sha256,
         path: exportPath,
-        independent: exportPath !== originalPath,
+        independent: exportPath !== originalPath && exportPath !== editablePath,
         dialog: 'electron_dialog_boundary',
         writer: 'sidecar.save',
         sidecarOpened: true,
@@ -993,7 +1008,8 @@ async function main() {
     const originalAfter = hashReadonlyFile(originalPath)
     const sourceHashAfter = hashReadonlyFile(originalSource).sha256
     observation.originals.files[0].sha256After = originalAfter.sha256
-    observation.originals.unchanged = originalAfter.sha256 === originalBefore.sha256
+    observation.originals.files[1].sha256After = hashReadonlyFile(editablePath).sha256
+    observation.originals.unchanged = observation.originals.files.every(file => file.sha256After === file.sha256Before)
     observation.originals.directoryUnchanged = namesBefore.join('\n') === namesAfter.join('\n')
     observation.originals.sourceUnchanged = sourceHashAfter === observation.originals.sourceHashBefore
     observation.originals.namesAfter = namesAfter

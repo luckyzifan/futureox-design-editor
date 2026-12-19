@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { buildDesktopFlowReport, DESKTOP_FLOW } from '../scripts/release-desktop-flow.mjs'
-import { attachMacDmgReadonly, bundleExecutable, enterCanvas, waitForSavedEdit, retainDisplayAuthority } from '../scripts/release-desktop-session.mjs'
+import { attachMacDmgReadonly, bundleExecutable, enterCanvas, prepareEditableFixture, waitForSavedEdit, retainDisplayAuthority } from '../scripts/release-desktop-session.mjs'
 import {
   assessObservedDesktopSession,
   bindInstalledDeb,
@@ -575,4 +575,25 @@ test('a new title alone cannot certify a persisted edit', async () => {
     const page = { async waitForFunction() {}, async evaluate() { return { ...valid, ...invalid } } }
     await assert.rejects(waitForSavedEdit(page, base, 'after', { timeout: 25 }), /workspace revision timed out/)
   }))
+})
+
+
+test('the protected original stays read-only while the private editor input is writable and byte-identical', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'fx-session-edit-'))
+  const original = path.join(dir, 'original.fd')
+  t.after(async () => {
+    await chmod(original, 0o600)
+    await rm(dir, { recursive: true, force: true })
+  })
+  const data = Buffer.from('FXDK fixture')
+  await writeFile(original, data)
+  await chmod(original, 0o444)
+  const editable = await prepareEditableFixture(original)
+  assert.notEqual(editable, original)
+  assert.deepEqual(await readFile(editable), data)
+  assert.equal((await stat(original)).mode & 0o222, 0)
+  assert.ok((await stat(editable)).mode & 0o200)
+  await writeFile(editable, 'separate file')
+  assert.deepEqual(await readFile(original), data)
+  await assert.rejects(prepareEditableFixture(original), { code: 'EEXIST' })
 })
