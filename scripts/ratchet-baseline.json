@@ -2,7 +2,6 @@
   "lineBudget": 3000,
   "fileLines": {
     "design-studio/crates/design-desktop-backend/src/large_document.rs": 4143,
-    "design-studio/crates/design-desktop-backend/src/workspace.rs": 3034,
     "design-studio/crates/design-gpu/src/compositor.rs": 5316,
     "design-studio/crates/design-gpu/src/device.rs": 4863,
     "design-studio/crates/design-kernel/src/dirty_region.rs": 3498,
@@ -30,14 +29,14 @@
     "frontend/design-client/src/kernel/gpu/webgpu.ts": 5002,
     "frontend/design-client/src/kernel/render-worker.ts": 5542,
     "frontend/design-client/src/plugins/rich-host/session.ts": 3353,
-    "frontend/design-desktop/src/main.mjs": 3389
+    "frontend/design-desktop/src/main.mjs": 3370
   },
   "counts": {
     "client-inline-locale-branch": 1041,
     "host-inline-locale-branch": 14,
     "client-raw-kernel-binding-import": 68,
     "client-notify-without-status": 270,
-    "client-non-null-assertion": 2424,
+    "client-non-null-assertion": 2423,
     "client-empty-catch": 259,
     "client-quoted-kernel-error-code": 0,
     "test-vi-stub-global": 2071,

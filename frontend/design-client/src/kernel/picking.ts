@@ -37,7 +37,7 @@ import { defaultLayout, defaultSizing, validNodeTransform, validateVariableModes
 import { connectorIntoSubtree, hasAutoCorners, hasSketchSmartLayout, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
 import { translationOnlyChanges } from './translation-preview'
 import { immutableDocument } from '../immutable-document'
-import { hydrateNodePatches, parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
+import { hydrateNodePatches, parseDocumentJson, restoreLayoutStops, serializeDocumentJson } from '../document-compact-json'
 import { poseOrigin } from './interaction-document-source'
 import { repeatExpandedOrigin } from '../repeat-transforms'
 
@@ -1531,7 +1531,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
         'componentKey',
       ] as const)
         if (n[key] === null) delete n[key]
-      nodes[id] = omitNullImages(n)
+      nodes[id] = omitNullImages(restoreLayoutStops(document.nodes[id], n))
     }
     const next = { ...document, nodes }
     rememberDocumentTransition(document, next, [...Object.keys(changes.nodes), ...changes.removed])

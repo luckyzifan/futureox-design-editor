@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { blank, node, paint, stroke, validateDocument, type DesignDocument } from './model'
-import { hydrateDocumentValue, hydrateNodePatches, parseDocumentJson, serializeDocumentJson } from './document-compact-json'
+import { hydrateDocumentValue, hydrateNodePatches, parseDocumentJson, restoreLayoutStops, serializeDocumentJson } from './document-compact-json'
 import { assertDocumentBytes, capacityFromMemory, utf8Bytes } from './document-capacity'
 
 function richDocument(count = 0): DesignDocument {
@@ -259,4 +259,28 @@ test('opaque metadata keeps empty keys and node properties retain their JSON des
   expect(Object.getPrototypeOf(restored)).toBe(Object.prototype)
   expect(Object.hasOwn(restored, '__proto__')).toBe(true)
   expect(restored.__proto__).toEqual({ custom: 'data' })
+})
+
+test('layout projection restores only an omitted solid placeholder on the same authored paint', () => {
+  const source = node('rectangle')
+  source.strokes = [stroke('#123456', 3)]
+  const fresh = () => {
+    const decoded = structuredClone(source)
+    decoded.fills[0].stops = []
+    decoded.strokes[0].paint.stops = []
+    return decoded
+  }
+  const restored = restoreLayoutStops(source, fresh())
+  expect(restored.fills).toEqual(source.fills)
+  expect(restored.strokes).toEqual(source.strokes)
+  const changed = fresh()
+  changed.fills[0].id = 'other'
+  changed.strokes[0].paint.color = '#000000'
+  restoreLayoutStops(source, changed)
+  expect(changed.fills[0].stops).toEqual([])
+  expect(changed.strokes[0].paint.stops).toEqual([])
+  source.fills[0].stops = []
+  expect(restoreLayoutStops(source, fresh()).fills[0].stops).toEqual([])
+  source.fills = [paint('#123456', 'linear')]
+  expect(restoreLayoutStops(source, fresh()).fills[0].stops).toEqual([])
 })
