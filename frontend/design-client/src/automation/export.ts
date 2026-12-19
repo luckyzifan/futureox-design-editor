@@ -47,8 +47,12 @@ export type CodeExportRegion = {
 }
 export type CodeAsset = AssetReference & { path: string; emitted: boolean; dataUrl?: string }
 export const EXPORT_LIMITS = Object.freeze({ nodes: 500, bytes: 8 * 1024 * 1024, nativeBytes: 32 * 1024 * 1024 - 64 * 1024, embeddedAsset: 256 * 1024, embeddedTotal: 2 * 1024 * 1024, previewPixels: 16 * 1024 * 1024 })
-const htmlEscape = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!)
-const cssString = (value: string) => `"${Array.from(value, char => /^[a-z\d _-]$/i.test(char) ? char : `\\${char.codePointAt(0)!.toString(16)} `).join('')}"`
+const HTML_ESCAPE: Readonly<Record<string, string>> = Object.freeze({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+})
+const htmlEscape = (value: string) => value.replace(/[&<>"']/g, char => HTML_ESCAPE[char]!)
+const CSS_STRING_SAFE = /^[a-z\d _-]$/i
+const cssString = (value: string) => `"${Array.from(value, char => CSS_STRING_SAFE.test(char) ? char : `\\${char.codePointAt(0)!.toString(16)} `).join('')}"`
 const number = (value: number) => {
   if (!Number.isFinite(value) || Math.abs(value) > 1e12) throw new AutomationError('invalid_params', 'Export contains invalid geometry')
   return String(Math.round(value * 1e6) / 1e6)
@@ -60,11 +64,15 @@ const CROSS_FADE = 'background-image:-webkit-cross-fade(url(a.png),url(b.png),0%
 const NAMED_COLORS = new Set('aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen currentcolor transparent'.split(' '))
 // rgb()/hsl() channel values may use exponent notation, e.g. 1e2 or 1e-2.
 const CSS_NUMBER = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?%?'
+const CSS_FUNCTION_COLOR = new RegExp(`^(?:rgb|rgba|hsl|hsla)\\(\\s*${CSS_NUMBER}(?:[\\s,]+${CSS_NUMBER}){2,3}\\s*(?:/\\s*${CSS_NUMBER}\\s*)?\\)$`, 'i')
+const CSS_COLOR_SPACE = /^color\((?:srgb|display-p3)\s+[\d.eE+\-\s/]+\)$/
+const HEX_COLOR = /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i
 function cssColor(value: string): string | undefined {
-  if (/^#[\da-f]{3,4}$/i.test(value) || /^#(?:[\da-f]{6}|[\da-f]{8})$/i.test(value)) return value.toLowerCase()
-  if (NAMED_COLORS.has(value.toLowerCase())) return value.toLowerCase()
-  if (new RegExp(`^(?:rgb|rgba|hsl|hsla)\\(\\s*${CSS_NUMBER}(?:[\\s,]+${CSS_NUMBER}){2,3}\\s*(?:/\\s*${CSS_NUMBER}\\s*)?\\)$`, 'i').test(value)) return value
-  if (/^color\((?:srgb|display-p3)\s+[\d.eE+\-\s/]+\)$/.test(value)) return value
+  if (HEX_COLOR.test(value)) return value.toLowerCase()
+  const lower = value.toLowerCase()
+  if (NAMED_COLORS.has(lower)) return lower
+  if (CSS_FUNCTION_COLOR.test(value)) return value
+  if (CSS_COLOR_SPACE.test(value)) return value
   return undefined
 }
 function stableJson(value: unknown): string {
