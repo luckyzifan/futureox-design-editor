@@ -127,6 +127,44 @@ async fn delta_commit_plain_document_roundtrips_and_replays() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn delta_commit_resource_document_roundtrips_with_precomputed_paths() {
+    let f = Fixture::new();
+    let store = WorkspaceStore::open(&f.db()).await.unwrap();
+    let mut first = document("first");
+    first["fonts"] = json!({"a/~font": {"family": "Embedded", "data": "A".repeat(1024)}});
+    let entry = store.commit(&first, None, "first").await.unwrap();
+    let delta = WorkspaceDelta {
+        name: Some("delta-resource".into()),
+        schema_version: None,
+        pages: None,
+        nodes: BTreeMap::new(),
+        upserted_nodes: None,
+        deleted_nodes: None,
+    };
+    let saved = store
+        .commit_delta(ID, entry.revision, "delta-resource", delta)
+        .await
+        .unwrap();
+    assert_eq!(saved.revision, 2);
+    let read = store.read(ID, None).await.unwrap();
+    assert_eq!(read.document["name"], "delta-resource");
+    assert_eq!(read.document["fonts"], first["fonts"]);
+    assert_eq!(
+        read.document["lifetimeProbeExtension"],
+        first["lifetimeProbeExtension"]
+    );
+    assert_eq!(read.entry.hash, saved.hash);
+    let snapshot: Vec<u8> = sqlx::query_scalar("SELECT snapshot FROM revisions WHERE revision=2")
+        .fetch_one(&store.sqlite().await)
+        .await
+        .unwrap();
+    let envelope: Value = serde_json::from_slice(&snapshot).unwrap();
+    assert_eq!(envelope["resources"].as_array().unwrap().len(), 1);
+    assert_eq!(envelope["resources"][0]["pointer"], "/fonts/a~1~0font/data");
+    store.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn release_keeps_old_head_integrity_check_before_any_write() {
     let f = Fixture::new(); let store = WorkspaceStore::open(&f.db()).await.unwrap();
     store.commit(&document("first"), None, "first").await.unwrap();

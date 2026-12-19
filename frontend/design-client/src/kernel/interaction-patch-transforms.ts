@@ -66,10 +66,23 @@ export function compactTransformWire(before: DesignDocument, patch: DocumentPatc
     fill.kind === 'image' && typeof fill.image === 'string' && fill.image.length > 4096))) return
   const transforms = transformOnlyPatch(before, patch)
   if (!transforms) return
-  const wire = JSON.stringify(transforms)
+  const wire = JSON.stringify({ transforms })
   // A compact commit without a base receipt would be rejected by the worker.
   // Keep the ordinary patch transport when even the transforms exceed the cap.
   return boundedPatchWire(wire) ? wire : undefined
+}
+
+/** Unwrap only the exact envelope the Rust preparer admits. Entries and base
+ * equality stay validated by expandTransformOnlyPatch. */
+export function parseCompactTransformWire(raw: string): Record<string, Matrix> {
+  const parsed: unknown = JSON.parse(raw)
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+      Object.keys(parsed).length !== 1 || !Object.hasOwn(parsed, 'transforms'))
+    throw Error('Invalid transform-only wire')
+  const transforms = (parsed as { transforms: unknown }).transforms
+  if (!transforms || typeof transforms !== 'object' || Array.isArray(transforms))
+    throw Error('Invalid transform-only wire')
+  return transforms as Record<string, Matrix>
 }
 
 export function transformOnlyPatch(before: DesignDocument, patch: DocumentPatch): Record<string, Matrix> | undefined {

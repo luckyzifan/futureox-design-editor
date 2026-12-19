@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { blank, effect, node, paint, stroke, type Matrix } from '../model'
 import { applyDocumentPatch, type DocumentPatch } from '../document-patch'
-import { bitmapRotationPatch, compactTransformWire, expandBitmapRotationPatch, expandTransformOnlyPatch, interactionPatchTransforms, isBitmapTranslationPatch, isInnerShadowPosePatch, isProgressiveBlurEditPatch, transformOnlyPatch } from './interaction-patch-transforms'
+import { bitmapRotationPatch, compactTransformWire, expandBitmapRotationPatch, expandTransformOnlyPatch, interactionPatchTransforms, isBitmapTranslationPatch, isInnerShadowPosePatch, isProgressiveBlurEditPatch, parseCompactTransformWire, transformOnlyPatch } from './interaction-patch-transforms'
 
 test('pose admission compares normalized authored paints and still rejects actual edits', () => {
   const before=blank(), path=node('vector',0,0,32,32), id=path.id
@@ -102,7 +102,11 @@ test('compact commits respect the wire and selection bounds independently of liv
     patch.nodes[leaf.id] = { ...leaf, transform: [1, 0, 0, 1, 4, 0] }
     if (i === 127) {
       const wire = compactTransformWire(before, patch)!
-      expect(expandTransformOnlyPatch(before, JSON.parse(wire))).toEqual(patch)
+      expect(wire.startsWith('{"transforms":')).toBe(true)
+      expect(wire.length * 3).toBeLessThanOrEqual(64 * 1024)
+      expect(parseCompactTransformWire(wire)).toEqual(
+        Object.fromEntries(Object.keys(patch.nodes).map(id => [id, patch.nodes[id]!.transform])))
+      expect(expandTransformOnlyPatch(before, parseCompactTransformWire(wire))).toEqual(patch)
       expect(interactionPatchTransforms(before, patch, Object.keys(patch.nodes))).toBeNull()
     }
   }
@@ -116,6 +120,15 @@ test('compact commits respect the wire and selection bounds independently of liv
   expect(compactTransformWire(before, { fields: {}, nodes: {
     [large.id]: { ...large, transform: [1, 0, 0, 1, 4, 0] },
   } })).toBeUndefined()
+})
+
+test('compact transform envelopes reject malformed wrappers and bare maps', () => {
+  for (const raw of [
+    '{broken', '{}', '[]', 'null', 'true', '"transforms"', '{"transforms":null}', '{"transforms":[]}',
+    '{"transforms":{},"fields":{}}', '{"transforms":{"a":[1,0,0,1,0,0]},"extra":1}',
+    '{"a":[1,0,0,1,0,0]}', '{"nodes":{},"fields":{}}',
+  ]) expect(() => parseCompactTransformWire(raw)).toThrow()
+  expect(parseCompactTransformWire('{"transforms":{"a":[1,0,0,1,4,0]}}')).toEqual({ a: [1, 0, 0, 1, 4, 0] })
 })
 
 test('progressive blur repair admits a single changed radius field and excludes unrelated edits', () => {

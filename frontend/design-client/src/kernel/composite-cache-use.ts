@@ -14,20 +14,29 @@ export type CompositeCacheFrame<T extends CompositeCacheTile> = CompositeCacheOw
   items: readonly (Omit<CompositeItem, 'tile'> & { tile: T })[]
 }
 
+type CompositeContributorCacheEntry = {
+  items: readonly (Omit<CompositeItem, 'tile'> & { tile: CompositeCacheTile })[]
+  viewX: number; viewY: number; zoom: number; width: number; height: number; dpr: number
+  used: Set<unknown>
+}
+/** Committed frames have new identity; the filtered list and geometry snapshot
+ * still guard calls that reuse a frame after live/ready/current changed. */
+const contributorCache = new WeakMap<object, CompositeContributorCacheEntry>()
+
 /** Cache use is actual visible fragment ownership, not intersection alone.
  * Never infer a replacement from a new delivery that has not become ready on
- * this live device. A stale frame cannot confer use on a newer camera/owner.
+ * this live device. A stale frame cannot confer use on a newer camera/owner. The
+ * returned Set is shared for identical validated inputs and is read-only to callers.
  */
 export function visibleCompositeContributors<T extends CompositeCacheTile>(
   frame: CompositeCacheFrame<T> | null, current: CompositeCacheOwner | null,
   live: ReadonlyMap<string, T>, ready: ReadonlySet<string>,
 ): Set<T> {
-  const used = new Set<T>()
   if (!frame || !current || !current.client || !current.visible ||
       (['document', 'revision', 'pageId', 'epoch', 'backend', 'client', 'resident', 'deviceKey', 'visible', 'width', 'height', 'dpr'] as const)
         .some(key => !Object.is(frame[key], current[key])) ||
       (['x', 'y', 'zoom'] as const).some(key => !Object.is(frame.view[key], current.view[key])) ||
-      ![frame.width, frame.height, frame.dpr].every(value => Number.isFinite(value) && value > 0)) return used
+      ![frame.width, frame.height, frame.dpr].every(value => Number.isFinite(value) && value > 0)) return new Set<T>()
   const items = frame.items.filter(item => {
     const tile = item.tile
     return item.active && live.get(tile.key) === tile && ready.has(tile.key) &&
@@ -35,8 +44,17 @@ export function visibleCompositeContributors<T extends CompositeCacheTile>(
       (!current.resident || Number.isSafeInteger(tile.gpuTile) && tile.gpuTile! > 0 && !!current.deviceKey &&
         tile.residentDevice?.client === current.client && tile.residentDevice.key === current.deviceKey)
   })
+  const cached = contributorCache.get(frame)
+  if (cached && cached.items.length === items.length &&
+      Object.is(cached.viewX, frame.view.x) && Object.is(cached.viewY, frame.view.y) &&
+      Object.is(cached.zoom, frame.view.zoom) && Object.is(cached.width, frame.width) &&
+      Object.is(cached.height, frame.height) && Object.is(cached.dpr, frame.dpr) &&
+      items.every((item, index) => item === cached.items[index])) return cached.used as Set<T>
+  const used = new Set<T>()
   for (const row of compositeDrawPlan(items, frame.view, frame.width, frame.height))
     if (compositeRasterQuad(row.placement, row.clip, frame.width, frame.height, frame.dpr)) used.add(row.item.tile as T)
+  contributorCache.set(frame, { items, viewX: frame.view.x, viewY: frame.view.y, zoom: frame.view.zoom,
+    width: frame.width, height: frame.height, dpr: frame.dpr, used })
   return used
 }
 
