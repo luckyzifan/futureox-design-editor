@@ -13,7 +13,7 @@ import { hasSchema38Features } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
 import {
   defaultLayout, defaultSizing, defaultTextStyle, uid, LAYOUT_GAP_LIMIT,
-  type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
+  type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type EllipseArc, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
 } from '../../model'
 import { styleTextRange } from '../../text'
 import {
@@ -30,6 +30,8 @@ import {
   toFigmaEffects, toFigmaFills, type PluginImage,
 } from './figma-paints'
 import { PluginApiError, PluginClosed } from './errors'
+import { createSketchHostSupport, parameterValues, unpackHostBinaryMessage } from './sketch-host'
+import type { SketchProcessRunner } from './sketch-process'
 import { figmaType } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
 import { pluginEditorType, type PluginLaunchMode } from './manifest'
@@ -108,7 +110,7 @@ type Working = {
   text: string
   italic: boolean
   textDecoration: 'NONE' | 'UNDERLINE' | 'STRIKETHROUGH'
-  textRuns?: TextRun[]
+  textRuns?: TextRun[]; arc?: EllipseArc
 }
 
 type AutomationOp = { method: string; params?: Record<string, unknown> }
@@ -136,6 +138,7 @@ export type PluginSessionOptions = {
   name: string
   pluginId: string
   sketchCompatibility?: boolean
+  sketchResources?: ReadonlyMap<string, Uint8Array>
   /** Isolated storage namespace for Web clientStorage (host-derived, never raw manifest.id alone). */
   storageScope?: string
   command?: string
@@ -152,7 +155,7 @@ export type PluginSessionOptions = {
   /** Values supplied by the host for a quick-action run. No parameter prompt is opened. */
   parameters?: Readonly<Record<string, string | boolean>> | null
   /** Open-document file key for a use_figma run. The Plugins panel leaves this unset. */
-  fileKey?: string | null
+  fileKey?: string | null; locale?: string
   fetch?: PluginFetch
   hooks?: Hooks
   systemFonts?: PluginSystemFonts
@@ -162,6 +165,10 @@ export type PluginSessionOptions = {
   limits?: PluginHostLimitOverrides
   /** Optional host-owned interactive prompt handler (e.g. Sketch UI.getInputFromUser). Absent fails closed. */
   onPromptInput?: (request: PluginPromptRequest) => Promise<PluginPromptResult> | PluginPromptResult
+  /** Optional host-owned synchronous process bridge for Sketch package resource executables. */
+  runSketchCommand?: SketchProcessRunner
+  /** Optional serializable Sketch action context for an action-launched command. */
+  sketchActionContext?: Record<string, unknown>
 }
 
 export type PluginPromptRequest = {
@@ -201,19 +208,6 @@ const WEIGHT_NAMES: [number, string][] = [[100, 'Thin'], [200, 'Extra Light'], [
 /** There is no account or collaboration session; the plugin still sees a stable local identity. */
 const LOCAL_USER = Object.freeze({ id: 'local', name: 'Local user', color: '#0D99FF', photoUrl: null })
 
-function parameterValues(value: PluginSessionOptions['parameters']) {
-  if (value == null) return null
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new PluginApiError('invalid_value', 'Plugin parameters must be an object')
-  const result: Record<string, string | boolean> = {}
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry !== 'string' && typeof entry !== 'boolean')
-      throw new PluginApiError('invalid_value', 'Plugin parameter values must be strings or booleans')
-    result[key] = entry
-  }
-  return result
-}
-
 function clampSize(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
 }
@@ -221,24 +215,6 @@ function styleName(weight: number): string {
   let best = WEIGHT_NAMES[3]
   for (const entry of WEIGHT_NAMES) if (Math.abs(entry[0] - weight) < Math.abs(best[0] - weight)) best = entry
   return best[1]
-}
-function unpackHostBinaryMessage(value: unknown, depth = 0): unknown {
-  if (depth > 32 || value === null || typeof value !== 'object') return value
-  if (Array.isArray(value)) return value.map(item => unpackHostBinaryMessage(item, depth + 1))
-  const rec = value as Record<string, unknown>
-  const keys = Object.keys(rec)
-  if (keys.length === 1 && keys[0] === '__futureox_u8__' && typeof rec.__futureox_u8__ === 'string') {
-    const binary = atob(rec.__futureox_u8__)
-    const out = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
-    return out
-  }
-  const out: Record<string, unknown> = {}
-  for (const key of keys) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
-    out[key] = unpackHostBinaryMessage(rec[key], depth + 1)
-  }
-  return out
 }
 export type PluginSession = ReturnType<typeof createPluginSession>
 
@@ -298,6 +274,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let flushes = 0
   let calls = 0
   let applying = 0
+  const sketchHost = createSketchHostSupport({
+    editor, mode, command: options.command, sketchCompatibility: options.sketchCompatibility === true,
+    sketchResources: options.sketchResources, hostLimits,
+    commandCount: () => commands.length,
+    apply: work => { applying += 1; try { work() } finally { applying -= 1 } },
+    hasImage: hash => images.has(hash),
+    putImage: (hash, mime, bytes, base64) => { images.set(hash, { mime, bytes, base64 }); imageUrls.set(dataUrlForImage(mime, base64), hash) },
+    runSketchCommand: options.runSketchCommand,
+  })
   let pluginStore: PluginDataStore = {}
   let pluginStoreDirty = false
   let fontFamilies: Record<string, { family: string }> | null = null
@@ -307,7 +292,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const pageSelections = new Map<string, string[]>()
   const committedStrokePrefs = new Map<string, StrokeStylePrefs>()
   const modeAliases = new Map<string, Map<string, string>>()
-
   function markCommandsDirty() {
     commandVersion += 1
     cachedStaged = null
@@ -385,7 +369,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     return { parentId: undefined, pageId: doc.pages[0]?.id ?? '' }
   }
-
   function failIfReplaced() {
     if (editor.state.doc.id !== documentId || editor.sessionGeneration !== sessionId)
       throw new PluginApiError('document_changed', 'The open document changed while the plugin was running')
@@ -776,7 +759,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       text: node.text,
       italic: Boolean(node.textRuns?.length && node.textRuns.every(run => run.italic)),
       textDecoration: node.textRuns?.some(run => run.strikethrough) ? 'STRIKETHROUGH' : node.textRuns?.some(run => run.underline) ? 'UNDERLINE' : 'NONE',
-      textRuns: node.textRuns ? structuredClone(node.textRuns) : undefined,
+      textRuns: node.textRuns ? structuredClone(node.textRuns) : undefined, arc: node.arc ? structuredClone(node.arc) : undefined,
     }
   }
   function fromDocument(id: string): Working {
@@ -1815,6 +1798,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       calls += 1
       if (calls > PLUGIN_LIMITS.hostCalls) throw new PluginApiError('plugin_limit', `Plugin exceeded ${PLUGIN_LIMITS.hostCalls} host calls`)
       const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
+      const sketch = sketchHost.handle(op, body)
+      if (sketch.handled) return sketch.value
       if (op === 'readReactions') {
         const id = shortText(body.id, 'id', 80)
         const doc = stagedView().document
@@ -2027,7 +2012,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'meta') return {
         pluginId, command: options.command ?? null, editorType: pluginEditorType(mode), mode, fileKey: options.fileKey ?? null,
-        currentUser: LOCAL_USER, permissions, parameters,
+        currentUser: LOCAL_USER, permissions, parameters, locale: options.locale ?? 'en-US',
+        ...(options.sketchActionContext ? { actionContext: options.sketchActionContext } : {}),
         limits: {
           imageBytes: hostLimits.imageBytes,
           exportBase64Chars: hostLimits.exportBase64Chars,
@@ -2045,7 +2031,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           codegenListening = body.active !== false
           return null
         }
-        if (type !== 'documentchange' && type !== 'currentpagechange' && type !== 'selectionchange')
+        if (type !== 'documentchange' && type !== 'currentpagechange' && type !== 'selectionchange' && type !== 'drop')
           throw new PluginApiError('invalid_value', 'Unknown plugin editor event')
         if (body.active === false) listeners.delete(type)
         else listeners.add(type)

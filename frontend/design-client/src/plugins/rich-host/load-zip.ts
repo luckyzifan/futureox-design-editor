@@ -7,6 +7,7 @@ import {
   pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
 import { buildSketchPluginBundle, isSketchPluginManifest } from './sketch-plugin'
+import { admitSketchBundleResource, sketchBundleResourceName } from './sketch-resources'
 import { crc32Update } from '../../shared/checksums'
 
 const EOCD_SIG = 0x06054b50
@@ -242,14 +243,21 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBu
   }
   if (isSketchPluginManifest(rawManifest, manifestPath)) {
     const sketchFiles = new Map<string, string>()
+    const sketchResources = new Map<string, Uint8Array>()
     for (const [fullPath, data] of files) {
+      const resource = sketchBundleResourceName(manifestPath, fullPath)
+      if (resource) {
+        admitSketchBundleResource(sketchResources, resource, data.byteLength)
+        sketchResources.set(resource, data)
+        continue
+      }
       if (!fullPath.startsWith(root) || fullPath === manifestPath) continue
       const rel = fullPath.slice(root.length)
       if (!/\.(?:m?js|cocoascript|json)$/i.test(rel)) continue
       sketchFiles.set(rel, textFile(data, rel))
     }
-    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles)
-    return { ...sketchBundle, storageScope: `zip:${archiveFingerprint}:${sketchBundle.manifest.id}` }
+    const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles, sketchResources)
+    return { ...sketchBundle, sketchResources, storageScope: `zip:${archiveFingerprint}:${sketchBundle.manifest.id}` }
   }
   const read = (relative: string, limit: number) => {
     const data = files.get(`${root}${relative}`)
