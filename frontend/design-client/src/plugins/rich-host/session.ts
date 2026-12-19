@@ -1,3 +1,4 @@
+import { parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './figma-geometry'
 import { createEditorDesignAutomation } from '../../automation'
 import { capturePluginRegion } from '../../automation/export'
 import { AutomationError } from '../../automation/types'
@@ -215,27 +216,6 @@ function parameterValues(value: PluginSessionOptions['parameters']) {
 
 function clampSize(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
-}
-/** Figma rotation pivots around the node's top-left (x, y) origin, preserving tx and ty. */
-function withRotation(matrix: Matrix, degrees: number): Matrix {
-  const [a, b, c, d, tx, ty] = matrix
-  const sx = Math.hypot(a, b) || 1
-  const sy = Math.hypot(c, d) || 1
-  const sign = a * d - b * c < 0 ? -1 : 1
-  const rad = degrees * Math.PI / 180
-  const cos = Math.cos(rad)
-  const sin = Math.sin(rad)
-  const na = sx * cos
-  const nb = -sx * sin
-  const nc = sy * sin * sign
-  const nd = sy * cos * sign
-  return [na, nb, nc, nd, tx, ty]
-}
-function rotationOf(matrix: Matrix): number {
-  const degrees = Math.atan2(-matrix[1], matrix[0]) * 180 / Math.PI
-  if (!Number.isFinite(degrees)) return 0
-  const rounded = Math.round(degrees * 1000) / 1000
-  return rounded === 0 ? 0 : rounded
 }
 function styleName(weight: number): string {
   let best = WEIGHT_NAMES[3]
@@ -735,16 +715,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const pixels = unit === 'PIXELS' ? amount : unit === 'PERCENT' ? amount / 100 * fontSize : NaN
     return finite(pixels, 'letterSpacing', -1000, 1000)
   }
-  function relativeMatrix(value: unknown): Matrix {
-    if (!Array.isArray(value) || value.length !== 2 || !Array.isArray(value[0]) || !Array.isArray(value[1]) || value[0].length < 3 || value[1].length < 3)
-      throw new PluginApiError('invalid_value', 'relativeTransform must be a 2×3 matrix')
-    const matrix = [value[0][0], value[1][0], value[0][1], value[1][1], value[0][2], value[1][2]]
-    if (matrix.some(item => typeof item !== 'number' || !Number.isFinite(item)))
-      throw new PluginApiError('invalid_value', 'relativeTransform must be finite')
-    const determinant = matrix[0] * matrix[3] - matrix[1] * matrix[2]
-    if (Math.abs(determinant) < 1e-8) throw new PluginApiError('invalid_value', 'relativeTransform is singular')
-    return matrix as Matrix
-  }
   function loadPluginStore() {
     if (!pluginStoreDirty) pluginStore = readPluginData(editor.authoredDocument)
   }
@@ -961,16 +931,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (working.text.length || resolved.italic) patch.textRuns = decorationRuns(working)
     } else if (key === 'arcData') {
       if (working.kind !== 'ellipse') throw new PluginApiError('invalid_kind', 'arcData is only available on ellipses')
-      const spec = record(value, 'arcData')
-      const start = finite(spec.startingAngle, 'arcData.startingAngle', -Number.MAX_VALUE, Number.MAX_VALUE)
-      const end = finite(spec.endingAngle, 'arcData.endingAngle', -Number.MAX_VALUE, Number.MAX_VALUE)
-      const innerRadius = finite(spec.innerRadius, 'arcData.innerRadius', 0, 1)
-      const turn = 2 * Math.PI
-      const sweep = end - start
-      const tolerance = Math.min(1e-9, 2 * Number.EPSILON * Math.max(1, Math.abs(start), Math.abs(end)))
-      if (!Number.isFinite(sweep) || Math.abs(sweep) > turn + tolerance)
-        throw new PluginApiError('invalid_value', 'arcData sweep must be within one turn')
-      patch.arc = { startAngle: start, sweepAngle: Math.max(-turn, Math.min(turn, sweep)), innerRadius }
+      patch.arc = parseEllipseArc(value)
     } else if (key === 'pointCount') patch.points = finite(value, 'pointCount', 3, 128)
     else if (key === 'innerRadius') patch.innerRadius = finite(value, 'innerRadius', 0, 1)
     else if (key === 'layoutMode' || key === 'itemSpacing' || key === 'paddingTop' || key === 'paddingRight' || key === 'paddingBottom' || key === 'paddingLeft' || key === 'primaryAxisAlignItems' || key === 'counterAxisAlignItems') {

@@ -138,8 +138,14 @@ function findChildren(id, callback) {
 function wrap(id) {
   if (proxies.has(id)) return proxies.get(id)
   const proxy = new Proxy({ id: id }, {
-    has: function (target, prop) {
-      return prop === 'resize' || prop === 'resizeWithoutConstraints' || prop === 'rescale' || Reflect.has(target, prop)
+    has: function (target, key) {
+      if (key === 'children' || key === 'appendChild' || key === 'insertChild') {
+        if (dead.has(id)) return false
+        const type = read(id).type
+        return type === 'FRAME' || type === 'GROUP' || type === 'SECTION' || type === 'COMPONENT' ||
+          type === 'COMPONENT_SET' || type === 'INSTANCE' || type === 'BOOLEAN_OPERATION'
+      }
+      return key === 'resize' || key === 'resizeWithoutConstraints' || key === 'rescale' || Reflect.has(target, key)
     },
     get: function (target, prop) {
       if (typeof prop !== 'string' || prop === 'then') return undefined

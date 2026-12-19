@@ -87,3 +87,39 @@ it('rejects bad values and non-ellipse targets without losing a subsequent valid
     expect(nodes.find(x=>x.kind==='rectangle')?.arc).toBeUndefined()
   } finally {app.close();editor.dispose()}
 })
+
+it('keeps feature detection, resize and editable sectors together after a pie chart is reopened', async () => {
+  const editor = new Editor(blank('Chart'))
+  try {
+    const run = await openPlugin(editor, plugin(`
+      const chart = figma.createFrame()
+      if (!('appendChild' in chart) || !('resize' in chart)) throw Error('missing frame operation')
+      chart.resize(96, 96)
+      const values = [1, 2, 3, 4]
+      let start = 0
+      for (const value of values) {
+        const sector = figma.createEllipse()
+        const end = start + value * Math.PI / 5
+        chart.appendChild(sector)
+        sector.resize(96, 96)
+        sector.arcData = { startingAngle: start, endingAngle: end, innerRadius: 0 }
+        start = end
+      }
+      figma.closePlugin()
+    `))
+    run.close()
+    const doc = editor.authoredDocument
+    const reopened = decodeDocumentBinary(encodeDocumentBinary(doc)) as DesignDocument
+    const chart = reopened.nodes[reopened.pages[0].children[0]]
+    expect(chart.children).toHaveLength(4)
+    let start = 0
+    chart.children.forEach((id, i) => {
+      const sector = reopened.nodes[id]
+      expect(sector).toMatchObject({ kind: 'ellipse', width: 96, height: 96 })
+      expect(sector.arc?.startAngle).toBeCloseTo(start)
+      expect(sector.arc?.sweepAngle).toBeCloseTo((i + 1) * Math.PI / 5)
+      start += (i + 1) * Math.PI / 5
+    })
+    expect(pixels(reopened)).toEqual(pixels(doc))
+  } finally { editor.dispose() }
+})
