@@ -493,6 +493,7 @@ impl Engine {
                 &options,
                 request.color_output.unwrap_or_default(),
                 pixel_dims,
+                if bit_depth == Some(8) { 8 } else { 16 },
             )
         } else {
             match unmanaged_byte_space(request.color_output) {
@@ -1610,7 +1611,7 @@ pub fn encode_color_png(
     settings: crate::color::ColorSettings,
     output: crate::color::ColorOutput,
 ) -> Result<Vec<u8>, String> {
-    encode_color_png_with_density(width, height, pixels, settings, output, None)
+    encode_color_png_with_density(width, height, pixels, settings, output, None, 16)
 }
 
 pub(crate) fn encode_color_png_with_density(
@@ -1620,10 +1621,14 @@ pub(crate) fn encode_color_png_with_density(
     settings: crate::color::ColorSettings,
     output: crate::color::ColorOutput,
     pixel_dims: Option<png::PixelDimensions>,
+    bit_depth: u8,
 ) -> Result<Vec<u8>, String> {
     use crate::color::ColorSpace;
     validate_size(width, height)?;
     settings.validate()?;
+    if bit_depth != 8 && bit_depth != 16 {
+        return Err("PNG color bit depth must be 8 or 16".into());
+    }
     if pixels.len() != width as usize * height as usize
         || pixels.iter().flat_map(|p| p.0).any(|v| !v.is_finite())
     {
@@ -1641,24 +1646,39 @@ pub(crate) fn encode_color_png_with_density(
         ColorSpace::A98 | ColorSpace::ProPhoto => None,
         _ => return Err("PNG output requires an RGB color space".into()),
     };
-    let mut bytes = Vec::with_capacity(pixels.len() * 8);
+    let narrow = bit_depth == 8;
+    let mut bytes = Vec::with_capacity(pixels.len() * if narrow { 4 } else { 8 });
     let transform = settings.prepare_output(output);
-    for pixel in pixels {
-        let mut rgba = [0u8; 8];
-        for (channel, pair) in transform
-            .apply(*pixel)
-            .into_iter()
-            .zip(rgba.chunks_exact_mut(2))
-        {
-            let value = (channel.clamp(0., 1.) * 65535.).round_ties_even() as u16;
-            pair.copy_from_slice(&value.to_be_bytes());
+    if narrow {
+        for pixel in pixels {
+            for channel in transform.apply(*pixel) {
+                // Exact 16-bit-to-8-bit reduction used by rewrite_png_depth.
+                let wide = (channel.clamp(0., 1.) * 65535.).round_ties_even() as u16;
+                bytes.push(((u32::from(wide) * 255 + 32767) / 65535) as u8);
+            }
         }
-        bytes.extend_from_slice(&rgba);
+    } else {
+        for pixel in pixels {
+            let mut rgba = [0u8; 8];
+            for (channel, pair) in transform
+                .apply(*pixel)
+                .into_iter()
+                .zip(rgba.chunks_exact_mut(2))
+            {
+                let value = (channel.clamp(0., 1.) * 65535.).round_ties_even() as u16;
+                pair.copy_from_slice(&value.to_be_bytes());
+            }
+            bytes.extend_from_slice(&rgba);
+        }
     }
     let mut png = Vec::new();
     let mut info = png::Info::with_size(width, height);
     info.color_type = png::ColorType::Rgba;
-    info.bit_depth = png::BitDepth::Sixteen;
+    info.bit_depth = if narrow {
+        png::BitDepth::Eight
+    } else {
+        png::BitDepth::Sixteen
+    };
     info.pixel_dims = pixel_dims;
     // Keep ordinary ICC-aware viewers color-correct for non-sRGB SDR/wide-gamut
     // exports while obeying PNG 3rd ed §11.3.3.5 (sRGB and iCCP are mutually
@@ -1707,7 +1727,15 @@ pub(crate) fn encode_color_png_with_density(
             .write_chunk(png::chunk::ChunkType(*b"cICP"), &codes)
             .map_err(|e| e.to_string())?;
     }
-    writer.write_image_data(&bytes).map_err(|e| e.to_string())?;
+    if narrow {
+        let mut rows = writer.stream_writer().map_err(|e| e.to_string())?;
+        for row in bytes.chunks_exact(width as usize * 4) {
+            rows.write_all(row).map_err(|e| e.to_string())?;
+        }
+        rows.finish().map_err(|e| e.to_string())?;
+    } else {
+        writer.write_image_data(&bytes).map_err(|e| e.to_string())?;
+    }
     writer.finish().map_err(|e| e.to_string())?;
     Ok(png)
 }

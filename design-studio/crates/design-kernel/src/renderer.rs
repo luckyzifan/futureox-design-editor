@@ -7123,13 +7123,14 @@ impl Engine {
         options: &RenderOptions,
         output: crate::color::ColorOutput,
     ) -> Result<Vec<u8>, String> {
-        self.render_color_png_with_density(options, output, None)
+        self.render_color_png_with_density(options, output, None, 16)
     }
     pub(crate) fn render_color_png_with_density(
         &mut self,
         options: &RenderOptions,
         output: crate::color::ColorOutput,
         pixel_dims: Option<png::PixelDimensions>,
+        bit_depth: u8,
     ) -> Result<Vec<u8>, String> {
         let settings = self
             .doc
@@ -7150,6 +7151,7 @@ impl Engine {
             settings,
             output,
             pixel_dims,
+            bit_depth,
         )
     }
     pub(crate) fn export_tile(
