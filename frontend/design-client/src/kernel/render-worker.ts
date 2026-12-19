@@ -94,6 +94,7 @@ import {residentFrameSignature} from './gpu/resident-frame'
 import { canCommitResidentFrame, matchesResidentFrame } from './gpu/retained-commit'
 import { pageTranslationCommit } from './gpu/page-translation-commit'
 import { bindContentOwner, pixelSourceContract } from './gpu/page-background'
+import { CameraSeqlockMailbox, deferWorkerPan, sameDisplayViewport, workerOffscreenPresentEnabled } from './gpu/worker-offscreen-presenter'
 import { PreparationChannel } from './preparation-channel'
 import { RenderKernel, type ScenePacketTransport } from './render-kernel'
 import { sourceRenderSnapshot } from './source-render-snapshot'
@@ -160,6 +161,7 @@ function noteRetiredDevice(renderer: GpuRenderer | undefined) {
 }
 let displayCanvas: OffscreenCanvas | undefined
 let atomicDisplay = false
+let workerCamera: CameraSeqlockMailbox | undefined
 let displayFrame: import('./gpu/resident-presenter').ResidentFrame | undefined
 // Private version for coverage-relevant frame replacement. Overlay-only
 // updates do not change the gap proof used by an already prepared tile.
@@ -848,10 +850,6 @@ function releaseHeldCanvasViewport(present = false) {
   }
 }
 
-function sameDisplayViewport(a: NonNullable<typeof displayFrame>, b: NonNullable<typeof displayFrame>) {
-  return a.width === b.width && a.height === b.height && a.dpr === b.dpr &&
-    a.view.x === b.view.x && a.view.y === b.view.y && a.view.zoom === b.view.zoom
-}
 function resumeBitmapViewport() {
   const previous = heldBitmapViewport
   heldBitmapViewport = undefined
@@ -2017,6 +2015,9 @@ self.onmessage = (e) => {
       }
       executionPolicy=pinRenderPolicy(executionPolicy,request.executionPolicy)
       if(!allowsResidentSdr(executionPolicy))throw Error('Resident SDR display is not allowed by this host policy')
+      workerCamera = !request.atomic && workerOffscreenPresentEnabled(import.meta.env ?? {}) &&
+        typeof SharedArrayBuffer !== 'undefined' && request.cameraBuffer instanceof SharedArrayBuffer
+        ? new CameraSeqlockMailbox(request.cameraBuffer) : undefined
       displayCanvas=request.canvas;atomicDisplay=request.atomic===true;reportedResidentAttachment='';prepareDisplay()
       if(!gpu)reportDisplay({residentAttached:false,residentAttachmentReason:'pending-gpu'})
     }catch(error){reportDisplay({residentAttached:false,residentAttachmentReason:String(error),error:String(error)})}
@@ -2088,10 +2089,8 @@ self.onmessage = (e) => {
       }
       resumeBitmapViewport()
     }
-    // The pose worker may already have submitted this immutable frame before
-    // the main thread reflected its sample. Keep later poses from waiting
-    // behind another transfer of the same texture, clip, and chrome.
-if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask || poseSession.renderedRoot) && !poseSession.stopped &&
+    // Do not resubmit an immutable pose already shown before the UI reflected it.
+    if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask || poseSession.renderedRoot) && !poseSession.stopped &&
         previous?.interaction && previous.input?.sequence && displayFrame?.interaction &&
         previous.input.sequence === displayFrame.input?.sequence &&
         displayFrame.items.some(item => item.active && item.tile.gpuTile === poseSession?.slot) &&
@@ -2101,7 +2100,8 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
         equalValue(previous.overlayPose,displayFrame.overlayPose)) return
     displayCoverageVersion = {}
     if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-        displayFrame && !displayFrame.interaction && !displayFramePending && !displayBurstActive) {
+        displayFrame && !displayFrame.interaction && !displayFramePending && !displayBurstActive &&
+        !deferWorkerPan(workerCamera, displayFrame)) {
       const attachment = displayAttachment
       if (attachment && attachment.canvas === displayCanvas && !obsoleteBitmapFrame(displayFrame) &&
           !(heldBitmapViewport?.frame === displayFrame && heldBitmapViewport.driver === attachment.driver)) {

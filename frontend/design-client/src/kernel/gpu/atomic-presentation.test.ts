@@ -218,3 +218,98 @@ test('an exact composed viewport is copied on the same pixel lattice and resampl
   f.presenter.acceptPresentation(zoomed.presented.presentationToken)
   f.presenter.dispose()
 })
+
+test.each(['0', '1'])('same-zoom pan overlap is bounded and gated by GPU completion and ACK (%s)', async flag => {
+  vi.stubEnv('VITE_DESIGN_DOUBLE_BUFFER_PRESENT', flag)
+  try {
+    const f = fixture()
+    const pan = (x: number) => f.presenter.draw({ ...f.frame(x), panGesture: true })
+    pan(0)
+    const first = f.queue.epoch
+    pan(1)
+    expect(f.queue.epoch).toBe(first)
+    f.queue.completeThrough(first)
+    await flush()
+    const report = f.reports.at(-1) as any
+    expect(report.presented.view.x).toBe(0)
+    const second = f.queue.epoch
+    expect(second > first).toBe(flag === '1')
+    pan(2)
+    expect(f.queue.epoch).toBe(second)
+    f.queue.completeThrough(second)
+    await flush()
+    expect(f.reports.filter(r => r.bitmap)).toHaveLength(1)
+    f.presenter.acceptPresentation(report.presented.presentationToken + 1)
+    expect(f.reports.filter(r => r.bitmap)).toHaveLength(1)
+    report.bitmap.close()
+    f.presenter.acceptPresentation(report.presented.presentationToken, false)
+    // The intermediate pose was superseded before the browser ACK.
+    expect(f.reports.filter(r => r.bitmap)).toHaveLength(1)
+    f.queue.completeThrough(f.queue.epoch)
+    await flush()
+    const last = f.reports.at(-1) as any
+    expect(last.presented.view.x).toBe(2)
+    last.bitmap.close()
+    f.presenter.acceptPresentation(last.presented.presentationToken)
+    f.presenter.dispose()
+  } finally { vi.unstubAllEnvs() }
+})
+
+test('double buffer never speculates on an edit or a zoom, and reattachment revokes both slots', async () => {
+  vi.stubEnv('VITE_DESIGN_DOUBLE_BUFFER_PRESENT', '1')
+  try {
+    const f = fixture()
+    const pan = (x: number) => ({ ...f.frame(x), panGesture: true })
+    f.presenter.draw(pan(0))
+    const first = f.queue.epoch
+    f.queue.completeThrough(first)
+    await flush()
+    const front = f.reports.at(-1) as any
+    f.presenter.draw({ ...pan(1), interaction:true })
+    f.presenter.draw({ ...pan(2), view:{x:2,y:0,zoom:2} })
+    expect(f.queue.epoch).toBe(first)
+    f.presenter.draw(pan(3))
+    const second = f.queue.epoch
+    expect(second).toBeGreaterThan(first)
+    f.presenter.attachCanvas(new OffscreenCanvas(16,16), true)
+    front.bitmap.close()
+    expect(f.presenter.acceptPresentation(front.presented.presentationToken)).toBeUndefined()
+    f.queue.completeThrough(second)
+    await flush()
+    expect(f.reports.filter(r => r.bitmap)).toHaveLength(1)
+    f.presenter.dispose()
+  } finally { vi.unstubAllEnvs() }
+})
+
+test.each([true, false])('second image waits for both ACK and completion, early ACK=%s', async early => {
+  vi.stubEnv('VITE_DESIGN_DOUBLE_BUFFER_PRESENT', '1')
+  try {
+    const f = fixture()
+    f.presenter.draw({ ...f.frame(0), panGesture: true })
+    f.queue.completeThrough(f.queue.epoch)
+    await flush()
+    const front = f.reports.at(-1) as any
+    f.presenter.draw({ ...f.frame(1), panGesture: true })
+    const acknowledge = () => {
+      front.bitmap.close()
+      f.presenter.acceptPresentation(front.presented.presentationToken)
+    }
+    const complete = () => f.queue.completeThrough(f.queue.epoch)
+    if (early) acknowledge()
+    else complete()
+    await flush()
+    expect(f.reports.filter(r => r.bitmap)).toHaveLength(1)
+    if (early) complete()
+    else acknowledge()
+    await flush()
+    expect(f.reports.filter(r => r.bitmap)).toHaveLength(2)
+    const next = f.reports.at(-1) as any
+    expect(next.presented.view.x).toBe(1)
+    next.bitmap.close()
+    f.presenter.acceptPresentation(next.presented.presentationToken)
+    f.queue.completeThrough(f.queue.epoch)
+    await flush()
+    expect(f.presenter.residentBytes).toBe(3 * 16 * 16 * 4)
+    f.presenter.dispose()
+  } finally { vi.unstubAllEnvs() }
+})
