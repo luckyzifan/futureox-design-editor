@@ -757,6 +757,10 @@ function __createSketchRuntime(figma) {
         }
         return out
       },
+      centerOnLayer: function (layer) {
+        const node = layer && layer._figmaNode ? layer._figmaNode : layer && layer.id ? figma.getNodeById(layer.id) : null
+        if (node) figma.viewport.scrollAndZoomIntoView([node])
+      },
     }
   }
 
@@ -1139,8 +1143,8 @@ function __createSketchRuntime(figma) {
     getSelectedDocument: makeDocument,
     fromNative: function (nativeObj) {
       if (!nativeObj) return makeDocument()
-      if (nativeObj._figmaNode) return wrapLayer(nativeObj._figmaNode)
       if (nativeObj.type === 'Document') return nativeObj
+      if (nativeObj._figmaNode) return wrapLayer(nativeObj._figmaNode)
       if (nativeObj.id) return wrapLayer(figma.getNodeById(nativeObj.id) || nativeObj)
       return makeDocument()
     },
@@ -1269,7 +1273,7 @@ export function buildSketchPluginBundle(
       const mod = { exports: {} }
       __cache[resolved] = mod
       const logFn = function() { console.log.apply(console, arguments) }
-      __modules[resolved](mod, mod.exports, __makeRequire(resolved, context), context, logFn, logFn)
+      __modules[resolved].call(mod.exports, mod, mod.exports, __makeRequire(resolved, context), context, logFn, logFn)
       return mod.exports
     }
   }

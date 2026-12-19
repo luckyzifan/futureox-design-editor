@@ -180,6 +180,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `TextNode.letterSpacing` | partial | PIXELS or PERCENT of the font size, stored as pixels from -1000 to 1000. |
 | `PolygonNode.pointCount` | supported | 3 to 128. |
 | `StarNode.innerRadius` | supported | 0.01 to 1. |
+| `EllipseNode.arcData` | supported | Starting/ending angle in radians (clockwise, 0° on the x axis) and innerRadius 0..1. Reads the default full ellipse as 0..2π. |
 | `SceneNode.parent` | supported | Parent node or page. |
 | `SceneNode.children` | supported | Direct children in paint order. |
 | `FrameNode.numberOfFixedChildren` | partial | Reads the topmost consecutive direct children with an explicit fixed-scroll marker retained by FIG import on a scrolling frame. Defaults to zero. Setting the property is unavailable. |
@@ -213,7 +214,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.currentUser` | partial | A frozen local identity `{ id: 'local', name: 'Local user', color, photoUrl: null }`. There is no account or collaboration session, so the id is not a Figma user id. |
 | `figma.util.rgb` | supported | Returns {r, g, b} with channels from 0 to 1. |
 | `figma.util.solidPaint` | supported | SOLID paint from #RGB, #RRGGBB, #RRGGBBAA, or an {r, g, b} object. |
-| `figma.on` | partial | The Plugins panel forwards selectionchange, currentpagechange, and local documentchange. Document events include created/removed subtree roots and changed properties for supported authored-node fields, up to 256 changes. The plugin’s own edits do not emit these events. |
+| `figma.on` | partial | The Plugins panel forwards selectionchange, currentpagechange, and local documentchange. Document events include created/removed subtree roots and changed properties for supported authored-node fields, up to 256 changes. The plugin’s own edits do not emit these events. A drop listener can be registered, but the host does not synthesize file-drop events. |
 | `figma.skipInvisibleInstanceChildren` | supported | Honored by `findAll`, `findOne`, and `findAllWithCriteria` to skip invisible descendants inside component instances when true. |
 | `setTimeout` | partial | One-shot and repeating timers accept callback arguments, cancellation, and delays up to five seconds. setInterval uses a minimum 10 ms period and a bounded per-run callback budget. |
 | `console` | partial | log, info, debug, warn, error, and clear operate on the current plugin log, with bounded output. |
