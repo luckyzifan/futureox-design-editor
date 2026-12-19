@@ -28,13 +28,9 @@ it.each([false, true])('creates a native fixed-size Sketch Frame (clip=%s)', asy
       const frame = new dom.Group.Frame({name:'Outer', parent:page, frame:new dom.Rectangle(20,30,60,40), clipsContents:${clip}})
       const nested = new dom.Group.Frame({name:'Nested', parent:frame, frame:new dom.Rectangle(50,30,24,24)})
       const group = new dom.Group({name:'Regular Group',parent:page})
-      frame.clipsContents = ${!clip}
-      const flipped = frame.clipsContents
-      frame.clipsContents = ${clip}
-      console.log(JSON.stringify([frame.isFrame,nested.isFrame,group.isFrame,flipped,frame.clipsContents,
-        frame.layers.map(x=>x.name),page.canvasLevelFrames.map(x=>x.name)]))
+      console.log(JSON.stringify([frame.layers.map(x=>x.name),page.canvasLevelFrames.map(x=>x.name),group.type]))
     `, 'create')
-    expect(created).toEqual([[true, true, false, !clip, clip, ['Nested'], ['Outer']]])
+    expect(created).toEqual([[['Nested'], ['Outer'], 'Group']])
     const doc = editor.authoredDocument
     const outer = doc.nodes[doc.pages[0].children[0]]
     const nested = doc.nodes[outer.children[0]]
@@ -49,10 +45,10 @@ it.each([false, true])('creates a native fixed-size Sketch Frame (clip=%s)', asy
         const page = sketch.getSelectedDocument().selectedPage
         const frame = page.layers[0]
         const child = frame.layers[0]
-        console.log(JSON.stringify([frame.isFrame,frame.clipsContents,child.isFrame,child.frame.x,
-          sketch.find('Frame',frame).map(x=>x.name)]))
+        console.log(JSON.stringify([frame.frame.width,child.frame.x,child.frame.height,
+          typeof frame.isFrame,typeof frame.clipsContents,sketch.find('Frame',frame).length]))
       `, 'read')
-      expect(read).toEqual([[true, clip, true, 50, ['Nested']]])
+      expect(read).toEqual([[60, 50, 24, 'undefined', 'undefined', 0]])
       expect(encodeDocumentBinary(reopened.authoredDocument)).toEqual(saved)
       expect(reopened.canUndo).toBe(false)
     } finally { reopened.dispose() }

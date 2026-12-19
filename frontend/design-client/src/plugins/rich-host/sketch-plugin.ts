@@ -660,11 +660,6 @@ function __createSketchRuntime(figma) {
     }
   }
 
-  function isSketchFrame(node) {
-    if (node.type !== 'FRAME' || sketchGroupIds[node.id]) return false
-    return node.getPluginData('sketch:layerType') !== 'Group'
-  }
-
   function sketchTypeOf(node) {
     if (!node) return 'Layer'
     if (node.type === 'PAGE') return 'Page'
@@ -674,7 +669,8 @@ function __createSketchRuntime(figma) {
     if (node.type === 'GROUP' || node.type === 'SECTION') return 'Group'
     if (node.type === 'SLICE') return 'Slice'
     if (node.type === 'FRAME') {
-      if (!isSketchFrame(node)) return 'Group'
+      if (sketchGroupIds[node.id]) return 'Group'
+      try { if (typeof node.getPluginData === 'function' && node.getPluginData('sketch:layerType') === 'Group') return 'Group' } catch (_e) {}
       if (sketchArtboardIds[node.id]) return 'Artboard'
       const p = node.parent
       return p && p.type === 'PAGE' ? 'Artboard' : 'Group'
@@ -707,9 +703,6 @@ function __createSketchRuntime(figma) {
       get id() { return node.id },
       get type() { return sketchTypeOf(node) },
       get isSection() { return node.type === 'SECTION' },
-      get isFrame() { return isSketchFrame(node) },
-      get clipsContents() { return isSketchFrame(node) ? node.clipsContent : undefined },
-      set clipsContents(value) { if (isSketchFrame(node) && typeof value === 'boolean') node.clipsContent = value },
       get name() { return node.name },
       set name(v) { node.name = String(v) },
       get hidden() { return !node.visible },
@@ -1217,7 +1210,6 @@ function __createSketchRuntime(figma) {
         if (!q || q === '*') return true
         if (nameMatch) return node.name === nameMatch[1]
         if (idMatch) return node.id === idMatch[1]
-        if (q === 'Frame') return isSketchFrame(node)
         return sketchTypeOf(node) === q
       })
       for (let j = 0; j < matches.length; j++) out.push(wrapLayer(matches[j]))
