@@ -1,3 +1,4 @@
+import { parseDocumentJson } from '../document-compact-json'
 import { strFromU8, unzipSync } from 'fflate'
 import { expect, test } from 'vitest'
 import { encode_png_rgba, export_fig_json, import_sketch_json, VectorEngine } from '../generated/design-kernel/design_kernel'
@@ -35,7 +36,7 @@ function roundTrip(doc: DesignDocument) {
   const archive = Buffer.from(exported.base64, 'base64')
   const files = unzipSync(archive)
   const page = JSON.parse(strFromU8(files[Object.keys(files).find(k => k.startsWith('pages/') && k.endsWith('.json'))!]))
-  const reopened: DesignDocument = JSON.parse(import_sketch_json(archive)).document
+  const reopened: DesignDocument = parseDocumentJson(import_sketch_json(archive)).document
   return { exported, reopened, scale: page.layers[0].style.fills[0].patternTileScale }
 }
 

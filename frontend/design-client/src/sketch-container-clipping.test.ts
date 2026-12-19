@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -21,7 +22,7 @@ const nativeClipped = 'dde06d7d8f14ffb2e0665b581a4c0417c071b601c7c10f6db26d6bbe3
 const nativeOverflow = 'd9002b37bad05283dd10afc2056d894e0c68ecb7dae91d3a49e0eaa65679eb61'
 
 function load(bytes: Uint8Array): DesignDocument {
-  return JSON.parse(import_sketch_json(bytes)).document
+  return parseDocumentJson(import_sketch_json(bytes)).document
 }
 
 function savedGroup(doc: DesignDocument) {

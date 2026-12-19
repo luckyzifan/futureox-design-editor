@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { Editor } from './engine'
 import { blank, node } from './model'
@@ -172,7 +173,7 @@ test('Ghent automatic links follow reordered frames and fall back below, even af
       writeSketchViewport(draft, frame.id, { name: 'Custom', width: 320, height: 420 })
       draft.prototype!.interactions[button.id][0].trigger = 'mouse-down'
     })
-    const back = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(editor.authoredDocument)))).document
+    const back = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(editor.authoredDocument)))).document
     expect(sketchViewport(back, back.nodes[frame.id])).toEqual({ name: 'Custom', width: 320, height: 420 })
     expect(back.nodes[frame.id].height).toBe(640)
     const result = prototypeEvent(back, initialPrototype(back, frame.id), button.id, 'mouse-down')
@@ -198,7 +199,7 @@ test('Ghent visibility keeps the same hotspot live when hidden, restores on rele
       setSketchVisibility(doc, button.id, { mode: 'show', trigger: 'both' })
       setSketchNavigation(doc, [button.id], other.id)
     })
-    const back = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(editor.authoredDocument)))).document
+    const back = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(editor.authoredDocument)))).document
     expect(sketchVisibility(back, button.id)).toEqual({mode:'show', trigger:'both'})
     const initial = initialPrototype(back, frame.id, undefined, true)
     const hidden = prototypeDocument(back, initial).nodes[button.id]

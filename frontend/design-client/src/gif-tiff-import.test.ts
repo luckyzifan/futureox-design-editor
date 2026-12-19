@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { readFileSync } from 'node:fs'
 import { expect, test, vi } from 'vitest'
 import { appendImageFiles } from './append-image-files'
@@ -70,7 +71,7 @@ test('GIF first frame and single-page TIFF import through production admission, 
   expect(nodes.map(node => [node.width, node.height])).toEqual([[64, 48], [64, 48]])
   expect(nodes[0].fills[0].image).toBe(gifImage.data)
   expect(nodes[1].fills[0].image).toBe(tiffImage.data)
-  const saved = JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(editor.state.doc))))
+  const saved = parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(editor.state.doc))))
   expect(saved.nodes[nodes[0].id].fills[0].image).toBe(gifImage.data)
   expect(saved.nodes[nodes[1].id].fills[0].image).toBe(tiffImage.data)
 

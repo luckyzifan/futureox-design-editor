@@ -9,7 +9,7 @@ import {initialPrototype,prototypeEvent,prototypeFrameView} from './prototype'
 import {installLibrary,prepareSketchLibrary} from './design-system'
 const root=new URL('../../../',import.meta.url)
 const read=(path:string)=>readFileSync(new URL(path,root))
-const imported=(path:string):DesignDocument=>JSON.parse(import_sketch_json(read(path))).document
+const imported=(path:string):DesignDocument=>parseDocumentJson(import_sketch_json(read(path))).document
 const fixture=()=>imported('testing/fixtures/regression/sketch-text-layout-flow.sketch')
 beforeAll(async()=>{await initializePicking({wasm:readFileSync(new URL('../public/kernel/design_kernel_bg.wasm',import.meta.url)),font:readFileSync(new URL('../public/fonts/NotoSansSC.ttf',import.meta.url))})})
 test('native paragraph and vertical fields enter Editor, undo and FD without losing run ranges',()=>{
@@ -19,7 +19,7 @@ test('native paragraph and vertical fields enter Editor, undo and FD without los
  try {e.change('align bottom',d=>applyWholeTextStyle(d.nodes[n.id],{verticalAlign:'bottom'}));expect(e.state.doc.nodes[n.id].textStyle?.verticalAlign).toBe('bottom');e.undo();expect((e.state.doc.nodes[n.id].textStyle?.verticalAlign ?? 'top')).toBe('top');e.redo()
  const back=JSON.parse(binfmt_decode(binfmt_encode(JSON.stringify(e.state.doc)))) as DesignDocument
  expect(back.nodes[n.id].textStyle?.verticalAlign).toBe('bottom');expect(back.nodes[n.id].textRuns).toEqual(e.state.doc.nodes[n.id].textRuns)
- const native=JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(back)))).document as DesignDocument
+ const native=parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(back)))).document as DesignDocument
  expect(native.nodes[n.id].textRuns).toEqual(back.nodes[n.id].textRuns)
  } finally {e.dispose()}
 })
@@ -53,7 +53,7 @@ test('selected local Sketch library adopts embedded identity, preserves override
   expect(label().text).toBe('Local label');expect(color()).not.toBe(oldColor)
   const changed=color();e.undo();expect(color()).toBe(oldColor);e.redo();expect(color()).toBe(changed)
   validateDocument(e.state.doc)
-  const nativeBack=JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(e.state.doc)))).document as DesignDocument
+  const nativeBack=parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(e.state.doc)))).document as DesignDocument
   validateDocument(nativeBack);expect(Object.values(nativeBack.nodes).filter(n=>n.component).length).toBe(1)
   const re=new Editor(nativeBack);try{expect(Object.values(re.state.doc.nodes).find(n=>n.instanceOrigin&&n.kind==='text')?.text).toBe('Local label')}finally{re.dispose()}
  }finally{e.dispose()}
@@ -61,6 +61,7 @@ test('selected local Sketch library adopts embedded identity, preserves override
 
 // @ts-expect-error jsdom is a test-only dependency
 import {JSDOM} from 'jsdom'
+import { parseDocumentJson } from './document-compact-json'
 import {createDesignAutomation} from './automation/core'
 import {exportExtensions} from './automation/export'
 import {importSvg} from './import-svg'

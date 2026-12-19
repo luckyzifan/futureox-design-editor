@@ -686,3 +686,55 @@ fn issue_413_shared_text_style_preserves_layer_wrap_and_box_layout_properties() 
     assert_eq!(single.weight, 500.0);
     assert_eq!(doc.nodes["single_line"].font_size, 14.0);
 }
+
+
+#[test]
+fn shared_text_style_typed_defaults_keep_presence_for_alignment_and_direction() {
+    let mut style = crate::font::TextStyle::default();
+    style.font_id = "body-font".into();
+    style.weight = 700.0;
+    style.align = "start".into();
+    style.direction = "auto".into();
+    let value = shared_text_style_value(&style).unwrap();
+    let object = value.as_object().unwrap();
+    for field in [
+        "paragraphSpacing",
+        "paragraphIndent",
+        "fontId",
+        "fallbacks",
+        "weight",
+        "lineHeight",
+        "letterSpacing",
+        "wrap",
+        "align",
+        "direction",
+        "features",
+        "variations",
+        "writingMode",
+    ] {
+        assert!(object.contains_key(field), "missing {field}");
+    }
+    assert_eq!(value["align"], json!("start"));
+    assert_eq!(value["direction"], json!("auto"));
+    assert_eq!(value["writingMode"], json!("horizontal"));
+
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 42, "id": "d", "name": "SharedDefaults",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["t"]}],
+        "nodes": {
+            "t": {"id": "t", "kind": "text", "name": "Label", "text": "Hi", "fontSize": 16.0,
+                "width": 80.0, "height": 24.0, "transform": [1, 0, 0, 1, 0, 0],
+                "textStyle": {"align": "center", "direction": "rtl", "weight": 400},
+                "fills": [{"kind": "solid", "color": "#111111"}],
+                "styleRefs": {"textStyle": "ts1"}}
+        },
+        "designSystem": {"styles": {"ts1": {"name": "Body", "kind": "text", "value": value}}}
+    }))
+    .unwrap();
+    validate(&doc).unwrap();
+    resolve(&mut doc).unwrap();
+    let resolved = doc.nodes["t"].text_style.as_ref().unwrap();
+    assert_eq!(resolved.weight, 700.0);
+    assert_eq!(resolved.align, "start");
+    assert_eq!(resolved.direction, "auto");
+}

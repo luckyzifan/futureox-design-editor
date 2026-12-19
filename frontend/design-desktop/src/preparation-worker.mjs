@@ -4,6 +4,7 @@ import { parentPort, workerData } from 'node:worker_threads'
 import { spawn } from 'node:child_process'
 import { NativePreparationFrame } from './preparation-frame.mjs'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_TRANSFER_BYTES, documentChildEnvironment, assertDocumentSerialization } from './document-capacity.mjs'
+import { serializeDocumentJson } from './document-compact-json.mjs'
 import { preparationWrites } from './document-transport.mjs'
 import { platformFontFallbackSpec } from './font-fallbacks.mjs'
 import { killProcessTree } from './process-tree.mjs'
@@ -131,9 +132,8 @@ onMessage(message=>{
  try{
   if(message.method==='serialize'){
    if(stopped||message.args.length!==1)throw Error('Invalid serialization request')
-   const serializedBytes=assertDocumentSerialization(message.args[0])
-   const value=JSON.stringify(message.args[0])
-   if(typeof value!=='string'||serializedBytes>DOCUMENT_BYTE_LIMIT||Buffer.byteLength(value)>DOCUMENT_BYTE_LIMIT)throw Error('Serialized document exceeds the available working-memory allowance')
+   const value=serializeDocumentJson(message.args[0])
+   if(typeof value!=='string'||Buffer.byteLength(value)>DOCUMENT_BYTE_LIMIT)throw Error('Serialized document exceeds the available working-memory allowance')
    post({id:message.id,reply:{id:message.id,value}});return
   }
   // Trace control never enters the strict Rust request or document payload.

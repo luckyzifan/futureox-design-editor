@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
 import type { DesignNode } from './model'
+import { parseDocumentJson } from './document-compact-json'
 
 const fixture = (name: string) =>
   JSON.parse(
@@ -25,7 +26,7 @@ test('shipping WASM dimension bindings resize vector geometry and visible pixels
   try {
     const d = fixture('bound-vector-width')
     engine.load_document(JSON.stringify(d))
-    const n = JSON.parse(engine.resolve_components(JSON.stringify(d))).nodes.n
+    const n = parseDocumentJson<any>(engine.resolve_components(JSON.stringify(d))).nodes.n
     expect(n.width).toBe(20)
     expect(n.network.vertices[1].x).toBe(20)
     expect(engine.render_rgba(options)[(5 * 128 + 15) * 4 + 3]).toBe(255)
@@ -39,7 +40,7 @@ test('shipping WASM text bindings reconcile shorter, longer and Unicode styled r
     for (const text of ['Hi', '😀e\u0301', 'A longer localized greeting', '']) {
       const d = fixture('bound-rich-text')
       d.designSystem.variables.v.values.m = text
-      const n = JSON.parse(engine.resolve_components(JSON.stringify(d))).nodes.n
+      const n = parseDocumentJson<any>(engine.resolve_components(JSON.stringify(d))).nodes.n
       expect(n.text).toBe(text)
       expect(n.textRuns?.at(-1)?.end || 0).toBe(text.length)
     }
@@ -50,7 +51,7 @@ test('shipping WASM text bindings reconcile shorter, longer and Unicode styled r
 test('shipping WASM component properties reconcile styled text ranges', () => {
   const engine = new VectorEngine()
   try {
-    const nodes: Record<string, DesignNode> = JSON.parse(
+    const nodes: Record<string, DesignNode> = parseDocumentJson<any>(
       engine.resolve_components(JSON.stringify(fixture('component-rich-text'))),
     ).nodes
     const n = Object.values(nodes).find((n) => n.instanceOrigin?.owner === 'i')!

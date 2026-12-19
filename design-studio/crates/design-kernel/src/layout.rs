@@ -93,13 +93,27 @@ impl GridTrack {
         }
     }
 }
+fn is_default_layout_padding(value: &[f64; 4]) -> bool {
+    *value == [16.; 4]
+}
+fn is_start(value: &Align) -> bool {
+    *value == Align::Start
+}
+fn is_anchor_start(value: &Anchor) -> bool {
+    *value == Anchor::Start
+}
+fn is_default_columns(value: &usize) -> bool {
+    *value == 3
+}
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Layout {
     pub mode: Flow,
     pub gap: f64,
     pub line_gap: f64,
+    #[serde(skip_serializing_if = "is_default_layout_padding")]
     pub padding: [f64; 4],
+    #[serde(skip_serializing_if = "crate::components::is_false")]
     pub wrap: bool,
     /// Storage remains in painter order even when the flow runs in reverse.
     #[serde(skip_serializing_if = "crate::components::is_false")]
@@ -114,9 +128,13 @@ pub struct Layout {
     /// spacing. The old FIG automatic line gap has different overflow rules.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sketch_wrap_alignment: Option<Align>,
+    #[serde(skip_serializing_if = "is_start")]
     pub justify: Align,
+    #[serde(skip_serializing_if = "is_start")]
     pub align: Align,
+    #[serde(skip_serializing_if = "is_default_columns")]
     pub columns: usize,
+    #[serde(skip_serializing_if = "crate::components::is_false")]
     pub fill_rows: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grid_columns: Vec<GridTrack>,
@@ -155,22 +173,47 @@ impl Layout {
         !self.grid_columns.is_empty() || !self.grid_rows.is_empty()
     }
 }
+fn is_fixed_size_mode(value: &SizeMode) -> bool {
+    *value == SizeMode::Fixed
+}
+fn is_min_sizing(value: &f64) -> bool {
+    *value == 0.01
+}
+fn is_max_sizing(value: &f64) -> bool {
+    *value == 1e7
+}
+fn is_one_span(value: &usize) -> bool {
+    *value == 1
+}
+fn is_unset_align(value: &Option<Align>) -> bool {
+    value.is_none()
+}
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Sizing {
+    #[serde(skip_serializing_if = "is_fixed_size_mode")]
     pub width: SizeMode,
+    #[serde(skip_serializing_if = "is_fixed_size_mode")]
     pub height: SizeMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width_ratio: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height_ratio: Option<f64>,
+    #[serde(skip_serializing_if = "is_min_sizing")]
     pub min_width: f64,
+    #[serde(skip_serializing_if = "is_min_sizing")]
     pub min_height: f64,
+    #[serde(skip_serializing_if = "is_max_sizing")]
     pub max_width: f64,
+    #[serde(skip_serializing_if = "is_max_sizing")]
     pub max_height: f64,
+    #[serde(skip_serializing_if = "crate::components::is_false")]
     pub absolute: bool,
+    #[serde(skip_serializing_if = "is_unset_align")]
     pub align_self: Option<Align>,
+    #[serde(skip_serializing_if = "is_one_span")]
     pub column_span: usize,
+    #[serde(skip_serializing_if = "is_one_span")]
     pub row_span: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_start: Option<usize>,
@@ -211,9 +254,13 @@ impl Sizing {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Constraints {
+    #[serde(skip_serializing_if = "is_anchor_start")]
     pub horizontal: Anchor,
+    #[serde(skip_serializing_if = "is_anchor_start")]
     pub vertical: Anchor,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_width: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_height: Option<f64>,
     /// Figma group constraint edits are applied to member layers against the
     /// enclosing frame (#3169). Documents authored before that distinction
@@ -2779,7 +2826,10 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
             }) else {
                 continue;
             };
-            if source.get("format").and_then(serde_json::Value::as_str) != Some("fig") {
+            if !matches!(
+                source.get("format").and_then(serde_json::Value::as_str),
+                Some("fig") | None
+            ) {
                 continue;
             }
             let width = source.get("width").and_then(serde_json::Value::as_f64);

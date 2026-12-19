@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -36,7 +37,7 @@ function archives(absolute: boolean, trim = false) {
   page.layers.length = 2
   entries[path] = strToU8(JSON.stringify(page))
   const source = zipSync(entries)
-  const document = JSON.parse(import_sketch_json(source)).document as DesignDocument
+  const document = parseDocumentJson(import_sketch_json(source)).document as DesignDocument
   const selection = selectedSketchDocument(document, [board.do_objectID], 'Tile')
   return { source, whole: export_sketch_json(JSON.stringify(document)), selected: export_sketch_json(JSON.stringify(selection)) }
 }

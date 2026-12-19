@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test, afterEach } from 'vitest'
 import { replacementFixture } from '../scripts/ghent-replacement-fixture'
 import { variantId as id } from '../scripts/ghent-variant-fixture'
@@ -9,7 +10,7 @@ import { canReplaceSketchSelection, replacementSelection, replaceSketchSelection
 
 function setup() {
   interfacePreference.set({uiMode:'sketch'})
-  const doc=validateDocument(JSON.parse(import_sketch_json(replacementFixture())).document)
+  const doc=validateDocument(parseDocumentJson(import_sketch_json(replacementFixture())).document)
   const editor=new Editor(doc)
   editor.select([id(42)])
   return editor
@@ -27,7 +28,7 @@ test('replacing an ordinary layer with a component keeps its bounds, identity, p
     expect(doc.nodes[id(42)]).toMatchObject({width:96,height:54,instance:{componentId:id(4)},transform:[1,0,0,1,32,8]})
     expect(doc.nodes[id(42)].exportSettings).toEqual(initial.nodes[id(42)].exportSettings)
     expect(editor.state.selection).toEqual([id(42)])
-    const imported = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(editor.authoredDocument)))).document
+    const imported = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(editor.authoredDocument)))).document
     expect(imported.nodes[id(42)]).toMatchObject({width:96,height:54,instance:{componentId:id(4)}})
     editor.undo()
     expect(editor.authoredDocument).toEqual(initial)

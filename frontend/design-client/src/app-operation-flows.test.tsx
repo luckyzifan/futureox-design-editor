@@ -1,6 +1,7 @@
 // Mounted production App + Canvas + Inspector and real Editor/WASM. Only the
 // graphics-device and persistence/host boundaries are replaced. Platform names
 // exercise policy branches, not real macOS/Windows/Linux acceptance.
+import { parseDocumentJson } from './document-compact-json'
 import { installDom } from './test-dom'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -354,8 +355,8 @@ test('Sketch Interaction arms the prototype tool and preserves an invisible hots
     expect(editor!.authoredDocument.prototype?.interactions[hotspot.id][0].actions).toEqual([{ kind: 'navigate', target: frame.id, transitionStyle: 'none' }])
     await act(async () => editor!.undo())
     expect(editor!.authoredDocument).toEqual(committed)
-    const fd = JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(committed))))
-    const sketch = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(committed)))).document
+    const fd = parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(committed))))
+    const sketch = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(committed)))).document
     for (const reopened of [fd, sketch]) {
       expect(isSketchHotspot(reopened, reopened.nodes[hotspot.id])).toBe(true)
       expect(reopened.nodes[hotspot.id].fills).toEqual([])
@@ -388,7 +389,7 @@ test('Sketch Control-T inserts a linked text style with the archived size and pa
   doc.designSystem.styles.body = { kind: 'text', name: 'Body 21', value: {
     ...defaultTextStyle(), fontSize: 21, align: 'end', paragraphSpacing: 13, paragraphIndent: 4, lineHeight: 1.5,
   } }
-  const restored = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(doc)))).document
+  const restored = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(doc)))).document
   expect(restored.designSystem.styles.body.value).toMatchObject({ fontSize: 21, paragraphSpacing: 13, paragraphIndent: 4, lineHeight: 1.5 })
   await act(async () => { editor!.load(restored); canvas().focus() })
   const before = editor!.authoredDocument
@@ -1806,7 +1807,7 @@ test('Sketch Control-Option-S restores the linked appearance and leaves a single
   expect(editor!.canUndo).toBe(false)
   await act(async () => editor!.updateProperties([shape.id], { fills: [override], strokes: [stroke('#144e52', 3)] }))
   expect(selected()).toMatchObject({ fills: [override], styleRefs: { fills: 'calendar' }, sketchLayerStyleOverridden: true })
-  const reopened = JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(editor!.authoredDocument))))
+  const reopened = parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(editor!.authoredDocument))))
   await act(async () => { expect(editor!.load(reopened)).toBe(true); editor!.select([shape.id]) })
   expect(selected().fills[0].color).toBe(override.color)
   const before = editor!.authoredDocument
@@ -1972,7 +1973,7 @@ test('Sketch stack percentage modes persist, reflow with the parent and undo wit
   const proportional = editor!.authoredDocument
   expect(proportional.schemaVersion).toBe(29)
   expect(proportional.nodes[fill.id].width).toBeCloseTo(55, 8)
-  expect(JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(proportional))))).toEqual(proportional)
+  expect(parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(proportional))))).toEqual(proportional)
   await choose('宽度模式', 'fill')
   expect(patch().sizing?.width).toBe('fill')
   await act(async () => editor!.undo())
@@ -2028,7 +2029,7 @@ test('Sketch stack border option reflows rendered stroke extents and undoes the 
   const enabled = authored()
   expect(enabled.schemaVersion).toBe(30)
   expect(enabled.nodes[frame.id].layout?.bordersAffectLayout).toBe(true)
-  expect(JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(enabled))))).toEqual(enabled)
+  expect(parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(enabled))))).toEqual(enabled)
   await act(async () => editor!.updateProperties([outside.id], {
     strokes: [{ ...enabled.nodes[outside.id].strokes[0], width: 15 }],
   }))
@@ -2116,7 +2117,7 @@ test.each([
   // Both layer lists preserve visual stack order across the overlap switch.
   expect(layerNames()).toEqual(['First item', 'Absolute item', 'Last item'])
   for (const item of [first, last, absolute]) expect(authored().nodes[item.id]).toEqual(initial.nodes[item.id])
-  expect(JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(authored()))))).toEqual(authored())
+  expect(parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(authored()))))).toEqual(authored())
   await act(async () => editor!.undo())
   expect(authored()).toEqual(firstOnTop)
   await act(async () => editor!.undo())
@@ -2155,7 +2156,7 @@ test('Sketch rich-text shortcuts format the selected range and later input at a 
   await send(input, 'Enter')
   expect(editor!.authoredDocument.schemaVersion).toBe(27)
   expect(editor!.authoredDocument.nodes[text.id].textRuns).toEqual([{ start: 0, end: 6, weight: 700, italic: true, underline: true }])
-  expect(JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(editor!.authoredDocument))))).toEqual(editor!.authoredDocument)
+  expect(parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(editor!.authoredDocument))))).toEqual(editor!.authoredDocument)
   await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(before)
   expect(editor!.canUndo).toBe(false)

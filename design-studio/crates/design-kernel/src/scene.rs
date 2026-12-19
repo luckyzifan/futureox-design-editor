@@ -48,6 +48,33 @@ fn round() -> String {
 fn cover() -> String {
     "cover".into()
 }
+fn is_true(value: &bool) -> bool {
+    *value
+}
+fn is_one(value: &f64) -> bool {
+    *value == 1.
+}
+fn is_identity_transform(value: &Transform) -> bool {
+    *value == Transform::default()
+}
+fn is_zero_radii(value: &[f64; 4]) -> bool {
+    value.iter().all(|radius| *radius == 0.)
+}
+fn is_default_font_size(value: &f64) -> bool {
+    *value == 28.
+}
+fn is_default_inner_radius(value: &f64) -> bool {
+    *value == 0.45
+}
+fn is_cover(value: &str) -> bool {
+    value == "cover"
+}
+fn is_center(value: &str) -> bool {
+    value == "center"
+}
+fn is_round(value: &str) -> bool {
+    value == "round"
+}
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Document {
@@ -374,30 +401,30 @@ pub struct Node {
     pub kind: String,
     #[serde(default)]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_identity_transform")]
     pub transform: Transform,
     pub width: f64,
     pub height: f64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<String>,
-    #[serde(default = "yes")]
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub visible: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub locked: bool,
-    #[serde(default = "one")]
+    #[serde(default = "one", skip_serializing_if = "is_one")]
     pub opacity: f64,
-    #[serde(default = "normal")]
+    #[serde(default = "normal", skip_serializing_if = "is_normal_blend")]
     pub blend: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fills: Vec<Paint>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub strokes: Vec<Stroke>,
     /// Optional per-side border weights `[top, right, bottom, left]` (schema 38).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke_weights: Option<Box<[f64; 4]>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<Effect>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_radii")]
     pub radii: [f64; 4],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner_style: Option<CornerStyle>,
@@ -407,23 +434,23 @@ pub struct Node {
     pub corner_styles: Option<Box<[Option<CornerStyle>; 4]>>,
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub auto_corners: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub smoothing: f64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub clip: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub mask: bool,
     #[serde(default = "six")]
     pub points: usize,
-    #[serde(default = "half")]
+    #[serde(default = "half", skip_serializing_if = "is_default_inner_radius")]
     pub inner_radius: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<std::sync::Arc<Network>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_geometry: Option<std::sync::Arc<crate::vector_geometry::VectorGeometry>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
-    #[serde(default = "font_size")]
+    #[serde(default = "font_size", skip_serializing_if = "is_default_font_size")]
     pub font_size: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_style: Option<Box<crate::font::TextStyle>>,
@@ -560,15 +587,15 @@ pub struct Paint {
     pub id: String,
     pub kind: String,
     pub color: String,
-    #[serde(default = "one")]
+    #[serde(default = "one", skip_serializing_if = "is_one")]
     pub opacity: f64,
-    #[serde(default = "yes")]
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub visible: bool,
     #[serde(default)]
     pub angle: f64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stops: Vec<Stop>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Immutable image payloads are shared by authored/resolved snapshots.
     /// Replacing a paint replaces this owner; JSON/FD still contain the exact
     /// original string. No lossy interning or resource identity substitution.
@@ -584,9 +611,9 @@ pub struct Paint {
         skip_serializing_if = "Option::is_none"
     )]
     pub video_settings: Option<VideoPlaybackSettings>,
-    #[serde(default = "cover")]
+    #[serde(default = "cover", skip_serializing_if = "is_cover")]
     pub fit: String,
-    #[serde(default = "normal")]
+    #[serde(default = "normal", skip_serializing_if = "is_normal_blend")]
     pub blend: String,
     /// Image adjustments (exposure/contrast/…) on image paints; absent is the
     /// identity so pre-schema-13 documents render unchanged.
@@ -775,11 +802,11 @@ pub struct Stroke {
     pub id: String,
     pub paint: Paint,
     pub width: f64,
-    #[serde(default = "center")]
+    #[serde(default = "center", skip_serializing_if = "is_center")]
     pub align: String,
-    #[serde(default = "round")]
+    #[serde(default = "round", skip_serializing_if = "is_round")]
     pub cap: String,
-    #[serde(default = "round")]
+    #[serde(default = "round", skip_serializing_if = "is_round")]
     pub join: String,
     /// SVG/FIG/Sketch miter limit. 4 is the historical renderer cap and is omitted.
     /// Sketch's usual authored value is 10.
@@ -788,7 +815,7 @@ pub struct Stroke {
         skip_serializing_if = "crate::stroke::is_default_miter_limit"
     )]
     pub miter_limit: f64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dash: String,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub dash_offset: f64,
@@ -796,7 +823,7 @@ pub struct Stroke {
     /// corner falls on a dash center. Authored dash lengths stay put.
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub center_dashes: bool,
-    #[serde(default = "yes")]
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub visible: bool,
     /// Multipliers of half the base width, at normalized local arc lengths.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1357,9 +1384,9 @@ pub struct Edge {
     pub id: String,
     pub from: String,
     pub to: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub c1: Option<Point>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub c2: Option<Point>,
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

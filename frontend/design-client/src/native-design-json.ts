@@ -1,3 +1,4 @@
+import { serializeDocumentJson } from './document-compact-json'
 const MISSING = '原生文件响应缺少设计内容'
 
 function plain(value: unknown): value is Record<string, unknown> {
@@ -51,6 +52,6 @@ export function nativeDesignJson(value: unknown): string {
   }
   const document = documentRecord(value)
   if (!document) throw new Error(MISSING)
-  try { return JSON.stringify(document) }
+  try { return serializeDocumentJson(document) }
   catch (error) { throw new Error(`原生文件响应无法写成设计内容：${error instanceof Error ? error.message : String(error)}`) }
 }

@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import {expect, test} from 'vitest'
 import {sketchColors,colorId as id} from '../scripts/sketch-color-fixture'
 import {compatibleSketchSvg,exportImage} from './export'
@@ -6,7 +7,7 @@ import {importSvg} from './import-svg'
 import {svgGradientOption} from './svg-perceptual'
 import {effect,stroke,validateDocument} from './model'
 
-const fixture=(space:1|2=1,borders=false)=>validateDocument(JSON.parse(import_sketch_json(sketchColors(space,borders))).document)
+const fixture=(space:1|2=1,borders=false)=>validateDocument(parseDocumentJson(import_sketch_json(sketchColors(space,borders))).document)
 const target=(n:number)=>({kind:'selection' as const,nodeIds:[id(n)]})
 
 test.each([4,5,8,9])('case %s has an opt-in portable vector representation with recoverable original stops',async n=>{

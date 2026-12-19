@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { Editor } from './engine'
@@ -36,7 +37,7 @@ function fixture(): { document: DesignDocument; source: DesignNode } {
       import.meta.url,
     ),
   )
-  const document = validateDocument(JSON.parse(import_sketch_json(bytes)).document)
+  const document = validateDocument(parseDocumentJson(import_sketch_json(bytes)).document)
   const source = Object.values(document.nodes).find(
     value => value.text?.length === 815 && value.width === 260 && value.height === 356,
   )
@@ -157,7 +158,7 @@ test('production layout, Editor lifecycle, FD save/reopen, PNG render, and Sketc
 
     // Sketch export & reopen round-trip
     const sketchBytes = export_sketch_json(JSON.stringify(editor.authoredDocument))
-    const sketchReopened = validateDocument(JSON.parse(import_sketch_json(sketchBytes)).document)
+    const sketchReopened = validateDocument(parseDocumentJson(import_sketch_json(sketchBytes)).document)
     const roundTripped = kernelLayout(sketchReopened).nodes[source.id]
     expect(roundTripped.textStyle?.wrap).toBe(true)
     expect(roundTripped.textStyle?.lineBoxBaseline).toBe(authoredBaseline)

@@ -1,3 +1,4 @@
+import { serializeDocumentJson } from './document-compact-json'
 import { targetBounds } from './export'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
 import { initializeKernelModule } from './kernel/module'
@@ -65,7 +66,7 @@ export async function renderHomeArtboardPreview(document: DesignDocument, signal
   const scale = previewScale(bounds.width, bounds.height)
   const engine = new VectorEngine()
   try {
-    engine.load_document(JSON.stringify(document))
+    engine.load_document(serializeDocumentJson(document))
     const rendered = engine.render_region_png(JSON.stringify({
       pageId: target.pageId,
       bounds,

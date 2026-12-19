@@ -3538,7 +3538,16 @@ impl<'a> Importer<'a> {
             });
             node.bindings.insert(
                 "sketchLegacyConstraints".into(),
-                json!({"mask":rc,"model":node.constraints}).to_string(),
+                json!({
+                    "mask": rc,
+                    "model": {
+                        "horizontal": node.constraints.as_ref().map(|c| c.horizontal),
+                        "vertical": node.constraints.as_ref().map(|c| c.vertical),
+                        "referenceWidth": serde_json::Value::Null,
+                        "referenceHeight": serde_json::Value::Null,
+                    }
+                })
+                .to_string(),
             );
             if [x, y].iter().any(|bits| matches!(bits, 3 | 5 | 6)) {
                 import_lossy.push("legacy-mixed-flex-constraints-require-native-resize".into());

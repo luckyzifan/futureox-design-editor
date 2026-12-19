@@ -1,12 +1,13 @@
 import { AUTOSAVE_IDLE_MS } from './buffered-autosave'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
-import { blank, node } from './model'
+import { blank, node, type DesignDocument } from './model'
 import { desktopBridge, type DesktopBridge, type DesktopFile, type DesktopResult } from './desktop'
 import { DesktopSession, workspaceTabSwitchPlan, type DesktopStatus, type LeaveDecision } from './desktop-session'
 import * as persistence from './persistence'
 import { registerPendingEdit } from './pending-edits'
 import type { CodecDelta } from './resident-document-encoder'
+import { parseDocumentJson } from './document-compact-json'
 // @ts-expect-error The actual host codec is an ESM module.
 import { ResidentDocumentCodec } from '../../design-desktop/src/resident-document-codec.mjs'
 
@@ -369,7 +370,7 @@ describe('native document lifecycle', () => {
     await f.session.save()
     expect(requests.map(r => r.install)).toEqual([true, false])
     expect(requests[1].nodes.map(([id]) => id)).toEqual([shape.id])
-    expect(JSON.parse(f.bridge.saveDocument.mock.calls.at(-1)![0].documentJson)).toEqual(JSON.parse(JSON.stringify(f.editor.state.doc)))
+    expect(parseDocumentJson(f.bridge.saveDocument.mock.calls.at(-1)![0].documentJson)).toEqual(parseDocumentJson(JSON.stringify(f.editor.state.doc)))
     f.editor.undo()
     expect(f.editor.state.doc).toEqual(before)
     // Raw versioned writes still lack a trustworthy immutable delta baseline.
@@ -816,7 +817,7 @@ test('an adopted canvas accepts edits before its first recovery write completes'
     await vi.waitFor(() => expect(f.bridge.writeRecovery).toHaveBeenCalled())
     expect(displayedStatus).toMatchObject({ operation: 'new', busy: true, transitioning: true, persistingAdoptedDocument: true })
     expect(await f.session.replace(blank('Overlapping file switch'))).toBe(false)
-    const original = JSON.parse(f.bridge.writeRecovery.mock.calls[0][0].documentJson)
+    const original = parseDocumentJson(f.bridge.writeRecovery.mock.calls[0][0].documentJson) as DesignDocument
     f.editor.change('Move both rectangles', draft => {
       draft.nodes[a.id].transform[4] += 24
       draft.nodes[b.id].transform[4] += 24
@@ -826,7 +827,7 @@ test('an adopted canvas accepts edits before its first recovery write completes'
     expect(await opening).toBe(true)
     expect(f.session.status.persistingAdoptedDocument).toBe(false)
     expect(await f.session.save()).toBe(true)
-    const saved = JSON.parse(f.bridge.saveDocument.mock.calls.at(-1)![0].documentJson)
+    const saved = parseDocumentJson(f.bridge.saveDocument.mock.calls.at(-1)![0].documentJson) as DesignDocument
     for (const layer of [a, b]) expect(saved.nodes[layer.id].transform[4]).toBe(layer.transform[4] + 24)
     expect(f.editor.canUndo).toBe(true)
   } finally { receipt.resolve(ok); await opening }

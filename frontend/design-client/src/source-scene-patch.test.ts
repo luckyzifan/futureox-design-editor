@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import {expect,test} from 'vitest'
 import {blank,node,type CurveCommand} from './model'
 import {resizedNode} from './selection-properties'
@@ -118,7 +119,7 @@ test('a source swap sends the actual symbol link without inserting or deleting g
   const {import_sketch_json}=await import('./generated/design-kernel/design_kernel')
   const {sourceSceneEdits}=await import('./source-scene-patch')
   const {Editor}=await import('./engine')
-  const doc=JSON.parse(import_sketch_json(matchingVariantFixture())).document
+  const doc=parseDocumentJson(import_sketch_json(matchingVariantFixture())).document
   doc.rasterProfile='analytic'
   const editor=new Editor(doc)
   try{
@@ -148,7 +149,7 @@ test('source family replacement remaps only a complete, unique set of equal-valu
   const {sourceSceneEdits}=await import('./source-scene-patch')
   const {Editor}=await import('./engine')
   const {interfacePreference}=await import('./interface-preference')
-  const doc=JSON.parse(import_sketch_json(matchingOverrideFixture())).document
+  const doc=parseDocumentJson(import_sketch_json(matchingOverrideFixture())).document
   doc.rasterProfile='analytic'
   interfacePreference.set({uiMode:'sketch'})
   const editor=new Editor(doc)
@@ -186,7 +187,7 @@ test('a local nested symbol replacement carries its own label across two sets an
   const {sourceSceneEdits}=await import('./source-scene-patch')
   const {Editor}=await import('./engine')
   const {interfacePreference}=await import('./interface-preference')
-  const document=JSON.parse(import_sketch_json(matchingOverrideFixture(true))).document
+  const document=parseDocumentJson(import_sketch_json(matchingOverrideFixture(true))).document
   document.rasterProfile='analytic'
   const editor=new Editor(document)
   interfacePreference.set({uiMode:'sketch'})
@@ -253,7 +254,7 @@ test('sourceSubtreeEdits strips materialized instanceOrigin children on symbolIn
   const { matchingVariantFixture, variantId: id } = await import('../scripts/ghent-variant-fixture')
   const { import_sketch_json } = await import('./generated/design-kernel/design_kernel')
   const { Editor } = await import('./engine')
-  const doc = JSON.parse(import_sketch_json(matchingVariantFixture())).document
+  const doc = parseDocumentJson(import_sketch_json(matchingVariantFixture())).document
   doc.rasterProfile = 'analytic'
   // Add a wrapper container root around the symbolInstance so single-object structural edits apply.
   const instId = id(8)

@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
@@ -42,7 +43,7 @@ test.skipIf(!figPath)('official USWDS fig is admitted with pages, resources, lay
     editor.redo()
     expect(editor.state.doc.nodes[id].opacity).toBe(next)
     const encoded = forma_encode_json(JSON.stringify(editor.state.doc))
-    const reopened = validateDocument(JSON.parse(forma_decode_json(encoded)))
+    const reopened = validateDocument(parseDocumentJson(forma_decode_json(encoded)))
     expect(reopened.pages.map(page => page.children.length)).toEqual(editor.state.doc.pages.map(page => page.children.length))
     expect(Object.keys(reopened.nodes).length).toBe(Object.keys(editor.state.doc.nodes).length)
     expect(reopened.nodes[id].opacity).toBe(next)

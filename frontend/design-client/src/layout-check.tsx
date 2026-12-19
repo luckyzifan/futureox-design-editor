@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore } from 'react'
+import { parseDocumentJson } from './document-compact-json'
 import { createRoot } from 'react-dom/client'
 import { Editor } from './engine'
 import { Canvas } from './Canvas'
@@ -97,7 +98,7 @@ function Harness() {
       checks.push('多选创建自动布局为一个撤销操作')
       e.load(layoutFixture('grid'))
       const saved = JSON.stringify(e.state.doc)
-      e.load(validateDocument(JSON.parse(saved)))
+      e.load(validateDocument(parseDocumentJson(saved)))
       assert(JSON.stringify(e.state.doc) === saved, 'roundtrip')
       assert(JSON.stringify(kernelLayout(e.state.doc)) === saved, 'idempotence')
       checks.push('网格跨行跨列、文件往返、幂等重排')

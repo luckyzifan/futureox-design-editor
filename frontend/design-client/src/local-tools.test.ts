@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { test, expect } from 'vitest'
 import { blank, node, uid, validateDocument } from './model'
 import { Editor } from './engine'
@@ -12,7 +13,7 @@ test('portable binary keeps authored fields and accepts no damaged string table'
       extension: { optional: null, precise: 0.12345678901234566, label: 'original-label' },
     },
     bytes = forma_encode_json(JSON.stringify(d))
-  expect(JSON.parse(forma_decode_json(bytes))).toEqual(d)
+  expect(parseDocumentJson(forma_decode_json(bytes))).toEqual(d)
   const copy = bytes.slice(),
     pattern = new TextEncoder().encode('original-label')
   const at = copy.findIndex((_, i) => pattern.every((v, k) => copy[i + k] === v))
@@ -68,7 +69,7 @@ test('comments retain anchors in local coordinates, detach on deletion and undo 
   })
   const saved = structuredClone(e.state.doc)
   expect(validateDocument(saved)).toEqual(saved)
-  expect(JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(saved))))).toEqual(saved)
+  expect(parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(saved))))).toEqual(saved)
   e.select([n.id])
   e.remove()
   expect(e.state.doc.reviews![0].nodeId).toBeUndefined()

@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 import { blank, effect, node, paint, stroke, type DesignDocument, type DesignNode } from './model'
 import { import_sketch_json } from './generated/design-kernel/design_kernel'
@@ -36,7 +37,7 @@ test.each(['diamond', 'linear', 'radial', 'angular'] as const)('Sketch report fo
   expect(result.bytes).toBeInstanceOf(ArrayBuffer)
   const notices = result.notices.map((n: string) => sketchExportNoticeText(n, 'zh-CN'))
   expect(notices.some((n: string) => n.includes('菱形渐变已近似为径向'))).toBe(kind === 'diamond')
-  expect(JSON.parse(import_sketch_json(new Uint8Array(result.bytes))).document.pages).toHaveLength(1)
+  expect(parseDocumentJson(import_sketch_json(new Uint8Array(result.bytes))).document.pages).toHaveLength(1)
 })
 
 test.each(['arc', 'rounded', 'scaled', 'independent'])('Sketch refuses %s until an explicit conversion is requested', async kind => {
@@ -64,7 +65,7 @@ test.each(['arc', 'rounded', 'scaled', 'independent'])('Sketch refuses %s until 
   const copy = await send('sketch-export-baked', doc)
   expect(copy.error).toBeUndefined()
   expect(copy.baked).toBeGreaterThan(0)
-  expect(JSON.parse(import_sketch_json(new Uint8Array(copy.bytes))).document.pages).toHaveLength(1)
+  expect(parseDocumentJson(import_sketch_json(new Uint8Array(copy.bytes))).document.pages).toHaveLength(1)
   expect(JSON.stringify(doc)).toEqual(before)
 })
 

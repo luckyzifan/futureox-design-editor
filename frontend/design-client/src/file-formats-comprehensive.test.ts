@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { parseDocumentJson } from './document-compact-json'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { gunzipSync, gzipSync } from 'fflate'
@@ -42,7 +43,7 @@ describe('comprehensive file format coverage (#2319)', () => {
     const doc = buildRichDocument()
     const encoded = forma_encode_json(JSON.stringify(doc))
     expect(encoded.byteLength).toBeGreaterThan(32)
-    const decoded = validateDocument(JSON.parse(forma_decode_json(encoded)))
+    const decoded = validateDocument(parseDocumentJson(forma_decode_json(encoded)))
     expect(decoded.name).toBe(doc.name)
     expect(Object.keys(decoded.nodes)).toHaveLength(3)
     expect(decoded.pages[0].children).toEqual(doc.pages[0].children)
@@ -58,12 +59,12 @@ describe('comprehensive file format coverage (#2319)', () => {
     expect(sketchBytes[0]).toBe(0x50)
     expect(sketchBytes[1]).toBe(0x4b)
 
-    const reimported = validateDocument(JSON.parse(import_sketch_json(sketchBytes)).document)
+    const reimported = validateDocument(parseDocumentJson(import_sketch_json(sketchBytes)).document)
     expect(Object.keys(reimported.nodes).length).toBeGreaterThanOrEqual(2)
 
     // Real Sketch fixture imports cleanly
     const realSketch = readFixture('regression/sketch-explicit-clipped-group.sketch')
-    const parsedReal = validateDocument(JSON.parse(import_sketch_json(realSketch)).document)
+    const parsedReal = validateDocument(parseDocumentJson(import_sketch_json(realSketch)).document)
     expect(parsedReal.pages.length).toBeGreaterThanOrEqual(1)
     expect(Object.keys(parsedReal.nodes).length).toBeGreaterThan(0)
 
@@ -116,7 +117,7 @@ describe('comprehensive file format coverage (#2319)', () => {
         view: { x: 0, y: 0, zoom: 1 },
       }))
       expect(new TextDecoder().decode(pdfBytes.subarray(0, 5))).toBe('%PDF-')
-      const { document: pdfDoc } = JSON.parse(import_pdf_report_json(pdfBytes)) as { document: DesignDocument }
+      const { document: pdfDoc } = parseDocumentJson(import_pdf_report_json(pdfBytes)) as { document: DesignDocument }
       pdfDoc.id = uid()
       const ids = new Map<string, string>(Object.keys(pdfDoc.nodes).map(id => [id, uid()]))
       pdfDoc.nodes = Object.fromEntries(Object.entries(pdfDoc.nodes).map(([id, value]) => {

@@ -37,12 +37,13 @@ import { defaultLayout, defaultSizing, validNodeTransform, validateVariableModes
 import { connectorIntoSubtree, hasAutoCorners, hasSketchSmartLayout, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
 import { translationOnlyChanges } from './translation-preview'
 import { immutableDocument } from '../immutable-document'
+import { hydrateNodePatches, parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
 import { poseOrigin } from './interaction-document-source'
 import { repeatExpandedOrigin } from '../repeat-transforms'
 
 export function kernelNoiseFillPreset(): import('../model').Paint {
   if(!ready)throw Error('编辑内核尚未就绪')
-  return JSON.parse(noise_fill_preset_json()) as import('../model').Paint
+  return parseDocumentJson(noise_fill_preset_json()) as import('../model').Paint
 }
 let ready = false
 let preparationResources: Readonly<{ wasmSha256: string; fontSha256: string; bundled: boolean }> | undefined
@@ -126,12 +127,12 @@ export function kernelSpatialRasterDocument(doc: DesignDocument, selected: reado
   const engine = layoutEngine as unknown as SpatialExportEngine | undefined
   if (ready && engine && typeof engine.spatial_export_document_with_fonts_json === 'function') {
     ensureLayoutFonts(doc.fonts)
-    const result = JSON.parse(engine.spatial_export_document_with_fonts_json(
-      JSON.stringify(doc), JSON.stringify(selected), refineInsetStroke,
+    const result = parseDocumentJson(engine.spatial_export_document_with_fonts_json(
+      serializeDocumentJson(doc), JSON.stringify(selected), refineInsetStroke,
     )) as { document: DesignDocument; outlines: Record<string, SpatialPatch> }
     return { document: result.document, geometry: applySpatialPatches(doc, result.outlines) }
   }
-  const result = JSON.parse(spatial_export_document_json(JSON.stringify(doc), JSON.stringify(selected), refineInsetStroke)) as
+  const result = parseDocumentJson(spatial_export_document_json(serializeDocumentJson(doc), JSON.stringify(selected), refineInsetStroke)) as
     { document: DesignDocument; outlines: Record<string, SpatialPatch> }
   return { document: result.document, geometry: applySpatialPatches(doc, result.outlines) }
 }
@@ -325,10 +326,10 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
   if (withFonts) {
     ensureLayoutFonts(doc.fonts)
     const engine = layoutEngine as unknown as SpatialExportEngine
-    patches = JSON.parse(engine.spatial_projections_with_fonts_json!(JSON.stringify(doc), allowFlat)) as
+    patches = JSON.parse(engine.spatial_projections_with_fonts_json!(serializeDocumentJson(doc), allowFlat)) as
       number | Record<string, SpatialPatch>
   } else {
-    patches = JSON.parse(spatial_projections_json(JSON.stringify(doc), allowFlat)) as
+    patches = JSON.parse(spatial_projections_json(serializeDocumentJson(doc), allowFlat)) as
       number | Record<string, SpatialPatch>
   }
   if (typeof patches === 'number') {
@@ -426,7 +427,7 @@ function releaseForeignComponentBase(document: DesignDocument) {
   if (componentBase.document === document || componentBase.head === document || componentBase.document.id === document.id) return
   cancelComponentWarmup()
   componentBase = undefined
-  try { layoutEngine?.load_document(layoutWire.get(document) ?? JSON.stringify(document)) }
+  try { layoutEngine?.load_document(layoutWire.get(document) ?? serializeDocumentJson(document)) }
   catch { /* The next component document reinstalls the resident scene. */ }
 }
 let pendingComponentWarmup: {document:DesignDocument;cancel():void}|undefined
@@ -491,7 +492,7 @@ export function renewComponentResolution(document:DesignDocument){
 }
 export function createDocumentHistory(document: DesignDocument) {
   if (!ready) throw new Error('编辑内核尚未就绪')
-  return new DocumentHistory(JSON.stringify(document))
+  return new DocumentHistory(serializeDocumentJson(document))
 }
 let loadedFonts: DesignDocument['fonts']
 /** Install the document's font set before a text-aware kernel entry point.
@@ -551,7 +552,7 @@ export function kernelSvgPaths(n: DesignNode) {
 function restoreResidentLayoutScene(fonts: DesignDocument['fonts']) {
   const resident = componentBase && componentBase.engine === layoutEngine ? componentBase.document : undefined
   try {
-    layoutEngine?.load_document(resident ? layoutWire.get(resident) ?? JSON.stringify(resident) : RELEASED_LAYOUT_DOCUMENT)
+    layoutEngine?.load_document(resident ? layoutWire.get(resident) ?? serializeDocumentJson(resident) : RELEASED_LAYOUT_DOCUMENT)
     if (resident?.fonts !== fonts && fonts) layoutEngine?.load_document_fonts(JSON.stringify(fonts))
     loadedFonts = fonts
   } catch {
@@ -585,7 +586,7 @@ export function kernelPdfVector(
     geometryEpoch = {}
     loadedFonts = document.fonts
   }
-  layoutEngine.load_document(JSON.stringify(document))
+  layoutEngine.load_document(serializeDocumentJson(document))
   geometryEpoch = {}
   try {
     return new Uint8Array(
@@ -634,7 +635,7 @@ export function kernelPdfVectorPageSets(
       engine.load_document_fonts(JSON.stringify(document.fonts || {}))
       loadedFonts = document.fonts
     }
-    engine.load_document(JSON.stringify(document))
+    engine.load_document(serializeDocumentJson(document))
     geometryEpoch = {}
     return sets.map(pages => {
       const bytes = new Uint8Array(engine.export_pdf_vector_pages(JSON.stringify(pages)))
@@ -817,7 +818,7 @@ function prepareAdmittedDocument(original: DesignDocument, captureValidatedJson?
   documentStage(DocumentStage.derivedValidation, () => {
     for(const n of Object.values(prepared.nodes))if(n.pathOffset||n.vectorBrush)kernelBounds(n)
     validateDocument(prepared)
-    const json = layoutWire.get(prepared) ?? JSON.stringify(prepared)
+    const json = layoutWire.get(prepared) ?? serializeDocumentJson(prepared)
     validateKernelDocument(json)
     captureValidatedJson?.(json)
   })
@@ -865,7 +866,7 @@ export function warmPreparedComponents(input: DesignDocument, currentJson: () =>
     if (!json) return
     try {
       const encoded = targetEngine.resolve_components_full(json)
-      const changes = JSON.parse(encoded) as {
+      const changes = parseDocumentJson(encoded) as {
         nodes: Record<string, DesignNode>; removed: string[]; receipt: number
       }
       if (Number.isSafeInteger(changes.receipt) && changes.receipt >= 1 &&
@@ -1237,9 +1238,9 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       if (patch) {
         activateDocumentFonts(input)
         try{
-          const encoded=measureCpuStage(CpuStage.resolveComponents,()=>layoutEngine!.resolve_components_pose_patch(JSON.stringify(patch),base.receipt))
+          const encoded=measureCpuStage(CpuStage.resolveComponents,()=>layoutEngine!.resolve_components_pose_patch(serializeDocumentJson(patch),base.receipt))
           if(encoded){
-            const result=JSON.parse(encoded) as {receipt:number;nodes:Record<string,unknown>;removed:string[];stats:{pose?:boolean}}
+            const result=parseDocumentJson(encoded) as {receipt:number;nodes:Record<string,unknown>;removed:string[];stats:{pose?:boolean}}
             if(!Number.isSafeInteger(result.receipt)||result.receipt<1||result.stats?.pose!==true||
                 Object.keys(result.nodes).length||result.removed.length)throw Error('无效的变换派生回执')
             componentBase={document:input,head:input,engine:layoutEngine,receipt:result.receipt}
@@ -1324,7 +1325,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
   // that path, so the full-document check stays on the fallback.
   if (document.animations?.length) {
     if (!ready || !layoutEngine) throw new Error('动画内核尚未就绪')
-    layoutEngine.validate_animations(JSON.stringify(document))
+    layoutEngine.validate_animations(serializeDocumentJson(document))
   }
   if (
     previous && !connectors &&
@@ -1483,7 +1484,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
   if (components) {
     let admittedJson: string | undefined
     const full=()=>{
-      const json=measureCpuStage(CpuStage.serialize,()=>JSON.stringify(document))
+      const json=measureCpuStage(CpuStage.serialize,()=>serializeDocumentJson(document))
       admittedJson = json
       return measureCpuStage(CpuStage.resolveComponents, () => paused
         ? layoutEngine!.resolve_with_smart_layout_paused(json)
@@ -1499,11 +1500,11 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       // a pose-only preview. Diff the complete known resident model, not merely
       // the latest UI snapshot; the native receipt still fences that exact base.
       // No document ID or caller node list is accepted as an equality proof.
-      const patch=measureCpuStage(CpuStage.serialize,()=>JSON.stringify(documentPatch(base.document,document)))
+      const patch=measureCpuStage(CpuStage.serialize,()=>serializeDocumentJson(documentPatch(base.document,document)))
       try{encoded=measureCpuStage(CpuStage.resolveComponents,()=>layoutEngine!.resolve_components_patch(patch,base.receipt))}
       catch(error){if(!isKernelErrorCode(error, KERNEL_ERROR_CODES.DERIVED_STATE_STALE))throw error;componentBase=undefined;encoded=full()}
     }else encoded=full()
-    const changes = measureCpuStage(CpuStage.parse, () => JSON.parse(encoded)) as {
+    const changes = measureCpuStage(CpuStage.parse, () => parseDocumentJson(encoded)) as {
       nodes: Record<string, DesignNode>;removed:string[];receipt:number
     }
     if (!paused && (!Number.isSafeInteger(changes.receipt) || changes.receipt < 1)) throw Error('无效的组件派生回执')
@@ -1536,12 +1537,13 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     rememberDocumentTransition(document, next, [...Object.keys(changes.nodes), ...changes.removed])
     return bind(next)
   }
-  const json = measureCpuStage(CpuStage.serialize, () => JSON.stringify(document))
+  const json = measureCpuStage(CpuStage.serialize, () => serializeDocumentJson(document))
   const encoded = measureCpuStage(CpuStage.resolveLayout, () => layoutEngine!.resolve_layout(json))
   const patches = measureCpuStage(CpuStage.parse, () => JSON.parse(encoded)) as Record<
     string,
     Partial<DesignNode> | null
   >
+  hydrateNodePatches(patches)
   if (!Object.keys(patches).length) { layoutWire.set(document, json); return document }
   const nodes = { ...document.nodes }
   for (const [id, patch] of Object.entries(patches)) {

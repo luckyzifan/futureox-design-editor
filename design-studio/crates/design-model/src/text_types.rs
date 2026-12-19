@@ -12,14 +12,20 @@ pub struct TextStyle {
     pub vertical_align: String,
     #[serde(skip_serializing_if = "TextCase::is_original")]
     pub text_case: TextCase,
+    #[serde(skip_serializing_if = "is_zero")]
     pub paragraph_spacing: f64,
+    #[serde(skip_serializing_if = "is_zero")]
     pub paragraph_indent: f64,
+    #[serde(skip_serializing_if = "is_default_font")]
     pub font_id: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fallbacks: Vec<String>,
+    #[serde(skip_serializing_if = "is_weight_400")]
     pub weight: f32,
     /// Layer-level italic for text without per-range overrides.
     #[serde(default, skip_serializing_if = "is_false")]
     pub italic: bool,
+    #[serde(skip_serializing_if = "is_line_height_default")]
     pub line_height: f64,
     /// An explicitly fixed line height remains in pixels when the font size changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -30,7 +36,9 @@ pub struct TextStyle {
     /// Automatic line boxes use the selected font's line metrics.
     #[serde(default, skip_serializing_if = "is_false")]
     pub line_height_auto: bool,
+    #[serde(skip_serializing_if = "is_zero")]
     pub letter_spacing: f64,
+    #[serde(skip_serializing_if = "is_false")]
     pub wrap: bool,
     /// Empty and `auto` keep greedy wrapping. `pretty` avoids a lone final
     /// word when it fits. `balance` evens line lengths without changing line count.
@@ -42,13 +50,18 @@ pub struct TextStyle {
     /// Optional line-count cap when `truncation == "ending"` (`1..=10000`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_lines: Option<u32>,
+    #[serde(skip_serializing_if = "is_start")]
     pub align: String,
+    #[serde(skip_serializing_if = "is_auto")]
     pub direction: String,
     /// OpenType feature toggles in HarfBuzz syntax ("liga", "-liga", "kern", "ss01").
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
     /// Variation-axis values beyond the reserved `wght` (which follows `weight`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub variations: Vec<TextVariation>,
     /// "horizontal" (default) or "vertical".
+    #[serde(skip_serializing_if = "is_horizontal")]
     pub writing_mode: String,
     /// Empty means this layer is not a list. `bullet` and `ordered` are Figma list styles.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -105,6 +118,27 @@ fn is_top(s: &str) -> bool {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+fn is_zero(value: &f64) -> bool {
+    *value == 0.
+}
+fn is_weight_400(value: &f32) -> bool {
+    *value == 400.
+}
+fn is_line_height_default(value: &f64) -> bool {
+    *value == 1.35
+}
+fn is_default_font(value: &String) -> bool {
+    value == "default"
+}
+fn is_start(value: &String) -> bool {
+    value == "start"
+}
+fn is_auto(value: &String) -> bool {
+    value == "auto"
+}
+fn is_horizontal(value: &String) -> bool {
+    value == "horizontal"
 }
 
 fn valid_list(list: &str, level: Option<u8>, allow_none: bool) -> bool {

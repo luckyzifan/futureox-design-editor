@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { readFile } from 'node:fs/promises'
 import { beforeAll, describe, expect, test } from 'vitest'
 import {
@@ -53,7 +54,7 @@ function roundtripFig(doc: DesignDocument) {
 
 function roundtripSketch(doc: DesignDocument) {
   const bytes = new Uint8Array(export_sketch_json(JSON.stringify(doc)))
-  const report = JSON.parse(import_sketch_json(bytes)) as {
+  const report = parseDocumentJson(import_sketch_json(bytes)) as {
     document: DesignDocument
     warnings?: string[]
   }

@@ -6,6 +6,7 @@ import { blank, node, type DesignDocument } from './model'
 import { DesktopSession } from './desktop-session'
 import { prepareDocument, preparedDocumentEncoding, takePreparedDocument, forkPreparedDocument, ensurePreparedDocument, preparedDocumentAdoptionOwner } from './prepared-document'
 import type { DesktopBridge } from './desktop'
+import { serializeDocumentJson } from './document-compact-json'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
 import * as picking from './kernel/picking'
 // @ts-expect-error Actual desktop worker codec shared with the production bridge.
@@ -146,7 +147,7 @@ test('actual installed native codec worker produces exactly the certified bytes'
       const token = prepareDocument(source), certificate = preparedDocumentEncoding(token)!, document = takePreparedDocument(token)!
       const reply = await codec.request({ lane: 'canvas', method: 'serialize', args: [structuredClone(document)] })
       expect(reply.error).toBeUndefined(); expect(reply.value).toBe(certificate.json)
-      expect(certificate.json).toBe(JSON.stringify(document))
+      expect(certificate.json).toBe(serializeDocumentJson(document))
     }
   } finally { await codec.close() }
 })

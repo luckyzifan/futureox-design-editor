@@ -1,3 +1,4 @@
+import { parseDocumentJson } from '../document-compact-json'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
@@ -135,7 +136,7 @@ agentTest('generated page is compared with a real Fig file and a real Sketch tem
     .sort((a, b) => a.size - b.size)[0]
   if (sketchPath) {
     try {
-      const sketch = JSON.parse(import_sketch_json(readCompareFile(sketchPath.path))).document
+      const sketch = parseDocumentJson(import_sketch_json(readCompareFile(sketchPath.path))).document
       const sketchGaps = compareOutlines(current, outlineDocument(sketch), sketchPath.name)
       expect(sketchGaps.length).toBeGreaterThan(0)
     } catch (error) {

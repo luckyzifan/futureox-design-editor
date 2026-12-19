@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { readFileSync } from 'node:fs'
 import { importFig } from './import-fig'
 import { expect, test } from 'vitest'
@@ -36,7 +37,7 @@ test('#3785 a striped Figma backdrop keeps the authored blur and actual pixels t
     } finally { engine.free() }
   }
   const before = pixels(doc)
-  const reopened = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(doc)))).document as typeof doc
+  const reopened = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(doc)))).document as typeof doc
   const blur = Object.values(reopened.nodes).find(n => n.name === glass.name)!.effects[0]
   expect(blur.kind).toBe('background-blur')
   expect(blur.sketchBackdrop).not.toBe(true)
@@ -57,7 +58,7 @@ test.each([0, 1, 2])('#3780 Sketch export opens a user page for saved index %i',
   const file = export_sketch_json(JSON.stringify(doc))
   const metadata = JSON.parse(strFromU8(unzipSync(file)['document.json']))
   expect(metadata.currentPageIndex).toBe(index || 1)
-  const result = JSON.parse(import_sketch_json(file)).document
+  const result = parseDocumentJson(import_sketch_json(file)).document
   const editor = new Editor()
   try {
     expect(editor.load(result)).toBe(true)
@@ -84,7 +85,7 @@ test('#3776 all six real stacks recover their original child positions after Ske
   const expected = positions(doc)
   expect(expected).toHaveLength(6)
   const archive = export_sketch_json(JSON.stringify(doc))
-  expect(positions(JSON.parse(import_sketch_json(archive)).document)).toEqual(expected)
+  expect(positions(parseDocumentJson(import_sketch_json(archive)).document)).toEqual(expected)
 })
 
 test('#3780 a component file reopens on its first actual page after Sketch export', () => {
@@ -95,7 +96,7 @@ test('#3780 a component file reopens on its first actual page after Sketch expor
     const currentPage = () => editor.state.doc.pages.find(p => p.id === editor.state.page)?.name
     expect(currentPage()).toBe('Page 2')
     const archive = export_sketch_json(JSON.stringify(editor.authoredDocument))
-    expect(editor.load(JSON.parse(import_sketch_json(archive)).document)).toBe(true)
+    expect(editor.load(parseDocumentJson(import_sketch_json(archive)).document)).toBe(true)
     expect(currentPage()).toBe('Page 2')
   } finally { editor.dispose() }
 })

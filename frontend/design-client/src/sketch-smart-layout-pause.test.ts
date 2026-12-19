@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -35,7 +36,7 @@ function oracle() {
     [path]: strToU8(JSON.stringify(page)),
     [image.image._ref]: bitmapFile[image.image._ref],
   })
-  const doc = JSON.parse(import_sketch_json(archive)).document as DesignDocument
+  const doc = parseDocumentJson(import_sketch_json(archive)).document as DesignDocument
   doc.id = uid()
   return { doc, group: group.do_objectID as string, image: image.do_objectID as string, label: label.do_objectID as string }
 }
@@ -81,7 +82,7 @@ test('native Sketch 2025 pause keeps the caption still, resumes from the edited 
     const sketch = readFileSync(archive)
     const page = Object.entries(unzipSync(sketch)).find(([name]) => name.startsWith('pages/'))!
     expect(JSON.parse(strFromU8(page[1])).layers[0].groupLayout).toMatchObject({ axis: 1, layoutAnchor: 0 })
-    for (const document of [JSON.parse(forma_decode_json(readFileSync(fd))), JSON.parse(import_sketch_json(sketch)).document]) {
+    for (const document of [parseDocumentJson(forma_decode_json(readFileSync(fd))), parseDocumentJson(import_sketch_json(sketch)).document]) {
       const reopened = editing(document)
       expect(reopened.state.sketchSmartLayoutPaused).toBeFalsy()
       expect(box(reopened, scene)).toEqual([60, 104, 128])

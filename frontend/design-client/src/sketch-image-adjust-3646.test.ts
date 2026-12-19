@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import {
   VectorEngine,
@@ -47,7 +48,7 @@ function differentPixels(a: Uint8Array, b: Uint8Array): number {
 }
 
 function reopenedLayer(bytes: Uint8Array, source: DesignDocument): { document: DesignDocument; layer: DesignNode } {
-  const report = JSON.parse(import_sketch_json(bytes))
+  const report = parseDocumentJson(import_sketch_json(bytes))
   const sourceLayer = Object.values(source.nodes)[0]
   const imported = report.document.nodes[sourceLayer.id] ?? Object.values(report.document.nodes)
     .find((item: any) => item.name === sourceLayer.name)

@@ -1,7 +1,8 @@
 // Local document transport codec. The protocol exposes no filesystem or network operations.
 import { parentPort } from 'node:worker_threads'
 import { deflateSync } from 'node:zlib'
-import { DOCUMENT_BYTE_LIMIT as LIMIT, assertDocumentSerialization } from './document-capacity.mjs'
+import { DOCUMENT_BYTE_LIMIT as LIMIT } from './document-capacity.mjs'
+import { serializeDocumentJson } from './document-compact-json.mjs'
 import { ResidentDocumentCodec } from './resident-document-codec.mjs'
 const resident = new ResidentDocumentCodec()
 const COMPRESS_REPLY_CHARS = 1024 * 1024
@@ -21,9 +22,8 @@ parentPort.on('message',message=>{
   if(message.args.length!==1)throw Error('Invalid document codec request')
   let value
   if(message.method==='serialize'){
-   const wireBytes=assertDocumentSerialization(message.args[0], LIMIT)
-   value=JSON.stringify(message.args[0])
-   if(typeof value!=='string'||wireBytes>LIMIT)throw Error('Document exceeds the available working-memory allowance')
+   value=serializeDocumentJson(message.args[0])
+   if(typeof value!=='string'||Buffer.byteLength(value,'utf8')>LIMIT)throw Error('Document exceeds the available working-memory allowance')
   }else if(message.method==='serialize_delta'){
    const encoded=resident.encode(message.args[0],{compressThresholdBytes:COMPRESS_REPLY_CHARS})
    const {owner,sequence}=encoded

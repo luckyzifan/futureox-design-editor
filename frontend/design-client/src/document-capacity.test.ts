@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { assertDocumentBytes, assertDocumentStructure, capacityFromMemory, documentCapacity, utf8Bytes } from './document-capacity'
 import { admitDocumentJsonSync } from './document-admission'
@@ -32,7 +33,7 @@ test('an actual document beyond the legacy 32 MiB boundary admits and roundtrips
   expect(utf8Bytes(source)).toBeLessThan(documentCapacity().documentBytes)
   expect(admitDocumentJsonSync(source)).toEqual(document)
   const encoded = forma_encode_json(source)
-  expect(JSON.parse(forma_decode_json(encoded))).toEqual(document)
+  expect(parseDocumentJson(forma_decode_json(encoded))).toEqual(document)
   const imported = blank(), shape = node('rectangle', 0, 0, 10, 10)
   imported.nodes[shape.id] = shape; imported.pages[0].children.push(shape.id)
   const editor = new Editor(document), api = createEditorDesignAutomation(editor)

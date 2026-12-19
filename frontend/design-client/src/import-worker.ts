@@ -9,6 +9,7 @@ import type { PreparedImportFormat, PreparedImportResult } from './import-file-w
 import type { ImportedDesign } from './import-svg'
 import { figConversionKey, readFigConversion } from './fig-conversion-cache'
 import { uid, validateDocument, type DesignDocument } from './model'
+import { hydrateDocumentValue, parseDocumentJson, serializeDocumentJson } from './document-compact-json'
 import { nodeFromKernel } from './document-patch'
 type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; prepareRuntime?: DocumentPreparationRuntime } & ({ bytes: ArrayBuffer } | { file: File })
   | { document: DesignDocument; format: 'sketch-export' }
@@ -66,7 +67,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       }
       importStage = 233 // decode
       const [project, ...attached] = buffers
-      const result = JSON.parse(kernel.import_sketch_with_libraries_json(new Uint8Array(project), attached.map(buffer => new Uint8Array(buffer))))
+      const result = parseDocumentJson<{ document: DesignDocument }>(kernel.import_sketch_with_libraries_json(new Uint8Array(project), attached.map(buffer => new Uint8Array(buffer))))
       for (const [id, value] of Object.entries(result.document.nodes))
         result.document.nodes[id] = nodeFromKernel(value as DesignDocument['nodes'][string])
       result.document.id = uid()
@@ -78,14 +79,14 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
     if (event.data.format === 'sketch-export') {
       await initializeKernelModule()
       const { export_sketch_json } = await import('./generated/design-kernel/design_kernel')
-      const bytes = new Uint8Array(export_sketch_json(JSON.stringify(event.data.document))).buffer
+      const bytes = new Uint8Array(export_sketch_json(serializeDocumentJson(event.data.document))).buffer
       self.postMessage({ bytes }, { transfer: [bytes] })
       return
     }
     if (event.data.format === 'sketch-export-report') {
       await initializeKernelModule()
       const { export_sketch_report_json } = await import('./generated/design-kernel/design_kernel')
-      const [archive, notices] = export_sketch_report_json(JSON.stringify(event.data.document))
+      const [archive, notices] = export_sketch_report_json(serializeDocumentJson(event.data.document))
       const bytes = archive.buffer
       self.postMessage({ bytes, notices }, { transfer: [bytes] })
       return
@@ -93,7 +94,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
     if (event.data.format === 'sketch-export-baked') {
       await initializeKernelModule()
       const { export_sketch_baked_json } = await import('./generated/design-kernel/design_kernel')
-      const [archive, baked] = export_sketch_baked_json(JSON.stringify(event.data.document))
+      const [archive, baked] = export_sketch_baked_json(serializeDocumentJson(event.data.document))
       const bytes = archive.buffer
       self.postMessage({ bytes, baked }, { transfer: [bytes] })
       return
@@ -101,7 +102,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
     if (event.data.format === 'sketch-export-image-appearance') {
       await initializeKernelModule()
       const { export_sketch_image_appearance_json } = await import('./generated/design-kernel/design_kernel')
-      const [archive, diagnostics] = export_sketch_image_appearance_json(JSON.stringify(event.data.document))
+      const [archive, diagnostics] = export_sketch_image_appearance_json(serializeDocumentJson(event.data.document))
       const bytes = new Uint8Array(archive).buffer
       const affectedLayers = JSON.parse(diagnostics)
       self.postMessage({ bytes, affectedLayers }, { transfer: [bytes] })
@@ -110,7 +111,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
     if (event.data.format === 'fd-export') {
       await initializeKernelModule()
       const { forma_encode_json } = await import('./generated/design-kernel/design_kernel')
-      const bytes = new Uint8Array(forma_encode_json(JSON.stringify(event.data.document))).buffer
+      const bytes = new Uint8Array(forma_encode_json(serializeDocumentJson(event.data.document))).buffer
       self.postMessage({ bytes }, { transfer: [bytes] })
       return
     }
@@ -118,7 +119,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       await initializeKernelModule()
       const kernel = await import('./generated/design-kernel/design_kernel')
       const doc = event.data.document
-      const source = JSON.stringify(doc)
+      const source = serializeDocumentJson(doc)
       const limit = 32 * 1024 * 1024
       let font: Uint8Array | undefined
       if (source.length <= limit && Object.keys(doc.nodes).length <= 1024 &&
@@ -144,7 +145,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       await initializeKernelModule()
       const kernel = await import('./generated/design-kernel/design_kernel')
       const doc = event.data.document
-      const source = JSON.stringify(doc)
+      const source = serializeDocumentJson(doc)
       const limit = 32 * 1024 * 1024
       let font: Uint8Array | undefined
       if (source.length <= limit && Object.keys(doc.nodes).length <= 1024 &&
@@ -186,7 +187,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       await initializeKernelModule()
       const { import_sketch_document, import_sketch_library_json } = await import('./generated/design-kernel/design_kernel')
       importStage = 233 // decode
-      result = format === 'sketch-library' ? JSON.parse(import_sketch_library_json(bytes)) : import_sketch_document(bytes)
+      result = format === 'sketch-library' ? parseDocumentJson(import_sketch_library_json(bytes)) : hydrateDocumentValue(import_sketch_document(bytes))
       for (const [id, value] of Object.entries(result.document.nodes))
         result.document.nodes[id] = nodeFromKernel(value)
       if (format !== 'sketch-library') result.document.id = uid()
@@ -196,7 +197,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       await initializeKernelModule()
       const { import_pdf_report_json } = await import('./generated/design-kernel/design_kernel')
       importStage = 233 // decode
-      const {document, warnings} = JSON.parse(import_pdf_report_json(bytes)) as { document: DesignDocument; warnings: string[] }
+      const {document, warnings} = parseDocumentJson(import_pdf_report_json(bytes)) as { document: DesignDocument; warnings: string[] }
       document.id = uid()
       // The PDF codec uses local sequential identifiers. Give the imported
       // tree host-independent UUIDs before shared document admission.
@@ -224,7 +225,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const cached = key ? await readFigConversion(key) : undefined
       if (cached) {
         try {
-          result = { document: JSON.parse(cached.json), warnings: cached.warnings, droppedOccurrences: cached.droppedOccurrences }
+          result = { document: parseDocumentJson(cached.json), warnings: cached.warnings, droppedOccurrences: cached.droppedOccurrences }
           const prepared = await prepareResult(result, prepareRuntime!, true)
           self.postMessage({ prepared: { ...prepared, figCacheHit: true } satisfies PreparedImportResult })
           return
@@ -262,7 +263,7 @@ async function prepareResult(result: ImportedDesign, requested: DocumentPreparat
     // The cache contains the exact post-layout JSON from this producer.
     // A new document ID still requires fresh TS and kernel admission.
     validateDocument(copy)
-    const validatedJson = JSON.stringify(copy)
+    const validatedJson = serializeDocumentJson(copy)
     validateKernelDocument(validatedJson)
     return { ...result, document: copy, validatedJson, runtime }
   }

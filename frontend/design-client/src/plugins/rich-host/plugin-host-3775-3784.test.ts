@@ -1,3 +1,4 @@
+import { parseDocumentJson } from '../../document-compact-json'
 import { readFileSync } from 'node:fs'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -379,7 +380,7 @@ describe('offline Figma plugin layout and variables (#3775–#3784)', () => {
       allGuttersGap: 9, crossAxisGutterGap: 9, wrappingEnabled: false,
     }
     files[pagePath] = strToU8(JSON.stringify(page))
-    const { document } = JSON.parse(import_sketch_json(zipSync(files))) as { document: DesignDocument }
+    const { document } = parseDocumentJson(import_sketch_json(zipSync(files))) as { document: DesignDocument }
     const frame = Object.values(document.nodes).find(item => item.layout?.justify === 'space-around')!
     const current = makeEditor(document)
     const before = current.authoredDocument

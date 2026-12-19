@@ -3,6 +3,7 @@
 // raster samples are not. No Electron, Metal, or hardware-GPU claim.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
+import { parseDocumentJson } from './document-compact-json'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { appendFileSync } from 'node:fs'
@@ -163,7 +164,7 @@ function evidence(record: Record<string, unknown>) {
 }
 function reopen(document: DesignDocument) {
   const encoded = forma_encode_json(JSON.stringify(document))
-  const decoded = validateDocument(JSON.parse(forma_decode_json(encoded)))
+  const decoded = validateDocument(parseDocumentJson(forma_decode_json(encoded)))
   validate_document_json(JSON.stringify(decoded))
   return { decoded, bytes: encoded.byteLength }
 }

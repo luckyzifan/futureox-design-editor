@@ -1,3 +1,4 @@
+import { serializeDocumentJson } from '../document-compact-json'
 import { transferableTileBuffer } from './tile-readback-transfer'
 import { desktopClippedViewportReuse, sameBoardViewport } from './clipped-board-drag'
 import { includesKernelErrorCode, isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from './error-codes'
@@ -2710,8 +2711,8 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
       const synchronizeDeferred = async () => {
         if (!laneState.deferredInteractionDocument) return
         if(laneState.synchronizedInteractionDocument?.id===laneState.deferredInteractionDocument.id)
-          await kernel.apply_document_patch_with_damage(JSON.stringify(documentPatch(laneState.synchronizedInteractionDocument,laneState.deferredInteractionDocument)))
-        else await kernel.load_document(JSON.stringify(laneState.deferredInteractionDocument), laneState.loadedLocalFonts)
+          await kernel.apply_document_patch_with_damage(serializeDocumentJson(documentPatch(laneState.synchronizedInteractionDocument,laneState.deferredInteractionDocument)))
+        else await kernel.load_document(serializeDocumentJson(laneState.deferredInteractionDocument), laneState.loadedLocalFonts)
         laneState.synchronizedInteractionDocument=laneState.deferredInteractionDocument
         laneState.deferredInteractionDocument = undefined
       }

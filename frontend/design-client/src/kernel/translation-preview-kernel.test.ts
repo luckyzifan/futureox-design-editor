@@ -1,3 +1,4 @@
+import { parseDocumentJson } from '../document-compact-json'
 import { afterEach, expect, test, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { Editor } from '../engine'
@@ -259,7 +260,7 @@ test('rotating a parent publishes the wire aimed at its descendant, not the old 
     expect(published).toEqual(kernelLayout(candidate))
     const oracle = new VectorEngine()
     try {
-      const reply = JSON.parse(oracle.resolve_components_full(JSON.stringify(candidate))) as {
+      const reply = parseDocumentJson<any>(oracle.resolve_components_full(JSON.stringify(candidate))) as {
         nodes: Record<string, { transform: Matrix; network?: unknown }>
         stats?: { pose?: boolean }
       }

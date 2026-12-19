@@ -12,6 +12,7 @@ import { blank, effect, node, type DesignDocument, type Matrix } from '../model'
 import { prepareDocument } from '../prepared-document'
 import { VectorEngine } from '../generated/design-kernel/design_kernel'
 import { kernelLayout } from './picking'
+import { parseDocumentJson } from '../document-compact-json'
 
 const CHILD_COUNT = Number(process.env.FIG63_CHILD_COUNT || 20076)
 const WARMUP = Number(process.env.FIG63_WARMUP || 2)
@@ -172,7 +173,7 @@ test('measure prepared pointer-up against the synthetic large document', () => {
     const fullEngine = new VectorEngine()
     let fullWire: { transform?: Matrix } | undefined
     try {
-      const reply = JSON.parse(fullEngine.resolve_components_full(JSON.stringify(descendantInput))) as {
+      const reply = parseDocumentJson(fullEngine.resolve_components_full(JSON.stringify(descendantInput))) as {
         nodes: Record<string, { transform?: Matrix }>
       }
       fullWire = reply.nodes[descendantDoc.wire.id]

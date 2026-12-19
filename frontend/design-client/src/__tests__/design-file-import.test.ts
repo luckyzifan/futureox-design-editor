@@ -1,3 +1,4 @@
+import { parseDocumentJson } from '../document-compact-json'
 import { test, expect } from 'vitest'
 import { readFileSync, statSync } from 'node:fs'
 import { strToU8, zipSync } from 'fflate'
@@ -28,7 +29,7 @@ function checkDocument(value: unknown) {
   return doc
 }
 function sketch(bytes: Uint8Array) {
-  const report = JSON.parse(import_sketch_json(bytes))
+  const report = parseDocumentJson(import_sketch_json(bytes))
   report.document.id = uid()
   return checkDocument(report.document)
 }

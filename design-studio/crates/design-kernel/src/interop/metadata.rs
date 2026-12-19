@@ -77,9 +77,18 @@ pub(crate) struct LegacyConstraintReceipt {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(default)]
 struct LegacyConstraintAnchors {
     horizontal: crate::layout::Anchor,
     vertical: crate::layout::Anchor,
+}
+impl Default for LegacyConstraintAnchors {
+    fn default() -> Self {
+        Self {
+            horizontal: crate::layout::Anchor::Start,
+            vertical: crate::layout::Anchor::Start,
+        }
+    }
 }
 
 impl LegacyConstraintReceipt {
@@ -302,6 +311,7 @@ struct TextLayoutSignature {
     text: String,
     font_size: f64,
     text_style: Option<crate::font::TextStyle>,
+    #[serde(default)]
     text_runs: Vec<crate::font::TextRun>,
     sizing: Option<crate::layout::Sizing>,
 }
@@ -333,7 +343,8 @@ pub(crate) fn fig_instance_text_layout<'a>(
         .get(&origin.owner)?
         .get("instances")?
         .get(&origin.key)?;
-    (layout.get("format").and_then(Value::as_str) == Some("fig")).then_some(layout)
+    matches!(layout.get("format").and_then(Value::as_str), Some("fig") | None)
+        .then_some(layout)
 }
 
 /// Retain a measured FIG occurrence only while its inherited inputs match.

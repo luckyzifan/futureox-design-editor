@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { readFileSync, appendFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { unzipSync } from 'fflate'
 import { tmpdir } from 'node:os'
@@ -74,7 +75,7 @@ test('whole-layer apply clears only run fonts and explicit selected locked text 
 
 test('explicitly applying the built-in face overrides preserved Sketch font names through FD and Sketch export', () => {
   const sketch = readFileSync(new URL('../../../testing/fixtures/sketch-public-20261105/semantic-ui-kit-for-sketch/semantic-ui-kit.sketch', import.meta.url))
-  const doc = JSON.parse(import_sketch_json(sketch)).document as DesignDocument
+  const doc = parseDocumentJson(import_sketch_json(sketch)).document as DesignDocument
   const id = '6F12C3D0-C82F-4114-85ED-1D0F233062DD'
   const e = editor(doc), before = e.state.doc
   const fontNames = (document: DesignDocument) => {

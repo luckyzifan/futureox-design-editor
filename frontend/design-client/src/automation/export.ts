@@ -1,3 +1,4 @@
+import { parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
 import { assertDocumentJson } from '../document-capacity'
 import { EMBEDDED_FONT_WARNING } from '../svg-font-embedding'
 import { hasLogic } from '../prototype-logic'
@@ -113,12 +114,12 @@ export function decodeNativeImportDocument(params: Record<string, unknown>): unk
     if (params.content !== undefined && typeof params.content !== 'string') throw new AutomationError('invalid_params', 'content must be native JSON text')
     const encoded = params.content as string | undefined ?? JSON.stringify(params.document)
     if (!encoded || new TextEncoder().encode(encoded).byteLength > EXPORT_LIMITS.nativeBytes) throw new AutomationError('invalid_params', 'Import exceeds the 32 MiB transfer budget (64 KiB reserved)')
-    try { value = JSON.parse(encoded) } catch { throw new AutomationError('invalid_params', 'Import is not valid JSON') }
+    try { value = parseDocumentJson(encoded) } catch { throw new AutomationError('invalid_params', 'Import is not valid JSON') }
   }
   assertSafeImportTree(value)
   // FD wire framing remains bounded; expanded authored data uses the same
   // resource allowance as the editor, not the MCP packet byte ceiling.
-  assertDocumentJson(JSON.stringify(value))
+  assertDocumentJson(serializeDocumentJson(value))
   return value
 }
 /** Append through the existing importer; preserve identity and remap the graph. */

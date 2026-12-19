@@ -1,4 +1,5 @@
 import { KernelClient, renderExecutionPolicy } from './client'
+import { parseDocumentJson } from '../document-compact-json'
 import { canvasSamplingProfile } from './render-policy'
 import { initializePicking } from './picking'
 import { forma_decode_json } from '../generated/design-kernel/design_kernel'
@@ -12,7 +13,7 @@ let documentModel: DesignDocument | undefined
 let previous: Uint8ClampedArray | undefined
 input.onchange = async () => {
   await initializePicking()
-  documentModel = JSON.parse(forma_decode_json(new Uint8Array(await input.files![0].arrayBuffer())))
+  documentModel = parseDocumentJson(forma_decode_json(new Uint8Array(await input.files![0].arrayBuffer())))
   button.disabled = false
   output.textContent = `Loaded ${Object.keys(documentModel!.nodes).length} nodes`
 }

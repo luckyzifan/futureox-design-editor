@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -46,7 +47,7 @@ function sample(kind: SampleKind, { clip = 2, vertical = false, padding = 8, fil
   } : kind === 'legacy' ? { _class: 'MSImmutableInferredGroupLayout', axis: 0, layoutAnchor: 0, minSize: 118, maxSize: 180 }
     : { _class: 'MSImmutableFreeformGroupLayout' }
   files[pagePath] = strToU8(JSON.stringify(page))
-  const doc = JSON.parse(import_sketch_json(zipSync(files))).document
+  const doc = parseDocumentJson(import_sketch_json(zipSync(files))).document
   const editor = new Editor(doc), id = doc.pages[0].children[0]
   editor.select([id]); editors.push(editor)
   interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
@@ -62,7 +63,7 @@ function saved(doc: DesignDocument) {
   const fd = forma_decode_json(forma_encode_json(JSON.stringify(doc)))
   const bytes = export_sketch_json(fd)
   const archive = JSON.parse(strFromU8(unzipSync(bytes)[pagePath])).layers[0]
-  return { archive, document: JSON.parse(import_sketch_json(bytes)).document as DesignDocument }
+  return { archive, document: parseDocumentJson(import_sketch_json(bytes)).document as DesignDocument }
 }
 
 test.each(['group', 'graphic'] as const)('native stack → %s bakes arranged coordinates and preserves dormant padding through both formats', async target => {

@@ -1,5 +1,6 @@
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
+import { parseDocumentJson } from './document-compact-json'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -230,7 +231,7 @@ describe('Issue #2366: .sketch rounded rectangle editable corner radius in Sketc
     expect(exportedOpen._class).toBe('shapePath')
     expect(exportedOpen.isClosed).toBe(false)
 
-    const reimported = JSON.parse(import_sketch_json(bytes)).document as DesignDocument
+    const reimported = parseDocumentJson(import_sketch_json(bytes)).document as DesignDocument
     const rePanel = Object.values(reimported.nodes).find(n => n.name === 'Panel')!
     const reMixed = Object.values(reimported.nodes).find(n => n.name === 'MixedCorners')!
     expect(rePanel.radii).toEqual([12, 12, 12, 12])
@@ -578,7 +579,7 @@ describe('Issue #2612: .sketch 2026 & .fig layout constraint round-trip', () => 
     expect(rawChild2.minSize).toEqual({ height: 36 })
     expect(rawChild2.maxSize).toEqual({ height: 96 })
 
-    const reimported = JSON.parse(import_sketch_json(bytes)).document as DesignDocument
+    const reimported = parseDocumentJson(import_sketch_json(bytes)).document as DesignDocument
     const reChild1 = Object.values(reimported.nodes).find(n => n.name === 'StackChild1')!
     const reChild2 = Object.values(reimported.nodes).find(n => n.name === 'StackChild2')!
     expect(reChild1.sizing).toMatchObject({

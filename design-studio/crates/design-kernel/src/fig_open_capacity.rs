@@ -115,7 +115,10 @@ fn gold_preview_expansion_is_measured_against_the_desktop_allowance() {
     resolved.expect("component expansion on a 1 GiB working budget");
     let expanded_bytes = expanded_bytes.expect("expanded json");
     assert_eq!(expanded_nodes, 38_290, "expanded editable nodes");
-    assert!(expanded_bytes > 90_000_000, "expected the measured heavy expansion, got {expanded_bytes}");
+    // Compact default-omitting authored JSON measures the same 38,290-node
+    // expansion below the former full-default wire size, still far above a
+    // small synthetic document.
+    assert!(expanded_bytes > 80_000_000, "expected the measured heavy expansion, got {expanded_bytes}");
     assert!(expanded_bytes <= limit, "expanded JSON is {expanded_bytes} bytes and the 1 GiB session allowance is {limit}");
 
     // Issue #1367: verify instance editing, undo, and .fd round-trip on the expanded document.

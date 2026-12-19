@@ -1,4 +1,5 @@
 import { rasterUri } from './raster-assets'
+import { parseDocumentJson, serializeDocumentJson } from './document-compact-json'
 import {
   effectivePrototypeInteractions,
   endPrototypeMaintainedTrigger,
@@ -529,7 +530,7 @@ export function PrototypePlayer({
   const bakeTargetJson = useMemo(() => {
     if (!bakeTarget) return undefined
     try {
-      return JSON.stringify(bakeTarget.document)
+      return serializeDocumentJson(bakeTarget.document)
     } catch {
       return undefined
     }
@@ -560,7 +561,7 @@ export function PrototypePlayer({
       // Time remains [0,1]; eased position may overshoot. The kernel clamps
       // opacity and dimensions independently, preserving spring movement.
       const eased = prototypeEase(state.transitionEasing, progress)
-      const parsed = JSON.parse(bakeSession
+      const parsed = parseDocumentJson(bakeSession
         ? bakeSession.sample_json(eased)
         : animation_plan_sample_json(bakeTargetJson, bakeTarget.from, bakeTarget.to, eased)) as DesignDocument
       // Open interval only. Endpoints stay on the authored document so glass
@@ -1158,12 +1159,12 @@ export function PrototypePlayer({
       const width = Math.max(2, Math.ceil(box.width * fitted))
       const height = Math.max(2, Math.ceil(box.height * fitted))
       const camera = { x: -box.x * fitted, y: -box.y * fitted, zoom: fitted }
-      const exportJson = JSON.stringify(exportDoc)
+      const exportJson = serializeDocumentJson(exportDoc)
       const frames: Uint8Array[] = []
       for (const timeMs of times) {
         const progress = Math.min(1, timeMs / Math.max(1, state.transitionMs))
         const eased = prototypeEase(state.transitionEasing, progress)
-        const sampled = JSON.parse(animation_plan_sample_json(exportJson, exportFrom, exportTo, eased)) as DesignDocument
+        const sampled = parseDocumentJson(animation_plan_sample_json(exportJson, exportFrom, exportTo, eased)) as DesignDocument
         const view = prototypeFrameView(sampled, exportTo)
         const rendered = await client.render(view.document, {
           pageId: view.pageId,

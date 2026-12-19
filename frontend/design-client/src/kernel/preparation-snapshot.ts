@@ -1,6 +1,7 @@
 import { documentCapacity } from '../document-capacity'
 import { applyDocumentPatch, type DocumentPatch } from '../document-patch'
 import type { DesignDocument } from '../model'
+import { parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
 
 type Source = { json: string; patches: string[]; patchBytes: number }
 /** Full-content proof, never document IDs or hashes. Keep only a bounded
@@ -46,10 +47,18 @@ export class PreparationSnapshots {
     if (!source) return false
     try {
       if (source.patches.length) {
-        let document = JSON.parse(source.json) as DesignDocument
-        // JS must not silently normalize a raw -0/noncanonical source into
-        // another kernel source. Ordinary UI JSON.stringify input passes.
-        if (!document.nodes || JSON.stringify(document) !== source.json) { this.invalidate('canvas'); return false }
+        // Production loads compact canonical JSON while older callers/tests may
+        // still supply full canonical JSON. Preserve exact-source proof for
+        // either canonical spelling and never normalize signed zero or unknown
+        // noncanonical bytes silently.
+        let document = parseDocumentJson(source.json) as DesignDocument
+        let fullSource = false
+        if (!document?.nodes || serializeDocumentJson(document) !== source.json) {
+          const raw = JSON.parse(source.json) as DesignDocument
+          if (!raw || typeof raw !== 'object' || !raw.nodes || JSON.stringify(raw) !== source.json) { this.invalidate('canvas'); return false }
+          document = raw
+          fullSource = true
+        }
         const rawEntries = source.patches.map(value => JSON.parse(value) as Record<string, unknown>)
         if (rawEntries.some((entry, index) => !entry || typeof entry !== 'object' || Array.isArray(entry) ||
             JSON.stringify(entry) !== source.patches[index])) {
@@ -89,7 +98,7 @@ export class PreparationSnapshots {
             document = applyDocumentPatch(document, patch)
           }
         }
-        const current = JSON.stringify(document)
+        const current = fullSource ? JSON.stringify(document) : serializeDocumentJson(document)
         if (current.length > PreparationSnapshots.maxSourceCodeUnits) { this.invalidate('canvas'); return false }
         // Release the parsed scene and journal after this call. Retain only
         // one exact source string, including on a mismatched interaction query.

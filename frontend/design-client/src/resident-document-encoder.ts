@@ -1,5 +1,6 @@
 import { Inflate } from 'fflate'
 import { documentPatch } from './document-patch'
+import { serializeDocumentJson } from './document-compact-json'
 import { yieldToHost } from './kernel/host-yield'
 import type { DesignDocument } from './model'
 
@@ -373,7 +374,7 @@ export class ResidentDocumentEncoder {
     const nodeOrder = Object.keys(document.nodes)
     const request = (install: boolean): CodecDelta => {
       const effectiveInstallJson = install
-        ? (installJson ?? (nodeOrder.length >= 2048 ? JSON.stringify(document) : undefined))
+        ? (installJson ?? (nodeOrder.length >= 2048 ? serializeDocumentJson(document) : undefined))
         : undefined
       const syntheticInstallJson = install && installJson === undefined && effectiveInstallJson !== undefined
       return {

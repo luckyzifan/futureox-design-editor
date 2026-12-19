@@ -1,0 +1,236 @@
+// Compact authored-document JSON for the desktop codec workers. Mirrors
+// frontend/design-client/src/document-compact-json.ts: omit only canonical
+// model/kernel defaults at typed document positions. Raw containers such as
+// sketchContainers and instance overrides are preserved byte-for-byte.
+const GRADIENT_KINDS = new Set(['linear', 'radial', 'angular', 'diamond', 'mesh'])
+const PAINT_KINDS = new Set(['solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh', 'pattern'])
+const IDENTITY = [1, 0, 0, 1, 0, 0]
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const isObjectValue = value => value !== null && typeof value === 'object'
+const isNodeLike = value => isRecord(value) && typeof value.kind === 'string' && typeof value.id === 'string' &&
+  typeof value.width === 'number' && typeof value.height === 'number'
+const isPaintLike = value => isRecord(value) && typeof value.kind === 'string' && PAINT_KINDS.has(value.kind) && typeof value.color === 'string'
+const isStrokeLike = value => isRecord(value) && isPaintLike(value.paint) && typeof value.width === 'number' &&
+  !('kind' in value) && !('children' in value)
+const isIdentityTransform = value => Array.isArray(value) && value.length === 6 && value.every((v, i) => v === IDENTITY[i])
+const isZeroRadii = value => Array.isArray(value) && value.length === 4 && value.every(v => v === 0)
+const isPlaceholderStops = (paint, value) => {
+  if (GRADIENT_KINDS.has(paint.kind) || !Array.isArray(value) || value.length !== 2) return false
+  const first = value[0], second = value[1]
+  return isRecord(first) && isRecord(second) &&
+    Object.keys(first).length === 2 && Object.keys(second).length === 2 &&
+    first.offset === 0 && first.color === paint.color &&
+    second.offset === 1 && second.color === '#f5b8dc'
+}
+const isPlainEmptyObject = value => isRecord(value) && Object.keys(value).length === 0
+
+function assertPlainHolderValue(holder, key) {
+  const original = holder && typeof holder === 'object' ? holder[key] : undefined
+  if (original === null || typeof original !== 'object') return
+  if (typeof original.toJSON === 'function') throw new TypeError('Invalid plain document JSON')
+  if (Array.isArray(original)) return
+  const prototype = Object.getPrototypeOf(original)
+  if (prototype !== Object.prototype && prototype !== null) throw new TypeError('Invalid plain document JSON')
+}
+
+function rootCompactMode(value) {
+  if (isNodeLike(value)) return 'node'
+  if (isRecord(value)) {
+    if (isRecord(value.nodes)) {
+      if (Array.isArray(value.pages) || typeof value.schemaVersion === 'number') return 'document'
+      if (isRecord(value.fields)) return 'patch'
+    }
+  }
+  return 'raw'
+}
+
+function compactChildMode(mode, key, value, holder) {
+  switch (mode) {
+    case 'document':
+      if (key === 'nodes' && isRecord(value)) return 'nodes'
+      if (key === 'designSystem' && isRecord(value)) return 'designSystem'
+      return 'raw'
+    case 'nodes':
+      return isNodeLike(value) ? 'node' : 'raw'
+    case 'patch':
+      return key === 'nodes' && isRecord(value) ? 'patchNodes' : 'raw'
+    case 'patchNodes':
+      return isNodeLike(value) ? 'node' : 'raw'
+    case 'node':
+      if (key === 'fills' || key === 'strokes') return Array.isArray(value) ? key : 'raw'
+      if (key === 'textStyle') return isRecord(value) ? 'textStyle' : 'raw'
+      if (key === 'layout') return isRecord(value) ? 'layout' : 'raw'
+      if (key === 'sizing') return isRecord(value) ? 'sizing' : 'raw'
+      if (key === 'constraints') return isRecord(value) ? 'constraints' : 'raw'
+      if (key === 'instance') return isRecord(value) ? 'instance' : 'raw'
+      if (key === 'component') return isRecord(value) ? 'component' : 'raw'
+      return 'raw'
+    case 'instance':
+      return key === 'overrides' && isRecord(value) ? 'overrides' : 'raw'
+    case 'overrides':
+      return isRecord(value) ? 'overrideFields' : 'raw'
+    case 'overrideFields':
+      if (key === 'fills' || key === 'strokes') return Array.isArray(value) ? key : 'raw'
+      if (key === 'layout') return isRecord(value) ? 'layout' : 'raw'
+      if (key === 'textStyle') return isRecord(value) ? 'textStyle' : 'raw'
+      if (key === 'constraints') return isRecord(value) ? 'constraints' : 'raw'
+      return 'raw'
+    case 'fills':
+      return isPaintLike(value) ? 'paint' : 'raw'
+    case 'strokes':
+      return isStrokeLike(value) ? 'stroke' : 'raw'
+    case 'stroke':
+      return key === 'paint' && isRecord(value) ? 'paint' : 'raw'
+    case 'designSystem':
+      if (key === 'styles' && isRecord(value)) return 'styles'
+      if (key === 'sketchContainers' && isRecord(value)) return 'sketchContainers'
+      if (key === 'fontSources' && isRecord(value)) return 'fontSources'
+      return 'raw'
+    case 'fontSources':
+      return isRecord(value) ? 'fontSource' : 'raw'
+    case 'sketchContainers':
+      if (key === 'textSourceLayouts' && isRecord(value)) return 'textSourceLayouts'
+      if (key === 'nodeMetadata' && isRecord(value)) return 'nodeMetadata'
+      return 'raw'
+    case 'nodeMetadata':
+      return isRecord(value) ? 'nodeMetadataEntry' : 'raw'
+    case 'textSourceLayouts':
+      return isRecord(value) ? 'textSourceLayoutEntry' : 'raw'
+    case 'textSourceLayoutEntry':
+      if (key === 'signature' && isRecord(value)) return 'textLayoutSignature'
+      if (key === 'base' && isRecord(value)) return 'textSourceLayoutEntry'
+      if (key === 'instances' && isRecord(value)) return 'layoutInstances'
+      return 'raw'
+    case 'layoutInstances':
+      return isRecord(value) ? 'textSourceLayoutEntry' : 'raw'
+    case 'textLayoutSignature':
+      if (key === 'textStyle' && isRecord(value)) return 'textStyle'
+      if (key === 'sizing' && isRecord(value)) return 'sizing'
+      return 'raw'
+    case 'styles':
+      return isRecord(value) ? 'style' : 'raw'
+    case 'style':
+      // Shared text-style `value` keeps presence-sensitive fields (`align`,
+      // `direction`, `writingMode`, ...) explicit because resolve_node uses
+      // their presence to decide whether a layer-local field overrides the
+      // style. Only inert defaults and typed strokes compact here.
+      if (key === 'value') {
+        if (holder?.kind === 'paint' && Array.isArray(value)) return 'fills'
+        if (holder?.kind === 'text' && isRecord(value)) return 'sharedTextStyle'
+      }
+      if (key === 'strokes' && Array.isArray(value)) return 'strokes'
+      return 'raw'
+    default:
+      return 'raw'
+  }
+}
+
+function isNodeDefaultOmission(key, value) {
+  if (key === 'opacity') return value === 1
+  if (key === 'visible') return value === true
+  if (key === 'blend') return value === 'normal'
+  if (key === 'locked' || key === 'clip' || key === 'mask') return value === false
+  if (key === 'smoothing') return value === 0
+  if (key === 'innerRadius') return value === 0.45
+  if (key === 'fontSize') return value === 28
+  if (key === 'text') return value === ''
+  if (key === 'transform') return isIdentityTransform(value)
+  if (key === 'radii') return isZeroRadii(value)
+  if (key === 'fills' || key === 'strokes' || key === 'effects' || key === 'children')
+    return Array.isArray(value) && value.length === 0
+  return false
+}
+
+function isDefaultOmission(mode, key, value, holder) {
+  switch (mode) {
+    case 'node':
+      return isNodeDefaultOmission(key, value)
+    case 'paint':
+      if (key === 'opacity') return value === 1
+      if (key === 'visible') return value === true
+      if (key === 'stops') return !!holder && isPlaceholderStops(holder, value)
+      if (key === 'fit') return value === 'cover'
+      if (key === 'blend') return value === 'normal'
+      return false
+    case 'stroke':
+      if (key === 'align') return value === 'center'
+      if (key === 'cap' || key === 'join') return value === 'round'
+      if (key === 'dash') return value === ''
+      if (key === 'visible') return value === true
+      return false
+    case 'sizing':
+      if (key === 'width' || key === 'height') return value === 'fixed'
+      if (key === 'minWidth' || key === 'minHeight') return value === 0.01
+      if (key === 'maxWidth' || key === 'maxHeight') return value === 1e7
+      if (key === 'absolute') return value === false
+      if (key === 'alignSelf') return value === null
+      if (key === 'columnSpan' || key === 'rowSpan') return value === 1
+      return false
+    case 'layout':
+      if (key === 'padding') return Array.isArray(value) && value.length === 4 && value.every(entry => entry === 16)
+      if (key === 'wrap' || key === 'fillRows' || key === 'reverseFlow' || key === 'bordersAffectLayout') return value === false
+      if (key === 'justify' || key === 'align') return value === 'start'
+      if (key === 'columns') return value === 3
+      return false
+    case 'constraints':
+      return (key === 'horizontal' || key === 'vertical') && value === 'start'
+    case 'textStyle':
+      if (key === 'fontId') return value === 'default'
+      if (key === 'fallbacks') return Array.isArray(value) && value.length === 0
+      if (key === 'weight') return value === 400
+      if (key === 'lineHeight') return value === 1.35
+      if (key === 'letterSpacing' || key === 'paragraphSpacing' || key === 'paragraphIndent') return value === 0
+      if (key === 'wrap') return value === false
+      if (key === 'align') return value === 'start'
+      if (key === 'direction') return value === 'auto'
+      return false
+    case 'sharedTextStyle':
+      if (key === 'fontId') return value === 'default'
+      if (key === 'fallbacks') return Array.isArray(value) && value.length === 0
+      if (key === 'weight') return value === 400
+      if (key === 'lineHeight') return value === 1.35
+      if (key === 'letterSpacing') return value === 0
+      if (key === 'wrap') return value === false
+      return false
+    case 'instance':
+      return (key === 'overrides' || key === 'propertyValues') && isPlainEmptyObject(value)
+    case 'component':
+      return (key === 'variants' || key === 'properties') && isPlainEmptyObject(value)
+    case 'textLayoutSignature':
+      return key === 'textRuns' && Array.isArray(value) && value.length === 0
+    case 'fontSource':
+      return key === 'runs' && isPlainEmptyObject(value)
+    case 'nodeMetadataEntry':
+      return key === 'format' && value === 'fig'
+    case 'textSourceLayoutEntry':
+      return key === 'format' && value === 'fig' && !!holder && 'signature' in holder
+    default:
+      return false
+  }
+}
+
+export function serializeDocumentJson(value) {
+  const modes = new WeakMap()
+  const setMode = (candidate, mode) => {
+    if (isObjectValue(candidate)) modes.set(candidate, mode)
+  }
+  const replacer = function (key, fieldValue) {
+    assertPlainHolderValue(this, key)
+    if (key === '') {
+      setMode(fieldValue, rootCompactMode(fieldValue))
+      return fieldValue
+    }
+    const holder = isObjectValue(this) ? this : undefined
+    const mode = holder ? modes.get(holder) || 'raw' : 'raw'
+    if (mode === 'raw') {
+      setMode(fieldValue, 'raw')
+      return fieldValue
+    }
+    if (isDefaultOmission(mode, key, fieldValue, holder)) return undefined
+    setMode(fieldValue, compactChildMode(mode, key, fieldValue, holder))
+    return fieldValue
+  }
+  const json = JSON.stringify(value, replacer)
+  if (typeof json !== 'string') throw new TypeError('Design document cannot be serialized as JSON')
+  return json
+}

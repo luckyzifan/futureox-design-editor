@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { VectorEngine, export_sketch_json, import_sketch_json } from './generated/design-kernel/design_kernel'
@@ -8,7 +9,7 @@ test('Sketch round-trip keeps the open strokes of the FIG compound without addin
   const file = new URL('../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/vector.fig', import.meta.url)
   const source = importFig(readFileSync(file), 'vector').document
   const font = readFileSync(new URL('../public/fonts/NotoSansSC.ttf', import.meta.url))
-  const reopened: DesignDocument = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(source)))).document
+  const reopened: DesignDocument = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(source)))).document
   const render = (doc: DesignDocument) => {
     const engine = new VectorEngine()
     try {

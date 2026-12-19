@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test, afterEach } from 'vitest'
 import { unzipSync, zipSync } from 'fflate'
 import { Editor } from './engine'
@@ -48,7 +49,7 @@ test('Sketch duplicate aliases import under both interface layouts with unique n
     const { bytes, panel } = withSketchDuplicate(behind)
     for (const uiMode of ['sketch', 'figma'] as const) {
       interfacePreference.set({ uiMode })
-      const imported = JSON.parse(import_sketch_json(bytes)).document as DesignDocument
+      const imported = parseDocumentJson(import_sketch_json(bytes)).document as DesignDocument
       const roots = imported.pages[0].children
       expect(roots.map(id => imported.nodes[id].name)).toEqual(behind ? ['Board备份', 'Board'] : ['Board', 'Board备份'])
       const originalFrame = roots.find(id => imported.nodes[id].name === 'Board')!
@@ -71,7 +72,7 @@ test('Sketch duplicate aliases import under both interface layouts with unique n
   // Removing only the private alias (the issue's single-variable control)
   // still imports and preserves the copy's native identity.
   const { bytes } = withSketchDuplicate(false, true)
-  const control = JSON.parse(import_sketch_json(bytes)).document as DesignDocument
+  const control = parseDocumentJson(import_sketch_json(bytes)).document as DesignDocument
   expect(control.nodes[FRAME_COPY]).toBeDefined()
   expect(control.nodes[PANEL_COPY]).toBeDefined()
 })

@@ -388,8 +388,8 @@ pub(crate) fn replace_shared_text_style(
         .and_then(Value::as_bool)
         .filter(|&v| v);
     let explicit_line_height_auto = value.get("lineHeightAuto").and_then(Value::as_bool);
-    *value =
-        serde_json::to_value(style).map_err(|error| Error::MalformedJson(error.to_string()))?;
+    *value = crate::design_system::shared_text_style_value(&style)
+        .map_err(|error| Error::MalformedJson(error.to_string()))?;
     if let Some(color) = color {
         value["color"] = color;
     }

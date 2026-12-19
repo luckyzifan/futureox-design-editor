@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { export_sketch_json, import_sketch_json } from './generated/design-kernel/design_kernel'
 import { importFailureKind, importFailureText } from './import-failure-text'
@@ -33,7 +34,7 @@ test('the real truncated .sketch error is classified without exposing its intern
   expect(text).not.toContain('Sketch archive')
 
   // Atomic rejection leaves the same bytes reusable: a valid retry succeeds.
-  const retried = JSON.parse(import_sketch_json(bytes)).document
+  const retried = parseDocumentJson(import_sketch_json(bytes)).document
   expect(() => validateDocument(retried)).not.toThrow()
   expect(retried.pages.length).toBeGreaterThan(0)
 })

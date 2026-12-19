@@ -1,6 +1,7 @@
 // Real React/jsdom + Editor + WASM .fd & .sketch roundtrip covering Issue #1528 Sketch 2025.1.3 UI parity.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
+import { parseDocumentJson } from './document-compact-json'
 import { act, createRef } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -35,12 +36,12 @@ let canvas: HTMLDivElement
 const editors: Editor[] = []
 
 function roundtripFd(doc: DesignDocument): DesignDocument {
-  return JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(doc)))) as DesignDocument
+  return parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(doc)))) as DesignDocument
 }
 
 function roundtripSketch(doc: DesignDocument): DesignDocument {
   const bytes = export_sketch_json(JSON.stringify(doc))
-  return (JSON.parse(import_sketch_json(bytes)) as { document: DesignDocument }).document
+  return (parseDocumentJson(import_sketch_json(bytes)) as { document: DesignDocument }).document
 }
 
 function makeEditor(doc: DesignDocument): Editor {

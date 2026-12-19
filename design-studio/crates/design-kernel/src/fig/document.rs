@@ -205,7 +205,7 @@ fn build_style(
             sketch_corners: None,
             name,
             kind: "paint".into(),
-            value: serde_json::to_value(&node.fills)
+            value: crate::design_system::shared_paint_values(&node.fills)
                 .map_err(|e| Error::Malformed(e.to_string()))?,
             strokes: Vec::new(),
             effects: Vec::new(),
@@ -225,8 +225,8 @@ fn build_style(
                 notes.push(format!("shared text style {id} has no text style"));
                 return Ok(None);
             };
-            let mut value =
-                serde_json::to_value(text).map_err(|e| Error::Malformed(e.to_string()))?;
+            let mut value = crate::design_system::shared_text_style_value(&text)
+                .map_err(|e| Error::Malformed(e.to_string()))?;
             // The editable model keeps the size on the layer, but a Figma text
             // style owns it. Preserve it inside the serialized style value so
             // export can write the authored size instead of 16px.

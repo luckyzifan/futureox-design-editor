@@ -5,6 +5,7 @@ import { isUtf8 } from 'node:buffer'
 import { parentPort } from 'node:worker_threads'
 import { inflateSync } from 'node:zlib'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_TRANSFER_BYTES, assertDocumentSerialization } from './document-capacity.mjs'
+import { serializeDocumentJson } from './document-compact-json.mjs'
 
 const STREAM_VALIDATE_BYTES = 4 * 1024 * 1024
 const RAW_RESPONSE_BYTES = 32 * 1024
@@ -289,7 +290,7 @@ parentPort.on('message', (message) => {
       const response = JSON.parse(bytes.toString('utf8'))
       const document = response?.result?.document
       if (document && typeof document === 'object' && !Array.isArray(document)) {
-        response.result.documentJson = JSON.stringify(document)
+        response.result.documentJson = serializeDocumentJson(document)
         delete response.result.document
       }
       parentPort.postMessage({ id: message.id, response })

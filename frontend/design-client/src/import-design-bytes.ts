@@ -1,5 +1,6 @@
 import { assertDocumentBytes } from './document-capacity'
 import { validateDocument } from './model'
+import { parseDocumentJson } from './document-compact-json'
 import type { ImportedDesign } from './import-svg'
 
 export type StructuredImportFormat = 'fd' | 'json' | 'svg' | 'svgz' | 'pdf'
@@ -29,7 +30,7 @@ export async function importDesignBytes(bytes: Uint8Array, format: StructuredImp
     assertDocumentBytes(bytes.byteLength)
     signal?.throwIfAborted()
     const { import_pdf_report_json } = await import('./generated/design-kernel/design_kernel')
-    const report = JSON.parse(import_pdf_report_json(bytes)) as { document: unknown; warnings?: string[] }
+    const report = parseDocumentJson(import_pdf_report_json(bytes)) as { document: unknown; warnings?: string[] }
     const document = validateDocument(report.document)
     return { document, warnings: Array.isArray(report.warnings) ? report.warnings : [] }
   }
@@ -40,7 +41,7 @@ export async function importDesignBytes(bytes: Uint8Array, format: StructuredImp
     const { forma_decode_json } = await import('./generated/design-kernel/design_kernel')
     json = forma_decode_json(bytes)
   } else json = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-  const parsed = JSON.parse(json)
+  const parsed = parseDocumentJson(json)
   if (!binary && format === 'json') {
     const { isWebClipperIr, importWebClipperIr } = await import('./import-web-ir')
     if (isWebClipperIr(parsed)) return importWebClipperIr(parsed, name)

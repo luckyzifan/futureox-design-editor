@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 // @ts-expect-error jsdom runtime dependency
 import { JSDOM } from 'jsdom'
+import { parseDocumentJson } from './document-compact-json'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -159,7 +160,7 @@ describe('Issue #1508 — Figma Individual Strokes end-to-end fidelity', () => {
 
     // .fd binary round-trip
     const fdBytes = forma_encode_json(JSON.stringify(prepared))
-    const reopened = validateDocument(JSON.parse(forma_decode_json(fdBytes)))
+    const reopened = validateDocument(parseDocumentJson(forma_decode_json(fdBytes)))
     expect(reopened.schemaVersion).toBe(38)
     const reopenedRow = Object.values(reopened.nodes).find((n) => n.name === 'Divider Row')!
     expect(reopenedRow.strokeWeights).toEqual([0, 0, 1, 0])

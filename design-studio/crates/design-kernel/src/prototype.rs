@@ -3,6 +3,9 @@ use crate::scene::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Overflow {
@@ -14,6 +17,7 @@ pub enum Overflow {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Prototype {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_node: Option<String>,
     pub interactions: BTreeMap<String, Vec<Interaction>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -41,9 +45,9 @@ impl Prototype {
 pub struct Interaction {
     pub trigger: String,
     pub actions: Vec<Action>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub delay_ms: u32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<Condition>,
     /// KeyboardEvent.key, or `Gamepad:<button>` for a gamepad button.
     /// Present only when `trigger` is `key`.
@@ -109,7 +113,7 @@ pub struct Action {
     pub else_actions: Option<Vec<Action>>,
     #[serde(default)]
     pub target: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<Value>,
     #[serde(default)]
     pub duration_ms: u32,

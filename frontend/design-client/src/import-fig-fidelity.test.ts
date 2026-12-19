@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { expect, test, vi } from 'vitest'
@@ -507,7 +508,7 @@ test('FIG transparent gradient survives Sketch export/import and encoded GPU con
     { position: 0, color: { r: 0, g: 0, b: 1, a: .0001 } },
     { position: 1, color: { r: 0, g: 0, b: 1, a: .75 } },
   ] }] })
-  const reopen = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(result.document)))).document
+  const reopen = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(result.document)))).document
   reopen.id = uid()
   validateDocument(reopen)
   const paint = Object.values(reopen.nodes).find((n: any) => n.name === 'Subject') as any
@@ -572,9 +573,9 @@ test('signed stack alignment survives both FD and Sketch when the native alignme
     stackPrimaryAlignItems:'MAX', stackCounterAlignItems:'CENTER', stackSpacing:4, stackCounterSpacing:8 }))
   const frame = Object.values(document.nodes)[0]
   expect(frame.layout).toMatchObject({wrap:true, lineGap:8, justify:'unsafe-end', align:'unsafe-center'})
-  const fdRound = JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(document))))
+  const fdRound = parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(document))))
   expect(fdRound.nodes[frame.id].layout).toMatchObject({wrap:true, gap:4, lineGap:8, justify:'unsafe-end', align:'unsafe-center'})
-  const round = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(document)))).document
+  const round = parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(document)))).document
   expect(round.nodes[frame.id].layout).toMatchObject({wrap:true, gap:4, lineGap:8, justify:'unsafe-end', align:'unsafe-center'})
 })
 
@@ -737,7 +738,7 @@ test('FIG frame keeps simultaneous row/column guides, export settings, and overf
     ],
     exportSettings: [{ imageType: 'PNG', suffix: '@2x', constraint: { type: 'CONTENT_SCALE', value: 2 } }],
   }))
-  const reopened = validateDocument(JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(document)))))
+  const reopened = validateDocument(parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(document)))))
   const frame = Object.values(reopened.nodes).find(node => node.name === 'Subject')!
   expect(frame.layoutGrids).toMatchObject([
     { axis: 'row', count: 0, sectionSize: 30, gutter: 8, visible: false },
@@ -898,7 +899,7 @@ test('a normalized objectBoundingBox mask with a zero matrix opens and clips the
   expect(receipts[mask.id].bindings.figUntranslated).toContain('[0,0,0,0,0,0]')
   expect(receipts[mask.id].bindings.figUntranslated).toContain('userSpaceOnUse')
   const saved = forma_encode_json(JSON.stringify(result.document))
-  expect(JSON.parse(forma_decode_json(saved))).toEqual(result.document)
+  expect(parseDocumentJson(forma_decode_json(saved))).toEqual(result.document)
   expect(bytes).toEqual(originalBytes)
   const page = result.document.pages.find(item => item.name === 'Page')!
   const engine = new VectorEngine()
@@ -927,7 +928,7 @@ test('a singular outline inside a collapsed clip remains an empty mask after FD 
   const mask = Object.values(document.nodes).find(layer => layer.name === 'left-half')!
   expect(mask).toMatchObject({ mask: true, maskType: 'alpha', opacity: 0, transform: [1, 0, 0, 1, 0, 0] })
   expect(mask.children).toHaveLength(1)
-  const reopened = validateDocument(JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(document)))))
+  const reopened = validateDocument(parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(document)))))
   const page = reopened.pages.find(item => item.name === 'Page')!
   const engine = new VectorEngine()
   try {
@@ -964,7 +965,7 @@ test('an editable page after the normalized mask can be changed and reopened', (
   validateDocument(result.document)
   expect(extra).toEqual(originalBytes)
   const workingCopy = createImportedCopy(result.document)
-  const reopened = prepareDocumentForEditing(JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(workingCopy)))))
+  const reopened = prepareDocumentForEditing(parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(workingCopy)))))
   validateDocument(reopened)
   const following = Object.values(reopened.nodes).find(node => node.name === 'Following page rectangle')!
   const editor = new Editor(reopened)
@@ -1307,7 +1308,7 @@ test('a hidden filled Sketch outline keeps its clip when exported as a native FI
 
 test('117.sketch still exports its 106 editable strings despite native line boxes', () => {
   const original = readFileSync(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url))
-  const document = JSON.parse(import_sketch_json(original)).document
+  const document = parseDocumentJson(import_sketch_json(original)).document
   const source = (Object.values(document.nodes) as {kind: string; text: string}[])
     .filter(n => n.kind === 'text').map(n => n.text).sort()
   expect(source).toHaveLength(106)
@@ -1366,7 +1367,7 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
 
 test('117.sketch isolated Image keeps the Gaussian blur and exact pixels on desktop FIG reopen (#3668)', () => {
   const raw = readFileSync(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url))
-  const source = JSON.parse(import_sketch_json(raw)).document as ReturnType<typeof blank>
+  const source = parseDocumentJson(import_sketch_json(raw)).document as ReturnType<typeof blank>
   const reopened = importFig(geometryKernel.export_fig_json(JSON.stringify(source))).document
   const renderImage = (d: typeof source) => {
     const board = d.pages[0].children.map(id => d.nodes[id]).find(n => n.name === '117')!

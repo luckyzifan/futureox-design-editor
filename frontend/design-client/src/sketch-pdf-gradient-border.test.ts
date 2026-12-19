@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import {expect, test} from 'vitest'
 import {gamutBorders, gamutId as id} from '../scripts/sketch-gamut-borders-fixture'
 import {pdfVectorIssues} from './export-metadata'
@@ -6,7 +7,7 @@ import {stroke, validateDocument, type DesignNode} from './model'
 import {svgGradientOption} from './svg-perceptual'
 
 const input = (space: 1|2, radius = 0) =>
-  validateDocument(JSON.parse(import_sketch_json(gamutBorders(space, radius))).document)
+  validateDocument(parseDocumentJson(import_sketch_json(gamutBorders(space, radius))).document)
 const selected = (n: number) => ({kind:'selection' as const, nodeIds:[id(n)]})
 
 test.each([0,8])('gradient border PDF eligibility for corner radius %i leaves SVG rules intact', radius=>{

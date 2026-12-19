@@ -1,6 +1,7 @@
 // Sketch color-row selection. jsdom + real Editor/WASM. No Electron, canvas pixels, or native Sketch GUI.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
+import { parseDocumentJson } from './document-compact-json'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
@@ -322,7 +323,7 @@ const sketch117 = (() => {
 
 test('imported 117 artboard selects each #2B74FF entry without a history entry', async (ctx) => {
   if (!sketch117) ctx.skip('117.sketch is not a zip in this checkout (Git LFS pointer); the synthetic fixture above still ran')
-  const opened = JSON.parse(import_sketch_json(sketch117!)).document
+  const opened = parseDocumentJson(import_sketch_json(sketch117!)).document
   editor = new Editor(opened)
   const artboard = Object.values(editor.state.doc.nodes).find(n => n.name === '117' && n.kind === 'frame')
   expect(artboard, 'artboard 117').toBeTruthy()

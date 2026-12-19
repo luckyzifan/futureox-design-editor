@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { inflateSync } from 'node:zlib'
@@ -92,7 +93,7 @@ function markedGroups(doc: DesignDocument) {
 test('real wireframe groups drop the empty point added by integer dust', () => {
   const bytes = new Uint8Array(readFileSync(new URL(WIREFRAME, import.meta.url)))
   expect(createHash('sha256').update(bytes).digest('hex')).toBe('95f79ed080cd7b5257e09c4bd0370249dbf53e88a5324fc1f57c4d06d8450bfe')
-  const doc = (JSON.parse(import_sketch_json(bytes)) as { document: DesignDocument }).document
+  const doc = (parseDocumentJson(import_sketch_json(bytes)) as { document: DesignDocument }).document
   const groups = markedGroups(doc)
   expect(groups).toHaveLength(49)
   const moved = groups.filter(group => JSON.stringify(group.raster) !== JSON.stringify(group.tight))

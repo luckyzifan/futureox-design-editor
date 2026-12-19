@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { localLibraries, libraryA, libraryB, remoteId } from '../scripts/parity-library-fixture'
 import { variantId as id } from '../scripts/ghent-variant-fixture'
@@ -10,10 +11,10 @@ import { previewLibrarySwaps,replaceLibraryInstances } from './sketch-library-re
 
 test('replace only matching installed library instances and keep their overrides across refresh and FD reopen',async()=>{
   const {a,b,update,consumer}=localLibraries()
-  const read=(data:Uint8Array)=>validateDocument(JSON.parse(import_sketch_json(data)).document)
+  const read=(data:Uint8Array)=>validateDocument(parseDocumentJson(import_sketch_json(data)).document)
   const editor=new Editor(read(consumer))
   const install=async(bytes:Uint8Array)=>{
-    const library=await prepareSketchLibrary(validateDocument(JSON.parse(import_sketch_library_json(bytes)).document),editor.authoredDocument)
+    const library=await prepareSketchLibrary(validateDocument(parseDocumentJson(import_sketch_library_json(bytes)).document),editor.authoredDocument)
     expect(editor.change('Install',doc=>installLibrary(doc,library)).status).toBe('committed')
   }
   interfacePreference.set({uiMode:'sketch'})
@@ -46,7 +47,7 @@ test('replace only matching installed library instances and keep their overrides
     expect(editor.authoredDocument).toEqual(base)
     editor.redo()
     await install(update)
-    const doc=JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(editor.authoredDocument))))
+    const doc=parseDocumentJson(forma_decode_json(forma_encode_json(JSON.stringify(editor.authoredDocument))))
     expect(doc.designSystem.libraries[libraryB].version).toBe(2)
     expect(doc.nodes[id(8)].instance).toEqual(instance)
     expect(doc.nodes[id(8)].fills[0].color).toBe('#00ffff')
@@ -54,7 +55,7 @@ test('replace only matching installed library instances and keep their overrides
     expect(sketch.nodes[id(8)].instance?.componentId).toBe(target)
     const linked=new Editor(sketch)
     try {
-      const library=await prepareSketchLibrary(validateDocument(JSON.parse(import_sketch_library_json(b)).document),linked.authoredDocument)
+      const library=await prepareSketchLibrary(validateDocument(parseDocumentJson(import_sketch_library_json(b)).document),linked.authoredDocument)
       expect(linked.change('Reattach B',doc=>installLibrary(doc,library)).status).toBe('committed')
       const attached=linked.authoredDocument
       expect(attached.designSystem!.libraries[libraryB].nodeMap[remoteId(4)]).toBe(target)

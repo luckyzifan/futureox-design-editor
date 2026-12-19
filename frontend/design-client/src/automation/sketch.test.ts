@@ -1,3 +1,4 @@
+import { parseDocumentJson } from '../document-compact-json'
 import { describe, expect, it } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
@@ -59,7 +60,7 @@ function current(editor: Editor) { return { expectedRevision: editor.state.versi
 
 describe('real local Sketch binary automation', () => {
   it('same-name Sketch file adoption uses new-copy identity while preserving previous local edits',()=>{
-    const bytes=nativeArchive(),decode=()=>JSON.parse(import_sketch_json(bytes)).document
+    const bytes=nativeArchive(),decode=()=>parseDocumentJson(import_sketch_json(bytes)).document
     const original=decode(),first=createImportedCopy(original),editor=new Editor(first)
     try {
       editor.change('Keep original copy',d=>{d.nodes[ids.label].text='Local edit';d.nodes[ids.label].textRuns=[]})
@@ -70,7 +71,7 @@ describe('real local Sketch binary automation', () => {
       expect(edited.nodes[ids.label].text).toBe('Local edit')
       const changed=createImportedCopy(decode());changed.name=first.name;changed.nodes[ids.label].text='Changed file bytes';changed.nodes[ids.label].textRuns=[]
       const archive=exportSketchDocument(changed)
-      const third=createImportedCopy(JSON.parse(import_sketch_json(new Uint8Array(Buffer.from(archive.base64,'base64')))).document)
+      const third=createImportedCopy(parseDocumentJson(import_sketch_json(new Uint8Array(Buffer.from(archive.base64,'base64')))).document)
       expect(new Set([first.id,second.id,third.id]).size).toBe(3)
       expect(editor.load(third)).toBe(true)
       expect(editor.state.doc.nodes[ids.label].text).toBe('Changed file bytes')
@@ -78,7 +79,7 @@ describe('real local Sketch binary automation', () => {
     } finally {editor.dispose()}
   })
   it('appends native ZIP nodes with fresh IDs and authored local transforms, reporting actual font substitution', () => {
-    const source = nativeArchive(), report = JSON.parse(import_sketch_json(source))
+    const source = nativeArchive(), report = parseDocumentJson(import_sketch_json(source))
     const document = blank('Destination'), documentId = document.id, ctx = context(document)
     const imported = importSketchDocument(document, { base64: base64(source), name: 'original-synthetic.sketch' }, ctx)
     expect(document.id).toBe(documentId)
@@ -127,7 +128,7 @@ describe('real local Sketch binary automation', () => {
       const files = unzipSync(binary)
       expect(Object.keys(files)).toContain('document.json')
       expect(JSON.parse(strFromU8(files['document.json']))._class).toBe('document')
-      const reopened = JSON.parse(import_sketch_json(binary)).document
+      const reopened = parseDocumentJson(import_sketch_json(binary)).document
       expect(Object.keys(reopened.nodes).length).toBe(Object.keys(after.nodes).length)
       expect(reopened.nodes[imported.nodeIdMap[ids.label]].text).toBe('Original Sketch text')
       reopened.nodes[imported.nodeIdMap[ids.rotated]].transform.forEach((value: number, index: number) =>
@@ -156,7 +157,7 @@ describe('real local Sketch binary automation', () => {
       const transform = [Math.cos(angle), Math.sin(angle), Math.sin(angle), -Math.cos(angle), 333.25, -77.5]
       result(api.execute({ method: 'node.update', ...current(editor), params: { ids: [id], patch: { transform } } }))
       const exported = result<Exported>(api.execute({ method: 'sketch.export' }))
-      const reopened = JSON.parse(import_sketch_json(bytes(exported.base64))).document
+      const reopened = parseDocumentJson(import_sketch_json(bytes(exported.base64))).document
       reopened.nodes[id].transform.forEach((value: number, index: number) => expect(value).toBeCloseTo(transform[index], 12))
     } finally { api.dispose(); editor.dispose() }
   })
@@ -166,7 +167,7 @@ describe('real local Sketch binary automation', () => {
     rectangle.transform = [Math.cos(angle), Math.sin(angle), Math.sin(angle), -Math.cos(angle), 10.125, 20.75]
     document.nodes[rectangle.id] = rectangle; document.pages[0].children.push(rectangle.id)
     const exported = exportSketchDocument(document)
-    const reopened = JSON.parse(import_sketch_json(bytes(exported.base64))).document
+    const reopened = parseDocumentJson(import_sketch_json(bytes(exported.base64))).document
     reopened.nodes[rectangle.id].transform.forEach((value: number, index: number) => expect(value).toBeCloseTo(rectangle.transform[index], 12))
     for (const transform of [[1, 0, 0.25, 1, 10, 20], [2, 0, 0, 1, 10, 20]]) {
       rectangle.transform = transform as typeof rectangle.transform
@@ -193,7 +194,7 @@ describe('real local Sketch binary automation', () => {
     rect.effects = [{ ...effect('shadow'), radius: 5, x: 4, y: 3, spread: 0, color: '#000000', opacity: 0.6 }]
     board.transform = [1, 0, 0, 1, 0, 0]
     expect(shadow()).toMatchObject({ offsetX: 4, offsetY: 3 })
-    const reopened = JSON.parse(import_sketch_json(bytes(exportSketchDocument(document).base64))).document
+    const reopened = parseDocumentJson(import_sketch_json(bytes(exportSketchDocument(document).base64))).document
     expect(reopened.nodes[rect.id].effects[0]).toMatchObject({ x: 4, y: 3, sketchShadowOffset: true })
   })
 
@@ -208,7 +209,7 @@ describe('real local Sketch binary automation', () => {
     const layer = JSON.parse(strFromU8(files[pageKey])).layers[0]
     expect(layer.style.corners).toMatchObject({ style: 1, smoothing: 0.2 })
     expect(layer.userInfo?.['com.futureox.design-kernel']?.lossy ?? []).not.toContain('corner-smoothing-quantized-to-sketch-smooth')
-    const reopened = JSON.parse(import_sketch_json(bytes(exported.base64))).document
+    const reopened = parseDocumentJson(import_sketch_json(bytes(exported.base64))).document
     expect(reopened.nodes[rect.id].smoothing).toBe(0.2)
     expect(reopened.nodes[rect.id].radii).toEqual([12, 12, 12, 12])
   })
@@ -269,7 +270,7 @@ describe('real local Sketch binary automation', () => {
     expect(reference._class).toBe('fontReference')
     expect(reference.fontData._ref_class).toBe('MSFontData')
     expect(reference.fontData.data._data).toBe(font.toString('base64'))
-    const reopened = JSON.parse(import_sketch_json(bytes(exported.base64))).document
+    const reopened = parseDocumentJson(import_sketch_json(bytes(exported.base64))).document
     expect(reopened.nodes[text.id].textStyle.fontId).toBe('local')
     expect(Object.keys(reopened.fonts ?? {})).toHaveLength(1)
     expect(reopened.fonts.local.data).toBe(font.toString('base64'))

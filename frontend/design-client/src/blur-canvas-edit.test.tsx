@@ -2,6 +2,7 @@
 // checked by the native kernel test, not by this jsdom surface.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
+import { parseDocumentJson } from './document-compact-json'
 import { act, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { useSyncExternalStore } from 'react'
@@ -358,7 +359,7 @@ test('Figma progressive settings opens the guide and restores the edited start a
   expect(mount.querySelector('[data-testid="resize-0"]')).toBeTruthy()
   await changeField('模糊', 9)
   const bytes = forma_encode_json(JSON.stringify(editor.authoredDocument))
-  const reopened = JSON.parse(forma_decode_json(bytes))
+  const reopened = parseDocumentJson(forma_decode_json(bytes))
   expect(reopened.nodes[shape.id].effects[0]).toEqual(fx())
   await act(async () => { editor.load(reopened); editor.select([shape.id]) })
   await enterEdit()
@@ -441,7 +442,7 @@ test('Figma backdrop blur exposes saturation in uniform and progressive modes, p
   legacy.pages[0].children = [...stripes.map(s => s.id), lens.id]
 
   const legacyBytes = forma_encode_json(JSON.stringify(legacy))
-  const legacyDecoded = JSON.parse(forma_decode_json(legacyBytes))
+  const legacyDecoded = parseDocumentJson(forma_decode_json(legacyBytes))
   expect(legacyDecoded).toEqual(legacy)
 
   await show([], [])
@@ -477,7 +478,7 @@ test('Figma backdrop blur exposes saturation in uniform and progressive modes, p
   })
 
   const progressiveFd = forma_encode_json(JSON.stringify(editor.authoredDocument))
-  const reopenedProgressive = JSON.parse(forma_decode_json(progressiveFd))
+  const reopenedProgressive = parseDocumentJson(forma_decode_json(progressiveFd))
   expect(reopenedProgressive.nodes[lens.id].effects[0]).toEqual(editor.authoredDocument.nodes[lens.id].effects[0])
 
   // Undo all steps restores the exact legacy schema-4 uniform document.

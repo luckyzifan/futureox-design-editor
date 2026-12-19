@@ -1,3 +1,4 @@
+import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { strFromU8, unzipSync, zipSync } from 'fflate'
 import { export_sketch_json, import_sketch_json } from './generated/design-kernel/design_kernel'
@@ -40,7 +41,7 @@ test('a second page root still reflows when a Smart Layout child hides', () => {
   const title = '66666666-6666-4666-8666-666666666662'
   const helper = '66666666-6666-4666-8666-666666666663'
   const boxId = '66666666-6666-4666-8666-666666666664'
-  const report = JSON.parse(import_sketch_json(zipSync({
+  const report = parseDocumentJson(import_sketch_json(zipSync({
     'meta.json': text({ app: 'com.bohemiancoding.sketch3', appVersion: '69.2', version: 134 }),
     'document.json': text({ _class: 'document', do_objectID: DOCUMENT, pages: [{ _ref: `pages/${PAGE}` }] }),
     [`pages/${PAGE}.json`]: text({
@@ -88,7 +89,7 @@ test('a second page root still reflows when a Smart Layout child hides', () => {
 })
 
 test('hiding a Sketch Smart Layout child hugs the group and undo restores the static frames', () => {
-  const report = JSON.parse(import_sketch_json(archive())) as { document: DesignDocument }
+  const report = parseDocumentJson(import_sketch_json(archive())) as { document: DesignDocument }
   const editor = new Editor(report.document)
   const box = (id: string) => {
     const node = editor.state.doc.nodes[id]
@@ -124,7 +125,7 @@ test.each([
   const a = '66666666-6666-4666-8666-666666666671'
   const b = '66666666-6666-4666-8666-666666666672'
   const c = '66666666-6666-4666-8666-666666666673'
-  const report = JSON.parse(import_sketch_json(zipSync({
+  const report = parseDocumentJson(import_sketch_json(zipSync({
     'meta.json': text({ app: 'com.bohemiancoding.sketch3', appVersion: '69.2', version: 134 }),
     'document.json': text({ _class: 'document', do_objectID: DOCUMENT, pages: [{ _ref: `pages/${PAGE}` }] }),
     [`pages/${PAGE}.json`]: text({

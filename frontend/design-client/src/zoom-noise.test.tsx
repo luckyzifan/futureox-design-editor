@@ -1,6 +1,7 @@
 import {describe,it,expect} from 'vitest'
 import {blank,node,effect,validateDocument,hasSchema19Features,validZoomBlur,type Paint} from './model'
 import {noise_fill_preset_json} from './generated/design-kernel/design_kernel'
+import {parseDocumentJson} from './document-compact-json'
 import {svgSource} from './export'
 import {compositorModes} from './kernel/gpu/compositor-modes'
 import type {GpuScene} from './kernel/gpu/types'
@@ -20,9 +21,9 @@ describe('zoom blur and image grain authoring',()=>{
   })
   it('creates deterministic embedded grain as an ordinary editable tiled image paint',()=>{
     const {doc,n}=fixture();n.effects=[];doc.schemaVersion=14
-    const p=JSON.parse(noise_fill_preset_json()) as Paint;n.fills=[p]
+    const p=parseDocumentJson(noise_fill_preset_json()) as Paint;n.fills=[p]
     expect(p.kind).toBe('image');expect(p.image).toMatch(/^data:image\/png;base64,/)
-    expect(p.tile?.mode).toBe('grid');expect(JSON.parse(noise_fill_preset_json())).toEqual(p)
+    expect(p.tile?.mode).toBe('grid');expect(parseDocumentJson(noise_fill_preset_json())).toEqual(p)
     expect(()=>validateDocument(doc)).not.toThrow()
     p.opacity=.4;p.tile!.size=[128,128];expect(()=>validateDocument(doc)).not.toThrow()
   })
