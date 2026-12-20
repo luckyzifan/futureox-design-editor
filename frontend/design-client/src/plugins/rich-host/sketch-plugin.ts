@@ -1847,7 +1847,10 @@ function __createSketchRuntime(figma) {
         const target = child._figmaNode || child
         if (target && typeof node.insertChild === 'function') {
           const children = Array.isArray(node.children) ? node.children : []
-          const slot = Math.max(0, Math.min(children.length, Number(index || 0)))
+          const requested = Math.max(0, Math.min(children.length, Number(index || 0)))
+          const current = children.findIndex(function (item) { return item && item.id === target.id })
+          const desired = current >= 0 ? Math.min(requested, Math.max(0, children.length - 1)) : requested
+          const slot = current >= 0 && desired > current ? desired + 1 : desired
           node.insertChild(slot, target)
         }
       },

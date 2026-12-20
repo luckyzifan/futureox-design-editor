@@ -166,7 +166,7 @@ export function appendPluginMoveOps(
   groupRemaining: Map<string, Set<string>>,
   command: { id: string; parentId: string; index?: number },
   kindOf: (id: string) => Kind | undefined,
-) {
+): string | undefined {
   const ensureGroupSet = (groupId: string) => {
     let set = groupRemaining.get(groupId)
     if (!set) {
@@ -198,8 +198,10 @@ export function appendPluginMoveOps(
       ops.push({ method: 'node.delete', params: { ids: [oldParentId] } })
       parentById.delete(oldParentId)
       groupRemaining.delete(oldParentId)
+      return oldParentId
     }
   }
+  return undefined
 }
 
 export function runFigmaPluginGroupOp(
