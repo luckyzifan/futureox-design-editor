@@ -69,6 +69,7 @@ import { CanvasOverview } from './CanvasOverview'
 import { CanvasScrollbars } from './CanvasScrollbars'
 import { supportsEditPreview } from './edit-preview'
 import { editableFrameCrop, frameCropPatches, resizeGestureAxes } from './selection-properties'
+import { fillFlowAxis } from './layout-sizing'
 import { selectionGesturePatches } from './selection-transform'
 import { cancelToolActivation } from './tool-activation'
 import { lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior, transformCursor } from './selection-handles'
@@ -6442,14 +6443,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
               void dispatchEditorCommand(editor, 'fit-frame-content', { fitAxes: axes })
               return
             }
-            if (uiMode !== 'sketch') return
-            const [axis] = axes
-            const parent = live.doc.nodes[editor.parentMap().get(tap.id) ?? '']
+            const [axis] = axes, parent = live.doc.nodes[editor.parentMap().get(tap.id) ?? '']
             if (!parent?.layout || !['horizontal', 'vertical'].includes(parent.layout.mode) ||
                 child.sizing?.absolute || child.sizing?.[axis] === 'fill') return
-            if (commitPendingEdits(editor) && matchesTap()) editor.updateProperties([tap.id], node => {
-              node.sizing = { ...defaultSizing(), ...node.sizing, [axis]: 'fill' }
-            }, '修改响应式尺寸')
+            if (commitPendingEdits(editor) && matchesTap()) fillFlowAxis(editor, tap.id, parent.id, axis, uiMode === 'figma')
             return
           }
         }

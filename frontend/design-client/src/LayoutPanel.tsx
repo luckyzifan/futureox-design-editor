@@ -34,6 +34,7 @@ import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { SketchSmartLayoutEditor } from './SketchSmartLayoutEditor'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
+import { applyLayoutWrap, applyNodeSizing, notifySizingFixed, type SizingNotice } from './layout-sizing'
 import { Maximize, LayoutDashboard, Rows3, Columns3, Grid2X2 } from 'lucide-react'
 const packed = ['start', 'center', 'end'] as const
 type PackedAlignment = typeof packed[number]
@@ -152,19 +153,14 @@ export function LayoutPanel({
     setAlignment(move(verticalFlow ? justifyValue : alignValue, step[0]),
       move(verticalFlow ? alignValue : justifyValue, step[1]))
   }
-  const updateSize = (patch: Partial<Sizing>) =>
-    editor.updateProperties(
-      ids,
-      (n) => {
-        const next = { ...defaultSizing(), ...n.sizing, ...patch }
-        // A fixed axis must not keep an orphan ratio that later locks the
-        // schema floor and overrides the authored width.
-        if (patch.width === 'fixed') delete next.widthRatio
-        if (patch.height === 'fixed') delete next.heightRatio
-        n.sizing = next
-      },
-      '修改响应式尺寸',
-    )
+  const updateSize = (patch: Partial<Sizing>) => {
+    const notices: SizingNotice[] = []
+    editor.updateProperties(ids, (target, doc) => {
+      const notice = applyNodeSizing(doc, target, patch, { figma: uiMode === 'figma', parentId: parents.get(target.id) })
+      if (notice) notices.push(notice)
+    }, '修改响应式尺寸')
+    notifySizingFixed(editor, notices[0])
+  }
   const useFrameRelativeSize = (axis: 'width' | 'height') =>
     editor.updateProperties(ids, (target, doc) => {
       const frame = doc.nodes[parents.get(target.id) || '']
@@ -380,15 +376,22 @@ export function LayoutPanel({
             </div>}
             <div className={uiMode === 'figma' && (layout.mode === 'horizontal' || layout.mode === 'vertical') ? 'figma-autolayout-gaps' : 'field-grid'}>
               {(() => {
+                const figmaAutoGap = uiMode === 'figma' && layout.mode !== 'grid'
+                const gapAuto = figmaAutoGap && layout.justify === 'space-between'
                 const gapInput = (
                   <UnitNumberField historyLabel={layout.mode === 'grid' ? '列间距' : '项目间距'} unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.y : units.x}
                     label={tr(layout.mode === 'grid' ? '列间距' : '项目间距')}
                     caption={uiMode === 'figma' ? (layout.mode === 'grid' ? (locale === 'en' ? 'Col' : '列距') : '⇳') : undefined}
                     value={layout.gap}
+                    displayText={gapAuto ? 'Auto' : undefined}
+                    resolveInput={figmaAutoGap ? (text, original) => /^(?:auto|自动)$/i.test(text.trim())
+                      ? { value: original, unitChanged: true, commit: () => updateLayout({ justify: 'space-between' }) }
+                      : undefined : undefined}
                     min={gapMin}
                     max={LAYOUT_GAP_LIMIT}
                     clampMinimum={gapMin === 0}
-                    onChange={(gap) => updateLayout({ gap })}
+                    commitEqualValue={gapAuto}
+                    onChange={(gap) => updateLayout(gapAuto ? { gap, justify: 'start' } : { gap })}
                   />
                 )
                 return uiMode === 'figma' ? (
@@ -504,8 +507,21 @@ export function LayoutPanel({
             <label className="check-row">
               <input
                 type="checkbox"
-                checked={layout.wrap}
-                onChange={(e) => updateLayout(e.target.checked ? { wrap: true } : { wrap: false, alignContent: undefined })}
+                checked={uiMode === 'figma' && layout.mode !== 'horizontal' ? false : layout.wrap}
+                disabled={uiMode === 'figma' && layout.mode !== 'horizontal'}
+                onChange={(e) => {
+                  const wrap = e.target.checked
+                  if (uiMode !== 'figma') {
+                    updateLayout(wrap ? { wrap: true } : { wrap: false, alignContent: undefined })
+                    return
+                  }
+                  const notices: SizingNotice[] = []
+                  editor.updateProperties(ids, target => {
+                    const notice = applyLayoutWrap(target, wrap, true)
+                    if (notice) notices.push(notice)
+                  }, '修改自动布局')
+                  notifySizingFixed(editor, notices[0])
+                }}
               />{tr("自动换行")}</label>
           )}
           <AutoLayoutPaddingFields

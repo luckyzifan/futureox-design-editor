@@ -30,6 +30,7 @@ import { formatAngleDegrees } from './selection-handles'
 import { nodeDegreesForPanelAngle, panelRotationDegrees } from './rotation-field'
 import { MixedNumberField } from './MixedNumberField'
 import { TextSizingControls } from './TextSizingControls'
+import { MultiSelectionLayoutControls } from './MultiSelectionLayoutControls'
 import { useInterfacePreferences } from './interface-preference'
 import { canAutoPinChild } from './layout-constraints'
 import { commitPendingEdits } from './pending-edits'
@@ -462,7 +463,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         <h3>{tr('布局')}<button type="button" disabled={structureDisabled}
           aria-label={tr('添加自动布局')} title={tr('添加自动布局')}
           onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={15} /></button></h3>
-        {dimensions}{textSizing}
+        {dimensions}<MultiSelectionLayoutControls editor={editor} nodes={nodes} />{textSizing}
       </section>}
       </fieldset>
       </fieldset>

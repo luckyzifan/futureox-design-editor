@@ -547,7 +547,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       : rotateNode(node, nodeDegreesForPanelAngle(v, uiMode), selectionLocalBounds(editor.state.doc, node.id)))} />
   const dimensionField = (field: 'width' | 'height') => {
     const label = field === 'width' ? 'W' : 'H', value = selectionMetric(liveNode, field, geometryDocument, units)
-    if (uiMode === 'figma' && n.kind === 'text' && n.sizing?.[field] === 'hug') return <CalculatedDimension label={label} value={value} />
     if (field === 'height' && n.board?.kind === 'code-block') return <CalculatedDimension label={label} value={value} />
     if (n.sizing?.[field] === 'relative' && !n.sizing.absolute &&
         (constraintParent?.layout?.mode === 'horizontal' || constraintParent?.layout?.mode === 'vertical'))

@@ -10,7 +10,8 @@ import { beginGradientCanvasEdit, endGradientCanvasEdit } from './gradient-canva
 import { Inspector } from './Inspector'
 import { formatAngleDegrees, transformCursor } from './selection-handles'
 import { Editor } from './engine'
-import { blank, node, uid, defaultSizing, defaultLayout, paint, validateDocument, type DesignNode } from './model'
+import { blank, node, uid, defaultSizing, defaultLayout, defaultTextStyle, paint, validateDocument, type DesignNode } from './model'
+import { operationStatusText } from './operation-status-messages'
 import { shortcutPreference } from './shortcut-preference'
 import { scene, apply, around, multiply, rotate } from './geometry'
 import { selectionMetric } from './selection-properties'
@@ -119,7 +120,7 @@ async function doubleClickEdge(index: number, altKey = false) {
   })))
 }
 
-test('Sketch Option double-click fills only the local axis of an in-flow Stack child', async () => {
+test('Option double-click fills only the local axis of an in-flow Stack child in Sketch and Figma', async () => {
   interfacePreference.set({ uiMode: 'sketch' })
   const stack = node('frame', 40, 50, 280, 220), child = node('rectangle', 0, 0, 45, 35)
   const absolute = node('rectangle', 160, 150, 52, 43), free = node('rectangle', 410, 70, 80, 60)
@@ -147,8 +148,74 @@ test('Sketch Option double-click fills only the local axis of an in-flow Stack c
   }
   await act(async () => { interfacePreference.set({ uiMode: 'figma' }); editor.select([child.id]) })
   await doubleClickEdge(1, true)
+  expect(editor.state.doc.nodes[child.id]).toMatchObject({ width: 252, height: 35, sizing: { width: 'fill', height: 'fixed' } })
+  await act(async () => editor.undo())
   expect(editor.state.doc).toEqual(before)
+  expect(editor.canUndo).toBe(false)
+})
+
+test('Figma Option double-click fills a flow text axis, wraps width, pins the Hug parent and undoes atomically', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'en' })
+  const stack = node('frame', 40, 50, 280, 220), text = node('text', 0, 0, 120, 20)
+  stack.name = 'HugFrame'; text.name = 'HugText'; text.text = 'Hello Figma wrap long line verification'
+  stack.layout = { ...defaultLayout(), mode: 'horizontal', padding: [10, 12, 14, 16] }
+  stack.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+  text.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+  text.textStyle = { ...defaultTextStyle(), wrap: false }
+  stack.children = [text.id]
+  await render([stack, text], [stack.id])
+  await act(async () => editor.select([text.id]))
+  const before = editor.state.doc
+  await doubleClickEdge(1, true)
+  expect(editor.state.doc.nodes[text.id].sizing).toMatchObject({ width: 'fill', height: 'hug' })
+  expect(editor.state.doc.nodes[text.id].textStyle?.wrap).toBe(true)
+  expect(editor.state.doc.nodes[stack.id].sizing).toMatchObject({ width: 'fixed', height: 'hug' })
+  expect(editor.state.messagePresentation?.status?.key).toBe('sizingSetToFixed')
+  expect(operationStatusText(editor.state.message, editor.state.messagePresentation, 'en')).toBe('Width set to Fixed for HugFrame')
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.canUndo).toBe(false)
+  await doubleClickEdge(0, true)
+  expect(editor.state.doc.nodes[text.id].sizing).toMatchObject({ width: 'hug', height: 'fill' })
+  expect(editor.state.doc.nodes[text.id].textStyle?.wrap).toBe(false)
+  expect(editor.state.doc.nodes[stack.id].sizing).toMatchObject({ width: 'hug', height: 'fixed' })
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+  await doubleClickEdge(1, true)
+  const filled = editor.state.doc
+  const version = editor.state.version
+  await doubleClickEdge(1, true)
+  expect(editor.state.doc).toBe(filled)
   expect(editor.state.version).toBe(version)
+})
+
+test('Figma Option double-click ignores free and absolute children', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const stack = node('frame', 40, 50, 280, 220), absolute = node('rectangle', 0, 0, 52, 43), free = node('rectangle', 410, 70, 80, 60)
+  stack.layout = { ...defaultLayout(), mode: 'horizontal', padding: [10, 12, 14, 16] }
+  absolute.sizing = { ...defaultSizing(), absolute: true }
+  stack.children = [absolute.id]
+  await render([stack, absolute, free], [stack.id, free.id])
+  const before = editor.state.doc, version = editor.state.version
+  for (const id of [absolute.id, free.id]) {
+    await act(async () => editor.select([id]))
+    await doubleClickEdge(1, true)
+    expect(editor.state.doc).toBe(before)
+    expect(editor.state.version).toBe(version)
+  }
+})
+
+test('Sketch Option double-click Fill does not rewrite a Hug parent axis', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const stack = node('frame', 40, 50, 280, 220), child = node('rectangle', 0, 0, 45, 35)
+  stack.layout = { ...defaultLayout(), mode: 'horizontal', padding: [10, 12, 14, 16] }
+  stack.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+  stack.children = [child.id]
+  await render([stack, child], [stack.id])
+  await act(async () => editor.select([child.id]))
+  await doubleClickEdge(1, true)
+  expect(editor.state.doc.nodes[child.id].sizing).toMatchObject({ width: 'fill', height: 'fixed' })
+  expect(editor.state.doc.nodes[stack.id].sizing).toMatchObject({ width: 'hug', height: 'hug' })
 })
 
 test('Sketch double-click fits the selected frame axis and preserves the world position of its contents', async () => {

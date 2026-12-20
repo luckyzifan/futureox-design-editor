@@ -1,0 +1,285 @@
+import { Fragment, type ReactNode } from 'react'
+import { usePropertyText } from './property-interface-messages'
+import { propertyUnitReader } from './property-units'
+import { MenuSelect, type MenuSelectOption } from './MenuSelect'
+import { MixedNumberField } from './MixedNumberField'
+import { DraftInput } from './DraftInput'
+import type { Editor } from './engine'
+import {
+  defaultSizing, type AutoLayout, type ConstraintAnchor, type DesignDocument, type DesignNode, type Sizing,
+} from './model'
+import { commonValue } from './selection-properties'
+import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
+import {
+  applyLayoutMode, applyLayoutWrap, applyNodeSizing, notifySizingFixed, type SizingAxis, type SizingNotice,
+} from './layout-sizing'
+
+const packed = ['start', 'center', 'end'] as const
+const figmaPacked = (value: string) => value === 'center' ? 'unsafe-center' : value === 'end' ? 'unsafe-end' : 'start'
+
+type BoundKey = 'minWidth' | 'minHeight' | 'maxWidth' | 'maxHeight'
+
+/** Figma multi-selection layout controls: bulk sizing/bounds, flow item
+ * toggles/constraints and shared Auto Layout container properties. Every
+ * change is one editor.updateProperties transaction so undo is atomic. */
+export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
+  const { tr } = usePropertyText()
+  const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  const readUnits = propertyUnitReader(doc, parents)
+  const ids = nodes.map(node => node.id)
+  const busy = editor.state.busy || editor.interactionActive
+  const sizing = nodes.map(node => ({ ...defaultSizing(), ...node.sizing }))
+  const layouts = nodes.map(node => node.layout)
+  const allActive = layouts.every(layout => !!layout && layout.mode !== 'none')
+  const commit = (label: string, edit: (target: DesignNode, draft: DesignDocument) => SizingNotice | SizingNotice[] | void) => {
+    const notices: SizingNotice[] = []
+    editor.updateProperties(ids, (target, draft) => {
+      const result = edit(target, draft)
+      if (result) notices.push(...(Array.isArray(result) ? result : [result]))
+    }, label)
+    notifySizingFixed(editor, notices[0])
+  }
+  const parentOf = (node: DesignNode) => doc.nodes[parents.get(node.id) ?? '']
+  const flowChild = (node: DesignNode) => {
+    const parent = parentOf(node)
+    return !!parent?.layout && parent.layout.mode !== 'none'
+  }
+  const canHug = nodes.every(node => node.kind === 'text' || (!!node.layout && node.layout.mode !== 'none'))
+  const canFill = nodes.every(node => flowChild(node) && !node.sizing?.absolute)
+  const hasRelative = (axis: SizingAxis) => sizing.some(item => item[axis] === 'relative')
+  const modeOf = (axis: SizingAxis) => commonValue(sizing.map(item => item[axis]))
+  const setMode = (axis: SizingAxis, mode: string) => {
+    if (mode !== 'fixed' && mode !== 'hug' && mode !== 'fill') return
+    commit('修改响应式尺寸', (target, draft) =>
+      applyNodeSizing(draft, target, { [axis]: mode } as Partial<Sizing>, {
+        figma: true, parentId: parents.get(target.id),
+      }))
+  }
+  const modeOptions = (axis: SizingAxis): MenuSelectOption<string>[] => {
+    const mode = modeOf(axis)
+    const options: MenuSelectOption<string>[] = []
+    if (mode === undefined) options.push({ value: '', label: tr('混合'), disabled: true })
+    options.push({ value: 'fixed', label: tr('固定') })
+    options.push({ value: 'hug', label: tr('内容自适应'), disabled: !canHug })
+    options.push({ value: 'fill', label: tr('填满容器'), disabled: !canFill })
+    if (mode === 'relative' || hasRelative(axis)) options.push({ value: 'relative', label: tr('相对尺寸 (%)'), disabled: true })
+    return options
+  }
+  const boundField = (key: BoundKey, label: string, caption: string): ReactNode => {
+    const isWidth = key === 'minWidth' || key === 'maxWidth'
+    const values = sizing.map(item => item[key])
+    const native = commonValue(values)
+    const first = nodes[0]
+    const firstUnits = first ? readUnits(first.id) : undefined
+    const scale = isWidth ? firstUnits?.x ?? 1 : firstUnits?.y ?? 1
+    const isMin = key === 'minWidth' || key === 'minHeight'
+    const text = native === undefined ? '' : isMin
+      ? (native <= 0.01 ? '' : String(Number((native * scale).toFixed(2))))
+      : (native >= 1e7 ? '' : String(Number((native * scale).toFixed(2))))
+    const mixed = native === undefined
+    return <label className="number-field mixed-field">
+      <span title={label}>{caption}</span>
+      <DraftInput aria-label={label} type="number" value={text}
+        placeholder={mixed ? tr('混合') : '—'}
+        validate={value => value.trim() === '' || (Number.isFinite(Number(value)) && Number(value) / scale >= 0.01 && Number(value) / scale <= 1e7)}
+        onCommit={value => {
+          const trimmed = value.trim()
+          commit('修改响应式尺寸', (target, draft) => {
+            const unit = readUnits(target.id)
+            const targetScale = isWidth ? unit.x : unit.y
+            const nextValue = trimmed === '' ? (isMin ? 0.01 : 1e7) : Number(trimmed) / targetScale
+            const clamped = Math.max(0.01, Math.min(1e7, nextValue))
+            return applyNodeSizing(draft, target, { [key]: clamped } as Partial<Sizing>, {
+              figma: true, parentId: parents.get(target.id),
+            })
+          })
+        }} />
+    </label>
+  }
+  const constraintsAvailable = nodes.every(node => {
+    const parent = parentOf(node)
+    return !!parent && !parent.graphic && (parent.kind === 'frame' || parent.kind === 'section')
+  })
+  const ignoreLayout = commonValue(nodes.map(node => !!node.sizing?.absolute))
+  const showIgnoreLayout = nodes.some(flowChild)
+  const horizontalPadding = commonValue(nodes.flatMap(node => {
+    const padding = node.layout?.padding ?? [0, 0, 0, 0]
+    const units = readUnits(node.id)
+    return [padding[1] * units.x, padding[3] * units.x]
+  }))
+  const verticalPadding = commonValue(nodes.flatMap(node => {
+    const padding = node.layout?.padding ?? [0, 0, 0, 0]
+    const units = readUnits(node.id)
+    return [padding[0] * units.y, padding[2] * units.y]
+  }))
+  const gapValue = commonValue(nodes.map(node => {
+    const layout = node.layout
+    if (!layout) return 0
+    const units = readUnits(node.id)
+    return layout.gap * (layout.mode === 'vertical' ? units.y : units.x)
+  }))
+  const modes = nodes.map(node => node.layout?.mode)
+  const verticalFlow = modes.every(mode => mode === 'vertical')
+  const autoGapAll = nodes.every(node => !!node.layout && safeAlignment(node.layout.justify).startsWith('space-'))
+  const justifyCommon = commonValue(nodes.map(node => safeAlignment(node.layout?.justify ?? 'start')))
+  const alignCommon = commonValue(nodes.map(node => safeAlignment(node.layout?.align ?? 'start')))
+  const wrapAllowed = modes.every(mode => mode === 'horizontal')
+  const wrapCommon = wrapAllowed ? commonValue(nodes.map(node => !!node.layout?.wrap)) : false
+  const clipCommon = commonValue(nodes.map(node => !!node.clip))
+  const modeCommon = commonValue(modes)
+  const setAlignment = (row: typeof packed[number], col: typeof packed[number]) =>
+    commit('修改自动布局', target => {
+      const layout = target.layout
+      if (!layout) return
+      const vertical = layout.mode === 'vertical'
+      const justify = vertical ? row : col
+      const align = vertical ? col : row
+      const autoGap = safeAlignment(layout.justify).startsWith('space-')
+      if (autoGap) setLayoutProperties(target, { align: figmaPacked(align) }, false)
+      else setLayoutProperties(target, { justify: figmaPacked(justify), align: figmaPacked(align) }, false)
+    })
+  const sizingModes = <div className="field-grid figma-sizing-modes">
+    {(['width', 'height'] as const).map(axis => <Fragment key={axis}>
+      <label className="labeled-select figma-sizing-mode-field" data-axis={axis}>
+        <span>{axis === 'width' ? 'W' : 'H'}</span>
+        <MenuSelect<string> label={tr(axis === 'width' ? '宽度模式' : '高度模式')} value={modeOf(axis) ?? ''}
+          options={modeOptions(axis)} onChange={mode => setMode(axis, mode)} />
+      </label>
+    </Fragment>)}
+  </div>
+  const sizingBounds = <details className="figma-minmax-disclosure" open>
+    <summary>{tr('最小 / 最大尺寸')}</summary>
+    <div className="field-grid">
+      {boundField('minWidth', tr('最小宽度'), tr('最小宽度'))}
+      {boundField('minHeight', tr('最小高度'), tr('最小高度'))}
+      {boundField('maxWidth', tr('最大宽度'), tr('最大宽度'))}
+      {boundField('maxHeight', tr('最大高度'), tr('最大高度'))}
+    </div>
+  </details>
+  return <>
+    {sizingModes}
+    {sizingBounds}
+    {showIgnoreLayout && <label className="check-row">
+      <input type="checkbox" aria-label={tr('忽略自动布局')}
+        ref={element => { if (element) element.indeterminate = ignoreLayout === undefined }}
+        aria-checked={ignoreLayout === undefined ? 'mixed' : !!ignoreLayout}
+        checked={ignoreLayout === true} disabled={busy}
+        onChange={event => {
+          const absolute = event.target.checked
+          editor.updateProperties(ids, (target, draft) => {
+            const parent = draft.nodes[parents.get(target.id) ?? '']
+            if (!parent?.layout || parent.layout.mode === 'none') return
+            setAbsolutePositioning(target, absolute)
+          }, '修改响应式尺寸')
+        }} />
+      <span>{tr('忽略自动布局')}</span>
+    </label>}
+    {constraintsAvailable && <>
+      <h4>{tr('父画板尺寸约束')}</h4>
+      {(['horizontal', 'vertical'] as const).map((axis, index) => {
+        const value = commonValue(nodes.map(node => node.constraints?.[axis] ?? 'start'))
+        const options: MenuSelectOption<ConstraintAnchor | ''>[] = [
+          ...(value === undefined ? [{ value: '' as const, label: tr('混合'), disabled: true }] : []),
+          { value: 'start', label: tr(index ? '顶部' : '左侧') },
+          { value: 'center', label: tr('居中') },
+          { value: 'end', label: tr(index ? '底部' : '右侧') },
+          { value: 'stretch', label: tr(index ? '上下拉伸' : '左右拉伸') },
+          { value: 'scale', label: tr('比例缩放') },
+        ]
+        return <label className="labeled-select" key={axis}>
+          {tr(index ? '垂直约束' : '水平约束')}
+          <MenuSelect<ConstraintAnchor | ''> label={tr(index ? '垂直约束' : '水平约束')}
+            value={value ?? ''} options={options}
+            onChange={constraint => {
+              if (!constraint) return
+              commit('修改约束', target => {
+                target.constraints = { horizontal: 'start', vertical: 'start', ...target.constraints, [axis]: constraint }
+              })
+            }} />
+        </label>
+      })}
+    </>}
+    {allActive && <>
+      <label className="labeled-select">{tr('布局方向')}
+        <MenuSelect<string> label={tr('布局方向')} value={modeCommon ?? ''}
+          options={[
+            ...(modeCommon === undefined ? [{ value: '', label: tr('混合'), disabled: true }] : []),
+            { value: 'horizontal', label: tr('横向') },
+            { value: 'vertical', label: tr('纵向') },
+            { value: 'grid', label: tr('网格') },
+          ]}
+          onChange={mode => {
+            if (!mode) return
+            commit('修改自动布局', target => {
+              if (target.layout) applyLayoutMode(target, mode as AutoLayout['mode'], false)
+            })
+          }} />
+      </label>
+      <div className="figma-autolayout-align-gap">
+        <div className="align-pad" role="group" aria-label={tr('对齐')}>
+          {packed.flatMap(row => packed.map(col => {
+            const vertical = verticalFlow
+            const justify = vertical ? row : col
+            const align = vertical ? col : row
+            const horizontalLabel = tr(col === 'start' ? '左侧' : col === 'end' ? '右侧' : '居中')
+            const verticalLabel = tr(row === 'start' ? '顶部' : row === 'end' ? '底部' : '居中')
+            const justifyMatches = autoGapAll ? justify === 'center' : justifyCommon === justify
+            const pressed = justifyMatches && alignCommon === align
+            return <button key={`${row}-${col}`} type="button" aria-pressed={pressed}
+              aria-label={`${horizontalLabel} ${verticalLabel}`} onClick={() => setAlignment(row, col)} />
+          }))}
+        </div>
+        <div className="figma-autolayout-gaps">
+          <MixedNumberField historyLabel="项目间距" diagnosticFamily={2} unit="length"
+            label={tr('项目间距')} value={gapValue}
+            onChange={gap => commit('修改自动布局', target => {
+              if (!target.layout) return
+              const units = readUnits(target.id)
+              const scale = target.layout.mode === 'vertical' ? units.y : units.x
+              setLayoutProperties(target, { gap: gap / scale }, false)
+            })} />
+        </div>
+      </div>
+      <div className="field-grid">
+        <MixedNumberField historyLabel="水平内边距" diagnosticFamily={2} unit="length"
+          label={tr('水平内边距')} value={horizontalPadding}
+          onChange={padding => commit('修改自动布局', target => {
+            if (!target.layout) return
+            const units = readUnits(target.id)
+            const value = padding / units.x
+            const [top, , bottom] = target.layout.padding
+            setLayoutProperties(target, { padding: [top, value, bottom, value] }, false)
+          })} />
+        <MixedNumberField historyLabel="垂直内边距" diagnosticFamily={2} unit="length"
+          label={tr('垂直内边距')} value={verticalPadding}
+          onChange={padding => commit('修改自动布局', target => {
+            if (!target.layout) return
+            const units = readUnits(target.id)
+            const value = padding / units.y
+            const [, right, , left] = target.layout.padding
+            setLayoutProperties(target, { padding: [value, right, value, left] }, false)
+          })} />
+      </div>
+      <label className="check-row">
+        <input type="checkbox" aria-label={tr('自动换行')}
+          ref={element => { if (element) element.indeterminate = wrapCommon === undefined && wrapAllowed }}
+          aria-checked={wrapCommon === undefined && wrapAllowed ? 'mixed' : wrapCommon === true}
+          checked={wrapCommon === true} disabled={busy || !wrapAllowed}
+          onChange={event => commit('修改自动布局', target => applyLayoutWrap(target, event.target.checked, true))} />
+        <span>{tr('自动换行')}</span>
+      </label>
+      <label className="check-row">
+        <input type="checkbox" aria-label={tr('裁剪超出内容')}
+          ref={element => { if (element) element.indeterminate = clipCommon === undefined }}
+          aria-checked={clipCommon === undefined ? 'mixed' : !!clipCommon}
+          checked={clipCommon === true} disabled={busy}
+          onChange={event => {
+            const clip = event.target.checked
+            editor.updateProperties(ids, target => { target.clip = clip }, '裁剪超出内容')
+          }} />
+        <span>{tr('裁剪超出内容')}</span>
+      </label>
+    </>}
+  </>
+}
