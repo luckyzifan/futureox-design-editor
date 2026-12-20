@@ -1,4 +1,4 @@
-import { findParentInDoc } from './document-tree'
+import { createSnapshotParentFinder } from './document-tree'
 import { sketchTextFragments } from './sketch-text-fragments'
 import type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
 export type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
@@ -350,6 +350,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     return cachedStaged
   }
+  // The guest only reads authored/current staged snapshots, never mutable drafts.
+  const findParentInDoc = createSnapshotParentFinder()
+
   function failIfReplaced() {
     if (editor.state.doc.id !== documentId || editor.sessionGeneration !== sessionId)
       throw new PluginApiError('document_changed', 'The open document changed while the plugin was running')
@@ -1178,8 +1181,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function toTransform(matrix: Matrix) {
     return [[matrix[0], matrix[2], matrix[4]], [matrix[1], matrix[3], matrix[5]]]
   }
-  function absoluteBox(id: string, node: DesignNode, doc: DesignDocument) {
-    const matrix = worldMatrix(doc, id)
+  function absoluteBox(id: string, node: DesignNode, doc: DesignDocument, matrix = worldMatrix(doc, id)) {
     return bounds([
       apply(matrix, { x: 0, y: 0 }),
       apply(matrix, { x: node.width, y: 0 }),
@@ -1205,7 +1207,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const { document: doc } = stagedView()
     const node = doc.nodes[id]
     if (!node) return null
-    const { parentId, pageId } = findParentInDoc(doc, id)
+    const { parentId, pageId, parents } = findParentInDoc(doc, id)
+    const absolute = worldMatrix(doc, id, parents)
     const type = figmaType(node)
     const same = node.radii.every(radius => radius === node.radii[0])
     const layout = node.layout
@@ -1274,8 +1277,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       height: node.kind === 'line' && node.height <= 0.01 ? 0 : node.height,
       rotation: rotationOf(node.transform),
       relativeTransform: toTransform(node.transform),
-      absoluteTransform: toTransform(worldMatrix(doc, id)),
-      absoluteBoundingBox: absoluteBox(id, node, doc),
+      absoluteTransform: toTransform(absolute),
+      absoluteBoundingBox: absoluteBox(id, node, doc, absolute),
       visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL',
       fills: toFigmaFills(node.fills, images, imageUrls, id),
       strokes: node.strokes.map(item => ({ ...toFigmaFills([item.paint], images, imageUrls)[0], strokeWeight: item.width })),
