@@ -75,11 +75,13 @@ export function selectWindowDisplay(screen, bounds, fallback) {
 
 /** Bind the refresh policy to one window, including moves, topology changes
  * and wake. A newly loaded renderer starts with its launch arguments. */
-export function watchWindowDisplayFrequency(window, screen, powerMonitor) {
+export function watchWindowDisplayFrequency(window, screen, powerMonitor, launchDisplay) {
   const contents = window.webContents
   const layout = ['maximize', 'unmaximize', 'restore', 'focus', 'enter-full-screen', 'leave-full-screen']
   const topology = ['display-added', 'display-removed', 'display-metrics-changed']
-  let last, lastBounds
+  // Preload already has this value. Only a changed match or a fresh load
+  // needs another notification, including moves before renderer readiness.
+  let last = selectDisplayFrequencyHz(launchDisplay), lastBounds
   // A single bounds update can produce both move and resize. Never reuse
   // the match across display changes, reloads, focus changes or wake.
   const update = (geometryOnly) => {

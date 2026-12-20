@@ -162,7 +162,7 @@ test('main forwards the launch display frequency and refresh-rate-derived budget
   assert.ok(main.indexOf('const tileFrameBudgetMs = ') < main.indexOf('.whenReady()'), 'The tile frame budget must be fixed before the first window')
   assert.match(main, /\.\.\.\(tileFrameBudgetMs === undefined \? \[\] : \[`--core-tile-frame-budget-ms=\$\{tileFrameBudgetMs\}`\]\)/)
   // Cross-display moves, display topology/metric changes and wake re-report the frequency.
-  assert.match(main, /watchWindowDisplayFrequency\(ownedWindow, screen, powerMonitor\)/)
+  assert.match(main, /watchWindowDisplayFrequency\(ownedWindow, screen, powerMonitor, windowDisplay\)/)
   const policy = await readFile(new URL('../src/display-policy.mjs', import.meta.url), 'utf8')
   assert.match(policy, /const bounds = window\.getBounds\?\.\(\)/)
   assert.match(policy, /selectWindowDisplay\(screen, bounds\)/)
