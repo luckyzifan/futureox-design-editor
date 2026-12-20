@@ -346,12 +346,12 @@ export function CanvasSceneAnnotationsSvg({
         )}
         {utilityPins}
         {!hidePanChrome &&
-          widthNode &&
-          widthHandles.map((h) => {
+          widthNode && (() => {
+            const m = worldMatrix(state.doc, widthNode.id, editor.parentMap(state.doc))
+            return widthHandles.map((h) => {
             const st = widthNode.strokes[state.widthStroke],
               p = st.widthProfile![h.index]
-            const m = worldMatrix(state.doc, widthNode.id),
-              factor = (st.width / 2) * (st.align === 'center' ? 1 : 2)
+            const factor = (st.width / 2) * (st.align === 'center' ? 1 : 2)
             const center = apply(m, h.point)
             const ends = (['left', 'right'] as const).map((side) => {
               const sign = side === 'left' ? 1 : -1
@@ -388,7 +388,8 @@ export function CanvasSceneAnnotationsSvg({
                 ))}
               </g>
             )
-          })}
+          })
+          })()}
         {(() => {
           if (hidePanChrome || selection.size !== 1) return null
           const frame = state.doc.nodes[[...selection][0]]
