@@ -174,6 +174,12 @@ function wrap(id) {
           default: return false
         }
       }
+      if (key === 'clipsContent') {
+        if (dead.has(id)) return false
+        const snap = read(id)
+        return typeof snap.clipsContent === 'boolean' && (
+          snap.type === 'FRAME' || snap.type === 'COMPONENT' || snap.type === 'COMPONENT_SET' || snap.type === 'INSTANCE')
+      }
       if (key === 'children' || key === 'appendChild' || key === 'insertChild') {
         if (dead.has(id)) return false
         const type = read(id).type
