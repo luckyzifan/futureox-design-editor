@@ -1628,3 +1628,37 @@ fn mapped_lazy_source_snapshot_retains_sketch_source_fonts_in_render_metadata() 
     assert_eq!(lazy.stats["mode"], "mapped-demand");
     assert_projection_equivalent(&projected, &expected);
 }
+
+#[test]
+fn bounded_superset_projection_reuses_compiler_across_narrower_adjacent_tiles() {
+    let mut source = document();
+    source.nodes.get_mut("b").unwrap().transform.0[4] = 630.;
+    let desc = descriptor(&source);
+    let mut actual = owner(source.clone(), "superset-actual");
+    let mut expected = owner(source, "superset-oracle");
+    let mut runtime = Runtime::default();
+
+    // First tile intersects both `a` and `b`.
+    compare(
+        &mut runtime,
+        &mut actual,
+        &mut expected,
+        &desc,
+        &request(-580.25, -480.375, 1.),
+    );
+    assert_eq!(runtime.stats["projectionRebuilds"], 1);
+    assert_eq!(runtime.stats["projectionReuses"], 0);
+
+    // Adjacent narrower tile intersecting only `a` (subset of `[a, b]`) must
+    // reuse the compiled superset without rebuilding the compiler.
+    compare(
+        &mut runtime,
+        &mut actual,
+        &mut expected,
+        &desc,
+        &request(-480.25, -480.375, 1.),
+    );
+    assert_eq!(runtime.stats["projectionRebuilds"], 1);
+    assert_eq!(runtime.stats["projectionReuses"], 1);
+    assert_eq!(runtime.stats["projectionDecision"], "reuse");
+}
