@@ -537,6 +537,7 @@ export class NavigationBacking {
     // reprojection hides this layer once a closer covering image exists.
     // A preview crop often has no gap list. `missing` then refuses to certify
     // the interior, which also used to hide the wide page in the margin.
+    if (!backing.preview && coversViewport(backing, target)) { this.hide(); return }
     const holes = missing(backing, target, true)
     if (!holes?.length) { this.hide(); return }
     const rect = project(this.frame, target)
