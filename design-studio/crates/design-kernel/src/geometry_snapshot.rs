@@ -207,7 +207,7 @@ pub(crate) fn prepare_node_geometry_with_lines(
     segments: &mut usize,
     lines: Option<&mut crate::pose_geometry::LineBasisCache>,
 ) -> Result<Rect, String> {
-    prepare_node_geometry_supported::<false>(
+    prepare_node_geometry_supported::<false, false>(
         id,
         parent,
         context,
@@ -233,7 +233,7 @@ fn prepare_node_geometry_impl(
     segments: &mut usize,
     early: bool,
 ) -> Result<Rect, String> {
-    prepare_node_geometry_supported::<false>(
+    prepare_node_geometry_supported::<false, false>(
         id,
         parent,
         context,
@@ -288,7 +288,38 @@ pub(crate) fn prepare_node_geometry_indexed(
     enclosing_geometry: Option<&HashMap<String, Prepared>>,
     lines: Option<&mut crate::pose_geometry::LineBasisCache>,
 ) -> Result<Rect, String> {
-    prepare_node_geometry_supported::<false>(
+    prepare_node_geometry_supported::<false, false>(
+        id,
+        parent,
+        context,
+        paths,
+        local_strokes,
+        prepared,
+        segments,
+        true,
+        support.map(|index| (index, parent)),
+        None,
+        None,
+        enclosing_geometry,
+        lines,
+    )
+}
+/// Per-tile geometry preparation: skips inserting `support_culled` placeholder
+/// entries for offscreen nodes and queries per-container child BVHs when
+/// available, eliminating O(N_roots × N_tiles) String/HashMap churn.
+pub(crate) fn prepare_node_geometry_tile(
+    id: &str,
+    parent: Transform,
+    context: (&Document, &Fonts, Rect, bool),
+    paths: &mut HashMap<String, crate::path::SharedPaths>,
+    local_strokes: &mut crate::resident_strokes::ResidentStrokes,
+    prepared: &mut HashMap<String, Prepared>,
+    segments: &mut usize,
+    support: Option<&crate::world_support::WorldSupport>,
+    enclosing_geometry: Option<&HashMap<String, Prepared>>,
+    lines: Option<&mut crate::pose_geometry::LineBasisCache>,
+) -> Result<Rect, String> {
+    prepare_node_geometry_supported::<false, true>(
         id,
         parent,
         context,
@@ -315,7 +346,7 @@ pub(crate) fn prepare_cpu_frame_geometry(
     reuse: &mut crate::cpu_frame_plan::FrameGeometry,
     lines: Option<&mut crate::pose_geometry::LineBasisCache>,
 ) -> Result<Rect, String> {
-    prepare_node_geometry_supported::<true>(
+    prepare_node_geometry_supported::<true, false>(
         id,
         camera,
         context,
@@ -331,7 +362,7 @@ pub(crate) fn prepare_cpu_frame_geometry(
         lines,
     )
 }
-fn prepare_node_geometry_supported<const FRAME: bool>(
+fn prepare_node_geometry_supported<const FRAME: bool, const SKIP_CULLED: bool>(
     id: &str,
     parent: Transform,
     context: (&Document, &Fonts, Rect, bool),
@@ -356,7 +387,9 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     let enclosing = enclosing_geometry.and_then(|wide| wide.get(id));
     if let Some(culled) = enclosing.filter(|entry| entry.support_culled) {
         account_segments(segments, culled.segments)?;
-        prepared.insert(id.to_owned(), culled.clone());
+        if !SKIP_CULLED {
+            prepared.insert(id.to_owned(), culled.clone());
+        }
         return Ok(culled.bounds);
     }
     let start_segments = *segments;
@@ -463,24 +496,26 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     let culled = leaf_outside
         .unwrap_or_else(|| support.is_some_and(|(index, camera)| index.culls(id, camera, guard)));
     if culled {
-        prepared.insert(
-            id.to_owned(),
-            Prepared {
-                support_culled: true,
-                subtree_cullable: own_cullable,
-                leaf_guard_bounds: None,
-                fill_bounds: None,
-                matrix,
-                fill: Arc::new(Vec::new()),
-                fill_program_bounds: Rect::default(),
-                strokes: Vec::new(),
-                open_strokes: Vec::new(),
-                stroke_program_bounds: Vec::new(),
-                bounds: Rect::default(),
-                halo: 0,
-                segments: 0,
-            },
-        );
+        if !SKIP_CULLED {
+            prepared.insert(
+                id.to_owned(),
+                Prepared {
+                    support_culled: true,
+                    subtree_cullable: own_cullable,
+                    leaf_guard_bounds: None,
+                    fill_bounds: None,
+                    matrix,
+                    fill: Arc::new(Vec::new()),
+                    fill_program_bounds: Rect::default(),
+                    strokes: Vec::new(),
+                    open_strokes: Vec::new(),
+                    stroke_program_bounds: Vec::new(),
+                    bounds: Rect::default(),
+                    halo: 0,
+                    segments: 0,
+                },
+            );
+        }
         return Ok(Rect::default());
     }
     let scale = matrix.max_scale().max(1e-6);
@@ -924,22 +959,51 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     };
     #[cfg(target_arch = "wasm32")]
     let span_source = None;
-    for child in n.render_children() {
-        child_bounds = child_bounds.union(prepare_node_geometry_supported::<FRAME>(
-            child,
-            matrix,
-            context,
-            paths,
-            local_strokes,
-            prepared,
-            segments,
-            early,
-            support,
-            reuse.as_deref_mut(),
-            span_source,
-            enclosing_geometry,
-            lines.as_deref_mut(),
-        )?);
+    let children = n.render_children();
+    let visible_children = if SKIP_CULLED
+        && let Some((index, root_camera)) = support
+    {
+        index.visible_child_indices(id, children, root_camera, guard)?
+    } else {
+        None
+    };
+    if let Some(indices) = visible_children.as_deref() {
+        for &index in indices {
+            let child = &children[index];
+            child_bounds = child_bounds.union(prepare_node_geometry_supported::<FRAME, SKIP_CULLED>(
+                child,
+                matrix,
+                context,
+                paths,
+                local_strokes,
+                prepared,
+                segments,
+                early,
+                support,
+                reuse.as_deref_mut(),
+                span_source,
+                enclosing_geometry,
+                lines.as_deref_mut(),
+            )?);
+        }
+    } else {
+        for child in children {
+            child_bounds = child_bounds.union(prepare_node_geometry_supported::<FRAME, SKIP_CULLED>(
+                child,
+                matrix,
+                context,
+                paths,
+                local_strokes,
+                prepared,
+                segments,
+                early,
+                support,
+                reuse.as_deref_mut(),
+                span_source,
+                enclosing_geometry,
+                lines.as_deref_mut(),
+            )?);
+        }
     }
     if n.clip && !own.empty() {
         child_bounds = child_bounds.intersect(own);
@@ -956,23 +1020,41 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     {
         account_segments(segments, contour.points.len())?;
     }
-    let halo = halo.saturating_add(
+    let child_max_halo = if let Some(indices) = visible_children.as_deref()
+        && std::ptr::eq(n.children.as_ptr(), children.as_ptr())
+        && n.children.len() == children.len()
+    {
+        indices
+            .iter()
+            .filter_map(|&index| prepared.get(&children[index]))
+            .map(|p| p.halo)
+            .max()
+            .unwrap_or(0)
+    } else {
         n.children
             .iter()
             .filter_map(|id| prepared.get(id))
             .map(|p| p.halo)
             .max()
-            .unwrap_or(0),
-    );
+            .unwrap_or(0)
+    };
+    let halo = halo.saturating_add(child_max_halo);
     // This is geometry metadata, not a surface allocation. Actual CPU/GPU
     // admission happens after regional dependency clipping.
     if halo > 16_000_000 {
         return Err("Nested effect expansion exceeds device coordinate budget".into());
     }
     let subtree_cullable = own_cullable
-        && n.render_children().iter().all(|cid| {
-            !doc.nodes[cid].visible || prepared.get(cid).is_some_and(|p| p.subtree_cullable)
-        });
+        && match visible_children.as_deref() {
+            Some(indices) if indices.len() < children.len() => false,
+            Some(indices) => indices.iter().all(|&index| {
+                let cid = &children[index];
+                !doc.nodes[cid].visible || prepared.get(cid).is_some_and(|p| p.subtree_cullable)
+            }),
+            None => children.iter().all(|cid| {
+                !doc.nodes[cid].visible || prepared.get(cid).is_some_and(|p| p.subtree_cullable)
+            }),
+        };
     prepared.insert(
         id.to_owned(),
         Prepared {

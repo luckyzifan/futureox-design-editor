@@ -1,3 +1,4 @@
+import { viewportCamera, captureRegions } from './gpu/viewport-camera'
 import { serializeDocumentJson } from '../document-compact-json'
 import { transferableTileBuffer } from './tile-readback-transfer'
 import { rgba8ImageData } from './rgba8-image-data'
@@ -67,6 +68,9 @@ import { localPoseDemand, guardedPixelWindow } from './gpu/effect-region'
 import { profilePassTimings } from './gpu/pass-timings'
 import type { KernelOptions } from './client'
 import { TILE_SIDE, type RasterTile } from './tile-cache'
+import { validDisplayFrequencyHz } from './tile-scheduler'
+import { capturedDocumentFallback, documentFallbacks } from './captured-document-fallback'
+import { displayTiming } from './display-timing'
 import { imageCacheKey, readCachedImage, writeCachedImage } from './image-mip-cache'
 import { DecodedImageCache, createDecodedImageOwner, decodedImageScope } from './decoded-image-cache'
 import { managedSceneImageLoader, SceneImageHydration, type ImageContext } from './scene-image-hydration'
@@ -140,23 +144,13 @@ let preparation: PreparationChannel | undefined
 // a JSON string after edits. Revisions and deferred poses cannot mint it.
 type SynchronizedAuthoredProof = { document: DesignDocument; receipt: PreparationStateReceiptV1 }
 const synchronizedAuthored = new Map<RenderLaneName, SynchronizedAuthoredProof>()
-// A fallback is a continuation of the accepted ordered synchronization, not a
-// replay. Bound its lifetime and keep it independent of preview cancellation.
-const documentFallbacks = new Map<number, { resolve: (fallback: { document: string; localFonts?: string }) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
-function capturedDocumentFallback(id: number): Promise<{ document: string; localFonts?: string }> {
-  if (documentFallbacks.size >= 8) return Promise.reject(Error('DERIVATION_FALLBACK_BUDGET'))
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { documentFallbacks.delete(id); reject(Error('DERIVATION_FALLBACK_TIMEOUT')) }, 15000)
-    documentFallbacks.set(id, { resolve, reject, timer })
-    self.postMessage({ id, documentFallback: true })
-  })
-}
 const gridMeasurements = new GridMeasurements((event,fields)=>terminalDiagnostics.record(event,fields))
 let colorKey = ''
 let floatingKey: string | undefined
 let referenceGpu = false
 let solidBatchGpu = true
 let gpu: GpuRenderer | undefined
+let hostTiming = displayTiming()
 let previousDeviceDiagnostic: DeviceDiagnosticFields = {}
 function noteRetiredDevice(renderer: GpuRenderer | undefined) {
   const identity = deviceDiagnosticFields(renderer?.driver)
@@ -979,7 +973,7 @@ function presentSampledPose(session:PoseSession,pose:ResidentPose,bounds:{x:numb
       if (entry.commitId === undefined) {
         entry.timer = setTimeout(() => {
           if (heldCanvasViewport === entry) releaseHeldCanvasViewport(true)
-        }, 12)
+        }, hostTiming.releaseMs)
       }
       heldCanvasViewport = entry
     } else {
@@ -1160,7 +1154,7 @@ function waitForPreparedPoseDisplay(pose: ResidentPose, signal: AbortSignal) {
     }
     // The presenter acknowledges a transferred bitmap outside the render
     // queue. Give it one display interval before abandoning CPU work.
-    const limit = setTimeout(() => finish(false), 17)
+    const limit = setTimeout(() => finish(false), hostTiming.poseWaitMs)
     checkPreparedPoseDisplay = check
     signal.addEventListener('abort', check, { once: true })
     check()
@@ -1935,6 +1929,12 @@ self.onmessage = (e) => {
   if (workerQuiesced) return
   if (request.command === 'prepare-stretch') {
     if (queue.idle && !preparation) prepareStretchOutline(request.geometry)
+    return
+  }
+  if (request.command === 'display-frequency') {
+    if (request.hz !== undefined && !validDisplayFrequencyHz(request.hz)) return
+    hostTiming = displayTiming(request.hz)
+    gpu?.setDisplayFrequencyHz?.(hostTiming.hz)
     return
   }
   if (request.coldStartPrograms === true) enableColdStartPrograms()
@@ -3529,22 +3529,18 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   (!wholeViewportCapture && view.zoom === physical.zoom && Math.abs(crop.x - x) <= 1e-7 && Math.abs(crop.y - y) <= 1e-7 &&
                   Number.isSafeInteger(crop.x) && Number.isSafeInteger(crop.y) &&
                   width === Math.ceil(frame!.width * frame!.dpr) && height === Math.ceil(frame!.height * frame!.dpr))) {
-                const regions = [crop]
-                if (focusCapture && width * height > 524288) {
-                  const rows = Math.ceil(width * height / 1_750_000)
-                  const cellHeight = Math.ceil(height / rows)
-                  regions.length = 0
-                  for (let dy = 0; dy < height; dy += cellHeight) {
-                    regions.push({ x: crop.x, y: crop.y + dy, width, height: Math.min(cellHeight, height - dy) })
-                  }
-                }
                 const rendered: { region: typeof crop; result: TileRender; driver?: Driver }[] = []
-                const owner = kernel.contentIdentity
-                const current = () => previewCurrent() && owner === kernel.contentIdentity
-                const ahead = new PrepareAhead<{ packet: ScenePacket; compileMs: number }>()
+                const owner = kernel.contentIdentity, current = () => previewCurrent() && owner === kernel.contentIdentity
+                const camera = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && wholeViewportCapture &&
+                  !request.referenceGpu && !executionPolicy.hdrCompositing && !color && !laneState.deferredInteractionDocument
+                  ? viewportCamera(owner, laneState.interactionDocument, renderOptions) : undefined
+                const regions = captureRegions(crop,!!focusCapture,camera?.strokeBands())
+                const ahead = new PrepareAhead<({ packet:ScenePacket; scene?:never } | { scene:GpuScene; packet?:never }) & {compileMs:number}>()
                 const prepare = async (region: typeof crop) => {
                   if (!current()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                   const at = performance.now()
+                  const scene = camera?.at(region)
+                  if (scene) return { scene, compileMs:performance.now()-at }
                   const packet = await compilePacket(kernel, JSON.stringify({
                     ...renderOptions,
                     captureViewport: { x: region.x, y: region.y, w: region.width, h: region.height },
@@ -3563,13 +3559,14 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     reportWorkProgress(1)
                     const next = regions[index + 1]
                     if (next && kernel.canPrepareConcurrently) ahead.start(index + 1, () => prepare(next))
-                    const scene = decodeScenePacket(prepared.packet)
+                    const scene = prepared.scene ?? decodeScenePacket(prepared.packet)
+                    if (!prepared.scene && regions.length===1) camera?.observe(scene)
                     if (focusCapture) scene.zoomFocusNode = zoomFocusCapture
                     const result = await renderTiledPreview(kernel, renderOptions, backend, color, settingsJson,
                       Math.max(region.width, region.height), region, scene, false, undefined, true, false, false,
                       reportRasterProgress, previewCurrent, hydrateImages, undefined, false, undefined, false, false, undefined, displayBackpressure,
                       false, false, packetWait?.controller.signal, { singlePassResidentOnly: wholeViewportCapture })
-                    rendered.push({ region, result, driver: gpu?.driver })
+                    camera?.completed(scene); rendered.push({ region, result, driver: gpu?.driver })
                     if (!current()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                     if (!result.gpuTile || rendered[0].driver !== gpu?.driver) throw Error('Exact commit capture unavailable')
                     graphMs += result.graphMs ?? 0
@@ -3583,7 +3580,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     self.postMessage({ id: request.id, tile: { key: `commit-capture:${request.id}:${result.gpuTile}`,
                       x: wholeViewportCapture ? region.x - view.x : region.x - physical.x,
                       y: wholeViewportCapture ? region.y - view.y : region.y - physical.y,
-                      width: region.width, height: region.height,
+                      width: region.width, height: region.height, ...(regions.length===1 && camera?.learned() && drawCalls <= 64 && graphMs <= 64 ? { viewportReplay:true } : {}),
+                      ...(wholeViewportCapture && regions.length>1 ? {viewportBand:{group:String(request.id),count:regions.length,offset:region.y-crop.y,top:crop.y-view.y}} : {}),
                       zoom: physical.zoom, gutter: 0, committedViewport: true, viewportPreview: true, gpuTile: result.gpuTile, backend,
                       description: focusCapture ? 'exact zoom focus viewport' : wholeViewportCapture ? 'exact whole viewport' : 'native commit viewport', cached: false } })
                   }
@@ -4603,6 +4601,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             (scene!.nativeInteraction && renderOptions.rasterProfile==='analytic' && !!renderOptions.captureViewport))
             ? (await lanes.get('canvas').enginePromise)?.contentIdentity : undefined
           if (retainInteraction && !previewCurrent()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
+          gpu?.setDisplayFrequencyHz?.(hostTiming.hz)
           const t = performance.now(),
             result = await failureAttempt(12, () => gpu!.render(scene!, previewReadback, true, (livePreview || tileViewport) ? previewCurrent : undefined,
               (livePreview||tileViewport)?draws=>reportWorkProgress(2,draws):undefined,displayBackpressure))

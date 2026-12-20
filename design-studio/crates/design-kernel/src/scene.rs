@@ -2339,7 +2339,8 @@ impl Node {
             return Ok(base);
         }
         match base {
-            LocalPaths::Owned((fill, mut stroke)) => {
+            LocalPaths::Owned(pair) => {
+                let (fill, mut stroke) = *pair;
                 if let Some(dynamic) = dynamic {
                     stroke = crate::vector_brush::apply_dynamic_stroke(
                         &stroke,
@@ -2350,7 +2351,7 @@ impl Node {
                 if let Some(interval) = trim {
                     stroke = crate::animation_path_trim::trim(&stroke, interval)?;
                 }
-                Ok(LocalPaths::Owned((fill, stroke)))
+                Ok(LocalPaths::Owned(Box::new((fill, stroke))))
             }
             LocalPaths::Uniform(path) => {
                 if let Some(dynamic) = dynamic {
@@ -2362,12 +2363,12 @@ impl Node {
                     if let Some(interval) = trim {
                         stroke = crate::animation_path_trim::trim(&stroke, interval)?;
                     }
-                    Ok(LocalPaths::Owned((path, stroke)))
+                    Ok(LocalPaths::Owned(Box::new((path, stroke))))
                 } else {
                     // Only path trimming changes the stroke; the uniform fill
                     // moves into the fill slot without cloning commands.
                     let stroke = crate::animation_path_trim::trim(&path, trim.unwrap())?;
-                    Ok(LocalPaths::Owned((path, stroke)))
+                    Ok(LocalPaths::Owned(Box::new((path, stroke))))
                 }
             }
             LocalPaths::Text(path) => {
@@ -2384,7 +2385,7 @@ impl Node {
                 if let Some(interval) = trim {
                     stroke = crate::animation_path_trim::trim(&stroke, interval)?;
                 }
-                Ok(LocalPaths::Owned((fill, stroke)))
+                Ok(LocalPaths::Owned(Box::new((fill, stroke))))
             }
         }
     }
@@ -2422,7 +2423,7 @@ impl Node {
                     false,
                     0.005,
                 )?;
-                return Ok(LocalPaths::Owned((Path::default(), open)));
+                return Ok(LocalPaths::Owned(Box::new((Path::default(), open))));
             }
             let outline = crate::stroke::outline(
                 &lines,
@@ -2478,11 +2479,11 @@ impl Node {
         }
         if let Some(g) = &self.network {
             let (fill, stroke) = g.paths()?;
-            return Ok(LocalPaths::Owned((fill, stroke)));
+            return Ok(LocalPaths::Owned(Box::new((fill, stroke))));
         }
         if let Some(geometry) = &self.vector_geometry {
             let (fill, stroke) = geometry.paths()?;
-            return Ok(LocalPaths::Owned((fill, stroke)));
+            return Ok(LocalPaths::Owned(Box::new((fill, stroke))));
         }
         let p = match self.kind.as_str() {
             "ellipse" => self.arc.map_or_else(
@@ -2535,7 +2536,7 @@ impl Node {
             _ => return Err(format!("Unsupported node kind {}", self.kind)),
         };
         if self.kind == "line" {
-            Ok(LocalPaths::Owned((Path::default(), p)))
+            Ok(LocalPaths::Owned(Box::new((Path::default(), p))))
         } else {
             Ok(LocalPaths::Uniform(p))
         }
@@ -4161,88 +4162,7 @@ fn validate_embedded_image_uri(
 }
 
 #[cfg(test)]
-mod layout_grid_tests {
-    use super::*;
-
-    #[test]
-    fn tracks_derive_from_extent_with_margin_and_gutter() {
-        let grid = LayoutGrid {
-            axis: "column".into(),
-            count: 3,
-            gutter: 10.,
-            margin: 20.,
-            color: "#ff0000".into(),
-            visible: true,
-            opacity: 1.,
-            alignment: None,
-            section_size: None,
-        };
-        // (100 - 2*20 - 2*10) / 3 = 40/3
-        let tracks = grid.tracks(100.);
-        assert_eq!(tracks, vec![40. / 3., 10., 40. / 3., 10., 40. / 3.]);
-        // uniform grids repeat the derived square cell on both axes
-        let uniform = LayoutGrid {
-            axis: "uniform".into(),
-            count: 4,
-            gutter: 0.,
-            margin: 0.,
-            ..grid
-        };
-        assert_eq!(uniform.tracks(200.), vec![50., 0., 50., 0., 50., 0., 50.]);
-    }
-
-    #[test]
-    fn validate_rejects_open_ranges_and_bad_colors() {
-        let base = LayoutGrid {
-            axis: "column".into(),
-            count: 12,
-            gutter: 20.,
-            margin: 0.,
-            color: "#00ff00".into(),
-            visible: true,
-            opacity: 0.5,
-            alignment: None,
-            section_size: None,
-        };
-        assert!(base.validate(None).is_ok());
-        for bad in [
-            LayoutGrid {
-                axis: "diagonal".into(),
-                ..base.clone()
-            },
-            LayoutGrid {
-                count: 0,
-                ..base.clone()
-            },
-            LayoutGrid {
-                count: 65,
-                ..base.clone()
-            },
-            LayoutGrid {
-                gutter: -1.,
-                ..base.clone()
-            },
-            LayoutGrid {
-                gutter: f64::NAN,
-                ..base.clone()
-            },
-            LayoutGrid {
-                margin: f64::INFINITY,
-                ..base.clone()
-            },
-            LayoutGrid {
-                opacity: 1.5,
-                ..base.clone()
-            },
-            LayoutGrid {
-                color: "nope".into(),
-                ..base.clone()
-            },
-        ] {
-            assert!(bad.validate(None).is_err(), "{:?}", bad.axis);
-        }
-    }
-}
+mod layout_grid_tests;
 
 #[cfg(test)]
 mod storage_layout_tests;

@@ -530,6 +530,50 @@ describe('shared styles', () => {
       expect(editor.state.doc).toEqual(local)
     } finally { editor.dispose() }
   })
+  it('creates, applies, detaches, and deletes local layout-grid styles on frames', () => {
+    const { d, frame, shape } = resources()
+    const grid = { axis: 'column' as const, count: 12, gutter: 16, margin: 24, color: '#ff0000', visible: true, opacity: 0.1 }
+    d.nodes[frame.id].layoutGrid = grid
+    const created = apply(d, 'style.create', { id: 'desktop', name: 'Desktop grid', kind: 'grid', value: [grid] }).document
+    expect(created.designSystem!.styles.desktop.kind).toBe('grid')
+    expect(created.schemaVersion).toBeGreaterThanOrEqual(12)
+    expect((apply(created, 'style.list', { kind: 'grid' }).result as Array<{ id: string }>).map(item => item.id)).toEqual(['desktop'])
+    expect((apply(created, 'style.get', { styleId: 'desktop' }).result as { kind: string }).kind).toBe('grid')
+    const applied = apply(created, 'style.apply', { nodeId: frame.id, field: 'layoutGrids', styleId: 'desktop' }).document
+    expect(applied.nodes[frame.id].styleRefs?.layoutGrids).toBe('desktop')
+    expect(applied.nodes[frame.id].layoutGrid).toBeUndefined()
+    expect(() => apply(applied, 'style.apply', { nodeId: shape.id, field: 'layoutGrids', styleId: 'desktop' })).toThrow(/mismatch/)
+    expect(() => apply(applied, 'style.delete', { styleId: 'desktop' })).toThrow(/referenced/)
+    const unapplied = apply(applied, 'style.unapply', { nodeId: frame.id, field: 'layoutGrids' }).document
+    expect(unapplied.nodes[frame.id].styleRefs?.layoutGrids).toBeUndefined()
+    expect(apply(unapplied, 'style.delete', { styleId: 'desktop' }).document.designSystem!.styles.desktop).toBeUndefined()
+    expect(() => apply(d, 'style.create', { name: 'Bad grid', kind: 'grid', value: [{ ...grid, count: 999 }] })).toThrow()
+    expect(() => apply(d, 'style.list', { kind: 'gradient' })).toThrow(/kind/i)
+  })
+  it('binds, updates, and unbinds style-level variables with kernel-compatible validation', () => {
+    const { d } = resources()
+    const created = apply(d, 'style.create', {
+      id: 'brand', name: 'Brand', kind: 'paint', value: [paint('#000000')],
+      bindings: { 'fills.0.color': 'brand' },
+    }).document
+    expect(created.designSystem!.styles.brand.bindings).toEqual({ 'fills.0.color': 'brand' })
+    const bound = apply(created, 'style.bindVariable', { styleId: 'brand', path: 'fills.0.opacity', variableId: 'spacing' }).document
+    expect(bound.designSystem!.styles.brand.bindings).toEqual({ 'fills.0.color': 'brand', 'fills.0.opacity': 'spacing' })
+    expect(() => apply(bound, 'style.bindVariable', { styleId: 'brand', path: 'fills.0.color', variableId: 'spacing' })).toThrow(/mismatch/)
+    expect(() => apply(bound, 'style.bindVariable', { styleId: 'brand', path: 'textStyle.lineHeight', variableId: 'spacing' })).toThrow(/style kind/)
+    expect(() => apply(bound, 'style.bindVariable', { styleId: 'brand', path: '__proto__.x', variableId: 'brand' })).toThrow()
+    expect(() => apply(bound, 'variable.delete', { variableId: 'brand' })).toThrow(/referenced/)
+    const unbound = apply(bound, 'style.unbindVariable', { styleId: 'brand', path: 'fills.0.color' }).document
+    expect(unbound.designSystem!.styles.brand.bindings).toEqual({ 'fills.0.opacity': 'spacing' })
+    const cleared = apply(bound, 'style.update', { styleId: 'brand', bindings: {} }).document
+    expect(cleared.designSystem!.styles.brand.bindings).toBeUndefined()
+    const da = resources().d
+    da.designSystem!.styles.fill.bindings = { 'fills.0.color': 'missing' }
+    expect(() => validateDesignSystemDocument(da)).toThrow(/Unknown variable/)
+    const db = resources().d
+    db.designSystem!.styles.fill.bindings = { 'textStyle.weight': 'brand' }
+    expect(() => validateDesignSystemDocument(db)).toThrow(/style kind/)
+  })
   it('rejects style deletion when only an instance override still references it', () => {
     const { d, frame, text } = resources()
     Components.createMain(d, [frame.id], d.pages[0].id)

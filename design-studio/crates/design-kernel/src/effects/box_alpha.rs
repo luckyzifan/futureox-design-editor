@@ -79,6 +79,151 @@ fn filter_unit_alpha_line(
     Ok(())
 }
 
+pub(super) fn gather_filtered_columns<const CHANNELS: usize>(
+    pixels: &[crate::blend::Pixel],
+    width: usize,
+    base: usize,
+    columns: usize,
+    height: usize,
+    values: &mut [[f32; CHANNELS]],
+) {
+    if CHANNELS == 4 {
+        futureox_design_native_accel::transpose_gather_pixels_rgba(
+            pixels,
+            width,
+            base,
+            columns,
+            height,
+            values.as_flattened_mut(),
+        );
+        return;
+    }
+    if CHANNELS == 1 {
+        futureox_design_native_accel::transpose_gather_pixels_alpha(
+            pixels,
+            width,
+            base,
+            columns,
+            height,
+            values.as_flattened_mut(),
+        );
+        return;
+    }
+    for row in 0..height {
+        let start = row * width + base;
+        for c in 0..columns {
+            values[c * height + row] =
+                std::array::from_fn(|ch| pixels[start + c].0[4 - CHANNELS + ch]);
+        }
+    }
+}
+
+pub(super) fn scatter_filtered_columns<const CHANNELS: usize>(
+    pixels: &mut [crate::blend::Pixel],
+    width: usize,
+    base: usize,
+    columns: usize,
+    height: usize,
+    values: &[[f32; CHANNELS]],
+) {
+    if CHANNELS == 4 {
+        futureox_design_native_accel::transpose_scatter_pixels_rgba(
+            values.as_flattened(),
+            columns,
+            height,
+            pixels,
+            width,
+            base,
+        );
+        return;
+    }
+    if CHANNELS == 1 {
+        futureox_design_native_accel::transpose_scatter_pixels_alpha(
+            values.as_flattened(),
+            columns,
+            height,
+            pixels,
+            width,
+            base,
+        );
+        return;
+    }
+    for row in 0..height {
+        let start = row * width + base;
+        for c in 0..columns {
+            pixels[start + c].0[4 - CHANNELS..].copy_from_slice(&values[c * height + row]);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn gather_vertical_band_columns<const CHANNELS: usize>(
+    rows: &[&mut [crate::blend::Pixel]],
+    base: usize,
+    columns: usize,
+    length: usize,
+    values: &mut [[f32; CHANNELS]],
+) {
+    if CHANNELS == 4 {
+        futureox_design_native_accel::transpose_gather_row_slices_rgba(
+            rows,
+            base,
+            columns,
+            values.as_flattened_mut(),
+        );
+        return;
+    }
+    if CHANNELS == 1 {
+        futureox_design_native_accel::transpose_gather_row_slices_alpha(
+            rows,
+            base,
+            columns,
+            values.as_flattened_mut(),
+        );
+        return;
+    }
+    for (at, row) in rows.iter().enumerate() {
+        let pixels = &row[base..base + columns];
+        for (c, pixel) in pixels.iter().enumerate() {
+            values[c * length + at] =
+                std::array::from_fn(|channel| pixel.0[4 - CHANNELS + channel]);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn scatter_vertical_band_columns<const CHANNELS: usize>(
+    rows: &mut [&mut [crate::blend::Pixel]],
+    base: usize,
+    columns: usize,
+    length: usize,
+    values: &[[f32; CHANNELS]],
+) {
+    if CHANNELS == 4 {
+        futureox_design_native_accel::transpose_scatter_row_slices_rgba(
+            values.as_flattened(),
+            columns,
+            rows,
+            base,
+        );
+        return;
+    }
+    if CHANNELS == 1 {
+        futureox_design_native_accel::transpose_scatter_row_slices_alpha(
+            values.as_flattened(),
+            columns,
+            rows,
+            base,
+        );
+        return;
+    }
+    for (at, row) in rows.iter_mut().enumerate() {
+        for c in 0..columns {
+            row[base + c].0[4 - CHANNELS..].copy_from_slice(&values[c * length + at]);
+        }
+    }
+}
+
 fn scatter_unit_alpha_block(
     input: &mut Surface,
     width: usize,
@@ -87,12 +232,14 @@ fn scatter_unit_alpha_block(
     height: usize,
     values: &[f32],
 ) {
-    for row in 0..height {
-        let start = row * width + base;
-        for c in 0..columns {
-            input.pixels[start + c].0[3] = values[c * height + row];
-        }
-    }
+    futureox_design_native_accel::transpose_scatter_pixels_alpha(
+        values,
+        columns,
+        height,
+        &mut input.pixels,
+        width,
+        base,
+    );
 }
 
 pub(super) fn box_pass_unit_alpha(
@@ -192,12 +339,14 @@ pub(super) fn box_pass_unit_alpha(
     while base < columns {
         let count = vertical_block.min(columns - base);
         crate::render_cancellation::checkpoint()?;
-        for at in 0..height {
-            let row = at * width + base;
-            for c in 0..count {
-                source_lines[c * height + at] = input.pixels[row + c].0[3];
-            }
-        }
+        futureox_design_native_accel::transpose_gather_pixels_alpha(
+            &input.pixels,
+            width,
+            base,
+            count,
+            height,
+            &mut source_lines,
+        );
         for c in 0..count {
             if c > 0 {
                 if let Err(error) = crate::render_cancellation::checkpoint() {

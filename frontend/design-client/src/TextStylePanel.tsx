@@ -34,7 +34,7 @@ import { MenuSelect } from './MenuSelect'
 import type { ReactNode } from 'react'
 import { applyWholeTextStyle, styleTextRange, wholeTextCase } from './text'
 import { sourceFonts, sourceNameResolved, storeRemappedSourceFonts, unmatchedSourceFontRequests } from './font-matching'
-import { detachSharedStyleFieldInDraft } from './FigmaSharedStylePicker'
+import { beginSharedStyleEdit, beginTextRunsEdit, detachEditedTextRuns, detachEditedTextStyle } from './inspector-style-edit'
 import { parseEmbeddedFontVariations } from './font-fvar'
 
 /** Comma-separated draft -> string[]; empty items drop at save time only. */
@@ -132,7 +132,7 @@ export function TextStylePanel({
   const { uiMode, figmaPropertyLabels } = useInterfacePreferences()
   const showPropertyLabels = uiMode === 'figma' && figmaPropertyLabels
   const [paragraphIndex, setParagraphIndex] = useState(0)
-  const paragraphs = textParagraphRanges(node.text)
+  const paragraphs = useMemo(() => textParagraphRanges(node.text), [node.text])
   const paragraphRange = paragraphs[Math.min(paragraphIndex, paragraphs.length - 1)]
   const paragraph: TextParagraph = paragraphRange && node.textRuns?.find(r => r.start <= paragraphRange.start && paragraphRange.start < r.end)?.paragraph
     || { align: node.textStyle?.align ?? 'start', minimumLineHeight: 0, maximumLineHeight: 0, spacing: node.textStyle?.paragraphSpacing ?? 0, indent: node.textStyle?.paragraphIndent ?? 0 }
@@ -145,21 +145,21 @@ export function TextStylePanel({
       const targetRange = targetParagraphs[Math.min(paragraphIndex, targetParagraphs.length - 1)]
       const existing: TextParagraph = n.textRuns?.find(r => r.start <= targetRange.start && targetRange.start < r.end)?.paragraph
         || { align: n.textStyle?.align ?? 'start', minimumLineHeight: 0, maximumLineHeight: 0, spacing: n.textStyle?.paragraphSpacing ?? 0, indent: n.textStyle?.paragraphIndent ?? 0 }
-      const beforeRuns = JSON.stringify(n.textRuns)
+      const alignmentOnly = Object.keys(patch).length > 0 && Object.keys(patch).every(k => k === 'align')
+      const runsEdit = uiMode === 'figma' && !alignmentOnly ? beginTextRunsEdit(n) : undefined
       const fonts = styleTextRange(n, targetRange.start, targetRange.end,
         { paragraph: { ...existing, ...patch } }, sourceFonts(draft, n))
       storeRemappedSourceFonts(draft, n.id, fonts)
-      const alignmentOnly = Object.keys(patch).length > 0 && Object.keys(patch).every(k => k === 'align')
-      if (uiMode === 'figma' && !alignmentOnly && beforeRuns !== JSON.stringify(n.textRuns))
-        detachSharedStyleFieldInDraft(n, 'textStyle')
+      if (runsEdit) detachEditedTextRuns(n, runsEdit)
     }, '修改段落样式')
   }
   const { locale, tr } = usePropertyText()
   // Match the Inspector's camera-independent, bounded preview cadence. A
   // direct full-state subscription would rebuild these controls on every pan.
   const { doc } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
-  const units = propertyUnits(doc, node.id, editor.parentMap(doc))
-  const styleDescription = styleUnitDescription(doc, [node.id], editor.parentMap(doc))
+  const parents = editor.parentMap(doc)
+  const units = propertyUnits(doc, node.id, parents)
+  const styleDescription = styleUnitDescription(doc, [node.id], parents)
   const rawUnmatchedRequests = unmatchedSourceFontRequests(doc, node)
   const localFonts = useHostLocalFonts(rawUnmatchedRequests.some((req) => !req.digest))
   const unmatchedFonts = useMemo(
@@ -213,7 +213,7 @@ export function TextStylePanel({
     editor.updateProperties(
       ids,
       (n) => {
-        const beforeStyle = JSON.stringify(n.textStyle), beforeSize = n.fontSize
+        const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
         applyWholeTextStyle(n, patch)
         if (patch.wrap !== undefined) {
           n.sizing = {
@@ -228,14 +228,13 @@ export function TextStylePanel({
         // Figma text styles do not carry horizontal or vertical alignment (#3142).
         const patchKeys = Object.keys(patch)
         const alignmentOnly = patchKeys.length > 0 && patchKeys.every(k => k === 'align' || k === 'verticalAlign')
-        if (uiMode === 'figma' && !alignmentOnly && (beforeStyle !== JSON.stringify(n.textStyle) || beforeSize !== n.fontSize))
-          detachSharedStyleFieldInDraft(n, 'textStyle')
+        if (styleEdit && !alignmentOnly) detachEditedTextStyle(n, styleEdit, true)
       },
       '修改文字排版',
     )
   const updateLineHeight = (mode: LineHeightMode, value?: number) => {
     editor.updateProperties(ids, n => {
-      const beforeStyle = JSON.stringify(n.textStyle)
+      const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
       if (mode === 'auto') {
         applyWholeTextStyle(n, { lineHeightAuto: true, lineBoxBaseline: 'figma-font-metrics' })
       } else {
@@ -249,8 +248,7 @@ export function TextStylePanel({
           lineHeightAuto: false, lineBoxBaseline: 'figma-pixel-leading',
         })
       }
-      if (uiMode === 'figma' && beforeStyle !== JSON.stringify(n.textStyle))
-        detachSharedStyleFieldInDraft(n, 'textStyle')
+      if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
     }, '修改文字排版')
   }
   // These pre-existing list/axis inputs keep local drafts. Font application,
@@ -281,7 +279,7 @@ export function TextStylePanel({
         editor.updateProperties(
           ids,
           (n) => {
-            const beforeStyle = JSON.stringify(n.textStyle)
+            const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
             const nodePatch: Partial<TextStyle> = {}
             if (editFeatures) {
               const merged = mergeListDelta(n.textStyle?.features, baseFeatures, featuresItems, MAX_OPENTYPE_FEATURES)
@@ -295,8 +293,7 @@ export function TextStylePanel({
               nodePatch.variations = merged.length ? merged : undefined
             }
             applyWholeTextStyle(n, nodePatch)
-            if (uiMode === 'figma' && beforeStyle !== JSON.stringify(n.textStyle))
-              detachSharedStyleFieldInDraft(n, 'textStyle')
+            if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
           },
           '修改文字排版',
         )
@@ -647,7 +644,7 @@ export function TextStylePanel({
               onChange={(event) => {
                 const ending = event.target.checked
                 editor.updateProperties(ids, (n) => {
-                  const beforeStyle = JSON.stringify(n.textStyle)
+                  const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
                   applyWholeTextStyle(n, ending ? { truncation: 'ending' } : { truncation: undefined, maxLines: undefined })
                   if (ending) {
                     applyWholeTextStyle(n, { wrap: true })
@@ -658,8 +655,7 @@ export function TextStylePanel({
                       height: n.sizing?.height === 'fill' ? 'fill' : 'fixed',
                     }
                   }
-                  if (uiMode === 'figma' && beforeStyle !== JSON.stringify(n.textStyle))
-                    detachSharedStyleFieldInDraft(n, 'textStyle')
+                  if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
                 }, '修改文字排版')
               }}
             />{tr('末尾截断')}</label>}
@@ -906,11 +902,10 @@ export function TextStylePanel({
                           editor.updateProperties(
                             ids,
                             (n) => {
-                              const beforeStyle = JSON.stringify(n.textStyle)
+                              const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
                               const next = setOpenTypeFeature(n.textStyle?.features, spec, nextEnabled)
                               applyWholeTextStyle(n, { features: next })
-                              if (uiMode === 'figma' && beforeStyle !== JSON.stringify(n.textStyle))
-                                detachSharedStyleFieldInDraft(n, 'textStyle')
+                              if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
                             },
                             '修改文字排版',
                           )
@@ -1033,11 +1028,10 @@ export function TextStylePanel({
                         editor.updateProperties(
                           ids,
                           (n) => {
-                            const beforeStyle = JSON.stringify(n.textStyle)
+                            const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
                             const kept = (n.textStyle?.variations ?? []).filter(v => v.tag !== removedTag)
                             applyWholeTextStyle(n, { variations: kept.length ? kept : undefined })
-                            if (uiMode === 'figma' && beforeStyle !== JSON.stringify(n.textStyle))
-                              detachSharedStyleFieldInDraft(n, 'textStyle')
+                            if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
                           },
                           '修改文字排版',
                         )

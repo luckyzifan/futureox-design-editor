@@ -8,7 +8,7 @@ export type GpuRendererHost = {
   driver: Driver
   scene: GpuScene
   atlasPages: AtlasPage[]
-  acquire(r: Rect, scalar?: boolean, clear?: boolean, site?: any): Surface
+  acquire(r: Rect, scalar?: boolean, clear?: boolean, site?: any, mode?: number): Surface
   empty(r: Rect): Surface
   copy(src: Surface, r?: Rect): Surface
   retain(src: Surface): Surface
