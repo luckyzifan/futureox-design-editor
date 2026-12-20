@@ -7,7 +7,7 @@ const encoder = new TextEncoder()
 const maxBytes = 512 * 1024
 
 export function transformDelta(ops: readonly Op[], scope: EditScope, revision: () => bigint) {
-  if (ops.length < 4 || ops.length > 4096 || !['user', 'ai'].includes(scope.source) ||
+  if (ops.length < 1 || ops.length > 4096 || !['user', 'ai'].includes(scope.source) ||
       Object.keys(scope).some(k => k !== 'source')) return
   let bound = 16
   for (const op of ops) {
