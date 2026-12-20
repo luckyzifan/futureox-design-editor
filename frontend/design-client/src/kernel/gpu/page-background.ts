@@ -53,6 +53,30 @@ export function backgroundPaintRects(proof:PageBackgroundProof,view:CanvasCamera
   }).filter(b=>b.width>0&&b.height>0)
 }
 
+/** Non-exact preview counterpart of backgroundPaintRects across zoom changes:
+ * transforms certified page paint support into the live camera's physical
+ * pixel lattice with a conservative 1 px outward guard so pasteboard gaps
+ * outside artwork can be filled with the sampled output texel during zoom-out
+ * without ever certifying settled exact output. */
+export function previewBackgroundPaintRects(proof:PageBackgroundProof,view:CanvasCamera,dpr:number,width:number,height:number){
+  if(!proof.pixel||!(proof.view.zoom>0)||!(view.zoom>0)||!(dpr>0))return
+  const scale=(view.zoom*dpr)/proof.view.zoom
+  const vx=view.x*dpr,vy=view.y*dpr
+  if(!Number.isFinite(scale)||scale<=0||scale>1e6||!Number.isFinite(vx)||!Number.isFinite(vy)||
+    !Number.isFinite(proof.view.x)||!Number.isFinite(proof.view.y))return
+  const pad=scale===1?0:1
+  const out:{x:number;y:number;width:number;height:number}[]=[]
+  for(const b of proof.bounds){
+    const x0=(b[0]-proof.view.x)*scale+vx,y0=(b[1]-proof.view.y)*scale+vy
+    const x1=(b[2]-proof.view.x)*scale+vx,y1=(b[3]-proof.view.y)*scale+vy
+    if(!Number.isFinite(x0)||!Number.isFinite(y0)||!Number.isFinite(x1)||!Number.isFinite(y1))return
+    const x=Math.max(0,Math.floor(x0)-pad),y=Math.max(0,Math.floor(y0)-pad)
+    const right=Math.min(width,Math.ceil(x1)+pad),bottom=Math.min(height,Math.ceil(y1)+pad)
+    if(right>x&&bottom>y)out.push({x,y,width:right-x,height:bottom-y})
+  }
+  return out
+}
+
 /** The complete native support, not a catalogue/selection box, proves that a
  * requested physical tile contains only the previously sampled background. */
 export function emptyBackgroundTile(proof:PageBackgroundProof,owner:object,contract:string,view:CanvasCamera,output:Rect){

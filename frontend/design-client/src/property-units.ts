@@ -22,8 +22,8 @@ export type PropertyUnitReader = (id: string) => PropertyUnits
 /** Share one topology scan and each node's units within a read-only snapshot.
  * Create a fresh reader for every render or edit operation. Never retain it
  * across in-place draft mutations; propertyUnits itself stays uncached. */
-export function propertyUnitReader(doc: DesignDocument): PropertyUnitReader {
-  let parents: Map<string, string> | undefined
+export function propertyUnitReader(doc: DesignDocument, precomputedParents?: ParentMap): PropertyUnitReader {
+  let parents: ParentMap | undefined = precomputedParents
   const units = new Map<string, PropertyUnits>()
   return id => {
     let value = units.get(id)

@@ -1,7 +1,8 @@
-import { GUEST_NUMERIC_COLLATION_SCRIPT } from './guest-numeric-collation'
+import { GUEST_NUMERIC_COLLATION } from './guest-numeric-collation'
 
 /** Guest-side Figma-shaped API. It can only reach the host through __host. */
-export const PLUGIN_PRELUDE = GUEST_NUMERIC_COLLATION_SCRIPT + '\n' + String.raw`
+export const PLUGIN_PRELUDE = String.raw`
+${GUEST_NUMERIC_COLLATION}
 const __bridge = globalThis.__host
 try { delete globalThis.__host } catch (error) {}
 const FIND_LIMIT = 2000
@@ -233,7 +234,7 @@ function wrap(id) {
       }
       if (key === 'clipsContent') {
         const snap = read(id)
-        return Boolean(CLIPS_TYPES[snap.type]) && Object.prototype.hasOwnProperty.call(snap, key)
+        return Boolean(CLIPS_TYPES[snap.type]) && typeof snap.clipsContent === 'boolean'
       }
       if (key === 'x' || key === 'y' || key === 'width' || key === 'height') {
         const snap = read(id)

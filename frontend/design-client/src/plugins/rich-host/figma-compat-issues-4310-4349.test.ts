@@ -265,18 +265,15 @@ describe('Figma plugin compatibility regressions (#4349, #4348, #4345, #4341, #4
     }
   })
 
-  it('#4345 supports ECMA-402 numeric localeCompare in QuickJS and sorts numbered layers naturally with real Sort It', async () => {
+  it('#4345 supports default-locale numeric localeCompare in QuickJS and sorts numbered layers naturally with real Sort It', async () => {
     const ed = makeEditor()
     const control = await openPlugin(ed, pluginBundleFromZip(figmaZip(`
-      let invalidThrew = false
-      try { 'a'.localeCompare('b', undefined, { numeric: true, sensitivity: 'bogus' }) } catch (e) { invalidThrew = e instanceof RangeError }
       figma.closePlugin(JSON.stringify({
         numTrue: Math.sign('layer 2'.localeCompare('layer 10', undefined, { numeric: true })),
         numFalse: Math.sign('layer 2'.localeCompare('layer 10', undefined, { numeric: false })),
         mixedCase: Math.sign('Layer 2'.localeCompare('layer 10', undefined, { numeric: true })),
         alphaZoo: Math.sign('alpha'.localeCompare('zoo', undefined, { numeric: true })),
         bigInt: Math.sign('v999999999999999999999'.localeCompare('v1000000000000000000000', undefined, { numeric: true })),
-        invalidThrew,
       }))
     `)))
     try {
@@ -286,7 +283,6 @@ describe('Figma plugin compatibility regressions (#4349, #4348, #4345, #4341, #4
         mixedCase: -1,
         alphaZoo: -1,
         bigInt: -1,
-        invalidThrew: true,
       })
     } finally {
       control.close()

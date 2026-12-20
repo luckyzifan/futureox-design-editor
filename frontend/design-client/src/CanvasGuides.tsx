@@ -1,5 +1,6 @@
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import {apply,segmentDistance,worldMatrix,type SceneEntry} from './geometry'
 import type {Editor} from './engine'
 import type {CanvasCamera,CanvasSize} from './canvas-camera'
@@ -36,8 +37,10 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const {uiMode,sketchGuideColor}=useInterfacePreferences()
   const rulerUnit=useRulerUnit()
   const pxPerUnit=rulerPxPerUnit(rulerUnit)
-  const readPanel = editor.panelSnapshot ?? (() => editor.state)
-  const panel = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
+  const panel = useEditorPanelSlice(
+    editor,
+    state => ({ doc: state.rulers ? state.doc : undefined, page: state.page, rulers: !!state.rulers, session: editor.sessionGeneration }),
+  )
   const host=useRef<HTMLDivElement>(null),[selected,setSelected]=useState<GuideRef|null>(null)
   const [rulerMenu,setRulerMenu]=useState<{axis:'x'|'y';x:number;y:number;worldPoint:Point;page:string;session:number}|null>(null)
   const guidesLocked = useGuidesLocked()
@@ -45,7 +48,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const originDrag=useRef<number|null>(null)
   const [hoverGuide,setHoverGuide]=useState<(GuideRef & { screen: Point })|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;owner:string;id:string;axis:'x'|'y';view:CanvasCamera;created:boolean;start:{x:number;y:number};moved:boolean}|null>(null)
-  const doc=panel.doc,page=panel.page,shown=!!panel.rulers
+  const doc=panel.doc ?? editor.state.doc,page=panel.page,shown=panel.rulers
   const guides = useMemo(() => shown && !guidesHidden ? worldGuides(doc,page,entries) : [], [shown,guidesHidden,doc,page,entries])
   const selectedGuide=selected&&guideOwner(doc,selected.owner)?.guides?.find(g=>g.id===selected.id)
   const cancel=()=>{const d=active.current;active.current=null;if(d?.session===editor.sessionGeneration&&d.page===editor.state.page)editor.cancel();d?.action.cancel()}
