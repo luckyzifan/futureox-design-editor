@@ -13,7 +13,7 @@ import { DISPLAY_TEXTURE_BUDGET, isDisplayBudgetError } from './display-budget'
 import { CanvasOverlayRenderer, translateOverlay, transformOverlay, type CanvasOverlay } from './canvas-overlay'
 import { ResidentUniforms } from './resident-uniforms'
 import { physicalCoverage, physicalPixelCoverage, physicalCoverageGaps } from './physical-coverage'
-import { backgroundPaintRects, emptyBackgroundTile, pageBackgroundProof, type PageBackgroundProof, type PixelContentProof } from './page-background'
+import { backgroundPaintRects, emptyBackgroundTile, pageBackgroundProof, previewBackgroundPaintRects, type PageBackgroundProof, type PixelContentProof } from './page-background'
 import { opaqueByteClear } from './resident-frame'
 import { presentedFragmentQuality } from './presented-fragment-quality'
 import { PresenterAlphaTrace } from './presenter-alpha-trace'
@@ -1230,7 +1230,7 @@ export class ResidentPresenter {
     // for an affine draw that went missing or was clipped out.
     const incompleteAffine = frame.affinePreview && (missing.length > 0 || !rows.some(row => row.item.affine))
     if (frame.affinePreview && !incompleteAffine) complete = true
-    let backgroundDecline=complete?0:1
+    let backgroundDecline=complete?0:1,previewBackground=false
     if(!complete&&frame.allowBackground&&!frame.linearBlend){
       // Draw order starts with overview/history. Those certificates describe
       // their own sampling density, so choose a density-matched native source
@@ -1238,15 +1238,34 @@ export class ResidentPresenter {
       const backgroundView=frame.backgroundTranslation ? {
         ...view,x:view.x+frame.backgroundTranslation.x*view.zoom,y:view.y+frame.backgroundTranslation.y*view.zoom,
       } : view
-      const source=rows.find(row=>row.entry.background?.pixel&&
-        backgroundPaintRects(row.entry.background,backgroundView,dpr,w,h)!==undefined),proof=source?.entry.background
-      backgroundDecline=rows.some(row=>row.entry.background)?3:2
-      if(!source&&rows.some(row=>row.entry.background?.pixel))backgroundDecline=4
+      // Keep projected bounds local to this draw. Preview bounds are never
+      // reused as an exact proof. The physical rows stay fixed until success.
+      const findPaint = (project: typeof backgroundPaintRects) => {
+        for (const row of rows) {
+          const certificate = row.entry.background
+          if (!certificate?.pixel) continue
+          const paint = project(certificate, backgroundView, dpr, w, h)
+          if (paint) return { row, certificate, paint }
+        }
+      }
+      let checkedGaps: ReturnType<typeof physicalCoverageGaps>
+      let gapsReady = false
+      const getGaps = () => {
+        if (!gapsReady) {
+          checkedGaps = physicalCoverageGaps(rows.map(row => ({ ...row.raster, blend: row.item.blend })), w, h)
+          gapsReady = true
+        }
+        return checkedGaps
+      }
+      const native = findPaint(backgroundPaintRects)
+      const source = native?.row, proof = native?.certificate
+      backgroundDecline = native || rows.some(row => row.entry.background?.pixel) ? 4 :
+        rows.some(row => row.entry.background) ? 3 : 2
       if(source&&proof&&rows.every(row=>row.entry.content?.owner===proof.owner&&row.entry.content.contract===proof.contract)){
         backgroundDecline=4
         const board=frame.interaction&&!frame.backgroundTranslation?frame.backgroundBoard:undefined
         const density=view.zoom*dpr
-        let paint=backgroundPaintRects(proof,backgroundView,dpr,w,h)
+        let paint: ReturnType<typeof backgroundPaintRects> = native?.paint
         if(board&&[board.moving,...board.stationary].every(b=>[b.x,b.y,b.width,b.height].every(Number.isFinite)&&b.width>0&&b.height>0)){
           paint=backgroundPaintRects({ ...proof, view: { x: 0, y: 0, zoom: density },
             bounds: board.stationary.map(b=>[b.x*density,b.y*density,(b.x+b.width)*density,(b.y+b.height)*density]) },view,dpr,w,h)
@@ -1257,13 +1276,30 @@ export class ResidentPresenter {
           const moved=compositeRasterQuad({left,top,width,height},{left,top,right:left+width,bottom:top+height},frame.width,frame.height,dpr)
           if(moved)paint?.push(moved)
         }
-        const gaps=paint&&physicalCoverageGaps(rows.map(row=>({...row.raster,blend:row.item.blend})),w,h)
+        const gaps=paint&&getGaps()
         if(paint)backgroundDecline=5
         if(paint&&gaps?.every(gap=>!paint.some(b=>gap.x<b.x+b.width&&gap.x+gap.width>b.x&&gap.y<b.y+b.height&&gap.y+gap.height>b.y))){
           const [u,v]=proof.pixel!
           rows.unshift({item:{...source.item,blend:false},entry:source.entry,constant:true,
             raster:{x:0,y:0,width:w,height:h,box:[0,0,width,height],uv:[u,v,0,0]}})
           complete=true;backgroundAdded=true;backgroundDecline=0
+        }
+      }
+      // Non-exact zoom-out/preview frames exposing empty pasteboard outside all
+      // certified page paint rects can still fill that pasteboard with the
+      // sampled background texel without ever certifying settled exact output.
+      if(!complete&&!frame.interaction&&!frame.terminalQuality&&(frame.zoomSample||frame.zoomUnderlay||frame.cameraPreview)){
+        const projected = findPaint(previewBackgroundPaintRects)
+        const previewSource=projected?.row,previewProof=projected?.certificate,previewPixel=previewProof?.pixel
+        if(previewSource&&previewProof&&previewPixel&&rows.every(row=>row.entry.content?.owner===previewProof.owner&&row.entry.content.contract===previewProof.contract)){
+          const paint=projected?.paint
+          const gaps=paint&&getGaps()
+          if(paint&&gaps?.every(gap=>!paint.some(b=>gap.x<b.x+b.width&&gap.x+gap.width>b.x&&gap.y<b.y+b.height&&gap.y+gap.height>b.y))){
+            const [u,v]=previewPixel
+            rows.unshift({item:{...previewSource.item,blend:false},entry:previewSource.entry,constant:true,
+              raster:{x:0,y:0,width:w,height:h,box:[0,0,width,height],uv:[u,v,0,0]}})
+            complete=true;backgroundAdded=true;backgroundDecline=0;previewBackground=true
+          }
         }
       }
     }
@@ -1286,7 +1322,7 @@ export class ResidentPresenter {
     const previous = this.drawn
     const source = this.backbuffer
     const basisCamera = basis?.camera ?? previous
-    const basisContent = basis?.content ?? (!this.drawnPreview ? this.drawnContent : undefined)
+    const basisContent = basis?.content ?? (!this.drawnPreview || (this.drawn?.zoomSample && !this.drawnUnderlay) ? this.drawnContent : undefined)
     const basisDensity = basisCamera ? basisCamera.view.zoom * basisCamera.dpr : 0
     const deepZoomResample = !!basisCamera && view.zoom > basisCamera.view.zoom * 16
     const underlayContent = content ?? (deepZoomResample && !!basisContent && (!rows.length || rows.every(row => !row.entry.content || sameContent(row.entry.content, basisContent))) ? basisContent : undefined)
@@ -1381,7 +1417,7 @@ export class ResidentPresenter {
       this.payload.retire(retiring.payload)
       retiring.texture.destroy()
     }
-    this.drawnContent = complete && !preview && !frame.zoomSample && !frame.interaction && !frame.linearBlend ? (usedZoomUnderlay ? underlayContent : content) : undefined
+    this.drawnContent = complete && !preview && !frame.affinePreview && !frame.interaction && !frame.linearBlend ? (usedZoomUnderlay ? underlayContent : content) : undefined
     this.drawnUnderlay = usedZoomUnderlay
     const speculative = !!this.bitmapPending
     const pending: typeof this.bitmapPending = bitmapPayload
@@ -1396,7 +1432,7 @@ export class ResidentPresenter {
     const changedCamera = !this.drawn || this.drawn.view.zoom!==view.zoom ||
       this.drawn.view.x!==view.x || this.drawn.view.y!==view.y
     this.drawn = frame
-    this.drawnPreview = !!preview || usedZoomUnderlay || !!frame.affinePreview || !!frame.zoomSample
+    this.drawnPreview = !!preview || usedZoomUnderlay || !!frame.affinePreview || !!frame.zoomSample || previewBackground
     this.drawnIds = available.filter(item => item.active).map(item => item.tile.gpuTile)
     this.translatedProof=undefined
     const translation=frame.backgroundTranslation,sourceProof=rows.find(row=>row.entry.background?.pixel)?.entry.background
@@ -1484,7 +1520,7 @@ export class ResidentPresenter {
       // never exact content coverage, even when diagnostic probes miss a gap.
       cameraPreview: !!preview, previewPendingPixels: preview?.pendingPixels || 0,
       previewCachedPixels: preview ? w * h - preview.pendingPixels : w * h,
-      ...(preview || usedZoomUnderlay || frame.zoomSample ? { pixelCoverageComplete: false, nativeCoverageComplete: false, qualityTerminal: false } : {}),
+      ...(preview || usedZoomUnderlay || frame.zoomSample || previewBackground ? { pixelCoverageComplete: false, nativeCoverageComplete: false, qualityTerminal: false } : {}),
       // Diagnostic geometry of pixels actually submitted, excluding missing
       // textures. Tests can distinguish absent document content from the known
       // empty page background outside the document's paint bounds.

@@ -368,7 +368,7 @@ export function NativeSourceSurface(props:Props){
       const pasteboard=viewportExtendsPastPage(source.bounds,p.view,p)
       if(cpuContext){
         cpuContext.setTransform(1,0,0,1,0,0)
-        cpuContext.fillStyle='#ffffff'
+        cpuContext.fillStyle=SOURCE_PASTEBOARD.backgroundColor
         cpuContext.fillRect(0,0,element.width,element.height)
         const visible=[...cache.values()].filter(tile=>tile.cpuDivisor!==0 && tileIntersectsView(tile,p.view,p))
           .sort((a,b)=>a.zoom/(a.cpuDivisor||1)-b.zoom/(b.cpuDivisor||1)||a.used-b.used)
