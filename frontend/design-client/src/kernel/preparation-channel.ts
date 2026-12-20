@@ -8,7 +8,7 @@ export type PreparationReply = { progress?: PreparationProgress; bridgeBoundaryA
 
 const methods: PreparationMethod[] = preparationProtocol.methods.map(method => method.name)
 type Diagnostics = { enabled: () => boolean; owner: () => number; record: (event: string, fields: Record<string, number | boolean>) => void }
-type Job = { terminal?:MessagePort; cancellation?: Int32Array<SharedArrayBuffer>; cancellable?: boolean; owner?: number; queuedAt?: number; startedAt?: number; id: number; lane: string; method: PreparationMethod; args: unknown[];
+type Job = { terminal?:MessagePort; cancellation?: Int32Array<SharedArrayBuffer>; cancellable?: boolean; owner?: number; queuedAt?: number; startedAt?: number; id: number; lane: string; method: PreparationMethod; args: unknown[]; guardedPatch?: boolean;
   resolve: (reply: PreparationReply) => void; reject: (error: Error) => void; cleanup?: () => void; cancelled?: boolean; backendCode?: number; boundaryCode?: number; diagnosticTimer?: ReturnType<typeof setTimeout> }
 /** CPU preparation has its own event loop. Keep at most one physical job in
  * flight until its actual reply, including cooperative cancellation. Later packet
@@ -163,7 +163,7 @@ export class PreparationChannel {
       if (PreparationChannel.mutates(job.method)) {
         if (!reply.error && reply.stateReceipt) this.receipts.set(job.lane, reply.stateReceipt)
         else if (!(job.method === 'derive_document_v1' && reply.error) &&
-          !(PreparationChannel.guardedPatch(job) && (reply.error === 'STALE_BASE' || reply.error === 'PATCH_GUARD_SCHEMA'))) this.receipts.delete(job.lane)
+          !(job.guardedPatch && (reply.error === 'STALE_BASE' || reply.error === 'PATCH_GUARD_SCHEMA'))) this.receipts.delete(job.lane)
       }
       job.cleanup?.()
       // A late packet owns only CPU bytes, never a GPU resource. Do not
@@ -184,6 +184,7 @@ export class PreparationChannel {
     if (this.queued.length + this.inFlight.size >= 128) return Promise.reject(new Error('CPU preparation request budget exceeded'))
     return new Promise((resolve, reject) => {
       const job: Job = { id: ++this.sequence, lane, method, args, resolve, reject, cancellable: !!signal }
+      job.guardedPatch = PreparationChannel.guardedPatch(job)
       if(this.terminalDepth && this.terminalReady && lane==='interaction' &&
           (method==='apply_interaction_transforms'||method==='compile_gpu_packet'||
            method==='apply_document_patch_with_damage'&&args.length===1))job.terminal=this.terminalPort
@@ -212,7 +213,7 @@ export class PreparationChannel {
         signal.addEventListener('abort', cancel, { once: true })
         job.cleanup = () => signal.removeEventListener('abort', cancel)
       }
-      if (PreparationChannel.mutates(method) && method !== 'derive_document_v1' && !PreparationChannel.guardedPatch(job)) {
+      if (PreparationChannel.mutates(method) && method !== 'derive_document_v1' && !job.guardedPatch) {
         this.receipts.delete(lane)
       }
       this.queued.push(job)
@@ -260,7 +261,12 @@ export class PreparationChannel {
     if((job.terminal===this.terminalPort && !this.terminalReady) ||
         (job.terminal===this.canvasPatchPort && !this.canvasPatchReady) ||
         (job.terminal===this.canvasCompilePort && !this.canvasCompileReady))job.terminal=undefined
-    try { (job.terminal??this.port).postMessage({ id: job.id, lane: job.lane, method: job.method, args: job.args, ...(job.cancellable ? { cancellable: true, cancellation: job.cancellation?.buffer } : {}), ...(this.diagnostics?.enabled() ? { diagnostics: { originChannelId: this.originChannelId, requestId: job.owner ?? 0 } } : {}) }) }
+    try {
+      (job.terminal??this.port).postMessage({ id: job.id, lane: job.lane, method: job.method, args: job.args, ...(job.cancellable ? { cancellable: true, cancellation: job.cancellation?.buffer } : {}), ...(this.diagnostics?.enabled() ? { diagnostics: { originChannelId: this.originChannelId, requestId: job.owner ?? 0 } } : {}) })
+      // Structured clone already captured the payload. Release these references
+      // so a long or cancelled physical call cannot pin document/JSON copies.
+      job.args = []
+    }
     catch (error) {
       clearTimeout(job.diagnosticTimer); this.trace(job, 7, { reasonCode: 1 }); this.inFlight.delete(job.id); job.cleanup?.(); job.reject(error as Error); this.dispatch()
     }

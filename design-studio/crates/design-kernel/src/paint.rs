@@ -313,12 +313,17 @@ impl Images {
     /// before and the bucket they index already holds them. Any difference
     /// falls through to the full hash, so a reused address is never served
     /// the previous asset.
+    #[cfg(test)]
     fn remembered(&self, uri: &str) -> Option<u64> {
+        self.remembered_slot(uri).map(|(hash, _)| hash)
+    }
+    fn remembered_slot(&self, uri: &str) -> Option<(u64, usize)> {
         let slot = self.memo.slots[HashMemo::slot(uri)];
         if slot.address != uri.as_ptr() as usize || slot.len != uri.len() {
             return None;
         }
-        self.position(slot.hash, uri).map(|_| slot.hash)
+        self.position(slot.hash, uri)
+            .map(|index| (slot.hash, index))
     }
     /// Where `uri` sits inside the bucket `hash` indexes, compared as a
     /// whole URI.
@@ -346,8 +351,7 @@ impl Images {
         } else {
             None
         };
-        if let Some(hash) = self.remembered(data) {
-            let index = self.position(hash, data).expect("remembered above");
+        if let Some((hash, index)) = self.remembered_slot(data) {
             return Ok((hash, self.bucket_image(hash, index)));
         }
         let hash = self.hash_of(data);
@@ -3628,13 +3632,8 @@ impl PlainLinearImage {
 pub fn solid_rgba8(color: &str, opacity: f32) -> Result<Pixel, String> {
     Ok(premultiply_byte_color(Pixel::hex(color, 1.)?, opacity))
 }
-fn premultiply_byte_color(color: Pixel, opacity: f32) -> Pixel {
-    Pixel(
-        color.0.map(|v| {
-            ((v * 255.).round_ties_even() * opacity.clamp(0., 1.)).round_ties_even() / 255.
-        }),
-    )
-}
+mod byte_color;
+use byte_color::premultiply_byte_color;
 
 #[cfg(test)]
 mod tests;

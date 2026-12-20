@@ -223,6 +223,9 @@ function summarizeNode(node: DesignNode) {
     radii: node.radii,
     fills: node.fills.filter(f => f.visible).map(f => (f.kind === 'solid' ? { kind: 'solid', color: f.color, opacity: f.opacity } : { kind: f.kind })),
     strokes: node.strokes.filter(s => s.visible).map(s => ({ width: s.width, align: s.align, color: s.paint.kind === 'solid' ? s.paint.color : s.paint.kind })),
+    ...(node.effects.some(e => e.visible) ? { effects: node.effects.filter(e => e.visible).map(e => e.kind) } : {}),
+    ...(node.styleRefs && Object.keys(node.styleRefs).length ? { styleRefs: node.styleRefs } : {}),
+    ...(node.kind === 'frame' && (node.layoutGrids?.length || node.layoutGrid) ? { layoutGridCount: node.layoutGrids?.length ?? 1 } : {}),
     ...(node.kind === 'text' ? { text: node.text, fontSize: node.fontSize, textStyle: node.textStyle } : {}),
     childCount: node.children.length,
     children: node.children.slice(0, 40),
@@ -719,8 +722,9 @@ export class DesignMcpBridge {
       '1. 先读后写：修改画布前，先用 get_selection / get_metadata / get_design_context / design_node_get 读取真实图层 ID 与属性，不要臆造节点 ID。',
       '2. 原子批量写入：多项关联设计修改尽量合并到单次 design_batch_apply，确保单步撤销（Undo）与版本锁一致。',
       '3. 视觉与规范自检：完成重要设计改动后，可用 design_parallel_audit 并行检查设计规范、WCAG 对比度与布局重叠，或调用 get_screenshot 视觉复核。',
-      '4. 工具发现与任务清单：多步骤复杂任务可用 design_task_plan 展示实时进度；系统内置 147 个 Design API 工具，可调用 design_tool_search 按关键词即时解锁。',
+      '4. 工具发现与任务清单：多步骤复杂任务可用 design_task_plan 展示实时进度；系统内置 ' + this.designApiTools.length + ' 个 Design API 工具，可调用 design_tool_search 按关键词即时解锁。',
       '5. 引用图层时用反引号包裹节点 ID（如 `node_id`），用户可直接点击定位到画布图层。',
+      '6. 深度样式：共享样式覆盖颜色/文字/效果/布局网格。先用 design_style_list / design_style_get 读取；用 design_style_create、design_style_update、design_style_delete、design_style_apply、design_style_unapply 管理并应用；用 design_style_bindVariable / design_style_unbindVariable 绑定或解除样式级变量（布局网格样式仅应用于 frame，且会替换单值 layoutGrid）。',
       '',
       `当前文档：${doc.name} (documentId=${fence.documentId}, session=${fence.session}, revision=${fence.revision})`,
       `当前页：${currentPage?.name || '未命名'} (${currentPage?.id || ''}) · 目标页：${targetPage?.name || '未命名'} (${targetPage?.id || ''})`,
@@ -865,6 +869,35 @@ export class DesignMcpBridge {
         const boundIds = new Set([...Object.values(bindings ?? {}), ...Object.values(styleRefs ?? {})].filter((value): value is string => typeof value === 'string'))
         const variables = listOf((varsRes as { result?: unknown } | null)?.result)
         const styles = listOf((stylesRes as { result?: unknown } | null)?.result)
+        // Shared styles can carry their own variable bindings. Resolve those
+        // direct bindings and alias targets together with node bindings so the
+        // assistant sees the full token graph for deep styles.
+        if (nodeId) {
+          for (const style of styles) {
+            if (!style || typeof style !== 'object') continue
+            const record = style as { id?: unknown; bindings?: unknown }
+            if (typeof record.id !== 'string' || !boundIds.has(record.id) || !record.bindings || typeof record.bindings !== 'object') continue
+            for (const variableId of Object.values(record.bindings as Record<string, unknown>)) {
+              if (typeof variableId === 'string' && variableId) boundIds.add(variableId)
+            }
+          }
+          const byId = new Map(variables.filter(item => item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string').map(item => [(item as { id: string }).id, item]))
+          const pending = [...boundIds]
+          const seen = new Set<string>()
+          while (pending.length && seen.size < 256) {
+            const id = pending.pop()
+            if (id === undefined || seen.has(id)) continue
+            seen.add(id)
+            const value = byId.get(id) as { values?: Record<string, unknown> } | undefined
+            for (const modeValue of Object.values(value?.values ?? {})) {
+              if (modeValue && typeof modeValue === 'object' && typeof (modeValue as { alias?: unknown }).alias === 'string') {
+                const alias = (modeValue as { alias: string }).alias
+                if (!boundIds.has(alias)) boundIds.add(alias)
+                pending.push(alias)
+              }
+            }
+          }
+        }
         const data = {
           ...(nodeId ? { nodeId } : {}),
           variables: nodeId && boundIds.size ? variables.filter(item => item && typeof item === 'object' && boundIds.has(String((item as { id?: unknown }).id))) : variables,

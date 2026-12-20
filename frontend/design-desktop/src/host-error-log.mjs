@@ -1,0 +1,105 @@
+// Desktop-host diagnostic vocabulary. No renderer or exception data is accepted.
+import { closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import path from 'node:path'
+import { renameWithRetrySync } from './atomic-replace.mjs'
+
+export const HOST_ERROR_LOG_ENV = 'CORE_HOST_ERROR_LOG'
+export const HOST_ERROR_LOG_DIRECTORY = 'error-log'
+export const HOST_ERROR_LOG_FILENAME = 'host-errors-v1.json'
+export const HOST_ERROR_LOG_SCHEMA = 1
+export const HOST_ERROR_LOG_MAX_ENTRIES = 128
+export const HOST_ERROR_LOG_MAX_BYTES = 128 * 1024
+
+const operations = new Map([
+  ['legacy-user-data-migration', ['warn', 'Legacy user data migration skipped']],
+  ['plugin-storage-profile', ['warn', 'Local plugin storage profile is unavailable']],
+  ['recent-documents-add', ['warn', 'Could not update recent documents']],
+  ['recent-documents-clear', ['warn', 'Could not clear recent documents']],
+  ['windows-jump-list', ['warn', 'Could not register Windows Jump List tasks']],
+  ['window-open', ['error', 'Could not open desktop window']],
+  ['window-state-save', ['warn', 'Could not save window preferences']],
+  ['command-queue', ['warn', 'Desktop command queue is full. Wait for the editor to finish loading']],
+  ['window-state-restore', ['warn', 'Could not restore window preferences']],
+  ['session-end-state', ['warn', 'Could not flush the session-end window state']],
+  ['gui-screenshot', ['error', 'Desktop GUI screenshot failed']],
+  ['plugin-scan', ['warn', 'Local plugin scan skipped']],
+  ['startup', ['error', 'Desktop startup failed']],
+  ['workspace-leave', ['warn', 'Local presence lease will expire']],
+  ['shutdown', ['error', 'Backend termination did not complete within the timeout']],
+])
+
+/** Diagnostic host switch; default off and only an explicit host value enables it. */
+export function hostErrorLogEnabled(env = process.env) {
+  try {
+    return env?.[HOST_ERROR_LOG_ENV] === '1'
+  } catch {
+    return false
+  }
+}
+
+// Keep a bounded snapshot of this process only. Never parse or republish a
+// previous file, which can originate from an older build or another process.
+function replaceSnapshot(directory, data) {
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  const info = lstatSync(directory)
+  if (!info.isDirectory() || info.isSymbolicLink() ||
+      (process.platform !== 'win32' && (info.mode & 0o077) !== 0)) return false
+  const temporary = path.join(directory, `.${randomUUID()}.tmp`)
+  const file = openSync(temporary, 'wx', 0o600)
+  let committed = false
+  try {
+    try {
+      if (!fstatSync(file).isFile()) return false
+      writeFileSync(file, data)
+      fsyncSync(file)
+    } finally {
+      closeSync(file)
+    }
+    renameWithRetrySync(temporary, path.join(directory, HOST_ERROR_LOG_FILENAME))
+    committed = true
+    return true
+  } finally {
+    if (!committed) try { unlinkSync(temporary) } catch {}
+  }
+}
+
+export function createHostErrorReporter({ enabled = false, directory, sink = globalThis.console, now = Date.now } = {}) {
+  let persist = enabled === true && typeof directory === 'string' && path.isAbsolute(directory)
+  const recent = new Map()
+  const entries = []
+  let dropped = 0
+  return function report(operation) {
+    const event = operations.get(operation)
+    if (!event) return
+    const [severity, label] = event
+    let time
+    try { time = now() } catch { time = Date.now() }
+    if (!Number.isSafeInteger(time) || time < 0) time = Date.now()
+    // Only fixed operation keys can enter this map. Bound repeated writes as
+    // well as console output during startup and failure loops.
+    const previous = recent.get(operation)
+    if (previous && time >= previous.time && time - previous.time < 5000) {
+      previous.suppressed = Math.min(previous.suppressed + 1, 9999)
+      return
+    }
+    const suppressed = previous?.suppressed ?? 0
+    recent.set(operation, { time, suppressed: 0 })
+    try {
+      sink?.[severity]?.(`[design-desktop] ${label}${suppressed ? ` (+${suppressed})` : ''}`)
+    } catch {}
+    if (!persist) return
+    try {
+      if (entries.length >= HOST_ERROR_LOG_MAX_ENTRIES) {
+        entries.shift()
+        dropped = Math.min(dropped + 1, Number.MAX_SAFE_INTEGER)
+      }
+      entries.push({ time, severity, operation, suppressed })
+      const data = JSON.stringify({ schema: HOST_ERROR_LOG_SCHEMA, dropped, entries })
+      persist = Buffer.byteLength(data) <= HOST_ERROR_LOG_MAX_BYTES && replaceSnapshot(directory, data)
+    } catch {
+      // A diagnostic sink must not mask the original failure.
+      persist = false
+    }
+  }
+}

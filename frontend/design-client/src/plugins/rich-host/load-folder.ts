@@ -1,4 +1,4 @@
-import { PluginApiError } from './errors'
+import { invalidPluginManifestJson, PluginApiError } from './errors'
 import { imageContentId } from './images'
 import { PLUGIN_LIMITS } from './limits'
 import {
@@ -46,7 +46,7 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
     rawManifest = JSON.parse((await manifestFile.text()).replace(/^\uFEFF/, ''))
   } catch (error) {
     if (error instanceof PluginApiError) throw error
-    throw new PluginApiError('invalid_manifest', 'manifest.json is not valid JSON')
+    throw invalidPluginManifestJson(manifestRelPath)
   }
   const root = manifestRelPath.slice(0, -'manifest.json'.length)
   if (isSketchPluginManifest(rawManifest, manifestRelPath)) {
