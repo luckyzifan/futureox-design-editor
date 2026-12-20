@@ -509,17 +509,13 @@ fn decode_bytes(
             return Err("Decoded image budget exceeded".into());
         }
         let mut surface = Surface::new(Rect::new(0, 0, image.width(), image.height()))?;
-        for (out, p) in surface.pixels.iter_mut().zip(image.pixels()) {
-            *out = if let Some(storage) = sdr_storage {
-                storage.pixel(p.0)
-            } else {
+        if let Some(storage) = sdr_storage {
+            storage.encode_pixels(image.as_raw(), &mut surface.pixels);
+        } else {
+            for (out, p) in surface.pixels.iter_mut().zip(image.pixels()) {
                 let pixel = Pixel::rgba(p[0], p[1], p[2], p[3]);
-                if settings.is_none() {
-                    pixel.rgba8_quantized()
-                } else {
-                    pixel
-                }
-            };
+                *out = if settings.is_none() { pixel.rgba8_quantized() } else { pixel };
+            }
         }
         return Ok((surface, size));
     }
@@ -549,12 +545,12 @@ fn decode_bytes(
             .is_none()
             .then(crate::image_color::SdrStorage::shared);
         let mut surface = Surface::new(Rect::new(0, 0, image.width(), image.height()))?;
-        for (out, p) in surface.pixels.iter_mut().zip(image.pixels()) {
-            *out = if let Some(storage) = sdr_storage {
-                storage.pixel(p.0)
-            } else {
-                Pixel::rgba(p[0], p[1], p[2], p[3])
-            };
+        if let Some(storage) = sdr_storage {
+            storage.encode_pixels(image.as_raw(), &mut surface.pixels);
+        } else {
+            for (out, p) in surface.pixels.iter_mut().zip(image.pixels()) {
+                *out = Pixel::rgba(p[0], p[1], p[2], p[3]);
+            }
         }
         return Ok((surface, size));
     }
@@ -670,19 +666,15 @@ fn decode_bytes(
         return Err("Decoded image budget exceeded".into());
     }
     let mut surface = Surface::new(Rect::new(0, 0, image.width(), image.height()))?;
-    for (out, p) in surface.pixels.iter_mut().zip(image.pixels()) {
-        // SDR assets are premultiplied RGBA8 textures on both GPU APIs.
-        // Keep the same decode boundary before filtering on the CPU.
-        *out = if let Some(storage) = sdr_storage {
-            storage.pixel(p.0)
-        } else {
+    // SDR assets are premultiplied RGBA8 textures on both GPU APIs.
+    // Keep the same decode boundary before filtering on the CPU.
+    if let Some(storage) = sdr_storage {
+        storage.encode_pixels(image.as_raw(), &mut surface.pixels);
+    } else {
+        for (out, p) in surface.pixels.iter_mut().zip(image.pixels()) {
             let pixel = Pixel::rgba(p[0], p[1], p[2], p[3]);
-            if settings.is_none() && !encoded_srgb {
-                pixel.rgba8_quantized()
-            } else {
-                pixel
-            }
-        };
+            *out = if settings.is_none() && !encoded_srgb { pixel.rgba8_quantized() } else { pixel };
+        }
     }
     Ok((surface, size))
 }

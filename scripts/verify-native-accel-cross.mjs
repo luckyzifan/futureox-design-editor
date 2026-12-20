@@ -39,6 +39,8 @@ export const PORTABLE_CPP17_UNITS = Object.freeze([
   'image_mipmap_simd.cpp',
   'scanline_simd.cpp',
   'box_blur_simd.cpp',
+  'vector_color_simd.cpp',
+  'blur_transpose_simd.cpp',
 ])
 
 export const DWRITE_ZIG_TARGETS = Object.freeze([
@@ -66,6 +68,7 @@ export const AARCH64_ASM_UNITS = Object.freeze([
   'aarch64_diff_kernels.S',
   'aarch64_scanline_kernels.S',
   'aarch64_blur_pixel_kernels.S',
+  'aarch64_vector_color_kernels.S',
 ])
 
 export const AARCH64_ASM_CONSUMERS = Object.freeze([
@@ -73,6 +76,8 @@ export const AARCH64_ASM_CONSUMERS = Object.freeze([
   'gpu_buffer_simd.cpp',
   'scanline_simd.cpp',
   'box_blur_simd.cpp',
+  'vector_color_simd.cpp',
+  'blur_transpose_simd.cpp',
 ])
 
 function planAssemblyDispatch({ csrcDir, scratch, add, target, cc, cxx, cross }) {
@@ -239,6 +244,7 @@ function buildCheckPlan({
     path.join(csrcDir, 'image_mipmap_simd.hpp'),
     path.join(csrcDir, 'scanline_simd.hpp'),
     path.join(csrcDir, 'box_blur_simd.hpp'),
+    path.join(csrcDir, 'vector_color_simd.hpp'),
     path.join(csrcDir, 'sha256_hw.h'),
     path.join(csrcDir, 'platform_shm.h'),
     path.join(csrcDir, 'android_font_ndk.h'),

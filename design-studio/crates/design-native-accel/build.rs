@@ -55,6 +55,10 @@ fn main() {
         "csrc/box_blur_simd.hpp",
         "csrc/box_blur_simd.cpp",
         "csrc/aarch64_blur_pixel_kernels.S",
+        "csrc/vector_color_simd.hpp",
+        "csrc/vector_color_simd.cpp",
+        "csrc/blur_transpose_simd.cpp",
+        "csrc/aarch64_vector_color_kernels.S",
     ] {
         println!("cargo::rerun-if-changed={file}");
     }
@@ -125,6 +129,7 @@ fn main() {
             .file("csrc/aarch64_diff_kernels.S")
             .file("csrc/aarch64_scanline_kernels.S")
             .file("csrc/aarch64_blur_pixel_kernels.S")
+            .file("csrc/aarch64_vector_color_kernels.S")
             .opt_level(3);
         asm_build.compile("futureox_native_accel_asm");
     }
@@ -140,6 +145,8 @@ fn main() {
         .file("csrc/image_mipmap_simd.cpp")
         .file("csrc/scanline_simd.cpp")
         .file("csrc/box_blur_simd.cpp")
+        .file("csrc/vector_color_simd.cpp")
+        .file("csrc/blur_transpose_simd.cpp")
         .opt_level(3);
     if aarch64_asm {
         cpp_build.define("FUTUREOX_HAVE_AARCH64_ASM", None);

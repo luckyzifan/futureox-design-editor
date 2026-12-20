@@ -6,6 +6,100 @@ pub struct Contour {
     pub points: Vec<Point>,
     pub closed: bool,
 }
+impl Contour {
+    /// Applies an exact (0-ULP, no FMA) batch 2D affine transform to every point in place.
+    #[inline]
+    pub fn transform_in_place(&mut self, m: Transform) {
+        futureox_design_native_accel::affine_transform_points_in_place(&mut self.points, m);
+    }
+}
+
+/// Evaluates a cubic Bézier curve at `ts[..]` using SIMD batch evaluation (0 ULP, no FMA).
+pub fn eval_cubic_batch(
+    a: Point,
+    b: Point,
+    c: Point,
+    d: Point,
+    ts: &[f64],
+    out: &mut Vec<Point>,
+) {
+    if ts.is_empty() {
+        return;
+    }
+    let mut xy = vec![[0.0_f64; 2]; ts.len()];
+    futureox_design_native_accel::eval_cubic_batch_f64(
+        [a.x, a.y],
+        [b.x, b.y],
+        [c.x, c.y],
+        [d.x, d.y],
+        ts,
+        &mut xy,
+    );
+    out.reserve(xy.len());
+    out.extend(xy.into_iter().map(|[x, y]| Point::new(x, y)));
+}
+
+// Bounded per-thread control-point scratch reused by `Path::control_bounds` and
+// `Path::local_control_hull` on dense paths (`commands.len() >= 16`).
+const CONTROL_SCRATCH_MAX_RETAINED: usize = 16_384;
+std::thread_local! {
+    static CONTROL_POINT_SCRATCH: std::cell::RefCell<Vec<Point>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn push_control_points(commands: &[Command], out: &mut Vec<Point>) {
+    for command in commands {
+        match *command {
+            Command::Move(p) | Command::Line(p) => out.push(p),
+            Command::Quad(a, b) => {
+                out.push(a);
+                out.push(b);
+            }
+            Command::Cubic(a, b, c) => {
+                out.push(a);
+                out.push(b);
+                out.push(c);
+            }
+            Command::Arc {
+                center: c,
+                radius: r,
+                ..
+            } => {
+                out.push(c - r);
+                out.push(c + r);
+                out.push(c + Point::new(r.x, -r.y));
+                out.push(c + Point::new(-r.x, r.y));
+            }
+            Command::SmoothCorner(corner) => {
+                let c = corner.center;
+                let r = Point::new(corner.radius, corner.radius);
+                out.push(c - r);
+                out.push(c + r);
+                out.push(c + Point::new(r.x, -r.y));
+                out.push(c + Point::new(-r.x, r.y));
+            }
+            Command::Close => {}
+        }
+    }
+}
+
+fn simd_control_hull_bounds(commands: &[Command], m: Transform) -> Option<[f64; 4]> {
+    CONTROL_POINT_SCRATCH.with(|cell| {
+        if let Ok(mut buf) = cell.try_borrow_mut() {
+            buf.clear();
+            push_control_points(commands, &mut buf);
+            let res = futureox_design_native_accel::affine_bounds(&buf, m);
+            if buf.capacity() > CONTROL_SCRATCH_MAX_RETAINED {
+                *buf = Vec::new();
+            }
+            res
+        } else {
+            let mut buf = Vec::with_capacity(commands.len() * 2);
+            push_control_points(commands, &mut buf);
+            futureox_design_native_accel::affine_bounds(&buf, m)
+        }
+    })
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Move(Point),
@@ -676,56 +770,61 @@ impl Path {
         out
     }
     pub fn control_bounds(&self, m: Transform) -> crate::math::Rect {
-        let mut min = Point::new(f64::INFINITY, f64::INFINITY);
-        let mut max = Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
-        let mut add = |p: Point| {
-            let q = m.point(p);
-            min.x = min.x.min(q.x);
-            min.y = min.y.min(q.y);
-            max.x = max.x.max(q.x);
-            max.y = max.y.max(q.y);
-        };
-        for command in &self.commands {
-            match *command {
-                Command::Move(p) | Command::Line(p) => add(p),
-                Command::Quad(a, b) => {
-                    add(a);
-                    add(b);
+        let bounds = if self.commands.len() >= 16 {
+            simd_control_hull_bounds(&self.commands, m)
+        } else {
+            let mut min = Point::new(f64::INFINITY, f64::INFINITY);
+            let mut max = Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+            let mut add = |p: Point| {
+                let q = m.point(p);
+                min.x = min.x.min(q.x);
+                min.y = min.y.min(q.y);
+                max.x = max.x.max(q.x);
+                max.y = max.y.max(q.y);
+            };
+            for command in &self.commands {
+                match *command {
+                    Command::Move(p) | Command::Line(p) => add(p),
+                    Command::Quad(a, b) => {
+                        add(a);
+                        add(b);
+                    }
+                    Command::Cubic(a, b, c) => {
+                        add(a);
+                        add(b);
+                        add(c);
+                    }
+                    Command::Arc {
+                        center: c,
+                        radius: r,
+                        ..
+                    } => {
+                        add(c - r);
+                        add(c + r);
+                        add(c + Point::new(r.x, -r.y));
+                        add(c + Point::new(-r.x, r.y));
+                    }
+                    Command::SmoothCorner(corner) => {
+                        let c = corner.center;
+                        let r = Point::new(corner.radius, corner.radius);
+                        add(c - r);
+                        add(c + r);
+                        add(c + Point::new(r.x, -r.y));
+                        add(c + Point::new(-r.x, r.y));
+                    }
+                    Command::Close => {}
                 }
-                Command::Cubic(a, b, c) => {
-                    add(a);
-                    add(b);
-                    add(c);
-                }
-                Command::Arc {
-                    center: c,
-                    radius: r,
-                    ..
-                } => {
-                    add(c - r);
-                    add(c + r);
-                    add(c + Point::new(r.x, -r.y));
-                    add(c + Point::new(-r.x, r.y));
-                }
-                Command::SmoothCorner(corner) => {
-                    let c = corner.center;
-                    let r = Point::new(corner.radius, corner.radius);
-                    add(c - r);
-                    add(c + r);
-                    add(c + Point::new(r.x, -r.y));
-                    add(c + Point::new(-r.x, r.y));
-                }
-                Command::Close => {}
             }
-        }
-        if !min.finite() || !max.finite() {
+            (min.finite() && max.finite()).then_some([min.x, min.y, max.x, max.y])
+        };
+        let Some([min_x, min_y, max_x, max_y]) = bounds else {
             return crate::math::Rect::default();
-        }
+        };
         const BOUND: f64 = 536_870_912.;
-        let x = min.x.clamp(-BOUND, BOUND).floor() as i32;
-        let y = min.y.clamp(-BOUND, BOUND).floor() as i32;
-        let right = max.x.clamp(-BOUND, BOUND).ceil() as i32;
-        let bottom = max.y.clamp(-BOUND, BOUND).ceil() as i32;
+        let x = min_x.clamp(-BOUND, BOUND).floor() as i32;
+        let y = min_y.clamp(-BOUND, BOUND).floor() as i32;
+        let right = max_x.clamp(-BOUND, BOUND).ceil() as i32;
+        let bottom = max_y.clamp(-BOUND, BOUND).ceil() as i32;
         crate::math::Rect::new(x, y, (right - x).max(1) as u32, (bottom - y).max(1) as u32)
     }
     /// Local control-point hull shared by transformed early-reject proofs.
@@ -734,6 +833,9 @@ impl Path {
     /// monotonic arithmetic and never allocates a flattened path.
     pub fn local_control_hull(&self) -> Option<[f64; 4]> {
         *self.local_control_hull.get_or_init(|| {
+            if self.commands.len() >= 16 {
+                return simd_control_hull_bounds(&self.commands, Transform::default());
+            }
             let mut min_x = f64::INFINITY;
             let mut min_y = f64::INFINITY;
             let mut max_x = f64::NEG_INFINITY;
@@ -842,6 +944,70 @@ impl Path {
             if let Some(exact) = crate::rounded::dequantized_smooth_rectangle(self) {
                 return exact.flatten_impl(m, tolerance, clip, true);
             }
+        }
+        // Dense polyline/polygon fast path: batch-transform vertex runs in place with
+        // SIMD/ASM affine kernels (0-ULP identical to per-vertex `m.point(p)`).
+        if self.commands.len() >= 16
+            && self
+                .commands
+                .iter()
+                .all(|c| matches!(c, Command::Move(_) | Command::Line(_) | Command::Close))
+        {
+            let mut contours = Vec::new();
+            let mut current = Contour::default();
+            let mut transformed_len = 0_usize;
+            let mut first = Point::default();
+            for c in &self.commands {
+                match *c {
+                    Command::Move(p) => {
+                        if !current.points.is_empty() {
+                            if transformed_len < current.points.len() {
+                                futureox_design_native_accel::affine_transform_points_in_place(
+                                    &mut current.points[transformed_len..],
+                                    m,
+                                );
+                            }
+                            contours.push(current);
+                            current = Contour::default();
+                        }
+                        first = m.point(p);
+                        current.points.push(first);
+                        transformed_len = 1;
+                    }
+                    Command::Line(p) => {
+                        current.points.push(p);
+                    }
+                    Command::Close => {
+                        if transformed_len < current.points.len() {
+                            futureox_design_native_accel::affine_transform_points_in_place(
+                                &mut current.points[transformed_len..],
+                                m,
+                            );
+                            transformed_len = current.points.len();
+                        }
+                        current.closed = true;
+                        if current
+                            .points
+                            .last()
+                            .is_some_and(|p| (*p - first).length() < 1e-12)
+                        {
+                            current.points.pop();
+                            transformed_len = current.points.len();
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            if !current.points.is_empty() {
+                if transformed_len < current.points.len() {
+                    futureox_design_native_accel::affine_transform_points_in_place(
+                        &mut current.points[transformed_len..],
+                        m,
+                    );
+                }
+                contours.push(current);
+            }
+            return Ok(contours);
         }
         // Account for uncancelled affine products before fill-only culling.
         // A distant query must not conceal an unrepresentable curve contract.
@@ -1513,5 +1679,88 @@ mod rational_tests {
         assert!(rational_arc(c, r, 0., 1., 3.).is_err());
         assert!(rational_arc(c, r, f64::NAN, 1., 1.).is_err());
         assert!(rational_arc(c, r, 0., 0., 1.).unwrap().is_empty());
+    }
+
+    #[test]
+    fn dense_path_simd_bounds_flatten_and_cubic_batch_match_scalar() {
+        let m = Transform([0.8, 0.6, -0.6, 0.8, 12.25, -7.5]);
+        let mut commands = Vec::new();
+        commands.push(Command::Move(Point::new(0., 0.)));
+        for i in 1..40 {
+            let a = f64::from(i) * 0.25;
+            commands.push(Command::Line(Point::new(a.cos() * 50., a.sin() * 35.)));
+        }
+        commands.push(Command::Line(Point::new(0., 0.))); // matches Move -> popped by Close
+        commands.push(Command::Close);
+        commands.push(Command::Move(Point::new(100., -20.)));
+        for i in 1..20 {
+            commands.push(Command::Line(Point::new(100. + f64::from(i) * 3., -20. - f64::from(i))));
+        }
+        let path = Path {
+            commands,
+            ..Path::default()
+        };
+
+        // Compare SIMD dense bounds vs manual scalar transform hull.
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for c in &path.commands {
+            if let Command::Move(p) | Command::Line(p) = *c {
+                let q = m.point(p);
+                min_x = min_x.min(q.x);
+                min_y = min_y.min(q.y);
+                max_x = max_x.max(q.x);
+                max_y = max_y.max(q.y);
+            }
+        }
+        let expected_rect = crate::math::Rect::new(
+            min_x.floor() as i32,
+            min_y.floor() as i32,
+            (max_x.ceil() as i32 - min_x.floor() as i32).max(1) as u32,
+            (max_y.ceil() as i32 - min_y.floor() as i32).max(1) as u32,
+        );
+        assert_eq!(path.control_bounds(m), expected_rect);
+        assert!(path.local_control_hull().is_some());
+
+        // Compare dense polyline flatten vs scalar `m.point`.
+        let contours = path.flatten(m, 0.25).unwrap();
+        assert_eq!(contours.len(), 2);
+        assert!(contours[0].closed);
+        assert_eq!(contours[0].points.len(), 40); // duplicate closing point popped
+        assert!(!contours[1].closed);
+        assert_eq!(contours[1].points.len(), 20);
+        for (i, &pt) in contours[0].points.iter().enumerate() {
+            let local = match path.commands[i] {
+                Command::Move(p) | Command::Line(p) => p,
+                _ => unreachable!(),
+            };
+            let exp = m.point(local);
+            assert_eq!([pt.x.to_bits(), pt.y.to_bits()], [exp.x.to_bits(), exp.y.to_bits()]);
+        }
+
+        // Contour::transform_in_place and eval_cubic_batch parity.
+        let mut c = contours[1].clone();
+        let inv = m.inverse().unwrap();
+        let expected_pts: Vec<Point> = c.points.iter().map(|&p| inv.point(p)).collect();
+        c.transform_in_place(inv);
+        for (a, b) in c.points.iter().zip(expected_pts.iter()) {
+            assert_eq!([a.x.to_bits(), a.y.to_bits()], [b.x.to_bits(), b.y.to_bits()]);
+        }
+
+        let ts: Vec<f64> = (0..19).map(|i| i as f64 / 18.0).collect();
+        let mut sampled = Vec::new();
+        super::eval_cubic_batch(
+            Point::new(0., 0.),
+            Point::new(10., 40.),
+            Point::new(30., -10.),
+            Point::new(50., 20.),
+            &ts,
+            &mut sampled,
+        );
+        assert_eq!(sampled.len(), 19);
+        assert_eq!(sampled[0], Point::new(0., 0.));
+        assert_eq!(sampled[18], Point::new(50., 20.));
     }
 }

@@ -28,6 +28,8 @@ export const NATIVE_SAFETY_CPP_UNITS = Object.freeze([
   'image_mipmap_simd.cpp',
   'scanline_simd.cpp',
   'box_blur_simd.cpp',
+  'vector_color_simd.cpp',
+  'blur_transpose_simd.cpp',
 ])
 
 export function haveCompiler(bin) {
