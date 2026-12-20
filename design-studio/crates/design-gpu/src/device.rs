@@ -171,11 +171,13 @@ enum FloatPaintPipelines {
     },
 }
 
-/// Byte compositor programs. Primary backends (`Metal`, `Vulkan`, `Dx12`)
-/// compile one `COMPOSITOR_MODE`-specialized fragment per mode on first use so
-/// each pass keeps minimal register pressure and cold startup skips unused
-/// modes. `Generic` remains available via `FUTUREOX_NATIVE_GENERIC_COMPOSE=1`
-/// (non-DX12 only) as an exact negative control for A/B comparison.
+/// Byte compositor programs. DX12 compiles one `COMPOSITOR_MODE`-specialized
+/// fragment per mode on first use because the all-mode shader exceeds host init
+/// budgets there. Metal and Vulkan keep `Generic` by default because compiling
+/// many lazy Metal pipelines mid-open/mid-gesture causes multi-second stalls on
+/// complex documents; per-mode specialization remains opt-in via
+/// `FUTUREOX_NATIVE_PER_MODE_COMPOSE=1` (with `FUTUREOX_NATIVE_GENERIC_COMPOSE=1`
+/// forcing the negative control).
 enum ComposePipelines {
     Generic {
         paint: wgpu::RenderPipeline,
@@ -252,19 +254,18 @@ fn plane_fusion_from_env() -> bool {
     env_switch("DESIGN_GPU_PLANE_FUSION")
 }
 
-/// Negative-control override forcing the legacy all-mode byte/float compositor
-/// on non-DX12 backends so A/B comparisons can measure per-mode specialization.
-fn generic_compose_from_env() -> bool {
-    env_switch("FUTUREOX_NATIVE_GENERIC_COMPOSE")
+/// Opt-in experimental override enabling lazy per-mode compositor pipelines on
+/// non-DX12 backends. Defaults off because synchronous Metal pipeline creation
+/// per mode causes multi-second open and mid-gesture stalls on Apple Silicon.
+fn per_mode_compose_from_env() -> bool {
+    env_switch("FUTUREOX_NATIVE_PER_MODE_COMPOSE")
+        && !env_switch("FUTUREOX_NATIVE_GENERIC_COMPOSE")
 }
 
-fn use_per_mode_compose(backend: wgpu::Backend, lazy_dx12: bool, force_generic: bool) -> bool {
+fn use_per_mode_compose(backend: wgpu::Backend, lazy_dx12: bool, opt_in: bool) -> bool {
     lazy_dx12
-        || (!force_generic
-            && matches!(
-                backend,
-                wgpu::Backend::Metal | wgpu::Backend::Vulkan | wgpu::Backend::Dx12
-            ))
+        || matches!(backend, wgpu::Backend::Dx12)
+        || (opt_in && matches!(backend, wgpu::Backend::Metal | wgpu::Backend::Vulkan))
 }
 
 /// Opt-in GPU timestamp diagnostics (`FUTUREOX_GPU_TIMESTAMPS`). Marks are
@@ -1101,12 +1102,10 @@ impl NativeGpu {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let force_generic_compose = !lazy_dx12 && generic_compose_from_env();
-        let per_mode_compose =
-            use_per_mode_compose(info.backend, lazy_dx12, force_generic_compose);
-        // Specialize per `COMPOSITOR_MODE` lazily on Metal, Vulkan, and DX12 so
-        // cold startup skips compiling 60+ unused modes and each active fragment
-        // pass keeps minimal register pressure for higher SIMD-group occupancy.
+        let opt_in_per_mode = !lazy_dx12 && per_mode_compose_from_env();
+        let per_mode_compose = use_per_mode_compose(info.backend, lazy_dx12, opt_in_per_mode);
+        // DX12 requires lazy per-mode specialization; Metal/Vulkan default to
+        // Generic to avoid synchronous mid-open/mid-gesture pipeline stalls.
         let compose = if per_mode_compose {
             let compose_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Vector compose programs"),
