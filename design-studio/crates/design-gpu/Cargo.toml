@@ -11,7 +11,8 @@ cuda-preview = ["futureox-design-kernel/cuda-preview"]
 default = []
 hardware-tests = []
 # Opt-in: links DXC (downloads ~26 MB from GitHub at build time) and selects it
-# only when the host sets FUTUREOX_DX12_COMPILER=static.
+# only when the host sets FUTUREOX_DX12_COMPILER=static or static-dxc. Desktop
+# builds enable it with FUTUREOX_DX12_STATIC_DXC=1.
 static-dxc = ["wgpu/static-dxc"]
 
 [dependencies]
