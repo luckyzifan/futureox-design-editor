@@ -57,6 +57,20 @@ export function summarizeAgentOperations(editor: Editor, operations: AgentOperat
     const color = fills.find(fill => fill && typeof fill === 'object' && typeof (fill as { color?: unknown }).color === 'string')
     return color ? String((color as { color: string }).color) : ''
   }
+  const styleNameOf = (id: unknown) => {
+    if (typeof id !== 'string') return '共享样式'
+    const style = doc.designSystem?.styles[id]
+    return style ? `「${style.name || id}」` : `「${id}」`
+  }
+  const styleLabel = (value: unknown) => {
+    switch (value) {
+      case 'paint': return '颜色'
+      case 'text': return '文字'
+      case 'effect': return '效果'
+      case 'grid': return '布局网格'
+      default: return '共享'
+    }
+  }
   const lines: string[] = []
   for (const operation of operations) {
     if (lines.length >= maxLines) {
@@ -81,6 +95,27 @@ export function summarizeAgentOperations(editor: Editor, operations: AgentOperat
         lines.push(`${subject || '目标图层'} 填充${color ? `改为 ${color}` : '调整'}`)
         break
       }
+      case 'style.create':
+        lines.push(`新建${styleLabel(params.kind)}共享样式「${String(params.name || params.id || '未命名')}」`)
+        break
+      case 'style.update':
+        lines.push(`更新共享样式${styleNameOf(params.styleId)}`)
+        break
+      case 'style.delete':
+        lines.push(`删除共享样式${styleNameOf(params.styleId)}`)
+        break
+      case 'style.apply':
+        lines.push(`${subject || '目标图层'} 应用共享样式${styleNameOf(params.styleId)}`)
+        break
+      case 'style.unapply':
+        lines.push(`${subject || '目标图层'} 解除 ${String(params.field || '')} 共享样式`)
+        break
+      case 'style.bindVariable':
+        lines.push(`为共享样式${styleNameOf(params.styleId)}绑定变量 ${String(params.path || '')}`)
+        break
+      case 'style.unbindVariable':
+        lines.push(`解除共享样式${styleNameOf(params.styleId)}的变量 ${String(params.path || '')}`)
+        break
       case 'node.patch': {
         const patch = params.patch && typeof params.patch === 'object' ? params.patch as Record<string, unknown> : {}
         if (patch.radii !== undefined) {
