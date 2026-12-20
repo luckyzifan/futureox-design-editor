@@ -13,7 +13,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
-import { blank, node, paint } from './model'
+import { blank, node, paint, stroke } from './model'
+import { rememberPaintChannel } from './eyedropper-target'
 import { dispatchEditorCommand } from './editor-commands'
 import { interfacePreference } from './interface-preference'
 import {
@@ -563,6 +564,49 @@ describe('#3105 Eyedropper quick-click async race', () => {
       unregister()
     }
   })
+})
+
+test('#4389 Shift+click with the I eyedropper samples into the stroke; plain click into the fill', async () => {
+  const doc = blank('Eyedropper Shift Stroke #4389'), first = node('rectangle', 10, 10, 80, 80)
+  first.fills = [paint('#0055ff')]; first.strokes = [stroke('#303344', 2)]
+  doc.nodes[first.id] = first; doc.pages[0].children = [first.id]
+  const editor = trackEditor(new Editor(doc))
+  editor.select([first.id])
+  function PickerHost() {
+    const ref = useRef<HTMLDivElement | null>(null)
+    useCanvasColorPicker(editor, ref)
+    return <div ref={ref} data-testid="eyedropper-shift-host"><canvas data-frame-visible="true" width={100} height={100} /></div>
+  }
+  await act(async () => { root.render(<PickerHost />) })
+  const host = mount.querySelector<HTMLDivElement>('[data-testid="eyedropper-shift-host"]')!
+  const canvas = host.querySelector('canvas')!
+  try {
+    rememberPaintChannel(editor, 'fill')
+    // Pressing I starts the utility-owned pick before the Shift-click arrives.
+    const controller = new AbortController()
+    const shiftPick = pickSelectionColor(editor, controller.signal)
+    await act(async () => {
+      pointer(canvas, 'pointerdown', 40, 40, { shiftKey: true }, 1)
+      pointer(window, 'pointerup', 40, 40, { shiftKey: true }, 1)
+      await flushMicrotasks()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    await shiftPick
+    expect(controller.signal.aborted).toBe(false)
+    expect(editor.state.doc.nodes[first.id].fills[0].color).toBe('#0055ff')
+    expect(editor.state.doc.nodes[first.id].strokes[0].paint.color).toBe('#123456')
+    await act(async () => { editor.undo(); editor.set({ tool: 'eyedropper' }); rememberPaintChannel(editor, 'fill') })
+    await act(async () => {
+      pointer(canvas, 'pointerdown', 40, 40, {}, 2)
+      pointer(window, 'pointerup', 40, 40, {}, 2)
+      await flushMicrotasks()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    expect(editor.state.doc.nodes[first.id].fills[0].color).toBe('#123456')
+    expect(editor.state.doc.nodes[first.id].strokes[0].paint.color).toBe('#303344')
+  } finally {
+    canvas.remove()
+  }
 })
 
 describe('#3109 Shape Builder direct live commits & Escape keeps work', () => {

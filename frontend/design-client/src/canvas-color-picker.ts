@@ -120,6 +120,8 @@ type Request = {
   finish: (color?: string) => void
 }
 const pending = new WeakMap<Editor, Request>()
+type SelectionTargetOverride = { requestId: number; channel: PaintChannel; stopContext: GradientStopContext | null }
+const selectionTargetOverrides = new WeakMap<Editor, SelectionTargetOverride>()
 export const hasCanvasColorPicker = (editor: Editor) => pending.has(editor)
 export function cancelCanvasColorPicker(editor: Editor) {
   const active = pending.get(editor)
@@ -262,15 +264,27 @@ function previewSampledColorOnSelection(
   if (Object.keys(patches).length) editor.preview(patches)
 }
 
-export async function pickSelectionColor(editor: Editor, signal?: AbortSignal) {
+export type PickSelectionColorOptions = {
+  channel?: PaintChannel
+  stopContext?: GradientStopContext | null
+}
+
+export async function pickSelectionColor(editor: Editor, signal?: AbortSignal, options?: PickSelectionColorOptions) {
   if(!commitPendingEdits(editor))return
   const session=editor.sessionGeneration,version=editor.state.version,page=editor.state.page,
     ids=editor.topSelection(),selection=editor.state.selection.join(',')
-  const channel = rememberedPaintChannel(editor)
-  const stopContext = rememberedGradientStop(editor)
-  const result = await requestCanvasColor(editor, signal)
+  const requestPromise = requestCanvasColor(editor, signal)
+  const requestId = pending.get(editor)?.id
+  const result = await requestPromise
+  const override = selectionTargetOverrides.get(editor)
+  const claimed = override && override.requestId === requestId ? override : undefined
+  if (override && override.requestId === requestId) selectionTargetOverrides.delete(editor)
   const picked = sampledColorValue(result)
   if(signal?.aborted||session!==editor.sessionGeneration||version!==editor.state.version||page!==editor.state.page||selection!==editor.state.selection.join(','))return
+  const channel = claimed?.channel ?? options?.channel ?? rememberedPaintChannel(editor)
+  const stopContext = claimed
+    ? claimed.stopContext
+    : options?.stopContext !== undefined ? options.stopContext : rememberedGradientStop(editor)
   if(ids.length) {
     // Figma paints the group's leaves, not the group itself (a group fill is
     // a Sketch Tint and would recolour every child as one material).
@@ -664,17 +678,18 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
           event.preventDefault(); event.stopImmediatePropagation()
           const requestOwner = currentRequest()
           const session = editor.sessionGeneration, version = editor.state.version, page = editor.state.page
+          const screenChannel = sampledPaintChannel(editor, event.shiftKey)
+          const screenStopContext = rememberedGradientStop(editor)
           void requestScreenColor().then(res => {
             if (!alive) return
             const picked = sampledColorValue(res)
             if (requestOwner) {
+              if (!requestOwner.onPreview) selectionTargetOverrides.set(editor, { requestId: requestOwner.id, channel: screenChannel, stopContext: screenStopContext })
               acceptCanvasColorFor(editor, requestOwner, picked)
             } else if (!pending.has(editor) && session === editor.sessionGeneration && version === editor.state.version && page === editor.state.page && editor.state.tool === 'eyedropper') {
               const ids = editor.topSelection()
-              const channel = sampledPaintChannel(editor, event.shiftKey)
-              const stopContext = rememberedGradientStop(editor)
               if (ids.length) {
-                editor.updateProperties(ids, n => applySampledColorToNode(n, picked, channel, stopContext), '屏幕取色')
+                editor.updateProperties(ids, n => applySampledColorToNode(n, picked, screenChannel, screenStopContext), '屏幕取色')
               }
               editor.set({ tool: 'select' })
             }
@@ -712,14 +727,26 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
         preview(event.clientX, event.clientY)
         return
       }
+      const requestedChannel = sampledPaintChannel(editor, event.shiftKey)
+      const requestedStopContext = rememberedGradientStop(editor)
       if (!pending.has(editor)) {
-        void pickSelectionColor(editor).catch(e => { if (e?.name !== 'AbortError') editor.notify(String(e)) })
+        // The pending pick applies the final sample; capture Shift-click's stroke
+        // target now instead of falling back to the remembered fill row.
+        void pickSelectionColor(editor, undefined, {
+          channel: requestedChannel,
+          stopContext: requestedStopContext,
+        }).catch(e => { if (e?.name !== 'AbortError') editor.notify(String(e)) })
       }
       const requestOwner = currentRequest()
       if (!requestOwner) return
+      // Utility activation (I) may already own a pending pick that captured the
+      // remembered channel before this Shift-click; override its apply target.
+      if (!requestOwner.onPreview) selectionTargetOverrides.set(editor, {
+        requestId: requestOwner.id, channel: requestedChannel, stopContext: requestedStopContext,
+      })
       const ids = editor.topSelection()
-      const channel = sampledPaintChannel(editor, event.shiftKey)
-      const stopContext = rememberedGradientStop(editor)
+      const channel = requestedChannel
+      const stopContext = requestedStopContext
       const session = editor.sessionGeneration
       const page = editor.state.page
       const beforeVersion = editor.state.version

@@ -300,7 +300,8 @@ export function opaqueHexColor(value: string): string | null {
   if (entry) return entry.color
   const parsed = parsePickerColor(value)
   if (!parsed) return null
-  return formatHex(parsed.rgb.map(channel => Math.max(0, Math.min(1, channel))) as [number, number, number])
+  // Picker channels are normalized 0..1; formatHex expects 0..255 bytes.
+  return formatHex(parsed.rgb.map(channel => Math.max(0, Math.min(1, Number.isFinite(channel) ? channel : 0)) * 255) as [number, number, number])
 }
 
 export function inferChannelDepth(rgb: readonly [number, number, number]): ChannelDepth {

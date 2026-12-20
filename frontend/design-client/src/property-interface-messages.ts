@@ -877,6 +877,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "没有匹配的描边变量": "No matching stroke variables",
   "色域": "Gamut",
   "色深": "Bit depth",
+  "当前文档为 sRGB 色彩空间，仅支持 sRGB 色域；请先在文档设置中启用 Display P3 色彩配置": "This document uses the sRGB color space and supports only the sRGB gamut. Enable the Display P3 color profile in Document settings first.",
   "超 sRGB": "Outside sRGB",
   "CSS 颜色": "CSS color",
   "相对页面背景": "Against the page background",

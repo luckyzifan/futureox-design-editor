@@ -1,5 +1,12 @@
 import { expect, test } from 'vitest'
-import { applyNotationChannel, colorWithNotation, colorWithRgbChannel, commitPaintEntry, commitPaintReadout, convertEncoded, documentPickerColor, eyedropperReadout, formatCssColor, formatPickerColor, nearestStopIndex, normalizePaintHex, notationChannels, parseColorInput, parseCssColorEntry, parsePickerColor, reencodeParsed, rewriteUntaggedHex, swatchPaint } from './color-field'
+import { applyNotationChannel, colorWithNotation, colorWithRgbChannel, commitPaintEntry, commitPaintReadout, convertEncoded, documentPickerColor, eyedropperReadout, formatCssColor, formatPickerColor, nearestStopIndex, normalizePaintHex, notationChannels, opaqueHexColor, parseColorInput, parseCssColorEntry, parsePickerColor, reencodeParsed, rewriteUntaggedHex, swatchPaint } from './color-field'
+
+test('#4382 opaqueHexColor scales normalized 0..1 picker channels to bytes', () => {
+  expect(opaqueHexColor('color(srgb 0.1 0.8 0.3 / 0.5)')).toBe('#1acc4d')
+  expect(opaqueHexColor('color(display-p3 0.2 0.4 0.6)')).toBe('#336699')
+  expect(opaqueHexColor('#0a0b0c')).toBe('#0a0b0c')
+  expect(opaqueHexColor('color(srgb 1 1 1 / 0)')).toBe('#ffffff')
+})
 
 test('Mac picker fields for #D9D9D9 are Hex D9D9D9, RGB 217 217 217 and HSB 0 0 85', () => {
   expect(eyedropperReadout('#d9d9d9', 'HEX')).toBe('D9D9D9')

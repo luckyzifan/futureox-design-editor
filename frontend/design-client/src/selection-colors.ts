@@ -1,5 +1,54 @@
 import type { DesignDocument, DesignNode } from './model'
-import { formatHex, parseColorInput, parsePickerColor } from './color-field'
+import { parseColorInput, parseHex, parsePickerColor } from './color-field'
+
+const CANONICAL_UNIT = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`
+const CANONICAL_COLOR_FN = new RegExp(
+  `^color\\(\\s*([a-z][a-z0-9-]*)\\s+(${CANONICAL_UNIT})\\s+(${CANONICAL_UNIT})\\s+(${CANONICAL_UNIT})(?:\\s*\\/\\s*(${CANONICAL_UNIT}))?\\s*\\)$`,
+  'i',
+)
+
+function canonicalChannel(value: number): string {
+  return Object.is(value, -0) ? '0' : String(value)
+}
+
+function hexAlphaByte(input: string): number | undefined {
+  const trimmed = input.trim()
+  const digits = (trimmed.startsWith('#') ? trimmed.slice(1) : trimmed).toLowerCase()
+  if (!/^[0-9a-f]+$/.test(digits)) return undefined
+  if (digits.length === 4) return Number.parseInt(digits[3] + digits[3], 16) / 255
+  if (digits.length === 8) return Number.parseInt(digits.slice(6), 16) / 255
+  return undefined
+}
+
+/** Canonical grouping key: keep the full color space and exact numeric channels
+ * (not an 8-bit hex rounding) so close wide-gamut/sRGB floats never collapse into
+ * one Selection Colors row. Equivalent notations (`#ff0000` and
+ * `color(srgb 1 0 0)`) share the same key. */
+function canonicalSelectionColor(color: string): string {
+  const picker = parsePickerColor(color)
+  if (picker) {
+    const alpha = picker.alpha ?? 1
+    return `${picker.space}|${picker.rgb.map(canonicalChannel).join('|')}|${canonicalChannel(alpha)}`
+  }
+  const input = parseColorInput(color)
+  if (input) {
+    const bytes = parseHex(input.color)
+    if (bytes) {
+      const alpha = hexAlphaByte(color) ?? (input.opacity !== undefined ? Number(input.opacity) / 100 : 1)
+      return `srgb|${bytes.map(byte => canonicalChannel(byte / 255)).join('|')}|${canonicalChannel(alpha)}`
+    }
+  }
+  const trimmed = color.trim()
+  const fn = CANONICAL_COLOR_FN.exec(trimmed)
+  if (fn) {
+    const channels = [fn[2], fn[3], fn[4]].map(Number)
+    const alpha = fn[5] === undefined ? 1 : Number(fn[5])
+    if (channels.every(Number.isFinite) && Number.isFinite(alpha)) {
+      return `${fn[1].toLowerCase()}|${channels.map(canonicalChannel).join('|')}|${canonicalChannel(alpha)}`
+    }
+  }
+  return `raw|${trimmed.toLowerCase()}`
+}
 
 export type ColorUse = { id: string; path: string; field: string; linked: boolean; paintOpacity?: number }
 export type SelectionColor = { color: string; uses: ColorUse[]; variable?: string; opacityKey?: string }
@@ -44,13 +93,7 @@ export function selectionColors(
   const canonicalColor = (color: string) => {
     let value = normalized.get(color)
     if (value !== undefined) return value
-    const picker = parsePickerColor(color)
-    const input = parseColorInput(color)
-    const alpha = picker?.alpha ?? (input?.opacity !== undefined ? Number(input.opacity) / 100 : 1)
-    const opaque = input ? input.color
-      : picker ? formatHex(picker.rgb.map(channel => Math.max(0, Math.min(1, channel))) as [number, number, number])
-        : null
-    value = `${picker?.space ?? 'srgb'}|${opaque ?? color.toLowerCase()}|${alpha.toFixed(6)}`
+    value = canonicalSelectionColor(color)
     normalized.set(color, value)
     return value
   }
@@ -157,7 +200,7 @@ function useMatchesGroupColor(node: DesignNode, use: ColorUse, groupColor: strin
   const last = parts.pop()!
   let at: any = node
   for (const key of parts) at = at?.[key]
-  return typeof at?.[last] === 'string' && at[last].toLowerCase() === groupColor.toLowerCase()
+  return typeof at?.[last] === 'string' && canonicalSelectionColor(at[last]) === canonicalSelectionColor(groupColor)
 }
 
 export function selectionColorOpacity(doc: DesignDocument, group: SelectionColor, includeGradients = false): number | 'mixed' | undefined {
