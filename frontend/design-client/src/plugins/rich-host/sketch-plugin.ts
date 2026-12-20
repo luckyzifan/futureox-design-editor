@@ -2067,6 +2067,7 @@ function __createSketchRuntime(figma) {
       },
       documentData: function () {
         return {
+          objectID: function () { return figma.root.id || 'local-document' },
           layerWithID: function (id) {
             const found = figma.getNodeById(String(id))
             return found ? wrapLayer(found) : undefined
@@ -2417,6 +2418,22 @@ function __createSketchRuntime(figma) {
     },
     settingForKey: function (key) {
       return appSettings[String(key)]
+    },
+    setSessionVariable: function (key, value) {
+      const k = String(key)
+      if (value === undefined) {
+        host('sketchSessionVariableDelete', { key: k })
+      } else {
+        host('sketchSessionVariableSet', { key: k, value: value })
+      }
+    },
+    sessionVariable: function (key) {
+      const stored = host('sketchSessionVariableGet', { key: String(key) })
+      return stored && stored.found ? stored.value : undefined
+    },
+    getSessionVariable: function (key) {
+      const stored = host('sketchSessionVariableGet', { key: String(key) })
+      return stored && stored.found ? stored.value : undefined
     },
   }
 

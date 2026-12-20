@@ -287,3 +287,264 @@ describe('Sketch plugin compatibility regressions (#4377, #4379)', () => {
     }
   })
 })
+
+function selectedLayersDocument(count: 1 | 2) {
+  const doc = blank('Layers as Tile Pattern 4394')
+  const layers = [
+    node('rectangle', 10, 20, 30, 40),
+    node('ellipse', 60, 20, 25, 35),
+  ]
+  layers[0].name = 'Tile A'
+  layers[1].name = 'Tile B'
+  const selected = layers.slice(0, count)
+  for (const layer of selected) doc.nodes[layer.id] = layer
+  doc.pages[0].children = selected.map(layer => layer.id)
+  return { doc, ids: selected.map(layer => layer.id) }
+}
+
+function sessionReaderBundle() {
+  return buildSketchPluginBundle(
+    {
+      name: 'Sketch Session Reader',
+      identifier: 'qa.sketch.session.reader',
+      commands: [{ identifier: 'read', name: 'Read', script: 'read.js', handler: 'onRead' }],
+    },
+    new Map([['read.js', `
+      const Settings = require('sketch/settings')
+      function onRead() {
+        console.log(JSON.stringify({
+          tileLayerIds: Settings.sessionVariable('tileLayerIds') ?? null,
+          documentId: Settings.sessionVariable('documentId') ?? null,
+        }))
+      }
+    `]]),
+  )
+}
+
+describe('Sketch plugin compatibility regression (#4394)', () => {
+  it.each([['folder', 1], ['folder', 2], ['zip', 1], ['zip', 2]] as const)(
+    '#4394 records selected layers and prompts for the target shape (%s, %i selected)',
+    async (packaging, count) => {
+      const bundle = await installFixture('sketch/layers-as-tile-pattern/plugin.sketchplugin', packaging)
+      const { doc, ids } = selectedLayersDocument(count)
+      const editor = makeEditor(doc)
+      editor.select(ids)
+      const before = encodeDocumentBinary(editor.authoredDocument)
+      const version = editor.state.version
+      const scope = `qa:4394:fill:${packaging}:${count}`
+      const run = await openPlugin(editor, bundle, {
+        command: 'fill-shape-with-layers',
+        storageScope: scope,
+      })
+      try {
+        expect(run.closed).toBe(true)
+        expect(run.closeMessage).toBe('')
+        expect(run.notifications).toEqual([
+          'Layers as Tile Pattern: Now select the shape you want to fill with the layers with.',
+        ])
+        expect(run.logs).toEqual([
+          '[Sketch Alert] Layers as Tile Pattern: Now select the shape you want to fill with the layers with.',
+        ])
+        expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
+        expect(editor.state.version).toBe(version)
+        expect(editor.canUndo).toBe(false)
+        expect(editor.canRedo).toBe(false)
+        expect(editor.state.selection).toEqual(ids)
+      } finally {
+        run.close()
+      }
+
+      const reader = await openPlugin(editor, sessionReaderBundle(), { command: 'read', storageScope: scope })
+      try {
+        expect(reader.closed).toBe(true)
+        expect(JSON.parse(reader.logs[0])).toEqual({
+          tileLayerIds: ids,
+          documentId: editor.authoredDocument.id,
+        })
+      } finally {
+        reader.close()
+      }
+      expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
+    },
+  )
+
+  it.each(['folder', 'zip'] as const)(
+    '#4394 keeps empty-selection Fill Shape with Selected Layers prompt unchanged (%s)',
+    async packaging => {
+      const bundle = await installFixture('sketch/layers-as-tile-pattern/plugin.sketchplugin', packaging)
+      const { doc } = selectedLayersDocument(2)
+      const editor = makeEditor(doc)
+      const before = encodeDocumentBinary(editor.authoredDocument)
+      const version = editor.state.version
+      const scope = `qa:4394:empty:${packaging}`
+      const run = await openPlugin(editor, bundle, {
+        command: 'fill-shape-with-layers',
+        storageScope: scope,
+      })
+      try {
+        expect(run.closed).toBe(true)
+        expect(run.closeMessage).toBe('')
+        expect(run.notifications).toEqual([
+          'Error: Select one or more layers you want to use as a tile pattern.',
+        ])
+        expect(run.logs).toEqual([
+          '[Sketch Alert] Error: Select one or more layers you want to use as a tile pattern.',
+        ])
+        expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
+        expect(editor.state.version).toBe(version)
+        expect(editor.canUndo).toBe(false)
+        expect(editor.canRedo).toBe(false)
+        expect(editor.state.selection).toEqual([])
+      } finally {
+        run.close()
+      }
+
+      const reader = await openPlugin(editor, sessionReaderBundle(), { command: 'read', storageScope: scope })
+      try {
+        expect(JSON.parse(reader.logs[0])).toEqual({ tileLayerIds: null, documentId: null })
+      } finally {
+        reader.close()
+      }
+    },
+  )
+
+  it('#4394 keeps session variables in local plugin/document memory without persistent storage writes', async () => {
+    const bundle = buildSketchPluginBundle(
+      {
+        name: 'Sketch Session Variables',
+        identifier: 'qa.sketch.session.vars',
+        commands: [
+          { identifier: 'write', name: 'Write', script: 'vars.js', handler: 'onWrite' },
+          { identifier: 'read', name: 'Read', script: 'vars.js', handler: 'onRead' },
+          { identifier: 'clear', name: 'Clear', script: 'vars.js', handler: 'onClear' },
+        ],
+      },
+      new Map([['vars.js', `
+        const Settings = require('sketch/settings')
+        function onWrite() {
+          Settings.setSessionVariable('label', 'tile')
+          Settings.setSessionVariable('count', 0)
+          Settings.setSessionVariable('enabled', false)
+          Settings.setSessionVariable('empty', '')
+          Settings.setSessionVariable('nested', { ids: ['a', 'b'], flags: [true, null, 2.5] })
+        }
+        function onRead() {
+          console.log(JSON.stringify({
+            label: Settings.sessionVariable('label') ?? null,
+            count: Settings.sessionVariable('count') ?? null,
+            enabled: Settings.sessionVariable('enabled') ?? null,
+            empty: Settings.sessionVariable('empty') ?? null,
+            nested: Settings.sessionVariable('nested') ?? null,
+            alias: Settings.getSessionVariable('nested') ?? null,
+            missing: Settings.sessionVariable('missing') === undefined,
+            aliasMissing: Settings.getSessionVariable('missing') === undefined,
+            labelNull: Settings.sessionVariable('label') === null,
+            nestedMissing: Settings.sessionVariable('nested') === undefined,
+          }))
+        }
+        function onClear() {
+          Settings.setSessionVariable('label', null)
+          Settings.setSessionVariable('nested', undefined)
+        }
+      `]]),
+    )
+    const first = makeEditor(blank('Session variables 1'))
+    const second = makeEditor(blank('Session variables 2'))
+    const before = encodeDocumentBinary(first.authoredDocument)
+    const version = first.state.version
+    const writes: string[] = []
+    const storage = {
+      get: (_key: string) => null,
+      set: (key: string, _value: string) => { writes.push(`set:${key}`) },
+      remove: (key: string) => { writes.push(`remove:${key}`) },
+    }
+    const scope = 'qa:4394:session-vars'
+    const write = await openPlugin(first, bundle, { command: 'write', storageScope: scope, storage })
+    write.close()
+    expect(write.closed).toBe(true)
+    expect(writes).toEqual([])
+
+    const expected = {
+      label: 'tile', count: 0, enabled: false, empty: '',
+      nested: { ids: ['a', 'b'], flags: [true, null, 2.5] },
+      alias: { ids: ['a', 'b'], flags: [true, null, 2.5] },
+      missing: true, aliasMissing: true, labelNull: false, nestedMissing: false,
+    }
+    const read = await openPlugin(first, bundle, { command: 'read', storageScope: scope, storage })
+    expect(JSON.parse(read.logs[0])).toEqual(expected)
+    read.close()
+
+    const empty = {
+      label: null, count: null, enabled: null, empty: null, nested: null, alias: null,
+      missing: true, aliasMissing: true, labelNull: false, nestedMissing: true,
+    }
+    const otherDocument = await openPlugin(second, bundle, { command: 'read', storageScope: scope, storage })
+    expect(JSON.parse(otherDocument.logs[0])).toEqual(empty)
+    otherDocument.close()
+    const otherPlugin = await openPlugin(first, bundle, { command: 'read', storageScope: 'qa:4394:other-plugin', storage })
+    expect(JSON.parse(otherPlugin.logs[0])).toEqual(empty)
+    otherPlugin.close()
+
+    const clear = await openPlugin(first, bundle, { command: 'clear', storageScope: scope, storage })
+    clear.close()
+    const afterClear = await openPlugin(first, bundle, { command: 'read', storageScope: scope, storage })
+    expect(JSON.parse(afterClear.logs[0])).toMatchObject({
+      label: null, labelNull: true, nested: null, nestedMissing: true, alias: null, count: 0, enabled: false, empty: '',
+    })
+    afterClear.close()
+
+    expect(writes).toEqual([])
+    expect(encodeDocumentBinary(first.authoredDocument)).toEqual(before)
+    expect(first.state.version).toBe(version)
+    expect(first.canUndo).toBe(false)
+    expect(first.canRedo).toBe(false)
+  })
+
+  it('#4394 bounds session variable keys, values and counts fail-closed and atomically', async () => {
+    const bundle = buildSketchPluginBundle(
+      {
+        name: 'Sketch Session Variable Limits',
+        identifier: 'qa.sketch.session.limits',
+        commands: [{ identifier: 'run', name: 'Run', script: 'limits.js', handler: 'onRun' }],
+      },
+      new Map([['limits.js', `
+        const Settings = require('sketch/settings')
+        function onRun() {
+          Settings.setSessionVariable('keep', 'before')
+          const results = []
+          function attempt(label, fn) {
+            try { fn(); results.push(label + ':ok') }
+            catch (error) { results.push(label + ':' + String(error.message).split(':')[0]) }
+          }
+          attempt('long-key', function () { Settings.setSessionVariable('k'.repeat(201), 1) })
+          attempt('proto', function () { Settings.setSessionVariable('__proto__', 1) })
+          attempt('large-value', function () { Settings.setSessionVariable('keep', 'x'.repeat(65537)) })
+          results.push('keep:' + Settings.sessionVariable('keep'))
+          for (let i = 0; i < 63; i++) Settings.setSessionVariable('k' + i, i)
+          attempt('key-65', function () { Settings.setSessionVariable('overflow', true) })
+          results.push('k62:' + Settings.sessionVariable('k62'))
+          console.log(JSON.stringify(results))
+        }
+      `]]),
+    )
+    const editor = makeEditor(blank('Session variable limits'))
+    const before = encodeDocumentBinary(editor.authoredDocument)
+    const version = editor.state.version
+    const run = await openPlugin(editor, bundle, { command: 'run', storageScope: 'qa:4394:session-limits' })
+    try {
+      expect(JSON.parse(run.logs[0])).toEqual([
+        'long-key:invalid_value',
+        'proto:invalid_value',
+        'large-value:plugin_limit',
+        'keep:before',
+        'key-65:plugin_limit',
+        'k62:62',
+      ])
+    } finally {
+      run.close()
+    }
+    expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
+    expect(editor.state.version).toBe(version)
+    expect(editor.canUndo).toBe(false)
+  })
+})
