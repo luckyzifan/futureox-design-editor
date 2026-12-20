@@ -67,7 +67,7 @@ it('reports unsupported packaged PDF with no empty group, and a missing resource
   expect(e.authoredDocument).toEqual(baseline)
 })
 
-it.each(['resources', 'relative', 'missing'])('supplies local images atomically using %s', async kind => {
+it.each(['resources', 'legacy', 'relative', 'receiver', 'missing', 'legacy-missing'])('supplies local images atomically using %s', async kind => {
   const doc = blank('Sketch image data')
   const a = node('rectangle',0,0,12,12), b = node('ellipse',20,0,12,12)
   const other = node('rectangle',0,30,12,12)
@@ -79,19 +79,19 @@ it.each(['resources', 'relative', 'missing'])('supplies local images atomically 
     const { DataSupplier } = require('sketch')
     exports.start = () => DataSupplier.registerDataSupplier('public.image', 'Swatches', 'Supply')
     exports.supply = context => {
-      const image = ${kind === 'resources' ? "context.plugin.urlForResourceNamed('art/mark.png').path()" : "'art/mark.png'"}
-      const second = ${kind === 'missing' ? "'unknown.png'" : "image"}
+      const image = ${kind === 'resources' ? "context.plugin.urlForResourceNamed('art/mark.png').path()" : kind === 'legacy' ? "context.api().resourceNamed('art/mark.png').path()" : "'art/mark.png'"}
+      const second = ${kind === 'missing' ? "'unknown.png'" : kind === 'legacy-missing' ? "context.api().resourceNamed('unknown.png').path()" : "image"}
       DataSupplier.supplyData(context.data.key, [image, second])
     }
   `
-  const files = fixture(source)
+  const files = fixture(kind === 'receiver' ? source.replaceAll('exports.', 'this.') : source)
   files[prefix+'Sketch/manifest.json'] = strToU8(JSON.stringify({
     identifier:'qa.sketch.dataset',suppliesData:true,commands:[{
       script:'code.js',handlers:{actions:{Startup:'start',Supply:'supply'}},
     }],
   }))
   const loaded = await pluginBundleFromZip(zipSync(files))
-  if (kind === 'missing') {
+  if (kind === 'missing' || kind === 'legacy-missing') {
     await expect(openPlugin(e,loaded,{command:'Supply'})).rejects.toThrow('Sketch package resource is missing')
     expect(e.authoredDocument).toEqual(before)
     return

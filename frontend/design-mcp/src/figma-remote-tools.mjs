@@ -83,7 +83,7 @@ export const REMOTE_FIGMA_TOOLS = Object.freeze([
     threadId: ID,
     threadStarterOnly: { type: 'boolean' },
   }, ['fileKey']),
-  tool('get_libraries', 'List the local design-system library for the enabled document: variable collections, variables, main components, and shared paint/text/effect styles. offset paginates the local library list. Team, organization, and Community libraries do not exist locally.', {
+  tool('get_libraries', 'List the local design-system library for the enabled document: variable collections, variables, main components, and shared paint/text/effect/grid styles. offset paginates the local library list. Team, organization, and Community libraries do not exist locally.', {
     offset: { type: 'integer', minimum: 0, maximum: 1000000 },
   }, ['fileKey']),
   tool('search_design_system', 'Search the local design system for components, variables, and shared styles. queries are answered in order, with at most 20 matches each. includeLibraryKeys adds libraryKey local-document to matches; disableCodeConnect is accepted for schema compatibility and has no effect, because this search does not consult the local Code Connect map.', {
