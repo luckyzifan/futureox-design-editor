@@ -421,6 +421,8 @@ export class CpuTileWorkerPool {
     slot.busy = false
     const idx = this.workers.indexOf(slot)
     if (idx >= 0) this.workers.splice(idx, 1)
+    slot.worker.onmessage = null
+    slot.worker.onerror = null
     try {
       slot.worker.terminate()
     } catch {
@@ -503,6 +505,8 @@ export class CpuTileWorkerPool {
         slot.busy = false
         pending.reject(error)
       }
+      slot.worker.onmessage = null
+      slot.worker.onerror = null
       try {
         slot.worker.terminate()
       } catch {

@@ -219,9 +219,10 @@ test('an exact composed viewport is copied on the same pixel lattice and resampl
   f.presenter.dispose()
 })
 
-test.each(['0', '1'])('same-zoom pan overlap is bounded and gated by GPU completion and ACK (%s)', async flag => {
+test.each(['0', undefined, '1'])('same-zoom pan overlap is bounded and gated by GPU completion and ACK (%s)', async flag => {
   vi.stubEnv('VITE_DESIGN_DOUBLE_BUFFER_PRESENT', flag)
   try {
+    const enabled = flag !== '0'
     const f = fixture()
     const pan = (x: number) => f.presenter.draw({ ...f.frame(x), panGesture: true })
     pan(0)
@@ -233,7 +234,7 @@ test.each(['0', '1'])('same-zoom pan overlap is bounded and gated by GPU complet
     const report = f.reports.at(-1) as any
     expect(report.presented.view.x).toBe(0)
     const second = f.queue.epoch
-    expect(second > first).toBe(flag === '1')
+    expect(second > first).toBe(enabled)
     pan(2)
     expect(f.queue.epoch).toBe(second)
     f.queue.completeThrough(second)

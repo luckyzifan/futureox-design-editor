@@ -264,6 +264,7 @@ test('multi-tile CPU pool distributes across bounded workers and produces bit-id
   expect(multiPool.workerCount).toBe(COLD_START_CPU_TILE_WORKERS)
   expect(multiWorkers.length).toBe(COLD_START_CPU_TILE_WORKERS)
   // Every cold-stage worker participated in tile execution and was pinned cpuOnly=true.
+  expect(multiWorkers.every(worker => worker.onmessage !== null && worker.onerror !== null)).toBe(true)
   for (const w of multiWorkers) {
     const tileMsgs = w.messages.filter(m => !m.command)
     expect(tileMsgs.length).toBeGreaterThanOrEqual(1)
@@ -274,6 +275,28 @@ test('multi-tile CPU pool distributes across bounded workers and produces bit-id
 
   const multiPixels = assembleCpuTilePixels(multiDelivered, 24, 4)
   expect(multiPixels).toEqual(singlePixels)
+  const disposable: SyntheticTileWorker[] = []
+  const disposablePool = new CpuTileWorkerPool({
+    maxWorkers: 1,
+    executionPolicy: createRenderPolicy(true),
+    documentMemoryBytes: 512 * 1024 * 1024,
+    createWorker: () => {
+      const worker = new SyntheticTileWorker(disposable.length)
+      disposable.push(worker)
+      return worker
+    },
+  })
+  await disposablePool.renderTiles({
+    document: doc,
+    serializeDocument: async d => JSON.stringify(d),
+    options: baseOptions,
+    tiles: tiles.slice(0, 1),
+  })
+  disposablePool.dispose()
+  expect(disposable).toHaveLength(1)
+  expect(disposable[0].terminated).toBe(true)
+  expect(disposable[0].onmessage).toBeNull()
+  expect(disposable[0].onerror).toBeNull()
 
   // Ramp to the full host-capped pool in the background and warm the new worker.
   await waitFor(() =>

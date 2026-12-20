@@ -61,6 +61,7 @@ export function parseSketchManifest(raw: unknown): {
     throw new PluginApiError('invalid_manifest', 'Sketch manifest must declare 1–40 commands')
   }
   let unsupportedSupplier = false
+  let unsupportedSelectionAction = false
   const commands: SketchCommandSpec[] = []
   const seenIds = new Set<string>()
   for (let i = 0; i < obj.commands.length; i++) {
@@ -83,7 +84,13 @@ export function parseSketchManifest(raw: unknown): {
       if (typeof h.run === 'string' && h.run.trim()) {
         handler = cleanText(h.run, 'onRun', 80)
       } else if (h.actions && typeof h.actions === 'object' && !Array.isArray(h.actions)) {
-        const firstAction = Object.values(h.actions as Record<string, unknown>).find(v => typeof v === 'string')
+        const actions = Object.entries(h.actions).filter(([, value]) => typeof value === 'string')
+        // Selection listeners do not have a regular command context.
+        if (actions.length && actions.every(([action]) => /^SelectionChanged(?:[.](?:begin|finish))?$/.test(action))) {
+          unsupportedSelectionAction = true
+          continue
+        }
+        const firstAction = actions[0]?.[1]
         if (typeof firstAction === 'string' && firstAction.trim()) {
           handler = cleanText(firstAction, 'onRun', 80)
         }
@@ -109,6 +116,9 @@ export function parseSketchManifest(raw: unknown): {
   }
   if (!commands.length) {
     if (unsupportedSupplier) throw new PluginApiError('unsupported_api', 'Sketch data supplier needs a single supported Startup lifecycle')
+    if (unsupportedSelectionAction) {
+      throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged action handlers are not supported as commands')
+    }
     throw new PluginApiError('invalid_manifest', 'Sketch manifest has no runnable script commands')
   }
   return { name, id, commands }
@@ -149,6 +159,8 @@ const SKETCH_TEXT_SUPPLIER_SHIM = String.raw`
         const receiver = __cache[__selected.script].receiver
         const owner = __hasOwn(exports, key) ? exports : receiver
         const descriptor = __ownDescriptor(owner, key)
+        if (descriptor && !__hasOwn(descriptor, 'value'))
+          throw new Error('unsupported_api: Sketch data supplier ' + name + ' must be exported as a direct function')
         if (descriptor && __hasOwn(descriptor, 'value') && typeof descriptor.value === 'function')
           return owner === receiver ? arg => __apply(descriptor.value, receiver, [arg]) : descriptor.value
       }
@@ -163,12 +175,15 @@ const SKETCH_TEXT_SUPPLIER_SHIM = String.raw`
       const items = Array.from({ length: count }, () => Object.freeze({ type: registration.kind === 'text' ? 'Text' : 'Shape' }))
       Object.defineProperty(items, 'count', { value: () => count })
       pending = { count: count, key: key, values: new Array(count) }
+      const resourceNamed = name => {
+        const token = host('sketchResourceUrl', { name: String(name) })
+        if (!token) throw new Error('Sketch package resource is missing')
+        return Object.freeze({ path: () => token })
+      }
+      const packagedImages = Object.freeze({ resourceNamed })
       await findHandler(action)(Object.assign({}, context, {
-        plugin: { urlForResourceNamed: function (name) {
-          const token = host('sketchResourceUrl', { name: String(name) })
-          if (!token) throw new Error('Sketch package resource is missing')
-          return Object.freeze({ path: () => token })
-        } },
+        plugin: { urlForResourceNamed: resourceNamed },
+        ...(registration.kind === 'image' ? { api: () => packagedImages } : {}),
         data: {
         key: key, description: registration.name, requestedCount: count,
         items: Object.freeze(items), isSymbolInstanceOverride: false,
@@ -750,6 +765,27 @@ function __createSketchRuntime(figma) {
       moveForward: function () { host('moveSketchLayer', { id: node.id, direction: 'forward' }); return this },
       moveBackward: function () { host('moveSketchLayer', { id: node.id, direction: 'backward' }); return this },
       get layers() { return Array.isArray(node.children) ? node.children.map(wrapLayer) : [] },
+      get fragments() {
+        if (node.type !== 'TEXT') return undefined
+        return host('readSketchTextFragments', { id: node.id }).map(function (fragment) {
+          return { rect: new Rectangle(fragment.rect), baselineOffset: fragment.baselineOffset,
+            range: fragment.range, text: fragment.text }
+        })
+      },
+      localRectToParentRect: function (rect) {
+        const b = new Rectangle(rect)
+        const m = node.relativeTransform
+        const corners = [[b.x,b.y],[b.x+b.width,b.y],[b.x,b.y+b.height],[b.x+b.width,b.y+b.height]]
+        const xs = corners.map(function (p) { return m[0][0]*p[0]+m[0][1]*p[1]+m[0][2] })
+        const ys = corners.map(function (p) { return m[1][0]*p[0]+m[1][1]*p[1]+m[1][2] })
+        const x = Math.min.apply(null,xs), y = Math.min.apply(null,ys)
+        return new Rectangle(x,y,Math.max.apply(null,xs)-x,Math.max.apply(null,ys)-y)
+      },
+      get lineSpacing() { return node.type === 'TEXT' ? host('readSketchTextSpacing', { id: node.id }) : undefined },
+      set lineSpacing(value) {
+        if (node.type !== 'TEXT') throw new Error('invalid_kind: Sketch typesetter requires a text layer')
+        host('writeSketchTextSpacing', { id: node.id, mode: value })
+      },
       get text() { return node.type === 'TEXT' ? node.characters : undefined },
       set text(v) {
         if (node.type === 'TEXT') {
@@ -1042,6 +1078,7 @@ function __createSketchRuntime(figma) {
     }
     return attachCommon(t, opts)
   }
+  Text.LineSpacing = { variable: 'variable', constantBaseline: 'constantBaseline' }
   Text.Alignment = { left: 'left', center: 'center', right: 'right', justify: 'justify' }
 
   function Slice(opts) {

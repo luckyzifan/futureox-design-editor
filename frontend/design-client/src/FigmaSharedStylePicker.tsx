@@ -326,7 +326,7 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
       if (!target) return
       const sys = (draft.designSystem ??= emptySystem())
       sys.styles[styleId] = style
-      draft.schemaVersion = Math.max(field === 'strokes' ? 12 : 4, draft.schemaVersion) as DesignDocument['schemaVersion']
+      draft.schemaVersion = Math.max(field === 'strokes' || field === 'layoutGrids' ? 12 : 4, draft.schemaVersion) as DesignDocument['schemaVersion']
       target.styleRefs = { ...target.styleRefs, [field]: styleId }
       if (style.bindings && target.bindings) {
         // Move captured bindings onto the shared style so future mode or style edits drive this layer.
