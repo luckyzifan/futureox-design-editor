@@ -36,6 +36,42 @@ impl std::fmt::Display for Error {
     }
 }
 
+// Both streaming and materialized readers report the same wire errors.
+#[derive(Debug, Clone, Copy)]
+enum InvalidPayload {
+    NestingLimit,
+    ExpandedValues,
+    ExpandedStrings,
+    DuplicateKey,
+    NonFiniteNumber,
+    NonFiniteFloat,
+    TrailingBytes,
+    VarintOverflow,
+    InvalidLength,
+    InvalidUtf8,
+    TableAllocation,
+    UnknownTag(u8),
+}
+impl InvalidPayload {
+    fn error(self) -> Error {
+        let detail = match self {
+            Self::NestingLimit => "value nesting limit",
+            Self::ExpandedValues => "expanded value limit",
+            Self::ExpandedStrings => "expanded string limit",
+            Self::DuplicateKey => "duplicate key",
+            Self::NonFiniteNumber => "non-finite number",
+            Self::NonFiniteFloat => "non-finite float",
+            Self::TrailingBytes => "trailing bytes",
+            Self::VarintOverflow => "varint overflow",
+            Self::InvalidLength => "length exceeds address space",
+            Self::InvalidUtf8 => "string table entry is not UTF-8",
+            Self::TableAllocation => "FD string table allocation failed",
+            Self::UnknownTag(tag) => return Error::Malformed(format!("unknown value tag {tag}")),
+        };
+        Error::Malformed(detail.into())
+    }
+}
+
 fn push_varuint(out: &mut Vec<u8>, mut value: u64) {
     loop {
         let byte = (value & 0x7f) as u8;
@@ -234,13 +270,12 @@ impl<'a> Reader<'a> {
         reader
             .strings
             .try_reserve(count)
-            .map_err(|_| Error::Malformed("FD string table allocation failed".into()))?;
+            .map_err(|_| InvalidPayload::TableAllocation.error())?;
         for _ in 0..count {
             let raw = reader.blob()?;
-            reader.strings.push(
-                std::str::from_utf8(raw)
-                    .map_err(|_| Error::Malformed("string table entry is not UTF-8".into()))?,
-            );
+            reader
+                .strings
+                .push(std::str::from_utf8(raw).map_err(|_| InvalidPayload::InvalidUtf8.error())?);
         }
         let body_start = reader.pos;
         let body = &data[if version == 1 { body_start } else { 14 }..];
@@ -258,7 +293,7 @@ impl<'a> Reader<'a> {
             let byte = *self.data.get(self.pos).ok_or(Error::Truncated)?;
             self.pos += 1;
             if shift == 63 && byte > 1 {
-                return Err(Error::Malformed("varint overflow".into()));
+                return Err(InvalidPayload::VarintOverflow.error());
             }
             value |= ((byte & 0x7f) as u64) << shift;
             if byte & 0x80 == 0 {
@@ -278,7 +313,7 @@ impl<'a> Reader<'a> {
 
     fn varuint_len(&mut self) -> Result<usize, Error> {
         let value = self.varuint()?;
-        usize::try_from(value).map_err(|_| Error::Malformed("length exceeds address space".into()))
+        usize::try_from(value).map_err(|_| InvalidPayload::InvalidLength.error())
     }
 
     fn f64(&mut self) -> Result<f64, Error> {
@@ -365,7 +400,7 @@ fn write_value<'a>(writer: &mut Writer<'a>, value: &'a Value) -> Result<(), Erro
                 );
             } else if let Some(float) = n.as_f64() {
                 if !float.is_finite() {
-                    return Err(Error::Malformed("non-finite number".into()));
+                    return Err(InvalidPayload::NonFiniteNumber.error());
                 }
                 writer.u8(TAG_FLOAT);
                 writer.f64(float);
@@ -401,17 +436,17 @@ fn read_str_ref<'a>(reader: &mut Reader<'a>, budget: &mut usize) -> Result<&'a s
     let text = *reader.strings.get(id).ok_or(Error::Truncated)?;
     *budget = budget
         .checked_sub(text.len())
-        .ok_or_else(|| Error::Malformed("expanded string limit".into()))?;
+        .ok_or_else(|| InvalidPayload::ExpandedStrings.error())?;
     Ok(text)
 }
 
 fn read_value(reader: &mut Reader<'_>, depth: usize, budget: &mut usize) -> Result<Value, Error> {
     if depth > 128 {
-        return Err(Error::Malformed("value nesting limit".into()));
+        return Err(InvalidPayload::NestingLimit.error());
     }
     *budget = budget
         .checked_sub(16)
-        .ok_or_else(|| Error::Malformed("expanded value limit".into()))?;
+        .ok_or_else(|| InvalidPayload::ExpandedValues.error())?;
     Ok(match reader.tag()? {
         TAG_NULL => Value::Null,
         TAG_FALSE => Value::Bool(false),
@@ -421,7 +456,7 @@ fn read_value(reader: &mut Reader<'_>, depth: usize, budget: &mut usize) -> Resu
         TAG_FLOAT => {
             let n = reader.f64()?;
             if !n.is_finite() {
-                return Err(Error::Malformed("non-finite number".into()));
+                return Err(InvalidPayload::NonFiniteNumber.error());
             }
             Value::from(n)
         }
@@ -449,12 +484,12 @@ fn read_value(reader: &mut Reader<'_>, depth: usize, budget: &mut usize) -> Resu
                     .insert(key, read_value(reader, depth + 1, budget)?)
                     .is_some()
                 {
-                    return Err(Error::Malformed("duplicate key".into()));
+                    return Err(InvalidPayload::DuplicateKey.error());
                 }
             }
             Value::Object(map)
         }
-        other => return Err(Error::Malformed(format!("unknown value tag {other}"))),
+        other => return Err(InvalidPayload::UnknownTag(other).error()),
     })
 }
 
@@ -531,16 +566,19 @@ impl<'de, 'a> BinDeserializer<'de, 'a> {
 
     fn charge_node(&mut self) -> Result<(), BinDeError> {
         if self.depth > 128 {
-            return Err(Error::Malformed("value nesting limit".into()).into());
+            return Err(InvalidPayload::NestingLimit.error().into());
         }
         *self.budget = self
             .budget
             .checked_sub(16)
-            .ok_or_else(|| Error::Malformed("expanded value limit".into()))?;
+            .ok_or_else(|| InvalidPayload::ExpandedValues.error())?;
         Ok(())
     }
 
-    fn deserialize_object_body<V: Visitor<'de>>(&mut self, visitor: V) -> Result<V::Value, BinDeError> {
+    fn deserialize_object_body<V: Visitor<'de>>(
+        &mut self,
+        visitor: V,
+    ) -> Result<V::Value, BinDeError> {
         let len = self.reader.varuint_len()?;
         if len > self.reader.data.len().saturating_sub(self.reader.pos) {
             return Err(Error::Truncated.into());
@@ -628,7 +666,7 @@ impl<'de> MapAccess<'de> for BinMapAccess<'de, '_, '_> {
                         self.de.seen_keys.push(key);
                     }
                     std::cmp::Ordering::Equal => {
-                        return Err(Error::Malformed("duplicate key".into()).into());
+                        return Err(InvalidPayload::DuplicateKey.error().into());
                     }
                     std::cmp::Ordering::Greater => {
                         self.sorted = false;
@@ -642,7 +680,7 @@ impl<'de> MapAccess<'de> for BinMapAccess<'de, '_, '_> {
                             set.insert(earlier);
                         }
                         if !set.insert(key) {
-                            return Err(Error::Malformed("duplicate key".into()).into());
+                            return Err(InvalidPayload::DuplicateKey.error().into());
                         }
                         self.unsorted = Some(set);
                     }
@@ -651,7 +689,7 @@ impl<'de> MapAccess<'de> for BinMapAccess<'de, '_, '_> {
                 self.de.seen_keys.push(key);
             }
         } else if !self.unsorted.as_mut().unwrap().insert(key) {
-            return Err(Error::Malformed("duplicate key".into()).into());
+            return Err(InvalidPayload::DuplicateKey.error().into());
         }
         seed.deserialize(BorrowedStrDeserializer::new(key))
             .map(Some)
@@ -706,7 +744,10 @@ impl<'de> VariantAccess<'de> for BinVariantAccess<'de, '_, '_> {
         result
     }
 
-    fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Result<T::Value, Self::Error> {
+    fn newtype_variant_seed<T: DeserializeSeed<'de>>(
+        self,
+        seed: T,
+    ) -> Result<T::Value, Self::Error> {
         let saved = self.de.depth;
         self.de.depth = saved + 1;
         let result = seed.deserialize(&mut *self.de);
@@ -753,7 +794,7 @@ impl<'de> de::Deserializer<'de> for &mut BinDeserializer<'de, '_> {
             TAG_FLOAT => {
                 let n = self.reader.f64()?;
                 if !n.is_finite() {
-                    return Err(Error::Malformed("non-finite number".into()).into());
+                    return Err(InvalidPayload::NonFiniteNumber.error().into());
                 }
                 visitor.visit_f64(n)
             }
@@ -778,7 +819,7 @@ impl<'de> de::Deserializer<'de> for &mut BinDeserializer<'de, '_> {
                 Ok(value)
             }
             TAG_OBJECT => self.deserialize_object_body(visitor),
-            other => Err(Error::Malformed(format!("unknown value tag {other}")).into()),
+            other => Err(InvalidPayload::UnknownTag(other).error().into()),
         }
     }
 
@@ -846,7 +887,7 @@ fn decode_typed_from_reader<T: de::DeserializeOwned>(
     let mut de = BinDeserializer::new(reader, &mut budget);
     let value = T::deserialize(&mut de).map_err(Error::from)?;
     if reader.consumed() != total_len {
-        return Err(Error::Malformed("trailing bytes".into()));
+        return Err(InvalidPayload::TrailingBytes.error());
     }
     Ok(value)
 }
@@ -897,7 +938,9 @@ impl LimitedJsonVec {
     fn write_json_str(&mut self, s: &str) -> Result<(), StreamErr> {
         let raw = s.as_bytes();
         if raw.is_empty() {
-            return self.push_slice(b"\"\"").map_err(|_| StreamErr::LimitExceeded);
+            return self
+                .push_slice(b"\"\"")
+                .map_err(|_| StreamErr::LimitExceeded);
         }
         if crate::native_accel::json_plain_ascii_prefix(raw) == raw.len() {
             let needed = raw.len().saturating_add(2);
@@ -946,11 +989,11 @@ impl From<Error> for StreamErr {
 
 fn skip_bin_value(reader: &mut Reader<'_>, depth: usize, budget: &mut usize) -> Result<(), Error> {
     if depth > 128 {
-        return Err(Error::Malformed("value nesting limit".into()));
+        return Err(InvalidPayload::NestingLimit.error());
     }
     *budget = budget
         .checked_sub(16)
-        .ok_or_else(|| Error::Malformed("expanded value limit".into()))?;
+        .ok_or_else(|| InvalidPayload::ExpandedValues.error())?;
     match reader.tag()? {
         TAG_NULL | TAG_FALSE | TAG_TRUE => Ok(()),
         TAG_UINT => {
@@ -963,7 +1006,7 @@ fn skip_bin_value(reader: &mut Reader<'_>, depth: usize, budget: &mut usize) -> 
         }
         TAG_FLOAT => {
             if !reader.f64()?.is_finite() {
-                return Err(Error::Malformed("non-finite number".into()));
+                return Err(InvalidPayload::NonFiniteNumber.error());
             }
             Ok(())
         }
@@ -992,7 +1035,7 @@ fn skip_bin_value(reader: &mut Reader<'_>, depth: usize, budget: &mut usize) -> 
             }
             Ok(())
         }
-        other => Err(Error::Malformed(format!("unknown value tag {other}"))),
+        other => Err(InvalidPayload::UnknownTag(other).error()),
     }
 }
 
@@ -1005,15 +1048,21 @@ fn write_bin_as_json(
     patched_schema: &mut bool,
 ) -> Result<(), StreamErr> {
     if depth > 128 {
-        return Err(Error::Malformed("value nesting limit".into()).into());
+        return Err(InvalidPayload::NestingLimit.error().into());
     }
     *budget = budget
         .checked_sub(16)
-        .ok_or_else(|| Error::Malformed("expanded value limit".into()))?;
+        .ok_or_else(|| InvalidPayload::ExpandedValues.error())?;
     match reader.tag()? {
-        TAG_NULL => out.push_slice(b"null").map_err(|_| StreamErr::LimitExceeded),
-        TAG_FALSE => out.push_slice(b"false").map_err(|_| StreamErr::LimitExceeded),
-        TAG_TRUE => out.push_slice(b"true").map_err(|_| StreamErr::LimitExceeded),
+        TAG_NULL => out
+            .push_slice(b"null")
+            .map_err(|_| StreamErr::LimitExceeded),
+        TAG_FALSE => out
+            .push_slice(b"false")
+            .map_err(|_| StreamErr::LimitExceeded),
+        TAG_TRUE => out
+            .push_slice(b"true")
+            .map_err(|_| StreamErr::LimitExceeded),
         TAG_UINT => {
             let n = reader.varuint()?;
             serde_json::to_writer(&mut *out, &n).map_err(|e| {
@@ -1037,7 +1086,7 @@ fn write_bin_as_json(
         TAG_FLOAT => {
             let n = reader.f64()?;
             if !n.is_finite() {
-                return Err(Error::Malformed("non-finite number".into()).into());
+                return Err(InvalidPayload::NonFiniteNumber.error().into());
             }
             serde_json::to_writer(&mut *out, &n).map_err(|e| {
                 if out.exceeded {
@@ -1078,7 +1127,7 @@ fn write_bin_as_json(
                     match prev.cmp(key) {
                         std::cmp::Ordering::Less => {}
                         std::cmp::Ordering::Equal => {
-                            return Err(Error::Malformed("duplicate key".into()).into());
+                            return Err(InvalidPayload::DuplicateKey.error().into());
                         }
                         std::cmp::Ordering::Greater => {
                             return Err(StreamErr::Unsorted);
@@ -1091,7 +1140,10 @@ fn write_bin_as_json(
                 }
                 out.write_json_str(key)?;
                 out.push_byte(b':').map_err(|_| StreamErr::LimitExceeded)?;
-                if depth == 0 && key == "schemaVersion" && let Some(ver) = patch_schema {
+                if depth == 0
+                    && key == "schemaVersion"
+                    && let Some(ver) = patch_schema
+                {
                     skip_bin_value(reader, depth + 1, budget)?;
                     serde_json::to_writer(&mut *out, &ver).map_err(|e| {
                         if out.exceeded {
@@ -1107,7 +1159,7 @@ fn write_bin_as_json(
             }
             out.push_byte(b'}').map_err(|_| StreamErr::LimitExceeded)
         }
-        other => Err(Error::Malformed(format!("unknown value tag {other}")).into()),
+        other => Err(InvalidPayload::UnknownTag(other).error().into()),
     }
 }
 
@@ -1154,7 +1206,7 @@ pub fn decode_value(data: &[u8]) -> Result<Value, Error> {
     let mut reader = Reader::new(data)?;
     let value = read_value(&mut reader, 0, &mut crate::capacity::expanded_value_limit())?;
     if reader.consumed() != data.len() {
-        return Err(Error::Malformed("trailing bytes".into()));
+        return Err(InvalidPayload::TrailingBytes.error());
     }
     Ok(value)
 }
@@ -1349,7 +1401,7 @@ fn write_borrowed_json<'a>(w: &mut Writer<'a>, v: &'a BorrowedJson<'_>) -> Resul
         }
         BorrowedJson::Float(f) => {
             if !f.is_finite() {
-                return Err(Error::Malformed("non-finite float".into()));
+                return Err(InvalidPayload::NonFiniteFloat.error());
             }
             w.u8(TAG_FLOAT);
             w.f64(*f);
@@ -1731,9 +1783,9 @@ impl<'a, 'de> de::Deserializer<'de> for &'a BorrowedJson<'de> {
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
         match self {
-            BorrowedJson::Str(std::borrow::Cow::Borrowed(s)) => {
-                visitor.visit_enum(de::value::BorrowedStrDeserializer::<BorrowedDeError>::new(s))
-            }
+            BorrowedJson::Str(std::borrow::Cow::Borrowed(s)) => visitor.visit_enum(
+                de::value::BorrowedStrDeserializer::<BorrowedDeError>::new(s),
+            ),
             BorrowedJson::Str(std::borrow::Cow::Owned(s)) => {
                 visitor.visit_enum(de::value::StrDeserializer::<BorrowedDeError>::new(s))
             }
@@ -1862,7 +1914,7 @@ pub fn decode_to_validated_json_bytes<E>(
     ) {
         Ok(()) if patch_schema.is_none() || patched_schema => {
             if reader.consumed() != data.len() {
-                return Err(on_bin_error(Error::Malformed("trailing bytes".into())));
+                return Err(on_bin_error(InvalidPayload::TrailingBytes.error()));
             }
             Ok(out.bytes)
         }
@@ -1872,16 +1924,13 @@ pub fn decode_to_validated_json_bytes<E>(
             // Non-canonical key order (or absent top-level schemaVersion that
             // must be inserted in sorted position): fall back to BTreeMap.
             reader.pos = body_start;
-            let mut value = match read_value(
-                &mut reader,
-                0,
-                &mut crate::capacity::expanded_value_limit(),
-            ) {
-                Ok(value) => value,
-                Err(error) => return Err(on_bin_error(error)),
-            };
+            let mut value =
+                match read_value(&mut reader, 0, &mut crate::capacity::expanded_value_limit()) {
+                    Ok(value) => value,
+                    Err(error) => return Err(on_bin_error(error)),
+                };
             if reader.consumed() != data.len() {
-                return Err(on_bin_error(Error::Malformed("trailing bytes".into())));
+                return Err(on_bin_error(InvalidPayload::TrailingBytes.error()));
             }
             if let Some(version) = patch_schema {
                 value["schemaVersion"] = Value::from(version);
@@ -2010,11 +2059,13 @@ mod tests {
             0x1a, 0x45, 0xdf, 0xa3, 0x8f, 0x42, 0x82, 0x84, b'w', b'e', b'b', b'm', 0x42, 0x87,
             0x81, 0x02, 0x42, 0x85, 0x81, 0x02,
         ];
-        paint.video = Some(format!(
-            "data:video/webm;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(ebml_header)
-        )
-        .into());
+        paint.video = Some(
+            format!(
+                "data:video/webm;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(ebml_header)
+            )
+            .into(),
+        );
         paint.image = Some("data:image/png;base64,iVBORw0KGgo=".into());
         assert!(doc.validate().unwrap_err().contains("schema 34"));
         doc.schema_version = 34;
@@ -2353,9 +2404,13 @@ mod tests {
                 .map(|i| seed.wrapping_add((i % 251) as u8))
                 .collect();
             let mut png = Vec::new();
-            PngEncoder::new_with_quality(&mut png, CompressionType::Uncompressed, FilterType::NoFilter)
-                .write_image(&pixels, width, height, image::ExtendedColorType::Rgba8)
-                .unwrap();
+            PngEncoder::new_with_quality(
+                &mut png,
+                CompressionType::Uncompressed,
+                FilterType::NoFilter,
+            )
+            .write_image(&pixels, width, height, image::ExtendedColorType::Rgba8)
+            .unwrap();
             format!(
                 "data:image/png;base64,{}",
                 base64::engine::general_purpose::STANDARD.encode(png)
@@ -2650,15 +2705,25 @@ mod tests {
         let value: Value = serde_json::from_str(&raw_json).unwrap();
         let legacy_bytes = encode_value(&value).unwrap();
         let new_bytes = encode_authored_json(&raw_json).unwrap();
-        assert_eq!(new_bytes, legacy_bytes, "encode_authored_json must be bit-for-bit identical");
+        assert_eq!(
+            new_bytes, legacy_bytes,
+            "encode_authored_json must be bit-for-bit identical"
+        );
 
-        let legacy_doc: Document = serde_json::from_value(decode_value(&new_bytes).unwrap()).unwrap();
+        let legacy_doc: Document =
+            serde_json::from_value(decode_value(&new_bytes).unwrap()).unwrap();
         let direct_doc = decode(&new_bytes).unwrap();
-        assert_eq!(direct_doc, legacy_doc, "direct binfmt::decode must match Value decode");
+        assert_eq!(
+            direct_doc, legacy_doc,
+            "direct binfmt::decode must match Value decode"
+        );
 
         let legacy_json = serde_json::to_string(&value).unwrap();
         let direct_json = decode_authored_json(&new_bytes).unwrap();
-        assert_eq!(direct_json, legacy_json, "streaming decode_authored_json must be byte-exact");
+        assert_eq!(
+            direct_json, legacy_json,
+            "streaming decode_authored_json must be byte-exact"
+        );
 
         // Exact compact JSON limit boundary in encode_json_str_validated:
         // must fail with limit error BEFORE running `validate`.

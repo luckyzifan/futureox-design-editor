@@ -23,6 +23,7 @@ pub(crate) fn digest_hex(bytes: &[u8]) -> String {
     out
 }
 
+mod file_session;
 mod large_document;
 pub mod plugin_storage;
 pub mod protocol;
@@ -33,7 +34,6 @@ mod sketch_inspect;
 mod sketch_preview;
 mod sketch_save;
 mod sketch_session;
-mod file_session;
 mod storage;
 pub mod workspace;
 mod workspace_path;
@@ -137,9 +137,7 @@ impl BackendError {
             futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE
             | futureox_design_foundation::error_codes::FRAME_TOO_LARGE
             | futureox_design_foundation::error_codes::DOCUMENT_RESOURCE_LIMIT
-            | sketch_file::SKETCH_ARCHIVE_TOO_LARGE => {
-                "payload_too_large"
-            }
+            | sketch_file::SKETCH_ARCHIVE_TOO_LARGE => "payload_too_large",
             "INVALID_REQUEST"
             | "INVALID_JSON"
             | "INVALID_DOCUMENT"
@@ -237,9 +235,7 @@ impl Backend {
             // The host-selected recovery directory is app-owned, so the font
             // metadata cache lives beside it. Only *.recovery.json files in
             // that directory are recovery records, so a cache file is inert.
-            fonts: fonts::FontCatalog::system_with_cache(
-                recovery_dir.join("font-catalog-v1.json"),
-            ),
+            fonts: fonts::FontCatalog::system_with_cache(recovery_dir.join("font-catalog-v1.json")),
             sketch_sessions: sketch_session::Sessions::new(recovery_dir.to_path_buf()),
             large_documents: large_document::Sessions::new(recovery_dir.join("large-documents")),
             files: Mutex::new(file_session::FileSessions::new()),
@@ -558,7 +554,11 @@ pub(crate) fn document_hash(value: &Value, limit_code: &'static str) -> Result<S
 
 /// Compute the exact compact JSON serialized length of `value` using SIMD
 /// plain-ASCII prefix scanning without copying bytes into a serialization buffer.
-pub(crate) fn exact_json_value_len(value: &Value, limit: usize, code: &'static str) -> Result<usize> {
+pub(crate) fn exact_json_value_len(
+    value: &Value,
+    limit: usize,
+    code: &'static str,
+) -> Result<usize> {
     struct NumLen(usize);
     impl Write for NumLen {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -578,8 +578,7 @@ pub(crate) fn exact_json_value_len(value: &Value, limit: usize, code: &'static s
         let mut extra = 0usize;
         let mut i = 0usize;
         while i < bytes.len() {
-            let plain =
-                futureox_design_kernel::native_accel::json_plain_ascii_prefix(&bytes[i..]);
+            let plain = futureox_design_kernel::native_accel::json_plain_ascii_prefix(&bytes[i..]);
             i += plain;
             if i < bytes.len() {
                 let b = bytes[i];
@@ -891,6 +890,8 @@ pub(crate) fn bounded_json_framed_with_hash(
             error.to_string(),
         )
     })?;
-    let digest = digest_hex(&futureox_design_kernel::native_accel::sha256_digest(&writer.bytes[embedded_start..embedded_end]));
+    let digest = digest_hex(&futureox_design_kernel::native_accel::sha256_digest(
+        &writer.bytes[embedded_start..embedded_end],
+    ));
     Ok((writer.bytes, digest, embedded_len))
 }

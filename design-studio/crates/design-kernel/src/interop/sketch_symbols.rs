@@ -1,4 +1,6 @@
 use super::*;
+const LAYER_LIBRARY_ID: &str = "sketchLayerFromLibraryObjectID";
+
 /// One admission contract for browsers, Electron and native callers. The
 /// source archive remains a separate file; this document is the editable
 /// compatibility mapping consumed by the shared engine.
@@ -490,7 +492,9 @@ fn apply_sketch_color_override(
         if !target_node.text_runs.is_empty() || slot.contains_key("textRuns") {
             let mut runs: Vec<crate::font::TextRun> = slot
                 .get("textRuns")
-                .and_then(|v| <Vec<crate::font::TextRun> as serde::Deserialize>::deserialize(v).ok())
+                .and_then(|v| {
+                    <Vec<crate::font::TextRun> as serde::Deserialize>::deserialize(v).ok()
+                })
                 .unwrap_or_else(|| target_node.text_runs.to_vec());
             let run_color = gradient_stop_color(color_val, color_space);
             for run in &mut runs {
@@ -631,10 +635,7 @@ enum MasterSwapSummary<'a> {
     Unclean,
 }
 
-fn summarize_master_swaps<'a>(
-    document: &'a Document,
-    master_id: &'a str,
-) -> MasterSwapSummary<'a> {
+fn summarize_master_swaps<'a>(document: &'a Document, master_id: &'a str) -> MasterSwapSummary<'a> {
     let mut edges = Vec::new();
     let mut pending: Vec<&'a str> = vec![master_id];
     let mut visited: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
@@ -911,8 +912,7 @@ impl<'a> OverrideScopeIndex<'a> {
         };
         pending.push(root_key.as_str());
         let mut visited: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
-        let mut map: std::collections::HashMap<String, &'a Node> =
-            std::collections::HashMap::new();
+        let mut map: std::collections::HashMap<String, &'a Node> = std::collections::HashMap::new();
         while let Some(id) = pending.pop() {
             if !visited.insert(id) || visited.len() > 20000 {
                 return ScopeLookupEntry::Unclean;
@@ -921,7 +921,7 @@ impl<'a> OverrideScopeIndex<'a> {
                 return ScopeLookupEntry::Unclean;
             };
             map.entry(id.to_ascii_uppercase()).or_insert(node);
-            if let Some(wire) = sketch_binding(document, node, "sketchLayerFromLibraryObjectID") {
+            if let Some(wire) = sketch_binding(document, node, LAYER_LIBRARY_ID) {
                 map.entry(wire.to_ascii_uppercase()).or_insert(node);
                 map.entry(sketch_id(wire).to_ascii_uppercase())
                     .or_insert(node);
@@ -949,7 +949,7 @@ fn lookup_scope_uncached<'a>(
             return Err(OverrideTargetError::MissingLayer(part.to_owned()));
         };
         if id.eq_ignore_ascii_case(part)
-            || sketch_binding(document, node, "sketchLayerFromLibraryObjectID").is_some_and(|wire| {
+            || sketch_binding(document, node, LAYER_LIBRARY_ID).is_some_and(|wire| {
                 wire.eq_ignore_ascii_case(part) || sketch_id(wire).eq_ignore_ascii_case(part)
             })
         {

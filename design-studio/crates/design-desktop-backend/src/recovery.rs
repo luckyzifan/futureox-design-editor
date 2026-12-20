@@ -258,7 +258,9 @@ impl RecoveryStore {
             Err(error)
                 if matches!(
                     error.code,
-                    "INVALID_PATH" | "NOT_FOUND" | futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE
+                    "INVALID_PATH"
+                        | "NOT_FOUND"
+                        | futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE
                 ) =>
             {
                 return Ok(None);
@@ -545,7 +547,10 @@ mod tests {
         drop(store);
 
         let reopened = RecoveryStore::new(&root).unwrap();
-        assert_eq!(reopened.read("session-clean").unwrap().document["name"], "New");
+        assert_eq!(
+            reopened.read("session-clean").unwrap().document["name"],
+            "New"
+        );
         for i in 0..5 {
             assert!(
                 !root.join(format!(".fd-write-stale-{i}.tmp")).exists(),
@@ -589,10 +594,8 @@ mod tests {
 
     #[test]
     fn validated_entry_and_raw_write_preserve_hash_and_pretty_printed_fallback() {
-        let root = std::env::temp_dir().join(format!(
-            "futureox-recovery-parity-{}",
-            crate::unique_id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("futureox-recovery-parity-{}", crate::unique_id()));
         let store = RecoveryStore::new(&root).unwrap();
         let doc1 = json!({
             "schemaVersion": 1,
@@ -628,7 +631,10 @@ mod tests {
         tampered["document"]["name"] = json!("Tampered");
         fs::write(&rec_path, serde_json::to_vec(&tampered).unwrap()).unwrap();
         assert_eq!(store.read("rec-1").unwrap_err().code, "INVALID_RECOVERY");
-        assert_eq!(store.read_entry("rec-1").unwrap_err().code, "INVALID_RECOVERY");
+        assert_eq!(
+            store.read_entry("rec-1").unwrap_err().code,
+            "INVALID_RECOVERY"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

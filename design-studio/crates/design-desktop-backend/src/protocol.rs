@@ -918,11 +918,9 @@ fn dispatch(
             parse_params::<Empty>(params)?;
             output(backend.recovery_list()?)
         }
-        "recovery.read" => {
-            output_recovery_record(
-                backend.recovery_read(&parse_params::<RecoveryId>(params)?.recovery_id)?,
-            )
-        }
+        "recovery.read" => output_recovery_record(
+            backend.recovery_read(&parse_params::<RecoveryId>(params)?.recovery_id)?,
+        ),
         "recovery.remove" => Ok(
             json!({"removed":backend.recovery_remove(&parse_params::<RecoveryId>(params)?.recovery_id)?}),
         ),

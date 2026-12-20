@@ -1370,15 +1370,12 @@ fn apply_typed_binding(
             return Ok(());
         }
         "textStyle.fontId" => {
-            n.text_style
-                .get_or_insert_with(Default::default)
-                .font_id = parse_str(val)?.to_owned();
+            n.text_style.get_or_insert_with(Default::default).font_id = parse_str(val)?.to_owned();
             return Ok(());
         }
         "textStyle.weight" => {
-            n.text_style
-                .get_or_insert_with(Default::default)
-                .weight = f32::deserialize(val).map_err(|e| e.to_string())?;
+            n.text_style.get_or_insert_with(Default::default).weight =
+                f32::deserialize(val).map_err(|e| e.to_string())?;
             return Ok(());
         }
         "textStyle.lineHeight" => {

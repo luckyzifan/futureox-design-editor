@@ -13,12 +13,12 @@ use crate::{
     scene::{Document, DocumentNodes, Node, Page},
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 fn add_id<'a>(
     id: &str,
     nodes: &'a DocumentNodes,
-    included: &mut BTreeSet<&'a str>,
+    included: &mut HashSet<&'a str>,
     queue: &mut VecDeque<&'a str>,
 ) {
     if let Some((key, _)) = nodes.get_key_value(id)
@@ -31,7 +31,7 @@ fn add_id<'a>(
 fn add_component_value<'a>(
     value: &Value,
     nodes: &'a DocumentNodes,
-    included: &mut BTreeSet<&'a str>,
+    included: &mut HashSet<&'a str>,
     queue: &mut VecDeque<&'a str>,
 ) {
     match value {
@@ -40,7 +40,7 @@ fn add_component_value<'a>(
                 .get(id)
                 .is_some_and(|node| node.component.is_some() || node.component_set)
             {
-                add_id(id, nodes, included, queue);
+                add_id(id.as_str(), nodes, included, queue);
             }
         }
         Value::Array(values) => {
@@ -60,7 +60,7 @@ fn add_component_value<'a>(
 fn add_instance_swap_default<'a>(
     property: &crate::components::Property,
     nodes: &'a DocumentNodes,
-    included: &mut BTreeSet<&'a str>,
+    included: &mut HashSet<&'a str>,
     queue: &mut VecDeque<&'a str>,
 ) {
     if property.kind != PropertyKind::InstanceSwap {
@@ -72,7 +72,7 @@ fn add_instance_swap_default<'a>(
             .get(value.as_str())
             .is_some_and(|node| node.component.is_some())
         {
-            add_id(value, nodes, included, queue);
+            add_id(value.as_str(), nodes, included, queue);
         }
     }
 }
@@ -142,14 +142,16 @@ pub(crate) fn build_with_index(
         if let Some(idx) = index {
             idx.parents.parent_of(id)
         } else {
-            fallback_parent.as_ref().and_then(|map| map.get(id).copied())
+            fallback_parent
+                .as_ref()
+                .and_then(|map| map.get(id).copied())
         }
     };
 
-    let mut included: BTreeSet<&str> = BTreeSet::new();
-    let mut queue: VecDeque<&str> = VecDeque::new();
+    let mut included = HashSet::<&str>::new();
+    let mut queue = VecDeque::<&str>::new();
     for child in &target_page.children {
-        add_id(child, nodes, &mut included, &mut queue);
+        add_id(child.as_str(), nodes, &mut included, &mut queue);
     }
     loop {
         while let Some(id) = queue.pop_front() {
@@ -157,13 +159,18 @@ pub(crate) fn build_with_index(
                 return Ok(None);
             };
             for child in &node.children {
-                add_id(child, nodes, &mut included, &mut queue);
+                add_id(child.as_str(), nodes, &mut included, &mut queue);
             }
             if let Some(instance) = &node.instance {
-                add_id(&instance.component_id, nodes, &mut included, &mut queue);
+                add_id(
+                    instance.component_id.as_str(),
+                    nodes,
+                    &mut included,
+                    &mut queue,
+                );
                 for roots in instance.slot_contents.values() {
                     for root in roots {
-                        add_id(root, nodes, &mut included, &mut queue);
+                        add_id(root.as_str(), nodes, &mut included, &mut queue);
                     }
                 }
                 for fields in instance.overrides.values() {
@@ -216,7 +223,7 @@ pub(crate) fn build_with_index(
         }
     }
 
-    let mut target_reachable: BTreeSet<&str> = BTreeSet::new();
+    let mut target_reachable: HashSet<&str> = HashSet::with_capacity(target_page.children.len());
     let mut stack: Vec<&str> = target_page.children.iter().map(String::as_str).collect();
     while let Some(id) = stack.pop() {
         if !target_reachable.insert(id) {
@@ -263,6 +270,9 @@ pub(crate) fn build_with_index(
             .entry(page_index)
             .or_default()
             .push(id.to_owned());
+    }
+    for roots in dependency_roots.values_mut() {
+        roots.sort_unstable();
     }
 
     let mut pages = vec![target_page.clone()];

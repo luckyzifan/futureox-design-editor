@@ -31,7 +31,12 @@ pub(crate) struct AppliedDocument {
 }
 impl AppliedDocument {
     pub(crate) fn into_install_parts(self) -> (Document, usize, Option<Vec<String>>, bool) {
-        (self.document, self.serialized_bytes, self.local_nodes, self.stable_images)
+        (
+            self.document,
+            self.serialized_bytes,
+            self.local_nodes,
+            self.stable_images,
+        )
     }
     pub(crate) fn document(&self) -> &Document {
         &self.document
@@ -70,19 +75,25 @@ pub(crate) fn document_size_count_calls() -> usize {
 pub(crate) fn serialized_document_size(document: &Document) -> Result<usize, EditError> {
     #[cfg(test)]
     DOCUMENT_SIZE_COUNT_CALLS.with(|calls| calls.set(calls.get() + 1));
-    count_json_bytes(document, crate::capacity::document_byte_limit()).map_err(|e| error("document_budget", e.to_string()))
+    count_json_bytes(document, crate::capacity::document_byte_limit())
+        .map_err(|e| error("document_budget", e.to_string()))
 }
 /// Exact wire size without allocating a discarded JSON byte buffer.
 pub(crate) fn serialized_size(value: &impl Serialize) -> Result<usize, serde_json::Error> {
     count_json_bytes(value, usize::MAX)
 }
-pub(crate) fn count_json_bytes(value: &impl Serialize, limit: usize) -> Result<usize, serde_json::Error> {
+pub(crate) fn count_json_bytes(
+    value: &impl Serialize,
+    limit: usize,
+) -> Result<usize, serde_json::Error> {
     struct Counter<'a>(&'a mut usize, usize);
     impl std::io::Write for Counter<'_> {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             *self.0 = self.0.saturating_add(bytes.len());
             if *self.0 > self.1 {
-                return Err(std::io::Error::other("DOCUMENT_RESOURCE_LIMIT: serialized document exceeds this session's resource allowance"));
+                return Err(std::io::Error::other(
+                    "DOCUMENT_RESOURCE_LIMIT: serialized document exceeds this session's resource allowance",
+                ));
             }
             Ok(bytes.len())
         }
@@ -104,8 +115,11 @@ mod byte_budget_tests {
         let value = serde_json::json!({"text":"中文\n\t\"\\😀", "values":[-0.0,1e-20,123456.75],"children":[]});
         let expected = serde_json::to_vec(&value).unwrap();
         assert_eq!(serialized_size(&value).unwrap(), expected.len());
-        assert_eq!(count_json_bytes(&value, expected.len()).unwrap(), expected.len());
-        assert!(count_json_bytes(&value, expected.len()-1).is_err());
+        assert_eq!(
+            count_json_bytes(&value, expected.len()).unwrap(),
+            expected.len()
+        );
+        assert!(count_json_bytes(&value, expected.len() - 1).is_err());
     }
 }
 impl DocumentPatch {
@@ -170,58 +184,87 @@ impl DocumentPatch {
         Ok(Self { nodes, fields })
     }
     pub(crate) fn apply(&self, before: &Document) -> Result<Document, EditError> {
-        self.apply_with_size(before).map(|applied| applied.into_parts().0)
+        self.apply_with_size(before)
+            .map(|applied| applied.into_parts().0)
     }
     /// The caller owns a validated baseline and its exact serialization size.
     /// The existing local-property gate excludes graph and document changes.
-    pub(crate) fn apply_local_with_size(&self, before: &Document, baseline_bytes: usize) -> Result<Option<AppliedDocument>, EditError> {
+    pub(crate) fn apply_local_with_size(
+        &self,
+        before: &Document,
+        baseline_bytes: usize,
+    ) -> Result<Option<AppliedDocument>, EditError> {
         if let Some(reordered) = self.apply_local_reorder_with_size(before, baseline_bytes)? {
             return Ok(Some(reordered));
         }
         if let Some(appended) = self.apply_local_leaf_append_with_size(before, baseline_bytes)? {
             return Ok(Some(appended));
         }
-        if !self.is_local_properties(before) { return Ok(None); }
-        fn images(node: &Node) -> impl Iterator<Item=&std::sync::Arc<str>> {
-            node.fills.iter().chain(node.strokes.iter().map(|s| &s.paint)).filter_map(|p| p.image.as_ref())
+        if !self.is_local_properties(before) {
+            return Ok(None);
+        }
+        fn images(node: &Node) -> impl Iterator<Item = &std::sync::Arc<str>> {
+            node.fills
+                .iter()
+                .chain(node.strokes.iter().map(|s| &s.paint))
+                .filter_map(|p| p.image.as_ref())
         }
         let mut bytes = baseline_bytes;
         let mut stable_images = true;
         for (id, node) in &self.nodes {
             let node = node.as_ref().unwrap();
-            let old = serialized_size(&before.nodes[id]).map_err(|e| error("serialization", e.to_string()))?;
+            let old = serialized_size(&before.nodes[id])
+                .map_err(|e| error("serialization", e.to_string()))?;
             let next = serialized_size(node).map_err(|e| error("serialization", e.to_string()))?;
-            bytes = bytes.checked_sub(old).and_then(|size| size.checked_add(next))
+            bytes = bytes
+                .checked_sub(old)
+                .and_then(|size| size.checked_add(next))
                 .ok_or_else(|| error("document_budget", "Invalid incremental document size"))?;
             stable_images &= images(&before.nodes[id]).eq(images(node));
         }
         // Only an actual image change needs a pass over the old owners. Read
         // them immutably; normalizing a replacement must not detach siblings.
         let mut owners = std::collections::HashSet::new();
-        if !stable_images { owners.extend(before.nodes.values().flat_map(images).cloned()); }
+        if !stable_images {
+            owners.extend(before.nodes.values().flat_map(images).cloned());
+        }
         // Installed editable scenes share their topology and immutable node
         // slots. Only the replacements below detach from the old snapshot.
         let mut document = before.clone();
         for (id, next) in &self.nodes {
             let mut node = next.as_ref().unwrap().clone();
             node.compact_storage();
-            let new_images = node.fills.iter_mut().chain(node.strokes.iter_mut().map(|s| &mut s.paint))
+            let new_images = node
+                .fills
+                .iter_mut()
+                .chain(node.strokes.iter_mut().map(|s| &mut s.paint))
                 .filter_map(|paint| paint.image.as_mut());
             if stable_images {
-                for (uri, old) in new_images.zip(images(&before.nodes[id])) { *uri = old.clone(); }
+                for (uri, old) in new_images.zip(images(&before.nodes[id])) {
+                    *uri = old.clone();
+                }
             } else {
                 for uri in new_images {
-                    if let Some(old) = owners.get(uri) { *uri = old.clone(); }
-                    else { owners.insert(uri.clone()); }
+                    if let Some(old) = owners.get(uri) {
+                        *uri = old.clone();
+                    } else {
+                        owners.insert(uri.clone());
+                    }
                 }
             }
             document.nodes.set(id, node);
         }
         let changed = self.nodes.keys().cloned().collect();
-        document.validate_local_property_edit(before, &changed).map_err(|e| error("invalid_document", e))?;
+        document
+            .validate_local_property_edit(before, &changed)
+            .map_err(|e| error("invalid_document", e))?;
         crate::capacity::check_document_bytes(bytes).map_err(|e| error("document_budget", e))?;
-        Ok(Some(AppliedDocument { document, serialized_bytes: bytes,
-            local_nodes: Some(self.nodes.keys().cloned().collect()), stable_images }))
+        Ok(Some(AppliedDocument {
+            document,
+            serialized_bytes: bytes,
+            local_nodes: Some(self.nodes.keys().cloned().collect()),
+            stable_images,
+        }))
     }
     /// A single new childless stroke leaf appended to an existing parent.
     /// Keeps the exact serialized-size receipt by measuring only the new leaf
@@ -402,24 +445,40 @@ impl DocumentPatch {
             stable_images: true,
         }))
     }
-    fn apply_local_reorder_with_size(&self, before: &Document, baseline_bytes: usize) -> Result<Option<AppliedDocument>, EditError> {
+    fn apply_local_reorder_with_size(
+        &self,
+        before: &Document,
+        baseline_bytes: usize,
+    ) -> Result<Option<AppliedDocument>, EditError> {
         if self.fields.len() == 1 && self.fields.contains_key("pages") && self.nodes.is_empty() {
             let pages: Vec<crate::scene::Page> =
                 serde::Deserialize::deserialize(&self.fields["pages"])
                     .map_err(|e| error("invalid_field", e.to_string()))?;
-            if pages.len() != before.pages.len() { return Ok(None); }
+            if pages.len() != before.pages.len() {
+                return Ok(None);
+            }
             let mut changed = false;
             for (bp, ap) in before.pages.iter().zip(&pages) {
-                if bp.id != ap.id || bp.name != ap.name || bp.background != ap.background || bp.guides != ap.guides {
+                if bp.id != ap.id
+                    || bp.name != ap.name
+                    || bp.background != ap.background
+                    || bp.guides != ap.guides
+                {
                     return Ok(None);
                 }
-                if bp.children == ap.children { continue; }
-                if crate::dirty_region::displaced_child_permutation_ids(&bp.children, &ap.children).is_none() {
+                if bp.children == ap.children {
+                    continue;
+                }
+                if crate::dirty_region::displaced_child_permutation_ids(&bp.children, &ap.children)
+                    .is_none()
+                {
                     return Ok(None);
                 }
                 changed = true;
             }
-            if !changed { return Ok(None); }
+            if !changed {
+                return Ok(None);
+            }
             let mut document = before.clone();
             document.pages = pages;
             return Ok(Some(AppliedDocument {
@@ -439,7 +498,8 @@ impl DocumentPatch {
             return Ok(None);
         };
         if old.children == next.children
-            || crate::dirty_region::displaced_child_permutation_ids(&old.children, &next.children).is_none()
+            || crate::dirty_region::displaced_child_permutation_ids(&old.children, &next.children)
+                .is_none()
         {
             return Ok(None);
         }
@@ -470,7 +530,10 @@ impl DocumentPatch {
         }
         self.apply_fields_and_validate(result)
     }
-    fn apply_fields_and_validate(&self, mut result: Document) -> Result<AppliedDocument, EditError> {
+    fn apply_fields_and_validate(
+        &self,
+        mut result: Document,
+    ) -> Result<AppliedDocument, EditError> {
         for (key, value) in &self.fields {
             macro_rules! set {
                 ($field:ident) => {
@@ -525,7 +588,12 @@ impl DocumentPatch {
                 .with_resources(&result.fonts)
                 .map_err(|e| error("invalid_font", e))?;
         }
-        Ok(AppliedDocument { document: result, serialized_bytes, local_nodes: None, stable_images: false })
+        Ok(AppliedDocument {
+            document: result,
+            serialized_bytes,
+            local_nodes: None,
+            stable_images: false,
+        })
     }
     fn empty(&self) -> bool {
         self.nodes.is_empty() && self.fields.is_empty()
@@ -597,7 +665,11 @@ impl DocumentEditor {
             Ok(())
         }
     }
-    fn apply_shared(base: &Document, base_bytes: usize, patch: &DocumentPatch) -> Result<(Document, usize), EditError> {
+    fn apply_shared(
+        base: &Document,
+        base_bytes: usize,
+        patch: &DocumentPatch,
+    ) -> Result<(Document, usize), EditError> {
         if let Some(applied) = patch.apply_local_with_size(base, base_bytes)? {
             let (mut doc, bytes) = applied.into_parts();
             doc.nodes.share();
@@ -606,7 +678,9 @@ impl DocumentEditor {
         if let Some(nodes) = base.nodes.structural_patch(&patch.nodes) {
             let mut candidate = base.clone();
             candidate.nodes = nodes;
-            return patch.apply_fields_and_validate(candidate).map(AppliedDocument::into_parts);
+            return patch
+                .apply_fields_and_validate(candidate)
+                .map(AppliedDocument::into_parts);
         }
         let (mut doc, bytes) = patch.apply_with_size(base)?.into_parts();
         doc.nodes.share();
@@ -650,7 +724,8 @@ impl DocumentEditor {
         if patch.is_local_properties(&self.document) {
             return self.publish_local(patch);
         }
-        let (candidate, candidate_bytes) = Self::apply_shared(&self.document, self.document_bytes, &patch)?;
+        let (candidate, candidate_bytes) =
+            Self::apply_shared(&self.document, self.document_bytes, &patch)?;
         self.publish_with_size(candidate, candidate_bytes)
     }
     fn publish_local(&mut self, mut forward: DocumentPatch) -> Result<EditResult, EditError> {
@@ -680,10 +755,8 @@ impl DocumentEditor {
                 .ok_or_else(|| error("document_budget", "Invalid incremental document size"))?;
         }
         crate::capacity::check_document_bytes(size).map_err(|e| error("document_budget", e))?;
-        let bytes = serialized_size(&forward)
-            .map_err(|e| error("serialization", e.to_string()))?
-            + serialized_size(&inverse)
-                .map_err(|e| error("serialization", e.to_string()))?;
+        let bytes = serialized_size(&forward).map_err(|e| error("serialization", e.to_string()))?
+            + serialized_size(&inverse).map_err(|e| error("serialization", e.to_string()))?;
         if bytes > crate::capacity::expanded_value_limit() {
             return Err(error("history_budget", "Edit exceeds undo budget"));
         }
@@ -701,7 +774,9 @@ impl DocumentEditor {
         self.document = candidate;
         self.retained_bytes -= self.redo.iter().map(|e| e.bytes).sum::<usize>();
         self.redo.clear();
-        while self.undo.len() >= 80 || self.retained_bytes + bytes > crate::capacity::expanded_value_limit() {
+        while self.undo.len() >= 80
+            || self.retained_bytes + bytes > crate::capacity::expanded_value_limit()
+        {
             self.retained_bytes -= self.undo.remove(0).bytes;
         }
         self.undo.push(Entry {
@@ -714,16 +789,18 @@ impl DocumentEditor {
         self.revision += 1;
         Ok(self.result(forward))
     }
-    fn publish_with_size(&mut self, mut candidate: Document, candidate_bytes: usize) -> Result<EditResult, EditError> {
+    fn publish_with_size(
+        &mut self,
+        mut candidate: Document,
+        candidate_bytes: usize,
+    ) -> Result<EditResult, EditError> {
         let forward = DocumentPatch::between(&self.document, &candidate)?;
         if forward.empty() {
             return Ok(self.result(forward));
         }
         let inverse = Self::inverse_for(&self.document, &forward)?;
-        let bytes = serialized_size(&forward)
-            .map_err(|e| error("serialization", e.to_string()))?
-            + serialized_size(&inverse)
-                .map_err(|e| error("serialization", e.to_string()))?;
+        let bytes = serialized_size(&forward).map_err(|e| error("serialization", e.to_string()))?
+            + serialized_size(&inverse).map_err(|e| error("serialization", e.to_string()))?;
         let budget = crate::capacity::expanded_value_limit();
         if bytes > budget {
             return Err(error(
@@ -758,7 +835,8 @@ impl DocumentEditor {
         let Some(entry) = self.undo.last() else {
             return Ok(self.result(DocumentPatch::default()));
         };
-        let (next, next_bytes) = Self::apply_shared(&self.document, self.document_bytes, &entry.inverse)?;
+        let (next, next_bytes) =
+            Self::apply_shared(&self.document, self.document_bytes, &entry.inverse)?;
         let patch = entry.inverse.clone();
         let entry = self.undo.pop().expect("checked undo entry");
         self.redo.push(entry);
@@ -777,7 +855,8 @@ impl DocumentEditor {
         let Some(entry) = self.redo.last() else {
             return Ok(self.result(DocumentPatch::default()));
         };
-        let (next, next_bytes) = Self::apply_shared(&self.document, self.document_bytes, &entry.forward)?;
+        let (next, next_bytes) =
+            Self::apply_shared(&self.document, self.document_bytes, &entry.forward)?;
         let patch = entry.forward.clone();
         let entry = self.redo.pop().expect("checked redo entry");
         self.undo.push(entry);
@@ -825,7 +904,6 @@ impl DocumentEditor {
     }
 }
 
-
 #[cfg(test)]
 mod applied_document_size_tests {
     use super::*;
@@ -836,16 +914,28 @@ mod applied_document_size_tests {
             "schemaVersion": 2, "id": "size-receipt", "name": "size",
             "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["n"]}],
             "nodes": {"n": {"id": "n", "kind": "rectangle", "width": 16, "height": 20}}
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     fn check(before: &Document, patch: &DocumentPatch) -> Document {
         let original = serde_json::to_vec(before).unwrap();
         let (document, bytes) = patch.apply_with_size(before).unwrap().into_parts();
         assert_eq!(bytes, serde_json::to_vec(&document).unwrap().len());
-        assert!(bytes > 0, "an unchanged document is not a zero-byte receipt");
-        assert_eq!(patch.apply(before).unwrap(), document, "the existing wrapper stays identical");
-        assert_eq!(serde_json::to_vec(before).unwrap(), original, "application does not mutate the base");
+        assert!(
+            bytes > 0,
+            "an unchanged document is not a zero-byte receipt"
+        );
+        assert_eq!(
+            patch.apply(before).unwrap(),
+            document,
+            "the existing wrapper stays identical"
+        );
+        assert_eq!(
+            serde_json::to_vec(before).unwrap(),
+            original,
+            "application does not mutate the base"
+        );
         document
     }
 
@@ -861,10 +951,15 @@ mod applied_document_size_tests {
             // Explicitly include the node: f64 PartialEq considers +0 and -0
             // equal, so `between` alone is not evidence that -0 was applied.
             let mut patch = DocumentPatch::between(&before, &next).unwrap();
-            patch.nodes.insert("n".into(), Some(next.nodes["n"].clone()));
+            patch
+                .nodes
+                .insert("n".into(), Some(next.nodes["n"].clone()));
             let actual = check(&before, &patch);
             assert_eq!(actual.nodes["n"].transform.0[4].to_bits(), x.to_bits());
-            assert_eq!(serde_json::to_vec(&actual).unwrap(), serde_json::to_vec(&next).unwrap());
+            assert_eq!(
+                serde_json::to_vec(&actual).unwrap(),
+                serde_json::to_vec(&next).unwrap()
+            );
         }
     }
 
@@ -874,7 +969,10 @@ mod applied_document_size_tests {
         let mut next = before.clone();
         next.nodes.remove("n");
         next.pages[0].children.clear();
-        assert_eq!(check(&before, &DocumentPatch::between(&before, &next).unwrap()), next);
+        assert_eq!(
+            check(&before, &DocumentPatch::between(&before, &next).unwrap()),
+            next
+        );
     }
 
     #[test]
@@ -884,13 +982,28 @@ mod applied_document_size_tests {
         let mut invalid_node = before.nodes["n"].clone();
         invalid_node.transform.0[4] = f64::NAN;
         let patches = [
-            DocumentPatch { nodes: [("n".into(), Some(invalid_node))].into(), fields: BTreeMap::new() },
-            DocumentPatch { nodes: BTreeMap::new(), fields: [("schemaVersion".into(), json!(0))].into() },
-            DocumentPatch { nodes: BTreeMap::new(), fields: [("unknownReceiptField".into(), json!(1))].into() },
-            DocumentPatch { nodes: [("n".into(), None)].into(), fields: BTreeMap::new() },
+            DocumentPatch {
+                nodes: [("n".into(), Some(invalid_node))].into(),
+                fields: BTreeMap::new(),
+            },
+            DocumentPatch {
+                nodes: BTreeMap::new(),
+                fields: [("schemaVersion".into(), json!(0))].into(),
+            },
+            DocumentPatch {
+                nodes: BTreeMap::new(),
+                fields: [("unknownReceiptField".into(), json!(1))].into(),
+            },
+            DocumentPatch {
+                nodes: [("n".into(), None)].into(),
+                fields: BTreeMap::new(),
+            },
         ];
         for patch in patches {
-            let checked = patch.apply_with_size(&before).err().expect("must not issue a receipt");
+            let checked = patch
+                .apply_with_size(&before)
+                .err()
+                .expect("must not issue a receipt");
             assert_eq!(checked, patch.apply(&before).unwrap_err());
             assert_eq!(serde_json::to_vec(&before).unwrap(), original);
         }
@@ -911,15 +1024,26 @@ mod applied_document_size_tests {
         next.name = "renamed \"文档\"".into();
         next.nodes.get_mut("n").unwrap().transform.0[4] = -1234.875;
         let mut editor = DocumentEditor::new(before.clone()).unwrap();
-        editor.apply(0, DocumentPatch::between(&before, &next).unwrap()).unwrap();
+        editor
+            .apply(0, DocumentPatch::between(&before, &next).unwrap())
+            .unwrap();
         assert_eq!(editor.document(), &next);
-        assert_eq!(editor.document_bytes, serde_json::to_vec(editor.document()).unwrap().len());
+        assert_eq!(
+            editor.document_bytes,
+            serde_json::to_vec(editor.document()).unwrap().len()
+        );
         editor.undo().unwrap();
         assert_eq!(editor.document(), &before);
-        assert_eq!(editor.document_bytes, serde_json::to_vec(editor.document()).unwrap().len());
+        assert_eq!(
+            editor.document_bytes,
+            serde_json::to_vec(editor.document()).unwrap().len()
+        );
         editor.redo().unwrap();
         assert_eq!(editor.document(), &next);
-        assert_eq!(editor.document_bytes, serde_json::to_vec(editor.document()).unwrap().len());
+        assert_eq!(
+            editor.document_bytes,
+            serde_json::to_vec(editor.document()).unwrap().len()
+        );
     }
 }
 
@@ -933,7 +1057,8 @@ mod receipt_failure_boundary_tests {
             "schemaVersion": 2, "id": "receipt-failures", "name": "before",
             "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["n"]}],
             "nodes": {"n": {"id": "n", "kind": "rectangle", "width": 16, "height": 20}}
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     #[test]
@@ -942,7 +1067,11 @@ mod receipt_failure_boundary_tests {
         let serialized = serde_json::to_vec(&before).unwrap();
         let patch = DocumentPatch {
             nodes: Default::default(),
-            fields: [("fonts".into(), json!({"bad": {"family": "Broken", "data": "!"}}))].into(),
+            fields: [(
+                "fonts".into(),
+                json!({"bad": {"family": "Broken", "data": "!"}}),
+            )]
+            .into(),
         };
         let error = patch.apply_with_size(&before).err().unwrap();
         assert_eq!(error.code, "invalid_font");
@@ -950,7 +1079,10 @@ mod receipt_failure_boundary_tests {
         assert_eq!(serde_json::to_vec(&before).unwrap(), serialized);
         let mut invalid = patch;
         invalid.fields.insert("schemaVersion".into(), json!(0));
-        assert_eq!(invalid.apply_with_size(&before).err().unwrap().code, "invalid_document");
+        assert_eq!(
+            invalid.apply_with_size(&before).err().unwrap().code,
+            "invalid_document"
+        );
     }
 
     // This test changes the pinned process capacity. Run ALONE in a fresh
@@ -978,9 +1110,15 @@ mod receipt_failure_boundary_tests {
         assert_eq!(error, rejected.apply(&before).unwrap_err());
         assert_eq!(before.name, "before");
         let mut both = rejected;
-        both.fields.insert("fonts".into(), json!({"bad": {"family": "Broken", "data": "!"}}));
-        assert_eq!(both.apply_with_size(&before).err().unwrap().code, "document_budget",
-            "the original byte-budget-before-font failure ordering is retained");
+        both.fields.insert(
+            "fonts".into(),
+            json!({"bad": {"family": "Broken", "data": "!"}}),
+        );
+        assert_eq!(
+            both.apply_with_size(&before).err().unwrap().code,
+            "document_budget",
+            "the original byte-budget-before-font failure ordering is retained"
+        );
     }
 }
 
@@ -1070,7 +1208,8 @@ mod local_leaf_append_tests {
 
         // Invalid network reference: node validation must reject it.
         let mut bad_network = stroke("ink");
-        std::sync::Arc::make_mut(bad_network.network.as_mut().unwrap()).edges[0].to = "missing".into();
+        std::sync::Arc::make_mut(bad_network.network.as_mut().unwrap()).edges[0].to =
+            "missing".into();
         let (_, patch) = append_patch(&before, "ink", bad_network);
         assert_eq!(
             patch

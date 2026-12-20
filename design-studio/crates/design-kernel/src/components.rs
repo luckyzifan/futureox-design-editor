@@ -1152,12 +1152,12 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
                 n.font_size = f64::deserialize(v).map_err(err)?;
             }
             "textStyle" => {
-                n.text_style = Option::<Box<crate::font::TextStyle>>::deserialize(v).map_err(err)?;
+                n.text_style =
+                    Option::<Box<crate::font::TextStyle>>::deserialize(v).map_err(err)?;
             }
             "textRuns" => {
-                n.text_runs =
-                    crate::scene::ColdNodeVec::<crate::font::TextRun>::deserialize(v)
-                        .map_err(err)?;
+                n.text_runs = crate::scene::ColdNodeVec::<crate::font::TextRun>::deserialize(v)
+                    .map_err(err)?;
             }
             "visible" => {
                 n.visible = bool::deserialize(v).map_err(err)?;
@@ -1187,7 +1187,8 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
                 n.radii = <[f64; 4]>::deserialize(v).map_err(err)?;
             }
             "cornerStyle" => {
-                n.corner_style = Option::<crate::scene::CornerStyle>::deserialize(v).map_err(err)?;
+                n.corner_style =
+                    Option::<crate::scene::CornerStyle>::deserialize(v).map_err(err)?;
             }
             "cornerStyles" => {
                 n.corner_styles =
@@ -1696,9 +1697,9 @@ impl Builder<'_> {
             .get(&qualify(prefix, "$root"))
             .and_then(|f| f.get("propertyValues"))
         {
-            actual.property_values.extend(
-                BTreeMap::<String, Value>::deserialize(values).map_err(|e| e.to_string())?,
-            )
+            actual
+                .property_values
+                .extend(BTreeMap::<String, Value>::deserialize(values).map_err(|e| e.to_string())?)
         }
         let template_keys = self
             .templates

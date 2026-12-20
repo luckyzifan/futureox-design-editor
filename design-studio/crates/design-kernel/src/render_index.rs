@@ -1,7 +1,7 @@
+use crate::scene::{Document, MaskChain};
+use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use serde::Deserialize;
-use crate::scene::{Document, MaskChain};
 
 /// Private derived topology only. Ordinals never leave this immutable index,
 /// so a rebuilt revision cannot accidentally consume a recycled node handle.
@@ -75,7 +75,12 @@ impl Parents {
     pub(crate) fn parent_with_index(&self, id: &str) -> Option<(&str, usize)> {
         let ord = *self.ordinals.get(id)? as usize;
         let p = self.parent[ord];
-        (p != ROOT).then(|| (self.ids[p as usize].as_ref(), self.child_index[ord] as usize))
+        (p != ROOT).then(|| {
+            (
+                self.ids[p as usize].as_ref(),
+                self.child_index[ord] as usize,
+            )
+        })
     }
     pub(crate) fn ancestors(&self, id: &str) -> Ancestors<'_> {
         Ancestors {
@@ -186,10 +191,8 @@ impl RenderIndex {
                         old.id == next.id
                             && Self::same_child_set(&old.children, &next.children)
                             && old.connector.is_some() == next.connector.is_some()
-                            && crate::sketch_masks::starts(old)
-                                == crate::sketch_masks::starts(next)
-                            && crate::sketch_masks::active(old)
-                                == crate::sketch_masks::active(next)
+                            && crate::sketch_masks::starts(old) == crate::sketch_masks::starts(next)
+                            && crate::sketch_masks::active(old) == crate::sketch_masks::active(next)
                             && crate::sketch_fade::active(old) == crate::sketch_fade::active(next)
                             && old.boolean_operation.is_some() == next.boolean_operation.is_some()
                             && old.repeat.is_some() == next.repeat.is_some()
@@ -389,19 +392,33 @@ impl RenderIndex {
         }
     }
 }
-#[cfg(test)]mod tests{
- use super::*;use serde_json::json;
- #[test]fn property_proof_does_not_retain_reparented_or_removed_edges(){
-  let doc:Document=serde_json::from_value(json!({"schemaVersion":16,"id":"d","name":"index","pages":[{"id":"p","name":"p","background":"#ffffff","children":["r"]}],"nodes":{"r":{"id":"r","kind":"frame","width":100,"height":100,"children":["n"]},"n":{"id":"n","kind":"rectangle","width":20,"height":20}}})).unwrap();
-  let mut changed=doc.clone();changed.nodes.get_mut("n").unwrap().width=40.;
-  let patch=crate::editing::DocumentPatch::between(&doc,&changed).unwrap();assert!(RenderIndex::preserved_by(&doc,&patch));
-  changed.nodes.get_mut("r").unwrap().children.clear();assert!(!RenderIndex::preserved_by(&doc,&crate::editing::DocumentPatch::between(&doc,&changed).unwrap()));
-  let mut removed=doc.clone();removed.nodes.remove("n");assert!(!RenderIndex::preserved_by(&doc,&crate::editing::DocumentPatch::between(&doc,&removed).unwrap()));
- }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn property_proof_does_not_retain_reparented_or_removed_edges() {
+        let doc:Document=serde_json::from_value(json!({"schemaVersion":16,"id":"d","name":"index","pages":[{"id":"p","name":"p","background":"#ffffff","children":["r"]}],"nodes":{"r":{"id":"r","kind":"frame","width":100,"height":100,"children":["n"]},"n":{"id":"n","kind":"rectangle","width":20,"height":20}}})).unwrap();
+        let mut changed = doc.clone();
+        changed.nodes.get_mut("n").unwrap().width = 40.;
+        let patch = crate::editing::DocumentPatch::between(&doc, &changed).unwrap();
+        assert!(RenderIndex::preserved_by(&doc, &patch));
+        changed.nodes.get_mut("r").unwrap().children.clear();
+        assert!(!RenderIndex::preserved_by(
+            &doc,
+            &crate::editing::DocumentPatch::between(&doc, &changed).unwrap()
+        ));
+        let mut removed = doc.clone();
+        removed.nodes.remove("n");
+        assert!(!RenderIndex::preserved_by(
+            &doc,
+            &crate::editing::DocumentPatch::between(&doc, &removed).unwrap()
+        ));
+    }
 
- #[test]
- fn fused_render_index_matches_individual_scans_and_duplicate_parent_detection() {
-  let doc: Document = serde_json::from_value(json!({
+    #[test]
+    fn fused_render_index_matches_individual_scans_and_duplicate_parent_detection() {
+        let doc: Document = serde_json::from_value(json!({
    "schemaVersion": 23,
    "id": "d-fused",
    "name": "fused",
@@ -419,33 +436,39 @@ impl RenderIndex {
     "r2": {"id": "r2", "kind": "rectangle", "width": 40, "height": 40}
    }
   })).unwrap();
-  let index = RenderIndex::new(&doc);
-  assert_eq!(index.sketch_mask_owners, crate::sketch_masks::owners(&doc, &index.parents));
-  assert!(index.has_noise);
-  assert!(index.has_mask_chain);
-  assert!(!index.has_vector_brush);
-  assert!(!index.has_connectors);
-  assert!(!index.has_repeats);
-  assert!(!index.has_spatial);
-  assert_eq!(index.background_blurs, vec!["blur".to_string()]);
-  assert_eq!(index.parents.parent_of("c1"), Some("grp"));
-  assert_eq!(index.parents.parent_with_index("c1"), Some(("grp", 1)));
-  assert_eq!(index.parents.parent_with_index("blur"), Some(("grp", 3)));
-  assert_eq!(index.parents.parent_of("grp"), None);
-  assert!(!index.parents.has_duplicate_parent());
-  assert!(!index.parents.has_dangling_child());
-  assert!(index.simple_page_tree);
-  assert_eq!(index.page_of_root.get("r2").map(String::as_str), Some("p2"));
+        let index = RenderIndex::new(&doc);
+        assert_eq!(
+            index.sketch_mask_owners,
+            crate::sketch_masks::owners(&doc, &index.parents)
+        );
+        assert!(index.has_noise);
+        assert!(index.has_mask_chain);
+        assert!(!index.has_vector_brush);
+        assert!(!index.has_connectors);
+        assert!(!index.has_repeats);
+        assert!(!index.has_spatial);
+        assert_eq!(index.background_blurs, vec!["blur".to_string()]);
+        assert_eq!(index.parents.parent_of("c1"), Some("grp"));
+        assert_eq!(index.parents.parent_with_index("c1"), Some(("grp", 1)));
+        assert_eq!(index.parents.parent_with_index("blur"), Some(("grp", 3)));
+        assert_eq!(index.parents.parent_of("grp"), None);
+        assert!(!index.parents.has_duplicate_parent());
+        assert!(!index.parents.has_dangling_child());
+        assert!(index.simple_page_tree);
+        assert_eq!(index.page_of_root.get("r2").map(String::as_str), Some("p2"));
 
-  // Changing maskChain invalidates preserved_by proof
-  let mut altered = doc.clone();
-  altered.nodes.get_mut("brk").unwrap().mask_chain = None;
-  assert!(!RenderIndex::preserved_by(&doc, &crate::editing::DocumentPatch::between(&doc, &altered).unwrap()));
+        // Changing maskChain invalidates preserved_by proof
+        let mut altered = doc.clone();
+        altered.nodes.get_mut("brk").unwrap().mask_chain = None;
+        assert!(!RenderIndex::preserved_by(
+            &doc,
+            &crate::editing::DocumentPatch::between(&doc, &altered).unwrap()
+        ));
 
-  // Duplicate parent is detected in O(1) via Parents::has_duplicate_parent
-  let mut dup = doc.clone();
-  dup.nodes.get_mut("r2").unwrap().children.push("c1".into());
-  let dup_idx = RenderIndex::new(&dup);
-  assert!(dup_idx.parents.has_duplicate_parent());
- }
+        // Duplicate parent is detected in O(1) via Parents::has_duplicate_parent
+        let mut dup = doc.clone();
+        dup.nodes.get_mut("r2").unwrap().children.push("c1".into());
+        let dup_idx = RenderIndex::new(&dup);
+        assert!(dup_idx.parents.has_duplicate_parent());
+    }
 }
