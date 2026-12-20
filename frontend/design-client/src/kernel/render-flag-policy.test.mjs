@@ -80,6 +80,27 @@ test('exact render invariants hold across policy, preview ratio, tent-radius cou
   assert.match(tilePreviewSource, /\bexport const MAX_PREVIEW_SCALE_RATIO\s*=\s*2\b/)
 })
 
+test('promoted idle-warm selection flags default on and disable only on exact "0"', () => {
+  const promoted = [
+    'VITE_DESIGN_TEXT_SELECTION_WARM',
+    'VITE_DESIGN_VECTOR_SELECTION_WARM',
+    'VITE_DESIGN_VIEWPORT_POSE_WARM',
+  ]
+  for (const flag of promoted) {
+    assert.ok(PROMOTED_DEFAULT_ON_FLAGS.includes(flag), `${flag} must be promoted`)
+    assert.equal(EXPERIMENTAL_OPT_IN_FLAGS.includes(flag), false, `${flag} must not remain opt-in`)
+    for (const on of [undefined, '', '1', 'true', 'false', 0]) {
+      assert.equal(isDefaultOnFlagEnabled({ [flag]: on }, flag), true, `${flag}=${String(on)} must stay default-on`)
+    }
+    assert.equal(isDefaultOnFlagEnabled({ [flag]: '0' }, flag), false, `${flag}='0' must disable`)
+  }
+  assert.ok(EXPERIMENTAL_OPT_IN_FLAGS.includes('VITE_DESIGN_OVERVIEW_WARM_AFTER_PRESENT'))
+  const renderer = readFileSync(path.join(SRC_ROOT, 'kernel/interaction-renderer.ts'), 'utf8')
+  for (const flag of promoted) {
+    assert.match(renderer, new RegExp(`isDefaultOnFlagEnabled\\(import\\.meta\\.env, '${flag}'\\)`))
+  }
+})
+
 test('source files never invert registered opt-in or promoted flag polarities', () => {
   const files = collectRuntimeSourceFiles(SRC_ROOT)
   const violations = []

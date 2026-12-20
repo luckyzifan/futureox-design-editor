@@ -12,6 +12,7 @@ import { opaquePageClear } from '../color'
 import { translateOverlay, transformOverlay, type CanvasOverlay } from './gpu/canvas-overlay'
 import type { CanvasCamera } from '../canvas-camera'
 import { allowsReducedSampling } from './render-quality'
+import { isDefaultOnFlagEnabled } from './render-flag-policy'
 import { interactionAdaptiveScale } from './interaction-adaptive-density'
 import { renderFailureFields } from './render-failure-telemetry'
 import { MAX_LIVE_SELECTION } from './interaction-limit'
@@ -959,8 +960,9 @@ export class InteractionRenderer {
       presented.view.x === viewport.view.x && presented.view.y === viewport.view.y &&
       presented.view.zoom === viewport.view.zoom && presented.width === viewport.width &&
       presented.height === viewport.height && presented.dpr === viewport.dpr
-    const warmOverviewLeaf = ((overviewReady && selected?.kind === 'vector' && import.meta.env.VITE_DESIGN_VECTOR_SELECTION_WARM === '1') ||
-      (selected?.kind === 'text' && import.meta.env.VITE_DESIGN_TEXT_SELECTION_WARM === '1')) && this.allowIdleWarm &&
+    const warmOverviewLeaf = ((overviewReady && selected?.kind === 'vector' &&
+        isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_VECTOR_SELECTION_WARM')) ||
+      (selected?.kind === 'text' && isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_TEXT_SELECTION_WARM'))) && this.allowIdleWarm &&
       this.profile === 'analytic' && !!viewport && viewport.view.zoom*viewport.dpr < 2 && !!resident &&
       !resident.affine && resident.plan.ids.length === 1 && resident.shortTravelBounds?.has(resident.plan.ids[0]) &&
       selected.effects.every(effect=>!effect.visible) && !props?.navigating &&
@@ -1025,15 +1027,21 @@ export class InteractionRenderer {
     if (this.resident && props && !props.active && settledDocument === props.document) this.resident.repairBounds = undefined
     // Selection/capture replacement can close residents without replacing the
     // complete page. Publish this proof only after the new context is installed.
-    if(props&&size&&this.props===props&&settledDocument===props.document)this.settledViewport={document:settledDocument,pageId,epoch:props.epoch,
-      view:{...view},dpr,...size,profile,backend}
+    if(props&&size&&this.props===props&&settledDocument===props.document){
+      this.settledViewport={document:settledDocument,pageId,epoch:props.epoch,
+        view:{...view},dpr,...size,profile,backend}
+      // The exact settle proof becomes current during this prepare. Without a
+      // fresh evaluation here a leaf warm would wait for an unrelated later
+      // React prepare (or overview acknowledgement) before it can be scheduled.
+      this.scheduleIdleWarm()
+    }
   }
   /** While a high-density frame is already refining, prepare one local pose
    * at its focus. Selection and presentation still belong to real inputs. */
   private viewportStandbyProps(props: InteractionProps | undefined, pageId: string, view: CanvasCamera, dpr: number,
     profile: KernelOptions['rasterProfile'], backend: BackendPreference, settledDocument?: DesignDocument,
     size?: { width: number; height: number }) {
-    if (import.meta.env.VITE_DESIGN_VIEWPORT_POSE_WARM !== '1' ||
+    if (!isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_VIEWPORT_POSE_WARM') ||
         !this.allowIdleWarm || !this.sharedClient || !props || props.active || props.selection.length ||
         props.navigating || !size || profile !== 'analytic' || backend !== 'webgpu' || view.zoom < 2)
       return props
@@ -1042,9 +1050,9 @@ export class InteractionRenderer {
         old.view.x === view.x && old.view.y === view.y && old.view.zoom === view.zoom &&
         old.dpr === dpr && old.width === size.width && old.height === size.height)
       return old.id ? { ...props, selection:[old.id] } : props
-    if (settledDocument === props.document) {
+    if (settledDocument === props.document && this.resident) {
       const ready = this.resident
-      if (!ready || ready.active || ready.held || ready.affine || this.inlineDisabled || this.handoff ||
+      if (ready.active || ready.held || ready.affine || this.inlineDisabled || this.handoff ||
           !ready.workerPoses || !ready.tiles[0]?.gpuTile || ready.plan.document !== props.document ||
           ready.plan.pageId !== pageId || !exactInnerShadowGesture(ready) ||
           !this.settledViewportMatches(props.document,view)) return props
@@ -1219,8 +1227,8 @@ export class InteractionRenderer {
           this.viewportRevision === handoff.viewportRevision) {
         const leaf = r.plan.ids.length === 1 && props.document.nodes[r.plan.ids[0]]
         const restoredLeaf = leaf &&
-          ((leaf.kind === 'vector' && import.meta.env.VITE_DESIGN_VECTOR_SELECTION_WARM === '1') ||
-            (leaf.kind === 'text' && import.meta.env.VITE_DESIGN_TEXT_SELECTION_WARM === '1')) &&
+          ((leaf.kind === 'vector' && isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_VECTOR_SELECTION_WARM')) ||
+            (leaf.kind === 'text' && isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_TEXT_SELECTION_WARM'))) &&
           handoff.settled && settledDocument === props.document && !props.active &&
           r.shortTravelBounds?.has(leaf.id) &&
           leaf.effects.every(effect => !effect.visible) && profile === 'analytic' && view.zoom*dpr < 2
