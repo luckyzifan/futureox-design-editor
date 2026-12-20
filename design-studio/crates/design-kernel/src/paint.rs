@@ -514,7 +514,11 @@ fn decode_bytes(
         } else {
             for (out, p) in surface.pixels.iter_mut().zip(image.pixels()) {
                 let pixel = Pixel::rgba(p[0], p[1], p[2], p[3]);
-                *out = if settings.is_none() { pixel.rgba8_quantized() } else { pixel };
+                *out = if settings.is_none() {
+                    pixel.rgba8_quantized()
+                } else {
+                    pixel
+                };
             }
         }
         return Ok((surface, size));
@@ -673,7 +677,11 @@ fn decode_bytes(
     } else {
         for (out, p) in surface.pixels.iter_mut().zip(image.pixels()) {
             let pixel = Pixel::rgba(p[0], p[1], p[2], p[3]);
-            *out = if settings.is_none() && !encoded_srgb { pixel.rgba8_quantized() } else { pixel };
+            *out = if settings.is_none() && !encoded_srgb {
+                pixel.rgba8_quantized()
+            } else {
+                pixel
+            };
         }
     }
     Ok((surface, size))

@@ -997,7 +997,10 @@ mod exif_tests {
                 bytes[i * 4 + 2],
                 bytes[i * 4 + 3],
             ]);
-            assert_eq!(dst_pixels[i].0.map(f32::to_bits), expected.0.map(f32::to_bits));
+            assert_eq!(
+                dst_pixels[i].0.map(f32::to_bits),
+                expected.0.map(f32::to_bits)
+            );
             assert_eq!(
                 [
                     dst_f32[i * 4].to_bits(),
@@ -1013,7 +1016,13 @@ mod exif_tests {
         let mut linear = Vec::with_capacity(67 * 4);
         for i in 0..67_usize {
             let a = if i % 11 == 0 { 0.5 } else { 1.0 };
-            let r = if i == 3 { -0.0 } else if i == 19 { f32::NAN } else { (i as f32) / 60.0 - 0.05 };
+            let r = if i == 3 {
+                -0.0
+            } else if i == 19 {
+                f32::NAN
+            } else {
+                (i as f32) / 60.0 - 0.05
+            };
             linear.extend_from_slice(&[r, (i as f32) / 64.0, 1.0 - (i as f32) / 70.0, a]);
         }
         let mut out_px = vec![super::Pixel::default(); 67];

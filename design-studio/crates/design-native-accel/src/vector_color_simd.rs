@@ -628,7 +628,14 @@ pub fn transpose_gather_rgba(
     }
     #[cfg(target_arch = "wasm32")]
     {
-        scalar_transpose_gather_rgba(src_rgba, src_stride_px, base_col, cols, height, dst_col_major);
+        scalar_transpose_gather_rgba(
+            src_rgba,
+            src_stride_px,
+            base_col,
+            cols,
+            height,
+            dst_col_major,
+        );
     }
 }
 
@@ -699,7 +706,14 @@ pub fn transpose_scatter_rgba(
     }
     #[cfg(target_arch = "wasm32")]
     {
-        scalar_transpose_scatter_rgba(src_col_major, cols, height, dst_rgba, dst_stride_px, base_col);
+        scalar_transpose_scatter_rgba(
+            src_col_major,
+            cols,
+            height,
+            dst_rgba,
+            dst_stride_px,
+            base_col,
+        );
     }
 }
 
@@ -905,7 +919,9 @@ pub fn sdr_storage_encode_pixels(
     coarse: &[u8; 4096],
     fallback_flags: &mut [u8],
 ) -> usize {
-    let pixels = (src_f32x4.len() / 4).min(dst.len()).min(fallback_flags.len());
+    let pixels = (src_f32x4.len() / 4)
+        .min(dst.len())
+        .min(fallback_flags.len());
     if pixels == 0 {
         return 0;
     }
@@ -933,7 +949,14 @@ pub fn transpose_gather_pixels_rgba(
 ) {
     // SAFETY: `Pixel` is `#[repr(transparent)]` over `[f32; 4]`.
     let src_f32 = unsafe { core::slice::from_raw_parts(src.as_ptr().cast::<f32>(), src.len() * 4) };
-    transpose_gather_rgba(src_f32, src_stride_px, base_col, cols, height, dst_col_major);
+    transpose_gather_rgba(
+        src_f32,
+        src_stride_px,
+        base_col,
+        cols,
+        height,
+        dst_col_major,
+    );
 }
 
 /// Zero-copy typed RGBA transpose scatter from flat column-major `src_f32` into `&mut [Pixel]`.
@@ -949,7 +972,14 @@ pub fn transpose_scatter_pixels_rgba(
     // SAFETY: `Pixel` is `#[repr(transparent)]` over `[f32; 4]`.
     let dst_f32 =
         unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<f32>(), dst.len() * 4) };
-    transpose_scatter_rgba(src_col_major, cols, height, dst_f32, dst_stride_px, base_col);
+    transpose_scatter_rgba(
+        src_col_major,
+        cols,
+        height,
+        dst_f32,
+        dst_stride_px,
+        base_col,
+    );
 }
 
 /// Zero-copy typed alpha transpose gather from `&[Pixel]` into column-major `dst_alpha`.
@@ -1011,7 +1041,9 @@ pub fn transpose_gather_row_slices_rgba<R: AsRef<[Pixel]>>(
         while y < height {
             let chunk = (height - y).min(ptrs.len());
             for k in 0..chunk {
-                ptrs[k] = rows[y + k].as_ref()[base_col..end_col].as_ptr().cast::<f32>();
+                ptrs[k] = rows[y + k].as_ref()[base_col..end_col]
+                    .as_ptr()
+                    .cast::<f32>();
             }
             // SAFETY: Each `ptrs[k]` has provenance over at least `cols` `Pixel`s (`cols * 4`
             // `f32`s), and `dst_col_major[y * 4..]` has room for `cols` columns of stride `height`.
@@ -1121,7 +1153,9 @@ pub fn transpose_gather_row_slices_alpha<R: AsRef<[Pixel]>>(
         while y < height {
             let chunk = (height - y).min(ptrs.len());
             for k in 0..chunk {
-                ptrs[k] = rows[y + k].as_ref()[base_col..end_col].as_ptr().cast::<f32>();
+                ptrs[k] = rows[y + k].as_ref()[base_col..end_col]
+                    .as_ptr()
+                    .cast::<f32>();
             }
             // SAFETY: Each `ptrs[k]` has provenance over `cols` `Pixel`s, and
             // `dst_alpha[y..]` has `cols` columns of stride `height`.
@@ -1248,7 +1282,14 @@ mod tests {
     fn affine_transform_and_bounds_match_scalar_bit_exact_across_lengths_and_nans() {
         let matrices = [
             [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            [0.866_025_403_784_438_6, 0.5, -0.5, 0.866_025_403_784_438_6, 123.75, -456.125],
+            [
+                0.866_025_403_784_438_6,
+                0.5,
+                -0.5,
+                0.866_025_403_784_438_6,
+                123.75,
+                -456.125,
+            ],
             [-2.35, 1.125, 0.375, 3.75, -1e-6, 1e6],
         ];
         for m in matrices {
@@ -1312,7 +1353,13 @@ mod tests {
         );
         let all_nan = [[f64::NAN, f64::NAN]; 9];
         assert_eq!(affine_bounds_f64(&all_nan, m), None);
-        let with_inf = [[0.0, 0.0], [1.0, 1.0], [f64::INFINITY, 2.0], [3.0, 4.0], [5.0, 6.0]];
+        let with_inf = [
+            [0.0, 0.0],
+            [1.0, 1.0],
+            [f64::INFINITY, 2.0],
+            [3.0, 4.0],
+            [5.0, 6.0],
+        ];
         assert_eq!(affine_bounds_f64(&with_inf, m), None);
     }
 
@@ -1402,26 +1449,57 @@ mod tests {
             }
             f32::from_bits(low)
         });
-        let coarse: [u8; 4096] = core::array::from_fn(|i| {
-            thresholds.partition_point(|&t| t <= i as f32 / 4096.0) as u8
-        });
+        let coarse: [u8; 4096] =
+            core::array::from_fn(|i| thresholds.partition_point(|&t| t <= i as f32 / 4096.0) as u8);
 
         let mut samples = Vec::new();
         for &t in &thresholds {
             let bits = t.to_bits();
-            samples.extend_from_slice(&[f32::from_bits(bits - 1), t, f32::from_bits(bits + 1), 1.0]);
+            samples.extend_from_slice(&[
+                f32::from_bits(bits - 1),
+                t,
+                f32::from_bits(bits + 1),
+                1.0,
+            ]);
         }
         // Special boundary cases: -0.0, +0.0, <0, >=1, all-white span, translucent, NaN.
         samples.extend_from_slice(&[
-            -0.0, 0.0, -0.5, 1.0,
-            1.0, 1.0, 1.0, 1.0,
-            1.0, 1.0, 1.0, 1.0,
-            1.0, 1.0, 1.0, 1.0,
-            1.0, 1.0, 1.0, 1.0,
-            0.25, 0.5, 0.75, 0.5, // translucent -> flagged
-            f32::NAN, 0.2, 0.3, 1.0, // NaN -> flagged
-            0.0001, 0.5, 2.5, 1.0,
-            -0.0, -0.0, -0.0, 1.0,
+            -0.0,
+            0.0,
+            -0.5,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            0.25,
+            0.5,
+            0.75,
+            0.5, // translucent -> flagged
+            f32::NAN,
+            0.2,
+            0.3,
+            1.0, // NaN -> flagged
+            0.0001,
+            0.5,
+            2.5,
+            1.0,
+            -0.0,
+            -0.0,
+            -0.0,
+            1.0,
         ]);
 
         let total_px = samples.len() / 4;
@@ -1432,8 +1510,13 @@ mod tests {
             let mut flags = vec![7_u8; pixels];
             let mut exp_flags = vec![7_u8; pixels];
             let n_act = sdr_storage_encode_f32x4(src, &mut dst, &thresholds, &coarse, &mut flags);
-            let n_exp =
-                scalar_sdr_storage_encode_f32x4(src, &mut exp, &thresholds, &coarse, &mut exp_flags);
+            let n_exp = scalar_sdr_storage_encode_f32x4(
+                src,
+                &mut exp,
+                &thresholds,
+                &coarse,
+                &mut exp_flags,
+            );
             assert_eq!(n_act, n_exp, "flagged count pixels={pixels}");
             assert_eq!(flags, exp_flags, "flags pixels={pixels}");
             for p in 0..pixels {
@@ -1589,7 +1672,9 @@ mod tests {
                 for c in 0..cols {
                     for y in 0..height {
                         let off = (c * height + y) * 4;
-                        ref_grid[y][base_col + c].0.copy_from_slice(&cols_rgba[off..off + 4]);
+                        ref_grid[y][base_col + c]
+                            .0
+                            .copy_from_slice(&cols_rgba[off..off + 4]);
                     }
                 }
                 assert_eq!(grid, ref_grid, "row_slices rgba {cols}x{height}");
