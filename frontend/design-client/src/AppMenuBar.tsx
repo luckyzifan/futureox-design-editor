@@ -34,7 +34,7 @@ export function AppMenuBar({ uiMode, locale, desktop, onCommand, disabled = fals
           ...menu,
           items: rows.map(row => ({
             type: 'command', id: row.command, command: row.command,
-            label: { en: row.label, 'zh-CN': row.label }, group: row.group, shortcut: row.shortcut,
+            label: { en: row.label, 'zh-CN': row.label }, group: row.group ? { en: row.group, 'zh-CN': row.group } : undefined, shortcut: row.shortcut,
             checked: row.checked, disabled: row.disabled,
           })),
         }
@@ -189,7 +189,7 @@ export function AppMenuBar({ uiMode, locale, desktop, onCommand, disabled = fals
                 triggers.current.get(menu.id)?.focus({ preventScroll: true })
                 onCommand(item.command)
               }}>
-              <span>{item.checked && '✓ '}{item.group && <small>{item.group} › </small>}{appMenuLabel(item.label, locale)}</span>
+              <span>{item.checked && '✓ '}{item.group && <small>{appMenuLabel(item.group, locale)} › </small>}{appMenuLabel(item.label, locale)}</span>
               {item.shortcut && <kbd>{item.shortcut}</kbd>}
             </button>)}
           {desktop?.linuxMenuPopup && <button type="button" role="menuitem" onClick={() => {
