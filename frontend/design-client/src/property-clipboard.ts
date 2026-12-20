@@ -20,6 +20,7 @@ import { clearWholeTextRunColor, importFonts } from './text'
 import { allParents } from './geometry'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { hasExtendedPrototypeTriggers, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
+import { prototypeInteractionNeedsSchema38 } from './schema-features'
 import { hasLogic } from './prototype-logic'
 import type { PrototypeAction } from './prototype'
 type PrototypeEvent = NonNullable<DesignDocument['prototype']>['interactions'][string][number]
@@ -555,6 +556,9 @@ export function pasteSelectiveProperties(
       target.schemaVersion = PROTOTYPE_TRIGGER_SCHEMA
     }
     for (const event of valid) {
+      if (prototypeInteractionNeedsSchema38(event) && target.schemaVersion < 38) {
+        target.schemaVersion = 38
+      }
       if ((hasLogic(event.actions) || (event.endActions && hasLogic(event.endActions))) && target.schemaVersion < 15) {
         target.schemaVersion = 15
       }
