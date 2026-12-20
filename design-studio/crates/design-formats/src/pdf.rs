@@ -1092,6 +1092,7 @@ fn read_field(row: &[u8], start: usize, len: usize) -> u64 {
     v
 }
 
+#[cfg(test)]
 fn paeth(a: u8, b: u8, c: u8) -> u8 {
     let (a, b, c) = (i16::from(a), i16::from(b), i16::from(c));
     let p = a + b - c;
@@ -1134,29 +1135,9 @@ fn png_unpredict(
     let mut out = Vec::new();
     out.try_reserve_exact(out_len)
         .map_err(|_| "pdf stream budget exceeded".to_string())?;
-    for row in data.chunks_exact(row_len) {
-        let filter = row[0];
-        let src = &row[1..];
-        let prev_start = out.len().checked_sub(width);
-        for (i, &v) in src.iter().enumerate() {
-            let left = if i >= bpp { out[out.len() - bpp] } else { 0 };
-            let (up, upper_left) = match prev_start {
-                Some(base) => (
-                    out[base + i],
-                    if i >= bpp { out[base + i - bpp] } else { 0 },
-                ),
-                None => (0, 0),
-            };
-            let byte = match filter {
-                0 => v,
-                1 => v.wrapping_add(left),
-                2 => v.wrapping_add(up),
-                3 => v.wrapping_add(((u16::from(left) + u16::from(up)) / 2) as u8),
-                4 => v.wrapping_add(paeth(left, up, upper_left)),
-                _ => return Err("malformed pdf predictor".into()),
-            };
-            out.push(byte);
-        }
+    out.resize(out_len, 0);
+    if !futureox_design_runtime::native_accel::png_unfilter_rows(data, width, bpp, &mut out) {
+        return Err("malformed pdf predictor".into());
     }
     Ok(out)
 }

@@ -77,15 +77,17 @@ fn wide_coefficient(index:u32)->WidePrefixInt{
 }
 fn prefixRational256(base:u32,x:u32,length:u32,interior:u32,quantum:i32)->vec2<u32>{
  let center=wide_coefficient(1u);
- let slope=wide_sub(wide_coefficient(2u),wide_coefficient(3u));
- let intercept=wide_add(wide_coefficient(2u),slope);
+ let c2=wide_coefficient(2u);
+ let slope=wide_sub(c2,wide_coefficient(3u));
+ let intercept=wide_add(c2,slope);
  let lo=u32(max(0,i32(x)-i32(interior)));let hi=min(length,x+interior+1u);
  let before=prefixPairAt(base,lo);let middle=prefixPairAt(base,x);let afterCenter=prefixPairAt(base,x+1u);let after=prefixPairAt(base,hi);
+ let centerValue=wide_signed(prefix_sub(afterCenter.sum,middle.sum));
  let leftSum=prefix_sub(middle.sum,before.sum);let rightSum=prefix_sub(after.sum,afterCenter.sum);
  let sums=wide_signed(prefix_add(leftSum,rightSum));
  let distances=wide_signed(prefix_add(prefix_sub(prefix_mul_u32(leftSum,x),prefix_sub(middle.moment,before.moment)),
   prefix_sub(prefix_sub(after.moment,afterCenter.moment),prefix_mul_u32(rightSum,x))));
- var numerator=wide_add(wide_mul(wide_signed(prefixValueAt(base,x)),center),wide_sub(wide_mul(sums,intercept),wide_mul(distances,slope)));
+ var numerator=wide_add(wide_mul(centerValue,center),wide_sub(wide_mul(sums,intercept),wide_mul(distances,slope)));
  let reach=rfLoad(2u);
  for(var d=interior+1u;d<=reach;d=d+1u){
   let samples=wide_signed(prefix_add(prefixValueOrZero(base,i32(x)-i32(d),length),prefixValueOrZero(base,i32(x)+i32(d),length)));

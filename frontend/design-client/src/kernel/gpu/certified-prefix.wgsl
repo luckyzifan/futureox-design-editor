@@ -2,12 +2,12 @@
 // approximate result: both signed-128 endpoints must round to identical f32
 // bits, otherwise prefixResolve executes the original exact filter.
 fn prefixAnyLow(value:PrefixInt,count:u32)->bool{
- let whole=count/32u;let rest=count%32u;
- for(var i=0u;i<4u;i=i+1u){
-  if(i<whole&&value[i]!=0u){return true;}
-  if(i==whole&&rest!=0u&&(value[i]&((1u<<rest)-1u))!=0u){return true;}
- }
- return false;
+ let whole=count>>5u;let rest=count&31u;let mask=(1u<<rest)-1u;
+ if(whole==0u){return rest!=0u&&(value.x&mask)!=0u;}
+ if(whole==1u){return value.x!=0u||(rest!=0u&&(value.y&mask)!=0u);}
+ if(whole==2u){return (value.x|value.y)!=0u||(rest!=0u&&(value.z&mask)!=0u);}
+ if(whole==3u){return (value.x|value.y|value.z)!=0u||(rest!=0u&&(value.w&mask)!=0u);}
+ return (value.x|value.y|value.z|value.w)!=0u;
 }
 fn prefixRoundDyadic(input:PrefixInt,quantum:i32)->u32{
  if(all(input==PrefixInt(0u))){return 0u;}
@@ -16,10 +16,15 @@ fn prefixRoundDyadic(input:PrefixInt,quantum:i32)->u32{
  var mantissa=0u;
  if(shift<=0){mantissa=value.x<<u32(-shift);}
  else if(shift<128){
-  let word=u32(shift)/32u;let rest=u32(shift)%32u;mantissa=value[word]>>rest;
-  if(rest!=0u&&word<3u){mantissa=mantissa|(value[word+1u]<<(32u-rest));}
-  let guard=u32(shift)-1u;
-  if((value[guard/32u]&(1u<<(guard%32u)))!=0u&&(prefixAnyLow(value,guard)||(mantissa&1u)!=0u)){mantissa=mantissa+1u;}
+  let word=u32(shift)>>5u;let rest=u32(shift)&31u;
+  var loWord=value.w;var hiWord=0u;
+  if(word==0u){loWord=value.x;hiWord=value.y;}else if(word==1u){loWord=value.y;hiWord=value.z;}else if(word==2u){loWord=value.z;hiWord=value.w;}
+  mantissa=loWord>>rest;
+  if(rest!=0u){mantissa=mantissa|(hiWord<<(32u-rest));}
+  let guard=u32(shift)-1u;let gw=guard>>5u;let gb=guard&31u;
+  var gWord=value.w;
+  if(gw==0u){gWord=value.x;}else if(gw==1u){gWord=value.y;}else if(gw==2u){gWord=value.z;}
+  if((gWord&(1u<<gb))!=0u&&(prefixAnyLow(value,guard)||(mantissa&1u)!=0u)){mantissa=mantissa+1u;}
  }
  var raw=0u;if(exponent>=-126){raw=u32(exponent+127);}
  if(mantissa>=0x1000000u){mantissa=mantissa>>1u;raw=raw+1u;}
@@ -50,15 +55,17 @@ fn prefixCertifiedCoefficients(interior:u32)->bool{
 fn prefixCertified(base:u32,x:u32,length:u32,interior:u32,minimum:u32,maximum:u32)->vec2<u32>{
  if(maximum==0u){return vec2<u32>(0u,1u);}
  let center=prefixCertifiedCoefficient(0u);
- let slope=prefix_sub(prefixCertifiedCoefficient(1u),prefixCertifiedCoefficient(2u));
- let intercept=prefix_add(prefixCertifiedCoefficient(1u),slope);
+ let c1=prefixCertifiedCoefficient(1u);
+ let slope=prefix_sub(c1,prefixCertifiedCoefficient(2u));
+ let intercept=prefix_add(c1,slope);
  let lo=u32(max(0,i32(x)-i32(interior)));let hi=min(length,x+interior+1u);
  let before=prefixPairAt(base,lo);let middle=prefixPairAt(base,x);let afterCenter=prefixPairAt(base,x+1u);let after=prefixPairAt(base,hi);
+ let centerValue=prefix_sub(afterCenter.sum,middle.sum);
  let left=prefix_sub(middle.sum,before.sum);let right=prefix_sub(after.sum,afterCenter.sum);
  let sums=prefix_add(left,right);
  let distances=prefix_add(prefix_sub(prefix_mul_u32(left,x),prefix_sub(middle.moment,before.moment)),
   prefix_sub(prefix_sub(after.moment,afterCenter.moment),prefix_mul_u32(right,x)));
- var numerator=prefix_add(prefix_mul(prefixValueAt(base,x),center),
+ var numerator=prefix_add(prefix_mul(centerValue,center),
   prefix_sub(prefix_mul(sums,intercept),prefix_mul(distances,slope)));
  let reach=rfLoad(2u);
  for(var d=interior+1u;d<=reach;d=d+1u){
