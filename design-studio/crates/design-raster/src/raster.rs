@@ -17,6 +17,23 @@ impl Mask {
     pub fn at(&self, x: i32, y: i32) -> f32 {
         self.rect.index(x, y).map_or(0., |i| self.data[i])
     }
+
+    #[inline]
+    pub fn row_slice(&self, y: i32, origin_x: i32, len: usize) -> Option<&[f32]> {
+        if len == 0 {
+            return Some(&[]);
+        }
+        let end_x = i64::from(origin_x).checked_add(len as i64)?;
+        if y < self.rect.y
+            || y >= self.rect.bottom()
+            || i64::from(origin_x) < i64::from(self.rect.x)
+            || end_x > i64::from(self.rect.right())
+        {
+            return None;
+        }
+        let start = self.rect.index(origin_x, y)?;
+        self.data.get(start..start + len)
+    }
 }
 
 /// Four independent binary sample planes packed into one byte per pixel.
@@ -80,6 +97,10 @@ impl SampleMasks {
 pub trait Coverage {
     fn rect(&self) -> Rect;
     fn at(&self, x: i32, y: i32) -> f32;
+    #[inline]
+    fn row_slice(&self, _y: i32, _origin_x: i32, _len: usize) -> Option<&[f32]> {
+        None
+    }
 }
 impl Coverage for Mask {
     fn rect(&self) -> Rect {
@@ -87,6 +108,10 @@ impl Coverage for Mask {
     }
     fn at(&self, x: i32, y: i32) -> f32 {
         self.at(x, y)
+    }
+    #[inline]
+    fn row_slice(&self, y: i32, origin_x: i32, len: usize) -> Option<&[f32]> {
+        self.row_slice(y, origin_x, len)
     }
 }
 pub struct SamplePlane<'a> {
@@ -300,8 +325,13 @@ impl RasterWorkspace {
         if !rect.empty() {
             self.sample_spans(cs, rect, even_odd, None, |row, l, r| {
                 let bit = 1 << (row % 4);
-                for chunk in data[pixel_span(rect, row, l, r)].chunks_mut(4096) {
-                    checkpoint()?;
+                for (ci, chunk) in data[pixel_span(rect, row, l, r)]
+                    .chunks_mut(4096)
+                    .enumerate()
+                {
+                    if ci > 0 {
+                        checkpoint()?;
+                    }
                     for value in chunk {
                         *value |= bit;
                     }
@@ -333,10 +363,16 @@ impl RasterWorkspace {
             return Ok(mask);
         }
         self.sample_spans(cs, rect, even_odd, sample, |row, l, r| {
-            for chunk in mask.data[pixel_span(rect, row, l, r)].chunks_mut(4096) {
-                checkpoint()?;
+            let delta = if sample.is_some() { 1. } else { 0.25 };
+            for (ci, chunk) in mask.data[pixel_span(rect, row, l, r)]
+                .chunks_mut(4096)
+                .enumerate()
+            {
+                if ci > 0 {
+                    checkpoint()?;
+                }
                 for value in chunk {
-                    *value += if sample.is_some() { 1. } else { 0.25 };
+                    *value += delta;
                 }
             }
             Ok(true)
@@ -463,26 +499,43 @@ impl RasterWorkspace {
 }
 
 // Geometry-only consumers validate once before entering these scanners.
-pub fn visit_sample_spans(
+pub fn visit_sample_spans_with(
+    workspace: &mut RasterWorkspace,
     cs: &[Contour],
     rect: Rect,
     even_odd: bool,
     sample: Option<usize>,
     mut emit: impl FnMut(u32, f64, f64) -> bool,
 ) -> Result<bool, String> {
+    workspace.sample_spans(cs, rect, even_odd, sample, |row, l, r| Ok(emit(row, l, r)))
+}
+pub fn visit_sample_spans(
+    cs: &[Contour],
+    rect: Rect,
+    even_odd: bool,
+    sample: Option<usize>,
+    emit: impl FnMut(u32, f64, f64) -> bool,
+) -> Result<bool, String> {
     RasterWorkspace::with_thread_local(|ws| {
-        ws.sample_spans(cs, rect, even_odd, sample, |row, l, r| Ok(emit(row, l, r)))
+        visit_sample_spans_with(ws, cs, rect, even_odd, sample, emit)
     })
 }
-pub fn visit_spans(
+pub fn visit_spans_with(
+    workspace: &mut RasterWorkspace,
     cs: &[Contour],
     rect: Rect,
     even_odd: bool,
     mut emit: impl FnMut(u32, f64, f64) -> bool,
 ) -> Result<bool, String> {
-    RasterWorkspace::with_thread_local(|ws| {
-        ws.area_spans(cs, rect, even_odd, |row, l, r| Ok(emit(row, l, r)))
-    })
+    workspace.area_spans(cs, rect, even_odd, |row, l, r| Ok(emit(row, l, r)))
+}
+pub fn visit_spans(
+    cs: &[Contour],
+    rect: Rect,
+    even_odd: bool,
+    emit: impl FnMut(u32, f64, f64) -> bool,
+) -> Result<bool, String> {
+    RasterWorkspace::with_thread_local(|ws| visit_spans_with(ws, cs, rect, even_odd, emit))
 }
 #[cfg(test)]
 pub use scan::check_work;

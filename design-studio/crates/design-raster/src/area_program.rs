@@ -184,8 +184,95 @@ fn compact_interval_program(rect: Rect, mut data: Vec<f32>, samples: u32) -> Are
     }
 }
 
+pub enum RectangleCompile {
+    Empty,
+    Encoded(Rect),
+    NotRectangle,
+}
+
+fn encode_rectangle_words(bounds: [f64; 4], rect: Rect, kind: f32) -> [f32; 28] {
+    let (lx, lu, lb) = endpoint(bounds[0].max(f64::from(rect.x)), rect.x);
+    let (rx, ru, rb) = endpoint(bounds[2].min(f64::from(rect.right())), rect.x);
+    let (ty, tu, tb) = endpoint(bounds[1].max(f64::from(rect.y)), rect.y);
+    let (by, bu, bb) = endpoint(bounds[3].min(f64::from(rect.bottom())), rect.y);
+    [
+        kind,
+        0.,
+        rect.w as f32,
+        rect.h as f32,
+        lx,
+        rx,
+        lu,
+        ru,
+        ty,
+        by,
+        tu,
+        bu,
+        lb[0],
+        lb[1],
+        lb[2],
+        lb[3],
+        rb[0],
+        rb[1],
+        rb[2],
+        rb[3],
+        tb[0],
+        tb[1],
+        tb[2],
+        tb[3],
+        bb[0],
+        bb[1],
+        bb[2],
+        bb[3],
+    ]
+}
+
+fn initial_program_buffer(header: usize, rect_h: u32, samples: usize) -> Vec<f32> {
+    let slack = (rect_h as usize)
+        .min(128)
+        .saturating_mul(samples.saturating_mul(12));
+    let mut data = Vec::with_capacity(header.saturating_add(slack).min(MAX_FLOATS));
+    data.resize(header, 0.);
+    data
+}
+
 impl AreaProgram {
+    /// Compile an axis-aligned rectangle directly into a caller-provided
+    /// 28-float buffer with zero heap allocations, reusing the exact clipping
+    /// and endpoint encoding of [`AreaProgram::compile`].
+    pub fn compile_rectangle_into(
+        contours: &[Contour],
+        limit: Rect,
+        out: &mut [f32; 28],
+    ) -> Result<RectangleCompile, String> {
+        let rect = clipped_rect(contours, limit)?;
+        if rect.empty() {
+            return Ok(RectangleCompile::Empty);
+        }
+        let Some(bounds) = coverage::rectangle(contours) else {
+            return Ok(RectangleCompile::NotRectangle);
+        };
+        *out = encode_rectangle_words(bounds, rect, 1.);
+        Ok(RectangleCompile::Encoded(rect))
+    }
+
     pub fn compile_crop(
+        contours: &[Contour],
+        rect: Rect,
+        even_odd: bool,
+        samples: bool,
+    ) -> Result<Self, String> {
+        Self::compile_crop_with(
+            &mut raster::RasterWorkspace::default(),
+            contours,
+            rect,
+            even_odd,
+            samples,
+        )
+    }
+
+    pub fn compile_crop_with(
+        workspace: &mut raster::RasterWorkspace,
         contours: &[Contour],
         rect: Rect,
         even_odd: bool,
@@ -194,9 +281,9 @@ impl AreaProgram {
         validate_points(contours)?;
         clip_bounds(rect, rect)?;
         let program = if samples {
-            Self::samples_at_rect(contours, rect, even_odd)?
+            Self::samples_at_rect_with(workspace, contours, rect, even_odd)?
         } else {
-            Self::area_at_rect(contours, rect, even_odd)?
+            Self::area_at_rect_with(workspace, contours, rect, even_odd)?
         };
         Ok(compact_interval_program(
             program.rect,
@@ -212,29 +299,59 @@ impl AreaProgram {
         even_odd: bool,
     ) -> Result<Self, String> {
         let rect = clipped_rect(contours, limit)?;
-        Self::samples_at_rect(contours, rect, even_odd)
+        Self::samples_at_rect_with(
+            &mut raster::RasterWorkspace::default(),
+            contours,
+            rect,
+            even_odd,
+        )
     }
+    #[cfg(test)]
     fn samples_at_rect(contours: &[Contour], rect: Rect, even_odd: bool) -> Result<Self, String> {
+        Self::samples_at_rect_with(
+            &mut raster::RasterWorkspace::default(),
+            contours,
+            rect,
+            even_odd,
+        )
+    }
+    #[cfg(test)]
+    fn area_at_rect(contours: &[Contour], rect: Rect, even_odd: bool) -> Result<Self, String> {
+        Self::area_at_rect_with(
+            &mut raster::RasterWorkspace::default(),
+            contours,
+            rect,
+            even_odd,
+        )
+    }
+    fn samples_at_rect_with(
+        workspace: &mut raster::RasterWorkspace,
+        contours: &[Contour],
+        rect: Rect,
+        even_odd: bool,
+    ) -> Result<Self, String> {
         if rect.empty() {
             return Ok(Self {
                 rect,
                 data: vec![2., 0., 0., 0.],
             });
         }
-        if coverage::rectangle(contours).is_some() {
-            let mut program = Self::area_at_rect(contours, rect, even_odd)?;
-            program.data[0] = 4.;
-            return Ok(program);
+        if let Some(bounds) = coverage::rectangle(contours) {
+            return Ok(Self {
+                rect,
+                data: encode_rectangle_words(bounds, rect, 4.).to_vec(),
+            });
         }
         let header = interval_header(rect.h, 4)?;
-        let initial_cap = header
-            .saturating_add((rect.h as usize).min(2048).saturating_mul(4 * 12))
-            .min(MAX_FLOATS);
-        let mut data = Vec::with_capacity(initial_cap);
-        data.resize(header, 0.);
+        let mut data = initial_program_buffer(header, rect.h, 4);
         data[..4].copy_from_slice(&[3., 1., rect.w as f32, rect.h as f32]);
-        let complete =
-            raster::visit_sample_spans(contours, rect, even_odd, None, |row, left, right| {
+        let complete = raster::visit_sample_spans_with(
+            workspace,
+            contours,
+            rect,
+            even_odd,
+            None,
+            |row, left, right| {
                 let left = left.max(f64::from(rect.x));
                 let right = right.min(f64::from(rect.right()));
                 if right <= left {
@@ -257,7 +374,8 @@ impl AreaProgram {
                     l, r, lu, ru, lb[0], lb[1], lb[2], lb[3], rb[0], rb[1], rb[2], rb[3],
                 ]);
                 true
-            })?;
+            },
+        )?;
         if !complete {
             crate::render_cancellation::checkpoint()?;
             return Err("Sample interval program budget exceeded".into());
@@ -266,9 +384,19 @@ impl AreaProgram {
     }
     pub fn compile(contours: &[Contour], limit: Rect, even_odd: bool) -> Result<Self, String> {
         let rect = clipped_rect(contours, limit)?;
-        Self::area_at_rect(contours, rect, even_odd)
+        Self::area_at_rect_with(
+            &mut raster::RasterWorkspace::default(),
+            contours,
+            rect,
+            even_odd,
+        )
     }
-    fn area_at_rect(contours: &[Contour], rect: Rect, even_odd: bool) -> Result<Self, String> {
+    fn area_at_rect_with(
+        workspace: &mut raster::RasterWorkspace,
+        contours: &[Contour],
+        rect: Rect,
+        even_odd: bool,
+    ) -> Result<Self, String> {
         if rect.empty() {
             return Ok(Self {
                 rect,
@@ -276,52 +404,31 @@ impl AreaProgram {
             });
         }
         if let Some(bounds) = coverage::rectangle(contours) {
-            let (lx, lu, lb) = endpoint(bounds[0].max(f64::from(rect.x)), rect.x);
-            let (rx, ru, rb) = endpoint(bounds[2].min(f64::from(rect.right())), rect.x);
-            let (ty, tu, tb) = endpoint(bounds[1].max(f64::from(rect.y)), rect.y);
-            let (by, bu, bb) = endpoint(bounds[3].min(f64::from(rect.bottom())), rect.y);
-            let mut data = vec![
-                1.,
-                0.,
-                rect.w as f32,
-                rect.h as f32,
-                lx,
-                rx,
-                lu,
-                ru,
-                ty,
-                by,
-                tu,
-                bu,
-            ];
-            for bits in [lb, rb, tb, bb] {
-                data.extend(bits);
-            }
-            return Ok(Self { rect, data });
+            return Ok(Self {
+                rect,
+                data: encode_rectangle_words(bounds, rect, 1.).to_vec(),
+            });
         }
         let header = interval_header(rect.h, 8)?;
-        let initial_cap = header
-            .saturating_add((rect.h as usize).min(2048).saturating_mul(8 * 12))
-            .min(MAX_FLOATS);
-        let mut data = Vec::with_capacity(initial_cap);
-        data.resize(header, 0.);
+        let mut data = initial_program_buffer(header, rect.h, 8);
         data[..4].copy_from_slice(&[0., 1., rect.w as f32, rect.h as f32]);
-        let complete = raster::visit_spans(contours, rect, even_odd, |row, left, right| {
-            if data.len() + 12 > MAX_FLOATS {
-                return false;
-            }
-            let header = 4 + row as usize * 4;
-            if data[header + 1] == 0. {
-                data[header] = (data.len() / 4) as f32;
-            }
-            data[header + 1] += 1.;
-            let (l, lu, lb) = endpoint(left, rect.x);
-            let (r, ru, rb) = endpoint(right, rect.x);
-            data.extend_from_slice(&[
-                l, r, lu, ru, lb[0], lb[1], lb[2], lb[3], rb[0], rb[1], rb[2], rb[3],
-            ]);
-            true
-        })?;
+        let complete =
+            raster::visit_spans_with(workspace, contours, rect, even_odd, |row, left, right| {
+                if data.len() + 12 > MAX_FLOATS {
+                    return false;
+                }
+                let header = 4 + row as usize * 4;
+                if data[header + 1] == 0. {
+                    data[header] = (data.len() / 4) as f32;
+                }
+                data[header + 1] += 1.;
+                let (l, lu, lb) = endpoint(left, rect.x);
+                let (r, ru, rb) = endpoint(right, rect.x);
+                data.extend_from_slice(&[
+                    l, r, lu, ru, lb[0], lb[1], lb[2], lb[3], rb[0], rb[1], rb[2], rb[3],
+                ]);
+                true
+            })?;
         if !complete {
             crate::render_cancellation::checkpoint()?;
             return Err("Analytic scanline interval budget exceeded".into());

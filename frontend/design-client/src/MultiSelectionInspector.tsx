@@ -20,7 +20,8 @@ import type { Editor } from './engine'
 import { type DesignNode, type NodeBlend, type TextStyle, blendModes } from './model'
 import { applyWholeTextStyle, setWholeTextFontSize } from './text'
 import { commonValue, resizeNodeDimension, selectionMetric, setNodePosition, type SelectionMetric } from './selection-properties'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { createPortal } from 'react-dom'
 import { clampAnchoredMenu } from './anchored-menu'
 import { selectionLocalBounds, rotateNode, rotateNodeAroundWorld } from './canvas-view'
@@ -62,7 +63,7 @@ import { applyMultiEditText, isMultiFrameSelection } from './multi-edit'
  * commits once for the whole selection, so one undo restores all layers. */
 function SharedTextFontControl({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
   const { tr } = usePropertyText()
-  const { doc } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const doc = useEditorPanelSlice(editor, panel => panel.doc, Object.is)
   const [imports] = useState(() => new ImportOwner())
   useEffect(() => { imports.activate(); return () => imports.dispose() }, [imports])
   const ids = nodes.map(node => node.id)
@@ -162,7 +163,10 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   })
   const selectionPivot = useSyncExternalStore(editor.subscribeSelectionPivot, () => editor.selectionPivot)
   const anglePivot = selectionPivot?.visible ? selectionPivotWorld(editor) : null
-  const ids = nodes.map((node) => node.id)
+  const baseDoc = editor.state.doc
+  const basePage = editor.state.page
+  const parents = editor.parentMap(baseDoc)
+  const ids = useMemo(() => nodes.map((node) => node.id), [nodes])
   const liveNodes = liveGeometry
     ? nodes.map(node => {
       const patch = liveGeometry.patches[node.id]
@@ -174,12 +178,22 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       } : node
     })
     : nodes
-  const geometryDocument = liveNodes === nodes ? editor.state.doc : {
-    ...editor.state.doc,
-    nodes: { ...editor.state.doc.nodes, ...Object.fromEntries(liveNodes.map(node => [node.id, node])) },
-  }
-  const readUnits = propertyUnitReader(geometryDocument)
-  const styleDescription = styleUnitDescription(editor.state.doc, nodes.filter(n => n.kind === 'text' || n.strokes.length || n.effects.length).map(n => n.id), editor.parentMap())
+  const geometryDocument = useMemo(() => {
+    if (liveNodes === nodes || !liveGeometry) return baseDoc
+    // Prototype delegation overlays only the K live-patched nodes in O(K)
+    // instead of shallow-copying the full N-node dictionary on every 60fps drag frame.
+    const overlayNodes = Object.create(baseDoc.nodes) as typeof baseDoc.nodes
+    for (let i = 0; i < liveNodes.length; i++) {
+      const liveNode = liveNodes[i]
+      if (liveGeometry.patches[liveNode.id]) overlayNodes[liveNode.id] = liveNode
+    }
+    return { ...baseDoc, nodes: overlayNodes }
+  }, [baseDoc, liveGeometry, liveNodes, nodes])
+  const readUnits = propertyUnitReader(geometryDocument, parents)
+  const styleDescription = useMemo(
+    () => styleUnitDescription(baseDoc, nodes.filter(n => n.kind === 'text' || n.strokes.length || n.effects.length).map(n => n.id), parents),
+    [baseDoc, nodes, parents],
+  )
   const update = (label: string, change: (node: DesignNode, units: PropertyUnitReader) => void, targets = ids) => {
     // Read the current published snapshot when an edit commits, rather than
     // closing over the possibly older panel render or an evolving Immer draft.
@@ -204,16 +218,18 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       resizeNodeDimension(node, field, value, doc, resolved, pins)
     }
   })
-  const parents = editor.parentMap()
-  const anyLocked = nodes.some(node => isEffectivelyLocked(editor.state.doc, node.id, parents))
+  const anyLocked = useMemo(() => nodes.some(node => isEffectivelyLocked(baseDoc, node.id, parents)), [baseDoc, nodes, parents])
   const structureDisabled = editor.state.busy || editor.interactionActive || anyLocked
   const showComponentOptions = nodes.length > 1 && editor.topSelection(true).length === nodes.length &&
     nodes.every(n => n.kind !== 'section' && !n.component && !n.componentSet && !n.instance && !n.instanceOrigin)
   const componentOptionsLabel = locale === 'en' ? 'Create component options' : '创建组件选项'
-  const smartIds = anyLocked ? [] : editor.topSelection()
-  const smart = smartIds.length >= 2 && smartIds.length <= 256
-    ? smartSelection(editor.state.doc, editor.state.page, smartIds, editor.entries(), sketch)
-    : null
+  const smart = useMemo(() => {
+    if (anyLocked) return null
+    const smartIds = editor.topSelection()
+    return smartIds.length >= 2 && smartIds.length <= 256
+      ? smartSelection(baseDoc, basePage, smartIds, editor.entries(), sketch)
+      : null
+  }, [anyLocked, baseDoc, basePage, editor, nodes, sketch])
   const spacingBesideTidy = !!smart && sketch && (smart.x.length === 1 || smart.y.length === 1)
   const spacingFields = smart && <div className="selection-spacing-fields field-grid">
     {(['x', 'y'] as const).filter(axis => smart[axis].length > 1).map(axis => {

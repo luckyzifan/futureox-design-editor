@@ -1,12 +1,20 @@
+import { GUEST_NUMERIC_COLLATION } from './guest-numeric-collation'
+
 /** Guest-side Figma-shaped API. It can only reach the host through __host. */
 export const PLUGIN_PRELUDE = String.raw`
+${GUEST_NUMERIC_COLLATION}
 const __bridge = globalThis.__host
 try { delete globalThis.__host } catch (error) {}
-const FIND_LIMIT = 2000
+const DEFAULT_FIND_LIMIT = 10000
+function currentFindLimit() {
+  const hostLimit = typeof __pluginMeta !== 'undefined' && __pluginMeta && __pluginMeta.limits && __pluginMeta.limits.findNodes
+  return (typeof hostLimit === 'number' && Number.isFinite(hostLimit) && hostLimit > 0) ? hostLimit : DEFAULT_FIND_LIMIT
+}
 const cache = new Map()
 let documentCache = null
 const dead = new Set()
 const proxies = new Map()
+const pageProxies = new Map()
 function unsupported(api) {
   throw new Error('unsupported_api: ' + api + ' is not available in Futureox Design')
 }
@@ -17,7 +25,7 @@ function host(op, payload) {
     showUI: 1, uiResize: 1, uiShow: 1, uiHide: 1, uiClose: 1, loadFont: 1, meta: 1, listen: 1,
     viewportRead: 1, clientStorageGet: 1, clientStorageKeys: 1,
     pluginDataGet: 1, pluginDataKeys: 1, sharedPluginDataGet: 1, sharedPluginDataKeys: 1, relaunchDataGet: 1,
-    gridStyleList: 1, gridStyleRead: 1, variableResolve: 1,
+    gridStyleList: 1, gridStyleRead: 1, variableResolve: 1, readSketchMask: 1,
   }
   if (!reading[op]) { cache.clear(); documentCache = null }
   const raw = __bridge(op, JSON.stringify(payload === undefined ? null : payload))
@@ -70,9 +78,10 @@ function relaunchMethods(scope, id) {
   }
 }
 function pageProxy(id) {
+  if (pageProxies.has(id)) return pageProxies.get(id)
   const data = pluginDataMethods('page', id)
   const relaunch = relaunchMethods('page', id)
-  return {
+  const page = {
     get id() { return id },
     get type() { return 'PAGE' },
     get name() { return pageRecord(id).name },
@@ -95,6 +104,7 @@ function pageProxy(id) {
     findOne: function (callback) { return findOne(id, callback) },
     findAllWithCriteria: function (criteria) { return findAll(id, function (node) { return criteriaMatch(criteria, node) }) },
     findChildren: function (callback) { return findChildren(id, callback) },
+    get exportSettings() { return [] },
     getPluginData: data.getPluginData,
     setPluginData: data.setPluginData,
     getPluginDataKeys: data.getPluginDataKeys,
@@ -104,6 +114,8 @@ function pageProxy(id) {
     getRelaunchData: relaunch.getRelaunchData,
     setRelaunchData: relaunch.setRelaunchData,
   }
+  pageProxies.set(id, page)
+  return page
 }
 function visit(id, callback, into, state, inInstance, hiddenInstance) {
   const children = host('children', { id: id }).ids
@@ -113,7 +125,8 @@ function visit(id, callback, into, state, inInstance, hiddenInstance) {
     const hidden = !!hiddenInstance || !node.visible
     if (skipInvisibleInstanceChildren && inInstance && hidden) continue
     state.count += 1
-    if (state.count > FIND_LIMIT) throw new Error('findAll visited more than ' + FIND_LIMIT + ' nodes')
+    const limit = currentFindLimit()
+    if (state.count > limit) throw new Error('plugin_limit: findAll visited more than ' + limit + ' nodes')
     if (!callback || callback(node)) into.push(node)
     // Invisible instance children hide their whole subtree, not only the
     // directly hidden node.
@@ -135,24 +148,77 @@ function findOne(id, callback, startInInstance) {
 function findChildren(id, callback) {
   return host('children', { id: id }).ids.map(wrap).filter(function (node) { return !callback || callback(node) })
 }
+function findAllDocument(callback) {
+  const pages = readDocument().pages
+  const found = []
+  const state = { count: 0 }
+  for (let i = 0; i < pages.length; i++) {
+    const page = pageProxy(pages[i].id)
+    state.count += 1
+    if (state.count > FIND_LIMIT) throw new Error('findAll visited more than ' + FIND_LIMIT + ' nodes')
+    if (!callback || callback(page)) found.push(page)
+    visit(pages[i].id, callback, found, state, false, false)
+  }
+  return found
+}
+function findOneDocument(callback) {
+  const pages = readDocument().pages
+  const found = []
+  const state = { count: 0 }
+  try {
+    for (let i = 0; i < pages.length; i++) {
+      const page = pageProxy(pages[i].id)
+      state.count += 1
+      if (state.count > FIND_LIMIT) throw new Error('findAll visited more than ' + FIND_LIMIT + ' nodes')
+      if (callback(page)) return page
+      visit(pages[i].id, function (node) { if (callback(node)) { found.push(node); throw found } return false }, [], state, false, false)
+    }
+  } catch (error) { if (error === found) return found[0]; throw error }
+  return null
+}
+function cloneExportSettings(list) {
+  return list.map(function (item) {
+    return item && item.constraint ? Object.assign({}, item, { constraint: Object.assign({}, item.constraint) }) : Object.assign({}, item)
+  })
+}
+const FILLS_TYPES = {
+  BOOLEAN_OPERATION: 1, COMPONENT: 1, COMPONENT_SET: 1, ELLIPSE: 1, FRAME: 1, INSTANCE: 1,
+  LINE: 1, POLYGON: 1, RECTANGLE: 1, SECTION: 1, STAR: 1, TEXT: 1, VECTOR: 1,
+}
+const STROKES_TYPES = {
+  BOOLEAN_OPERATION: 1, COMPONENT: 1, COMPONENT_SET: 1, ELLIPSE: 1, FRAME: 1, INSTANCE: 1,
+  LINE: 1, POLYGON: 1, RECTANGLE: 1, STAR: 1, TEXT: 1, VECTOR: 1,
+}
+const BLEND_TYPES = {
+  BOOLEAN_OPERATION: 1, COMPONENT: 1, COMPONENT_SET: 1, ELLIPSE: 1, FRAME: 1, GROUP: 1, INSTANCE: 1,
+  LINE: 1, POLYGON: 1, RECTANGLE: 1, STAR: 1, TEXT: 1, VECTOR: 1,
+}
+const CORNER_TYPES = {
+  BOOLEAN_OPERATION: 1, COMPONENT: 1, COMPONENT_SET: 1, FRAME: 1, INSTANCE: 1,
+  POLYGON: 1, RECTANGLE: 1, STAR: 1, VECTOR: 1,
+}
+const CLIPS_TYPES = { FRAME: 1, COMPONENT: 1, COMPONENT_SET: 1, INSTANCE: 1 }
+const CONTAINER_TYPES = {
+  FRAME: 1, GROUP: 1, SECTION: 1, COMPONENT: 1, COMPONENT_SET: 1, INSTANCE: 1, BOOLEAN_OPERATION: 1,
+}
 // Keep host paint provenance out of ordinary guest JSON. Enumerable symbols
-// follow object spread, but not a fresh Figma image-paint literal.
-const imagePaintOrigin = Symbol()
-function exposeImagePaints(fills) {
+// follow object spread, but not a fresh Figma paint literal.
+const nodePaintOrigin = Symbol()
+function exposeNodePaints(fills) {
   return fills.map(function (fill) {
-    if (fill.type === 'IMAGE' && typeof fill.__futureoxPaintOrigin === 'string') {
-      Object.defineProperty(fill, imagePaintOrigin, { value: fill.__futureoxPaintOrigin, enumerable: true })
+    if (typeof fill.__futureoxPaintOrigin === 'string') {
+      Object.defineProperty(fill, nodePaintOrigin, { value: fill.__futureoxPaintOrigin, enumerable: true })
       delete fill.__futureoxPaintOrigin
     }
     return fill
   })
 }
-function marshalImagePaints(fills) {
+function marshalNodePaints(fills) {
   return fills.map(function (fill) {
     if (!fill || typeof fill !== 'object') return fill
     const result = { ...fill }
     delete result.__futureoxPaintOrigin
-    if (typeof fill[imagePaintOrigin] === 'string') result.__futureoxPaintOrigin = fill[imagePaintOrigin]
+    if (typeof fill[nodePaintOrigin] === 'string') result.__futureoxPaintOrigin = fill[nodePaintOrigin]
     return result
   })
 }
@@ -160,29 +226,45 @@ function wrap(id) {
   if (proxies.has(id)) return proxies.get(id)
   const proxy = new Proxy({ id: id }, {
     has: function (target, key) {
-      // Keep scene-node lock introspection consistent with the public getter.
-      if (key === 'locked') return !dead.has(id) && typeof read(id).locked === 'boolean'
-      // Match the fills property for supported Figma scene types. Some local
-      // nodes have storage fills without exposing Figma's fills mixin.
+      if (dead.has(id)) return key === 'id' || key === 'removed' || Reflect.has(target, key)
+      // Keep scene-node introspection aligned with Figma's per-type property mixins.
+      if (key === 'locked') return typeof read(id).locked === 'boolean'
       if (key === 'fills') {
-        if (dead.has(id)) return false
         const snap = read(id)
-        switch (snap.type) {
-          case 'BOOLEAN_OPERATION': case 'COMPONENT': case 'COMPONENT_SET':
-          case 'ELLIPSE': case 'FRAME': case 'INSTANCE': case 'LINE':
-          case 'POLYGON': case 'RECTANGLE': case 'SECTION': case 'STAR':
-          case 'TEXT': case 'VECTOR':
-            return Object.prototype.hasOwnProperty.call(snap, key)
-          default: return false
-        }
+        return Boolean(FILLS_TYPES[snap.type]) && Object.prototype.hasOwnProperty.call(snap, key)
+      }
+      if (key === 'strokes') {
+        const snap = read(id)
+        return Boolean(STROKES_TYPES[snap.type]) && Object.prototype.hasOwnProperty.call(snap, key)
+      }
+      if (key === 'clipsContent') {
+        const snap = read(id)
+        return Boolean(CLIPS_TYPES[snap.type]) && typeof snap.clipsContent === 'boolean'
+      }
+      if (key === 'x' || key === 'y' || key === 'width' || key === 'height') {
+        const snap = read(id)
+        return typeof snap[key] === 'number'
+      }
+      if (key === 'opacity') {
+        const snap = read(id)
+        return Boolean(BLEND_TYPES[snap.type]) && typeof snap.opacity === 'number'
+      }
+      if (key === 'cornerRadius') {
+        const snap = read(id)
+        return Boolean(CORNER_TYPES[snap.type]) && Object.prototype.hasOwnProperty.call(snap, key)
+      }
+      if (key === 'arcData') {
+        const snap = read(id)
+        return snap.type === 'ELLIPSE' && Object.prototype.hasOwnProperty.call(snap, key)
+      }
+      if (key === 'exportSettings') {
+        const snap = read(id)
+        return Object.prototype.hasOwnProperty.call(snap, key)
       }
       if (key === 'children' || key === 'appendChild' || key === 'insertChild') {
-        if (dead.has(id)) return false
-        const type = read(id).type
-        return type === 'FRAME' || type === 'GROUP' || type === 'SECTION' || type === 'COMPONENT' ||
-          type === 'COMPONENT_SET' || type === 'INSTANCE' || type === 'BOOLEAN_OPERATION'
+        return Boolean(CONTAINER_TYPES[read(id).type])
       }
-      return key === 'resize' || key === 'resizeWithoutConstraints' || key === 'rescale' || Reflect.has(target, key)
+      return key === 'resize' || key === 'resizeWithoutConstraints' || key === 'rescale' || key === 'getCSSAsync' || Reflect.has(target, key)
     },
     get: function (target, prop) {
       if (typeof prop !== 'string' || prop === 'then') return undefined
@@ -201,7 +283,8 @@ function wrap(id) {
       if (prop === 'children') return read(nodeId).childIds.map(wrap)
       if (prop === 'mainComponent') { const main = read(nodeId).mainComponentId; return main ? wrap(main) : null }
       if (prop === 'cornerRadius') { const radius = read(nodeId).cornerRadius; return radius === null ? figma.mixed : radius }
-      if (prop === 'resize' || prop === 'resizeWithoutConstraints') return function (width, height) { host('resize', { id: nodeId, width: width, height: height }) }
+      if (prop === 'resize') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: true }) }
+      if (prop === 'resizeWithoutConstraints') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: false }) }
       if (prop === 'rescale') return function (factor) { host('rescale', { id: nodeId, factor: factor }) }
       if (prop === 'remove') return function () { host('remove', { id: nodeId }); dead.add(nodeId) }
       if (prop === 'clone') return function () { return wrap(host('clone', { id: nodeId }).id) }
@@ -215,6 +298,7 @@ function wrap(id) {
       if (prop === 'detachInstance') return function () { host('detach', { id: nodeId }); return wrap(nodeId) }
       if (prop === 'getPluginData' || prop === 'setPluginData' || prop === 'getPluginDataKeys' || prop === 'getSharedPluginData' || prop === 'setSharedPluginData' || prop === 'getSharedPluginDataKeys')
         return pluginDataMethods('node', nodeId)[prop]
+      if (prop === 'getCSSAsync') return async function () { return host('readNodeCss', { id: nodeId }) }
       if (prop === 'exportAsync') return function (settings) {
         const format = settings && settings.format || 'PNG'
         const constraint = settings && settings.constraint
@@ -338,7 +422,8 @@ function wrap(id) {
       const snap = read(nodeId)
       if (prop === 'vectorNetwork' && snap.type === 'VECTOR') return host('readVectorNetwork', { id: nodeId })
       if (prop === 'vectorPaths' && snap.type === 'VECTOR') return host('readVectorPaths', { id: nodeId })
-      if (prop === 'fills' && Array.isArray(snap.fills)) return exposeImagePaints(snap.fills)
+      if (prop === 'fills' && Array.isArray(snap.fills)) return exposeNodePaints(snap.fills)
+      if (prop === 'exportSettings' && Array.isArray(snap.exportSettings)) return cloneExportSettings(snap.exportSettings)
       if (prop === 'layoutGrids' && Array.isArray(snap.layoutGrids)) return gridAutoCount(snap.layoutGrids, 0, Infinity)
       if (Object.prototype.hasOwnProperty.call(snap, prop)) return snap[prop]
       return undefined
@@ -353,7 +438,7 @@ function wrap(id) {
         host('writeVectorPaths', { id: target.id, paths: value })
         return true
       }
-      host('patch', { id: target.id, props: { [prop]: prop === 'fills' && Array.isArray(value) ? marshalImagePaints(value) : value } })
+      host('patch', { id: target.id, props: { [prop]: prop === 'fills' && Array.isArray(value) ? marshalNodePaints(value) : value } })
       return true
     },
   })
@@ -762,10 +847,14 @@ const figma = {
       get children() { return readDocument().pages.map(function (page) { return pageProxy(page.id) }) },
       findChildren: function (callback) {
         const pages = readDocument().pages
-        if (pages.length > FIND_LIMIT) throw new Error('findChildren visited more than ' + FIND_LIMIT + ' pages')
+        const limit = currentFindLimit()
+        if (pages.length > limit) throw new Error('plugin_limit: findChildren visited more than ' + limit + ' pages')
         return pages.map(function (page) { return pageProxy(page.id) })
           .filter(function (page) { return !callback || callback(page) })
       },
+      findAll: function (callback) { return findAllDocument(callback) },
+      findOne: function (callback) { return findOneDocument(callback) },
+      findAllWithCriteria: function (criteria) { return findAllDocument(function (node) { return criteriaMatch(criteria, node) }) },
       getPluginData: data.getPluginData,
       setPluginData: data.setPluginData,
       getPluginDataKeys: data.getPluginDataKeys,
@@ -1232,8 +1321,32 @@ globalThis.__deliverPluginPngDrop = function (name, base64, x, y) {
   documentCache = null
   const file = { name: name, type: 'image/png',
     getBytesAsync: async function () { return base64DecodeLocal(base64) },
+    getTextAsync: async function () { return utf8DecodeBytes(base64DecodeLocal(base64)) },
   }
   const event = { node: figma.currentPage, x: x, y: y, absoluteX: x, absoluteY: y, items: [], files: [file] }
+  let handled = false
+  for (const callback of list) if (callback(event) === false) handled = true
+  return handled
+}
+// Bounded pluginDrop items (e.g. SVG / plain text dragged from the plugin UI).
+globalThis.__deliverPluginItemDrop = function (items, x, y, dropMetadata) {
+  const list = listeners.drop.slice()
+  if (!list.length) return false
+  cache.clear()
+  documentCache = null
+  const safeItems = Array.isArray(items)
+    ? items.map(function (item) { return { type: String(item.type), data: String(item.data) } })
+    : []
+  const event = {
+    node: figma.currentPage,
+    x: x,
+    y: y,
+    absoluteX: x,
+    absoluteY: y,
+    items: safeItems,
+    files: [],
+    ...(dropMetadata === undefined ? {} : { dropMetadata: dropMetadata }),
+  }
   let handled = false
   for (const callback of list) if (callback(event) === false) handled = true
   return handled

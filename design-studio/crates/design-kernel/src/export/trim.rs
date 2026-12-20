@@ -1,11 +1,186 @@
 //! Trim the kernel's encoded raster, so even a one-code-value alpha
-//! survives. Two streaming passes avoid a full-size decoded image copy.
+//! survives. Images within a bounded 32 MiB pixel budget decode once while
+//! scanning alpha bounds word-wise; larger rasters stream in two passes.
 use std::io::{Cursor, Write};
+
+const SINGLE_PASS_TRIM_BYTES: usize = 32 * 1024 * 1024;
+const ALPHA_MASK_RGBA8_U64: u64 = u64::from_ne_bytes([0, 0, 0, 0xFF, 0, 0, 0, 0xFF]);
 
 fn decode(bytes: &[u8]) -> Result<png::Reader<Cursor<&[u8]>>, String> {
     png::Decoder::new(Cursor::new(bytes))
         .read_info()
         .map_err(|e| e.to_string())
+}
+
+#[inline]
+fn row_has_nonzero_alpha_8(row: &[u8]) -> bool {
+    let (chunks, tail) = row.as_chunks::<8>();
+    for chunk in chunks {
+        if (u64::from_ne_bytes(*chunk) & ALPHA_MASK_RGBA8_U64) != 0 {
+            return true;
+        }
+    }
+    tail.chunks_exact(4).any(|px| px[3] != 0)
+}
+
+#[inline]
+fn row_has_nonzero_alpha_16(row: &[u8]) -> bool {
+    row.chunks_exact(8).any(|px| (px[6] | px[7]) != 0)
+}
+
+/// Update horizontal/vertical non-transparent bounds for one scanline, skipping
+/// already-covered interior columns and scanning 8-bit rows 2 pixels per word.
+#[inline]
+fn scan_row_alpha(
+    row: &[u8],
+    sample: usize,
+    width: usize,
+    y: usize,
+    x0: &mut usize,
+    y0: &mut usize,
+    x1: &mut usize,
+    y1: &mut usize,
+) {
+    if sample == 1 {
+        if *x0 == 0 && *x1 == width {
+            if row_has_nonzero_alpha_8(row) {
+                if *y0 > y {
+                    *y0 = y;
+                }
+                *y1 = y + 1;
+            }
+            return;
+        }
+        // Find first non-zero alpha pixel up to current x0 (or full row if none found yet).
+        let left_limit = if *x1 == 0 { width } else { *x0 };
+        let mut first_opaque = None;
+        let mut x = 0;
+        while x + 2 <= left_limit {
+            let word = u64::from_ne_bytes([
+                row[x * 4],
+                row[x * 4 + 1],
+                row[x * 4 + 2],
+                row[x * 4 + 3],
+                row[x * 4 + 4],
+                row[x * 4 + 5],
+                row[x * 4 + 6],
+                row[x * 4 + 7],
+            ]);
+            if (word & ALPHA_MASK_RGBA8_U64) != 0 {
+                first_opaque = Some(if row[x * 4 + 3] != 0 { x } else { x + 1 });
+                break;
+            }
+            x += 2;
+        }
+        if first_opaque.is_none() && x < left_limit && row[x * 4 + 3] != 0 {
+            first_opaque = Some(x);
+        }
+        if let Some(left) = first_opaque {
+            if left < *x0 {
+                *x0 = left;
+            }
+            if *y0 > y {
+                *y0 = y;
+            }
+            *y1 = y + 1;
+            // Scan inward from the right only down to max(*x1, left + 1).
+            let stop = (*x1).max(left + 1);
+            let mut rx = width;
+            while rx >= stop + 2 {
+                let base = (rx - 2) * 4;
+                let word = u64::from_ne_bytes([
+                    row[base],
+                    row[base + 1],
+                    row[base + 2],
+                    row[base + 3],
+                    row[base + 4],
+                    row[base + 5],
+                    row[base + 6],
+                    row[base + 7],
+                ]);
+                if (word & ALPHA_MASK_RGBA8_U64) != 0 {
+                    *x1 = if row[base + 7] != 0 { rx } else { rx - 1 };
+                    return;
+                }
+                rx -= 2;
+            }
+            while rx > stop {
+                if row[(rx - 1) * 4 + 3] != 0 {
+                    *x1 = rx;
+                    return;
+                }
+                rx -= 1;
+            }
+            if *x1 < left + 1 {
+                *x1 = left + 1;
+            }
+            return;
+        }
+        if *x1 == 0 {
+            return;
+        }
+        // Left side up to *x0 was empty; check right side down to *x1, or interior for y1.
+        let mut rx = width;
+        while rx >= *x1 + 2 {
+            let base = (rx - 2) * 4;
+            let word = u64::from_ne_bytes([
+                row[base],
+                row[base + 1],
+                row[base + 2],
+                row[base + 3],
+                row[base + 4],
+                row[base + 5],
+                row[base + 6],
+                row[base + 7],
+            ]);
+            if (word & ALPHA_MASK_RGBA8_U64) != 0 {
+                *x1 = if row[base + 7] != 0 { rx } else { rx - 1 };
+                if *y0 > y {
+                    *y0 = y;
+                }
+                *y1 = y + 1;
+                return;
+            }
+            rx -= 2;
+        }
+        while rx > *x1 {
+            if row[(rx - 1) * 4 + 3] != 0 {
+                *x1 = rx;
+                if *y0 > y {
+                    *y0 = y;
+                }
+                *y1 = y + 1;
+                return;
+            }
+            rx -= 1;
+        }
+        if row_has_nonzero_alpha_8(&row[*x0 * 4..*x1 * 4]) {
+            if *y0 > y {
+                *y0 = y;
+            }
+            *y1 = y + 1;
+        }
+        return;
+    }
+
+    if *x0 == 0 && *x1 == width {
+        if row_has_nonzero_alpha_16(row) {
+            if *y0 > y {
+                *y0 = y;
+            }
+            *y1 = y + 1;
+        }
+        return;
+    }
+    let stride = 8;
+    for (x, pixel) in row.chunks_exact(stride).enumerate() {
+        if (pixel[6] | pixel[7]) != 0 {
+            *x0 = (*x0).min(x);
+            *x1 = (*x1).max(x + 1);
+            *y0 = (*y0).min(y);
+            *y1 = y + 1;
+        }
+    }
 }
 
 fn edges(bytes: &[u8]) -> Result<[usize; 4], String> {
@@ -24,20 +199,21 @@ fn edges(bytes: &[u8]) -> Result<[usize; 4], String> {
     let mut x1 = 0;
     let mut y0 = height;
     let mut y1 = 0;
-    let stride = 4 * sample;
     for y in 0..height {
         let row = reader
             .next_row()
             .map_err(|e| e.to_string())?
             .ok_or("Incomplete export row")?;
-        for (x, pixel) in row.data().chunks_exact(stride).enumerate() {
-            if pixel[3 * sample..].iter().any(|byte| *byte != 0) {
-                x0 = x0.min(x);
-                x1 = x1.max(x + 1);
-                y0 = y0.min(y);
-                y1 = y + 1;
-            }
-        }
+        scan_row_alpha(
+            row.data(),
+            sample,
+            width,
+            y,
+            &mut x0,
+            &mut y0,
+            &mut x1,
+            &mut y1,
+        );
     }
     Ok([x0, y0, x1, y1])
 }
@@ -98,17 +274,54 @@ pub(super) fn fit(
 }
 
 pub(super) fn transparent_edges(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-    let [mut x0, mut y0, mut x1, mut y1] = edges(&bytes)?;
     let mut reader = decode(&bytes)?;
     let mut info = reader.info().clone();
     let (width, height) = (info.width as usize, info.height as usize);
-    let stride = 4 * (info.bit_depth as usize / 8);
+    let sample = match info.bit_depth {
+        png::BitDepth::Eight => 1,
+        png::BitDepth::Sixteen => 2,
+        _ => return Err("Expected 8- or 16-bit RGBA export".into()),
+    };
+    if info.color_type != png::ColorType::Rgba || info.interlaced {
+        return Err("Expected non-interlaced RGBA export".into());
+    }
+    let stride = 4 * sample;
+    let row_bytes = width
+        .checked_mul(stride)
+        .ok_or("Export row size overflow")?;
+    let total_bytes = row_bytes.checked_mul(height);
+
+    // Decode once into memory when within the bounded 32 MiB budget, eliminating
+    // a second full PNG zlib inflate pass while keeping huge rasters streaming.
+    let (mut x0, mut y0, mut x1, mut y1, cached_rows) =
+        if let Some(total) = total_bytes.filter(|&n| n <= SINGLE_PASS_TRIM_BYTES) {
+            let mut buffer = Vec::with_capacity(total);
+            let mut x0 = width;
+            let mut x1 = 0;
+            let mut y0 = height;
+            let mut y1 = 0;
+            for y in 0..height {
+                let row = reader
+                    .next_row()
+                    .map_err(|e| e.to_string())?
+                    .ok_or("Incomplete export row")?;
+                let data = row.data();
+                scan_row_alpha(data, sample, width, y, &mut x0, &mut y0, &mut x1, &mut y1);
+                buffer.extend_from_slice(data);
+            }
+            drop(reader);
+            (x0, y0, x1, y1, Some(buffer))
+        } else {
+            drop(reader);
+            let [x0, y0, x1, y1] = edges(&bytes)?;
+            (x0, y0, x1, y1, None)
+        };
+
     // Sketch exports a fully transparent bitmap as one pixel.
     if x1 == 0 {
         (x0, x1, y0, y1) = (0, 1, 0, 1);
     }
     if x1 - x0 == width && y1 - y0 == height {
-        drop(reader);
         return Ok(bytes);
     }
     info.width = (x1 - x0) as u32;
@@ -140,14 +353,23 @@ pub(super) fn transparent_edges(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
             .map_err(|e| e.to_string())?;
     }
     let mut rows = writer.stream_writer().map_err(|e| e.to_string())?;
-    for y in 0..y1 {
-        let row = reader
-            .next_row()
-            .map_err(|e| e.to_string())?
-            .ok_or("Incomplete export row")?;
-        if y >= y0 {
-            rows.write_all(&row.data()[x0 * stride..x1 * stride])
+    if let Some(buffer) = cached_rows {
+        for y in y0..y1 {
+            let row_start = y * row_bytes;
+            rows.write_all(&buffer[row_start + x0 * stride..row_start + x1 * stride])
                 .map_err(|e| e.to_string())?;
+        }
+    } else {
+        let mut reader = decode(&bytes)?;
+        for y in 0..y1 {
+            let row = reader
+                .next_row()
+                .map_err(|e| e.to_string())?
+                .ok_or("Incomplete export row")?;
+            if y >= y0 {
+                rows.write_all(&row.data()[x0 * stride..x1 * stride])
+                    .map_err(|e| e.to_string())?;
+            }
         }
     }
     rows.finish().map_err(|e| e.to_string())?;

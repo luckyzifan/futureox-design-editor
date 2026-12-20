@@ -2,6 +2,7 @@
 use crate::frame_shm::FrameShm;
 #[cfg(test)]
 use base64::Engine as _;
+use futureox_design_foundation::error_codes::NATIVE_RENDER_TOO_LARGE;
 use serde_json::{Value, json};
 use std::io::Write;
 pub const MAX_METADATA_BYTES: usize = 64 * 1024;
@@ -112,7 +113,7 @@ impl ChunkedLoadAssembler {
             .ok_or("Chunked load requires integer totalBytes")?;
         if total_bytes == 0 || total_bytes > self.max_document_bytes {
             return Err(format!(
-                "NATIVE_RENDER_TOO_LARGE: chunked document totalBytes exceeds {} byte limit",
+                "{NATIVE_RENDER_TOO_LARGE}: chunked document totalBytes exceeds {} byte limit",
                 self.max_document_bytes
             ));
         }

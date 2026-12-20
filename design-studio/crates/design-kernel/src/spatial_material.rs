@@ -20,6 +20,219 @@ pub(crate) struct Appearance {
     pub alpha: u8,
 }
 
+const MAX_EXTRUSION_SIDE_FACES: usize = 512;
+
+fn extrusion_base_rgba(node: &Node, color: Option<&str>) -> Result<[f32; 4], String> {
+    if let Some(hex) = color {
+        let [r, g, b, a] = crate::color::unmanaged_straight(hex)
+            .map_err(|_| "Extrusion color must be a valid color".to_owned())?;
+        return Ok([r, g, b, a]);
+    }
+    for paint in node.fills.iter().filter(|p| p.visible && p.opacity > 0.) {
+        let source_color = if paint.kind == "solid" {
+            Some(paint.color.as_str())
+        } else {
+            paint.stops.first().map(|stop| stop.color.as_str())
+        };
+        if let Some(raw) = source_color
+            && let Ok([r, g, b, a]) = crate::color::unmanaged_straight(raw)
+        {
+            // Slightly darken derived side walls so extrusion reads crisply against the front face.
+            return Ok([r * 0.78, g * 0.78, b * 0.78, (a * paint.opacity as f32).clamp(0., 1.)]);
+        }
+    }
+    Ok([0.392, 0.455, 0.545, 1.0])
+}
+
+fn contour_signed_area(points: &[Point]) -> f64 {
+    let mut area = 0.;
+    for i in 0..points.len() {
+        let a = points[i];
+        let b = points[(i + 1) % points.len()];
+        area += a.x * b.y - b.x * a.y;
+    }
+    area * 0.5
+}
+
+fn shade_rgb(base: [f32; 4], normal: [f64; 3], lighting: f64) -> ([u8; 3], u8) {
+    // Top-left-front directional light in screen/parent coordinates (+X right, +Y down, +Z viewer).
+    let light = [-0.45_f64, -0.65_f64, 0.6123724357_f64];
+    let len = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+    let ndotl = if len > 1e-12 {
+        (normal[0] * light[0] + normal[1] * light[1] + normal[2] * light[2]) / len
+    } else {
+        0.
+    };
+    let factor = if lighting <= 0. {
+        1.0_f32
+    } else {
+        (1.0 + lighting * (0.35 * ndotl - 0.15)).clamp(0.35, 1.35) as f32
+    };
+    let rgb = [
+        encode_unorm8((base[0] * factor).clamp(0., 1.)),
+        encode_unorm8((base[1] * factor).clamp(0., 1.)),
+        encode_unorm8((base[2] * factor).clamp(0., 1.)),
+    ];
+    let alpha = encode_unorm8(base[3].clamp(0., 1.));
+    (rgb, alpha)
+}
+
+/// Generate back-to-front sorted, directionally shaded 2.5D extruded side walls
+/// (and back cap when visible) for a projected planar shape.
+pub(crate) fn extrude_appearances(
+    node: &Node,
+    path: &crate::path::Path,
+    depth: f64,
+    color: Option<&str>,
+    lighting: f64,
+    tolerance: f64,
+    rotation_columns: [[f64; 3]; 3],
+    transform_sign: f64,
+    front_facing: bool,
+    to_local: Transform,
+    project3: impl Fn(Point, f64) -> Result<(Point, f64, f64), String>,
+) -> Result<Vec<Appearance>, String> {
+    if !(depth > 0.) {
+        return Ok(Vec::new());
+    }
+    let base = extrusion_base_rgba(node, color)?;
+    if base[3] <= 0. {
+        return Ok(Vec::new());
+    }
+    let flat_tolerance = tolerance.max(0.5);
+    let mut contours = path.flatten(Transform::default(), flat_tolerance)?;
+    let total_edges: usize = contours
+        .iter()
+        .filter(|c| c.closed && c.points.len() >= 3)
+        .map(|c| c.points.len())
+        .sum();
+    if total_edges > MAX_EXTRUSION_SIDE_FACES {
+        let coarser = flat_tolerance * (total_edges as f64 / MAX_EXTRUSION_SIDE_FACES as f64).max(1.5);
+        contours = path.flatten(Transform::default(), coarser)?;
+    }
+
+    let mut quads: Vec<(f64, usize, Appearance)> = Vec::new();
+    let mut order = 0usize;
+
+    let front_opaque = node.opacity >= 1.
+        && node
+            .fills
+            .iter()
+            .any(|p| p.visible && p.opacity >= 1. && p.kind == "solid");
+    if !front_facing || !front_opaque {
+        let mut back_contours = Vec::new();
+        let mut z_sum = 0.;
+        let mut z_count = 0usize;
+        for contour in &contours {
+            if !contour.closed || contour.points.len() < 3 {
+                continue;
+            }
+            let mut projected = Vec::with_capacity(contour.points.len());
+            for &pt in &contour.points {
+                let (p, _, z) = project3(pt, -depth)?;
+                projected.push(p);
+                z_sum += z;
+                z_count += 1;
+            }
+            back_contours.push(Contour {
+                points: projected,
+                closed: true,
+            });
+        }
+        if !back_contours.is_empty() && z_count > 0 {
+            let back_normal = [
+                -rotation_columns[2][0],
+                -rotation_columns[2][1],
+                -rotation_columns[2][2],
+            ];
+            let (rgb, alpha) = shade_rgb(base, back_normal, lighting);
+            if alpha > 0 {
+                quads.push((
+                    z_sum / z_count as f64,
+                    order,
+                    Appearance {
+                        geometry: outline_geometry(&back_contours, to_local, node.fill_even_odd())?,
+                        rgb,
+                        alpha,
+                    },
+                ));
+                order += 1;
+            }
+        }
+    }
+
+    let mut side_count = 0usize;
+    for contour in &contours {
+        if !contour.closed || contour.points.len() < 3 {
+            continue;
+        }
+        let area = contour_signed_area(&contour.points);
+        if area.abs() < 1e-9 {
+            continue;
+        }
+        let contour_sign = area.signum();
+        let count = contour.points.len();
+        let mut front_pts = Vec::with_capacity(count);
+        let mut back_pts = Vec::with_capacity(count);
+        for &pt in &contour.points {
+            front_pts.push(project3(pt, 0.)?);
+            back_pts.push(project3(pt, -depth)?);
+        }
+        for i in 0..count {
+            let j = (i + 1) % count;
+            let p0 = contour.points[i];
+            let p1 = contour.points[j];
+            let edge = p1 - p0;
+            let edge_len = edge.length();
+            if edge_len < 1e-9 {
+                continue;
+            }
+            let (f0, _, zf0) = front_pts[i];
+            let (f1, _, zf1) = front_pts[j];
+            let (b0, _, zb0) = back_pts[i];
+            let (b1, _, zb1) = back_pts[j];
+            let visibility = (b0 - f0).cross(f1 - f0) * contour_sign * transform_sign;
+            if visibility <= 1e-6 {
+                continue;
+            }
+            side_count += 1;
+            if side_count > MAX_EXTRUSION_SIDE_FACES {
+                return Err("2.5D extrusion exceeds 512 visible side faces".into());
+            }
+            let nx = contour_sign * edge.y / edge_len;
+            let ny = -contour_sign * edge.x / edge_len;
+            let world_normal = [
+                rotation_columns[0][0] * nx + rotation_columns[1][0] * ny,
+                rotation_columns[0][1] * nx + rotation_columns[1][1] * ny,
+                rotation_columns[0][2] * nx + rotation_columns[1][2] * ny,
+            ];
+            let (rgb, alpha) = shade_rgb(base, world_normal, lighting);
+            if alpha == 0 {
+                continue;
+            }
+            let quad = Contour {
+                points: vec![f0, f1, b1, b0],
+                closed: true,
+            };
+            let avg_z = (zf0 + zf1 + zb0 + zb1) * 0.25;
+            quads.push((
+                avg_z,
+                order,
+                Appearance {
+                    geometry: outline_geometry(&[quad], to_local, false)?,
+                    rgb,
+                    alpha,
+                },
+            ));
+            order += 1;
+        }
+    }
+
+    // Painter order: smaller projected z is farther from the viewer, drawn first.
+    quads.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    Ok(quads.into_iter().map(|(_, _, face)| face).collect())
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InsetStroke {
     pub interior: String,

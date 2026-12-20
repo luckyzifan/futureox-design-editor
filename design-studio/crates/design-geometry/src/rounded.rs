@@ -36,7 +36,8 @@ pub fn fitted_radii(width: f64, height: f64, radii: [f64; 4]) -> [f64; 4] {
 pub fn rectangle(width: f64, height: f64, radii: [f64; 4], smoothing: f64) -> Path {
     let radii = radii.map(|r| r.max(0.));
     let mut path = Path::default();
-    let mut bias = Vec::new();
+    path.commands.reserve(17);
+    let mut bias = Vec::with_capacity(if smoothing != 0. { 17 } else { 0 });
     let push = |path: &mut Path,
                 bias: &mut Vec<Option<crate::path::SmoothCoverageBias>>,
                 command,
@@ -48,6 +49,27 @@ pub fn rectangle(width: f64, height: f64, radii: [f64; 4], smoothing: f64) -> Pa
     };
     for i in 0..4 {
         let r = radii[i];
+        let orient = |p: Point| match i {
+            0 => p,
+            1 => Point::new(width - p.y, p.x),
+            2 => Point::new(width - p.x, height - p.y),
+            _ => Point::new(p.y, height - p.x),
+        };
+        if r == 0. {
+            let r = r.min(0.);
+            let p = orient(Point::new(0., r));
+            push(
+                &mut path,
+                &mut bias,
+                if i == 0 {
+                    Command::Move(p)
+                } else {
+                    Command::Line(p)
+                },
+                None,
+            );
+            continue;
+        }
         let horizontal = if i == 0 {
             1
         } else if i == 1 {
@@ -58,12 +80,53 @@ pub fn rectangle(width: f64, height: f64, radii: [f64; 4], smoothing: f64) -> Pa
             2
         };
         let vertical = 3 - i;
-        let limit = if r == 0. {
-            0.
-        } else {
-            (width * r / (r + radii[horizontal])).min(height * r / (r + radii[vertical]))
-        };
+        let limit = (width * r / (r + radii[horizontal])).min(height * r / (r + radii[vertical]));
         let r = r.min(limit);
+        if r == 0. {
+            let p = orient(Point::new(0., r));
+            push(
+                &mut path,
+                &mut bias,
+                if i == 0 {
+                    Command::Move(p)
+                } else {
+                    Command::Line(p)
+                },
+                None,
+            );
+            continue;
+        }
+        if smoothing == 0. {
+            let p = orient(Point::new(0., r));
+            push(
+                &mut path,
+                &mut bias,
+                if i == 0 {
+                    Command::Move(p)
+                } else {
+                    Command::Line(p)
+                },
+                None,
+            );
+            let center = match i {
+                0 => Point::new(r, r),
+                1 => Point::new(width - r, r),
+                2 => Point::new(width - r, height - r),
+                _ => Point::new(r, height - r),
+            };
+            push(
+                &mut path,
+                &mut bias,
+                Command::Arc {
+                    center,
+                    radius: Point::new(r, r),
+                    start: std::f64::consts::PI + i as f64 * std::f64::consts::FRAC_PI_2,
+                    sweep: std::f64::consts::FRAC_PI_2,
+                },
+                None,
+            );
+            continue;
+        }
         let s = if r > 0. {
             smoothing.clamp(0., 1.).min((limit / r - 1.).max(0.))
         } else {
@@ -91,12 +154,6 @@ pub fn rectangle(width: f64, height: f64, radii: [f64; 4], smoothing: f64) -> Pa
             Point::new(consumed - a, 0.),
             Point::new(consumed, 0.),
         ];
-        let orient = |p: Point| match i {
-            0 => p,
-            1 => Point::new(width - p.y, p.x),
-            2 => Point::new(width - p.x, height - p.y),
-            _ => Point::new(p.y, height - p.x),
-        };
         let p = points.map(orient);
         push(
             &mut path,
@@ -108,29 +165,6 @@ pub fn rectangle(width: f64, height: f64, radii: [f64; 4], smoothing: f64) -> Pa
             },
             None,
         );
-        if r == 0. {
-            continue;
-        }
-        if smoothing == 0. {
-            let center = match i {
-                0 => Point::new(r, r),
-                1 => Point::new(width - r, r),
-                2 => Point::new(width - r, height - r),
-                _ => Point::new(r, height - r),
-            };
-            push(
-                &mut path,
-                &mut bias,
-                Command::Arc {
-                    center,
-                    radius: Point::new(r, r),
-                    start: std::f64::consts::PI + i as f64 * std::f64::consts::FRAC_PI_2,
-                    sweep: std::f64::consts::FRAC_PI_2,
-                },
-                None,
-            );
-            continue;
-        }
         if s > 0. {
             push(
                 &mut path,
@@ -672,4 +706,336 @@ fn arc_fit(a: Point, b: Point, c: Point, d: Point) -> Option<(f64, f64)> {
         return None;
     }
     Some((smoothing, radius))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn same_bits(a: f64, b: f64) -> bool {
+        a.to_bits() == b.to_bits()
+    }
+
+    fn same_point(a: Point, b: Point) -> bool {
+        same_bits(a.x, b.x) && same_bits(a.y, b.y)
+    }
+
+    fn same_bias(
+        a: &Option<crate::path::SmoothCoverageBias>,
+        b: &Option<crate::path::SmoothCoverageBias>,
+    ) -> bool {
+        use crate::path::SmoothCoverageBias::*;
+        match (a, b) {
+            (None, None) => true,
+            (Some(Arc(x)), Some(Arc(y))) | (Some(Shoulder(x)), Some(Shoulder(y))) => {
+                same_bits(*x, *y)
+            }
+            _ => false,
+        }
+    }
+
+    fn same_path_bits(actual: &Path, expected: &Path) -> bool {
+        if actual.commands.len() != expected.commands.len()
+            || actual.coverage_bias.len() != expected.coverage_bias.len()
+        {
+            return false;
+        }
+        for (a, b) in actual.commands.iter().zip(&expected.commands) {
+            let same = match (a, b) {
+                (Command::Move(a), Command::Move(b)) | (Command::Line(a), Command::Line(b)) => {
+                    same_point(*a, *b)
+                }
+                (Command::Quad(a1, b1), Command::Quad(a2, b2)) => {
+                    same_point(*a1, *a2) && same_point(*b1, *b2)
+                }
+                (Command::Cubic(a1, b1, c1), Command::Cubic(a2, b2, c2)) => {
+                    same_point(*a1, *a2) && same_point(*b1, *b2) && same_point(*c1, *c2)
+                }
+                (
+                    Command::Arc {
+                        center: c1,
+                        radius: r1,
+                        start: s1,
+                        sweep: w1,
+                    },
+                    Command::Arc {
+                        center: c2,
+                        radius: r2,
+                        start: s2,
+                        sweep: w2,
+                    },
+                ) => {
+                    same_point(*c1, *c2)
+                        && same_point(*r1, *r2)
+                        && same_bits(*s1, *s2)
+                        && same_bits(*w1, *w2)
+                }
+                (Command::SmoothCorner(_), Command::SmoothCorner(_)) => true,
+                (Command::Close, Command::Close) => true,
+                _ => false,
+            };
+            if !same {
+                return false;
+            }
+        }
+        let biases = actual
+            .coverage_bias
+            .iter()
+            .zip(&expected.coverage_bias)
+            .all(|(a, b)| same_bias(a, b));
+        if !biases {
+            return false;
+        }
+        match (actual.coverage_center, expected.coverage_center) {
+            (None, None) => true,
+            (Some(a), Some(b)) => same_point(a, b),
+            _ => false,
+        }
+    }
+
+    fn reference_rectangle(width: f64, height: f64, radii: [f64; 4], smoothing: f64) -> Path {
+        let radii = radii.map(|r| r.max(0.));
+        let mut path = Path::default();
+        let mut bias = Vec::new();
+        let push = |path: &mut Path,
+                    bias: &mut Vec<Option<crate::path::SmoothCoverageBias>>,
+                    command,
+                    coverage| {
+            path.commands.push(command);
+            if smoothing != 0. {
+                bias.push(coverage);
+            }
+        };
+        for i in 0..4 {
+            let r = radii[i];
+            let horizontal = if i == 0 {
+                1
+            } else if i == 1 {
+                0
+            } else if i == 2 {
+                3
+            } else {
+                2
+            };
+            let vertical = 3 - i;
+            let limit = if r == 0. {
+                0.
+            } else {
+                (width * r / (r + radii[horizontal])).min(height * r / (r + radii[vertical]))
+            };
+            let r = r.min(limit);
+            let s = if r > 0. {
+                smoothing.clamp(0., 1.).min((limit / r - 1.).max(0.))
+            } else {
+                0.
+            };
+            let consumed = (1. + s) * r;
+            let theta = s * std::f64::consts::FRAC_PI_4;
+            let (sin, cos) = theta.sin_cos();
+            let d = r * sin * sin / (1. + cos);
+            let c = r * sin * cos / (1. + cos);
+            let end = r * (1. - sin);
+            let b = (consumed - end - c) / 3.;
+            let a = 2. * b;
+            let k = 4. / 3. * ((std::f64::consts::FRAC_PI_2 - 2. * theta) / 4.).tan() * r;
+            let points = [
+                Point::new(0., consumed),
+                Point::new(0., consumed - a),
+                Point::new(0., end + c),
+                Point::new(d, end),
+                Point::new(d + k * sin, end - k * cos),
+                Point::new(end - k * cos, d + k * sin),
+                Point::new(end, d),
+                Point::new(end + c, 0.),
+                Point::new(consumed - a, 0.),
+                Point::new(consumed, 0.),
+            ];
+            let orient = |p: Point| match i {
+                0 => p,
+                1 => Point::new(width - p.y, p.x),
+                2 => Point::new(width - p.x, height - p.y),
+                _ => Point::new(p.y, height - p.x),
+            };
+            let p = points.map(orient);
+            push(
+                &mut path,
+                &mut bias,
+                if i == 0 {
+                    Command::Move(p[0])
+                } else {
+                    Command::Line(p[0])
+                },
+                None,
+            );
+            if r == 0. {
+                continue;
+            }
+            if smoothing == 0. {
+                let center = match i {
+                    0 => Point::new(r, r),
+                    1 => Point::new(width - r, r),
+                    2 => Point::new(width - r, height - r),
+                    _ => Point::new(r, height - r),
+                };
+                push(
+                    &mut path,
+                    &mut bias,
+                    Command::Arc {
+                        center,
+                        radius: Point::new(r, r),
+                        start: std::f64::consts::PI + i as f64 * std::f64::consts::FRAC_PI_2,
+                        sweep: std::f64::consts::FRAC_PI_2,
+                    },
+                    None,
+                );
+                continue;
+            }
+            if s > 0. {
+                push(
+                    &mut path,
+                    &mut bias,
+                    Command::Cubic(p[1], p[2], p[3]),
+                    Some(crate::path::SmoothCoverageBias::Shoulder(s)),
+                );
+            }
+            if s < 1. {
+                push(
+                    &mut path,
+                    &mut bias,
+                    Command::Cubic(p[4], p[5], p[6]),
+                    Some(crate::path::SmoothCoverageBias::Arc(s)),
+                );
+            }
+            if s > 0. {
+                push(
+                    &mut path,
+                    &mut bias,
+                    Command::Cubic(p[7], p[8], p[9]),
+                    Some(crate::path::SmoothCoverageBias::Shoulder(s)),
+                );
+            }
+        }
+        push(&mut path, &mut bias, Command::Close, None);
+        if bias.iter().any(Option::is_some) {
+            path.coverage_bias = bias;
+            path.coverage_center = Some(Point::new(width * 0.5, height * 0.5));
+        }
+        path
+    }
+
+    #[test]
+    fn rectangle_matches_reference_across_degenerate_inputs() {
+        let dimensions = [
+            (120., 80.),
+            (0., 80.),
+            (120., 0.),
+            (0., 0.),
+            (-10., 80.),
+            (80., -20.),
+            (-10., -20.),
+            (f64::NAN, 80.),
+            (120., f64::NAN),
+            (f64::NAN, f64::NAN),
+            (1e-12, 1e-12),
+            (f64::INFINITY, 80.),
+        ];
+        let radius_sets = [
+            [0.; 4],
+            [16.; 4],
+            [0.001; 4],
+            [16., 0., 8., 20.],
+            [40., 0., 0., 0.],
+            [-5., 10., -1., 4.],
+            [f64::INFINITY, 1., 2., 3.],
+            [f64::NAN, 4., 5., 6.],
+        ];
+        let smoothings = [0., 0.5, 1., -0.25, 1.5, f64::NAN];
+        for (width, height) in dimensions {
+            for radii in radius_sets {
+                for smoothing in smoothings {
+                    let actual = rectangle(width, height, radii, smoothing);
+                    let expected = reference_rectangle(width, height, radii, smoothing);
+                    assert!(
+                        same_path_bits(&actual, &expected),
+                        "rectangle({width}, {height}, {radii:?}, {smoothing}) diverged"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rectangle_plain_and_unsmoothed_commands_are_frozen() {
+        let plain = rectangle(120., 80., [0.; 4], 0.);
+        assert_eq!(
+            plain.commands,
+            vec![
+                Command::Move(Point::new(0., 0.)),
+                Command::Line(Point::new(120., 0.)),
+                Command::Line(Point::new(120., 80.)),
+                Command::Line(Point::new(0., 80.)),
+                Command::Close,
+            ]
+        );
+        assert!(plain.coverage_bias.is_empty());
+        assert_eq!(plain.coverage_center, None);
+
+        let rounded = rectangle(100., 60., [10., 20., 30., 40.], 0.);
+        assert_eq!(
+            rounded.commands,
+            vec![
+                Command::Move(Point::new(0., 10.)),
+                Command::Arc {
+                    center: Point::new(10., 10.),
+                    radius: Point::new(10., 10.),
+                    start: std::f64::consts::PI,
+                    sweep: std::f64::consts::FRAC_PI_2,
+                },
+                Command::Line(Point::new(80., 0.)),
+                Command::Arc {
+                    center: Point::new(80., 20.),
+                    radius: Point::new(20., 20.),
+                    start: std::f64::consts::PI + std::f64::consts::FRAC_PI_2,
+                    sweep: std::f64::consts::FRAC_PI_2,
+                },
+                Command::Line(Point::new(100., 30.)),
+                Command::Arc {
+                    center: Point::new(70., 30.),
+                    radius: Point::new(30., 30.),
+                    start: std::f64::consts::PI + 2. * std::f64::consts::FRAC_PI_2,
+                    sweep: std::f64::consts::FRAC_PI_2,
+                },
+                Command::Line(Point::new(40., 60.)),
+                Command::Arc {
+                    center: Point::new(40., 20.),
+                    radius: Point::new(40., 40.),
+                    start: std::f64::consts::PI + 3. * std::f64::consts::FRAC_PI_2,
+                    sweep: std::f64::consts::FRAC_PI_2,
+                },
+                Command::Close,
+            ]
+        );
+        assert!(rounded.coverage_bias.is_empty());
+        assert_eq!(rounded.coverage_center, None);
+    }
+
+    #[test]
+    fn zero_radii_stay_plain_and_smoothed_paths_record_coverage_bias() {
+        for smoothing in [0., 0.5, 1.] {
+            let path = rectangle(120., 80., [0.; 4], smoothing);
+            assert_eq!(path.commands.len(), 5);
+            assert!(path.coverage_bias.is_empty());
+            assert_eq!(path.coverage_center, None);
+        }
+        for smoothing in [0.5, 1.] {
+            let path = rectangle(120., 80., [16., 12., 8., 4.], smoothing);
+            assert!(!path.coverage_bias.is_empty());
+            assert_eq!(path.coverage_center, Some(Point::new(60., 40.)));
+            assert!(
+                path.commands
+                    .iter()
+                    .any(|command| matches!(command, Command::Cubic(..)))
+            );
+        }
+    }
 }

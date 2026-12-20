@@ -632,7 +632,7 @@ async fn decode_inner(
     }
     let allowed = resource_paths(&envelope.document);
     let mut pointers = BTreeSet::new();
-    let mut resources: BTreeMap<String, (Kind, String, usize)> = BTreeMap::new();
+    let mut expected_assets: BTreeMap<String, (Kind, usize)> = BTreeMap::new();
     let mut expanded = count_bounded_json(
         &envelope.document,
         document_byte_limit(),
@@ -649,21 +649,132 @@ async fn decode_inner(
                 "Workspace reference is not a unique schema-known resource placeholder",
             ));
         }
-        if !resources.contains_key(&reference.hash) {
-            let value = checked_asset(connection, &reference.hash, reference.kind).await?;
-            resources.insert(reference.hash.clone(), (reference.kind, value, 0));
+        if let Some((kind, count)) = expected_assets.get_mut(&reference.hash) {
+            if *kind != reference.kind {
+                return Err(corrupt("Workspace reference kind mismatch"));
+            }
+            *count += 1;
+        } else {
+            expected_assets.insert(reference.hash.clone(), (reference.kind, 1));
         }
-        let entry = resources.get_mut(&reference.hash).unwrap();
-        if entry.0 != reference.kind {
-            return Err(corrupt("Workspace reference kind mismatch"));
+    }
+    let mut resources: BTreeMap<String, (Kind, String, usize)> = BTreeMap::new();
+    if !expected_assets.is_empty() {
+        let byte_limit = document_byte_limit();
+        let all_hashes: Vec<&str> = expected_assets.keys().map(String::as_str).collect();
+        // Stage 1: batch-fetch compact asset metadata (zero BLOBs) to verify existence,
+        // kind, single-resource allowance, and cumulative expanded budget fail-closed.
+        let mut declared_lengths: BTreeMap<&str, usize> = BTreeMap::new();
+        for chunk in all_hashes.chunks(128) {
+            let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "SELECT hash,kind,byte_length FROM assets WHERE hash IN (",
+            );
+            let mut sep = qb.separated(",");
+            for digest in chunk {
+                sep.push_bind(*digest);
+            }
+            qb.push(")");
+            let rows = qb.build().fetch_all(&mut *connection).await.map_err(db)?;
+            for row in rows {
+                let digest: String = row.try_get("hash").map_err(db)?;
+                let stored_kind: String = row.try_get("kind").map_err(db)?;
+                let declared: i64 = row.try_get("byte_length").map_err(db)?;
+                let Some((key, (expected_kind, use_count))) =
+                    expected_assets.get_key_value(&digest)
+                else {
+                    continue;
+                };
+                if stored_kind != expected_kind.label() || declared < 0 {
+                    return Err(corrupt(
+                        "Workspace resource hash/metadata mismatch; stored bytes retained",
+                    ));
+                }
+                let declared_len = usize::try_from(declared).unwrap_or(usize::MAX);
+                if declared_len > byte_limit {
+                    return Err(BackendError::new(
+                        futureox_design_foundation::error_codes::DOCUMENT_RESOURCE_LIMIT,
+                        "Workspace resource exceeds this session's working-memory allowance; stored bytes retained",
+                    ));
+                }
+                // Resource syntax is ASCII with no JSON escapes: replacing null (4 bytes)
+                // with a quoted string adds exactly value.len()-2 bytes per reference.
+                let delta = declared_len.saturating_sub(2).checked_mul(*use_count);
+                expanded = delta
+                    .and_then(|d| expanded.checked_add(d))
+                    .filter(|n| *n <= byte_limit)
+                    .ok_or_else(|| corrupt("Expanded snapshot exceeds the document budget"))?;
+                declared_lengths.insert(key.as_str(), declared_len);
+            }
         }
-        entry.2 += 1;
-        // Resource syntax is ASCII with no JSON escapes: replacing null (4 bytes)
-        // with a quoted string adds exactly value.len()-2 bytes.
-        expanded = expanded
-            .checked_add(entry.1.len().saturating_sub(2))
-            .filter(|n| *n <= document_byte_limit())
-            .ok_or_else(|| corrupt("Expanded snapshot exceeds the document budget"))?;
+        if declared_lengths.len() != expected_assets.len() {
+            return Err(corrupt("Workspace resource is missing; snapshot retained"));
+        }
+        // Stage 2: partition hashes into byte-bounded batches (<= 16 MiB and <= 32 assets)
+        // to eliminate N+1 SQLite round-trips while keeping peak per-query memory bounded.
+        const PAYLOAD_BATCH_MAX_COUNT: usize = 32;
+        const PAYLOAD_BATCH_MAX_BYTES: usize = 16 * 1024 * 1024;
+        let mut batches: Vec<Vec<&str>> = Vec::new();
+        let mut current_batch: Vec<&str> = Vec::new();
+        let mut current_bytes = 0usize;
+        for (&digest, &len) in &declared_lengths {
+            if !current_batch.is_empty()
+                && (current_batch.len() >= PAYLOAD_BATCH_MAX_COUNT
+                    || current_bytes.saturating_add(len) > PAYLOAD_BATCH_MAX_BYTES)
+            {
+                batches.push(std::mem::take(&mut current_batch));
+                current_bytes = 0;
+            }
+            current_batch.push(digest);
+            current_bytes = current_bytes.saturating_add(len);
+        }
+        if !current_batch.is_empty() {
+            batches.push(current_batch);
+        }
+        for batch in batches {
+            let mut qb =
+                sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT hash,CASE WHEN length(value)<=");
+            qb.push_bind(byte_limit as i64);
+            qb.push(" THEN value ELSE NULL END AS value FROM assets WHERE hash IN (");
+            let mut sep = qb.separated(",");
+            for digest in &batch {
+                sep.push_bind(*digest);
+            }
+            qb.push(")");
+            let rows = qb.build().fetch_all(&mut *connection).await.map_err(db)?;
+            if rows.len() != batch.len() {
+                return Err(corrupt("Workspace resource is missing; snapshot retained"));
+            }
+            for row in rows {
+                let digest: String = row.try_get("hash").map_err(db)?;
+                let bytes: Option<Vec<u8>> = row.try_get("value").map_err(db)?;
+                let bytes = bytes.ok_or_else(|| {
+                    BackendError::new(
+                        futureox_design_foundation::error_codes::DOCUMENT_RESOURCE_LIMIT,
+                        "Workspace resource exceeds this session's working-memory allowance; stored bytes retained",
+                    )
+                })?;
+                let Some(&(expected_kind, use_count)) = expected_assets.get(&digest) else {
+                    continue;
+                };
+                let Some(&declared_len) = declared_lengths.get(digest.as_str()) else {
+                    return Err(corrupt("Workspace resource is missing; snapshot retained"));
+                };
+                if bytes.len() != declared_len || asset_hash(expected_kind, &bytes) != digest {
+                    return Err(corrupt(
+                        "Workspace resource hash/metadata mismatch; stored bytes retained",
+                    ));
+                }
+                let value = String::from_utf8(bytes)
+                    .map_err(|_| corrupt("Workspace resource is not UTF-8"))?;
+                if !valid_resource(expected_kind, &value) {
+                    return Err(corrupt("Workspace resource encoding is invalid"));
+                }
+                resources.insert(digest, (expected_kind, value, use_count));
+            }
+        }
+        if resources.len() != expected_assets.len() {
+            return Err(corrupt("Workspace resource is missing; snapshot retained"));
+        }
     }
     let references = sqlx::query_scalar::<_, String>(
         "SELECT asset_hash FROM revision_assets WHERE document_id=? AND revision=?",

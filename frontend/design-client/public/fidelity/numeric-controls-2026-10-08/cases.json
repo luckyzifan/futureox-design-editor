@@ -1,0 +1,546 @@
+[
+  {
+    "id": "NumericQA-red-low",
+    "strictComparable": true,
+    "mappingNote": "Authored from design-kernel/tests/figma_gradient.rs::controls().",
+    "document": {
+      "schemaVersion": 4,
+      "id": "NumericQA-red-low",
+      "name": "NumericQA-red-low",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "a"
+          ]
+        }
+      ],
+      "nodes": {
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 128,
+          "height": 128,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "opacity": 1,
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1.0,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "color(srgb 0 0.46666667 0.5 / 1)"
+                },
+                {
+                  "offset": 1,
+                  "color": "color(srgb 0.5 0.46666667 0.5 / 1)"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 128,
+      "height": 128,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": false
+    },
+    "reference": "NumericQA-red-low.png",
+    "referenceSha256": "f1d2b22d1bb7d0289fc55d12cf6159cb33669b4a4290aaf3643450e508d4bc7a"
+  },
+  {
+    "id": "NumericQA-red-high",
+    "strictComparable": true,
+    "mappingNote": "Authored from design-kernel/tests/figma_gradient.rs::controls().",
+    "document": {
+      "schemaVersion": 4,
+      "id": "NumericQA-red-high",
+      "name": "NumericQA-red-high",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "a"
+          ]
+        }
+      ],
+      "nodes": {
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 128,
+          "height": 128,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "opacity": 1,
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1.0,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "color(srgb 0.5 0.46666667 0.5 / 1)"
+                },
+                {
+                  "offset": 1,
+                  "color": "color(srgb 1 0.46666667 0.5 / 1)"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 128,
+      "height": 128,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": false
+    },
+    "reference": "NumericQA-red-high.png",
+    "referenceSha256": "0034c80262ff23caaef268804031ddabb4280b92e1c24c53059fca5270b29acb"
+  },
+  {
+    "id": "NumericQA-red-middle",
+    "strictComparable": true,
+    "mappingNote": "Authored from design-kernel/tests/figma_gradient.rs::controls().",
+    "document": {
+      "schemaVersion": 4,
+      "id": "NumericQA-red-middle",
+      "name": "NumericQA-red-middle",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "a"
+          ]
+        }
+      ],
+      "nodes": {
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 128,
+          "height": 128,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "opacity": 1,
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1.0,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "color(srgb 0.25 0.46666667 0.5 / 1)"
+                },
+                {
+                  "offset": 1,
+                  "color": "color(srgb 0.75 0.46666667 0.5 / 1)"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 128,
+      "height": 128,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": false
+    },
+    "reference": "NumericQA-red-middle.png",
+    "referenceSha256": "068d50b487f72ab3845fcb321ba492358151b40c2a6d151485c7df964849b475"
+  },
+  {
+    "id": "NumericQA-red-reverse",
+    "strictComparable": true,
+    "mappingNote": "Authored from design-kernel/tests/figma_gradient.rs::controls().",
+    "document": {
+      "schemaVersion": 4,
+      "id": "NumericQA-red-reverse",
+      "name": "NumericQA-red-reverse",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "a"
+          ]
+        }
+      ],
+      "nodes": {
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 128,
+          "height": 128,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "opacity": 1,
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1.0,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "color(srgb 1 0.46666667 0.5 / 1)"
+                },
+                {
+                  "offset": 1,
+                  "color": "color(srgb 0 0.46666667 0.5 / 1)"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 128,
+      "height": 128,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": false
+    },
+    "reference": "NumericQA-red-reverse.png",
+    "referenceSha256": "f402f50c119aeac5113bace39251bcb3fef6fbe7642dc88ad1e3e05894f90fbd"
+  },
+  {
+    "id": "NumericQA-red-wide",
+    "strictComparable": true,
+    "mappingNote": "Authored from design-kernel/tests/figma_gradient.rs::controls().",
+    "document": {
+      "schemaVersion": 4,
+      "id": "NumericQA-red-wide",
+      "name": "NumericQA-red-wide",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "a"
+          ]
+        }
+      ],
+      "nodes": {
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 129,
+          "height": 128,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "opacity": 1,
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1.0,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "color(srgb 0 0.46666667 0.5 / 1)"
+                },
+                {
+                  "offset": 1,
+                  "color": "color(srgb 1 0.46666667 0.5 / 1)"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 129,
+      "height": 128,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": false
+    },
+    "reference": "NumericQA-red-wide.png",
+    "referenceSha256": "1f138be0ab46d0d66a66facf8feb41999854bf9e099f88b5461df2925804ae54"
+  },
+  {
+    "id": "NumericQA-red-alpha",
+    "strictComparable": true,
+    "mappingNote": "Authored from design-kernel/tests/figma_gradient.rs::controls().",
+    "document": {
+      "schemaVersion": 4,
+      "id": "NumericQA-red-alpha",
+      "name": "NumericQA-red-alpha",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "a"
+          ]
+        }
+      ],
+      "nodes": {
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 128,
+          "height": 128,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "opacity": 1,
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 0.5,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "color(srgb 0 0.46666667 0.5 / 1)"
+                },
+                {
+                  "offset": 1,
+                  "color": "color(srgb 1 0.46666667 0.5 / 1)"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 128,
+      "height": 128,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": true
+    },
+    "reference": "NumericQA-red-alpha.png",
+    "referenceSha256": "7a2f2f7e8193584b2ecedfbf07ed0c8714684eb1650b2fbc1aff02ac7f3777a3"
+  },
+  {
+    "id": "NumericQA-green-ramp",
+    "strictComparable": true,
+    "mappingNote": "Authored from design-kernel/tests/figma_gradient.rs::controls().",
+    "document": {
+      "schemaVersion": 4,
+      "id": "NumericQA-green-ramp",
+      "name": "NumericQA-green-ramp",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "a"
+          ]
+        }
+      ],
+      "nodes": {
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 128,
+          "height": 128,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "opacity": 1,
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1.0,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "color(srgb 0.46666667 0 0.5 / 1)"
+                },
+                {
+                  "offset": 1,
+                  "color": "color(srgb 0.46666667 1 0.5 / 1)"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 128,
+      "height": 128,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": false
+    },
+    "reference": "NumericQA-green-ramp.png",
+    "referenceSha256": "f9d488641a700b7a505b427d58cbca25aaf08eb6381ff71941d15f50d0bd670f"
+  },
+  {
+    "id": "NumericQA-green-ramp-red75",
+    "strictComparable": true,
+    "mappingNote": "Authored from design-kernel/tests/figma_gradient.rs::controls().",
+    "document": {
+      "schemaVersion": 4,
+      "id": "NumericQA-green-ramp-red75",
+      "name": "NumericQA-green-ramp-red75",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "a"
+          ]
+        }
+      ],
+      "nodes": {
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 128,
+          "height": 128,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "opacity": 1,
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1.0,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "color(srgb 0.75 0 0.5 / 1)"
+                },
+                {
+                  "offset": 1,
+                  "color": "color(srgb 0.75 1 0.5 / 1)"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 128,
+      "height": 128,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": false
+    },
+    "reference": "NumericQA-green-ramp-red75.png",
+    "referenceSha256": "75b6bc4edfb49f489ecaa7d755929646c0884c74ee3ffee03d7983d177583cd8"
+  }
+]

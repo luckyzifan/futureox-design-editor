@@ -291,15 +291,15 @@ export function parseDeclaredPluginManifest(text, { manifestPath = 'manifest.jso
   return { id, name, main, ui, ...(uiFiles ? { uiFiles } : {}), allowedDomains }
 }
 
-async function readLocalManifestDescriptor(root) {
+async function readLocalManifestDescriptor(rootReal) {
   let manifestPath = 'manifest.json'
   let sketchPrefix = ''
   let text
   try {
-    text = await readPluginFile(root, 'manifest.json')
+    text = await readResolvedPackageFile(rootReal, 'manifest.json', false, false)
   } catch (error) {
     if (error?.code !== 'PLUGIN_FILE_MISSING') throw error
-    text = await readPluginFile(root, 'Contents/Sketch/manifest.json')
+    text = await readResolvedPackageFile(rootReal, 'Contents/Sketch/manifest.json', false, false)
     manifestPath = 'Contents/Sketch/manifest.json'
     sketchPrefix = 'Contents/Sketch'
   }
@@ -319,14 +319,14 @@ async function readLocalManifestDescriptor(root) {
       throw new Error('Reserved local plugin id')
     }
     if (!Object.hasOwn(manifest, 'identifier') || !String(manifest.identifier ?? '').trim()) {
-      const identifier = LOCAL_FOLDER_ID_PREFIX + createHash('sha256').update(root).digest('hex')
+      const identifier = LOCAL_FOLDER_ID_PREFIX + createHash('sha256').update(rootReal).digest('hex')
       text = JSON.stringify({ ...manifest, identifier })
     }
     return { manifestText: text, manifestPath, sketchPrefix }
   }
   if (typeof manifest.id === 'string' && manifest.id.trim().startsWith(LOCAL_FOLDER_ID_PREFIX)) throw new Error('Reserved local plugin id')
   if (Object.hasOwn(manifest, 'id')) return { manifestText: text, manifestPath, sketchPrefix }
-  const id = LOCAL_FOLDER_ID_PREFIX + createHash('sha256').update(root).digest('hex')
+  const id = LOCAL_FOLDER_ID_PREFIX + createHash('sha256').update(rootReal).digest('hex')
   return { manifestText: JSON.stringify({ ...manifest, id }), manifestPath, sketchPrefix }
 }
 
@@ -422,10 +422,11 @@ export async function scanDeclaredPlugins(root, options = {}) {
         if (options.watchFolders && sketchPrefix) {
           await watchSourceParent(folderReal, manifestPath, options.watchFolders, false)
         }
+        const sketchRootReal = sketchPrefix ? await resolvePackageRoot(sketchRoot) : folderReal
         let remaining = PLUGIN_FILE_BYTES
         for (const script of manifest.scripts) {
-          const content = await readPackageFile(sketchRoot, script, false, true)
-          remaining -= Buffer.byteLength(content, 'utf8')
+          const { stat } = await resolvePackageFile(sketchRootReal, script, false, true)
+          remaining -= stat.size
           if (remaining < 0) throw new Error('Sketch plugin scripts are too large')
         }
         const sketchFiles = await enumerateSketchFolderFiles(sketchRoot)
@@ -447,11 +448,11 @@ export async function scanDeclaredPlugins(root, options = {}) {
             await watchSourceParent(folderReal, file, options.watchFolders, file === manifest.main)
           }
         }
-        await readPluginEntry(folderReal, manifest.main, false)
+        await probePluginEntry(folderReal, manifest.main)
         const uiFiles = manifest.uiFiles ? Object.values(manifest.uiFiles) : manifest.ui ? [manifest.ui] : []
         let remaining = PLUGIN_UI_BYTES
         for (const ui of uiFiles) {
-          remaining -= Buffer.byteLength(await readPluginUiEntry(folderReal, ui), 'utf8')
+          remaining -= (await probePluginUiEntry(folderReal, ui)).stat.size
           if (remaining < 0) throw new Error('Plugin UI is too large')
         }
         seen.add(manifest.id)
@@ -606,57 +607,22 @@ export function pluginUiSourcePaths(ui) {
   return [...new Set(paths)]
 }
 
-async function readFirstPluginFile(root, paths, typeSource) {
-  let missing
-  for (const candidate of paths) {
-    try { return await readPackageFile(root, candidate, typeSource, false) }
-    catch (error) {
-      if (error?.code !== 'PLUGIN_FILE_MISSING') throw error
-      missing ??= error
-    }
-  }
-  throw missing
-}
-
-async function readPluginEntry(root, main, compile) {
-  if (entryFlavor(main) !== 'javascript') {
-    const source = await readPackageFile(root, main, true, false)
-    if (entryFlavor(main) === 'tsx') {
-      if (!compile) return source
-      throw Object.assign(new Error(`${main} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
-    }
-    return compile ? compilePluginTypeScript(source) : source
-  }
-  try { return await readPluginFile(root, main) }
-  catch (error) {
-    if (error?.code !== 'PLUGIN_FILE_MISSING') throw error
-    for (const candidate of pluginEntrySourcePaths(main)) {
-      if (candidate === main) continue
-      let source
-      try { source = await readPackageFile(root, candidate, entryFlavor(candidate) !== 'javascript', false) }
-      catch (candidateError) { if (candidateError?.code !== 'PLUGIN_FILE_MISSING') throw candidateError; continue }
-      if (entryFlavor(candidate) === 'tsx') {
-        if (!compile) return source
-        throw Object.assign(new Error(`${candidate} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
-      }
-      return compile && entryFlavor(candidate) === 'typescript' ? compilePluginTypeScript(source) : source
-    }
-    throw error
-  }
-}
-
-async function readPluginUiEntry(root, ui) {
-  return readFirstPluginFile(root, pluginUiSourcePaths(ui), false)
-}
-
-export function readPluginFile(root, relative) {
-  return readPackageFile(root, relative, false, false)
-}
-
-async function readPackageFile(root, relative, typeSource, sketchScript) {
+async function resolvePackageRoot(root) {
   const rootReal = await realpath(root)
   const rootStat = await lstat(rootReal)
   if (!rootStat.isDirectory()) throw new Error('Plugin folder is not a directory')
+  return rootReal
+}
+
+function packageFileLimit(relative, typeSource) {
+  return typeSource ? PLUGIN_SOURCE_BYTES
+    : relative === 'manifest.json' || relative === 'Contents/Sketch/manifest.json'
+      ? PLUGIN_MANIFEST_BYTES
+      : relative.endsWith('.html') ? PLUGIN_UI_BYTES : PLUGIN_FILE_BYTES
+}
+
+/** Metadata-only resolution of a declared file: canonical path, containment, lstat and size limit. */
+async function resolvePackageFile(rootReal, relative, typeSource, sketchScript) {
   const candidate = path.resolve(rootReal, ...pluginRelativeParts(relative, typeSource, sketchScript))
   let fileReal
   try { fileReal = await realpath(candidate) }
@@ -671,11 +637,98 @@ async function readPackageFile(root, relative, typeSource, sketchScript) {
   if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error('Plugin file escapes its folder')
   const stat = await lstat(fileReal)
   if (!stat.isFile()) throw new Error('Plugin file is not a file')
-  const limit = typeSource ? PLUGIN_SOURCE_BYTES
-    : relative === 'manifest.json' || relative === 'Contents/Sketch/manifest.json'
-      ? PLUGIN_MANIFEST_BYTES
-      : relative.endsWith('.html') ? PLUGIN_UI_BYTES : PLUGIN_FILE_BYTES
+  const limit = packageFileLimit(relative, typeSource)
   if (stat.size > limit) throw new Error('Plugin file is too large')
+  return { fileReal, stat, limit }
+}
+
+async function probeFirstPluginFile(rootReal, paths, typeSource) {
+  let missing
+  for (const candidate of paths) {
+    try { return await resolvePackageFile(rootReal, candidate, typeSource, false) }
+    catch (error) {
+      if (error?.code !== 'PLUGIN_FILE_MISSING') throw error
+      missing ??= error
+    }
+  }
+  throw missing
+}
+
+async function probePluginEntry(rootReal, main) {
+  if (entryFlavor(main) !== 'javascript') {
+    return resolvePackageFile(rootReal, main, true, false)
+  }
+  try { return await resolvePackageFile(rootReal, main, false, false) }
+  catch (error) {
+    if (error?.code !== 'PLUGIN_FILE_MISSING') throw error
+    for (const candidate of pluginEntrySourcePaths(main)) {
+      if (candidate === main) continue
+      try { return await resolvePackageFile(rootReal, candidate, entryFlavor(candidate) !== 'javascript', false) }
+      catch (candidateError) {
+        if (candidateError?.code !== 'PLUGIN_FILE_MISSING') throw candidateError
+      }
+    }
+    throw error
+  }
+}
+
+async function probePluginUiEntry(rootReal, ui) {
+  return probeFirstPluginFile(rootReal, pluginUiSourcePaths(ui), false)
+}
+
+async function readFirstPluginFile(rootReal, paths, typeSource) {
+  let missing
+  for (const candidate of paths) {
+    try { return await readResolvedPackageFile(rootReal, candidate, typeSource, false) }
+    catch (error) {
+      if (error?.code !== 'PLUGIN_FILE_MISSING') throw error
+      missing ??= error
+    }
+  }
+  throw missing
+}
+
+async function readPluginEntry(rootReal, main, compile) {
+  if (entryFlavor(main) !== 'javascript') {
+    const source = await readResolvedPackageFile(rootReal, main, true, false)
+    if (entryFlavor(main) === 'tsx') {
+      if (!compile) return source
+      throw Object.assign(new Error(`${main} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
+    }
+    return compile ? compilePluginTypeScript(source) : source
+  }
+  try { return await readResolvedPackageFile(rootReal, main, false, false) }
+  catch (error) {
+    if (error?.code !== 'PLUGIN_FILE_MISSING') throw error
+    for (const candidate of pluginEntrySourcePaths(main)) {
+      if (candidate === main) continue
+      let source
+      try { source = await readResolvedPackageFile(rootReal, candidate, entryFlavor(candidate) !== 'javascript', false) }
+      catch (candidateError) { if (candidateError?.code !== 'PLUGIN_FILE_MISSING') throw candidateError; continue }
+      if (entryFlavor(candidate) === 'tsx') {
+        if (!compile) return source
+        throw Object.assign(new Error(`${candidate} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
+      }
+      return compile && entryFlavor(candidate) === 'typescript' ? compilePluginTypeScript(source) : source
+    }
+    throw error
+  }
+}
+
+async function readPluginUiEntry(rootReal, ui) {
+  return readFirstPluginFile(rootReal, pluginUiSourcePaths(ui), false)
+}
+
+export function readPluginFile(root, relative) {
+  return readPackageFile(root, relative, false, false)
+}
+
+async function readPackageFile(root, relative, typeSource, sketchScript) {
+  return readResolvedPackageFile(await resolvePackageRoot(root), relative, typeSource, sketchScript)
+}
+
+async function readResolvedPackageFile(rootReal, relative, typeSource, sketchScript) {
+  const { fileReal, stat, limit } = await resolvePackageFile(rootReal, relative, typeSource, sketchScript)
   const file = await open(fileReal, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   try {
     const admitted = await file.stat()
@@ -844,7 +897,7 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
   return {
     async take(root) {
       const id = randomUUID()
-      const rootReal = await realpath(root)
+      const rootReal = await resolvePackageRoot(root)
       const { manifestText, manifestPath, sketchPrefix } = await readLocalManifestDescriptor(rootReal)
       const parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
       if (parsed.native) {
@@ -1033,6 +1086,11 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       if (!Array.isArray(paths) || paths.length < 1 || paths.length > NAMED_UI_LIMIT + 1) throw new Error('Invalid plugin read')
       const files = {}
       const readRoot = entry.sketchPrefix ? path.join(entry.root, entry.sketchPrefix) : entry.root
+      let rootReal
+      const resolvedRoot = async () => {
+        if (rootReal === undefined) rootReal = await resolvePackageRoot(readRoot)
+        return rootReal
+      }
       for (const relative of paths) {
         if (typeof relative !== 'string' || !entry.declaredFiles.has(relative)) {
           throw new Error('Plugin file is not declared in manifest')
@@ -1041,13 +1099,14 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
           const text = await readArchiveEntry(entry, relative)
           files[relative] = text
         } else if (entry.parsed.sketch) {
-          files[relative] = await readPackageFile(readRoot, relative, false, true)
+          files[relative] = await readResolvedPackageFile(await resolvedRoot(), relative, false, true)
         } else {
+          const folderReal = await resolvedRoot()
           files[relative] = relative === entry.parsed.main
-            ? await readPluginEntry(entry.root, relative, true)
+            ? await readPluginEntry(folderReal, relative, true)
             : relative.endsWith('.html')
-              ? await readPluginUiEntry(entry.root, relative)
-              : await readPluginFile(entry.root, relative)
+              ? await readPluginUiEntry(folderReal, relative)
+              : await readResolvedPackageFile(folderReal, relative, false, false)
         }
       }
       if (grants.get(id) !== entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })

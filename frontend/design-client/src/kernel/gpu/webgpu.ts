@@ -1,5 +1,4 @@
 import { PaintBindings } from './paint-bindings'
-import { canScanByteBox, createByteBoxScan } from './byte-box-scan'
 import { displayTextureBudget } from './display-budget'
 import {DENSE_PAINT_MODE,densePaintWgsl} from './dense-paint-shader'
 import {sourceLayerWgsl,sourceImageLayerWgsl} from './source-layer-shader'
@@ -43,6 +42,8 @@ import { RenderBundleCache, decodeFloat16ToFloat32, formatBytesPerPixel, type Ma
 import { baseCompositorModes, compositorModes, constantCompositorModes, SOLID_BIN_DRAW_MODE } from './compositor-modes'
 import { coldStartProgramsEnabled, trackProgramBuilds } from './program-builds'
 import { gaussianReductionWgsl } from './gaussian-reduction'
+import type { ImageAdjust } from '../../model'
+import { sceneHasAdjustedImage, WebGpuInteractiveShaders } from './webgpu-interactive-shaders'
 import { linearRetainedCaptureWgsl } from './linear-retained-capture'
 import { emptyManagedComposeScene } from './empty-scene-compose'
 import { TexturePrefix, PREFIX_SCRATCH_BYTES } from './texture-prefix'
@@ -436,9 +437,7 @@ export class WebGpuDriver implements Driver {
   boundedDisplayFilterPasses = 0
   private displayFilterPipeline?: GPURenderPipeline
   private pairedDisplay?: GPURenderPipeline
-  private byteBoxScan?: Awaited<ReturnType<typeof createByteBoxScan>>
-  private byteBoxRequested = false
-  private byteBoxFailed = false
+  private interactiveShaders = new WebGpuInteractiveShaders()
   private variableFilterRequested = false
   private variableFilter?: { layout: GPUBindGroupLayout; pipeline: GPUComputePipeline }
   private variableFilterFailed = false
@@ -884,7 +883,7 @@ private queuedNativeInteractionPresentation = false
     try {
       await parked.settled
     } catch (error) {
-      console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'park-cleanup-failed', error: String(error) })}`)
+      if (import.meta.env.DEV) console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'park-cleanup-failed', error: String(error) })}`)
       parked.driver.destroyDeviceNow()
       return undefined
     }
@@ -892,7 +891,7 @@ private queuedNativeInteractionPresentation = false
     if (terminated || parked.key !== key) {
       const configBits=(value:string)=>{try{return (JSON.parse(value) as boolean[]).reduce((bits,v,i)=>bits|(v?1<<i:0),0)}catch{return -1}}
       recordGpuDiagnostic('cache',{reasonCode:terminated?2:1,oldConfig:configBits(parked.key),newConfig:configBits(key)})
-      console.debug(`DESIGN_GPU_PARK ${JSON.stringify({
+      if (import.meta.env.DEV) console.debug(`DESIGN_GPU_PARK ${JSON.stringify({
         event: 'discarded', reason: terminated ? 'device-lost' : 'config-mismatch',
       })}`)
       parked.driver.destroyDeviceNow()
@@ -905,11 +904,11 @@ private queuedNativeInteractionPresentation = false
       // Never return a terminal pooled owner; this is not a global ready fence.
       if (parked.driver.terminal) throw new Error('WebGPU 设备已丢失')
       recordDeviceLifecycle(parked.driver, deviceLifecyclePhase.reviveReady, parked.driver.lifecycleFields())
-      console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'revived', key })}`)
+      if (import.meta.env.DEV) console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'revived', key })}`)
       return parked.driver
     } catch (error) {
       recordDeviceLifecycle(parked.driver, deviceLifecyclePhase.reviveFailed, parked.driver.lifecycleFields())
-      console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'revive-failed', error: String(error) })}`)
+      if (import.meta.env.DEV) console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'revive-failed', error: String(error) })}`)
       parked.driver.destroyDeviceNow()
       return undefined
     }
@@ -994,13 +993,11 @@ private queuedNativeInteractionPresentation = false
       }
       recordDeviceCallback(this, diagnosticIdentity, deviceLifecyclePhase.lost, { ...fields, deviceCallbackDisposition: 1 })
       this.presenter?.lost(info.message || 'device lost')
-      this.errors.push(info.message || 'GPU device lost')
-      // freeGpuMemory semantics: reclaim every pooled texture/buffer/querySet
-      // immediately instead of waiting for the next request to dispose. Every
-      // destroy() on a lost device is a safe no-op, so this races nothing.
+      if (this.errors.length < 32) this.errors.push(info.message || 'GPU device lost')
+      // Reclaim pooled GPU objects immediately on device loss; destroy() is a safe no-op.
       this.releaseLostResources()
     })
-    this.device.addEventListener('uncapturederror', (e) => this.errors.push(e.error.message))
+    this.device.addEventListener('uncapturederror', (e) => { if ((typeof GPUOutOfMemoryError !== 'undefined' && e.error instanceof GPUOutOfMemoryError) || (typeof GPUInternalError !== 'undefined' && e.error instanceof GPUInternalError) || /out of memory|internal error/i.test(e.error.message)) this.terminal = true; if (this.errors.length < 32) this.errors.push(e.error.message) })
     this.context = this.canvas.getContext('webgpu')!
     if (!this.context) throw new Error('WebGPU Canvas 不可用')
     this.format = this.linearLight && this.hdr ? 'rgba16float' : navigator.gpu.getPreferredCanvasFormat()
@@ -1698,8 +1695,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.gaussianPrefixRequested = this.fullDensityRegionalGaussian ||
       this.gaussianAutoEnabled && this.canvasBlurRequested && scan.hasGaussianPrefixDemand
     this.requiresExactBoxFilters = scan.hasVisibleGaussianBlur
-    this.byteBoxRequested = displayOnly && !this.managed && !this.hdr && !this.displayMath &&
+    this.interactiveShaders.byteBoxRequested = displayOnly && !this.managed && !this.hdr && !this.displayMath &&
       !scene.softwareRaster && scan.hasVisibleGaussianBlur && this.layerFormat === 'rgba8unorm'
+    this.interactiveShaders.imageAdjustRequested = import.meta.env.VITE_DESIGN_GPU_IMAGE_ADJUST === '1' &&
+      displayOnly && !this.hdr && !scene.softwareRaster && sceneHasAdjustedImage(scene) &&
+      (this.layerFormat === 'rgba8unorm' || this.layerFormat === 'rgba32float')
     this.canvasGaussianRequested = import.meta.env.VITE_DESIGN_CANVAS_GAUSSIAN_2PASS === '1' && !scene.integratedBlur &&
       this.canvasBlurRequested && scan.hasCanvasGaussianNode
     this.canvasTextureRequested = import.meta.env.VITE_DESIGN_CANVAS_TEXTURE_PROCEDURAL === '1' &&
@@ -1765,7 +1765,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // groups cannot interleave device error scopes.
     await Promise.all([
       this.pipelines.prepare(required),
-      this.byteBoxRequested && !this.byteBoxScan && !this.byteBoxFailed ? this.prepareByteBoxScan() : undefined,
+      this.interactiveShaders.needsByteBoxPrepare() ? this.interactiveShaders.prepareByteBoxScan(this.device, (d) => this.assertPipelinePublicationOwner(d), () => !this.lost && !this.disposed) : undefined,
+      this.interactiveShaders.needsImageAdjustPrepare() ? this.interactiveShaders.prepareImageAdjust(this.device, this.managed, (d) => this.assertPipelinePublicationOwner(d), () => !this.lost && !this.disposed) : undefined,
       this.sampleOnlyRequested && required.has('area')
         ? this.prepareSampleOnlyCoverage().then(() => {
             if (this.sampleOnlyScalarPipeline) this.sampleOnlyCoverageEligibleScenes++
@@ -1789,7 +1790,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // spatial blur group reads the completed set (prepareModes snapshots the
     // set synchronously, exactly as the previous sequential order did). The
     // mode demand is the only rejection source in this wave.
-    this.selectBytePrograms(this.byteBoxRequested && !!scene.integratedBlur)
+    this.selectBytePrograms(this.interactiveShaders.byteBoxRequested && !!scene.integratedBlur)
     const modesPrepared = this.prepareModes(modes)
     const blurTail = this.canvasBlurRequested ? (async () => {
       if (this.zoomFocusMaskRequested) {
@@ -1962,13 +1963,17 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       const key = `mode:${mode}`; pending.push(key)
       this.pipelines.register(key, async () => {
       const resampling = mode === 74 || mode === 75
+      const useHardwareLinearResample = resampling && this.interactiveShaders.hardwareLinearDisplaySupported(this.device, this.hdr, this.disposed, this.lost, this.layerFormat)
       const module = resampling
-        ? (this.gaussianReductionModule ??= this.device.createShaderModule({code:gaussianReductionWgsl,label:'Reduced Gaussian display reconstruction'}))
+        ? (this.gaussianReductionModule ??= this.device.createShaderModule(this.interactiveShaders.resampleShaderSource(useHardwareLinearResample, gaussianReductionWgsl)))
         : (mode === 61 || mode === 62) && this.exactMotionSource !== undefined
         ? (this.exactMotionModule ??= this.device.createShaderModule({code:this.exactMotionSource!,label:'Exact motion sampling and arithmetic'})) : this.compositorModule
       const entryPoint = mode===GRADIENT_PAINT_OVER_MODE?'exactGradientPaintOver':mode===75?'downsample':'fragment'
       const device = this.device
-      const pipeline = await device.createRenderPipelineAsync({ layout,
+      const pipelineLayout = useHardwareLinearResample
+        ? device.createPipelineLayout({ bindGroupLayouts: [this.interactiveShaders.ensureHardwareLinearBinding(device, this.dynamicUniformBindings).layout] })
+        : layout
+      const pipeline = await device.createRenderPipelineAsync({ layout: pipelineLayout,
         vertex: { module, entryPoint: 'quad' },
         fragment: { ...(module === this.compositorModule
           ? this.compositorStage(module, entryPoint, mode===GRADIENT_PAINT_OVER_MODE?undefined:{ COMPOSITOR_MODE: mode })
@@ -1976,6 +1981,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
           targets: [{ format: this.layerFormat }] },
         primitive: { topology: 'triangle-list' } })
       this.assertPipelinePublicationOwner(device)
+      if (useHardwareLinearResample) this.interactiveShaders.hardwareLinearResampleModes.add(mode)
       this.modePipelines.set(mode, pipeline)
       })
     }
@@ -2189,6 +2195,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         const validation = device.popErrorScope(), [value, error] = await Promise.all([pending, validation])
         if (error) throw new Error(error.message)
         return value
+      }
+      if (this.interactiveShaders.hardwareLinearDisplaySupported(device, this.hdr, this.disposed, this.lost, this.layerFormat)) {
+        await this.interactiveShaders.prepareHardwareLinearDisplayFilter(device, this.layerFormat, this.dynamicUniformBindings, validated, (d) => this.assertPipelinePublicationOwner(d))
       }
       if (this.pairDisplayTaps && !this.pairedDisplay && !this.pairedDisplayFailed) {
         try {
@@ -2757,7 +2766,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.vertexShrink.frames >= CAPACITY_SHRINK_FRAMES && this.vertices) {
       const target = Math.max(256, 2 ** Math.ceil(Math.log2(Math.max(1, this.vertexShrink.maxDemand))))
       if (target < this.vertexCapacity) {
-        console.debug(`DESIGN_GPU_SHRINK ${JSON.stringify({ buffer: 'vertices', from: this.vertexCapacity, to: target })}`)
+        if (import.meta.env.DEV) console.debug(`DESIGN_GPU_SHRINK ${JSON.stringify({ buffer: 'vertices', from: this.vertexCapacity, to: target })}`)
         this.resizeVertices(target)
       }
       this.vertexShrink = { frames: 0, maxDemand: 0 }
@@ -2765,7 +2774,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.curveShrink.frames >= CAPACITY_SHRINK_FRAMES && this.curves) {
       const target = Math.max(16, 2 ** Math.ceil(Math.log2(Math.max(1, this.curveShrink.maxDemand))))
       if (target < this.curveCapacity) {
-        console.debug(`DESIGN_GPU_SHRINK ${JSON.stringify({ buffer: 'curves', from: this.curveCapacity, to: target })}`)
+        if (import.meta.env.DEV) console.debug(`DESIGN_GPU_SHRINK ${JSON.stringify({ buffer: 'curves', from: this.curveCapacity, to: target })}`)
         this.curves.destroy()
         this.renderBundles.clear()
         this.curveMirror.reset()
@@ -2779,19 +2788,16 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       this.curveShrink = { frames: 0, maxDemand: 0 }
     }
   }
-  private async prepareByteBoxScan() {
-    const device = this.device
-    try {
-      const scan = await createByteBoxScan(device)
-      this.assertPipelinePublicationOwner(device)
-      this.byteBoxScan = scan
-    } catch {
-      // Optional pipeline. The original exact fragment pass remains available.
-      if (this.device === device && !this.lost && !this.disposed) this.byteBoxFailed = true
-    }
+  canAdjustImage(): boolean { return this.interactiveShaders.canAdjustImage(this.lost, this.disposed) }
+  adjustImage(source: Texture, adjust: ImageAdjust): Texture | undefined {
+    return this.interactiveShaders.adjustImage({
+      device: this.device, lost: this.lost, disposed: this.disposed, textures: this.textures, bindingCache: this.bindingCache,
+      createFormat: (w, h, format, storage) => this.createFormat(w, h, format, storage),
+      destroy: (t) => this.destroy(t), noteDraw: (m, d, px) => this.noteDraw(m, d, px), source, adjust,
+    })
   }
   variableFilterMode(mode: number) {
-    if (mode === 22) return !this.lost && !this.disposed && this.byteBoxRequested && !!this.byteBoxScan
+    if (mode === 22) return !this.lost && !this.disposed && this.interactiveShaders.byteBoxRequested && !!this.interactiveShaders.byteBoxScan
     return !this.lost && !this.disposed && this.variableFilterRequested && !!this.variableFilter &&
       (mode === 64 || mode === 65 && !this.managed)
   }
@@ -4075,40 +4081,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (inputs.includes(target)) throw new Error('GPU texture feedback loop')
     // Use the same command encoder, per-pass uniform accounting and texture
     // retirement as the fragment filter. Never scan a regional or masked write.
-    if (!region && !sourceWindow && channels === 15 && target.variableFilterStorage && u[16] === 22 &&
-        this.byteBoxScan && this.variableFilterMode(22) && inputs.length === 2 && this.textures.has(inputs[0]) &&
-        this.textures.has(target) && canScanByteBox(u, inputs[0], target)) {
-      const { pipeline, layout } = this.byteBoxScan
-      const uniform = this.uniform(u)
-      const srcRes = inputs[0].resource as GPUTexture
-      const dstRes = target.resource as GPUTexture
-      const create = () => this.device.createBindGroup({ layout, entries: [
-        { binding: 0, resource: uniform },
-        { binding: 1, resource: this.bindingCache.view(srcRes) },
-        { binding: 2, resource: this.bindingCache.view(dstRes) },
-      ] })
-      let group: GPUBindGroup
-      if (import.meta.env.VITE_DESIGN_BINDING_CACHE === '0') {
-        this.bindingCache.groupCreates++
-        group = create()
-      } else {
-        const key = this.byteBoxKey4
-        key[0] = layout
-        key[1] = uniform.buffer
-        key[2] = srcRes
-        key[3] = dstRes
-        group = this.bindingCache.group(key, uniform.offset, create)
-      }
-      const pass = this.encoder.beginComputePass()
-      pass.setPipeline(pipeline)
-      pass.setBindGroup(0, group)
-      const horizontal = u[37] === 0
-      pass.dispatchWorkgroups(Math.ceil((horizontal ? target.height : target.width) / 32),
-        Math.ceil((horizontal ? target.width : target.height) / 32))
-      pass.end()
-      this.noteDraw(22, 1, target.width * target.height)
-      return
-    }
+    if (this.interactiveShaders.tryDispatchByteBox(this.encoder, this.device, this.bindingCache, (p) => this.uniform(p), this.textures, (m, d, px) => this.noteDraw(m, d, px), u, inputs, target, channels, region, sourceWindow, this.lost, this.disposed)) return
     if (!region && !sourceWindow && channels === 15 && target.variableFilterStorage && u[16] !== 22 &&
         this.encodeVariableFilter(target, u, inputs))
       return
@@ -4167,6 +4140,14 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         (target.scalarCoverage || target.binaryCoverage || sourceWindow || inputs[0]?.scalarCoverage || inputs[0]?.binaryCoverage))
       throw new Error('Bounded display filter requires ordinary RGBA source and target')
     const pairSource = inputs[0]
+    const hwLinear = this.interactiveShaders.tryDispatchHardwareLinear({
+      encoder: this.encoder, device: this.device, layerFormat: this.layerFormat, dynamicUniformBindings: this.dynamicUniformBindings,
+      hdr: this.hdr, disposed: this.disposed, lost: this.lost, bindingCache: this.bindingCache, renderBundles: this.renderBundles,
+      renderBundlesEnabled: this.renderBundlesEnabled, modePipelines: this.modePipelines, uniform: (p) => this.uniform(p),
+      noteUnsubmittedTexture: (t) => this.noteUnsubmittedTexture(t), noteDraw: (m, d, px) => this.noteDraw(m, d, px),
+      u, pairSource, target, channels, region, sourceWindow, displayFilter, filter,
+    })
+    if (hwLinear) { if (hwLinear === 'filter') this.pairedFilterPasses++; return }
     // The paired pass reuses a read only inside the logical clamp. It
     // requires the full physical capture rather than a partial source window.
     if (displayFilter && this.pairDisplayTaps && this.pairedDisplay && u[40] === 0 &&
@@ -4609,8 +4590,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const error = validation ? validation.value : await this.device.popErrorScope()
     this.frameScopeOpen = false
     if (error || this.errors.length) {
-      releasePendingStaging()
-      throw markRenderFailure(new Error([error?.message, ...this.errors].filter(Boolean).join('\n')), { failureStage: 7, failureCategory: error ? renderFailureFields(error).failureCategory : this.lost ? 4 : 0, failureCode: 201 })
+      releasePendingStaging(); const drained = this.errors.splice(0)
+      throw markRenderFailure(new Error([error?.message, ...drained].filter(Boolean).join('\n')), { failureStage: 7, failureCategory: error ? renderFailureFields(error).failureCategory : this.lost ? 4 : 0, failureCode: 201 })
     }
     if (this.admissionCompletion) await this.finishAdmissionCompletion(this.admissionCompletion)
     // Keep the existing submitted-geometry shrink policy. Filter storage above
@@ -4637,8 +4618,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
           entry.count++; entry.ms += Number(values[i * 2 + 1] - values[i * 2]) / 1e6; totals.set(key, entry)
         })
         this.passTimings = [...totals.values()].sort((a, b) => b.ms - a.ms)
-        console.debug('DESIGN_GPU_PROFILE ' + JSON.stringify(this.passTimings))
-        if (this.timingSkipped) console.debug('DESIGN_GPU_PROFILE_SAMPLING ' + JSON.stringify({ recorded:this.timingRows.length,skipped:this.timingSkipped }))
+        if (import.meta.env.DEV) console.debug('DESIGN_GPU_PROFILE ' + JSON.stringify(this.passTimings))
+        if (import.meta.env.DEV && this.timingSkipped) console.debug('DESIGN_GPU_PROFILE_SAMPLING ' + JSON.stringify({ recorded:this.timingRows.length,skipped:this.timingSkipped }))
         timingRead.unmap(); unmapped = true
       } finally {
         this.readbackStaging.release(timingLease!, unmapped)
@@ -4785,7 +4766,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.disposed) return
     this.disposed = true
     this.closeOver()
-    if (this.initialized && !this.terminal && !this.lost && this.poolKey !== undefined) {
+    if (this.initialized && !this.terminal && !this.lost && this.errors.length === 0 && this.poolKey !== undefined) {
       // Park instead of destroying: non-device-lost teardown (budget-failure
       // recovery, preview tile splits) re-creates the GPU stack within
       // milliseconds and reuses this device and its compiled pipelines; only
@@ -4809,7 +4790,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       const reaper = setTimeout(() => {
         if (WebGpuDriver.parkedDriver?.driver === this) {
           WebGpuDriver.parkedDriver = undefined
-          console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'reaped' })}`)
+          if (import.meta.env.DEV) console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'reaped' })}`)
           this.destroyDeviceNow()
         }
       }, PARKED_REAP_MS)
@@ -4859,10 +4840,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         this.frameScopeOpen = false
         try {
           const stale = await this.device.popErrorScope()
-          if (stale)
+          if (stale && import.meta.env.DEV)
             console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'stale-scope-dropped', message: stale.message })}`)
         } catch (error) {
-          console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'stale-scope-pop-failed', error: String(error) })}`)
+          if (import.meta.env.DEV) console.debug(`DESIGN_GPU_PARK ${JSON.stringify({ event: 'stale-scope-pop-failed', error: String(error) })}`)
         }
       }
       this.errors = []
@@ -4926,6 +4907,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.curves = undefined
     this.curveCapacity = 0
     this.solidBuffer?.destroy()
+    this.interactiveShaders.destroy()
     this.solidMirror.reset()
     this.solidBinPipeline?.destroy()
     this.solidBinScene = undefined
@@ -4962,9 +4944,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   private releaseLostResources() {
     this.bindingCache.clear()
     this.renderBundles.clear()
-    console.debug(
-      `DESIGN_GPU_LOST ${JSON.stringify({ event: 'immediate-cleanup', textures: this.textures.size })}`,
-    )
+    if (import.meta.env.DEV) console.debug(`DESIGN_GPU_LOST ${JSON.stringify({ event: 'immediate-cleanup', textures: this.textures.size })}`)
     this.readbackStaging.destroy()
     this.disposeByteTentLeases()
     this.releaseFrameResources()

@@ -53,6 +53,7 @@ const LANG_LABELS: Record<DevCodePlatform, string> = {
   css: 'CSS',
   scss: 'SCSS',
   tailwind: 'Tailwind CSS',
+  'react-tailwind': 'React JSX + Tailwind',
   swiftui: 'iOS (SwiftUI)',
   compose: 'Android (Compose)',
 }
@@ -445,6 +446,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const [tab, setTab] = useState<CodeTab>('css')
   const [code, setCode] = useState('')
   const [language, setLanguage] = useState<DevCodePlatform>(syntax)
+  const [reactComponentWrapper, setReactComponentWrapper] = useState(false)
   const [codeUnit, setCodeUnit] = useState<DevCodeUnit>('px')
   const [unitScale, setUnitScale] = useState<number>(1)
   const [customGeneratedLabel, setCustomGeneratedLabel] = useState<string | null>(null)
@@ -474,7 +476,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const marked = handoff.length > 0 && markedCount === handoff.length
   const mixed = markedCount > 0 && markedCount < handoff.length
   const allCompleted = handoff.length > 0 && handoff.every(layer => layer.devStatus === 'completed')
-  const locked = handoff.some(layer => devStatusLocked(document, layer.id))
+  const locked = handoff.some(layer => devStatusLocked(document, layer.id, parents))
   const generateForTab = useCallback((nextTab: CodeTab) => {
     setCustomGeneratedLabel(null)
     setTab(nextTab)
@@ -726,17 +728,30 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         />
         <button type="button" data-testid="dev-generate-code" onClick={() => {
           try {
-            const generated = language === 'css' && codeUnit === 'px' && unitScale === 1
+            const effectivePlatform: DevCodePlatform =
+              language === 'tailwind' && reactComponentWrapper ? 'react-tailwind' : language
+            const generated = effectivePlatform === 'css' && codeUnit === 'px' && unitScale === 1
               ? exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes }).css
-              : generateDevCode(document, { pageId: page, nodeIds: selection, platform: language, unit: codeUnit, unitScale })
+              : generateDevCode(document, { pageId: page, nodeIds: selection, platform: effectivePlatform, unit: codeUnit, unitScale })
             setCode(generated)
-            setCustomGeneratedLabel(langTitle)
+            setCustomGeneratedLabel(LANG_LABELS[effectivePlatform])
             setMessage('')
           } catch (error) {
             setCode('')
             setMessage(error instanceof Error ? error.message : String(error))
           }
         }}>{en ? `Generate ${langTitle}` : `生成 ${langTitle}`}</button>
+        {language === 'tailwind' && (
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
+            <input
+              type="checkbox"
+              data-testid="dev-react-component-toggle"
+              checked={reactComponentWrapper}
+              onChange={e => setReactComponentWrapper(e.target.checked)}
+            />
+            {en ? 'React JSX component' : 'React JSX 组件'}
+          </label>
+        )}
       </div>
       {syntax === 'css' && <>
         <div role="tablist" aria-label={en ? 'Code format' : '代码格式'} style={{ display: 'flex', gap: 4, marginBottom: 6 }}>

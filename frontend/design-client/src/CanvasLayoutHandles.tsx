@@ -1,5 +1,6 @@
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import type {Editor} from './engine'
 import { LAYOUT_GAP_LIMIT, type AutoLayout, type Matrix, type Point } from './model'
 import { layoutGapMinimum } from './interface-layout'
@@ -7,25 +8,34 @@ import type { UiMode } from './interface-preference'
 import {apply,inverse,worldMatrix} from './geometry'
 import type {CanvasCamera,CanvasSize} from './canvas-camera'
 import {screenToWorld} from './canvas-camera'
-import {adjustLayoutHandle,gridLayoutOverlay,layoutHandles,mutateGridTrackCount,resizeGridTrack,updateGridChildSpan,type GridTrackDivider,type LayoutHandle} from './canvas-layout-handles'
+import {adjustLayoutHandle,formatGridTrackReadout,gridLayoutOverlay,layoutHandles,mutateGridTrackCount,resizeGridTrack,updateGridChildSpan,type GridTrackDivider,type LayoutHandle} from './canvas-layout-handles'
 import {NumberField} from './fields'
 import {useProfessionalDialogText} from './professional-dialog-messages'
 
-function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{editor:Editor;view:CanvasCamera;size:CanvasSize;visible:boolean;uiMode?:UiMode}){
+function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTargetCell=null}:{editor:Editor;view:CanvasCamera;size:CanvasSize;visible:boolean;uiMode?:UiMode;dropTargetCell?:{columnStart:number;rowStart:number}|null}){
   const {tr}=useProfessionalDialogText()
-  const readPanel = editor.panelSnapshot ?? (() => editor.state)
-  const panel = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
-  const host=useRef<HTMLDivElement>(null),inputPopover=useRef<HTMLDivElement>(null),[input,setInput]=useState<{handle:LayoutHandle;alt:boolean;shift:boolean}|null>(null),[feedback,setFeedback]=useState<string|null>(null),[hoverKey,setHoverKey]=useState<string|null>(null)
+  const panel = useEditorPanelSlice(
+    editor,
+    state => ({
+      doc: state.doc,
+      page: state.page,
+      selection: state.selection,
+      tool: state.tool,
+      rulers: !!state.rulers,
+      session: editor.sessionGeneration,
+    }),
+  )
+  const host=useRef<HTMLDivElement>(null),inputPopover=useRef<HTMLDivElement>(null),[input,setInput]=useState<{handle:LayoutHandle;alt:boolean;shift:boolean}|null>(null),[feedback,setFeedback]=useState<string|null>(null),[hoverKey,setHoverKey]=useState<string|null>(null),[hoverDividerKey,setHoverDividerKey]=useState<string|null>(null),[gridReadout,setGridReadout]=useState<{text:string;point:Point}|null>(null),[hoverEmptyCell,setHoverEmptyCell]=useState<{col:number;row:number}|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;id:string;handle:LayoutHandle;layout:AutoLayout;inverse:Matrix;view:CanvasCamera;start:Point;moved:boolean}|null>(null)
-  const activeGridDrag=useRef<{pointer:number;id:string;divider:GridTrackDivider;layout:AutoLayout;sizes:number[];inverse:Matrix;view:CanvasCamera;start:Point}|null>(null)
+  const activeGridDrag=useRef<{pointer:number;session:number;page:string;id:string;divider:GridTrackDivider;layout:AutoLayout;sizes:number[];inverse:Matrix;view:CanvasCamera;start:Point}|null>(null)
   const ids=editor.topSelection(),id=ids.length===1?ids[0]:null,n=id?panel.doc.nodes[id]:undefined
   const parentMap = id ? editor.parentMap(panel.doc) : undefined
   const parentId = id && parentMap ? parentMap.get(id) : undefined
   const gridParent = parentId ? panel.doc.nodes[parentId] : undefined
   const selectedGridChild = !!(id && n && !n.sizing?.absolute && gridParent?.layout?.mode === 'grid' && !gridParent.instanceOrigin && !gridParent.instance)
-  const cancel=()=>{const a=active.current;active.current=null;activeGridDrag.current=null;setFeedback(null);if(a?.session===editor.sessionGeneration&&a.page===editor.state.page)editor.cancel();a?.action.cancel()}
-  useEffect(()=>{cancel();setInput(null);setHoverKey(null)},[editor.sessionGeneration,panel.page,id,panel.tool,uiMode])
-  useEffect(()=>{const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&(active.current||input)){e.preventDefault();e.stopImmediatePropagation();cancel();setInput(null)}};const blur=()=>{cancel();setHoverKey(null)};window.addEventListener('keydown',key,true);window.addEventListener('blur',blur);return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',blur)}},[editor,input])
+  const cancel=()=>{const a=active.current;const gd=activeGridDrag.current;active.current=null;activeGridDrag.current=null;setFeedback(null);setGridReadout(null);if((a&&a.session===editor.sessionGeneration&&a.page===editor.state.page)||(gd&&gd.session===editor.sessionGeneration&&gd.page===editor.state.page))editor.cancel();a?.action.cancel()}
+  useEffect(()=>{cancel();setInput(null);setHoverKey(null);setHoverDividerKey(null);setHoverEmptyCell(null)},[editor.sessionGeneration,panel.page,id,panel.tool,uiMode])
+  useEffect(()=>{const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&(active.current||activeGridDrag.current||input)){e.preventDefault();e.stopImmediatePropagation();cancel();setInput(null)}};const blur=()=>{cancel();setHoverKey(null);setHoverDividerKey(null);setHoverEmptyCell(null)};window.addEventListener('keydown',key,true);window.addEventListener('blur',blur);return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',blur)}},[editor,input])
   useEffect(()=>{
     if(!input)return
     const outside=(e:PointerEvent)=>{
@@ -38,15 +48,16 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
   },[input])
   const layoutGeometry = useMemo(() => {
     if (!id || !n?.layout || n.layout.mode === 'none' || n.instanceOrigin || n.instance) return null
-    return { matrix: worldMatrix(panel.doc, id), handles: layoutHandles(panel.doc, id), grid: gridLayoutOverlay(panel.doc, id) }
-  }, [panel.doc, id, n])
+    return { matrix: worldMatrix(panel.doc, id, parentMap), handles: layoutHandles(panel.doc, id), grid: gridLayoutOverlay(panel.doc, id) }
+  }, [panel.doc, id, n, parentMap])
   const childGridGeometry = useMemo(() => {
     if (!selectedGridChild || !id || !parentId || !gridParent) return null
     return {
-      childMatrix: worldMatrix(panel.doc, id),
-      parentOverlay: gridLayoutOverlay(panel.doc, parentId),
+      childMatrix: worldMatrix(panel.doc, id, parentMap),
+      parentMatrix: worldMatrix(panel.doc, parentId, parentMap),
+      parentOverlay: gridLayoutOverlay(panel.doc, parentId, { excludeChildId: id }),
     }
-  }, [panel.doc, id, parentId, gridParent, selectedGridChild])
+  }, [panel.doc, id, parentId, gridParent, selectedGridChild, parentMap])
   if (panel.tool !== 'select') return null
   if (!id || !n) return null
   if (n.locked) return null
@@ -67,8 +78,63 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
     const maxRows = Math.max(childGridGeometry.parentOverlay.rows, 8)
     const colSpan = n.sizing?.columnSpan ?? 1
     const rowSpan = n.sizing?.rowSpan ?? 1
+    const parentScreen = (p: Point) => {
+      const w = apply(childGridGeometry.parentMatrix, p)
+      return { x: w.x * view.zoom + view.x, y: w.y * view.zoom + view.y }
+    }
+    const emptyCells = childGridGeometry.parentOverlay.cells.filter(c => !c.occupied)
     return (
       <div ref={host} className="canvas-layout-handles canvas-grid-child-handles" data-ui-mode={uiMode} style={{ visibility: visible ? 'visible' : 'hidden' }}>
+        <svg width={size.width} height={size.height} style={{ visibility: visible ? 'visible' : 'hidden' }}>
+          {emptyCells.map(cell => {
+            const tl = parentScreen({ x: cell.x, y: cell.y })
+            const br = parentScreen({ x: cell.x + cell.width, y: cell.y + cell.height })
+            const activeTarget = (dropTargetCell?.columnStart === cell.col + 1 && dropTargetCell?.rowStart === cell.row + 1)
+              || (hoverEmptyCell?.col === cell.col && hoverEmptyCell?.row === cell.row)
+            return (
+              <rect
+                key={`child-grid-empty-${cell.row}-${cell.col}`}
+                data-testid="grid-empty-cell"
+                data-col={cell.col + 1}
+                data-row={cell.row + 1}
+                data-drop-target={activeTarget ? 'true' : undefined}
+                x={Math.min(tl.x, br.x)}
+                y={Math.min(tl.y, br.y)}
+                width={Math.max(1, Math.abs(br.x - tl.x))}
+                height={Math.max(1, Math.abs(br.y - tl.y))}
+                fill={activeTarget ? 'rgba(12, 140, 233, 0.2)' : 'rgba(12, 140, 233, 0.06)'}
+                stroke={activeTarget ? '#0c8ce9' : 'rgba(12, 140, 233, 0.45)'}
+                strokeDasharray={activeTarget ? undefined : '4 3'}
+                strokeWidth={activeTarget ? 1.75 : 1}
+                pointerEvents="all"
+                style={{ cursor: 'pointer' }}
+                onPointerEnter={() => setHoverEmptyCell({ col: cell.col, row: cell.row })}
+                onPointerLeave={() => setHoverEmptyCell(cur => cur?.col === cell.col && cur?.row === cell.row ? null : cur)}
+                onPointerDown={e => {
+                  e.stopPropagation()
+                  if (e.button !== 0) return
+                  editor.update([id], {
+                    sizing: {
+                      ...n.sizing,
+                      width: n.sizing?.width ?? 'fixed',
+                      height: n.sizing?.height ?? 'fixed',
+                      minWidth: n.sizing?.minWidth ?? 0.01,
+                      minHeight: n.sizing?.minHeight ?? 0.01,
+                      maxWidth: n.sizing?.maxWidth ?? 1e7,
+                      maxHeight: n.sizing?.maxHeight ?? 1e7,
+                      absolute: false,
+                      alignSelf: n.sizing?.alignSelf ?? null,
+                      columnSpan: colSpan,
+                      rowSpan,
+                      columnStart: cell.col + 1,
+                      rowStart: cell.row + 1,
+                    },
+                  }, '吸附到网格单元格')
+                }}
+              />
+            )
+          })}
+        </svg>
         <div
           className="grid-span-control"
           data-testid="grid-span-col-controls"
@@ -139,25 +205,71 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
     e.currentTarget.setPointerCapture(e.pointerId)
     editor.begin('调整网格轨道')
     const inv = inverse(matrix)
+    const sizes = divider.axis === 'col' ? [...layoutGeometry.grid.colSizes] : [...layoutGeometry.grid.rowSizes]
+    const tracks = divider.axis === 'col' ? nodeLayout.gridColumns : nodeLayout.gridRows
+    const nextIdx = divider.index + 1
+    const initialText = nextIdx < sizes.length
+      ? `${formatGridTrackReadout(tracks?.[divider.index], sizes[divider.index])} | ${formatGridTrackReadout(tracks?.[nextIdx], sizes[nextIdx])}`
+      : formatGridTrackReadout(tracks?.[divider.index], sizes[divider.index])
+    const anchorLocal: Point = divider.axis === 'col'
+      ? { x: divider.position, y: (divider.start + divider.end) / 2 }
+      : { x: (divider.start + divider.end) / 2, y: divider.position }
+    setGridReadout({ text: initialText, point: anchorLocal })
     activeGridDrag.current = {
       pointer: e.pointerId,
+      session: editor.sessionGeneration,
+      page: editor.state.page,
       id: nodeId,
       divider,
       layout: structuredClone(nodeLayout),
-      sizes: divider.axis === 'col' ? [...layoutGeometry.grid.colSizes] : [...layoutGeometry.grid.rowSizes],
+      sizes,
       inverse: inv,
       view: { ...view },
       start: apply(inv, point(e)),
     }
   }
+  const resetGridDividerPair = (divider: GridTrackDivider) => {
+    const grid = layoutGeometry.grid
+    if (!grid) return
+    const tracksKey = divider.axis === 'col' ? 'gridColumns' : 'gridRows'
+    const count = divider.axis === 'col' ? grid.columns : grid.rows
+    const existing = nodeLayout[tracksKey]
+    const updated = Array.from({ length: count }, (_, i) => existing?.[i] ? { ...existing[i] } : { mode: 'flex' as const, value: 1 })
+    updated[divider.index] = { mode: 'flex', value: 1 }
+    if (divider.index + 1 < count) updated[divider.index + 1] = { mode: 'flex', value: 1 }
+    editor.update([nodeId], { layout: { ...nodeLayout, [tracksKey]: updated } }, '重置网格轨道比例')
+  }
   const move=(e:React.PointerEvent)=>{
     const gd = activeGridDrag.current
     if (gd && gd.pointer === e.pointerId) {
       e.stopPropagation()
+      if (gd.session !== editor.sessionGeneration || gd.page !== editor.state.page) return
       const local = apply(gd.inverse, point(e, gd.view))
       const delta = gd.divider.axis === 'col' ? local.x - gd.start.x : local.y - gd.start.y
-      const nextLayout = resizeGridTrack(gd.layout, gd.divider.axis, gd.divider.index, delta, gd.sizes)
+      const nextLayout = resizeGridTrack(gd.layout, gd.divider.axis, gd.divider.index, delta, gd.sizes, {
+        preserveFr: !e.altKey,
+        stepPx: e.ctrlKey ? 0 : e.shiftKey ? 10 : 1,
+      })
       editor.preview({ [gd.id]: { layout: nextLayout } })
+      const tracks = gd.divider.axis === 'col' ? nextLayout.gridColumns : nextLayout.gridRows
+      const idx = gd.divider.index
+      const nextIdx = idx + 1
+      const totalPair = (gd.sizes[idx] ?? 0) + (gd.sizes[nextIdx] ?? 0)
+      const t0 = tracks?.[idx], t1 = tracks?.[nextIdx]
+      let s0 = t0?.mode === 'fixed' ? t0.value : Math.max(16, Math.round((gd.sizes[idx] ?? 0) + delta))
+      let s1 = t1?.mode === 'fixed' ? t1.value : Math.max(16, Math.round(totalPair - s0))
+      if (t0?.mode === 'flex' && t1?.mode === 'flex') {
+        const sumFr = t0.value + t1.value
+        s0 = Math.round(totalPair * (t0.value / sumFr))
+        s1 = Math.round(totalPair - s0)
+      }
+      const readoutText = nextIdx < gd.sizes.length
+        ? `${formatGridTrackReadout(t0, s0)} | ${formatGridTrackReadout(t1, s1)}`
+        : formatGridTrackReadout(t0, s0)
+      const anchorLocal: Point = gd.divider.axis === 'col'
+        ? { x: gd.divider.position + delta, y: (gd.divider.start + gd.divider.end) / 2 }
+        : { x: (gd.divider.start + gd.divider.end) / 2, y: gd.divider.position + delta }
+      setGridReadout({ text: readoutText, point: anchorLocal })
       return
     }
     e.stopPropagation();const a=active.current;if(!a||a.pointer!==e.pointerId||a.session!==editor.sessionGeneration||a.page!==editor.state.page)return
@@ -172,7 +284,8 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
     const gd = activeGridDrag.current
     if (gd && gd.pointer === e.pointerId) {
       activeGridDrag.current = null
-      editor.commit()
+      setGridReadout(null)
+      if (gd.session === editor.sessionGeneration && gd.page === editor.state.page) editor.commit()
       return
     }
     const a=active.current;if(!a||a.pointer!==e.pointerId)return;move(e);active.current=null;setFeedback(null);if(a.session!==editor.sessionGeneration||a.page!==editor.state.page){a.action.cancel(ActionReason.staleSession);return};const resolved=JSON.stringify(editor.state.doc.nodes[a.id]?.layout);editor.commit();a.action.finish(false,{motionObserved:a.moved,resolvedCommittedComparison:resolved===JSON.stringify(editor.state.doc.nodes[a.id]?.layout)?1:2});if(!a.moved)setInput({handle:a.handle,alt:e.altKey,shift:e.shiftKey})}
@@ -195,7 +308,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
     return [band,{x:band.x+band.width,y:band.y},{x:band.x+band.width,y:band.y+band.height},{x:band.x,y:band.y+band.height}]
       .map(corner=>{const p=screen(corner);return `${p.x},${p.y}`}).join(' ')
   }
-  return <div ref={host} className="canvas-layout-handles" data-ui-mode={uiMode} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current)cancel()}}>
+  return <div ref={host} className="canvas-layout-handles" data-ui-mode={uiMode} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current||activeGridDrag.current)cancel()}}>
     <svg width={size.width} height={size.height} style={{visibility:visible?'visible':'hidden'}}>
       <defs><pattern id="layout-band-hatch" width="8" height="8" patternUnits="userSpaceOnUse">
         <rect width="8" height="8" fill="rgba(242,78,170,0.14)"/>
@@ -209,51 +322,78 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
       {layoutGeometry.grid && layoutGeometry.grid.cells.map((cell) => {
         const tl = screen({ x: cell.x, y: cell.y })
         const br = screen({ x: cell.x + cell.width, y: cell.y + cell.height })
+        const isEmpty = !cell.occupied
+        const isDropTarget = isEmpty && dropTargetCell?.columnStart === cell.col + 1 && dropTargetCell?.rowStart === cell.row + 1
         return (
-          <rect
-            key={`grid-cell-${cell.row}-${cell.col}`}
-            data-testid="grid-cell-outline"
-            x={Math.min(tl.x, br.x)}
-            y={Math.min(tl.y, br.y)}
-            width={Math.max(1, Math.abs(br.x - tl.x))}
-            height={Math.max(1, Math.abs(br.y - tl.y))}
-            fill="none"
-            stroke="rgba(12, 140, 233, 0.45)"
-            strokeDasharray="3 2"
-            strokeWidth={1}
-            pointerEvents="none"
-          />
+          <g key={`grid-cell-${cell.row}-${cell.col}`}>
+            <rect
+              data-testid="grid-cell-outline"
+              x={Math.min(tl.x, br.x)}
+              y={Math.min(tl.y, br.y)}
+              width={Math.max(1, Math.abs(br.x - tl.x))}
+              height={Math.max(1, Math.abs(br.y - tl.y))}
+              fill={isDropTarget ? 'rgba(12, 140, 233, 0.2)' : isEmpty ? 'rgba(12, 140, 233, 0.05)' : 'none'}
+              stroke={isDropTarget ? '#0c8ce9' : 'rgba(12, 140, 233, 0.45)'}
+              strokeDasharray={isDropTarget ? undefined : '3 2'}
+              strokeWidth={isDropTarget ? 1.75 : 1}
+              pointerEvents="none"
+            />
+            {isEmpty && (
+              <rect
+                data-testid="grid-empty-cell"
+                data-col={cell.col + 1}
+                data-row={cell.row + 1}
+                data-drop-target={isDropTarget ? 'true' : undefined}
+                x={Math.min(tl.x, br.x)}
+                y={Math.min(tl.y, br.y)}
+                width={Math.max(1, Math.abs(br.x - tl.x))}
+                height={Math.max(1, Math.abs(br.y - tl.y))}
+                fill="transparent"
+                pointerEvents="none"
+              />
+            )}
+          </g>
         )
       })}
       {layoutGeometry.grid && layoutGeometry.grid.columnDividers.map((d) => {
         const p1 = screen({ x: d.position, y: d.start })
         const p2 = screen({ x: d.position, y: d.end })
+        const key = `col-${d.index}`
+        const highlighted = hoverDividerKey === key || (activeGridDrag.current?.divider.axis === 'col' && activeGridDrag.current.divider.index === d.index)
         return (
           <g
             key={`grid-col-div-${d.index}`}
             data-testid={`grid-col-divider-${d.index}`}
             pointerEvents="all"
             style={{ cursor: 'col-resize' }}
+            onPointerEnter={() => setHoverDividerKey(key)}
+            onPointerLeave={() => setHoverDividerKey(cur => cur === key ? null : cur)}
             onPointerDown={(e) => startGridDivider(e, d)}
+            onDoubleClick={(e) => { e.stopPropagation(); resetGridDividerPair(d) }}
           >
             <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke="transparent" strokeWidth={10} />
-            <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke="#0c8ce9" strokeWidth={1.5} />
+            <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke="#0c8ce9" strokeWidth={highlighted ? 2.5 : 1.5} />
           </g>
         )
       })}
       {layoutGeometry.grid && layoutGeometry.grid.rowDividers.map((d) => {
         const p1 = screen({ x: d.start, y: d.position })
         const p2 = screen({ x: d.end, y: d.position })
+        const key = `row-${d.index}`
+        const highlighted = hoverDividerKey === key || (activeGridDrag.current?.divider.axis === 'row' && activeGridDrag.current.divider.index === d.index)
         return (
           <g
             key={`grid-row-div-${d.index}`}
             data-testid={`grid-row-divider-${d.index}`}
             pointerEvents="all"
             style={{ cursor: 'row-resize' }}
+            onPointerEnter={() => setHoverDividerKey(key)}
+            onPointerLeave={() => setHoverDividerKey(cur => cur === key ? null : cur)}
             onPointerDown={(e) => startGridDivider(e, d)}
+            onDoubleClick={(e) => { e.stopPropagation(); resetGridDividerPair(d) }}
           >
             <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke="transparent" strokeWidth={10} />
-            <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke="#0c8ce9" strokeWidth={1.5} />
+            <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke="#0c8ce9" strokeWidth={highlighted ? 2.5 : 1.5} />
           </g>
         )
       })}
@@ -311,6 +451,10 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma'}:{edit
         </>
       )
     })()}
+    {visible&&gridReadout&&(()=>{
+      const p=screen(gridReadout.point)
+      return <div className="layout-handle-capsule" data-testid="grid-divider-readout" style={{left:Math.max(8,Math.min(p.x+10,Math.max(8,size.width-160))),top:Math.max((uiMode==='sketch'?60:8)+(panel.rulers?20:0)+28,Math.min(p.y-28,Math.max(36,size.height-28-8-(uiMode==='figma'?64:0))))}}>{gridReadout.text}</div>
+    })()}
     {visible&&capsuleText&&capsulePoint&&<div className="layout-handle-capsule" data-testid="layout-value-capsule" style={{left:Math.max(8,Math.min(capsulePoint.x+10,Math.max(8,size.width-64))),top:Math.max((uiMode==='sketch'?60:8)+(panel.rulers?20:0)+28,Math.min(capsulePoint.y-28,Math.max(36,size.height-28-8-(uiMode==='figma'?64:0))))}}>{capsuleText}</div>}
     {visible&&input&&(()=>{
       const anchor=screen(input.handle.point)
@@ -345,5 +489,7 @@ export const CanvasLayoutHandles = memo(CanvasLayoutHandlesImpl, (prev, next) =>
   prev.view.y === next.view.y &&
   prev.view.zoom === next.view.zoom &&
   prev.size.width === next.size.width &&
-  prev.size.height === next.size.height
+  prev.size.height === next.size.height &&
+  prev.dropTargetCell?.columnStart === next.dropTargetCell?.columnStart &&
+  prev.dropTargetCell?.rowStart === next.dropTargetCell?.rowStart
 )

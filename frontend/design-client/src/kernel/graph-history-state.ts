@@ -242,5 +242,23 @@ export function createGraphHistoryState(
       revision++
       return result(patch)
     },
+    rollbackLast(expectedRevision: number): EditResult | null {
+      assertLive()
+      if (expectedRevision !== revision) throw Error('编辑历史版本冲突')
+      if (graph.undoDepth() !== undoSnaps.length) throw Error('编辑历史与内核撤销记录不一致')
+      const entry = undoSnaps.at(-1)
+      const previous = entry && materializeHistory(entry, current, graph)
+      if (!previous) return null
+      const patch = documentPatch(current, previous)
+      if (!graph.undo()) throw Error('内核未完成撤销')
+      undoSnaps.pop()
+      redoSnaps.length = 0
+      current = previous
+      const json = measureCpuStage(CpuStage.serialize, () => augmentedDocumentJson(previous, currentPreparedDocumentJson(previous)))
+      measureCpuStage(CpuStage.historyApply, () => graph.replaceDocument(json, { source: 'user', ignoreUndoRedo: true }))
+      mode = 'document'; frameBytes = 0
+      revision++
+      return result(patch)
+    },
   }
 }

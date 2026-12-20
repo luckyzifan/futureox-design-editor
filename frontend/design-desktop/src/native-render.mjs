@@ -710,7 +710,7 @@ export function registerNativeRender(ipcMain, options) {
     ipcMain.handle(`native-render:${name}`, async (event, ...args) => {
       try {
         assertSender?.(event)
-        if (bridge?.closed) void retire()
+        if (bridge?.closed) await retire()
         observeOwner(event)
         return { ok: true, ...(await action(...args)) }
       } catch (error) {

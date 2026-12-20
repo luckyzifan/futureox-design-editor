@@ -1,8 +1,13 @@
 import { exportDesignCode } from './automation/export'
-import type { DesignDocument, DesignNode } from './model'
+import type { AutoLayout, DesignDocument, DesignNode, Effect, GridTrack, Paint, Stroke } from './model'
 
-export type DevCodePlatform = 'css' | 'scss' | 'tailwind' | 'swiftui' | 'compose'
+export type DevCodePlatform = 'css' | 'scss' | 'tailwind' | 'react-tailwind' | 'swiftui' | 'compose'
 export type DevCodeUnit = 'px' | 'rem' | 'pt' | 'dp'
+
+export const DEV_CODEGEN_LIMITS = {
+  maxDepth: 16,
+  maxNodes: 200,
+} as const
 
 export type DevCodeOptions = {
   pageId: string
@@ -11,9 +16,25 @@ export type DevCodeOptions = {
   unit: DevCodeUnit
   unitScale?: number
   remBase?: number
+  maxDepth?: number
+  maxNodes?: number
 }
 
+type TraversalContext = {
+  document: DesignDocument
+  unit: DevCodeUnit
+  scale: number
+  remBase: number
+  maxDepth: number
+  maxNodes: number
+  count: number
+  visited: Set<string>
+}
+
+type Rgba = { r: number; g: number; b: number; a: number }
+
 function round(value: number, places = 2): number {
+  if (!Number.isFinite(value)) return 0
   const factor = 10 ** places
   return Math.round(value * factor) / factor
 }
@@ -41,128 +62,1047 @@ export function resolveTokenCodeSyntax(
   return variable.codeSyntax?.WEB
 }
 
-function solidFill(node: DesignNode): string | undefined {
-  return node.fills.find(f => f.visible && f.kind === 'solid' && f.color)?.color
+function safeComment(text: string): string {
+  return text
+    .replace(/[\r\n\u2028\u2029]+/g, ' ')
+    .replace(/\*\//g, '* /')
+    .replace(/[{}]/g, '')
+    .trim()
+    .slice(0, 120)
 }
 
-function solidStroke(node: DesignNode): { color: string; width: number } | undefined {
-  const s = node.strokes.find(st => st.visible && st.paint.visible && st.paint.kind === 'solid')
-  return s ? { color: s.paint.color, width: s.width } : undefined
+function toComponentName(name: string): string {
+  const parts = name
+    .replace(/[^a-zA-Z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map(part => part[0].toUpperCase() + part.slice(1))
+  const joined = parts.join('')
+  if (!joined) return 'DesignComponent'
+  return /^\d/.test(joined) ? `Component${joined}` : joined
 }
 
-function hexToSwiftColor(hex: string): string {
-  const clean = hex.replace('#', '')
-  if (clean.length === 6) {
-    const r = round(parseInt(clean.slice(0, 2), 16) / 255, 3)
-    const g = round(parseInt(clean.slice(2, 4), 16) / 255, 3)
-    const b = round(parseInt(clean.slice(4, 6), 16) / 255, 3)
-    return `Color(red: ${r}, green: ${g}, blue: ${b})`
+function escapeJsxText(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\{/g, '&#123;')
+    .replace(/\}/g, '&#125;')
+}
+
+function escapeStringLiteral(text: string, kotlin: boolean): string {
+  const escaped = Array.from(text)
+    .map(ch => {
+      if (ch === '\\' || ch === '"' || (kotlin && ch === '$')) return `\\${ch}`
+      if (ch === '\n') return '\\n'
+      if (ch === '\r') return '\\r'
+      if (ch === '\t') return '\\t'
+      return ch
+    })
+    .join('')
+  return `"${escaped}"`
+}
+
+function parseColorRgba(color: string): Rgba | undefined {
+  const trimmed = color.trim()
+  const hexMatch = /^#([0-9a-f]{3,8})$/i.exec(trimmed)
+  if (hexMatch) {
+    const digits = hexMatch[1]
+    if (![3, 4, 6, 8].includes(digits.length)) return undefined
+    const step = digits.length <= 4 ? 1 : 2
+    const channel = (idx: number) => {
+      const raw = digits.slice(idx * step, idx * step + step)
+      return parseInt(step === 1 ? raw + raw : raw, 16) / 255
+    }
+    const alpha = digits.length === 4 ? channel(3) : digits.length === 8 ? channel(3) : 1
+    return { r: channel(0), g: channel(1), b: channel(2), a: alpha }
   }
-  return `Color("${hex}")`
-}
-
-function hexToComposeColor(hex: string): string {
-  const clean = hex.replace('#', '').toUpperCase()
-  if (clean.length === 6) return `Color(0xFF${clean})`
-  if (clean.length === 8) return `Color(0x${clean.slice(6, 8)}${clean.slice(0, 6)})`
-  return `Color(0xFF000000)`
-}
-
-function generateTailwindForNode(document: DesignDocument, node: DesignNode, unit: DevCodeUnit, scale: number, remBase: number): string {
-  const classes: string[] = []
-  const wToken = resolveTokenCodeSyntax(document, node, 'width', 'tailwind')
-  const hToken = resolveTokenCodeSyntax(document, node, 'height', 'tailwind')
-  classes.push(`w-[${wToken ?? formatUnitValue(node.width, unit, scale, remBase)}]`)
-  classes.push(`h-[${hToken ?? formatUnitValue(node.height, unit, scale, remBase)}]`)
-  if (node.layout && node.layout.mode !== 'none') {
-    classes.push(node.layout.mode === 'grid' ? 'grid' : 'flex')
-    if (node.layout.mode === 'vertical') classes.push('flex-col')
-    if (node.layout.mode === 'grid') classes.push(`grid-cols-${Math.max(1, node.layout.columns)}`)
-    if (node.layout.gap) classes.push(`gap-[${formatUnitValue(node.layout.gap, unit, scale, remBase)}]`)
-    const [pt, pr, pb, pl] = node.layout.padding
-    if (pt || pr || pb || pl) {
-      if (pt === pb && pr === pl && pt === pr) classes.push(`p-[${formatUnitValue(pt, unit, scale, remBase)}]`)
-      else classes.push(`pt-[${formatUnitValue(pt, unit, scale, remBase)}] pr-[${formatUnitValue(pr, unit, scale, remBase)}] pb-[${formatUnitValue(pb, unit, scale, remBase)}] pl-[${formatUnitValue(pl, unit, scale, remBase)}]`)
+  const srgb = /^color\(\s*(?:srgb|display-p3)\s+([\d.e+-]+)\s+([\d.e+-]+)\s+([\d.e+-]+)(?:\s*\/\s*([\d.e+-]+))?\s*\)$/i.exec(trimmed)
+  if (srgb) {
+    const r = Number(srgb[1]), g = Number(srgb[2]), b = Number(srgb[3])
+    const a = srgb[4] === undefined ? 1 : Number(srgb[4])
+    if ([r, g, b, a].every(Number.isFinite)) {
+      return { r: Math.max(0, Math.min(1, r)), g: Math.max(0, Math.min(1, g)), b: Math.max(0, Math.min(1, b)), a: Math.max(0, Math.min(1, a)) }
     }
   }
-  const fill = solidFill(node)
-  const fillToken = resolveTokenCodeSyntax(document, node, 'fills.0.color', 'tailwind')
-  if (fillToken) classes.push(node.kind === 'text' ? `text-[${fillToken}]` : `bg-[${fillToken}]`)
-  else if (fill) classes.push(node.kind === 'text' ? `text-[${fill}]` : `bg-[${fill}]`)
-  const border = solidStroke(node)
-  if (border) {
-    classes.push(`border-[${formatUnitValue(border.width, unit, scale, remBase)}]`)
-    classes.push(`border-[${resolveTokenCodeSyntax(document, node, 'strokes.0.paint.color', 'tailwind') ?? border.color}]`)
-  }
-  const r = node.radii?.[0] ?? 0
-  if (r > 0) classes.push(`rounded-[${formatUnitValue(r, unit, scale, remBase)}]`)
-  if (node.opacity < 1) classes.push(`opacity-[${round(node.opacity, 3)}]`)
-  if (node.kind === 'text') {
-    classes.push(`text-[${formatUnitValue(node.fontSize, unit, scale, remBase)}]`)
-    if (node.textStyle?.weight && node.textStyle.weight !== 400) classes.push(`font-[${node.textStyle.weight}]`)
-    return `<p className="${classes.join(' ')}">${node.text}</p>`
-  }
-  return `<div className="${classes.join(' ')}" />`
+  return undefined
 }
 
-function generateSwiftUIForNode(document: DesignDocument, node: DesignNode, scale: number): string {
-  const lines: string[] = []
-  const w = round(node.width * scale, 2)
-  const h = round(node.height * scale, 2)
-  const fill = solidFill(node)
+function formatCssColor(color: string, opacity = 1): string {
+  const rgba = parseColorRgba(color)
+  if (!rgba) return color.trim().replace(/\s+/g, '_')
+  const alpha = round(Math.max(0, Math.min(1, rgba.a * opacity)), 3)
+  if (alpha >= 0.999 && /^#[0-9a-f]{6}$/i.test(color.trim())) return color.trim()
+  const r = Math.round(rgba.r * 255)
+  const g = Math.round(rgba.g * 255)
+  const b = Math.round(rgba.b * 255)
+  return alpha >= 0.999 ? `rgb(${r},${g},${b})` : `rgba(${r},${g},${b},${alpha})`
+}
+
+function hexToSwiftColor(hex: string, opacity = 1): string {
+  const rgba = parseColorRgba(hex)
+  if (rgba) {
+    const r = round(rgba.r, 3)
+    const g = round(rgba.g, 3)
+    const b = round(rgba.b, 3)
+    const a = round(Math.max(0, Math.min(1, rgba.a * opacity)), 3)
+    return a < 0.999
+      ? `Color(red: ${r}, green: ${g}, blue: ${b}, opacity: ${a})`
+      : `Color(red: ${r}, green: ${g}, blue: ${b})`
+  }
+  return `Color(${JSON.stringify(hex)})`
+}
+
+function hexToComposeColor(hex: string, opacity = 1): string {
+  const rgba = parseColorRgba(hex)
+  if (rgba) {
+    const byte = (v: number) => Math.round(Math.max(0, Math.min(1, v)) * 255)
+    const a = byte(rgba.a * opacity)
+    const r = byte(rgba.r)
+    const g = byte(rgba.g)
+    const b = byte(rgba.b)
+    const argb = ((a << 24) | (r << 16) | (g << 8) | b) >>> 0
+    return `Color(0x${argb.toString(16).toUpperCase().padStart(8, '0')})`
+  }
+  return 'Color(0xFF000000)'
+}
+
+function visibleFills(node: DesignNode): Paint[] {
+  return (node.fills ?? []).filter(f => f.visible && f.opacity > 0)
+}
+
+function visibleStrokes(node: DesignNode): Stroke[] {
+  return (node.strokes ?? []).filter(s => s.visible && s.paint?.visible && s.paint.opacity > 0 && s.width > 0)
+}
+
+function visibleEffects(node: DesignNode): Effect[] {
+  return (node.effects ?? []).filter(e => e.visible)
+}
+
+function effectiveRadii(node: DesignNode): [number, number, number, number] {
+  if (node.radii && node.radii.length === 4) {
+    return [
+      Math.max(0, node.radii[0] || 0),
+      Math.max(0, node.radii[1] || 0),
+      Math.max(0, node.radii[2] || 0),
+      Math.max(0, node.radii[3] || 0),
+    ]
+  }
+  const r = Math.max(0, node.cornerRadius ?? 0)
+  return [r, r, r, r]
+}
+
+function uniformRadius(radii: [number, number, number, number]): boolean {
+  return radii.every(r => Math.abs(r - radii[0]) <= 1e-6)
+}
+
+function visibleChildNodes(document: DesignDocument, node: DesignNode): DesignNode[] {
+  if (node.booleanOperation) return []
+  return (node.children ?? []).flatMap(id => {
+    const child = document.nodes[id]
+    return child && child.visible && !child.mask ? [child] : []
+  })
+}
+
+function boundTokenNotes(document: DesignDocument, node: DesignNode, platform: DevCodePlatform): string[] {
+  const notes: string[] = []
+  for (const [path, varId] of Object.entries(node.bindings ?? {})) {
+    const variable = document.designSystem?.variables[varId]
+    if (!variable) continue
+    const syntax = resolveTokenCodeSyntax(document, node, path, platform)
+    notes.push(`${safeComment(path)}: ${safeComment(variable.name)}${syntax ? ` (${safeComment(syntax)})` : ''}`)
+  }
+  return notes
+}
+
+function indentLines(lines: string[], level: number): string[] {
+  const prefix = '  '.repeat(level)
+  return lines.map(line => (line ? prefix + line : line))
+}
+
+function formatTrackCss(track: GridTrack, unit: DevCodeUnit, scale: number, remBase: number): string {
+  if (track.mode === 'hug') return 'auto'
+  if (track.mode === 'flex') return `${round(track.value, 2)}fr`
+  return formatUnitValue(track.value, unit, scale, remBase)
+}
+
+function tailwindGradientClass(paint: Paint): string | undefined {
+  if (!paint.stops || paint.stops.length < 2) return undefined
+  const stops = paint.stops
+    .map(stop => `${formatCssColor(stop.color, paint.opacity)}_${round(stop.offset * 100, 1)}%`)
+    .join(',')
+  if (paint.kind === 'linear') {
+    return `bg-[linear-gradient(${round(paint.angle ?? 180, 1)}deg,${stops})]`
+  }
+  if (paint.kind === 'radial') {
+    return `bg-[radial-gradient(circle,${stops})]`
+  }
+  if (paint.kind === 'angular') {
+    return `bg-[conic-gradient(from_${round(paint.angle ?? 0, 1)}deg,${stops})]`
+  }
+  return undefined
+}
+
+function tailwindJustify(align: AutoLayout['justify']): string | undefined {
+  switch (align) {
+    case 'center':
+    case 'unsafe-center':
+      return 'justify-center'
+    case 'end':
+    case 'unsafe-end':
+      return 'justify-end'
+    case 'space-between':
+      return 'justify-between'
+    case 'space-around':
+      return 'justify-around'
+    case 'space-evenly':
+      return 'justify-evenly'
+    default:
+      return undefined
+  }
+}
+
+function tailwindAlignItems(align: AutoLayout['align']): string | undefined {
+  switch (align) {
+    case 'center':
+    case 'unsafe-center':
+      return 'items-center'
+    case 'end':
+    case 'unsafe-end':
+      return 'items-end'
+    case 'stretch':
+      return 'items-stretch'
+    case 'baseline':
+      return 'items-baseline'
+    default:
+      return undefined
+  }
+}
+
+function renderTailwindNode(
+  ctx: TraversalContext,
+  node: DesignNode,
+  depth: number,
+  parent: DesignNode | undefined,
+  extraClassNameExpr?: string,
+): string[] {
+  if (depth >= ctx.maxDepth || ctx.count >= ctx.maxNodes) {
+    return ['{/* ... truncated (codegen depth/node limit) */}']
+  }
+  if (ctx.visited.has(node.id)) {
+    return [`{/* cycle skipped: ${safeComment(node.name)} */}`]
+  }
+  ctx.visited.add(node.id)
+  ctx.count += 1
+
+  const { document, unit, scale, remBase } = ctx
+  const fmt = (px: number) => formatUnitValue(px, unit, scale, remBase)
+  const classes: string[] = []
+  const comments: string[] = []
+  const children = visibleChildNodes(document, node)
+  const hasAutoLayout = !!node.layout && node.layout.mode !== 'none'
+  const parentHasAutoLayout = !!parent?.layout && parent.layout.mode !== 'none'
+
+  // Positioning relative to parent
+  if (children.length > 0 && !hasAutoLayout) {
+    classes.push('relative')
+  }
+  if (parent && (!parentHasAutoLayout || node.sizing?.absolute)) {
+    classes.push('absolute')
+    classes.push(`left-[${fmt(node.transform?.[4] ?? 0)}]`)
+    classes.push(`top-[${fmt(node.transform?.[5] ?? 0)}]`)
+  }
+
+  // Sizing (width, height, min/max, alignSelf, grid spans)
+  const wToken = resolveTokenCodeSyntax(document, node, 'width', 'tailwind')
+  const hToken = resolveTokenCodeSyntax(document, node, 'height', 'tailwind')
+  if (node.sizing?.width === 'fill') {
+    classes.push('w-full')
+    if (parent?.layout?.mode === 'horizontal') classes.push('flex-1')
+  } else if (node.sizing?.width === 'hug') {
+    classes.push('w-fit')
+  } else if (node.sizing?.width === 'relative' && node.sizing.widthRatio) {
+    classes.push(`w-[${round(node.sizing.widthRatio * 100, 2)}%]`)
+  } else {
+    classes.push(`w-[${wToken ?? fmt(node.width)}]`)
+  }
+
+  if (node.sizing?.height === 'fill') {
+    classes.push('h-full')
+    if (parent?.layout?.mode === 'vertical') classes.push('flex-1')
+  } else if (node.sizing?.height === 'hug') {
+    classes.push('h-fit')
+  } else if (node.sizing?.height === 'relative' && node.sizing.heightRatio) {
+    classes.push(`h-[${round(node.sizing.heightRatio * 100, 2)}%]`)
+  } else {
+    classes.push(`h-[${hToken ?? fmt(node.height)}]`)
+  }
+
+  if (node.sizing) {
+    if (node.sizing.minWidth > 0.01) classes.push(`min-w-[${fmt(node.sizing.minWidth)}]`)
+    if (node.sizing.maxWidth > 0 && node.sizing.maxWidth < 1e6) classes.push(`max-w-[${fmt(node.sizing.maxWidth)}]`)
+    if (node.sizing.minHeight > 0.01) classes.push(`min-h-[${fmt(node.sizing.minHeight)}]`)
+    if (node.sizing.maxHeight > 0 && node.sizing.maxHeight < 1e6) classes.push(`max-h-[${fmt(node.sizing.maxHeight)}]`)
+    if (node.sizing.alignSelf) {
+      const selfMap: Record<string, string> = {
+        start: 'self-start',
+        center: 'self-center',
+        'unsafe-center': 'self-center',
+        end: 'self-end',
+        'unsafe-end': 'self-end',
+        stretch: 'self-stretch',
+      }
+      if (selfMap[node.sizing.alignSelf]) classes.push(selfMap[node.sizing.alignSelf])
+    }
+    if (parent?.layout?.mode === 'grid') {
+      if (node.sizing.columnSpan > 1) classes.push(`col-span-${Math.min(12, Math.round(node.sizing.columnSpan))}`)
+      if (node.sizing.rowSpan > 1) classes.push(`row-span-${Math.min(12, Math.round(node.sizing.rowSpan))}`)
+      if (node.sizing.columnStart && node.sizing.columnStart > 0) classes.push(`col-start-${Math.round(node.sizing.columnStart)}`)
+      if (node.sizing.rowStart && node.sizing.rowStart > 0) classes.push(`row-start-${Math.round(node.sizing.rowStart)}`)
+    }
+  }
+
+  // Auto-layout (Flex & CSS Grid)
+  if (hasAutoLayout && node.layout) {
+    const layout = node.layout
+    if (layout.mode === 'grid') {
+      classes.push('grid')
+      if (layout.gridColumns?.length) {
+        classes.push(`grid-cols-[${layout.gridColumns.map(t => formatTrackCss(t, unit, scale, remBase)).join('_')}]`)
+      } else {
+        classes.push(`grid-cols-${Math.max(1, layout.columns || 1)}`)
+      }
+      if (layout.gridRows?.length) {
+        classes.push(`grid-rows-[${layout.gridRows.map(t => formatTrackCss(t, unit, scale, remBase)).join('_')}]`)
+      }
+      if (layout.gap || layout.lineGap) {
+        if (layout.lineGap && layout.lineGap !== layout.gap) {
+          classes.push(`gap-x-[${fmt(layout.gap)}]`, `gap-y-[${fmt(layout.lineGap)}]`)
+        } else if (layout.gap) {
+          classes.push(`gap-[${fmt(layout.gap)}]`)
+        }
+      }
+    } else {
+      classes.push('flex')
+      if (layout.mode === 'vertical') {
+        classes.push(layout.reverseFlow ? 'flex-col-reverse' : 'flex-col')
+      } else if (layout.reverseFlow) {
+        classes.push('flex-row-reverse')
+      }
+      if (layout.wrap) classes.push('flex-wrap')
+      const j = tailwindJustify(layout.justify)
+      if (j) classes.push(j)
+      const a = tailwindAlignItems(layout.align)
+      if (a) classes.push(a)
+      if (layout.gap) {
+        if (layout.wrap && layout.lineGap && layout.lineGap !== layout.gap) {
+          classes.push(`gap-x-[${fmt(layout.gap)}]`, `gap-y-[${fmt(layout.lineGap)}]`)
+        } else {
+          classes.push(`gap-[${fmt(layout.gap)}]`)
+        }
+      }
+    }
+    const [pt, pr, pb, pl] = layout.padding
+    if (pt || pr || pb || pl) {
+      if (pt === pb && pr === pl && pt === pr) classes.push(`p-[${fmt(pt)}]`)
+      else if (pt === pb && pr === pl) classes.push(`px-[${fmt(pr)}]`, `py-[${fmt(pt)}]`)
+      else {
+        if (pt) classes.push(`pt-[${fmt(pt)}]`)
+        if (pr) classes.push(`pr-[${fmt(pr)}]`)
+        if (pb) classes.push(`pb-[${fmt(pb)}]`)
+        if (pl) classes.push(`pl-[${fmt(pl)}]`)
+      }
+    }
+  }
+  if (node.clip && children.length > 0) classes.push('overflow-hidden')
+
+  // Fills (solid + linear/radial/angular gradient + bound variable)
+  const fills = visibleFills(node)
+  const fillToken = resolveTokenCodeSyntax(document, node, 'fills.0.color', 'tailwind')
+  if (fillToken) {
+    classes.push(node.kind === 'text' ? `text-[${fillToken}]` : `bg-[${fillToken}]`)
+  } else if (fills.length > 0) {
+    const topFill = fills[fills.length - 1]
+    if (topFill.kind === 'solid' && topFill.color) {
+      const col = formatCssColor(topFill.color, topFill.opacity)
+      classes.push(node.kind === 'text' ? `text-[${col}]` : `bg-[${col}]`)
+    } else if (node.kind !== 'text') {
+      const grad = tailwindGradientClass(topFill)
+      if (grad) classes.push(grad)
+    }
+  }
+
+  // Borders / Strokes (uniform & individual strokeWeights)
+  const strokes = visibleStrokes(node)
+  if (strokes.length > 0) {
+    const border = strokes[0]
+    const strokeToken = resolveTokenCodeSyntax(document, node, 'strokes.0.paint.color', 'tailwind')
+    if (node.strokeWeights && node.strokeWeights.some(w => w > 0)) {
+      const [bt, br, bb, bl] = node.strokeWeights
+      if (bt > 0) classes.push(`border-t-[${fmt(bt)}]`)
+      if (br > 0) classes.push(`border-r-[${fmt(br)}]`)
+      if (bb > 0) classes.push(`border-b-[${fmt(bb)}]`)
+      if (bl > 0) classes.push(`border-l-[${fmt(bl)}]`)
+    } else {
+      classes.push(`border-[${fmt(border.width)}]`)
+    }
+    classes.push(`border-[${strokeToken ?? formatCssColor(border.paint.color, border.paint.opacity)}]`)
+    if (border.dash?.trim()) classes.push('border-dashed')
+  }
+
+  // Corner radii (ellipse, uniform, or individual corners)
+  const radii = effectiveRadii(node)
+  if (node.kind === 'ellipse') {
+    classes.push('rounded-full')
+  } else if (radii.some(r => r > 0)) {
+    if (uniformRadius(radii)) {
+      classes.push(`rounded-[${fmt(radii[0])}]`)
+    } else {
+      if (radii[0] > 0) classes.push(`rounded-tl-[${fmt(radii[0])}]`)
+      if (radii[1] > 0) classes.push(`rounded-tr-[${fmt(radii[1])}]`)
+      if (radii[2] > 0) classes.push(`rounded-br-[${fmt(radii[2])}]`)
+      if (radii[3] > 0) classes.push(`rounded-bl-[${fmt(radii[3])}]`)
+    }
+  }
+
+  // Effects: shadows, inner shadows, blurs, backdrop-blur, liquid glass
+  const effects = visibleEffects(node)
+  const shadowParts: string[] = []
+  for (const fx of effects) {
+    if (fx.kind === 'shadow' || fx.kind === 'inner-shadow') {
+      const prefix = fx.kind === 'inner-shadow' ? 'inset_' : ''
+      const col = formatCssColor(fx.color || '#000000', fx.opacity)
+      shadowParts.push(`${prefix}${fmt(fx.x)}_${fmt(fx.y)}_${fmt(fx.radius)}_${fmt(fx.spread)}_${col}`)
+    } else if (fx.kind === 'blur' || fx.kind === 'gaussian-blur') {
+      classes.push(`blur-[${fmt(fx.radius)}]`)
+    } else if (fx.kind === 'background-blur') {
+      classes.push(`backdrop-blur-[${fmt(fx.radius)}]`)
+    } else if (fx.kind === 'glass') {
+      classes.push(`backdrop-blur-[${fmt(fx.radius > 0 ? fx.radius : 16)}]`)
+      const g = fx.glass
+      comments.push(
+        `{/* Glass material: radius=${fmt(fx.radius)}${g ? `, depth=${round(g.depth, 2)}, refraction=${round(g.refraction, 2)}, dispersion=${round(g.dispersion, 2)}` : ''} */}`,
+      )
+    }
+  }
+  if (shadowParts.length > 0) {
+    classes.push(`shadow-[${shadowParts.join(',')}]`)
+  }
+
+  // Opacity & Blend Mode
+  if (node.opacity < 1) classes.push(`opacity-[${round(node.opacity, 3)}]`)
+  if (node.blend && node.blend !== 'normal' && node.blend !== 'pass-through') {
+    classes.push(`mix-blend-${node.blend}`)
+  }
+
+  // Token binding comments
+  const tokens = boundTokenNotes(document, node, 'tailwind')
+  if (tokens.length > 0) {
+    comments.push(`{/* Tokens: ${tokens.join('; ')} */}`)
+  }
+
+  const classAttr = extraClassNameExpr
+    ? `className={\`${classes.join(' ')} \${${extraClassNameExpr}}\`.trim()}`
+    : `className="${classes.join(' ')}"`
+
+  const out: string[] = [...comments]
+  if (node.kind === 'text') {
+    const ts = node.textStyle
+    classes.push(`text-[${fmt(node.fontSize)}]`)
+    if (ts?.weight && ts.weight !== 400) classes.push(`font-[${Math.round(ts.weight)}]`)
+    if (ts?.italic) classes.push('italic')
+    if (ts?.lineHeightPixels) classes.push(`leading-[${fmt(ts.lineHeightPixels)}]`)
+    else if (ts?.lineHeight && Math.abs(ts.lineHeight - 1.35) > 1e-6) classes.push(`leading-[${round(ts.lineHeight, 3)}]`)
+    if (ts?.letterSpacing) classes.push(`tracking-[${fmt(ts.letterSpacing)}]`)
+    if (ts?.align === 'center') classes.push('text-center')
+    else if (ts?.align === 'end') classes.push('text-right')
+    else if (ts?.align === 'justify') classes.push('text-justify')
+    if (ts?.textCase === 'upper') classes.push('uppercase')
+    else if (ts?.textCase === 'lower') classes.push('lowercase')
+    else if (ts?.textCase === 'title') classes.push('capitalize')
+    if (ts?.truncation === 'ending') {
+      classes.push(ts.maxLines && ts.maxLines > 1 ? `line-clamp-${ts.maxLines}` : 'truncate')
+    }
+    const textClassAttr = extraClassNameExpr
+      ? `className={\`${classes.join(' ')} \${${extraClassNameExpr}}\`.trim()}`
+      : `className="${classes.join(' ')}"`
+    out.push(`<p ${textClassAttr}>${escapeJsxText(node.text)}</p>`)
+  } else if (children.length > 0) {
+    out.push(`<div ${classAttr}>`)
+    for (const child of children) {
+      out.push(...indentLines(renderTailwindNode(ctx, child, depth + 1, node), 1))
+    }
+    out.push('</div>')
+  } else {
+    out.push(`<div ${classAttr} />`)
+  }
+
+  ctx.visited.delete(node.id)
+  return out
+}
+
+function generateReactTailwind(ctx: TraversalContext, nodes: DesignNode[], wrapComponent: boolean): string {
+  if (!wrapComponent) {
+    return nodes.map(n => renderTailwindNode(ctx, n, 0, undefined).join('\n')).join('\n\n')
+  }
+  return nodes
+    .map(n => {
+      const compName = toComponentName(n.name)
+      const body = renderTailwindNode(ctx, n, 0, undefined, 'className')
+      return [
+        `export interface ${compName}Props {`,
+        `  className?: string`,
+        `}`,
+        ``,
+        `export function ${compName}({ className = '' }: ${compName}Props) {`,
+        `  return (`,
+        ...indentLines(body, 2),
+        `  )`,
+        `}`,
+      ].join('\n')
+    })
+    .join('\n\n')
+}
+
+function swiftFontWeight(weight: number): string {
+  if (weight <= 150) return '.ultraLight'
+  if (weight <= 250) return '.thin'
+  if (weight <= 350) return '.light'
+  if (weight <= 450) return '.regular'
+  if (weight <= 550) return '.medium'
+  if (weight <= 650) return '.semibold'
+  if (weight <= 750) return '.bold'
+  if (weight <= 850) return '.heavy'
+  return '.black'
+}
+
+function swiftUnitPointsForAngle(angleDeg: number): [string, string] {
+  const rad = ((angleDeg - 90) * Math.PI) / 180
+  const dx = Math.cos(rad)
+  const dy = Math.sin(rad)
+  const sx = round(0.5 - dx * 0.5, 2)
+  const sy = round(0.5 - dy * 0.5, 2)
+  const ex = round(0.5 + dx * 0.5, 2)
+  const ey = round(0.5 + dy * 0.5, 2)
+  if (sx === 0 && sy === 0.5 && ex === 1 && ey === 0.5) return ['.leading', '.trailing']
+  if (sx === 0.5 && sy === 0 && ex === 0.5 && ey === 1) return ['.top', '.bottom']
+  if (sx === 0 && sy === 0 && ex === 1 && ey === 1) return ['.topLeading', '.bottomTrailing']
+  return [`UnitPoint(x: ${sx}, y: ${sy})`, `UnitPoint(x: ${ex}, y: ${ey})`]
+}
+
+function swiftShapeExpr(node: DesignNode, scale: number): string {
+  if (node.kind === 'ellipse') return 'Ellipse()'
+  const radii = effectiveRadii(node).map(r => round(r * scale, 2)) as [number, number, number, number]
+  if (radii.every(r => r === 0)) return 'Rectangle()'
+  if (uniformRadius(radii)) return `RoundedRectangle(cornerRadius: ${radii[0]}, style: .continuous)`
+  return `UnevenRoundedRectangle(topLeadingRadius: ${radii[0]}, bottomLeadingRadius: ${radii[3]}, bottomTrailingRadius: ${radii[2]}, topTrailingRadius: ${radii[1]})`
+}
+
+function swiftFillExpr(document: DesignDocument, node: DesignNode, scale: number): string | undefined {
   const fillToken = resolveTokenCodeSyntax(document, node, 'fills.0.color', 'swiftui')
-  const r = round((node.radii?.[0] ?? 0) * scale, 2)
+  if (fillToken) return fillToken
+  const fills = visibleFills(node)
+  if (!fills.length) return undefined
+  const top = fills[fills.length - 1]
+  if (top.kind === 'solid' && top.color) return hexToSwiftColor(top.color, top.opacity)
+  if ((top.kind === 'linear' || top.kind === 'radial') && top.stops?.length >= 2) {
+    const stops = top.stops
+      .map(s => `.init(color: ${hexToSwiftColor(s.color, top.opacity)}, location: ${round(s.offset, 3)})`)
+      .join(', ')
+    if (top.kind === 'linear') {
+      const [startPt, endPt] = swiftUnitPointsForAngle(top.angle ?? 180)
+      return `LinearGradient(stops: [${stops}], startPoint: ${startPt}, endPoint: ${endPt})`
+    }
+    const radius = round((Math.max(node.width, node.height) / 2) * scale, 2)
+    return `RadialGradient(stops: [${stops}], center: .center, startRadius: 0, endRadius: ${radius})`
+  }
+  return undefined
+}
+
+function swiftBlendMode(blend: DesignNode['blend']): string | undefined {
+  const map: Record<string, string> = {
+    multiply: '.multiply',
+    screen: '.screen',
+    overlay: '.overlay',
+    darken: '.darken',
+    lighten: '.lighten',
+    'color-dodge': '.colorDodge',
+    'color-burn': '.colorBurn',
+    'hard-light': '.hardLight',
+    'soft-light': '.softLight',
+    difference: '.difference',
+    exclusion: '.exclusion',
+    hue: '.hue',
+    saturation: '.saturation',
+    color: '.color',
+    luminosity: '.luminosity',
+    'plus-lighter': '.plusLighter',
+    'plus-darker': '.plusDarker',
+  }
+  return map[blend]
+}
+
+function renderSwiftUINode(
+  ctx: TraversalContext,
+  node: DesignNode,
+  depth: number,
+  parent: DesignNode | undefined,
+): string[] {
+  if (depth >= ctx.maxDepth || ctx.count >= ctx.maxNodes) {
+    return ['// ... truncated (codegen depth/node limit)']
+  }
+  if (ctx.visited.has(node.id)) {
+    return [`// cycle skipped: ${safeComment(node.name)}`]
+  }
+  ctx.visited.add(node.id)
+  ctx.count += 1
+
+  const { document, scale } = ctx
+  const lines: string[] = []
+  const tokens = boundTokenNotes(document, node, 'swiftui')
+  for (const note of tokens) lines.push(`// Token ${note}`)
+
+  const children = visibleChildNodes(document, node)
+  const fill = swiftFillExpr(document, node, scale)
+  const shape = swiftShapeExpr(node, scale)
+  const radii = effectiveRadii(node)
+  const hasAutoLayout = !!node.layout && node.layout.mode !== 'none'
+
   if (node.kind === 'text') {
     const family = document.fonts?.[node.textStyle?.fontId ?? 'default']?.family ?? 'System'
-    lines.push(`Text(${JSON.stringify(node.text)})`)
-    lines.push(`  .font(.custom(${JSON.stringify(family)}, size: ${round(node.fontSize * scale, 2)}))`)
-    if (fillToken) lines.push(`  .foregroundStyle(${fillToken})`)
-    else if (fill) lines.push(`  .foregroundStyle(${hexToSwiftColor(fill)})`)
+    const fontSize = round(node.fontSize * scale, 2)
+    lines.push(`Text(${escapeStringLiteral(node.text, false)})`)
+    const weight = node.textStyle?.weight ?? 400
+    const weightMod = weight !== 400 ? `.weight(${swiftFontWeight(weight)})` : ''
+    lines.push(
+      family === 'System'
+        ? `  .font(.system(size: ${fontSize})${weightMod})`
+        : `  .font(.custom(${JSON.stringify(family)}, size: ${fontSize})${weightMod})`,
+    )
+    if (node.textStyle?.italic) lines.push('  .italic()')
+    if (node.textStyle?.letterSpacing) lines.push(`  .tracking(${round(node.textStyle.letterSpacing * scale, 2)})`)
+    if (node.textStyle?.align === 'center') lines.push('  .multilineTextAlignment(.center)')
+    else if (node.textStyle?.align === 'end') lines.push('  .multilineTextAlignment(.trailing)')
+    if (node.textStyle?.truncation === 'ending' && node.textStyle.maxLines) {
+      lines.push(`  .lineLimit(${node.textStyle.maxLines})`)
+    }
+    if (fill) lines.push(`  .foregroundStyle(${fill})`)
+  } else if (hasAutoLayout && node.layout?.mode === 'grid') {
+    const layout = node.layout
+    const hasSpans = children.some(c => (c.sizing?.columnSpan ?? 1) > 1 || (c.sizing?.rowSpan ?? 1) > 1)
+    const spacing = round((layout.gap ?? 0) * scale, 2)
+    if (hasSpans) {
+      lines.push(`Grid(horizontalSpacing: ${spacing}, verticalSpacing: ${round((layout.lineGap || layout.gap || 0) * scale, 2)}) {`)
+      const cols = Math.max(1, layout.gridColumns?.length || layout.columns || 1)
+      let rowBuf: DesignNode[] = []
+      let colAcc = 0
+      const flushRow = () => {
+        if (!rowBuf.length) return
+        lines.push('  GridRow {')
+        for (const child of rowBuf) {
+          const rendered = renderSwiftUINode(ctx, child, depth + 1, node)
+          if ((child.sizing?.columnSpan ?? 1) > 1) {
+            rendered.push(`  .gridCellColumns(${Math.round(child.sizing!.columnSpan)})`)
+          }
+          lines.push(...indentLines(rendered, 2))
+        }
+        lines.push('  }')
+        rowBuf = []
+        colAcc = 0
+      }
+      for (const child of children) {
+        const span = Math.max(1, Math.round(child.sizing?.columnSpan ?? 1))
+        if (colAcc > 0 && colAcc + span > cols) flushRow()
+        rowBuf.push(child)
+        colAcc += span
+        if (colAcc >= cols) flushRow()
+      }
+      flushRow()
+      lines.push('}')
+    } else {
+      const colSpecs = layout.gridColumns?.length
+        ? layout.gridColumns.map(t =>
+          t.mode === 'fixed'
+            ? `GridItem(.fixed(${round(t.value * scale, 2)}), spacing: ${spacing})`
+            : `GridItem(.flexible(), spacing: ${spacing})`)
+        : Array.from({ length: Math.max(1, layout.columns || 1) }, () => `GridItem(.flexible(), spacing: ${spacing})`)
+      lines.push(`LazyVGrid(columns: [${colSpecs.join(', ')}], spacing: ${round((layout.lineGap || layout.gap || 0) * scale, 2)}) {`)
+      for (const child of children) {
+        lines.push(...indentLines(renderSwiftUINode(ctx, child, depth + 1, node), 1))
+      }
+      if (!children.length) lines.push(`  // ${safeComment(node.name)}`)
+      lines.push('}')
+    }
+  } else if (hasAutoLayout && (node.layout?.mode === 'horizontal' || node.layout?.mode === 'vertical')) {
+    const layout = node.layout
+    const isH = layout.mode === 'horizontal'
+    const stack = isH ? 'HStack' : 'VStack'
+    const alignment = isH
+      ? (layout.align === 'center' ? '.center' : layout.align === 'end' ? '.bottom' : '.top')
+      : (layout.align === 'center' ? '.center' : layout.align === 'end' ? '.trailing' : '.leading')
+    lines.push(`${stack}(alignment: ${alignment}, spacing: ${round(layout.gap * scale, 2)}) {`)
+    if (children.length > 0) {
+      for (const child of children) {
+        lines.push(...indentLines(renderSwiftUINode(ctx, child, depth + 1, node), 1))
+      }
+    } else {
+      lines.push(`  // ${safeComment(node.name)}`)
+    }
+    lines.push('}')
+  } else if (children.length > 0) {
+    lines.push('ZStack(alignment: .topLeading) {')
+    for (const child of children) {
+      const rendered = renderSwiftUINode(ctx, child, depth + 1, node)
+      const ox = round((child.transform?.[4] ?? 0) * scale, 2)
+      const oy = round((child.transform?.[5] ?? 0) * scale, 2)
+      if (ox !== 0 || oy !== 0) rendered.push(`  .offset(x: ${ox}, y: ${oy})`)
+      lines.push(...indentLines(rendered, 1))
+    }
+    lines.push('}')
   } else {
-    const container = node.layout?.mode === 'horizontal' ? `HStack(spacing: ${round(node.layout.gap * scale, 2)})`
-      : node.layout?.mode === 'vertical' ? `VStack(spacing: ${round(node.layout.gap * scale, 2)})`
-        : 'ZStack'
-    lines.push(`${container} {`)
-    lines.push(`  // ${node.name}`)
-    lines.push(`}`)
-    if (fillToken) lines.push(`  .background(${fillToken})`)
-    else if (fill) lines.push(`  .background(${hexToSwiftColor(fill)})`)
+    lines.push(shape)
+    if (fill) lines.push(`  .fill(${fill})`)
   }
-  lines.push(`  .frame(width: ${w}, height: ${h})`)
-  if (r > 0) lines.push(`  .clipShape(RoundedRectangle(cornerRadius: ${r}))`)
-  if (node.opacity < 1) lines.push(`  .opacity(${round(node.opacity, 3)})`)
-  const border = solidStroke(node)
-  if (border) {
+
+  // Padding (before frame/background so it applies inside the container)
+  if (hasAutoLayout && node.layout) {
+    const [pt, pr, pb, pl] = node.layout.padding.map(v => round(v * scale, 2))
+    if (pt || pr || pb || pl) {
+      if (pt === pb && pr === pl && pt === pr) lines.push(`  .padding(${pt})`)
+      else lines.push(`  .padding(EdgeInsets(top: ${pt}, leading: ${pl}, bottom: ${pb}, trailing: ${pr}))`)
+    }
+  }
+
+  // Frame sizing (supports fill, minWidth/maxWidth, fixed width/height)
+  const frameArgs: string[] = []
+  const w = round(node.width * scale, 2)
+  const h = round(node.height * scale, 2)
+  if (node.sizing?.width === 'fill') frameArgs.push('maxWidth: .infinity')
+  else if (node.sizing?.width !== 'hug') frameArgs.push(`width: ${w}`)
+  if (node.sizing?.height === 'fill') frameArgs.push('maxHeight: .infinity')
+  else if (node.sizing?.height !== 'hug') frameArgs.push(`height: ${h}`)
+  if (node.sizing && node.sizing.minWidth > 0.01) frameArgs.push(`minWidth: ${round(node.sizing.minWidth * scale, 2)}`)
+  if (node.sizing && node.sizing.maxWidth > 0 && node.sizing.maxWidth < 1e6 && node.sizing.width !== 'fill') {
+    frameArgs.push(`maxWidth: ${round(node.sizing.maxWidth * scale, 2)}`)
+  }
+  if (node.sizing && node.sizing.minHeight > 0.01) frameArgs.push(`minHeight: ${round(node.sizing.minHeight * scale, 2)}`)
+  if (node.sizing && node.sizing.maxHeight > 0 && node.sizing.maxHeight < 1e6 && node.sizing.height !== 'fill') {
+    frameArgs.push(`maxHeight: ${round(node.sizing.maxHeight * scale, 2)}`)
+  }
+  if (frameArgs.length) lines.push(`  .frame(${frameArgs.join(', ')})`)
+
+  // Container background & materials
+  const effects = visibleEffects(node)
+  const hasBackdropMaterial = effects.some(fx => fx.kind === 'background-blur' || fx.kind === 'glass')
+  if (node.kind !== 'text' && (children.length > 0 || hasAutoLayout)) {
+    if (hasBackdropMaterial) lines.push('  .background(.ultraThinMaterial)')
+    if (fill) lines.push(`  .background(${fill})`)
+  } else if (node.kind !== 'text' && hasBackdropMaterial) {
+    lines.push('  .background(.ultraThinMaterial)')
+  }
+
+  // Clip shape / corner radius
+  if (node.kind === 'ellipse' || radii.some(r => r > 0)) {
+    lines.push(`  .clipShape(${shape})`)
+  }
+
+  // Border / stroke
+  const strokes = visibleStrokes(node)
+  if (strokes.length > 0) {
+    const border = strokes[0]
     const strokeToken = resolveTokenCodeSyntax(document, node, 'strokes.0.paint.color', 'swiftui')
-    lines.push(`  .overlay(RoundedRectangle(cornerRadius: ${r}).stroke(${strokeToken ?? hexToSwiftColor(border.color)}, lineWidth: ${round(border.width * scale, 2)}))`)
+    const strokeColor = strokeToken ?? hexToSwiftColor(border.paint.color, border.paint.opacity)
+    lines.push(`  .overlay(${shape}.stroke(${strokeColor}, lineWidth: ${round(border.width * scale, 2)}))`)
   }
-  return lines.join('\n')
+
+  // Shadows, blur, glass notes
+  for (const fx of effects) {
+    if (fx.kind === 'shadow') {
+      lines.push(
+        `  .shadow(color: ${hexToSwiftColor(fx.color || '#000000', fx.opacity)}, radius: ${round(fx.radius * scale, 2)}, x: ${round(fx.x * scale, 2)}, y: ${round(fx.y * scale, 2)})`,
+      )
+    } else if (fx.kind === 'inner-shadow') {
+      lines.push(
+        `  // Inner shadow: color=${fx.color}, radius=${round(fx.radius * scale, 2)}, x=${round(fx.x * scale, 2)}, y=${round(fx.y * scale, 2)}`,
+      )
+    } else if (fx.kind === 'blur' || fx.kind === 'gaussian-blur') {
+      lines.push(`  .blur(radius: ${round(fx.radius * scale, 2)})`)
+    } else if (fx.kind === 'glass') {
+      lines.push(`  // Glass material: blur=${round(fx.radius * scale, 2)}`)
+    }
+  }
+
+  if (node.opacity < 1) lines.push(`  .opacity(${round(node.opacity, 3)})`)
+  const blend = swiftBlendMode(node.blend)
+  if (blend) lines.push(`  .blendMode(${blend})`)
+
+  if (parent && parent.layout && parent.layout.mode !== 'none' && node.sizing?.absolute) {
+    lines.push(`  .offset(x: ${round((node.transform?.[4] ?? 0) * scale, 2)}, y: ${round((node.transform?.[5] ?? 0) * scale, 2)})`)
+  }
+
+  ctx.visited.delete(node.id)
+  return lines
 }
 
-function generateComposeForNode(document: DesignDocument, node: DesignNode, scale: number): string {
-  const mods: string[] = [
-    `.size(width = ${round(node.width * scale, 2)}.dp, height = ${round(node.height * scale, 2)}.dp)`,
-  ]
-  const fill = solidFill(node)
+function composeShapeExpr(node: DesignNode, scale: number): string {
+  if (node.kind === 'ellipse') return 'CircleShape'
+  const radii = effectiveRadii(node).map(r => round(r * scale, 2)) as [number, number, number, number]
+  if (radii.every(r => r === 0)) return 'RectangleShape'
+  if (uniformRadius(radii)) return `RoundedCornerShape(${radii[0]}.dp)`
+  return `RoundedCornerShape(topStart = ${radii[0]}.dp, topEnd = ${radii[1]}.dp, bottomEnd = ${radii[2]}.dp, bottomStart = ${radii[3]}.dp)`
+}
+
+function composeFillExpr(document: DesignDocument, node: DesignNode): { expr: string; isBrush: boolean } | undefined {
   const fillToken = resolveTokenCodeSyntax(document, node, 'fills.0.color', 'compose')
-  const r = round((node.radii?.[0] ?? 0) * scale, 2)
-  if (node.kind !== 'text' && (fillToken || fill)) {
-    const colorExpr = fillToken ?? hexToComposeColor(fill!)
-    mods.push(r > 0 ? `.background(${colorExpr}, RoundedCornerShape(${r}.dp))` : `.background(${colorExpr})`)
+  if (fillToken) return { expr: fillToken, isBrush: false }
+  const fills = visibleFills(node)
+  if (!fills.length) return undefined
+  const top = fills[fills.length - 1]
+  if (top.kind === 'solid' && top.color) return { expr: hexToComposeColor(top.color, top.opacity), isBrush: false }
+  if ((top.kind === 'linear' || top.kind === 'radial') && top.stops?.length >= 2) {
+    const colors = top.stops.map(s => hexToComposeColor(s.color, top.opacity)).join(', ')
+    const fn = top.kind === 'radial' ? 'Brush.radialGradient' : 'Brush.linearGradient'
+    return { expr: `${fn}(colors = listOf(${colors}))`, isBrush: true }
   }
-  const border = solidStroke(node)
-  if (border) {
+  return undefined
+}
+
+function composeHorizontalArrangement(layout: AutoLayout, scale: number): string {
+  const gap = round(layout.gap * scale, 2)
+  switch (layout.justify) {
+    case 'space-between': return 'Arrangement.SpaceBetween'
+    case 'space-around': return 'Arrangement.SpaceAround'
+    case 'space-evenly': return 'Arrangement.SpaceEvenly'
+    case 'center':
+    case 'unsafe-center':
+      return gap > 0 ? `Arrangement.spacedBy(${gap}.dp, Alignment.CenterHorizontally)` : 'Arrangement.Center'
+    case 'end':
+    case 'unsafe-end':
+      return gap > 0 ? `Arrangement.spacedBy(${gap}.dp, Alignment.End)` : 'Arrangement.End'
+    default:
+      return gap > 0 ? `Arrangement.spacedBy(${gap}.dp)` : 'Arrangement.Start'
+  }
+}
+
+function composeVerticalArrangement(layout: AutoLayout, scale: number): string {
+  const gap = round(layout.gap * scale, 2)
+  switch (layout.justify) {
+    case 'space-between': return 'Arrangement.SpaceBetween'
+    case 'space-around': return 'Arrangement.SpaceAround'
+    case 'space-evenly': return 'Arrangement.SpaceEvenly'
+    case 'center':
+    case 'unsafe-center':
+      return gap > 0 ? `Arrangement.spacedBy(${gap}.dp, Alignment.CenterVertically)` : 'Arrangement.Center'
+    case 'end':
+    case 'unsafe-end':
+      return gap > 0 ? `Arrangement.spacedBy(${gap}.dp, Alignment.Bottom)` : 'Arrangement.Bottom'
+    default:
+      return gap > 0 ? `Arrangement.spacedBy(${gap}.dp)` : 'Arrangement.Top'
+  }
+}
+
+function renderComposeNode(
+  ctx: TraversalContext,
+  node: DesignNode,
+  depth: number,
+  parent: DesignNode | undefined,
+): string[] {
+  if (depth >= ctx.maxDepth || ctx.count >= ctx.maxNodes) {
+    return ['// ... truncated (codegen depth/node limit)']
+  }
+  if (ctx.visited.has(node.id)) {
+    return [`// cycle skipped: ${safeComment(node.name)}`]
+  }
+  ctx.visited.add(node.id)
+  ctx.count += 1
+
+  const { document, scale } = ctx
+  const out: string[] = []
+  const tokens = boundTokenNotes(document, node, 'compose')
+  for (const note of tokens) out.push(`// Token ${note}`)
+
+  const children = visibleChildNodes(document, node)
+  const hasAutoLayout = !!node.layout && node.layout.mode !== 'none'
+  const parentHasAutoLayout = !!parent?.layout && parent.layout.mode !== 'none'
+  const shape = composeShapeExpr(node, scale)
+  const fill = composeFillExpr(document, node)
+  const effects = visibleEffects(node)
+
+  const mods: string[] = []
+  if (parent && (!parentHasAutoLayout || node.sizing?.absolute)) {
+    const ox = round((node.transform?.[4] ?? 0) * scale, 2)
+    const oy = round((node.transform?.[5] ?? 0) * scale, 2)
+    if (ox !== 0 || oy !== 0) mods.push(`.offset(x = ${ox}.dp, y = ${oy}.dp)`)
+  }
+
+  // Sizing modifiers
+  const w = round(node.width * scale, 2)
+  const h = round(node.height * scale, 2)
+  if (node.sizing?.width === 'fill' && node.sizing?.height === 'fill') {
+    mods.push('.fillMaxSize()')
+  } else {
+    if (node.sizing?.width === 'fill') mods.push('.fillMaxWidth()')
+    else if (node.sizing?.width === 'hug') mods.push('.wrapContentWidth()')
+    if (node.sizing?.height === 'fill') mods.push('.fillMaxHeight()')
+    else if (node.sizing?.height === 'hug') mods.push('.wrapContentHeight()')
+    if (
+      (!node.sizing || node.sizing.width === 'fixed') &&
+      (!node.sizing || node.sizing.height === 'fixed')
+    ) {
+      mods.push(`.size(width = ${w}.dp, height = ${h}.dp)`)
+    } else {
+      if (!node.sizing || node.sizing.width === 'fixed') mods.push(`.width(${w}.dp)`)
+      if (!node.sizing || node.sizing.height === 'fixed') mods.push(`.height(${h}.dp)`)
+    }
+  }
+  if (node.sizing) {
+    const minW = node.sizing.minWidth > 0.01 ? `min = ${round(node.sizing.minWidth * scale, 2)}.dp` : ''
+    const maxW = node.sizing.maxWidth > 0 && node.sizing.maxWidth < 1e6 ? `max = ${round(node.sizing.maxWidth * scale, 2)}.dp` : ''
+    if (minW || maxW) mods.push(`.widthIn(${[minW, maxW].filter(Boolean).join(', ')})`)
+    const minH = node.sizing.minHeight > 0.01 ? `min = ${round(node.sizing.minHeight * scale, 2)}.dp` : ''
+    const maxH = node.sizing.maxHeight > 0 && node.sizing.maxHeight < 1e6 ? `max = ${round(node.sizing.maxHeight * scale, 2)}.dp` : ''
+    if (minH || maxH) mods.push(`.heightIn(${[minH, maxH].filter(Boolean).join(', ')})`)
+  }
+
+  // Shadows before clip/background
+  for (const fx of effects) {
+    if (fx.kind === 'shadow') {
+      mods.push(`.shadow(elevation = ${round(fx.radius * scale, 2)}.dp, shape = ${shape})`)
+    }
+  }
+
+  if (shape !== 'RectangleShape') {
+    mods.push(`.clip(${shape})`)
+  }
+
+  if (node.kind !== 'text' && fill) {
+    mods.push(
+      shape !== 'RectangleShape'
+        ? `.background(${fill.expr}, ${shape})`
+        : `.background(${fill.expr})`,
+    )
+  }
+
+  const strokes = visibleStrokes(node)
+  if (strokes.length > 0) {
+    const border = strokes[0]
     const strokeToken = resolveTokenCodeSyntax(document, node, 'strokes.0.paint.color', 'compose')
-    mods.push(`.border(${round(border.width * scale, 2)}.dp, ${strokeToken ?? hexToComposeColor(border.color)}, RoundedCornerShape(${r}.dp))`)
+    const strokeExpr = strokeToken ?? hexToComposeColor(border.paint.color, border.paint.opacity)
+    mods.push(`.border(${round(border.width * scale, 2)}.dp, ${strokeExpr}, ${shape})`)
   }
+
+  for (const fx of effects) {
+    if (fx.kind === 'blur' || fx.kind === 'gaussian-blur') {
+      mods.push(`.blur(${round(fx.radius * scale, 2)}.dp)`)
+    } else if (fx.kind === 'background-blur' || fx.kind === 'glass') {
+      out.push(`// ${fx.kind === 'glass' ? 'Glass' : 'Backdrop blur'} effect: radius=${round(fx.radius * scale, 2)}.dp (use Modifier.blur / RenderEffect on API 31+)`)
+    }
+  }
+
+  if (hasAutoLayout && node.layout) {
+    const [pt, pr, pb, pl] = node.layout.padding.map(v => round(v * scale, 2))
+    if (pt || pr || pb || pl) {
+      if (pt === pb && pr === pl && pt === pr) mods.push(`.padding(${pt}.dp)`)
+      else mods.push(`.padding(start = ${pl}.dp, top = ${pt}.dp, end = ${pr}.dp, bottom = ${pb}.dp)`)
+    }
+  }
+
   if (node.opacity < 1) mods.push(`.alpha(${round(node.opacity, 3)}f)`)
-  const modChain = `Modifier\n  ${mods.join('\n  ')}`
+  const modChain = `Modifier\n    ${mods.join('\n    ')}`
+
   if (node.kind === 'text') {
-    const colorArg = fillToken ? `, color = ${fillToken}` : fill ? `, color = ${hexToComposeColor(fill)}` : ''
-    return `Text(\n  text = ${JSON.stringify(node.text)},\n  fontSize = ${round(node.fontSize * scale, 2)}.sp${colorArg},\n  modifier = ${modChain}\n)`
+    const ts = node.textStyle
+    const args: string[] = [
+      `text = ${escapeStringLiteral(node.text, true)}`,
+      `fontSize = ${round(node.fontSize * scale, 2)}.sp`,
+    ]
+    if (fill && !fill.isBrush) args.push(`color = ${fill.expr}`)
+    if (ts?.weight && ts.weight !== 400) args.push(`fontWeight = FontWeight(${Math.round(ts.weight)})`)
+    if (ts?.italic) args.push('fontStyle = FontStyle.Italic')
+    if (ts?.letterSpacing) args.push(`letterSpacing = ${round(ts.letterSpacing * scale, 2)}.sp`)
+    if (ts?.lineHeightPixels) args.push(`lineHeight = ${round(ts.lineHeightPixels * scale, 2)}.sp`)
+    if (ts?.align === 'center') args.push('textAlign = TextAlign.Center')
+    else if (ts?.align === 'end') args.push('textAlign = TextAlign.End')
+    else if (ts?.align === 'justify') args.push('textAlign = TextAlign.Justify')
+    if (ts?.truncation === 'ending' && ts.maxLines) args.push(`maxLines = ${ts.maxLines}`)
+    args.push(`modifier = ${modChain}`)
+    out.push(`Text(\n  ${args.join(',\n  ')}\n)`)
+  } else if (hasAutoLayout && node.layout?.mode === 'grid') {
+    const layout = node.layout
+    const cols = Math.max(1, layout.gridColumns?.length || layout.columns || 1)
+    const hGap = round((layout.gap ?? 0) * scale, 2)
+    const vGap = round((layout.lineGap || layout.gap || 0) * scale, 2)
+    out.push(`// Grid layout (${cols} columns)`)
+    out.push(`LazyVerticalGrid(`)
+    out.push(`  columns = GridCells.Fixed(${cols}),`)
+    out.push(`  horizontalArrangement = Arrangement.spacedBy(${hGap}.dp),`)
+    out.push(`  verticalArrangement = Arrangement.spacedBy(${vGap}.dp),`)
+    out.push(`  modifier = ${modChain}`)
+    out.push(`) {`)
+    for (const child of children) {
+      const span = Math.max(1, Math.round(child.sizing?.columnSpan ?? 1))
+      const itemHead = span > 1 ? `  item(span = { GridItemSpan(${span}) }) {` : '  item {'
+      out.push(itemHead)
+      out.push(...indentLines(renderComposeNode(ctx, child, depth + 1, node), 2))
+      out.push('  }')
+    }
+    if (!children.length) out.push(`  // ${safeComment(node.name)}`)
+    out.push('}')
+  } else if (hasAutoLayout && node.layout?.mode === 'horizontal') {
+    const layout = node.layout
+    const comp = layout.wrap ? 'FlowRow' : 'Row'
+    const vAlign = layout.align === 'center' ? 'Alignment.CenterVertically'
+      : layout.align === 'end' ? 'Alignment.Bottom' : 'Alignment.Top'
+    const headerArgs = [
+      `horizontalArrangement = ${composeHorizontalArrangement(layout, scale)}`,
+      layout.wrap
+        ? `verticalArrangement = Arrangement.spacedBy(${round((layout.lineGap || layout.gap) * scale, 2)}.dp)`
+        : `verticalAlignment = ${vAlign}`,
+      `modifier = ${modChain}`,
+    ]
+    out.push(`${comp}(\n  ${headerArgs.join(',\n  ')}\n) {`)
+    if (children.length > 0) {
+      for (const child of children) {
+        out.push(...indentLines(renderComposeNode(ctx, child, depth + 1, node), 1))
+      }
+    } else {
+      out.push(`  // ${safeComment(node.name)}`)
+    }
+    out.push('}')
+  } else if (hasAutoLayout && node.layout?.mode === 'vertical') {
+    const layout = node.layout
+    const hAlign = layout.align === 'center' ? 'Alignment.CenterHorizontally'
+      : layout.align === 'end' ? 'Alignment.End' : 'Alignment.Start'
+    const headerArgs = [
+      `verticalArrangement = ${composeVerticalArrangement(layout, scale)}`,
+      `horizontalAlignment = ${hAlign}`,
+      `modifier = ${modChain}`,
+    ]
+    out.push(`Column(\n  ${headerArgs.join(',\n  ')}\n) {`)
+    if (children.length > 0) {
+      for (const child of children) {
+        out.push(...indentLines(renderComposeNode(ctx, child, depth + 1, node), 1))
+      }
+    } else {
+      out.push(`  // ${safeComment(node.name)}`)
+    }
+    out.push('}')
+  } else {
+    out.push(`Box(\n  modifier = ${modChain}\n) {`)
+    if (children.length > 0) {
+      for (const child of children) {
+        out.push(...indentLines(renderComposeNode(ctx, child, depth + 1, node), 1))
+      }
+    } else {
+      out.push(`  // ${safeComment(node.name)}`)
+    }
+    out.push('}')
   }
-  const comp = node.layout?.mode === 'horizontal' ? 'Row' : node.layout?.mode === 'vertical' ? 'Column' : 'Box'
-  return `${comp}(\n  modifier = ${modChain}\n) {\n  // ${node.name}\n}`
+
+  ctx.visited.delete(node.id)
+  return out
 }
 
 function convertCssUnits(css: string, unit: DevCodeUnit, scale: number, remBase: number): string {
@@ -178,21 +1118,37 @@ export function generateDevCode(document: DesignDocument, options: DevCodeOption
   const scale = options.unitScale && Number.isFinite(options.unitScale) && options.unitScale > 0 ? options.unitScale : 1
   const remBase = options.remBase && Number.isFinite(options.remBase) && options.remBase > 0 ? options.remBase : 16
   if (options.platform === 'css' || options.platform === 'scss') {
-    const raw = exportDesignCode(document, {
+    const exported = exportDesignCode(document, {
       pageId: options.pageId,
       nodeIds: options.nodeIds,
       syntax: options.platform,
       keepBoxPaint: true,
-    }).css
+    })
+    const raw = options.platform === 'scss' ? exported.scss ?? exported.css : exported.css
     return convertCssUnits(raw, options.unit, scale, remBase)
   }
   const nodes = options.nodeIds.map(id => document.nodes[id]).filter(Boolean)
   if (!nodes.length) return ''
+  const maxDepth = Math.max(1, Math.min(32, Math.floor(options.maxDepth ?? DEV_CODEGEN_LIMITS.maxDepth)))
+  const maxNodes = Math.max(1, Math.min(1000, Math.floor(options.maxNodes ?? DEV_CODEGEN_LIMITS.maxNodes)))
+  const ctx: TraversalContext = {
+    document,
+    unit: options.unit,
+    scale,
+    remBase,
+    maxDepth,
+    maxNodes,
+    count: 0,
+    visited: new Set<string>(),
+  }
   if (options.platform === 'tailwind') {
-    return nodes.map(n => generateTailwindForNode(document, n, options.unit, scale, remBase)).join('\n\n')
+    return generateReactTailwind(ctx, nodes, false)
+  }
+  if (options.platform === 'react-tailwind') {
+    return generateReactTailwind(ctx, nodes, true)
   }
   if (options.platform === 'swiftui') {
-    return nodes.map(n => generateSwiftUIForNode(document, n, scale)).join('\n\n')
+    return nodes.map(n => renderSwiftUINode(ctx, n, 0, undefined).join('\n')).join('\n\n')
   }
-  return nodes.map(n => generateComposeForNode(document, n, scale)).join('\n\n')
+  return nodes.map(n => renderComposeNode(ctx, n, 0, undefined).join('\n')).join('\n\n')
 }

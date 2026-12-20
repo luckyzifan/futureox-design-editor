@@ -139,17 +139,23 @@ export type PrototypeAction = {
   transitionStyle?: PrototypeTransitionStyle
   kind:
     | 'navigate'
+    | 'swap-with'
     | 'overlay'
     | 'swap-overlay'
     | 'change-to'
     | 'open-link'
     | 'media'
     | 'set-visibility'
+    | 'play-animation'
+    | 'pause-animation'
+    | 'stop-animation'
     | 'back'
     | 'close-overlay'
     | 'scroll-to'
     | 'set-variable'
     | 'if'
+  /** Animation clip ID for `play-animation` / `pause-animation` / `stop-animation`. */
+  clipId?: string
   expression?: Expr
   thenActions?: PrototypeAction[]
   elseActions?: PrototypeAction[]
@@ -340,6 +346,8 @@ export type Interaction = {
   trigger: PrototypeTrigger
   actions: PrototypeAction[]
   delayMs?: number
+  /** Timestamp in milliseconds when an `on-media-hit` trigger fires on a video layer. */
+  mediaHitTimeMs?: number
   condition?: { variable: string; equals: string | number | boolean }
   /** Canonical key from normalizePrototypeKey. Only for the `key` trigger. */
   key?: string
@@ -373,7 +381,7 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
       const prune = (items: PrototypeAction[]): PrototypeAction[] => items.map(a => a.kind === 'if' ? {...a, thenActions: prune(a.thenActions || []), elseActions: prune(a.elseActions || [])} : a).filter(
         (action) =>
           !(
-            (['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility'].includes(action.kind) &&
+            (['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility'].includes(action.kind) &&
               removed.has(action.target!)) ||
             (action.kind === 'media' && !!action.target && removed.has(action.target))
           ),
@@ -421,6 +429,13 @@ export type PrototypeState = {
   layerVisibility?: Record<string, boolean>
   /** Runtime video/media playback state keyed by media target node id. */
   mediaRuntime?: Record<string, PrototypeMediaRuntime>
+  /** Runtime timeline animation bridge state keyed by animation clipId. */
+  animationRuntime?: Record<string, {
+    clipId: string
+    status: 'playing' | 'paused' | 'stopped'
+    timeMs: number
+    serial: number
+  }>
   /** In-place `change-to` transition snapshot (for Smart Animate / Dissolve). */
   changeToTransition?: {
     root: string
@@ -1345,7 +1360,7 @@ export function prototypeEvent(
         if (!system) throw new Error('过渡变量不存在')
         return variableValue(system, id)
       }
-      if (['navigate', 'back', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(a.kind)) {
+      if (['navigate', 'swap-with', 'back', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(a.kind)) {
         const authoredDuration = a.transitionDurationVar ? variable(a.transitionDurationVar) : a.durationMs
         if (authoredDuration !== undefined && (typeof authoredDuration !== 'number' || !Number.isFinite(authoredDuration) || authoredDuration < 0 || authoredDuration > 10000))
           throw new Error('过渡时长变量必须为 0–10000 毫秒')
@@ -1407,7 +1422,7 @@ export function prototypeEvent(
         next.navigation = { serial: (next.navigation?.serial ?? 0) + 1,
           preserveScroll: preserveScroll || (a.transitionPreserveScroll === true && a.transitionResetScrollPosition !== true) }
       }
-      if (['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility'].includes(a.kind) && !doc.nodes[a.target || ''])
+      if (['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility'].includes(a.kind) && !doc.nodes[a.target || ''])
         throw new Error('原型目标已删除')
       if (a.kind === 'media' && a.target && !doc.nodes[a.target])
         throw new Error('原型目标已删除')
@@ -1454,6 +1469,44 @@ export function prototypeEvent(
           if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length && nextVisible !== currentVisible) {
             synthesizedEndActions.push({ kind: 'set-visibility', target: targetId, value: currentVisible })
             synthesizedVisibilityReverts.push({ targetId, visible: currentVisible })
+          }
+          break
+        }
+        case 'swap-with':
+          // Replace the current screen in place without pushing onto the back history stack.
+          navigate(a.target!)
+          break
+        case 'play-animation':
+        case 'pause-animation':
+        case 'stop-animation': {
+          const clipId = a.clipId
+          if (!clipId || !doc.animations?.some(c => c.id === clipId)) {
+            throw new Error('原型引用的动画片段不存在')
+          }
+          const animMap = (next.animationRuntime ??= {})
+          const prev = animMap[clipId]
+          const nextSerial = (prev?.serial ?? 0) + 1
+          if (a.kind === 'play-animation') {
+            animMap[clipId] = {
+              clipId,
+              status: 'playing',
+              timeMs: prev?.status === 'paused' ? prev.timeMs : 0,
+              serial: nextSerial,
+            }
+          } else if (a.kind === 'pause-animation') {
+            animMap[clipId] = {
+              clipId,
+              status: 'paused',
+              timeMs: prev?.timeMs ?? 0,
+              serial: nextSerial,
+            }
+          } else {
+            animMap[clipId] = {
+              clipId,
+              status: 'stopped',
+              timeMs: 0,
+              serial: nextSerial,
+            }
           }
           break
         }

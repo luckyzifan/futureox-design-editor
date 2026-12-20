@@ -28,6 +28,28 @@ export function uploadImage(this: GpuRendererHost, uri: string, level: number, i
     // shader/uniform contract changes. Copies are out-of-place because the
     // loader's arrays may be shared with the worker's persistent image cache.
     const managed = this.scene.floatCompositing || this.scene.colorManagement
+    // Strict host opt-in interactive GPU image adjustment: reuse the resident
+    // unadjusted source texture on GPU so slider drags avoid CPU Math.pow loops
+    // and full texture re-uploads. Export/readback/HDR/default-off stays on CPU.
+    if (imageAdjustActive(adjust) && !intoAtlas && import.meta.env.VITE_DESIGN_GPU_IMAGE_ADJUST === '1' &&
+        this.driver.canAdjustImage?.() && this.driver.adjustImage) {
+      const baseKey = this.imageKey(uri, level, false)
+      let base = this.images.get(baseKey)
+      if (!base) {
+        base = this.uploadImage(uri, level, false)
+        this.images.set(baseKey, base)
+      }
+      const adjustedBytes = base.texture.width * base.texture.height * (managed ? 16 : 4)
+      if (!this.overBudget(adjustedBytes, base.texture.width, base.texture.height)) {
+        const texture = this.driver.adjustImage(base.texture, adjust)
+        if (texture) {
+          this.chargeTexture(texture, 'image')
+          this.used.add(texture)
+          this.touch(texture)
+          return { texture, rect: rect(0, 0, texture.width, texture.height) }
+        }
+      }
+    }
     const bake = (bytes: Uint8Array) =>
       imageAdjustActive(adjust) ? adjustRgba8Premultiplied(bytes, adjust) : bytes
     const bakeFloats = (values: Float32Array) =>

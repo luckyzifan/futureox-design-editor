@@ -167,6 +167,8 @@ fn long_mode_names_share_ancestor_and_template_storage() {
                 name: "Collection".into(),
                 modes: vec![mode.clone()],
                 default_mode: mode.clone(),
+                extends_collection_id: None,
+                overrides: BTreeMap::new(),
             },
         );
         system.active_modes.insert(id, mode);
@@ -737,4 +739,247 @@ fn shared_text_style_typed_defaults_keep_presence_for_alignment_and_direction() 
     assert_eq!(resolved.weight, 700.0);
     assert_eq!(resolved.align, "start");
     assert_eq!(resolved.direction, "auto");
+}
+
+#[test]
+fn extended_variable_collections_inherit_override_and_resolve_across_levels() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 42,
+        "id": "ext-vars",
+        "name": "Extended Collections",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["baseBox", "brandBox", "compactBox"]}],
+        "nodes": {
+            "baseBox": {
+                "id": "baseBox", "kind": "rectangle", "name": "Base", "width": 100.0, "height": 40.0,
+                "fills": [{"kind": "solid", "color": "#000000"}],
+                "bindings": {"fills.0.color": "accent", "width": "spacing"}
+            },
+            "brandBox": {
+                "id": "brandBox", "kind": "rectangle", "name": "Brand", "width": 100.0, "height": 40.0,
+                "fills": [{"kind": "solid", "color": "#000000"}],
+                "variableModes": {"brand": "Light"},
+                "bindings": {"fills.0.color": "accent", "width": "spacing"}
+            },
+            "compactBox": {
+                "id": "compactBox", "kind": "rectangle", "name": "Compact", "width": 100.0, "height": 40.0,
+                "fills": [{"kind": "solid", "color": "#000000"}],
+                "variableModes": {"compact": "Compact"},
+                "bindings": {"fills.0.color": "accent", "width": "spacing"}
+            }
+        },
+        "designSystem": {
+            "collections": {
+                "base": {"name": "Base", "modes": ["Light", "Dark"], "defaultMode": "Light"},
+                "brand": {
+                    "name": "Brand",
+                    "modes": ["Light", "Dark"],
+                    "defaultMode": "Light",
+                    "extendsCollectionId": "base",
+                    "overrides": {
+                        "blue": {"Light": "#ff3300"}
+                    }
+                },
+                "compact": {
+                    "name": "Compact",
+                    "modes": ["Light", "Compact"],
+                    "defaultMode": "Light",
+                    "extendsCollectionId": "brand",
+                    "overrides": {
+                        "spacing": {"Compact": 48.0}
+                    }
+                }
+            },
+            "activeModes": {"base": "Light", "brand": "Light", "compact": "Light"},
+            "variables": {
+                "blue": {
+                    "name": "Color/Blue", "collection": "base", "kind": "color",
+                    "values": {"Light": "#0055ff", "Dark": "#4488ff"}
+                },
+                "accent": {
+                    "name": "Semantic/Accent", "collection": "base", "kind": "color",
+                    "values": {"Light": {"alias": "blue"}, "Dark": {"alias": "blue"}}
+                },
+                "spacing": {
+                    "name": "Spacing/MD", "collection": "base", "kind": "number",
+                    "values": {"Light": 120.0, "Dark": 140.0}
+                }
+            },
+            "styles": {},
+            "libraries": {}
+        }
+    }))
+    .unwrap();
+
+    validate(&doc).unwrap();
+    let sys = doc.design_system.as_ref().unwrap();
+    // Direct collection-scoped resolution matches TS semantics:
+    // - brand Light overrides blue -> accent follows to #ff3300
+    // - brand Dark inherits base Dark -> #4488ff
+    assert_eq!(
+        value_in_collection(sys, "brand", "accent", &BTreeMap::from([("brand".into(), "Light".into())])).unwrap(),
+        json!("#ff3300")
+    );
+    assert_eq!(
+        value_in_collection(sys, "brand", "accent", &BTreeMap::from([("brand".into(), "Dark".into())])).unwrap(),
+        json!("#4488ff")
+    );
+    // - compact Compact mode has no brand override for "Compact" -> falls back to brand defaultMode ("Light") -> #ff3300!
+    assert_eq!(
+        value_in_collection(sys, "compact", "accent", &BTreeMap::from([("compact".into(), "Compact".into())])).unwrap(),
+        json!("#ff3300")
+    );
+    assert_eq!(
+        value_in_collection(sys, "compact", "spacing", &BTreeMap::from([("compact".into(), "Compact".into())])).unwrap(),
+        json!(48.0)
+    );
+
+    // Effective variable listing reports inherited vs overridden metadata.
+    let eff = list_effective_variables_for_collection(sys, "compact").unwrap();
+    assert_eq!(eff.len(), 3);
+    let spacing_eff = eff.iter().find(|e| e.id == "spacing").unwrap();
+    assert!(spacing_eff.inherited && spacing_eff.overridden);
+    assert_eq!(spacing_eff.overridden_modes, vec!["Compact"]);
+    assert_eq!(spacing_eff.effective_values["Compact"], json!(48.0));
+    assert_eq!(spacing_eff.effective_values["Light"], json!(120.0));
+
+    // Document resolution applies node-level extended collection modes cleanly!
+    resolve(&mut doc).unwrap();
+    assert_eq!(doc.nodes["baseBox"].fills[0].color, "#0055ff");
+    assert_eq!(doc.nodes["baseBox"].width, 120.0);
+    assert_eq!(doc.nodes["brandBox"].fills[0].color, "#ff3300");
+    assert_eq!(doc.nodes["brandBox"].width, 120.0);
+    assert_eq!(doc.nodes["compactBox"].fills[0].color, "#ff3300");
+    assert_eq!(doc.nodes["compactBox"].width, 48.0);
+}
+
+#[test]
+fn extended_variable_collections_fail_closed_on_cycles_depth_missing_parent_unknown_fields_and_bad_overrides() {
+    // Unknown field on collection fails serde deserialization (deny_unknown_fields).
+    let unknown_field = serde_json::from_value::<Collection>(json!({
+        "name": "Bad", "modes": ["Light"], "defaultMode": "Light", "rogueField": true
+    }));
+    assert!(unknown_field.is_err());
+
+    let mut sys = DesignSystem::default();
+    sys.collections.insert(
+        "base".into(),
+        Collection {
+            name: "Base".into(),
+            modes: vec!["Light".into()],
+            default_mode: "Light".into(),
+            extends_collection_id: None,
+            overrides: BTreeMap::new(),
+        },
+    );
+    sys.active_modes.insert("base".into(), "Light".into());
+    sys.variables.insert(
+        "v1".into(),
+        Variable {
+            name: "V1".into(),
+            collection: "base".into(),
+            kind: "color".into(),
+            values: BTreeMap::from([("Light".into(), json!("#112233"))]),
+            scopes: None,
+            description: String::new(),
+            code_syntax: Default::default(),
+        },
+    );
+    sys.variables.insert(
+        "v2".into(),
+        Variable {
+            name: "V2".into(),
+            collection: "base".into(),
+            kind: "color".into(),
+            values: BTreeMap::from([("Light".into(), json!({"alias": "v1"}))]),
+            scopes: None,
+            description: String::new(),
+            code_syntax: Default::default(),
+        },
+    );
+
+    // Self-extension fails closed.
+    let mut self_sys = sys.clone();
+    self_sys.collections.get_mut("base").unwrap().extends_collection_id = Some("base".into());
+    assert!(validate_collection_inheritance(&self_sys).is_err());
+
+    // Missing parent fails closed.
+    let mut missing_sys = sys.clone();
+    missing_sys.collections.insert(
+        "child".into(),
+        Collection {
+            name: "Child".into(),
+            modes: vec!["Light".into()],
+            default_mode: "Light".into(),
+            extends_collection_id: Some("nope".into()),
+            overrides: BTreeMap::new(),
+        },
+    );
+    assert!(validate_collection_inheritance(&missing_sys).is_err());
+
+    // 2-node inheritance cycle fails closed.
+    let mut cycle_sys = sys.clone();
+    cycle_sys.collections.insert(
+        "a".into(),
+        Collection {
+            name: "A".into(),
+            modes: vec!["Light".into()],
+            default_mode: "Light".into(),
+            extends_collection_id: Some("b".into()),
+            overrides: BTreeMap::new(),
+        },
+    );
+    cycle_sys.collections.insert(
+        "b".into(),
+        Collection {
+            name: "B".into(),
+            modes: vec!["Light".into()],
+            default_mode: "Light".into(),
+            extends_collection_id: Some("a".into()),
+            overrides: BTreeMap::new(),
+        },
+    );
+    assert!(validate_collection_inheritance(&cycle_sys).is_err());
+
+    // Depth limit: 16 hops allowed, 17th rejected.
+    let mut deep_sys = sys.clone();
+    let mut prev = "base".to_string();
+    for i in 1..=MAX_COLLECTION_INHERITANCE_DEPTH {
+        let next_id = format!("level_{i}");
+        create_extended_collection(&mut deep_sys, &prev, next_id.clone(), format!("Level {i}"), None)
+            .unwrap();
+        prev = next_id;
+    }
+    assert!(validate_collection_inheritance(&deep_sys).is_ok());
+    assert!(create_extended_collection(&mut deep_sys, &prev, "level_17".into(), "Level 17".into(), None).is_err());
+
+    // Override helpers: valid set + clear works, alias cycle via override is rejected atomically.
+    let mut ov_sys = sys.clone();
+    create_extended_collection(&mut ov_sys, "base", "child".into(), "Child".into(), None).unwrap();
+    set_collection_override(&mut ov_sys, "child", "v1", "Light", json!("#ff0000")).unwrap();
+    assert_eq!(
+        value_in_collection(&ov_sys, "child", "v1", &BTreeMap::new()).unwrap(),
+        json!("#ff0000")
+    );
+    // Overriding v1 to alias v2 (which aliases v1) creates an alias cycle -> rejected without losing prior override!
+    assert!(set_collection_override(&mut ov_sys, "child", "v1", "Light", json!({"alias": "v2"})).is_err());
+    assert_eq!(
+        value_in_collection(&ov_sys, "child", "v1", &BTreeMap::new()).unwrap(),
+        json!("#ff0000")
+    );
+    assert!(clear_collection_override(&mut ov_sys, "child", "v1", Some("Light")).unwrap());
+    assert!(ov_sys.collections["child"].overrides.is_empty());
+    assert_eq!(
+        value_in_collection(&ov_sys, "child", "v1", &BTreeMap::new()).unwrap(),
+        json!("#112233")
+    );
+
+    // Overrides without extendsCollectionId fail closed.
+    let mut bad_ov = sys.clone();
+    bad_ov
+        .collections
+        .get_mut("base")
+        .unwrap()
+        .overrides
+        .insert("v1".into(), BTreeMap::from([("Light".into(), json!("#ffffff"))]));
+    assert!(validate_collection_inheritance(&bad_ov).is_err());
 }

@@ -4478,10 +4478,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             previousDeviceDiagnostic = {}
             } catch (error) {
               observation.end(deviceLifecyclePhase.recoveryFailed)
-              unavailable.set(
-                backend,
-                `${backend}: ${error instanceof Error ? error.message : String(error)}`,
-              )
+              const reason = `${backend}: ${error instanceof Error ? error.message : String(error)}`
+              if (!/device lost|has been lost|设备已丢失/i.test(reason)) unavailable.set(backend, reason)
               throw error
             }
           }
@@ -4835,6 +4833,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           failures.set(backend, message)
         }
       }
+      if (preference !== 'auto' && preference !== 'cpu' && !executionPolicy.cpuOnly)
+        throw new Error(failures.get(preference) || `${preference}: GPU unavailable`)
       // CPU has no GPU candidate. A source overview must paint screen tiles,
       // not one viewport-sized composite, and an empty tile list is only the
       // snapshot admission that precedes those tiles.

@@ -1,7 +1,8 @@
 import { PluginApiError } from './errors'
 import { PLUGIN_LIMITS } from './limits'
-import { expandSketchImports } from './sketch-imports'
+import { detectCocoaScriptObjCSyntax } from './sketch-syntax'
 import type { PluginBundle, PluginCommand, PluginManifest } from './manifest'
+import { expandSketchCocoaImports } from './sketch-cocoa-imports'
 
 type SketchCommandSpec = {
   identifier: string
@@ -60,7 +61,9 @@ export function parseSketchManifest(raw: unknown): {
   const obj = raw as Record<string, unknown>
   const name = cleanText(obj.name, 'Sketch Plugin', 120)
   const id = cleanText(obj.identifier, `sketch.local.${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, 160)
-  const version = cleanText(obj.version, '1.0.0', 80)
+  const version = typeof obj.version === 'number' && Number.isFinite(obj.version)
+    ? String(obj.version)
+    : cleanText(obj.version, '1.0.0', 80)
   if (!Array.isArray(obj.commands) || obj.commands.length === 0 || obj.commands.length > 40) {
     throw new PluginApiError('invalid_manifest', 'Sketch manifest must declare 1–40 commands')
   }
@@ -728,6 +731,36 @@ function __createSketchRuntime(figma) {
       URL: function () { return { path: function () { return '' } } },
     } },
   }
+  function __unsupportedOpenPanel() {
+    throw new Error('unsupported_api: Cocoa NSOpenPanel local file chooser is not supported in this isolated Sketch plugin host')
+  }
+  globalThis.NSOpenPanel = Object.freeze({
+    openPanel: __unsupportedOpenPanel,
+    alloc: __unsupportedOpenPanel,
+  })
+  globalThis.nil = null
+  function __makeMSColor(r, g, b, a) {
+    const cr = Math.max(0, Math.min(1, Number(r || 0)))
+    const cg = Math.max(0, Math.min(1, Number(g || 0)))
+    const cb = Math.max(0, Math.min(1, Number(b || 0)))
+    const ca = a === undefined ? 1 : Math.max(0, Math.min(1, Number(a)))
+    return {
+      r: cr, g: cg, b: cb, a: ca,
+      red: function () { return cr },
+      green: function () { return cg },
+      blue: function () { return cb },
+      alpha: function () { return ca },
+    }
+  }
+  globalThis.MSColor = Object.freeze({
+    colorWithRed_green_blue_alpha: function (r, g, b, a) { return __makeMSColor(r, g, b, a) },
+    colorWithRGBA: function (r, g, b, a) { return __makeMSColor(r, g, b, a) },
+  })
+  globalThis.MSDefaultStyle = Object.freeze({
+    defaultStyle: function () {
+      return { fills: [{ fillType: 'Color', enabled: true, color: '#d8d8d8ff' }], borders: [] }
+    },
+  })
   function __makeNativeRect(x, y, width, height) {
     const state = { x: Number(x || 0), y: Number(y || 0), width: Number(width || 0), height: Number(height || 0) }
     const methods = {
@@ -735,6 +768,10 @@ function __createSketchRuntime(figma) {
       setY: function (value) { state.y = Number(value); return this },
       setWidth: function (value) { state.width = Number(value); return this },
       setHeight: function (value) { state.height = Number(value); return this },
+      minX: function () { return state.x },
+      maxX: function () { return state.x + state.width },
+      minY: function () { return state.y },
+      maxY: function () { return state.y + state.height },
       origin: function () { return { x: state.x, y: state.y } },
       size: function () { return { width: state.width, height: state.height } },
       setRectByIgnoringProportions: function (rect) { state.x = Number(rect.x || 0); state.y = Number(rect.y || 0); state.width = Number(rect.width || 0); state.height = Number(rect.height || 0); return this },
@@ -774,8 +811,11 @@ function __createSketchRuntime(figma) {
     return { rectWithRect: rectFrom, rectWithUnionOfRects: unionRects }
   }
   globalThis.MSRect = __rectFactory()
-  for (const name of ['MSLayerGroup', 'MSArtboardGroup', 'MSPage', 'MSSymbolInstance', 'MSSymbolMaster', 'MSShapeGroup', 'MSTextLayer', 'MSSliceLayer', 'MSLayer', 'MSOverrideValue'])
-    globalThis[name] = name
+  function __makeClassToken(name, statics) {
+    return Object.freeze(Object.assign({ __sketchClass: name, toString: function () { return name } }, statics || {}))
+  }
+  for (const name of ['MSArtboardGroup', 'MSPage', 'MSSymbolInstance', 'MSSymbolMaster', 'MSTextLayer', 'MSSliceLayer', 'MSShapePathLayer', 'MSOverrideValue'])
+    globalThis[name] = __makeClassToken(name)
   // CocoaScript NSString selectors used by package-resource paths.
   for (const [name, fn] of Object.entries({
     lastPathComponent: function () { const v = String(this).replace(/\\/g, '/').replace(/\/+$/, ''); return v.slice(v.lastIndexOf('/') + 1) },
@@ -1336,6 +1376,18 @@ function __createSketchRuntime(figma) {
       set hidden(v) { node.visible = !v },
       get locked() { return !!node.locked },
       set locked(v) { node.locked = !!v },
+      get masksSiblings() { return host('readSketchMask', { id: node.id }).masksSiblings },
+      set masksSiblings(v) { host('writeSketchMask', { id: node.id, masksSiblings: v }) },
+      get maskMode() { return host('readSketchMask', { id: node.id }).maskMode },
+      set maskMode(v) { host('writeSketchMask', { id: node.id, maskMode: v }) },
+      get breaksMaskChain() { return host('readSketchMask', { id: node.id }).breaksMaskChain },
+      set breaksMaskChain(v) { host('writeSketchMask', { id: node.id, breaksMaskChain: v }) },
+      closestMaskingLayer: function () {
+        const maskId = host('readSketchMask', { id: node.id }).closestMaskingLayerId
+        if (!maskId) return undefined
+        const found = figma.getNodeById(maskId)
+        return found ? wrapLayer(found) : undefined
+      },
       get selected() {
         const sel = figma.currentPage.selection || []
         for (let i = 0; i < sel.length; i++) if (sel[i].id === node.id) return true
@@ -1437,6 +1489,9 @@ function __createSketchRuntime(figma) {
       },
       get length() { return (page.selection || []).length },
       get isEmpty() { return (page.selection || []).length === 0 },
+      get nativeLayers() {
+        throw new Error('unsupported_api: Selection.nativeLayers (native macOS Sketch Objective-C layers) is not supported in Futureox Design; use Selection.layers instead')
+      },
       clear: function () { page.selection = []; return this },
       forEach: function (fn) {
         const list = this.layers
@@ -1451,19 +1506,24 @@ function __createSketchRuntime(figma) {
     }
   }
 
-  function legacyLayer(node) {
-    return {
-      _figmaNode: node,
-      name: function () { return node.name },
-      setName: function (value) { node.name = String(value); return this },
-      id: function () { return node.id },
-      type: function () { return sketchTypeOf(node) },
-      remove: function () { node.remove() },
-    }
+  const legacyLayerCache = new Map()
+  function legacyClassName(node) {
+    if (!node) return 'MSLayer'
+    const kind = sketchTypeOf(node)
+    if (kind === 'Page') return 'MSPage'
+    if (kind === 'Artboard') return 'MSArtboardGroup'
+    if (kind === 'Group') return 'MSLayerGroup'
+    if (kind === 'SymbolMaster') return 'MSSymbolMaster'
+    if (kind === 'SymbolInstance') return 'MSSymbolInstance'
+    if (kind === 'Text') return 'MSTextLayer'
+    if (kind === 'Slice') return 'MSSliceLayer'
+    return 'MSShapeGroup'
   }
-
-  function legacySelection() {
-    const list = (figma.currentPage.selection || []).map(legacyLayer)
+  function legacyClassToken(node) {
+    return globalThis[legacyClassName(node)] || globalThis.MSLayer
+  }
+  function legacyList(items) {
+    const list = items.slice()
     Object.defineProperties(list, {
       count: { value: function () { return list.length } },
       firstObject: { value: function () { return list[0] || null } },
@@ -1477,6 +1537,419 @@ function __createSketchRuntime(figma) {
     })
     return list
   }
+  function makeLegacyLiveFrame(node) {
+    const setRect = function (rect) {
+      if (!rect) return
+      const x = typeof rect.x === 'function' ? rect.x() : Number(rect.x !== undefined ? rect.x : rect.origin && rect.origin.x || 0)
+      const y = typeof rect.y === 'function' ? rect.y() : Number(rect.y !== undefined ? rect.y : rect.origin && rect.origin.y || 0)
+      const w = typeof rect.width === 'function' ? rect.width() : Number(rect.width !== undefined ? rect.width : rect.size && rect.size.width || node.width)
+      const h = typeof rect.height === 'function' ? rect.height() : Number(rect.height !== undefined ? rect.height : rect.size && rect.size.height || node.height)
+      if (Number.isFinite(x)) node.x = x
+      if (Number.isFinite(y)) node.y = y
+      if (Number.isFinite(w) || Number.isFinite(h)) {
+        node.resize(Math.max(0.01, Number.isFinite(w) ? w : node.width), Math.max(0.01, Number.isFinite(h) ? h : node.height))
+      }
+    }
+    const methods = {
+      setX: function (v) { node.x = Number(v); return proxy },
+      setY: function (v) { node.y = Number(v); return proxy },
+      setWidth: function (v) { node.resize(Math.max(0.01, Number(v)), node.height); return proxy },
+      setHeight: function (v) { node.resize(node.width, Math.max(0.01, Number(v))); return proxy },
+      minX: function () { return node.x },
+      maxX: function () { return node.x + node.width },
+      minY: function () { return node.y },
+      maxY: function () { return node.y + node.height },
+      origin: function () { return { x: node.x, y: node.y } },
+      size: function () { return { width: node.width, height: node.height } },
+      setRectByIgnoringProportions: function (rect) { setRect(rect); return proxy },
+    }
+    const proxy = new Proxy({}, {
+      get: function (_t, prop) {
+        if (prop in methods) return methods[prop]
+        if (prop === 'x') return function () { return node.x }
+        if (prop === 'y') return function () { return node.y }
+        if (prop === 'width') return function () { return node.width }
+        if (prop === 'height') return function () { return node.height }
+        return undefined
+      },
+      set: function (_t, prop, value) {
+        if (prop === 'x') { node.x = Number(value); return true }
+        if (prop === 'y') { node.y = Number(value); return true }
+        if (prop === 'width') { node.resize(Math.max(0.01, Number(value)), node.height); return true }
+        if (prop === 'height') { node.resize(node.width, Math.max(0.01, Number(value))); return true }
+        return true
+      },
+    })
+    return proxy
+  }
+  function colorFromMsColor(c) {
+    const r = typeof c.red === 'function' ? c.red() : Number(c.r || 0)
+    const g = typeof c.green === 'function' ? c.green() : Number(c.g || 0)
+    const b = typeof c.blue === 'function' ? c.blue() : Number(c.b || 0)
+    const a = typeof c.alpha === 'function' ? c.alpha() : (typeof c.a === 'number' ? c.a : 1)
+    return {
+      r: Math.max(0, Math.min(1, Number(r))),
+      g: Math.max(0, Math.min(1, Number(g))),
+      b: Math.max(0, Math.min(1, Number(b))),
+      a: Math.max(0, Math.min(1, Number(a))),
+    }
+  }
+  function makeLegacyPaintList(node, field) {
+    const rawList = Array.isArray(node[field]) ? node[field] : []
+    return rawList.map(function (_paint, index) {
+      const readPaint = function () {
+        const cur = Array.isArray(node[field]) ? node[field] : []
+        return cur[index] || null
+      }
+      const updatePaint = function (mutator) {
+        const cur = (Array.isArray(node[field]) ? node[field] : []).map(function (item) { return Object.assign({}, item) })
+        if (!cur[index]) return
+        mutator(cur[index])
+        node[field] = cur
+      }
+      const wrapper = {
+        gradient: function () {
+          const p = readPaint()
+          const stops = p && Array.isArray(p.gradientStops) ? p.gradientStops : []
+          return {
+            stops: function () {
+              return stops.map(function (_s, sIdx) {
+                const stopWrapper = {}
+                Object.defineProperty(stopWrapper, 'color', {
+                  configurable: true,
+                  get: function () {
+                    return function () {
+                      const latest = readPaint()
+                      const st = latest && Array.isArray(latest.gradientStops) ? latest.gradientStops[sIdx] : null
+                      const sc = st && st.color ? st.color : { r: 0, g: 0, b: 0, a: 1 }
+                      return __makeMSColor(sc.r, sc.g, sc.b, sc.a)
+                    }
+                  },
+                  set: function (val) {
+                    if (!val) return
+                    const rgba = colorFromMsColor(val)
+                    updatePaint(function (item) {
+                      if (!Array.isArray(item.gradientStops) || !item.gradientStops[sIdx]) return
+                      item.gradientStops = item.gradientStops.map(function (st, j) {
+                        return j === sIdx ? Object.assign({}, st, { color: rgba }) : st
+                      })
+                    })
+                  },
+                })
+                return stopWrapper
+              })
+            },
+          }
+        },
+      }
+      Object.defineProperty(wrapper, 'color', {
+        configurable: true,
+        get: function () {
+          return function () {
+            const p = readPaint()
+            const c = p && p.color ? p.color : { r: 0, g: 0, b: 0 }
+            const a = p && typeof p.opacity === 'number' ? p.opacity : 1
+            return __makeMSColor(c.r, c.g, c.b, a)
+          }
+        },
+        set: function (val) {
+          if (!val) return
+          const rgba = colorFromMsColor(val)
+          updatePaint(function (item) {
+            if (item.type !== 'SOLID') return
+            item.color = { r: rgba.r, g: rgba.g, b: rgba.b }
+            item.opacity = rgba.a
+          })
+        },
+      })
+      return wrapper
+    })
+  }
+  function makeLegacyStyle(node) {
+    return {
+      fills: function () { return makeLegacyPaintList(node, 'fills') },
+      borders: function () { return makeLegacyPaintList(node, 'strokes') },
+    }
+  }
+  function selectLegacyNode(node, select, expand) {
+    if (!node || node.type === 'PAGE' || node.type === 'DOCUMENT') return
+    const cur = (figma.currentPage.selection || []).slice()
+    if (select) {
+      if (expand) {
+        if (!cur.some(function (item) { return item.id === node.id })) cur.push(node)
+        figma.currentPage.selection = cur
+      } else {
+        figma.currentPage.selection = [node]
+      }
+    } else {
+      const next = cur.filter(function (item) { return item.id !== node.id })
+      figma.currentPage.selection = next
+    }
+  }
+  function makeTransientLegacyLayer() {
+    const state = { name: '', rect: __makeNativeRect(0, 0, 0, 0) }
+    const obj = {
+      __transient: true,
+      objectID: function () { return '__transient__' },
+      id: function () { return '__transient__' },
+      type: function () { return 'Layer' },
+      class: function () { return globalThis.MSLayer },
+      className: function () { return 'MSLayer' },
+      isMemberOfClass: function (cls) { return cls === globalThis.MSLayer || cls === 'MSLayer' || (cls && cls.__sketchClass === 'MSLayer') },
+      setName: function (v) { state.name = String(v); return obj },
+      frame: function () { return state.rect },
+      frameForTransforms: function () { return { origin: { x: 0, y: 0 }, size: { width: 0, height: 0 }, x: function () { return 0 }, y: function () { return 0 }, width: function () { return 0 }, height: function () { return 0 } } },
+      parentGroup: function () { return null },
+      layers: function () { return legacyList([]) },
+      select_byExpandingSelection: function () {},
+      select_byExtendingSelection: function () {},
+      removeFromParent: function () {},
+      remove: function () {},
+      layerDidEndResize: function () {},
+      isVisible: function () { return true },
+    }
+    Object.defineProperty(obj, 'name', {
+      configurable: true,
+      get: function () { return function () { return state.name } },
+      set: function (v) { state.name = String(v) },
+    })
+    return obj
+  }
+
+  function legacyLayer(node) {
+    if (!node) return null
+    if (legacyLayerCache.has(node.id)) return legacyLayerCache.get(node.id)
+    const obj = {
+      _figmaNode: node,
+      setName: function (value) { node.name = String(value); return obj },
+      id: function () { return node.id },
+      objectID: function () { return node.id },
+      type: function () { return sketchTypeOf(node) },
+      className: function () { return legacyClassName(node) },
+      class: function () { return legacyClassToken(node) },
+      isMemberOfClass: function (cls) {
+        if (!cls) return false
+        const name = legacyClassName(node)
+        const target = typeof cls === 'string' ? cls : cls.__sketchClass
+        return target === name
+      },
+      parentGroup: function () {
+        const p = node.parent
+        if (!p || p.type === 'DOCUMENT') return null
+        return legacyLayer(p)
+      },
+      layers: function () {
+        return legacyList((Array.isArray(node.children) ? node.children : []).map(legacyLayer))
+      },
+      cachedArtboards: function () {
+        if (node.type !== 'PAGE') return []
+        return (node.children || []).filter(function (c) { return sketchTypeOf(c) === 'Artboard' }).map(legacyLayer)
+      },
+      frame: function () { return makeLegacyLiveFrame(node) },
+      frameForTransforms: function () {
+        const x = typeof node.x === 'number' ? node.x : 0
+        const y = typeof node.y === 'number' ? node.y : 0
+        const w = typeof node.width === 'number' ? node.width : 0
+        const h = typeof node.height === 'number' ? node.height : 0
+        return {
+          origin: { x: x, y: y },
+          size: { width: w, height: h },
+          x: function () { return x },
+          y: function () { return y },
+          width: function () { return w },
+          height: function () { return h },
+        }
+      },
+      isVisible: function () { return node.visible !== false },
+      stringValue: function () { return node.type === 'TEXT' ? node.characters : '' },
+      insertLayer_atIndex: function (child, index) {
+        if (!child || child.__transient) return
+        const target = child._figmaNode || child
+        if (target && typeof node.insertChild === 'function') {
+          const children = Array.isArray(node.children) ? node.children : []
+          const slot = Math.max(0, Math.min(children.length, Number(index || 0)))
+          node.insertChild(slot, target)
+        }
+      },
+      addLayer: function (child) {
+        if (!child || child.__transient) return
+        const target = child._figmaNode || child
+        if (target && typeof node.appendChild === 'function') node.appendChild(target)
+      },
+      addLayers: function (children) {
+        const list = __sketchToArray(children)
+        for (let i = 0; i < list.length; i++) obj.addLayer(list[i])
+      },
+      removeFromParent: function () { node.remove() },
+      remove: function () { node.remove() },
+      layerDidEndResize: function () {
+        if (node.type !== 'PAGE' && node.type !== 'SECTION' && sketchTypeOf(node) === 'Group') {
+          try { host('fitSketchGroup', { id: node.id }) } catch (_e) {}
+        }
+      },
+      select_byExpandingSelection: function (select, expand) { selectLegacyNode(node, Boolean(select), Boolean(expand)) },
+      select_byExtendingSelection: function (select, extend) { selectLegacyNode(node, Boolean(select), Boolean(extend)) },
+      hasBackgroundColor: function () {
+        const fills = Array.isArray(node.fills) ? node.fills : []
+        return fills.some(function (f) { return f && f.visible !== false && f.type === 'SOLID' }) ? 1 : 0
+      },
+    }
+    Object.defineProperty(obj, 'name', {
+      configurable: true,
+      get: function () { return function () { return node.name } },
+      set: function (value) { node.name = String(value) },
+    })
+    Object.defineProperty(obj, 'style', {
+      configurable: true,
+      get: function () { return function () { return makeLegacyStyle(node) } },
+      set: function (value) { if (value && typeof value === 'object') applyStyleObject(node, value) },
+    })
+    Object.defineProperty(obj, 'textColor', {
+      configurable: true,
+      get: function () {
+        return function () {
+          const fills = Array.isArray(node.fills) ? node.fills : []
+          const first = fills[0]
+          const c = first && first.color ? first.color : { r: 0, g: 0, b: 0 }
+          const a = first && typeof first.opacity === 'number' ? first.opacity : 1
+          return __makeMSColor(c.r, c.g, c.b, a)
+        }
+      },
+      set: function (val) {
+        if (!val || node.type !== 'TEXT') return
+        const rgba = colorFromMsColor(val)
+        node.fills = [{ type: 'SOLID', visible: true, opacity: rgba.a, color: { r: rgba.r, g: rgba.g, b: rgba.b } }]
+      },
+    })
+    Object.defineProperty(obj, 'backgroundColor', {
+      configurable: true,
+      get: function () {
+        return function () {
+          const fills = Array.isArray(node.fills) ? node.fills : []
+          const first = fills.find(function (f) { return f && f.type === 'SOLID' }) || fills[0]
+          const c = first && first.color ? first.color : { r: 1, g: 1, b: 1 }
+          const a = first && typeof first.opacity === 'number' ? first.opacity : 1
+          return __makeMSColor(c.r, c.g, c.b, a)
+        }
+      },
+      set: function (val) {
+        if (!val) return
+        const rgba = colorFromMsColor(val)
+        node.fills = [{ type: 'SOLID', visible: true, opacity: rgba.a, color: { r: rgba.r, g: rgba.g, b: rgba.b } }]
+      },
+    })
+    legacyLayerCache.set(node.id, obj)
+    return obj
+  }
+
+  globalThis.MSShapeGroup = __makeClassToken('MSShapeGroup', {
+    shapeWithRect: function (rect) {
+      const r = figma.createRectangle()
+      r.name = 'Shape'
+      if (rect) {
+        const x = typeof rect.x === 'function' ? rect.x() : Number(rect.x || 0)
+        const y = typeof rect.y === 'function' ? rect.y() : Number(rect.y || 0)
+        const w = typeof rect.width === 'function' ? rect.width() : Number(rect.width || 100)
+        const h = typeof rect.height === 'function' ? rect.height() : Number(rect.height || 100)
+        r.x = Number.isFinite(x) ? x : 0
+        r.y = Number.isFinite(y) ? y : 0
+        r.resize(Math.max(0.01, Number.isFinite(w) ? w : 100), Math.max(0.01, Number.isFinite(h) ? h : 100))
+      }
+      return legacyLayer(r)
+    },
+  })
+  globalThis.MSLayerGroup = __makeClassToken('MSLayerGroup', {
+    new: function () {
+      const g = Group({ name: 'Group' })
+      return legacyLayer(g._figmaNode)
+    },
+  })
+  globalThis.MSLayer = __makeClassToken('MSLayer', {
+    alloc: function () { return { init: makeTransientLegacyLayer } },
+  })
+  globalThis.MSSymbolCreator = Object.freeze({
+    createSymbolFromLayers_withName_onSymbolsPage: function (rawLayers, rawName, sendToSymbolsPage) {
+      const items = __sketchToArray(rawLayers)
+      if (!items.length) throw new Error('invalid_value: MSSymbolCreator requires at least one layer')
+      const nodes = items.map(function (item) {
+        const raw = item && item._figmaNode ? item._figmaNode : item
+        if (!raw || !raw.id || raw.removed || raw.type === 'PAGE' || raw.type === 'DOCUMENT') {
+          throw new Error('invalid_value: MSSymbolCreator requires live attached layers')
+        }
+        return raw
+      })
+      const origParent = nodes[0].parent
+      if (!origParent || typeof origParent.insertChild !== 'function') {
+        throw new Error('invalid_value: MSSymbolCreator requires layers with a valid parent')
+      }
+      for (let i = 1; i < nodes.length; i++) {
+        if (!nodes[i].parent || nodes[i].parent.id !== origParent.id) {
+          throw new Error('invalid_value: MSSymbolCreator requires layers in the same parent')
+        }
+      }
+      const siblings = origParent.children || []
+      let minIndex = siblings.length
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i]
+        const idx = siblings.findIndex(function (s) { return s.id === n.id })
+        if (idx >= 0 && idx < minIndex) minIndex = idx
+        const nx = Number(n.x || 0), ny = Number(n.y || 0)
+        const nw = Number(n.width || 0), nh = Number(n.height || 0)
+        minX = Math.min(minX, nx); minY = Math.min(minY, ny)
+        maxX = Math.max(maxX, nx + nw); maxY = Math.max(maxY, ny + nh)
+      }
+      const width = Math.max(1, maxX - minX)
+      const height = Math.max(1, maxY - minY)
+      const symbolName = String(rawName == null ? '' : rawName).trim() || nodes[0].name || 'Symbol'
+      const master = figma.createComponent()
+      master.name = symbolName.slice(0, 200)
+      master.resize(width, height)
+      master.fills = []
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i]
+        const relX = Number(n.x || 0) - minX
+        const relY = Number(n.y || 0) - minY
+        master.appendChild(n)
+        n.x = relX
+        n.y = relY
+      }
+      if (sendToSymbolsPage) {
+        const pages = figma.root.children || []
+        let symbolsPage = null
+        for (let i = 0; i < pages.length; i++) {
+          if (pages[i].name === 'Symbols') { symbolsPage = pages[i]; break }
+        }
+        if (!symbolsPage) {
+          symbolsPage = figma.createPage()
+          symbolsPage.name = 'Symbols'
+        }
+        let nextX = 0
+        const existing = symbolsPage.children || []
+        for (let i = 0; i < existing.length; i++) {
+          const c = existing[i]
+          nextX = Math.max(nextX, Number(c.x || 0) + Number(c.width || 0) + 40)
+        }
+        symbolsPage.appendChild(master)
+        master.x = nextX
+        master.y = 0
+      } else {
+        master.x = minX
+        master.y = minY
+      }
+      const instance = master.createInstance()
+      instance.name = symbolName.slice(0, 200)
+      const slot = Math.max(0, Math.min((origParent.children || []).length, minIndex))
+      origParent.insertChild(slot, instance)
+      instance.x = minX
+      instance.y = minY
+      return legacyLayer(instance)
+    },
+  })
+
+  function legacySelection() {
+    return legacyList((figma.currentPage.selection || []).map(legacyLayer))
+  }
 
   function makeDocument() {
     return {
@@ -1485,11 +1958,31 @@ function __createSketchRuntime(figma) {
       get type() { return 'Document' },
       hash: function () { return figma.root.id || 'local-document' },
       showMessage: function (message) { figma.notify(String(message == null ? '' : message)); return true },
+      currentPage: function () { return legacyLayer(figma.currentPage) },
+      get sketchObject() {
+        return {
+          actionsController: function () {
+            return {
+              actionForID: function (actionId) {
+                const id = String(actionId == null ? '' : actionId)
+                if (id === 'MSMaskWithShapeAction') {
+                  const perform = function () {
+                    const selectedIds = (figma.currentPage.selection || []).map(function (n) { return n.id })
+                    if (!selectedIds.length) throw new Error('invalid_selection: Select at least one layer to mask')
+                    host('sketchMaskWithShapeAction', { ids: selectedIds })
+                  }
+                  return Object.freeze({ performAction: perform, doPerformAction: perform })
+                }
+                throw new Error('unsupported_api: Sketch legacy action "' + id + '" is not supported in Futureox Design')
+              },
+            }
+          },
+        }
+      },
       get pages() { return (figma.root.children || []).map(wrapPage) },
       get selectedPage() { return wrapPage(figma.currentPage) },
       set selectedPage(p) { if (p && p._figmaNode) figma.currentPage = p._figmaNode },
       get selectedLayers() { return makeSelection(figma.currentPage) },
-      showMessage: function (message) { figma.notify(String(message ?? '')) },
       askForUserInput_initialValue: function () {
         throw new Error('unsupported_api: Document.askForUserInput_initialValue is a synchronous CocoaScript prompt; use sketch/ui UI.getInputFromUser in this host')
       },
@@ -1547,6 +2040,13 @@ function __createSketchRuntime(figma) {
     if (typeof opts.hidden === 'boolean') node.visible = !opts.hidden
     if (typeof opts.locked === 'boolean') node.locked = opts.locked
     if (opts.style) applyStyleObject(node, opts.style)
+    if (opts.masksSiblings !== undefined || opts.maskMode !== undefined || opts.breaksMaskChain !== undefined) {
+      const maskPayload = { id: node.id }
+      if (opts.masksSiblings !== undefined) maskPayload.masksSiblings = opts.masksSiblings
+      if (opts.maskMode !== undefined) maskPayload.maskMode = opts.maskMode
+      if (opts.breaksMaskChain !== undefined) maskPayload.breaksMaskChain = opts.breaksMaskChain
+      host('writeSketchMask', maskPayload)
+    }
     if (Array.isArray(opts.layers)) {
       for (let i = 0; i < opts.layers.length; i++) {
         const child = opts.layers[i]
@@ -1919,6 +2419,13 @@ function __createSketchRuntime(figma) {
   }
 
 
+  const Layer = {
+    MaskMode: Object.freeze({ Outline: 'outline', Alpha: 'alpha' }),
+  }
+  ShapePath.MaskMode = Layer.MaskMode
+  Shape.MaskMode = Layer.MaskMode
+  Group.MaskMode = Layer.MaskMode
+
   const Document = {
     getSelectedDocument: makeDocument,
     getDocuments: function () { return [makeDocument()] },
@@ -1926,6 +2433,7 @@ function __createSketchRuntime(figma) {
 
   const dom = {
     Document: Document,
+    Layer: Layer,
     Page: Page,
     Artboard: Artboard,
     Group: Group,
@@ -1980,6 +2488,10 @@ function __createSketchRuntime(figma) {
     },
     version: { sketch: '101.0', api: '1.0.0' },
   })
+  // Legacy Sketch API 1.x property (context.api().selectedDocument), used by
+  // released plugins such as Groupie (#4249). Defined as a getter so every read
+  // sees the current active document facade.
+  Object.defineProperty(sketch, 'selectedDocument', { enumerable: true, get: makeDocument })
 
   return {
     sketch: sketch,
@@ -2006,15 +2518,20 @@ export function buildSketchPluginBundle(
   sketchResources: ReadonlyMap<string, Uint8Array> = new Map(),
 ): PluginBundle {
   const parsed = parseSketchManifest(manifestRaw)
-  scriptFiles = expandSketchImports(scriptFiles)
+  const expandedScripts = new Map<string, string>()
   let totalBytes = 0
+  const encoder = new TextEncoder()
   for (const [path, code] of scriptFiles) {
-    const size = new TextEncoder().encode(code).byteLength
+    const isJson = /\.json$/i.test(path)
+    const expanded = !isJson && code.includes('@import') ? expandSketchCocoaImports(path, scriptFiles) : code
+    const size = encoder.encode(expanded).byteLength
     totalBytes += size
     if (size > PLUGIN_LIMITS.mainBytes || totalBytes > PLUGIN_LIMITS.mainBytes) {
       throw new PluginApiError('plugin_too_large', `${path} exceeds plugin script budget`)
     }
+    expandedScripts.set(path, expanded)
   }
+  scriptFiles = expandedScripts
   for (const cmd of parsed.commands) {
     if (!scriptFiles.has(cmd.script)) {
       throw new PluginApiError(
@@ -2038,6 +2555,14 @@ export function buildSketchPluginBundle(
       }
       moduleEntries.push(`${JSON.stringify(relPath)}: function(module) { module.exports = ${source}; }`)
     } else {
+      const objc = detectCocoaScriptObjCSyntax(source)
+      if (objc) {
+        const reason = `unsupported_api: Sketch script "${relPath}" uses CocoaScript Objective-C selector syntax (${objc.snippet} at line ${objc.line}), which is not supported in this isolated JavaScript host`
+        moduleEntries.push(
+          `${JSON.stringify(relPath)}: function() { throw new Error(${JSON.stringify(reason)}); }`,
+        )
+        continue
+      }
       // Lexical exports take precedence over the selected script's receiver.
       // Never read arbitrary properties of the receiver during module initialization.
       const handlerHooks = parsed.commands
@@ -2184,6 +2709,13 @@ export function buildSketchPluginBundle(
   globalThis.context = __context
   globalThis.log = function() { console.log.apply(console, arguments) }
   globalThis.print = globalThis.log
+  // Call-time Cocoa bridge stub (#4281): preserves empty-selection early exits
+  // while reporting an explicit unsupported_api error when a plugin invokes
+  // native macOS Cocoa classes such as NSPasteboard.
+  globalThis.NSClassFromString = function(className) {
+    const name = String(className || '')
+    throw new Error('unsupported_api: Native macOS Cocoa class "' + name + '" via NSClassFromString is not supported in Futureox Design')
+  }
 
   const __exported = __makeRequire('', __context)(__selected.script)
   ${supplier ? 'return __invokeSupplier(__exported, __context, __wanted)' : ''}
@@ -2212,8 +2744,6 @@ export function buildSketchPluginBundle(
   await __rt.waitUntilDone()
   figma.closePlugin()
 })().catch(function(error) {
-  const message = 'Sketch command failed: ' + (error && error.message ? error.message : String(error))
-  try { figma.closePlugin(message) } catch (_) {}
   throw error
 });
 `

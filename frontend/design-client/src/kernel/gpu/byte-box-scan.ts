@@ -1,6 +1,9 @@
 import code from './byte-box-scan.wgsl?raw'
 import type { Texture } from './types'
 
+export const BYTE_BOX_TILED_MAX_RADIUS = 56
+export const BYTE_BOX_TILED_BLOCK_MIN_RADIUS = 24
+
 // Both rectangles must describe the same integral sample lattice. In this
 // range the fragment path's half-pixel centres and all taps are exact in f32.
 // A window contains at most 1025 bytes per channel, so the u32 sum is exact.
@@ -18,18 +21,34 @@ export function canScanByteBox(u: Float32Array, src: Texture, out: Texture): boo
   return true
 }
 
+export function selectByteBoxVariant(radius: number): 'tiled' | 'tiledBlocks' | 'scan' {
+  if (radius <= BYTE_BOX_TILED_MAX_RADIUS) {
+    return radius >= BYTE_BOX_TILED_BLOCK_MIN_RADIUS ? 'tiledBlocks' : 'tiled'
+  }
+  return 'scan'
+}
+
 export async function createByteBoxScan(device: GPUDevice) {
   device.pushErrorScope('validation')
-  let pending: Promise<GPUComputePipeline>
+  let pending: Promise<[GPUComputePipeline, GPUComputePipeline, GPUComputePipeline]>
   let validation: Promise<GPUError | null>
   try {
     const module = device.createShaderModule({ code, label: 'Exact byte box scan' })
-    pending = device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'boxScan' } })
+    pending = Promise.all([
+      device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'boxScan' } }),
+      device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'boxScanTiled' } }),
+      device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'boxScanTiledBlocks' } }),
+    ])
   } finally {
     // Pop synchronously so parallel pipeline preparation cannot share scopes.
     validation = device.popErrorScope()
   }
-  const [pipeline, error] = await Promise.all([pending, validation])
+  const [[pipeline, tiledPipeline, tiledBlocksPipeline], error] = await Promise.all([pending, validation])
   if (error) throw Error('Byte box pipeline unavailable')
-  return { pipeline, layout: pipeline.getBindGroupLayout(0) }
+  return {
+    pipeline,
+    layout: pipeline.getBindGroupLayout(0),
+    tiled: { pipeline: tiledPipeline, layout: tiledPipeline.getBindGroupLayout(0) },
+    tiledBlocks: { pipeline: tiledBlocksPipeline, layout: tiledBlocksPipeline.getBindGroupLayout(0) },
+  }
 }

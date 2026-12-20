@@ -1,5 +1,7 @@
 // Explicit, user-invoked image jobs. Credentials and provider transport stay in
 // the host; authored layers and history remain owned by the existing Editor.
+import { probeLocalVisionAvailability, removeBackgroundWithLocalVision } from './vision-bg-remove.mjs'
+
 const ENDPOINT = 'https://ark.cn-beijing.volces.com/api/v3/images/generations'
 export const SEEDREAM_MODELS = Object.freeze({
   pro: 'doubao-seedream-5-0-pro-260628',
@@ -12,7 +14,9 @@ export const MAX_GENERATE_VARIANTS = 4
 export const MAX_IMAGE_BYTES = 30 * 1024 ** 2
 export const MAX_TOTAL_IMAGE_BYTES = 64 * 1024 ** 2
 const MAX_RESPONSE_BYTES = 96 * 1024 ** 2
-const ALLOWED_RUN_KEYS = new Set(['requestId', 'mode', 'model', 'prompt', 'size', 'count', 'image'])
+const ALLOWED_RUN_KEYS = new Set(['requestId', 'mode', 'model', 'prompt', 'size', 'count', 'image', 'provider'])
+const ALLOWED_PROVIDERS = new Set(['auto', 'local', 'remote'])
+const DEFAULT_REMOVE_BG_PROMPT = '去除背景：分离主体与背景，输出透明前景主体层与背景层，保持原构图、颜色与细节不变。'
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 const fail = (code, message, extra) => Object.assign(new Error(message), { code, ...extra })
 const invalid = message => fail('DESIGN_AI_INVALID', message)
@@ -163,9 +167,14 @@ async function readJson(response, signal) {
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
 }
 
-export function createDesignAiHost({ fetchImpl = globalThis.fetch, env = process.env, timeoutMs = 180_000 } = {}) {
+export function createDesignAiHost({ fetchImpl = globalThis.fetch, env = process.env, timeoutMs = 180_000, localVision = null } = {}) {
   let sessionKey = '', active = null
   const key = () => sessionKey || env.ARK_API_KEY || ''
+  const probeLocal = () => (localVision?.probe ? localVision.probe() : probeLocalVisionAvailability())
+  const runLocalRemoveBg = (image, options) =>
+    localVision?.removeBackground
+      ? localVision.removeBackground(image, options)
+      : removeBackgroundWithLocalVision(image, options)
   const errorResult = error => {
     if (error?.code === 'unsupported_feature') {
       return {
@@ -175,14 +184,28 @@ export function createDesignAiHost({ fetchImpl = globalThis.fetch, env = process
         message: error.message,
       }
     }
+    const knownHostError =
+      typeof error?.code === 'string' &&
+      (error.code.startsWith('DESIGN_AI_') || error.code.startsWith('LOCAL_VISION_'))
     return {
       status: 'error',
       code: error?.code || 'DESIGN_AI_NETWORK',
-      message: error?.code?.startsWith('DESIGN_AI_') ? error.message : '无法连接图片服务，请检查网络后重试。',
+      message: knownHostError ? error.message : '无法连接图片服务，请检查网络后重试。',
     }
   }
   return {
-    status() { return { status: 'ok', configured: !!key(), busy: !!active, models: SEEDREAM_MODELS, maxVariants: MAX_GENERATE_VARIANTS } },
+    status() {
+      const local = probeLocal()
+      return {
+        status: 'ok',
+        configured: !!key(),
+        busy: !!active,
+        models: SEEDREAM_MODELS,
+        maxVariants: MAX_GENERATE_VARIANTS,
+        localRemoveBackground: !!local?.available,
+        ...(local?.available ? { localRemoveBackgroundEngine: local.engine || 'macos-vision' } : {}),
+      }
+    },
     configure(value) {
       if (active) return errorResult(fail('DESIGN_AI_BUSY', '请先等待或取消当前生成。'))
       if (!value || typeof value.apiKey !== 'string' || value.apiKey.length > 512 || /\s/.test(value.apiKey))
@@ -212,22 +235,76 @@ export function createDesignAiHost({ fetchImpl = globalThis.fetch, env = process
         for (const field of Object.keys(value)) {
           if (!ALLOWED_RUN_KEYS.has(field)) throw invalid(`不支持的图片任务参数：${field}。`)
         }
-        if (!key()) throw fail('DESIGN_AI_KEY', '请先连接火山方舟 API Key。')
+        const provider = value.provider === undefined ? 'auto' : value.provider
+        if (typeof provider !== 'string' || !ALLOWED_PROVIDERS.has(provider)) {
+          throw invalid('不支持的图片任务执行模式。')
+        }
         if (typeof value.requestId !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(value.requestId) ||
-            !Object.hasOwn(SEEDREAM_MODELS, value.model) || !['generate', 'decompose'].includes(value.mode))
+            !['generate', 'decompose', 'remove-background'].includes(value.mode))
           throw invalid('图片任务参数无效。')
-        const decomposition = value.mode === 'decompose'
+
+        if (value.mode === 'remove-background') {
+          normalizeCount(value.count, true)
+          if (!value.image) throw invalid('请先选择需要去除背景的图片。')
+          const validatedImage = inputImage(value.image)
+          const useLocal = provider === 'local' || (provider === 'auto' && !key())
+          if (useLocal) {
+            const local = probeLocal()
+            if (!local?.available) {
+              throw fail(
+                'LOCAL_VISION_UNAVAILABLE',
+                local?.reason || '当前系统不支持本机离线抠图。',
+              )
+            }
+            job = { id: value.requestId, controller: new AbortController() }; active = job
+            const localTimeout = Math.min(timeoutMs, 30_000)
+            const out = await runLocalRemoveBg(validatedImage, {
+              signal: job.controller.signal,
+              timeoutMs: localTimeout,
+            })
+            job.controller.signal.throwIfAborted()
+            return {
+              status: 'ok',
+              result: {
+                width: out.width,
+                height: out.height,
+                layers: [{
+                  name: '前景主体',
+                  zIndex: 0,
+                  x: 0,
+                  y: 0,
+                  width: out.width,
+                  height: out.height,
+                  imageWidth: out.width,
+                  imageHeight: out.height,
+                  uri: out.uri,
+                }],
+              },
+            }
+          }
+          if (!key()) throw fail('DESIGN_AI_KEY', '请先连接火山方舟 API Key。')
+        } else {
+          if (provider === 'local') throw invalid('仅去除背景模式支持本机离线执行。')
+          if (!key()) throw fail('DESIGN_AI_KEY', '请先连接火山方舟 API Key。')
+        }
+
+        const isRemoveBgRemote = value.mode === 'remove-background'
+        const resolvedModel = isRemoveBgRemote && value.model === undefined ? 'pro' : value.model
+        const resolvedSize = isRemoveBgRemote && value.size === undefined ? '2K' : value.size
+        const resolvedPrompt = isRemoveBgRemote && value.prompt === undefined ? DEFAULT_REMOVE_BG_PROMPT : value.prompt
+        if (!Object.hasOwn(SEEDREAM_MODELS, resolvedModel)) throw invalid('图片任务参数无效。')
+        const decomposition = value.mode === 'decompose' || isRemoveBgRemote
         const count = normalizeCount(value.count, decomposition)
-        if (typeof value.prompt !== 'string' || value.prompt.length > 6000 || (!decomposition && !value.prompt.trim()))
+        if (typeof resolvedPrompt !== 'string' || resolvedPrompt.length > 6000 || (!decomposition && !resolvedPrompt.trim()))
           throw invalid('请填写设计描述（最多 6000 字符）。')
-        if (!['1K', '1.5K', '2K'].includes(value.size)) throw invalid('请选择有效分辨率。')
+        if (!['1K', '1.5K', '2K'].includes(resolvedSize)) throw invalid('请选择有效分辨率。')
         if (decomposition && !value.image) throw invalid('请先选择需要分层的图片。')
-        const modelId = SEEDREAM_MODELS[value.model]
+        const modelId = SEEDREAM_MODELS[resolvedModel]
         const useSequentialBatch = !decomposition && count > 1 && supportsSequentialImageGeneration(modelId)
         const baseBody = {
           model: modelId,
-          prompt: value.prompt,
-          size: decomposition ? 'auto' : value.size,
+          prompt: resolvedPrompt,
+          size: decomposition ? 'auto' : resolvedSize,
           response_format: 'b64_json',
           output_format: 'png',
           watermark: true,

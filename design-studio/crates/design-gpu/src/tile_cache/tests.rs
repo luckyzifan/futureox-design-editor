@@ -1,10 +1,11 @@
 use super::*;
 use serde_json::json;
+use std::collections::BTreeMap;
 
 #[test]
 fn influence_index_matches_the_full_scan_for_every_tile() {
     let more: Vec<_> = (0..96).map(|i| format!("local-{i}")).collect();
-    let mut influence: BTreeMap<&str, Rect> = BTreeMap::new();
+    let mut influence_map: BTreeMap<&str, Rect> = BTreeMap::new();
     for (id, rect) in [
         ("a", Rect::new(0, 0, 10, 10)),
         ("b", Rect::new(500, 0, 600, 40)),
@@ -13,25 +14,32 @@ fn influence_index_matches_the_full_scan_for_every_tile() {
         ("e", Rect::new(0, 0, 0, 5)),
         ("f", Rect::new(2000, 0, 4, 4)),
         ("g", Rect::new(-5, 900, 3, 3)),
+        ("huge-bg", Rect::new(-100, -100, 4096, 4096)),
     ] {
-        influence.insert(id, rect);
+        influence_map.insert(id, rect);
     }
     for (i, id) in more.iter().enumerate() {
-        influence.insert(
+        influence_map.insert(
             id,
             Rect::new((i % 6 * 200) as i32, (i / 6 * 50) as i32, 25, 30),
         );
     }
-    let (width, height) = (1200, 1100);
+    let influence: Vec<(&str, Rect)> = influence_map.into_iter().collect();
+    let (width, height) = (2560, 2560);
     let tiles = tiles_for(width, height);
     let index = InfluenceIndex::new(&influence, &tiles);
-    assert!(!index.columns.is_empty());
+    assert!(!index.cells.is_empty());
+    assert!(
+        !index.large_nodes.is_empty(),
+        "oversized canvas background should route to large_nodes instead of collapsing the 2D grid"
+    );
     for tile in &tiles {
         assert_eq!(
             index.influencers(tile.rect),
             influencers(&influence, tile.rect),
-            "tile column {} rect {:?}",
+            "tile ({}, {}) rect {:?}",
             tile.col,
+            tile.row,
             tile.rect
         );
     }
@@ -44,6 +52,150 @@ fn influence_index_matches_the_full_scan_for_every_tile() {
         index.influencers(across_columns),
         influencers(&influence, across_columns)
     );
+    let across_rows = Rect::new(10, 500, 64, 64);
+    assert_eq!(
+        index.influencers(across_rows),
+        influencers(&influence, across_rows)
+    );
+}
+
+#[test]
+fn tile_key_2d_index_matches_reference_full_scan_and_backdrop_union_cull() {
+    let mut nodes = serde_json::Map::new();
+    let mut children = Vec::new();
+    // Oversized page background plus 160 distributed rectangles across 2D tile grid.
+    nodes.insert(
+        "000-bg".into(),
+        json!({
+            "id": "000-bg", "kind": "rectangle",
+            "width": 2560, "height": 2048,
+            "transform": [1, 0, 0, 1, 0.0, 0.0],
+            "fills": [{"kind": "solid", "color": "#f8f9fa"}]
+        }),
+    );
+    children.push("000-bg".to_string());
+    for i in 0..160 {
+        let id = format!("n-{i:03}");
+        nodes.insert(
+            id.clone(),
+            json!({
+                "id": id, "kind": "rectangle",
+                "width": 48, "height": 36,
+                "transform": [1, 0, 0, 1, (i % 16) as f64 * 150.0, (i / 16) as f64 * 190.0],
+                "fills": [{"kind": "solid", "color": "#4477dd"}]
+            }),
+        );
+        children.push(id);
+    }
+    // Two localized backdrop-blur overlays in distinct quadrants.
+    for (id, x, y) in [("glass-tl", 40.0, 40.0), ("glass-br", 1600.0, 1400.0)] {
+        nodes.insert(
+            id.into(),
+            json!({
+                "id": id, "kind": "rectangle",
+                "width": 220, "height": 180,
+                "transform": [1, 0, 0, 1, x, y],
+                "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 0.2}],
+                "effects": [{"kind": "background-blur", "radius": 12.0, "color": "#000000", "visible": true}]
+            }),
+        );
+        children.push(id.to_string());
+    }
+    let mut engine = Engine::new();
+    engine
+        .load_document(
+            &json!({
+                "schemaVersion": 2, "id": "spatial-2d", "name": "spatial-2d",
+                "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": children}],
+                "nodes": nodes
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let options: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 2560, "height": 2048,
+        "view": {"x": 0.0, "y": 0.0, "zoom": 1.0}, "rasterProfile": "figmaSubpixel"
+    }))
+    .unwrap();
+    let compiled = engine.compile_gpu(&options).unwrap();
+    let tiles = tiles_for(options.width, options.height);
+    let global = global_key(&compiled).unwrap();
+    let mut cache = TileCache::new();
+    let dense_keys = cache.node_keys_dense(&compiled).unwrap();
+    let dense_influence = influence_rects(&compiled);
+    let index = InfluenceIndex::new(&dense_influence, &tiles);
+    assert!(!index.cells.is_empty());
+    assert!(!index.large_nodes.is_empty());
+
+    // Reference BTreeMap calculation (exact pre-PR logic) for bit-exact parity check.
+    let mut ref_rects: BTreeMap<&str, Rect> = compiled
+        .nodes
+        .iter()
+        .map(|(id, node)| (id.as_str(), node.rect))
+        .collect();
+    for node in compiled.nodes.values() {
+        if let Some(mask) = &node.mask_id
+            && let Some(consumer) = ref_rects.get_mut(mask.as_str())
+        {
+            *consumer = consumer.union(node.rect);
+        }
+    }
+    let ref_samplers: Vec<(&str, Rect)> = compiled
+        .nodes
+        .iter()
+        .filter(|(_, n)| futureox_design_kernel::scene::selected_backdrop(&n.effects).is_some())
+        .map(|(id, n)| (id.as_str(), capture_rect(n)))
+        .collect();
+    assert_eq!(
+        ref_samplers.len(),
+        2,
+        "expected both backdrop blur samplers"
+    );
+    for (id, node) in &compiled.nodes {
+        for (sampler_id, capture) in &ref_samplers {
+            if *sampler_id != id.as_str()
+                && !node.rect.intersect(*capture).empty()
+                && let Some(rect) = ref_rects.get_mut(id.as_str())
+                && let Some(sampler) = compiled.nodes.get(*sampler_id)
+            {
+                *rect = rect.union(sampler.rect);
+            }
+        }
+    }
+    assert_eq!(
+        dense_influence,
+        ref_rects
+            .iter()
+            .map(|(&id, &r)| (id, r))
+            .collect::<Vec<_>>()
+    );
+    let ref_keys: BTreeMap<&str, Key> = compiled
+        .nodes
+        .iter()
+        .map(|(id, node)| (id.as_str(), node_key(&compiled, node).unwrap()))
+        .collect();
+    for tile in &tiles {
+        let fast = tile_key(&global, &index, &dense_keys, *tile);
+        let mut hasher = Sha256::new();
+        hasher.update(b"tile-v1");
+        hasher.update(global);
+        hasher.update(tile.col.to_le_bytes());
+        hasher.update(tile.row.to_le_bytes());
+        hasher.update(tile.rect.w.to_le_bytes());
+        hasher.update(tile.rect.h.to_le_bytes());
+        for (id, rect) in &ref_rects {
+            if !rect.intersect(tile.rect).empty() {
+                hasher.update(id.as_bytes());
+                hasher.update(ref_keys[id]);
+            }
+        }
+        let expected: Key = hasher.finalize().into();
+        assert_eq!(
+            fast, expected,
+            "tile ({}, {}) SHA-256 mismatch",
+            tile.col, tile.row
+        );
+    }
 }
 
 fn scene() -> GpuScene {
@@ -878,4 +1030,188 @@ fn fingerprint_charge_rejects_a_witness_past_the_byte_budget() {
     assert!(charge_fits(32, 8, 8, 32));
     assert!(!charge_fits(32, 0, 8, 32));
     assert!(fingerprint_charge(usize::MAX, 1).is_none());
+}
+
+#[test]
+#[ignore = "local timing comparison; not a correctness gate"]
+fn time_2d_spatial_influence_and_tile_key_vs_legacy() {
+    let mut nodes = serde_json::Map::new();
+    let mut children = Vec::new();
+    nodes.insert(
+        "0000-canvas-bg".into(),
+        json!({
+            "id": "0000-canvas-bg", "kind": "rectangle",
+            "width": 2560, "height": 3072,
+            "transform": [1, 0, 0, 1, 0.0, 0.0],
+            "fills": [{"kind": "solid", "color": "#ffffff"}]
+        }),
+    );
+    children.push("0000-canvas-bg".to_string());
+    for i in 0..2000usize {
+        let id = format!("node-{i:04}");
+        nodes.insert(
+            id.clone(),
+            json!({
+                "id": id, "kind": "rectangle",
+                "width": 44, "height": 32,
+                "transform": [1, 0, 0, 1, (i % 40) as f64 * 62.0 + 8.0, (i / 40) as f64 * 58.0 + 8.0],
+                "fills": [{"kind": "solid", "color": "#3366cc"}]
+            }),
+        );
+        children.push(id);
+    }
+    for s in 0..8usize {
+        let id = format!("glass-{s}");
+        nodes.insert(
+            id.clone(),
+            json!({
+                "id": id, "kind": "rectangle",
+                "width": 160, "height": 120,
+                "transform": [1, 0, 0, 1, (s % 4) as f64 * 620.0 + 40.0, (s / 4) as f64 * 1400.0 + 40.0],
+                "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 0.2}],
+                "effects": [{"kind": "background-blur", "radius": 12.0, "color": "#000000", "visible": true}]
+            }),
+        );
+        children.push(id);
+    }
+    let mut engine = Engine::new();
+    engine
+        .load_document(
+            &json!({
+                "schemaVersion": 2, "id": "spatial-bench", "name": "spatial-bench",
+                "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": children}],
+                "nodes": nodes
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let options: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 2560, "height": 3072,
+        "view": {"x": 0.0, "y": 0.0, "zoom": 1.0}, "rasterProfile": "figmaSubpixel"
+    }))
+    .unwrap();
+    let compiled = engine.compile_gpu(&options).unwrap();
+    let tiles = tiles_for(options.width, options.height);
+    let global = global_key(&compiled).unwrap();
+    let mut cache = TileCache::new();
+    let dense_keys = cache.node_keys_dense(&compiled).unwrap();
+    let legacy_keys: BTreeMap<&str, Key> = compiled
+        .nodes
+        .keys()
+        .zip(dense_keys.iter().copied())
+        .map(|(id, k)| (id.as_str(), k))
+        .collect();
+
+    // Exact pre-PR legacy 1D-column + BTreeMap path for A/B timing comparison.
+    let run_legacy = || -> Vec<Key> {
+        let mut rects: BTreeMap<&str, Rect> = compiled
+            .nodes
+            .iter()
+            .map(|(id, node)| (id.as_str(), node.rect))
+            .collect();
+        for node in compiled.nodes.values() {
+            if let Some(mask) = &node.mask_id
+                && let Some(consumer) = rects.get_mut(mask.as_str())
+            {
+                *consumer = consumer.union(node.rect);
+            }
+        }
+        let samplers: Vec<(&str, Rect)> = compiled
+            .nodes
+            .iter()
+            .filter(|(_, n)| futureox_design_kernel::scene::selected_backdrop(&n.effects).is_some())
+            .map(|(id, n)| (id.as_str(), capture_rect(n)))
+            .collect();
+        if !samplers.is_empty() {
+            for (id, node) in &compiled.nodes {
+                for (sampler_id, capture) in &samplers {
+                    if *sampler_id != id.as_str()
+                        && !node.rect.intersect(*capture).empty()
+                        && let Some(rect) = rects.get_mut(id.as_str())
+                        && let Some(sampler) = compiled.nodes.get(*sampler_id)
+                    {
+                        *rect = rect.union(sampler.rect);
+                    }
+                }
+            }
+        }
+        let side = i64::from(TILE_SIZE as i32);
+        let first_col = tiles.iter().map(|t| i64::from(t.col)).min().unwrap();
+        let last_col = tiles.iter().map(|t| i64::from(t.col)).max().unwrap();
+        let mut cols = vec![Vec::new(); (last_col - first_col + 1) as usize];
+        for (&id, &rect) in &rects {
+            if rect.empty() {
+                continue;
+            }
+            let l = i64::from(rect.x).div_euclid(side).max(first_col);
+            let r = (i64::from(rect.x) + i64::from(rect.w) - 1)
+                .div_euclid(side)
+                .min(last_col);
+            for c in l..=r {
+                cols[(c - first_col) as usize].push((id, rect));
+            }
+        }
+        tiles
+            .iter()
+            .map(|tile| {
+                let mut hasher = Sha256::new();
+                hasher.update(b"tile-v1");
+                hasher.update(global);
+                hasher.update(tile.col.to_le_bytes());
+                hasher.update(tile.row.to_le_bytes());
+                hasher.update(tile.rect.w.to_le_bytes());
+                hasher.update(tile.rect.h.to_le_bytes());
+                let bucket = &cols[(i64::from(tile.col) - first_col) as usize];
+                let ids: Vec<&str> = bucket
+                    .iter()
+                    .filter(|(_, r)| !r.intersect(tile.rect).empty())
+                    .map(|(id, _)| *id)
+                    .collect();
+                for id in ids {
+                    hasher.update(id.as_bytes());
+                    if let Some(key) = legacy_keys.get(id) {
+                        hasher.update(key);
+                    }
+                }
+                hasher.finalize().into()
+            })
+            .collect()
+    };
+
+    let run_fast = || -> Vec<Key> {
+        let influence = influence_rects(&compiled);
+        let index = InfluenceIndex::new(&influence, &tiles);
+        tiles
+            .iter()
+            .map(|tile| tile_key(&global, &index, &dense_keys, *tile))
+            .collect()
+    };
+
+    assert_eq!(run_legacy(), run_fast(), "bit-exact parity required");
+    let (mut base_ms, mut cand_ms) = (Vec::new(), Vec::new());
+    for round in 0..15 {
+        if round % 2 == 0 {
+            let t0 = Instant::now();
+            std::hint::black_box(run_legacy());
+            base_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            let t1 = Instant::now();
+            std::hint::black_box(run_fast());
+            cand_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
+        } else {
+            let t1 = Instant::now();
+            std::hint::black_box(run_fast());
+            cand_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
+            let t0 = Instant::now();
+            std::hint::black_box(run_legacy());
+            base_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    base_ms.sort_by(f64::total_cmp);
+    cand_ms.sort_by(f64::total_cmp);
+    let bm = base_ms[7];
+    let cm = cand_ms[7];
+    eprintln!(
+        "spatial_2d_2000nodes_30tiles_8backdrops: legacy_1d_btreemap={bm:.3}ms new_2d_dense={cm:.3}ms speedup={:.2}x",
+        bm / cm
+    );
 }

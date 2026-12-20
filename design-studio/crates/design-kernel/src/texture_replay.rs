@@ -125,12 +125,11 @@ fn row(m: Transform) -> Affine {
         m.0[5] as f32,
     ]
 }
-fn plain(node: &Node) -> bool {
+fn plain_common(node: &Node) -> bool {
     node.visible
         && node.opacity == 1.
         && !node.mask
         && node.composite_blend() == "normal"
-        && node.network.is_none()
         && node.derived_path.is_none()
         && node.boolean_operation.is_none()
         && node.instance.is_none()
@@ -139,6 +138,87 @@ fn plain(node: &Node) -> bool {
         && node.radii == [0.; 4]
         && node.smoothing == 0.
         && node.strokes.iter().all(|s| !s.visible || s.width <= 0.)
+}
+
+fn plain(node: &Node) -> bool {
+    plain_common(node) && node.network.is_none()
+}
+
+/// True when a `vector` node's network is a single closed straight-edge loop
+/// tracing the exact axis-aligned rectangle `[0, width] × [0, height]` (CW or
+/// CCW). Matches Figma's `PathQA-unclipped-vector-{cw,ccw}` controls, which
+/// produce byte-identical output to `PathQA-unclipped-rectangle`.
+pub(crate) fn is_axis_aligned_rect_vector(node: &Node) -> bool {
+    if node.kind != "vector"
+        || !plain_common(node)
+        || !size([node.width, node.height])
+        || node.corner_radius != 0.
+        || node.mask_chain.is_some()
+        || node.vector_geometry.is_some()
+        || node.repeat.is_some()
+        || node.spatial.is_some()
+    {
+        return false;
+    }
+    let Some(net) = &node.network else {
+        return false;
+    };
+    if net.vertices.len() != 4 || net.edges.len() != 4 {
+        return false;
+    }
+    if let Some(faces) = &net.filled_faces {
+        if faces.len() != 1
+            || faces[0].len() != 4
+            || !net.edges.iter().all(|e| faces[0].contains(&e.id))
+        {
+            return false;
+        }
+    }
+    let corners = [
+        (0., 0.),
+        (node.width, 0.),
+        (node.width, node.height),
+        (0., node.height),
+    ];
+    let mut corner_seen = [false; 4];
+    let mut vertex_corner = [0usize; 4];
+    for (vi, v) in net.vertices.iter().enumerate() {
+        let Some(ci) = corners.iter().position(|&(cx, cy)| v.x == cx && v.y == cy) else {
+            return false;
+        };
+        if corner_seen[ci] {
+            return false;
+        }
+        corner_seen[ci] = true;
+        vertex_corner[vi] = ci;
+    }
+    let corner_of = |id: &str| -> Option<usize> {
+        net.vertices
+            .iter()
+            .position(|v| v.id == id)
+            .map(|vi| vertex_corner[vi])
+    };
+    let mut side_seen = [false; 4];
+    for edge in &net.edges {
+        if edge.c1.is_some() || edge.c2.is_some() {
+            return false;
+        }
+        let (Some(a), Some(b)) = (corner_of(&edge.from), corner_of(&edge.to)) else {
+            return false;
+        };
+        let side = if (a + 1) % 4 == b {
+            a
+        } else if (b + 1) % 4 == a {
+            b
+        } else {
+            return false;
+        };
+        if side_seen[side] {
+            return false;
+        }
+        side_seen[side] = true;
+    }
+    side_seen.into_iter().all(|seen| seen)
 }
 // A .fig may store an sRGB byte channel as a normalized binary32 value.
 // Keep authored colors untouched. Only an exactly equivalent byte color
@@ -196,13 +276,14 @@ pub fn recipe(
     let Some(texture) = &effect.texture else {
         return Ok(None);
     };
+    let supported_shape =
+        (node.kind == "rectangle" && plain(node)) || is_axis_aligned_rect_vector(node);
     if texture
         .noise
         .as_deref()
         .is_some_and(|model| model != "figma")
         || doc.color_management.is_some()
-        || !plain(node)
-        || node.kind != "rectangle"
+        || !supported_shape
         || !node.children.is_empty()
         || !translation(node.transform)
         || node.effects.iter().filter(|e| e.visible).count() != 1

@@ -37,6 +37,11 @@ const DEFAULT_MOBILE_MAX_TOUCH_BATCH: u32 = 256;
 const HARD_CEILING_MAX_TOUCH_BATCH: u32 = 4096;
 
 #[inline]
+fn ffi_guard<T>(panic_value: T, work: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or(panic_value)
+}
+
+#[inline]
 fn ptr_is_aligned<T>(ptr: *const T) -> bool {
     (ptr as usize) % core::mem::align_of::<T>() == 0
 }
@@ -267,7 +272,7 @@ pub unsafe extern "C" fn futureox_mobile_session_create(
     if !policy.is_null() && !ptr_is_aligned(policy) {
         return core::ptr::null_mut();
     }
-    catch_unwind(AssertUnwindSafe(|| {
+    ffi_guard(core::ptr::null_mut(), || {
         let host_policy = if policy.is_null() {
             FutureoxMobileHostPolicy::default()
         } else {
@@ -279,8 +284,7 @@ pub unsafe extern "C" fn futureox_mobile_session_create(
             valid
         };
         Box::into_raw(Box::new(FutureoxMobileSession::new(host_policy)))
-    }))
-    .unwrap_or(core::ptr::null_mut())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -288,12 +292,12 @@ pub unsafe extern "C" fn futureox_mobile_session_destroy(session: *mut FutureoxM
     if session.is_null() {
         return;
     }
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    ffi_guard((), || {
         // SAFETY: `session` was allocated by `Box::into_raw` in `futureox_mobile_session_create`.
         unsafe {
             drop(Box::from_raw(session));
         }
-    }));
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -305,7 +309,7 @@ pub unsafe extern "C" fn futureox_mobile_session_load_document(
     if session.is_null() || utf8_ptr.is_null() {
         return FUTUREOX_MOBILE_ERR_NULL_POINTER;
     }
-    catch_unwind(AssertUnwindSafe(|| {
+    ffi_guard(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC, || {
         // SAFETY: `session` and `utf8_ptr[..utf8_len]` are non-null caller pointers.
         let sess = unsafe { &mut *session };
         if utf8_len == 0 || (utf8_len as u64) > sess.policy.max_document_bytes {
@@ -327,8 +331,7 @@ pub unsafe extern "C" fn futureox_mobile_session_load_document(
             first_page_id: summary.first_page_id,
         });
         FUTUREOX_MOBILE_OK
-    }))
-    .unwrap_or(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -338,14 +341,13 @@ pub unsafe extern "C" fn futureox_mobile_session_node_count(
     if session.is_null() {
         return 0;
     }
-    catch_unwind(AssertUnwindSafe(|| {
+    ffi_guard(0, || {
         // SAFETY: `session` is non-null.
         let sess = unsafe { &*session };
         sess.document
             .as_ref()
             .map_or(0, |summary| summary.node_count)
-    }))
-    .unwrap_or(0)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -359,7 +361,7 @@ pub unsafe extern "C" fn futureox_mobile_session_set_camera(
     if !ptr_is_aligned(camera) {
         return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
     }
-    catch_unwind(AssertUnwindSafe(|| {
+    ffi_guard(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC, || {
         // SAFETY: Both pointers are checked non-null.
         let sess = unsafe { &mut *session };
         let cam = unsafe { *camera };
@@ -368,8 +370,7 @@ pub unsafe extern "C" fn futureox_mobile_session_set_camera(
         }
         sess.camera = cam;
         FUTUREOX_MOBILE_OK
-    }))
-    .unwrap_or(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -390,7 +391,7 @@ pub unsafe extern "C" fn futureox_mobile_pinch_camera(
     if !ptr_is_aligned(current) || !ptr_is_aligned(out_next as *const FutureoxMobileCamera) {
         return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
     }
-    catch_unwind(AssertUnwindSafe(|| {
+    ffi_guard(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC, || {
         // SAFETY: `current` and `out_next` are checked non-null.
         let cur = unsafe { *current };
         if ![
@@ -433,8 +434,7 @@ pub unsafe extern "C" fn futureox_mobile_pinch_camera(
             *out_next = next;
         }
         FUTUREOX_MOBILE_OK
-    }))
-    .unwrap_or(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -454,7 +454,7 @@ pub unsafe extern "C" fn futureox_mobile_session_ingest_touches(
     {
         return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
     }
-    catch_unwind(AssertUnwindSafe(|| {
+    ffi_guard(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC, || {
         // SAFETY: `session` is non-null; `samples` is valid for `sample_count`.
         let sess = unsafe { &mut *session };
         if sample_count > sess.policy.max_touch_batch as usize {
@@ -513,8 +513,7 @@ pub unsafe extern "C" fn futureox_mobile_session_ingest_touches(
             }
         }
         FUTUREOX_MOBILE_OK
-    }))
-    .unwrap_or(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -542,7 +541,7 @@ pub unsafe extern "C" fn futureox_mobile_snap_guides_f64(
     {
         return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
     }
-    catch_unwind(AssertUnwindSafe(|| {
+    ffi_guard(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC, || {
         // SAFETY: Pointers and lengths validated above.
         let moving_slice = unsafe { core::slice::from_raw_parts(moving_rect4, 4) };
         let Some(moving) = rect_from_slice4(moving_slice) else {
@@ -576,8 +575,7 @@ pub unsafe extern "C" fn futureox_mobile_snap_guides_f64(
             core::ptr::copy_nonoverlapping(packet.as_ptr(), out_packet30, 30);
         }
         FUTUREOX_MOBILE_OK
-    }))
-    .unwrap_or(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -589,7 +587,7 @@ pub unsafe extern "C" fn futureox_mobile_session_render_rgba8(
     if session.is_null() || dst_rgba.is_null() {
         return FUTUREOX_MOBILE_ERR_NULL_POINTER;
     }
-    catch_unwind(AssertUnwindSafe(|| {
+    ffi_guard(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC, || {
         // SAFETY: `session` and `dst_rgba` are checked non-null.
         let sess = unsafe { &mut *session };
         let needed =
@@ -608,8 +606,7 @@ pub unsafe extern "C" fn futureox_mobile_session_render_rgba8(
             core::ptr::copy_nonoverlapping(rgba.as_ptr(), dst_rgba, needed);
         }
         FUTUREOX_MOBILE_OK
-    }))
-    .unwrap_or(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -622,7 +619,7 @@ pub unsafe extern "C" fn futureox_mobile_session_render_iosurface(
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        catch_unwind(AssertUnwindSafe(|| {
+        ffi_guard(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC, || {
             // SAFETY: `session` is non-null.
             let sess = unsafe { &mut *session };
             let Ok(mut slot) =
@@ -643,8 +640,7 @@ pub unsafe extern "C" fn futureox_mobile_session_render_iosurface(
                 return FUTUREOX_MOBILE_ERR_RENDER_FAILED;
             }
             FUTUREOX_MOBILE_OK
-        }))
-        .unwrap_or(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC)
+        })
     }
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
@@ -1197,5 +1193,17 @@ mod tests {
                 futureox_mobile_session_destroy(session);
             }
         }
+    }
+
+    #[test]
+    fn ffi_guard_contains_panics_with_the_declared_fallback() {
+        assert_eq!(
+            ffi_guard(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC, || -> i32 {
+                panic!("contained")
+            }),
+            FUTUREOX_MOBILE_ERR_INTERNAL_PANIC
+        );
+        assert_eq!(ffi_guard(0_u32, || 7_u32), 7);
+        assert_eq!(ffi_guard((), || ()), ());
     }
 }

@@ -165,6 +165,96 @@ impl Coordinates {
         let noise = reduced_dither_offset(x, y, self.software);
         Ok([t, noise, 0., 0.])
     }
+
+    /// Exact dense parameter grid for the measured axis/diagonal linear
+    /// gradients. `supported` constrains the matrix to a positive diagonal
+    /// affine inverse, so `u` is a pure column value and `v` a pure row value.
+    /// Precomputing them (and the dither phases) removes the per-pixel f64
+    /// affine hit and f32 division without changing any operation order:
+    /// `m[0] * px` is nonzero for every sample, so adding `m[2] * py` (±0)
+    /// leaves the same bits before the translation. Anything outside that
+    /// proven domain falls back to the original per-pixel sampler.
+    fn dense_field(&self, rect: Rect) -> Result<Option<Vec<f32>>, String> {
+        let Some(right) = rect.checked_right() else {
+            return Ok(None);
+        };
+        let Some(bottom) = rect.checked_bottom() else {
+            return Ok(None);
+        };
+        let Some(pixels) = (rect.w as usize).checked_mul(rect.h as usize) else {
+            return Ok(None);
+        };
+        let Some(count) = pixels.checked_mul(4) else {
+            return Ok(None);
+        };
+        if count > 16_777_216 {
+            return Ok(None);
+        }
+        if pixels == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let m = self.inverse.0;
+        if m[1] != 0.0 || m[2] != 0.0 {
+            return Ok(None);
+        }
+        let mut u_values = Vec::new();
+        u_values
+            .try_reserve_exact(rect.w as usize)
+            .map_err(|_| "Parameter field allocation failed".to_string())?;
+        let mut x_phases = Vec::new();
+        x_phases
+            .try_reserve_exact(rect.w as usize)
+            .map_err(|_| "Parameter field allocation failed".to_string())?;
+        for x in rect.x..right {
+            let px = f64::from(x) + self.sample[0];
+            let x_part = m[0] * px;
+            if x_part == 0.0 || !x_part.is_finite() {
+                return Ok(None);
+            }
+            let qx = x_part + m[4];
+            u_values.push(qx as f32 / self.size[0]);
+            x_phases.push(x.rem_euclid(DITHER_PHASE) as usize);
+        }
+        let mut v_values = Vec::new();
+        v_values
+            .try_reserve_exact(rect.h as usize)
+            .map_err(|_| "Parameter field allocation failed".to_string())?;
+        let mut y_phases = Vec::new();
+        y_phases
+            .try_reserve_exact(rect.h as usize)
+            .map_err(|_| "Parameter field allocation failed".to_string())?;
+        for y in rect.y..bottom {
+            let py = f64::from(y) + self.sample[1];
+            let y_part = m[3] * py;
+            if y_part == 0.0 || !y_part.is_finite() {
+                return Ok(None);
+            }
+            let qy = y_part + m[5];
+            v_values.push(qy as f32 / self.size[1]);
+            y_phases.push(y.rem_euclid(DITHER_PHASE) as usize);
+        }
+        let table = dither_table(self.software);
+        let direction = self.direction;
+        let values = crate::sampling::parameter_grid(rect, |x, y| {
+            let col = (x - rect.x) as usize;
+            let row = (y - rect.y) as usize;
+            let u = u_values[col];
+            let v = v_values[row];
+            let t = match direction {
+                0 => u,
+                1 => (u + v) * 0.5,
+                2 => v,
+                3 => ((1. - u) + v) * 0.5,
+                4 => 1. - u,
+                5 => ((1. - u) + (1. - v)) * 0.5,
+                6 => 1. - v,
+                _ => (u + (1. - v)) * 0.5,
+            };
+            let noise = table[y_phases[row] * DITHER_PHASE_SIDE + x_phases[col]];
+            Ok([t, noise, 0., 0.])
+        })?;
+        Ok(Some(values))
+    }
 }
 
 pub fn field(
@@ -174,8 +264,7 @@ pub fn field(
     paint: &Paint,
     sample: usize,
 ) -> Result<Vec<f32>, String> {
-    let coordinates = Coordinates::new(rect, matrix, size, paint, sample)?;
-    crate::sampling::parameter_grid(rect, |x, y| coordinates.at(x, y))
+    field_with_raster(rect, matrix, size, paint, sample, false)
 }
 
 pub fn field_with_raster(
@@ -187,6 +276,9 @@ pub fn field_with_raster(
     software: bool,
 ) -> Result<Vec<f32>, String> {
     let coordinates = Coordinates::with_raster(rect, matrix, size, paint, sample, software)?;
+    if let Some(values) = coordinates.dense_field(rect)? {
+        return Ok(values);
+    }
     crate::sampling::parameter_grid(rect, |x, y| coordinates.at(x, y))
 }
 
@@ -359,6 +451,67 @@ pub(crate) fn reduced_dither_offset(x: i32, y: i32, software: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dense_gradient_field_matches_per_pixel_reference_bits_exactly() {
+        let make_paint = |angle: f64| -> Paint {
+            serde_json::from_value(serde_json::json!({
+                "kind": "linear",
+                "color": "#000000",
+                "angle": angle,
+                "stops": [
+                    {"offset": 0, "color": "#000000"},
+                    {"offset": 1, "color": "#ffffff"}
+                ]
+            }))
+            .unwrap()
+        };
+        let sizes = [[317.5, 271.25], [1., 1.]];
+        let matrices = [
+            Transform::default(),
+            Transform([1.25, 0., 0., 0.75, 12.5, -7.25]),
+            Transform([1., 0., 0., 1., 0.375, 0.125]),
+            Transform([0.001, 0., 0., 0.0005, -150000., 90000.]),
+        ];
+        let rects = [
+            Rect::new(0, 0, 253, 177),
+            Rect::new(-37, -91, 61, 53),
+            Rect::new(1_000_000, -2_000_000, 7, 5),
+            Rect::new(0, 0, 0, 9),
+        ];
+        for angle in (0..8).map(|step| f64::from(step) * 45.) {
+            let paint = make_paint(angle);
+            for size in sizes {
+                for matrix in matrices {
+                    for rect in rects {
+                        for sample in 0..4 {
+                            for software in [false, true] {
+                                let coordinates = Coordinates::with_raster(
+                                    rect, matrix, size, &paint, sample, software,
+                                )
+                                .unwrap();
+                                let reference = crate::sampling::parameter_grid(rect, |x, y| {
+                                    coordinates.at(x, y)
+                                })
+                                .unwrap();
+                                let actual =
+                                    field_with_raster(rect, matrix, size, &paint, sample, software)
+                                        .unwrap();
+                                assert_eq!(actual.len(), reference.len());
+                                for (i, (a, b)) in actual.iter().zip(reference.iter()).enumerate() {
+                                    assert_eq!(
+                                        a.to_bits(),
+                                        b.to_bits(),
+                                        "angle={angle} size={size:?} rect={rect:?} sample={sample} software={software} index={i}: {a} {b}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn reduced_dither_lut_is_bit_exact_over_all_512x512_phases() {

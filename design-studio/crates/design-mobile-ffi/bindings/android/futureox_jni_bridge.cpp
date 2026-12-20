@@ -176,6 +176,69 @@ Java_com_futureox_design_mobile_FutureoxNative_nativeIngestTouchesDirect(
 }
 
 JNIEXPORT jint JNICALL
+Java_com_futureox_design_mobile_FutureoxNative_nativeSnapGuides(
+    JNIEnv* env,
+    jclass /*clazz*/,
+    jobject direct_moving_rect4,
+    jobject direct_parent_rect4,
+    jobject direct_sibling_rects4,
+    jint sibling_rect_count,
+    jdouble threshold,
+    jobject direct_out_packet30
+) {
+    if (env == nullptr || direct_moving_rect4 == nullptr || direct_out_packet30 == nullptr) {
+        return FUTUREOX_MOBILE_ERR_NULL_POINTER;
+    }
+    if (sibling_rect_count < 0 || sibling_rect_count > 65536 ||
+        (sibling_rect_count > 0 && direct_sibling_rects4 == nullptr)) {
+        return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
+    }
+    const auto* moving = static_cast<const double*>(
+        env->GetDirectBufferAddress(direct_moving_rect4));
+    const jlong moving_cap = env->GetDirectBufferCapacity(direct_moving_rect4);
+    if (moving == nullptr || moving_cap < 32 ||
+        reinterpret_cast<uintptr_t>(moving) % alignof(double) != 0) {
+        return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
+    }
+    const double* parent = nullptr;
+    if (direct_parent_rect4 != nullptr) {
+        parent = static_cast<const double*>(env->GetDirectBufferAddress(direct_parent_rect4));
+        const jlong parent_cap = env->GetDirectBufferCapacity(direct_parent_rect4);
+        if (parent == nullptr || parent_cap < 32 ||
+            reinterpret_cast<uintptr_t>(parent) % alignof(double) != 0) {
+            return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
+        }
+    }
+    const double* siblings = nullptr;
+    if (sibling_rect_count > 0) {
+        if (static_cast<uint64_t>(sibling_rect_count) > SIZE_MAX / (4u * sizeof(double))) {
+            return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
+        }
+        const size_t required = static_cast<size_t>(sibling_rect_count) * 4u * sizeof(double);
+        siblings = static_cast<const double*>(
+            env->GetDirectBufferAddress(direct_sibling_rects4));
+        const jlong siblings_cap = env->GetDirectBufferCapacity(direct_sibling_rects4);
+        if (siblings == nullptr || siblings_cap < static_cast<jlong>(required) ||
+            reinterpret_cast<uintptr_t>(siblings) % alignof(double) != 0) {
+            return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
+        }
+    }
+    auto* packet = static_cast<double*>(env->GetDirectBufferAddress(direct_out_packet30));
+    const jlong packet_cap = env->GetDirectBufferCapacity(direct_out_packet30);
+    if (packet == nullptr || packet_cap < 30 * static_cast<jlong>(sizeof(double)) ||
+        reinterpret_cast<uintptr_t>(packet) % alignof(double) != 0) {
+        return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
+    }
+    return futureox_mobile_snap_guides_f64(
+        moving,
+        parent,
+        siblings,
+        static_cast<size_t>(sibling_rect_count),
+        threshold,
+        packet);
+}
+
+JNIEXPORT jint JNICALL
 Java_com_futureox_design_mobile_FutureoxNative_nativeRenderRgba8Direct(
     JNIEnv* env,
     jclass /*clazz*/,

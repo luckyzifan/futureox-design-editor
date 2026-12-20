@@ -75,7 +75,7 @@ use futureox_design_kernel::{
     renderer::{pan_repaint_rects, shift_viewport_bytes_in_place},
 };
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 /// Cache upper bound: a viewport larger than this many tiles falls back to
@@ -606,11 +606,17 @@ fn node_key(scene: &GpuScene, n: &GpuNode) -> Result<Key, String> {
     Ok(hasher.finalize())
 }
 
-/// Influence rectangle per node: where edits to this node can change pixels.
-/// Starts at the compiled working rect; see the module docs for the mask and
-/// backdrop widening rules.
-fn influence_rects(scene: &GpuScene) -> BTreeMap<&str, Rect> {
-    let mut rects: BTreeMap<&str, Rect> = scene
+/// Nodes whose clamped tile footprint exceeds this threshold are stored once
+/// in `InfluenceIndex::large_nodes` rather than duplicated across many cells,
+/// preventing full-canvas backgrounds from collapsing the 2D grid back to a
+/// linear scan.
+const LARGE_NODE_TILE_THRESHOLD: i64 = 8;
+
+/// Influence rectangle per node in `scene.nodes`'s deterministic lexicographical
+/// id order: where edits to this node can change pixels. Starts at the compiled
+/// working rect; see the module docs for the mask and backdrop widening rules.
+fn influence_rects(scene: &GpuScene) -> Vec<(&str, Rect)> {
+    let mut rects: Vec<(&str, Rect)> = scene
         .nodes
         .iter()
         .map(|(id, node)| (id.as_str(), node.rect))
@@ -619,28 +625,37 @@ fn influence_rects(scene: &GpuScene) -> BTreeMap<&str, Rect> {
     // group output across the whole consumer rect.
     for node in scene.nodes.values() {
         if let Some(mask) = &node.mask_id
-            && let Some(consumer) = rects.get_mut(mask.as_str())
+            && let Ok(idx) = rects.binary_search_by(|(id, _)| (*id).cmp(mask.as_str()))
         {
-            *consumer = consumer.union(node.rect);
+            rects[idx].1 = rects[idx].1.union(node.rect);
         }
     }
     // Backdrop samplers read their capture region and emit across their own
     // rect, so content overlapping a capture inherits the sampler's rect.
-    let samplers: Vec<(&str, Rect)> = scene
-        .nodes
-        .iter()
-        .filter(|(_, n)| futureox_design_kernel::scene::selected_backdrop(&n.effects).is_some())
-        .map(|(id, n)| (id.as_str(), capture_rect(n)))
-        .collect();
-    if !samplers.is_empty() {
-        for (id, node) in &scene.nodes {
-            for (sampler_id, capture) in &samplers {
-                if *sampler_id != id.as_str()
-                    && !node.rect.intersect(*capture).empty()
-                    && let Some(rect) = rects.get_mut(id.as_str())
-                    && let Some(sampler) = scene.nodes.get(*sampler_id)
-                {
-                    *rect = rect.union(sampler.rect);
+    let mut samplers: Vec<(&str, Rect, Rect)> = Vec::new();
+    let mut capture_union: Option<Rect> = None;
+    for (id, node) in &scene.nodes {
+        if futureox_design_kernel::scene::selected_backdrop(&node.effects).is_some() {
+            let capture = capture_rect(node);
+            if !capture.empty() {
+                capture_union = Some(match capture_union {
+                    Some(existing) => existing.union(capture),
+                    None => capture,
+                });
+                samplers.push((id.as_str(), capture, node.rect));
+            }
+        }
+    }
+    if let Some(union_rect) = capture_union {
+        for (idx, (id, node)) in scene.nodes.iter().enumerate() {
+            // O(1) AABB reject for nodes outside all backdrop capture regions.
+            if node.rect.intersect(union_rect).empty() {
+                continue;
+            }
+            let rect = &mut rects[idx].1;
+            for &(sampler_id, capture, sampler_rect) in &samplers {
+                if sampler_id != id.as_str() && !node.rect.intersect(capture).empty() {
+                    *rect = rect.union(sampler_rect);
                 }
             }
         }
@@ -649,7 +664,7 @@ fn influence_rects(scene: &GpuScene) -> BTreeMap<&str, Rect> {
 }
 
 /// Nodes influencing a device rect, sorted for deterministic hashing.
-fn influencers<'a>(influence: &BTreeMap<&'a str, Rect>, rect: Rect) -> Vec<&'a str> {
+fn influencers<'a>(influence: &[(&'a str, Rect)], rect: Rect) -> Vec<&'a str> {
     influence
         .iter()
         .filter(|(_, r)| !r.intersect(rect).empty())
@@ -657,139 +672,211 @@ fn influencers<'a>(influence: &BTreeMap<&'a str, Rect>, rect: Rect) -> Vec<&'a s
         .collect()
 }
 
-/// Column-bucketed influence lookup.
+/// 2D tile-grid spatial influence lookup with large-span overflow list.
 ///
 /// [`influencers`] tests every influence rectangle for every tile, so a frame
-/// pays nodes x tiles rectangle tests. The index files each rectangle once
-/// under the tile columns its x range can touch, keeping the [`BTreeMap`] id
-/// order inside each bucket. A tile then tests only its own column and yields
-/// the identical sorted id list.
+/// pays nodes x tiles rectangle tests. The 2D index files each bounded node
+/// once under the `(col, row)` tile cells it can touch and places oversized
+/// backgrounds/artboards into a compact sorted `large_nodes` list so they
+/// never blow up the grid or trigger linear fallback. Streaming queries merge
+/// the tile cell with `large_nodes` in strictly ascending ordinal (= sorted id)
+/// order with zero per-tile heap allocations.
 struct InfluenceIndex<'a> {
-    influence: &'a BTreeMap<&'a str, Rect>,
+    influence: &'a [(&'a str, Rect)],
     first_column: i64,
-    columns: Vec<Vec<(&'a str, Rect)>>,
+    first_row: i64,
+    col_count: usize,
+    row_count: usize,
+    cells: Vec<Vec<u32>>,
+    large_nodes: Vec<u32>,
 }
 
 impl<'a> InfluenceIndex<'a> {
-    /// Bucket every influence rectangle into the tile columns of `tiles`. The
-    /// bucket count follows the tile grid, never the (host-owned) viewport
-    /// extent, so the index stays bounded by the cache budget.
-    fn new(influence: &'a BTreeMap<&'a str, Rect>, tiles: &[Tile]) -> Self {
-        let side = i64::from(TILE_SIZE as i32);
-        let Some(first_column) = tiles.iter().map(|tile| i64::from(tile.col)).min() else {
-            return Self {
-                influence,
-                first_column: 0,
-                columns: Vec::new(),
-            };
+    /// Bucket every influence rectangle into the 2D `(col, row)` tile grid of
+    /// `tiles`. The grid dimensions follow the tile grid, never the host-owned
+    /// viewport extent, so the index stays bounded by `MAX_CACHE_TILES`.
+    fn new(influence: &'a [(&'a str, Rect)], tiles: &[Tile]) -> Self {
+        let fallback = || Self {
+            influence,
+            first_column: 0,
+            first_row: 0,
+            col_count: 0,
+            row_count: 0,
+            cells: Vec::new(),
+            large_nodes: Vec::new(),
         };
-        let last_column = tiles
-            .iter()
-            .map(|tile| i64::from(tile.col))
-            .max()
-            .unwrap_or(first_column);
-        if first_column == last_column || influence.len() < 64 {
-            return Self {
-                influence,
-                first_column,
-                columns: Vec::new(),
-            };
+        let side = i64::from(TILE_SIZE as i32);
+        let Some(first_tile) = tiles.first() else {
+            return fallback();
+        };
+        let mut first_column = i64::from(first_tile.col);
+        let mut last_column = first_column;
+        let mut first_row = i64::from(first_tile.row);
+        let mut last_row = first_row;
+        for tile in &tiles[1..] {
+            let col = i64::from(tile.col);
+            let row = i64::from(tile.row);
+            first_column = first_column.min(col);
+            last_column = last_column.max(col);
+            first_row = first_row.min(row);
+            last_row = last_row.max(row);
         }
-        let mut columns = vec![Vec::new(); (last_column - first_column + 1) as usize];
-        let mut indexed = 0;
-        for (id, rect) in influence {
+        let Some(col_count) = usize::try_from(last_column - first_column + 1).ok() else {
+            return fallback();
+        };
+        let Some(row_count) = usize::try_from(last_row - first_row + 1).ok() else {
+            return fallback();
+        };
+        let Some(cell_count) = col_count.checked_mul(row_count) else {
+            return fallback();
+        };
+        if cell_count <= 1
+            || cell_count > MAX_CACHE_TILES
+            || influence.len() < 64
+            || u32::try_from(influence.len()).is_err()
+        {
+            return fallback();
+        }
+        let mut cells = vec![Vec::new(); cell_count];
+        let mut large_nodes = Vec::new();
+        for (ord, &(_, rect)) in influence.iter().enumerate() {
             // An empty rectangle intersects nothing, so no bucket needs it.
             if rect.empty() {
                 continue;
             }
             let left = i64::from(rect.x).div_euclid(side);
             let right = (i64::from(rect.x) + i64::from(rect.w) - 1).div_euclid(side);
-            let from = left.max(first_column);
-            let to = right.min(last_column);
-            if from > to {
+            let c_from = left.max(first_column);
+            let c_to = right.min(last_column);
+            if c_from > c_to {
                 continue;
             }
-            indexed += (to - from + 1) as usize;
-            if indexed > influence.len() * 2 {
-                return Self {
-                    influence,
-                    first_column,
-                    columns: Vec::new(),
-                };
+            let top = i64::from(rect.y).div_euclid(side);
+            let bottom = (i64::from(rect.y) + i64::from(rect.h) - 1).div_euclid(side);
+            let r_from = top.max(first_row);
+            let r_to = bottom.min(last_row);
+            if r_from > r_to {
+                continue;
             }
-            for column in from..=to {
-                if let Some(bucket) = usize::try_from(column - first_column)
-                    .ok()
-                    .and_then(|index| columns.get_mut(index))
-                {
-                    bucket.push((*id, *rect));
+            let ord_u32 = ord as u32;
+            let span = (c_to - c_from + 1).saturating_mul(r_to - r_from + 1);
+            if span > LARGE_NODE_TILE_THRESHOLD {
+                large_nodes.push(ord_u32);
+                continue;
+            }
+            for row in r_from..=r_to {
+                let row_offset = (row - first_row) as usize * col_count;
+                for col in c_from..=c_to {
+                    cells[row_offset + (col - first_column) as usize].push(ord_u32);
                 }
             }
         }
         Self {
             influence,
             first_column,
-            columns,
+            first_row,
+            col_count,
+            row_count,
+            cells,
+            large_nodes,
         }
     }
 
-    /// Stream influencing node ids for one tile directly without allocating a Vec.
-    fn for_each_influencer(&self, tile: Rect, mut visit: impl FnMut(&'a str)) {
-        let side = i64::from(TILE_SIZE as i32);
-        let left = i64::from(tile.x).div_euclid(side);
-        let right = (i64::from(tile.x) + i64::from(tile.w) - 1).div_euclid(side);
-        if left == right {
-            let column = left - self.first_column;
-            if let Some(bucket) = usize::try_from(column)
-                .ok()
-                .and_then(|index| self.columns.get(index))
+    /// Visit every influencing node `(ordinal, id)` for `tile` in the exact
+    /// same sorted id order [`influencers`] returns, with zero allocations.
+    fn for_each_influencer(&self, tile: Rect, mut visit: impl FnMut(usize, &'a str)) {
+        if tile.empty() {
+            return;
+        }
+        if !self.cells.is_empty() {
+            let side = i64::from(TILE_SIZE as i32);
+            let left = i64::from(tile.x).div_euclid(side);
+            let right = (i64::from(tile.x) + i64::from(tile.w) - 1).div_euclid(side);
+            let top = i64::from(tile.y).div_euclid(side);
+            let bottom = (i64::from(tile.y) + i64::from(tile.h) - 1).div_euclid(side);
+            if left == right
+                && top == bottom
+                && let (Ok(col_idx), Ok(row_idx)) = (
+                    usize::try_from(left - self.first_column),
+                    usize::try_from(top - self.first_row),
+                )
+                && col_idx < self.col_count
+                && row_idx < self.row_count
             {
-                for (id, r) in bucket {
-                    if !r.intersect(tile).empty() {
-                        visit(*id);
+                let cell = &self.cells[row_idx * self.col_count + col_idx];
+                let large = &self.large_nodes;
+                // Two-way merge of two strictly sorted, disjoint ordinal lists
+                // preserves exact lexicographical node id order.
+                let (mut ci, mut li) = (0usize, 0usize);
+                while ci < cell.len() && li < large.len() {
+                    let c_ord = cell[ci];
+                    let l_ord = large[li];
+                    let ord = if c_ord < l_ord {
+                        ci += 1;
+                        c_ord as usize
+                    } else {
+                        li += 1;
+                        l_ord as usize
+                    };
+                    let (id, rect) = self.influence[ord];
+                    if !rect.intersect(tile).empty() {
+                        visit(ord, id);
+                    }
+                }
+                while ci < cell.len() {
+                    let ord = cell[ci] as usize;
+                    ci += 1;
+                    let (id, rect) = self.influence[ord];
+                    if !rect.intersect(tile).empty() {
+                        visit(ord, id);
+                    }
+                }
+                while li < large.len() {
+                    let ord = large[li] as usize;
+                    li += 1;
+                    let (id, rect) = self.influence[ord];
+                    if !rect.intersect(tile).empty() {
+                        visit(ord, id);
                     }
                 }
                 return;
             }
         }
-        for (id, r) in self.influence {
-            if !r.intersect(tile).empty() {
-                visit(*id);
+        // Fallback for small scenes, cross-tile rects, or off-grid queries:
+        // scan the dense sorted slice so no caller receives a narrower set.
+        for (ord, &(id, rect)) in self.influence.iter().enumerate() {
+            if !rect.intersect(tile).empty() {
+                visit(ord, id);
             }
         }
     }
 
     /// Influencing node ids for one tile, in the same order [`influencers`]
     /// returns them. Bucketing only narrows the candidates: the exact
-    /// intersection below still decides, so the id set is identical.
+    /// intersection above still decides, so the id set is identical.
     #[cfg(test)]
     fn influencers(&self, tile: Rect) -> Vec<&'a str> {
         let mut out = Vec::new();
-        self.for_each_influencer(tile, |id| out.push(id));
+        self.for_each_influencer(tile, |_, id| out.push(id));
         out
     }
 }
 
-fn tile_key(
-    global: &Key,
-    influence: &InfluenceIndex<'_>,
-    node_keys: &BTreeMap<&str, Key>,
-    tile: Tile,
-) -> Key {
+fn tile_key(global: &Key, influence: &InfluenceIndex<'_>, node_keys: &[Key], tile: Tile) -> Key {
     let mut hasher = Sha256::new();
     hasher.update(b"tile-v1");
     hasher.update(global);
-    hasher.update(&tile.col.to_le_bytes());
-    hasher.update(&tile.row.to_le_bytes());
-    hasher.update(&tile.rect.w.to_le_bytes());
-    hasher.update(&tile.rect.h.to_le_bytes());
-    influence.for_each_influencer(tile.rect, |id| {
+    hasher.update(tile.col.to_le_bytes());
+    hasher.update(tile.row.to_le_bytes());
+    hasher.update(tile.rect.w.to_le_bytes());
+    hasher.update(tile.rect.h.to_le_bytes());
+    influence.for_each_influencer(tile.rect, |ord, id| {
         hasher.update(id.as_bytes());
-        if let Some(key) = node_keys.get(id) {
+        if let Some(key) = node_keys.get(ord) {
             hasher.update(key);
         }
     });
-    hasher.finalize()
+    hasher.finalize().into()
 }
 
 /// Split a presented full-frame buffer into per-tile cache entries.
@@ -1039,7 +1126,7 @@ impl TileCache {
             global_key: None,
             retained: None,
             pan_frame: None,
-            fingerprints: HashMap::default(),
+            fingerprints: HashMap::with_hasher(foldhash::quality::RandomState::default()),
             fingerprint_bytes: 0,
             fingerprint_epoch: 0,
             witness_scratch: Vec::new(),
@@ -1047,21 +1134,37 @@ impl TileCache {
         }
     }
 
-    /// Per-node keys. The returned key matches [`node_key`] for the same
-    /// scene. A stored key is reused only when the new exact witness compares
-    /// equal, byte for byte, with the witness that produced it.
-    fn node_keys<'s>(&mut self, scene: &'s GpuScene) -> Result<BTreeMap<&'s str, Key>, String> {
+    /// Dense per-node keys aligned 1:1 with `scene.nodes`'s sorted BTreeMap order.
+    /// Every returned key matches [`node_key`] for the same scene; a stored key
+    /// is reused only when the new exact witness compares equal byte-for-byte.
+    fn node_keys_dense(&mut self, scene: &GpuScene) -> Result<Vec<Key>, String> {
         self.fingerprint_epoch = self.fingerprint_epoch.checked_add(1).unwrap_or_else(|| {
             self.fingerprints.clear();
             self.fingerprint_bytes = 0;
             1
         });
-        let mut keys = BTreeMap::new();
+        let mut keys = Vec::with_capacity(scene.nodes.len());
         for (id, node) in &scene.nodes {
-            keys.insert(id.as_str(), self.fingerprint_for(id, scene, node)?);
+            keys.push(self.fingerprint_for(id, scene, node)?);
         }
         self.sweep_fingerprints();
         Ok(keys)
+    }
+
+    #[cfg(test)]
+    fn node_keys<'s>(
+        &mut self,
+        scene: &'s GpuScene,
+    ) -> Option<std::collections::BTreeMap<&'s str, Key>> {
+        let keys = self.node_keys_dense(scene).ok()?;
+        Some(
+            scene
+                .nodes
+                .keys()
+                .zip(keys)
+                .map(|(id, key)| (id.as_str(), key))
+                .collect(),
+        )
     }
 
     fn fingerprint_for(
@@ -1076,10 +1179,8 @@ impl TileCache {
             self.witness_scratch = scratch;
             return node_key(scene, node);
         };
-        if let Some(entry) = self
-            .fingerprints
-            .get_mut(id)
-            .filter(|entry| entry.witness == scratch)
+        if let Some(entry) = self.fingerprints.get_mut(id)
+            && entry.witness == scratch
         {
             entry.epoch = self.fingerprint_epoch;
             let key = entry.key;
@@ -1107,15 +1208,24 @@ impl TileCache {
             return;
         }
         self.fingerprint_bytes = self.fingerprint_bytes.saturating_sub(old) + charge;
-        self.fingerprints.insert(
-            id.to_owned(),
-            NodeFingerprint {
-                witness: self.witness_scratch.clone(),
-                key,
-                epoch: self.fingerprint_epoch,
-                charge,
-            },
-        );
+        if let Some(entry) = self.fingerprints.get_mut(id) {
+            // Reuse existing String key & witness Vec allocation in place.
+            entry.witness.clear();
+            entry.witness.extend_from_slice(&self.witness_scratch);
+            entry.key = key;
+            entry.epoch = self.fingerprint_epoch;
+            entry.charge = charge;
+        } else {
+            self.fingerprints.insert(
+                id.to_owned(),
+                NodeFingerprint {
+                    witness: self.witness_scratch.clone(),
+                    key,
+                    epoch: self.fingerprint_epoch,
+                    charge,
+                },
+            );
+        }
     }
 
     fn forget(&mut self, id: &str) {
@@ -1819,17 +1929,17 @@ impl TileCache {
 
         let key_started = Instant::now();
         let mut global = global_key(scene)?;
-        let node_keys = self.node_keys(scene)?;
+        let node_keys = self.node_keys_dense(scene)?;
         if partitioned {
             // Compound backdrop dependencies can extend beyond the usual
             // one-hop influence keys. A content change invalidates every
             // partitioned tile; an unchanged frame can replay them all.
             let mut whole = Sha256::new();
-            whole.update(&global);
-            for key in node_keys.values() {
+            whole.update(global);
+            for key in &node_keys {
                 whole.update(key);
             }
-            global = whole.finalize();
+            global = whole.finalize().into();
         }
         if self.global_key != Some((global, partitioned)) {
             // Viewport, raster settings or the crop policy changed. No tile

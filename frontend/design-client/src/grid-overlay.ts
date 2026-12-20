@@ -1,7 +1,9 @@
-import type { Bounds, DesignDocument, DesignNode, LayoutGrid, Matrix } from './model'
+import type { Bounds, DesignDocument, DesignNode, LayoutGrid, Matrix, Point } from './model'
 import { apply, bounds, boxPoints, inverse, worldMatrix } from './geometry'
 import { immutableDocument } from './immutable-document'
 import { authored_grid_spans_json, layout_grid_tracks_json, layout_grid_projection_json } from './generated/design-kernel/design_kernel'
+import { computeGridOccupancy, gridLayoutOverlay, snapPointToGridCell } from './canvas-layout-handles'
+export { snapPointToGridCell }
 export type GridAxisSpans = {
   axis: { cutoff: number; stride: number; roundedSectionSize: number; unroundedSectionSize: number }
   spans: { start: number; end: number }[]
@@ -56,6 +58,86 @@ export function gridOverlayCells(plan: GridOverlay | undefined, viewport?: Bound
 }
 export function gridOverlayRectangles(doc: DesignDocument, frameId: string) {
   return gridOverlayCells(gridOverlayPlan(doc, frameId))
+}
+export type GridOverlayCellState = {
+  col: number
+  row: number
+  columnStart: number
+  rowStart: number
+  x: number
+  y: number
+  width: number
+  height: number
+  points: Point[]
+  occupied: boolean
+}
+/** World-space CSS Grid cells annotated with occupancy so empty cells can render
+ * drop-zone highlights even when a grid frame has no children yet. */
+export function gridOverlayCellStates(
+  doc: DesignDocument,
+  frameId: string,
+  options?: { excludeChildId?: string; viewport?: Bounds },
+): GridOverlayCellState[] {
+  const frame = doc.nodes[frameId]
+  if (frame?.layout?.mode !== 'grid') return []
+  const plan = gridOverlayPlan(doc, frameId)
+  const { occupied } = computeGridOccupancy(doc, frameId, options?.excludeChildId)
+  if (plan) {
+    const { padding, matrix } = plan
+    const det = matrix[0] * matrix[3] - matrix[1] * matrix[2]
+    const local = options?.viewport && Number.isFinite(det) && Math.abs(det) > 1e-9
+      ? bounds(boxPoints(options.viewport).map(p => apply(inverse(matrix), p))) : undefined
+    const out: GridOverlayCellState[] = []
+    for (let r = 0; r < plan.rows.length; r++) {
+      const row = plan.rows[r]
+      if (local && (padding[0] + row.end < local.y || padding[0] + row.start > local.y + local.height)) continue
+      for (let c = 0; c < plan.cols.length; c++) {
+        const col = plan.cols[c]
+        if (local && (padding[3] + col.end < local.x || padding[3] + col.start > local.x + local.width)) continue
+        const x = padding[3] + col.start, y = padding[0] + row.start
+        const width = col.end - col.start, height = row.end - row.start
+        const points = [{ x, y }, { x: x + width, y }, { x: x + width, y: y + height }, { x, y: y + height }].map(p => apply(matrix, p))
+        const left = Math.min(...points.map(p => p.x)), top = Math.min(...points.map(p => p.y))
+        out.push({
+          col: c,
+          row: r,
+          columnStart: c + 1,
+          rowStart: r + 1,
+          x: left,
+          y: top,
+          width: Math.max(...points.map(p => p.x)) - left,
+          height: Math.max(...points.map(p => p.y)) - top,
+          points,
+          occupied: Boolean(occupied[r]?.[c]),
+        })
+      }
+    }
+    return out
+  }
+  const overlay = gridLayoutOverlay(doc, frameId, { excludeChildId: options?.excludeChildId })
+  if (!overlay) return []
+  const matrix = worldMatrix(doc, frameId)
+  return overlay.cells.map(cell => {
+    const points = [
+      { x: cell.x, y: cell.y },
+      { x: cell.x + cell.width, y: cell.y },
+      { x: cell.x + cell.width, y: cell.y + cell.height },
+      { x: cell.x, y: cell.y + cell.height },
+    ].map(p => apply(matrix, p))
+    const left = Math.min(...points.map(p => p.x)), top = Math.min(...points.map(p => p.y))
+    return {
+      col: cell.col,
+      row: cell.row,
+      columnStart: cell.col + 1,
+      rowStart: cell.row + 1,
+      x: left,
+      y: top,
+      width: Math.max(...points.map(p => p.x)) - left,
+      height: Math.max(...points.map(p => p.y)) - top,
+      points,
+      occupied: cell.occupied,
+    }
+  })
 }
 /** Authored layout-grid bands (Sketch grid/layout dicts, Figma layoutGrids):
  * lit track rectangles from the same kernel section predicate, packed on

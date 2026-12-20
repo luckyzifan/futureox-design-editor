@@ -14,11 +14,18 @@ fn btAlpha(pixel:vec2<i32>)->u32{
  return u32(round(textureLoad(sourceAlpha,pixel,0).a*255.));
 }
 fn btByte(numerator:vec2<u32>,denominator:u32)->u32{
- var low=0u;var high=256u;
- for(var bit=0u;bit<8u;bit=bit+1u){let middle=(low+high)/2u;
-  if(btLe(btMul(denominator,middle),numerator)){low=middle;}else{high=middle;}
+ // Estimate quotient in f32 (error <= 1e-3 for q <= 255) and certify exact
+ // floor(numerator / denominator) with a single 64-bit multiply + <=1 step.
+ let approx=floor((f32(numerator.y)*4294967296.0+f32(numerator.x))/f32(denominator));
+ var low=min(255u,u32(max(approx,0.0)));
+ var prod=btMul(denominator,low);
+ if(!btLe(prod,numerator)){
+  low=low-1u;prod=btSub(prod,vec2<u32>(denominator,0u));
+ }else if(low<255u){
+  let next=btAdd(prod,vec2<u32>(denominator,0u));
+  if(btLe(next,numerator)){low=low+1u;prod=next;}
  }
- let remainder=btSub(numerator,btMul(denominator,low));let twice=remainder.x*2u;
+ let remainder=btSub(numerator,prod);let twice=remainder.x*2u;
  let up=twice>denominator||(twice==denominator&&(low&1u)!=0u);
  return low+select(0u,1u,up);
 }

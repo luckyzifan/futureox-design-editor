@@ -112,6 +112,33 @@ export function blankStroke(width: number): Stroke {
   made.cap = 'butt'
   return made
 }
+function parseNoiseSize(value: unknown, defaultSize: [number, number]): [number, number] {
+  if (value === undefined) return [...defaultSize]
+  if (typeof value === 'number') {
+    const n = finite(value, 'effect.noiseSize', 0.001, 10000)
+    return [n, n]
+  }
+  if (Array.isArray(value) && value.length === 2) {
+    return [
+      finite(value[0], 'effect.noiseSize[0]', 0.001, 10000),
+      finite(value[1], 'effect.noiseSize[1]', 0.001, 10000),
+    ]
+  }
+  throw new PluginApiError('invalid_value', 'effect.noiseSize must be a positive number or [width, height]')
+}
+
+function parseEffectPoint(value: unknown, field: string, fallback: [number, number]): [number, number] {
+  if (value === undefined) return [...fallback]
+  if (Array.isArray(value) && value.length === 2) {
+    return [finite(value[0], `${field}[0]`, -1e7, 1e7), finite(value[1], `${field}[1]`, -1e7, 1e7)]
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const rec = value as Record<string, unknown>
+    return [finite(rec.x, `${field}.x`, -1e7, 1e7), finite(rec.y, `${field}.y`, -1e7, 1e7)]
+  }
+  throw new PluginApiError('invalid_value', `${field} must be [x, y] or { x, y }`)
+}
+
 export function mapEffects(value: unknown): Effect[] {
   if (!Array.isArray(value) || value.length > 16) throw new PluginApiError('invalid_value', 'effects must be an array of at most 16 effects')
   return value.map(item => {
@@ -130,7 +157,48 @@ export function mapEffects(value: unknown): Effect[] {
       made.spread = finite(effectValue.spread ?? 0, 'effect.spread', -1e7, 1e7)
       return made
     }
+    if (
+      effectValue.type === 'PROGRESSIVE_BLUR' ||
+      ((effectValue.type === 'LAYER_BLUR' || effectValue.type === 'BACKGROUND_BLUR') &&
+        effectValue.blurType === 'PROGRESSIVE')
+    ) {
+      let kind: 'blur' | 'background-blur' = 'blur'
+      if (effectValue.type === 'BACKGROUND_BLUR') {
+        kind = 'background-blur'
+      } else if (effectValue.type === 'PROGRESSIVE_BLUR' && effectValue.blurTarget !== undefined) {
+        const target = String(effectValue.blurTarget)
+        if (target === 'BACKGROUND') kind = 'background-blur'
+        else if (target !== 'LAYER') throw new PluginApiError('invalid_value', 'effect.blurTarget must be LAYER or BACKGROUND')
+      }
+      const made = effect(kind)
+      made.visible = visible
+      made.radius = finite(effectValue.radius ?? 12, 'effect.radius', 0, 1000)
+      made.x = 0
+      made.y = 0
+      made.spread = 0
+      made.opacity = 1
+      const start = parseEffectPoint(effectValue.start ?? effectValue.startOffset, 'effect.start', [0, 0])
+      const end = parseEffectPoint(effectValue.end ?? effectValue.endOffset, 'effect.end', [0, 100])
+      let startCount: number
+      if (effectValue.startCount !== undefined) {
+        startCount = finite(effectValue.startCount, 'effect.startCount', 0, 64)
+      } else if (effectValue.startRadius !== undefined) {
+        const sr = finite(effectValue.startRadius, 'effect.startRadius', 0, 1000)
+        startCount = made.radius > 0 ? Math.min(64, sr / made.radius) : 0
+      } else {
+        startCount = 0
+      }
+      const endCount = effectValue.endCount !== undefined
+        ? finite(effectValue.endCount, 'effect.endCount', 0, 64)
+        : 1
+      const smooth = effectValue.smooth === undefined ? true : boolean(effectValue.smooth, 'effect.smooth')
+      made.gradientBlur = { start, end, startCount, endCount, smooth }
+      return made
+    }
     if (effectValue.type === 'LAYER_BLUR' || effectValue.type === 'BACKGROUND_BLUR') {
+      if (effectValue.blurType !== undefined && effectValue.blurType !== 'NORMAL') {
+        throw new PluginApiError('unsupported_api', `blurType ${String(effectValue.blurType)} is not available`)
+      }
       const made = effect(effectValue.type === 'LAYER_BLUR' ? 'blur' : 'background-blur')
       made.visible = visible
       made.radius = finite(effectValue.radius ?? 0, 'effect.radius', 0, 1000)
@@ -138,6 +206,110 @@ export function mapEffects(value: unknown): Effect[] {
       made.y = 0
       made.spread = 0
       made.opacity = 1
+      return made
+    }
+    if (effectValue.type === 'GLASS') {
+      const made = effect('glass')
+      made.visible = visible
+      made.radius = finite(effectValue.radius ?? 0, 'effect.radius', 0, 1000)
+      made.x = 0
+      made.y = 0
+      made.spread = 0
+      made.opacity = 1
+      const glass: NonNullable<Effect['glass']> = {
+        depth: finite(effectValue.depth ?? 8, 'effect.depth', 0, 1000),
+        refraction: finite(effectValue.refraction ?? 0.5, 'effect.refraction', 0, 1),
+        dispersion: finite(effectValue.dispersion ?? 0, 'effect.dispersion', 0, 1),
+        lightAngle: finite(effectValue.lightAngle ?? effectValue.specularAngle ?? 45, 'effect.lightAngle', -1e7, 1e7),
+        lightIntensity: finite(effectValue.lightIntensity ?? effectValue.specularIntensity ?? 0.5, 'effect.lightIntensity', 0, 1),
+      }
+      if (effectValue.splay !== undefined) {
+        glass.splay = finite(effectValue.splay, 'effect.splay', 0, 1)
+      }
+      if (effectValue.bevelSize !== undefined) {
+        glass.bevelSize = finite(effectValue.bevelSize, 'effect.bevelSize', 0.001, 1000)
+      }
+      if (effectValue.material !== undefined) {
+        const normalized = String(effectValue.material).toLowerCase()
+        if (normalized !== 'clear' && normalized !== 'tinted' && normalized !== 'custom') {
+          throw new PluginApiError('invalid_value', 'effect.material must be clear, tinted, or custom')
+        }
+        glass.material = normalized
+      }
+      if (effectValue.tintColor !== undefined) {
+        if (typeof effectValue.tintColor === 'string') {
+          if (!/^#[0-9a-f]{6}$/i.test(effectValue.tintColor.trim())) {
+            throw new PluginApiError('invalid_value', 'effect.tintColor must be a Figma RGBA object or #rrggbb hex color')
+          }
+          glass.tintColor = effectValue.tintColor.trim().toLowerCase()
+        } else {
+          glass.tintColor = figmaColorToHex(effectValue.tintColor).hex
+        }
+        made.color = glass.tintColor
+      }
+      made.glass = glass
+      return made
+    }
+    if (effectValue.type === 'NOISE') {
+      const made = effect('noise')
+      made.visible = visible
+      const rawType = effectValue.noiseType === undefined ? 'MONOTONE' : String(effectValue.noiseType).toUpperCase()
+      const noiseModes: Record<string, NonNullable<Effect['noise']>['mode']> = {
+        MONOTONE: 'monotone',
+        DUOTONE: 'duotone',
+        MULTITONE: 'multitone',
+      }
+      const mode = noiseModes[rawType]
+      if (!mode) throw new PluginApiError('invalid_value', 'effect.noiseType must be MONOTONE, DUOTONE, or MULTITONE')
+      const density = finite(effectValue.density ?? 0.5, 'effect.density', 0, 1)
+      const noiseSize = parseNoiseSize(effectValue.noiseSize, [4, 4])
+      if (effectValue.color !== undefined) {
+        const color = figmaColorToHex(effectValue.color)
+        made.color = color.hex
+        made.opacity = color.alpha
+      } else {
+        made.color = '#000000'
+        made.opacity = 1
+      }
+      if (effectValue.blendMode !== undefined) {
+        const rawBlend = String(effectValue.blendMode)
+        const blend = Object.hasOwn(FIGMA_TO_BLEND, rawBlend) ? FIGMA_TO_BLEND[rawBlend] : undefined
+        if (!blend || !blendModes.includes(blend as NonNullable<Effect['blend']>)) {
+          throw new PluginApiError('unsupported_api', `Blend mode ${rawBlend} is not available`)
+        }
+        made.blend = blend as NonNullable<Effect['blend']>
+      }
+      const noiseParams: NonNullable<Effect['noise']> = { mode, density, noiseSize }
+      if (effectValue.secondaryColor !== undefined) {
+        if (mode !== 'duotone') {
+          throw new PluginApiError('invalid_value', 'effect.secondaryColor is only valid for DUOTONE noise')
+        }
+        noiseParams.secondaryColor = figmaColorToHex(effectValue.secondaryColor).hex
+      }
+      if (effectValue.seed !== undefined) {
+        if (typeof effectValue.seed !== 'number' || !Number.isInteger(effectValue.seed) || effectValue.seed < 0 || effectValue.seed > 4294967295) {
+          throw new PluginApiError('invalid_value', 'effect.seed must be an integer between 0 and 4294967295')
+        }
+        noiseParams.seed = effectValue.seed
+      }
+      made.noise = noiseParams
+      return made
+    }
+    if (effectValue.type === 'TEXTURE') {
+      const made = effect('texture')
+      made.visible = visible
+      made.radius = finite(effectValue.radius ?? 4, 'effect.radius', 0, 1000)
+      const noiseSize = parseNoiseSize(effectValue.noiseSize, [8, 8])
+      const clipToShape = effectValue.clipToShape === undefined ? true : boolean(effectValue.clipToShape, 'effect.clipToShape')
+      const textureParams: NonNullable<Effect['texture']> = { noiseSize, clipToShape }
+      if (effectValue.noise !== undefined) {
+        const style = String(effectValue.noise).toLowerCase()
+        if (style !== 'figma' && style !== 'gabor' && style !== 'perlin') {
+          throw new PluginApiError('invalid_value', 'effect.noise must be figma, gabor, or perlin')
+        }
+        textureParams.noise = style
+      }
+      made.texture = textureParams
       return made
     }
     throw new PluginApiError('unsupported_api', `Effect ${String(effectValue.type)} is not available`)
@@ -158,8 +330,22 @@ export function mapNodeFills(value: unknown, images: Map<string, PluginImage>, i
   const used = new Set<string>()
   return next.map((mapped, i) => {
     const raw = source[i]
-    if (mapped.kind !== 'image' || typeof raw.__futureoxPaintOrigin !== 'string') return mapped
-    if (!raw.__futureoxPaintOrigin.startsWith(id + ':')) return mapped
+    if (typeof raw.__futureoxPaintOrigin !== 'string' || !raw.__futureoxPaintOrigin.startsWith(id + ':')) return mapped
+    if (mapped.kind === 'solid') {
+      const origin = previous.find(p => p.kind === 'solid' && id + ':' + p.id === raw.__futureoxPaintOrigin)
+      if (!origin || used.has(origin.id)) return mapped
+      const projected = solidPaintView(origin)
+      const color = record(raw.color, 'fill.color')
+      // Preserve authored data only when the guest returned its own unchanged view.
+      if (color.r === projected.color.r && color.g === projected.color.g && color.b === projected.color.b &&
+          (color.a ?? 1) === 1 && (raw.opacity ?? 1) === projected.opacity &&
+          (raw.visible ?? true) === projected.visible && (raw.blendMode ?? 'NORMAL') === projected.blendMode) {
+        used.add(origin.id)
+        return origin
+      }
+      return mapped
+    }
+    if (mapped.kind !== 'image') return mapped
     const origin = previous.find(p => hasLocalImageSettings(p) && id + ':' + p.id === raw.__futureoxPaintOrigin)
     if (!origin) throw new PluginApiError('image_paint_changed', 'The source image fill changed. Read fills again before writing.')
     if (raw.scaleMode !== authoredImageMode(origin) || ['imageTransform', 'filters', 'scalingFactor', 'rotation'].some(k => Object.hasOwn(raw, k)))
@@ -173,6 +359,12 @@ export function mapNodeFills(value: unknown, images: Map<string, PluginImage>, i
 
 function figmaPaintBlend(blend: Paint['blend']) {
   return blend === 'plus-lighter' ? 'LINEAR_DODGE' : blend === 'plus-darker' ? 'LINEAR_BURN' : BLEND_TO_FIGMA[blend]
+}
+
+function solidPaintView(item: Paint) {
+  const c = hexToFigmaColor(item.color)
+  return { type: 'SOLID', color: { r: c.r, g: c.g, b: c.b }, opacity: Math.min(1, item.opacity * (c.a ?? 1)),
+    visible: item.visible, blendMode: figmaPaintBlend(item.blend) }
 }
 
 export function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, urls?: Map<string, string>, nodeId?: string) {
@@ -194,10 +386,7 @@ export function toFigmaFills(fills: Paint[], images?: Map<string, PluginImage>, 
       const keep = nodeId && hasLocalImageSettings(item) ? { __futureoxPaintOrigin: nodeId + ':' + item.id } : {}
       return { type: 'IMAGE', imageHash: hash, scaleMode: keep.__futureoxPaintOrigin ? authoredImageMode(item) : scale, opacity: item.opacity, visible: item.visible, blendMode, ...keep }
     }
-    if (item.kind === 'solid') {
-      const c = hexToFigmaColor(item.color)
-      return { type: 'SOLID', color: { r: c.r, g: c.g, b: c.b }, opacity: Math.min(1, item.opacity * (c.a ?? 1)), visible: item.visible, blendMode }
-    }
+    if (item.kind === 'solid') return { ...solidPaintView(item), ...(nodeId ? { __futureoxPaintOrigin: nodeId + ':' + item.id } : {}) }
     const gradient = item.kind === 'linear' ? 'GRADIENT_LINEAR'
       : item.kind === 'radial' ? 'GRADIENT_RADIAL'
         : item.kind === 'angular' ? 'GRADIENT_ANGULAR'
@@ -222,8 +411,64 @@ export function toFigmaEffects(effects: Effect[]) {
       type: item.kind === 'shadow' ? 'DROP_SHADOW' : 'INNER_SHADOW', visible: item.visible,
       color: { ...hexToFigmaColor(item.color), a: item.opacity }, offset: { x: item.x, y: item.y }, radius: item.radius, spread: item.spread,
     }
+    if ((item.kind === 'blur' || item.kind === 'gaussian-blur' || item.kind === 'background-blur') && item.gradientBlur) {
+      return {
+        type: 'PROGRESSIVE_BLUR',
+        blurType: 'PROGRESSIVE',
+        blurTarget: item.kind === 'background-blur' ? 'BACKGROUND' : 'LAYER',
+        visible: item.visible,
+        radius: item.radius,
+        start: [...item.gradientBlur.start],
+        end: [...item.gradientBlur.end],
+        startCount: item.gradientBlur.startCount,
+        endCount: item.gradientBlur.endCount,
+        smooth: item.gradientBlur.smooth,
+      }
+    }
     if (item.kind === 'blur' || item.kind === 'background-blur') return {
       type: item.kind === 'blur' ? 'LAYER_BLUR' : 'BACKGROUND_BLUR', visible: item.visible, radius: item.radius,
+    }
+    if (item.kind === 'glass' && item.glass) {
+      const g = item.glass
+      return {
+        type: 'GLASS',
+        visible: item.visible,
+        radius: item.radius,
+        depth: g.depth,
+        refraction: g.refraction,
+        dispersion: g.dispersion,
+        lightAngle: g.lightAngle,
+        lightIntensity: g.lightIntensity,
+        ...(g.splay !== undefined ? { splay: g.splay } : {}),
+        ...(g.bevelSize !== undefined ? { bevelSize: g.bevelSize } : {}),
+        ...(g.material ? { material: g.material } : {}),
+        ...(g.tintColor ? { tintColor: hexToFigmaColor(g.tintColor) } : {}),
+      }
+    }
+    if (item.kind === 'noise' && item.noise) {
+      const n = item.noise
+      return {
+        type: 'NOISE',
+        visible: item.visible,
+        noiseType: n.mode.toUpperCase(),
+        density: n.density,
+        noiseSize: n.noiseSize[0] === n.noiseSize[1] ? n.noiseSize[0] : [...n.noiseSize],
+        color: { ...hexToFigmaColor(item.color), a: item.opacity },
+        blendMode: BLEND_TO_FIGMA[item.blend ?? 'normal'] || 'NORMAL',
+        ...(n.secondaryColor ? { secondaryColor: hexToFigmaColor(n.secondaryColor) } : {}),
+        ...(n.seed !== undefined ? { seed: n.seed } : {}),
+      }
+    }
+    if (item.kind === 'texture' && item.texture) {
+      const t = item.texture
+      return {
+        type: 'TEXTURE',
+        visible: item.visible,
+        radius: item.radius,
+        noiseSize: t.noiseSize[0] === t.noiseSize[1] ? t.noiseSize[0] : [...t.noiseSize],
+        clipToShape: t.clipToShape,
+        ...(t.noise ? { noise: t.noise } : {}),
+      }
     }
     return { type: 'UNSUPPORTED', kind: item.kind }
   })

@@ -261,3 +261,26 @@ test('staged desktop bundle (--bundle-dir) maps every shipped component 1:1 to i
   assert.equal(packagedViaBundleFlag.producedFrom, 'release_package_bytes')
   assert.equal(packagedViaBundleFlag.fromPackage.thirdPartyNoticesDocument.sha256, noticesTrace.sha256)
 })
+
+test('all shipped Rust targets (Linux, macOS, Windows x64/arm64, WASM) have complete third-party notice texts (#88)', () => {
+  const report = buildComponentInventory({
+    root: repoRoot,
+    releaseDir: path.join(repoRoot, 'frontend/design-desktop/release-missing'),
+    electronDist: null,
+  })
+  assert.deepEqual(report.rust.errors, [], `cargo tree failed for a target: ${JSON.stringify(report.rust.errors)}`)
+  const rustGaps = report.rust.crates.filter(crate => crate.thirdParty && !crate.traceable)
+  assert.deepEqual(
+    rustGaps.map(crate => `${crate.id} (${crate.platforms.join(',')}): ${crate.gap}`),
+    [],
+    'Every third-party crate shipped on Linux, macOS, Windows, or WASM must have materialized notice texts under third-party-notices/cargo/',
+  )
+  assert.equal(
+    report.measurement.distributedRustCratesWithNoticeText,
+    report.measurement.distributedRustCrates,
+  )
+  const brokenNotices = [...report.notices, ...(report.referenceNotices ?? [])].filter(item => !item.matchesInventory)
+  assert.deepEqual(brokenNotices, [])
+  assert.deepEqual(report.fonts.filter(font => !font.traceable), [])
+  assert.deepEqual(report.unresolvedPackageInputs, [])
+})

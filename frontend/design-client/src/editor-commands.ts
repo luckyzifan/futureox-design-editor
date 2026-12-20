@@ -341,6 +341,7 @@ export function resolveDesktopEditorCommand(name: string): EditorCommand | undef
 }
 const copiedPackets = new WeakMap<Editor, string>()
 const pendingClipboardWrites = new WeakMap<Editor, Promise<void>>()
+const clipboardWriteSequence = new WeakMap<Editor, number>()
 function packet(document: DesignDocument) { return JSON.stringify({ format:'forma-nodes', version:1, document, roots:document.pages[0].children }) }
 function finiteBox(box: Bounds | undefined): box is Bounds {
   return !!box && [box.x, box.y, box.width, box.height].every(Number.isFinite) && box.width > 0 && box.height > 0
@@ -993,13 +994,21 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const forma = editor.exportClipboard(command === 'cut')
       if (!forma) return
       assertSize(forma)
-      const plainText = editor.state.selection.map(id => { const n = editor.state.doc.nodes[id]; return n?.kind === 'text' ? n.text : n?.name || '' }).join('\n')
+      // Snapshot document/page/selection synchronously before any async Sketch
+      // representation render so later selection changes cannot mutate inputs or
+      // abort a read-only copy and leave stale OS clipboard data for Ctrl+V (#4039).
+      const copyDoc = editor.state.doc
+      const copyPage = editor.state.page
+      const copySelection = editor.state.selection.slice()
+      const plainText = copySelection.map(id => { const n = copyDoc.nodes[id]; return n?.kind === 'text' ? n.text : n?.name || '' }).join('\n')
+      const writeSeq = (clipboardWriteSequence.get(editor) ?? 0) + 1
+      clipboardWriteSequence.set(editor, writeSeq)
       const writeClipboard = async () => {
         let sketchAssets: { svg?: string; image?: string } = {}
         if (interfacePreference.getSnapshot().uiMode === 'sketch') {
           const { renderSketchClipboardRepresentations } = await import('./clipboard-export')
-          sketchAssets = await renderSketchClipboardRepresentations(editor.state.doc, editor.state.page, editor.state.selection)
-          if (!current()) throw new Error('复制期间选择已变化，原图层已保留')
+          sketchAssets = await renderSketchClipboardRepresentations(copyDoc, copyPage, copySelection)
+          if (command === 'cut' && !current()) throw new Error('复制期间选择已变化，原图层已保留')
           // Keep combined clipboard payload under the 32 MiB host limit; internal `forma` always wins.
           const encoder = new TextEncoder()
           const baseBytes = encoder.encode(forma).byteLength + encoder.encode(plainText).byteLength
@@ -1009,6 +1018,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             sketchAssets = baseBytes + svgBytes <= 30 * 1024 * 1024 ? { svg: sketchAssets.svg } : {}
           }
         }
+        // Drop a slow superseded copy instead of overwriting a newer clipboard write.
+        if (clipboardWriteSequence.get(editor) !== writeSeq) return
         const native = desktopBridge()?.clipboard
         if (native) {
           const result = await native.write({
@@ -1019,7 +1030,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           })
           if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '复制已取消' : result.message)
         } else await writeWebGraphClipboard(forma, sketchAssets.svg || sketchAssets.image ? { text: plainText, ...sketchAssets } : undefined)
-        copiedPackets.set(editor, forma)
+        if (clipboardWriteSequence.get(editor) === writeSeq) copiedPackets.set(editor, forma)
       }
       const pending = writeClipboard()
       pendingClipboardWrites.set(editor, pending)

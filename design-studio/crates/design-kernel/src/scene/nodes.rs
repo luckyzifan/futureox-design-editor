@@ -294,6 +294,15 @@ impl DocumentNodes {
             Storage::Shared { index, slots } => Some(slots[index.get(id)?].as_ref()),
         }
     }
+    pub fn get_key_value(&self, id: &str) -> Option<(&String, &Node)> {
+        match &self.0 {
+            Storage::Owned(map) => map.get_key_value(id),
+            Storage::Shared { index, slots } => {
+                let (key, &slot) = index.get_key_value(id)?;
+                Some((key, slots[slot].as_ref()))
+            }
+        }
+    }
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Node> {
         match &mut self.0 {
             Storage::Owned(map) => map.get_mut(id),

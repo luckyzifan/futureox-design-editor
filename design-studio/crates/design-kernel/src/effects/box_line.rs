@@ -41,38 +41,7 @@ pub(super) fn exact_line_by_exponents<const CHANNELS: usize>(
     line: &[[f32; CHANNELS]],
     window: i32,
 ) -> bool {
-    const BLOCK: usize = 64;
-    let extra = 32 - ((window as u32).saturating_sub(1)).leading_zeros();
-    // A zero word wraps to MAX and cannot lower the minimum. Restore
-    // the original word after the reduction, keeping MAX for an all-zero
-    // line. Signs, infinities and NaNs are rejected by the maximum.
-    let mut hi = [0_u32; 4];
-    let mut lo = [u32::MAX; 4];
-    let (blocks, tail) = line.as_flattened().as_chunks::<BLOCK>();
-    for block in blocks {
-        let (chunks, _) = block.as_chunks::<4>();
-        for chunk in chunks {
-            for lane in 0..4 {
-                let bits = chunk[lane].to_bits();
-                hi[lane] = hi[lane].max(bits);
-                lo[lane] = lo[lane].min(bits.wrapping_sub(1));
-            }
-        }
-        if hi.iter().any(|&value| value > 0x3f80_0000) {
-            return false;
-        }
-    }
-    let mut max_bits = hi.into_iter().max().unwrap();
-    let mut min_bits = lo.into_iter().min().unwrap();
-    for value in tail {
-        let bits = value.to_bits();
-        max_bits = max_bits.max(bits);
-        min_bits = min_bits.min(bits.wrapping_sub(1));
-    }
-    let min_nonzero_bits = min_bits.saturating_add(1);
-    max_bits <= 0x3f80_0000
-        && min_nonzero_bits >= 0x0080_0000
-        && i64::from(max_bits >> 23) - i64::from(min_nonzero_bits >> 23) + 24 + i64::from(extra) <= 52
+    crate::native_accel::exact_line_by_exponents(line.as_flattened(), window)
 }
 
 /// Exact lines only ([`exact_line_by_exponents`]). The window sums are exact,
@@ -86,6 +55,18 @@ fn filter_exact_line<const CHANNELS: usize>(
     radius: usize,
     clamp_edges: bool,
 ) {
+    if CHANNELS == 4 {
+        let (src4, _) = source.as_flattened().as_chunks::<4>();
+        let (dst4, _) = dest.as_flattened_mut().as_chunks_mut::<4>();
+        crate::native_accel::box_blur_exact_rgba_line(src4, dst4, radius, clamp_edges);
+        return;
+    }
+    if CHANNELS == 1 {
+        let (src1, _) = source.as_flattened().as_chunks::<1>();
+        let (dst1, _) = dest.as_flattened_mut().as_chunks_mut::<1>();
+        crate::native_accel::box_blur_exact_alpha_line(src1, dst1, radius, clamp_edges);
+        return;
+    }
     if clamp_edges {
         filter_exact_edge_line::<true, CHANNELS>(source, dest, radius);
     } else {
@@ -102,27 +83,38 @@ fn filter_exact_edge_line<const CLAMP_EDGES: bool, const CHANNELS: usize>(
     if len == 0 {
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if CHANNELS == 4 {
+        crate::native_accel::box_blur_exact_rgba_flat(
+            source.as_flattened(),
+            dest.as_flattened_mut(),
+            radius,
+            CLAMP_EDGES,
+        );
+        return;
+    }
     let denominator = f64::from(2 * radius as i32 + 1);
     let mut sum = [0_f64; CHANNELS];
     // Window at 0: samples 0..=radius, bounded by the line or by its edge.
-    for index in 0..=radius {
-        let pixel = if CLAMP_EDGES {
-            &source[index.min(len - 1)]
-        } else if index < len {
-            &source[index]
-        } else {
-            break;
-        };
+    // All samples satisfy `exact_line_by_exponents`, so multiplying an edge
+    // sample by its exact replication count is exact in binary64 (O(1)).
+    let direct_end = (radius + 1).min(len);
+    for pixel in &source[..direct_end] {
         for (s, value) in sum.iter_mut().zip(pixel) {
             *s += f64::from(*value);
         }
     }
-    // A replicated boundary also counts the `radius` samples before 0.
     if CLAMP_EDGES {
-        for _ in 0..radius {
-            for (s, value) in sum.iter_mut().zip(&source[0]) {
-                *s += f64::from(*value);
+        if radius + 1 > len {
+            let tail_repeat = f64::from((radius + 1 - len) as u32);
+            for (s, value) in sum.iter_mut().zip(&source[len - 1]) {
+                *s += tail_repeat * f64::from(*value);
             }
+        }
+        // A replicated boundary also counts the `radius` samples before 0.
+        let lead_repeat = f64::from(radius as u32);
+        for (s, value) in sum.iter_mut().zip(&source[0]) {
+            *s += lead_repeat * f64::from(*value);
         }
     }
     let emit = |out: &mut [f32; CHANNELS], sum: &[f64; CHANNELS]| {
@@ -313,8 +305,7 @@ pub(super) fn same_row<const C: usize>(
     };
     // Reject different interiors before walking a shared transparent margin.
     let mid = pixels.len() / 2;
-    matches(&pixels[mid], &previous[mid])
-        && pixels.iter().zip(previous).all(|(p, v)| matches(p, v))
+    matches(&pixels[mid], &previous[mid]) && pixels.iter().zip(previous).all(|(p, v)| matches(p, v))
 }
 
 pub(super) fn repeat_column<const C: usize>(
