@@ -1442,7 +1442,10 @@ export class ResidentPresenter {
         ...(this.navigationBacking ? { navigationBackingBytes: this.navigationBacking.bytes } : {}),
         ...(this.atomic && preview && preview.gaps.length <= MAX_NAVIGATION_GAPS ? {previewGaps: preview.gaps} : {}),
         ...(frame.panBacking ? { panBacking: true } : {}),
-        ...(frame.zoomSample && complete && !preview && !usedZoomUnderlay ? {previewGaps:[]} : {}),
+        // A retained underlay fills the viewport, even though it is not exact detail.
+        // Omitting this field marks coverage unknown and pins a reversing zoom.
+        ...((frame.zoomSample || usedZoomUnderlay) && complete && !preview && !frame.affinePreview
+          ? {previewGaps:[]} : {}),
         preview: this.drawnPreview,
         zoomUnderlay: usedZoomUnderlay,
         gpuOverlay: !!frame.overlay,

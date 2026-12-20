@@ -238,3 +238,23 @@ test('a submitted GPU motion frame does not certify exact detail',()=>{
     expect(f.reports.at(-1)).toMatchObject({presented:{preview:false}})
   } finally { f.presenter.dispose() }
 })
+
+test('a fine tile over a fully drawn zoom basis reports no holes without claiming settled detail', () => {
+  const f = descriptorPresenter(() => {})
+  try {
+    const content = { owner: {}, contract: 'same-page' }
+    const wide = f.presenter.capture(16, 16, undefined, content)
+    const fine = f.presenter.capture(8, 16, undefined, content)
+    f.presenter.draw(frame([item(wide.id, 16)]))
+    const partial = item(fine.id, 8)
+    partial.tile.zoom = 2
+    const narrow = { ...frame([partial]), view: { x: -4, y: -4, zoom: 1.5 }, zoomUnderlay: true }
+    f.presenter.draw(narrow)
+    expect(f.reports.at(-1)).toMatchObject({
+      presented: { preview: true, zoomUnderlay: true, previewGaps: [] },
+      qualityTerminal: false, nativeCoverageComplete: false, pixelCoverageComplete: false,
+    })
+    f.presenter.draw(frame([item(wide.id, 16)]))
+    expect(f.reports.at(-1)).toMatchObject({ presented: { preview: false, zoomUnderlay: false } })
+  } finally { f.presenter.dispose() }
+})
