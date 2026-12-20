@@ -474,10 +474,7 @@ pub(crate) fn validate_hash(value: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn validate_document(value: &Value) -> Result<()> {
-    // Deserialize by reference; don't clone a potentially large JSON tree.
-    let document = Document::deserialize(value)
-        .map_err(|e| BackendError::new("INVALID_DOCUMENT", e.to_string()))?;
+pub(crate) fn validate_parsed_document(document: &Document) -> Result<()> {
     fn uuid(value: &str) -> bool {
         value.len() == 36
             && value.bytes().enumerate().all(|(index, byte)| {
@@ -504,6 +501,20 @@ pub(crate) fn validate_document(value: &Value) -> Result<()> {
     document
         .validate()
         .map_err(|e| BackendError::new("INVALID_DOCUMENT", e))
+}
+
+pub(crate) fn validate_document(value: &Value) -> Result<()> {
+    // Deserialize by reference; don't clone a potentially large JSON tree.
+    let document = Document::deserialize(value)
+        .map_err(|e| BackendError::new("INVALID_DOCUMENT", e.to_string()))?;
+    validate_parsed_document(&document)
+}
+
+pub(crate) fn validate_document_str(raw: &str) -> Result<Document> {
+    let document: Document = serde_json::from_str(raw)
+        .map_err(|e| BackendError::new("INVALID_DOCUMENT", e.to_string()))?;
+    validate_parsed_document(&document)?;
+    Ok(document)
 }
 
 /// Check the serialized byte budget while writing, rather than after allocating
@@ -545,6 +556,114 @@ pub(crate) fn document_hash(value: &Value, limit_code: &'static str) -> Result<S
     Ok(digest)
 }
 
+/// Compute the exact compact JSON serialized length of `value` using SIMD
+/// plain-ASCII prefix scanning without copying bytes into a serialization buffer.
+pub(crate) fn exact_json_value_len(value: &Value, limit: usize, code: &'static str) -> Result<usize> {
+    struct NumLen(usize);
+    impl Write for NumLen {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    fn add_str(s: &str, len: &mut usize, limit: usize) -> bool {
+        let bytes = s.as_bytes();
+        let base = bytes.len().saturating_add(2);
+        if base > limit.saturating_sub(*len) {
+            return false;
+        }
+        let mut extra = 0usize;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let plain =
+                futureox_design_kernel::native_accel::json_plain_ascii_prefix(&bytes[i..]);
+            i += plain;
+            if i < bytes.len() {
+                let b = bytes[i];
+                if b < 0x20 {
+                    extra += match b {
+                        b'\x08' | b'\x09' | b'\x0a' | b'\x0c' | b'\x0d' => 1,
+                        _ => 5,
+                    };
+                } else if b == b'"' || b == b'\\' {
+                    extra += 1;
+                }
+                i += 1;
+            }
+        }
+        let total = base.saturating_add(extra);
+        if total > limit.saturating_sub(*len) {
+            return false;
+        }
+        *len += total;
+        true
+    }
+    fn add_value(value: &Value, len: &mut usize, limit: usize) -> bool {
+        match value {
+            Value::Null | Value::Bool(true) => {
+                if 4 > limit.saturating_sub(*len) {
+                    return false;
+                }
+                *len += 4;
+                true
+            }
+            Value::Bool(false) => {
+                if 5 > limit.saturating_sub(*len) {
+                    return false;
+                }
+                *len += 5;
+                true
+            }
+            Value::Number(n) => {
+                let mut c = NumLen(0);
+                if serde_json::to_writer(&mut c, n).is_err() || c.0 > limit.saturating_sub(*len) {
+                    return false;
+                }
+                *len += c.0;
+                true
+            }
+            Value::String(s) => add_str(s, len, limit),
+            Value::Array(items) => {
+                let overhead = 2usize.saturating_add(items.len().saturating_sub(1));
+                if overhead > limit.saturating_sub(*len) {
+                    return false;
+                }
+                *len += overhead;
+                for item in items {
+                    if !add_value(item, len, limit) {
+                        return false;
+                    }
+                }
+                true
+            }
+            Value::Object(map) => {
+                let overhead = 2usize
+                    .saturating_add(map.len().saturating_sub(1))
+                    .saturating_add(map.len());
+                if overhead > limit.saturating_sub(*len) {
+                    return false;
+                }
+                *len += overhead;
+                for (k, v) in map {
+                    if !add_str(k, len, limit) || !add_value(v, len, limit) {
+                        return false;
+                    }
+                }
+                true
+            }
+        }
+    }
+    let mut len = 0usize;
+    if !add_value(value, &mut len, limit) {
+        return Err(BackendError::new(code, "JSON byte limit exceeded"));
+    }
+    Ok(len)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn count_bounded_json(
     value: &impl Serialize,
     limit: usize,

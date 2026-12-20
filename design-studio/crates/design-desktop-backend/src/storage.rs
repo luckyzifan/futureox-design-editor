@@ -55,7 +55,7 @@ pub fn open(path: &Path) -> Result<OpenedDocument> {
         serde_json::from_slice(&bytes)
             .map_err(|e| BackendError::new("INVALID_DOCUMENT", e.to_string()))?
     };
-    crate::count_bounded_json(&document, document_byte_limit(), futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE)?;
+    crate::exact_json_value_len(&document, document_byte_limit(), futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE)?;
     crate::validate_document(&document)?;
     Ok(OpenedDocument {
         document,
@@ -88,7 +88,7 @@ pub(crate) fn save_guarded(
     validate_hash(expected_hash)?;
     authorize()?;
     let path = document_path(path)?;
-    crate::count_bounded_json(document, document_byte_limit(), futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE)?;
+    crate::exact_json_value_len(document, document_byte_limit(), futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE)?;
     crate::validate_document(document)?;
     let bytes = futureox_design_kernel::binfmt::encode_value(document)
         .map_err(|error| BackendError::new("INVALID_DOCUMENT", error.to_string()))?;
@@ -103,6 +103,48 @@ pub(crate) fn save_guarded(
         &bytes,
         expected_hash,
         document_byte_limit(),
+        || Ok(()),
+        sync_directory,
+        authorize,
+        |file, payload| file.write_all(payload),
+    )?;
+    Ok(SavedDocument {
+        hash: hash(&bytes),
+        path,
+        warning,
+    })
+}
+
+/// Save raw authored JSON directly from an IPC frame without materializing an
+/// intermediate `serde_json::Value` `BTreeMap` tree.
+pub(crate) fn save_raw_guarded(
+    path: &Path,
+    raw_document: &serde_json::value::RawValue,
+    expected_hash: Option<&str>,
+    authorize: impl Fn() -> Result<()>,
+) -> Result<SavedDocument> {
+    validate_hash(expected_hash)?;
+    authorize()?;
+    let path = document_path(path)?;
+    let raw = raw_document.get();
+    let limit = document_byte_limit();
+    let bytes = futureox_design_kernel::binfmt::encode_json_str_validated(
+        raw,
+        limit,
+        crate::validate_parsed_document,
+        |error| BackendError::new("INVALID_DOCUMENT", error),
+        || {
+            BackendError::new(
+                futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+                "JSON byte limit exceeded",
+            )
+        },
+    )?;
+    let warning = atomic_write_guarded(
+        &path,
+        &bytes,
+        expected_hash,
+        limit,
         || Ok(()),
         sync_directory,
         authorize,
