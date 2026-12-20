@@ -482,3 +482,16 @@ test('native JSON canvas streams a multi-megabyte working set across the real si
     assert.equal(JSON.parse(again.json).nodes[ids[0]].width,91)
     assert.equal(budget.bytes,0)
   })
+
+test('isCanonicalBase64 matches Buffer round-trip across padding and malformed inputs', async () => {
+  const { isCanonicalBase64 } = await import('../src/large-document.mjs')
+  for (const payload of [Buffer.from([0]), Buffer.from([1, 2]), Buffer.from([3, 4, 5]), Buffer.from('设计🖌️'), Buffer.alloc(1027, 0xab)]) {
+    const encoded = payload.toString('base64')
+    assert.equal(isCanonicalBase64(encoded, payload.length), true)
+    assert.equal(isCanonicalBase64(encoded, payload.length - 1), false)
+  }
+  for (const bad of ['', 'A', 'AA=', 'AB==', 'AAA=', 'AAB=', 'AAAA ', 'AA\nAA', 'AA-A', '====']) {
+    const decoded = Buffer.from(bad, 'base64')
+    assert.equal(isCanonicalBase64(bad, decoded.length), decoded.length > 0 && decoded.toString('base64') === bad, bad)
+  }
+})

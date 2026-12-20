@@ -119,8 +119,8 @@ export function ResidentCompositeSurface(props: {
   const interactionOwner = useRef<{ client: KernelClient; documentId: string; epoch?: number } | undefined>(undefined)
   const inputTrace = useRef<{ sequence: number; latency: number }[]>([])
   const inputScope=useLazyRef(() => crypto.randomUUID()),inputOwner=useRef('')
-  const cadence = useMemo(() => import.meta.env.VITE_DESIGN_CAMERA_CADENCE === '1' ? new CameraCadence() : undefined, [])
-  const zoomCadence = useMemo(() => import.meta.env.VITE_DESIGN_GPU_ZOOM==='1' ? new ZoomInputCadence() : undefined, [])
+  const cadence = useMemo(() => import.meta.env.VITE_DESIGN_CAMERA_CADENCE !== '0' ? new CameraCadence() : undefined, [])
+  const zoomCadence = useMemo(() => import.meta.env.VITE_DESIGN_GPU_ZOOM !== '0' ? new ZoomInputCadence() : undefined, [])
   const lastFrameSignature = useRef('')
   const deferredZoomSubmission = useRef(false)
   const deferredPanBacking = useRef(false)
@@ -554,7 +554,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       // An ACK can change projected.active while the same wheel camera
       // is still current. Deduplicate the pass across that role change,
       // without ever suppressing a settled request or a new tile cohort.
-      const activeSample = import.meta.env.VITE_DESIGN_GPU_ZOOM==='1' && p.zoomInputActive &&
+      const activeSample = import.meta.env.VITE_DESIGN_GPU_ZOOM !== '0' && p.zoomInputActive &&
         p.presentation?.preview && !frame.interaction && !frame.terminalQuality && !p.panGestureActive
       const baseSignature = residentFrameSignature(activeSample && !frame.zoomSample ? {...frame,zoomSample:true} : frame)
       const signature = p.reuseSequence ? `${baseSignature}/reuse:${p.reuseSequence}` : baseSignature
