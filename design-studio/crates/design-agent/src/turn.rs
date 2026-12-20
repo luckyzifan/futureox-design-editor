@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 
 use crate::assistant::{local_turn, remote_turn, ModelTurn, ProviderFailure, ToolCall, TurnPrivacy};
 use crate::items::{item_id, McpToolCallStatus, MessagePhase, TurnItem};
-use crate::operations::{expand_tool, DesignContext, Operation};
+use crate::operations::{coalesce_operations, expand_tool, DesignContext, Operation};
 use crate::providers::{Provider, ProviderKind};
 use crate::skills::SkillId;
 
@@ -198,6 +198,7 @@ pub async fn run_turn_db_with_privacy(
         items.extend(expanded_items);
         operations.extend(expanded_ops);
     }
+    let operations = coalesce_operations(operations);
     Ok(TurnOutcome { items, operations, skills, target_page_id: target, assistant: assistant_name, summary, failure: None })
 }
 
@@ -276,18 +277,25 @@ async fn execute_calls(calls: &[ToolCall], message: &str, ctx: &DesignContext, c
 }
 
 async fn run_parallel(calls: &[ToolCall], message: &str, ctx: &DesignContext) -> Vec<(ToolCall, Result<crate::operations::ToolExpansion, String>)> {
-    let message = message.to_string();
-    let ctx = ctx.clone();
+    // Fast path for a single read-only tool call: execute inline with zero
+    // DesignContext cloning and zero tokio JoinSet spawn overhead.
+    if calls.len() == 1 {
+        let call = calls[0].clone();
+        let result = expand_tool(&call.name, &call.arguments, message, ctx);
+        return vec![(call, result)];
+    }
+    let message: Arc<str> = Arc::from(message);
+    let ctx = Arc::new(ctx.clone());
     let mut set = JoinSet::new();
     for (index, call) in calls.iter().cloned().enumerate() {
-        let message = message.clone();
-        let ctx = ctx.clone();
+        let message = Arc::clone(&message);
+        let ctx = Arc::clone(&ctx);
         set.spawn(async move {
             let result = expand_tool(&call.name, &call.arguments, &message, &ctx);
             (index, call, result)
         });
     }
-    let mut finished = Vec::new();
+    let mut finished = Vec::with_capacity(calls.len());
     while let Some(joined) = set.join_next().await {
         if let Ok(item) = joined {
             finished.push(item);

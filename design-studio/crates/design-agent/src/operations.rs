@@ -3,6 +3,7 @@
 //! `selection.set`, `page.setCurrent`). The editor applies them with one
 //! `batch.apply`, the same transaction the MCP operation backend executes.
 
+use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -226,7 +227,8 @@ fn build_page(spec: &PageSpec) -> ToolExpansion {
 
 fn build_adjust(tool: &str, arguments: &Value, message: &str, ctx: &DesignContext, target: &str) -> ToolExpansion {
     let nodes: Vec<&NodeRef> = ctx.nodes.iter().filter(|node| target.is_empty() || node.page_id == target).collect();
-    let explicit = explicit_target(message, &nodes);
+    let by_id: HashMap<&str, &NodeRef> = nodes.iter().copied().map(|node| (node.id.as_str(), node)).collect();
+    let explicit = explicit_target(message, &nodes, &by_id);
     let explicit_node = match explicit {
         TargetResolution::Ambiguous(matches) => return report_ambiguous_target(ctx, target, &matches),
         TargetResolution::MissingReference(id) => return report_missing_reference(ctx, target, &id),
@@ -235,7 +237,7 @@ fn build_adjust(tool: &str, arguments: &Value, message: &str, ctx: &DesignContex
     };
     let title_node = match explicit_node {
         Some(node) if node.kind == "text" => Some(node),
-        Some(node) => descendant_title(&nodes, node),
+        Some(node) => descendant_title(&nodes, node, &by_id),
         None => nodes.iter().copied().find(|node| node.kind == "text" && (node.name == "标题" || node.name.contains("标题"))),
     };
     let frame = explicit_node.or_else(|| nodes.iter().copied().find(|node| node.name == "画板" || node.kind == "frame"));
@@ -329,18 +331,21 @@ const GENERIC_LAYER_NAMES: &[&str] = &[
     "画板", "画框", "标题", "副标题", "按钮", "按钮文字", "导航", "页脚", "卡片", "背景", "文字",
 ];
 
-fn explicit_target<'a>(message: &str, nodes: &[&'a NodeRef]) -> TargetResolution<'a> {
+fn explicit_target<'a>(message: &str, nodes: &[&'a NodeRef], by_id: &HashMap<&str, &'a NodeRef>) -> TargetResolution<'a> {
     let ids = layer_ref_ids(message);
     if ids.len() > 1 {
-        let matches = ids.iter().filter_map(|id| nodes.iter().copied().find(|node| node.id == *id)).collect::<Vec<_>>();
-        if let Some(missing) = ids.iter().find(|id| !matches.iter().any(|node| node.id == **id)) {
-            return TargetResolution::MissingReference(missing.clone());
+        let mut matches = Vec::with_capacity(ids.len());
+        for id in &ids {
+            match by_id.get(id.as_str()) {
+                Some(&node) => matches.push(node),
+                None => return TargetResolution::MissingReference(id.clone()),
+            }
         }
         return if matches.len() > 1 { TargetResolution::Ambiguous(matches) } else { TargetResolution::MissingReference(ids[0].clone()) };
     }
     if let Some(id) = ids.first() {
-        return match nodes.iter().copied().find(|node| node.id == *id) {
-            Some(node) => TargetResolution::Unique(node),
+        return match by_id.get(id.as_str()) {
+            Some(&node) => TargetResolution::Unique(node),
             None => TargetResolution::MissingReference(id.clone()),
         };
     }
@@ -348,8 +353,12 @@ fn explicit_target<'a>(message: &str, nodes: &[&'a NodeRef]) -> TargetResolution
     let mut best: Vec<&'a NodeRef> = Vec::new();
     for node in nodes {
         let name = node.name.trim();
+        // Fast reject on byte length & substring presence before UTF-8 char counting.
+        if name.len() < 2 || !message.contains(name) || GENERIC_LAYER_NAMES.contains(&name) {
+            continue;
+        }
         let len = name.chars().count();
-        if len < 2 || GENERIC_LAYER_NAMES.contains(&name) || !message.contains(name) {
+        if len < 2 {
             continue;
         }
         if len > best_len {
@@ -387,20 +396,101 @@ fn layer_ref_ids(message: &str) -> Vec<String> {
     ids
 }
 
-fn descendant_title<'a>(nodes: &[&'a NodeRef], root: &NodeRef) -> Option<&'a NodeRef> {
-    nodes.iter().copied().find(|node| node.kind == "text" && is_descendant_of(node, root.id.as_str(), nodes))
+fn descendant_title<'a>(nodes: &[&'a NodeRef], root: &NodeRef, by_id: &HashMap<&str, &'a NodeRef>) -> Option<&'a NodeRef> {
+    nodes.iter().copied().find(|node| node.kind == "text" && is_descendant_of(node, root.id.as_str(), by_id))
 }
 
-fn is_descendant_of(node: &NodeRef, root_id: &str, nodes: &[&NodeRef]) -> bool {
+fn is_descendant_of(node: &NodeRef, root_id: &str, by_id: &HashMap<&str, &NodeRef>) -> bool {
     let mut current = node.parent_id.as_deref();
     for _ in 0..64 {
         let Some(parent) = current else { return false };
         if parent == root_id {
             return true;
         }
-        current = nodes.iter().find(|item| item.id == parent).and_then(|item| item.parent_id.as_deref());
+        current = by_id.get(parent).and_then(|item| item.parent_id.as_deref());
     }
     false
+}
+
+/// Conservative Coze/FlowGram-style transactional patch coalescer for multi-step
+/// agent turns. Collapses only provably redundant adjacent canvas operations
+/// (consecutive page/selection updates and adjacent same-node unguarded
+/// `node.update`/`style.set` patches) while preserving exact ordering and never
+/// folding operations guarded by `expected` optimistic-concurrency checks.
+pub fn coalesce_operations(ops: Vec<Operation>) -> Vec<Operation> {
+    if ops.len() <= 1 {
+        return ops;
+    }
+    let mut out: Vec<Operation> = Vec::with_capacity(ops.len());
+    for next in ops {
+        if let Some(prev) = out.last_mut() {
+            if can_replace_previous(prev, &next) {
+                *prev = next;
+                continue;
+            }
+            if try_merge_adjacent_patch(prev, &next) {
+                continue;
+            }
+        }
+        out.push(next);
+    }
+    out
+}
+
+fn can_replace_previous(prev: &Operation, next: &Operation) -> bool {
+    matches!(
+        (prev.method.as_str(), next.method.as_str()),
+        ("page.setCurrent", "page.setCurrent") | ("selection.set", "selection.set")
+    )
+}
+
+fn single_target_id(params: &Value) -> Option<&str> {
+    if params.get("expected").is_some() {
+        return None;
+    }
+    let ids = params.get("ids")?.as_array()?;
+    if ids.len() != 1 {
+        return None;
+    }
+    ids[0].as_str()
+}
+
+fn try_merge_adjacent_patch(prev: &mut Operation, next: &Operation) -> bool {
+    if prev.method != next.method {
+        return false;
+    }
+    let (Some(prev_id), Some(next_id)) = (single_target_id(&prev.params), single_target_id(&next.params)) else {
+        return false;
+    };
+    if prev_id != next_id {
+        return false;
+    }
+    match prev.method.as_str() {
+        "node.update" => {
+            let (Some(prev_patch), Some(next_patch)) = (
+                prev.params.get_mut("patch").and_then(Value::as_object_mut),
+                next.params.get("patch").and_then(Value::as_object),
+            ) else {
+                return false;
+            };
+            for (k, v) in next_patch {
+                prev_patch.insert(k.clone(), v.clone());
+            }
+            true
+        }
+        "style.set" => {
+            let (Some(prev_obj), Some(next_obj)) = (prev.params.as_object_mut(), next.params.as_object()) else {
+                return false;
+            };
+            for (k, v) in next_obj {
+                if k != "ids" {
+                    prev_obj.insert(k.clone(), v.clone());
+                }
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 fn display_name(node: &NodeRef) -> String {
@@ -903,5 +993,175 @@ mod tests {
         let style = expanded.operations.iter().find(|op| op.method == "style.set").unwrap();
         assert_eq!(style.params["ids"], json!(["beta"]));
         assert!(expanded.summary.contains("Beta QA"), "{}", expanded.summary);
+    }
+
+    #[test]
+    fn coalesce_operations_folds_redundant_adjacent_ops_and_preserves_guards() {
+        let fill2 = solid("#222222");
+        let ops = vec![
+            op("page.setCurrent", json!({ "id": "p1" })),
+            op("page.setCurrent", json!({ "id": "p2" })),
+            op("node.update", json!({ "ids": ["n1"], "patch": { "x": 10.0, "opacity": 0.5 } })),
+            op("node.update", json!({ "ids": ["n1"], "patch": { "opacity": 0.9, "y": 20.0 } })),
+            op("style.set", json!({ "ids": ["n1"], "fills": [solid("#111111")] })),
+            op("style.set", json!({ "ids": ["n1"], "fills": [fill2.clone()], "opacity": 0.8 })),
+            // Guarded `expected` operations must never merge.
+            op("node.patch", json!({ "ids": ["n1"], "patch": { "fontSize": 32.0 }, "expected": { "fontSize": 24.0 } })),
+            op("node.patch", json!({ "ids": ["n1"], "patch": { "fontSize": 48.0 }, "expected": { "fontSize": 32.0 } })),
+            op("selection.set", json!({ "ids": ["n1"], "pageId": "p2" })),
+            op("selection.set", json!({ "ids": ["n2"], "pageId": "p2" })),
+        ];
+        let coalesced = coalesce_operations(ops);
+        assert_eq!(coalesced.len(), 6);
+        assert_eq!(coalesced[0].method, "page.setCurrent");
+        assert_eq!(coalesced[0].params["id"], json!("p2"));
+        assert_eq!(coalesced[1].method, "node.update");
+        assert_eq!(coalesced[1].params["patch"], json!({ "x": 10.0, "y": 20.0, "opacity": 0.9 }));
+        assert_eq!(coalesced[2].method, "style.set");
+        assert_eq!(coalesced[2].params["fills"], json!([fill2]));
+        assert_eq!(coalesced[2].params["opacity"], json!(0.8));
+        assert_eq!(coalesced[3].method, "node.patch");
+        assert_eq!(coalesced[4].method, "node.patch");
+        assert_eq!(coalesced[5].method, "selection.set");
+        assert_eq!(coalesced[5].params["ids"], json!(["n2"]));
+    }
+
+    fn make_test_node(
+        id: &str,
+        parent_id: Option<&str>,
+        kind: &str,
+        name: &str,
+        text: Option<&str>,
+        font_size: Option<f64>,
+    ) -> NodeRef {
+        NodeRef {
+            id: id.into(),
+            page_id: "p1".into(),
+            parent_id: parent_id.map(str::to_string),
+            name: name.into(),
+            kind: kind.into(),
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 40.0,
+            text: text.map(str::to_string),
+            fill: None,
+            stroke: None,
+            stroke_width: None,
+            stroke_align: None,
+            stroke_cap: None,
+            stroke_join: None,
+            stroke_dash: None,
+            opacity: None,
+            corner_radius: None,
+            font_size,
+            font_id: None,
+        }
+    }
+
+    #[test]
+    fn indexed_descendant_title_resolves_deep_hierarchy_fast_and_accurately() {
+        let mut nodes = Vec::with_capacity(1200);
+        nodes.push(make_test_node("root-card", None, "frame", "FeatureCard", None, None));
+        for i in 0..1000usize {
+            nodes.push(make_test_node(&format!("noise-{i}"), None, "rectangle", &format!("Item {i}"), None, None));
+        }
+        let mut parent = "root-card".to_string();
+        for d in 0..16usize {
+            let id = format!("wrap-{d}");
+            nodes.push(make_test_node(&id, Some(&parent), "group", &format!("Group {d}"), None, None));
+            parent = id;
+        }
+        nodes.push(make_test_node("deep-title", Some(&parent), "text", "标题", Some("旧标题"), Some(24.0)));
+        let ctx = DesignContext {
+            current_page_id: "p1".into(),
+            pages: vec![PageRef { id: "p1".into(), name: "首页".into() }],
+            nodes,
+            ..DesignContext::default()
+        };
+        let expanded = expand_tool(
+            "design_agent_adjust",
+            &json!({}),
+            "把 (layer:root-card) 的标题改成 新标题",
+            &ctx,
+        )
+        .unwrap();
+        let replace = expanded.operations.iter().find(|op| op.method == "text.replaceRange").unwrap();
+        assert_eq!(replace.params["nodeId"], json!("deep-title"));
+        assert_eq!(replace.params["text"], json!("新标题"));
+    }
+
+    #[test]
+    #[ignore = "local timing comparison; not a correctness gate"]
+    fn time_indexed_descendant_title_vs_linear_scan() {
+        let mut nodes = Vec::with_capacity(2100);
+        nodes.push(make_test_node("root-card", None, "frame", "FeatureCard", None, None));
+        // 400 sibling branches with text nodes plus 1600 other nodes, and target at end of 16-level subtree.
+        for i in 0..400usize {
+            let branch = format!("b-{i}");
+            nodes.push(make_test_node(&branch, None, "frame", &format!("Card {i}"), None, None));
+            let mid = format!("m-{i}");
+            nodes.push(make_test_node(&mid, Some(&branch), "group", &format!("Mid {i}"), None, None));
+            let leaf = format!("t-{i}");
+            nodes.push(make_test_node(&leaf, Some(&mid), "text", &format!("Body {i}"), Some("text"), Some(14.0)));
+        }
+        for i in 0..800usize {
+            nodes.push(make_test_node(&format!("rect-{i}"), None, "rectangle", &format!("Rect {i}"), None, None));
+        }
+        let mut parent = "root-card".to_string();
+        for d in 0..16usize {
+            let id = format!("wrap-{d}");
+            nodes.push(make_test_node(&id, Some(&parent), "group", &format!("Group {d}"), None, None));
+            parent = id;
+        }
+        nodes.push(make_test_node("deep-title", Some(&parent), "text", "标题", Some("旧标题"), Some(24.0)));
+        let refs: Vec<&NodeRef> = nodes.iter().collect();
+        let root = refs[0];
+
+        let linear_descendant_title = || -> Option<&NodeRef> {
+            refs.iter().copied().find(|node| {
+                if node.kind != "text" { return false; }
+                let mut cur = node.parent_id.as_deref();
+                for _ in 0..64 {
+                    let Some(p) = cur else { return false };
+                    if p == root.id.as_str() { return true; }
+                    cur = refs.iter().find(|it| it.id == p).and_then(|it| it.parent_id.as_deref());
+                }
+                false
+            })
+        };
+        let indexed_descendant_title = || -> Option<&NodeRef> {
+            let by_id: HashMap<&str, &NodeRef> = refs.iter().copied().map(|n| (n.id.as_str(), n)).collect();
+            descendant_title(&refs, root, &by_id)
+        };
+        assert_eq!(linear_descendant_title().map(|n| n.id.as_str()), Some("deep-title"));
+        assert_eq!(indexed_descendant_title().map(|n| n.id.as_str()), Some("deep-title"));
+
+        let (mut base_ms, mut cand_ms) = (Vec::new(), Vec::new());
+        for round in 0..15 {
+            if round % 2 == 0 {
+                let t0 = std::time::Instant::now();
+                for _ in 0..50 { std::hint::black_box(linear_descendant_title()); }
+                base_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+                let t1 = std::time::Instant::now();
+                for _ in 0..50 { std::hint::black_box(indexed_descendant_title()); }
+                cand_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
+            } else {
+                let t1 = std::time::Instant::now();
+                for _ in 0..50 { std::hint::black_box(indexed_descendant_title()); }
+                cand_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
+                let t0 = std::time::Instant::now();
+                for _ in 0..50 { std::hint::black_box(linear_descendant_title()); }
+                base_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        base_ms.sort_by(f64::total_cmp);
+        cand_ms.sort_by(f64::total_cmp);
+        eprintln!(
+            "descendant_title_2018nodes_50x: linear={:.3}ms indexed={:.3}ms speedup={:.2}x",
+            base_ms[7],
+            cand_ms[7],
+            base_ms[7] / cand_ms[7]
+        );
     }
 }
