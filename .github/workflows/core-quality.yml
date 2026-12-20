@@ -210,7 +210,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-client/bun.lock') }}
+          key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-client/bun.lock', 'frontend/design-desktop/bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
       - uses: actions/download-artifact@v4
         with:
@@ -222,6 +222,10 @@ jobs:
           test -f frontend/design-client/public/kernel/design_kernel_bg.wasm
       - name: Install the locked client dependencies
         run: bun install --cwd frontend/design-client --frozen-lockfile
+      # The renderer suite imports the desktop TypeScript worker. On Node 26
+      # it needs the locked amaro transformer, without an Electron download.
+      - name: Install desktop parser dependencies
+        run: bun install --cwd frontend/design-desktop --frozen-lockfile --ignore-scripts
       - name: Run the render, renderer and Node entry contract suites
         if: matrix.shard == 1
         # The vitest shards only pick up `*.test.ts(x)`. The `.test.mjs` suites
