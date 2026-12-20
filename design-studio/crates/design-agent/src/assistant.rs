@@ -5,13 +5,17 @@
 //! page with the local rule template.
 
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::items::TurnItem;
 use crate::operations::DesignContext;
-use crate::privacy::{apply_privacy_to_messages, is_local_url, restore_full, restore_json_value, PrivacyConfig};
-use crate::providers::{anthropic_url_opts, chat_url_opts, tool_schema, Provider, ProviderKind, Wire};
-use crate::skills::{route_skills, SkillId};
+use crate::privacy::{
+    PrivacyConfig, apply_privacy_to_messages, is_local_url, restore_full, restore_json_value,
+};
+use crate::providers::{
+    Provider, ProviderKind, Wire, anthropic_url_opts, chat_url_opts, tool_schema,
+};
+use crate::skills::{SkillId, route_skills};
 
 #[derive(Debug, Clone)]
 pub struct ToolCall {
@@ -39,7 +43,11 @@ pub struct ProviderFailure {
 
 impl ProviderFailure {
     fn new(code: &str, status: Option<u16>, message: impl Into<String>) -> Self {
-        Self { code: code.to_string(), status, message: message.into() }
+        Self {
+            code: code.to_string(),
+            status,
+            message: message.into(),
+        }
     }
 
     pub fn http(status: u16) -> Self {
@@ -49,23 +57,43 @@ impl ProviderFailure {
             503 => ("unavailable", "模型服务暂时不可用（HTTP 503）".to_string()),
             other => ("http_error", format!("模型服务返回 HTTP {other}")),
         };
-        Self::new(code, Some(status), format!("{head}。没有改动画布。可以重试，或改用本机规则模板。"))
+        Self::new(
+            code,
+            Some(status),
+            format!("{head}。没有改动画布。可以重试，或改用本机规则模板。"),
+        )
     }
 
     pub fn timeout() -> Self {
-        Self::new("timeout", None, "模型服务超时。没有改动画布。可以重试，或改用本机规则模板。")
+        Self::new(
+            "timeout",
+            None,
+            "模型服务超时。没有改动画布。可以重试，或改用本机规则模板。",
+        )
     }
 
     pub fn invalid() -> Self {
-        Self::new("invalid_response", None, "模型服务返回了无法识别的内容。没有改动画布。可以重试，或改用本机规则模板。")
+        Self::new(
+            "invalid_response",
+            None,
+            "模型服务返回了无法识别的内容。没有改动画布。可以重试，或改用本机规则模板。",
+        )
     }
 
     pub fn unreachable() -> Self {
-        Self::new("network", None, "模型服务没有连上。没有改动画布。可以重试，或改用本机规则模板。")
+        Self::new(
+            "network",
+            None,
+            "模型服务没有连上。没有改动画布。可以重试，或改用本机规则模板。",
+        )
     }
 
     pub fn not_configured() -> Self {
-        Self::new("not_configured", None, "这条模型连接没有可用地址。没有改动画布。可以重试，或改用本机规则模板。")
+        Self::new(
+            "not_configured",
+            None,
+            "这条模型连接没有可用地址。没有改动画布。可以重试，或改用本机规则模板。",
+        )
     }
 
     pub fn privacy_blocked(blocked_kinds: &[String]) -> Self {
@@ -98,7 +126,11 @@ impl Default for TurnPrivacy {
 }
 
 fn provider_transport(error: reqwest::Error) -> ProviderFailure {
-    if error.is_timeout() { ProviderFailure::timeout() } else { ProviderFailure::unreachable() }
+    if error.is_timeout() {
+        ProviderFailure::timeout()
+    } else {
+        ProviderFailure::unreachable()
+    }
 }
 
 fn json_object<const N: usize>(entries: [(&str, Value); N]) -> Value {
@@ -121,8 +153,17 @@ fn openai_tool_call_value(id: &str, name: &str, arguments: &Value) -> Value {
     ])
 }
 
-pub fn local_turn(latest: &str, earlier: &str, items: &[TurnItem], skills: &[SkillId], ctx: &DesignContext) -> ModelTurn {
-    let current_turn = items.iter().rev().take_while(|item| !matches!(item, TurnItem::UserMessage { .. }));
+pub fn local_turn(
+    latest: &str,
+    earlier: &str,
+    items: &[TurnItem],
+    skills: &[SkillId],
+    ctx: &DesignContext,
+) -> ModelTurn {
+    let current_turn = items
+        .iter()
+        .rev()
+        .take_while(|item| !matches!(item, TurnItem::UserMessage { .. }));
     if skills.iter().all(|skill| *skill == SkillId::Critique)
         && (crate::skills::looks_read_only(latest) || !crate::skills::looks_like_mutation(latest))
     {
@@ -132,22 +173,52 @@ pub fn local_turn(latest: &str, earlier: &str, items: &[TurnItem], skills: &[Ski
             tool_calls: Vec::new(),
         };
     }
-    if current_turn.clone().any(|item| matches!(item, TurnItem::FunctionCallOutput { .. })) {
-        let notes = current_turn.filter_map(|item| match item {
-            TurnItem::McpToolCall { error: Some(error), .. } => Some(error.as_str()),
-            TurnItem::McpToolCall { result: Some(result), .. } => result.get("summary").and_then(Value::as_str),
-            _ => None,
-        }).collect::<Vec<_>>();
-        let summary = if notes.is_empty() { "这一轮没有新的画布改动。".into() } else { notes.into_iter().rev().collect::<Vec<_>>().join(" ") };
-        return ModelTurn { plan: None, message: Some(summary), tool_calls: Vec::new() };
+    if current_turn
+        .clone()
+        .any(|item| matches!(item, TurnItem::FunctionCallOutput { .. }))
+    {
+        let notes = current_turn
+            .filter_map(|item| match item {
+                TurnItem::McpToolCall {
+                    error: Some(error), ..
+                } => Some(error.as_str()),
+                TurnItem::McpToolCall {
+                    result: Some(result),
+                    ..
+                } => result.get("summary").and_then(Value::as_str),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let summary = if notes.is_empty() {
+            "这一轮没有新的画布改动。".into()
+        } else {
+            notes.into_iter().rev().collect::<Vec<_>>().join(" ")
+        };
+        return ModelTurn {
+            plan: None,
+            message: Some(summary),
+            tool_calls: Vec::new(),
+        };
     }
-    let plan = skills.iter().map(|skill| format!("- {}", skill.guide())).collect::<Vec<_>>().join("\n");
+    let plan = skills
+        .iter()
+        .map(|skill| format!("- {}", skill.guide()))
+        .collect::<Vec<_>>()
+        .join("\n");
     let tool_calls = crate::operations::tools_for(skills)
         .into_iter()
-        .map(|name| ToolCall { id: format!("local-{name}"), name: name.into(), arguments: json!({}) })
+        .map(|name| ToolCall {
+            id: format!("local-{name}"),
+            name: name.into(),
+            arguments: json!({}),
+        })
         .collect();
     let _ = (latest, earlier, ctx);
-    ModelTurn { plan: Some(plan), message: Some("按对话里选中的技能执行。".into()), tool_calls }
+    ModelTurn {
+        plan: Some(plan),
+        message: Some("按对话里选中的技能执行。".into()),
+        tool_calls,
+    }
 }
 
 pub async fn remote_turn(
@@ -166,11 +237,20 @@ pub async fn remote_turn(
     }
     let system = format!(
         "你是 Futureox 的页面设计助手。只回答和修改设计：页面、画板、文字、颜色、字体、布局。不要写程序，不要建议代码。技能已经按这段对话选好：{}。\n{}\n{}",
-        skills.iter().map(|skill| skill.as_str()).collect::<Vec<_>>().join(", "),
-        skills.iter().map(|skill| skill.guide()).collect::<Vec<_>>().join("\n"),
+        skills
+            .iter()
+            .map(|skill| skill.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        skills
+            .iter()
+            .map(|skill| skill.guide())
+            .collect::<Vec<_>>()
+            .join("\n"),
         design_context_text(ctx)
     );
-    let is_local_target = !force_remote && privacy.config.skip_localhost && is_local_url(effective_base);
+    let is_local_target =
+        !force_remote && privacy.config.skip_localhost && is_local_url(effective_base);
     let apply_privacy = privacy.config.enabled && !is_local_target;
     let mut all_secrets = privacy.known_secrets.clone();
     for s in provider.effective_secrets() {
@@ -181,15 +261,38 @@ pub async fn remote_turn(
     let _ = latest;
     match provider.wire {
         Wire::OpenaiChat | Wire::OpenaiResponses | Wire::Gemini => {
-            openai_turn(http, provider, effective_base, system, items, privacy, &all_secrets, apply_privacy).await
+            openai_turn(
+                http,
+                provider,
+                effective_base,
+                system,
+                items,
+                privacy,
+                &all_secrets,
+                apply_privacy,
+            )
+            .await
         }
         Wire::Anthropic => {
-            anthropic_turn(http, provider, effective_base, system, items, privacy, &all_secrets, apply_privacy).await
+            anthropic_turn(
+                http,
+                provider,
+                effective_base,
+                system,
+                items,
+                privacy,
+                &all_secrets,
+                apply_privacy,
+            )
+            .await
         }
     }
 }
 
-fn restore_model_turn(mut turn: ModelTurn, restore_map: &std::collections::HashMap<String, String>) -> ModelTurn {
+fn restore_model_turn(
+    mut turn: ModelTurn,
+    restore_map: &std::collections::HashMap<String, String>,
+) -> ModelTurn {
     if restore_map.is_empty() {
         return turn;
     }
@@ -225,7 +328,13 @@ async fn openai_turn(
 ) -> Result<ModelTurn, ProviderFailure> {
     let mut messages = openai_messages(&system, items);
     let restore_map = if apply_privacy {
-        let out = apply_privacy_to_messages(&mut system, &mut messages, &privacy.config, known_secrets, privacy.salt);
+        let out = apply_privacy_to_messages(
+            &mut system,
+            &mut messages,
+            &privacy.config,
+            known_secrets,
+            privacy.salt,
+        );
         if !out.blocked_kinds.is_empty() {
             return Err(ProviderFailure::privacy_blocked(&out.blocked_kinds));
         }
@@ -251,18 +360,31 @@ async fn openai_turn(
         let _ = response.bytes().await;
         return Err(ProviderFailure::http(status));
     }
-    let body: Value = response.json().await.map_err(|_| ProviderFailure::invalid())?;
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|_| ProviderFailure::invalid())?;
     if body.pointer("/choices/0/message").is_none() {
         return Err(ProviderFailure::invalid());
     }
-    let message = body.pointer("/choices/0/message").cloned().unwrap_or(json!({}));
-    let text = message.get("content").and_then(Value::as_str).map(str::to_string);
+    let message = body
+        .pointer("/choices/0/message")
+        .cloned()
+        .unwrap_or(json!({}));
+    let text = message
+        .get("content")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let tool_calls = message
         .get("tool_calls")
         .and_then(Value::as_array)
         .map(|calls| calls.iter().filter_map(parse_openai_call).collect())
         .unwrap_or_default();
-    let turn = ModelTurn { plan: None, message: text, tool_calls };
+    let turn = ModelTurn {
+        plan: None,
+        message: text,
+        tool_calls,
+    };
     if privacy.config.restore_on_return {
         Ok(restore_model_turn(turn, &restore_map))
     } else {
@@ -272,8 +394,20 @@ async fn openai_turn(
 
 fn parse_openai_call(value: &Value) -> Option<ToolCall> {
     let name = value.pointer("/function/name")?.as_str()?.to_string();
-    let arguments = value.pointer("/function/arguments").and_then(Value::as_str).and_then(|text| serde_json::from_str(text).ok()).unwrap_or_else(|| json!({}));
-    Some(ToolCall { id: value.get("id").and_then(Value::as_str).unwrap_or("call").to_string(), name, arguments })
+    let arguments = value
+        .pointer("/function/arguments")
+        .and_then(Value::as_str)
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_else(|| json!({}));
+    Some(ToolCall {
+        id: value
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("call")
+            .to_string(),
+        name,
+        arguments,
+    })
 }
 
 #[derive(Serialize)]
@@ -304,7 +438,13 @@ async fn anthropic_turn(
 ) -> Result<ModelTurn, ProviderFailure> {
     let mut messages = anthropic_messages(items);
     let restore_map = if apply_privacy {
-        let out = apply_privacy_to_messages(&mut system, &mut messages, &privacy.config, known_secrets, privacy.salt);
+        let out = apply_privacy_to_messages(
+            &mut system,
+            &mut messages,
+            &privacy.config,
+            known_secrets,
+            privacy.salt,
+        );
         if !out.blocked_kinds.is_empty() {
             return Err(ProviderFailure::privacy_blocked(&out.blocked_kinds));
         }
@@ -348,11 +488,18 @@ async fn anthropic_turn(
         let _ = response.bytes().await;
         return Err(ProviderFailure::http(status));
     }
-    let body: Value = response.json().await.map_err(|_| ProviderFailure::invalid())?;
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|_| ProviderFailure::invalid())?;
     if body.get("content").is_none() {
         return Err(ProviderFailure::invalid());
     }
-    let blocks = body.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
+    let blocks = body
+        .get("content")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let text = blocks
         .iter()
         .filter_map(|block| {
@@ -368,12 +515,24 @@ async fn anthropic_turn(
         .iter()
         .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
         .map(|block| ToolCall {
-            id: block.get("id").and_then(Value::as_str).unwrap_or("tool").into(),
-            name: block.get("name").and_then(Value::as_str).unwrap_or_default().into(),
+            id: block
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("tool")
+                .into(),
+            name: block
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .into(),
             arguments: block.get("input").cloned().unwrap_or_else(|| json!({})),
         })
         .collect();
-    let turn = ModelTurn { plan: None, message: (!text.is_empty()).then_some(text), tool_calls };
+    let turn = ModelTurn {
+        plan: None,
+        message: (!text.is_empty()).then_some(text),
+        tool_calls,
+    };
     if privacy.config.restore_on_return {
         Ok(restore_model_turn(turn, &restore_map))
     } else {
@@ -389,82 +548,207 @@ pub fn skills_for(latest: &str, earlier: &str, ctx: &DesignContext) -> Vec<Skill
 /// the design-only slice of that: prior turns plus the live page, selection,
 /// and node fields. It is not a coding transcript.
 pub fn design_context_text(ctx: &DesignContext) -> String {
-    let page_name = ctx.pages.iter().find(|page| page.id == ctx.current_page_id).map(|page| page.name.as_str()).unwrap_or("未命名");
-    let target_id = ctx.target_page_id.clone().filter(|id| !id.is_empty()).unwrap_or_else(|| ctx.current_page_id.clone());
-    let target_name = ctx.pages.iter().find(|page| page.id == target_id).map(|page| page.name.as_str()).unwrap_or(page_name);
+    let page_name = ctx
+        .pages
+        .iter()
+        .find(|page| page.id == ctx.current_page_id)
+        .map(|page| page.name.as_str())
+        .unwrap_or("未命名");
+    let target_id = ctx
+        .target_page_id
+        .clone()
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| ctx.current_page_id.clone());
+    let target_name = ctx
+        .pages
+        .iter()
+        .find(|page| page.id == target_id)
+        .map(|page| page.name.as_str())
+        .unwrap_or(page_name);
     let selection = if ctx.selection.is_empty() {
         "无".into()
     } else {
-        ctx.selection.iter().map(|id| ctx.nodes.iter().find(|node| &node.id == id).map(|node| node.name.as_str()).unwrap_or(id.as_str())).collect::<Vec<_>>().join("、")
+        ctx.selection
+            .iter()
+            .map(|id| {
+                ctx.nodes
+                    .iter()
+                    .find(|node| &node.id == id)
+                    .map(|node| node.name.as_str())
+                    .unwrap_or(id.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join("、")
     };
-    let layers = ctx.nodes.iter().take(24).map(|node| {
-        format!(
-            "{}（{}）{}{}{}{}{}{}{}",
-            node.name,
-            node.kind,
-            node.text.as_ref().map(|text| format!(" 文字「{text}」")).unwrap_or_default(),
-            node.fill.as_ref().map(|fill| format!(" 填充 {fill}")).unwrap_or_default(),
-            node.opacity.map(|opacity| format!(" 不透明度 {opacity}")).unwrap_or_default(),
-            node.corner_radius.as_ref().map(|radius| format!(" 圆角 {radius}")).unwrap_or_default(),
-            node.font_size.map(|size| format!(" 字号 {size}")).unwrap_or_default(),
-            node.font_id.as_ref().map(|font| format!(" 字体 {font}")).unwrap_or_default(),
-            node.stroke.as_ref().map(|stroke| format!(
-                " 描边 {stroke}{}{}{}{}{}",
-                node.stroke_width.map(|width| format!(" {width}px")).unwrap_or_default(),
-                node.stroke_align.as_ref().map(|align| format!(" {align}")).unwrap_or_default(),
-                node.stroke_cap.as_ref().map(|cap| format!(" {cap}")).unwrap_or_default(),
-                node.stroke_join.as_ref().map(|join| format!(" {join}")).unwrap_or_default(),
-                node.stroke_dash.as_ref().map(|dash| format!(" {dash}")).unwrap_or_default()
-            )).unwrap_or_default()
-        )
-    }).collect::<Vec<_>>().join("；");
+    let layers = ctx
+        .nodes
+        .iter()
+        .take(24)
+        .map(|node| {
+            format!(
+                "{}（{}）{}{}{}{}{}{}{}",
+                node.name,
+                node.kind,
+                node.text
+                    .as_ref()
+                    .map(|text| format!(" 文字「{text}」"))
+                    .unwrap_or_default(),
+                node.fill
+                    .as_ref()
+                    .map(|fill| format!(" 填充 {fill}"))
+                    .unwrap_or_default(),
+                node.opacity
+                    .map(|opacity| format!(" 不透明度 {opacity}"))
+                    .unwrap_or_default(),
+                node.corner_radius
+                    .as_ref()
+                    .map(|radius| format!(" 圆角 {radius}"))
+                    .unwrap_or_default(),
+                node.font_size
+                    .map(|size| format!(" 字号 {size}"))
+                    .unwrap_or_default(),
+                node.font_id
+                    .as_ref()
+                    .map(|font| format!(" 字体 {font}"))
+                    .unwrap_or_default(),
+                node.stroke
+                    .as_ref()
+                    .map(|stroke| format!(
+                        " 描边 {stroke}{}{}{}{}{}",
+                        node.stroke_width
+                            .map(|width| format!(" {width}px"))
+                            .unwrap_or_default(),
+                        node.stroke_align
+                            .as_ref()
+                            .map(|align| format!(" {align}"))
+                            .unwrap_or_default(),
+                        node.stroke_cap
+                            .as_ref()
+                            .map(|cap| format!(" {cap}"))
+                            .unwrap_or_default(),
+                        node.stroke_join
+                            .as_ref()
+                            .map(|join| format!(" {join}"))
+                            .unwrap_or_default(),
+                        node.stroke_dash
+                            .as_ref()
+                            .map(|dash| format!(" {dash}"))
+                            .unwrap_or_default()
+                    ))
+                    .unwrap_or_default()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("；");
     let omitted = if ctx.omissions.is_empty() {
         String::new()
     } else {
-        format!(" 上下文省略：{}。不要把省略说成页面里没有这些内容，也不要修改没有点名的属性。", ctx.omissions.join(" "))
+        format!(
+            " 上下文省略：{}。不要把省略说成页面里没有这些内容，也不要修改没有点名的属性。",
+            ctx.omissions.join(" ")
+        )
     };
-    format!("当前页「{page_name}」。目标页「{target_name}」。选中：{selection}。图层：{layers}{omitted}")
+    format!(
+        "当前页「{page_name}」。目标页「{target_name}」。选中：{selection}。图层：{layers}{omitted}"
+    )
 }
 
 pub fn answer_design_question(latest: &str, items: &[TurnItem], ctx: &DesignContext) -> String {
-    let prior_users = items.iter().filter_map(|item| match item {
-        TurnItem::UserMessage { text, .. } if text != latest => Some(text.as_str()),
-        _ => None,
-    }).collect::<Vec<_>>();
-    let prior_assistants = items.iter().filter_map(|item| match item {
-        TurnItem::AgentMessage { text, .. } => Some(text.as_str()),
-        TurnItem::Plan { text, .. } => Some(text.as_str()),
-        TurnItem::FunctionCallOutput { output, .. } => Some(output.as_str()),
-        TurnItem::McpToolCall { result: Some(result), .. } => result.get("summary").and_then(Value::as_str),
-        _ => None,
-    }).collect::<Vec<_>>();
-    let mentioned = ctx.nodes.iter().find(|node| latest.contains(node.name.as_str()) || (latest.contains("按钮") && node.name.contains("按钮")) || (latest.contains("标题") && (node.name.contains("标题") || node.kind == "text")));
+    let prior_users = items
+        .iter()
+        .filter_map(|item| match item {
+            TurnItem::UserMessage { text, .. } if text != latest => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let prior_assistants = items
+        .iter()
+        .filter_map(|item| match item {
+            TurnItem::AgentMessage { text, .. } => Some(text.as_str()),
+            TurnItem::Plan { text, .. } => Some(text.as_str()),
+            TurnItem::FunctionCallOutput { output, .. } => Some(output.as_str()),
+            TurnItem::McpToolCall {
+                result: Some(result),
+                ..
+            } => result.get("summary").and_then(Value::as_str),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let mentioned = ctx.nodes.iter().find(|node| {
+        latest.contains(node.name.as_str())
+            || (latest.contains("按钮") && node.name.contains("按钮"))
+            || (latest.contains("标题") && (node.name.contains("标题") || node.kind == "text"))
+    });
     let about = if let Some(node) = mentioned {
         format!(
             "提到的图层是「{}」，类型 {}{}{}{}{}{}{}{}。",
             node.name,
             node.kind,
-            node.text.as_ref().map(|text| format!("，文字「{text}」")).unwrap_or_default(),
-            node.fill.as_ref().map(|fill| format!("，填充 {fill}")).unwrap_or_default(),
-            node.opacity.map(|opacity| format!("，不透明度 {opacity}")).unwrap_or_default(),
-            node.corner_radius.as_ref().map(|radius| format!("，圆角 {radius}")).unwrap_or_default(),
-            node.font_size.map(|size| format!("，字号 {size}")).unwrap_or_default(),
-            node.font_id.as_ref().map(|font| format!("，字体 {font}")).unwrap_or_default(),
-            node.stroke.as_ref().map(|stroke| format!(
-                "，描边 {stroke}{}{}{}{}{}",
-                node.stroke_width.map(|width| format!(" {width}px")).unwrap_or_default(),
-                node.stroke_align.as_ref().map(|align| format!(" {align}")).unwrap_or_default(),
-                node.stroke_cap.as_ref().map(|cap| format!(" {cap}")).unwrap_or_default(),
-                node.stroke_join.as_ref().map(|join| format!(" {join}")).unwrap_or_default(),
-                node.stroke_dash.as_ref().map(|dash| format!(" {dash}")).unwrap_or_default()
-            )).unwrap_or_default()
+            node.text
+                .as_ref()
+                .map(|text| format!("，文字「{text}」"))
+                .unwrap_or_default(),
+            node.fill
+                .as_ref()
+                .map(|fill| format!("，填充 {fill}"))
+                .unwrap_or_default(),
+            node.opacity
+                .map(|opacity| format!("，不透明度 {opacity}"))
+                .unwrap_or_default(),
+            node.corner_radius
+                .as_ref()
+                .map(|radius| format!("，圆角 {radius}"))
+                .unwrap_or_default(),
+            node.font_size
+                .map(|size| format!("，字号 {size}"))
+                .unwrap_or_default(),
+            node.font_id
+                .as_ref()
+                .map(|font| format!("，字体 {font}"))
+                .unwrap_or_default(),
+            node.stroke
+                .as_ref()
+                .map(|stroke| format!(
+                    "，描边 {stroke}{}{}{}{}{}",
+                    node.stroke_width
+                        .map(|width| format!(" {width}px"))
+                        .unwrap_or_default(),
+                    node.stroke_align
+                        .as_ref()
+                        .map(|align| format!(" {align}"))
+                        .unwrap_or_default(),
+                    node.stroke_cap
+                        .as_ref()
+                        .map(|cap| format!(" {cap}"))
+                        .unwrap_or_default(),
+                    node.stroke_join
+                        .as_ref()
+                        .map(|join| format!(" {join}"))
+                        .unwrap_or_default(),
+                    node.stroke_dash
+                        .as_ref()
+                        .map(|dash| format!(" {dash}"))
+                        .unwrap_or_default()
+                ))
+                .unwrap_or_default()
         )
     } else {
         "当前上下文里没有和这句话同名的图层。".into()
     };
-    let earlier = if prior_users.is_empty() { "这是这次会话的第一句。".into() } else { format!("之前你说过：{}。", prior_users.join(" / ")) };
-    let said = if prior_assistants.is_empty() { String::new() } else { format!("助手说过：{}。", prior_assistants.join(" / ")) };
-    format!("{earlier}{said}{} {about}这只讨论设计，不写代码。", design_context_text(ctx))
+    let earlier = if prior_users.is_empty() {
+        "这是这次会话的第一句。".into()
+    } else {
+        format!("之前你说过：{}。", prior_users.join(" / "))
+    };
+    let said = if prior_assistants.is_empty() {
+        String::new()
+    } else {
+        format!("助手说过：{}。", prior_assistants.join(" / "))
+    };
+    format!(
+        "{earlier}{said}{} {about}这只讨论设计，不写代码。",
+        design_context_text(ctx)
+    )
 }
 
 /// Full session transcript for OpenAI Chat Completions. Tool results use the
@@ -481,7 +765,10 @@ pub fn openai_messages(system: &str, items: &[TurnItem]) -> Vec<Value> {
             TurnItem::ContextCompaction { summary, .. } => {
                 messages.push(json_object([
                     ("role", Value::String("user".into())),
-                    ("content", Value::String(format!("更早的对话摘要：\n{summary}"))),
+                    (
+                        "content",
+                        Value::String(format!("更早的对话摘要：\n{summary}")),
+                    ),
                 ]));
                 index += 1;
             }
@@ -509,7 +796,9 @@ pub fn openai_messages(system: &str, items: &[TurnItem]) -> Vec<Value> {
                 } else {
                     let tool_calls = calls
                         .iter()
-                        .map(|&(id, tool, arguments, _, _)| openai_tool_call_value(id, tool, arguments))
+                        .map(|&(id, tool, arguments, _, _)| {
+                            openai_tool_call_value(id, tool, arguments)
+                        })
                         .collect::<Vec<_>>();
                     messages.push(json_object([
                         ("role", Value::String("assistant".into())),
@@ -520,23 +809,45 @@ pub fn openai_messages(system: &str, items: &[TurnItem]) -> Vec<Value> {
                         messages.push(json_object([
                             ("role", Value::String("tool".into())),
                             ("tool_call_id", Value::String(id.to_string())),
-                            ("content", Value::String(tool_result_text(items, id, tool, result, error))),
+                            (
+                                "content",
+                                Value::String(tool_result_text(items, id, tool, result, error)),
+                            ),
                         ]));
                     }
                     index = calls_end(items, index + 1);
                 }
             }
-            TurnItem::McpToolCall { id, tool, arguments, result, error, .. } => {
+            TurnItem::McpToolCall {
+                id,
+                tool,
+                arguments,
+                result,
+                error,
+                ..
+            } => {
                 let content = std::mem::take(&mut pending_plan);
                 messages.push(json_object([
                     ("role", Value::String("assistant".into())),
                     ("content", Value::String(content)),
-                    ("tool_calls", Value::Array(vec![openai_tool_call_value(id, tool, arguments)])),
+                    (
+                        "tool_calls",
+                        Value::Array(vec![openai_tool_call_value(id, tool, arguments)]),
+                    ),
                 ]));
                 messages.push(json_object([
                     ("role", Value::String("tool".into())),
                     ("tool_call_id", Value::String(id.clone())),
-                    ("content", Value::String(tool_result_text(items, id, tool, result.as_ref(), error.as_deref()))),
+                    (
+                        "content",
+                        Value::String(tool_result_text(
+                            items,
+                            id,
+                            tool,
+                            result.as_ref(),
+                            error.as_deref(),
+                        )),
+                    ),
                 ]));
                 index += 1;
             }
@@ -597,7 +908,10 @@ pub fn anthropic_messages(items: &[TurnItem]) -> Vec<Value> {
                             json_object([
                                 ("type", Value::String("tool_result".into())),
                                 ("tool_use_id", Value::String(id.to_string())),
-                                ("content", Value::String(tool_result_text(items, id, tool, result, error))),
+                                (
+                                    "content",
+                                    Value::String(tool_result_text(items, id, tool, result, error)),
+                                ),
                             ])
                         })
                         .collect::<Vec<_>>();
@@ -607,7 +921,14 @@ pub fn anthropic_messages(items: &[TurnItem]) -> Vec<Value> {
                     index += 1;
                 }
             }
-            TurnItem::McpToolCall { id, tool, arguments, result, error, .. } => {
+            TurnItem::McpToolCall {
+                id,
+                tool,
+                arguments,
+                result,
+                error,
+                ..
+            } => {
                 push_role(
                     &mut messages,
                     "assistant",
@@ -624,7 +945,16 @@ pub fn anthropic_messages(items: &[TurnItem]) -> Vec<Value> {
                     Value::Array(vec![json_object([
                         ("type", Value::String("tool_result".into())),
                         ("tool_use_id", Value::String(id.clone())),
-                        ("content", Value::String(tool_result_text(items, id, tool, result.as_ref(), error.as_deref()))),
+                        (
+                            "content",
+                            Value::String(tool_result_text(
+                                items,
+                                id,
+                                tool,
+                                result.as_ref(),
+                                error.as_deref(),
+                            )),
+                        ),
                     ])]),
                 );
                 index += 1;
@@ -636,18 +966,42 @@ pub fn anthropic_messages(items: &[TurnItem]) -> Vec<Value> {
 }
 
 fn join_plan(plan: &str, text: &str) -> String {
-    if plan.is_empty() { text.to_string() } else { format!("计划:\n{plan}\n{text}") }
+    if plan.is_empty() {
+        text.to_string()
+    } else {
+        format!("计划:\n{plan}\n{text}")
+    }
 }
 
 fn tool_calls_after<'a>(
     items: &'a [TurnItem],
     start: usize,
-) -> Vec<(&'a str, &'a str, &'a Value, Option<&'a Value>, Option<&'a str>)> {
+) -> Vec<(
+    &'a str,
+    &'a str,
+    &'a Value,
+    Option<&'a Value>,
+    Option<&'a str>,
+)> {
     let mut calls = Vec::new();
     for item in items.iter().skip(start) {
         match item {
-            TurnItem::McpToolCall { id, tool, arguments, result, error, status, .. } if *status != crate::items::McpToolCallStatus::InProgress => {
-                calls.push((id.as_str(), tool.as_str(), arguments, result.as_ref(), error.as_deref()));
+            TurnItem::McpToolCall {
+                id,
+                tool,
+                arguments,
+                result,
+                error,
+                status,
+                ..
+            } if *status != crate::items::McpToolCallStatus::InProgress => {
+                calls.push((
+                    id.as_str(),
+                    tool.as_str(),
+                    arguments,
+                    result.as_ref(),
+                    error.as_deref(),
+                ));
             }
             TurnItem::FunctionCallOutput { .. } => {}
             _ => break,
@@ -658,7 +1012,12 @@ fn tool_calls_after<'a>(
 
 fn calls_end(items: &[TurnItem], start: usize) -> usize {
     let mut index = start;
-    while index < items.len() && matches!(items[index], TurnItem::McpToolCall { .. } | TurnItem::FunctionCallOutput { .. }) {
+    while index < items.len()
+        && matches!(
+            items[index],
+            TurnItem::McpToolCall { .. } | TurnItem::FunctionCallOutput { .. }
+        )
+    {
         index += 1;
     }
     index
@@ -671,19 +1030,26 @@ fn tool_result_text(
     result: Option<&Value>,
     error: Option<&str>,
 ) -> String {
-    if let Some(TurnItem::FunctionCallOutput { output, .. }) = items.iter().find(|item| matches!(item, TurnItem::FunctionCallOutput { call_id: id, .. } if id == call_id)) {
+    if let Some(TurnItem::FunctionCallOutput { output, .. }) = items.iter().find(
+        |item| matches!(item, TurnItem::FunctionCallOutput { call_id: id, .. } if id == call_id),
+    ) {
         return output.clone();
     }
     if let Some(error) = error {
         return error.to_string();
     }
-    result.map(|value| value.to_string()).unwrap_or_else(|| format!("{tool} 完成"))
+    result
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| format!("{tool} 完成"))
 }
 
 fn push_role(messages: &mut Vec<Value>, role: &str, content: Value) {
     if let Some(last) = messages.last_mut() {
         if last.get("role").and_then(Value::as_str) == Some(role) {
-            let previous = last.get_mut("content").map(Value::take).unwrap_or(Value::Null);
+            let previous = last
+                .get_mut("content")
+                .map(Value::take)
+                .unwrap_or(Value::Null);
             last["content"] = merge_content(previous, content);
             return;
         }
@@ -717,12 +1083,19 @@ fn content_blocks(value: Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::items::{MessagePhase, McpToolCallStatus};
+    use crate::items::{McpToolCallStatus, MessagePhase};
 
     fn sample_items() -> Vec<TurnItem> {
         vec![
-            TurnItem::UserMessage { id: "u1".into(), text: "先做咖啡页".into() },
-            TurnItem::AgentMessage { id: "a1".into(), text: "开始生成。".into(), phase: MessagePhase::Commentary },
+            TurnItem::UserMessage {
+                id: "u1".into(),
+                text: "先做咖啡页".into(),
+            },
+            TurnItem::AgentMessage {
+                id: "a1".into(),
+                text: "开始生成。".into(),
+                phase: MessagePhase::Commentary,
+            },
             TurnItem::McpToolCall {
                 id: "call_gen_1".into(),
                 server: "futureox-design".into(),
@@ -732,9 +1105,21 @@ mod tests {
                 result: Some(json!({ "summary": "已生成" })),
                 error: None,
             },
-            TurnItem::FunctionCallOutput { id: "out1".into(), call_id: "call_gen_1".into(), name: "design_agent_generate".into(), output: "{\"summary\":\"已生成\"}".into() },
-            TurnItem::AgentMessage { id: "a2".into(), text: "页面好了。".into(), phase: MessagePhase::Final },
-            TurnItem::UserMessage { id: "u2".into(), text: "把标题改成暖季".into() },
+            TurnItem::FunctionCallOutput {
+                id: "out1".into(),
+                call_id: "call_gen_1".into(),
+                name: "design_agent_generate".into(),
+                output: "{\"summary\":\"已生成\"}".into(),
+            },
+            TurnItem::AgentMessage {
+                id: "a2".into(),
+                text: "页面好了。".into(),
+                phase: MessagePhase::Final,
+            },
+            TurnItem::UserMessage {
+                id: "u2".into(),
+                text: "把标题改成暖季".into(),
+            },
         ]
     }
 
@@ -745,12 +1130,21 @@ mod tests {
         assert!(blob.contains("先做咖啡页"));
         assert!(blob.contains("把标题改成暖季"));
         assert!(blob.contains("call_gen_1"));
-        let tool = messages.iter().find(|message| message["role"] == "tool").unwrap();
+        let tool = messages
+            .iter()
+            .find(|message| message["role"] == "tool")
+            .unwrap();
         assert_eq!(tool["tool_call_id"], "call_gen_1");
         assert_ne!(tool["tool_call_id"], "design_agent_generate");
-        let assistant = messages.iter().find(|message| message["tool_calls"].is_array()).unwrap();
+        let assistant = messages
+            .iter()
+            .find(|message| message["tool_calls"].is_array())
+            .unwrap();
         assert_eq!(assistant["tool_calls"][0]["id"], "call_gen_1");
-        assert_eq!(assistant["tool_calls"][0]["function"]["name"], "design_agent_generate");
+        assert_eq!(
+            assistant["tool_calls"][0]["function"]["name"],
+            "design_agent_generate"
+        );
     }
 
     #[test]
@@ -759,11 +1153,37 @@ mod tests {
         let blob = serde_json::to_string(&messages).unwrap();
         assert!(blob.contains("先做咖啡页"));
         assert!(blob.contains("把标题改成暖季"));
-        let assistant = messages.iter().find(|message| message["role"] == "assistant" && message["content"].as_array().is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_use"))).unwrap();
-        let tool_use = assistant["content"].as_array().unwrap().iter().find(|block| block["type"] == "tool_use").unwrap();
+        let assistant = messages
+            .iter()
+            .find(|message| {
+                message["role"] == "assistant"
+                    && message["content"].as_array().is_some_and(|blocks| {
+                        blocks.iter().any(|block| block["type"] == "tool_use")
+                    })
+            })
+            .unwrap();
+        let tool_use = assistant["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|block| block["type"] == "tool_use")
+            .unwrap();
         assert_eq!(tool_use["id"], "call_gen_1");
-        let user = messages.iter().find(|message| message["role"] == "user" && message["content"].as_array().is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result"))).unwrap();
-        let tool_result = user["content"].as_array().unwrap().iter().find(|block| block["type"] == "tool_result").unwrap();
+        let user = messages
+            .iter()
+            .find(|message| {
+                message["role"] == "user"
+                    && message["content"].as_array().is_some_and(|blocks| {
+                        blocks.iter().any(|block| block["type"] == "tool_result")
+                    })
+            })
+            .unwrap();
+        let tool_result = user["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|block| block["type"] == "tool_result")
+            .unwrap();
         assert_eq!(tool_result["tool_use_id"], "call_gen_1");
     }
 
@@ -772,12 +1192,32 @@ mod tests {
         let ctx = crate::operations::DesignContext {
             current_page_id: "page-1".into(),
             target_page_id: Some("page-1".into()),
-            pages: vec![crate::operations::PageRef { id: "page-1".into(), name: "Build".into() }],
+            pages: vec![crate::operations::PageRef {
+                id: "page-1".into(),
+                name: "Build".into(),
+            }],
             nodes: vec![crate::operations::NodeRef {
-                id: "board".into(), page_id: "page-1".into(), parent_id: None, name: "Board Beta".into(), kind: "frame".into(),
-                x: 0.0, y: 0.0, width: 160.0, height: 100.0, text: None, fill: Some("#299bc0".into()),
-                stroke: None, stroke_width: None, stroke_align: None, stroke_cap: None, stroke_join: None,
-                stroke_dash: None, opacity: None, corner_radius: None, font_size: None, font_id: None,
+                id: "board".into(),
+                page_id: "page-1".into(),
+                parent_id: None,
+                name: "Board Beta".into(),
+                kind: "frame".into(),
+                x: 0.0,
+                y: 0.0,
+                width: 160.0,
+                height: 100.0,
+                text: None,
+                fill: Some("#299bc0".into()),
+                stroke: None,
+                stroke_width: None,
+                stroke_align: None,
+                stroke_cap: None,
+                stroke_join: None,
+                stroke_dash: None,
+                opacity: None,
+                corner_radius: None,
+                font_size: None,
+                font_id: None,
             }],
             selection: vec!["board".into()],
             ..crate::operations::DesignContext::default()
@@ -804,20 +1244,58 @@ mod tests {
         let ctx = crate::operations::DesignContext {
             current_page_id: "page-1".into(),
             target_page_id: Some("page-1".into()),
-            pages: vec![crate::operations::PageRef { id: "page-1".into(), name: "秋日特惠".into() }],
+            pages: vec![crate::operations::PageRef {
+                id: "page-1".into(),
+                name: "秋日特惠".into(),
+            }],
             nodes: vec![crate::operations::NodeRef {
-                id: "button".into(), page_id: "page-1".into(), parent_id: None, name: "按钮".into(), kind: "rectangle".into(),
-                x: 0.0, y: 0.0, width: 80.0, height: 32.0, text: None, fill: Some("#3459d4".into()), stroke: Some("#e05634".into()), stroke_width: Some(2.0), stroke_align: Some("inside".into()), stroke_cap: Some("round".into()), stroke_join: Some("miter".into()), stroke_dash: Some("4 2".into()), opacity: Some(0.5), corner_radius: Some("8".into()), font_size: Some(16.0), font_id: Some("sans".into()),
+                id: "button".into(),
+                page_id: "page-1".into(),
+                parent_id: None,
+                name: "按钮".into(),
+                kind: "rectangle".into(),
+                x: 0.0,
+                y: 0.0,
+                width: 80.0,
+                height: 32.0,
+                text: None,
+                fill: Some("#3459d4".into()),
+                stroke: Some("#e05634".into()),
+                stroke_width: Some(2.0),
+                stroke_align: Some("inside".into()),
+                stroke_cap: Some("round".into()),
+                stroke_join: Some("miter".into()),
+                stroke_dash: Some("4 2".into()),
+                opacity: Some(0.5),
+                corner_radius: Some("8".into()),
+                font_size: Some(16.0),
+                font_id: Some("sans".into()),
             }],
             selection: vec!["button".into()],
             ..crate::operations::DesignContext::default()
         };
         let items = vec![
-            TurnItem::UserMessage { id: "u1".into(), text: "标题先用秋日特惠".into() },
-            TurnItem::AgentMessage { id: "a1".into(), text: "已把标题写成秋日特惠。".into(), phase: MessagePhase::Final },
-            TurnItem::UserMessage { id: "u2".into(), text: "这个按钮是什么颜色？".into() },
+            TurnItem::UserMessage {
+                id: "u1".into(),
+                text: "标题先用秋日特惠".into(),
+            },
+            TurnItem::AgentMessage {
+                id: "a1".into(),
+                text: "已把标题写成秋日特惠。".into(),
+                phase: MessagePhase::Final,
+            },
+            TurnItem::UserMessage {
+                id: "u2".into(),
+                text: "这个按钮是什么颜色？".into(),
+            },
         ];
-        let turn = local_turn("这个按钮是什么颜色？", "标题先用秋日特惠", &items, &[crate::skills::SkillId::Critique], &ctx);
+        let turn = local_turn(
+            "这个按钮是什么颜色？",
+            "标题先用秋日特惠",
+            &items,
+            &[crate::skills::SkillId::Critique],
+            &ctx,
+        );
         assert!(turn.tool_calls.is_empty());
         let message = turn.message.unwrap();
         assert!(message.contains("标题先用秋日特惠"), "{message}");
@@ -836,26 +1314,71 @@ mod tests {
         assert!(message.contains("秋日特惠"), "{message}");
         let with_tool = {
             let mut items = items.clone();
-            items.insert(2, TurnItem::Plan { id: "p1".into(), text: "先改标题，再看按钮。".into() });
-            items.insert(3, TurnItem::McpToolCall {
-                id: "call_style_1".into(), server: "design".into(), tool: "design_agent_adjust".into(),
-                arguments: json!({}), status: crate::items::McpToolCallStatus::Completed,
-                result: Some(json!({ "summary": "按钮填充已写成 #3459d4" })), error: None,
-            });
-            items.insert(4, TurnItem::FunctionCallOutput { id: "out".into(), call_id: "call_style_1".into(), name: "design_agent_adjust".into(), output: "按钮填充已写成 #3459d4".into() });
+            items.insert(
+                2,
+                TurnItem::Plan {
+                    id: "p1".into(),
+                    text: "先改标题，再看按钮。".into(),
+                },
+            );
+            items.insert(
+                3,
+                TurnItem::McpToolCall {
+                    id: "call_style_1".into(),
+                    server: "design".into(),
+                    tool: "design_agent_adjust".into(),
+                    arguments: json!({}),
+                    status: crate::items::McpToolCallStatus::Completed,
+                    result: Some(json!({ "summary": "按钮填充已写成 #3459d4" })),
+                    error: None,
+                },
+            );
+            items.insert(
+                4,
+                TurnItem::FunctionCallOutput {
+                    id: "out".into(),
+                    call_id: "call_style_1".into(),
+                    name: "design_agent_adjust".into(),
+                    output: "按钮填充已写成 #3459d4".into(),
+                },
+            );
             items
         };
-        let followed = local_turn("这个按钮是什么颜色？", "标题先用秋日特惠", &with_tool, &[crate::skills::SkillId::Critique], &ctx);
+        let followed = local_turn(
+            "这个按钮是什么颜色？",
+            "标题先用秋日特惠",
+            &with_tool,
+            &[crate::skills::SkillId::Critique],
+            &ctx,
+        );
         assert!(followed.tool_calls.is_empty());
         let followed_message = followed.message.unwrap();
-        assert!(followed_message.contains("先改标题，再看按钮"), "{followed_message}");
-        assert!(followed_message.contains("按钮填充已写成 #3459d4"), "{followed_message}");
-        assert!(!message.contains("fn ") && !message.contains("function "), "{message}");
+        assert!(
+            followed_message.contains("先改标题，再看按钮"),
+            "{followed_message}"
+        );
+        assert!(
+            followed_message.contains("按钮填充已写成 #3459d4"),
+            "{followed_message}"
+        );
+        assert!(
+            !message.contains("fn ") && !message.contains("function "),
+            "{message}"
+        );
         let system = design_context_text(&ctx);
-        assert!(openai_messages(&system, &with_tool).iter().any(|message| message["tool_call_id"] == "call_style_1"));
+        assert!(
+            openai_messages(&system, &with_tool)
+                .iter()
+                .any(|message| message["tool_call_id"] == "call_style_1")
+        );
         let messages = openai_messages(&system, &items);
         let blob = serde_json::to_string(&messages).unwrap();
-        assert!(blob.contains("标题先用秋日特惠") && blob.contains("这个按钮是什么颜色") && blob.contains("#3459d4"), "{blob}");
+        assert!(
+            blob.contains("标题先用秋日特惠")
+                && blob.contains("这个按钮是什么颜色")
+                && blob.contains("#3459d4"),
+            "{blob}"
+        );
     }
 
     #[test]
@@ -889,8 +1412,14 @@ mod tests {
                 name: "design_batch_apply".into(),
                 output: big_output.clone(),
             },
-            TurnItem::UserMessage { id: "u1".into(), text: "第一句".into() },
-            TurnItem::UserMessage { id: "u2".into(), text: "第二句".into() },
+            TurnItem::UserMessage {
+                id: "u1".into(),
+                text: "第一句".into(),
+            },
+            TurnItem::UserMessage {
+                id: "u2".into(),
+                text: "第二句".into(),
+            },
         ];
 
         let openai = openai_messages("sys", &items);
@@ -900,7 +1429,9 @@ mod tests {
             .unwrap();
         assert_eq!(assistant["content"], "开始生成。");
         assert_eq!(
-            assistant["tool_calls"][0]["function"]["arguments"].as_str().unwrap(),
+            assistant["tool_calls"][0]["function"]["arguments"]
+                .as_str()
+                .unwrap(),
             big_args.to_string()
         );
         let tool = openai
@@ -937,5 +1468,4 @@ mod tests {
         assert!(blocks.iter().any(|block| block["text"] == "第一句"));
         assert!(blocks.iter().any(|block| block["text"] == "第二句"));
     }
-
 }
