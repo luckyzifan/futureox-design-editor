@@ -516,3 +516,16 @@ test('seeding a new atlas invalidates fullClip so show reapplies surface transfo
   expect(clip.style.display).toBe('block')
   cache.dispose()
 })
+
+test('a late gap-free preview cannot replace the exact returned camera', () => {
+  const frame = { view: { x: 40, y: 220.459, zoom: 0.68 }, width: 799, height: 782,
+    dpr: 2, interaction: false, ids: [1] }
+  const preview = { ...frame, preview: true, previewGaps: [] }
+  expect(keepCompleteCameraBacking(frame, preview, true, false, frame)).toBe(true)
+  expect(keepCompleteCameraBacking(frame, preview, false, false, frame)).toBe(false)
+  expect(keepCompleteCameraBacking(frame, { ...preview, dpr: 1 }, true, false, frame)).toBe(false)
+  expect(keepCompleteCameraBacking(frame, { ...preview, gpuOverlay: true }, true, false, frame)).toBe(false)
+  expect(keepCompleteCameraBacking(frame, frame, true, false, frame)).toBe(false)
+  const moved = { ...frame, view: { ...frame.view, x: 44 } }
+  expect(keepCompleteCameraBacking(frame, preview, true, false, moved)).toBe(false)
+})
