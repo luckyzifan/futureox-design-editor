@@ -128,7 +128,10 @@ export async function buildLayerDragExportFiles(
       } : undefined)
       let blob = asset.blob
       if (customPng || customJpeg || customWebp) {
-        const transcoded = await transcodePngBlob(asset.blob, format as 'png' | 'jpeg' | 'webp', scale, rasterOpts)
+        const transcoded = await transcodePngBlob(asset.blob, format as 'png' | 'jpeg' | 'webp', scale, {
+          ...rasterOpts,
+          colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' : 'srgb',
+        })
         blob = transcoded.blob
       }
       const bytes = await readBlobBytes(blob)
@@ -179,7 +182,10 @@ export async function buildPreviewDragExportFile(
   const asset = await exportImage(doc, pageId, renderFormat, options.scale, options.colorOutput, undefined, target)
   let blob = asset.blob
   if (customPng || customJpeg || customWebp) {
-    blob = (await transcodePngBlob(asset.blob, format as 'png' | 'jpeg' | 'webp', options.scale, rasterOpts)).blob
+    blob = (await transcodePngBlob(asset.blob, format as 'png' | 'jpeg' | 'webp', options.scale, {
+      ...rasterOpts,
+      colorSpace: options.colorOutput?.space === 'display-p3' ? 'display-p3' : 'srgb',
+    })).blob
   }
   const bytes = await readBlobBytes(blob)
   const ext = format === 'jpeg' ? 'jpg' : format === 'pdf-vector' ? 'pdf' : format

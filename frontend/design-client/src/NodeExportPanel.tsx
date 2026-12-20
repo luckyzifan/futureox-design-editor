@@ -409,7 +409,10 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           : await exportImage(document, request.page, (customJpeg || customWebp) ? 'png' : format, scale, colorOutput, request.signal, fitted, runOptions)
         let blob = rawAsset.blob
         if (needsTranscode && (format === 'png' || format === 'jpeg' || format === 'webp')) {
-          const transcoded = await transcodePngBlob(rawAsset.blob, format, scale, rasterOpts)
+          const transcoded = await transcodePngBlob(rawAsset.blob, format, scale, {
+            ...rasterOpts,
+            colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' : 'srgb',
+          })
           blob = transcoded.blob
           if (transcoded.usedLosslessFallback) webpFallback = true
         }
@@ -933,7 +936,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         <option value="figma">{tr('Figma 兼容')}</option>
         <option value="document">{tr('文档采样')}</option>
       </select></label>}
-    {managed && <label className="node-export-encoding">{tr('输出编码')} <select aria-label={tr('图层导出输出编码')} value={selected} disabled={busy} onChange={event=>setEncoding(event.target.value as 'srgb' | 'display-p3' | '')}>{explicit && <option value="">{tr('请选择')}</option>}<option value="srgb">sRGB</option><option value="display-p3">Display P3</option></select></label>}
+    <label className="node-export-encoding">{tr('输出编码')} <select aria-label={tr('图层导出输出编码')} value={selected} disabled={busy} onChange={event=>setEncoding(event.target.value as 'srgb' | 'display-p3' | '')}>{explicit && <option value="">{tr('请选择')}</option>}<option value="srgb">sRGB</option><option value="display-p3">Display P3</option></select></label>
     {explicit && !selected && <p className="muted">{tr('此图层含广色域、HDR 或负值分量。请先选择与顶部导出相同的输出编码；未选择时不会导出，也不会把高光静默压成 8 位。')}</p>}
     {managed && !explicit && <p className="muted">{tr('输出编码为 sRGB，与顶部导出的 sRGB 使用同一显式编码。')}</p>}
     {svgMode==='available' && <>

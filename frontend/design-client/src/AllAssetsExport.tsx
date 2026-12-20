@@ -124,7 +124,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     }
     return ids
   }, [snap.doc, plan])
-  const encodingForRun: 'srgb' | 'display-p3' | '' = !snap.doc.colorManagement ? '' : encoding || (needsChoice.size ? '' : 'srgb')
+  const encodingForRun: 'srgb' | 'display-p3' | '' = encoding || (needsChoice.size && snap.doc.colorManagement ? '' : 'srgb')
   const waitingForEncoding = [...checked].some(id => needsChoice.has(id)) && encodingForRun === ''
   const { formats, scales } = useMemo(() => ({
     formats: [...new Set(plan.tasks.map(task => task.format))],
@@ -529,13 +529,13 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
         )}
       </div>
     )}
-    {!!snap.doc.colorManagement && <div className="dialog-row"><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 12 }}><span>{text('输出编码', 'Output encoding')}</span><AppSelect<'srgb' | 'display-p3' | ''> ariaLabel={text('全部资产输出编码', 'All assets output encoding')} value={encodingForRun} disabled={busy} minMenuWidth={110}
+    <div className="dialog-row"><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 12 }}><span>{text('输出编码', 'Output encoding')}</span><AppSelect<'srgb' | 'display-p3' | ''> ariaLabel={text('全部资产输出编码', 'All assets output encoding')} value={encodingForRun} disabled={busy} minMenuWidth={110}
       options={[
         ...(needsChoice.size > 0 ? [{ value: '' as const, label: text('请选择', 'Choose') }] : []),
         { value: 'srgb' as const, label: 'sRGB' },
         { value: 'display-p3' as const, label: 'Display P3' },
       ]}
-      onChange={next => setEncoding(next)} /></div></div>}
+      onChange={next => setEncoding(next)} /></div></div>
     {waitingForEncoding && <p className="dialog-status-note">{text('有图层含广色域、HDR 或负值分量。请先选择与顶部导出相同的输出编码。', 'Some layers contain wide-gamut, HDR, or negative channels. Choose the same output encoding as the top export first.')}</p>}
     {!!currentRun?.items.length && <ul className="all-assets-results dialog-card" style={{ maxHeight: 160, overflow: 'auto' }}>
       {currentRun.items.map(item => <li key={item.task.id} data-status={item.status} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>

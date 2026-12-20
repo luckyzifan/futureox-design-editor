@@ -476,6 +476,33 @@ export function sliceExportTarget(doc: DesignDocument, id: string): Extract<Expo
   return {kind:'slice', ...trim, ...groupOnly, ...bg, bounds:{x:0,y:0,width:n.width*sx,height:n.height*sy},transform:[m[0]/sx,m[1]/sx,m[2]/sy,m[3]/sy,m[4],m[5]]}
 }
 
+/** Build the slice target from the dialog's editable region fields. Canvas
+ * slices keep their authored rotation/scale transform so preview, preflight
+ * and export all sample the same rotated viewport instead of the page origin. */
+export function sliceRegionTarget(
+  doc: DesignDocument,
+  bounds: Bounds,
+  options: {
+    transform?: Matrix
+    selectedSliceId?: string
+    hasGroup?: boolean
+    groupOnly?: boolean
+    backgroundColor?: string
+    format?: string
+  } = {},
+): Extract<ExportTarget, { kind: 'slice' }> {
+  const groupNodeId = options.selectedSliceId && options.groupOnly && options.hasGroup
+    ? sliceParentContainerId(doc, options.selectedSliceId)
+    : undefined
+  return {
+    kind: 'slice',
+    bounds,
+    ...(options.transform ? { transform: [...options.transform] } : {}),
+    ...(groupNodeId ? { exportGroupContentsOnly: true, groupNodeId } : {}),
+    ...(options.backgroundColor && options.format !== 'jpeg' ? { backgroundColor: options.backgroundColor } : {}),
+  }
+}
+
 /** A rotated frame still owns a rectangular clipping viewport. Keep its scale
  * and dimensions while expressing the output raster or vector in its axes. */
 export function rotatedFrameViewport(frame: DesignNode, matrix: Matrix): { bounds: Bounds; transform: Matrix } | undefined {
@@ -801,7 +828,13 @@ export function layerExportColorOutput(
   rootId: string,
   encoding: 'srgb' | 'display-p3' | '',
 ): ColorOutput | undefined {
-  if (!doc.colorManagement) return undefined
+  if (!doc.colorManagement) {
+    // Unmanaged documents render ordinary sRGB samples. An explicit Display P3
+    // layer preset still converts and tags those samples exactly like the top
+    // export dialog; an unset encoding keeps the legacy implicit sRGB default.
+    if (encoding === 'display-p3') return { space: 'display-p3', toneMap: 'clip' }
+    return undefined
+  }
   if (subtreeNeedsExplicitColorEncoding(doc, rootId) && encoding !== 'srgb' && encoding !== 'display-p3') {
     throw new Error('广色域 / HDR 或负值分量需要先明确选择输出编码；图层预设不会静默裁成 8 位')
   }

@@ -8,6 +8,7 @@ import {
 
 export const DEFAULT_JPEG_MATTE = '#ffffff'
 
+export type ExportRasterColorSpace = 'srgb' | 'display-p3'
 export type RasterEncodeOptions = {
   jpegQuality?: number
   jpegMatteColor?: string
@@ -16,6 +17,41 @@ export type RasterEncodeOptions = {
   saveForWeb?: boolean
   interlacePng?: boolean
   progressiveJpeg?: boolean
+  /** The rendered PNG's output color space. When omitted, transcode inspects
+   * the PNG cICP chunk so a Display P3 intermediary can never enter an sRGB
+   * browser canvas path silently. */
+  colorSpace?: ExportRasterColorSpace
+}
+
+export const LOSSY_WEBP_P3_UNSUPPORTED =
+  '有损 WebP 编码使用浏览器 Canvas，会丢失 Display P3 色域与 ICC；请选择无损 WebP、PNG、JPEG 或 sRGB。'
+export const AVIF_P3_UNSUPPORTED =
+  'AVIF 编码使用浏览器 Canvas，无法保留 Display P3 色域与 ICC；请选择 PNG、无损 WebP、JPEG 或 sRGB。'
+export const SAVE_FOR_WEB_P3_UNSUPPORTED =
+  '“保存为 Web”会移除色彩描述文件，不能用于 Display P3；请关闭该选项或选择 sRGB。'
+
+/** Read the PNG cICP tag emitted by the CPU export renderer. */
+export function detectPngColorSpaceTag(bytes: Uint8Array): ExportRasterColorSpace | undefined {
+  if (bytes.byteLength < 8 ||
+      bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47 ||
+      bytes[4] !== 0x0d || bytes[5] !== 0x0a || bytes[6] !== 0x1a || bytes[7] !== 0x0a) return undefined
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  let offset = 8
+  while (offset + 12 <= bytes.byteLength) {
+    const length = view.getUint32(offset, false)
+    const end = offset + 12 + length
+    if (end > bytes.byteLength) return undefined
+    const type = String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7])
+    if (type === 'cICP' && length >= 2) {
+      const primaries = bytes[offset + 8], transfer = bytes[offset + 9]
+      if (primaries === 12 && transfer === 13) return 'display-p3'
+      if (primaries === 1 && transfer === 13) return 'srgb'
+      return undefined
+    }
+    if (type === 'IDAT' || type === 'IEND') break
+    offset = end
+  }
+  return undefined
 }
 
 export function normalizeMatteHex(value: string | undefined): string {
@@ -68,8 +104,15 @@ function hasWebpMagic(bytes: Uint8Array): boolean {
 }
 
 /** Browser-backed lossy WebP encoding from the exact CPU PNG. Never alters the
- * default lossless Rust WebP path; returns null cleanly when headless/unavailable. */
-export async function encodeLossyWebpFromPng(pngBlob: Blob, quality: number): Promise<Blob | null> {
+ * default lossless Rust WebP path; returns null cleanly when headless/unavailable.
+ * Display P3 cannot survive the sRGB Canvas path and fails closed instead. */
+export async function encodeLossyWebpFromPng(
+  pngBlob: Blob,
+  quality: number,
+  colorSpace?: ExportRasterColorSpace,
+): Promise<Blob | null> {
+  const space = colorSpace ?? detectPngColorSpaceTag(await readBlobBytes(pngBlob))
+  if (space === 'display-p3') throw new Error(LOSSY_WEBP_P3_UNSUPPORTED)
   const clamped = clampExportQuality(quality, 90)
   if (typeof createImageBitmap !== 'function') return null
   let bitmap: ImageBitmap | undefined
@@ -112,6 +155,9 @@ export async function transcodePngBlob(
   options: RasterEncodeOptions = {},
 ): Promise<{ blob: Blob; lossyApplied: boolean; usedLosslessFallback: boolean }> {
   const pngBytes = await readBlobBytes(pngBlob)
+  const colorSpace = options.colorSpace ?? detectPngColorSpaceTag(pngBytes)
+  if (colorSpace === 'display-p3' && options.saveForWeb && (format === 'png' || format === 'jpeg' || format === 'webp'))
+    throw new Error(SAVE_FOR_WEB_P3_UNSUPPORTED)
   if (format === 'png') {
     if (!needsCustomPngTranscode(options)) {
       return { blob: pngBlob, lossyApplied: false, usedLosslessFallback: false }
@@ -148,8 +194,9 @@ export async function transcodePngBlob(
   }
   const wantsLossy = options.webpLossless === false && clampExportQuality(options.webpQuality, 90) < 100
   if (wantsLossy) {
+    if (colorSpace === 'display-p3') throw new Error(LOSSY_WEBP_P3_UNSUPPORTED)
     const quality = clampExportQuality(options.webpQuality, 90)
-    const lossy = await encodeLossyWebpFromPng(pngBlob, quality)
+    const lossy = await encodeLossyWebpFromPng(pngBlob, quality, colorSpace)
     if (lossy) return { blob: lossy, lossyApplied: true, usedLosslessFallback: false }
   }
   const losslessBytes = options.saveForWeb
