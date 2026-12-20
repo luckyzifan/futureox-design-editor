@@ -668,7 +668,7 @@ test('runtime network keeps its default domain policy and default limits', async
   )
 })
 
-test('allowAnyPublicHost still enforces strict public HTTPS, pinned DNS, redirects, size and timeout', async () => {
+test('explicit catalog origins enforce strict public HTTPS, pinned DNS, redirects, size and timeout', async () => {
   const calls = []
   const lookup = async host => {
     if (host === 'private.example.test') return [{ address: '10.0.0.5', family: 4 }]
@@ -676,8 +676,7 @@ test('allowAnyPublicHost still enforces strict public HTTPS, pinned DNS, redirec
     if (host === 'v6.example.test') return [{ address: '::1', family: 6 }]
     return [{ address: PUBLIC_ADDRESS, family: 4 }]
   }
-  const network = createPluginRuntimeNetwork({
-    allowAnyPublicHost: true,
+  const transport = createPluginRuntimeNetwork({
     lookup,
     maxBodyBytes: 16,
     timeoutMs: 120,
@@ -708,6 +707,12 @@ test('allowAnyPublicHost still enforces strict public HTTPS, pinned DNS, redirec
       })
     },
   })
+  const origins = ['any', 'public', 'other', 'private', 'mixed', 'v6']
+    .map(host => `https://${host}.example.test`)
+  const network = { fetch: input => transport.fetch(input, origins) }
+  await assert.rejects(() => network.fetch({ url: 'https://unlisted.example.test/file', method: 'GET' }))
+  await assert.rejects(() => transport.fetch({ url: 'https://any.example.test/file', method: 'GET' }))
+  assert.equal(calls.length, 0)
   assert.equal(isPublicHttpsUrl('https://public.example.test/path'), true)
   assert.equal(isPublicHttpsUrl('http://public.example.test/path'), false)
   assert.equal(isPublicHttpsUrl('https://127.0.0.1/path'), false)

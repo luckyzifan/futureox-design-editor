@@ -5,7 +5,7 @@ import { PresenterTexturePool } from './presenter-texture-pool'
 
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals() })
 
-test.each([undefined, '1'])('only completed full-overwrite SDR slots can be reused (%s)', flag => {
+test.each(['0', undefined, '1'])('only completed full-overwrite SDR slots can be reused (%s)', flag => {
   vi.stubEnv('VITE_DESIGN_PRESENTER_TEXTURE_POOL', flag)
   const { presenter, queue } = descriptorPresenter(() => {})
   const capture = () => presenter.capture(16, 16, undefined, undefined, false, 1, true)
@@ -18,7 +18,7 @@ test.each([undefined, '1'])('only completed full-overwrite SDR slots can be reus
     expect(presenter.capture(16, 16).texture).not.toBe(a.texture)
     expect(presenter.capture(16, 16, undefined, undefined, true, 1, true).texture).not.toBe(a.texture)
     const b = capture()
-    expect(b.texture === a.texture).toBe(flag === '1')
+    expect(b.texture === a.texture).toBe(flag !== '0')
     expect(presenter.contentToken(b.id)).not.toBe(token)
     presenter.dispose()
     expect(queue.resources.filter(r => r.owner === 'owned-texture').every(r => r.destroyCalls === 1)).toBe(true)

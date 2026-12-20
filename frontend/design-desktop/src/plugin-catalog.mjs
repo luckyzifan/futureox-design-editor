@@ -16,6 +16,14 @@ import {
 import { createPluginRuntimeNetwork, isPublicHttpsUrl } from './plugin-ui-network.mjs'
 import { normalizeSafeExternalUrl } from './security.mjs'
 
+// Catalog entries and redirects are untrusted. Only the desktop host chooses download origins.
+const CATALOG_ORIGINS = Object.freeze([
+  'https://raw.githubusercontent.com',
+  'https://github.com',
+  'https://codeload.github.com',
+  'https://release-assets.githubusercontent.com',
+])
+
 export const PLUGIN_CATALOG_MAX_ITEMS = 600
 export const PLUGIN_CATALOG_TTL_MS = 5 * 60 * 1000
 const CATALOG_SOURCE_BYTES = 1024 * 1024
@@ -534,7 +542,6 @@ export function createPluginCatalog({
     network = createPluginRuntimeNetwork({
       ...(lookup ? { lookup } : {}),
       ...(request ? { request } : {}),
-      allowAnyPublicHost: true,
       maxBodyBytes: PLUGIN_ZIP_BYTES,
       timeoutMs: CATALOG_DOWNLOAD_TIMEOUT_MS,
       maxRedirects: CATALOG_REDIRECT_LIMIT,
@@ -549,7 +556,7 @@ export function createPluginCatalog({
     if (typeof url !== 'string' || !isPublicHttpsUrl(url)) throw catalogError(failureCode)
     let result
     try {
-      result = await network.fetch({ url, method: 'GET' })
+      result = await network.fetch({ url, method: 'GET' }, CATALOG_ORIGINS)
     } catch (error) {
       if (isCatalogError(error)) throw error
       throw catalogError(failureCode)

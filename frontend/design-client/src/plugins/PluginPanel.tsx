@@ -3,7 +3,7 @@ import { bindLocalPngDrop } from './local-png-drop'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AppSelect } from '../AppSelect'
 import type { Editor } from '../engine'
-import { desktopBridge, type DesktopBridge, type PluginCatalogItem, type PluginCatalogSource, type PluginStorageOrigin } from '../desktop'
+import { desktopBridge, type DesktopBridge, type NativePluginHostRequest, type PluginCatalogItem, type PluginCatalogSource, type PluginStorageOrigin } from '../desktop'
 import { interfacePreference, useInterfacePreferences } from '../interface-preference'
 import { figmaDevMode, useFigmaDevMode } from '../figma-dev-mode'
 import { modalKeyDown } from '../modal-keyboard'
@@ -22,6 +22,8 @@ import type { PluginFetch } from './rich-host/network'
 import { openPlugin, openPluginParameterDiscovery, type PluginController } from './rich-host/runtime'
 import type { PluginCodegenOutput, PluginPromptRequest, PluginPromptResult } from './rich-host/session'
 import { buildSketchPluginBundle, isSketchPluginManifest, parseSketchManifest } from './rich-host/sketch-plugin'
+import { isNativePluginManifest, parseNativePluginManifest, type NativePluginManifest } from './rich-host/native-plugin'
+import { readNativeDocument, writeNativeDocument } from './native-plugin-rpc'
 import { pluginEditorEvents } from './rich-host/ui-document'
 import { samplePlugin } from './sample-plugin'
 import './plugin-panel.css'
@@ -61,6 +63,7 @@ const copy = {
     none: '未找到本机插件。放入插件文件夹后重新打开此面板。',
     rescan: '重新扫描',
     missing: '当前编辑模式无法运行这个本机插件。',
+    nativeUnavailable: '原生插件需要桌面宿主执行。',
     tabsLabel: '插件视图',
     installedTab: '已安装',
     discoverTab: '下载',
@@ -142,6 +145,7 @@ const copy = {
     none: 'No local plugins found. Add a plugin folder and reopen this panel.',
     rescan: 'Rescan',
     missing: 'That local plugin is unavailable in this editor mode.',
+    nativeUnavailable: 'Native plugins require the desktop host.',
     tabsLabel: 'Plugin views',
     installedTab: 'Installed',
     discoverTab: 'Discover',
@@ -707,6 +711,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           throw new PluginApiError(code, saved.message)
         }
       }
+      const execSketchCommand = desktop?.plugins?.execSync
       const desktopFetch: PluginFetch | undefined = desktop?.plugins?.fetch
         ? async (input, init) => {
             const fetched = await desktop.plugins!.fetch!({
@@ -734,8 +739,14 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       const storageScope = source && 'sample' in source ? 'bundled:labeled-rectangles' : bundle.storageScope
       const next = await openPlugin(editor, bundle, {
         command,
+        locale: typeof navigator === 'undefined' ? undefined : navigator.language,
         parameters,
         mode: launch,
+        runSketchCommand: execSketchCommand && grant ? request => {
+          const reply = execSketchCommand({ grant, ...request })
+          if (reply.status !== 'ok') throw new PluginApiError(reply.code === 'PLUGIN_PROCESS_DENIED' ? 'process_denied' : 'process_failed', reply.message)
+          return reply.result
+        } : undefined,
         onPromptInput: request =>
           new Promise<PluginPromptResult>(resolve => {
             if (token !== generation.current) { resolve({ cancelled: true }); return }
@@ -834,6 +845,91 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     await run(samplePlugin.manifestText, samplePlugin.mainSource, samplePlugin.uiHtml, [], 'run')
   }
 
+  async function runNativeGrant(grant: string, manifest: NativePluginManifest, command?: string) {
+    stop()
+    const token = generation.current
+    setError('')
+    setWarnings([])
+    setStatus('')
+    const plugins = desktop?.plugins
+    const runNative = plugins?.runNative
+    if (!runNative) { setError(text.nativeUnavailable); return }
+    let uiUnsubscribe: (() => void) | null = null
+    let uiOpened = false
+    let nativeToken = ''
+    const cleanupNative = () => {
+      uiUnsubscribe?.()
+      uiUnsubscribe = null
+      if (uiOpened) { uiOpened = false; void desktop?.plugins?.closeUi?.() }
+    }
+    const handleRequest = async (request: NativePluginHostRequest) => {
+      const respond = plugins?.respondNativeHostRequest
+      if (!respond) return
+      nativeToken = request.token
+      try {
+        let result: unknown
+        if (request.method === 'document.read') result = readNativeDocument(editor, request.params)
+        else if (request.method === 'document.write') result = writeNativeDocument(editor, request.params)
+        else if (request.method === 'ui.open') {
+          if (!plugins?.openUi) throw new Error('Plugin UI window is unavailable')
+          const raw = request.params && typeof request.params === 'object' && !Array.isArray(request.params)
+            ? request.params as Record<string, unknown> : {}
+          const html = typeof raw.html === 'string' ? raw.html : ''
+          if (!html || html.length > PLUGIN_LIMITS.uiBytes) throw new Error('Native plugin UI document is invalid')
+          const width = typeof raw.width === 'number' && Number.isFinite(raw.width) ? Math.max(80, Math.min(2400, Math.floor(raw.width))) : 300
+          const height = typeof raw.height === 'number' && Number.isFinite(raw.height) ? Math.max(40, Math.min(1600, Math.floor(raw.height))) : 200
+          const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0, 120) : manifest.name
+          const opened = await plugins.openUi({ html, width, height, title, ...(raw.visible === false ? { visible: false } : {}), grant })
+          if (opened.status === 'cancelled') throw new Error('Plugin UI opening was cancelled')
+          if (opened.status !== 'ok') throw new Error(opened.message)
+          if (!uiUnsubscribe && plugins.onUiMessage) {
+            uiUnsubscribe = plugins.onUiMessage(message => {
+              if (!nativeToken) return
+              void plugins.sendNativeHostEvent?.({ token: nativeToken, event: 'ui.message', payload: message.pluginMessage })
+            })
+          }
+          uiOpened = true
+          result = { opened: true }
+        } else if (request.method === 'ui.post') {
+          const raw = request.params && typeof request.params === 'object' && !Array.isArray(request.params)
+            ? request.params as Record<string, unknown> : {}
+          const posted = await plugins?.postUi?.({ pluginMessage: raw.message ?? null })
+          if (posted && posted.status === 'error') throw new Error(posted.message)
+          result = { posted: true }
+        } else if (request.method === 'ui.close') {
+          await plugins?.closeUi?.()
+          uiUnsubscribe?.()
+          uiUnsubscribe = null
+          uiOpened = false
+          result = { closed: true }
+        } else {
+          throw Object.assign(new Error('Unsupported native plugin host method'), { code: 'NATIVE_PROTOCOL_ERROR' })
+        }
+        await respond({ token: request.token, id: request.id, ok: true, result })
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message.slice(0, 300) : 'Native plugin host request failed'
+        try { await respond({ token: request.token, id: request.id, ok: false, error: message }) }
+        catch (error) { if (token === generation.current) setError(error instanceof Error ? error.message : 'Native plugin host request failed') }
+      }
+    }
+    const offRequest = plugins?.onNativeHostRequest?.(request => { void handleRequest(request) })
+    setRunning(true)
+    try {
+      const reply = await runNative({ grant, input: command === undefined ? {} : { command } })
+      if (token !== generation.current) return
+      if (reply.status === 'cancelled') return
+      if (reply.status !== 'ok') { setError(reply.message); return }
+      const message = reply.messages.length ? reply.messages[reply.messages.length - 1].text : ''
+      setStatus(message || manifest.name)
+    } catch (cause) {
+      if (token === generation.current) setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      offRequest?.()
+      cleanupNative()
+      if (token === generation.current) setRunning(false)
+    }
+  }
+
   async function runManifest(
     grant: string,
     manifestText: string,
@@ -841,10 +937,15 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     sketchFiles?: string[],
     manifestPath?: string,
     command?: string,
+    sketchResources?: string[],
   ) {
     const plugins = desktop?.plugins
     if (!plugins) return
     const rawManifest = JSON.parse(manifestText)
+    if (isNativePluginManifest(rawManifest)) {
+      await runNativeGrant(grant, parseNativePluginManifest(rawManifest), command)
+      return
+    }
     if (isSketchPluginManifest(rawManifest, manifestPath ?? '')) {
       const parsed = parseSketchManifest(rawManifest)
       const paths = sketchFiles && sketchFiles.length > 0
@@ -861,8 +962,26 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           if (typeof content === 'string') files.set(path, content)
         }
       }
-      const bundle = buildSketchPluginBundle(rawManifest, files)
-      await runBundle(bundle, [], { folderGrant: grant }, undefined, launch)
+      const resources = new Map<string, Uint8Array>()
+      const resourcePaths = sketchResources ?? []
+      if (resourcePaths.length && plugins.readResources) {
+        for (let first = 0; first < resourcePaths.length; first += 16) {
+          const requested = resourcePaths.slice(first, first + 16)
+          const read = await plugins.readResources({ grant, paths: requested })
+          if (read.status === 'cancelled') return
+          if (read.status !== 'ok') { setError(read.message); return }
+          for (const path of requested) {
+            const encoded = read.files[path]
+            if (typeof encoded !== 'string') continue
+            const binary = atob(encoded)
+            const bytes = new Uint8Array(binary.length)
+            for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+            resources.set(path, bytes)
+          }
+        }
+      }
+      const bundle = buildSketchPluginBundle(rawManifest, files, resources)
+      await runBundle(bundle, [], { folderGrant: grant }, command, launch)
       return
     }
     const manifest = parseRichManifest(rawManifest, { desktopFolder: true })
@@ -885,7 +1004,13 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }
 
   async function runListed(plugin: DeclaredPlugin, launch: PluginLaunchMode = mode, command?: string) {
-    try { await runManifest(plugin.grant, plugin.manifestText, launch, plugin.sketchFiles, plugin.manifestPath, command) }
+    try {
+      if (plugin.native) {
+        await runNativeGrant(plugin.grant, parseNativePluginManifest(JSON.parse(plugin.manifestText)), command)
+        return
+      }
+      await runManifest(plugin.grant, plugin.manifestText, launch, plugin.sketchFiles, plugin.manifestPath, command, plugin.sketchResources)
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); stop() }
   }
   runListedRef.current = runListed
@@ -937,7 +1062,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
 
   async function loadArchive(file: File) {
     try {
-      if (file.size > PLUGIN_LIMITS.zipBytes) throw new PluginApiError('plugin_too_large', 'Plugin archive exceeds 8 MB')
+      if (file.size > PLUGIN_LIMITS.zipBytes) throw new PluginApiError('plugin_too_large', `Plugin archive exceeds ${Math.floor(PLUGIN_LIMITS.zipBytes / (1024 * 1024))} MB`)
       const bytes = new Uint8Array(await file.arrayBuffer())
       const compileSource = desktop?.plugins?.compileSource
       const bundle = compileSource ? await pluginBundleFromZip(bytes, async source => {
@@ -961,7 +1086,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const picked = await pickArchive()
     if (picked.status === 'cancelled') return
     if (picked.status !== 'ok') { setError(picked.message); return }
-    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath) }
+    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources) }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); stop() }
   }
 
@@ -971,7 +1096,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const picked = await plugins.pick()
     if (picked.status === 'cancelled') return
     if (picked.status !== 'ok') { setError(picked.message); return }
-    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath) }
+    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources) }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); stop() }
   }
 

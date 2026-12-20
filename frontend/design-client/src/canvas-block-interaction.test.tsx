@@ -1,7 +1,6 @@
 // Actual mounted Canvas/event propagation + Editor/WASM. Only the render-device
 // boundary is replaced; no native browser, GPU, or pixel-quality claim.
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installCanvasGestureDom } from './canvas-gesture-test-dom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -26,28 +25,10 @@ vi.mock('./kernel/Surface', async () => {
   } }
 })
 let dom: any, root: Root, mount: HTMLDivElement, editor: Editor, errors: unknown[][]
-let frames: Map<number, FrameRequestCallback>, frameId: number
+let frames: Map<number, FrameRequestCallback>
 beforeEach(() => {
   recordedOverlay.control = undefined
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLCanvasElement', 'Element', 'Node', 'Event', 'MouseEvent', 'WheelEvent', 'KeyboardEvent', 'FocusEvent', 'localStorage'])
-    vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
-  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.stubGlobal('devicePixelRatio', 1)
-  vi.stubGlobal('CSS', { escape: (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, character => `\\${character}`) })
-  dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
-  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
-  frames = new Map(); frameId = 0
-  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { frames.set(++frameId, fn); return frameId })
-  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
-  Object.defineProperties(dom.window.HTMLElement.prototype, {
-    clientWidth: { configurable: true, get: () => 1000 }, clientHeight: { configurable: true, get: () => 800 },
-  })
-  vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800, x: 0, y: 0, toJSON() {} })
-  dom.window.HTMLElement.prototype.setPointerCapture = () => {}
-  dom.window.HTMLElement.prototype.hasPointerCapture = () => false
-  dom.window.HTMLElement.prototype.releasePointerCapture = () => {}
-  vi.spyOn(dom.window.HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  ;({ dom, frames } = installCanvasGestureDom())
   errors = []; const error = console.error.bind(console)
   vi.spyOn(console, 'error').mockImplementation((...args) => { errors.push(args); error(...args) })
   localStorage.clear(); shortcutPreference.set('sketch-like')
@@ -56,7 +37,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
   await act(async () => root.unmount()); editor.dispose(); interfacePreference.reset(); dom.window.close()
-  vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); expect(errors).toEqual([])
+  vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); expect(errors).toEqual([])
 })
 const host = () => mount.querySelector<HTMLElement>('[data-testid="canvas"]')!
 async function render(nodes: DesignNode[], roots = nodes.map(n => n.id), otherRoots: string[] = [], rasterProfile?: DesignDocument['rasterProfile']) {
@@ -273,21 +254,36 @@ test('entered nested child drag edits only child; copied frame descendants get i
  expect(editor.state.doc.nodes[copiedChild]).toMatchObject({kind:'rectangle',width:100,height:75})
  const pasted=editor.state.doc;await act(async()=>editor.update([copiedChild],{width:120.5,name:'Independent'},'Edit pasted child'));expect(editor.state.doc.nodes[child.id]).toEqual(before.nodes[child.id]);await act(async()=>editor.undo());expect(editor.state.doc).toEqual(pasted);await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before);expect(editor.canUndo).toBe(false)
 })
-test('a continuing cross-frame drag does not end its GPU owner before the replacement preview',async()=>{
+test('a continuing cross-frame drag keeps its GPU owner in the starting parent until release commits the exact reparent',async()=>{
+ vi.stubEnv('VITE_DESIGN_DEFER_DRAG_REPARENT','1')
  const a=node('frame',0,0,200,200),b=node('frame',300,0,200,200),child=node('rectangle',20,20,40,40)
- a.children=[child.id];await render([a,b,child],[a.id,b.id]);await act(async()=>editor.select([child.id]))
- const end=vi.fn(),apply=vi.fn(()=>({x:10,y:0}))
+ a.children=[child.id];const before=await render([a,b,child],[a.id,b.id]);await act(async()=>editor.select([child.id]))
+ const end=vi.fn(),apply=vi.fn((_document:typeof before,patches:Record<string,Partial<DesignNode>>)=>({
+   x:patches[child.id].transform![4]-before.nodes[child.id].transform[4],
+   y:patches[child.id].transform![5]-before.nodes[child.id].transform[5],
+ }))
  recordedOverlay.control={apply,end,isActive:()=>true,covers:()=>true,feedbackPending:()=>false}
  await act(async()=>editor.set({snap:false}));end.mockClear()
  await act(async()=>pointer('pointerdown',40,40))
  end.mockClear() // Idle hover/selection notifications precede transaction start.
  await act(async()=>pointer('pointermove',50,40))
  await act(async()=>{const batch=[...frames.values()];frames.clear();batch.forEach(fn=>fn(performance.now()))})
- expect(apply).toHaveBeenCalled();expect(end).not.toHaveBeenCalled()
+ expect(apply).toHaveBeenCalledTimes(1);expect(end).not.toHaveBeenCalled()
  await act(async()=>pointer('pointermove',350,40))
  await act(async()=>{const batch=[...frames.values()];frames.clear();batch.forEach(fn=>fn(performance.now()))})
- expect(editor.state.doc.nodes[b.id].children).toEqual([child.id]);expect(end).not.toHaveBeenCalled()
- await act(async()=>pointer('pointerup',350,40));expect(end).toHaveBeenCalled()
+ // Opt-in deferred reparenting keeps the authored tree in the starting
+ // parent while the compositor follows the pointer.
+ expect(apply).toHaveBeenCalledTimes(2);expect(end).not.toHaveBeenCalled()
+ expect(editor.state.doc.nodes[a.id].children).toEqual([child.id])
+ expect(editor.state.doc.nodes[b.id].children).toEqual([])
+ expect(worldMatrix(editor.state.doc,child.id).slice(4)).toEqual([20,20])
+ await act(async()=>pointer('pointerup',350,40))
+ expect(end).toHaveBeenCalled()
+ expect(editor.state.doc.nodes[a.id].children).toEqual([])
+ expect(editor.state.doc.nodes[b.id].children).toEqual([child.id])
+ expect(worldMatrix(editor.state.doc,child.id).slice(4)).toEqual([330,20])
+ await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before)
+ expect(editor.canUndo).toBe(false)
 })
 test.each(['metaKey','ctrlKey'])('a %s move with unchanged placement keeps the admitted GPU preview',async modifier=>{
  const a=node('frame',0,0,200,200),child=node('rectangle',20,20,40,40);a.children=[child.id]
@@ -472,7 +468,8 @@ test('dragging inside an already selected child outline never promotes an ancest
  await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before)
 })
 
-test('retained child movement yields to a live tree change when crossing frames before release',async()=>{
+test('the exact 0 kill switch keeps live cross-frame reparent previews before release',async()=>{
+ vi.stubEnv('VITE_DESIGN_DEFER_DRAG_REPARENT','0')
  const a=node('frame',0,0,240,240),b=node('frame',320,0,240,240),child=node('rectangle',40,40,60,60)
  a.children=[child.id]
  const before=await render([a,b,child],[a.id,b.id]);await act(async()=>editor.select([child.id]));const version=editor.state.version

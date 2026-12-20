@@ -142,18 +142,14 @@ function checkedRequest(input, patterns) {
   return { url, method, accept }
 }
 
-function targetAllowed(url, patterns, allowAnyPublicHost) {
-  return allowAnyPublicHost ? isPublicHttpsUrl(url) : matchesPatterns(url, patterns)
-}
-
-function checkedRuntimeRequest(input, patterns, allowAnyPublicHost = false, maxBodyBytes = MAX_BODY_BYTES) {
+function checkedRuntimeRequest(input, patterns, maxBodyBytes = MAX_BODY_BYTES) {
   const body = record(input, ['grant', 'url', 'method', 'headers', 'body'])
   const address = body.url
   const method = typeof body.method === 'string' ? body.method.toUpperCase() : 'GET'
   if (typeof address !== 'string' || address.length > 2000 || !RUNTIME_METHODS.has(method)) throw denial()
   let url
   try { url = new URL(address) } catch { throw denial() }
-  if (!targetAllowed(url, patterns, allowAnyPublicHost)) throw denial()
+  if (!matchesPatterns(url, patterns)) throw denial()
   url.hash = ''
   const headers = {}
   if (body.headers !== undefined && body.headers !== null) {
@@ -277,7 +273,6 @@ export function createPluginRuntimeNetwork({
   request = httpsRequest,
   maxBodyBytes = MAX_BODY_BYTES,
   timeoutMs = 8000,
-  allowAnyPublicHost = false,
   maxRedirects = MAX_REDIRECTS,
 } = {}) {
   if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1 ||
@@ -285,13 +280,12 @@ export function createPluginRuntimeNetwork({
       !Number.isInteger(maxRedirects) || maxRedirects < 0 || maxRedirects > MAX_REDIRECTS) {
     throw new TypeError('Invalid plugin network policy')
   }
-  const allowAny = allowAnyPublicHost === true
   let pending = 0
   return {
     async fetch(input, domains) {
       if (pending >= 8) throw denial()
-      const patterns = allowAny ? [] : allowedPatterns(domains)
-      const initial = checkedRuntimeRequest(input, patterns, allowAny, maxBodyBytes)
+      const patterns = allowedPatterns(domains)
+      const initial = checkedRuntimeRequest(input, patterns, maxBodyBytes)
       pending += 1
       try {
         const signal = AbortSignal.timeout(timeoutMs)
@@ -315,7 +309,7 @@ export function createPluginRuntimeNetwork({
           let nextUrl
           try { nextUrl = new URL(result.location, current.url) } catch { throw denial() }
           nextUrl.hash = ''
-          if (!targetAllowed(nextUrl, patterns, allowAny)) throw denial()
+          if (!matchesPatterns(nextUrl, patterns)) throw denial()
           const nextHeaders = { ...current.headers }
           if (nextUrl.origin !== current.url.origin) {
             delete nextHeaders.authorization

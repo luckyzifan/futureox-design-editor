@@ -84,7 +84,8 @@ import { ANALYTIC_GRADIENT_FLOATS, ANALYTIC_SOLID_FLOATS, ANALYTIC_SOLID_LIMIT, 
 import { GpuBindingCache } from './binding-cache'
 import { ResidentGeometry } from './resident-geometry'
 import { ResidentVertices } from './resident-vertices'
-import { ResidentPrograms, type ProgramPlan, uploadProgramSpans } from './resident-programs'
+import { viewportGrid } from './viewport-solids'
+import { ResidentPrograms, type ProgramPlan, uploadProgramSpans, programHistoryWords } from './resident-programs'
 import { PipelineRegistry } from './pipeline-registry'
 import { encodeSolidBinScene, SolidBinPipeline, SOLID_BIN_MAX_SIDE, SOLID_BIN_SIDE, type SolidBinScene } from './solid-bins'
 const vectorShader = import.meta.env?.VITE_DESIGN_ZERO_PHASE_SAMPLING === '1'
@@ -124,19 +125,7 @@ type ImageTableRetirement = {
  * adapter/device/pipeline rebuild. Idle entries are reaped so the memory
  * returns when no recovery follows (freeGPUMemoryForWorker semantics). */
 const PARKED_REAP_MS = 30_000
-function boundedDisplayRadius(radius: number, limit: number, channels = 15) {
-  return Number.isFinite(limit) && limit > 0 && limit <= 32 && Number.isFinite(radius) &&
-    radius > 0 && radius <= limit && channels === 15 && Math.ceil(Math.fround(radius)) === Math.ceil(radius)
-}
-function displayFilterPass(enabled: boolean, limit: number | undefined, prepared: boolean,
-  u: Float32Array, channels: number, filter?: {kind: 'tent'; radius: number}) {
-  if (!enabled || u[16] !== 22 || u[39] === 2 || u[39] === 4) return false
-  if (limit === undefined) return true // Existing unbounded web display contract.
-  // The rational and display coefficient textures have different layouts.
-  // Keep the original radius, not just its rounded uniform, in the decision.
-  return prepared && filter?.kind === 'tent' && Math.fround(filter.radius) === u[36] &&
-    boundedDisplayRadius(filter.radius, limit, channels)
-}
+import { boundedDisplayRadius, displayFilterPass } from './display-filter-pass'
 type ParkedDriver = {
   driver: WebGpuDriver
   key: string
@@ -144,33 +133,8 @@ type ParkedDriver = {
   reaper: ReturnType<typeof setTimeout>
 }
 
-/** Format a bounded, sanitized WebGPU adapter label from `GPUAdapterInfo` so
- * users on dual-GPU Windows hosts can see whether Chromium selected an iGPU
- * or dGPU even when `info.description` is masked to an empty string (#2218). */
-export function formatWebGpuAdapterLabel(info?: {
-  vendor?: string
-  architecture?: string
-  device?: string
-  description?: string
-} | null): string {
-  const clean = (raw?: string) =>
-    typeof raw === 'string'
-      ? raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/[\\/]/g, ' ').replace(/\s+/g, ' ').trim()
-      : ''
-  const description = clean(info?.description)
-  const vendor = clean(info?.vendor)
-  const architecture = clean(info?.architecture)
-  const device = clean(info?.device)
-  let label = description
-  if (label && vendor && !label.toLowerCase().includes(vendor.toLowerCase())) {
-    label = `${vendor} ${label}`
-  }
-  if (!label) {
-    label = [vendor, architecture, device].filter(Boolean).join(' ')
-  }
-  return (label || 'WebGPU').slice(0, 96)
-}
-
+import { formatWebGpuAdapterLabel } from './adapter-label'
+export { formatWebGpuAdapterLabel }
 export class WebGpuDriver implements Driver {
   private gaussianAutoEnabled=import.meta.env.VITE_DESIGN_GAUSSIAN_AUTO!=='0'
   private gaussianPrefixRequested=false
@@ -507,6 +471,7 @@ export class WebGpuDriver implements Driver {
   private releasePose = false
   private clippedViewport = false
   private releaseFence?: { device: GPUDevice; epoch: number; completion: Promise<void> }
+  private periodicFence?: { device: GPUDevice; epoch: number; completion: Promise<undefined | { error: unknown }> }
   waitForRasterTurn() {
     const fence = this.releaseFence
     if (!fence) return
@@ -2694,14 +2659,14 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.solidOffset = 0
     this.solidBinPipeline?.begin()
     this.solidBinDispatches = this.solidBinNodes = 0
-    this.solidUploaded = 0
-    this.solidUploadBytes = 0
+    this.solidUploaded = this.solidUploadBytes = 0
     this.solidRanges.clear()
     this.errors = []
     if (!this.programArenaActive) this.programArena.reset()
     const gpuValidWords = this.programGpuValid && this.curves ? (this.curveCapacity >>> 2) : 0
     const recycle = this.recyclePrograms && this.completedSubmissionSequence >= this.submissionSequence
-    const programs=residentPrograms||(this.scenePrograms?this.programArena.plan(curves,this.scenePrograms,gpuValidWords,undefined,recycle):undefined)
+    const history = recycle ? programHistoryWords(this.displayBudgetBytes, this.presenter?.residentBytes ?? 0) : undefined
+    const programs=residentPrograms||(this.scenePrograms?this.programArena.plan(curves,this.scenePrograms,gpuValidWords,undefined,recycle,history):undefined)
     this.programOffsets=programs?.offsets
     this.programHits=programs?.hits||0;this.programHitBytes=programs?.hitBytes||0
     if(!programs&&this.programArenaActive){this.programArena.reset();this.curveMirror.reset()}
@@ -3995,21 +3960,23 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     return this.programOffsets.get(first)
   }
   drawAnalyticSolids(output:Texture, source:Texture, sourceRect:Rect, clip:Texture|undefined, clipRect:Rect|undefined, data:Float32Array, count:number, fullPass:boolean, gradient=false){
-    if(!this.analyticSolidPipeline||!this.curves||!this.encoder||this.lost||this.disposed||!Number.isInteger(count)||count<1||count>ANALYTIC_SOLID_LIMIT)return false
+    const constant=(source.uniformColor || source.transparentZero) && source.width===1 && source.height===1
+    const grid=import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS==='1' && !gradient && !clip && (constant || source.width===sourceRect.w && source.height===sourceRect.h) ? viewportGrid(data,count,sourceRect) : 0
+    if(!this.analyticSolidPipeline||!this.curves||!this.encoder||this.lost||this.disposed||!Number.isInteger(count)||count<1||(!grid&&count>ANALYTIC_SOLID_LIMIT))return false
     const stride=gradient?ANALYTIC_GRADIENT_FLOATS:ANALYTIC_SOLID_FLOATS
     if(!(data instanceof Float32Array)||output===source||output.resource===source.resource)return false
-    if(gradient?!acceptAnalyticGradientBatch(data,count):data.length!==count*stride)return false
-    if(output.width!==sourceRect.w||output.height!==sourceRect.h||source.width!==sourceRect.w||source.height!==sourceRect.h)return false
+    if(!grid && (gradient?!acceptAnalyticGradientBatch(data,count):data.length!==count*stride))return false
+    if(output.width!==sourceRect.w||output.height!==sourceRect.h||!grid&&(source.width!==sourceRect.w||source.height!==sourceRect.h))return false
     if(output.binaryCoverage||output.scalarCoverage||source.binaryCoverage||source.scalarCoverage)return false
     if(!this.textures.has(output)||!this.textures.has(source))return false
     if(clip&&(!clipRect||clip===output||clip.resource===output.resource||!this.textures.has(clip)))return false
-    const relocated=new Float32Array(data)
+    const relocated=this.programOffsets ? new Float32Array(data) : data
     for(let index=0;index<count;index++){
       const at=index*stride
       if(relocated[at+7]>=2)continue
       const mapped=this.relocateCoverageProgram(relocated[at+4])
       if(mapped===undefined)return false
-      relocated[at+4]=mapped
+      if (relocated!==data) relocated[at+4]=mapped
     }
     if(!this.solidBuffer){
       this.solidBuffer=this.device.createBuffer({size:this.solidData.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST})
@@ -4017,12 +3984,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     }
     if(this.solidOffset+relocated.length>this.solidData.length)return false
     const base=this.solidOffset/4
-    this.solidData.set(relocated,this.solidOffset)
-    this.solidOffset+=relocated.length
+    this.solidData.set(relocated,this.solidOffset);this.solidOffset+=relocated.length
     this.invalidateTextureCertificates(output)
     this.closeOver()
     const u=parameters(sourceRect,sourceRect,sourceRect,clipRect||sourceRect)
-    u[16]=78;u[19]=clip?1:0;u[36]=base;u[37]=count;u[38]=fullPass?1:0;u[39]=gradient?1:0
+    u[16]=78;u[19]=clip?1:0;u[36]=base;u[37]=count;u[38]=fullPass?1:0;u[39]=grid?2:gradient?1:0;u[40]=grid
     const bind=this.bind(u,clip?[source,source,clip]:[source])
     const pass=this.encoder.beginRenderPass({colorAttachments:[{
       view:this.bindingCache.view(output.resource as GPUTexture),loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0],
@@ -4030,10 +3996,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     pass.setPipeline(this.analyticSolidPipeline)
     pass.setBindGroup(0,bind.group,bind.offsets)
     pass.setBindGroup(1,this.solidBind!)
-    pass.draw(3)
-    pass.end()
-    this.noteDraw(78,1,sourceRect.w*sourceRect.h)
-    this.triangles+=1
+    pass.draw(3);pass.end()
+    this.noteDraw(78,1,sourceRect.w*sourceRect.h);this.triangles+=1
     return true
   }
   pass(target: Texture, u: Float32Array, inputs: Texture[], region?: Rect, channels = 15, filter?: {kind: 'tent'; radius: number}, clearOutside = false) {
@@ -4597,13 +4561,37 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const deferRelease = queuedPose && this.releasePose && waitReason === 'periodic' &&
       !prefixCounterBoundary && !this.boxPrefix?.scratchBytes && !this.imageTables.size &&
       !byteTentSnapshot.length && !retiredTables.length
+    // Pipeline ordinary periodic presentation backpressure one window behind
+    // (await the previous 4-tile window before arming the next) instead of
+    // hard-draining the GPU queue mid-viewport. Scratch/readback/exact fences
+    // remain strictly synchronous.
+    const pipelinedPeriodic = !deferRelease && waitReason === 'periodic' &&
+      !prefixCounterBoundary && !this.boxPrefix?.scratchBytes && !this.imageTables.size &&
+      !byteTentSnapshot.length && !retiredTables.length
     if (deferRelease) {
+      this.periodicFence = undefined
       const completion = this.waitForQueue('periodic', undefined, true)
       this.releaseFence = { device: this.device, epoch: this.resourceEpoch, completion }
       // A rejected fence is consumed at the next raster boundary. The current
       // compositor also observes queue failure through its own completion.
       void completion.catch(() => {})
+    } else if (pipelinedPeriodic) {
+      const prior = this.periodicFence
+      this.periodicFence = undefined
+      if (prior && prior.device === this.device) {
+        const failure = await prior.completion
+        if (failure) { releasePendingStaging(); throw failure.error }
+        if (!this.lost) this.completedResourceEpoch = Math.max(this.completedResourceEpoch, prior.epoch)
+        if (this.lost) { releasePendingStaging(); throw new Error('GPU 设备已丢失') }
+      }
+      // Observe rejection immediately and propagate the same failure when
+      // the next periodic submission consumes this fence.
+      const nextCompletion = this.waitForQueue('periodic', undefined, true).then(
+        () => undefined, (error: unknown) => ({ error }))
+      this.periodicFence = { device: this.device, epoch: this.resourceEpoch, completion: nextCompletion }
+      this.presentationSubmissions = 0
     } else if (waitReason) {
+      this.periodicFence = undefined
       const epoch = this.resourceEpoch
       const coveredCompletion = this.waitForQueue(waitReason)
       if (waitReason === 'interaction' && !byteTentSnapshot.length && !retiredTables.length) {
@@ -4634,7 +4622,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.admissionCompletion) await this.finishAdmissionCompletion(this.admissionCompletion)
     // Keep the existing submitted-geometry shrink policy. Filter storage above
     // is reclaimed only by the actual completed snapshot, never by this ACK.
-    if (waitReason && !deferRelease || this.completedResourceEpoch >= this.resourceEpoch) this.shrinkCapacities()
+    if (waitReason && !deferRelease && !pipelinedPeriodic || this.completedResourceEpoch >= this.resourceEpoch) this.shrinkCapacities()
     if (readPrefixCounters) {
       const counters=await this.prefix!.readCounters()
       this.prefixCounterSamples++
@@ -4864,6 +4852,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
    * device, pipelines and uniform arena for a matching future create. */
   private reclaimForPark(): Promise<void> {
     return (async () => {
+      this.periodicFence = undefined
       this.abandonByteTentEncoder()
       const byteTentSnapshot = this.byteTentSnapshot()
       const coveredCompletion = this.waitForQueue('park')
@@ -4916,6 +4905,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
    * commands completed (park path) or after device loss (every destroy is then
    * a safe no-op). */
   private releaseFrameResources(recreateEncoder = true) {
+    this.periodicFence = undefined
     this.admissionCompletion = undefined
     this.preparedGeometryOwner = undefined
     this.submittedBoundaryReady = false; this.submittedBoundaryGeneration++

@@ -187,6 +187,73 @@ describe('Plugin rich host fixes (#2168)', () => {
     expect(Object.keys(current.state.doc.nodes)).toHaveLength(0)
   })
 
+  it('shares Figma grid styles with designSystem, persists descriptions, and detaches on delete', async () => {
+    const current = makeEditor()
+    const run = await openPlugin(current, makeBundle('Grid Styles Shared', `
+      const grid = figma.createGridStyle()
+      grid.name = 'Responsive'
+      grid.description = 'Shared desktop grid'
+      grid.layoutGrids = [
+        { pattern: 'COLUMNS', sectionSize: 80, count: 4, gutterSize: 12, offset: 16, alignment: 'STRETCH', visible: true, color: { r: 1, g: 0, b: 0, a: 0.2 } }
+      ]
+      const frame = figma.createFrame()
+      frame.gridStyleId = grid.id
+      const rect = figma.createRectangle()
+      let kindError = ''
+      try { rect.gridStyleId = grid.id } catch (error) { kindError = String(error && error.message || error) }
+      grid.layoutGrids = [
+        { pattern: 'COLUMNS', sectionSize: 80, count: 8, gutterSize: 12, offset: 32, alignment: 'STRETCH', visible: true, color: { r: 1, g: 0, b: 0, a: 0.2 } }
+      ]
+      const paint = figma.createPaintStyle()
+      paint.name = 'Brand'
+      paint.description = 'Primary brand paint'
+      figma.closePlugin(JSON.stringify({
+        id: grid.id, frameId: frame.id, rectId: rect.id, paintId: paint.id,
+        kindError, updatedFrameCount: frame.layoutGrids[0].count,
+        layout: frame.layoutGrids[0], description: grid.description,
+      }))
+    `))
+    const out = JSON.parse(run.closeMessage!)
+    expect(out.kindError).toContain('invalid_kind')
+    const shared = current.state.doc.designSystem?.styles?.[out.id]
+    expect(shared?.kind).toBe('grid')
+    expect(shared?.value).toEqual([expect.objectContaining({ axis: 'column', count: 8, gutter: 12, margin: 32, opacity: 0.2, color: '#ff0000' })])
+    expect(current.state.doc.nodes[out.frameId].styleRefs?.layoutGrids).toBe(out.id)
+    expect(out.updatedFrameCount).toBe(8)
+    expect(out.layout).toMatchObject({ pattern: 'COLUMNS', sectionSize: 80, count: 8, gutterSize: 12, offset: 32, alignment: 'STRETCH', visible: true })
+    expect(out.layout.color).toMatchObject({ r: 1, g: 0, b: 0 })
+    expect(out.layout.color.a).toBeCloseTo(0.2, 5)
+    expect(out.description).toBe('Shared desktop grid')
+    run.close()
+
+    const reopened = await openPlugin(current, makeBundle('Grid Styles Reopen', `
+      const grid = figma.getStyleById(${JSON.stringify(out.id)})
+      const paint = figma.getStyleById(${JSON.stringify(out.paintId)})
+      const list = figma.getLocalGridStyles()
+      const frame = figma.getNodeById(${JSON.stringify(out.frameId)})
+      figma.closePlugin(JSON.stringify({
+        type: grid.type, name: grid.name, description: grid.description,
+        count: grid.layoutGrids[0].count, list: list.length,
+        paintDescription: paint.description, frameGridStyleId: frame.gridStyleId,
+      }))
+    `))
+    expect(JSON.parse(reopened.closeMessage!)).toMatchObject({
+      type: 'GRID', name: 'Responsive', description: 'Shared desktop grid', count: 8,
+      list: 1, paintDescription: 'Primary brand paint', frameGridStyleId: out.id,
+    })
+    reopened.close()
+
+    const deleted = await openPlugin(current, makeBundle('Grid Styles Delete', `
+      figma.getStyleById(${JSON.stringify(out.id)}).remove()
+      const frame = figma.getNodeById(${JSON.stringify(out.frameId)})
+      figma.closePlugin(JSON.stringify({ gridStyleId: frame.gridStyleId }))
+    `))
+    expect(JSON.parse(deleted.closeMessage!)).toEqual({ gridStyleId: '' })
+    expect(current.state.doc.designSystem?.styles?.[out.id]).toBeUndefined()
+    expect(current.state.doc.nodes[out.frameId].styleRefs?.layoutGrids).toBeUndefined()
+    deleted.close()
+  })
+
   it('supports SceneNode.strokeStyleId get/set/clear and populates shared paint style strokes', async () => {
     const current = makeEditor()
     const run = await openPlugin(current, makeBundle('Stroke Style', `

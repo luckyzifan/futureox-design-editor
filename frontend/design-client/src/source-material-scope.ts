@@ -1,3 +1,4 @@
+import { catalogueIndex } from './source-viewport-index'
 import {MATERIAL_MARGIN} from './kernel/source-overview-window'
 import type {SourceCanvasBox,SourceCanvasItem} from './desktop'
 
@@ -54,7 +55,7 @@ export function smallerMaterialRequest(items:readonly SourceCanvasItem[],pending
   if(!next.length||pending.length<6||next.length*3>pending.length||!includesMaterials(pending,next))return false
   const old=new Set(pending),needed=new Set(next)
   let previousBytes=0,nextBytes=0
-  for(const item of items){
+  for(const item of catalogueIndex(items)?.selected(pending) ?? items){
     if(old.has(item.key))previousBytes+=item.bytes
     if(needed.has(item.key))nextBytes+=item.bytes
   }
@@ -72,7 +73,7 @@ export function materialScope(items:readonly SourceCanvasItem[],indices:readonly
     const pages=new Set(wanted.map(item=>item.pageId)),previous=new Set(active)
     const v=viewport,left=v.x-v.width,top=v.y-v.height,right=v.x+v.width*2,bottom=v.y+v.height*2
     let retainedBytes=0
-    for(const item of items){
+    for(const item of catalogueIndex(items)?.selected(active) ?? items){
       const b=item.placed
       if(keys.size>=32)break
       if(!previous.has(item.key)||keys.has(item.key)||!pages.has(item.pageId)||

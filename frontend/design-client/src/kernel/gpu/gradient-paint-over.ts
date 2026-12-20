@@ -1,4 +1,4 @@
-import type {GpuScene} from './types'
+import type {GpuPaint,GpuScene} from './types'
 /** Reserved after the synthetic coverage/batch diagnostic modes. */
 export const GRADIENT_PAINT_OVER_MODE = 65
 
@@ -78,3 +78,14 @@ fn fusedGradientValue(p:vec2<f32>)->vec4<f32>{
  return over(integerSample(sourceC,p,u(3)),mulRN4(fusedGradientValue(p),vec4<f32>(opacity)),0);
 }
 `
+
+export function gradientSamplingParameters(p: GpuPaint) {
+  return {
+    kind: p.kind,
+    color: '#000000',
+    angle: p.angle,
+    transform: p.transform,
+    stops: p.stops.map(s => ({ offset: s.offset, color: '#000000' })),
+    ...(p.spreadMethod && p.spreadMethod !== 'pad' ? { spreadMethod: p.spreadMethod } : {}),
+  }
+}

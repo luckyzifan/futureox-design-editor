@@ -36,7 +36,13 @@ export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' |
   'sketch-show-in-assets' | 'sketch-unlink-from-library' | 'sketch-view-external-components' |
   'sketch-toggle-agents' | 'sketch-start-agent-session'
 export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'export-fig' | 'export-sketch' | 'place-image' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'reopen-closed-tab' | 'detach-tab-window' | 'merge-all-windows' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
-export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string; sketchFiles?: string[]; manifestPath?: string }
+export type PluginDirectoryGrant = { grant: string; manifestText: string; displayName: string; sketchFiles?: string[]; sketchResources?: string[]; native?: true; nativePlatforms?: string[]; manifestPath?: string }
+export type NativePluginMessage = { type: 'notify'; text: string }
+export type NativePluginRunResult = { messages: NativePluginMessage[]; result: unknown }
+export type NativePluginHostRequest = { token: string; id: string; method: string; params: unknown }
+export type NativePluginHostResponse = { token: string; id: string; ok: boolean; result?: unknown; error?: string }
+export type NativePluginHostEvent = { token: string; event: string; payload: unknown }
+export type PluginProcessReply = { status: 'ok'; result: { status: number; stdout: string; stderr: string } } | { status: 'error' | 'conflict'; code: string; message: string }
 export type PluginCatalogSource = 'figma' | 'sketch'
 export type PluginCatalogItem = { id: string; source: PluginCatalogSource; title: string; description: string; author?: string; version?: string; updated?: string; license?: string; homepage?: string; communityUrl?: string; downloadable: boolean }
 export type PluginStorageOrigin = { folderGrant: string } | { archiveDigest: string } | { sample: true }
@@ -48,6 +54,12 @@ export interface PluginBridge {
   catalog?(request: { source: PluginCatalogSource }): Promise<DesktopResult<{ source: PluginCatalogSource; items: PluginCatalogItem[]; truncated: boolean; fetchedAt: number }>>
   installCatalog?(request: { source: PluginCatalogSource; id: string }): Promise<DesktopResult<{ source: PluginCatalogSource; id: string; pluginId: string; name: string }>>
   read(request: { grant: string; paths: string[] }): Promise<DesktopResult<{ files: Record<string, string> }>>
+  readResources?(request: { grant: string; paths: string[] }): Promise<DesktopResult<{ files: Record<string, string> }>>
+  execSync?(request: { grant?: string; file: string; args: string[]; cwd?: string; timeoutMs?: number; input?: string; encoding?: string }): PluginProcessReply
+  runNative?(request: { grant: string; input?: unknown }): Promise<DesktopResult<NativePluginRunResult>>
+  onNativeHostRequest?(callback: (request: NativePluginHostRequest) => void): () => void
+  respondNativeHostRequest?(request: NativePluginHostResponse): Promise<DesktopResult>
+  sendNativeHostEvent?(request: NativePluginHostEvent): Promise<DesktopResult>
   compileSource?(request: { source: string }): Promise<DesktopResult<{ script: string }>>
   fetch?(request: { grant?: string; url: string; method: string; headers?: Record<string, string>; body?: string | null }): Promise<DesktopResult<{ response: { status: number; headers: Record<string, string>; url: string; base64: string } }>>
   storage?: {

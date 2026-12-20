@@ -1,16 +1,23 @@
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
-import { constants, watch } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync, watch } from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { crc32 as nodeCrc32, inflateRawSync } from 'node:zlib'
 import { compilePluginTypeScript, PLUGIN_SOURCE_BYTES } from './plugin-source.mjs'
+import {
+  NATIVE_PLUGIN_EXECUTABLE_BYTES, isNativePluginManifestObject, nativePlatformKey, parseNativePluginManifestValue,
+  resolveNativeFolderExecutable, runNativePlugin,
+} from './native-plugin-host.mjs'
 
 export const PLUGIN_MANIFEST_BYTES = 64 * 1024
 export const PLUGIN_FILE_BYTES = 1024 * 1024
 export const PLUGIN_UI_BYTES = 512 * 1024
-export const PLUGIN_ZIP_BYTES = 8 * 1024 * 1024
-export const PLUGIN_ZIP_UNCOMPRESSED_BYTES = 4 * 1024 * 1024
-export const PLUGIN_ZIP_ENTRIES = 200
+export const PLUGIN_ZIP_BYTES = 16 * 1024 * 1024
+export const PLUGIN_ZIP_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
+export const PLUGIN_ZIP_ENTRIES = 4096
+export const PLUGIN_SKETCH_RESOURCES = 4096
+export const PLUGIN_SKETCH_RESOURCE_BYTES = 16 * 1024 * 1024
+export const PLUGIN_SKETCH_RESOURCE_FILE_BYTES = 8 * 1024 * 1024
 export const LOCAL_PLUGIN_SCAN_LIMIT = 64
 export const LOCAL_PLUGIN_ENABLE_LIMIT = 32
 const LOCAL_PLUGIN_WATCH_LIMIT = 128
@@ -23,6 +30,140 @@ const LOCAL_FOLDER_ID_PREFIX = 'futureox.local.folder:'
 const EOCD_SIG = 0x06054b50
 const CD_SIG = 0x02014b50
 const LFH_SIG = 0x04034b50
+
+
+const SKETCH_RESOURCE_DIRECTORY = 'Contents/Resources/'
+const SKETCH_RESOURCE_TOKEN = 'sketch-bundle-resource:'
+
+function normalizeSketchResourceName(value) {
+  if (typeof value !== 'string') return null
+  const name = value.trim().replaceAll('\\', '/').replace(/^\.\//, '')
+  if (!name || name.length > 512 || name.startsWith('/') || name.includes(':') || /[\u0000-\u001f\u007f]/.test(name)) return null
+  const parts = name.split('/')
+  if (parts.some(part => !part || part === '.' || part === '..' || part === '__MACOSX' || part.startsWith('._'))) return null
+  return parts.join('/')
+}
+
+export function sketchBundleResourceName(manifestPath, filePath) {
+  const manifest = String(manifestPath).replaceAll('\\', '/')
+  const file = String(filePath).replaceAll('\\', '/')
+  const bundleManifest = 'Contents/Sketch/manifest.json'
+  if (!manifest.endsWith(bundleManifest)) return null
+  const prefix = manifest.slice(0, -bundleManifest.length) + SKETCH_RESOURCE_DIRECTORY
+  if (!file.startsWith(prefix)) return null
+  return normalizeSketchResourceName(file.slice(prefix.length))
+}
+
+export function parseSketchResourceReference(raw) {
+  if (typeof raw !== 'string') return null
+  let value = raw.trim().replaceAll('\\', '/')
+  if (value.startsWith(SKETCH_RESOURCE_TOKEN)) value = value.slice(SKETCH_RESOURCE_TOKEN.length)
+  else if (value.startsWith('/' + SKETCH_RESOURCE_DIRECTORY)) value = value.slice(SKETCH_RESOURCE_DIRECTORY.length + 1)
+  else if (value.startsWith(SKETCH_RESOURCE_DIRECTORY)) value = value.slice(SKETCH_RESOURCE_DIRECTORY.length)
+  return normalizeSketchResourceName(value)
+}
+
+function resourceParts(name) {
+  const normalized = normalizeSketchResourceName(name)
+  if (!normalized) throw new Error('Invalid Sketch package resource path')
+  return normalized.split('/')
+}
+
+async function enumerateSketchFolderResources(root, manifestPath) {
+  const resourceRoot = path.join(root, 'Contents', 'Resources')
+  let rootStat
+  try { rootStat = await lstat(resourceRoot) } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return []
+    throw error
+  }
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || await realpath(resourceRoot) !== resourceRoot) return []
+  const found = []
+  let totalBytes = 0
+  async function walk(directory, prefix) {
+    const entries = await readdir(directory, { withFileTypes: true })
+    for (const entry of entries) {
+      if (entry.isSymbolicLink() || entry.name === '__MACOSX' || entry.name.startsWith('._')) continue
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      const full = path.join(directory, entry.name)
+      if (entry.isDirectory()) {
+        if (await realpath(full) !== full) continue
+        await walk(full, rel)
+        continue
+      }
+      if (!entry.isFile()) continue
+      const normalized = normalizeSketchResourceName(rel)
+      if (!normalized) continue
+      const stat = await lstat(full)
+      if (stat.size > PLUGIN_SKETCH_RESOURCE_FILE_BYTES) throw new Error('Sketch plugin resource file is too large')
+      if (found.length >= PLUGIN_SKETCH_RESOURCES || totalBytes + stat.size > PLUGIN_SKETCH_RESOURCE_BYTES)
+        throw new Error('Sketch plugin resources exceed the host limit')
+      totalBytes += stat.size
+      found.push(normalized)
+    }
+  }
+  await walk(resourceRoot, '')
+  return found.sort((a, b) => a.localeCompare(b, 'en'))
+}
+
+async function readSketchResourceBytes(root, name, limit = PLUGIN_SKETCH_RESOURCE_FILE_BYTES) {
+  const rootReal = await realpath(root)
+  const candidate = path.resolve(rootReal, ...resourceParts(name))
+  let fileReal
+  try { fileReal = await realpath(candidate) } catch (error) {
+    if (error?.code === 'ENOENT') throw Object.assign(new Error('Missing Sketch package resource'), { code: 'PLUGIN_FILE_MISSING' })
+    throw error
+  }
+  const rel = path.relative(rootReal, fileReal)
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error('Sketch resource escapes its folder')
+  const stat = await lstat(fileReal)
+  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Sketch resource is not a regular file')
+  if (stat.size > limit) throw new Error('Sketch resource is too large')
+  const file = await open(fileReal, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  try {
+    const admitted = await file.stat()
+    if (!admitted.isFile() || admitted.dev !== stat.dev || admitted.ino !== stat.ino || admitted.size > limit) throw new Error('Sketch resource changed while being read')
+    const data = Buffer.allocUnsafe(admitted.size + 1)
+    let size = 0
+    while (size < data.length) {
+      const read = await file.read(data, size, data.length - size, size)
+      if (!read.bytesRead) break
+      size += read.bytesRead
+    }
+    if (size > admitted.size) throw new Error('Sketch resource changed while being read')
+    return data.subarray(0, size)
+  } finally { await file.close() }
+}
+
+function readSketchResourceSync(root, name, limit = PLUGIN_SKETCH_RESOURCE_FILE_BYTES) {
+  const rootReal = realpathSync(root)
+  const candidate = path.resolve(rootReal, ...resourceParts(name))
+  let fileReal
+  try { fileReal = realpathSync(candidate) } catch (error) {
+    if (error?.code === 'ENOENT') throw Object.assign(new Error('Missing Sketch package resource'), { code: 'PLUGIN_FILE_MISSING' })
+    throw error
+  }
+  const rel = path.relative(rootReal, fileReal)
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error('Sketch resource escapes its folder')
+  const stat = lstatSync(fileReal)
+  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Sketch resource is not a regular file')
+  if (stat.size > limit) throw new Error('Sketch resource is too large')
+  const fd = openSync(fileReal, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  try {
+    const admitted = fstatSync(fd)
+    if (!admitted.isFile() || admitted.dev !== stat.dev || admitted.ino !== stat.ino || admitted.size > limit) throw new Error('Sketch resource changed while being read')
+    const data = Buffer.allocUnsafe(admitted.size + 1)
+    let size = 0
+    while (size < data.length) {
+      const read = readSync(fd, data, size, data.length - size, size)
+      if (!read) break
+      size += read
+    }
+    if (size > admitted.size) throw new Error('Sketch resource changed while being read')
+    return data.subarray(0, size)
+  } finally { closeSync(fd) }
+}
+
+
 
 export function pluginRelativeParts(value, typeSource = false, sketchScript = false) {
   if (typeof value !== 'string' || value.length < 1 || value.length > 180) throw new Error('Invalid plugin file')
@@ -123,6 +264,9 @@ export function parseDeclaredPluginManifest(text, { manifestPath = 'manifest.jso
   let value
   try { value = JSON.parse(text) } catch { throw new Error('Invalid plugin manifest') }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid plugin manifest')
+  if (isNativePluginManifestObject(value)) {
+    return parseNativePluginManifestValue(value)
+  }
   if (isSketchPluginManifestObject(value, manifestPath)) {
     return parseSketchDeclaredManifest(value)
   }
@@ -162,6 +306,12 @@ async function readLocalManifestDescriptor(rootReal) {
   let manifest
   try { manifest = JSON.parse(text) } catch { return { manifestText: text, manifestPath, sketchPrefix } }
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return { manifestText: text, manifestPath, sketchPrefix }
+  }
+  if (isNativePluginManifestObject(manifest)) {
+    if (typeof manifest.id === 'string' && manifest.id.trim().startsWith(LOCAL_FOLDER_ID_PREFIX)) {
+      throw new Error('Reserved local plugin id')
+    }
     return { manifestText: text, manifestPath, sketchPrefix }
   }
   if (isSketchPluginManifestObject(manifest, manifestPath)) {
@@ -253,7 +403,21 @@ export async function scanDeclaredPlugins(root, options = {}) {
       const { manifestText, manifestPath, sketchPrefix } = await readLocalManifestDescriptor(folderReal)
       const manifest = parseDeclaredPluginManifest(manifestText, { manifestPath })
       if (seen.has(manifest.id)) { skipped += 1; continue }
-      if (manifest.sketch) {
+      if (manifest.native) {
+        const platformKey = nativePlatformKey()
+        if (!platformKey) throw new Error('Native plugin platform is unsupported')
+        resolveNativeFolderExecutable(folderReal, manifest, platformKey, { readBytes: false })
+        seen.add(manifest.id)
+        plugins.push({
+          id: manifest.id,
+          name: manifest.name,
+          manifestText,
+          manifestPath,
+          root: folderReal,
+          native: true,
+          nativePlatforms: Object.keys(manifest.executables),
+        })
+      } else if (manifest.sketch) {
         const sketchRoot = sketchPrefix ? path.join(folderReal, sketchPrefix) : folderReal
         if (options.watchFolders && sketchPrefix) {
           await watchSourceParent(folderReal, manifestPath, options.watchFolders, false)
@@ -266,6 +430,7 @@ export async function scanDeclaredPlugins(root, options = {}) {
           if (remaining < 0) throw new Error('Sketch plugin scripts are too large')
         }
         const sketchFiles = await enumerateSketchFolderFiles(sketchRoot)
+        const sketchResources = await enumerateSketchFolderResources(folderReal, manifestPath)
         seen.add(manifest.id)
         plugins.push({
           id: manifest.id,
@@ -274,6 +439,7 @@ export async function scanDeclaredPlugins(root, options = {}) {
           manifestPath,
           sketchPrefix,
           sketchFiles,
+          sketchResources,
           root: folderReal,
         })
       } else {
@@ -664,9 +830,8 @@ function extractPluginEntries(bytes, owned) {
         }
         throw new Error('Plugin archive is not a valid zip')
       }
-      if (inflated.length !== origSize || nodeCrc32(inflated) !== crc) {
-        throw new Error('Plugin archive header size or checksum mismatch')
-      }
+      if (inflated.length !== origSize) throw new Error('Plugin archive size mismatch')
+      if (nodeCrc32(inflated) !== crc) throw new Error('Plugin archive checksum mismatch')
     } else {
       throw new Error('Plugin archive uses an unsupported compression method')
     }
@@ -700,12 +865,15 @@ async function readArchiveFileBytes(filePath) {
   } finally { await fh.close() }
 }
 
-function buildGrantMetadata(manifestText, manifestPath, sketchFiles = []) {
+function buildGrantMetadata(manifestText, manifestPath, sketchFiles = [], sketchResources = []) {
   const parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
   const declaredFiles = new Set()
-  if (parsed.sketch) {
+  if (parsed.native) {
+    // Native plugins execute only through runNative() and never expose script files.
+  } else if (parsed.sketch) {
     for (const s of parsed.scripts) declaredFiles.add(s)
     for (const s of sketchFiles) declaredFiles.add(s)
+    if (sketchResources.length > PLUGIN_SKETCH_RESOURCES) throw new Error('Sketch plugin resources exceed the host limit')
   } else {
     declaredFiles.add(parsed.main)
     if (parsed.uiFiles) {
@@ -717,11 +885,12 @@ function buildGrantMetadata(manifestText, manifestPath, sketchFiles = []) {
   return {
     parsed,
     declaredFiles,
+    sketchResourceSet: new Set(parsed.sketch ? sketchResources : []),
     allowedDomains: [...(parsed.allowedDomains ?? [])],
   }
 }
 
-export function createPluginDirectoryHost() {
+export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStoragePath = null, runSketchResource } = {}) {
   const grants = new Map()
   let declared = new Map()
   let picked = null
@@ -731,9 +900,15 @@ export function createPluginDirectoryHost() {
       const rootReal = await resolvePackageRoot(root)
       const { manifestText, manifestPath, sketchPrefix } = await readLocalManifestDescriptor(rootReal)
       const parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+      if (parsed.native) {
+        const platformKey = nativePlatformKey()
+        if (!platformKey) throw Object.assign(new Error('Native plugins are unsupported on this platform'), { code: 'NATIVE_PLATFORM_UNSUPPORTED' })
+        resolveNativeFolderExecutable(rootReal, parsed, platformKey, { readBytes: false })
+      }
       const sketchRoot = sketchPrefix ? path.join(rootReal, sketchPrefix) : rootReal
       const sketchFiles = parsed.sketch ? await enumerateSketchFolderFiles(sketchRoot) : undefined
-      const meta = buildGrantMetadata(manifestText, manifestPath, sketchFiles ?? [])
+      const sketchResources = parsed.sketch ? await enumerateSketchFolderResources(rootReal, manifestPath) : undefined
+      const meta = buildGrantMetadata(manifestText, manifestPath, sketchFiles ?? [], sketchResources ?? [])
       if (picked) grants.delete(picked)
       picked = id
       grants.set(id, {
@@ -743,6 +918,8 @@ export function createPluginDirectoryHost() {
         manifestPath,
         sketchPrefix,
         sketchFiles,
+        sketchResources,
+        sketchResourceRoot: path.join(rootReal, 'Contents', 'Resources'),
         ...meta,
       })
       return {
@@ -750,6 +927,8 @@ export function createPluginDirectoryHost() {
         manifestText,
         displayName: path.basename(rootReal),
         ...(sketchFiles ? { sketchFiles, manifestPath } : {}),
+        ...(sketchResources ? { sketchResources } : {}),
+        ...(parsed.native ? { manifestPath, native: true, nativePlatforms: Object.keys(parsed.executables) } : {}),
       }
     },
     /** Admit a user-picked .zip / .figma / .sketchplugin archive directly in main process.
@@ -769,7 +948,39 @@ export function createPluginDirectoryHost() {
       const archiveRoot = manifestPath.slice(0, -'manifest.json'.length)
       const archiveFiles = new Map()
       const sketchFiles = parsed.sketch ? [] : undefined
-      for (const [fullPath, buf] of entries) {
+      const sketchResources = parsed.sketch ? [] : undefined
+      const resourceFiles = parsed.sketch ? new Map() : undefined
+      const nativeFiles = parsed.native ? new Map() : undefined
+      let resourceBytes = 0
+      if (parsed.native) {
+        const declaredPaths = new Set(Object.values(parsed.executables))
+        for (const [fullPath, buf] of entries) {
+          if (!fullPath.startsWith(archiveRoot) || fullPath === manifestPath) continue
+          const rel = fullPath.slice(archiveRoot.length)
+          if (!declaredPaths.has(rel)) continue
+          if (nativeFiles.has(rel) || buf.length <= 0 || buf.length > NATIVE_PLUGIN_EXECUTABLE_BYTES) {
+            throw new Error('Invalid native plugin executable')
+          }
+          nativeFiles.set(rel, Buffer.from(buf))
+        }
+        for (const rel of declaredPaths) {
+          if (!nativeFiles.has(rel)) throw new Error('Native plugin archive is missing a declared executable')
+        }
+      }
+      for (const [fullPath, buf] of parsed.native ? [] : entries) {
+        if (parsed.sketch) {
+          const resource = sketchBundleResourceName(manifestPath, fullPath)
+          if (resource) {
+            if (resourceFiles.has(resource) || buf.length > PLUGIN_SKETCH_RESOURCE_FILE_BYTES)
+              throw new Error('Invalid Sketch plugin resource')
+            if (sketchResources.length >= PLUGIN_SKETCH_RESOURCES || resourceBytes + buf.length > PLUGIN_SKETCH_RESOURCE_BYTES)
+              throw new Error('Sketch plugin resources exceed the host limit')
+            resourceBytes += buf.length
+            resourceFiles.set(resource, Buffer.from(buf))
+            sketchResources.push(resource)
+            continue
+          }
+        }
         if (!fullPath.startsWith(archiveRoot) || fullPath === manifestPath) continue
         const rel = fullPath.slice(archiveRoot.length)
         if (buf.includes(0)) continue
@@ -783,7 +994,8 @@ export function createPluginDirectoryHost() {
           archiveFiles.set(rel, buf.toString('utf8'))
         }
       }
-      const meta = buildGrantMetadata(manifestText, manifestPath, sketchFiles ?? [])
+      if (sketchResources) sketchResources.sort((a, b) => a.localeCompare(b, 'en'))
+      const meta = buildGrantMetadata(manifestText, manifestPath, sketchFiles ?? [], sketchResources ?? [])
       if (picked) grants.delete(picked)
       picked = id
       grants.set(id, {
@@ -793,6 +1005,9 @@ export function createPluginDirectoryHost() {
         manifestPath,
         sketchPrefix: '',
         sketchFiles,
+        sketchResources,
+        resourceFiles,
+        nativeFiles,
         archiveFiles,
         ...meta,
       })
@@ -801,6 +1016,8 @@ export function createPluginDirectoryHost() {
         manifestText,
         displayName: path.basename(real),
         ...(sketchFiles ? { sketchFiles, manifestPath } : {}),
+        ...(sketchResources ? { sketchResources } : {}),
+        ...(parsed.native ? { manifestPath, native: true, nativePlatforms: Object.keys(parsed.executables) } : {}),
       }
     },
     /** Refresh declarations and retain grants for unchanged packages and the picked folder. */
@@ -814,8 +1031,9 @@ export function createPluginDirectoryHost() {
         const manifestPath = typeof plugin.manifestPath === 'string' ? plugin.manifestPath : 'manifest.json'
         const sketchPrefix = typeof plugin.sketchPrefix === 'string' ? plugin.sketchPrefix : ''
         const sketchFiles = Array.isArray(plugin.sketchFiles) ? plugin.sketchFiles : undefined
+        const sketchResources = Array.isArray(plugin.sketchResources) ? plugin.sketchResources : undefined
         let meta
-        try { meta = buildGrantMetadata(plugin.manifestText, manifestPath, sketchFiles ?? []) } catch { continue }
+        try { meta = buildGrantMetadata(plugin.manifestText, manifestPath, sketchFiles ?? [], sketchResources ?? []) } catch { continue }
         const previous = declared.get(plugin.id)
         const unchanged = previous?.root === plugin.root && previous.manifestText === plugin.manifestText && previous.manifestPath === manifestPath
         const grant = unchanged ? previous.grant : randomUUID()
@@ -827,17 +1045,24 @@ export function createPluginDirectoryHost() {
             manifestPath,
             sketchPrefix,
             sketchFiles,
+            sketchResources,
+            sketchResourceRoot: path.join(plugin.root, 'Contents', 'Resources'),
             ...meta,
           })
         } else {
-          // Keep sketch file list fresh if helper scripts were added.
+          // Keep sketch file and resource lists fresh if package files were added.
           const existing = grants.get(grant)
           if (existing && sketchFiles) {
             existing.sketchFiles = sketchFiles
+            existing.sketchResources = sketchResources
+            existing.sketchResourceSet = meta.sketchResourceSet
             existing.declaredFiles = meta.declaredFiles
           }
         }
         next.set(plugin.id, { grant, root: plugin.root, manifestText: plugin.manifestText, manifestPath })
+        const nativeMeta = meta.parsed.native
+          ? { manifestPath, native: true, nativePlatforms: Object.keys(meta.parsed.executables) }
+          : {}
         enabled.push({
           grant,
           id: plugin.id,
@@ -845,6 +1070,8 @@ export function createPluginDirectoryHost() {
           displayName: plugin.name,
           manifestText: plugin.manifestText,
           ...(sketchFiles ? { sketchFiles, manifestPath } : {}),
+          ...(sketchResources ? { sketchResources } : {}),
+          ...nativeMeta,
         })
       }
       for (const [id, entry] of declared) {
@@ -884,6 +1111,75 @@ export function createPluginDirectoryHost() {
       }
       if (grants.get(id) !== entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
       return { files }
+    },
+    async readResources(id, paths) {
+      const entry = grants.get(id)
+      if (!entry || !entry.parsed.sketch) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
+      if (!Array.isArray(paths) || paths.length < 1 || paths.length > 64) throw new Error('Invalid plugin resource read')
+      const files = {}
+      let total = 0
+      for (const name of paths) {
+        if (typeof name !== 'string' || !entry.sketchResourceSet?.has(name)) throw new Error('Plugin resource is not part of this package')
+        const bytes = entry.kind === 'archive'
+          ? entry.resourceFiles?.get(name)
+          : await readSketchResourceBytes(entry.sketchResourceRoot, name)
+        if (!bytes) throw Object.assign(new Error(`Missing plugin resource ${name}`), { code: 'PLUGIN_FILE_MISSING' })
+        total += bytes.length
+        if (total > PLUGIN_SKETCH_RESOURCE_BYTES) throw new Error('Plugin resource response is too large')
+        files[name] = Buffer.from(bytes).toString('base64')
+      }
+      if (grants.get(id) !== entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
+      return { files }
+    },
+    // A package read grant cannot authorize a process. Only a runner supplied
+    // by the trusted desktop host can approve the exact bytes and arguments.
+    exec(id, request) {
+      const entry = grants.get(id)
+      const deny = () => { throw Object.assign(new Error('Plugin tool not authorized'), { code: 'PLUGIN_PROCESS_DENIED' }) }
+      if (!entry?.parsed.sketch)
+        throw Object.assign(new Error('A Sketch resource grant is required'), { code: 'PLUGIN_GRANT' })
+      if (typeof runSketchResource !== 'function') return deny()
+      const name = parseSketchResourceReference(request?.file)
+      if (!name || !entry.sketchResourceSet?.has(name) || request.cwd !== undefined) return deny()
+      const args = request.args ?? []
+      if (!Array.isArray(args) || args.length > 128 || args.some(a => typeof a !== 'string' || a.includes('\0')) ||
+          args.reduce((n, arg) => n + Buffer.byteLength(arg), 0) > 16_384)
+        throw new Error('Plugin process arguments exceed the host limit')
+      if (request.input !== undefined && (typeof request.input !== 'string' || Buffer.byteLength(request.input) > 1024 * 1024))
+        return deny()
+      const bytes = entry.kind === 'archive' ? entry.resourceFiles?.get(name) : readSketchResourceSync(entry.sketchResourceRoot, name)
+      if (!bytes?.length || grants.get(id) !== entry) return deny()
+      const result = runSketchResource({ name, bytes: Buffer.from(bytes), args: [...args], input: request.input })
+      if (!result || !Number.isSafeInteger(result.status) ||
+          typeof result.stdout !== 'string' || typeof result.stderr !== 'string' ||
+          Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) > 1024 * 1024) return deny()
+      return { status: result.status, stdout: result.stdout, stderr: result.stderr }
+    },
+    /** Execute one host-authorized native CLI plugin. Execution is always
+     * re-authorized from the host policy file and the exact executable bytes. */
+    async runNative(id, input, services = {}) {
+      const entry = grants.get(id)
+      if (!entry || !entry.parsed.native) throw Object.assign(new Error('Plugin is not an authorized native plugin'), { code: 'PLUGIN_GRANT' })
+      const platformKey = nativePlatformKey()
+      if (!platformKey) throw Object.assign(new Error('Native plugins are unsupported on this platform'), { code: 'NATIVE_PLATFORM_UNSUPPORTED' })
+      const relative = entry.parsed.executables[platformKey]
+      if (!relative) throw Object.assign(new Error(`Native plugin has no executable for ${platformKey}`), { code: 'NATIVE_PLATFORM_UNSUPPORTED' })
+      let executableBytes, executableName
+      if (entry.kind === 'archive') {
+        executableBytes = entry.nativeFiles?.get(relative)
+        if (!executableBytes) throw Object.assign(new Error('Native plugin executable is missing'), { code: 'NATIVE_EXECUTABLE_MISSING' })
+        executableName = path.basename(relative)
+      } else {
+        const resolved = resolveNativeFolderExecutable(entry.root, entry.parsed, platformKey)
+        executableBytes = resolved.bytes
+        executableName = resolved.basename
+      }
+      if (grants.get(id) !== entry) throw Object.assign(new Error('Plugin is no longer authorized'), { code: 'PLUGIN_GRANT' })
+      return await runNativePlugin({
+        manifest: entry.parsed, platformKey, executableBytes, executableName,
+        policyPath: nativePolicyPath, input,
+        services: { storagePath: nativeStoragePath, ...services },
+      })
     },
     /** Host-owned network allowlist derived strictly from the admitted manifest. */
     allowedDomains(id) {

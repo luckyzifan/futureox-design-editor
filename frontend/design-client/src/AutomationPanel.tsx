@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import type { DesktopBridge } from './desktop'
@@ -209,7 +210,7 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
                 <button type="button" className="dialog-btn" onClick={()=>void task(()=>readAudit())}>{text.viewAudit}</button>
                 <button type="button" className="dialog-btn" onClick={()=>void task(async()=>{const next=await bridge.config();if(mounted.current)setConfig(next)})}>{text.readAuditSettings}</button>
                 {nextAudit!==null&&<button type="button" className="dialog-btn" onClick={()=>void task(()=>readAudit(true))}>{text.loadOlder}</button>}
-                {onHistory&&<button type="button" className="dialog-btn" onClick={()=>{onClose();onHistory()}}>{text.versions}</button>}
+                {onHistory&&<button type="button" className="dialog-btn" onClick={() => { flushSync(onClose); onHistory() }}>{text.versions}</button>}
               </div>
               {config && <div className="dialog-toolbar">
                 <label style={{display:'inline-flex',alignItems:'center',gap:6,margin:0}}><input type="checkbox" checked={config.auditEnabled} onChange={e=>setConfig({...config,auditEnabled:e.target.checked})}/>{text.recordMetadata}</label>

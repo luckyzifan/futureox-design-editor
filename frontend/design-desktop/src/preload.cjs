@@ -314,6 +314,15 @@ contextBridge.exposeInMainWorld(
       pickArchive: () => invoke('plugins-pick-archive'),
       list: () => invoke('plugins-list'),
       read: value => invoke('plugins-read', value),
+      readResources: value => invoke('plugins-read-resources', value),
+      execSync: value => ipcRenderer.sendSync('design-desktop:plugins-exec', value),
+      runNative: value => invoke('plugins-native-run', value),
+      onNativeHostRequest: callback => subscribe('design-desktop:native-plugin-host-request', callback,
+        value => !!value && typeof value === 'object' && !Array.isArray(value) &&
+          /^[0-9a-f-]{36}$/.test(value.token) && typeof value.id === 'string' && typeof value.method === 'string' &&
+          Object.hasOwn(value, 'params')),
+      respondNativeHostRequest: value => invoke('plugins-native-host-response', value),
+      sendNativeHostEvent: value => invoke('plugins-native-event', value),
       compileSource: value => invoke('plugins-compile-source', value),
       catalog: value => invoke('plugins-catalog', value),
       installCatalog: value => invoke('plugins-install-catalog', value),

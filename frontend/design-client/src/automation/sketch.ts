@@ -176,7 +176,9 @@ export function encodeSketchSnapshot(document: DesignDocument, json: string) {
   if (Math.ceil(bytes.byteLength / 3) * 4 > SKETCH_LIMITS.transferBytes)
     throw new AutomationError('response_limit', 'Sketch archive exceeds the 32 MiB base64 transfer budget (64 KiB reserved)')
   const reopened = readArchive(bytes)
-  const warnings = [{ ...compatibility }, ...codecWarnings(notices), ...codecWarnings(reopened.warnings)]
+  // Cold verification can replay the encoder's loss notices. Report each
+  // distinct message once, in the order in which it was observed.
+  const warnings = [{ ...compatibility }, ...codecWarnings([...new Set([...notices, ...reopened.warnings])])]
   if (hasUnembeddedTextFonts(document)) warnings.push({ ...fonts })
   return { bytes, warnings }
 }
