@@ -14,7 +14,7 @@
 | 工具链 | Node 24.12.0，Bun 1.4.0，Rust 1.99.1，`desktop-dev` native/WASM profile（`build.mjs --fast`，生产 Vite renderer bundle；未做 release LTO 构建） |
 | 基线 A | 当前源码 + `VITE_DESIGN_DEFER_DRAG_REPARENT=0` 负控构建（manifest `src` 哈希与候选一致；bundle 内该开关为 `'0'`） |
 | 候选 B | 当前源码默认构建（bundle 中开关缺失，`isDefaultOnFlagEnabled` 默认开启；与 `=1` 实验构建同路径） |
-| 源码基线 | `origin/main` `a721ecf82`（工作树分支 `perf/defer-drag-reparent-default-1220`） |
+| 源码基线 | 实测构建基于 `origin/main` `a721ecf82`（工作树分支 `perf/defer-drag-reparent-default-1220`）；PR 随后合入 `origin/main` `179b57dbe` 仅解决 `docs/verification/README.md` 列表冲突，`Canvas.tsx` 与该拖拽路径未变，合并后重跑了全部自动化门禁（见 §5） |
 | 未改动路径 | 精确渲染/导出/PNG 读回路径未改；Rust kernel、`component_updates.rs`、`byte_ledger.rs` 未改 |
 
 ## 2. 历史降级原因（`a2d1fa4da`）
@@ -89,8 +89,8 @@
 
 - `node scripts/check-repo-contracts.mjs`：通过（0 violations）
 - `node --test scripts/repo-contracts.test.mjs scripts/test-entrypoints.test.mjs`：28/28 通过
-- `bun run --cwd frontend/design-client test:render-contracts`：126/126 通过（包含 render-flag-policy、camera-free 等 node 契约）
-- `bun run --cwd frontend/design-mcp test`：245/245 通过
+- `bun run --cwd frontend/design-client test:render-contracts`：128/128 通过（合并最新 main 后；原基线 126/126；包含 render-flag-policy、camera-free 等 node 契约）
+- `bun run --cwd frontend/design-mcp test`：248/248 通过（合并最新 main 后；原基线 245/245）
 - `bun run --cwd frontend/design-client typecheck`（完整 `tsc --noEmit`）：通过
 - `node --test frontend/design-desktop/test/build-inputs.test.mjs`：11/11 通过
 - 定向 Vitest（16 个 Canvas/拖拽/恢复/选择/发布门禁套件，含新增 `canvas-defer-drag-reparent.test.tsx` 与更新后的 `canvas-block-interaction.test.tsx`）：16 files passed，286 passed / 1 skipped
