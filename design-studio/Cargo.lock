@@ -710,6 +710,7 @@ dependencies = [
 name = "futureox-design-geometry"
 version = "0.1.0"
 dependencies = [
+ "foldhash",
  "futureox-design-foundation",
  "futureox-design-native-accel",
  "serde",
@@ -805,6 +806,7 @@ name = "futureox-design-model"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "foldhash",
  "futureox-design-color",
  "futureox-design-foundation",
  "futureox-design-geometry",
