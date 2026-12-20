@@ -1596,7 +1596,7 @@ impl NativeGpu {
             .map_err(|e| format!("GPU mapped range: {e}"))?;
         Ok(ReadbackMapping {
             buffer: &batch.buffer,
-            view,
+            view: Some(view),
             slots: &batch.slots,
         })
     }
@@ -2133,7 +2133,7 @@ pub(crate) struct ReadbackBatch {
 /// unmaps the buffer.
 pub(crate) struct ReadbackMapping<'a> {
     buffer: &'a wgpu::Buffer,
-    view: wgpu::BufferView,
+    view: Option<wgpu::BufferView>,
     slots: &'a [ReadbackSlot],
 }
 
@@ -2148,12 +2148,18 @@ impl ReadbackMapping<'_> {
             .slots
             .get(index)
             .ok_or_else(|| "GPU readback slot outside its batch".to_owned())?;
-        unpad_readback_slot(&self.view, slot)
+        unpad_readback_slot(
+            self.view
+                .as_ref()
+                .ok_or_else(|| "GPU readback view dropped".to_owned())?,
+            slot,
+        )
     }
 }
 
 impl Drop for ReadbackMapping<'_> {
     fn drop(&mut self) {
+        drop(self.view.take());
         self.buffer.unmap();
     }
 }
