@@ -53,6 +53,7 @@ struct ExportSchemaFeatures {
     futureox_effect_kind: bool,
     sketch_semantics: bool,
     frame_overlay: bool,
+    target_aspect_ratio: bool,
 }
 
 const SKETCH_SEMANTIC_HINTS: [(&str, &str); 5] = [
@@ -86,6 +87,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         futureox_effect_kind,
         sketch_semantics,
         frame_overlay,
+        target_aspect_ratio,
     } = features;
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         (
@@ -1697,6 +1699,14 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .expect("NodeChange schema");
         fields.push(("bordersTakeSpace", "bool", false));
     }
+    if target_aspect_ratio {
+        // OptionalVector already exists in the base schema (minSize/maxSize).
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
+        fields.push(("targetAspectRatio", "OptionalVector", false));
+    }
     if annotations {
         raw.push(("AnnotationProperty", 2, vec![("type", "string", false)]));
         raw.push((
@@ -2010,6 +2020,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "fontVariations") => 260,
                         ("NodeChange", "listSpacing") => 264,
                         ("NodeChange", "bordersTakeSpace") => 294,
+                        ("NodeChange", "targetAspectRatio") => 423,
                         ("NodeChange", "variableConsumptionMap") => 307,
                         ("NodeChange", "variableSetModes") => 312,
                         ("NodeChange", "variableSetID") => 313,
@@ -2261,6 +2272,9 @@ pub fn encode_snapshot(
         if n.get("bordersTakeSpace").is_some() {
             features.borders_take_space = true;
         }
+        if n.get("targetAspectRatio").is_some() {
+            features.target_aspect_ratio = true;
+        }
         if n.get("annotations").is_some() || n.get("annotationCategories").is_some() {
             features.annotations = true;
         }
@@ -2355,6 +2369,7 @@ mod schema_ordinals {
             futureox_effect_kind: true,
             sketch_semantics: true,
             frame_overlay: true,
+            target_aspect_ratio: true,
         });
         types
             .iter()
@@ -2365,6 +2380,41 @@ mod schema_ordinals {
             .find(|item| item.name == field)
             .unwrap()
             .ordinal
+    }
+
+    #[test]
+    fn target_aspect_ratio_field_is_feature_gated_at_figma_ordinal_423() {
+        let node_field = |features: ExportSchemaFeatures| {
+            build_export_schema(features)
+                .into_iter()
+                .find(|ty| ty.name == "NodeChange")
+                .unwrap()
+                .fields
+                .into_iter()
+                .find(|field| field.name == "targetAspectRatio")
+        };
+        assert!(node_field(ExportSchemaFeatures::default()).is_none());
+        let field = node_field(ExportSchemaFeatures {
+            target_aspect_ratio: true,
+            ..ExportSchemaFeatures::default()
+        })
+        .expect("targetAspectRatio schema field");
+        assert_eq!(field.ordinal, 423);
+        assert!(!field.array);
+
+        let without = encode_snapshot(vec![serde_json::json!({"name": "Plain"})], &[], false)
+            .expect("snapshot without aspect ratio");
+        let with = encode_snapshot(
+            vec![serde_json::json!({
+                "name": "Locked",
+                "targetAspectRatio": {"value": {"x": 100.0, "y": 50.0}},
+            })],
+            &[],
+            false,
+        )
+        .expect("snapshot with aspect ratio");
+        assert!(!without.is_empty());
+        assert!(!with.is_empty());
     }
 
     #[test]
@@ -2440,6 +2490,7 @@ mod schema_ordinals {
         assert_eq!(ordinal("VariableScope", "STROKE"), 9);
         assert_eq!(ordinal("VariableScope", "COLOR_OPACITY"), 23);
 
+        assert_eq!(ordinal("NodeChange", "targetAspectRatio"), 423);
         assert_eq!(ordinal("NodeChange", "variableWidthPoints"), 447);
         assert_eq!(ordinal("NodeChange", "dynamicStrokeSettings"), 448);
         assert_eq!(ordinal("NodeChange", "strokeSeed"), 482);
@@ -2494,6 +2545,7 @@ mod schema_ordinals {
             futureox_effect_kind: true,
             sketch_semantics: true,
             frame_overlay: true,
+            target_aspect_ratio: true,
         }) {
             let mut seen_ordinals = HashSet::new();
             let mut seen_names = HashSet::new();
