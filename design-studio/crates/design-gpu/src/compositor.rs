@@ -2,6 +2,7 @@
 //! Sample planes survive nested clips and opacity; filters explicitly resolve
 //! them at effect boundaries rather than independently filtering geometry masks.
 use crate::device::{Frame, Surface, parameters};
+use crate::mask_key::MaskKey;
 use futureox_design_kernel::{
     blend::Pixel,
     gpu::{GpuNode, GpuPaint, GpuPath, GpuScene},
@@ -681,7 +682,7 @@ enum BlurKernelKey {
 struct Compositor<'a, 'b, 'c> {
     frame: &'a mut Frame<'b>,
     scene: &'c GpuScene,
-    masks: HashMap<String, Surface>,
+    masks: HashMap<MaskKey, Surface>,
     images: HashMap<Cow<'c, str>, Surface>,
     image_dims: HashMap<&'c str, [u32; 2]>,
     image_slots: HashMap<Cow<'c, str>, [i32; 2]>,
@@ -1881,7 +1882,7 @@ impl<'c> Compositor<'_, '_, 'c> {
     }
     fn mask(&mut self, p: &GpuPath, sample: usize) -> Result<Surface, String> {
         if let Some(area) = &p.area {
-            let key = format!("area:{sample}:{}:{}:{:?}", area.first, area.count, p.rect);
+            let key = MaskKey::area(sample, area.first, area.count, p.rect);
             if let Some(s) = self.masks.get(&key) {
                 return Ok(*s);
             }
@@ -1900,10 +1901,7 @@ impl<'c> Compositor<'_, '_, 'c> {
             .analytic
             .as_ref()
             .ok_or("Native coverage requires analytic path commands")?;
-        let key = format!(
-            "{}:{}:{}:{}:{}:{}:{}:{}",
-            sample, a.first, a.count, p.rule, p.rect.x, p.rect.y, p.rect.w, p.rect.h
-        );
+        let key = MaskKey::analytic(sample, a.first, a.count, p.rule == "evenodd", p.rect);
         if let Some(s) = self.masks.get(&key) {
             return Ok(*s);
         }

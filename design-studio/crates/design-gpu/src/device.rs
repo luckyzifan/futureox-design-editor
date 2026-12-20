@@ -4287,7 +4287,15 @@ pub(crate) fn present_bytes(
         Some(values) => values,
         None => parsed.as_deref().expect("parsed fallback"),
     };
-    if values.iter().any(|v| !v.is_finite()) {
+    if straight_bytes {
+        return match futureox_design_kernel::native_accel::vector_color_simd::f32_straight_rgba8(
+            values,
+        ) {
+            Some(rgba) => Ok((rgba, None)),
+            None => Err("Non-finite GPU float output".into()),
+        };
+    }
+    if !futureox_design_kernel::native_accel::vector_color_simd::f32_all_finite(values) {
         return Err("Non-finite GPU float output".into());
     }
     if let Some(settings) = color {
@@ -4304,13 +4312,6 @@ pub(crate) fn present_bytes(
             })
             .collect();
         return Ok((bytes, Some(owned)));
-    }
-    if straight_bytes {
-        let rgba = values
-            .iter()
-            .map(|v| (v.clamp(0., 1.) * 255.).round() as u8)
-            .collect();
-        return Ok((rgba, None));
     }
     let (pixels, remainder) = values.as_chunks::<4>();
     debug_assert!(remainder.is_empty());

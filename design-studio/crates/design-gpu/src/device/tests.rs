@@ -595,3 +595,32 @@ fn paged_curve_diff_skips_clean_pages_coalesces_adjacent_and_preserves_signed_ze
         vec![(old_len, grown.len())]
     );
 }
+
+#[test]
+fn present_bytes_straight_float_path_is_exact_and_rejects_nonfinite() {
+    let values = [
+        0.0_f32,
+        -0.0,
+        0.5,
+        0.499_999_97,
+        1.0,
+        1.0 + f32::EPSILON,
+        -0.25,
+        2.0,
+        1.5,
+        0.25,
+        0.75,
+        0.999_999_94,
+    ];
+    let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let (out, linear) = present_bytes(bytes.clone(), true, None, false, true).unwrap();
+    assert!(linear.is_none());
+    assert_eq!(
+        out,
+        futureox_design_kernel::native_accel::vector_color_simd::f32_straight_rgba8(&values)
+            .unwrap()
+    );
+    let mut invalid = bytes;
+    invalid[4..8].copy_from_slice(&f32::INFINITY.to_le_bytes());
+    assert!(present_bytes(invalid, true, None, false, true).is_err());
+}
