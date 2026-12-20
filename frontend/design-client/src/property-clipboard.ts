@@ -391,6 +391,9 @@ export function pasteProperties(
     const keys = allowed.filter(
       key =>
         (!typography.includes(key as any) || n.kind === 'text') &&
+        // Auto layout is container-scoped. A non-container source must never
+        // install layout on a shape or delete a container target's layout.
+        (key !== 'layout' || (container(n) && container(source))) &&
         // Slices own no paint stack. Copying one into a slice always failed
         // document validation after the UI had already promised a paste.
         (n.kind !== 'slice' || !['fills', 'strokes', 'strokeWeights', 'effects', 'sketchFade', 'spatial',
