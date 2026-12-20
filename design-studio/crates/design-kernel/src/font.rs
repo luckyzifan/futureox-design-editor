@@ -2082,7 +2082,7 @@ impl Fonts {
                     .map(|v| (v.tag.to_be_bytes(), v.value.to_bits()))
                     .collect()
             } else {
-                Vec::new()
+                smallvec::SmallVec::new()
             },
         })
     }
@@ -2585,30 +2585,49 @@ impl Fonts {
         validate_node(node)?;
         let host_faces = self.host_outline_token(node);
         let overflow_unbroken = self.uses_fallback_font_metrics(node);
-        let key = serde_json::to_vec(&(
-            &node.text,
-            node.font_size.to_bits(),
-            node.width.to_bits(),
-            node.height.to_bits(),
-            &node.text_style,
-            &node.text_runs,
-            &node.text_path,
-            self.quantize_glyph_origins,
-            // Hug and fixed boxes can share a height while only the fixed box
-            // hides overflow. The style alone does not record that choice.
-            text_truncation_limit(node).map(f64::to_bits),
-            host_faces,
-            overflow_unbroken,
-        ))
-        .map_err(|e| e.to_string())?;
-        let cached = self
-            .text_paths
-            .read()
-            .map_err(|_| "Text path cache poisoned")?
-            .get(&key);
-        if let Some(path) = cached {
-            return Ok(path);
+        thread_local! {
+            static KEY_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
         }
+        let lookup = KEY_SCRATCH.with(|cell| -> Result<Result<Arc<Path>, Vec<u8>>, String> {
+            let mut buf = cell.borrow_mut();
+            buf.clear();
+            serde_json::to_writer(
+                &mut *buf,
+                &(
+                    &node.text,
+                    node.font_size.to_bits(),
+                    node.width.to_bits(),
+                    node.height.to_bits(),
+                    &node.text_style,
+                    &node.text_runs,
+                    &node.text_path,
+                    self.quantize_glyph_origins,
+                    // Hug and fixed boxes can share a height while only the fixed box
+                    // hides overflow. The style alone does not record that choice.
+                    text_truncation_limit(node).map(f64::to_bits),
+                    host_faces,
+                    overflow_unbroken,
+                ),
+            )
+            .map_err(|e| e.to_string())?;
+            let cached = self
+                .text_paths
+                .read()
+                .map_err(|_| "Text path cache poisoned")?
+                .get(&buf);
+            let out = match cached {
+                Some(path) => Ok(path),
+                None => Err(buf.clone()),
+            };
+            if buf.capacity() > 65_536 {
+                *buf = Vec::new();
+            }
+            Ok(out)
+        })?;
+        let key = match lookup {
+            Ok(path) => return Ok(path),
+            Err(key) => key,
+        };
         let path = self
             .node_outline_layout(node, node_wrap_limit(node), OutlineOutput::Geometry)?
             .path;
@@ -2626,29 +2645,50 @@ impl Fonts {
         validate_node(node)?;
         let host_faces = self.host_outline_token(node);
         let overflow_unbroken = self.uses_fallback_font_metrics(node);
-        let key = serde_json::to_vec(&(
-            &node.text,
-            node.font_size.to_bits(),
-            node.width.to_bits(),
-            node.height.to_bits(),
-            &node.text_style,
-            &node.text_runs,
-            &node.text_path,
-            self.quantize_glyph_origins,
-            text_truncation_limit(node).map(f64::to_bits),
-            host_faces,
-            overflow_unbroken,
-        ))
-        .map_err(|e| e.to_string())?;
-        if let Some(hit) = self
-            .rich_text_spans
-            .read()
-            .map_err(|_| "Rich text span cache poisoned")?
-            .inner
-            .get(&key)
-        {
-            return Ok(hit);
+        thread_local! {
+            static SPAN_KEY_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
         }
+        let lookup = SPAN_KEY_SCRATCH.with(
+            |cell| -> Result<Result<Arc<Vec<CachedTextSpan>>, Vec<u8>>, String> {
+                let mut buf = cell.borrow_mut();
+                buf.clear();
+                serde_json::to_writer(
+                    &mut *buf,
+                    &(
+                        &node.text,
+                        node.font_size.to_bits(),
+                        node.width.to_bits(),
+                        node.height.to_bits(),
+                        &node.text_style,
+                        &node.text_runs,
+                        &node.text_path,
+                        self.quantize_glyph_origins,
+                        text_truncation_limit(node).map(f64::to_bits),
+                        host_faces,
+                        overflow_unbroken,
+                    ),
+                )
+                .map_err(|e| e.to_string())?;
+                let hit = self
+                    .rich_text_spans
+                    .read()
+                    .map_err(|_| "Rich text span cache poisoned")?
+                    .inner
+                    .get(buf.as_slice());
+                let out = match hit {
+                    Some(spans) => Ok(spans),
+                    None => Err(buf.clone()),
+                };
+                if buf.capacity() > 65_536 {
+                    *buf = Vec::new();
+                }
+                Ok(out)
+            },
+        )?;
+        let key = match lookup {
+            Ok(hit) => return Ok(hit),
+            Err(key) => key,
+        };
         let layout = self.node_outline_layout(node, node_wrap_limit(node), OutlineOutput::Spans)?;
         let spans: Vec<CachedTextSpan> = layout
             .spans
@@ -5238,48 +5278,8 @@ fn upright_in_vertical(c: char) -> bool {
         | 0x2025 | 0x2026        // ellipses
     )
 }
-fn check_font(data: &[u8]) -> Result<(), String> {
-    if data.len() > 32 * 1024 * 1024 || ttf_parser::Face::parse(data, 0).is_err() {
-        Err("Unsupported or oversized font".into())
-    } else {
-        Ok(())
-    }
-}
-struct Builder<'a> {
-    path: &'a mut Path,
-    x: f64,
-    y: f64,
-    scale: f64,
-}
-impl Builder<'_> {
-    fn p(&self, x: f32, y: f32) -> Point {
-        Point::new(
-            self.x + x as f64 * self.scale,
-            self.y - y as f64 * self.scale,
-        )
-    }
-}
-impl ttf_parser::OutlineBuilder for Builder<'_> {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.path.commands.push(Command::Move(self.p(x, y)));
-    }
-    fn line_to(&mut self, x: f32, y: f32) {
-        self.path.commands.push(Command::Line(self.p(x, y)));
-    }
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        self.path
-            .commands
-            .push(Command::Quad(self.p(x1, y1), self.p(x, y)));
-    }
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        self.path
-            .commands
-            .push(Command::Cubic(self.p(x1, y1), self.p(x2, y2), self.p(x, y)));
-    }
-    fn close(&mut self) {
-        self.path.commands.push(Command::Close);
-    }
-}
+mod outline_builder;
+use outline_builder::{Builder, check_font};
 
 impl TextMetrics for Fonts {
     fn measure_text(&self, node: &Node, width: Option<f64>) -> Result<TextSize, String> {

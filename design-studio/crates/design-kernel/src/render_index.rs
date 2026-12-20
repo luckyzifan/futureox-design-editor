@@ -1,4 +1,5 @@
 use crate::scene::{Document, MaskChain};
+use foldhash::quality::RandomState as FoldRandomState;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -7,7 +8,7 @@ use std::sync::Arc;
 /// so a rebuilt revision cannot accidentally consume a recycled node handle.
 pub(crate) struct Parents {
     ids: Vec<Arc<str>>,
-    ordinals: HashMap<Arc<str>, u32>,
+    ordinals: HashMap<Arc<str>, u32, FoldRandomState>,
     parent: Box<[u32]>,
     child_index: Box<[u32]>,
     has_duplicate_parent: bool,
@@ -18,7 +19,7 @@ impl Parents {
     pub(crate) fn empty() -> Self {
         Self {
             ids: Vec::new(),
-            ordinals: HashMap::new(),
+            ordinals: HashMap::with_hasher(FoldRandomState::default()),
             parent: Box::new([]),
             child_index: Box::new([]),
             has_duplicate_parent: false,
@@ -28,7 +29,8 @@ impl Parents {
     pub(crate) fn new(document: &Document) -> Self {
         let n = document.nodes.len();
         let mut ids: Vec<Arc<str>> = Vec::with_capacity(n);
-        let mut ordinals: HashMap<Arc<str>, u32> = HashMap::with_capacity(n);
+        let mut ordinals: HashMap<Arc<str>, u32, FoldRandomState> =
+            HashMap::with_capacity_and_hasher(n, FoldRandomState::default());
         for (index, id) in document.nodes.keys().enumerate() {
             let key: Arc<str> = Arc::from(id.as_str());
             ordinals.insert(key.clone(), index as u32);
@@ -218,7 +220,8 @@ impl RenderIndex {
     pub(crate) fn new(document: &Document) -> Self {
         let n = document.nodes.len();
         let mut ids: Vec<Arc<str>> = Vec::with_capacity(n);
-        let mut ordinals: HashMap<Arc<str>, u32> = HashMap::with_capacity(n);
+        let mut ordinals: HashMap<Arc<str>, u32, FoldRandomState> =
+            HashMap::with_capacity_and_hasher(n, FoldRandomState::default());
         let mut mask_flags: Vec<u8> = Vec::with_capacity(n);
         let mut has_any_mask = false;
         let mut has_noise = false;

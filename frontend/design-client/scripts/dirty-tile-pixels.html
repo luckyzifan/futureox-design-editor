@@ -1,10 +1,10 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>Dirty tile pixel parity</title>
-<pre></pre>
+<pre id="result"></pre>
 <script type="module">
 import { ResidentPresenter } from '/src/kernel/gpu/resident-presenter.ts'
-const out = document.querySelector('pre')
+const out = document.querySelector('#result')
 try {
   const adapter = await navigator.gpu?.requestAdapter()
   if (!adapter) throw new Error('NO_GPU_ADAPTER')

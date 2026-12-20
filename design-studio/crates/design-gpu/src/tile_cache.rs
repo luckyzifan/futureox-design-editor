@@ -67,6 +67,7 @@ use crate::device::{
 use futureox_design_kernel::fidelity::RasterProfile;
 use futureox_design_kernel::gpu::{GpuNode, GpuScene};
 use futureox_design_kernel::math::{Point, Rect};
+use futureox_design_kernel::native_accel::Sha256Stream as Sha256;
 use futureox_design_kernel::scene::selected_backdrop;
 use futureox_design_kernel::tile_stack::TILE_SIZE;
 use futureox_design_kernel::{
@@ -74,7 +75,6 @@ use futureox_design_kernel::{
     renderer::{pan_repaint_rects, shift_viewport_bytes_in_place},
 };
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -237,11 +237,11 @@ struct PanFrame {
 }
 
 pub struct TileCache {
-    entries: HashMap<(i32, i32), CachedTile>,
+    entries: rustc_hash::FxHashMap<(i32, i32), CachedTile>,
     global_key: Option<(Key, bool)>,
     retained: Option<RetainedDesktop>,
     pan_frame: Option<PanFrame>,
-    fingerprints: HashMap<String, NodeFingerprint>,
+    fingerprints: HashMap<String, NodeFingerprint, foldhash::quality::RandomState>,
     fingerprint_bytes: usize,
     fingerprint_epoch: u64,
     witness_scratch: Vec<u8>,
@@ -443,8 +443,13 @@ fn curve_slice(scene: &GpuScene, first: u32, count: u32) -> &[f32] {
 
 fn feed_curve_bits(scene: &GpuScene, node: &GpuNode, mut emit: impl FnMut(&[u8])) {
     let mut push = |first: u32, count: u32| {
-        for value in curve_slice(scene, first, count) {
-            emit(&value.to_bits().to_le_bytes());
+        let slice = curve_slice(scene, first, count);
+        if let Some(bytes) = futureox_design_kernel::native_accel::f32_le_bytes(slice) {
+            emit(bytes);
+        } else {
+            for value in slice {
+                emit(&value.to_bits().to_le_bytes());
+            }
         }
     };
     if let Some(area) = &node.fill.area {
@@ -497,14 +502,53 @@ fn curves_bits(scene: &GpuScene, node: &GpuNode) -> Vec<u8> {
     bits
 }
 
-struct Sha256Writer<'a>(&'a mut Sha256);
+struct Sha256Writer<'a> {
+    hasher: &'a mut Sha256,
+    buf: [u8; 4096],
+    len: usize,
+}
+
+impl<'a> Sha256Writer<'a> {
+    #[inline]
+    fn new(hasher: &'a mut Sha256) -> Self {
+        Self {
+            hasher,
+            buf: [0u8; 4096],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn flush_inner(&mut self) {
+        if self.len > 0 {
+            self.hasher.update(&self.buf[..self.len]);
+            self.len = 0;
+        }
+    }
+}
+
+impl Drop for Sha256Writer<'_> {
+    fn drop(&mut self) {
+        self.flush_inner();
+    }
+}
 
 impl std::io::Write for Sha256Writer<'_> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.update(buf);
-        Ok(buf.len())
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if data.len() >= self.buf.len() {
+            self.flush_inner();
+            self.hasher.update(data);
+            return Ok(data.len());
+        }
+        if self.len + data.len() > self.buf.len() {
+            self.flush_inner();
+        }
+        self.buf[self.len..self.len + data.len()].copy_from_slice(data);
+        self.len += data.len();
+        Ok(data.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
+        self.flush_inner();
         Ok(())
     }
 }
@@ -541,9 +585,12 @@ fn write_exact_witness(
 
 fn node_key_with_curves(n: &GpuNode, curves: &[u8]) -> Result<Key, String> {
     let mut hasher = Sha256::new();
-    serde_json::to_writer(Sha256Writer(&mut hasher), n).map_err(|e| e.to_string())?;
+    {
+        let mut writer = Sha256Writer::new(&mut hasher);
+        serde_json::to_writer(&mut writer, n).map_err(|e| e.to_string())?;
+    }
     hasher.update(curves);
-    Ok(hasher.finalize().into())
+    Ok(hasher.finalize())
 }
 
 /// Per-node content fingerprint: the serialized GPU command node plus the
@@ -551,9 +598,12 @@ fn node_key_with_curves(n: &GpuNode, curves: &[u8]) -> Result<Key, String> {
 /// without allocating intermediate JSON strings or curve byte buffers.
 fn node_key(scene: &GpuScene, n: &GpuNode) -> Result<Key, String> {
     let mut hasher = Sha256::new();
-    serde_json::to_writer(Sha256Writer(&mut hasher), n).map_err(|e| e.to_string())?;
+    {
+        let mut writer = Sha256Writer::new(&mut hasher);
+        serde_json::to_writer(&mut writer, n).map_err(|e| e.to_string())?;
+    }
     hash_curve_bits(&mut hasher, scene, n);
-    Ok(hasher.finalize().into())
+    Ok(hasher.finalize())
 }
 
 /// Nodes whose clamped tile footprint exceeds this threshold are stored once
@@ -836,8 +886,9 @@ fn split_frame(
     width: u32,
     rgba: &[u8],
     linear: Option<&[f32]>,
-) -> HashMap<(i32, i32), CachedTile> {
-    let mut entries = HashMap::with_capacity(tiles.len());
+) -> rustc_hash::FxHashMap<(i32, i32), CachedTile> {
+    let mut entries =
+        rustc_hash::FxHashMap::with_capacity_and_hasher(tiles.len(), Default::default());
     for tile in tiles {
         let mut tile_rgba = Vec::with_capacity(tile.rect.pixels() * 4);
         let mut tile_linear = linear.map(|_| Vec::with_capacity(tile.rect.pixels() * 4));
@@ -1071,11 +1122,11 @@ struct FrameTotals {
 impl TileCache {
     pub fn new() -> Self {
         TileCache {
-            entries: HashMap::new(),
+            entries: rustc_hash::FxHashMap::default(),
             global_key: None,
             retained: None,
             pan_frame: None,
-            fingerprints: HashMap::new(),
+            fingerprints: HashMap::with_hasher(foldhash::quality::RandomState::default()),
             fingerprint_bytes: 0,
             fingerprint_epoch: 0,
             witness_scratch: Vec::new(),

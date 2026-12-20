@@ -71,7 +71,7 @@ pub struct Catalog {
     support: WorldSupport,
     root_index: Option<crate::world_support::RootIndex>,
     complete_only: bool,
-    page_support_known:bool,
+    page_support_known: bool,
 }
 pub struct Demand {
     catalog: Arc<Catalog>,
@@ -102,18 +102,25 @@ pub struct LoadedDemand {
 }
 enum LoadedAuthority {
     Planned(Demand),
-    #[cfg(feature="mapped-source-snapshot")]
-    Mapped{directory:Arc<crate::scene_store::archive::Directory>,stats:DemandStats,visible:Vec<String>},
+    #[cfg(feature = "mapped-source-snapshot")]
+    Mapped {
+        directory: Arc<crate::scene_store::archive::Directory>,
+        stats: DemandStats,
+        visible: Vec<String>,
+    },
 }
 impl LoadedDemand {
     pub fn lookup(&self, id: &str) -> Lookup<'_> {
         match self.nodes.get(id) {
             Some(n) => Lookup::Loaded(n),
             None if match &self.demand {
-                LoadedAuthority::Planned(demand)=>demand.catalog.owners.contains_key(id),
-                #[cfg(feature="mapped-source-snapshot")]
-                LoadedAuthority::Mapped{directory,..}=>directory.contains(id),
-            } => Lookup::Cold,
+                LoadedAuthority::Planned(demand) => demand.catalog.owners.contains_key(id),
+                #[cfg(feature = "mapped-source-snapshot")]
+                LoadedAuthority::Mapped { directory, .. } => directory.contains(id),
+            } =>
+            {
+                Lookup::Cold
+            }
             None => Lookup::Absent,
         }
     }
@@ -121,25 +128,46 @@ impl LoadedDemand {
         &self.nodes
     }
     pub fn stats(&self) -> DemandStats {
-        match &self.demand {LoadedAuthority::Planned(demand)=>demand.stats(),
-            #[cfg(feature="mapped-source-snapshot")]
-            LoadedAuthority::Mapped{stats,..}=>stats.clone()}
+        match &self.demand {
+            LoadedAuthority::Planned(demand) => demand.stats(),
+            #[cfg(feature = "mapped-source-snapshot")]
+            LoadedAuthority::Mapped { stats, .. } => stats.clone(),
+        }
     }
     pub fn reads(&self) -> ReadStats {
         self.reads
     }
     pub fn visible_roots(&self) -> &[String] {
-        match &self.demand {LoadedAuthority::Planned(demand)=>&demand.visible,
-            #[cfg(feature="mapped-source-snapshot")]
-            LoadedAuthority::Mapped{visible,..}=>visible}
+        match &self.demand {
+            LoadedAuthority::Planned(demand) => &demand.visible,
+            #[cfg(feature = "mapped-source-snapshot")]
+            LoadedAuthority::Mapped { visible, .. } => visible,
+        }
     }
-    #[cfg(feature="mapped-source-snapshot")]
-    pub(crate) fn mapped(directory:Arc<crate::scene_store::archive::Directory>,selection:&crate::scene_store::archive::Selection,
-        nodes:BTreeMap<String,Node>,reads:ReadStats)->Self {
-        let visible=directory.visible_roots(selection);
-        let stats=DemandStats{total_nodes:directory.total_nodes(),required_nodes:nodes.len(),visible_roots:visible.len(),
-            painter_prefix_roots:selection.prefix_roots,dependency_units:selection.units.len()+1};
-        Self{demand:LoadedAuthority::Mapped{directory,stats,visible},nodes,reads}
+    #[cfg(feature = "mapped-source-snapshot")]
+    pub(crate) fn mapped(
+        directory: Arc<crate::scene_store::archive::Directory>,
+        selection: &crate::scene_store::archive::Selection,
+        nodes: BTreeMap<String, Node>,
+        reads: ReadStats,
+    ) -> Self {
+        let visible = directory.visible_roots(selection);
+        let stats = DemandStats {
+            total_nodes: directory.total_nodes(),
+            required_nodes: nodes.len(),
+            visible_roots: visible.len(),
+            painter_prefix_roots: selection.prefix_roots,
+            dependency_units: selection.units.len() + 1,
+        };
+        Self {
+            demand: LoadedAuthority::Mapped {
+                directory,
+                stats,
+                visible,
+            },
+            nodes,
+            reads,
+        }
     }
 }
 
@@ -305,8 +333,15 @@ impl Catalog {
         if document.pages.first().is_none_or(|p| p.children != [stage]) || !neutral_stage(root) {
             return Err("Scene demand requires the neutral source stage".into());
         }
-        let support = WorldSupport::build_output_roots(resolved, stage, &root.children, fonts, budget, cancel)?
-            .unwrap_or_else(WorldSupport::disabled);
+        let support = WorldSupport::build_output_roots(
+            resolved,
+            stage,
+            &root.children,
+            fonts,
+            budget,
+            cancel,
+        )?
+        .unwrap_or_else(WorldSupport::disabled);
         let mut has_parent = std::collections::HashSet::with_capacity(document.nodes.len());
         for n in document.nodes.values() {
             for id in &n.children {
@@ -408,9 +443,9 @@ impl Catalog {
         let root_index = if complete_only {
             None
         } else {
-            crate::world_support::RootIndex::build(
-                &support, &root.children, budget, || check(cancel),
-            )?
+            crate::world_support::RootIndex::build(&support, &root.children, budget, || {
+                check(cancel)
+            })?
         };
         Ok(Arc::new(Self {
             descriptor: descriptor.clone(),
@@ -421,15 +456,22 @@ impl Catalog {
             support,
             root_index,
             complete_only,
-            page_support_known:crate::dirty_region::page_paint_support_known(resolved),
+            page_support_known: crate::dirty_region::page_paint_support_known(resolved),
         }))
     }
 
     /// Complete revision-owned output support, reprojected without rebuilding
     /// paths/fonts on every camera. Rare unknown islands use the original
     /// device-space oracle; cold/missing nodes are never treated as empty.
-    pub(crate) fn page_paint_rects(&self, document: &crate::renderer::SharedDocument, fonts: &Fonts, camera: Transform) -> Option<Vec<[f64; 4]>> {
-        if !self.page_support_known || self.roots.len() > 4096 { return None }
+    pub(crate) fn page_paint_rects(
+        &self,
+        document: &crate::renderer::SharedDocument,
+        fonts: &Fonts,
+        camera: Transform,
+    ) -> Option<Vec<[f64; 4]>> {
+        if !self.page_support_known || self.roots.len() > 4096 {
+            return None;
+        }
         let mut results: Vec<Option<[f64; 4]>> = Vec::with_capacity(self.roots.len());
         let mut unknown: Vec<usize> = Vec::new();
         for (idx, (id, _)) in self.roots.iter().enumerate() {
@@ -448,34 +490,53 @@ impl Catalog {
             {
                 let pool = crate::worker_pool::global();
                 if unknown.len() >= 4 && pool.concurrency() >= 2 {
-                    let root_ids = Arc::new(unknown.iter().map(|&i| self.roots[i].0.clone()).collect::<Vec<_>>());
+                    let root_ids = Arc::new(
+                        unknown
+                            .iter()
+                            .map(|&i| self.roots[i].0.clone())
+                            .collect::<Vec<_>>(),
+                    );
                     let doc_arc = document.clone();
                     let fonts_clone = fonts.clone();
                     let cancel = Arc::new(AtomicBool::new(false));
                     let failed = Arc::new(AtomicBool::new(false));
-                    let computed = Arc::new(std::sync::Mutex::new(vec![None::<[f64; 4]>; unknown.len()]));
+                    let computed =
+                        Arc::new(std::sync::Mutex::new(vec![None::<[f64; 4]>; unknown.len()]));
                     let ids_ref = Arc::clone(&root_ids);
                     let failed_ref = Arc::clone(&failed);
                     let computed_ref = Arc::clone(&computed);
-                    if pool.execute_indexed(unknown.len(), Arc::clone(&cancel), move |slot, flag| {
-                        let id = &ids_ref[slot];
-                        match crate::dirty_region::root_paint_rect(&doc_arc, id, &fonts_clone, camera) {
-                            Some(bounds) => {
-                                if let Ok(mut guard) = computed_ref.lock() {
-                                    guard[slot] = Some(bounds);
+                    if pool
+                        .execute_indexed(unknown.len(), Arc::clone(&cancel), move |slot, flag| {
+                            let id = &ids_ref[slot];
+                            match crate::dirty_region::root_paint_rect(
+                                &doc_arc,
+                                id,
+                                &fonts_clone,
+                                camera,
+                            ) {
+                                Some(bounds) => {
+                                    if let Ok(mut guard) = computed_ref.lock() {
+                                        guard[slot] = Some(bounds);
+                                    }
+                                }
+                                None => {
+                                    failed_ref.store(true, std::sync::atomic::Ordering::Release);
+                                    flag.store(true, std::sync::atomic::Ordering::Release);
                                 }
                             }
-                            None => {
-                                failed_ref.store(true, std::sync::atomic::Ordering::Release);
-                                flag.store(true, std::sync::atomic::Ordering::Release);
-                            }
-                        }
-                    }).is_err() || failed.load(std::sync::atomic::Ordering::Acquire) {
+                        })
+                        .is_err()
+                        || failed.load(std::sync::atomic::Ordering::Acquire)
+                    {
                         return None;
                     }
                     let computed = match Arc::try_unwrap(computed) {
                         Ok(mutex) => mutex.into_inner().unwrap_or_else(|e| e.into_inner()),
-                        Err(shared) => shared.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect(),
+                        Err(shared) => shared
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .drain(..)
+                            .collect(),
                     };
                     for (idx, bounds) in unknown.into_iter().zip(computed) {
                         results[idx] = Some(bounds?);
@@ -483,14 +544,24 @@ impl Catalog {
                 } else {
                     for idx in unknown {
                         crate::render_cancellation::checkpoint().ok()?;
-                        results[idx] = Some(crate::dirty_region::root_paint_rect(document, &self.roots[idx].0, fonts, camera)?);
+                        results[idx] = Some(crate::dirty_region::root_paint_rect(
+                            document,
+                            &self.roots[idx].0,
+                            fonts,
+                            camera,
+                        )?);
                     }
                 }
             }
             #[cfg(target_arch = "wasm32")]
             for idx in unknown {
                 crate::render_cancellation::checkpoint().ok()?;
-                results[idx] = Some(crate::dirty_region::root_paint_rect(document, &self.roots[idx].0, fonts, camera)?);
+                results[idx] = Some(crate::dirty_region::root_paint_rect(
+                    document,
+                    &self.roots[idx].0,
+                    fonts,
+                    camera,
+                )?);
             }
         }
         Some(results.into_iter().flatten().collect())
@@ -502,7 +573,11 @@ impl Catalog {
         viewport: Rect,
         cancel: &AtomicBool,
     ) -> Result<Demand, String> {
-        self.plan(self.visible_in_viewport(camera, viewport, cancel)?, cancel, true)
+        self.plan(
+            self.visible_in_viewport(camera, viewport, cancel)?,
+            cancel,
+            true,
+        )
     }
 
     fn visible_in_viewport(
@@ -532,8 +607,11 @@ impl Catalog {
             return Err("Invalid source demand viewport".into());
         }
         if let Some(index) = &self.root_index {
-            let visible = index.visible(&self.support, |rank| &self.roots[rank].0, camera, viewport, || check(cancel))?;
-            return Ok(visible.into_iter().map(|rank| self.roots[rank].0.clone()).collect());
+            let visible = index.visible(&self.support, camera, viewport, || check(cancel))?;
+            return Ok(visible
+                .into_iter()
+                .map(|rank| self.roots[rank].0.clone())
+                .collect());
         }
         Ok(self
             .roots
@@ -579,7 +657,8 @@ impl Catalog {
                 continue;
             }
             pending.extend(self.units[unit].dependencies.iter().copied());
-            if painter_prefix && self.units[unit].backdrop
+            if painter_prefix
+                && self.units[unit].backdrop
                 && let Some(rank) = self.units[unit].root_rank
                 && rank > prefix_roots
             {

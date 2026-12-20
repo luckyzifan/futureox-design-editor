@@ -160,6 +160,35 @@ pub struct RasterWorkspace {
     vertical_only: bool,
 }
 impl RasterWorkspace {
+    const THREAD_LOCAL_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+    fn approx_bytes(&self) -> usize {
+        self.edges.capacity() * std::mem::size_of::<Edge>()
+            + self.buckets.capacity() * std::mem::size_of::<(usize, usize)>()
+            + self.links.capacity() * std::mem::size_of::<usize>()
+            + self.bucket_scratch.capacity() * std::mem::size_of::<usize>()
+            + self.active.capacity() * std::mem::size_of::<ActiveEdge>()
+    }
+
+    pub(super) fn with_thread_local<R>(f: impl FnOnce(&mut Self) -> R) -> R {
+        thread_local! {
+            static WORKSPACE: std::cell::RefCell<RasterWorkspace> =
+                std::cell::RefCell::new(RasterWorkspace::default());
+        }
+        WORKSPACE.with(|cell| {
+            if let Ok(mut ws) = cell.try_borrow_mut() {
+                let out = f(&mut ws);
+                if ws.approx_bytes() > Self::THREAD_LOCAL_MAX_BYTES {
+                    *ws = Self::default();
+                }
+                out
+            } else {
+                let mut ws = Self::default();
+                f(&mut ws)
+            }
+        })
+    }
+
     fn prepare(
         &mut self,
         cs: &[Contour],

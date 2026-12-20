@@ -6,8 +6,11 @@ use crate::{
     path::{Command, Contour, SharedPaths},
     scene::Stroke,
 };
+use foldhash::quality::RandomState as FoldRandomState;
+use hashbrown::{Equivalent, HashMap};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
+    hash::{Hash, Hasher},
     sync::Arc,
 };
 
@@ -44,13 +47,229 @@ impl Geometry {
     }
 }
 
-#[derive(Clone, Hash, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
+struct StrokeStyle {
+    zero_seam: bool,
+    center_dashes: bool,
+    width: u64,
+    miter_limit: u64,
+    dash_offset: u64,
+    align: Box<str>,
+    cap: Box<str>,
+    join: Box<str>,
+    dash: Box<str>,
+    start_marker: crate::stroke::Marker,
+    end_marker: crate::stroke::Marker,
+    width_profile: Box<[[u64; 3]]>,
+}
+
+impl StrokeStyle {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.align.len()
+            + self.cap.len()
+            + self.join.len()
+            + self.dash.len()
+            + self.width_profile.len() * std::mem::size_of::<[u64; 3]>()
+    }
+}
+
+struct StrokeHashFields<'a> {
+    geometry: &'a Geometry,
+    flat: u64,
+    expansion: u64,
+    zero_seam: bool,
+    center_dashes: bool,
+    width: u64,
+    miter_limit: u64,
+    dash_offset: u64,
+    align: &'a str,
+    cap: &'a str,
+    join: &'a str,
+    dash: &'a str,
+    start_marker: crate::stroke::Marker,
+    end_marker: crate::stroke::Marker,
+}
+#[inline]
+fn hash_stroke_key<H: Hasher>(
+    state: &mut H,
+    fields: StrokeHashFields<'_>,
+    profile_len: usize,
+    profile_iter: impl Iterator<Item = [u64; 3]>,
+) {
+    let StrokeHashFields {
+        geometry,
+        flat,
+        expansion,
+        zero_seam,
+        center_dashes,
+        width,
+        miter_limit,
+        dash_offset,
+        align,
+        cap,
+        join,
+        dash,
+        start_marker,
+        end_marker,
+    } = fields;
+    geometry.hash(state);
+    flat.hash(state);
+    expansion.hash(state);
+    zero_seam.hash(state);
+    center_dashes.hash(state);
+    width.hash(state);
+    miter_limit.hash(state);
+    dash_offset.hash(state);
+    align.hash(state);
+    cap.hash(state);
+    join.hash(state);
+    dash.hash(state);
+    start_marker.hash(state);
+    end_marker.hash(state);
+    profile_len.hash(state);
+    for point in profile_iter {
+        point.hash(state);
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 struct Key {
     geometry: Geometry,
     flat: u64,
     expansion: u64,
-    style: Arc<[u8]>,
+    style: Arc<StrokeStyle>,
 }
+
+impl Hash for Key {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let s = &self.style;
+        hash_stroke_key(
+            state,
+            StrokeHashFields {
+                geometry: &self.geometry,
+                flat: self.flat,
+                expansion: self.expansion,
+                zero_seam: s.zero_seam,
+                center_dashes: s.center_dashes,
+                width: s.width,
+                miter_limit: s.miter_limit,
+                dash_offset: s.dash_offset,
+                align: &s.align,
+                cap: &s.cap,
+                join: &s.join,
+                dash: &s.dash,
+                start_marker: s.start_marker,
+                end_marker: s.end_marker,
+            },
+            s.width_profile.len(),
+            s.width_profile.iter().copied(),
+        );
+    }
+}
+
+struct LookupKey<'a> {
+    geometry: Geometry,
+    flat: u64,
+    expansion: u64,
+    zero_seam: bool,
+    center_dashes: bool,
+    width: u64,
+    miter_limit: u64,
+    dash_offset: u64,
+    align: &'a str,
+    cap: &'a str,
+    join: &'a str,
+    dash: &'a str,
+    start_marker: crate::stroke::Marker,
+    end_marker: crate::stroke::Marker,
+    width_profile: &'a [crate::stroke::WidthPoint],
+}
+
+impl LookupKey<'_> {
+    fn to_owned_key(&self) -> Key {
+        Key {
+            geometry: self.geometry.clone(),
+            flat: self.flat,
+            expansion: self.expansion,
+            style: Arc::new(StrokeStyle {
+                zero_seam: self.zero_seam,
+                center_dashes: self.center_dashes,
+                width: self.width,
+                miter_limit: self.miter_limit,
+                dash_offset: self.dash_offset,
+                align: self.align.into(),
+                cap: self.cap.into(),
+                join: self.join.into(),
+                dash: self.dash.into(),
+                start_marker: self.start_marker,
+                end_marker: self.end_marker,
+                width_profile: self
+                    .width_profile
+                    .iter()
+                    .map(|p| [p.position.to_bits(), p.left.to_bits(), p.right.to_bits()])
+                    .collect(),
+            }),
+        }
+    }
+}
+
+impl Hash for LookupKey<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        hash_stroke_key(
+            state,
+            StrokeHashFields {
+                geometry: &self.geometry,
+                flat: self.flat,
+                expansion: self.expansion,
+                zero_seam: self.zero_seam,
+                center_dashes: self.center_dashes,
+                width: self.width,
+                miter_limit: self.miter_limit,
+                dash_offset: self.dash_offset,
+                align: self.align,
+                cap: self.cap,
+                join: self.join,
+                dash: self.dash,
+                start_marker: self.start_marker,
+                end_marker: self.end_marker,
+            },
+            self.width_profile.len(),
+            self.width_profile
+                .iter()
+                .map(|p| [p.position.to_bits(), p.left.to_bits(), p.right.to_bits()]),
+        );
+    }
+}
+
+impl Equivalent<Key> for LookupKey<'_> {
+    fn equivalent(&self, other: &Key) -> bool {
+        let s = &other.style;
+        self.geometry == other.geometry
+            && self.flat == other.flat
+            && self.expansion == other.expansion
+            && self.zero_seam == s.zero_seam
+            && self.center_dashes == s.center_dashes
+            && self.width == s.width
+            && self.miter_limit == s.miter_limit
+            && self.dash_offset == s.dash_offset
+            && self.align == s.align.as_ref()
+            && self.cap == s.cap.as_ref()
+            && self.join == s.join.as_ref()
+            && self.dash == s.dash.as_ref()
+            && self.start_marker == s.start_marker
+            && self.end_marker == s.end_marker
+            && self.width_profile.len() == s.width_profile.len()
+            && self
+                .width_profile
+                .iter()
+                .zip(s.width_profile.iter())
+                .all(|(p, bits)| {
+                    [p.position.to_bits(), p.left.to_bits(), p.right.to_bits()] == *bits
+                })
+    }
+}
+
 #[derive(Clone)]
 struct Entry {
     _owner: Option<SharedPaths>,
@@ -61,7 +280,7 @@ struct Entry {
 }
 #[derive(Clone, Default)]
 pub(crate) struct ResidentStrokes {
-    entries: HashMap<Key, Entry>,
+    entries: HashMap<Key, Entry, FoldRandomState>,
     order: VecDeque<(Key, u64)>,
     stamp: u64,
     bytes: usize,
@@ -117,39 +336,32 @@ impl ResidentStrokes {
             start_marker,
             end_marker,
         } = stroke;
-        let style = {
+        let lookup = {
             let _span = crate::drag_profile::Span::stroke_style_key();
-            serde_json::to_vec(&(
+            LookupKey {
+                geometry: Geometry::of(paths, zero_seam),
+                flat: flat.to_bits(),
+                expansion: expansion.to_bits(),
                 zero_seam,
-                width.to_bits(),
-                align,
-                cap,
-                join,
-                miter_limit.to_bits(),
-                dash,
-                dash_offset.to_bits(),
-                center_dashes,
-                start_marker,
-                end_marker,
-                width_profile
-                    .iter()
-                    .map(|p| [p.position.to_bits(), p.left.to_bits(), p.right.to_bits()])
-                    .collect::<Vec<_>>(),
-            ))
-            .map_err(|e| e.to_string())?
-        };
-        let key = Key {
-            geometry: Geometry::of(paths, zero_seam),
-            flat: flat.to_bits(),
-            expansion: expansion.to_bits(),
-            style: style.into(),
+                center_dashes: *center_dashes,
+                width: width.to_bits(),
+                miter_limit: miter_limit.to_bits(),
+                dash_offset: dash_offset.to_bits(),
+                align: align.as_str(),
+                cap: cap.as_str(),
+                join: join.as_str(),
+                dash: dash.as_str(),
+                start_marker: *start_marker,
+                end_marker: *end_marker,
+                width_profile: width_profile.as_slice(),
+            }
         };
         if self.stamp == u64::MAX {
             self.clear();
             self.stamp = 0;
         }
         self.stamp += 1;
-        if let Some(entry) = self.entries.get_mut(&key) {
+        if let Some(entry) = self.entries.get_mut(&lookup) {
             self.hits += 1;
             entry.stamp = self.stamp;
             let value = entry.contours.clone();
@@ -159,6 +371,7 @@ impl ResidentStrokes {
             self.compact_order();
             return Ok(value);
         }
+        let key = lookup.to_owned_key();
         self.builds += 1;
         let contours = {
             let _span = crate::drag_profile::Span::stroke_expand();
@@ -183,7 +396,7 @@ impl ResidentStrokes {
                 .map(|c| c.points.capacity() * std::mem::size_of::<crate::math::Point>())
                 .sum::<usize>()
             + path_bytes
-            + key.style.len()
+            + key.style.approx_bytes()
             + 512;
         if bytes > Self::LIMIT {
             return Ok(contours);
@@ -236,7 +449,7 @@ mod tests {
     #[test]
     fn residency_preserves_exact_geometry_and_all_geometry_dependencies() {
         let p = Path::ellipse(80., 48.);
-        let owner = Arc::new(crate::path::LocalPaths::Owned(Box::new((p.clone(), p))));
+        let owner = Arc::new(crate::path::LocalPaths::Owned((p.clone(), p)));
         let mut s:Stroke=serde_json::from_value(serde_json::json!({"paint":{"kind":"solid","color":"#113355"},"width":3.,"cap":"round","join":"round","dash":"4 2"})).unwrap();
         let mut cache = ResidentStrokes::default();
         for step in 0..8 {
@@ -290,10 +503,10 @@ mod tests {
                 assert!(Arc::ptr_eq(&key.style, &entry.key.style));
             }
         }
-        let other = Arc::new(crate::path::LocalPaths::Owned(Box::new((
+        let other = Arc::new(crate::path::LocalPaths::Owned((
             owner.pair().0.clone(),
             owner.pair().1.clone(),
-        ))));
+        )));
         cache.get(&other, &s, 0.0625, 0.0625).unwrap();
         assert_eq!(cache.builds, 6);
     }
@@ -302,10 +515,7 @@ mod tests {
     fn exact_rectangles_share_outlines_across_owners() {
         let rectangle = |w, h| {
             let path = Path::rectangle(w, h, [0.; 4], 0.);
-            Arc::new(crate::path::LocalPaths::Owned(Box::new((
-                path.clone(),
-                path,
-            ))))
+            Arc::new(crate::path::LocalPaths::Owned((path.clone(), path)))
         };
         let stroke: Stroke = serde_json::from_value(serde_json::json!({
             "paint": {"kind":"solid","color":"#113355"}, "width": 3., "dash": "4 2"

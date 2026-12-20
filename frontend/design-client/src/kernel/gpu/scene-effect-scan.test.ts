@@ -4,6 +4,9 @@ import { blank, node as designNode, type Effect } from '../../model'
 import { VectorEngine } from '../../generated/design-kernel/design_kernel'
 import type { GpuNode, GpuScene, PathMesh, SourceFilterField } from './types'
 import { gaussianPrefixDemand } from './gaussian-selection'
+import { backdropEffect } from '../render-dependency'
+import { containsRect } from './renderer-surface-math'
+import { sceneScale } from './scene-index'
 import { sceneEffectScan } from './scene-effect-scan'
 import { decodeScenePacket } from './scene-packet'
 
@@ -276,4 +279,37 @@ test('HDR and managed driver changes match a fresh scene with the same effects',
   // gate stays closed there even with hdr off; managed + hdr off opens it.
   expect(derived[3].fullDensityRegionalGaussian).toBe(false)
   expect(derived[0].fullDensityRegionalGaussian).toBe(true)
+})
+
+test('sceneEffectScan renderer-tier fields match inline per-node predicates exactly', () => {
+  const extras = [
+    ...matrixScenes(),
+    scene({
+      a: node({ clip: true, opaqueCoverage: true, matrix: [2, 0, 0, 2, 0, 0], effects: [effect({ kind: 'shadow', radius: 10 }), effect({ kind: 'blur', radius: 24 })] }),
+      b: node({ analyticRegion: { output: { x: 0, y: 0, w: 4, h: 4 }, effects: [] }, matrix: [0.5, 0, 0, 0.5, 0, 0], effects: [effect({ kind: 'shadow', radius: 100, visible: false })] }),
+    }),
+  ]
+  for (const s of extras) {
+    const scan = sceneEffectScan(s, false)
+    const nodes = Object.values(s.nodes)
+    const expectedConst = nodes.some(n =>
+      (n.clip || n.fills.some(p => p.visible) || n.strokes.some(st => st.align !== 'center') || !!backdropEffect(n.effects)) &&
+      (n.opaqueCoverage || n.fill.sampleCount === 4 && containsRect(n.fill.opaqueRect, n.rect) && containsRect(n.fill.rect, n.rect)))
+    const expectedAnalytic = nodes.some(n => !!n.analyticRegion)
+    let expectedMaxShadow = 0, expectedMaxBox = 0
+    for (const n of nodes) {
+      const sc = sceneScale(n.matrix)
+      for (const e of n.effects) {
+        if (!e.visible) continue
+        if (e.kind === 'shadow' || e.kind === 'inner-shadow' || e.kind === 'blur' || e.kind === 'background-blur') {
+          expectedMaxBox = Math.max(expectedMaxBox, e.radius * sc)
+          if (e.kind === 'shadow') expectedMaxShadow = Math.max(expectedMaxShadow, e.radius * sc)
+        }
+      }
+    }
+    expect(scan.hasConstantCoverageCandidate).toBe(expectedConst)
+    expect(scan.hasAnalyticRegion).toBe(expectedAnalytic)
+    expect(scan.maxShadowScaledRadius).toBe(expectedMaxShadow)
+    expect(scan.maxBoxEffectScaledRadius).toBe(expectedMaxBox)
+  }
 })

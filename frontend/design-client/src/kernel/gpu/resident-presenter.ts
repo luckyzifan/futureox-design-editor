@@ -197,6 +197,7 @@ export class ResidentPresenter {
   private affineLayout?: GPUBindGroupLayout
   private affinePipeline?: GPURenderPipeline
   private affineUniforms?: GPUBuffer
+  private affineScratch?: Float32Array
   private readonly affineBinds = new Map<GPUTexture, GPUBindGroup>()
   private previewPipeline?: GPURenderPipeline
   private linearTarget?: { texture: GPUTexture; bind: GPUBindGroup; width: number; height: number; samples:1|4; payload: PayloadToken }
@@ -1201,17 +1202,10 @@ export class ResidentPresenter {
     if (missing.length) this.report({ missingGpuTiles: missing })
     for (const planned of compositeDrawPlan(available as CompositeItem[], view, width, height)) {
       const item = planned.item as ResidentItem
-      const { tile, active, placement } = item,
+      const { tile, active } = item,
         entry = this.textures.get(tile.gpuTile)
       if (!active || !entry) continue
-      const scale = view.zoom / tile.zoom,
-        p = placement || {
-          left: (tile.x - (tile.phaseX || 0)) * scale + view.x,
-          top: (tile.y - (tile.phaseY || 0)) * scale + view.y,
-          width: tile.width * scale,
-          height: tile.height * scale,
-        }
-      const raster = compositeRasterQuad(p, planned.clip, width, height, dpr)
+      const raster = compositeRasterQuad(planned.placement, planned.clip, width, height, dpr)
       if (!raster) continue
       rows.push({
         item,
@@ -1814,12 +1808,44 @@ export class ResidentPresenter {
     let uploadBytes = 0
     if (!retainedViewport && !(dirty && !shadeDirty)) {
       this.transformData.begin()
-      for(let phase=0;phase<samples;phase++)rows.forEach((row,i)=>this.transformData.set(phase*rows.length+i,[...row.raster.box,...row.raster.uv,width,height,phase,0]))
-      if (shadeDirty) dirty!.forEach((_, index) => this.transformData.set(rows.length + index, [
-        0, 0, 0, 0, ...byteClear, width, height, 0, 0,
-      ]))
-      if(linear)this.transformData.set(drawCount,[0,0,width,height,0,0,1,1,width,height,0,0])
-      const uniformSlots = shadeDirty ? rows.length + dirty!.length : drawCount + (linear ? 1 : 0)
+      const rowCount = rows.length
+      if (typeof this.transformData.set12 === 'function') {
+        for (let phase = 0; phase < samples; phase++) {
+          const base = phase * rowCount
+          for (let i = 0; i < rowCount; i++) {
+            const r = rows[i]!.raster, box = r.box, uv = r.uv
+            this.transformData.set12(
+              base + i,
+              box[0], box[1], box[2], box[3],
+              uv[0], uv[1], uv[2], uv[3],
+              width, height, phase, 0,
+            )
+          }
+        }
+        if (shadeDirty) {
+          const clearList = dirty!
+          for (let index = 0; index < clearList.length; index++) {
+            this.transformData.set12(
+              rowCount + index,
+              0, 0, 0, 0,
+              byteClear[0], byteClear[1], byteClear[2], byteClear[3],
+              width, height, 0, 0,
+            )
+          }
+        }
+        if (linear) {
+          this.transformData.set12(drawCount, 0, 0, width, height, 0, 0, 1, 1, width, height, 0, 0)
+        }
+      } else {
+        for (let phase = 0; phase < samples; phase++) {
+          rows.forEach((row, i) => this.transformData.set(phase * rowCount + i, [...row.raster.box, ...row.raster.uv, width, height, phase, 0]))
+        }
+        if (shadeDirty) {
+          dirty!.forEach((_, index) => this.transformData.set(rowCount + index, [0, 0, 0, 0, ...byteClear, width, height, 0, 0]))
+        }
+        if (linear) this.transformData.set(drawCount, [0, 0, width, height, 0, 0, 1, 1, width, height, 0, 0])
+      }
+      const uniformSlots = shadeDirty ? rowCount + dirty!.length : drawCount + (linear ? 1 : 0)
       if (typeof this.transformData.upload === 'function') {
         uploadBytes = this.transformData.upload(
           (offset, data) => this.device.queue.writeBuffer(this.uniforms, offset, data),
@@ -1838,17 +1864,32 @@ export class ResidentPresenter {
     // normal raster uniform layout and its dynamic offsets stay untouched. The
     // slots pack only affine rows, so a late affine row cannot offset past the
     // preview buffer regardless of how many ordinary rows precede it.
-    const affineSlots = new Map<number, number>()
-    rows.forEach((row, i) => { if (row.item.affine) affineSlots.set(i, affineSlots.size) })
-    if (affineSlots.size > AFFINE_UNIFORM_SLOTS) throw Error('Resident affine preview row overflow')
-    if (affineSlots.size) {
-      this.ensureAffinePipeline()
-      for (const [rowIndex, slot] of affineSlots) {
-        const m = rows[rowIndex].item.affine!
-        const data = new Float32Array([...rows[rowIndex].raster.box, ...rows[rowIndex].raster.uv, width, height, 0, 0,
-          m[0], m[2], m[4], 0, m[1], m[3], m[5], 0])
-        this.device.queue.writeBuffer(this.affineUniforms!, slot * 256, data)
+    let affineSlots: Map<number, number> | undefined
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i]!.item.affine) {
+        affineSlots ??= new Map<number, number>()
+        affineSlots.set(i, affineSlots.size)
       }
+    }
+    if (affineSlots && affineSlots.size > AFFINE_UNIFORM_SLOTS) throw Error('Resident affine preview row overflow')
+    if (affineSlots) {
+      this.ensureAffinePipeline()
+      const scratch = (this.affineScratch ??= new Float32Array(AFFINE_UNIFORM_SLOTS * 64))
+      let count = 0
+      for (const [rowIndex, slot] of affineSlots) {
+        const row = rows[rowIndex]!, r = row.raster, box = r.box, uv = r.uv, m = row.item.affine!
+        const at = slot * 64
+        scratch[at] = box[0]; scratch[at + 1] = box[1]; scratch[at + 2] = box[2]; scratch[at + 3] = box[3]
+        scratch[at + 4] = uv[0]; scratch[at + 5] = uv[1]; scratch[at + 6] = uv[2]; scratch[at + 7] = uv[3]
+        scratch[at + 8] = width; scratch[at + 9] = height; scratch[at + 10] = 0; scratch[at + 11] = 0
+        scratch[at + 12] = m[0]; scratch[at + 13] = m[2]; scratch[at + 14] = m[4]; scratch[at + 15] = 0
+        scratch[at + 16] = m[1]; scratch[at + 17] = m[3]; scratch[at + 18] = m[5]; scratch[at + 19] = 0
+        count++
+      }
+      // Single coalesced upload covering every packed 256-byte slot (trailing
+      // slots stay tightly bounded to `count` and last slot only needs 20 floats).
+      const uploadFloats = (count - 1) * 64 + 20
+      this.device.queue.writeBuffer(this.affineUniforms!, 0, scratch.subarray(0, uploadFloats))
     }
     const background = frame.backgroundLinear || [1, 1, 1, 1]
     const encoder = this.device.createCommandEncoder()
@@ -1882,66 +1923,87 @@ export class ResidentPresenter {
           },
         ],
       })
+    let activePipeline: GPURenderPipeline | undefined
+    const bindPipeline = (next: GPURenderPipeline) => {
+      if (activePipeline !== next) {
+        activePipeline = next
+        pass.setPipeline(next)
+      }
+    }
     if (shadeDirty) {
-      dirty!.forEach((rect, index) => {
+      bindPipeline(this.clearPipeline!)
+      const clearList = dirty!
+      for (let index = 0; index < clearList.length; index++) {
+        const rect = clearList[index]!
         pass.setScissorRect(rect.x, rect.y, rect.w, rect.h)
-        pass.setPipeline(this.clearPipeline!)
         pass.setBindGroup(0, this.clearBind!, [(rows.length + index) * 256])
         pass.draw(3)
-      })
+      }
     }
     if (preview) {
-      pass.setPipeline(this.previewPipeline!)
+      bindPipeline(this.previewPipeline!)
       for (const gap of preview.gaps) {
         pass.setScissorRect(gap.x, gap.y, gap.width, gap.height)
         pass.draw(3)
       }
     }
-    rows.forEach((row, i) => {
-      const r = row.raster
-      const m = row.item.affine
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!, r = row.raster, m = row.item.affine
       if (m && !linear) {
         const sc = this.affineScissor(r.box, m, width, height, w, h)
-        if (!sc) return
+        if (!sc) continue
         pass.setScissorRect(sc.x, sc.y, sc.width, sc.height)
-        pass.setPipeline(this.affinePipeline!)
-        pass.setBindGroup(0, this.affineBind(row.entry.texture), [affineSlots.get(i)! * 256])
+        const slot = affineSlots?.get(i)
+        if (!this.affinePipeline || slot === undefined) throw Error('Missing affine presentation resources')
+        bindPipeline(this.affinePipeline)
+        pass.setBindGroup(0, this.affineBind(row.entry.texture), [slot * 256])
         pass.draw(6)
-        return
+        continue
       }
-      const regions = shadeDirty
-        ? dirty!.flatMap(rect => {
-          const scissor = scissorIntersection(r, rect)
-          return scissor ? [scissor] : []
-        })
-        : [{ x: r.x, y: r.y, width: r.width, height: r.height }]
-      if (!regions.length) return
-      pass.setPipeline(
-        linear
-          ? row.entry.samples===4
-            ? row.item.blend?this.sampleBlendPipeline:this.samplePipeline
-            : row.entry.linear
-            ? row.item.blend?this.linearSourceBlendPipeline:this.linearSourcePipeline
+      const nextPipeline = linear
+        ? row.entry.samples === 4
+          ? row.item.blend ? this.sampleBlendPipeline : this.samplePipeline
+          : row.entry.linear
+            ? row.item.blend ? this.linearSourceBlendPipeline : this.linearSourcePipeline
             : row.item.blend
-            ? this.linearBlendPipeline
-            : this.linearPipeline
-          : row.item.blend
-            ? this.blendPipeline
-            : this.pipeline,
-      )
-      for (const scissor of regions) {
+              ? this.linearBlendPipeline
+              : this.linearPipeline
+        : row.item.blend
+          ? this.blendPipeline
+          : this.pipeline
+      const uniformOffset = (phase * rows.length + i) * 256
+      if (!shadeDirty) {
+        bindPipeline(nextPipeline)
+        pass.setScissorRect(r.x, r.y, r.width, r.height)
+        pass.setBindGroup(0, row.entry.bind, [uniformOffset])
+        pass.draw(6)
+        continue
+      }
+      const dirtyList = dirty!
+      let pipelineBound = false
+      for (let d = 0; d < dirtyList.length; d++) {
+        const scissor = scissorIntersection(r, dirtyList[d]!)
+        if (!scissor) continue
+        if (!pipelineBound) {
+          bindPipeline(nextPipeline)
+          pipelineBound = true
+        }
         pass.setScissorRect(scissor.x, scissor.y, scissor.width, scissor.height)
-        pass.setBindGroup(0, row.entry.bind, [(phase*rows.length+i) * 256])
+        pass.setBindGroup(0, row.entry.bind, [uniformOffset])
         pass.draw(6)
       }
-    })
+    }
     pass.end()
     }
     if (linear) {
+      const backTexture = this.backbuffer!.texture
+      let backViews = this.targetViews.get(backTexture)
+      if (!backViews) { backViews = []; this.targetViews.set(backTexture, backViews) }
+      const backView = backViews[0] ?? (backViews[0] = backTexture.createView())
       const resolve = encoder.beginRenderPass({
         colorAttachments: [
           {
-            view: this.backbuffer!.texture.createView(),
+            view: backView,
             loadOp: 'clear',
             storeOp: 'store',
             clearValue: [0, 0, 0, 0],
@@ -1982,8 +2044,8 @@ export class ResidentPresenter {
     // Atomic images are reprojected between native frames. A baked grid would
     // survive below 400% and alias on fast zoom; the window owns this chrome.
     const base = frame.overlay ? {...frame.overlay,pixelGrid:!this.atomic&&frame.overlay.pixelGrid} : { pixelGrid:false }
-    const overlay = frame.overlayAffines ? transformOverlay(base, new Map(Object.entries(frame.overlayAffines))) :
-      frame.overlayPose ? translateOverlay(base, new Map(Object.entries(frame.overlayPose))) : base
+    const overlay = frame.overlayAffines ? transformOverlay(base, frame.overlayAffines) :
+      frame.overlayPose ? translateOverlay(base, frame.overlayPose) : base
     // Guide coordinates already describe this sampled pose and its stationary
     // targets. Never affine-transform them with the selected object again.
     this.overlay.draw(encoder, output, { ...overlay, guides }, frame.view,

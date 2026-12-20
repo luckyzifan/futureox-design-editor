@@ -2,6 +2,7 @@
 //! roundoff proof. Names are a cold lookup table into the numeric columns.
 use super::{Bounds, Entry, ProjectionProof};
 use crate::math::Transform;
+use foldhash::quality::RandomState as FoldRandomState;
 use std::{collections::HashMap, mem::size_of};
 
 pub(super) const LANES: usize = 8;
@@ -128,7 +129,7 @@ const _: () = {
 /// lane are unreachable, and its allocation is still charged to this owner.
 #[derive(Default)]
 pub(super) struct WorldEntries {
-    by_id: HashMap<String, u32>,
+    by_id: HashMap<String, u32, FoldRandomState>,
     // Tombstones lower HashMap::capacity() without releasing its buckets.
     // Keep the charge at the high-water mark for this allocation.
     lookup_capacity: usize,
@@ -144,7 +145,7 @@ impl WorldEntries {
 
     #[allow(dead_code)]
     pub(super) fn with_capacity(entries: usize) -> Self {
-        let by_id = HashMap::with_capacity(entries);
+        let by_id = HashMap::with_capacity_and_hasher(entries, FoldRandomState::default());
         let blocks = entries.div_ceil(LANES);
         Self {
             lookup_capacity: by_id.capacity(),
@@ -255,12 +256,26 @@ impl WorldEntries {
     }
 
     pub(super) fn get(&self, key: &str) -> Option<Entry> {
-        let (block, lane) = self.row(key)?;
+        self.row_and_entry(key).map(|(_, entry)| entry)
+    }
+
+    pub(super) fn row_and_entry(&self, key: &str) -> Option<(u32, Entry)> {
+        let row = *self.by_id.get(key)?;
+        let block = row as usize / LANES;
+        let lane = row as usize % LANES;
         let mut entry = self.projections[block].entry(lane);
         let own = &self.own[block];
         entry.own_halo = own.own_halo[lane];
         entry.own_fixed = own.own_fixed[lane];
-        Some(entry)
+        Some((row, entry))
+    }
+
+    #[inline]
+    pub(super) fn project_row(&self, row: u32, camera: Transform) -> Bounds {
+        let idx = row as usize;
+        self.projections
+            .get(idx / LANES)
+            .map_or(Bounds::Unknown, |block| block.project(idx % LANES, camera))
     }
 
     #[inline]

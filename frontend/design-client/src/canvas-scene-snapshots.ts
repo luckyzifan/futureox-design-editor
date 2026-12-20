@@ -20,6 +20,7 @@ type SnapshotKey = {
  * immutable Editor publication path may issue this capability. */
 export type CanvasSceneBorrow = {
   entriesFor(document: DesignDocument, pageId: string, epoch: number): readonly SceneEntry[] | undefined
+  selectedFor?(document: DesignDocument, pageId: string, epoch: number, ids: readonly string[]): readonly SceneEntry[] | undefined
 }
 
 function key(document: DesignDocument, pageId: string): SnapshotKey {
@@ -204,14 +205,30 @@ class CanvasSceneSnapshot {
     const rank = this.ranks.get(id)
     if (rank === undefined) return
     if (this.sceneEntries) return this.sceneEntries[rank]
-    const root = this.rootForId.get(id)!
-    return this.islands.get(root)![rank - this.ranks.get(root)!]
+    const root = this.rootForId.get(id)
+    if (root === undefined) return
+    const start = this.ranks.get(root)
+    if (start === undefined) return
+    return this.islands.get(root)?.[rank - start]
   }
   selected(ids: readonly string[]) {
-    return [...new Set(ids)].flatMap(id => {
+    const out: SceneEntry[] = []
+    const seen = ids.length > 1 ? new Set<string>() : undefined
+    for (const id of ids) {
+      if (seen) {
+        if (seen.has(id)) continue
+        seen.add(id)
+      }
       const entry = this.entry(id)
-      return entry ? [entry] : []
-    }).sort((a, b) => this.ranks.get(a.id)! - this.ranks.get(b.id)!)
+      if (entry) out.push(entry)
+    }
+    const rank = (id: string) => {
+      const value = this.ranks.get(id)
+      if (value === undefined) throw new Error('Published scene rank missing')
+      return value
+    }
+    if (out.length > 1) out.sort((a, b) => rank(a.id) - rank(b.id))
+    return out
   }
   get index() { return this.spatialIndex ??= new SpatialIndex(this.entries, undefined, undefined, this.ranks) }
   get overview() {
@@ -287,11 +304,18 @@ export class CanvasSceneSnapshots {
     const expected = key(document, pageId)
     if (!this.current || !matches(this.current.key, expected)) return
     const scope = this.borrowScope
-    return { entriesFor: (nextDocument, nextPageId, nextEpoch) => {
-      if (this.borrowScope !== scope || !this.ready || this.session !== epoch || nextEpoch !== epoch ||
-          this.pageId !== pageId || nextPageId !== pageId || !matches(expected, key(nextDocument, nextPageId))) return
-      return this.find(expected)?.entries
-    } }
+    return {
+      entriesFor: (nextDocument, nextPageId, nextEpoch) => {
+        if (this.borrowScope !== scope || !this.ready || this.session !== epoch || nextEpoch !== epoch ||
+            this.pageId !== pageId || nextPageId !== pageId || !matches(expected, key(nextDocument, nextPageId))) return
+        return this.find(expected)?.entries
+      },
+      selectedFor: (nextDocument, nextPageId, nextEpoch, ids) => {
+        if (this.borrowScope !== scope || !this.ready || this.session !== epoch || nextEpoch !== epoch ||
+            this.pageId !== pageId || nextPageId !== pageId || !matches(expected, key(nextDocument, nextPageId))) return
+        return this.find(expected)?.selected(ids)
+      },
+    }
   }
 
   displayedScene(document: DesignDocument | undefined, pageId: string | undefined, build = true) {
@@ -323,5 +347,14 @@ export class CanvasSceneSnapshots {
     const overview = active ? active.overview : rootOverview(scene(next.document, pageId))
     this.refine = { key: next, overview }
     return overview
+  }
+}
+
+export function sourceScene(scene: CanvasSceneBorrow, source: (doc: DesignDocument) => DesignDocument): CanvasSceneBorrow {
+  return {
+    entriesFor: (doc, page, epoch) => scene.entriesFor(source(doc), page, epoch),
+    selectedFor: scene.selectedFor
+      ? (doc, page, epoch, ids) => scene.selectedFor?.(source(doc), page, epoch, ids)
+      : undefined,
   }
 }

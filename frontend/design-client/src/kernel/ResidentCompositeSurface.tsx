@@ -17,7 +17,7 @@ import { renderExecutionPolicy, type KernelClient, type KernelOptions } from './
 import type { BackendPreference } from './gpu/types'
 import type { CompositeItem } from './gpu/tile-compositor'
 import type { ResidentFrame } from './gpu/resident-presenter'
-import { residentFrameSignature } from './gpu/resident-frame'
+import { residentFrameSignature, sameResidentFrame } from './gpu/resident-frame'
 import type { GpuMoveControl, InteractionProps } from './interaction-layers'
 import { InteractionRenderer } from './interaction-renderer'
 import { PageTranslation } from './page-translation'
@@ -123,6 +123,7 @@ export function ResidentCompositeSurface(props: {
   const cadence = useMemo(() => import.meta.env.VITE_DESIGN_CAMERA_CADENCE !== '0' ? new CameraCadence() : undefined, [])
   const zoomCadence = useMemo(() => import.meta.env.VITE_DESIGN_GPU_ZOOM !== '0' ? new ZoomInputCadence() : undefined, [])
   const lastFrameSignature = useRef('')
+  const lastSentFrame = useRef<{ frame: ResidentFrame; reuseSequence?: number } | null>(null)
   const deferredZoomSubmission = useRef(false)
   const deferredPanBacking = useRef(false)
   const lastPublishedProjection = useRef<{ backing: ResidentAcknowledgement; x: number; y: number; zoom: number } | undefined>(undefined)
@@ -474,7 +475,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         const clearSignature = deferredPanBacking.current || !cameraMatchesTarget
         deferredZoomSubmission.current = false
         deferredPanBacking.current = false
-        if (clearSignature) lastFrameSignature.current = ''
+        if (clearSignature) { lastFrameSignature.current = ''; lastSentFrame.current = null }
       }
       const interactionDocument = moved && moving === interaction.current
         ? interaction.current?.displayedDocument
@@ -568,10 +569,20 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       // without ever suppressing a settled request or a new tile cohort.
       const activeSample = import.meta.env.VITE_DESIGN_GPU_ZOOM !== '0' && p.zoomInputActive &&
         p.presentation?.preview && !frame.interaction && !frame.terminalQuality && !p.panGestureActive
-      const baseSignature = residentFrameSignature(activeSample && !frame.zoomSample ? {...frame,zoomSample:true} : frame)
-      const signature = p.reuseSequence ? `${baseSignature}/reuse:${p.reuseSequence}` : baseSignature
-      if (signature !== lastFrameSignature.current) {
-        lastFrameSignature.current = signature
+      const candidateFrame: ResidentFrame = activeSample && !frame.zoomSample ? { ...frame, zoomSample: true as const } : frame
+      let duplicate = false
+      if (lastSentFrame.current) {
+        duplicate = lastSentFrame.current.reuseSequence === p.reuseSequence &&
+          sameResidentFrame(lastSentFrame.current.frame, candidateFrame)
+      } else if (lastFrameSignature.current) {
+        const baseSignature = residentFrameSignature(candidateFrame)
+        const signature = p.reuseSequence ? `${baseSignature}/reuse:${p.reuseSequence}` : baseSignature
+        duplicate = signature === lastFrameSignature.current
+        if (duplicate) lastSentFrame.current = { frame: candidateFrame, reuseSequence: p.reuseSequence }
+      }
+      if (!duplicate) {
+        lastSentFrame.current = { frame: candidateFrame, reuseSequence: p.reuseSequence }
+        lastFrameSignature.current = ''
         if (paced) cadence?.sent(currentHistoryScope.current, presentationId, p.view, performance.now())
         p.client.present(frame)
         p.onCompositeItems?.(items)
@@ -634,7 +645,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       // A discarded narrow image may have been the worker's last submission.
       // Re-request the latest cohort once the burst ends, even if its tiles
       // and camera were already staged while the wide basis was held.
-      lastFrameSignature.current='';repaint.current()
+      lastFrameSignature.current='';lastSentFrame.current=null;repaint.current()
     })
     const stopPanProjection = p.livePanCamera?.subscribeCamera(() => {
       // The editor publishes the pointer camera before its coalesced React
@@ -713,8 +724,11 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           // chrome in the same browser task; a rejected old sample cannot
           // replace the dedup fence or resurrect an obsolete guide sequence.
           flushSync(() => interaction.current?.acceptResidentSample(sample, () => {
-            if (sample.signature) lastFrameSignature.current = latest.current.reuseSequence
-              ? `${sample.signature}/reuse:${latest.current.reuseSequence}` : sample.signature
+            if (sample.signature) {
+              lastSentFrame.current = null
+              lastFrameSignature.current = latest.current.reuseSequence
+                ? `${sample.signature}/reuse:${latest.current.reuseSequence}` : sample.signature
+            }
           }))
         }
         for (const [key, value] of Object.entries(stats))
@@ -864,6 +878,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       bitmapContext?.transferFromImageBitmap(null)
       cameraProjection.current?.dispose();cameraProjection.current=undefined
       lastFrameSignature.current = ''
+      lastSentFrame.current = null
       attached.current = false
       importSession.current = {}
       importing.current.clear()
@@ -892,6 +907,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       presentation.current.retirePendingBitmaps()
       if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '0' || hadInteraction)
         lastFrameSignature.current = ''
+      lastSentFrame.current = null
     }
     if (hadInteraction) {
       acceptedChrome.current = undefined
@@ -970,6 +986,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     if (!p.panGestureActive) cancelPanDelivery()
     if (atomicCanvas.current && presentation.current.setPanActive(!!p.panGestureActive))
       lastFrameSignature.current = ''
+      lastSentFrame.current = null
     repaint.current()
   }, [
     props.items,

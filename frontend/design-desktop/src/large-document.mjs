@@ -2,7 +2,10 @@ import { randomUUID, createHash } from 'node:crypto'
 import path from 'node:path'
 import { assertIndependentExport } from './independent-export.mjs'
 import { DOCUMENT_BYTE_LIMIT } from './document-capacity.mjs'
+import { isCanonicalBase64 } from './document-transport.mjs'
 import { desktopText } from './native-locale.mjs'
+
+export { isCanonicalBase64 }
 
 const object = value => value && typeof value === 'object' && !Array.isArray(value)
 const integer = value => Number.isSafeInteger(value) && value >= 0
@@ -32,26 +35,6 @@ function isDefinitivelyAbsentLarge(error) {
 
 /** Native dialogs grant paths. Renderer content receives only a session owner
  * and bounded JSON fragments; no arbitrary path or RPC method is forwarded. */
-const CANONICAL_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
-function base64CharValue(code) {
-  if (code >= 65 && code <= 90) return code - 65
-  if (code >= 97 && code <= 122) return code - 71
-  if (code >= 48 && code <= 57) return code + 4
-  if (code === 43) return 62
-  if (code === 47) return 63
-  return -1
-}
-/** Verify strict canonical RFC 4648 Base64 without allocating a full
- * re-encoded string copy (`data.toString('base64')`) on multi-MiB chunks. */
-export function isCanonicalBase64(text, decodedLength) {
-  const len = text.length
-  if (!len || (len & 3) !== 0 || !CANONICAL_BASE64_RE.test(text)) return false
-  const pad = text.charCodeAt(len - 1) === 61 ? (text.charCodeAt(len - 2) === 61 ? 2 : 1) : 0
-  if ((len >>> 2) * 3 - pad !== decodedLength) return false
-  if (pad === 1) return (base64CharValue(text.charCodeAt(len - 2)) & 0x3) === 0
-  if (pad === 2) return (base64CharValue(text.charCodeAt(len - 3)) & 0xf) === 0
-  return true
-}
 
 export class LargeDocumentHost {
   #active; #epoch = 0; #busy = false; #backendEpoch

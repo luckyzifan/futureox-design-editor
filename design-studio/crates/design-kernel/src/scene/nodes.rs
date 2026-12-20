@@ -2,12 +2,16 @@
 //! its keys once; snapshots then share that index and a persistent vector of
 //! immutable node payloads. A property change replaces a slot, never the index.
 use super::Node;
+use foldhash::quality::RandomState as FoldRandomState;
+use hashbrown::HashTable;
 use im::Vector;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::{BTreeMap, btree_map},
     fmt,
+    hash::BuildHasher,
     ops::Index,
+    slice,
     sync::Arc,
 };
 
@@ -62,6 +66,66 @@ where
     }
 }
 
+/// Immutable lexicographically-sorted key array paired with a compact O(1)
+/// hash table (`4B slot + 1B ctrl`, zero duplicate Strings). Preserves exact
+/// `BTreeMap` iteration and serialization order while eliminating O(log N)
+/// pointer-chasing on every `doc.nodes.get(id)` lookup.
+struct FrozenKeyIndex {
+    keys: Box<[String]>,
+    hasher: FoldRandomState,
+    table: HashTable<u32>,
+}
+
+impl FrozenKeyIndex {
+    fn from_sorted_keys(keys: Vec<String>) -> Option<Self> {
+        if keys.len() > u32::MAX as usize {
+            return None;
+        }
+        let keys = keys.into_boxed_slice();
+        let hasher = FoldRandomState::default();
+        let mut table = HashTable::with_capacity(keys.len());
+        for (slot, key) in keys.iter().enumerate() {
+            let hash = hasher.hash_one(key.as_str());
+            table.insert_unique(hash, slot as u32, |&existing| {
+                hasher.hash_one(keys[existing as usize].as_str())
+            });
+        }
+        Some(Self {
+            keys,
+            hasher,
+            table,
+        })
+    }
+
+    #[inline]
+    fn get(&self, id: &str) -> Option<usize> {
+        let hash = self.hasher.hash_one(id);
+        self.table
+            .find(hash, |&slot| self.keys[slot as usize].as_str() == id)
+            .map(|&slot| slot as usize)
+    }
+
+    #[inline]
+    fn get_key_value(&self, id: &str) -> Option<(&String, usize)> {
+        let slot = self.get(id)?;
+        Some((&self.keys[slot], slot))
+    }
+
+    #[inline]
+    fn contains_key(&self, id: &str) -> bool {
+        self.get(id).is_some()
+    }
+
+    #[inline]
+    fn keys(&self) -> slice::Iter<'_, String> {
+        self.keys.iter()
+    }
+
+    fn into_keys(self) -> std::vec::IntoIter<String> {
+        self.keys.into_vec().into_iter()
+    }
+}
+
 #[derive(Clone)]
 pub struct DocumentNodes(Storage);
 
@@ -69,7 +133,7 @@ pub struct DocumentNodes(Storage);
 enum Storage {
     Owned(BTreeMap<String, Node>),
     Shared {
-        index: Arc<BTreeMap<String, usize>>,
+        index: Arc<FrozenKeyIndex>,
         slots: Vector<Arc<Node>>,
     },
 }
@@ -79,15 +143,18 @@ impl DocumentNodes {
         let Storage::Owned(nodes) = &mut self.0 else {
             return;
         };
+        if nodes.len() > u32::MAX as usize {
+            return;
+        }
+        let mut keys = Vec::with_capacity(nodes.len());
         let mut slots = Vector::new();
-        let index = std::mem::take(nodes)
-            .into_iter()
-            .map(|(key, node)| {
-                let slot = slots.len();
-                slots.push_back(Arc::new(node));
-                (key, slot)
-            })
-            .collect();
+        for (key, node) in std::mem::take(nodes) {
+            keys.push(key);
+            slots.push_back(Arc::new(node));
+        }
+        let Some(index) = FrozenKeyIndex::from_sorted_keys(keys) else {
+            return;
+        };
         self.0 = Storage::Shared {
             index: Arc::new(index),
             slots,
@@ -104,7 +171,7 @@ impl DocumentNodes {
         let Storage::Shared { index, slots } = &self.0 else {
             return None;
         };
-        Some(&slots[*index.get(id)?])
+        Some(&slots[index.get(id)?])
     }
 
     /// Rebuild the editor's ordered index only when the set of keys changes.
@@ -140,15 +207,21 @@ impl DocumentNodes {
 
     /// Freeze an ordered set of immutable payloads into a fresh index.
     pub(crate) fn from_shared_subset(nodes: BTreeMap<&str, Arc<Node>>) -> Self {
+        if nodes.len() > u32::MAX as usize {
+            return Self(Storage::Owned(
+                nodes
+                    .into_iter()
+                    .map(|(id, node)| (id.to_owned(), Arc::unwrap_or_clone(node)))
+                    .collect(),
+            ));
+        }
+        let mut keys = Vec::with_capacity(nodes.len());
         let mut slots = Vector::new();
-        let index = nodes
-            .into_iter()
-            .map(|(id, node)| {
-                let slot = slots.len();
-                slots.push_back(node);
-                (id.to_owned(), slot)
-            })
-            .collect();
+        for (id, node) in nodes {
+            keys.push(id.to_owned());
+            slots.push_back(node);
+        }
+        let index = FrozenKeyIndex::from_sorted_keys(keys).expect("bounded key count");
         Self(Storage::Shared {
             index: Arc::new(index),
             slots,
@@ -224,14 +297,14 @@ impl DocumentNodes {
     pub fn get(&self, id: &str) -> Option<&Node> {
         match &self.0 {
             Storage::Owned(map) => map.get(id),
-            Storage::Shared { index, slots } => Some(slots[*index.get(id)?].as_ref()),
+            Storage::Shared { index, slots } => Some(slots[index.get(id)?].as_ref()),
         }
     }
     pub fn get_key_value(&self, id: &str) -> Option<(&String, &Node)> {
         match &self.0 {
             Storage::Owned(map) => map.get_key_value(id),
             Storage::Shared { index, slots } => {
-                let (key, &slot) = index.get_key_value(id)?;
+                let (key, slot) = index.get_key_value(id)?;
                 Some((key, slots[slot].as_ref()))
             }
         }
@@ -239,7 +312,7 @@ impl DocumentNodes {
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Node> {
         match &mut self.0 {
             Storage::Owned(map) => map.get_mut(id),
-            Storage::Shared { index, slots } => Some(Arc::make_mut(&mut slots[*index.get(id)?])),
+            Storage::Shared { index, slots } => Some(Arc::make_mut(&mut slots[index.get(id)?])),
         }
     }
     pub fn contains_key(&self, id: &str) -> bool {
@@ -250,7 +323,7 @@ impl DocumentNodes {
     }
     pub fn insert(&mut self, id: String, node: Node) -> Option<Node> {
         if let Storage::Shared { index, slots } = &mut self.0
-            && let Some(&slot) = index.get(&id)
+            && let Some(slot) = index.get(&id)
         {
             return Some(Arc::unwrap_or_clone(std::mem::replace(
                 &mut slots[slot],
@@ -263,7 +336,7 @@ impl DocumentNodes {
     /// replaced payload just to return it to a caller that will discard it.
     pub(crate) fn set(&mut self, id: &str, node: Node) {
         if let Storage::Shared { index, slots } = &mut self.0
-            && let Some(&slot) = index.get(id)
+            && let Some(slot) = index.get(id)
         {
             slots[slot] = Arc::new(node);
             return;
@@ -365,7 +438,7 @@ impl<'a> IntoIterator for &'a DocumentNodes {
     type IntoIter = EitherIter<
         btree_map::Iter<'a, String, Node>,
         std::iter::Zip<
-            btree_map::Keys<'a, String, usize>,
+            slice::Iter<'a, String>,
             std::iter::Map<im::vector::Iter<'a, Arc<Node>>, fn(&'a Arc<Node>) -> &'a Node>,
         >,
     >;
@@ -385,7 +458,7 @@ impl<'a> IntoIterator for &'a mut DocumentNodes {
     type IntoIter = EitherIter<
         btree_map::IterMut<'a, String, Node>,
         std::iter::Zip<
-            btree_map::Keys<'a, String, usize>,
+            slice::Iter<'a, String>,
             std::iter::Map<
                 im::vector::IterMut<'a, Arc<Node>>,
                 fn(&'a mut Arc<Node>) -> &'a mut Node,
@@ -443,5 +516,68 @@ impl Serialize for DocumentNodes {
 impl<'de> Deserialize<'de> for DocumentNodes {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         BTreeMap::deserialize(d).map(Self::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn rect(id: &str, width: f64) -> Node {
+        serde_json::from_value(json!({
+            "id": id,
+            "kind": "rectangle",
+            "width": width,
+            "height": 10.0
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn frozen_key_index_matches_owned_btree_order_lookups_mutations_and_diffs() {
+        let mut owned = DocumentNodes::default();
+        for (id, w) in [("z", 1.0), ("a", 2.0), ("m", 3.0), ("b", 4.0)] {
+            owned.insert(id.to_owned(), rect(id, w));
+        }
+        let mut shared = owned.clone();
+        shared.share();
+        assert_eq!(owned, shared);
+        assert_eq!(
+            owned.keys().cloned().collect::<Vec<_>>(),
+            shared.keys().cloned().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            serde_json::to_string(&owned).unwrap(),
+            serde_json::to_string(&shared).unwrap()
+        );
+        for id in ["a", "b", "m", "z"] {
+            assert_eq!(shared.get(id), owned.get(id));
+            assert!(shared.contains_key(id));
+        }
+        assert!(shared.get("missing").is_none());
+        assert!(!shared.contains_key("missing"));
+
+        let mut updated = shared.clone();
+        updated.get_mut("m").unwrap().width = 99.0;
+        updated.set("b", rect("b", 44.0));
+        let diff = shared.diff_between(&updated);
+        assert_eq!(diff.keys().cloned().collect::<Vec<_>>(), vec!["b", "m"]);
+        assert_eq!(diff["m"].as_ref().unwrap().width, 99.0);
+        assert_eq!(diff["b"].as_ref().unwrap().width, 44.0);
+
+        let patched = updated
+            .structural_patch(&BTreeMap::from([
+                ("c".to_owned(), Some(rect("c", 7.0))),
+                ("z".to_owned(), None),
+            ]))
+            .expect("structural key change rebuilds frozen index");
+        assert_eq!(
+            patched.keys().cloned().collect::<Vec<_>>(),
+            vec!["a", "b", "c", "m"]
+        );
+        assert_eq!(patched.get("c").unwrap().width, 7.0);
+        assert!(patched.get("z").is_none());
+        assert_eq!(patched.clone().into_map().len(), 4);
     }
 }
