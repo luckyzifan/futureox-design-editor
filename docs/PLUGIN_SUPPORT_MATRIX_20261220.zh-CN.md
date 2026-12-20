@@ -13,7 +13,7 @@
 | 格式 | 入口/扩展名 | 支持内容 | 明确不支持/边界 |
 | --- | --- | --- | --- |
 | Figma 风格本地插件 | 文件夹、`.zip`、`.figma` | `manifest.json`（`api: "1.0.0"`）、构建后的 JS 入口、同目录有限 TypeScript 剥离（`.ts`，非 TSX）、UI HTML、命令/参数、声明域名 `fetch`、插件 UI 沙箱窗口 | 不打包 npm/webpack 运行时；不支持 TSX/JSX、装饰器、路径别名、运行时 import；部分 Figma API 仍为 partial/unsupported（见下表和 `coverage.ts`） |
-| Sketch 风格本地插件 | `.sketchplugin` 文件夹或 ZIP/`.sketchplugin` 归档 | `Contents/Sketch/manifest.json`、CocoaScript/JS、`@import` 展开、`sketch`/`sketch/dom`/`sketch/ui`/`sketch/settings`/`sketch/async` 兼容层、`DataSupplier`（文本/包内栅格图）、`Context.plugin.urlForResourceNamed`、`Contents/Resources`（4096 项/单文件 8 MiB/合计 16 MiB）、PDF 第一页栅格化、`@skpm/child_process`/`NSTask` 受限进程桥、部分 `NS*`/`MS*`/`AppController` 兼容对象 | 不实现私有 `MSDocument`/`MSLayer` 完整编辑对象；不加载原生 Xcode `.framework`/nib（`print-export` 仍不可用）；无真实编辑器 action/export 自动派发；无文件拖放事件合成；同步 `getStringFromUser` 明确报 `unsupported_api`；`NSUserDefaults` 仅单次运行内存对象；`print-export`/Paddy 复杂选择编辑仍需原生宿主替代实现 |
+| Sketch 风格本地插件 | `.sketchplugin` 文件夹或 ZIP/`.sketchplugin` 归档 | `Contents/Sketch/manifest.json`、CocoaScript/JS、`@import` 展开、`sketch`/`sketch/dom`/`sketch/ui`/`sketch/settings`/`sketch/async` 兼容层、`DataSupplier`（文本/包内栅格图）、`Context.plugin.urlForResourceNamed`、`Contents/Resources`（编辑器侧资源合计不超过 2 MiB，最多 32 张图像，受包内文件上限约束）、PDF 第一页栅格化、`@skpm/child_process`/`NSTask` 受限进程桥、部分 `NS*`/`MS*`/`AppController` 兼容对象 | 不实现私有 `MSDocument`/`MSLayer` 完整编辑对象；不加载原生 Xcode `.framework`/nib（`print-export` 仍不可用）；无真实编辑器 action/export 自动派发；无文件拖放事件合成；同步 `getStringFromUser` 明确报 `unsupported_api`；`NSUserDefaults` 仅单次运行内存对象；`print-export`/Paddy 复杂选择编辑仍需原生宿主替代实现 |
 | 原生 CLI 插件 | `<name>.nativeplugin` 文件夹或 ZIP，`schema: "futureox.native-plugin@1"`，`protocol: 1\|2` | 按 `platform-arch` 指定包内可执行文件；任意语言（Swift/C#/C++/Rust/Go…）实现 JSON stdin/stdout 协议；宿主策略 SHA-256/可选 Ed25519 签名、权限交集、超时/输出/输入上限、无 shell、净化环境、临时目录；协议 v2 支持 document.read/write、storage、network.fetch、ui.open/post/close、ui.message 事件和 host-owned sandbox wrapper | 仅进程 CLI ABI，不加载 `.dylib`/`.dll`/`.so` 到主进程；v2 文档写入是受限字段集合（非完整 Figma/Sketch API）；storage 为本机 `native-plugin-storage.json`；network 走宿主 HTTPS 代理；UI 是现有沙箱窗口且不授予 UI 网络；没有默认 OS 沙箱配置时需要策略 `sandbox.command` 才使用内核沙箱包装器（macOS sandbox-exec 已测，Linux/Windows 需宿主提供包装器）；归档可执行受 16 MiB ZIP 解压上限约束；Windows 要求 `.exe`；C# 需 self-contained apphost；需要宿主显式策略文件，否则一律拒绝 |
 
 ## 2. API 一致性
@@ -28,7 +28,7 @@
 | 存储 | `clientStorage`（本地 SQLite/内存适配） | `Settings`/`clientStorage` 映射 | v2：宿主文件 `<userData>/native-plugin-storage.json`，单值 ≤128 KiB、单插件 ≤1 MiB、≤512 keys；非云端 |
 | 网络 | manifest 声明域名 + 宿主代理 | 仅资源/进程桥；无通用网络 API | v2：`network.fetch` 必须经宿主 `plugin-ui-network` public HTTPS allowlist 代理；有效域名 = 清单与策略交集；无直接网络 RPC 绕过 |
 | 包资源 | 不适用/未支持包资源目录 | `Contents/Resources` + URL/path API，白名单读取 | 单文件自包含可执行，不自动挂载包内资源 |
-| 子进程 | 无 | 仅 `Contents/Resources` 内已准入资源，无 shell 管道/重定向 | 可执行文件本身由宿主策略准入，无宿主 shell |
+| 子进程 | 无 | 默认禁止。读取资源的授权不允许执行程序，仅受信任的宿主适配器可独立批准操作 | 可执行文件本身由宿主策略准入，无宿主 shell |
 | DataSupplier | 无（Figma 不同模型） | 文本/图片一次性事务写入 | 无 |
 | 事件/action | `figma.on('drop')` 可注册但无合成；selection/document 事件由面板转发 | actionContext 通过 host hook 注入；桌面未自动派发真实导出/选择 action | 请求/响应 + v2 `host-event`（`ui.message`）；无持久编辑器事件循环 |
 | 跨格式统一 | **否**；Figma 与 Sketch 分别保持上游命名/语义；覆盖表是事实来源 | 同左 | 独立宿主 RPC 协议；不伪装成 Figma/Sketch API |
