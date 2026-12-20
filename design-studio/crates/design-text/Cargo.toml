@@ -8,5 +8,10 @@ license.workspace = true
 [dependencies]
 harfrust.workspace = true
 skrifa.workspace = true
+ttf-parser.workspace = true
+
+[dev-dependencies]
+unicode-linebreak.workspace = true
+unicode-segmentation.workspace = true
 
 

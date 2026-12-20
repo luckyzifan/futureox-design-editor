@@ -31,7 +31,7 @@ impl CollectionError {
     }
 }
 
-pub(crate) fn checked_face_name(value: &str) -> Option<&str> {
+pub fn checked_face_name(value: &str) -> Option<&str> {
     let text = value.trim();
     (!text.is_empty() && !text.chars().any(char::is_control) && text.chars().count() <= 200)
         .then_some(text)
