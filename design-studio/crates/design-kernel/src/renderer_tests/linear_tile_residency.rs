@@ -25,7 +25,7 @@ fn seed_tiles(engine: &mut Engine, options: &RenderOptions, addresses: &[[i32; 2
     for address in addresses {
         let key = (level, *address);
         engine.linear_tiles.insert(key, (revision, Arc::clone(&white)));
-        engine.linear_tiles_order.push(key);
+        engine.linear_tiles_order.push_back(key);
     }
 }
 

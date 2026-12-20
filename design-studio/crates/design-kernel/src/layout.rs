@@ -2349,7 +2349,11 @@ fn independently_resized_symbol_instance(doc: &Document, id: &str) -> bool {
     (node.width - master.width).abs() > 1e-6 || (node.height - master.height).abs() > 1e-6
 }
 
-fn constrain(doc: &mut Document, parent: &str) {
+fn constrain(
+    doc: &mut Document,
+    parent: &str,
+    smart_layout: &crate::sketch_smart_layout::SmartLayoutCache,
+) {
     let p = &doc.nodes[parent];
     if p.children.is_empty() {
         return;
@@ -2365,9 +2369,7 @@ fn constrain(doc: &mut Document, parent: &str) {
     // Legacy resize masks on those children must not fight the reflow when a
     // hidden sibling shrinks the group. A resized symbol instance has already
     // materialized its placement box, so its own resize rules still apply.
-    if crate::sketch_smart_layout::has_model(doc, p)
-        && !independently_resized_symbol_instance(doc, parent)
-    {
+    if smart_layout.has_model(p) && !independently_resized_symbol_instance(doc, parent) {
         return;
     }
     let flow = p.layout.as_ref().is_some_and(|l| l.mode != Flow::None);
@@ -2626,38 +2628,52 @@ pub(crate) fn reflow_animated_stacks<F: TextMetrics>(
     if ids.is_empty() {
         return Ok(());
     }
-    let mut parent = BTreeMap::<String, String>::new();
-    for (id, node) in &doc.nodes {
-        for child in &node.children {
-            parent.insert(child.clone(), id.clone());
-        }
-    }
-    let depth = |id: &str| {
-        let mut depth = 0usize;
-        let mut at = id.to_string();
-        while let Some(next) = parent.get(&at).cloned() {
-            depth += 1;
-            at = next;
-            if depth > 64 {
-                break;
-            }
-        }
-        depth
-    };
-    let mut ordered: Vec<_> = ids
-        .iter()
-        .map(String::as_str)
-        .filter(|id| doc.nodes.contains_key(*id))
-        .map(|id| (std::cmp::Reverse(depth(id)), id))
-        .collect();
-    ordered.sort_unstable();
-    for (_, id) in ordered {
-        let Some(layout) = doc.nodes[id].layout.clone() else {
-            continue;
+    if ids.len() == 1 {
+        let id = ids[0].as_str();
+        let Some(layout) = doc.nodes.get(id).and_then(|n| n.layout.clone()) else {
+            return Ok(());
         };
         match layout.mode {
             Flow::Horizontal | Flow::Vertical => flex(doc, id, &layout, fonts)?,
             Flow::Grid => grid(doc, id, &layout)?,
+            Flow::None => {}
+        }
+        return Ok(());
+    }
+    let ordered: Vec<String> = {
+        let mut parent = std::collections::HashMap::<&str, &str>::with_capacity(doc.nodes.len());
+        for (id, node) in &doc.nodes {
+            for child in &node.children {
+                parent.insert(child.as_str(), id.as_str());
+            }
+        }
+        let mut ranked: Vec<_> = ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| doc.nodes.contains_key(*id))
+            .map(|id| {
+                let mut depth = 0usize;
+                let mut at = id;
+                while let Some(&next) = parent.get(at) {
+                    depth += 1;
+                    at = next;
+                    if depth > 64 {
+                        break;
+                    }
+                }
+                (std::cmp::Reverse(depth), id)
+            })
+            .collect();
+        ranked.sort_unstable();
+        ranked.into_iter().map(|(_, id)| id.to_owned()).collect()
+    };
+    for id in ordered {
+        let Some(layout) = doc.nodes[&id].layout.clone() else {
+            continue;
+        };
+        match layout.mode {
+            Flow::Horizontal | Flow::Vertical => flex(doc, &id, &layout, fonts)?,
+            Flow::Grid => grid(doc, &id, &layout)?,
             Flow::None => {}
         }
     }
@@ -2783,34 +2799,59 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
     if roots.is_none() {
         crate::code_blocks::resolve(doc)?;
     }
-    if !doc.nodes.values().any(|n| {
-        n.graphic
-            || n.layout.is_some()
-            || n.sizing.is_some()
-            || n.constraints.is_some()
-            || crate::sketch_smart_layout::has_model(doc, n)
-    }) {
-        resolve_auto_corners(doc, roots);
-        return if roots.is_none() {
-            crate::connectors::resolve(doc)
-        } else {
-            Ok(())
-        };
-    }
     fn order(doc: &Document, id: &str, out: &mut Vec<String>) {
         for c in &doc.nodes[id].children {
             order(doc, c, out)
         }
         out.push(id.to_owned());
     }
-    let mut ordered = Vec::new();
-    for p in &doc.pages {
-        for id in &p.children {
-            if roots.is_some_and(|roots| !roots.contains(id)) {
-                continue;
+    let (ordered, smart_layout, needs_layout) = if roots.is_some() {
+        let mut ordered = Vec::new();
+        for p in &doc.pages {
+            for id in &p.children {
+                if roots.is_some_and(|roots| !roots.contains(id)) {
+                    continue;
+                }
+                order(doc, id, &mut ordered)
             }
-            order(doc, id, &mut ordered)
         }
+        let smart_layout = crate::sketch_smart_layout::SmartLayoutCache::build(doc, Some(&ordered));
+        let needs_layout = ordered.iter().any(|id| {
+            let n = &doc.nodes[id];
+            n.graphic
+                || n.layout.is_some()
+                || n.sizing.is_some()
+                || n.constraints.is_some()
+                || smart_layout.has_model(n)
+        });
+        (ordered, smart_layout, needs_layout)
+    } else {
+        let smart_layout = crate::sketch_smart_layout::SmartLayoutCache::build(doc, None);
+        let needs_layout = doc.nodes.values().any(|n| {
+            n.graphic
+                || n.layout.is_some()
+                || n.sizing.is_some()
+                || n.constraints.is_some()
+                || smart_layout.has_model(n)
+        });
+        let mut ordered = Vec::new();
+        if needs_layout {
+            ordered.reserve(doc.nodes.len());
+            for p in &doc.pages {
+                for id in &p.children {
+                    order(doc, id, &mut ordered)
+                }
+            }
+        }
+        (ordered, smart_layout, needs_layout)
+    };
+    if !needs_layout {
+        resolve_auto_corners(doc, roots);
+        return if roots.is_none() {
+            crate::connectors::resolve(doc)
+        } else {
+            Ok(())
+        };
     }
     // Text, fonts, runs and text sizing limits are immutable during this solve.
     // Component/variable expansion does not run inside this solve. Retain two
@@ -2907,7 +2948,7 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
     };
     for _ in 0..68 {
         for id in ordered.iter().rev() {
-            constrain(doc, id)
+            constrain(doc, id, &smart_layout)
         }
         for id in &ordered {
             if let Some(&(width, height)) = constrained_text_sizes.get(id) {
@@ -2925,7 +2966,7 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
                 match l.mode {
                     Flow::None => {
                         if reflow_smart && !independently_resized_symbol_instance(doc, id) {
-                            crate::sketch_smart_layout::reflow(doc, id);
+                            smart_layout.reflow(doc, id);
                         }
                     }
                     Flow::Horizontal | Flow::Vertical => flex(doc, id, &l, Some(fonts))?,
@@ -2936,19 +2977,37 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
                 // reflow; an explicit stack above always wins. A resized
                 // symbol instance keeps its placement frame instead of
                 // replaying the master's intrinsic baseline.
-                crate::sketch_smart_layout::reflow(doc, id);
+                smart_layout.reflow(doc, id);
             }
         }
-        let after = if roots.is_some() {
-            scoped_state(doc)
+        let mut converged = true;
+        if roots.is_some() {
+            for (prev, id) in before.iter_mut().zip(&ordered) {
+                let n = &doc.nodes[id];
+                let cur = (n.transform, n.width, n.height);
+                if converged
+                    && !(prev.0.0.iter().zip(cur.0.0).all(|(a, b)| (a - b).abs() < 1e-7)
+                        && (prev.1 - cur.1).abs() < 1e-7
+                        && (prev.2 - cur.2).abs() < 1e-7)
+                {
+                    converged = false;
+                }
+                *prev = cur;
+            }
         } else {
-            state(doc)
-        };
-        if before.iter().zip(&after).all(|((a, w, h), (b, x, y))| {
-            a.0.iter().zip(b.0).all(|(a, b)| (a - b).abs() < 1e-7)
-                && (w - x).abs() < 1e-7
-                && (h - y).abs() < 1e-7
-        }) {
+            for (prev, n) in before.iter_mut().zip(doc.nodes.values()) {
+                let cur = (n.transform, n.width, n.height);
+                if converged
+                    && !(prev.0.0.iter().zip(cur.0.0).all(|(a, b)| (a - b).abs() < 1e-7)
+                        && (prev.1 - cur.1).abs() < 1e-7
+                        && (prev.2 - cur.2).abs() < 1e-7)
+                {
+                    converged = false;
+                }
+                *prev = cur;
+            }
+        }
+        if converged {
             resolve_auto_corners(doc, roots);
             return if roots.is_none() {
                 crate::connectors::resolve(doc)
@@ -2956,7 +3015,6 @@ pub(crate) fn resolve_with_smart_layout<F: TextMetrics>(
                 Ok(())
             };
         }
-        before = after;
     }
     Err("Layout did not converge; inspect nested hug/fill sizing".into())
 }

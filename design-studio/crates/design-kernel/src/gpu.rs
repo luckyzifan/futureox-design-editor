@@ -355,12 +355,28 @@ impl CameraPrepare {
         self.retained_nodes = self.prepared.len();
     }
     fn covers(&self, key: &CameraPrepareKey) -> bool {
+        self.covers_ref(key.0, &key.1, key.2, key.3, key.4, &key.5)
+    }
+    fn covers_ref(
+        &self,
+        revision: u64,
+        page: &str,
+        view: (f64, f64, f64),
+        guard: (i32, i32, u32, u32),
+        compatible: bool,
+        animation: &Option<crate::animation::Sample>,
+    ) -> bool {
         let old = &self.key;
-        if old.0 != key.0 || old.1 != key.1 || old.2 != key.2 || old.4 != key.4 || old.5 != key.5 {
+        if old.0 != revision
+            || old.1 != page
+            || old.2 != view
+            || old.4 != compatible
+            || &old.5 != animation
+        {
             return false;
         }
         let (x, y, w, h) = old.3;
-        let (nx, ny, nw, nh) = key.3;
+        let (nx, ny, nw, nh) = guard;
         x <= nx
             && y <= ny
             && i64::from(x) + i64::from(w) >= i64::from(nx) + i64::from(nw)
@@ -417,14 +433,14 @@ impl CameraResidency {
         let covers = |c: &CameraPrepare| {
             let padding = c.metadata.map_or(0, |m| m.padding);
             let guard = window.expand(padding);
-            c.covers(&(
+            c.covers_ref(
                 revision,
-                page.to_owned(),
+                page,
                 view,
                 (guard.x, guard.y, guard.w, guard.h),
                 compatible,
-                animation.clone(),
-            ))
+                animation,
+            )
         };
         if active.as_ref().is_some_and(covers) {
             return;
@@ -6115,7 +6131,7 @@ impl Engine {
         let analytic_foreground_tile = analytic_tile && regional_foreground;
         let uniform_shadow_tiles = unmanaged_foreground && regional_foreground;
         if pose_leaf.is_none() {
-            let policy = serde_json::to_string(&(
+            let policy = fragments::FragmentPolicyRef::new(
                 options,
                 viewport,
                 extent,
@@ -6127,8 +6143,7 @@ impl Engine {
                 source_filter_fields,
                 analytic_foreground_tile,
                 uniform_shadow_tiles,
-            ))
-            .map_err(|e| e.to_string())?;
+            );
             fragments.select(policy, retain_fragments, retain_tile_fragments);
         }
         let fragment_targets: std::collections::HashSet<&str> = if retain_fragments {

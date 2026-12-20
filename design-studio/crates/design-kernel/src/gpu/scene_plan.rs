@@ -2,7 +2,7 @@
 //! The browser binds these logical IDs to its immutable nodes and GPU owners.
 use super::{GpuNode, GpuScene};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -314,19 +314,19 @@ fn images<'a>(
     uses
 }
 
-fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
-    let source_order = (|| {
+fn build<'a>(roots: &'a [String], nodes: BTreeMap<&'a str, NodePlan<'a>>) -> ScenePlan {
+    let source_order_refs = (|| {
         // The postorder is fixed by the sorted root list and each node's own
         // child order; only the visit state needs a lookup, and it never
         // contributes to any emitted order.
-        let mut states = std::collections::HashMap::<&str, u8>::with_capacity(nodes.len());
-        let mut order = Vec::with_capacity(nodes.len());
+        let mut states = HashMap::<&'a str, u8>::with_capacity(nodes.len());
+        let mut order = Vec::<&'a str>::with_capacity(nodes.len());
         for root in nodes.keys() {
             let mut stack = vec![(*root, false)];
             while let Some((id, exit)) = stack.pop() {
                 if exit {
                     states.insert(id, 2);
-                    order.push(id.to_owned());
+                    order.push(id);
                     continue;
                 }
                 match states.get(id) {
@@ -348,23 +348,23 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
         }
         Ok(order)
     })();
-    let mut independent = BTreeSet::new();
-    if let Ok(order) = &source_order {
-        for id in order {
-            let node = &nodes[id.as_str()];
+    let mut independent = HashSet::<&'a str>::with_capacity(nodes.len());
+    if let Ok(order) = &source_order_refs {
+        for &id in order {
+            let node = &nodes[id];
             if node.sample_independent
                 && node
                     .children
                     .iter()
-                    .all(|id| !nodes.contains_key(id.as_str()) || independent.contains(id))
+                    .all(|child| !nodes.contains_key(child.as_str()) || independent.contains(child.as_str()))
             {
-                independent.insert(id.clone());
+                independent.insert(id);
             }
         }
     }
-    let mut parents = BTreeMap::new();
+    let mut parents = HashMap::<&'a str, &'a str>::with_capacity(nodes.len());
     let mut features = 0;
-    let mut unknown = BTreeSet::new();
+    let mut unknown = HashSet::<&'a str>::new();
     let mut uses = Vec::new();
     let mut keyed_order = nodes
         .keys()
@@ -383,7 +383,7 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
     for &id in &order {
         let n = &nodes[id];
         for child in n.children {
-            parents.insert(child.clone(), id.to_owned());
+            parents.insert(child.as_str(), id);
         }
         features |= u8::from(n.replay);
         for &(kind, index) in &n.images {
@@ -421,7 +421,7 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
                     | "noise"
                     | "texture"
             ) {
-                unknown.insert(id.to_owned());
+                unknown.insert(id);
             }
             let radius = if e.kind == "glass" && e.glass && !e.radius.is_nan() {
                 e.radius.max(1.)
@@ -438,14 +438,14 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
             }
         }
     }
-    let mut root_for = BTreeMap::new();
+    let mut root_for = HashMap::<&'a str, &'a str>::with_capacity(nodes.len());
     for root in roots {
         let mut stack = vec![root.as_str()];
         while let Some(id) = stack.pop() {
             if root_for.contains_key(id) {
                 continue;
             }
-            root_for.insert(id.to_owned(), root.clone());
+            root_for.insert(id, root.as_str());
             if let Some(n) = nodes.get(id) {
                 stack.extend(n.children.iter().map(String::as_str));
             }
@@ -453,12 +453,12 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
     }
     let mut propagated = unknown.clone();
     for id in unknown {
-        let mut next = parents.get(&id);
+        let mut next = parents.get(id).copied();
         while let Some(parent) = next {
-            if !propagated.insert(parent.clone()) {
+            if !propagated.insert(parent) {
                 break;
             }
-            next = parents.get(parent);
+            next = parents.get(parent).copied();
         }
     }
     let mut opaque_solid_groups = Vec::new();
@@ -532,19 +532,35 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
             ));
         }
     }
+    let mut parents_sorted: Vec<(&'a str, &'a str)> = parents.into_iter().collect();
+    parents_sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let mut root_for_sorted: Vec<(&'a str, &'a str)> = root_for.into_iter().collect();
+    root_for_sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let mut propagated_sorted: Vec<&'a str> = propagated.into_iter().collect();
+    propagated_sorted.sort_unstable();
+    let mut independent_sorted: Vec<&'a str> = independent.into_iter().collect();
+    independent_sorted.sort_unstable();
+    let source_order =
+        source_order_refs.map(|order| order.into_iter().map(str::to_owned).collect());
     ScenePlan {
         version: 1,
         nodes: order.into_iter().map(str::to_owned).collect(),
         roots: roots.to_vec(),
-        parents: parents.into_iter().collect(),
-        root_for: root_for.into_iter().collect(),
-        unknown_effect_subtrees: propagated.into_iter().collect(),
+        parents: parents_sorted
+            .into_iter()
+            .map(|(child, parent)| (child.to_owned(), parent.to_owned()))
+            .collect(),
+        root_for: root_for_sorted
+            .into_iter()
+            .map(|(node, root)| (node.to_owned(), root.to_owned()))
+            .collect(),
+        unknown_effect_subtrees: propagated_sorted.into_iter().map(str::to_owned).collect(),
         image_uses: uses,
         features,
         opaque_solid_groups,
         opaque_solid_runs,
         bounded_paint_groups,
-        sample_independent_nodes: independent.into_iter().collect(),
+        sample_independent_nodes: independent_sorted.into_iter().map(str::to_owned).collect(),
         source_order,
     }
 }

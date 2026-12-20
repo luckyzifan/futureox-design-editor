@@ -556,4 +556,104 @@ mod tests {
         let expected = false;
         assert_eq!(crate::sha256_hw_supported(), expected);
     }
+
+    #[test]
+    fn c_header_feature_bitmasks_match_rust_constants() {
+        let header = include_str!("../csrc/cpu_features.h");
+        let rust_constants: &[(&str, u64)] = &[
+            ("FUTUREOX_CPU_X86_SSE2", X86_SSE2),
+            ("FUTUREOX_CPU_X86_SSSE3", X86_SSSE3),
+            ("FUTUREOX_CPU_X86_SSE41", X86_SSE41),
+            ("FUTUREOX_CPU_X86_AVX", X86_AVX),
+            ("FUTUREOX_CPU_X86_AVX2", X86_AVX2),
+            ("FUTUREOX_CPU_X86_BMI1", X86_BMI1),
+            ("FUTUREOX_CPU_X86_BMI2", X86_BMI2),
+            ("FUTUREOX_CPU_X86_SHA", X86_SHA),
+            ("FUTUREOX_CPU_X86_AVX512F", X86_AVX512F),
+            ("FUTUREOX_CPU_X86_AVX512BW", X86_AVX512BW),
+            ("FUTUREOX_CPU_X86_AVX512VL", X86_AVX512VL),
+            ("FUTUREOX_CPU_X86_FMA", X86_FMA),
+            ("FUTUREOX_CPU_X86_F16C", X86_F16C),
+            ("FUTUREOX_CPU_X86_POPCNT", X86_POPCNT),
+            ("FUTUREOX_CPU_X86_AVX512DQ", X86_AVX512DQ),
+            ("FUTUREOX_CPU_X86_AVX512CD", X86_AVX512CD),
+            ("FUTUREOX_CPU_ARM_NEON", ARM_NEON),
+            ("FUTUREOX_CPU_ARM_AES", ARM_AES),
+            ("FUTUREOX_CPU_ARM_SHA2", ARM_SHA2),
+            ("FUTUREOX_CPU_ARM_CRC32", ARM_CRC32),
+            ("FUTUREOX_CPU_ARM_ATOMICS", ARM_ATOMICS),
+            ("FUTUREOX_CPU_ARM_FP16", ARM_FP16),
+            ("FUTUREOX_CPU_ARM_DOTPROD", ARM_DOTPROD),
+            ("FUTUREOX_CPU_ARM_SVE", ARM_SVE),
+            ("FUTUREOX_CPU_ARM_SVE2", ARM_SVE2),
+            ("FUTUREOX_CPU_ARM_I8MM", ARM_I8MM),
+            ("FUTUREOX_CPU_ARM_BF16", ARM_BF16),
+            ("FUTUREOX_CPU_ARM_SHA1", ARM_SHA1),
+            ("FUTUREOX_CPU_ARM_SHA3", ARM_SHA3),
+            ("FUTUREOX_CPU_ARM_SHA512", ARM_SHA512),
+            ("FUTUREOX_CPU_READY", READY),
+            ("FUTUREOX_CPU_ARM_SM3", ARM_SM3),
+            ("FUTUREOX_CPU_X86_AVX512VNNI", X86_AVX512VNNI),
+            ("FUTUREOX_CPU_X86_AVX512VPOPCNTDQ", X86_AVX512VPOPCNTDQ),
+            ("FUTUREOX_CPU_X86_GFNI", X86_GFNI),
+            ("FUTUREOX_CPU_X86_VAES", X86_VAES),
+            ("FUTUREOX_CPU_X86_VPCLMULQDQ", X86_VPCLMULQDQ),
+            ("FUTUREOX_CPU_ARM_SM4", ARM_SM4),
+            ("FUTUREOX_CPU_X86_AVX512VBMI", X86_AVX512VBMI),
+            ("FUTUREOX_CPU_X86_AVX512VBMI2", X86_AVX512VBMI2),
+            ("FUTUREOX_CPU_X86_AVX512BITALG", X86_AVX512BITALG),
+            ("FUTUREOX_CPU_X86_AVX512IFMA", X86_AVX512IFMA),
+            ("FUTUREOX_CPU_X86_AVX512VP2INTERSECT", X86_AVX512VP2INTERSECT),
+            ("FUTUREOX_CPU_X86_AVX512BF16", X86_AVX512BF16),
+            ("FUTUREOX_CPU_X86_AVX512FP16", X86_AVX512FP16),
+            ("FUTUREOX_CPU_X86_AVX_VNNI", X86_AVX_VNNI),
+            ("FUTUREOX_CPU_X86_AVX_IFMA", X86_AVX_IFMA),
+            ("FUTUREOX_CPU_X86_SHA512", X86_SHA512),
+            ("FUTUREOX_CPU_X86_SM3", X86_SM3),
+            ("FUTUREOX_CPU_X86_SM4", X86_SM4),
+        ];
+
+        let mut header_macros = std::collections::HashMap::new();
+        for line in header.lines() {
+            let trimmed = line.trim();
+            let Some(rest) = trimmed.strip_prefix("#define FUTUREOX_CPU_") else {
+                continue;
+            };
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            let suffix = parts.next().expect("macro name");
+            if suffix == "FEATURES_H" {
+                continue;
+            }
+            let rhs = parts.next().expect("macro value").trim();
+            let shift_str = rhs
+                .strip_prefix("(((uint64_t)1u) << ")
+                .and_then(|s| s.strip_suffix(')'))
+                .unwrap_or_else(|| panic!("unexpected bitmask expression for {suffix}: {rhs}"));
+            let bit: u32 = shift_str
+                .parse()
+                .unwrap_or_else(|_| panic!("invalid shift for {suffix}: {shift_str}"));
+            let name = format!("FUTUREOX_CPU_{suffix}");
+            assert!(
+                header_macros.insert(name.clone(), 1u64 << bit).is_none(),
+                "duplicate C macro {name}"
+            );
+        }
+
+        assert_eq!(
+            header_macros.len(),
+            rust_constants.len(),
+            "C header macro count ({}) drifted from Rust constants ({})",
+            header_macros.len(),
+            rust_constants.len()
+        );
+        for &(name, rust_mask) in rust_constants {
+            let Some(&c_mask) = header_macros.get(name) else {
+                panic!("missing C header macro {name}");
+            };
+            assert_eq!(
+                c_mask, rust_mask,
+                "bitmask mismatch for {name}: C={c_mask:#x}, Rust={rust_mask:#x}"
+            );
+        }
+    }
 }

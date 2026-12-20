@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
-#[allow(clippy::large_enum_variant)]
 pub enum Op {
     SetName {
         id: String,
@@ -42,7 +41,7 @@ pub enum Op {
     InsertNode {
         parent: String,
         index: usize,
-        node: Node,
+        node: Box<Node>,
     },
     RemoveNode {
         id: String,
@@ -62,9 +61,13 @@ pub enum Op {
     /// a mismatch is rejected and no children list is rewritten.
     UpdateNodeContent {
         id: String,
-        node: Node,
+        node: Box<Node>,
     },
 }
+
+// Boxing `Node` keeps every undo/redo `Vec<Op>` slot compact (<= 128 B instead
+// of ~1 KiB) without changing the serde JSON or binary wire format.
+const _: () = assert!(std::mem::size_of::<Op>() <= 128);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -207,7 +210,7 @@ impl Op {
                 if !parent_exists {
                     return Err(OpError::UnknownParent(parent.clone()));
                 }
-                store.insert(node.clone());
+                store.insert(node.as_ref().clone());
                 store
                     .update(parent, |parent_node| {
                         let index = (*index).min(parent_node.children.len());
@@ -292,7 +295,7 @@ impl Op {
                 if !children_match {
                     return Err(OpError::ContentStructure(id.clone()));
                 }
-                store.insert(node.clone());
+                store.insert(node.as_ref().clone());
                 Ok(())
             }
         }
@@ -362,7 +365,7 @@ impl Op {
                 Op::InsertNode {
                     parent,
                     index,
-                    node: node.clone(),
+                    node: Box::new(node.clone()),
                 }
             }
             Op::ClearFacet { id, kind } => {
@@ -406,7 +409,7 @@ impl Op {
                     .ok_or_else(|| OpError::UnknownNode(id.clone()))?;
                 Op::UpdateNodeContent {
                     id: id.clone(),
-                    node,
+                    node: Box::new(node),
                 }
             }
         })
@@ -597,7 +600,7 @@ mod tests {
         log.apply(vec![Op::InsertNode {
             parent: "p1".into(),
             index: 1,
-            node: child,
+            node: Box::new(child),
         }])
         .unwrap();
         assert_eq!(
@@ -753,7 +756,7 @@ mod tests {
         next.text = "authored".into();
         log.apply(vec![Op::UpdateNodeContent {
             id: "f1".into(),
-            node: next,
+            node: Box::new(next),
         }])
         .unwrap();
         assert_eq!(log.store().get("f1").unwrap().name, "Filled");
@@ -780,7 +783,7 @@ mod tests {
             },
             Op::UpdateNodeContent {
                 id: "f1".into(),
-                node: moved,
+                node: Box::new(moved),
             },
         ]);
         assert!(matches!(rejected, Err(OpError::ContentStructure(_))));
@@ -792,15 +795,31 @@ mod tests {
         renamed.children = vec![];
         let identity = log.apply(vec![Op::UpdateNodeContent {
             id: "f1".into(),
-            node: renamed,
+            node: Box::new(renamed),
         }]);
         assert!(matches!(identity, Err(OpError::ContentIdentity(_))));
         let missing = log.apply(vec![Op::UpdateNodeContent {
             id: "ghost".into(),
-            node: sample_node("ghost", "frame"),
+            node: Box::new(sample_node("ghost", "frame")),
         }]);
         assert!(matches!(missing, Err(OpError::UnknownNode(_))));
         assert_eq!(log.store().get("f1").unwrap().name, "Filled");
         assert!(log.store().get("ghost").is_none());
+    }
+
+    #[test]
+    fn boxed_node_variants_keep_compact_enum_size_and_json_wire_format() {
+        assert!(std::mem::size_of::<Op>() <= 128);
+        let insert = Op::InsertNode {
+            parent: "p1".into(),
+            index: 0,
+            node: Box::new(sample_node("n1", "rectangle")),
+        };
+        let wire: serde_json::Value = serde_json::to_value(&insert).unwrap();
+        assert_eq!(wire["type"], "insertNode");
+        assert_eq!(wire["parent"], "p1");
+        assert_eq!(wire["node"]["id"], "n1");
+        let parsed: Op = serde_json::from_value(wire).unwrap();
+        assert_eq!(parsed, insert);
     }
 }

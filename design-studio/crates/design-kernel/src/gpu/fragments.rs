@@ -9,43 +9,231 @@ struct Fragment {
     bounds: Rect,
     bytes: usize,
 }
+/// Typed fragment-cache policy key matching every render/compile flag that
+/// influences cached GPU node fragments. Compared via borrowed
+/// `FragmentPolicyRef` on hits so steady-state frames avoid both JSON
+/// serialization and `String` allocation.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct FragmentPolicy {
+    animation: Option<(String, u64)>,
+    page_id: String,
+    width: u32,
+    height: u32,
+    view: [u64; 3],
+    transparent: bool,
+    grid: bool,
+    pixel_preview: Option<u8>,
+    raster_profile: crate::fidelity::RasterProfile,
+    interactive_effects: bool,
+    checkerboard: bool,
+    viewport: (i32, i32, u32, u32),
+    extent: (i32, i32, u32, u32),
+    emission_guard: (i32, i32, u32, u32),
+    regional_foreground: bool,
+    backdrop_chain: bool,
+    gaussian_regions: bool,
+    gaussian_reduction: u32,
+    source_filter_fields: bool,
+    analytic_foreground_tile: bool,
+    uniform_shadow_tiles: bool,
+}
+
+pub(super) struct FragmentPolicyRef<'a> {
+    animation: Option<(&'a str, u64)>,
+    page_id: &'a str,
+    width: u32,
+    height: u32,
+    view: [u64; 3],
+    transparent: bool,
+    grid: bool,
+    pixel_preview: Option<u8>,
+    raster_profile: crate::fidelity::RasterProfile,
+    interactive_effects: bool,
+    checkerboard: bool,
+    viewport: (i32, i32, u32, u32),
+    extent: (i32, i32, u32, u32),
+    emission_guard: (i32, i32, u32, u32),
+    regional_foreground: bool,
+    backdrop_chain: bool,
+    gaussian_regions: bool,
+    gaussian_reduction: u32,
+    source_filter_fields: bool,
+    analytic_foreground_tile: bool,
+    uniform_shadow_tiles: bool,
+}
+
+impl<'a> FragmentPolicyRef<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        options: &'a RenderOptions,
+        viewport: Rect,
+        extent: Rect,
+        emission_guard: (i32, i32, u32, u32),
+        regional_foreground: bool,
+        backdrop_chain: bool,
+        gaussian_regions: bool,
+        gaussian_reduction: u32,
+        source_filter_fields: bool,
+        analytic_foreground_tile: bool,
+        uniform_shadow_tiles: bool,
+    ) -> Self {
+        // Exhaustive destructure guarantees any future `RenderOptions` field
+        // cannot silently bypass the fragment policy cache key.
+        let RenderOptions {
+            animation,
+            page_id,
+            width,
+            height,
+            view: crate::renderer::View { x, y, zoom },
+            transparent,
+            grid,
+            pixel_preview,
+            raster_profile,
+            interactive_effects,
+            checkerboard,
+        } = options;
+        Self {
+            animation: animation
+                .as_ref()
+                .map(|sample| (sample.clip_id.as_str(), sample.time_ms.to_bits())),
+            page_id: page_id.as_str(),
+            width: *width,
+            height: *height,
+            view: [x.to_bits(), y.to_bits(), zoom.to_bits()],
+            transparent: *transparent,
+            grid: *grid,
+            pixel_preview: *pixel_preview,
+            raster_profile: *raster_profile,
+            interactive_effects: *interactive_effects,
+            checkerboard: *checkerboard,
+            viewport: (viewport.x, viewport.y, viewport.w, viewport.h),
+            extent: (extent.x, extent.y, extent.w, extent.h),
+            emission_guard,
+            regional_foreground,
+            backdrop_chain,
+            gaussian_regions,
+            gaussian_reduction,
+            source_filter_fields,
+            analytic_foreground_tile,
+            uniform_shadow_tiles,
+        }
+    }
+
+    fn into_owned(self) -> FragmentPolicy {
+        FragmentPolicy {
+            animation: self
+                .animation
+                .map(|(clip_id, time_bits)| (clip_id.to_owned(), time_bits)),
+            page_id: self.page_id.to_owned(),
+            width: self.width,
+            height: self.height,
+            view: self.view,
+            transparent: self.transparent,
+            grid: self.grid,
+            pixel_preview: self.pixel_preview,
+            raster_profile: self.raster_profile,
+            interactive_effects: self.interactive_effects,
+            checkerboard: self.checkerboard,
+            viewport: self.viewport,
+            extent: self.extent,
+            emission_guard: self.emission_guard,
+            regional_foreground: self.regional_foreground,
+            backdrop_chain: self.backdrop_chain,
+            gaussian_regions: self.gaussian_regions,
+            gaussian_reduction: self.gaussian_reduction,
+            source_filter_fields: self.source_filter_fields,
+            analytic_foreground_tile: self.analytic_foreground_tile,
+            uniform_shadow_tiles: self.uniform_shadow_tiles,
+        }
+    }
+}
+
+impl FragmentPolicy {
+    fn matches(&self, other: &FragmentPolicyRef<'_>) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && self.view == other.view
+            && self.viewport == other.viewport
+            && self.extent == other.extent
+            && self.emission_guard == other.emission_guard
+            && self.transparent == other.transparent
+            && self.grid == other.grid
+            && self.pixel_preview == other.pixel_preview
+            && self.raster_profile == other.raster_profile
+            && self.interactive_effects == other.interactive_effects
+            && self.checkerboard == other.checkerboard
+            && self.regional_foreground == other.regional_foreground
+            && self.backdrop_chain == other.backdrop_chain
+            && self.gaussian_regions == other.gaussian_regions
+            && self.gaussian_reduction == other.gaussian_reduction
+            && self.source_filter_fields == other.source_filter_fields
+            && self.analytic_foreground_tile == other.analytic_foreground_tile
+            && self.uniform_shadow_tiles == other.uniform_shadow_tiles
+            && self.page_id == other.page_id
+            && self
+                .animation
+                .as_ref()
+                .map(|(clip_id, time_bits)| (clip_id.as_str(), *time_bits))
+                == other.animation
+    }
+}
+
 #[derive(Default)]
 pub(super) struct FragmentCache {
     entries: HashMap<String, Arc<Fragment>>,
-    policy: String,
+    policy: Option<FragmentPolicy>,
     active_bytes: usize,
-    tiles: std::collections::VecDeque<(String, HashMap<String, Arc<Fragment>>, usize)>,
+    tiles: std::collections::VecDeque<(FragmentPolicy, HashMap<String, Arc<Fragment>>, usize)>,
     retain_tiles: bool,
     pub(super) bytes: usize,
     pub(super) hits: u64,
     pub(super) builds: u64,
 }
 impl FragmentCache {
-    pub(super) fn select(&mut self, policy: String, enabled: bool, retain_tiles: bool) {
-        if enabled && self.policy == policy && self.retain_tiles == retain_tiles { return; }
+    pub(super) fn select(
+        &mut self,
+        policy: FragmentPolicyRef<'_>,
+        enabled: bool,
+        retain_tiles: bool,
+    ) {
+        if enabled
+            && self.retain_tiles == retain_tiles
+            && self.policy.as_ref().is_some_and(|cur| cur.matches(&policy))
+        {
+            return;
+        }
         if self.retain_tiles && !self.entries.is_empty() {
-            let previous = std::mem::take(&mut self.policy);
-            let entries = std::mem::take(&mut self.entries);
-            let bytes = std::mem::take(&mut self.active_bytes);
-            self.tiles.push_back((previous, entries, bytes));
+            if let Some(previous) = self.policy.take() {
+                let entries = std::mem::take(&mut self.entries);
+                let bytes = std::mem::take(&mut self.active_bytes);
+                self.tiles.push_back((previous, entries, bytes));
+            } else {
+                self.entries.clear();
+                self.bytes -= std::mem::take(&mut self.active_bytes);
+            }
         } else {
             self.entries.clear();
             self.bytes -= std::mem::take(&mut self.active_bytes);
         }
         // Background prefetch may use the original single-window policy
         // between visible tiles. It cannot consume another window's bytes.
-        if enabled && retain_tiles &&
-            let Some(index) = self.tiles.iter().position(|(key, _, _)| key == &policy)
+        let mut restored_policy = None;
+        if enabled
+            && retain_tiles
+            && let Some(index) = self.tiles.iter().position(|(key, _, _)| key.matches(&policy))
         {
-            let (_, entries, bytes) = self.tiles.remove(index).expect("retained tile index");
+            let (key, entries, bytes) = self.tiles.remove(index).expect("retained tile index");
             self.entries = entries;
             self.active_bytes = bytes;
+            restored_policy = Some(key);
         }
         while self.tiles.len() > 15 {
-            if let Some((_, _, bytes)) = self.tiles.pop_front() { self.bytes -= bytes; }
+            if let Some((_, _, bytes)) = self.tiles.pop_front() {
+                self.bytes -= bytes;
+            }
         }
         self.retain_tiles = retain_tiles && enabled;
-        self.policy = policy;
+        self.policy = Some(restored_policy.unwrap_or_else(|| policy.into_owned()));
     }
     fn allowance(&self) -> usize {
         let limit = ProgramCache::LIMIT / if self.retain_tiles { 16 } else { 4 };

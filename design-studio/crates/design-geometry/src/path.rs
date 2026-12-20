@@ -66,22 +66,30 @@ impl PartialEq for Path {
 /// Immutable local fill/stroke paths. Ordinary shapes may use one uniform path
 /// for both channels without cloning the command list; text may use one shared
 /// outline for both; device preparation never mutates these owners.
+///
+/// Boxing the two-path `Owned` variant keeps `LocalPaths` sized to a single
+/// `Path` plus discriminant so `Uniform` and `Text` entries do not pay a
+/// doubled inline footprint in the engine path cache.
 pub enum LocalPaths {
-    Owned((Path, Path)),
+    Owned(Box<(Path, Path)>),
     Uniform(Path),
     Text(std::sync::Arc<Path>),
 }
+const _: () = assert!(
+    std::mem::size_of::<LocalPaths>()
+        <= std::mem::size_of::<Path>() + std::mem::align_of::<Path>()
+);
 impl LocalPaths {
     pub fn pair(&self) -> (&Path, &Path) {
         match self {
-            Self::Owned((fill, stroke)) => (fill, stroke),
+            Self::Owned(pair) => (&pair.0, &pair.1),
             Self::Uniform(path) => (path, path),
             Self::Text(path) => (path.as_ref(), path.as_ref()),
         }
     }
     pub fn into_pair(self) -> (Path, Path) {
         match self {
-            Self::Owned((fill, stroke)) => (fill, stroke),
+            Self::Owned(pair) => *pair,
             Self::Uniform(path) => (path.clone(), path),
             Self::Text(path) => (path.as_ref().clone(), path.as_ref().clone()),
         }

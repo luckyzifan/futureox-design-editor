@@ -70,16 +70,17 @@ fn number(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64).filter(|value| value.is_finite())
 }
 
-fn raw_model_on_id<'a>(doc: &'a Document, id: &str) -> Option<&'a str> {
+fn raw_model_on_id_with_metadata<'a>(
+    doc: &'a Document,
+    node_metadata: Option<&'a serde_json::Map<String, Value>>,
+    id: &str,
+) -> Option<&'a str> {
     let node = doc.nodes.get(id)?;
     node.bindings
         .get(MODEL_BINDING)
         .map(String::as_str)
         .or_else(|| {
-            doc.design_system
-                .as_ref()?
-                .sketch_containers
-                .get("nodeMetadata")?
+            node_metadata?
                 .get(id)?
                 .get("bindings")?
                 .get(MODEL_BINDING)?
@@ -91,22 +92,36 @@ fn raw_model_on_id<'a>(doc: &'a Document, id: &str) -> Option<&'a str> {
 /// a plain `.fd` save keeps them on the node. Symbol instances inherit their
 /// master's Smart Layout when they do not override it, and nested Smart Layout
 /// groups materialized inside an instance resolve through `instance_origin`.
-fn raw_model<'a>(doc: &'a Document, id: &str) -> Option<&'a str> {
-    if let Some(raw) = raw_model_on_id(doc, id) {
-        return Some(raw);
+fn raw_model_source<'a>(
+    doc: &'a Document,
+    node_metadata: Option<&'a serde_json::Map<String, Value>>,
+    id: &'a str,
+) -> Option<(&'a str, &'a str)> {
+    if let Some(raw) = raw_model_on_id_with_metadata(doc, node_metadata, id) {
+        return Some((id, raw));
     }
     let node = doc.nodes.get(id)?;
     if let Some(instance) = node.instance.as_deref()
-        && let Some(raw) = raw_model_on_id(doc, &instance.component_id)
+        && let Some(raw) =
+            raw_model_on_id_with_metadata(doc, node_metadata, &instance.component_id)
     {
-        return Some(raw);
+        return Some((instance.component_id.as_str(), raw));
     }
     if let Some(origin) = node.instance_origin.as_deref()
-        && let Some(raw) = raw_model_on_id(doc, &origin.source)
+        && let Some(raw) = raw_model_on_id_with_metadata(doc, node_metadata, &origin.source)
     {
-        return Some(raw);
+        return Some((origin.source.as_str(), raw));
     }
     None
+}
+
+fn raw_model<'a>(doc: &'a Document, id: &'a str) -> Option<&'a str> {
+    let node_metadata = doc
+        .design_system
+        .as_ref()
+        .and_then(|ds| ds.sketch_containers.get("nodeMetadata"))
+        .and_then(Value::as_object);
+    raw_model_source(doc, node_metadata, id).map(|(_, raw)| raw)
 }
 
 fn child_stable_id(child: &Node) -> &str {
@@ -119,6 +134,121 @@ fn child_stable_id(child: &Node) -> &str {
 
 fn model(doc: &Document, id: &str) -> Option<SmartLayoutModel> {
     serde_json::from_str(raw_model(doc, id)?).ok()
+}
+
+fn parse_valid_model(raw: &str) -> Option<SmartLayoutModel> {
+    let parsed: SmartLayoutModel = serde_json::from_str(raw).ok()?;
+    (parsed.axis <= 1 && parsed.anchor <= 2 && parsed.gap.is_finite()).then_some(parsed)
+}
+
+struct CachedSmartLayout {
+    model: SmartLayoutModel,
+    plan: FlowPlan,
+}
+
+/// Pre-parsed Sketch Smart Layout models and their flow plans for one layout
+/// solve. Neither bindings nor `sketch_containers` mutate during the fixed-point
+/// loop, so parsing and deduplicating by source node once avoids repeating JSON
+/// decoding and baseline sorting up to 68×2 times per node.
+#[derive(Default)]
+pub(crate) struct SmartLayoutCache {
+    by_node: std::collections::HashMap<String, std::sync::Arc<CachedSmartLayout>>,
+}
+
+impl SmartLayoutCache {
+    fn visit_node<'a>(
+        doc: &'a Document,
+        node_metadata: Option<&'a serde_json::Map<String, Value>>,
+        parsed_sources: &mut std::collections::HashMap<
+            &'a str,
+            Option<std::sync::Arc<CachedSmartLayout>>,
+        >,
+        by_node: &mut std::collections::HashMap<String, std::sync::Arc<CachedSmartLayout>>,
+        id: &'a str,
+        node: &'a Node,
+    ) {
+        if node.graphic
+            || node
+                .layout
+                .as_ref()
+                .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+        {
+            return;
+        }
+        let Some((source_id, raw)) = raw_model_source(doc, node_metadata, id) else {
+            return;
+        };
+        let entry = parsed_sources.entry(source_id).or_insert_with(|| {
+            let model = parse_valid_model(raw)?;
+            let plan = active_plan(&model);
+            Some(std::sync::Arc::new(CachedSmartLayout { model, plan }))
+        });
+        if let Some(cached) = entry {
+            by_node.insert(id.to_owned(), std::sync::Arc::clone(cached));
+        }
+    }
+
+    pub(crate) fn build<'a>(doc: &'a Document, scope: Option<&'a [String]>) -> Self {
+        let node_metadata = doc
+            .design_system
+            .as_ref()
+            .and_then(|ds| ds.sketch_containers.get("nodeMetadata"))
+            .and_then(Value::as_object);
+        let mut parsed_sources = std::collections::HashMap::new();
+        let mut by_node = std::collections::HashMap::new();
+        if let Some(ids) = scope {
+            for id in ids {
+                if let Some(node) = doc.nodes.get(id) {
+                    Self::visit_node(
+                        doc,
+                        node_metadata,
+                        &mut parsed_sources,
+                        &mut by_node,
+                        id.as_str(),
+                        node,
+                    );
+                }
+            }
+        } else {
+            for (id, node) in &doc.nodes {
+                Self::visit_node(
+                    doc,
+                    node_metadata,
+                    &mut parsed_sources,
+                    &mut by_node,
+                    id.as_str(),
+                    node,
+                );
+            }
+        }
+        Self { by_node }
+    }
+
+    #[inline]
+    pub(crate) fn has_model(&self, node: &Node) -> bool {
+        if self.by_node.is_empty()
+            || node.graphic
+            || node
+                .layout
+                .as_ref()
+                .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+            || !identity_rows(node)
+        {
+            return false;
+        }
+        self.by_node.contains_key(&node.id)
+    }
+
+    #[inline]
+    pub(crate) fn reflow(&self, doc: &mut Document, id: &str) {
+        if self.by_node.is_empty() {
+            return;
+        }
+        let Some(cached) = self.by_node.get(id) else {
+            return;
+        };
+        reflow_with_plan(doc, id, &cached.model, &cached.plan);
+    }
 }
 
 /// True only when `reflow` can actually own this node. Callers use it to keep
@@ -560,12 +690,17 @@ fn collapsed_positions(plan: &FlowPlan, visible: &[bool], sizes: &[f64]) -> (Vec
 /// Reflow a group when its direct content no longer matches the archived
 /// frames. A pristine import is a fixed point and is left byte-for-byte
 /// untouched, including groups whose authored spacing is not uniform.
+#[allow(dead_code)]
 pub(crate) fn reflow(doc: &mut Document, id: &str) {
     let Some(node) = doc.nodes.get(id) else { return };
     if node.graphic {
         return;
     }
-    if node.layout.as_ref().is_some_and(|layout| layout.mode != crate::layout::Flow::None) {
+    if node
+        .layout
+        .as_ref()
+        .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+    {
         return;
     }
     let Some(model) = model(doc, id) else {
@@ -575,6 +710,20 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
         return;
     }
     let plan = active_plan(&model);
+    reflow_with_plan(doc, id, &model, &plan);
+}
+
+fn reflow_with_plan(doc: &mut Document, id: &str, model: &SmartLayoutModel, plan: &FlowPlan) {
+    let Some(node) = doc.nodes.get(id) else { return };
+    if node.graphic
+        || node
+            .layout
+            .as_ref()
+            .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+        || !identity_rows(node)
+    {
+        return;
+    }
     let axis = plan.axis;
     let declared = model.axis as usize;
     if plan.flow.is_empty() {
@@ -650,7 +799,7 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
         child_ids.len() == model.baseline.len()
     };
     let collapsed = can_collapse
-        .then(|| try_collapsed(doc, &baseline_to_child, &plan, &model))
+        .then(|| try_collapsed(doc, &baseline_to_child, plan, model))
         .flatten();
     let (placements, mut target) = if let Some(collapsed) = collapsed {
         collapsed

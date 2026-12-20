@@ -2339,7 +2339,8 @@ impl Node {
             return Ok(base);
         }
         match base {
-            LocalPaths::Owned((fill, mut stroke)) => {
+            LocalPaths::Owned(pair) => {
+                let (fill, mut stroke) = *pair;
                 if let Some(dynamic) = dynamic {
                     stroke = crate::vector_brush::apply_dynamic_stroke(
                         &stroke,
@@ -2350,7 +2351,7 @@ impl Node {
                 if let Some(interval) = trim {
                     stroke = crate::animation_path_trim::trim(&stroke, interval)?;
                 }
-                Ok(LocalPaths::Owned((fill, stroke)))
+                Ok(LocalPaths::Owned(Box::new((fill, stroke))))
             }
             LocalPaths::Uniform(path) => {
                 if let Some(dynamic) = dynamic {
@@ -2362,12 +2363,12 @@ impl Node {
                     if let Some(interval) = trim {
                         stroke = crate::animation_path_trim::trim(&stroke, interval)?;
                     }
-                    Ok(LocalPaths::Owned((path, stroke)))
+                    Ok(LocalPaths::Owned(Box::new((path, stroke))))
                 } else {
                     // Only path trimming changes the stroke; the uniform fill
                     // moves into the fill slot without cloning commands.
                     let stroke = crate::animation_path_trim::trim(&path, trim.unwrap())?;
-                    Ok(LocalPaths::Owned((path, stroke)))
+                    Ok(LocalPaths::Owned(Box::new((path, stroke))))
                 }
             }
             LocalPaths::Text(path) => {
@@ -2384,7 +2385,7 @@ impl Node {
                 if let Some(interval) = trim {
                     stroke = crate::animation_path_trim::trim(&stroke, interval)?;
                 }
-                Ok(LocalPaths::Owned((fill, stroke)))
+                Ok(LocalPaths::Owned(Box::new((fill, stroke))))
             }
         }
     }
@@ -2422,7 +2423,7 @@ impl Node {
                     false,
                     0.005,
                 )?;
-                return Ok(LocalPaths::Owned((Path::default(), open)));
+                return Ok(LocalPaths::Owned(Box::new((Path::default(), open))));
             }
             let outline = crate::stroke::outline(
                 &lines,
@@ -2478,11 +2479,11 @@ impl Node {
         }
         if let Some(g) = &self.network {
             let (fill, stroke) = g.paths()?;
-            return Ok(LocalPaths::Owned((fill, stroke)));
+            return Ok(LocalPaths::Owned(Box::new((fill, stroke))));
         }
         if let Some(geometry) = &self.vector_geometry {
             let (fill, stroke) = geometry.paths()?;
-            return Ok(LocalPaths::Owned((fill, stroke)));
+            return Ok(LocalPaths::Owned(Box::new((fill, stroke))));
         }
         let p = match self.kind.as_str() {
             "ellipse" => self.arc.map_or_else(
@@ -2535,7 +2536,7 @@ impl Node {
             _ => return Err(format!("Unsupported node kind {}", self.kind)),
         };
         if self.kind == "line" {
-            Ok(LocalPaths::Owned((Path::default(), p)))
+            Ok(LocalPaths::Owned(Box::new((Path::default(), p))))
         } else {
             Ok(LocalPaths::Uniform(p))
         }

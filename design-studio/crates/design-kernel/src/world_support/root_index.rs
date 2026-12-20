@@ -10,8 +10,8 @@ use std::{mem::size_of, ops::Range};
 const LEAF_ROOTS: usize = 8;
 
 pub(crate) struct RootIndex {
-    ranks: Vec<usize>,
-    fallback: Vec<usize>,
+    ranks: Vec<u32>,
+    fallback: Vec<u32>,
     nodes: BranchColumns,
 }
 
@@ -23,6 +23,14 @@ struct Branch {
     end: u32,
     children: [u32; 2],
 }
+
+const _: () = {
+    assert!(size_of::<Branch>() == 16);
+    assert!(std::mem::align_of::<Branch>() == 4);
+    assert!(std::mem::offset_of!(Branch, start) == 0);
+    assert!(std::mem::offset_of!(Branch, end) == 4);
+    assert!(std::mem::offset_of!(Branch, children) == 8);
+};
 
 struct BranchColumns {
     links: Vec<Branch>,
@@ -82,7 +90,7 @@ impl RootIndex {
         self.ranks
             .capacity()
             .saturating_add(self.fallback.capacity())
-            .saturating_mul(size_of::<usize>())
+            .saturating_mul(size_of::<u32>())
             .saturating_add(self.nodes.links.capacity().saturating_mul(size_of::<Branch>()))
             .saturating_add(
                 self.nodes
@@ -109,7 +117,7 @@ impl RootIndex {
         let branches = roots.len().div_ceil(LEAF_ROOTS).saturating_mul(4);
         let bytes = roots
             .len()
-            .saturating_mul(size_of::<(usize, Entry)>() + 2 * size_of::<usize>())
+            .saturating_mul(size_of::<(u32, Entry)>() + 2 * size_of::<u32>())
             .saturating_add(BranchColumns::upper_bytes(branches));
         if bytes > super::LIMIT.min(budget).saturating_sub(support.bytes()) {
             return Ok(None);
@@ -120,6 +128,7 @@ impl RootIndex {
             if rank % 64 == 0 {
                 checkpoint()?;
             }
+            let rank = rank as u32;
             match support.entries.get(id) {
                 Some(entry) if matches!(entry.bounds, Bounds::Box(_)) => {
                     indexed.push((rank, entry))
@@ -141,7 +150,7 @@ impl RootIndex {
     }
 
     fn split(
-        roots: &mut [(usize, Entry)],
+        roots: &mut [(u32, Entry)],
         offset: usize,
         nodes: &mut BranchColumns,
         checkpoint: &impl Fn() -> Result<(), String>,
@@ -213,7 +222,7 @@ impl RootIndex {
                 visible.extend(
                     self.ranks[span]
                         .iter()
-                        .copied()
+                        .map(|&rank| rank as usize)
                         .filter(|&rank| !support.culls(id(rank), camera, guard)),
                 );
             }
@@ -222,6 +231,7 @@ impl RootIndex {
             if i % 64 == 0 {
                 checkpoint()?;
             }
+            let rank = rank as usize;
             if !support.culls(id(rank), camera, guard) {
                 visible.push(rank);
             }
