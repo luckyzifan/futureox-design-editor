@@ -1243,11 +1243,11 @@ export class Editor {
     renewComponentResolution(result.document)
     if (result.revision === revision) return
     if (amend) this.undoStack.pop()
-    this.undoStack.push({ page: previous ? previous.page : h.page,
-      selection: previous ? [...previous.selection] : h.undoSelection ?? h.selection,
+    if (!amend || result.undoDepth > this.undoStack.length) this.undoStack.push({
+      page: previous ? previous.page : h.page, selection: previous ? [...previous.selection] : h.undoSelection ?? h.selection,
       label: previous ? previous.label : h.label, pointEdit: previous ? previous.pointEdit : h.pointEdit,
       afterPage: this.state.page, afterSelection: [...this.state.selection] })
-    this.undoStack = this.undoStack.slice(-result.undoDepth)
+    this.undoStack = result.undoDepth ? this.undoStack.slice(-result.undoDepth) : []
     this.redoStack = []
     const repeat = this.repeatedDuplicate
     this.repeatedDuplicate = repeat && repeat.document === h.doc && repeat.session === this.sessionGeneration &&

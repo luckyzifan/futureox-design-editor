@@ -2916,10 +2916,7 @@ async function buildWindow() {
   ownedWindow.on('move', () => constrainEditorWindow(ownedWindow, { fitBounds: false }))
   for (const event of ['unmaximize', 'leave-full-screen'])
     ownedWindow.on(event, () => constrainEditorWindow(ownedWindow))
-  // Refresh-rate-aware tile budgets re-derive when the window's display
-  // changes: report the owning display's Hz on layout changes and once after
-  // each load (correcting a launch on a non-primary display). Only preload-
-  // validated decimals reach the renderer; nothing is sent while unchanged.
+  // Recompute host refresh on display changes and after every load.
   let sentDisplayFrequency
   const pushDisplayFrequency = () => {
     if (ownedWindow.isDestroyed()) return
