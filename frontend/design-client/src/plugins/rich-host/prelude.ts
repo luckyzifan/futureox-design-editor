@@ -160,6 +160,8 @@ function wrap(id) {
   if (proxies.has(id)) return proxies.get(id)
   const proxy = new Proxy({ id: id }, {
     has: function (target, key) {
+      // Keep scene-node lock introspection consistent with the public getter.
+      if (key === 'locked') return !dead.has(id) && typeof read(id).locked === 'boolean'
       // Match the fills property for supported Figma scene types. Some local
       // nodes have storage fills without exposing Figma's fills mixin.
       if (key === 'fills') {
