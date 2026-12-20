@@ -97,12 +97,32 @@ impl ProjectionBlock {
 }
 
 #[derive(Default)]
-#[repr(C, align(64))]
-struct SupportBlock {
-    projection: ProjectionBlock,
+#[repr(C)]
+struct OwnSupportBlock {
     own_halo: [f64; LANES],
     own_fixed: [u32; LANES],
 }
+
+// Keep hot projection blocks 64-byte cache-line aligned and separate from cold
+// own-halo metadata so `project()` never pulls `OwnSupportBlock` into L1.
+const _: () = {
+    assert!(size_of::<ProjectionBlock>() == 704);
+    assert!(std::mem::align_of::<ProjectionBlock>() == 64);
+    assert!(std::mem::offset_of!(ProjectionBlock, axes) == 0);
+    assert!(std::mem::offset_of!(ProjectionBlock, magnitude) == 256);
+    assert!(std::mem::offset_of!(ProjectionBlock, linear) == 384);
+    assert!(std::mem::offset_of!(ProjectionBlock, translation) == 448);
+    assert!(std::mem::offset_of!(ProjectionBlock, path_halo) == 512);
+    assert!(std::mem::offset_of!(ProjectionBlock, depth) == 576);
+    assert!(std::mem::offset_of!(ProjectionBlock, max_depth) == 608);
+    assert!(std::mem::offset_of!(ProjectionBlock, fixed_path) == 640);
+    assert!(std::mem::offset_of!(ProjectionBlock, kind) == 672);
+
+    assert!(size_of::<OwnSupportBlock>() == 96);
+    assert!(std::mem::align_of::<OwnSupportBlock>() == 8);
+    assert!(std::mem::offset_of!(OwnSupportBlock, own_halo) == 0);
+    assert!(std::mem::offset_of!(OwnSupportBlock, own_fixed) == 64);
+};
 
 /// Removal retires the name for this revision. Coordinates in the vacant
 /// lane are unreachable, and its allocation is still charged to this owner.
@@ -112,21 +132,25 @@ pub(super) struct WorldEntries {
     // Tombstones lower HashMap::capacity() without releasing its buckets.
     // Keep the charge at the high-water mark for this allocation.
     lookup_capacity: usize,
-    blocks: Vec<SupportBlock>,
+    projections: Vec<ProjectionBlock>,
+    own: Vec<OwnSupportBlock>,
     lanes: usize,
     key_bytes: usize,
 }
 
 impl WorldEntries {
     const NAME_BUCKET_BYTES: usize = size_of::<(String, u32)>() + 32;
+    const BLOCK_PAIR_BYTES: usize = size_of::<ProjectionBlock>() + size_of::<OwnSupportBlock>();
 
     #[allow(dead_code)]
     pub(super) fn with_capacity(entries: usize) -> Self {
         let by_id = HashMap::with_capacity(entries);
+        let blocks = entries.div_ceil(LANES);
         Self {
             lookup_capacity: by_id.capacity(),
             by_id,
-            blocks: Vec::with_capacity(entries.div_ceil(LANES)),
+            projections: Vec::with_capacity(blocks),
+            own: Vec::with_capacity(blocks),
             ..Self::default()
         }
     }
@@ -154,7 +178,7 @@ impl WorldEntries {
             .saturating_add(
                 entries
                     .div_ceil(LANES)
-                    .saturating_mul(size_of::<SupportBlock>()),
+                    .saturating_mul(Self::BLOCK_PAIR_BYTES),
             )
             .saturating_add(key_bytes)
     }
@@ -170,9 +194,14 @@ impl WorldEntries {
         self.lookup_capacity
             .saturating_mul(Self::NAME_BUCKET_BYTES)
             .saturating_add(
-                self.blocks
+                self.projections
                     .capacity()
-                    .saturating_mul(size_of::<SupportBlock>()),
+                    .saturating_mul(size_of::<ProjectionBlock>()),
+            )
+            .saturating_add(
+                self.own
+                    .capacity()
+                    .saturating_mul(size_of::<OwnSupportBlock>()),
             )
             .saturating_add(self.key_bytes)
     }
@@ -183,12 +212,16 @@ impl WorldEntries {
         }
         let row = self.lanes;
         let block = row / LANES;
-        if block == self.blocks.len() {
+        if block == self.projections.len() {
             // Avoid Vec's initial four-block allocation for a small scene.
-            if self.blocks.capacity() == 0 {
-                self.blocks.reserve_exact(1);
+            if self.projections.capacity() == 0 {
+                self.projections.reserve_exact(1);
             }
-            self.blocks.push(SupportBlock::default());
+            if self.own.capacity() == 0 {
+                self.own.reserve_exact(1);
+            }
+            self.projections.push(ProjectionBlock::default());
+            self.own.push(OwnSupportBlock::default());
         }
         self.lanes += 1;
         self.key_bytes = self.key_bytes.saturating_add(key.capacity());
@@ -199,11 +232,12 @@ impl WorldEntries {
     }
 
     fn write(&mut self, row: usize, entry: &Entry) {
-        let block = &mut self.blocks[row / LANES];
+        let block = row / LANES;
         let lane = row % LANES;
-        block.projection.write(lane, entry);
-        block.own_halo[lane] = entry.own_halo;
-        block.own_fixed[lane] = entry.own_fixed;
+        self.projections[block].write(lane, entry);
+        let own = &mut self.own[block];
+        own.own_halo[lane] = entry.own_halo;
+        own.own_fixed[lane] = entry.own_fixed;
     }
 
     pub(super) fn replace(&mut self, key: &str, entry: Entry) -> bool {
@@ -215,23 +249,24 @@ impl WorldEntries {
     }
 
     #[inline]
-    fn lane(&self, key: &str) -> Option<(&SupportBlock, usize)> {
+    fn row(&self, key: &str) -> Option<(usize, usize)> {
         let row = *self.by_id.get(key)? as usize;
-        Some((&self.blocks[row / LANES], row % LANES))
+        Some((row / LANES, row % LANES))
     }
 
     pub(super) fn get(&self, key: &str) -> Option<Entry> {
-        let (block, lane) = self.lane(key)?;
-        let mut entry = block.projection.entry(lane);
-        entry.own_halo = block.own_halo[lane];
-        entry.own_fixed = block.own_fixed[lane];
+        let (block, lane) = self.row(key)?;
+        let mut entry = self.projections[block].entry(lane);
+        let own = &self.own[block];
+        entry.own_halo = own.own_halo[lane];
+        entry.own_fixed = own.own_fixed[lane];
         Some(entry)
     }
 
     #[inline]
     pub(super) fn project(&self, key: &str, camera: Transform) -> Bounds {
-        self.lane(key).map_or(Bounds::Unknown, |(block, lane)| {
-            block.projection.project(lane, camera)
+        self.row(key).map_or(Bounds::Unknown, |(block, lane)| {
+            self.projections[block].project(lane, camera)
         })
     }
 
@@ -296,8 +331,10 @@ mod tests {
                 _ => panic!("support lane changed its bound kind"),
             }
         }
-        assert_eq!(std::mem::align_of::<SupportBlock>(), 64);
+        assert_eq!(std::mem::size_of::<ProjectionBlock>(), 704);
         assert_eq!(std::mem::align_of::<ProjectionBlock>(), 64);
+        assert_eq!(std::mem::size_of::<OwnSupportBlock>(), 96);
+        assert_eq!(std::mem::align_of::<OwnSupportBlock>(), 8);
         let live_bytes = store.bytes();
         store.retire("2");
         assert!(store.get("2").is_none());

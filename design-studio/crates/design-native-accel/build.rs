@@ -43,11 +43,15 @@ fn main() {
         "csrc/gpu_buffer_simd.cpp",
         "csrc/spatial_simd.hpp",
         "csrc/spatial_simd.cpp",
+        "csrc/aarch64_kernels.S",
+        "csrc/vector_color_simd.hpp",
+        "csrc/vector_color_simd.cpp",
+        "csrc/blur_transpose_simd.cpp",
+        "csrc/aarch64_vector_color_kernels.S",
         "csrc/surface_ops_simd.h",
         "csrc/surface_ops_simd.c",
         "csrc/bilinear_tint_simd.hpp",
         "csrc/bilinear_tint_simd.cpp",
-        "csrc/aarch64_kernels.S",
         "csrc/aarch64_resample_tint_kernels.S",
     ] {
         println!("cargo::rerun-if-changed={file}");
@@ -121,6 +125,7 @@ fn main() {
         asm_build
             .include("csrc")
             .file("csrc/aarch64_kernels.S")
+            .file("csrc/aarch64_vector_color_kernels.S")
             .file("csrc/aarch64_resample_tint_kernels.S")
             .opt_level(3);
         asm_build.compile("futureox_native_accel_asm");
@@ -134,6 +139,8 @@ fn main() {
         .file("csrc/pixel_simd.cpp")
         .file("csrc/gpu_buffer_simd.cpp")
         .file("csrc/spatial_simd.cpp")
+        .file("csrc/vector_color_simd.cpp")
+        .file("csrc/blur_transpose_simd.cpp")
         .file("csrc/bilinear_tint_simd.cpp")
         .opt_level(3);
     if aarch64_asm {

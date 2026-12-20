@@ -504,9 +504,12 @@ impl Runtime {
             }
             let units = demand.unit_key();
             // At most one prior demand is retained, never the union of every
-            // visited viewport. Expansion replaces it with this exact set.
+            // visited viewport. Reuse a bounded superset across adjacent tiles
+            // so tile-boundary subsets never thrash the resolved projection.
             let reuse = expansions == 0
-                && self.base_units == base_units
+                && !self.units.is_empty()
+                && (self.base_units == base_units
+                    || self.units.len() <= units.len().saturating_mul(2).max(4))
                 && units.iter().all(|u| self.units.binary_search(u).is_ok());
             if self.compiler.is_none() || !reuse {
                 owner.share_resolved_source_nodes();

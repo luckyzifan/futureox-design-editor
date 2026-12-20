@@ -56,7 +56,7 @@ export function residentFrameMessage(frame: ResidentFrame): ResidentFrame {
     dpr: frame.dpr,
     interaction: frame.interaction,
     panGesture: frame.panGesture===true || undefined,
-    ...(frame.zoomSample===true && import.meta.env?.VITE_DESIGN_GPU_ZOOM==='1' ? {zoomSample:true as const} : {}),
+    ...(frame.zoomSample===true && import.meta.env?.VITE_DESIGN_GPU_ZOOM !== '0' ? {zoomSample:true as const} : {}),
     gestureGuides: frame.gestureGuides,
     allowEmpty: frame.allowEmpty,
     allowBackground: frame.allowBackground,

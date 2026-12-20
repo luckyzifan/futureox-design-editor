@@ -46,6 +46,11 @@ test('host C/C++ compilers build native-accel C11 and C++17 units cleanly with -
   if (process.platform === 'darwin') {
     assert.ok(result.checked.some(entry => entry.unit === 'coretext_outline.c' && entry.target === 'darwin-host'))
   }
+  if (process.arch === 'arm64' && ['darwin', 'linux'].includes(process.platform)) {
+    for (const unit of AARCH64_ASM_UNITS) {
+      assert.ok(result.checked.some(entry => entry.unit === unit && entry.target === 'host'), `missing host asm ${unit}`)
+    }
+  }
   assert.ok(result.checked.some(entry => entry.unit === 'abi_layout.h' && entry.target === 'host'))
 })
 

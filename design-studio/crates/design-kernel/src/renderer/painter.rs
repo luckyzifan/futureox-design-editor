@@ -84,32 +84,8 @@ enum TextureBundle {
     Passthrough,
 }
 
-/// Replay is restricted to one axis-aligned rectangular root clip. Retain the
-/// renderer's actual per-AA coverage instead of clipping to the leaf or using
-/// the root's conservative integer AABB at fractional frame boundaries.
-fn texture_clip_rectangle(mask: &impl Coverage, viewport: Rect) -> Result<Rect, String> {
-    let region = mask.rect().intersect(viewport);
-    let mut bounds = None::<Rect>;
-    let mut count = 0;
-    for y in region.y..region.bottom() {
-        for x in region.x..region.right() {
-            match mask.at(x, y) {
-                0. => (),
-                1. => {
-                    count += 1;
-                    let pixel = Rect::new(x, y, 1, 1);
-                    bounds = Some(bounds.map_or(pixel, |b| b.union(pixel)));
-                }
-                _ => return Err("Texture replay requires a binary rectangular parent clip".into()),
-            }
-        }
-    }
-    let result = bounds.unwrap_or(Rect::new(region.x, region.y, 0, 0));
-    if result.pixels() != count {
-        return Err("Texture replay parent clip is not rectangular".into());
-    }
-    Ok(result)
-}
+mod texture_clip_rectangle;
+use texture_clip_rectangle::texture_clip_rectangle;
 
 impl Drop for Painter<'_> {
     fn drop(&mut self) {
@@ -2362,7 +2338,9 @@ impl Painter<'_> {
         let mut rows = capture.map_or_else(Vec::new, |_| Vec::with_capacity(area.h as usize));
         let plane = key.as_ref().zip(phase_x).zip(phase_y).and_then(
             |((key, (floor_x, _)), (floor_y, _))| {
-                self.image_planes.lookup(&image, key).map(|p| (p, floor_x, floor_y))
+                self.image_planes
+                    .lookup(&image, key)
+                    .map(|p| (p, floor_x, floor_y))
             },
         );
         for y in area.y..area.bottom() {
@@ -3847,13 +3825,23 @@ impl Painter<'_> {
                         crate::render_cancellation::checkpoint()?;
                         let row_start = row as usize * capture.w as usize;
                         if color_capture.is_none() && compat_rotated.is_none() {
-                            target.sample_linear_unit_span(x, y + f64::from(row) + 0.5, &mut surface.pixels[row_start..row_start + capture.w as usize]);
+                            target.sample_linear_unit_span(
+                                x,
+                                y + f64::from(row) + 0.5,
+                                &mut surface.pixels[row_start..row_start + capture.w as usize],
+                            );
                             continue;
                         }
                         for column in 0..capture.w {
-                            let p = Point::new(x + f64::from(column) + 0.5, y + f64::from(row) + 0.5);
-                            surface.pixels[row_start + column as usize] = if let Some(capture) = color_capture { capture.sample_color_only(p, target) }
-                            else { let at = compat_rotated.map_or(p, |capture| capture.sample(p)); target.sample_linear(at.x, at.y) };
+                            let p =
+                                Point::new(x + f64::from(column) + 0.5, y + f64::from(row) + 0.5);
+                            surface.pixels[row_start + column as usize] =
+                                if let Some(capture) = color_capture {
+                                    capture.sample_color_only(p, target)
+                                } else {
+                                    let at = compat_rotated.map_or(p, |capture| capture.sample(p));
+                                    target.sample_linear(at.x, at.y)
+                                };
                         }
                     }
                     let mut filtered = if let Some(gradient) = fx.sketch_ramp() {
@@ -3882,11 +3870,19 @@ impl Painter<'_> {
                     let square_coverage = !self.compatible && color_capture.is_some();
                     let mut row_samples = vec![Pixel::default(); r.w as usize];
                     for py in r.y..r.bottom() {
-                        filtered.sample_linear_clamped_span(r.x, x, 0.5, w - 0.5, (f64::from(py) + 0.5 - y).clamp(0.5, h - 0.5), &mut row_samples);
+                        filtered.sample_linear_clamped_span(
+                            r.x,
+                            x,
+                            0.5,
+                            w - 0.5,
+                            (f64::from(py) + 0.5 - y).clamp(0.5, h - 0.5),
+                            &mut row_samples,
+                        );
                         for (i, px) in (r.x..r.right()).enumerate() {
                             let c = fill.at(px, py);
                             let weight = if square_coverage { c * c } else { c };
-                            layer.pixels[r.index(px, py).expect("backdrop coverage")] = row_samples[i].opacity(weight);
+                            layer.pixels[r.index(px, py).expect("backdrop coverage")] =
+                                row_samples[i].opacity(weight);
                         }
                     }
                 }

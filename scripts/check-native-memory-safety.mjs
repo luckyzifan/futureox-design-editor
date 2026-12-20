@@ -25,6 +25,8 @@ export const NATIVE_SAFETY_CPP_UNITS = Object.freeze([
   'pixel_simd.cpp',
   'gpu_buffer_simd.cpp',
   'spatial_simd.cpp',
+  'vector_color_simd.cpp',
+  'blur_transpose_simd.cpp',
   'bilinear_tint_simd.cpp',
 ])
 

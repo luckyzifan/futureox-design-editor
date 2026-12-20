@@ -126,9 +126,12 @@ test('main forwards the launch display frequency and refresh-rate-derived budget
   assert.match(main, /const tileFrameBudgetMs = selectTileFrameBudgetMs\(process\.env\.CORE_TILE_FRAME_BUDGET_MS\)/)
   assert.ok(main.indexOf('const tileFrameBudgetMs = ') < main.indexOf('.whenReady()'), 'The tile frame budget must be fixed before the first window')
   assert.match(main, /\.\.\.\(tileFrameBudgetMs === undefined \? \[\] : \[`--core-tile-frame-budget-ms=\$\{tileFrameBudgetMs\}`\]\)/)
-  // Cross-display moves and display metric changes re-report the frequency.
+  // Cross-display moves, unmaximize, and display hotplug/metric changes re-report the frequency.
   assert.match(main, /screen\.getDisplayMatching\(ownedWindow\.getBounds\(\)\)/)
   assert.match(main, /ownedWindow\.webContents\.send\('design-desktop:display-frequency', hz\)/)
+  assert.match(main, /'unmaximize'[\s\S]*ownedWindow\.on\(event, pushDisplayFrequency\)/)
+  assert.match(main, /screen\.on\('display-added', \(\) => pushEditorDisplayFrequency\(\)\)/)
+  assert.match(main, /screen\.on\('display-removed', \(\) => pushEditorDisplayFrequency\(\)\)/)
 })
 
 test('the probe capability is forwarded as canonical, bounded arguments only', () => {

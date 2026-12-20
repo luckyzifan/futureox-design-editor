@@ -71,6 +71,8 @@ fn line(start: usize, end: usize) -> TextLine {
         width: 0.,
         y: 0.,
         height: 0.,
+        inline_start: None,
+        baseline_offset: None,
     }
 }
 

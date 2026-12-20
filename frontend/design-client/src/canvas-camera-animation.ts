@@ -67,7 +67,9 @@ export function animateCanvasCamera(editor: Editor, target: View): boolean {
     }
     const next = cameraAtAnimationProgress(from, target, elapsed / CAMERA_ANIMATION_DURATION_MS)
     run.last = next
-    editor.setViewCoalesced(next)
+    // Already running inside requestAnimationFrame: publish on this frame
+    // instead of queuing a second rAF tick before the camera commits.
+    editor.setViewCoalesced(next, true)
     if (!run.cancelled && runs.get(editor) === run) run.scheduled = requestAnimationFrame(step)
   }
   runs.set(editor, run)

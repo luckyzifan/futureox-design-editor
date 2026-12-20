@@ -36,6 +36,8 @@ export const PORTABLE_CPP17_UNITS = Object.freeze([
   'pixel_simd.cpp',
   'gpu_buffer_simd.cpp',
   'spatial_simd.cpp',
+  'vector_color_simd.cpp',
+  'blur_transpose_simd.cpp',
   'bilinear_tint_simd.cpp',
 ])
 
@@ -61,14 +63,15 @@ export const AARCH64_ASM_ZIG_TARGETS = Object.freeze([
 
 export const AARCH64_ASM_UNITS = Object.freeze([
   'aarch64_kernels.S',
+  'aarch64_vector_color_kernels.S',
   'aarch64_resample_tint_kernels.S',
 ])
 
-// build.rs defines this macro for the C and C++ dispatchers together with
-// the AArch64 assembly units. Keep the existing portable builds as negative controls.
 export const AARCH64_ASM_CONSUMERS = Object.freeze([
   'simd_scan.c',
   'gpu_buffer_simd.cpp',
+  'vector_color_simd.cpp',
+  'blur_transpose_simd.cpp',
   'bilinear_tint_simd.cpp',
 ])
 
@@ -224,7 +227,7 @@ function buildCheckPlan({
   const dwriteOutline = path.join(csrcDir, 'dwrite_outline.cpp')
   const linuxDmabuf = path.join(csrcDir, 'linux_dmabuf.c')
   const winDxgiShared = path.join(csrcDir, 'win_dxgi_shared.cpp')
-  const aarch64AsmPaths = AARCH64_ASM_UNITS.map(unit => ({ unit, src: path.join(csrcDir, unit) }))
+  const aarch64Asm = AARCH64_ASM_UNITS.map(unit => path.join(csrcDir, unit))
 
   const requiredFiles = [
     ...CUDA_UNITS.map(unit => path.join(csrcDir, unit)),
@@ -234,6 +237,7 @@ function buildCheckPlan({
     path.join(csrcDir, 'pixel_simd.hpp'),
     path.join(csrcDir, 'gpu_buffer_simd.hpp'),
     path.join(csrcDir, 'spatial_simd.hpp'),
+    path.join(csrcDir, 'vector_color_simd.hpp'),
     path.join(csrcDir, 'surface_ops_simd.h'),
     path.join(csrcDir, 'bilinear_tint_simd.hpp'),
     path.join(csrcDir, 'sha256_hw.h'),
@@ -252,7 +256,7 @@ function buildCheckPlan({
     dwriteOutline,
     linuxDmabuf,
     winDxgiShared,
-    ...aarch64AsmPaths.map(entry => entry.src),
+    ...aarch64Asm,
   ]
   for (const unit of requiredFiles) {
     if (!existsSync(unit)) {
@@ -315,11 +319,11 @@ function buildCheckPlan({
       )
 
       if (process.arch === 'arm64' && ['darwin', 'linux'].includes(process.platform)) {
-        for (const { unit, src } of aarch64AsmPaths) {
+        for (const [index, unit] of AARCH64_ASM_UNITS.entries()) {
           const hostObj = path.join(scratch, `host-${unit}.o`)
           add(
             ccBin,
-            ['-c', src, '-o', hostObj],
+            ['-c', aarch64Asm[index], '-o', hostObj],
             `host cc ${unit}`,
             hostObj,
             { tool: ccBin, unit, target: 'host' },
@@ -456,11 +460,11 @@ function buildCheckPlan({
       }
 
       for (const target of AARCH64_ASM_ZIG_TARGETS) {
-        for (const { unit, src } of aarch64AsmPaths) {
+        for (const [index, unit] of AARCH64_ASM_UNITS.entries()) {
           const outObj = path.join(scratch, `${unit}-${target}.o`)
           add(
             zigBin,
-            ['cc', '-target', target, '-c', src, '-o', outObj],
+            ['cc', '-target', target, '-c', aarch64Asm[index], '-o', outObj],
             `zig cc (${target}) ${unit}`,
             outObj,
             { tool: `${zigBin} cc`, unit, target },
