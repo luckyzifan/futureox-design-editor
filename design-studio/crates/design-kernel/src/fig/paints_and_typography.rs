@@ -494,15 +494,42 @@ pub(super) fn blank_paint(kind: &str) -> Paint {
     Paint::blank(kind)
 }
 
+#[inline]
+fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
+    let bytes = haystack.as_bytes();
+    bytes.len() >= needle.len()
+        && bytes
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
 /// Whether a fig `FontName.style` or PostScript font name denotes an italic/oblique cut.
 pub(crate) fn style_italic(fig_style: &str) -> bool {
-    let lower = fig_style.to_ascii_lowercase();
-    lower.contains("italic") || lower.contains("oblique")
+    contains_ascii_ci(fig_style, b"italic") || contains_ascii_ci(fig_style, b"oblique")
 }
 
 /// Numeric CSS-like font weight for a fig `FontName.style` string
 /// ("Bold", "Semi Bold", "Light Italic", "Italic", …). `None` keeps the base weight.
 pub(crate) fn style_weight(fig_style: &str) -> Option<f32> {
+    if fig_style.is_empty() {
+        return None;
+    }
+    // Zero-allocation fast path for the overwhelming majority of Figma font style names.
+    match fig_style {
+        "Regular" | "Normal" | "Book" | "Roman" | "Italic" | "Oblique" | "Regular Italic" => {
+            return Some(400.);
+        }
+        "Medium" | "Medium Italic" => return Some(500.),
+        "SemiBold" | "Semi Bold" | "Semibold" | "DemiBold" | "Demi Bold" | "SemiBold Italic"
+        | "Semi Bold Italic" => return Some(600.),
+        "Bold" | "Bold Italic" => return Some(700.),
+        "Light" | "Light Italic" => return Some(300.),
+        "ExtraLight" | "Extra Light" | "UltraLight" | "Ultra Light" => return Some(200.),
+        "Thin" | "Hairline" => return Some(100.),
+        "ExtraBold" | "Extra Bold" | "UltraBold" | "Ultra Bold" => return Some(800.),
+        "Black" | "Heavy" => return Some(900.),
+        _ => {}
+    }
     let raw = fig_style.to_ascii_lowercase().replace([' ', '-', '_'], "");
     if raw.is_empty() {
         return None;

@@ -44,12 +44,22 @@ export function improvesSourceZoom(previous:ResidentAcknowledgement|undefined, n
   const ratio=next.view.zoom/target.view.zoom
   const left=next.view.x-target.view.x*ratio,top=next.view.y-target.view.y*ratio
   if(left< -1e-6||top< -1e-6||left+target.width*ratio>next.width+1e-6||top+target.height*ratio>next.height+1e-6)return false
-  const entries=[...tiles],prior=new Set(previous.ids),shown=new Set(next.ids)
-  const former=(previousTiles?[...previousTiles]:entries).filter(t=>t.gpuTile!==undefined&&prior.has(t.gpuTile))
-  const current=entries.filter(t=>t.gpuTile!==undefined&&shown.has(t.gpuTile))
+  const entries: readonly (RasterTile & {gpuTile?:number})[] = Array.isArray(tiles) ? tiles : [...tiles]
+  const prior = new Set(previous.ids), shown = new Set(next.ids)
+  const priorSource: readonly (RasterTile & {gpuTile?:number})[] = previousTiles ? (Array.isArray(previousTiles) ? previousTiles : [...previousTiles]) : entries
+  const former: (RasterTile & {gpuTile?:number})[] = []
+  for (let i = 0; i < priorSource.length; i++) {
+    const t = priorSource[i]
+    if (t.gpuTile !== undefined && prior.has(t.gpuTile)) former.push(t)
+  }
+  const current: (RasterTile & {gpuTile?:number})[] = []
+  for (let i = 0; i < entries.length; i++) {
+    const t = entries[i]
+    if (t.gpuTile !== undefined && shown.has(t.gpuTile)) current.push(t)
+  }
   if(next.zoomUnderlay)return zoomUnderlayImproves(previous,current,target.view,target,former,pictureDensity)
   if(previous.ids.some(id=>!former.some(t=>t.gpuTile===id)))return false
-  const same=(a:typeof entries[number],b:typeof entries[number])=>a.gpuTile===b.gpuTile&&a.key===b.key
+  const same=(a:RasterTile & {gpuTile?:number},b:RasterTile & {gpuTile?:number})=>a.gpuTile===b.gpuTile&&a.key===b.key
   if(former.some(t=>!current.some(c=>same(c,t))&&sourceTileBringsDetail(t,target.view,target,current)))return false
   // A projected frame's camera can already be finer than the texels it
   // displays. Compare against its actual retained tiles at this location.
@@ -64,7 +74,12 @@ export function coveredSourceDetail<T extends RasterTile & {used: number}>(
   cached: Iterable<T>, target: {view: CanvasCamera; width: number; height: number}, previous: RasterTile[], wholeTier=false,
 ): T[] | undefined {
   const {view,width,height}=target
-  const visible=[...cached].filter(tile=>tileIntersectsView(tile,view,target)).sort((a,b)=>a.zoom-b.zoom||a.used-b.used)
+  const visible: T[] = []
+  for (const tile of cached) {
+    if (tileIntersectsView(tile, view, target)) visible.push(tile)
+  }
+  if (!visible.length) return
+  if (visible.length > 1) visible.sort((a,b)=>a.zoom-b.zoom||a.used-b.used)
   const world={x:-view.x/view.zoom,y:-view.y/view.zoom,width:width/view.zoom,height:height/view.zoom}
   if(wholeTier){
     const tier=completeSourceTier(visible,world)
@@ -96,7 +111,10 @@ function completeSourceTier<T extends RasterTile>(tiles:T[],world:{x:number;y:nu
 export function retainedZoomOut<T extends RasterTile & {used:number}>(cache:Iterable<T>,view:CanvasCamera,
   size:{width:number;height:number}, dpr:number,wholeTier=false):T[]|undefined {
   const scale=view.zoom*dpr
-  const visible=[...cache].filter(t=>t.zoom>=scale&&tileIntersectsView(t,view,size))
+  const visible: T[] = []
+  for (const t of cache) {
+    if (t.zoom >= scale && tileIntersectsView(t, view, size)) visible.push(t)
+  }
   if(!visible.length)return
   const bounds={x:-view.x/view.zoom,y:-view.y/view.zoom,width:size.width/view.zoom,height:size.height/view.zoom}
   if(wholeTier)return completeSourceTier(visible,bounds)
@@ -115,14 +133,15 @@ export function retainedSourceReturn<T extends RasterTile & {used:number}>(cache
 }
 
 export function sourceTileBringsDetail(tile:RasterTile,view:CanvasCamera,size:{width:number;height:number},resident:Iterable<RasterTile>){
-  const box=(t:RasterTile)=>{
-    const g=t.gutter??1,x=(t.x+g-(t.phaseX??0))/t.zoom,y=(t.y+g-(t.phaseY??0))/t.zoom
-    return [x,y,x+(t.width-2*g)/t.zoom,y+(t.height-2*g)/t.zoom]
-  }
-  const b=box(tile),x=Math.max(b[0],-view.x/view.zoom),y=Math.max(b[1],-view.y/view.zoom),
-    right=Math.min(b[2],(size.width-view.x)/view.zoom),bottom=Math.min(b[3],(size.height-view.y)/view.zoom)
+  const g=tile.gutter??1,tileInv=1/tile.zoom
+  const bx=(tile.x+g-(tile.phaseX??0))*tileInv,by=(tile.y+g-(tile.phaseY??0))*tileInv
+  const viewInv=1/view.zoom
+  const x=Math.max(bx,-view.x*viewInv),y=Math.max(by,-view.y*viewInv)
+  const right=Math.min(bx+(tile.width-2*g)*tileInv,(size.width-view.x)*viewInv)
+  const bottom=Math.min(by+(tile.height-2*g)*tileInv,(size.height-view.y)*viewInv)
   if(right<=x||bottom<=y)return false
-  return !tilesCoverBounds([...resident],{x,y,width:right-x,height:bottom-y},tile.zoom)
+  const list: readonly RasterTile[] = Array.isArray(resident) ? resident : [...resident]
+  return !tilesCoverBounds(list,{x,y,width:right-x,height:bottom-y},tile.zoom)
 }
 
 /** A scheduling hint from already displayed source pixels. Sample the visible
@@ -240,9 +259,16 @@ export class SourceViewportPlanner {
       this.momentum=this.panVelocity.sample(view)
     }
     this.previous={...view}
-    const key=[view.x,view.y,view.zoom,dpr,width,height,Number(moving),Number(this.zoomingOut),ceiling??0,Number(continuousZoom),window?.x??0,window?.y??0,window?.width??width,window?.height??height]
     const slot=moving?1:0,previous=this.demands[slot]
-    if(previous?.key.every((v,i)=>Object.is(v,key[i])))return previous.value
+    const k0=view.x,k1=view.y,k2=view.zoom,k3=dpr,k4=width,k5=height,k6=Number(moving),k7=Number(this.zoomingOut),
+      k8=ceiling??0,k9=Number(continuousZoom),k10=window?.x??0,k11=window?.y??0,k12=window?.width??width,k13=window?.height??height
+    if(previous){
+      const pk=previous.key
+      if(Object.is(pk[0],k0)&&Object.is(pk[1],k1)&&Object.is(pk[2],k2)&&Object.is(pk[3],k3)&&Object.is(pk[4],k4)&&
+         Object.is(pk[5],k5)&&Object.is(pk[6],k6)&&Object.is(pk[7],k7)&&Object.is(pk[8],k8)&&Object.is(pk[9],k9)&&
+         Object.is(pk[10],k10)&&Object.is(pk[11],k11)&&Object.is(pk[12],k12)&&Object.is(pk[13],k13))return previous.value
+    }
+    const key=[k0,k1,k2,k3,k4,k5,k6,k7,k8,k9,k10,k11,k12,k13]
     const value=this.compute(view,dpr,width,height,moving,ceiling,continuousZoom,window)
     this.demands[slot]={key,value};return value
   }
@@ -403,7 +429,11 @@ export class SourceViewportPlanner {
       prefetch.push(tile)
       if(prefetch.length>=SOURCE_PREFETCH_BUDGET.tiles)break
     }
-    return {ratio,raster,tiles,keys:new Set(tiles.map(tile=>tile.key)),prefetch,prefetchKeys:new Set(prefetch.map(tile=>tile.key)),
+    const tileKeys=new Set<string>()
+    for(let i=0;i<tiles.length;i++)tileKeys.add(tiles[i].key)
+    const prefetchKeys=new Set<string>()
+    for(let i=0;i<prefetch.length;i++)prefetchKeys.add(prefetch[i].key)
+    return {ratio,raster,tiles,keys:tileKeys,prefetch,prefetchKeys,
       exact:canvasRasterPhaseMatches(view,ratio,raster.scale,raster.phase)}
   }
 }
