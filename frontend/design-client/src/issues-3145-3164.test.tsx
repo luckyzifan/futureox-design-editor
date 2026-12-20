@@ -249,7 +249,9 @@ describe('Issues #3145–#3164 end-to-end regressions', () => {
     })
 
     const row = mount.querySelector<HTMLElement>(`[data-layer-id="${card.id}"]`)!
-    expect(row.getAttribute('draggable')).toBe('true')
+    // Layer rows must not opt into native HTML5 dragging: it hijacks the
+    // pointer-based reorder gesture. Export drag-out remains on the handle.
+    expect(row.getAttribute('draggable')).toBeNull()
     const dragHandle = row.querySelector<HTMLElement>('[data-layer-drag-export]')!
     expect(dragHandle).not.toBeNull()
 

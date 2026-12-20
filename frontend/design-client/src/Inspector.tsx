@@ -1914,22 +1914,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   </div>
                 )
               })()}
-              {fx.kind === 'shadow' && (
-                <label className="check-row" data-testid="shadow-behind-node-toggle">
-                  <input
-                    type="checkbox"
-                    aria-label={locale === 'en' ? 'Show behind transparent areas' : '在透明区域后显示阴影'}
-                    checked={fx.showShadowBehindNode !== false}
-                    onChange={event => {
-                      const checked = event.currentTarget.checked
-                      update(node => {
-                        if (node.effects[i]) node.effects[i].showShadowBehindNode = checked
-                      }, '修改阴影透背显示')
-                    }}
-                  />
-                  {locale === 'en' ? 'Show behind transparent areas' : '在透明区域后显示阴影'}
-                </label>
-              )}
               {['shadow', 'inner-shadow', 'noise', 'texture'].includes(fx.kind) && (
                 <label className="labeled-select" data-testid="effect-blend-select">
                   <span>{locale === 'en' ? 'Blend' : '效果混合模式'}</span>
@@ -2049,21 +2033,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       })
                     }
                   />
-                  <label className="labeled-select">{tr('混合模式')}<select
-                    aria-label={tr('效果混合模式')}
-                    value={fx.blend ?? 'normal'}
-                    onChange={(e) =>
-                      update((n) => {
-                        if (n.effects[i]) n.effects[i].blend = e.target.value as Blend
-                      }, '修改效果混合模式')
-                    }
-                  >
-                    {blends.map((b) => (
-                      <option key={b} value={b}>{blendModeLabel(b, locale)}</option>
-                    ))}
-                  </select></label>
                   {fx.kind === 'shadow' && (
-                    <label className="check-row">
+                    <label className="check-row" data-testid="shadow-behind-node-toggle">
                       <input
                         type="checkbox"
                         aria-label={tr('透明区域后显示')}

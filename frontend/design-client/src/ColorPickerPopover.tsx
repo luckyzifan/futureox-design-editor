@@ -599,36 +599,46 @@ export function combineColorAlpha(color: string, opacityText: string): string {
 /** Viewport-clamped color popover for legacy hex/color swatches (selection colors,
  * shadows, page background, gradient stops) so clicking a swatch inside the right inspector never
  * triggers an unpositioned native picker clipped by the right window edge. */
-export function InlineColorDialog({ trigger, color, opacity, portalContainer, onCommit, onCancel, onSample }: {
+export function InlineColorDialog({ trigger, color, opacity, opacityMixed = false, portalContainer, onCommit, onCancel, onSample }: {
   trigger: RefObject<HTMLElement | null>
   color: string
   opacity?: number
+  /** Multi-selection shared opacity differs: keep opacity separate and only
+   * write it when the user enters a value; an untouched blank keeps each layer. */
+  opacityMixed?: boolean
   portalContainer?: HTMLElement | null
   onCommit: (nextColor: string, nextOpacity?: number) => void
   onCancel: () => void
   onSample: () => void
 }) {
+  const { tr } = usePropertyText()
   const editor = useContext(PendingEditContext)
   const documentSpace = editor?.state.doc.colorManagement?.documentSpace
-  const hasOpacitySupport = opacity !== undefined && Number.isFinite(opacity)
-  const initialOpacity = hasOpacitySupport
-    ? opacityDraft(Math.max(0, Math.min(1, opacity)))
-    : pickerOpacityPercent(color, documentSpace)
+  const hasOpacitySupport = opacityMixed || (opacity !== undefined && Number.isFinite(opacity))
+  const numericOpacity = opacity !== undefined && Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 1
+  const initialOpacity = opacityMixed ? ''
+    : hasOpacitySupport
+      ? opacityDraft(numericOpacity)
+      : pickerOpacityPercent(color, documentSpace)
   const [draft, setDraft] = useState<ColorDraft>(() => ({ color, opacity: initialOpacity }))
   const [error, setError] = useState('')
   const managed = !!editor?.state.doc.colorManagement
   const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
-  const valid = validColor(draft.color, managed) && opacityOk(draft.opacity)
+  const opacityValid = opacityMixed && draft.opacity.trim() === '' ? true : opacityOk(draft.opacity)
+  const valid = validColor(draft.color, managed) && opacityValid
   return <MacColorDialog trigger={trigger} focusOpacity={false} preview={false}
     portalContainer={portalContainer}
-    color={draft.color} opacity={draft.opacity} valid={valid} error={error}
+    color={draft.color} opacity={draft.opacity} opacityPlaceholder={opacityMixed ? tr('混合') : undefined}
+    valid={valid} error={error}
     onUpdate={patch => { setError(''); setDraft(value => ({ ...value, ...patch })) }}
     onComposition={() => {}}
     onCommit={() => {
       if (!valid) { setError('请输入有效颜色和 0–100 的不透明度'); return false }
       recentColorsStore.record(draft.color)
-      if (hasOpacitySupport) onCommit(draft.color, Number(draft.opacity) / 100)
-      else onCommit(withPickerOpacity(draft.color, draft.opacity, documentSpace))
+      if (hasOpacitySupport) {
+        if (opacityMixed && draft.opacity.trim() === '') onCommit(draft.color)
+        else onCommit(draft.color, Number(draft.opacity) / 100)
+      } else onCommit(withPickerOpacity(draft.color, draft.opacity, documentSpace))
       return true
     }}
     onCancel={onCancel}
@@ -642,10 +652,10 @@ export function InlineColorDialog({ trigger, color, opacity, portalContainer, on
   />
 }
 
-function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, bindingKind: bindingNodeKind, boundVariableId, onDetachVariable, onUpdateVariable, onRenameVariable, blend, onBlend, onBlendHover, onPreviewSwatch, onPreviewVariable, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onScreenSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
+function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color: colorValue, opacity: opacityValue, opacityPlaceholder, valid, error, kind, bindingPath, bindingKind: bindingNodeKind, boundVariableId, onDetachVariable, onUpdateVariable, onRenameVariable, blend, onBlend, onBlendHover, onPreviewSwatch, onPreviewVariable, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onScreenSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
   trigger: RefObject<HTMLElement | null>; focusOpacity: boolean; preview: boolean
   portalContainer?: HTMLElement | null
-  color: string; opacity: string; valid: boolean; error: string; kind?: Paint['kind']
+  color: string; opacity: string; opacityPlaceholder?: string; valid: boolean; error: string; kind?: Paint['kind']
   bindingPath?: string
   bindingKind?: import('./model').Kind
   boundVariableId?: string
@@ -1170,6 +1180,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
           onCompositionEnd={() => { composing.current = false; onComposition(false) }} />}
         </>}
         <label className="property-color-alpha">{tr('填充不透明度 %')}<input ref={opacity} aria-label={tr('填充不透明度 %')} inputMode="decimal" value={draft.opacity}
+          placeholder={opacityPlaceholder}
           aria-invalid={!valid} onChange={event => update({ opacity: event.target.value })}
           onCompositionStart={() => { composing.current = true; onComposition(true) }}
           onCompositionEnd={() => { composing.current = false; onComposition(false) }} /></label>

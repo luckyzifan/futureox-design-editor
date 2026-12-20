@@ -301,6 +301,9 @@ export function PaintEditor({
   const updateInline = (patch: Pick<Partial<Paint>, 'color' | 'opacity'>) => {
     if (target && editor?.canEditSolidFill(target)) onChange({ ...latestPaint.current, ...patch })
   }
+  // Short numeric/hex readouts fit beside the swatch, alpha and row actions in
+  // the default inspector width; long sRGB triples keep the wrapping layout.
+  const compactInlineReadout = inline && !/\s/.test(hex) && hex.length <= 8
   return (
     <div className="paint-editor" data-non-solid={p.kind !== 'solid' ? 'true' : undefined} onPointerDownCapture={() => {
       if (!nodeId || !editor) return
@@ -316,7 +319,7 @@ export function PaintEditor({
       {videoError && <p role="alert">{tr(videoError)}</p>}
       {imageError && <p role="alert">{tr(imageError)}</p>}
       {videoLoading && <p role="status">{tr('正在解码视频首帧')}</p>}
-      <div className="paint-color-row" data-inline-solid={!gradientKind && inline || undefined} data-gradient={!!gradientKind || undefined} onPointerDownCapture={() => rememberPaintChannel(editor, channel)}>
+      <div className="paint-color-row" data-inline-solid={!gradientKind && inline || undefined} data-compact-readout={compactInlineReadout ? '' : undefined} data-gradient={!!gradientKind || undefined} onPointerDownCapture={() => rememberPaintChannel(editor, channel)}>
         {gradientKind ? <>
           <button ref={gradientTrigger} type="button" className="color-swatch-trigger" aria-label={tr('颜色')} aria-haspopup="dialog"
             aria-expanded={!!gradientPicker && !gradientPicker.focusOpacity} style={{ background: swatch }}
