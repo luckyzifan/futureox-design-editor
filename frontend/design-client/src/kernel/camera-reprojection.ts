@@ -278,5 +278,5 @@ export class CameraReprojection {
       ? { x: shown.x, y: shown.y, scale, css: style.transform }
       : undefined
   }
-  dispose() { this.pose = undefined; this.cachedStage = null; this.history.dispose(); this.cancelZoomJumpTask?.(); this.cancelZoomJumpTask = undefined; clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.gaps.forEach(gap => gap.remove()); this.gaps = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
+  dispose() { this.pose = undefined; this.width = undefined; this.height = undefined; this.cachedStage = null; this.history.dispose(); this.cancelZoomJumpTask?.(); this.cancelZoomJumpTask = undefined; clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.gaps.forEach(gap => gap.remove()); this.gaps = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
 }

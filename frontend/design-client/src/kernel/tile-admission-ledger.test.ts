@@ -240,3 +240,53 @@ test('alias plans keep history and inactive page accounting valid until reset or
   expect(tracker.bytes).toBe(0)
   expect(() => tracker.bytesWith([])).toThrow('not initialized')
 })
+
+test('tracker touch keeps tracked residency ledger alive across LRU reorders with exact parity', () => {
+  const shared = new ArrayBuffer(2048)
+  const make = (index: number): TestTile => ({
+    key: `tile-${index}`, serial: index,
+    bytes: new Uint8Array(shared, (index % 4) * 16, 64),
+    gpuTile: index % 5 === 0 ? 100 + (index % 3) : 200 + index,
+    width: 16 + (index % 4) * 4, height: 16,
+  })
+  const initial = Array.from({ length: 24 }, (_, i) => make(i))
+  let live = new Map(initial.map(tile => [tile.key, tile]))
+  const tracker = new TileAdmissionTracker<TestTile>()
+  const heldAlias = { ...make(30), key: 'held-alias', gpuTile: 100, width: 32 }
+  const opts = (used: Set<TestTile>): TileAdmissionOptions<TestTile> => ({
+    budget: 1_000_000, used, held: [heldAlias], pinned: () => false,
+  })
+  // Warm tracker into tracked mode (2 deliveries on >=16 tiles).
+  live = planTileAdmission(live, make(24), { ...opts(new Set()), tracker }).map
+  live = planTileAdmission(live, make(25), { ...opts(new Set()), tracker }).map
+  // External LRU touch by key (simulates ProgressiveSurface resident touch during pan).
+  const touchedKeys = ['tile-0', 'tile-5', 'tile-10']
+  const prev = live, reordered = new Map(prev)
+  for (const key of touchedKeys) {
+    const value = reordered.get(key)!
+    reordered.delete(key); reordered.set(key, value)
+  }
+  tracker.touch(prev, reordered, touchedKeys)
+  expect(tracker.bytes).toBe(estimatedTileResidencyBytes([...reordered.values(), heldAlias]))
+  // Subsequent delivery must match fresh untracked admission in exact order, bytes, and diagnostics.
+  const used = new Set([reordered.get('tile-2')!, reordered.get('tile-15')!])
+  const incoming = make(26)
+  const baseline = planTileAdmission(reordered, incoming, opts(used))
+  const tracked = planTileAdmission(reordered, incoming, { ...opts(used), tracker })
+  expect([...tracked.map]).toEqual([...baseline.map])
+  expect(tracked.bytes).toBe(baseline.bytes)
+  expect(tracked.diagnostic).toEqual(baseline.diagnostic)
+  // Relative-order touch (simulates touchCompositeContributors).
+  const compositeUsed = new Set([tracked.map.get('tile-12')!, tracked.map.get('tile-1')!])
+  const nextRel = new Map(tracked.map)
+  for (const [k, v] of tracked.map) if (compositeUsed.has(v)) { nextRel.delete(k); nextRel.set(k, v) }
+  tracker.touch(tracked.map, nextRel, compositeUsed, true)
+  const baseline2 = planTileAdmission(nextRel, make(27), opts(new Set()))
+  const tracked2 = planTileAdmission(nextRel, make(27), { ...opts(new Set()), tracker })
+  expect([...tracked2.map]).toEqual([...baseline2.map])
+  expect(tracked2.bytes).toBe(baseline2.bytes)
+  // Structural mismatch fails closed without throwing.
+  const mismatched = new Map(tracked2.map); mismatched.delete('tile-0')
+  tracker.touch(tracked2.map, mismatched, ['tile-0'])
+  expect(tracker.bytes).toBe(0)
+})
