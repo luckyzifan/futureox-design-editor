@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { Editor } from '../../engine'
+import { encodeDocumentBinary } from '../../kernel/binfmt'
 import { blank } from '../../model'
 import {
   openPlugin,
@@ -476,4 +477,50 @@ describe('Figma Plugin API parity expansions', () => {
       editor.dispose()
     }
   })
+})
+
+test('document queries honor the same host traversal limit across page and node visits', async () => {
+  const doc = blank('Search Roots')
+  doc.pages[0].name = 'First'
+  const second = blank('Second').pages[0]
+  second.name = 'Second'
+  doc.pages.push(second)
+  const editor = new Editor(doc)
+  try {
+    const seed = await runPlugin(`
+      const a = figma.createRectangle(); a.name = 'A'
+      const b = figma.createRectangle(); b.name = 'B'
+      figma.root.children[1].appendChild(b)
+      figma.closePlugin()
+    `, editor)
+    expect(seed.status).toBe('ok')
+    const before = encodeDocumentBinary(editor.authoredDocument)
+    const normal = await runPlugin(`
+      const root = figma.root
+      figma.ui.postMessage({
+        order: root.findAll().map(n => n.name),
+        first: root.findOne(n => n.name === 'B')?.name,
+        missing: root.findOne(n => n.name === 'Missing'),
+        criteria: root.findAllWithCriteria({ types: ['RECTANGLE'] }).map(n => n.name)
+      })
+    `, editor, { limits: { findNodes: 4 } })
+    expect(normal.status).toBe('ok')
+    expect(normal.posted[0]).toEqual({ order: ['First', 'A', 'Second', 'B'], first: 'B', missing: null, criteria: ['A', 'B'] })
+
+    const early = await runPlugin(`
+      figma.ui.postMessage(figma.root.findOne(n => n.name === 'First') === figma.root.children[0])
+    `, editor, { limits: { findNodes: 1 } })
+    expect(early.status).toBe('ok')
+    expect(early.posted[0]).toBe(true)
+    for (const query of [
+      'findAll()', 'findOne(n => n.name === "B")',
+      'findOne(n => n.name === "Missing")', 'findAllWithCriteria({ types: ["RECTANGLE"] })',
+    ]) {
+      const capped = await runPlugin('figma.root.' + query, editor, { limits: { findNodes: 3 } })
+      expect(capped.status).toBe('error')
+      expect(capped.code).toBe('plugin_limit')
+      expect(capped.error).toContain('more than 3 nodes')
+    }
+    expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
+  } finally { editor.dispose() }
 })
