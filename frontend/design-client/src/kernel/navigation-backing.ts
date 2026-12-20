@@ -27,6 +27,10 @@ function intersect(a: ScreenRect, b: ScreenRect): ScreenRect | undefined {
   if (width > 1e-6 && height > 1e-6) return { x, y, width, height }
 }
 
+function sameRect(a: ScreenRect, b: ScreenRect) {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+}
+
 function contains(a: ScreenRect, b: ScreenRect) {
   return a.x <= b.x + 1e-6 && a.y <= b.y + 1e-6 &&
     a.x + a.width >= b.x + b.width - 1e-6 && a.y + a.height >= b.y + b.height - 1e-6
@@ -254,6 +258,10 @@ export class NavigationBacking {
   private boundsKey = ''
   private generation = 0
   private lastClip = ''
+  private fullClip?: {
+    crop: ScreenRect; history: ScreenRect; width: number; height: number
+    pixelsWide: number; pixelsHigh: number
+  }
   private atlas?: {bounds: ScreenRect; covered: Map<number, ScreenRect>; complete: boolean}
   private tried = new Set<number>()
   private copying = false
@@ -352,6 +360,7 @@ export class NavigationBacking {
     ctx.drawImage(source, 0, 0, w, h)
     this.frame = { view: { ...frame.view }, width: frame.width, height: frame.height }
     this.lastClip = ''
+    this.fullClip = undefined
   }
 
   /** The wide page is the largest region. A long zoom may replace smaller
@@ -400,6 +409,7 @@ export class NavigationBacking {
         tilesCoverBounds([...this.atlas.covered.values()].map((rect,index) => ({...rect,key:String(index),zoom:1,gutter:0})),bounds)))
       this.atlas.complete = true
     this.lastClip=''
+    this.fullClip=undefined
     return true
   }
 
@@ -429,6 +439,7 @@ export class NavigationBacking {
     this.atlas.covered.set(0,bounds)
     this.frame={view:{x:-bounds.x,y:-bounds.y,zoom:1},width:bounds.width,height:bounds.height}
     this.lastClip=''
+    this.fullClip=undefined
     return true
   }
 
@@ -456,10 +467,11 @@ export class NavigationBacking {
         this.atlas?.covered.delete(id)
       }
     }
-    const candidates = tiles.filter(t => t.gpuTile && !this.tried.has(t.gpuTile) && t.width <= 514 && t.height <= 514 &&
+    if (this.tried.size >= 64) return
+    const tile = tiles.find(t => t.gpuTile && !this.tried.has(t.gpuTile) && t.width <= 514 && t.height <= 514 &&
       t.zoom > 0 && Math.max(bounds.width,bounds.height)*t.zoom <= 4096)
-    if (!candidates.length || this.tried.size >= 64) return
-    const tile = candidates[0], id = tile.gpuTile!, scope = this.scope
+    if (!tile?.gpuTile) return
+    const id = tile.gpuTile, scope = this.scope
     const gutter = tile.gutter ?? 1
     const region = { x:(tile.x + gutter - (tile.phaseX ?? 0)) / tile.zoom,
       y:(tile.y + gutter - (tile.phaseY ?? 0)) / tile.zoom,
@@ -537,9 +549,22 @@ export class NavigationBacking {
     // reprojection hides this layer once a closer covering image exists.
     // A preview crop often has no gap list. `missing` then refuses to certify
     // the interior, which also used to hide the wide page in the margin.
+    if (!backing.preview && coversViewport(backing, target)) { this.hide(); return }
+    const rect = project(this.frame, target)
+    // Input, React and the worker may all request the same strip. A preview
+    // can acquire new holes and a partial atlas can gain tiles at any time.
+    // Only reuse geometry for complete images, independent of their contents.
+    const previous = this.fullClip
+    if (!backing.preview && (!this.atlas || this.atlas.complete)) {
+      const crop = project(backing, target)
+      if (this.lastClip !== '' && previous && previous.width === target.width && previous.height === target.height &&
+          previous.pixelsWide === this.surface.width && previous.pixelsHigh === this.surface.height &&
+          sameRect(previous.crop, crop) && sameRect(previous.history, rect)) return
+      this.fullClip = { crop, history: rect, width: target.width, height: target.height,
+        pixelsWide: this.surface.width, pixelsHigh: this.surface.height }
+    } else this.fullClip = undefined
     const holes = missing(backing, target, true)
     if (!holes?.length) { this.hide(); return }
-    const rect = project(this.frame, target)
     const covered = this.atlas && !this.atlas.complete ? this.coverage(target) : [rect]
     const repairs: ScreenRect[] = []
     for (const hole of holes) for (const region of covered) {
@@ -548,7 +573,7 @@ export class NavigationBacking {
     }
     if (!repairs.length) { this.hide(); return }
     const path = repairs.map(({x,y,width,height}) => `M${x} ${y}h${width}v${height}h${-width}Z`).join(' ')
-    const key = [rect.x,rect.y,rect.width,rect.height,path].join('/')
+    const key = [rect.x,rect.y,rect.width,rect.height,this.surface.width,this.surface.height,path].join('/')
     if (key === this.lastClip) return
     this.lastClip = key
     this.surface.style.width = `${this.surface.width}px`
@@ -561,6 +586,7 @@ export class NavigationBacking {
   hide() {
     if (this.clip && this.clip.style.display !== 'none') this.clip.style.display = 'none'
     this.lastClip = ''
+    this.fullClip = undefined
   }
   dispose() {
     this.bind(undefined)

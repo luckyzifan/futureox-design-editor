@@ -62,6 +62,7 @@ export function visibleCompositeContributors<T extends CompositeCacheTile>(
  * This also preserves stable equal-layer/equal-density painter ordering. */
 export function touchCompositeContributors<T extends { key: string }>(live: ReadonlyMap<string, T>, used: ReadonlySet<T>): Map<string, T> {
   const next = new Map(live)
+  if (!used.size || live.size < 2) return next
   for (const [key, tile] of live) if (used.has(tile)) { next.delete(key); next.set(key, tile) }
   return next
 }
