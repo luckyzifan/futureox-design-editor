@@ -623,7 +623,8 @@ test('the window display frequency is re-reported on cross-display moves and met
     state.window.setBounds({ x: 1800, y: 0, width: 1280, height: 800 })
     state.window.emit('move')
     assert.deepEqual(sent(), [['design-desktop:display-frequency', 120]])
-    // An unchanged display stays silent.
+    // Renderer readiness and a duplicate motion event share one policy.
+    await state.invoke('renderer-ready')
     state.window.emit('move')
     assert.equal(sent().length, 1)
     // A display metric change (e.g. a refresh-rate switch) re-reports.

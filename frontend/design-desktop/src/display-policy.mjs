@@ -105,7 +105,7 @@ export function watchWindowDisplayFrequency(window, screen, powerMonitor) {
   for (const event of topology) screen.on(event, publish)
   powerMonitor.on('resume', publish)
   contents.on('did-finish-load', reload)
-  return () => {
+  const detach = () => {
     window.removeListener('move', onBounds)
     window.removeListener('resize', onBounds)
     for (const event of layout) window.removeListener(event, publish)
@@ -113,6 +113,7 @@ export function watchWindowDisplayFrequency(window, screen, powerMonitor) {
     powerMonitor.removeListener('resume', publish)
     contents.removeListener('did-finish-load', reload)
   }
+  return { publish, detach }
 }
 
 export const MIN_DISPLAY_FREQUENCY_HZ = 1
