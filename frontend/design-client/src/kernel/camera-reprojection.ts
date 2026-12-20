@@ -85,6 +85,8 @@ export class CameraReprojection {
   private zoomTimer?:ReturnType<typeof setTimeout>
   private cancelZoomJumpTask?:()=>void
   private zoomHold?:ReturnType<typeof setTimeout>
+  private lastRawGapBackground?: string
+  private lastValidGapColor = '#f5f5f5'
   zooming=false
   readonly history: NavigationBacking
   constructor(private canvas: HTMLCanvasElement, private host: HTMLElement,private zoomSettled?:()=>void) { this.history = new NavigationBacking(host) }
@@ -192,7 +194,11 @@ export class CameraReprojection {
     if (this.canvas.style.height !== wantHeight) this.canvas.style.height = wantHeight
     // The same pose may arrive from input, React and a worker receipt.
     // Keep primitive snapshots: callers can reuse a mutable camera object.
-    const gapColor = gapBackground && validColor(gapBackground, true) ? gapBackground : '#f5f5f5'
+    if (gapBackground !== this.lastRawGapBackground) {
+      this.lastRawGapBackground = gapBackground
+      this.lastValidGapColor = gapBackground && validColor(gapBackground, true) ? gapBackground : '#f5f5f5'
+    }
+    const gapColor = this.lastValidGapColor
     const prior = this.pose
     const changed = !prior || prior.active !== active || prior.tx !== transform?.x || prior.ty !== transform?.y ||
       prior.scale !== transform?.scale || prior.width !== width || prior.height !== height ||

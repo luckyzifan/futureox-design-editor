@@ -87,7 +87,7 @@ export function liveNavigationCapture(
   if (sample.zoom === requested.zoom)
     return viewportOverlapFraction(bounds, requested, width, height) < minimumFraction ? requested : sample
   if (requested.zoom < sample.zoom && (captureVisibleFraction(bounds, requested, width, height) < minimumFraction ||
-      uncoveredOutward && viewportOverlapFraction(bounds, requested, width, height) < minimumFraction))
+      uncoveredOutward && viewportOverlapFraction(bounds, requested, width, height) <= minimumFraction * minimumFraction))
     return requested
   return sample
 }
