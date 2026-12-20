@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [滑窗盒式模糊的无除法分块装载与 8 KiB 工作组数组](WGSL_SLIDE_BLUR_LOADER_20261220.zh-CN.md)（`loadSlideTile` 每线程固定一行、按 16 步进 tap 并上提行相关计算；`shared_rgba8` stride 132→128、2112→2048 u32 避开 Metal/Naga 单工作组数组 >8 KiB 慢路径；真实 Metal wgpu 18 组 ABBA 中位改善 94.4%–98.0%，Electron/Tint 1.9%–36.6%，旧/新与 CPU oracle 逐字节一致；未测其他 GPU/帧时）
 - [视口批绘和导航预览的回收](VIEWPORT_GPU_ZOOM_DEFAULT_20261220.zh-CN.md)
 
 - [选择预热的时机和边界](IDLE_WARM_SELECTION_DEFAULT_20261220.zh-CN.md)
