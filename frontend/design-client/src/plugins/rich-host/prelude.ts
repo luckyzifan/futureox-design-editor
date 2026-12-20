@@ -1,5 +1,8 @@
+import { GUEST_NUMERIC_COLLATION } from './guest-numeric-collation'
+
 /** Guest-side Figma-shaped API. It can only reach the host through __host. */
 export const PLUGIN_PRELUDE = String.raw`
+${GUEST_NUMERIC_COLLATION}
 const __bridge = globalThis.__host
 try { delete globalThis.__host } catch (error) {}
 const FIND_LIMIT = 2000
