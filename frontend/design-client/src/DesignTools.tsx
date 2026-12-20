@@ -9,7 +9,8 @@ import { ColorSwatchPicker } from './ColorInput'
 import { DeferredPanel } from './deferred-panel'
 import { loadPrototypePlayer, loadVariablesPanel } from './design-tools-loaders'
 import { commitPendingEdits } from './pending-edits'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import type { Editor } from './engine'
 import { uid, type DesignDocument } from './model'
 import { sharedStyleValue } from './shared-style-value'
@@ -50,9 +51,25 @@ import { interfacePreference as sketchPreferences } from './interface-preference
 
 export function DesignTools({ editor, onClose, initialTab = 'variables', embedded = false, allowPrototype = true, onPresent }: { editor: Editor; onClose: () => void; initialTab?: DesignToolsTab; embedded?: boolean; allowPrototype?: boolean; onPresent?: (startNode?: string) => void }) {
   const { locale, tr } = useProfessionalDialogText()
-  const { doc, selection, page } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot),
+  const { doc, selection, page } = useEditorPanelSlice(
+    editor,
+    panel => ({ doc: panel.doc, selection: panel.selection, page: panel.page }),
+  ),
     system = doc.designSystem || emptySystem(),
     n = doc.nodes[selection[0]]
+  const { frameNodes, componentNodes, nonInstanceNodes } = useMemo(() => {
+    const frames: DesignDocument['nodes'][string][] = []
+    const components: DesignDocument['nodes'][string][] = []
+    const nonInstance: DesignDocument['nodes'][string][] = []
+    for (const node of Object.values(doc.nodes)) {
+      if (node.kind === 'frame') frames.push(node)
+      if (!node.instanceOrigin) {
+        nonInstance.push(node)
+        if (node.component) components.push(node)
+      }
+    }
+    return { frameNodes: frames, componentNodes: components, nonInstanceNodes: nonInstance }
+  }, [doc])
   const [requestedTab, setTab] = useState<DesignToolsTab>(initialTab),
     [name, setName] = useState(''),
     [version, setVersion] = useState(1),
@@ -67,7 +84,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
     const onCancel = () => imports.invalidate()
     input?.addEventListener('cancel', onCancel)
     return () => input?.removeEventListener('cancel', onCancel)
-  })
+  }, [imports])
   const dialog = useRef<HTMLDivElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
@@ -584,7 +601,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   value={endAction.target || ''}
                                   onChange={(ev) => interaction(i, (event) => { event.endActions![endIndex].target = ev.target.value })}
                                 >
-                                  {Object.values(doc.nodes).filter(node => node.kind === 'frame').map(node => (
+                                  {frameNodes.map(node => (
                                     <option key={node.id} value={node.id}>{node.name}</option>
                                   ))}
                                 </select>
@@ -807,21 +824,18 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                     </option>
                                   ))
                                 : a.kind === 'change-to'
-                                  ? Object.values(doc.nodes)
-                                      .filter((x) => !!x.component && !x.instanceOrigin)
-                                      .map((x) => (
-                                        <option key={x.id} value={x.id}>
-                                          {x.name}
-                                        </option>
-                                      ))
-                                  : Object.values(doc.nodes)
+                                  ? componentNodes.map((x) => (
+                                      <option key={x.id} value={x.id}>
+                                        {x.name}
+                                      </option>
+                                    ))
+                                  : nonInstanceNodes
                                       .filter(
                                         (x) =>
-                                          !x.instanceOrigin &&
-                                          (x.kind === 'frame' ||
-                                            (a.kind === 'navigate' && x.kind === 'section') ||
-                                            x.id === n.id ||
-                                            ['scroll-to', 'set-visibility', 'media'].includes(a.kind)),
+                                          x.kind === 'frame' ||
+                                          (a.kind === 'navigate' && x.kind === 'section') ||
+                                          x.id === n.id ||
+                                          ['scroll-to', 'set-visibility', 'media'].includes(a.kind),
                                       )
                                       .map((x) => (
                                         <option key={x.id} value={x.id}>

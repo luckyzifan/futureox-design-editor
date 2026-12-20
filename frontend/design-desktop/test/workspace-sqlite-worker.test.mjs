@@ -256,3 +256,50 @@ test('request framing does not collide with sentinel-shaped mutationId or arbitr
     await codec.close()
   }
 })
+
+test('SWAR streaming validator handles UTF-8, escapes, and rejects control/bad-escape bytes at every alignment offset', async () => {
+  const codec = createWorkspaceSqliteCodec()
+  try {
+    // >= 32 KiB valid document containing escapes, Unicode/emoji, and multi-byte UTF-8 across every mod-4 offset.
+    const rich = {
+      schemaVersion: 6,
+      id: 'swar-valid',
+      a: 'x'.repeat(1) + '中文😀"\\\n\t\r\u001f' + 'y'.repeat(10_000),
+      bb: 'x'.repeat(2) + '日本語🧪"\\' + 'z'.repeat(10_000),
+      ccc: 'x'.repeat(3) + '한국어🎨\\/' + 'w'.repeat(10_000),
+      dddd: 'x'.repeat(4) + 'plain-ascii-run-'.repeat(1000),
+      nums: [0, -0, 123456, -987.654, 1.5e-10, 2.5E+12, true, false, null],
+      nodes: {},
+    }
+    const validJson = JSON.stringify(rich)
+    assert.ok(Buffer.byteLength(validJson, 'utf8') >= 32 * 1024)
+    const encoded = await codec.encodeRequest('swar-ok', 'workspace.commit', { documentJson: validJson })
+    assert.deepEqual(JSON.parse(encoded.frame.toString('utf8')).params.document, JSON.parse(validJson))
+
+    // Unescaped control bytes and malformed \u escapes at mod-4 offsets 0..3 inside a >= 32 KiB string must fail closed.
+    const filler = 'a'.repeat(34_000)
+    for (let padLen = 0; padLen < 4; padLen++) {
+      const pad = 'p'.repeat(padLen)
+      await assert.rejects(
+        codec.encodeRequest(`swar-ctrl-${padLen}`, 'workspace.commit', {
+          documentJson: `{"k":"${pad}${filler}\x1fend"}`,
+        }),
+        /Invalid document/,
+      )
+      await assert.rejects(
+        codec.encodeRequest(`swar-hex-${padLen}`, 'workspace.commit', {
+          documentJson: `{"k":"${pad}${filler}\\u123g"}`,
+        }),
+        /Invalid document/,
+      )
+      await assert.rejects(
+        codec.encodeRequest(`swar-esc-${padLen}`, 'workspace.commit', {
+          documentJson: `{"k":"${pad}${filler}\\x20"}`,
+        }),
+        /Invalid document/,
+      )
+    }
+  } finally {
+    await codec.close()
+  }
+})

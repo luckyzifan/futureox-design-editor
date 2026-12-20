@@ -115,7 +115,7 @@ const displayDitherArguments = process.argv.filter(value => value === '--desktop
 if (displayDitherArguments.length > 1 || (displayDitherArguments.length === 1 && displayDitherArguments[0] !== '--desktop-display-dither'))
   throw new TypeError('--desktop-display-dither must occur at most once without a value')
 const displayDither = displayDitherArguments.length === 1
-// Host-reported primary display capability. Advisory and fail-closed: malformed
+// Host-reported window display capability. Advisory and fail-closed: malformed
 // entries are dropped so the renderer keeps its CSS media-query behavior, and
 // Host reported values are normalized again by the renderer, so a bad argument
 // cannot inject an unrecognized color space or bit depth.
@@ -314,6 +314,15 @@ contextBridge.exposeInMainWorld(
       pickArchive: () => invoke('plugins-pick-archive'),
       list: () => invoke('plugins-list'),
       read: value => invoke('plugins-read', value),
+      readResources: value => invoke('plugins-read-resources', value),
+      execSync: value => ipcRenderer.sendSync('design-desktop:plugins-exec', value),
+      runNative: value => invoke('plugins-native-run', value),
+      onNativeHostRequest: callback => subscribe('design-desktop:native-plugin-host-request', callback,
+        value => !!value && typeof value === 'object' && !Array.isArray(value) &&
+          /^[0-9a-f-]{36}$/.test(value.token) && typeof value.id === 'string' && typeof value.method === 'string' &&
+          Object.hasOwn(value, 'params')),
+      respondNativeHostRequest: value => invoke('plugins-native-host-response', value),
+      sendNativeHostEvent: value => invoke('plugins-native-event', value),
       compileSource: value => invoke('plugins-compile-source', value),
       fetch: value => invoke('plugins-fetch', value),
       storage: Object.freeze({

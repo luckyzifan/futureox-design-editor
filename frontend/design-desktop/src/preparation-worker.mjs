@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process'
 import { NativePreparationFrame } from './preparation-frame.mjs'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_TRANSFER_BYTES, documentChildEnvironment, assertDocumentSerialization } from './document-capacity.mjs'
 import { serializeDocumentJson } from './document-compact-json.mjs'
-import { preparationWrites } from './document-transport.mjs'
+import { preparationWrites, PREPARATION_LINE_BYTES } from './document-transport.mjs'
 import { platformFontFallbackSpec } from './font-fallbacks.mjs'
 import { killProcessTree } from './process-tree.mjs'
 const utilityPort = process.parentPort
@@ -30,7 +30,10 @@ const fontFallbacks=platformFontFallbackSpec()
 const childEnv=documentChildEnvironment(Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(ELECTRON_|NODE_OPTIONS$|LD_PRELOAD$|DYLD_)/.test(k))))
 if(fontFallbacks)childEnv.FUTUREOX_FONT_FALLBACKS=fontFallbacks
 const child=spawn(binary,['--font',font],{stdio:['pipe','pipe','ignore'],shell:false,windowsHide:true,env:childEnv})
-const queue=[];let active,queuedBytes=0,frame=new NativePreparationFrame(),stopped=false
+const NEWLINE=Buffer.from('\n')
+const queue=[];let queueHead=0,active,queuedBytes=0,frame=new NativePreparationFrame(),stopped=false
+const queueSize=()=>queue.length-queueHead
+const onWriteError=error=>{if(error)fail(error)}
 function fail(error){
  if(stopped)return;stopped=true
  post({fatal:error.message||String(error)})
@@ -44,15 +47,29 @@ function progress(job,boundaryCode){
  post({id:job.id,progress:{boundaryCode,...(elapsed<=120000?{boundaryDurationMs:elapsed}:{})}})
 }
 function next(){
- if(stopped||active||!queue.length)return
- active=queue.shift()
+ if(stopped||active||queueHead>=queue.length)return
+ active=queue[queueHead]
+ queue[queueHead++]=undefined
+ if(queueHead===queue.length){queue.length=0;queueHead=0}
  progress(active,10)
  const writing=active
+ // Ordinary single-frame requests (< 68 MiB) coalesce body + LF via cork/uncork
+ // in one writev without burning two setImmediate event-loop turns per frame.
+ if(writing.bytes.length<PREPARATION_LINE_BYTES){
+  child.stdin.cork?.()
+  try{
+   child.stdin.write(writing.bytes,onWriteError)
+   child.stdin.write(NEWLINE,onWriteError)
+  }finally{child.stdin.uncork?.()}
+  writing.sent=true
+  if(writing.cancelled)child.stdin.write(JSON.stringify({cancel:writing.id})+'\n')
+  return
+ }
  const frames=preparationWrites(writing.bytes,String(writing.id))
  const send=()=>{
   if(stopped||active!==writing)return
   const item=frames.next();if(item.done){writing.sent=true;if(writing.cancelled)child.stdin.write(JSON.stringify({cancel:writing.id})+'\n');return}
-  const accepted=child.stdin.write(item.value,error=>{if(error)fail(error)})
+  const accepted=child.stdin.write(item.value,onWriteError)
   if(accepted)setImmediate(send);else child.stdin.once('drain',send)
  }
  send()
@@ -120,8 +137,13 @@ function encodePreparationRequest(request, wireBytes) {
 onMessage(message=>{
  if(message.cancel){
   const cancellable=method=>method==='compile_gpu_packet'||method==='render_cpu_frame'
-  const queued=queue.findIndex(job=>job.id===message.cancel&&cancellable(job.method))
-  if(queued>=0){const [job]=queue.splice(queued,1);queuedBytes-=job.bytes.length;post({id:job.id,reply:{id:job.id,error:'PREVIEW_CANCELLED'}})}
+  let queued=-1
+  for(let i=queueHead;i<queue.length;i++){const j=queue[i];if(j&&j.id===message.cancel&&cancellable(j.method)){queued=i;break}}
+  if(queued>=0){
+   const [job]=queue.splice(queued,1)
+   if(queueHead>=queue.length){queue.length=0;queueHead=0}
+   queuedBytes-=job.bytes.length;post({id:job.id,reply:{id:job.id,error:'PREVIEW_CANCELLED'}})
+  }
   else if(active?.id===message.cancel&&cancellable(active.method)){
    active.cancelled=true
    if(active.sent)child.stdin.write(JSON.stringify({cancel:active.id})+'\n')
@@ -141,10 +163,10 @@ onMessage(message=>{
   const receivedAt=performance.now()
   progress({id:message.id,diagnostics,receivedAt},9)
   const wireBytes=assertDocumentSerialization(request,DOCUMENT_TRANSFER_BYTES)
-  if(stopped||queue.length>=32||wireBytes>DOCUMENT_TRANSFER_BYTES||queuedBytes+wireBytes>DOCUMENT_TRANSFER_BYTES+8*1024*1024)
+  if(stopped||queueSize()>=32||wireBytes>DOCUMENT_TRANSFER_BYTES||queuedBytes+wireBytes>DOCUMENT_TRANSFER_BYTES+8*1024*1024)
    throw Error('Native preparation request budget exceeded')
   const bytes=encodePreparationRequest(request,wireBytes)
-  if(stopped||queue.length>=32||bytes.length>DOCUMENT_TRANSFER_BYTES||queuedBytes+bytes.length>DOCUMENT_TRANSFER_BYTES+8*1024*1024)
+  if(stopped||queueSize()>=32||bytes.length>DOCUMENT_TRANSFER_BYTES||queuedBytes+bytes.length>DOCUMENT_TRANSFER_BYTES+8*1024*1024)
    throw Error('Native preparation request budget exceeded')
   queue.push({id:message.id,method:message.method,bytes,diagnostics,receivedAt});queuedBytes+=bytes.length;next()
  }catch(error){const reason=error instanceof Error&&error.message?error.message:String(error||'Native preparation failed');post({id:message.id,reply:{id:message.id,error:reason}})}

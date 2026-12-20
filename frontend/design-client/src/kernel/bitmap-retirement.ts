@@ -3,7 +3,12 @@
 export class BitmapRetirement {
   private closed = new WeakSet<ImageBitmap>()
   retire<T extends { bitmap?: ImageBitmap }>(victims: Iterable<T>, survivors: Iterable<T>) {
-    const live = new Set(survivors), protectedBitmaps = new Set([...live].flatMap(tile => tile.bitmap ? [tile.bitmap] : []))
+    const live = new Set<T>()
+    const protectedBitmaps = new Set<ImageBitmap>()
+    for (const tile of survivors) {
+      live.add(tile)
+      if (tile.bitmap) protectedBitmaps.add(tile.bitmap)
+    }
     for (const tile of victims) {
       if (live.has(tile)) continue
       const bitmap = tile.bitmap

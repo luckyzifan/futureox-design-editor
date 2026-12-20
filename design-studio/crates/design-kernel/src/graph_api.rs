@@ -297,7 +297,7 @@ impl GraphApi {
         Op::InsertNode {
             parent: page_id.to_owned(),
             index,
-            node,
+            node: Box::new(node),
         }
         .apply(&mut next.store)
         .map_err(Error::Op)?;

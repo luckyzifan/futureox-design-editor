@@ -525,15 +525,22 @@ export async function publishLibrary(
   if (!Number.isSafeInteger(version) || version < 1) throw new Error('组件库版本必须为正整数')
   const doc = structuredClone(document),
     nodes: Record<string, DesignNode> = {}
-  const roots = Object.values(doc.nodes)
-    .filter(n => (n.component || n.componentSet || (includeTemplates && n.sketchTemplate) ||
-      (n.kind === 'section' && sketchMetadata(doc)[n.id]?.bindings?.sketchInactiveVariantSpecs)) && !n.instanceOrigin)
-    .filter(
-      (n) =>
-        !Object.values(doc.nodes).some(
-          (p) => (p.component || p.componentSet) && p.children.includes(n.id),
-        ),
-    )
+  const componentChildren = new Set<string>()
+  for (const p of Object.values(doc.nodes)) {
+    if (p.component || p.componentSet) {
+      for (const childId of p.children) componentChildren.add(childId)
+    }
+  }
+  const metadata = sketchMetadata(doc)
+  const roots = Object.values(doc.nodes).filter(
+    (n) =>
+      (n.component ||
+        n.componentSet ||
+        (includeTemplates && n.sketchTemplate) ||
+        (n.kind === 'section' && metadata[n.id]?.bindings?.sketchInactiveVariantSpecs)) &&
+      !n.instanceOrigin &&
+      !componentChildren.has(n.id),
+  )
   const visit = (id: string) => {
     if (nodes[id]) return
     const n = doc.nodes[id]
@@ -667,43 +674,86 @@ function installedSource(fields:Record<string,string>,p:LibraryPackage,map:Recor
  * explicitly selected local source. Never match by visible name or position. */
 function embeddedSketchLibrary(doc: DesignDocument, p: LibraryPackage): DesignSystem['libraries'][string] | undefined {
   const localMeta=sketchMetadata(doc), sourceMeta=sketchMetadata(p.document), nodeMap:Record<string,string>={}, roots:string[]=[]
+  const sourceNodes = Object.values(p.document.nodes)
+  const sourceByUpperId = new Map<string, DesignNode>()
+  for (const node of sourceNodes) {
+    const key = node.id.toUpperCase()
+    if (!sourceByUpperId.has(key)) sourceByUpperId.set(key, node)
+  }
+  const localBySymbolUpper = new Map<string, DesignNode[]>()
+  for (const local of Object.values(doc.nodes)) {
+    if (!local.component) continue
+    const bindings = localMeta[local.id]?.bindings
+    const symbolId = bindings?.sketchForeignLibraryID ? bindings.symbolID : undefined
+    if (!symbolId) continue
+    const key = symbolId.toUpperCase()
+    const bucket = localBySymbolUpper.get(key)
+    if (bucket) bucket.push(local)
+    else localBySymbolUpper.set(key, [local])
+  }
+  const targetLibraryUpper = p.id.toUpperCase()
   // Foreign variants have one library record on the entire set. Resolve
   // remote IDs in its scoped map, never across unrelated components.
   for (const local of Object.values(doc.nodes)) {
     const fields=localMeta[local.id]?.bindings
-    if(!fields?.sketchForeignVariantSetRaw || fields.sketchForeignLibraryID?.toUpperCase()!==p.id.toUpperCase())continue
+    if(!fields?.sketchForeignVariantSetRaw || fields.sketchForeignLibraryID?.toUpperCase()!==targetLibraryUpper)continue
     const foreign=JSON.parse(fields.sketchForeignVariantSetRaw)
     const root=foreign.originalVariantSet as NativeLayer|undefined
     if(!root?.do_objectID)throw Error('组件库缺少原始变体集 ID')
-    const source=Object.values(p.document.nodes).find(n=>n.id.toUpperCase()===root.do_objectID.toUpperCase())
+    const source=sourceByUpperId.get(root.do_objectID.toUpperCase())
     if(!source)continue
     if(nodeMap[source.id] || source.kind!=='section')throw Error('组件库变体集 ID 冲突')
     roots.push(local.id)
     nodeMap[source.id]=local.id
     const children=descendants(doc,local)
+    const childrenByUpperId = new Map<string, DesignNode[]>()
+    for (const child of children) {
+      const upper = child.id.toUpperCase()
+      const bucket = childrenByUpperId.get(upper)
+      if (bucket) bucket.push(child)
+      else childrenByUpperId.set(upper, [child])
+    }
     const mapping=new Map(Object.entries(foreign.remoteToLocalIDMap??{}).map(([id,local])=>[id.toUpperCase(),String(local)]))
     for(const child of descendants(p.document,source)) {
       const wire=child.id.toUpperCase(),mapped=mapping.get(wire)?.toUpperCase() ?? wire
-      const matches=children.filter(n=>n.id.toUpperCase()===mapped)
+      const matches=childrenByUpperId.get(mapped) ?? []
       if(matches.length>1 || mapping.has(wire) && !matches.length)throw Error('组件库子图层 ID 映射不可用')
       if(matches.length)nodeMap[child.id]=matches[0].id
     }
   }
-  for (const source of Object.values(p.document.nodes).filter(n=>n.component && !n.instanceOrigin)) {
+  for (const source of sourceNodes) {
+    if (!source.component || source.instanceOrigin) continue
     if(nodeMap[source.id])continue
     const symbol=sourceMeta[source.id]?.bindings?.symbolID
     if (!symbol) continue
-    const matches=Object.values(doc.nodes).filter(n=>n.component && localMeta[n.id]?.bindings?.sketchForeignLibraryID && localMeta[n.id]?.bindings?.symbolID?.toUpperCase()===symbol.toUpperCase())
+    const matches=localBySymbolUpper.get(symbol.toUpperCase()) ?? []
     if (matches.length>1) throw new Error('外部 Symbol 身份重复，无法安全更新')
     if (!matches.length) continue
     const local=matches[0];roots.push(local.id);nodeMap[source.id]=local.id
     let remote:Record<string,string>={}
     try {remote=JSON.parse(localMeta[local.id].bindings?.sketchForeignSymbolRaw || '{}').remoteToLocalIDMap || {}} catch {throw new Error('外部 Symbol 身份映射损坏')}
+    const remoteByUpper = new Map<string, string>()
+    for (const [k, v] of Object.entries(remote)) {
+      const upper = k.toUpperCase()
+      if (!remoteByUpper.has(upper)) remoteByUpper.set(upper, v)
+    }
     const localChildren=descendants(doc,local)
+    const localChildByIdentity = new Map<string, DesignNode[]>()
+    for (const item of localChildren) {
+      const keyUpper = (item.componentKey || item.id).toUpperCase()
+      const idUpper = item.id.toUpperCase()
+      const push = (k: string) => {
+        const bucket = localChildByIdentity.get(k)
+        if (bucket) { if (!bucket.includes(item)) bucket.push(item) }
+        else localChildByIdentity.set(k, [item])
+      }
+      push(keyUpper)
+      if (idUpper !== keyUpper) push(idUpper)
+    }
     for(const child of descendants(p.document,source)){
-      const key=child.componentKey||child.id, remoteKey=Object.keys(remote).find(k=>k.toUpperCase()===key.toUpperCase())
-      const identity=remoteKey?remote[remoteKey]:key
-      const matches=localChildren.filter(n=>(n.componentKey||n.id).toUpperCase()===identity.toUpperCase()||n.id.toUpperCase()===identity.toUpperCase())
+      const key=child.componentKey||child.id
+      const identity=remoteByUpper.get(key.toUpperCase()) ?? key
+      const matches=localChildByIdentity.get(identity.toUpperCase()) ?? []
       if(matches.length>1)throw new Error('外部 Symbol 子图层身份重复')
       if(matches.length===1)nodeMap[child.id]=matches[0].id
     }
