@@ -340,7 +340,7 @@ const DOCUMENT_POINT_SLOP = 1e-8
 /** Sketch flags off-grid exportable layers, including fractional positions
  * inherited from the layer's ancestors. Use the PNG edge tolerance below. */
 export function hasSubpixelExportBounds(doc: DesignDocument, node: DesignNode): boolean {
-  const matrix = worldMatrix(doc, node.id)
+  const matrix = worldMatrix(doc, node.id, snapshotParents(doc))
   const points = boxPoints({ x: 0, y: 0, width: node.width, height: node.height })
   const b = bounds(points.map(point => apply(matrix, point)))
   return [b.x, b.y, b.width, b.height].some(n => Math.abs(n - Math.round(n)) > DOCUMENT_POINT_SLOP)
@@ -464,7 +464,7 @@ export function sketchGroupPngBounds(doc: DesignDocument, target: ExportTarget, 
 export function sliceExportTarget(doc: DesignDocument, id: string): Extract<ExportTarget, { kind: 'slice' }> {
   const n=doc.nodes[id]
   if(!n||n.kind!=='slice')throw new Error('切片不存在')
-  const m=worldMatrix(doc,id),sx=Math.hypot(m[0],m[1]),sy=Math.hypot(m[2],m[3])
+  const m=worldMatrix(doc,id,snapshotParents(doc)),sx=Math.hypot(m[0],m[1]),sy=Math.hypot(m[2],m[3])
   if(!sx||!sy)throw new Error('切片变换不可逆')
   const trim = sketchTrimsExport(doc, n) ? { trimTransparentPixels: true } : {}
   const groupNodeId = readSliceExportGroupContentsOnly(doc, n) ? sliceParentContainerId(doc, id) : undefined

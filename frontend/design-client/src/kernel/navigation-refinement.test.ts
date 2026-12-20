@@ -116,3 +116,22 @@ test('the surface derives the refinement budget from the shared host display-fre
   const surface = readFileSync(new URL('./ProgressiveSurface.tsx', import.meta.url), 'utf8')
   expect(surface).toContain('budgetMs: navigationRefinementBudgetMs(currentTileSchedulePolicy().displayFrequencyHz)')
 })
+
+test('a queued turn cancelled before execution does not burn that sequence credit', async () => {
+  const mailbox = new RenderMailbox(), gate = deferred(), ahead = mailbox.run(() => true, () => gate.promise)
+  const scheduler = new NavigationRefinementScheduler(mailbox)
+  let active = true
+  const first: NavigationRefinementGoal = {
+    scope: 'one', sequence: 7, current: () => active, run: vi.fn(async () => {}), failed: vi.fn(),
+  }
+  scheduler.update(first)
+  const cancelled = scheduler.request()
+  active = false
+  gate.resolve(); await ahead
+  expect(await cancelled).toBe(false)
+  expect(first.run).not.toHaveBeenCalled()
+  // Same sequence becomes current again and must still be allowed to run once.
+  active = true
+  expect(await scheduler.request()).toBe(true)
+  expect(first.run).toHaveBeenCalledOnce()
+})

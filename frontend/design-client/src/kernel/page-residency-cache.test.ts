@@ -89,6 +89,33 @@ test('resource identity transfers instead of double-retiring or double-counting 
   cache.clear(); expect(retired).toEqual([unique])
 })
 
+test('mixed cold/warm page switches bound eviction and reject oversized replacements', () => {
+  const cheap = (gpuTile: number): ResidentTile => ({ gpuTile, width: 4, height: 4, bytes: new Uint8Array(0) })
+  const shared = cheap(1), uniqueA = cheap(2), uniqueB = cheap(3), oversized = { ...cheap(4), width: 16, height: 16 }
+  const retired: ResidentTile[] = []
+  const cache = new PageResidencyCache<ResidentTile>(128, 2, value => retired.push(value), estimatedTileResidencyBytes)
+  cache.synchronize({}, 'scope')
+  expect(cache.store('A', [shared, uniqueA], 128)).toBe(true)
+  expect(cache.take('A')).toEqual([shared, uniqueA])
+  expect(cache.store('A', [shared, uniqueA], 128)).toBe(true)
+  expect(cache.take('missing')).toBeUndefined()
+  expect(cache.store('B', [shared], 64)).toBe(true)
+  expect(retired).toEqual([uniqueA])
+  expect(cache.bytes).toBe(64)
+  expect(cache.store('huge', [oversized], 0)).toBe(false)
+  expect(cache.values()).toEqual([shared])
+  expect(cache.store('C', [uniqueB], 64)).toBe(true)
+  expect(cache.size).toBe(2)
+  expect(cache.bytes).toBe(128)
+  expect(cache.trim(64)).toBe(true)
+  expect(cache.values()).toEqual([uniqueB])
+  expect(retired).toEqual([uniqueA, shared])
+  expect(cache.bytes).toBe(estimatedTileResidencyBytes(cache.values()))
+  expect(cache.hits).toBe(1)
+  expect(cache.misses).toBe(1)
+  expect(cache.evictions).toBe(1)
+})
+
 test('invalid configuration cannot disable the bound', () => {
   for (const [limit, pages] of [[NaN, 3], [Infinity, 3], [10, -1], [10, 1.5]])
     expect(() => new PageResidencyCache(limit, pages)).toThrow()

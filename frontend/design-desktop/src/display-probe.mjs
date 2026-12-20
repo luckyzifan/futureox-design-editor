@@ -1,8 +1,8 @@
 // Trusted host display capability probe (issue #2237).
 //
-// Electron's `screen.getPrimaryDisplay()` exposes only a color space and bit
-// depth. On Windows the advanced-color (HDR) state, the SDR white point, and the
-// ICC profile actually in use require DisplayConfig and GDI, which live in the
+// Electron's `Display` object exposes only a color space and bit depth per
+// display. On Windows the advanced-color (HDR) state, the SDR white point, and
+// the ICC profile actually in use require DisplayConfig and GDI, which live in
 // `design-display-probe` Rust binary because the kernel/backend crates forbid
 // unsafe code. The host runs that binary once at startup with a short timeout
 // and forwards only bounded, content-free fields to the sandboxed preload.

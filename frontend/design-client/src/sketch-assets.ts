@@ -47,10 +47,10 @@ export function editableAsset(doc: DesignDocument, category: SketchComponentCate
     if (Array.isArray(foreign) && foreign.some(row => row.localSharedStyle?.do_objectID === id)) return
     return system.styles[id]
   }
-  const family = category === 'symbols' ? variantOwner(doc, id) : undefined
+  const parents = allParents(doc)
+  const family = category === 'symbols' ? variantOwner(doc, id, parents) : undefined
   const node = family?.componentSet ? family : doc.nodes[id]
   if (!node) return
-  const parents = allParents(doc)
   let current = node
   while (current) {
     if (current.locked || current.instanceOrigin || readSketchNodeBinding(doc,current,'sketchForeignLibraryID') ||

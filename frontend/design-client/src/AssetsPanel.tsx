@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, LibraryBig, Search } from 'lucide-react'
 import { ActionContextMenu } from './ActionContextMenu'
 import type { Editor } from './engine'
@@ -19,9 +19,9 @@ type AssetGroup = {
   items: DesignNode[]
 }
 
-function ComponentMiniPreview({ doc, item }: { doc: DesignDocument; item: DesignNode }) {
-  const shapes = componentPreviewShapes(doc, item.id)
-  const fills = shapes.map(shape => shape.fill).filter(color => color !== 'none').join(' ')
+const ComponentMiniPreview = memo(function ComponentMiniPreview({ doc, item }: { doc: DesignDocument; item: DesignNode }) {
+  const shapes = useMemo(() => componentPreviewShapes(doc, item.id), [doc, item.id])
+  const fills = useMemo(() => shapes.map(shape => shape.fill).filter(color => color !== 'none').join(' '), [shapes])
   return (
     <span className="component-asset-preview" data-testid="component-asset-preview" data-preview-fills={fills} aria-hidden="true">
       <svg viewBox={`0 0 ${Math.max(item.width, 1)} ${Math.max(item.height, 1)}`} preserveAspectRatio="xMidYMid meet" focusable="false">
@@ -35,7 +35,7 @@ function ComponentMiniPreview({ doc, item }: { doc: DesignDocument; item: Design
       </svg>
     </span>
   )
-}
+})
 
 export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpenLibraries?: () => void }) {
   const { tr } = usePropertyText()
@@ -49,16 +49,30 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     document: string; page: string; session: number
   } | null>(null)
   const doc = editor.state.doc
-  const items = componentSources(doc).filter(
-    (n) =>
-      `${n.name} ${family(doc, n.id)?.name || ''}`.toLowerCase().includes(search.toLowerCase()),
+  const parents = useMemo(() => editor.parentMap(doc), [editor, doc])
+  const indexedSources = useMemo(() => {
+    const sources = componentSources(doc)
+    return sources.map(node => {
+      const setNode = family(doc, node.id, parents)
+      return {
+        node,
+        setNode,
+        searchText: `${node.name} ${setNode?.name || ''}`.toLowerCase(),
+      }
+    })
+  }, [doc, parents])
+  const familyById = useMemo(
+    () => new Map(indexedSources.map(entry => [entry.node.id, entry.setNode])),
+    [indexedSources],
   )
   const { groups, singles } = useMemo(() => {
+    const needle = search.toLowerCase()
     const bySet = new Map<string, AssetGroup>()
     const prefixBuckets = new Map<string, DesignNode[]>()
     const ungrouped: DesignNode[] = []
-    for (const item of items) {
-      const setNode = family(doc, item.id)
+    for (const entry of indexedSources) {
+      if (needle && !entry.searchText.includes(needle)) continue
+      const { node: item, setNode } = entry
       if (setNode) {
         const key = `set:${setNode.id}`
         const existing = bySet.get(key)
@@ -81,7 +95,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
       else ungrouped.push(...bucket)
     }
     return { groups: [...bySet.values()], singles: ungrouped }
-  }, [doc, items])
+  }, [indexedSources, search])
   const currentMenu = menu && editor.sessionGeneration === menu.session &&
     doc.id === menu.document && editor.state.page === menu.page && doc.nodes[menu.id]?.component ? menu : null
   const openMenu = (id: string, trigger: HTMLButtonElement, x: number, y: number) => {
@@ -214,8 +228,8 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
       <ComponentMiniPreview doc={doc} item={n} />
       <span className="component-asset-meta">
         <strong title={n.name} data-component-icon="main"><span aria-hidden="true">❖</span> {shortName}</strong>
-        <small title={family(doc, n.id)?.name || tr('本地组件')}>
-          {family(doc, n.id)?.name || tr('本地组件')}
+        <small title={familyById.get(n.id)?.name || tr('本地组件')}>
+          {familyById.get(n.id)?.name || tr('本地组件')}
           {Object.keys(n.component!.variants).length
             ? ` · ${Object.values(n.component!.variants).join(' / ')}`
             : ''}
@@ -289,7 +303,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
           </button>
         </ActionContextMenu>
       })()}
-      {!items.length && <div className="assets-empty">
+      {!groups.length && !singles.length && <div className="assets-empty">
         <p className="muted">{tr('暂无匹配的组件')}</p>
         <div className="assets-empty-actions">
           {onOpenLibraries && <button type="button" onClick={onOpenLibraries}>{locale === 'en' ? 'Browse libraries' : '浏览资源库'}</button>}
