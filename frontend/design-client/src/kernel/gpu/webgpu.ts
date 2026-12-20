@@ -988,13 +988,11 @@ private queuedNativeInteractionPresentation = false
       }
       recordDeviceCallback(this, diagnosticIdentity, deviceLifecyclePhase.lost, { ...fields, deviceCallbackDisposition: 1 })
       this.presenter?.lost(info.message || 'device lost')
-      this.errors.push(info.message || 'GPU device lost')
-      // freeGpuMemory semantics: reclaim every pooled texture/buffer/querySet
-      // immediately instead of waiting for the next request to dispose. Every
-      // destroy() on a lost device is a safe no-op, so this races nothing.
+      if (this.errors.length < 32) this.errors.push(info.message || 'GPU device lost')
+      // Reclaim pooled GPU objects immediately on device loss; destroy() is a safe no-op.
       this.releaseLostResources()
     })
-    this.device.addEventListener('uncapturederror', (e) => this.errors.push(e.error.message))
+    this.device.addEventListener('uncapturederror', (e) => { if ((typeof GPUOutOfMemoryError !== 'undefined' && e.error instanceof GPUOutOfMemoryError) || (typeof GPUInternalError !== 'undefined' && e.error instanceof GPUInternalError) || /out of memory|internal error/i.test(e.error.message)) this.terminal = true; if (this.errors.length < 32) this.errors.push(e.error.message) })
     this.context = this.canvas.getContext('webgpu')!
     if (!this.context) throw new Error('WebGPU Canvas 不可用')
     this.format = this.linearLight && this.hdr ? 'rgba16float' : navigator.gpu.getPreferredCanvasFormat()
@@ -4616,8 +4614,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const error = validation ? validation.value : await this.device.popErrorScope()
     this.frameScopeOpen = false
     if (error || this.errors.length) {
-      releasePendingStaging()
-      throw markRenderFailure(new Error([error?.message, ...this.errors].filter(Boolean).join('\n')), { failureStage: 7, failureCategory: error ? renderFailureFields(error).failureCategory : this.lost ? 4 : 0, failureCode: 201 })
+      releasePendingStaging(); const drained = this.errors.splice(0)
+      throw markRenderFailure(new Error([error?.message, ...drained].filter(Boolean).join('\n')), { failureStage: 7, failureCategory: error ? renderFailureFields(error).failureCategory : this.lost ? 4 : 0, failureCode: 201 })
     }
     if (this.admissionCompletion) await this.finishAdmissionCompletion(this.admissionCompletion)
     // Keep the existing submitted-geometry shrink policy. Filter storage above
@@ -4792,7 +4790,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.disposed) return
     this.disposed = true
     this.closeOver()
-    if (this.initialized && !this.terminal && !this.lost && this.poolKey !== undefined) {
+    if (this.initialized && !this.terminal && !this.lost && this.errors.length === 0 && this.poolKey !== undefined) {
       // Park instead of destroying: non-device-lost teardown (budget-failure
       // recovery, preview tile splits) re-creates the GPU stack within
       // milliseconds and reuses this device and its compiled pipelines; only

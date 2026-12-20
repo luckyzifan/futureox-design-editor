@@ -798,10 +798,10 @@ impl NativeGpu {
             }
         };
         let info = adapter.get_info();
-        // Timestamp diagnostics are opt-in twice over: the host must ask, and
-        // the adapter must expose both the query feature and the encoder-level
-        // writes this path uses. Otherwise nothing is requested and the
-        // default device is described exactly as before.
+        if info.device_type == wgpu::DeviceType::Cpu {
+            return Err("No native hardware GPU adapter (software adapter rejected)".into());
+        }
+        // Timestamp diagnostics require both host opt-in and adapter query support.
         let adapter_features = adapter.features();
         let timings_requested = gpu_timestamps_from_env();
         let timestamps = timings_requested

@@ -355,6 +355,11 @@ contextBridge.exposeInMainWorld(
     powerState: () => invoke('power-state'),
     onPowerState: callback => subscribe('design-desktop:power-state', callback, value => !!value && typeof value === 'object' &&
       value.version === 1 && ['ac', 'battery', 'unknown'].includes(value.state) && typeof value.adaptive === 'boolean'),
+    onGpuProcessGone: callback => subscribe('design-desktop:gpu-process-gone', callback, value => !!value && typeof value === 'object' &&
+      !Array.isArray(value) && Object.keys(value).length === 3 &&
+      Object.hasOwn(value, 'reasonCode') && Object.hasOwn(value, 'crashCount') && Object.hasOwn(value, 'gpuDisabled') &&
+      Number.isSafeInteger(value.reasonCode) && value.reasonCode >= 0 && value.reasonCode <= 8 &&
+      Number.isSafeInteger(value.crashCount) && value.crashCount >= 0 && typeof value.gpuDisabled === 'boolean'),
     diagnostics: Object.freeze({ read: () => invoke('diagnostics-read'), write: value => invoke('diagnostics-write', value),
       onError: callback => { if (typeof callback !== 'function') throw new TypeError('Expected a callback'); diagnosticListeners.add(callback); return () => diagnosticListeners.delete(callback) },
     }),
