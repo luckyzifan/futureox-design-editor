@@ -965,15 +965,60 @@ export class FigmaFacade {
     const stylesById = new Map(styleList.map(style => [style.id, style]))
     const variableList = asList(variables.result)
     const byId = new Map(variableList.map(variable => [variable.id, variable]))
-    const literalColors = new Map()
-    const isLiteralColor = id => {
+    const literalKinds = new Map()
+    const isLiteralKind = (id, kind) => {
       if (typeof id !== 'string' || !id) return false
-      if (!literalColors.has(id)) {
+      const key = `${kind}\0${id}`
+      if (!literalKinds.has(key)) {
         const entry = byId.get(id)
-        const values = entry?.kind === 'color' && isRecord(entry.values) ? Object.values(entry.values) : []
-        literalColors.set(id, values.length > 0 && values.every(value => typeof value === 'string'))
+        const values = entry?.kind === kind && isRecord(entry.values) ? Object.values(entry.values) : []
+        literalKinds.set(key, values.length > 0 && values.every(value =>
+          kind === 'color' || kind === 'string' ? typeof value === 'string'
+            : kind === 'number' ? typeof value === 'number' && Number.isFinite(value)
+              : false))
       }
-      return literalColors.get(id)
+      return literalKinds.get(key)
+    }
+    const expectedKind = path => path.endsWith('.color') ? 'color' : path.endsWith('.fontId') ? 'string' : 'number'
+    const styleBindingAllowed = (field, style, path, source) => {
+      if (style.kind === 'paint') {
+        if (field === 'fills') {
+          return path.startsWith('fills.') ||
+            (Array.isArray(style.strokes) && style.strokes.length > 0 && path.startsWith('strokes.') &&
+              !(isRecord(source.styleRefs) && typeof source.styleRefs.strokes === 'string' && source.styleRefs.strokes)) ||
+            (Array.isArray(style.effects) && style.effects.length > 0 && path.startsWith('effects.') &&
+              !(isRecord(source.styleRefs) && typeof source.styleRefs.effects === 'string' && source.styleRefs.effects))
+        }
+        if (field === 'strokes') return path.startsWith('strokes.') || ((!Array.isArray(style.strokes) || style.strokes.length === 0) && path.startsWith('fills.'))
+        return false
+      }
+      if (style.kind === 'text' && field === 'textStyle') return path === 'fontSize' || path.startsWith('textStyle.')
+      if (style.kind === 'effect' && field === 'effects') return path.startsWith('effects.')
+      return false
+    }
+    const styleBindingActive = (style, path) => {
+      const fillMatch = /^fills\.(\d+)\.(?:color|opacity|stops\.(\d+)\.color)$/.exec(path)
+      if (fillMatch) {
+        const fill = Array.isArray(style.value) ? style.value[Number(fillMatch[1])] : undefined
+        if (!isRecord(fill) || fill.visible === false) return false
+        if (fillMatch[2] !== undefined) {
+          const stop = Array.isArray(fill.stops) ? fill.stops[Number(fillMatch[2])] : undefined
+          if (!isRecord(stop)) return false
+        }
+        return true
+      }
+      const strokeMatch = /^strokes\.(\d+)\./.exec(path)
+      if (strokeMatch) {
+        const stroke = Array.isArray(style.strokes) ? style.strokes[Number(strokeMatch[1])] : undefined
+        return isRecord(stroke) && stroke.visible !== false
+      }
+      const effectMatch = /^effects\.(\d+)\./.exec(path)
+      if (effectMatch) {
+        const effects = style.kind === 'effect' ? style.value : style.effects
+        const effect = Array.isArray(effects) ? effects[Number(effectMatch[1])] : undefined
+        return isRecord(effect) && effect.visible !== false
+      }
+      return true
     }
     const usedVariables = new Set()
     const usedStyles = new Set()
@@ -997,22 +1042,24 @@ export class FigmaFacade {
           usedStyles.add(value)
         }
       }
-      // The kernel installs a shared paint's fills before applying node-level
-      // bindings. Project its visible solid-fill literal colors only: instance
-      // overrides and other fields need effective provenance, and expanding an
+      // The kernel installs shared style payloads before applying node-level
+      // bindings. Project active style-level literal bindings only: instance
+      // overrides need effective provenance, node bindings win on the same
+      // path, hidden paint/effect entries do not contribute, and expanding an
       // alias's authored values could claim dependencies from inactive modes.
       if (!ordinary || source.sketchLayerStyleOverridden === true) return
-      const fillStyleId = isRecord(source.styleRefs) ? source.styleRefs.fills : undefined
-      const paint = stylesById.get(fillStyleId)
-      if (paint?.kind !== 'paint' || !Array.isArray(paint.value) || !isRecord(paint.bindings)) return
-      // The native node admits at most 16 fills. Use existing walk/resolve caps.
-      for (let at = 0; at < Math.min(paint.value.length, 16); at++) {
-        const fill = paint.value[at]
-        if (!isRecord(fill) || fill.kind !== 'solid' || fill.visible === false) continue
-        const path = `fills.${at}.color`
-        if (isRecord(source.bindings) && Object.hasOwn(source.bindings, path)) continue
-        const id = paint.bindings[path]
-        if (isLiteralColor(id)) noteBinding(id, nodeId, parentId, sensitive)
+      const styleRefs = isRecord(source.styleRefs) ? source.styleRefs : {}
+      for (const [field, styleId] of Object.entries(styleRefs)) {
+        if (typeof styleId !== 'string' || !styleId) continue
+        if (field === 'fills' && source.sketchLayerStyleOverridden === true) continue
+        const style = stylesById.get(styleId)
+        if (!isRecord(style) || !isRecord(style.bindings)) continue
+        for (const [path, variableId] of Object.entries(style.bindings)) {
+          if (!styleBindingAllowed(field, style, path, source)) continue
+          if (!styleBindingActive(style, path)) continue
+          if (isRecord(source.bindings) && Object.hasOwn(source.bindings, path)) continue
+          if (isLiteralKind(variableId, expectedKind(path))) noteBinding(variableId, nodeId, parentId, sensitive)
+        }
       }
     }
     let ids = []

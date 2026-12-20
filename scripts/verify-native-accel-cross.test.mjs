@@ -2,8 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
-  AARCH64_ASM_ZIG_TARGETS,
   AARCH64_ASM_UNITS,
+  AARCH64_ASM_ZIG_TARGETS,
   AARCH64_ASM_CONSUMERS,
   CHECKED_UNITS,
   CUDA_UNITS,

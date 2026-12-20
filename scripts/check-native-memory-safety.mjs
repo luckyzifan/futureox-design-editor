@@ -25,6 +25,8 @@ export const NATIVE_SAFETY_CPP_UNITS = Object.freeze([
   'gpu_buffer_simd.cpp',
   'spatial_simd.cpp',
   'image_mipmap_simd.cpp',
+  'vector_color_simd.cpp',
+  'blur_transpose_simd.cpp',
 ])
 
 export function haveCompiler(bin) {
@@ -89,7 +91,7 @@ export function runNativeMemorySafety({
       const out = path.join(scratch, `${unit}.o`)
       runChecked(
         ccBin,
-        [...common, '-std=c11', '-c', path.join(csrcDir, unit), '-o', out],
+        [...common, '-std=c11', '-ffp-contract=off', '-c', path.join(csrcDir, unit), '-o', out],
         `sanitize cc ${unit}`,
       )
       if (!existsSync(out) || statSync(out).size <= 0) {

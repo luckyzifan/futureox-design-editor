@@ -1,0 +1,99 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import {
+  createHostErrorReporter, hostErrorLogEnabled, HOST_ERROR_LOG_ENV, HOST_ERROR_LOG_FILENAME,
+  HOST_ERROR_LOG_MAX_ENTRIES, HOST_ERROR_LOG_MAX_BYTES,
+} from '../src/host-error-log.mjs'
+
+async function fixture(t) {
+  const root = await mkdtemp(path.join(tmpdir(), 'desktop-error-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const directory = path.join(root, 'log')
+  const log = path.join(directory, HOST_ERROR_LOG_FILENAME)
+  const calls = []
+  const sink = { warn: (...args) => calls.push(['warn', ...args]), error: (...args) => calls.push(['error', ...args]) }
+  return { root, directory, log, calls, sink }
+}
+
+test('host error logging requires the explicit host flag, disabled hosts create no files', async t => {
+  for (const value of [undefined, true, 1, '0', 'true', '1 '])
+    assert.equal(hostErrorLogEnabled({ [HOST_ERROR_LOG_ENV]: value }), false)
+  assert.equal(hostErrorLogEnabled({ [HOST_ERROR_LOG_ENV]: '1' }), true)
+  assert.equal(hostErrorLogEnabled(new Proxy({}, { get() { throw Error() } })), false)
+  const f = await fixture(t)
+  createHostErrorReporter(f)('window-open')
+  createHostErrorReporter({ ...f, enabled: '1' })('window-open')
+  assert.deepEqual(await readdir(f.root), [])
+  assert.deepEqual(f.calls[0], ['error', '[design-desktop] Could not open desktop window'])
+})
+
+test('neither console nor disk inspect exception data, stacks, context, or operation getters', async t => {
+  const f = await fixture(t)
+  const report = createHostErrorReporter({ ...f, enabled: true, now: () => 100 })
+  let reads = 0
+  const hostile = new Proxy({}, { get() { reads++; throw Error('secret') } })
+  const raw = Object.assign(Error('user text /home/alice/private.fd'), { code: 'secret', cause: hostile })
+  for (const key of [hostile, raw, '__proto__', 'constructor', 'unknown-id', 'x'.repeat(50000)]) report(key)
+  assert.deepEqual(await readdir(f.root), [])
+  report('window-state-save', raw, { message: 'raw', path: 'secret', nodeId: 'node', hostile })
+  assert.equal(reads, 0)
+  assert.deepEqual(f.calls, [['warn', '[design-desktop] Could not save window preferences']])
+  assert.deepEqual(JSON.parse(await readFile(f.log, 'utf8')), { schema: 1, dropped: 0,
+    entries: [{ time: 100, severity: 'warn', operation: 'window-state-save', suppressed: 0 }] })
+})
+
+test('repeats are bounded per operation and resume after the interval or a clock reset', async t => {
+  const f = await fixture(t)
+  let time = 1
+  const report = createHostErrorReporter({ ...f, enabled: true, now: () => time })
+  for (let i = 0; i < 20000; ++i) report('startup')
+  report('shutdown')
+  time = 5001
+  report('startup')
+  time = 0
+  report('startup')
+  assert.equal(f.calls.length, 4)
+  assert.match(f.calls[2][1], /\(\+9999\)$/)
+  assert.deepEqual(JSON.parse(await readFile(f.log, 'utf8')).entries.map(e => e.suppressed), [0, 0, 9999, 0])
+})
+
+test('opt-in snapshot has owner-only modes, entry and byte limits and no leftover files', async t => {
+  const f = await fixture(t)
+  let time = 0
+  const report = createHostErrorReporter({ ...f, enabled: true, now: () => time += 5000 })
+  for (let i = 0; i < HOST_ERROR_LOG_MAX_ENTRIES + 3; i++) report('plugin-storage-profile')
+  const data = await readFile(f.log)
+  assert.ok(data.length <= HOST_ERROR_LOG_MAX_BYTES)
+  const { entries, dropped } = JSON.parse(data)
+  assert.equal(dropped, 3)
+  assert.equal(entries.length, HOST_ERROR_LOG_MAX_ENTRIES)
+  assert.equal(entries[0].time, 20000)
+  assert.deepEqual(await readdir(f.directory), [HOST_ERROR_LOG_FILENAME])
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(f.log)).mode & 0o777, 0o600)
+    assert.equal((await stat(f.directory)).mode & 0o777, 0o700)
+  }
+})
+
+test('no stale content carries over and sink failures never mask application errors', async t => {
+  const f = await fixture(t)
+  await mkdir(f.directory, { mode: 0o700 })
+  await writeFile(f.log, '{"entries":[{"message":"secret"}]}')
+  const report = createHostErrorReporter({ ...f, enabled: true, sink: { error() { throw Error() } } })
+  report('startup')
+  assert.equal((await readFile(f.log, 'utf8')).includes('secret'), false)
+  const blocked = createHostErrorReporter({ ...f, directory: f.log, enabled: true })
+  blocked('startup')
+  blocked('window-open')
+  assert.equal(f.calls.length, 2)
+})
+
+test('a linked diagnostics directory cannot redirect writes', { skip: process.platform === 'win32' }, async t => {
+  const f = await fixture(t)
+  await symlink(f.root, f.directory)
+  createHostErrorReporter({ ...f, enabled: true })('shutdown')
+  assert.deepEqual(await readdir(f.root), ['log'])
+})
