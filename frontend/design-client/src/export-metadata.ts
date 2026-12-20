@@ -27,7 +27,7 @@ export type ExportTarget = (
       groupNodeId?: string
       backgroundColor?: string
     }
-) & { fitTrimmed?: FitTrimmed }
+) & { fitTrimmed?: FitTrimmed; transparentBackground?: boolean }
 
 export type ExportAffixMode = 'suffix' | 'prefix'
 export type SketchExportPresetId = 'ios' | 'android' | 'web'

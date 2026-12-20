@@ -4789,3 +4789,271 @@ mod wave_1217 {
         assert_eq!(aspect.target_aspect_ratio, Some([100., 50.]));
     }
 }
+
+mod issue_4391 {
+    use crate::fig::export::export_fig_owned;
+    use crate::scene::Document;
+    use serde_json::{Value, json};
+
+    fn gradient_doc(angle: f64) -> Document {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 40,
+            "id": "issue-4391-gradient",
+            "name": "Gradient",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["grad"]}],
+            "nodes": {
+                "grad": {
+                    "id": "grad", "kind": "rectangle", "name": "Diagonal",
+                    "width": 100, "height": 100,
+                    "fills": [{
+                        "kind": "linear", "color": "#000000", "angle": angle, "opacity": 1,
+                        "visible": true, "stops": [
+                            {"offset": 0, "color": "#ff0000"},
+                            {"offset": 1, "color": "#0000ff"}
+                        ]
+                    }]
+                }
+            }
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        doc
+    }
+
+    fn exported_gradient_transform(angle: f64) -> Value {
+        let bytes = crate::fig::export_fig(&gradient_doc(angle)).unwrap();
+        let files = crate::interop::read_zip_public(&bytes).unwrap();
+        let decoded = crate::fig::decode_canvas(&files["canvas.fig"]).unwrap();
+        decoded["nodeChanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["name"] == "Diagonal")
+            .unwrap()["fillPaints"][0]["transform"]
+            .clone()
+    }
+
+    #[test]
+    fn linear_gradient_angle_transform_is_normalized_for_all_corners() {
+        for angle in [0., 30., 45., 90., 135., 180., 225., 270., 315.] {
+            let transform = exported_gradient_transform(angle);
+            let m00 = transform["m00"].as_f64().unwrap();
+            let m01 = transform["m01"].as_f64().unwrap();
+            let m02 = transform["m02"].as_f64().unwrap();
+            let rad = angle.to_radians();
+            let (sin, cos) = rad.sin_cos();
+            let span = cos.abs() + sin.abs();
+            for (u, v) in [(0., 0.), (1., 0.), (0., 1.), (1., 1.)] {
+                let actual = m00 * u + m01 * v + m02;
+                let expected = ((u - 0.5) * cos + (v - 0.5) * sin) / span + 0.5;
+                assert!(
+                    (actual - expected).abs() < 1e-6,
+                    "angle {angle} corner ({u},{v}): {actual} != {expected}"
+                );
+            }
+            if angle == 45. {
+                let corners = [(0., 0.), (1., 0.), (0., 1.), (1., 1.)]
+                    .map(|(u, v)| m00 * u + m01 * v + m02);
+                let min = corners.into_iter().fold(f64::INFINITY, f64::min);
+                let max = corners.into_iter().fold(f64::NEG_INFINITY, f64::max);
+                assert!((min - 0.).abs() < 1e-6 && (max - 1.).abs() < 1e-6, "{corners:?}");
+            }
+        }
+        let identity = exported_gradient_transform(0.);
+        for (key, value) in [
+            ("m00", 1.),
+            ("m01", 0.),
+            ("m02", 0.),
+            ("m10", 0.),
+            ("m11", 1.),
+            ("m12", 0.),
+        ] {
+            assert!((identity[key].as_f64().unwrap() - value).abs() < 1e-12, "{identity}");
+        }
+        let ninety = exported_gradient_transform(90.);
+        for (key, value) in [
+            ("m00", 0.),
+            ("m01", 1.),
+            ("m02", 0.),
+            ("m10", -1.),
+            ("m11", 0.),
+            ("m12", 1.),
+        ] {
+            assert!((ninety[key].as_f64().unwrap() - value).abs() < 1e-12, "{ninety}");
+        }
+    }
+
+    fn binding_doc() -> Document {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 40,
+            "id": "issue-4391-bindings",
+            "name": "Bindings",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["card"]}],
+            "designSystem": {
+                "collections": {"theme": {"name": "Theme", "modes": ["Default"], "defaultMode": "Default"}},
+                "activeModes": {"theme": "Default"},
+                "variables": {
+                    "stopColor": {"name": "Stop Color", "kind": "color", "collection": "theme", "values": {"Default": "#ff0000"}},
+                    "fillOpacity": {"name": "Fill Opacity", "kind": "number", "collection": "theme", "values": {"Default": 0.5}},
+                    "effectColor": {"name": "Effect Color", "kind": "color", "collection": "theme", "values": {"Default": "#112233"}},
+                    "effectRadius": {"name": "Effect Radius", "kind": "number", "collection": "theme", "values": {"Default": 8}}
+                }
+            },
+            "nodes": {
+                "card": {
+                    "id": "card", "kind": "rectangle", "name": "Bound",
+                    "width": 120, "height": 80,
+                    "fills": [{
+                        "kind": "linear", "color": "#000000", "angle": 0, "opacity": 0.5,
+                        "visible": true,
+                        "stops": [
+                            {"offset": 0, "color": "#ff0000"},
+                            {"offset": 1, "color": "#0000ff"}
+                        ]
+                    }],
+                    "effects": [{
+                        "kind": "shadow", "color": "#112233", "opacity": 0.5,
+                        "radius": 8, "visible": true
+                    }],
+                    "bindings": {
+                        "fills.0.stops.0.color": "stopColor",
+                        "fills.0.opacity": "fillOpacity",
+                        "effects.0.color": "effectColor",
+                        "effects.0.radius": "effectRadius"
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        doc
+    }
+
+    fn variable_guid(tree: &Value, name: &str) -> Value {
+        tree["nodeChanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["type"] == "VARIABLE" && node["name"] == name)
+            .unwrap()["guid"]
+            .clone()
+    }
+
+    #[test]
+    fn node_paint_and_effect_variable_bindings_are_encoded_and_restored() {
+        let doc = binding_doc();
+        let (bytes, _, notes) = export_fig_owned(doc, None, None).unwrap();
+        assert!(
+            !notes.contains("paint-variable-binding-not-expressible-in-fig"),
+            "{notes:?}"
+        );
+        let (tree, _, _) = crate::fig::read_fig(&bytes).unwrap();
+        let node = tree["nodeChanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["name"] == "Bound")
+            .unwrap();
+        let paint = &node["fillPaints"][0];
+        assert_eq!(
+            paint["opacityVar"]["value"]["alias"]["guid"],
+            variable_guid(&tree, "Fill Opacity")
+        );
+        assert_eq!(
+            paint["stopsVar"][0]["colorVar"]["value"]["alias"]["guid"],
+            variable_guid(&tree, "Stop Color")
+        );
+        let effect = &node["effects"][0];
+        assert_eq!(
+            effect["colorVar"]["value"]["alias"]["guid"],
+            variable_guid(&tree, "Effect Color")
+        );
+        assert_eq!(
+            effect["radiusVar"]["value"]["alias"]["guid"],
+            variable_guid(&tree, "Effect Radius")
+        );
+        let reopened = crate::fig::import_fig_native(&bytes).unwrap();
+        reopened.validate().unwrap();
+        let restored = reopened
+            .nodes
+            .values()
+            .find(|node| node.name == "Bound")
+            .unwrap();
+        let variables = &reopened.design_system.as_ref().unwrap().variables;
+        let id = |name: &str| {
+            variables
+                .iter()
+                .find(|(_, variable)| variable.name == name)
+                .map(|(id, _)| id.clone())
+                .unwrap()
+        };
+        assert_eq!(restored.bindings["fills.0.stops.0.color"], id("Stop Color"));
+        assert_eq!(restored.bindings["fills.0.opacity"], id("Fill Opacity"));
+        assert_eq!(restored.bindings["effects.0.color"], id("Effect Color"));
+        assert_eq!(restored.bindings["effects.0.radius"], id("Effect Radius"));
+    }
+
+    #[test]
+    fn horizontal_lines_with_square_or_bar_end_markers_export_as_vectors() {
+        for (marker, expected) in [
+            ("square", crate::stroke::Marker::Square),
+            ("bar", crate::stroke::Marker::Bar),
+        ] {
+            let doc: Document = serde_json::from_value(json!({
+                "schemaVersion": 40,
+                "id": "issue-4391-line",
+                "name": "Line markers",
+                "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["line"]}],
+                "nodes": {
+                    "line": {
+                        "id": "line", "kind": "line", "name": "Line",
+                        "width": 120, "height": 0.01,
+                        "transform": [1, 0, 0, 1, 12, 20],
+                        "strokes": [{
+                            "paint": {"kind": "solid", "color": "#000000"},
+                            "width": 2, "cap": "butt", "endMarker": marker
+                        }]
+                    }
+                }
+            }))
+            .unwrap();
+            doc.validate().unwrap();
+            let bytes = crate::fig::export_fig(&doc).unwrap();
+            let files = crate::interop::read_zip_public(&bytes).unwrap();
+            let decoded = crate::fig::decode_canvas(&files["canvas.fig"]).unwrap();
+            let exported = decoded["nodeChanges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["name"] == "Line")
+                .unwrap();
+            assert_eq!(exported["type"], "VECTOR", "{marker}");
+            assert!(exported["vectorData"]["vectorNetworkBlob"].is_number(), "{marker}");
+            assert!(
+                exported["vectorData"]["styleOverrideTable"]
+                    .as_array()
+                    .is_some_and(|table| !table.is_empty()),
+                "{marker}: {}",
+                exported["vectorData"]
+            );
+            let reopened = crate::fig::import_fig_native(&bytes).unwrap();
+            reopened.validate().unwrap();
+            let node = reopened
+                .nodes
+                .values()
+                .find(|node| node.name == "Line")
+                .unwrap();
+            assert_eq!(node.strokes[0].start_marker, crate::stroke::Marker::None);
+            assert_eq!(node.strokes[0].end_marker, expected, "{marker}");
+            let network = node.network.as_ref().expect("exact line network");
+            assert_eq!(network.vertices.len(), 2, "{marker}");
+            assert!((network.vertices[0].x).abs() < 1e-6 && (network.vertices[0].y).abs() < 1e-6);
+            assert!(
+                (network.vertices[1].x - 120.).abs() < 1e-6
+                    && (network.vertices[1].y - 0.01).abs() < 1e-6,
+                "{marker}: {:?}",
+                network.vertices[1]
+            );
+        }
+    }
+}

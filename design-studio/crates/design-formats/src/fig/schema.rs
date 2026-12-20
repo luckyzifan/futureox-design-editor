@@ -51,6 +51,7 @@ struct ExportSchemaFeatures {
     cut_corners: bool,
     handle_mirroring: bool,
     futureox_effect_kind: bool,
+    futureox_stroke_cap: bool,
     sketch_semantics: bool,
     frame_overlay: bool,
     target_aspect_ratio: bool,
@@ -85,6 +86,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         cut_corners,
         handle_mirroring,
         futureox_effect_kind,
+        futureox_stroke_cap,
         sketch_semantics,
         frame_overlay,
         target_aspect_ratio,
@@ -1901,6 +1903,16 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .expect("Effect schema");
         fields.push(("futureoxEffectKind", "string", false));
     }
+    if futureox_stroke_cap {
+        // Figma's StrokeCap enum has no Square/Bar endpoint marker values.
+        // Keep a valid line cap in strokeCap and archive the exact Futureox
+        // marker beside it so re-import preserves the authored endpoints.
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
+        fields.push(("futureoxStrokeCap", "string", false));
+    }
     // Ordinals from the saved Figma Kiwi schema in the public prototyping.fig
     // fixture. Keep unrelated exports on their existing schema profile.
     if frame_overlay {
@@ -2060,6 +2072,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "futureoxFallbackWeight") => 707,
                         ("NodeChange", "futureoxAutoLineHeight") => 708,
                         ("NodeChange", "futureoxCompoundEvenodd") => 709,
+                        ("NodeChange", "futureoxStrokeCap") => 710,
                         ("TextLineData", "sourceDirectionality") => 9,
                         ("TextLineData", "directionality") => 12,
                         ("TextLineData", "directionalityIntent") => 13,
@@ -2322,6 +2335,9 @@ pub fn encode_snapshot(
         {
             features.futureox_effect_kind = true;
         }
+        if n.get("futureoxStrokeCap").is_some() {
+            features.futureox_stroke_cap = true;
+        }
     });
     let types = build_export_schema(features);
     let schema_bytes = encode_schema(&types);
@@ -2367,6 +2383,7 @@ mod schema_ordinals {
             cut_corners: true,
             handle_mirroring: true,
             futureox_effect_kind: true,
+            futureox_stroke_cap: true,
             sketch_semantics: true,
             frame_overlay: true,
             target_aspect_ratio: true,
@@ -2514,6 +2531,7 @@ mod schema_ordinals {
         assert_eq!(ordinal("NodeChange", "futureoxFallbackWeight"), 707);
         assert_eq!(ordinal("NodeChange", "futureoxAutoLineHeight"), 708);
         assert_eq!(ordinal("NodeChange", "futureoxCompoundEvenodd"), 709);
+        assert_eq!(ordinal("NodeChange", "futureoxStrokeCap"), 710);
         assert_eq!(ordinal("NodeChange", "textWritingMode"), 703);
         assert_eq!(ordinal("Paint", "interpolationColorSpace"), 41);
         assert_eq!(ordinal("TextLineData", "sourceDirectionality"), 9);
@@ -2543,6 +2561,7 @@ mod schema_ordinals {
             cut_corners: true,
             handle_mirroring: true,
             futureox_effect_kind: true,
+            futureox_stroke_cap: true,
             sketch_semantics: true,
             frame_overlay: true,
             target_aspect_ratio: true,
