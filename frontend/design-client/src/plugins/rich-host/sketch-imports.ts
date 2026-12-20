@@ -5,7 +5,7 @@ const IMPORT_LINE = /^[ \t]*@import[ \t]+(['"])([^'"]+)\1[ \t]*;?[ \t]*\r?$/gm
 
 function normalizeImport(base: string, dependency: string): string {
   const clean = dependency.trim().replaceAll('\\', '/')
-  if (!clean || clean.startsWith('/') || clean.includes('\0')) throw new PluginApiError('invalid_plugin', 'Sketch @import must be a relative script path')
+  if (!clean || clean.startsWith('/') || /[:\u0000-\u001f\u007f]/.test(clean)) throw new PluginApiError('invalid_plugin', 'Sketch @import must be a relative script path')
   const baseDir = base.slice(0, Math.max(0, base.lastIndexOf('/')))
   const parts = (baseDir ? baseDir.split('/') : []).concat(clean.split('/'))
   const out: string[] = []

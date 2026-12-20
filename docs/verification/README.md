@@ -13,6 +13,8 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [选择预热的时机和边界](IDLE_WARM_SELECTION_DEFAULT_20261220.zh-CN.md)
+- [跨容器拖动和切页取消](DEFER_DRAG_REPARENT_DEFAULT_20261220.zh-CN.md)
 - [2026-12-20 复杂矢量、滤镜、半透明与高刷新率合成](VIEWPORT_VECTOR_FILTERS_20261220.zh-CN.md)（WebGPU 实窗、窗口变化采样、呈现器峰值、分页编码与临时工作区验证）
 - [2026-12-19 分页编辑、超预算增量编码与缩放停稳](LARGE_DOCUMENTS_SETTLE_20261219.zh-CN.md)（普通文档、SQLite 临时工作区和 Mac 实窗的隔离对照，包含连续输入与呈现器占用边界）
 - [2026-12-19 普通编辑、增量保存与视口驻留](LARGE_DOCUMENTS_P0_P1_20261219.zh-CN.md)
