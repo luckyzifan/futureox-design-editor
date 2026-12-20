@@ -1,7 +1,7 @@
 import { sketchOverlay, setSketchFlowOverlay } from './sketch-overlay'
 import { isSketchVisibility } from './sketch-visibility'
 import { SKETCH_AUTO_LINK } from './sketch-auto-link'
-import { userPages } from './fig-document'
+import { realPages } from './fig-document'
 import { interactivePath } from './selection-hierarchy'
 import type { Interaction, PrototypeAction } from './prototype'
 import { addPrototypeFlow, prototypeFlowsOnPage, removePrototypeFlow, outerPrototypeFrame } from './prototype-flows'
@@ -126,7 +126,7 @@ export function sketchPrimaryInteraction(all: Interaction[] | undefined, id: str
 }
 
 export function sketchFrameTargets(doc: DesignDocument) {
-  return userPages(doc).map(page => {
+  return realPages(doc).map(page => {
     const frames: DesignNode[] = []
     const visit = (ids: string[]) => {
       for (const id of ids) {

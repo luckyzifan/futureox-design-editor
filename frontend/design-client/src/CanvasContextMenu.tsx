@@ -17,7 +17,7 @@ import { canvasContextItems, clampContextMenu, lockedSelectionIds, moveToPageInd
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { desktopBridge } from './desktop'
-import { userPages } from './fig-document'
+import { realPages } from './fig-document'
 import { pluginLaunchGrant, requestOpenPlugins, requestOpenWidgetCatalog } from './plugins/open-plugins'
 import { commandSearchCopy } from './command-search'
 import { requestCommandSearch } from './command-search-session'
@@ -432,7 +432,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
             {locale === 'en' ? 'New “Components” Page' : '新建“组件”页面'}</button>}
         <button type="button" role="menuitem" onClick={() => action('sketch-send-new-page')}>
           {locale === 'en' ? 'New Page…' : '新建页面…'}</button>
-      </> : name === 'pages' ? userPages(state.doc).map(page =>
+      </> : name === 'pages' ? realPages(state.doc).map(page =>
         <button type="button" role="menuitem" key={page.id} disabled={page.id === state.page} onClick={() => action('move-to-page', page.id)}>{page.name}</button>) :
         name === 'plugins' ? <>
           <button type="button" role="menuitem" onClick={() => openPlugins()}>{text.openPlugins}</button>
@@ -668,7 +668,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           const pageSlot = figma && !empty && index === moveToPageIndex(commands)
           const pluginSlot = figma && !empty && index === pluginsMenuIndex(commands)
           return <div key={item.command} role="none">
-            {pageSlot && <>{layerPicker || <div role="separator" />}{pagePicker(state.busy || editor.interactionActive || locked || userPages(state.doc).length < 2)}</>}
+            {pageSlot && <>{layerPicker || <div role="separator" />}{pagePicker(state.busy || editor.interactionActive || locked || realPages(state.doc).length < 2)}</>}
             {pluginSlot && <><div role="separator" />{pluginPicker}</>}
             {separator && <div role="separator" />}
             {item.command === 'move-to-page' ? pagePicker(!!item.disabled) : menuCommand(item)}
@@ -678,7 +678,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           <div role="separator" />
           {pluginPicker}
           {origin === 'canvas' && visible.length > 0 && branchButton('layers')}
-          {pagePicker(state.busy || editor.interactionActive || locked || userPages(state.doc).length < 2)}
+          {pagePicker(state.busy || editor.interactionActive || locked || realPages(state.doc).length < 2)}
         </>}
         {empty && <>
           <div role="separator" />

@@ -1,5 +1,5 @@
-import type { DesignDocument, DesignNode, Point } from './model'
-import { pointInContours, segmentDistance } from './geometry'
+import type { Bounds, DesignDocument, DesignNode, Point } from './model'
+import { contains, pointInContours, segmentDistance } from './geometry'
 import { interactivePath } from './selection-hierarchy'
 
 /** A title is canvas chrome outside the authored shape's hit bounds. It may
@@ -88,6 +88,19 @@ export function selectedChildDragIntent(
   if (!child || !child.visible || child.locked || !ancestors.length || !options.inside ||
       options.deep || options.additive || options.readOnly || hit !== null && !ancestors.includes(hit)) return null
   return { selection: [child.id], clickSelection: hit ? [hit] : [] }
+}
+
+/** The current multi-selection frame owns every point inside it, including
+ * gaps between the selected layers. */
+export function multiSelectionContains(
+  point: Point,
+  selection: readonly string[],
+  corners: readonly Point[],
+  box: Bounds,
+  sharedFrame: boolean,
+): boolean {
+  if (selection.length < 2) return false
+  return sharedFrame ? pointInContours(point, [corners as Point[]]) : contains(box, point)
 }
 
 /** Defer destructive selection changes until a click is distinguishable from a

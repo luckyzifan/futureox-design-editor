@@ -6,7 +6,7 @@ import { canvasCommandLabel, canvasText } from './canvas-interface-messages'
 import type { Editor } from './engine'
 import type { EditorCommand } from './editor-commands'
 import { container, type DesignNode, type Point } from './model'
-import { userPages } from './fig-document'
+import { realPages } from './fig-document'
 import { formatShortcutCombo, shortcutLabel, shortcutLabels, shortcutPlatform, type ShortcutAction, type ShortcutContext } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
 import { desktopBridge } from './desktop'
@@ -194,7 +194,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'select-all', label: '全选', group: 'selection', disabled: !doc.pages.find((p) => p.id === editor.state.page)?.children.length },
     { command: 'zoom-fit', label: '缩放至全部内容', group: 'view', disabled: !doc.pages.find((p) => p.id === editor.state.page)?.children.length },
   )
-  const visiblePages = userPages(doc)
+  const visiblePages = realPages(doc)
   const pageIndex = visiblePages.findIndex(page => page.id === editor.state.page)
   const page = doc.pages.find(item => item.id === editor.state.page)
   if (context.uiMode === 'sketch' && context.profile === 'sketch-like') items.push(
@@ -445,7 +445,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     const commands = sketchSelectionCommands(editor)
     if (selection.length) available.set('move-to-page', {
       command: 'move-to-page', label: canvasText[locale].moveToPage, group: 'stack',
-      disabled: disabled || userPages(editor.state.doc).length < 2 ||
+      disabled: disabled || realPages(editor.state.doc).length < 2 ||
         !pageMoveRoots(editor.state.doc, editor.state.page, selection, editor.parentMap()),
     })
     const parents = editor.parentMap()
@@ -615,9 +615,9 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     if (!item || (command === 'detach-instance' && item.disabled)) return []
     return [contextPresentation(item, locale)]
   })
-  // Layer rows keep the canvas list, then add the high-frequency clipboard
-  // commands desktop Figma shows on the layers panel (Cut, Duplicate, Delete).
-  if (origin !== 'layers') return listed
+  // Canvas selections and layer rows share the high-frequency clipboard
+  // commands desktop Figma shows (Cut, Duplicate, Delete), not only the
+  // layer-tree row menu.
   const take = (command: EditorCommand) => {
     const item = available.get(command)
     return item ? [item] : []

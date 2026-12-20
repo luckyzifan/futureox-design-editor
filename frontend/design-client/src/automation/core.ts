@@ -32,7 +32,7 @@ import { allParents, worldMatrix } from '../geometry'
 import { authoredWorldBounds, regionCandidates } from './region-query'
 import type { Bounds } from '../model'
 import { duplicateGraph, type GraphCopy } from '../duplicate-graph'
-import { canDeletePage, userPages } from '../fig-document'
+import { canDeletePage, firstRealPageId, pageCountWithoutDividers } from '../fig-document'
 import { equalValue } from '../document-patch'
 import { immutableDocument } from '../immutable-document'
 import { AutomationError, type AutomationCapabilities, type AutomationContext, type AutomationExtension,
@@ -307,7 +307,7 @@ const coreExtensions: AutomationExtension[] = [
   }),
   operation('selection.get', 'Read the active page and selected node identifiers.', schema(), false, (_doc, _p, ctx) => ({ pageId: ctx.pageId, ids: ctx.selection })),
   operation('page.create', 'Create an empty page. Optionally supply a UUID for later batch operations.', schema({ id: stringSchema, name: { type: 'string', minLength: 1, maxLength: 200 }, background: { type: 'string' }, index: indexSchema, makeCurrent: { type: 'boolean' } }), true, (doc, p, ctx) => {
-    const page: Page = { id: uniqueId(doc, p.id), name: p.name === undefined ? `Page ${doc.pages.length + 1}` : text(p.name, 'name', 200),
+    const page: Page = { id: uniqueId(doc, p.id), name: p.name === undefined ? `Page ${pageCountWithoutDividers(doc) + 1}` : text(p.name, 'name', 200),
       background: p.background === undefined ? '#eeeff3' : text(p.background, 'background', 200), children: [] }
     doc.pages.splice(insertionIndex(p.index, doc.pages.length), 0, page)
     ctx.createdIds.push(page.id)
@@ -322,7 +322,7 @@ const coreExtensions: AutomationExtension[] = [
     if (!canDeletePage(doc, page.id)) fail('last_page', 'At least one page must remain')
     const removedIds = page.children.length ? removeNodes(doc, [...page.children]) : []
     doc.pages.splice(doc.pages.indexOf(page), 1)
-    if (ctx.pageId === page.id) { ctx.pageId = userPages(doc)[0].id; ctx.selection = [] }
+    if (ctx.pageId === page.id) { ctx.pageId = firstRealPageId(doc); ctx.selection = [] }
     return { id: page.id, removedIds }
   }),
   operation('page.reorder', 'Move a page to its final zero-based index.', schema({ id: stringSchema, index: indexSchema }, ['id', 'index']), true, (doc, p) => {

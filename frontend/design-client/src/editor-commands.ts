@@ -75,7 +75,7 @@ import type { Editor } from './engine'
 import { requestImageAssistant } from './design-ai/image-assistant-session'
 import { desktopBridge } from './desktop'
 import { assertClipboardSize as assertSize, CLIPBOARD_TEXT_PREFIX as TEXT_PREFIX, readEditorClipboard as readClipboard, writeWebGraphClipboard } from './clipboard-adapter'
-import { internalPageIds } from './fig-document'
+import { internalPageIds, pageDivider } from './fig-document'
 import { commitPendingEdits } from './pending-edits'
 import { refreshSketchData } from './sketch-data'
 import { requestQuadTransform } from './quad-transform-session'
@@ -1791,7 +1791,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         delete n.prototypeOverflow
       }, '转换为分区'); break
       case 'move-to-page': {
-        const target = before.pages.find(p => p.id === options.pageId && p.id !== page)
+        const target = before.pages.find(p => p.id === options.pageId && p.id !== page && !pageDivider(p))
         if (!target) return
         if (interfacePreference.getSnapshot().uiMode === 'sketch') {
           editor.moveLayersToPage(target.id)

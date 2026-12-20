@@ -1,7 +1,7 @@
 import { exportRasterBatch, filename } from './export'
 import { bytesToBase64 } from './shared/encoding'
 import { pdfVectorIssues, rotatedFrameViewport } from './export-metadata'
-import { userPages } from './fig-document'
+import { realPages } from './fig-document'
 import { inverse, scene } from './geometry'
 import { immutableDocument } from './immutable-document'
 import {
@@ -145,8 +145,8 @@ export function collectExportablePdfFrames(
   options: { pageId?: string; order?: FramePdfOrder } = {},
 ): ExportablePdfFrame[] {
   const pages = options.pageId
-    ? userPages(doc).filter(page => page.id === options.pageId)
-    : userPages(doc)
+    ? realPages(doc).filter(page => page.id === options.pageId)
+    : realPages(doc)
   const collected: ExportablePdfFrame[] = []
   let layerIndex = 0
   for (const page of pages) {

@@ -7,7 +7,8 @@ import { PageList } from './PageList'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { blank } from './model'
-import { userPages } from './fig-document'
+import { pageDivider, userPages } from './fig-document'
+import { bindExportSelectedRequest } from './export-request'
 
 let dom: JSDOM, root: Root, mount: HTMLElement, editor: Editor
 beforeEach(() => {
@@ -217,6 +218,102 @@ test('Escape closes the page menu and returns focus to its page row', async () =
   expect(document.querySelector('.page-menu')).toBeNull()
   expect(document.activeElement).toBe(rows[1])
   expect(editor.state.page).toBe(pages[0].id)
+})
+
+test('#4385 adding a page divider keeps the active page, selection and view; undo/redo stay on the real page', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const first = editor.state.page
+  const shape = editor.add('rectangle', { x: 10, y: 10, width: 40, height: 30 })
+  editor.select([shape])
+  editor.set({ view: { x: 12, y: 34, zoom: 1.5 } })
+  await renderPages()
+  const before = editor.state.doc
+  const dividerButton = document.querySelector<HTMLButtonElement>('[data-testid="add-page-divider"]')!
+  await act(async () => { dividerButton.click() })
+  const divider = editor.state.doc.pages.at(-1)!
+  expect(pageDivider(divider)).toBe(true)
+  expect(editor.state.page).toBe(first)
+  expect(editor.state.selection).toEqual([shape])
+  expect(editor.state.view).toEqual({ x: 12, y: 34, zoom: 1.5 })
+  expect(document.querySelector('.page-menu')).toBeNull()
+  await act(async () => { editor.undo() })
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.state.page).toBe(first)
+  await act(async () => { editor.redo() })
+  expect(editor.state.doc.pages.some(page => page.id === divider.id && pageDivider(page))).toBe(true)
+  expect(editor.state.page).toBe(first)
+  expect(editor.state.selection).toEqual([shape])
+})
+
+test('#4385 adding a divider from another page menu inserts after that row without activating it', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const [first, second] = userPages(editor.state.doc)
+  editor.switchPage(second.id)
+  await act(async () => { root.render(<PageList editor={editor} onRename={() => {}} />) })
+  const before = editor.state.doc
+  const row = document.querySelector<HTMLElement>(`[data-layer-drop-page="${first.id}"]`)!
+  await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 36, clientY: 72, button: 2 })) })
+  const addDivider = document.querySelector<HTMLButtonElement>('[data-page-menu-action="add-divider"]')!
+  expect(addDivider).toBeTruthy()
+  await act(async () => { addDivider.click() })
+  const pages = userPages(editor.state.doc)
+  expect(pages).toHaveLength(3)
+  expect(pages[0].id).toBe(first.id)
+  expect(pageDivider(pages[1])).toBe(true)
+  expect(pages[2].id).toBe(second.id)
+  expect(editor.state.page).toBe(second.id)
+  await act(async () => { editor.undo() })
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.state.page).toBe(second.id)
+})
+
+test('#4385 deleting the last real page is disabled and refused, while a divider remains deletable', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  editor.addPage({ divider: true })
+  let pages = userPages(editor.state.doc)
+  editor.removePage(pages[1].id)
+  pages = userPages(editor.state.doc)
+  const real = pages[0], divider = pages[1]
+  expect(pageDivider(divider)).toBe(true)
+  await act(async () => { root.render(<PageList editor={editor} onRename={() => {}} />) })
+  const row = document.querySelector<HTMLElement>(`[data-layer-drop-page="${real.id}"]`)!
+  await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 36, clientY: 72, button: 2 })) })
+  const deleteReal = document.querySelector<HTMLButtonElement>('[data-page-menu-action="delete"]')!
+  expect(deleteReal.disabled).toBe(true)
+  const before = editor.state.doc
+  expect(editor.removePage(real.id)).toBe(false)
+  expect(editor.state.doc).toBe(before)
+  expect(editor.state.page).toBe(real.id)
+  const dividerRow = document.querySelector<HTMLElement>(`[data-page-divider="${divider.id}"]`)!
+  await act(async () => { dividerRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 36, clientY: 72, button: 2 })) })
+  const deleteDivider = document.querySelector<HTMLButtonElement>('[data-page-menu-action="delete"]')!
+  expect(deleteDivider.disabled).toBe(false)
+  await act(async () => { deleteDivider.click() })
+  expect(editor.state.doc.pages.some(page => page.id === divider.id)).toBe(false)
+  expect(editor.state.doc.pages.some(page => page.id === real.id)).toBe(true)
+  expect(editor.state.page).toBe(real.id)
+  await act(async () => { editor.undo() })
+  expect(editor.state.doc.pages.some(page => page.id === divider.id)).toBe(true)
+  expect(editor.state.page).toBe(real.id)
+})
+
+test('#4387 Export page requests page scope without selecting the whole page', async () => {
+  const [page] = userPages(editor.state.doc)
+  editor.add('rectangle', { x: 0, y: 0, width: 40, height: 30 })
+  editor.select([])
+  const requests: string[] = []
+  const unbind = bindExportSelectedRequest(editor, scope => { requests.push(scope) })
+  try {
+    await renderPages()
+    const row = document.querySelector<HTMLElement>(`[data-layer-drop-page="${page.id}"]`)!
+    await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 36, clientY: 72, button: 2 })) })
+    const exportPage = document.querySelector<HTMLButtonElement>('[data-page-menu-action="export-page"]')!
+    expect(exportPage.disabled).toBe(false)
+    await act(async () => { exportPage.click() })
+    expect(requests).toEqual(['page'])
+    expect(editor.state.selection).toEqual([])
+    expect(editor.state.page).toBe(page.id)
+  } finally { unbind() }
 })
 
 test('keyboard (0,0) contextmenu and Shift+F10 anchor page and divider menus to the row rect (#3098)', async () => {
