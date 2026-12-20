@@ -817,6 +817,7 @@ dependencies = [
  "futureox-design-foundation",
  "futureox-design-geometry",
  "futureox-design-native-accel",
+ "futureox-design-noise",
  "futureox-design-text",
  "image",
  "moxcms",

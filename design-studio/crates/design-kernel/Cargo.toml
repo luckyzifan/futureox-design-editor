@@ -38,7 +38,7 @@ default = [
 # desktop and WebAssembly builds keep all document adapters.
 document-interop = ["futureox-design-formats/fig"]
 pdf-interop = ["futureox-design-formats/pdf-interop"]
-heic-decode = []
+heic-decode = ["futureox-design-formats/heic"]
 heic-export = ["heic-decode"]
 video-export = ["futureox-design-runtime/video-export"]
 svg-export = []

@@ -12,6 +12,7 @@ fig = ["dep:libdeflater"]
 fig-zstd = ["fig", "dep:ruzstd"]
 sketch-legacy-plist = ["dep:plist", "dep:sha1", "dep:base64", "dep:unicode-segmentation", "dep:futureox-design-color"]
 pdf-interop = []
+heic = []
 
 [dependencies]
 futureox-design-foundation = { path = "../design-foundation" }

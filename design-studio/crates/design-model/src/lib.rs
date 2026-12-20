@@ -12,3 +12,4 @@ pub mod reviews;
 pub mod scene_hot_soa;
 pub mod text_case;
 pub mod text_types;
+pub mod texture_capture;

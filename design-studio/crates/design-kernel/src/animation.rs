@@ -652,7 +652,9 @@ impl MotionBlur {
             || !(0. ..=360.).contains(&self.shutter_angle)
             || !(2..=8).contains(&self.samples)
         {
-            return Err("Invalid motion blur settings (shutterAngle 0..=360, samples 2..=8)".into());
+            return Err(
+                "Invalid motion blur settings (shutterAngle 0..=360, samples 2..=8)".into(),
+            );
         }
         Ok(())
     }
@@ -1564,6 +1566,7 @@ mod ae_motion_tests {
             origin: [0.2, 0.8],
             backface_visible: false,
             visible: true,
+            extrusion: None,
         });
         doc.animations = vec![Clip {
             id: "c1".into(),
@@ -1601,7 +1604,13 @@ mod ae_motion_tests {
             },
         )
         .unwrap();
-        let sp = mid.nodes["n1"].spatial.as_ref().unwrap().pose.unwrap();
+        let sp = mid.nodes["n1"]
+            .spatial
+            .as_ref()
+            .unwrap()
+            .pose
+            .as_ref()
+            .unwrap();
         assert!((sp.rotate_x - 20.0).abs() < 1e-6);
         assert!((sp.rotate_y - -30.0).abs() < 1e-6);
         assert!((sp.rotate_z - 45.0).abs() < 1e-6);
@@ -1685,7 +1694,10 @@ mod ae_motion_tests {
         assert!((m[4] - 100.0).abs() < 0.5, "expected x ~ 100, got {}", m[4]);
         assert!((m[5] - 150.0).abs() < 0.5, "expected y ~ 150, got {}", m[5]);
         let angle_mid = m[1].atan2(m[0]).to_degrees();
-        assert!(angle_mid.abs() < 2.0, "expected tangent ~ 0 deg, got {angle_mid}");
+        assert!(
+            angle_mid.abs() < 2.0,
+            "expected tangent ~ 0 deg, got {angle_mid}"
+        );
 
         let (early, _) = sample(
             &doc,
@@ -1697,10 +1709,18 @@ mod ae_motion_tests {
         .unwrap();
         let em = early.nodes["n1"].transform.0;
         let angle_early = em[1].atan2(em[0]).to_degrees();
-        assert!(angle_early > 45.0, "expected steep upward tangent early, got {angle_early}");
+        assert!(
+            angle_early > 45.0,
+            "expected steep upward tangent early, got {angle_early}"
+        );
 
         // Reject malformed path with fewer than 2 points.
-        doc.animations[0].tracks[0].motion_path.as_mut().unwrap().points.pop();
+        doc.animations[0].tracks[0]
+            .motion_path
+            .as_mut()
+            .unwrap()
+            .points
+            .pop();
         assert!(validate(&doc).is_err());
     }
 

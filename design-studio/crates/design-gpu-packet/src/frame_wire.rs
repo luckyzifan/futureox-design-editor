@@ -70,9 +70,11 @@ impl Batch {
         self.writer.bytes.push(8);
         self.writer.field("node").map_err(|e| e.to_string())?;
         let start = self.writer.bytes.len();
-        node.serialize(&mut self.writer).map_err(|e| e.to_string())?;
+        node.serialize(&mut self.writer)
+            .map_err(|e| e.to_string())?;
         let canonical = &self.writer.bytes[start..];
-        let len = u32::try_from(canonical.len()).map_err(|_| String::from("Source identity too large"))?;
+        let len = u32::try_from(canonical.len())
+            .map_err(|_| String::from("Source identity too large"))?;
         out.reserve(4 + canonical.len());
         out.extend_from_slice(&len.to_le_bytes());
         out.extend_from_slice(canonical);
@@ -94,10 +96,14 @@ impl Batch {
         self.writer.field("node").map_err(|e| e.to_string())?;
         let start = self.writer.bytes.len();
         self.writer.node_start = start;
-        node.serialize(&mut self.writer).map_err(|e| e.to_string())?;
+        node.serialize(&mut self.writer)
+            .map_err(|e| e.to_string())?;
         self.writer.track_first_offsets = false;
         if self.writer.first_offsets_exact {
-            Ok(Some((&self.writer.bytes[start..], &self.writer.first_offsets)))
+            Ok(Some((
+                &self.writer.bytes[start..],
+                &self.writer.first_offsets,
+            )))
         } else {
             Ok(None)
         }
@@ -111,7 +117,9 @@ impl Batch {
 
     /// Complete the in-progress `NodeResource` started by `begin_node_resource`.
     pub fn finish_node_resource(&mut self, source_identity: u32) -> Result<&[u8], String> {
-        self.writer.field("sourceIdentity").map_err(|e| e.to_string())?;
+        self.writer
+            .field("sourceIdentity")
+            .map_err(|e| e.to_string())?;
         self.writer.number(f64::from(source_identity));
         self.writer.bytes.push(0);
         Ok(&self.writer.bytes)
@@ -130,9 +138,15 @@ impl Batch {
         Ok(())
     }
 
-    fn record_slice<T: Serialize + ?Sized>(&mut self, value: &T, zero_offsets: bool) -> Result<&[u8], String> {
+    fn record_slice<T: Serialize + ?Sized>(
+        &mut self,
+        value: &T,
+        zero_offsets: bool,
+    ) -> Result<&[u8], String> {
         self.writer.reset(zero_offsets, false);
-        value.serialize(&mut self.writer).map_err(|e| e.to_string())?;
+        value
+            .serialize(&mut self.writer)
+            .map_err(|e| e.to_string())?;
         Ok(&self.writer.bytes)
     }
 }
@@ -150,11 +164,15 @@ pub fn encode_frame<T: Serialize + ?Sized>(
     value: &T,
     estimated_strings: usize,
 ) -> Result<(Vec<u8>, usize), String> {
-    let byte_cap = 512usize.saturating_add(estimated_strings.saturating_mul(32)).min(4 * 1024 * 1024);
+    let byte_cap = 512usize
+        .saturating_add(estimated_strings.saturating_mul(32))
+        .min(4 * 1024 * 1024);
     let slot_cap = estimated_strings.saturating_mul(2).clamp(64, 1 << 20);
     let mut writer = Writer::with_capacity(byte_cap, slot_cap);
     value.serialize(&mut writer).map_err(|e| e.to_string())?;
-    let offset = writer.sequence_offset.ok_or("Missing frame sequence marker")?;
+    let offset = writer
+        .sequence_offset
+        .ok_or("Missing frame sequence marker")?;
     Ok((writer.bytes, offset))
 }
 
@@ -250,7 +268,11 @@ impl Writer {
     }
 
     fn grow_slots(&mut self) {
-        let new_len = self.slots.len().checked_mul(2).expect("string table capacity overflow");
+        let new_len = self
+            .slots
+            .len()
+            .checked_mul(2)
+            .expect("string table capacity overflow");
         let mut next = vec![StringSlot::default(); new_len];
         let mask = new_len - 1;
         let generation = self.generation;
@@ -297,7 +319,9 @@ impl Writer {
         }
         let length = u32::try_from(raw.len()).map_err(ser::Error::custom)?;
         let index = self.string_count;
-        self.string_count = index.checked_add(1).ok_or_else(|| ser::Error::custom("Frame string table overflow"))?;
+        self.string_count = index
+            .checked_add(1)
+            .ok_or_else(|| ser::Error::custom("Frame string table overflow"))?;
         if (self.string_count as usize) * 2 > self.slots.len() {
             self.grow_slots();
             mask = self.slots.len() - 1;
@@ -312,7 +336,13 @@ impl Writer {
         self.bytes.extend_from_slice(&header);
         let offset = u32::try_from(self.bytes.len()).map_err(ser::Error::custom)?;
         self.bytes.extend_from_slice(raw);
-        self.slots[idx] = StringSlot { hash, offset, len: length, id: index, generation };
+        self.slots[idx] = StringSlot {
+            hash,
+            offset,
+            len: length,
+            id: index,
+            generation,
+        };
         Ok(())
     }
 
@@ -404,7 +434,11 @@ impl<'a> ser::Serializer for KeySerializer<'a> {
     fn serialize_some<T: Serialize + ?Sized>(self, v: &T) -> Result<(), Error> {
         v.serialize(self)
     }
-    fn serialize_newtype_struct<T: Serialize + ?Sized>(self, _: &'static str, v: &T) -> Result<(), Error> {
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        v: &T,
+    ) -> Result<(), Error> {
         v.serialize(self)
     }
     fn serialize_bool(self, _: bool) -> Result<(), Error> {
@@ -422,16 +456,34 @@ impl<'a> ser::Serializer for KeySerializer<'a> {
     fn serialize_unit_struct(self, _: &'static str) -> Result<(), Error> {
         Err(ser::Error::custom("Non-string frame map key"))
     }
-    fn serialize_newtype_variant<T: Serialize + ?Sized>(self, _: &'static str, _: u32, _: &'static str, _: &T) -> Result<(), Error> {
+    fn serialize_newtype_variant<T: Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: &T,
+    ) -> Result<(), Error> {
         Err(ser::Error::custom("Non-string frame map key"))
     }
     key_reject_compound!(serialize_seq, Option<usize>);
     key_reject_compound!(serialize_tuple, usize);
     key_reject_compound!(serialize_tuple_struct, &'static str, usize);
-    key_reject_compound!(serialize_tuple_variant, &'static str, u32, &'static str, usize);
+    key_reject_compound!(
+        serialize_tuple_variant,
+        &'static str,
+        u32,
+        &'static str,
+        usize
+    );
     key_reject_compound!(serialize_map, Option<usize>);
     key_reject_compound!(serialize_struct, &'static str, usize);
-    key_reject_compound!(serialize_struct_variant, &'static str, u32, &'static str, usize);
+    key_reject_compound!(
+        serialize_struct_variant,
+        &'static str,
+        u32,
+        &'static str,
+        usize
+    );
     fn is_human_readable(&self) -> bool {
         true
     }
@@ -492,12 +544,18 @@ impl<'a> ser::Serializer for &'a mut Writer {
             if entry.0 != bits {
                 *entry = (
                     bits,
-                    zmij::Buffer::new().format_finite(v).parse::<f64>().map_err(ser::Error::custom)?,
+                    zmij::Buffer::new()
+                        .format_finite(v)
+                        .parse::<f64>()
+                        .map_err(ser::Error::custom)?,
                 );
             }
             entry.1
         } else {
-            zmij::Buffer::new().format_finite(v).parse::<f64>().map_err(ser::Error::custom)?
+            zmij::Buffer::new()
+                .format_finite(v)
+                .parse::<f64>()
+                .map_err(ser::Error::custom)?
         };
         self.number(n);
         Ok(())
@@ -538,7 +596,11 @@ impl<'a> ser::Serializer for &'a mut Writer {
     fn serialize_unit_variant(self, _: &'static str, _: u32, v: &'static str) -> Result<(), Error> {
         self.field(v)
     }
-    fn serialize_newtype_struct<T: Serialize + ?Sized>(self, name: &'static str, v: &T) -> Result<(), Error> {
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(
+        self,
+        name: &'static str,
+        v: &T,
+    ) -> Result<(), Error> {
         if name == "GpuFrameSequence"
             && self.sequence_offset.replace(self.bytes.len() + 1).is_some()
         {
@@ -561,7 +623,10 @@ impl<'a> ser::Serializer for &'a mut Writer {
     }
     fn serialize_seq(self, _: Option<usize>) -> Result<Compound<'a>, Error> {
         self.bytes.push(7);
-        Ok(Compound { writer: self, extra: false })
+        Ok(Compound {
+            writer: self,
+            extra: false,
+        })
     }
     fn serialize_tuple(self, _: usize) -> Result<Compound<'a>, Error> {
         self.serialize_seq(None)
@@ -579,11 +644,17 @@ impl<'a> ser::Serializer for &'a mut Writer {
         self.bytes.push(8);
         self.field(k)?;
         self.bytes.push(7);
-        Ok(Compound { writer: self, extra: true })
+        Ok(Compound {
+            writer: self,
+            extra: true,
+        })
     }
     fn serialize_map(self, _: Option<usize>) -> Result<Compound<'a>, Error> {
         self.bytes.push(8);
-        Ok(Compound { writer: self, extra: false })
+        Ok(Compound {
+            writer: self,
+            extra: false,
+        })
     }
     fn serialize_struct(self, _: &'static str, _: usize) -> Result<Compound<'a>, Error> {
         self.serialize_map(None)
@@ -598,7 +669,10 @@ impl<'a> ser::Serializer for &'a mut Writer {
         self.bytes.push(8);
         self.field(k)?;
         self.bytes.push(8);
-        Ok(Compound { writer: self, extra: true })
+        Ok(Compound {
+            writer: self,
+            extra: true,
+        })
     }
     fn is_human_readable(&self) -> bool {
         true
@@ -668,7 +742,9 @@ macro_rules! structure {
                         let at = self.writer.bytes.len();
                         v.serialize(&mut *self.writer)?;
                         if self.writer.bytes.len() == at + 9 && self.writer.bytes[at] == 4 {
-                            self.writer.first_offsets.push(at + 1 - self.writer.node_start);
+                            self.writer
+                                .first_offsets
+                                .push(at + 1 - self.writer.node_start);
                         } else {
                             self.writer.first_offsets_exact = false;
                         }
@@ -685,145 +761,6 @@ macro_rules! structure {
 }
 structure!(SerializeStruct);
 structure!(SerializeStructVariant);
-
-#[cfg(test)]
-#[test]
-#[ignore = "isolated native CPU benchmark; run with --ignored --nocapture"]
-fn benchmark_node_resource_serialization() {
-    #[derive(serde::Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Path {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        opaque_rect: Option<[f64; 4]>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        area: Option<Area>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        sample_count: Option<u8>,
-        rect: [f64; 4],
-        first: u32,
-        count: u32,
-        rule: &'static str,
-    }
-    #[derive(serde::Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Area {
-        first: u32,
-        count: u32,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        fingerprint: Option<[u32; 2]>,
-    }
-    #[derive(serde::Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Paint {
-        kind: &'static str,
-        visible: bool,
-        opacity: f64,
-        blend: &'static str,
-        color: &'static str,
-    }
-    #[derive(serde::Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Stroke {
-        path: Path,
-        paint: Paint,
-        align: &'static str,
-    }
-    #[derive(serde::Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Node<'a> {
-        opaque_coverage: bool,
-        passthrough: bool,
-        backdrop_box: [f64; 4],
-        id: &'a str,
-        rect: [f64; 4],
-        matrix: [f64; 6],
-        inverse: [f64; 6],
-        size: [f64; 2],
-        fill: Path,
-        fills: Vec<Paint>,
-        strokes: Vec<Stroke>,
-        children: Vec<&'a str>,
-        mask: bool,
-        clip: bool,
-        opacity: f64,
-        blend: &'static str,
-        effects: Vec<()>,
-    }
-    let ids: Vec<String> = (0..1010).map(|i| format!("n-{i}")).collect();
-    fn node(id: &str) -> Node<'_> {
-        Node {
-                opaque_coverage: true,
-                passthrough: false,
-                backdrop_box: [0.0, 0.0, 1280.0, 800.0],
-                id,
-                rect: [0.0, 0.0, 24.0, 18.0],
-                matrix: [1.0, 0.0, 0.0, 1.0, 10.0, 10.0],
-                inverse: [1.0, 0.0, 0.0, 1.0, -10.0, -10.0],
-                size: [24.0, 18.0],
-                fill: Path {
-                opaque_rect: None,
-                area: Some(Area { first: 0, count: 40, fingerprint: Some([1, 2]) }),
-                sample_count: Some(4),
-                rect: [0.0, 0.0, 24.0, 18.0],
-                first: 0,
-                count: 12,
-                rule: "nonzero",
-                },
-                fills: vec![Paint {
-                kind: "solid",
-                visible: true,
-                opacity: 1.0,
-                blend: "normal",
-                color: "#2b59c3",
-                }],
-                strokes: vec![Stroke {
-                path: Path {
-                    opaque_rect: None,
-                    area: Some(Area { first: 40, count: 60, fingerprint: Some([3, 4]) }),
-                    sample_count: Some(4),
-                    rect: [0.0, 0.0, 26.0, 20.0],
-                    first: 12,
-                    count: 12,
-                    rule: "nonzero",
-                },
-                paint: Paint {
-                    kind: "solid",
-                    visible: true,
-                    opacity: 1.0,
-                    blend: "normal",
-                    color: "#102030",
-                },
-                align: "center",
-            }],
-            children: Vec::new(),
-                mask: false,
-                clip: false,
-                opacity: 1.0,
-                blend: "normal",
-                effects: Vec::new(),
-        }
-    }
-    let mut batch = Batch::new();
-    let mut total = 0usize;
-    let mut samples = Vec::with_capacity(200);
-    for _ in 0..200 {
-        let start = std::time::Instant::now();
-        for id in &ids {
-            let n = node(id);
-            let (encoded, offsets) = batch.begin_node_resource(&n, true).unwrap().unwrap();
-            total += encoded.len() + offsets.len();
-            total += batch.finish_node_resource(7).unwrap().len();
-        }
-        samples.push(start.elapsed().as_secs_f64() * 1000.0);
-    }
-    samples.sort_by(|a, b| a.total_cmp(b));
-    eprintln!(
-        "SER 1010 nodes: median={:.3}ms p10={:.3}ms min={:.3}ms (bytes={total})",
-        samples[samples.len() / 2],
-        samples[samples.len() / 10],
-        samples[0]
-    );
-}
 
 #[cfg(test)]
 #[test]
@@ -847,7 +784,10 @@ fn replayed_field_ids_match_independent_encoding_when_values_collide_with_field_
         let record = Record {
             node: "node",
             source_identity: "sourceIdentity",
-            nested: Inner { source_identity: "first", first: round },
+            nested: Inner {
+                source_identity: "first",
+                first: round,
+            },
             values: vec!["node", "first", "nested", "values"],
         };
         assert_eq!(
@@ -868,7 +808,11 @@ fn borrowed_field_names_and_dynamic_values_share_the_same_wire_ids() {
     }
     let names = std::collections::BTreeMap::from([("a".to_owned(), "b"), ("b".to_owned(), "a")]);
     assert_eq!(
-        encode(&Example { a: "b".into(), b: "a".into() }).unwrap(),
+        encode(&Example {
+            a: "b".into(),
+            b: "a".into()
+        })
+        .unwrap(),
         encode(&names).unwrap()
     );
 }
@@ -884,19 +828,8 @@ fn metadata_f32_matches_the_json_number_seen_by_javascript() {
         state
     });
     let edges = [
-        0,
-        0x80000000,
-        1,
-        0x007fffff,
-        0x00800000,
-        0x3dcccccd,
-        0x3f800000,
-        0xbf800000,
-        0x7f7fffff,
-        0xff7fffff,
-        0x7f800000,
-        0xff800000,
-        0x7fc00001,
+        0, 0x80000000, 1, 0x007fffff, 0x00800000, 0x3dcccccd, 0x3f800000, 0xbf800000, 0x7f7fffff,
+        0xff7fffff, 0x7f800000, 0xff800000, 0x7fc00001,
     ];
     let integer_boundaries = [
         -16_777_216.0f32,
@@ -926,9 +859,16 @@ fn metadata_f32_matches_the_json_number_seen_by_javascript() {
         let value = f32::from_bits(bits);
         let bytes = encode(&value).unwrap();
         if value.is_finite() {
-            let reference = serde_json::to_string(&value).unwrap().parse::<f64>().unwrap();
+            let reference = serde_json::to_string(&value)
+                .unwrap()
+                .parse::<f64>()
+                .unwrap();
             assert_eq!(bytes[0], 4);
-            assert_eq!(bytes[1..], reference.to_le_bytes(), "f32 bits {bits:08x} ({value})");
+            assert_eq!(
+                bytes[1..],
+                reference.to_le_bytes(),
+                "f32 bits {bits:08x} ({value})"
+            );
         } else {
             assert_eq!(bytes, [1]);
         }
@@ -947,11 +887,20 @@ fn batched_records_match_independent_encoding_after_dictionary_and_scalar_reuse(
     let mut batch = Batch::new();
     for (name, first) in [("first", 48), ("other", 2), ("first", 17)] {
         let values = [1.0 / 3.0, -0.0, f32::from_bits(1), -4.125];
-        let record = Record { name, first, values };
+        let record = Record {
+            name,
+            first,
+            values,
+        };
         assert_eq!(batch.encode(&record).unwrap(), encode(&record).unwrap());
         assert_eq!(
             batch.encode_source(&record).unwrap(),
-            encode(&Record { name, first: 0, values }).unwrap()
+            encode(&Record {
+                name,
+                first: 0,
+                values
+            })
+            .unwrap()
         );
     }
 }
@@ -980,7 +929,11 @@ fn map_keys_and_single_pass_node_resource_match_reference_encoding() {
     }
 
     let mut batch = Batch::new();
-    for (id, first, source_identity) in [("node", 42, 7), ("shape-1", 0, 19), ("sourceIdentity", 999, 3)] {
+    for (id, first, source_identity) in [
+        ("node", 42, 7),
+        ("shape-1", 0, 19),
+        ("sourceIdentity", 999, 3),
+    ] {
         let node = MockNode {
             id,
             fill: Path { first, count: 12 },
@@ -993,9 +946,16 @@ fn map_keys_and_single_pass_node_resource_match_reference_encoding() {
         for &offset in offsets {
             fast_source[4 + offset..4 + offset + 8].fill(0);
         }
-        let fast_resource = batch.finish_node_resource(source_identity).unwrap().to_vec();
+        let fast_resource = batch
+            .finish_node_resource(source_identity)
+            .unwrap()
+            .to_vec();
 
-        let expected_resource = encode(&NodeResource { node: &node, source_identity }).unwrap();
+        let expected_resource = encode(&NodeResource {
+            node: &node,
+            source_identity,
+        })
+        .unwrap();
         assert_eq!(fast_resource, expected_resource);
 
         let mut slow_source = Vec::new();

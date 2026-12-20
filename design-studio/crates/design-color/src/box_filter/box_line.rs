@@ -41,7 +41,7 @@ pub(super) fn exact_line_by_exponents<const CHANNELS: usize>(
     line: &[[f32; CHANNELS]],
     window: i32,
 ) -> bool {
-    crate::native_accel::exact_line_by_exponents(line.as_flattened(), window)
+    futureox_design_native_accel::exact_line_by_exponents(line.as_flattened(), window)
 }
 
 /// Exact lines only ([`exact_line_by_exponents`]). The window sums are exact,
@@ -58,13 +58,13 @@ fn filter_exact_line<const CHANNELS: usize>(
     if CHANNELS == 4 {
         let (src4, _) = source.as_flattened().as_chunks::<4>();
         let (dst4, _) = dest.as_flattened_mut().as_chunks_mut::<4>();
-        crate::native_accel::box_blur_exact_rgba_line(src4, dst4, radius, clamp_edges);
+        futureox_design_native_accel::box_blur_exact_rgba_line(src4, dst4, radius, clamp_edges);
         return;
     }
     if CHANNELS == 1 {
         let (src1, _) = source.as_flattened().as_chunks::<1>();
         let (dst1, _) = dest.as_flattened_mut().as_chunks_mut::<1>();
-        crate::native_accel::box_blur_exact_alpha_line(src1, dst1, radius, clamp_edges);
+        futureox_design_native_accel::box_blur_exact_alpha_line(src1, dst1, radius, clamp_edges);
         return;
     }
     if clamp_edges {
@@ -85,7 +85,7 @@ fn filter_exact_edge_line<const CLAMP_EDGES: bool, const CHANNELS: usize>(
     }
     #[cfg(not(target_arch = "wasm32"))]
     if CHANNELS == 4 {
-        crate::native_accel::box_blur_exact_rgba_flat(
+        futureox_design_native_accel::box_blur_exact_rgba_flat(
             source.as_flattened(),
             dest.as_flattened_mut(),
             radius,
@@ -321,10 +321,12 @@ pub(super) fn repeat_column<const C: usize>(
     let a = &source[start - height..start];
     let b = &source[start..start + height];
     let bits = |row: &[f32; C]| row.map(f32::to_bits);
-    if bits(&a[height / 2]) != bits(&b[height / 2])
-        || bytemuck::cast_slice::<f32, u32>(a.as_flattened())
-            != bytemuck::cast_slice::<f32, u32>(b.as_flattened())
-    {
+    let all_equal = a.iter().zip(b).all(|(left, right)| {
+        left.iter()
+            .zip(right)
+            .all(|(x, y)| x.to_bits() == y.to_bits())
+    });
+    if bits(&a[height / 2]) != bits(&b[height / 2]) || !all_equal {
         return false;
     }
     dest.copy_within(start - height..start, start);

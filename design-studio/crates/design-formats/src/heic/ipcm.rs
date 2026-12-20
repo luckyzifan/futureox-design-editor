@@ -3,13 +3,13 @@
 
 use super::DecodedHeic;
 
-pub(crate) const MAX_PIXELS: u64 = 16_777_216;
-pub(crate) const CODING_BLOCK: u32 = 32;
+pub const MAX_PIXELS: u64 = 16_777_216;
+pub const CODING_BLOCK: u32 = 32;
 
 /// Pure-Rust decoder for lossless HEVC I_PCM 4:4:4 HEIC stills (matching
 /// `heic_export::encode`). Fails closed on compressed/inter-predicted HEVC
 /// payloads rather than silently misinterpreting pixels.
-pub(crate) fn decode_ipcm(bytes: &[u8]) -> Result<DecodedHeic, String> {
+pub fn decode_ipcm(bytes: &[u8]) -> Result<DecodedHeic, String> {
     let top = parse_iso_boxes(bytes)?;
     let ftyp = find_box(&top, b"ftyp").ok_or("HEIC file is missing ftyp box")?;
     if ftyp.len() < 8
@@ -243,12 +243,12 @@ fn decode_ipcm_slice(
     Ok(())
 }
 
-pub(crate) fn pad_block(value: u32) -> Result<u32, String> {
+pub fn pad_block(value: u32) -> Result<u32, String> {
     let padded = u64::from(value).div_ceil(u64::from(CODING_BLOCK)) * u64::from(CODING_BLOCK);
     u32::try_from(padded).map_err(|_| "HEIC dimensions overflow".to_string())
 }
 
-pub(crate) struct Context {
+pub struct Context {
     state: u8,
     mps: u8,
 }
@@ -256,22 +256,22 @@ pub(crate) struct Context {
 impl Context {
     /// I-slice `part_mode` ctxIdx 0, initValue 184, SliceQpY 26.
     /// Equations 9-4..9-6 yield pStateIdx 0 and valMps 1.
-    pub(crate) fn part_mode() -> Self {
+    pub fn part_mode() -> Self {
         Self { state: 0, mps: 1 }
     }
 }
 
-pub(crate) struct Cabac {
+pub struct Cabac {
     low: u32,
     range: u32,
     bits_left: i32,
     buffered: u32,
     buffered_count: i32,
-    pub(crate) bits: BitWriter,
+    pub bits: BitWriter,
 }
 
 impl Cabac {
-    pub(crate) fn with_capacity(bytes: usize) -> Self {
+    pub fn with_capacity(bytes: usize) -> Self {
         Self {
             low: 0,
             range: 510,
@@ -282,7 +282,7 @@ impl Cabac {
         }
     }
 
-    pub(crate) fn start(&mut self) {
+    pub fn start(&mut self) {
         self.low = 0;
         self.range = 510;
         self.bits_left = 23;
@@ -290,7 +290,7 @@ impl Cabac {
         self.buffered_count = 0;
     }
 
-    pub(crate) fn encode_bin(&mut self, bin: u32, ctx: &mut Context) {
+    pub fn encode_bin(&mut self, bin: u32, ctx: &mut Context) {
         let q = ((self.range >> 6) & 3) as usize;
         let lps = u32::from(LPS[ctx.state as usize][q]);
         self.range -= lps;
@@ -315,7 +315,7 @@ impl Cabac {
         }
     }
 
-    pub(crate) fn encode_trm(&mut self, bin: bool) {
+    pub fn encode_trm(&mut self, bin: bool) {
         self.range -= 2;
         if bin {
             self.low = self.low.wrapping_add(self.range).wrapping_shl(7);
@@ -331,13 +331,13 @@ impl Cabac {
         self.test_and_write_out();
     }
 
-    pub(crate) fn pcm_align(&mut self) {
+    pub fn pcm_align(&mut self) {
         self.finish();
         self.bits.write(1, 1);
         self.bits.align_zero();
     }
 
-    pub(crate) fn finish(&mut self) {
+    pub fn finish(&mut self) {
         let shift = 32 - self.bits_left;
         if self.low >> shift != 0 {
             self.bits.write(self.buffered + 1, 8);
@@ -388,14 +388,14 @@ impl Cabac {
     }
 }
 
-pub(crate) struct BitWriter {
+pub struct BitWriter {
     bytes: Vec<u8>,
     held: u8,
     held_count: u32,
 }
 
 impl BitWriter {
-    pub(crate) fn with_capacity(bytes: usize) -> Self {
+    pub fn with_capacity(bytes: usize) -> Self {
         Self {
             bytes: Vec::with_capacity(bytes),
             held: 0,
@@ -403,7 +403,7 @@ impl BitWriter {
         }
     }
 
-    pub(crate) fn write(&mut self, bits: u32, n: u32) {
+    pub fn write(&mut self, bits: u32, n: u32) {
         assert!(n > 0 && n <= 32, "bit count {n}");
         if n < 32 {
             assert!(
@@ -452,11 +452,11 @@ impl BitWriter {
         self.held_count = next_held_count;
     }
 
-    pub(crate) fn write_flag(&mut self, value: bool) {
+    pub fn write_flag(&mut self, value: bool) {
         self.write(u32::from(value), 1);
     }
 
-    pub(crate) fn write_ue(&mut self, value: u32) {
+    pub fn write_ue(&mut self, value: u32) {
         let code = u64::from(value) + 1;
         let zeros = 63 - code.leading_zeros();
         if zeros > 0 {
@@ -467,7 +467,7 @@ impl BitWriter {
         self.write(code as u32, width);
     }
 
-    pub(crate) fn write_se(&mut self, value: i32) {
+    pub fn write_se(&mut self, value: i32) {
         let mapped = if value > 0 {
             (value as u32) * 2 - 1
         } else if value < 0 {
@@ -478,8 +478,7 @@ impl BitWriter {
         self.write_ue(mapped);
     }
 
-    #[cfg(feature = "heic-export")]
-    pub(crate) fn write_bytes(&mut self, data: &[u8]) {
+    pub fn write_bytes(&mut self, data: &[u8]) {
         assert_eq!(self.held_count, 0, "byte write requires alignment");
         self.bytes.extend_from_slice(data);
     }
@@ -493,13 +492,12 @@ impl BitWriter {
         self.held_count = 0;
     }
 
-    pub(crate) fn byte_alignment(&mut self) {
+    pub fn byte_alignment(&mut self) {
         self.write(1, 1);
         self.align_zero();
     }
 
-    #[cfg(feature = "heic-export")]
-    pub(crate) fn into_bytes(self) -> Vec<u8> {
+    pub fn into_bytes(self) -> Vec<u8> {
         assert_eq!(self.held_count, 0, "bitstream is not byte aligned");
         self.bytes
     }

@@ -10,7 +10,6 @@ use std::{
     fs,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
-    time::Instant,
 };
 struct Fixture(PathBuf);
 impl Fixture {
@@ -380,8 +379,7 @@ async fn references_cannot_reinterpret_unknown_text_fields_as_resource_placehold
 }
 
 #[tokio::test]
-#[ignore = "explicit local size/time benchmark with the bundled full CJK font"]
-async fn cjk_font_multiple_revision_size_and_time_benchmark() {
+async fn cjk_font_multiple_revisions_reuse_one_asset_and_keep_snapshots_small() {
     let f = Fixture::new();
     let store = WorkspaceStore::open(&f.db()).await.unwrap();
     let font = fs::read(
@@ -392,11 +390,8 @@ async fn cjk_font_multiple_revision_size_and_time_benchmark() {
     let encoded = base64::engine::general_purpose::STANDARD.encode(&font);
     let mut doc = document(&encoded);
     let raw = serde_json::to_vec(&doc).unwrap().len();
-    let started = Instant::now();
-    let mut times = Vec::new();
-    for revision in 1..=12 {
+    for revision in 1..=2 {
         doc["name"] = json!(format!("CJK edit {revision}"));
-        let now = Instant::now();
         store
             .commit(
                 &doc,
@@ -409,7 +404,6 @@ async fn cjk_font_multiple_revision_size_and_time_benchmark() {
             )
             .await
             .unwrap();
-        times.push(now.elapsed().as_millis());
     }
     let mut conn = f.connection().await;
     let assets: i64 = sqlx::query_scalar("SELECT count(*) FROM assets")
@@ -426,22 +420,6 @@ async fn cjk_font_multiple_revision_size_and_time_benchmark() {
     store.close().await;
     let file_bytes = fs::metadata(f.db()).unwrap().len();
     assert!(file_bytes < (raw * 2) as u64);
-    eprintln!(
-        "WORKSPACE_CJK_BENCH {{ profile: {:?}, revisions: 12, fontBytes: {}, originalJsonBytes: {}, assets: {}, snapshotBytes: {}, databaseBytes: {}, oldFullSnapshotBytes: {}, elapsedMs: {}, commitMs: {:?} }}",
-        if cfg!(debug_assertions) {
-            "debug"
-        } else {
-            "release"
-        },
-        font.len(),
-        raw,
-        assets,
-        snapshots,
-        file_bytes,
-        raw * 12,
-        started.elapsed().as_millis(),
-        times
-    );
 }
 
 #[tokio::test]
