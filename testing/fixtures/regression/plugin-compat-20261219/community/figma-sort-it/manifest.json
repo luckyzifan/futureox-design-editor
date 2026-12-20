@@ -1,0 +1,16 @@
+{
+  "name": "Sort It",
+  "id": "731324768889901500",
+  "api": "1.0.0",
+  "main": "code.js",
+  "menu": [
+    {
+      "name": "Sort A-Z",
+      "command": "asc"
+    },
+    {
+      "name": "Sort Z-A",
+      "command": "desc"
+    }
+  ]
+}
