@@ -619,7 +619,6 @@ fn uniform_grid_tracks(
         })
         .fold(0., f64::max);
     if !slots.is_empty() && sizing.width == SizeMode::Hug {
-        let mut unit_fr = 0.0_f64;
         let p = nodes.get_mut(id).unwrap();
         resize(
             p,
