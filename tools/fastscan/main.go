@@ -8,6 +8,9 @@
 //  3. Multi-AI-Client MCP session multiplexer (`--mcp-gateway --listen <endpoint> --upstream <endpoint>`):
 //     routes concurrent local AI coding clients over one authoritative MCP session
 //     with per-client JSON-RPC ID isolation, 16 MiB frame admission, and content-free metrics.
+//  4. WASM input fingerprint helper (`--wasm-fingerprint`):
+//     reads `{"root":DIR,"options":"...","files":[REL,...]}` on stdin and prints
+//     the same SHA-256 framing as `design-studio/scripts/build-web.py`.
 package main
 
 import (
@@ -197,15 +200,30 @@ func main() {
 		fs := flag.NewFlagSet("fastscan", flag.ContinueOnError)
 		casMode := fs.Bool("cas-daemon", false, "run resident local CAS & FastCDC daemon")
 		mcpMode := fs.Bool("mcp-gateway", false, "run local multi-client MCP JSON-RPC multiplexer")
+		fingerprintMode := fs.Bool("wasm-fingerprint", false, "hash canonical WASM build inputs from a JSON request on stdin")
 		listenAddr := fs.String("listen", "", "local unix socket path or 127.0.0.1:port")
 		upstreamAddr := fs.String("upstream", "", "upstream MCP unix socket path or 127.0.0.1:port")
 		if err := fs.Parse(os.Args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, "fastscan:", err)
 			os.Exit(2)
 		}
-		if *casMode && *mcpMode {
-			fmt.Fprintln(os.Stderr, "fastscan: --cas-daemon and --mcp-gateway are mutually exclusive")
+		if *casMode && *mcpMode || *fingerprintMode && (*casMode || *mcpMode) {
+			fmt.Fprintln(os.Stderr, "fastscan: --cas-daemon, --mcp-gateway and --wasm-fingerprint are mutually exclusive")
 			os.Exit(2)
+		}
+		if *fingerprintMode {
+			var req wasmFingerprintRequest
+			if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+				fmt.Fprintln(os.Stderr, "fastscan wasm-fingerprint: invalid request:", err)
+				os.Exit(2)
+			}
+			digest, err := wasmInputFingerprint(req)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "fastscan wasm-fingerprint:", err)
+				os.Exit(1)
+			}
+			fmt.Println(digest)
+			return
 		}
 		if *casMode {
 			if err := runCasDaemonCLI(*listenAddr); err != nil {

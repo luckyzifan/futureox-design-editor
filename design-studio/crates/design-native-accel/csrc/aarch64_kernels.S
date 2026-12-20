@@ -3,7 +3,7 @@
 //   - futureox_asm_aarch64_rgba8_is_fully_opaque: exact RGBA alpha scan.
 //   - futureox_asm_aarch64_unorm8_to_f32: exact float(u8) / 255.0f conversion.
 // AAPCS64 leaf functions clobber only caller-saved registers (x0-x7, w3,
-// v0-v6, v30/v31). No stack or literal-pool access is required.
+// v0-v6, v16-v19, v30/v31). No stack or literal-pool access is required.
 
 #if defined(__APPLE__)
 #define FO_SYM(name) _##name
@@ -24,6 +24,29 @@ FO_SYM(futureox_asm_aarch64_rgba8_is_fully_opaque):
     mov x2, #0
     mov w3, #255
     dup v0.16b, w3
+.Lopaque_vec256_loop:
+    sub x4, x1, x2
+    cmp x4, #256
+    b.lo .Lopaque_vec_loop
+    add x5, x0, x2
+    ld4 {v1.16b, v2.16b, v3.16b, v4.16b}, [x5]
+    mov v5.16b, v4.16b
+    add x6, x5, #64
+    ld4 {v1.16b, v2.16b, v3.16b, v4.16b}, [x6]
+    and v5.16b, v5.16b, v4.16b
+    add x6, x5, #128
+    ld4 {v1.16b, v2.16b, v3.16b, v4.16b}, [x6]
+    and v5.16b, v5.16b, v4.16b
+    add x6, x5, #192
+    ld4 {v1.16b, v2.16b, v3.16b, v4.16b}, [x6]
+    and v5.16b, v5.16b, v4.16b
+    cmeq v5.16b, v5.16b, v0.16b
+    uminv b5, v5.16b
+    umov w4, v5.b[0]
+    cmp w4, #255
+    b.ne .Lopaque_no
+    add x2, x2, #256
+    b .Lopaque_vec256_loop
 .Lopaque_vec_loop:
     sub x4, x1, x2
     cmp x4, #64
@@ -62,11 +85,19 @@ FO_SYM(futureox_asm_aarch64_rgba8_is_fully_opaque):
 .type FO_SYM(futureox_asm_aarch64_unorm8_to_f32), %function
 #endif
 FO_SYM(futureox_asm_aarch64_unorm8_to_f32):
-    // x0 = src u8*, x1 = dst float*, x2 = count. Writes exact f32(src)/255.0f.
+    // x0 = src u8*, x1 = dst float*, x2 = count. Writes exact f32(src)/255.0f
+    // via a compensated multiply: fl(x*r_lo + x*r_hi) is bit-identical to
+    // IEEE division for every byte value 0..255 (exhaustively verified), while
+    // replacing four vector fdivs per 16 values with fmul/fmla pairs.
     cbz x2, .Lunorm_done
-    movz w3, #0x437f, lsl #16
+    movz w3, #0x8081
+    movk w3, #0x3b80, lsl #16
     fmov s30, w3
-    dup v31.4s, v30.s[0]
+    dup v30.4s, v30.s[0]
+    movz w4, #0xfeff
+    movk w4, #0xaf7e, lsl #16
+    fmov s31, w4
+    dup v31.4s, v31.s[0]
     mov x4, #0
 .Lunorm_vec_loop:
     sub x5, x2, x4
@@ -84,15 +115,19 @@ FO_SYM(futureox_asm_aarch64_unorm8_to_f32):
     ucvtf v4.4s, v4.4s
     ucvtf v5.4s, v5.4s
     ucvtf v6.4s, v6.4s
-    fdiv v3.4s, v3.4s, v31.4s
-    fdiv v4.4s, v4.4s, v31.4s
-    fdiv v5.4s, v5.4s, v31.4s
-    fdiv v6.4s, v6.4s, v31.4s
+    fmul v16.4s, v3.4s, v31.4s
+    fmul v17.4s, v4.4s, v31.4s
+    fmul v18.4s, v5.4s, v31.4s
+    fmul v19.4s, v6.4s, v31.4s
+    fmla v16.4s, v3.4s, v30.4s
+    fmla v17.4s, v4.4s, v30.4s
+    fmla v18.4s, v5.4s, v30.4s
+    fmla v19.4s, v6.4s, v30.4s
     add x7, x1, x4, lsl #2
-    str q3, [x7], #16
-    str q4, [x7], #16
-    str q5, [x7], #16
-    str q6, [x7], #16
+    str q16, [x7], #16
+    str q17, [x7], #16
+    str q18, [x7], #16
+    str q19, [x7], #16
     add x4, x4, #16
     b .Lunorm_vec_loop
 .Lunorm_tail:
@@ -101,7 +136,8 @@ FO_SYM(futureox_asm_aarch64_unorm8_to_f32):
     add x6, x0, x4
     ldrb w3, [x6]
     ucvtf s0, w3
-    fdiv s0, s0, s30
+    fmul s1, s0, s31
+    fmadd s0, s0, s30, s1
     add x7, x1, x4, lsl #2
     str s0, [x7]
     add x4, x4, #1

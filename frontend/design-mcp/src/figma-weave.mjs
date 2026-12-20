@@ -685,11 +685,6 @@ export class LocalWeaveRuntime {
     if (args.input === undefined) {
       return failEnvelope('weave_run_model', 'invalid_params', 'input is required', identity)
     }
-    while (this.predictions.size >= this.maxPredictions) {
-      const oldest = this.predictions.keys().next().value
-      if (oldest === undefined) break
-      this.predictions.delete(oldest)
-    }
     const predictionId = `weave-pred-${randomUUID()}`
     const spec = CATALOG_BY_ID.get(modelId)
     if (spec) {
@@ -705,7 +700,7 @@ export class LocalWeaveRuntime {
         ...(outcome.error ? { error: outcome.error } : {}),
         createdAt: new Date().toISOString(),
       }
-      this.predictions.set(predictionId, record)
+      this.recordPrediction(predictionId, record)
       return okEnvelope('weave_run_model', identity, record)
     }
     const unavailable = {
@@ -719,8 +714,19 @@ export class LocalWeaveRuntime {
       createdAt: new Date().toISOString(),
       message: `Model ${modelId} requires a remote cloud-credit AI service and cannot run offline in local-first Futureox Design.`,
     }
-    this.predictions.set(predictionId, unavailable)
+    this.recordPrediction(predictionId, unavailable)
     return okEnvelope('weave_run_model', identity, unavailable)
+  }
+
+  /** Admit at insertion time: concurrent processors finish after an await, so a
+   * pre-await eviction check can let every caller pass and exceed the cap. */
+  recordPrediction(predictionId, record) {
+    while (this.predictions.size >= this.maxPredictions) {
+      const oldest = this.predictions.keys().next().value
+      if (oldest === undefined) break
+      this.predictions.delete(oldest)
+    }
+    this.predictions.set(predictionId, record)
   }
 
   getModelRunOutput(args = {}, identity = {}) {

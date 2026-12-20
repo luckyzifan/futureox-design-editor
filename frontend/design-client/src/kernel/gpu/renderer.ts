@@ -116,16 +116,9 @@ import * as spatialFilterOps from './renderer-spatial-filters'
 import * as progressiveBlurOps from './renderer-progressive-blur'
 import * as glassReplayOps from './renderer-glass-and-replay'
 
-function gradientSamplingParameters(p: GpuPaint) {
-  return {
-    kind: p.kind,
-    color: '#000000',
-    angle: p.angle,
-    transform: p.transform,
-    stops: p.stops.map(s => ({ offset: s.offset, color: '#000000' })),
-    ...(p.spreadMethod && p.spreadMethod !== 'pad' ? { spreadMethod: p.spreadMethod } : {}),
-  }
-}
+import { gradientSamplingParameters } from './gradient-paint-over'
+import { canBatchSolids } from './viewport-solids'
+import { viewportRuns } from './viewport-runs'
 export class GpuRenderer {
   private canvasBlurEnabled = import.meta.env.VITE_DESIGN_CANVAS_BLUR_FLOAT !== '0'
   private encodeYield = new EncodeYield()
@@ -3639,13 +3632,7 @@ export class GpuRenderer {
     }
     return {targets,end}
   }
-  private analyticSolidBatchEnabled(){
-    return import.meta.env.VITE_DESIGN_ANALYTIC_SOLID_BATCH!=='0'&&this.optimized&&this.driver.name==='webgpu'&&
-      !!this.driver.managed&&!this.driver.hdr&&!this.driver.displayMath&&!!this.driver.drawAnalyticSolids&&
-      !!this.driver.analyticSolidsReady&&!this.scene.coherentSamples&&!this.scene.interactionRetained&&
-      !this.scene.softwareRaster&&!this.scene.resolve&&!this.scene.presentation&&
-      this.outputFrame?.present===true&&this.outputFrame.readback!==true
-  }
+  private analyticSolidBatchEnabled(){ return canBatchSolids(this.driver,this.scene,this.optimized,this.outputFrame) }
   private analyticGradientBatchEnabled(){
     return this.analyticSolidBatchEnabled()&&import.meta.env.VITE_DESIGN_ANALYTIC_GRADIENT_BATCH!=='0'
   }
@@ -3671,10 +3658,7 @@ export class GpuRenderer {
       target.texture.width===target.rect.w&&target.texture.height===target.rect.h&&
       target.rect.w>0&&target.rect.h>0&&target.rect.w*target.rect.h<=ANALYTIC_SOLID_TARGET_PIXELS
   }
-  private curveWords(){
-    const curves=this.scene.curves
-    return curves&&typeof curves.length==='number'?Math.floor(curves.length/4):0
-  }
+  private curveWords(){return Math.floor((this.scene.curves?.length ?? 0)/4)}
   private async drawAnalyticSolidRun(ids:string[],start:number,target:Surface,clip?:Surface){
     if(!this.analyticSolidBatchEnabled()||!this.analyticSolidTarget(target)||clip&&(clip.texture===target.texture||!!clip.logicalBounds))return
     const words=this.curveWords()
@@ -3895,6 +3879,10 @@ export class GpuRenderer {
         } finally { this.activeNode = previous }
       }
     }
+    const paintViewport = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && !start && !scope && !clip && !skip && !focus && !repair &&
+      !this.poseDemand && !this.interactionCapturing && !target.logicalBounds && this.sampleIndex===undefined &&
+      children === this.scene.roots && this.analyticSolidBatchEnabled() && children.length>=128 &&
+      !this.analyticSolidTarget(target) ? viewportRuns(this as unknown as GpuRendererHost) : undefined
     if (this.optimized && !start && !clip && !skip && !focus && !repair && !target.logicalBounds &&
         this.analyticPaintFusionEnabled() && this.driver.drawSolidBins && exactBlendLattice([target.rect]) &&
         !(this.analyticSolidBatchEnabled() && this.analyticSolidTarget(target))) {
@@ -3958,6 +3946,11 @@ export class GpuRenderer {
         this.stageFocusPrefix(focus,target)
         const composed = await this.composeLastZoomFocus(children[i], target, focus.output)
         if (composed) { this.release(target); return composed }
+      }
+      if (paintViewport) {
+        const planned = paintViewport(i,target)
+        const batch = planned instanceof Promise ? await planned : planned
+        if (batch) { target=batch.target;i=batch.end;continue }
       }
       if(this.analyticSolidBatchEnabled()){
         const batch=await this.drawAnalyticSolidRun(endOfPrefix === children.length ? children : children.slice(0,endOfPrefix),i,target,clip)

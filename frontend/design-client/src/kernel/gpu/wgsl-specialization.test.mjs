@@ -3,6 +3,7 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { compositorSpecialization, specializeWgslEntry, translatorSamplingSource } from './wgsl-specialization.ts'
 import { baseCompositorModes, constantCompositorModes, SKETCH_LAYER_GAUSSIAN_MODE } from './compositor-modes.ts'
+import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-background.ts'
 
 const shaderRoot = new URL('../../../../../design-studio/crates/design-gpu-packet/shaders/', import.meta.url)
 const read = name => readFileSync(new URL(name, shaderRoot), 'utf8')
@@ -166,6 +167,34 @@ test('the compositor driver resolves each request and keeps shared clones once',
   assert.equal(compositorSpecialization(source, [{ entryPoint: 'plain' }]).code, source)
 })
 
+test('an identical duplicate clone is kept once while conflicting text under one name fails closed', () => {
+  const source = `
+fn over(b:vec4<f32>,s:vec4<f32>,mode:i32)->vec4<f32>{if(s.a<=0.){return b;}return s+b;}
+fn shared(b:vec4<f32>,s:vec4<f32>)->vec4<f32>{return over(b,s,0);}
+@fragment fn first()->@location(0) vec4<f32>{return shared(vec4<f32>(1.),vec4<f32>(2.));}
+@fragment fn second()->@location(0) vec4<f32>{return shared(vec4<f32>(3.),vec4<f32>(4.));}
+`
+  const merged = compositorSpecialization(source, [{ entryPoint: 'first' }, { entryPoint: 'second' }])
+  assert.equal(merged.entries, 2)
+  assert.deepEqual(merged.entry('first'), { entryPoint: 'first_mode0' })
+  assert.deepEqual(merged.entry('second'), { entryPoint: 'second_mode0' })
+  const added = names(merged.code).slice(names(source).length)
+  assert.deepEqual(added.toSorted(), ['first_mode0', 'over_mode0', 'second_mode0', 'shared_mode0'])
+  // A function whose name ends in another request's suffix still collides.
+  const conflict = `
+override MODE:i32=-1;
+fn over(b:vec4<f32>,s:vec4<f32>,mode:i32)->vec4<f32>{if(s.a<=0.){return b;}return s+b;}
+fn helper_MODE12(b:vec4<f32>,s:vec4<f32>)->vec4<f32>{return over(b,s,0);}
+fn helper(b:vec4<f32>,s:vec4<f32>)->vec4<f32>{let mode=select(0,MODE,MODE>=0);return over(b,s,0);}
+@fragment fn first()->@location(0) vec4<f32>{return helper_MODE12(vec4<f32>(1.),vec4<f32>(2.));}
+@fragment fn second()->@location(0) vec4<f32>{return helper(vec4<f32>(1.),vec4<f32>(2.));}
+`
+  assert.throws(() => compositorSpecialization(conflict, [
+    { entryPoint: 'first' },
+    { entryPoint: 'second', constants: { MODE: 12 } },
+  ]), /duplicate clone helper_MODE12_mode0/)
+})
+
 test('a shape the rules do not recognise fails closed', () => {
   const source = body => `
 override MODE:i32=-1;
@@ -230,6 +259,56 @@ test('the real vector module specializes every constant compositor mode and exac
   assert.equal(body(specialization.code, overName).includes('sketchGradientOver'), false)
   assert.equal(new Set(names(added)).size, names(added).length)
   assert.doesNotMatch(added, /\bCOMPOSITOR_MODE\b/)
+})
+
+test('the managed desktop request list keeps repeated bindings and shared exact clones once', () => {
+  // The same module with two exact entries that both blend through `over`.
+  const code = 'const BYTE_SURFACE:bool=true;\n' + read('byte-sampling.wgsl') +
+    '\nfn rationalBlur(point:vec2<f32>,axis:vec2<f32>)->vec4<f32>{return vec4<f32>(0);}' +
+    '\nfn bsCorner4(a:vec4<f32>,b:vec4<f32>,c:vec4<f32>,d:vec4<f32>)->vec4<f32>{return a;}\n' + read('vector.wgsl') + `
+@fragment fn exactNormal()->@location(0) vec4<f32>{let a=smp(sourceA,u(0).xy,u(1));let dst=smp(sourceB,u(0).xy,u(2));return over(dst,a,0);}
+@fragment fn exactPresent()->@location(0) vec4<f32>{return over(vec4<f32>(0.),smp(sourceA,u(0).xy,u(1)),0);}
+@fragment fn exactResolveStep()->@location(0) vec4<f32>{return at(sourceA,u(0).xy,u(1));}
+`
+  // The managed driver asks for its paint entry with mode 12; the ordinary
+  // paint entry is `fragment`, which the constant modes then ask for again,
+  // and each blending exact entry reaches the same `over_mode0`.
+  const paintEntryPoint = managedBackgroundEntryPoint(true, false)
+  assert.equal(paintEntryPoint, 'fragment')
+  const exact = ['exactNormal', 'exactPresent', 'exactResolveStep']
+  const requests = [
+    { entryPoint: paintEntryPoint, constants: { COMPOSITOR_MODE: 12 } },
+    ...constantCompositorModes.map(mode => ({ entryPoint: 'fragment', constants: { COMPOSITOR_MODE: mode } })),
+    ...exact.map(entryPoint => ({ entryPoint })),
+  ]
+  assert.ok(constantCompositorModes.includes(12))
+  const specialization = compositorSpecialization(code, requests)
+  assert.equal(specialization.entries, constantCompositorModes.length + 2)
+  for (const mode of constantCompositorModes) {
+    assert.deepEqual(specialization.entry('fragment', { COMPOSITOR_MODE: mode }), { entryPoint: `fragment_COMPOSITOR_MODE${mode}_mode0` })
+  }
+  assert.deepEqual(specialization.entry('exactNormal'), { entryPoint: 'exactNormal_mode0' })
+  assert.deepEqual(specialization.entry('exactPresent'), { entryPoint: 'exactPresent_mode0' })
+  assert.deepEqual(specialization.entry('exactResolveStep'), { entryPoint: 'exactResolveStep' })
+  const added = names(specialization.code).slice(names(code).length)
+  assert.equal(new Set(added).size, added.length)
+  // `over` is the same program for every mode and for the exact entries.
+  assert.equal(added.filter(name => name.startsWith('over_')).length, 1)
+  // The repeat adds no clone group or entry and the result is deterministic.
+  const repeat = 1 + constantCompositorModes.indexOf(12)
+  const without = compositorSpecialization(code, requests.filter((_, index) => index !== repeat))
+  assert.equal(without.code, specialization.code)
+  assert.equal(without.entries, specialization.entries)
+  // The opt-in managed mode12 entry is distinct from the ordinary fragment.
+  const withBackground = compositorSpecialization(code + managedBackgroundWgsl, [
+    { entryPoint: managedBackgroundEntryPoint(true, false, '1'), constants: { COMPOSITOR_MODE: 12 } },
+    { entryPoint: 'fragment', constants: { COMPOSITOR_MODE: 12 } },
+  ])
+  assert.equal(withBackground.entries, 2)
+  assert.deepEqual(withBackground.entry('managedBackgroundFragment', { COMPOSITOR_MODE: 12 }),
+    { entryPoint: 'managedBackgroundFragment_COMPOSITOR_MODE12_mode0' })
+  assert.deepEqual(withBackground.entry('fragment', { COMPOSITOR_MODE: 12 }),
+    { entryPoint: 'fragment_COMPOSITOR_MODE12_mode0' })
 })
 
 test('constantCompositorModes lists every mode the scene can bind to the compositor entry', () => {
