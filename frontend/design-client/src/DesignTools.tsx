@@ -507,6 +507,8 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             e.trigger = next
                             if (next === 'after-delay') e.delayMs ??= 0
                             else delete e.delayMs
+                            if (next === 'on-media-hit') e.mediaHitTimeMs ??= 0
+                            else delete e.mediaHitTimeMs
                             if (next === 'key') e.key = normalizePrototypeKey(e.key) ?? 'Enter'
                             else delete e.key
                             if (next !== 'while-hovering' && next !== 'while-pressing') delete e.endActions
@@ -524,6 +526,8 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           ['while-pressing', '按住期间'],
                           ['key', '键盘/手柄'],
                           ['after-delay', '延迟后'],
+                          ['on-media-hit', '媒体到达时间点'],
+                          ['on-media-end', '媒体播放结束'],
                         ] as const).map(([t, label]) => (
                           <option key={t} value={t}>{tr(label)}</option>
                         ))}
@@ -610,6 +614,22 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           }
                         />
                       )}
+                      {e.trigger === 'on-media-hit' && (
+                        <input
+                          data-testid="prototype-media-hit-time"
+                          aria-label={locale === 'en' ? 'Media hit time (ms)' : '媒体触发时间(ms)'}
+                          type="number"
+                          min={0}
+                          max={86400000}
+                          value={e.mediaHitTimeMs ?? 0}
+                          onChange={(ev) =>
+                            interaction(i, (e) => {
+                              const parsed = Number(ev.target.value)
+                              if (Number.isFinite(parsed) && parsed >= 0) e.mediaHitTimeMs = parsed
+                            })
+                          }
+                        />
+                      )}
                       <label>
                         {tr('条件')}
                         <select
@@ -686,6 +706,18 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   }
                                   return
                                 }
+                                if (
+                                  selected === 'play-animation' ||
+                                  selected === 'pause-animation' ||
+                                  selected === 'stop-animation'
+                                ) {
+                                  const firstClip = doc.animations?.[0]
+                                  e.actions[j] = {
+                                    kind: selected,
+                                    clipId: firstClip?.id,
+                                  }
+                                  return
+                                }
                                 e.actions[j] = {
                                   kind: selected as PrototypeAction['kind'],
                                   target:
@@ -709,6 +741,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           >
                             {[
                               ['navigate', '跳转到'],
+                              ['swap-with', '替换页面'],
                               ['overlay', '打开浮层'],
                               ['swap-overlay', '替换浮层'],
                               ['change-to', '切换变体'],
@@ -720,6 +753,9 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               ['set-variable-mode', '设置变量模式'],
                               ['set-visibility', '图层显隐'],
                               ['media', '媒体控制'],
+                              ['play-animation', '播放时间轴动画'],
+                              ['pause-animation', '暂停时间轴动画'],
+                              ['stop-animation', '停止时间轴动画'],
                             ].map(([k, label]) => (
                               <option key={k} value={k}>{tr(label)}</option>
                             ))}
@@ -787,7 +823,26 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               </select>
                             </div>
                           )}
-                          {!['back', 'close-overlay', 'open-link'].includes(a.kind) &&
+                          {(a.kind === 'play-animation' || a.kind === 'pause-animation' || a.kind === 'stop-animation') && (
+                            <select
+                              data-testid="prototype-animation-clip-select"
+                              aria-label={locale === 'en' ? 'Animation clip' : '动画片段'}
+                              value={a.clipId || ''}
+                              onChange={(ev) =>
+                                interaction(i, (e) => {
+                                  e.actions[j].clipId = ev.target.value || undefined
+                                })
+                              }
+                            >
+                              <option value="">{locale === 'en' ? 'Select animation clip' : '选择动画片段'}</option>
+                              {(doc.animations ?? []).map((clip) => (
+                                <option key={clip.id} value={clip.id}>
+                                  {clip.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          {!['back', 'close-overlay', 'open-link', 'play-animation', 'pause-animation', 'stop-animation'].includes(a.kind) &&
                             !(a.kind === 'set-variable' && !a.target && !a.targetVariable && !!a.targetVariableSetId) && (
                             <select
                               aria-label={tr('动作目标')}
@@ -819,7 +874,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                         (x) =>
                                           !x.instanceOrigin &&
                                           (x.kind === 'frame' ||
-                                            (a.kind === 'navigate' && x.kind === 'section') ||
+                                            ((a.kind === 'navigate' || a.kind === 'swap-with') && x.kind === 'section') ||
                                             x.id === n.id ||
                                             ['scroll-to', 'set-visibility', 'media'].includes(a.kind)),
                                       )
@@ -830,7 +885,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                       ))}
                             </select>
                           )}
-                          {['navigate', 'overlay', 'swap-overlay', 'scroll-to'].includes(a.kind) && a.target && doc.nodes[a.target] && (
+                          {['navigate', 'swap-with', 'overlay', 'swap-overlay', 'scroll-to'].includes(a.kind) && a.target && doc.nodes[a.target] && (
                             <button type="button" aria-label={tr('跳转到目标')} onClick={() => {
                               const host = document.querySelector('[data-testid=canvas]')
                               jumpToNode(editor, a.target!, { width: host?.clientWidth || 800, height: host?.clientHeight || 600 })
@@ -865,7 +920,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               }
                             />
                           )}
-                          {['navigate', 'back', 'swap-overlay'].includes(a.kind) && <select aria-label={tr('过渡方式')} value={a.transitionStyle ?? ''} onChange={ev=>action(i,j,x=>{x.transitionStyle=(ev.target.value || undefined) as PrototypeAction['transitionStyle']})}>
+                          {['navigate', 'swap-with', 'back', 'swap-overlay'].includes(a.kind) && <select aria-label={tr('过渡方式')} value={a.transitionStyle ?? ''} onChange={ev=>action(i,j,x=>{x.transitionStyle=(ev.target.value || undefined) as PrototypeAction['transitionStyle']})}>
                             <option value="">{tr('智能动画')}</option>
                             <option value="dissolve">{tr('溶解（透明度）')}</option>
                             <option value="none">{locale === 'en' ? 'Instant' : '即时'}</option>
@@ -890,7 +945,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             <option value="slide-out-top">{locale === 'en' ? 'Slide out top' : '向上滑出'}</option>
                             <option value="slide-out-bottom">{locale === 'en' ? 'Slide out bottom' : '向下滑出'}</option>
                           </select>}
-                          {a.kind === 'navigate' && !a.transitionStyle && a.target && (() => {
+                          {(a.kind === 'navigate' || a.kind === 'swap-with') && !a.transitionStyle && a.target && (() => {
                             const { matchedNames } = smartAnimateMatchedLayers(doc, outerPrototypeFrame(doc, n.id), a.target)
                             return <div className="smart-animate-badge" data-testid="smart-animate-match-badge"
                               title={matchedNames.slice(0, 6).join(', ') || undefined}>
@@ -1016,7 +1071,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               })}
                             </div>
                           )}
-                          {a.transitionStyle !== 'none' && ['navigate', 'back', 'overlay', 'swap-overlay', 'scroll-to'].includes(a.kind) &&
+                          {a.transitionStyle !== 'none' && ['navigate', 'swap-with', 'back', 'overlay', 'swap-overlay', 'scroll-to'].includes(a.kind) &&
                             ([
                               ['timing', 'transitionDurationVar', locale === 'en' ? 'Timing variable' : '时长变量'],
                               ['easing', 'transitionEasingVar', locale === 'en' ? 'Easing variable' : '缓动变量'],

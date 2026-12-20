@@ -3,10 +3,10 @@
  * and while-pressing, including the action that runs when the hold ends. */
 export const PROTOTYPE_TRIGGER_SCHEMA = 37
 export const PROTOTYPE_TRIGGERS = [
-  'click', 'hover', 'leave', 'after-delay', 'drag', 'key', 'mouse-down', 'mouse-up', 'while-hovering', 'while-pressing',
+  'click', 'hover', 'leave', 'after-delay', 'drag', 'key', 'mouse-down', 'mouse-up', 'while-hovering', 'while-pressing', 'on-media-hit', 'on-media-end',
 ] as const
 export type PrototypeTrigger = (typeof PROTOTYPE_TRIGGERS)[number]
-const EXTENDED = new Set<string>(['drag', 'key', 'mouse-down', 'mouse-up', 'while-hovering', 'while-pressing'])
+const EXTENDED = new Set<string>(['drag', 'key', 'mouse-down', 'mouse-up', 'while-hovering', 'while-pressing', 'on-media-hit', 'on-media-end'])
 const NAMED_KEYS = new Set(['Enter', 'Space', 'Escape', 'Tab', 'Backspace', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
 export const DRAG_THRESHOLD_PX = 4
 
@@ -86,4 +86,60 @@ export function applyPrototypePointer(
       if (suppressClick) return { gesture, suppressClick: false, cues: [] }
       return { gesture, suppressClick, cues: [run('click')] }
   }
+}
+
+export const DRAG_SCRUB_COMMIT_PROGRESS = 0.35
+export const DRAG_SCRUB_COMMIT_VELOCITY_PX_PER_MS = 0.45
+
+export type DragScrubAxis = 'x' | 'y' | 'free'
+
+export function resolveDragScrubAxis(
+  transitionStyle?: string,
+  frameDelta?: readonly [number, number],
+): { axis: DragScrubAxis; sign: 1 | -1 } {
+  if (transitionStyle) {
+    if (transitionStyle.endsWith('-left')) return { axis: 'x', sign: 1 }
+    if (transitionStyle.endsWith('-right')) return { axis: 'x', sign: -1 }
+    if (transitionStyle.endsWith('-top')) return { axis: 'y', sign: 1 }
+    if (transitionStyle.endsWith('-bottom')) return { axis: 'y', sign: -1 }
+  }
+  if (frameDelta && (Math.abs(frameDelta[0]) > 1 || Math.abs(frameDelta[1]) > 1)) {
+    if (Math.abs(frameDelta[0]) >= Math.abs(frameDelta[1])) {
+      return { axis: 'x', sign: frameDelta[0] >= 0 ? 1 : -1 }
+    }
+    return { axis: 'y', sign: frameDelta[1] >= 0 ? 1 : -1 }
+  }
+  return { axis: 'free', sign: 1 }
+}
+
+/**
+ * Computes continuous drag-scrub progress in `[0, 1]` from pointer displacement
+ * along the transition's drag axis (`progress = clamp(delta / distance, 0, 1)`).
+ */
+export function computeDragScrubProgress(
+  dx: number,
+  dy: number,
+  distancePx: number,
+  axis: DragScrubAxis = 'free',
+  sign: 1 | -1 = 1,
+): number {
+  const safeDist = Math.max(1, Number.isFinite(distancePx) ? distancePx : 1)
+  const rawDelta = axis === 'x' ? dx * sign : axis === 'y' ? dy * sign : Math.hypot(dx, dy)
+  if (!Number.isFinite(rawDelta) || rawDelta <= 0) return 0
+  return Math.min(1, Math.max(0, rawDelta / safeDist))
+}
+
+/**
+ * Decides whether a released interactive drag transition should commit to the
+ * destination (`true`) or spring-revert to the source (`false`).
+ */
+export function shouldCommitDragScrub(
+  progress: number,
+  velocityPxPerMs: number,
+  commitProgress = DRAG_SCRUB_COMMIT_PROGRESS,
+  commitVelocity = DRAG_SCRUB_COMMIT_VELOCITY_PX_PER_MS,
+): boolean {
+  if (!Number.isFinite(progress)) return false
+  if (progress > commitProgress) return true
+  return Number.isFinite(velocityPxPerMs) && velocityPxPerMs > commitVelocity && progress > 0.05
 }
