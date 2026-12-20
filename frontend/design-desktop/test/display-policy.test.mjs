@@ -166,6 +166,8 @@ test('main forwards the launch display frequency and refresh-rate-derived budget
   const policy = await readFile(new URL('../src/display-policy.mjs', import.meta.url), 'utf8')
   assert.match(policy, /const bounds = window\.getBounds\?\.\(\)/)
   assert.match(policy, /selectWindowDisplay\(screen, bounds\)/)
+  assert.match(policy, /'maximize', 'unmaximize', 'restore', 'focus'/)
+  assert.match(policy, /for \(const event of topology\) screen\.on\(event, publish\)/)
   assert.match(policy, /const topology = \['display-added', 'display-removed', 'display-metrics-changed'\]/)
   assert.match(policy, /powerMonitor\.on\('resume', publish\)/)
   assert.match(policy, /contents\.send\('design-desktop:display-frequency', hz\)/)

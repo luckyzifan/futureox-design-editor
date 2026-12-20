@@ -508,6 +508,7 @@ export class WebGpuDriver implements Driver {
   private releasePose = false
   private clippedViewport = false
   private releaseFence?: { device: GPUDevice; epoch: number; completion: Promise<void> }
+  private periodicFence?: { device: GPUDevice; epoch: number; completion: Promise<void> }
   waitForRasterTurn() {
     const fence = this.releaseFence
     if (!fence) return
@@ -4597,13 +4598,34 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const deferRelease = queuedPose && this.releasePose && waitReason === 'periodic' &&
       !prefixCounterBoundary && !this.boxPrefix?.scratchBytes && !this.imageTables.size &&
       !byteTentSnapshot.length && !retiredTables.length
+    // Pipeline ordinary periodic presentation backpressure one window behind
+    // (await the previous 4-tile window before arming the next) instead of
+    // hard-draining the GPU queue mid-viewport. Scratch/readback/exact fences
+    // remain strictly synchronous.
+    const pipelinedPeriodic = !deferRelease && waitReason === 'periodic' &&
+      !prefixCounterBoundary && !this.boxPrefix?.scratchBytes && !this.imageTables.size &&
+      !byteTentSnapshot.length && !retiredTables.length
     if (deferRelease) {
+      this.periodicFence = undefined
       const completion = this.waitForQueue('periodic', undefined, true)
       this.releaseFence = { device: this.device, epoch: this.resourceEpoch, completion }
       // A rejected fence is consumed at the next raster boundary. The current
       // compositor also observes queue failure through its own completion.
       void completion.catch(() => {})
+    } else if (pipelinedPeriodic) {
+      const prior = this.periodicFence
+      this.periodicFence = undefined
+      if (prior && prior.device === this.device) {
+        await prior.completion
+        if (!this.lost) this.completedResourceEpoch = Math.max(this.completedResourceEpoch, prior.epoch)
+        if (this.lost) { releasePendingStaging(); throw new Error('GPU 设备已丢失') }
+      }
+      const nextCompletion = this.waitForQueue('periodic', undefined, true)
+      void nextCompletion.catch(() => {})
+      this.periodicFence = { device: this.device, epoch: this.resourceEpoch, completion: nextCompletion }
+      this.presentationSubmissions = 0
     } else if (waitReason) {
+      this.periodicFence = undefined
       const epoch = this.resourceEpoch
       const coveredCompletion = this.waitForQueue(waitReason)
       if (waitReason === 'interaction' && !byteTentSnapshot.length && !retiredTables.length) {
@@ -4634,7 +4656,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.admissionCompletion) await this.finishAdmissionCompletion(this.admissionCompletion)
     // Keep the existing submitted-geometry shrink policy. Filter storage above
     // is reclaimed only by the actual completed snapshot, never by this ACK.
-    if (waitReason && !deferRelease || this.completedResourceEpoch >= this.resourceEpoch) this.shrinkCapacities()
+    if (waitReason && !deferRelease && !pipelinedPeriodic || this.completedResourceEpoch >= this.resourceEpoch) this.shrinkCapacities()
     if (readPrefixCounters) {
       const counters=await this.prefix!.readCounters()
       this.prefixCounterSamples++
@@ -4864,6 +4886,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
    * device, pipelines and uniform arena for a matching future create. */
   private reclaimForPark(): Promise<void> {
     return (async () => {
+      this.periodicFence = undefined
       this.abandonByteTentEncoder()
       const byteTentSnapshot = this.byteTentSnapshot()
       const coveredCompletion = this.waitForQueue('park')
@@ -4916,6 +4939,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
    * commands completed (park path) or after device loss (every destroy is then
    * a safe no-op). */
   private releaseFrameResources(recreateEncoder = true) {
+    this.periodicFence = undefined
     this.admissionCompletion = undefined
     this.preparedGeometryOwner = undefined
     this.submittedBoundaryReady = false; this.submittedBoundaryGeneration++

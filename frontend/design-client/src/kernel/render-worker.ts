@@ -68,6 +68,7 @@ import { localPoseDemand, guardedPixelWindow } from './gpu/effect-region'
 import { profilePassTimings } from './gpu/pass-timings'
 import type { KernelOptions } from './client'
 import { TILE_SIDE, type RasterTile } from './tile-cache'
+import { validDisplayFrequencyHz } from './tile-scheduler'
 import { imageCacheKey, readCachedImage, writeCachedImage } from './image-mip-cache'
 import { DecodedImageCache, createDecodedImageOwner, decodedImageScope } from './decoded-image-cache'
 import { managedSceneImageLoader, SceneImageHydration, type ImageContext } from './scene-image-hydration'
@@ -158,6 +159,17 @@ let floatingKey: string | undefined
 let referenceGpu = false
 let solidBatchGpu = true
 let gpu: GpuRenderer | undefined
+let hostDisplayFrequencyHz: number | undefined
+function heldViewportReleaseMs(): number {
+  const hz = hostDisplayFrequencyHz
+  if (hz === undefined || hz <= 60) return 12
+  return Math.max(4, Math.min(12, Math.ceil(750 / hz)))
+}
+function poseDisplayWaitMs(): number {
+  const hz = hostDisplayFrequencyHz
+  if (hz === undefined || hz <= 60) return 17
+  return Math.max(5, Math.min(17, Math.ceil(1000 / hz) + 1))
+}
 let previousDeviceDiagnostic: DeviceDiagnosticFields = {}
 function noteRetiredDevice(renderer: GpuRenderer | undefined) {
   const identity = deviceDiagnosticFields(renderer?.driver)
@@ -980,7 +992,7 @@ function presentSampledPose(session:PoseSession,pose:ResidentPose,bounds:{x:numb
       if (entry.commitId === undefined) {
         entry.timer = setTimeout(() => {
           if (heldCanvasViewport === entry) releaseHeldCanvasViewport(true)
-        }, 12)
+        }, heldViewportReleaseMs())
       }
       heldCanvasViewport = entry
     } else {
@@ -1161,7 +1173,7 @@ function waitForPreparedPoseDisplay(pose: ResidentPose, signal: AbortSignal) {
     }
     // The presenter acknowledges a transferred bitmap outside the render
     // queue. Give it one display interval before abandoning CPU work.
-    const limit = setTimeout(() => finish(false), 17)
+    const limit = setTimeout(() => finish(false), poseDisplayWaitMs())
     checkPreparedPoseDisplay = check
     signal.addEventListener('abort', check, { once: true })
     check()
@@ -1936,6 +1948,13 @@ self.onmessage = (e) => {
   if (workerQuiesced) return
   if (request.command === 'prepare-stretch') {
     if (queue.idle && !preparation) prepareStretchOutline(request.geometry)
+    return
+  }
+  if (request.command === 'display-frequency') {
+    if (request.hz === undefined || validDisplayFrequencyHz(request.hz)) {
+      hostDisplayFrequencyHz = request.hz
+      gpu?.setDisplayFrequencyHz?.(hostDisplayFrequencyHz)
+    }
     return
   }
   if (request.coldStartPrograms === true) enableColdStartPrograms()
@@ -4602,6 +4621,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             (scene!.nativeInteraction && renderOptions.rasterProfile==='analytic' && !!renderOptions.captureViewport))
             ? (await lanes.get('canvas').enginePromise)?.contentIdentity : undefined
           if (retainInteraction && !previewCurrent()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
+          gpu!.setDisplayFrequencyHz?.(hostDisplayFrequencyHz)
           const t = performance.now(),
             result = await failureAttempt(12, () => gpu!.render(scene!, previewReadback, true, (livePreview || tileViewport) ? previewCurrent : undefined,
               (livePreview||tileViewport)?draws=>reportWorkProgress(2,draws):undefined,displayBackpressure))

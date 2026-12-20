@@ -15,6 +15,21 @@ impl Drop for Work {
 struct Queue {running_bytes:u64,next:Option<Work>}
 static QUEUE:Mutex<Queue>=Mutex::new(Queue{running_bytes:0,next:None});
 
+fn packaged_fallback_font() -> Option<Arc<Vec<u8>>> {
+    static FALLBACK_FONT: OnceLock<Option<Arc<Vec<u8>>>> = OnceLock::new();
+    FALLBACK_FONT
+        .get_or_init(|| {
+            // Same packaged fallback font used by design-prepare.
+            let executable = std::env::current_exe().ok()?;
+            let font = executable.parent()?.parent()?.join("fonts/NotoSansSC.ttf");
+            if fs::metadata(&font).ok()?.len() > 48 * 1024 * 1024 {
+                return None;
+            }
+            fs::read(font).ok().map(Arc::new)
+        })
+        .clone()
+}
+
 fn enqueue(work:Work,material:bool,budget:u64)->bool {
     let mut queue=QUEUE.lock().unwrap_or_else(|e|e.into_inner());
     if queue.running_bytes!=0 {
@@ -67,13 +82,7 @@ impl NavigationImage {
                 if interrupted.load(Ordering::Acquire){return;}
                 let started = Instant::now();
                 let render = || {
-                    // Same packaged fallback font used by design-prepare.
-                    let executable = std::env::current_exe().ok()?;
-                    let font = executable.parent()?.parent()?.join("fonts/NotoSansSC.ttf");
-                    if fs::metadata(&font).ok()?.len() > 48 * 1024 * 1024 {
-                        return None;
-                    }
-                    let font = fs::read(font).ok()?;
+                    let font = packaged_fallback_font()?;
                     let image = futureox_design_kernel::render_cancellation::with_probe(
                         move || {
                             interrupted.load(Ordering::Acquire)

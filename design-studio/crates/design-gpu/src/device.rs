@@ -125,7 +125,7 @@ pub struct NativeGpu {
     /// texture across compositions instead of paying a CPU→GPU upload every
     /// frame. Bounded by PERSISTENT_IMAGE_BYTES with LRU eviction; entries
     /// the current compose samples are pinned.
-    image_textures: std::cell::RefCell<HashMap<String, ResidentImage>>,
+    image_textures: std::cell::RefCell<HashMap<Arc<str>, ResidentImage>>,
     image_texture_bytes: std::cell::Cell<u64>,
     image_generation: std::cell::Cell<u64>,
     image_domain: Option<ImageDomain>,
@@ -529,6 +529,7 @@ fn create_planes_entry(
 /// One device-resident decoded image: GPU handles, extent, float flag and the
 /// last compose generation that sampled it (LRU pinning).
 struct ResidentImage {
+    key: Arc<str>,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     width: u32,
@@ -1987,7 +1988,7 @@ pub(crate) struct Frame<'a> {
     bytes: u64,
     blank: Surface,
     replay_parameters: Option<usize>,
-    persistent_ids: HashMap<String, usize>,
+    persistent_ids: HashMap<Arc<str>, usize>,
     ledger: GpuMemoryLedger,
     /// Texture bytes this frame allocated through `acquire_impl` (blank
     /// sentinel included). Persistent images are excluded: their bytes are
@@ -2429,19 +2430,9 @@ impl<'a> Frame<'a> {
             if freed_under_pressure {
                 gpu.ledger.note_free_event();
             }
-            for (key, entry) in persistent.iter() {
-                frame
-                    .persistent_ids
-                    .insert(key.clone(), frame.textures.len());
-                frame.textures.push(Texture {
-                    texture: entry.texture.clone(),
-                    view: entry.view.clone(),
-                    width: entry.width,
-                    height: entry.height,
-                    busy: true,
-                    floating: entry.floating,
-                });
-            }
+            // Bind device-resident images into `frame.textures` lazily on first
+            // hit in `persistent_surface` instead of copying every cached entry
+            // and cloning/rehashing all image keys on every tile compose.
             frame.bytes += gpu.image_texture_bytes.get();
         }
         frame
@@ -2453,14 +2444,42 @@ impl<'a> Frame<'a> {
             self.gpu.image_generation.set(next);
             next
         };
-        if let Some(entry) = self.gpu.image_textures.borrow_mut().get_mut(key) {
-            entry.last_used = generation;
+        if let Some(&id) = self.persistent_ids.get(key) {
+            if let Some(entry) = self.gpu.image_textures.borrow_mut().get_mut(key) {
+                entry.last_used = generation;
+            }
+            let texture = self.textures.get(id)?;
+            return Some(Surface {
+                id,
+                rect: Rect::new(0, 0, texture.width, texture.height),
+            });
         }
-        let id = *self.persistent_ids.get(key)?;
-        let texture = self.textures.get(id)?;
+        let (shared_key, texture, view, width, height, floating) = {
+            let mut persistent = self.gpu.image_textures.borrow_mut();
+            let entry = persistent.get_mut(key)?;
+            entry.last_used = generation;
+            (
+                Arc::clone(&entry.key),
+                entry.texture.clone(),
+                entry.view.clone(),
+                entry.width,
+                entry.height,
+                entry.floating,
+            )
+        };
+        let id = self.textures.len();
+        self.persistent_ids.insert(shared_key, id);
+        self.textures.push(Texture {
+            texture,
+            view,
+            width,
+            height,
+            busy: true,
+            floating,
+        });
         Some(Surface {
             id,
-            rect: Rect::new(0, 0, texture.width, texture.height),
+            rect: Rect::new(0, 0, width, height),
         })
     }
     /// Upload an image as a device-resident texture keyed for reuse across
@@ -2516,9 +2535,11 @@ impl<'a> Frame<'a> {
         );
         let view = texture.create_view(&Default::default());
         let generation = self.gpu.image_generation.get();
+        let shared_key: Arc<str> = Arc::from(key);
         self.gpu.image_textures.borrow_mut().insert(
-            key.to_owned(),
+            Arc::clone(&shared_key),
             ResidentImage {
+                key: Arc::clone(&shared_key),
                 texture: texture.clone(),
                 view: view.clone(),
                 width: rect.w,
@@ -2535,7 +2556,7 @@ impl<'a> Frame<'a> {
         // or NativeGpu drop.
         self.ledger.alloc(GpuMemoryCategory::Texture, bytes);
         let id = self.textures.len();
-        self.persistent_ids.insert(key.to_owned(), id);
+        self.persistent_ids.insert(shared_key, id);
         self.textures.push(Texture {
             texture,
             view,

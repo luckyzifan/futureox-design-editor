@@ -313,12 +313,16 @@ impl Images {
     /// before and the bucket they index already holds them. Any difference
     /// falls through to the full hash, so a reused address is never served
     /// the previous asset.
+    #[cfg(test)]
     fn remembered(&self, uri: &str) -> Option<u64> {
+        self.remembered_slot(uri).map(|(hash, _)| hash)
+    }
+    fn remembered_slot(&self, uri: &str) -> Option<(u64, usize)> {
         let slot = self.memo.slots[HashMemo::slot(uri)];
         if slot.address != uri.as_ptr() as usize || slot.len != uri.len() {
             return None;
         }
-        self.position(slot.hash, uri).map(|_| slot.hash)
+        self.position(slot.hash, uri).map(|index| (slot.hash, index))
     }
     /// Where `uri` sits inside the bucket `hash` indexes, compared as a
     /// whole URI.
@@ -346,8 +350,7 @@ impl Images {
         } else {
             None
         };
-        if let Some(hash) = self.remembered(data) {
-            let index = self.position(hash, data).expect("remembered above");
+        if let Some((hash, index)) = self.remembered_slot(data) {
             return Ok((hash, self.bucket_image(hash, index)));
         }
         let hash = self.hash_of(data);
