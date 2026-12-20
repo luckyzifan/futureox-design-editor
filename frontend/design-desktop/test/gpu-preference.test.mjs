@@ -235,3 +235,28 @@ test('Linux hardware GPU precheck fast-routes headless no-GPU Electron hosts to 
     detectGpu: () => false,
   }), false)
 })
+
+test('Windows shader retention never overrides a configured experiment or changes existing feature flags twice', () => {
+  const options = { platform: 'win32', cpuOnly: false }
+  for (const source of ['enable-features', 'disable-features']) {
+    for (const suffix of ['', '<Trial', ':level/2']) {
+      const original = `Other, AggressiveShaderCacheLimits${suffix}`
+      const commandLine = {
+        getSwitchValue: name => name === source ? original : 'Unrelated',
+        appendSwitch: () => assert.fail('An explicit browser feature policy must not be overwritten'),
+      }
+      for (const setting of [undefined, 'auto', 'off', 'on'])
+        applyWindowsShaderCacheFeatures(commandLine, setting, options)
+    }
+  }
+  const switches = new Map([['enable-features', 'First<Trial,Second:level/2']])
+  let writes = 0
+  const commandLine = {
+    getSwitchValue: name => switches.get(name) ?? '',
+    appendSwitch(name, value) { writes++; switches.set(name, value) },
+  }
+  for (const setting of [undefined, 'auto', 'off', 'on', 'on'])
+    applyWindowsShaderCacheFeatures(commandLine, setting, options)
+  assert.equal(writes, 1)
+  assert.equal(switches.get('enable-features'), 'First<Trial,Second:level/2,AggressiveShaderCacheLimits')
+})

@@ -317,6 +317,9 @@ function runFileWorker<T>(
       if (error) signalCancellation()
       clearTimeout(timeout)
       signal?.removeEventListener('abort', abort)
+      worker.onmessage = null
+      worker.onerror = null
+      worker.onmessageerror = null
       try { worker.terminate() } catch { /* Promise settlement must not depend on terminate. */ }
       if (error) reject(error)
       else resolve(result!)

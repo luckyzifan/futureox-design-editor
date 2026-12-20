@@ -25,6 +25,12 @@ type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; 
 
 const SKETCH_LIBRARY_COUNT_MESSAGE = '打开前请附上 1 到 8 个本地 .sketch 库'
 
+function ownedArrayBuffer(view: Uint8Array): ArrayBuffer {
+  return view.byteOffset === 0 && view.byteLength === view.buffer.byteLength && view.buffer instanceof ArrayBuffer
+    ? view.buffer
+    : new Uint8Array(view).buffer
+}
+
 function cancellationProbe(value: unknown): (() => boolean) | undefined {
   if (typeof SharedArrayBuffer === 'undefined' || !(value instanceof SharedArrayBuffer) || value.byteLength !== 4) return undefined
   const flag = new Int32Array(value)
@@ -80,7 +86,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
     if (event.data.format === 'sketch-export') {
       await initializeKernelModule()
       const { export_sketch_json } = await import('./generated/design-kernel/design_kernel')
-      const bytes = new Uint8Array(export_sketch_json(serializeDocumentJson(event.data.document))).buffer
+      const bytes = ownedArrayBuffer(export_sketch_json(serializeDocumentJson(event.data.document)))
       self.postMessage({ bytes }, { transfer: [bytes] })
       return
     }
@@ -104,7 +110,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       await initializeKernelModule()
       const { export_sketch_image_appearance_json } = await import('./generated/design-kernel/design_kernel')
       const [archive, diagnostics] = export_sketch_image_appearance_json(serializeDocumentJson(event.data.document))
-      const bytes = new Uint8Array(archive).buffer
+      const bytes = ownedArrayBuffer(archive)
       const affectedLayers = JSON.parse(diagnostics)
       self.postMessage({ bytes, affectedLayers }, { transfer: [bytes] })
       return
@@ -125,7 +131,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
     if (event.data.format === 'fd-export') {
       await initializeKernelModule()
       const { forma_encode_json } = await import('./generated/design-kernel/design_kernel')
-      const bytes = new Uint8Array(forma_encode_json(serializeDocumentJson(event.data.document))).buffer
+      const bytes = ownedArrayBuffer(forma_encode_json(serializeDocumentJson(event.data.document)))
       self.postMessage({ bytes }, { transfer: [bytes] })
       return
     }

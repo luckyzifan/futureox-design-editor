@@ -1,7 +1,10 @@
+import { createSnapshotParentFinder } from './document-tree'
+import { sketchTextFragments } from './sketch-text-fragments'
+import type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
+export type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
+import { requireSketchTextSpacing, sketchTextSpacing, sketchTextSpacingExtension, sketchTextSpacingStyle } from './sketch-text-spacing'
 import { parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './figma-geometry'
 import { parameterValues, type PluginParameterValue } from './parameter-values'
-import { prepareSketchDataSupplier } from '../../sketch-data'
-import { bundledResource, supplierImage } from './sketch-resource-images'
 import { createEditorDesignAutomation } from '../../automation'
 import { planSystemFont } from './system-font-import'
 import { capturePluginRegion } from '../../automation/export'
@@ -17,7 +20,7 @@ import { hasSchema38Features } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
 import {
   defaultLayout, defaultSizing, defaultTextStyle, uid, LAYOUT_GAP_LIMIT,
-  type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
+  type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type LayoutGrid, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
 } from '../../model'
 import { styleTextRange } from '../../text'
 import {
@@ -34,6 +37,8 @@ import {
   toFigmaEffects, toFigmaFills, type PluginImage,
 } from './figma-paints'
 import { PluginApiError, PluginClosed } from './errors'
+import { createSketchHostSupport } from './sketch-host'
+import type { SketchProcessRunner } from './sketch-process'
 import { unpackHostBinaryMessage } from './plugin-binary-message'
 import { WEIGHT_NAMES, formatFontStyle, matchSystemFont, parseFontStyle, styleName } from './system-font-style'
 import { figmaType } from './node-type'
@@ -56,11 +61,17 @@ import type { PluginEditorEvent } from './ui-document'
 import {
   pluginDataEmpty, pluginDataGet, pluginDataKeys, pluginDataSet, readPluginData, sharedPluginDataGet, sharedPluginDataKeys, sharedPluginDataSet,
   relaunchDataGet, relaunchDataSet,
-  gridStyleCreate, gridStyleDelete, gridStyleGet, gridStyleList, gridStyleUpdate, nodeGridStyleGet, nodeGridStyleSet,
+  gridStyleGet, nodeGridStyleGet, nodeGridStyleSet,
+  styleDescriptionDelete, styleDescriptionGet, styleDescriptionSet,
   textStyleMetaDelete, textStyleMetaGet, textStyleMetaSet,
   counterAxisSpacingLinked, setCounterAxisSpacingLinked,
   pluginDataExtension, type PluginDataScope, type PluginDataStore, type StoredFigmaLayoutGrid,
 } from './plugin-data'
+import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
+import { appendPluginMoveOps, figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
+import { toFigmaExportSettings } from './figma-export-settings'
+import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
+import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 
 type Assignment = { key: string; value: unknown }
 type GroupFitPatch = Pick<Partial<DesignNode>, 'transform' | 'width' | 'height' | 'constraints'>
@@ -68,6 +79,8 @@ type Command =
   | { type: 'sketchSection'; id: string; parentId: string; name: string; box: { x: number; y: number; width: number; height: number }; childTransforms: Map<string, Matrix> }
   | { type: 'create'; id: string; kind: Kind; assignments: Assignment[]; sketchOrdinary?: true }
   | { type: 'update'; id: string; assignments: Assignment[] }
+  | { type: 'sketchTextSpacing'; id: string; mode: ReturnType<typeof requireSketchTextSpacing> }
+  | { type: 'sketchMask'; params: Record<string, unknown> }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
   | { type: 'rescaleGeometry'; id: string; patch: Partial<DesignNode>; working: Working }
   | { type: 'textRange'; id: string; text: string; fontSize: number; textStyle: TextStyle | null; textStyleChanged?: boolean; textRuns: TextRun[] }
@@ -78,9 +91,9 @@ type Command =
   | { type: 'setPage'; id: string }
   | { type: 'createPage'; id: string; name?: string; makeCurrent: boolean }
   | { type: 'renamePage'; id: string; name: string }
-  | { type: 'styleCreate'; id: string; kind: 'paint' | 'text' | 'effect'; name: string; value: unknown; strokes?: Stroke[] }
+  | { type: 'styleCreate'; id: string; kind: 'paint' | 'text' | 'effect' | 'grid'; name: string; value: unknown; strokes?: Stroke[] }
   | { type: 'styleUpdate'; id: string; name?: string; value?: unknown; strokes?: Stroke[] }
-  | { type: 'styleApply'; nodeId: string; field: 'fills' | 'strokes' | 'textStyle' | 'effects'; styleId: string | null }
+  | { type: 'styleApply'; nodeId: string; field: 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'; styleId: string | null }
   | { type: 'styleDelete'; id: string }
   | { type: 'collectionCreate'; id: string; name: string; modes: string[] }
   | { type: 'collectionAddMode'; id: string; mode: string }
@@ -128,17 +141,6 @@ type Hooks = {
   /** Sections from the latest codegen generate event, or the reason it failed. */
   onCodegen?: (output: PluginCodegenOutput) => void
 }
-export type PluginUiState = { html: string; width: number; height: number; title: string; visible: boolean; closed?: boolean }
-/** One section a codegen generate handler returns. */
-export type PluginCodegenSection = { language: string; code: string; title?: string }
-/** What the latest generate event produced, or why it failed. */
-export type PluginCodegenOutput = { sections: PluginCodegenSection[]; error?: string }
-export type PluginCodegenTarget = {
-  nodeId: string
-  language: string
-  preferences: { unit: 'PIXEL'; customSettings: Record<string, string> }
-}
-
 export type PluginSessionOptions = {
   name: string
   pluginId: string
@@ -160,7 +162,7 @@ export type PluginSessionOptions = {
   /** Values supplied by the host for a quick-action run. No parameter prompt is opened. */
   parameters?: Readonly<Record<string, PluginParameterValue>> | null
   /** Open-document file key for a use_figma run. The Plugins panel leaves this unset. */
-  fileKey?: string | null
+  fileKey?: string | null; locale?: string
   fetch?: PluginFetch
   hooks?: Hooks
   systemFonts?: PluginSystemFonts
@@ -170,27 +172,13 @@ export type PluginSessionOptions = {
   limits?: PluginHostLimitOverrides
   /** Optional host-owned interactive prompt handler (e.g. Sketch UI.getInputFromUser). Absent fails closed. */
   onPromptInput?: (request: PluginPromptRequest) => Promise<PluginPromptResult> | PluginPromptResult
+  /** Optional host-owned synchronous process bridge for Sketch package resource executables. */
+  runSketchCommand?: SketchProcessRunner
+  /** Optional serializable Sketch action context for an action-launched command. */
+  sketchActionContext?: Record<string, unknown>
 }
 
-export type PluginPromptRequest = {
-  message: string
-  initialValue?: string
-  type?: 'string' | 'selection'
-  possibleValues?: string[]
-}
-export type PluginPromptResult = { cancelled: true } | { cancelled: false; value: string }
-export type PluginPromptJob = { id: string; request: PluginPromptRequest }
-
-/** One face from the host font catalog (desktop `fonts.list`). The web build has none. */
-export type PluginSystemFontFace = { id: string; family: string; style: string; index: number; weight?: number; italic?: boolean }
-export type PluginSystemFonts = {
-  list(): Promise<readonly PluginSystemFontFace[] | null>
-  read(request: { id: string }): Promise<{ face: PluginSystemFontFace; data: string } | null>
-}
-export type PluginFontJob = { id: string; family: string; style: string }
 type PendingFontImport = NonNullable<ReturnType<typeof planSystemFont>['pending']>
-export type PluginExportJob = { id: string; nodeId: string; pageId: string; format: 'png' | 'jpeg' | 'pdf'; scale: number }
-
 const KINDS = new Set<Kind>(['slice', 'frame', 'section', 'group', 'rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector', 'text'])
 const TRANSFORM_KEYS = new Set(['x', 'y', 'rotation'])
 const CREATE_SIZE: Partial<Record<Kind, [number, number]>> = {
@@ -216,7 +204,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let undoGroupTail: CommittedEditReceipt | undefined
   const amendLastForMutation = () => undoGroupTail
   const noteMutationCommitted = (receipt: CommittedEditReceipt | undefined) => { undoGroupTail = receipt }
-  const api = createEditorDesignAutomation(editor, undefined, [pluginDataExtension, ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension] : [])], {
+  const api = createEditorDesignAutomation(editor, undefined, [
+    pluginDataExtension, figmaPluginGroupExtension,
+    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
+  ], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
   })
@@ -268,10 +259,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let closeMessage = ''
   let flushing = false
   let flushes = 0
-  let textSupplyStarted = false
-  let textSupply: ReturnType<typeof prepareSketchDataSupplier> | undefined
   let calls = 0
   let applying = 0
+  const sketchHost = createSketchHostSupport({
+    editor, mode, command: options.command, sketchCompatibility: options.sketchCompatibility === true,
+    sketchResources: options.sketchResources, hostLimits,
+    commandCount: () => pendingOpCount() + Number(pluginStoreDirty),
+    apply: work => { applying += 1; try { work() } finally { applying -= 1 } },
+    hasImage: hash => images.has(hash),
+    putImage: (hash, mime, bytes, base64) => { images.set(hash, { mime, bytes, base64 }); imageUrls.set(dataUrlForImage(mime, base64), hash) },
+    runSketchCommand: options.runSketchCommand,
+  })
   let pluginStore: PluginDataStore = {}
   let pluginStoreDirty = false
   let fontFamilies: Record<string, { family: string }> | null = null
@@ -281,7 +279,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const pageSelections = new Map<string, string[]>()
   const committedStrokePrefs = new Map<string, StrokeStylePrefs>()
   const modeAliases = new Map<string, Map<string, string>>()
-
   function markCommandsDirty() {
     commandVersion += 1
     cachedStaged = null
@@ -353,26 +350,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     return cachedStaged
   }
-  function findParentInDoc(doc: DesignDocument, id: string): { parentId?: string; pageId: string } {
-    for (const page of doc.pages) {
-      if (page.children.includes(id)) return { parentId: page.id, pageId: page.id }
-    }
-    for (const [candidateId, candidate] of Object.entries(doc.nodes)) {
-      if (candidate.children.includes(id)) {
-        // Walk up to find owning page
-        let cur = candidateId
-        for (let guard = 0; guard < 256; guard++) {
-          const owningPage = doc.pages.find(p => p.children.includes(cur))
-          if (owningPage) return { parentId: candidateId, pageId: owningPage.id }
-          const nextParent = Object.entries(doc.nodes).find(([, n]) => n.children.includes(cur))?.[0]
-          if (!nextParent) break
-          cur = nextParent
-        }
-        return { parentId: candidateId, pageId: doc.pages[0]?.id ?? '' }
-      }
-    }
-    return { parentId: undefined, pageId: doc.pages[0]?.id ?? '' }
-  }
+  // The guest only reads authored/current staged snapshots, never mutable drafts.
+  const findParentInDoc = createSnapshotParentFinder()
 
   function failIfReplaced() {
     if (editor.state.doc.id !== documentId || editor.sessionGeneration !== sessionId)
@@ -1010,6 +989,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const ops: AutomationOp[] = []
     const synthetic = new Map<string, Working>()
     const parentById = allParents(editor.authoredDocument)
+    const groupRemaining = new Map<string, Set<string>>()
+    const kindOf = (nodeId: string): Kind | undefined => synthetic.get(nodeId)?.kind ?? editor.authoredDocument.nodes[nodeId]?.kind
     const parentLayoutModeOf = (nodeId: string): AutoLayout['mode'] | null => {
       const parentId = parentById.get(nodeId)
       if (!parentId) return null
@@ -1059,6 +1040,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       } else if (command.type === 'rescaleGeometry') {
         synthetic.set(command.id, cloneWorking(command.working))
         ops.push({ method: 'node.update', params: { ids: [command.id], patch: command.patch } })
+      } else if (command.type === 'sketchTextSpacing') {
+        const working = synthetic.get(command.id) ?? fromDocument(command.id)
+        working.textStyle = sketchTextSpacingStyle(working, command.mode) ?? null
+        synthetic.set(command.id, working)
+        ops.push({ method: 'plugin.sketch.textSpacing', params: { id: command.id, mode: command.mode } })
+      } else if (command.type === 'sketchMask') {
+        ops.push({ method: 'plugin.sketch.setMask', params: command.params })
       } else if (command.type === 'sketchFitGeometry') {
         const working = synthetic.get(command.id) ?? fromDocument(command.id)
         Object.assign(working, command.patch)
@@ -1089,10 +1077,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         ops.push({ method: 'node.update', params: { ids: [command.id], patch } })
       } else if (command.type === 'remove') ops.push({ method: 'node.delete', params: { ids: [command.id] } })
-      else if (command.type === 'move') {
-        parentById.set(command.id, command.parentId)
-        ops.push({ method: 'node.move', params: { ids: [command.id], parentId: command.parentId, ...(command.index === undefined ? {} : { index: command.index }), preserveWorld: false } })
-      }
+      else if (command.type === 'move') appendPluginMoveOps(ops, editor.authoredDocument, parentById, groupRemaining, command, kindOf)
       else if (command.type === 'selection') {
         if (command.pageId && command.pageId !== page) pageSelections.set(command.pageId, [...command.ids])
         else ops.push({ method: 'selection.set', params: { ids: command.ids } })
@@ -1196,8 +1181,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function toTransform(matrix: Matrix) {
     return [[matrix[0], matrix[2], matrix[4]], [matrix[1], matrix[3], matrix[5]]]
   }
-  function absoluteBox(id: string, node: DesignNode, doc: DesignDocument) {
-    const matrix = worldMatrix(doc, id)
+  function absoluteBox(id: string, node: DesignNode, doc: DesignDocument, matrix = worldMatrix(doc, id)) {
     return bounds([
       apply(matrix, { x: 0, y: 0 }),
       apply(matrix, { x: node.width, y: 0 }),
@@ -1223,7 +1207,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const { document: doc } = stagedView()
     const node = doc.nodes[id]
     if (!node) return null
-    const { parentId, pageId } = findParentInDoc(doc, id)
+    const { parentId, pageId, parents } = findParentInDoc(doc, id)
+    const absolute = worldMatrix(doc, id, parents)
     const type = figmaType(node)
     const same = node.radii.every(radius => radius === node.radii[0])
     const layout = node.layout
@@ -1273,20 +1258,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       strokeAliases.sort((a, b) => a.index - b.index)
       boundVariables.strokes = strokeAliases.map(item => ({ type: 'VARIABLE_ALIAS', id: item.id }))
     }
-    const boundGridStyleId = nodeGridStyleGet(storedPluginData, node.id)
-    const boundGridStyle = boundGridStyleId ? gridStyleGet(storedPluginData, boundGridStyleId) : null
+    const boundGridStyleId = node.styleRefs?.layoutGrids ?? nodeGridStyleGet(storedPluginData, node.id)
+    const sharedGridStyle = boundGridStyleId ? doc.designSystem?.styles?.[boundGridStyleId] : undefined
+    const legacyGridStyle = boundGridStyleId && sharedGridStyle?.kind !== 'grid' ? gridStyleGet(storedPluginData, boundGridStyleId) : null
     const rawLayoutGrids = node.layoutGrid ? [node.layoutGrid] : (node.layoutGrids ?? [])
-    const layoutGrids = boundGridStyle
-      ? boundGridStyle.layoutGrids
-      : rawLayoutGrids.map(g => ({
-          pattern: g.axis === 'column' ? 'COLUMNS' : g.axis === 'row' ? 'ROWS' : 'GRID',
-          sectionSize: g.sectionSize ?? 10,
-          visible: g.visible,
-          alignment: g.alignment === 'start' ? 'MIN' : g.alignment === 'end' ? 'MAX' : g.alignment === 'center' ? 'CENTER' : 'STRETCH',
-          gutterSize: g.gutter,
-          offset: g.margin,
-          count: g.count,
-        }))
+    const layoutGrids = sharedGridStyle?.kind === 'grid' && Array.isArray(sharedGridStyle.value)
+      ? documentLayoutGridsToFigma(sharedGridStyle.value as LayoutGrid[])
+      : legacyGridStyle
+        ? legacyGridStyle.layoutGrids
+        : documentLayoutGridsToFigma(rawLayoutGrids)
     return {
       id: node.id, type, name: node.name, x: node.transform[4], y: node.transform[5],
       ...(options.sketchCompatibility && type === 'FRAME' && readSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding) === 'true'
@@ -1297,8 +1277,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       height: node.kind === 'line' && node.height <= 0.01 ? 0 : node.height,
       rotation: rotationOf(node.transform),
       relativeTransform: toTransform(node.transform),
-      absoluteTransform: toTransform(worldMatrix(doc, id)),
-      absoluteBoundingBox: absoluteBox(id, node, doc),
+      absoluteTransform: toTransform(absolute),
+      absoluteBoundingBox: absoluteBox(id, node, doc, absolute),
       visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL',
       fills: toFigmaFills(node.fills, images, imageUrls, id),
       strokes: node.strokes.map(item => ({ ...toFigmaFills([item.paint], images, imageUrls)[0], strokeWeight: item.width })),
@@ -1310,6 +1290,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       cornerRadius: same ? node.radii[0] : null,
       topLeftRadius: node.radii[0], topRightRadius: node.radii[1], bottomRightRadius: node.radii[2], bottomLeftRadius: node.radii[3],
       clipsContent: node.clip, effects: toFigmaEffects(node.effects),
+      exportSettings: toFigmaExportSettings(node.exportSettings),
       constraints: {
         horizontal: align(node.constraints?.horizontal, 'MIN'),
         vertical: align(node.constraints?.vertical, 'MIN'),
@@ -1335,7 +1316,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       maxHeight: sizing && sizing.maxHeight !== undefined && sizing.maxHeight < 1e7 ? sizing.maxHeight : null,
       fillStyleId: node.styleRefs?.fills ?? '',
       strokeStyleId: node.styleRefs?.strokes ?? '',
-      gridStyleId: nodeGridStyleGet(storedPluginData, node.id) ?? '',
+      gridStyleId: node.styleRefs?.layoutGrids ?? nodeGridStyleGet(storedPluginData, node.id) ?? '',
       textStyleId: node.kind === 'text' ? (node.styleRefs?.textStyle ?? '') : '',
       effectStyleId: node.styleRefs?.effects ?? '',
       boundVariables,
@@ -1370,7 +1351,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const styles = stagedView().document.designSystem?.styles
     if (!styles || !Object.hasOwn(styles, id)) return null
     const found = styles[id]
-    return { id, name: found.name, kind: found.kind as 'paint' | 'text' | 'effect', value: found.value, strokes: found.strokes }
+    return { id, name: found.name, kind: found.kind as 'paint' | 'text' | 'effect' | 'grid', value: found.value, strokes: found.strokes, bindings: found.bindings }
   }
   function resolveTextStyleFontSize(styleId: string): number {
     const stored = pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument)
@@ -1403,7 +1384,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (grid.gutterSize !== undefined) out.gutterSize = finite(grid.gutterSize, 'gutterSize', 0, 1e5)
       if (grid.offset !== undefined) out.offset = finite(grid.offset, 'offset', 0, 1e5)
-      if (grid.count !== undefined) out.count = Math.round(finite(grid.count, 'count', 0, 1000))
+      if (grid.count !== undefined) out.count = Math.round(finite(grid.count, 'count', 0, 64))
       if (grid.color !== undefined) {
         const c = record(grid.color, 'color')
         out.color = {
@@ -1418,19 +1399,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   function styleView(id: string) {
     const style = styleRecord(id)
+    const stored = pluginStoreDirty ? pluginStore : readPluginData(stagedView().document)
     if (!style) {
-      const stored = pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument)
       const grid = gridStyleGet(stored, id)
-      if (!grid) return null
-      return {
-        id: grid.id,
-        type: 'GRID',
-        name: grid.name,
-        description: grid.description ?? '',
-        layoutGrids: grid.layoutGrids,
-      }
+      return grid ? legacyGridView(grid, styleDescriptionGet(stored, id) || grid.description) : null
     }
-    const stored = pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument)
+    const description = styleDescriptionGet(stored, style.id)
+    if (style.kind === 'grid') return gridStyleView(style.id, style, description)
     const text = style.kind === 'text' ? { ...defaultTextStyle(), ...(style.value as TextStyle) } : null
     const family = text ? (text.fontId === 'default' ? 'Noto Sans SC' : families()[text.fontId]?.family || 'Noto Sans SC') : ''
     const paintList =
@@ -1446,6 +1421,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       id: style.id,
       type: style.kind === 'paint' ? 'PAINT' : style.kind === 'text' ? 'TEXT' : 'EFFECT',
       name: style.name,
+      description,
       paints: paintList,
       effects: style.kind === 'effect' && Array.isArray(style.value) ? toFigmaEffects(style.value as Effect[]) : [],
       fontName: text ? { family, style: styleName(text.weight) } : null,
@@ -1478,6 +1454,18 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const current = styleRecord(id)
     if (!current) throw new PluginApiError('not_found', 'Style does not exist')
     if (typeof body.name === 'string') writeStyle(id, { name: shortText(body.name, 'name', 200) })
+    if (body.description !== undefined) {
+      loadPluginStore()
+      styleDescriptionSet(pluginStore, id, shortText(body.description, 'description', 1000))
+      pluginStoreDirty = true
+      markCommandsDirty()
+    }
+    if (current.kind === 'grid') {
+      if (body.layoutGrids !== undefined) {
+        writeStyle(id, { value: figmaLayoutGridsToDocument(validateLayoutGrids(body.layoutGrids)) })
+      }
+      return null
+    }
     if (current.kind === 'paint' && body.paints !== undefined) {
       const mapped = mapFills(body.paints, images)
       const isStrokeStyle =
@@ -1733,6 +1721,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const droppedFonts = [...pendingFonts.keys()]
       pendingFonts.clear()
       dropPendingFontState(droppedFonts)
+      if (undoGroupTail) editor.rollbackCommittedEdit(undoGroupTail)
       undoGroupTail = undefined
       pluginStoreDirty = false
       workingPreview.clear()
@@ -1784,24 +1773,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       calls += 1
       if (calls > PLUGIN_LIMITS.hostCalls) throw new PluginApiError('plugin_limit', `Plugin exceeded ${PLUGIN_LIMITS.hostCalls} host calls`)
       const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
-      if (op === 'sketchTextSupplyPrepare' || op === 'sketchTextSupplyApply') {
-        if (!options.sketchCompatibility || mode !== 'default' || !options.command)
-          throw new PluginApiError('unsupported_api', 'Start a local Sketch supplier command first')
-        if (op === 'sketchTextSupplyPrepare') {
-          if (textSupplyStarted) throw new PluginApiError('invalid_value', 'Only one Sketch text supplier request is allowed per run')
-          textSupplyStarted = true
-          if (body.kind !== 'text' && body.kind !== 'image')
-            throw new PluginApiError('invalid_value', 'Only text and package raster suppliers are supported')
-          textSupply = prepareSketchDataSupplier(editor, body.kind, supplierImage(options.sketchResources, hostLimits.imageBytes))
-          return textSupply.count
-        }
-        if (!textSupply || pendingOpCount() || pluginStoreDirty) throw new PluginApiError('invalid_value', 'No isolated text supplier request is pending')
-        const request = textSupply
-        textSupply = undefined
-        applying += 1
-        try { request.apply(body.values) } finally { applying -= 1 }
-        return null
-      }
+      const sketch = sketchHost.handle(op, body)
+      if (sketch.handled) return sketch.value
       if (op === 'readReactions') {
         const id = shortText(body.id, 'id', 80)
         const doc = stagedView().document
@@ -2014,7 +1987,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'meta') return {
         pluginId, command: options.command ?? null, editorType: pluginEditorType(mode), mode, fileKey: options.fileKey ?? null,
-        currentUser: LOCAL_USER, permissions, parameters,
+        currentUser: LOCAL_USER, permissions, parameters, locale: options.locale ?? 'en-US',
+        ...(options.sketchActionContext ? { actionContext: options.sketchActionContext } : {}),
         limits: {
           imageBytes: hostLimits.imageBytes,
           exportBase64Chars: hostLimits.exportBase64Chars,
@@ -2076,8 +2050,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'showUI') {
         const html = typeof body.html === 'string' ? body.html : options.uiHtml
         if (!html) throw new PluginApiError('missing_ui', 'showUI needs HTML or a manifest ui file')
-        if (new TextEncoder().encode(html).byteLength > PLUGIN_LIMITS.uiBytes)
-          throw new PluginApiError('plugin_too_large', 'Plugin UI is too large')
+        const uiBytes = new TextEncoder().encode(html).byteLength
+        if (uiBytes > PLUGIN_LIMITS.uiBytes)
+          throw new PluginApiError('plugin_too_large', `Plugin UI is too large (${uiBytes} bytes; the local plugin UI panel limit is ${PLUGIN_LIMITS.uiBytes} bytes)`)
         const visible = body.visible === undefined ? true : boolean(body.visible, 'visible')
         publishUi({
           html,
@@ -2494,9 +2469,25 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           } else if (key === 'gridStyleId') {
             assertDataTarget('node', id)
             const styleId = value === null || value === '' ? null : shortText(value, 'gridStyleId', 128)
-            loadPluginStore()
-            nodeGridStyleSet(pluginStore, id, styleId)
-            pluginStoreDirty = true
+            const style = styleId ? styleRecord(styleId) : null
+            if (styleId && !style) {
+              loadPluginStore()
+              nodeGridStyleSet(pluginStore, id, styleId)
+              pluginStoreDirty = true
+            } else {
+              if (style) {
+                if (style.kind !== 'grid') throw new PluginApiError('invalid_value', 'gridStyleId must reference a grid style')
+                const target = stagedView().document.nodes[id]
+                if (target && target.kind !== 'frame') throw new PluginApiError('invalid_kind', 'gridStyleId is only available on frames')
+              }
+              ensureRoom()
+              loadPluginStore()
+              if (nodeGridStyleGet(pluginStore, id)) {
+                nodeGridStyleSet(pluginStore, id, null)
+                pluginStoreDirty = true
+              }
+              commands.push({ type: 'styleApply', nodeId: id, field: 'layoutGrids', styleId })
+            }
             markCommandsDirty()
           } else write(id, key, value)
         }
@@ -2563,6 +2554,36 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         commands.push(command)
         markCommandsDirty()
+        return null
+      }
+      const sketchMask = handleSketchMaskHostOp(op, body, {
+        sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document,
+        requireDesignWrite, flushQueued, ids, batch,
+        queueMask: params => { ensureRoom(); const command: Command = { type: 'sketchMask', params }; api.preview(compile([...commands, command], editor.state.page)); commands.push(command); markCommandsDirty() },
+      })
+      if (sketchMask.handled) return sketchMask.value
+      if (op === 'readSketchTextFragments') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        return sketchTextFragments(stagedView().document, id)
+      }
+      if (op === 'readSketchTextSpacing' || op === 'writeSketchTextSpacing') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        const view = stagedView()
+        const layer = view.document.nodes[id]
+        if (!layer || layer.kind !== 'text') throw new PluginApiError('invalid_kind', 'Sketch typesetter requires an authored text layer')
+        const current = sketchTextSpacing(view.document, layer)
+        if (op === 'readSketchTextSpacing') return current
+        requireDesignWrite()
+        const mode = requireSketchTextSpacing(body.mode)
+        if (current === mode && (sketchTextSpacingStyle(layer, mode)?.lineBoxBaseline === layer.textStyle?.lineBoxBaseline)) return null
+        ensureRoom()
+        const command: Command = { type: 'sketchTextSpacing', id, mode }
+        const preview = api.preview(compile([...commands, command], editor.state.page))
+        commands.push(command)
+        markCommandsDirty()
+        workingPreview.set(id, workingFromNode(id, preview.document.nodes[id]))
         return null
       }
       if (op === 'fitSketchGroup') {
@@ -2695,40 +2716,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'clone' || op === 'group' || op === 'ungroup' || op === 'component' || op === 'componentFromNode' || op === 'combineVariants' || op === 'instance' || op === 'detach' || op === 'boolean') {
         flushQueued()
         if (op === 'clone') {
-          const duplicated = execute('batch.apply', { operations: [{ method: 'node.duplicate', params: { ids: [shortText(body.id, 'id', 80)] } }], label: `Plugin: ${pluginName}`.slice(0, 200) }, true) as { operations?: { result?: { ids?: string[] } }[] }
+          const duplicated = execute('batch.apply', { operations: [{ method: 'node.duplicate', params: { ids: [shortText(body.id, 'id', 80)], ...(options.sketchCompatibility ? {} : { selectCopies: false }) } }], label: `Plugin: ${pluginName}`.slice(0, 200) }, true) as { operations?: { result?: { ids?: string[] } }[] }
           flushes += 1
           const id = duplicated.operations?.[0]?.result?.ids?.[0]
           if (!id) throw new PluginApiError('plugin_failed', 'Clone did not return a node')
           return { id }
         }
-        if (op === 'group') {
-          const selected = ids(body.ids, 'group')
-          const parentId = shortText(body.parentId, 'parentId', 80)
-          const index = body.index
-          if (index !== undefined && (typeof index !== 'number' || !Number.isInteger(index) || index < 0))
-            throw new PluginApiError('invalid_value', 'index must be a non-negative integer')
-          const parents = selected.map(id => (execute('node.get', { id }, false) as { parentId?: string }).parentId)
-          const allSameParent = parents.length > 0 && parents.every(p => p === parents[0])
-          if (!allSameParent) {
-            const prepMoves: AutomationOp[] = []
-            for (let i = 0; i < selected.length; i++) {
-              if (parents[i] !== parentId) {
-                prepMoves.push({ method: 'node.move', params: { ids: [selected[i]], parentId, preserveWorld: false } })
-              }
-            }
-            if (prepMoves.length) batch(prepMoves)
-          }
-          const groupId = crypto.randomUUID()
-          const needsMove = (allSameParent && parents[0] !== parentId) || index !== undefined
-          const groupOps: AutomationOp[] = [{ method: 'node.group', params: { ids: selected, id: groupId } }]
-          if (needsMove) {
-            groupOps.push({
-              method: 'node.move',
-              params: { ids: [groupId], parentId, ...(index === undefined ? {} : { index }), preserveWorld: false },
-            })
-          }
-          return { id: resultId(batch(groupOps)) }
-        }
+        if (op === 'group') return runFigmaPluginGroupOp(body, {
+          doc: () => editor.authoredDocument, ids,
+          parentOf: id => (execute('node.get', { id }, false) as { parentId?: string }).parentId,
+          batch, resultId,
+        })
         if (op === 'ungroup') {
           const ungrouped = batch([{ method: 'node.ungroup', params: { ids: [shortText(body.id, 'id', 80)] } }]) as { operations?: { result?: { ids?: string[] } }[] }
           return { ids: ungrouped.operations?.[0]?.result?.ids ?? [] }
@@ -2810,49 +2808,20 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const binary = atob(data)
         return [...binary].map(character => character.charCodeAt(0))
       }
-      if (op === 'gridStyleList') {
-        const stored = pluginStoreDirty ? pluginStore : readPluginData(stagedView().document)
-        return gridStyleList(stored).map(item => ({ id: item.id, type: 'GRID', name: item.name, description: item.description ?? '', layoutGrids: item.layoutGrids }))
-      }
-      if (op === 'gridStyleRead') {
-        const stored = pluginStoreDirty ? pluginStore : readPluginData(stagedView().document)
-        const item = gridStyleGet(stored, shortText(body.id, 'id', 128))
-        return item ? { id: item.id, type: 'GRID', name: item.name, description: item.description ?? '', layoutGrids: item.layoutGrids } : null
-      }
-      if (op === 'gridStyleCreate') {
-        requireDesignWrite()
-        const id = crypto.randomUUID()
-        loadPluginStore()
-        gridStyleCreate(pluginStore, id, { name: 'Grid', layoutGrids: [] })
-        pluginStoreDirty = true
-        markCommandsDirty()
-        return { id }
-      }
-      if (op === 'gridStylePatch') {
-        requireDesignWrite()
-        const id = shortText(body.id, 'id', 128)
-        loadPluginStore()
-        const patch: { name?: string; description?: string; layoutGrids?: StoredFigmaLayoutGrid[] } = {}
-        if (body.name !== undefined) patch.name = shortText(body.name, 'name', 200)
-        if (body.description !== undefined) patch.description = shortText(body.description, 'description', 1000)
-        if (body.layoutGrids !== undefined) patch.layoutGrids = validateLayoutGrids(body.layoutGrids)
-        gridStyleUpdate(pluginStore, id, patch)
-        pluginStoreDirty = true
-        markCommandsDirty()
-        return null
-      }
-      if (op === 'gridStyleDelete') {
-        requireDesignWrite()
-        const id = shortText(body.id, 'id', 128)
-        loadPluginStore()
-        gridStyleDelete(pluginStore, id)
-        pluginStoreDirty = true
-        markCommandsDirty()
-        return null
+      if (op.startsWith('gridStyle')) {
+        const grid = handleGridStyleHostOp(op, {
+          body, stagedDocument: () => stagedView().document, styleRecord, writeStyle,
+          pushCommand: command => commands.push(command), newId: () => crypto.randomUUID(),
+          requireDesignWrite, ensureRoom, markCommandsDirty, validateLayoutGrids,
+          loadStore: () => { loadPluginStore(); return pluginStore },
+          currentStore: () => pluginStoreDirty ? pluginStore : readPluginData(stagedView().document),
+          setStoreDirty: () => { pluginStoreDirty = true },
+        })
+        if (grid.handled) return grid.value
       }
       if (op === 'styleList') {
         const kind = body.kind
-        if (kind !== 'paint' && kind !== 'text' && kind !== 'effect') throw new PluginApiError('invalid_value', 'Style kind is invalid')
+        if (kind !== 'paint' && kind !== 'text' && kind !== 'effect' && kind !== 'grid') throw new PluginApiError('invalid_value', 'Style kind is invalid')
         const styles = stagedView().document.designSystem?.styles ?? {}
         return Object.entries(styles)
           .filter(([, style]) => style.kind === kind)
@@ -2881,18 +2850,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         ensureRoom()
         commands.push({ type: 'styleDelete', id })
         const stored = pluginStoreDirty ? pluginStore : readPluginData(stagedView().document)
-        if (textStyleMetaGet(stored, id)) {
+        if (textStyleMetaGet(stored, id) || styleDescriptionGet(stored, id)) {
           loadPluginStore()
-          textStyleMetaDelete(pluginStore, id)
+          if (textStyleMetaGet(pluginStore, id)) textStyleMetaDelete(pluginStore, id)
+          if (styleDescriptionGet(pluginStore, id)) styleDescriptionDelete(pluginStore, id)
           pluginStoreDirty = true
         }
         markCommandsDirty()
         return null
-      }
-      if (op === 'sketchResourceUrl' || op === 'sketchResourceImage') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Bundled resources are available to local Sketch plugins only')
-        const name = shortText(body.name, 'resource name', 160)
-        return bundledResource(op, name, options.sketchResources, hostLimits.imageBytes, images, imageUrls)
       }
       if (op === 'imageCreate') {
         if (typeof body.base64 !== 'string' || !body.base64) throw new PluginApiError('invalid_value', 'createImage expects image bytes')

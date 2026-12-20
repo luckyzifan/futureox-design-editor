@@ -77,7 +77,7 @@ export function captureMostlyOffscreen(
  *  A pure zoom-out keeps the sample so each wheel tick is not a new frame.
  *  Zoom-in keeps the sample; closer detail is a separate decision. */
 export function liveNavigationCapture(
-  sample: CanvasCamera, requested: CanvasCamera, width: number, height: number, minimumFraction = 0.5): CanvasCamera {
+  sample: CanvasCamera, requested: CanvasCamera, width: number, height: number, minimumFraction = 0.5, uncoveredOutward = false): CanvasCamera {
   if (!Number.isFinite(sample.x) || !Number.isFinite(sample.y) || !Number.isFinite(sample.zoom) ||
       !Number.isFinite(requested.x) || !Number.isFinite(requested.y) || !Number.isFinite(requested.zoom) ||
       !Number.isFinite(width) || !Number.isFinite(height) || !Number.isFinite(minimumFraction)) return sample
@@ -86,7 +86,8 @@ export function liveNavigationCapture(
   const bounds = navigationCoverageBounds(sample, width, height)
   if (sample.zoom === requested.zoom)
     return viewportOverlapFraction(bounds, requested, width, height) < minimumFraction ? requested : sample
-  if (requested.zoom < sample.zoom && captureVisibleFraction(bounds, requested, width, height) < minimumFraction)
+  if (requested.zoom < sample.zoom && (captureVisibleFraction(bounds, requested, width, height) < minimumFraction ||
+      uncoveredOutward && viewportOverlapFraction(bounds, requested, width, height) <= minimumFraction * minimumFraction))
     return requested
   return sample
 }
