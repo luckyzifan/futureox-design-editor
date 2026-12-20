@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [原生硬件 SHA-1（ARMv8 SHA1 / x86 SHA-NI）](NATIVE_SHA1_HARDWARE_20261220.zh-CN.md)（C11 标量 oracle、ARMv8 SHA1 与 x86 SHA-NI intrinsics、Sketch/FIG 生产调用接线；NIST 向量/填充边界/集成套件/Zig 六目标/ASan/UBSan 通过；Apple M2 Pro 微基准硬件最快约 1.94 GB/s，较 Rust `sha1` 软实现约 2.31×，实际 Sketch/FIG 集成路径导入约 −9.35%；x86 SHA-NI 实机未运行）
 - [视口批绘和导航预览的回收](VIEWPORT_GPU_ZOOM_DEFAULT_20261220.zh-CN.md)
 
 - [选择预热的时机和边界](IDLE_WARM_SELECTION_DEFAULT_20261220.zh-CN.md)
