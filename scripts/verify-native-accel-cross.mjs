@@ -72,10 +72,12 @@ export const AARCH64_ASM_UNITS = Object.freeze([
   'aarch64_blur_pixel_kernels.S',
   'aarch64_vector_color_kernels.S',
   'aarch64_resample_tint_kernels.S',
+  'aarch64_dct_kernels.S',
 ])
 
 export const AARCH64_ASM_CONSUMERS = Object.freeze([
   'simd_scan.c',
+  'surface_ops_simd.c',
   'gpu_buffer_simd.cpp',
   'scanline_simd.cpp',
   'box_blur_simd.cpp',

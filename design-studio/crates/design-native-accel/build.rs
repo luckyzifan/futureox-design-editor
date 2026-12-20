@@ -64,6 +64,7 @@ fn main() {
         "csrc/bilinear_tint_simd.hpp",
         "csrc/bilinear_tint_simd.cpp",
         "csrc/aarch64_resample_tint_kernels.S",
+        "csrc/aarch64_dct_kernels.S",
     ] {
         println!("cargo::rerun-if-changed={file}");
     }
@@ -142,6 +143,7 @@ fn main() {
             .file("csrc/aarch64_blur_pixel_kernels.S")
             .file("csrc/aarch64_vector_color_kernels.S")
             .file("csrc/aarch64_resample_tint_kernels.S")
+            .file("csrc/aarch64_dct_kernels.S")
             .opt_level(3);
         asm_build.compile("futureox_native_accel_asm");
     }

@@ -594,6 +594,44 @@ static void exercise_wave2_surface_bilinear_tint() {
     }
     futureox_simd_dct8x8_quantize_zigzag_f64(block, cos_tab, cos_tab_t, quant, zz);
     CHECK(zz[0] >= -1023 && zz[0] <= 1023);
+    // Special binary64 inputs and quant=0 must stay memory-safe and clamped.
+    double special_cos[64];
+    double special_cos_t[64];
+    double special_block[64];
+    uint8_t special_quant[64];
+    for (size_t i = 0; i < 64; ++i) {
+        special_cos[i] = (i % 5 == 0) ? std::numeric_limits<double>::quiet_NaN()
+                          : (i % 5 == 1) ? std::numeric_limits<double>::infinity()
+                          : (i % 5 == 2) ? -0.0
+                          : (i % 5 == 3) ? 1e300
+                                         : 0.125;
+        special_block[i] = (i % 7 == 0) ? -0.0
+                           : (i % 7 == 1) ? std::numeric_limits<double>::infinity()
+                           : (i % 7 == 2) ? std::numeric_limits<double>::quiet_NaN()
+                           : (i % 7 == 3) ? -1e300
+                                          : static_cast<double>(static_cast<int>(i) - 32);
+        special_quant[i] = (i % 3 == 0) ? 0u : 255u;
+    }
+    for (size_t u = 0; u < 8; ++u) {
+        for (size_t x = 0; x < 8; ++x) {
+            special_cos_t[x * 8 + u] = special_cos[u * 8 + x];
+        }
+    }
+    futureox_simd_dct8x8_quantize_zigzag_f64(
+        special_block, special_cos, special_cos_t, special_quant, zz);
+    for (size_t i = 0; i < 64; ++i) {
+        CHECK(zz[i] >= -1023 && zz[i] <= 1023);
+    }
+    int16_t sentinel[64];
+    int16_t out_guard[64];
+    for (size_t i = 0; i < 64; ++i) sentinel[i] = static_cast<int16_t>(0x5A5A);
+    std::memcpy(out_guard, sentinel, sizeof(out_guard));
+    futureox_simd_dct8x8_quantize_zigzag_f64(nullptr, cos_tab, cos_tab_t, quant, out_guard);
+    futureox_simd_dct8x8_quantize_zigzag_f64(block, nullptr, cos_tab_t, quant, out_guard);
+    futureox_simd_dct8x8_quantize_zigzag_f64(block, cos_tab, nullptr, quant, out_guard);
+    futureox_simd_dct8x8_quantize_zigzag_f64(block, cos_tab, cos_tab_t, nullptr, out_guard);
+    futureox_simd_dct8x8_quantize_zigzag_f64(block, cos_tab, cos_tab_t, quant, nullptr);
+    CHECK(std::memcmp(out_guard, sentinel, sizeof(out_guard)) == 0);
 
     // 3. Certified bilinear RGBA single & row + fused surface tint.
     const float c0[4] = {-0.0f, 0.25f, 0.5f, 1.0f};

@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-21 AArch64 汇编精确 8×8 DCT-II 量化与渐进式 JPEG 编码](AARCH64_DCT_JPEG_20261221.zh-CN.md)（渐进式导出 opt-in 路径：CPU 剖析 DCT 占典型 1080p 45%–52%；新增 `aarch64_dct_kernels.S` 叶子内核，内核 32,400 块中位 159.75→125.1 ns/块约 1.278×，完整 `encode_progressive_jpeg` 在 512/1024/1080p flat/UI/photo q80 降 10%–13%、高熵 photo/noise q100 降 4%–6%；24 个夹具逐字节一致、2600 组特殊值/异常 cos/quant 与标量 oracle 0 差异、ASan/UBSan 与 187 项 Zig 交叉编译通过；未在 Linux/Windows/iOS/Android 实机、Electron 或默认非渐进路径运行）
 - [视口批绘和导航预览的回收](VIEWPORT_GPU_ZOOM_DEFAULT_20261220.zh-CN.md)
 
 - [选择预热的时机和边界](IDLE_WARM_SELECTION_DEFAULT_20261220.zh-CN.md)
