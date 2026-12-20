@@ -476,7 +476,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const marked = handoff.length > 0 && markedCount === handoff.length
   const mixed = markedCount > 0 && markedCount < handoff.length
   const allCompleted = handoff.length > 0 && handoff.every(layer => layer.devStatus === 'completed')
-  const locked = handoff.some(layer => devStatusLocked(document, layer.id))
+  const locked = handoff.some(layer => devStatusLocked(document, layer.id, parents))
   const generateForTab = useCallback((nextTab: CodeTab) => {
     setCustomGeneratedLabel(null)
     setTab(nextTab)

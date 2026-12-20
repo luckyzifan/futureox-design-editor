@@ -65,7 +65,7 @@ fn quantized_byte(v: f32) -> f32 {
 /// ties-to-even rounding per channel. Contributor counts per level are 1 or 2
 /// per axis (so 1, 2 or 4 texels); the divisor stays a power of two.
 pub fn downsample_byte(source: &Surface) -> Result<Surface, String> {
-    downsample(source, |values, count| {
+    downsample(source, true, |values, count| {
         let mut sum = [0f32; 4];
         for p in values {
             let bytes = p.0.map(quantized_byte);
@@ -81,7 +81,7 @@ pub fn downsample_byte(source: &Surface) -> Result<Surface, String> {
 /// Managed linear-light box downsample: accumulate premultiplied f32 values in
 /// row-major contributor order, then divide by the power-of-two count.
 pub fn downsample_linear(source: &Surface) -> Result<Surface, String> {
-    downsample(source, |values, count| {
+    downsample(source, false, |values, count| {
         let mut sum = [0f32; 4];
         for p in values {
             for (s, c) in sum.iter_mut().zip(p.0) {
@@ -95,6 +95,7 @@ pub fn downsample_linear(source: &Surface) -> Result<Surface, String> {
 
 fn downsample(
     source: &Surface,
+    reduce_is_byte: bool,
     reduce: impl Fn(&[Pixel], u32) -> Pixel,
 ) -> Result<Surface, String> {
     if source.rect.w == 0 || source.rect.h == 0 {
@@ -114,6 +115,19 @@ fn downsample(
         && source.rect.y == 0
         && stride.checked_mul(source.rect.h as usize) == Some(source.pixels.len())
     {
+        // The byte-domain conversion benefits from SIMD quantization.
+        // Linear averaging already vectorizes in Rust and avoids per-pixel
+        // finite checks and pointer arrays in the foreign reducer.
+        if reduce_is_byte
+            && futureox_design_native_accel::image_mipmap_simd::downsample_byte_tight(
+                &source.pixels,
+                source.rect.w,
+                source.rect.h,
+                &mut out.pixels,
+            )
+        {
+            return Ok(out);
+        }
         for (rows, dst) in source
             .pixels
             .chunks(2 * stride)
@@ -321,6 +335,93 @@ mod tests {
                                 "linear={linear} {w}x{h} at {x},{y}"
                             );
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tight_native_mipmap_matches_scalar_reference_for_special_bits() {
+        let specials = [
+            0.0_f32,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            0.5 / 255.,
+            1.5 / 255.,
+            254.5 / 255.,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            f32::from_bits(0x7fc0_0001),
+            f32::from_bits(0xffc0_1234),
+            f32::from_bits(0x7f80_0001),
+            f32::from_bits(0x0000_0001),
+            f32::from_bits(0x007f_ffff),
+        ];
+        let mut seed = 0x9e37_79b9u32;
+        for linear in [false, true] {
+            for (w, h) in [
+                (1u32, 2u32),
+                (2, 1),
+                (2, 2),
+                (3, 2),
+                (2, 3),
+                (5, 5),
+                (7, 4),
+                (8, 9),
+            ] {
+                let mut tight = Surface::new(Rect::new(0, 0, w, h)).unwrap();
+                for idx in 0..tight.pixels.len() {
+                    tight.pixels[idx] = Pixel(std::array::from_fn(|c| {
+                        if (idx * 4 + c) % 13 == 0 {
+                            specials[(idx + c) % specials.len()]
+                        } else {
+                            seed ^= seed << 13;
+                            seed ^= seed >> 17;
+                            seed ^= seed << 5;
+                            if seed % 23 == 0 {
+                                specials[seed as usize % specials.len()]
+                            } else {
+                                f32::from_bits((seed & 0x3f7f_ffff) | ((seed % 3) << 28))
+                            }
+                        }
+                    }));
+                }
+                let actual = if linear {
+                    downsample_linear(&tight).unwrap()
+                } else {
+                    downsample_byte(&tight).unwrap()
+                };
+                for y in 0..actual.rect.h {
+                    for x in 0..actual.rect.w {
+                        let mut sum = [0f32; 4];
+                        let mut count = 0u32;
+                        for sy in 2 * y..(2 * y + 2).min(h) {
+                            for sx in 2 * x..(2 * x + 2).min(w) {
+                                let p = tight.at(sx as i32, sy as i32);
+                                let terms = if linear { p.0 } else { p.0.map(quantized_byte) };
+                                for (s, t) in sum.iter_mut().zip(terms) {
+                                    *s += t;
+                                }
+                                count += 1;
+                            }
+                        }
+                        let expected = sum.map(|v| {
+                            let mean = v / count as f32;
+                            if linear {
+                                mean
+                            } else {
+                                mean.round_ties_even() / 255.
+                            }
+                        });
+                        assert_eq!(
+                            actual.at(x as i32, y as i32).0.map(f32::to_bits),
+                            expected.map(f32::to_bits),
+                            "linear={linear} {w}x{h} at {x},{y}"
+                        );
                     }
                 }
             }

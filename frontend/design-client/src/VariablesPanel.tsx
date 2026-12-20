@@ -1,5 +1,6 @@
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { useEditorPanelSlice } from './editor-selectors'
 import { ArrowLeft, Check, Maximize2, Minimize2 } from 'lucide-react'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
@@ -233,7 +234,11 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   }
 }) {
   const { locale, tr } = useProfessionalDialogText()
-  const { doc, selection } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot), system = doc.designSystem || EMPTY
+  const { doc, selection } = useEditorPanelSlice(
+    editor,
+    panel => ({ doc: panel.doc, selection: panel.selection, page: panel.page, canUndo: editor.canUndo, canRedo: editor.canRedo }),
+  )
+  const system = doc.designSystem || EMPTY
   const figma = !!onReturnToCanvas
   const index = useMemo(() => variableIndex(system, figma), [system, figma])
   const [selected, setSelected] = useState(''), [newName, setNewName] = useState(''), [newMode, setNewMode] = useState('')
@@ -340,14 +345,14 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   const modes = collection?.modes.slice(columnPage * MODE_PAGE_SIZE, (columnPage + 1) * MODE_PAGE_SIZE) || []
   const groups = new Map<string, [string, Variable][]>()
   for (const entry of visible) { const group = variableGroup(entry[1].name); const entries = groups.get(group) || []; entries.push(entry); groups.set(group, entries) }
-  const change: Change = (label, edit) => {
+  const change: Change = useCallback((label, edit) => {
     const before = editor.state.doc
     editor.change(label, edit)
     const failed = editor.state.doc === before && editor.state.message !== label
     setError(failed ? editor.state.message : '')
     return !failed
-  }
-  const run: Change = (label, edit) => commitPendingEdits(editor) && change(label, edit)
+  }, [editor])
+  const run: Change = useCallback((label, edit) => commitPendingEdits(editor) && change(label, edit), [editor, change])
   const navigate = (next: () => void) => { if (commitPendingEdits(editor)) { setError(''); setRemoval(null); next() } else setError(editor.state.message) }
   const pickRow = (id: string, event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => navigate(() => {
     const anchor = selectionHere?.anchor ?? id

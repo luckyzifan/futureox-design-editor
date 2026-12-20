@@ -18,10 +18,13 @@ function publicDeclaredPlugin(plugin) {
     displayName: plugin.displayName,
     manifestText: plugin.manifestText,
     ...(plugin.sketchFiles ? { sketchFiles: plugin.sketchFiles, manifestPath: plugin.manifestPath } : {}),
+    ...(plugin.sketchResources ? { sketchResources: plugin.sketchResources } : {}),
+    ...(plugin.native ? { native: true, nativePlatforms: plugin.nativePlatforms, manifestPath: plugin.manifestPath } : {}),
   }
 }
 
 export function createDesktopPluginHost({
+  runSketchResource,
   app,
   BrowserWindow,
   dialog,
@@ -48,9 +51,16 @@ export function createDesktopPluginHost({
   let pluginCatalogWatcher = null
   let pendingPluginLaunch = null
   const pluginRuntimeNetwork = createPluginRuntimeNetwork()
+  const nativeSessions = new Map()
 
   function pluginDirectoryHost() {
-    if (!pluginDirectories) pluginDirectories = createPluginDirectoryHost()
+    if (!pluginDirectories) {
+      pluginDirectories = createPluginDirectoryHost({
+        runSketchResource,
+        nativePolicyPath: path.join(getProfileRoot(), 'native-plugin-policy.json'),
+        nativeStoragePath: path.join(getProfileRoot(), 'native-plugin-storage.json'),
+      })
+    }
     return pluginDirectories
   }
 
@@ -145,7 +155,7 @@ export function createDesktopPluginHost({
     const selected = await dialog.showOpenDialog({
       title: text[sketch ? 'openPluginArchiveSketch' : 'openPluginArchiveFigma'],
       properties: ['openFile'],
-      filters: [{ name: text.pluginArchiveFilter, extensions: ['zip', 'figma', 'sketchplugin'] }],
+      filters: [{ name: text.pluginArchiveFilter, extensions: ['zip', 'figma', 'sketchplugin', 'nativeplugin'] }],
     })
     if (selected.canceled || selected.filePaths.length !== 1) return { status: 'cancelled' }
     return { status: 'ok', ...await pluginDirectoryHost().takeArchive(selected.filePaths[0]) }
@@ -158,6 +168,86 @@ export function createDesktopPluginHost({
   register('plugins-read', async value => {
     record(value, ['grant', 'paths'])
     return { status: 'ok', ...await pluginDirectoryHost().read(value.grant, value.paths) }
+  }, false)
+  register('plugins-read-resources', async value => {
+    record(value, ['grant', 'paths'])
+    return { status: 'ok', ...await pluginDirectoryHost().readResources(value.grant, value.paths) }
+  }, false)
+  function requestNativeHost(session, method, params) {
+    return new Promise((resolve, reject) => {
+      const win = getWindow()
+      if (!win || win.isDestroyed() || win.webContents !== session.webContents) {
+        reject(Object.assign(new Error('Native plugin host bridge is unavailable'), { code: 'NATIVE_HOST_ERROR' }))
+        return
+      }
+      const id = randomUUID()
+      const timer = setTimeout(() => {
+        session.pending.delete(id)
+        reject(Object.assign(new Error('Native plugin host request timed out'), { code: 'NATIVE_HOST_ERROR' }))
+      }, 15_000)
+      timer.unref?.()
+      session.pending.set(id, { resolve, reject, timer })
+      try {
+        win.webContents.send('design-desktop:native-plugin-host-request', { token: session.token, id, method, params })
+      } catch {
+        clearTimeout(timer)
+        session.pending.delete(id)
+        reject(Object.assign(new Error('Native plugin host bridge is unavailable'), { code: 'NATIVE_HOST_ERROR' }))
+      }
+    })
+  }
+  register('plugins-native-run', async value => {
+    const { grant, input } = record(value, ['grant', 'input'])
+    if (typeof grant !== 'string') throw new Error('Invalid native plugin grant')
+    const win = getWindow()
+    if (!win || win.isDestroyed() || !isRendererReady()) {
+      throw Object.assign(new Error('Native plugin sender is not authorized'), { code: 'NATIVE_HOST_ERROR' })
+    }
+    const session = { token: randomUUID(), webContents: win.webContents, pending: new Map(), sendEvent: null }
+    nativeSessions.set(session.token, session)
+    try {
+      const result = await pluginDirectoryHost().runNative(grant, input, {
+        networkFetch: (request, domains) => pluginRuntimeNetwork.fetch(request, domains),
+        hostRequest: (method, params) => requestNativeHost(session, method, params),
+        onEventWriter: writer => { session.sendEvent = writer },
+      })
+      return { status: 'ok', ...result }
+    } finally {
+      for (const pending of session.pending.values()) {
+        clearTimeout(pending.timer)
+        pending.reject(Object.assign(new Error('Native plugin session ended'), { code: 'NATIVE_HOST_ERROR' }))
+      }
+      session.pending.clear()
+      nativeSessions.delete(session.token)
+    }
+  }, false)
+  register('plugins-native-host-response', async value => {
+    const { token, id, ok, result, error } = record(value, ['token', 'id', 'ok', 'result', 'error'])
+    if (typeof token !== 'string' || typeof id !== 'string' || typeof ok !== 'boolean') {
+      throw new Error('Invalid native plugin host response')
+    }
+    const session = nativeSessions.get(token)
+    const win = getWindow()
+    if (!session || !win || win.isDestroyed() || win.webContents !== session.webContents) {
+      throw new Error('Native plugin session is not active')
+    }
+    const pending = session.pending.get(id)
+    if (!pending) throw new Error('Unknown native plugin host request')
+    session.pending.delete(id)
+    clearTimeout(pending.timer)
+    if (ok) pending.resolve(result === undefined ? null : result)
+    else pending.reject(Object.assign(new Error(typeof error === 'string' ? error.slice(0, 300) : 'Native plugin host request failed'), { code: 'NATIVE_HOST_ERROR' }))
+    return { status: 'ok' }
+  }, false)
+  register('plugins-native-event', async value => {
+    const { token, event, payload } = record(value, ['token', 'event', 'payload'])
+    if (typeof token !== 'string' || typeof event !== 'string' || !event || event.length > 80) {
+      throw new Error('Invalid native plugin event')
+    }
+    const session = nativeSessions.get(token)
+    if (!session || typeof session.sendEvent !== 'function') throw new Error('Native plugin session is not active')
+    session.sendEvent(event, payload ?? null)
+    return { status: 'ok' }
   }, false)
   register('plugins-compile-source', async value => {
     const { source } = record(value, ['source'])
@@ -242,6 +332,22 @@ export function createDesktopPluginHost({
     flushPluginLaunch()
   }
 
+  if (typeof ipcMain.on === 'function') {
+    ipcMain.on('design-desktop:plugins-exec', (event, value) => {
+      try {
+        const win = getWindow()
+        if (!win || win.isDestroyed() || event.sender !== win.webContents || !isRendererReady()) {
+          throw Object.assign(new Error('Plugin process sender is not authorized'), { code: 'PLUGIN_PROCESS_DENIED' })
+        }
+        const params = record(value, ['grant', 'file', 'args', 'cwd', 'timeoutMs', 'input', 'encoding'])
+        const result = pluginDirectoryHost().exec(params.grant, params)
+        event.returnValue = { status: 'ok', result }
+      } catch (error) {
+        event.returnValue = { status: 'error', code: error?.code || 'PLUGIN_PROCESS_FAILED', message: error instanceof Error ? error.message.slice(0, 500) : 'Plugin process failed' }
+      }
+    })
+  }
+
   return {
     getLocalPlugins: () => localPlugins,
     loadDeclaredPlugins,
@@ -249,6 +355,14 @@ export function createDesktopPluginHost({
     launchDeclaredPlugin,
     clearStorage: () => pluginStorage.clear(),
     onWindowClosed() {
+      for (const session of nativeSessions.values()) {
+        for (const pending of session.pending.values()) {
+          clearTimeout(pending.timer)
+          pending.reject(Object.assign(new Error('Native plugin session ended'), { code: 'NATIVE_HOST_ERROR' }))
+        }
+        session.pending.clear()
+      }
+      nativeSessions.clear()
       if (pluginUi) pluginUi.close()
       if (pluginDirectories) pluginDirectories.clear()
       pluginStorage.clear()

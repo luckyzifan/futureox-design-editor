@@ -28,6 +28,9 @@ import { commitFigmaTextCommand, commitListIndent, figmaTextCommandRepeats, isFi
 import { bindInlineTypography, editSketchTypography, isSketchTypographyCommand, isTextAlignment, type TypographyCommand } from './sketch-typography'
 import { findTableCellContext, stepTableCellTextId } from './board-tools'
 import { growStickyNoteToText } from './sticky-note-sizing'
+import { ActionContextMenu } from './ActionContextMenu'
+import { dispatchEditorCommand } from './editor-commands'
+import { applyWholeTextStyle } from './text'
 
 function textLayerTitle(text: string) {
   return text.split(/\r?\n/, 1)[0].trim()
@@ -919,9 +922,67 @@ export function CanvasTextEditor({
   const [fontSizeDraft, setFontSizeDraft] = useState<string | null>(null)
   const [fontWeightDraft, setFontWeightDraft] = useState<string | null>(null)
   const [linkDraft, setLinkDraft] = useState<string | null>(null)
+  const [textContextMenu, setTextContextMenu] = useState<{ x: number; y: number; range: [number, number] } | null>(null)
+  const textContextOpen = useRef(false)
+  textContextOpen.current = !!textContextMenu
   const fontSizeInput = useRef<HTMLInputElement>(null)
   const fontWeightInput = useRef<HTMLInputElement>(null)
   const linkInput = useRef<HTMLInputElement>(null)
+  const replaceSelectionText = (range: [number, number], inserted: string, plain = false) => {
+    const [start, end] = range
+    const current = latest.current
+    const safeStart = Math.max(0, Math.min(current.text.length, start))
+    const safeEnd = Math.max(safeStart, Math.min(current.text.length, end))
+    const n = structuredClone(current)
+    const source = editedSource.current ?? originalSource
+    let fonts = replaceTextRange(n, safeStart, safeEnd, inserted, source)
+    if (plain && inserted.length > 0) {
+      fonts = styleTextRange(n, safeStart, safeStart + inserted.length, {
+        fontId: undefined,
+        fontSize: undefined,
+        weight: undefined,
+        italic: undefined,
+        underline: undefined,
+        strikethrough: undefined,
+        color: undefined,
+        link: undefined,
+      }, fonts ?? source) ?? fonts
+    }
+    if (fonts) editedSource.current = fonts
+    latest.current = n
+    setDraft(n)
+    pendingEditsChanged(editor)
+    setError('')
+    const caretOffset = safeStart + inserted.length
+    select(caretOffset, caretOffset)
+  }
+  const applyTextCase = (textCase: 'original' | 'upper' | 'lower' | 'title', range: [number, number]) => {
+    const field = input.current
+    if (!field || composing.current || done.current || pendingFont.current || (isCurrent && !isCurrent())) return
+    if (textCase === 'original' || textCase === 'upper' || textCase === 'lower') {
+      const cmd = textCase === 'original' ? 'text-case-none' : textCase === 'upper' ? 'text-case-upper' : 'text-case-lower'
+      select(range[0], range[1])
+      applyTypography(cmd, field)
+      return
+    }
+    select(range[0], range[1])
+    if (!flushDraft(field)) return
+    const version = editor.state.version
+    editor.updateProperties([node.id], (target, doc) => {
+      if (doc.schemaVersion < 15) doc.schemaVersion = 15
+      if (range[0] === range[1] || (range[0] === 0 && range[1] === target.text.length)) {
+        applyWholeTextStyle(target, { textCase: 'title' })
+      } else {
+        storeRemappedSourceFonts(doc, target.id, styleTextRange(target, range[0], range[1], { textCase: 'title' }, sourceFonts(doc, target)))
+      }
+    }, '修改文字大小写')
+    if (editor.state.version !== version) adopt(range)
+  }
+  const closeTextContextMenu = (restoreRange?: [number, number]) => {
+    textContextOpen.current = false
+    setTextContextMenu(null)
+    if (restoreRange && !done.current) select(restoreRange[0], restoreRange[1])
+  }
   useEffect(() => {
     const activeEl = globalThis.document?.activeElement
     if (activeEl !== fontSizeInput.current) setFontSizeDraft(null)
@@ -971,7 +1032,9 @@ export function CanvasTextEditor({
       }}
       onFocus={() => { diagnostic.event(InputPhase.focus); blurred.current = false }}
       onBlur={(e) => {
-        if (!root.current?.contains(e.relatedTarget as Node)) { diagnostic.event(InputPhase.blur); blurred.current = true; finish() }
+        const related = e.relatedTarget as HTMLElement | null
+        if (textContextOpen.current || related?.closest('.text-edit-context-menu')) return
+        if (!root.current?.contains(related)) { diagnostic.event(InputPhase.blur); blurred.current = true; finish() }
       }}
     >
       <div
@@ -1168,6 +1231,7 @@ export function CanvasTextEditor({
         height={surfaceHeight}
         style={{ overflow: 'visible', display: 'block', outline: '1px solid #7755dd' }}
         onPointerDown={(e) => {
+          if (e.button !== 0) return
           e.preventDefault()
           const at = hit(e)
           // Pointer events report detail 0 in Chromium, so a 400 ms click run
@@ -1192,6 +1256,17 @@ export function CanvasTextEditor({
         }}
         onPointerUp={() => {
           anchor.current = null
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          if (done.current || composing.current) return
+          const field = input.current
+          const liveRange: [number, number] = field
+            ? [field.selectionStart, field.selectionEnd]
+            : selection
+          textContextOpen.current = true
+          setTextContextMenu({ x: e.clientX, y: e.clientY, range: liveRange })
         }}
       >
         {layout?.glyphs
@@ -1365,6 +1440,145 @@ export function CanvasTextEditor({
       />
       </div>
       {error && <div role="alert" className="rich-text-error" style={{ position: 'absolute', left: toolbarLeft, top: toolbarTop + toolbarSize.height, pointerEvents: 'auto' }}>{tr(error)}</div>}
+      {textContextMenu && (() => {
+        const [selStart, selEnd] = textContextMenu.range
+        const hasRange = selEnd > selStart
+        const en = locale === 'en'
+        const readClipboard = async () => {
+          try {
+            return await navigator.clipboard?.readText?.() ?? ''
+          } catch {
+            return ''
+          }
+        }
+        const writeClipboard = (textValue: string) => {
+          try {
+            void navigator.clipboard?.writeText?.(textValue)
+          } catch {
+            // Clipboard permission may be unavailable in restricted contexts.
+          }
+        }
+        return (
+          <ActionContextMenu
+            className="text-edit-context-menu"
+            point={{ x: textContextMenu.x, y: textContextMenu.y }}
+            label={en ? 'Text editing' : '文字编辑'}
+            onClose={() => closeTextContextMenu(textContextMenu.range)}
+          >
+            <button type="button" role="menuitem" data-menu-command="cut" disabled={!hasRange}
+              onClick={() => {
+                const slice = latest.current.text.slice(selStart, selEnd)
+                closeTextContextMenu()
+                writeClipboard(slice)
+                replaceSelectionText([selStart, selEnd], '')
+              }}>
+              {en ? 'Cut' : '剪切'}
+            </button>
+            <button type="button" role="menuitem" data-menu-command="copy" disabled={!hasRange}
+              onClick={() => {
+                const slice = latest.current.text.slice(selStart, selEnd)
+                writeClipboard(slice)
+                closeTextContextMenu([selStart, selEnd])
+              }}>
+              {en ? 'Copy' : '复制'}
+            </button>
+            <button type="button" role="menuitem" data-menu-command="paste"
+              onClick={() => {
+                const targetRange: [number, number] = [selStart, selEnd]
+                closeTextContextMenu()
+                void readClipboard().then(clip => {
+                  if (done.current) return
+                  if (clip) replaceSelectionText(targetRange, clip, false)
+                  else select(targetRange[0], targetRange[1])
+                })
+              }}>
+              {en ? 'Paste' : '粘贴'}
+            </button>
+            <button type="button" role="menuitem" data-menu-command="paste-plain"
+              onClick={() => {
+                const targetRange: [number, number] = [selStart, selEnd]
+                closeTextContextMenu()
+                void readClipboard().then(clip => {
+                  if (done.current) return
+                  const normalized = clip.replace(/\r\n?/g, '\n')
+                  if (normalized) replaceSelectionText(targetRange, normalized, true)
+                  else select(targetRange[0], targetRange[1])
+                })
+              }}>
+              {en ? 'Paste as plain text' : '粘贴为纯文本'}
+            </button>
+            <div role="separator" />
+            <button type="button" role="menuitem" data-menu-command="text-bullet-list"
+              onClick={() => {
+                const targetRange: [number, number] = [selStart, selEnd]
+                closeTextContextMenu(targetRange)
+                const field = input.current
+                if (field) applyTypography('text-bullet-list', field)
+              }}>
+              {en ? 'Bulleted list' : '项目符号列表'}
+            </button>
+            <button type="button" role="menuitem" data-menu-command="text-numbered-list"
+              onClick={() => {
+                const targetRange: [number, number] = [selStart, selEnd]
+                closeTextContextMenu(targetRange)
+                const field = input.current
+                if (field) applyTypography('text-numbered-list', field)
+              }}>
+              {en ? 'Numbered list' : '编号列表'}
+            </button>
+            <button type="button" role="menuitem" data-menu-command="text-list-none"
+              onClick={() => {
+                const targetRange: [number, number] = [selStart, selEnd]
+                closeTextContextMenu(targetRange)
+                const field = input.current
+                if (field) applyTypography('text-list-none', field)
+              }}>
+              {en ? 'No list' : '清除列表'}
+            </button>
+            <div role="separator" />
+            <button type="button" role="menuitem" data-menu-command="text-case-upper"
+              onClick={() => {
+                const targetRange: [number, number] = [selStart, selEnd]
+                closeTextContextMenu()
+                applyTextCase('upper', targetRange)
+              }}>
+              {en ? 'UPPERCASE' : '全部大写'}
+            </button>
+            <button type="button" role="menuitem" data-menu-command="text-case-lower"
+              onClick={() => {
+                const targetRange: [number, number] = [selStart, selEnd]
+                closeTextContextMenu()
+                applyTextCase('lower', targetRange)
+              }}>
+              {en ? 'lowercase' : '全部小写'}
+            </button>
+            <button type="button" role="menuitem" data-menu-command="text-case-title"
+              onClick={() => {
+                const targetRange: [number, number] = [selStart, selEnd]
+                closeTextContextMenu()
+                applyTextCase('title', targetRange)
+              }}>
+              {en ? 'Title Case' : '词首大写'}
+            </button>
+            <button type="button" role="menuitem" data-menu-command="text-case-none"
+              onClick={() => {
+                const targetRange: [number, number] = [selStart, selEnd]
+                closeTextContextMenu()
+                applyTextCase('original', targetRange)
+              }}>
+              {en ? 'Original case' : '原始大小写'}
+            </button>
+            <div role="separator" />
+            <button type="button" role="menuitem" data-menu-command="outline-stroke"
+              onClick={() => {
+                closeTextContextMenu()
+                if (finish(false, true)) void dispatchEditorCommand(editor, 'outline-stroke')
+              }}>
+              {en ? 'Outline Text' : '文字转轮廓'}
+            </button>
+          </ActionContextMenu>
+        )
+      })()}
     </div>
   )
 }

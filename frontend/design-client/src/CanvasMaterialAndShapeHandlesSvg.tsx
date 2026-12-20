@@ -620,6 +620,71 @@ export function CanvasMaterialAndShapeHandlesSvg({
           }
           return marks.length ? <g data-testid="material-handles">{marks}</g> : null
         })()}
+      {canTransform &&
+        state.tool !== 'scale' &&
+        chromeSelected.length > 1 &&
+        (() => {
+          const cornerEntries = chromeSelected.filter(entry => {
+            const node = chromeDocument.nodes[entry.id]
+            return !!node && !node.locked && rectangleCornerTarget(node) && !(uiMode === 'sketch' && node.autoCorners)
+          })
+          if (!cornerEntries.length) return null
+          const activeMultiCornerDrag =
+            dragRef.current?.kind === 'parameter' &&
+            dragRef.current.parameter === 'rectangleCorner' &&
+            cornerEntries.some(entry => entry.id === dragRef.current?.node?.id)
+          const anyHovered = !!hover && cornerEntries.some(entry => entry.id === hover)
+          const marks: React.ReactNode[] = []
+          const cornerIds = cornerEntries.map(entry => entry.id)
+          for (const entry of cornerEntries) {
+            const node = chromeDocument.nodes[entry.id]
+            const corners = rectangleCornerIndices(uiMode, node.radii, anyHovered || hover === node.id, activeMultiCornerDrag)
+            for (const index of corners) {
+              const p = apply(entry.matrix, cornerHandlePoint(node.width, node.height, node.radii, index, 14 / zoom))
+              marks.push(
+                <circle
+                  key={`multi-corner-${node.id}-${index}`}
+                  className={
+                    uiMode === 'sketch' && !anyHovered && !activeMultiCornerDrag
+                      ? 'sketch-inactive-corner'
+                      : undefined
+                  }
+                  data-testid={`corner-radius-${index}`}
+                  data-node-id={node.id}
+                  data-multi-corner="true"
+                  cx={p.x}
+                  cy={p.y}
+                  r={5 / zoom}
+                  fill="white"
+                  stroke={selectionColor}
+                  strokeWidth={1 / zoom}
+                  shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined}
+                  style={{ cursor: 'crosshair' }}
+                  onDoubleClick={
+                    uiMode !== 'sketch'
+                      ? undefined
+                      : (event) => {
+                          event.stopPropagation()
+                          const single = event.metaKey || event.ctrlKey
+                          editor.updateProperties(cornerIds, (target) => toggleSketchMaxRadius(target, single ? index : undefined), '最大圆角')
+                        }
+                  }
+                  onPointerDown={(event) => {
+                    event.stopPropagation()
+                    onStartParameter(event, index, node.id)
+                    if (dragRef.current?.kind === 'parameter') {
+                      dragRef.current.parameter = 'rectangleCorner'
+                      editor.begin('调整圆角')
+                    }
+                  }}
+                >
+                  <title>{chromeCopy.rectangleCorner}</title>
+                </circle>,
+              )
+            }
+          }
+          return marks.length ? <g data-testid="multi-corner-handles">{marks}</g> : null
+        })()}
     </>
   )
 }

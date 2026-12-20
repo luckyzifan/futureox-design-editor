@@ -194,21 +194,21 @@ export function createGraphHistoryState(
       const entry = undoSnaps.at(-1)
       const previous = entry && materializeHistory(entry, current, graph)
       if (!previous) return this.apply(expectedRevision, candidate, scope)
-      const after = shareDocument(previous, candidate), changed = documentPatch(previous, after)
+      const after = shareDocument(previous, candidate)
+      const cancelledPatch = after === previous ? documentPatch(current, after) : undefined
       if (!graph.undo()) throw Error('内核未完成撤销')
       undoSnaps.pop()
       redoSnaps.length = 0
       current = previous
       revision++
-      if (after === previous) {
+      if (cancelledPatch) {
+        // The trusted amendment reversed its own entry. Clear only the
+        // discarded redo created by graph.undo(), without adding a new undo.
         const json = measureCpuStage(CpuStage.serialize, () => augmentedDocumentJson(after, currentPreparedDocumentJson(after)))
-        measureCpuStage(CpuStage.historyApply, () => graph.replaceDocument(json, scope))
+        measureCpuStage(CpuStage.historyApply, () => graph.replaceDocument(json, { ...scope, ignoreUndoRedo: true }))
         mode = 'document'; frameBytes = 0
-        undoSnaps.push({ full: current })
-        if (undoSnaps.length > graph.undoDepth()) undoSnaps.splice(0, undoSnaps.length - graph.undoDepth())
-        current = after
         revision++
-        return result(changed)
+        return result(cancelledPatch)
       }
       return this.apply(revision, after, scope)
     },
@@ -239,6 +239,24 @@ export function createGraphHistoryState(
       redoSnaps.pop()
       undoSnaps.push(inverse)
       current = next
+      revision++
+      return result(patch)
+    },
+    rollbackLast(expectedRevision: number): EditResult | null {
+      assertLive()
+      if (expectedRevision !== revision) throw Error('编辑历史版本冲突')
+      if (graph.undoDepth() !== undoSnaps.length) throw Error('编辑历史与内核撤销记录不一致')
+      const entry = undoSnaps.at(-1)
+      const previous = entry && materializeHistory(entry, current, graph)
+      if (!previous) return null
+      const patch = documentPatch(current, previous)
+      if (!graph.undo()) throw Error('内核未完成撤销')
+      undoSnaps.pop()
+      redoSnaps.length = 0
+      current = previous
+      const json = measureCpuStage(CpuStage.serialize, () => augmentedDocumentJson(previous, currentPreparedDocumentJson(previous)))
+      measureCpuStage(CpuStage.historyApply, () => graph.replaceDocument(json, { source: 'user', ignoreUndoRedo: true }))
+      mode = 'document'; frameBytes = 0
       revision++
       return result(patch)
     },
