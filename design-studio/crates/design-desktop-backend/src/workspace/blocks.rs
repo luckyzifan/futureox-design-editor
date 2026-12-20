@@ -320,8 +320,14 @@ impl Snapshot {
             });
             qb.build().execute(&mut *connection).await.map_err(db)?;
         }
-        super::node_ranges::Group::publish_batch(&self.ranges, connection, id, revision, document_hash)
-            .await?;
+        super::node_ranges::Group::publish_batch(
+            &self.ranges,
+            connection,
+            id,
+            revision,
+            document_hash,
+        )
+        .await?;
         Ok(())
     }
 }

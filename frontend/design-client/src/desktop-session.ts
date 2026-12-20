@@ -881,10 +881,13 @@ export class DesktopSession {
         const extraJsonBytes = keptJson !== undefined ? keptJson.length * 2 : 0
         const bytes = modelBytes + extraJsonBytes + deflateBytes
         if (bytes > 0 && bytes <= WORKSPACE_CACHE_BYTES) {
-          while (this.workspaceCache.size >= WORKSPACE_CACHE_ENTRIES || this.workspaceCacheBytes + bytes > WORKSPACE_CACHE_BYTES)
-            this.forgetWorkspaceSnapshot(this.workspaceCache.keys().next().value!)
-          const snapshot: WorkspaceText = deflateBytes > 0
-            ? retainedDeflate!
+          while (this.workspaceCache.size >= WORKSPACE_CACHE_ENTRIES || this.workspaceCacheBytes + bytes > WORKSPACE_CACHE_BYTES) {
+            const oldest = this.workspaceCache.keys().next()
+            if (oldest.done) return
+            this.forgetWorkspaceSnapshot(oldest.value)
+          }
+          const snapshot: WorkspaceText = retainedDeflate && deflateBytes > 0
+            ? retainedDeflate
             : keptJson !== undefined
               ? { bytes: extraJsonBytes, read: () => ({ json: keptJson }) }
               : { bytes: 0, read: () => this.encodeText(effectivePrepared.document) }

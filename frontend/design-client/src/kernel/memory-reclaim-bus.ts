@@ -15,7 +15,7 @@ export function notifyMemoryReclaim(): void {
     try {
       listener()
     } catch {
-      /* Best-effort cache trim must never interrupt worker reclamation. */
+      continue // Other owners must still be able to release their memory.
     }
   }
 }

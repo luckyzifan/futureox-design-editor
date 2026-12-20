@@ -674,16 +674,13 @@ async fn decode_inner(
                 sep.push_bind(*digest);
             }
             qb.push(")");
-            let rows = qb
-                .build()
-                .fetch_all(&mut *connection)
-                .await
-                .map_err(db)?;
+            let rows = qb.build().fetch_all(&mut *connection).await.map_err(db)?;
             for row in rows {
                 let digest: String = row.try_get("hash").map_err(db)?;
                 let stored_kind: String = row.try_get("kind").map_err(db)?;
                 let declared: i64 = row.try_get("byte_length").map_err(db)?;
-                let Some((key, (expected_kind, use_count))) = expected_assets.get_key_value(&digest)
+                let Some((key, (expected_kind, use_count))) =
+                    expected_assets.get_key_value(&digest)
                 else {
                     continue;
                 };
@@ -734,9 +731,8 @@ async fn decode_inner(
             batches.push(current_batch);
         }
         for batch in batches {
-            let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-                "SELECT hash,CASE WHEN length(value)<=",
-            );
+            let mut qb =
+                sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT hash,CASE WHEN length(value)<=");
             qb.push_bind(byte_limit as i64);
             qb.push(" THEN value ELSE NULL END AS value FROM assets WHERE hash IN (");
             let mut sep = qb.separated(",");
@@ -744,11 +740,7 @@ async fn decode_inner(
                 sep.push_bind(*digest);
             }
             qb.push(")");
-            let rows = qb
-                .build()
-                .fetch_all(&mut *connection)
-                .await
-                .map_err(db)?;
+            let rows = qb.build().fetch_all(&mut *connection).await.map_err(db)?;
             if rows.len() != batch.len() {
                 return Err(corrupt("Workspace resource is missing; snapshot retained"));
             }

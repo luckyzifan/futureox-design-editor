@@ -1,5 +1,4 @@
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom, installTestGlobals } from '../test-dom'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -41,12 +40,10 @@ const roots: ReturnType<typeof createRoot>[] = []
 let dom: any
 
 beforeEach(() => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLCanvasElement', 'Node', 'Event'])
   Object.defineProperty(dom.window.document, 'hidden', { configurable: true, value: false })
   Object.defineProperty(dom.window.document, 'visibilityState', { configurable: true, value: 'visible' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLCanvasElement', 'Node', 'Event']) {
-    vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
-  }
+
 })
 
 afterEach(async () => {
@@ -63,13 +60,12 @@ function setDocumentHidden(hidden: boolean) {
 }
 
 test('ResidentCompositeSurface skips redundant present on quick alt-tab and re-composites on rAF after background reclaim-memory', async () => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true })
   const rafQueue: FrameRequestCallback[] = []
-  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+  installTestGlobals({ requestAnimationFrame: (cb: FrameRequestCallback) => {
     rafQueue.push(cb)
     return rafQueue.length
-  })
-  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  }, cancelAnimationFrame: vi.fn() })
   HTMLCanvasElement.prototype.transferControlToOffscreen = vi.fn(() => ({} as OffscreenCanvas))
   const host = document.createElement('div')
   document.body.append(host)

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { installTestGlobals } from '../test-dom'
 import { act, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -89,8 +90,7 @@ beforeEach(() => {
   state.clients = []
   state.calls = []
   state.publishedSerials.clear()
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  vi.stubGlobal('WebGL2RenderingContext', function () {})
+  installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true, WebGL2RenderingContext: function () {} })
   Object.defineProperty(navigator, 'gpu', { configurable: true, value: {} })
   vi.stubEnv('VITE_DESIGN_SHARP_ZOOM', '0')
   vi.stubEnv('VITE_DESIGN_GESTURE_DENSITY_HEADROOM', '0')
@@ -132,6 +132,7 @@ test('switching Project A -> Project B -> Project A reuses native GPU tiles with
     await act(async () => {
       root.render(
         <ProgressiveSurface
+          backend="webgpu"
           document={doc}
           pageId={doc.pages[0].id}
           view={view}
