@@ -227,13 +227,28 @@ export function runFigmaPluginGroupOp(
     if (prepMoves.length) ctx.batch(prepMoves)
   }
   const groupId = crypto.randomUUID()
-  if (selectionHasComponentOrInstance(ctx.doc(), selected)) {
+  const doc = ctx.doc()
+  if (selectionHasComponentOrInstance(doc, selected)) {
     return { id: ctx.resultId(ctx.batch([{ method: 'plugin.figma.group', params: { ids: selected, parentId, id: groupId, ...(index === undefined ? {} : { index }) } }])) }
   }
-  const needsMove = (allSameParent && parents[0] !== parentId) || index !== undefined
+  const targetParent = doc.nodes[parentId]
+  const targetList = targetParent ? targetParent.children : (doc.pages.find(page => page.id === parentId)?.children ?? [])
+  const needsTargetMove = allSameParent && parents[0] !== parentId
+  // figma.group's index addresses the pre-group sibling list (the mask-under-selection
+  // plugin passes indexOf(topMostNode)); node.group already slots at the earliest
+  // selected sibling, so translate to the final slot and skip a redundant move.
+  let moveIndex = index
+  if (index !== undefined) {
+    if (selected.every(id => targetList.includes(id))) {
+      const chosen = new Set(selected)
+      const requested = Math.max(0, Math.min(targetList.length, index))
+      const slot = targetList.slice(0, requested).filter(id => !chosen.has(id)).length
+      moveIndex = slot === Math.min(...selected.map(id => targetList.indexOf(id))) ? undefined : slot
+    } else moveIndex = Math.max(0, Math.min(targetList.length, index))
+  }
   const groupOps: AutomationOp[] = [{ method: 'node.group', params: { ids: selected, id: groupId } }]
-  if (needsMove) {
-    groupOps.push({ method: 'node.move', params: { ids: [groupId], parentId, ...(index === undefined ? {} : { index }), preserveWorld: false } })
+  if (needsTargetMove || moveIndex !== undefined) {
+    groupOps.push({ method: 'node.move', params: { ids: [groupId], parentId, ...(moveIndex === undefined ? {} : { index: moveIndex }), preserveWorld: false } })
   }
   return { id: ctx.resultId(ctx.batch(groupOps)) }
 }

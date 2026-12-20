@@ -249,9 +249,9 @@ function wrap(id) {
         const snap = read(id)
         return typeof snap[key] === 'number'
       }
-      if (key === 'opacity') {
+      if (key === 'opacity' || key === 'isMask' || key === 'maskType') {
         const snap = read(id)
-        return Boolean(BLEND_TYPES[snap.type]) && typeof snap.opacity === 'number'
+        return Boolean(BLEND_TYPES[snap.type]) && typeof snap[key] === (key === 'opacity' ? 'number' : key === 'isMask' ? 'boolean' : 'string')
       }
       if (key === 'cornerRadius') {
         const snap = read(id)
@@ -429,7 +429,7 @@ function wrap(id) {
       if (prop === 'fills' && Array.isArray(snap.fills)) return exposeNodePaints(snap.fills)
       if (prop === 'exportSettings' && Array.isArray(snap.exportSettings)) return cloneExportSettings(snap.exportSettings)
       if (prop === 'layoutGrids' && Array.isArray(snap.layoutGrids)) return gridAutoCount(snap.layoutGrids, 0, Infinity)
-      if (Object.prototype.hasOwnProperty.call(snap, prop)) return snap[prop]
+      if (Object.prototype.hasOwnProperty.call(snap, prop)) return (prop === 'isMask' || prop === 'maskType') && !BLEND_TYPES[snap.type] ? undefined : snap[prop]
       return undefined
     },
     set: function (target, prop, value) {

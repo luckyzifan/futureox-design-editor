@@ -139,6 +139,8 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.visible` | supported | Authored visibility. |
 | `SceneNode.locked` | supported | Locked nodes reject later edits, as in the editor. |
 | `SceneNode.opacity` | supported | 0 to 1. |
+| `SceneNode.isMask` | supported | Mask flag on Figma BlendMixin node kinds (not SECTION or SLICE). Setting true defaults maskType to ALPHA; a mask clips subsequent siblings in children/paint order. |
+| `SceneNode.maskType` | supported | Reads ALPHA by default; writes ALPHA, VECTOR, or LUMINANCE (OUTLINE is accepted as the legacy VECTOR alias). Does not toggle isMask. |
 | `SceneNode.rotation` | partial | Clockwise degrees around the node center. Skew is dropped when rotation is set. Scale is kept. |
 | `SceneNode.relativeTransform` | partial | 2×3 matrix [[a, c, tx], [b, d, ty]]. Singular matrices are rejected. |
 | `SceneNode.absoluteTransform` | partial | World 2×3 matrix from parent transforms. Stroke and effects are not included. |
