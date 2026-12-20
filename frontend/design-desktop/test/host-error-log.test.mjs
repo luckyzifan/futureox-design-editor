@@ -102,11 +102,13 @@ test('expanded host error vocabulary and preparation error sanitizer reject host
   const { sanitizePreparationError } = await import('../src/preparation.mjs')
   const f = await fixture(t)
   const report = createHostErrorReporter({ ...f, enabled: true, now: () => 500 })
-  for (const op of ['native-render-shm-cleanup', 'preparation-fatal', 'automation-error-dialog']) report(op)
-  assert.equal(f.calls.length, 3)
-  assert.deepEqual(JSON.parse(await readFile(f.log, 'utf8')).entries.map(e => e.operation), [
+  const expanded = [
     'native-render-shm-cleanup', 'preparation-fatal', 'automation-error-dialog',
-  ])
+    'plugin-storage-registry', 'recent-documents-read', 'recent-documents-persist', 'skills-scan',
+  ]
+  for (const op of expanded) report(op)
+  assert.equal(f.calls.length, expanded.length)
+  assert.deepEqual(JSON.parse(await readFile(f.log, 'utf8')).entries.map(e => e.operation), expanded)
   assert.equal(
     sanitizePreparationError(new Error('spawn /opt/private/bin ENOENT')),
     'Native preparation failed',

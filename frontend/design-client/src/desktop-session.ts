@@ -601,7 +601,9 @@ export class DesktopSession {
       this.assertWorkspace(document, result, request.id)
       if (this.tabRequest !== request || !this.authorized(approved)) return false
       if (diskPreview) this.rememberWorkspacePreview(diskPreview)
-      return finishAdoption(this.adoptWorkspace(document, { ...result, documentJson }, false, true, true, confirmed?.snapshot))
+      // Retain a cached swap snapshot only when it certifies this same revision.
+      const retained = confirmed && result.revision === confirmed.revision ? confirmed.snapshot : undefined
+      return finishAdoption(this.adoptWorkspace(document, { ...result, documentJson }, false, true, true, retained))
     }).then(opened => {
       if (this.pendingTab !== request) this.settleTabRequest(request, Boolean(opened))
       return opened

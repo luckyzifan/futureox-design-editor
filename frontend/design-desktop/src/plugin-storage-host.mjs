@@ -1,22 +1,30 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
+import { writeFileAtomic } from './atomic-replace.mjs'
+import { createHostErrorReporter } from './host-error-log.mjs'
 import { record } from './security.mjs'
 
 const LIMIT = 8 * 1024 * 1024
 export const MAX_PLUGIN_STORAGE_SCOPES = 32
 const SCOPE_RE = /^[a-f0-9]{64}$/
 const digest = value => createHash('sha256').update(value).digest('hex')
+const reportDefaultStorageError = createHostErrorReporter()
 
 export function createPluginStorageHost({
   folderScope,
   request,
   registryPath,
   maxScopes = MAX_PLUGIN_STORAGE_SCOPES,
+  reportError = reportDefaultStorageError,
 }) {
   let active
   let registryLoaded = false
+  let registryWrites = Promise.resolve()
   const knownScopes = new Set()
   const declaredScopes = new Set()
+  const reportStorageError = operation => {
+    try { reportError(operation) } catch (failure) { void failure }
+  }
 
   function leaseError() {
     return Object.assign(new Error('The plugin storage session ended'), { code: 'PLUGIN_STORAGE_SESSION' })
@@ -39,18 +47,20 @@ export function createPluginStorageHost({
       if (Array.isArray(parsed?.declared)) {
         for (const item of parsed.declared) if (typeof item === 'string' && SCOPE_RE.test(item)) declaredScopes.add(item)
       }
-    } catch { /* First run or unreadable registry starts empty without blocking. */ }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') reportStorageError('plugin-storage-registry')
+    }
   }
 
   async function persistRegistry() {
     const target = typeof registryPath === 'function' ? registryPath() : registryPath
     if (!target) return
-    try {
-      await writeFile(target, JSON.stringify({
-        known: [...knownScopes],
-        declared: [...declaredScopes],
-      }), 'utf8')
-    } catch { /* Best-effort registry persistence. */ }
+    const write = registryWrites.then(() => writeFileAtomic(target, JSON.stringify({
+      known: [...knownScopes],
+      declared: [...declaredScopes],
+    }), { mode: 0o600 }))
+    registryWrites = write.then(() => undefined, () => { reportStorageError('plugin-storage-registry') })
+    await registryWrites
   }
 
   async function purgeScope(scope) {
@@ -131,7 +141,10 @@ export function createPluginStorageHost({
         try {
           await purgeScope(scope)
           purged.push(scope)
-        } catch { /* Retry on next catalog reconciliation if backend is unavailable. */ }
+        } catch {
+          // Retry on the next catalog reconciliation if the backend is unavailable.
+          reportStorageError('plugin-storage-reconcile')
+        }
       }
       for (const scope of current) {
         declaredScopes.add(scope)
