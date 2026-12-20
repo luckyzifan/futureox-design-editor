@@ -38,14 +38,51 @@ pub(super) struct IndexedFont {
 
 pub(super) struct Index {
     fonts: Vec<IndexedFont>,
+    roots: Vec<PathBuf>,
+    native_lookup: bool,
     name_bytes: AtomicUsize,
 }
 
+fn canonical_font_file_within_roots(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    let canonical = path.canonicalize().ok()?;
+    (canonical.is_file() && roots.iter().any(|root| canonical.starts_with(root)))
+        .then_some(canonical)
+}
+
 impl Index {
+    /// Native OS font matching avoids the exhaustive `name` table scan for a
+    /// renamed family on macOS (CoreText), Windows (DirectWrite), Linux
+    /// (fontconfig) and Android (`AFontMatcher`). The returned path must sit
+    /// under the index's fixed host roots AND its OpenType name table must
+    /// contain the requested compact name; otherwise it is ignored and the
+    /// existing bounded directory/name-table search remains the fallback.
+    fn native_candidate(&self, name: &str, key: &str) -> Option<PathBuf> {
+        if !self.native_lookup {
+            return None;
+        }
+        let (raw, _index) =
+            futureox_design_native_accel::native_match_system_font_file(name, 400, false)?;
+        if !raw.is_absolute() {
+            return None;
+        }
+        let canonical = canonical_font_file_within_roots(&raw, &self.roots)?;
+        if let Some(font) = self.fonts.iter().find(|font| font.path == canonical) {
+            return font
+                .cached_names(&self.name_bytes)
+                .contains(key)
+                .then_some(canonical);
+        }
+        name_keys_of_file(&canonical, &self.name_bytes)
+            .contains(key)
+            .then_some(canonical)
+    }
+
     /// Source names are matched against the compacted file stem. Exact,
     /// contained and containing names are candidates; the installed bytes are
     /// then verified against the face's real family, style and PostScript
     /// names, so a look-alike file cannot silently become the requested face.
+    /// A stem miss asks the native platform matcher before reading every
+    /// installed font's `name` table.
     pub(super) fn candidates(
         &self,
         names: &std::collections::BTreeSet<String>,
@@ -62,6 +99,11 @@ impl Index {
                 if stem.len() >= 4 && (stem == key || stem.contains(&key) || key.contains(stem)) {
                     found.push(font.path.clone());
                 }
+            }
+            if found.is_empty()
+                && let Some(path) = self.native_candidate(name, &key)
+            {
+                found.push(path);
             }
             found.sort_by(|left, right| {
                 name_candidate_rank(left)
@@ -231,6 +273,21 @@ pub fn standard_system_font_roots() -> Vec<PathBuf> {
             && !roots.iter().any(|existing| existing == &user_fonts)
         {
             roots.push(user_fonts);
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        roots.push(PathBuf::from("/system/fonts"));
+        for extra in [
+            "/product/fonts",
+            "/system_ext/fonts",
+            "/vendor/fonts",
+            "/odm/fonts",
+        ] {
+            let candidate = PathBuf::from(extra);
+            if candidate.is_dir() {
+                roots.push(candidate);
+            }
         }
     }
     roots
@@ -514,6 +571,10 @@ fn is_font_file(path: &Path) -> bool {
 }
 
 pub(super) fn index(roots: &[PathBuf]) -> Index {
+    index_with_native(roots, false)
+}
+
+fn index_with_native(roots: &[PathBuf], native_lookup: bool) -> Index {
     let mut fonts = Vec::new();
     let mut stack = Vec::new();
     let mut seen = HashSet::new();
@@ -542,13 +603,13 @@ pub(super) fn index(roots: &[PathBuf]) -> Index {
             entries += 1;
             let Ok(item) = item else { continue };
             let path = item.path();
-            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            let Ok(file_type) = item.file_type() else {
                 continue;
             };
-            let Ok(canonical) = path.canonicalize() else {
-                continue;
-            };
-            if metadata.file_type().is_symlink() {
+            let canonical = if file_type.is_symlink() {
+                let Ok(canonical) = path.canonicalize() else {
+                    continue;
+                };
                 if !canonical.is_file()
                     || !canonical_roots
                         .iter()
@@ -556,15 +617,34 @@ pub(super) fn index(roots: &[PathBuf]) -> Index {
                 {
                     continue;
                 }
-            } else if canonical != path {
-                continue;
-            }
-            if metadata.is_dir() {
+                canonical
+            } else if file_type.is_dir() {
+                let Ok(canonical) = path.canonicalize() else {
+                    continue;
+                };
+                if canonical != path {
+                    continue;
+                }
                 if depth < MAX_DEPTH && seen.insert(path.clone()) {
                     stack.push((path, depth + 1));
                 }
                 continue;
-            }
+            } else if file_type.is_file() {
+                // Skip non-font regular files before the canonicalizing
+                // syscall; directory entries with known d_type avoid a stat.
+                if !is_font_file(&path) {
+                    continue;
+                }
+                let Ok(canonical) = path.canonicalize() else {
+                    continue;
+                };
+                if canonical != path {
+                    continue;
+                }
+                canonical
+            } else {
+                continue;
+            };
             if !is_font_file(&path) || !seen_files.insert(canonical.clone()) {
                 continue;
             }
@@ -585,6 +665,8 @@ pub(super) fn index(roots: &[PathBuf]) -> Index {
     fonts.sort_by(|a, b| a.path.cmp(&b.path));
     Index {
         fonts,
+        roots: canonical_roots,
+        native_lookup,
         name_bytes: AtomicUsize::new(0),
     }
 }
@@ -678,7 +760,7 @@ pub(super) fn name_keys_of_file(path: &Path, counter: &AtomicUsize) -> BTreeSet<
 /// and reads its own faces.
 pub(super) fn system() -> &'static Index {
     static INDEX: OnceLock<Index> = OnceLock::new();
-    INDEX.get_or_init(|| index(&system_roots()))
+    INDEX.get_or_init(|| index_with_native(&system_roots(), true))
 }
 
 #[cfg(test)]
