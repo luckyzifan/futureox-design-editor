@@ -701,8 +701,9 @@ pub(super) fn attach_sketch_progressive_background(
 pub(super) fn sketch_blur_with_progressive(
     effect: &Effect,
     size: [f64; 2],
+    settings: ColorSettings,
 ) -> (Value, Option<bool>) {
-    let mut blur = sketch_blur_value(effect);
+    let mut blur = sketch_blur_value(effect, settings);
     let progressive = if effect.kind == "background-blur"
         || effect
             .gradient_blur
@@ -927,11 +928,11 @@ pub(super) fn export_style_parts(
                     "glass" => note_lossy(lossy, "effect-glass->gaussian(refraction-lost)"),
                     _ => {}
                 }
-                let (part, exported) = sketch_blur_with_progressive(e, size);
+                let (part, exported) = sketch_blur_with_progressive(e, size, settings);
                 blur = Some(part);
                 progressive = exported;
             } else if preserves_stack {
-                let (part, exported) = sketch_blur_with_progressive(e, size);
+                let (part, exported) = sketch_blur_with_progressive(e, size, settings);
                 additional_blurs.push(modern_blur(part));
                 progressive = exported;
             } else {
@@ -3042,12 +3043,18 @@ pub(super) fn export_prepared_layer(
                     && sketch_blur_enabled(&blur)
                     && blur_projection(&n.effects).is_empty();
             } else if n.effects.iter().any(|e| e.glass.is_some())
-                && let Some(parts) = edited_glass_blurs(&source, &n.effects)
+                && let Some((parts, had_array)) = edited_glass_blurs(
+                    &source,
+                    &n.effects,
+                    images.color_settings.unwrap_or_default(),
+                )
             {
                 if let Some(first) = parts.first() {
                     blur = first.clone();
                 }
-                source_blurs = Some(Value::Array(parts));
+                if had_array || parts.len() > 1 {
+                    source_blurs = Some(Value::Array(parts));
+                }
             }
         }
         // Border-side twin of the fill splice: pattern tile scales and noise
