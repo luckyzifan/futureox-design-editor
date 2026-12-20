@@ -24,5 +24,8 @@ export function planSystemFont(
     delete fonts[id]
   }
   const plan = planFontImport(fonts, params)
+  if (existing && (existing.family !== plan.resource.family || existing.style !== plan.resource.style ||
+      existing.postscript !== plan.resource.postscript))
+    throw new PluginApiError('font_conflict', 'System font metadata conflicts with the saved document face')
   return { id, pending: existing ? undefined : { id, family: plan.result.family, resource: plan.resource, params } }
 }
