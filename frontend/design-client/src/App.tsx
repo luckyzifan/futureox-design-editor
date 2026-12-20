@@ -3952,7 +3952,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           session={desktopSession}
           documentId={s.doc.id}
           documentName={s.doc.name}
-          currentDocument={s.doc}
+          currentDocument={s.doc} selection={s.selection}
           unsaved={desktopSession ? desktopStatus.dirty : saver.dirty}
           beforeLocalRestore={() => {
             if (hasPendingEdits(editor) || editor.interactionActive || editor.state.busy || switchGate.current)

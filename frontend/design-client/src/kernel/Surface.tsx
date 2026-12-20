@@ -5,6 +5,7 @@ import { ProgressiveSurface } from './ProgressiveSurface'
 import { retainedPressureError, retainedPreviewStatus } from './navigation-coverage'
 import { documentLayerCount } from './document-layer-count'
 import { acceptFinishedReferenceFrame, coveringReferenceIndex, nextReferenceSlot } from './reference-zoom-frame'
+import { displayQueries } from './host-display-policy'
 import type { ColorPresenter } from './color-presenter'
 import { allowsColorPresentation, effectiveBackend, canvasSamplingProfile } from './render-policy'
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from 'react'
@@ -169,7 +170,7 @@ export function ReferenceSurface(
     displayFallbackReason = useRef<string | null>(null)
   const [displayEpoch, setDisplayEpoch] = useState(0)
   useEffect(() => {
-    const media = [matchMedia('(color-gamut: p3)'), matchMedia('(dynamic-range: high)')]
+    const media = displayQueries() ?? []
     const changed = () => {
       displayFailure.current = null
       displayFallbackReason.current = null
@@ -984,7 +985,9 @@ export function KernelSurface(props: SurfaceProps) {
     failedPresentation.view.zoom === props.view.zoom
   // The reference the launch policy displays is an exact picture of the request.
   const liveReference = referenceDisplays(presented, props, referenceFirst)
-  const ready = !renderFailed && !props.interactionPreview && (!holding || liveReference) && !(fallback && !fallback.committed) &&
+  // An out-and-back gesture can match the previous exact camera while the
+  // canvas still displays a projected image. Only the visible frame can settle.
+  const ready = !visualFrame?.preview && !renderFailed && !props.interactionPreview && (!holding || liveReference) && !(fallback && !fallback.committed) &&
     presentationMatches(frame || null, requested)
   const presentationState = renderFailed ? 'error' : ready ? 'ready' : visualFrame ? 'preview' : 'loading'
   const identifiedFrame = sameIdentity ? frame : undefined

@@ -16,13 +16,14 @@ export const CAPTURE_EXPORT_TIMEOUT_MS = 60_000
 const MAX_RETAINED_REQUEST_BYTES = 48 * 1024 * 1024
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true })
 const LARGE_INPUT_METHODS = new Set(['workspace.importCopy', 'font.import', 'document.import', 'sketch.import', 'clipboard.paste', 'clipboard.pasteProperties'])
-const LARGE_OUTPUT_METHODS = new Set(['document.export', 'sketch.export', 'clipboard.export'])
+const LARGE_OUTPUT_METHODS = new Set(['document.export', 'document.exportFiles', 'sketch.export', 'clipboard.export'])
 const CAPTURE_EXPORT_METHODS = new Set([
   'preview.capture',
   'raster.export',
   'vector.export',
   'vector.exportArtifact',
   'document.export',
+  'document.exportFiles',
   'sketch.export',
   'clipboard.export',
   'code.export',
@@ -332,7 +333,8 @@ export class LocalAutomationBridge {
         if (!method) throw fail('METHOD_NOT_FOUND', 'Unknown design automation method')
         if (!permitsAutomationMethod(method, state.scope, state.grants)) throw fail('PERMISSION_DENIED', 'This connection only permits reading')
         if (request.documentId !== state.editor.documentId || request.session !== state.editor.session) throw fail('STALE_SESSION', 'Every request must target the explicitly selected document and session')
-        if (method.mutates && (!Number.isSafeInteger(request.expectedRevision) || request.expectedRevision < 0)) throw fail('REVISION_REQUIRED', 'Writes require the observed expectedRevision')
+        if ((method.mutates || method.name === 'document.exportFiles') && (!Number.isSafeInteger(request.expectedRevision) || request.expectedRevision < 0))
+          throw fail('REVISION_REQUIRED', 'This operation requires the observed expectedRevision')
         const result = await dispatch(id, 'execute', request, frameBytes)
         this.audit(state, { method: request.method, scope: method.grant ? state.grants[method.grant] : state.scope, requestId: id, status: result?.ok === false ? 'error' : 'ok', ...(result?.ok === false ? { code: result.error?.code || 'API_ERROR' } : {}), ...(Number.isSafeInteger(result?.revision) ? { revision: result.revision } : {}), durationMs: Date.now() - started })
         audited = true

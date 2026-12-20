@@ -7,7 +7,7 @@ import { SourceOverviewImage } from './source-overview-image'
 import { SourceOpeningSurface, sourcePageClip, type OpeningView, type SourceThumbnailCoverage } from './source-opening-preview'
 import { acceptedSourceNativeRegions, visibleSourceNativeRegions, type SourceNativeCoverage } from './source-native-coverage'
 import { MATERIAL_MARGIN } from './kernel/source-overview-window'
-import { renderExecutionPolicy } from './kernel/client'
+import { currentTileSchedulePolicy, renderExecutionPolicy } from './kernel/client'
 import { hoverRefreshDelayMs } from './kernel/power-policy'
 import { currentPowerSnapshot } from './kernel/power-source'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
@@ -67,7 +67,8 @@ import { CanvasEditPreview, type RetainedMoveControl } from './CanvasEditPreview
 import { CanvasOverview } from './CanvasOverview'
 import { CanvasScrollbars } from './CanvasScrollbars'
 import { supportsEditPreview } from './edit-preview'
-import { editableFrameCrop, frameCropPatches, resizedNode, resizeGestureAxes } from './selection-properties'
+import { editableFrameCrop, frameCropPatches, resizeGestureAxes } from './selection-properties'
+import { selectionGesturePatches } from './selection-transform'
 import { cancelToolActivation } from './tool-activation'
 import { lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior, transformCursor } from './selection-handles'
 import { LINE_ENDPOINT_CURSOR, lineEndpointDragPatch, lineEndpointHit, lineEndpointVertices } from './line-endpoint-handles'
@@ -113,6 +114,7 @@ import { stretchPreparationInput, kernelLayout, kernelStrokeHandles, initializeP
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import React, { lazy, memo, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor, EditorState, Tool, View } from './engine'
+import { offerLocalPngDrop } from './plugins/local-png-drop'
 import type { AnimationSample } from './animation'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
 import { PAN_RERENDER_MARGIN_PX, PanStableFrames, pannedGroupTransform, panSample } from './canvas-camera-free'
@@ -124,8 +126,8 @@ import { needsDocumentRotation } from './kernel/interaction-limit'
 import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, paint, node, identity, defaultSizing, defaultTextStyle, defaultNodeName, isDefaultNodeName } from './model'
 import { apply, inverse, translate, multiply, around, rotate, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance, regularShapeCornerRadiusLimit } from './geometry'
 
-import { imageData } from './persistence'
-import { GIF_FIRST_FRAME_RULE, WEBP_FIRST_FRAME_RULE, isGifImportFile } from './image-import'
+import { importDroppedImages } from './canvas-drop-images'
+
 import { currentPreparedDocumentJson } from './prepared-document'
 import { cropImageNode, flipImageTransform, imageFrameSize, imageNaturalSize, materializedImageTransform, rotateImageTransform } from './image-crop'
 import { cancelImageCropEdit, cancelImageCropSession, clearPlaceImageQueue, commitImageCropEdit, finishImageCropEdit, imageCropEditOwned, imageCropSnapshot, isPlaceQueueCurrent, placeImageSnapshot, previewImageCrop, requestImageCrop, subscribeImageCrop, subscribePlaceImage } from './image-editing'
@@ -1879,7 +1881,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const timer = setTimeout(() => {
         if (pointer === hoverPoint.current && hover === editor.state.hover && hoverSource === editor.state.hoverSource)
           refreshHover.current()
-      }, hoverRefreshDelayMs(currentPowerSnapshot(), desktopBridge()?.displayFrequencyHz))
+      }, hoverRefreshDelayMs(currentPowerSnapshot(), currentTileSchedulePolicy().displayFrequencyHz))
       return () => clearTimeout(timer)
     } else refreshHover.current()
   }, [editor, view, presented, eagerDisplayedIndex, displayedSnapshot?.document, textEdit, state.tool, measureKeys.deep, figmaHandHoverSuspended, devInspect])
@@ -5203,20 +5205,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (d.kind === 'rotate') publishRotation(d, transform)
     if (!cropFrame && ['move', 'rotate', 'scale', 'resize'].includes(d.kind))
       placeGestureFollow(d, transform, pointerScreen, d.rotationDegrees)
-    const parents = d.kind === 'move' && d.sourceParents || editor.parentMap(),
-      basePatches: Record<string, Partial<DesignNode>> = {}
-    for (const id of d.ids) {
-      const parent = d.kind === 'move' && d.parentMatrices?.[id] || worldMatrix(editor.state.doc, parents.get(id)!, parents)
-      basePatches[id] = { transform: multiply(inverse(parent), multiply(transform, d.matrices[id])) }
-      if (d.kind === 'resize') {
-        const original = d.sourceDocument?.nodes[id]
-        if (original) {
-          const proportional = !e.ctrlKey && (e.shiftKey || (d.ids.length === 1 && !!d.basis && !!original.constrainProportions))
-          const axes = resizeGestureAxes(d.handle ?? 0, proportional, d.basis ? undefined : d.matrices[id])
-          basePatches[id] = resizedNode(original, basePatches[id].transform!, axes)
-        }
-      }
-    }
+    const parents = d.kind === 'move' && d.sourceParents || editor.parentMap()
+    const basePatches = selectionGesturePatches(d, transform, editor.state.doc, parents, e)
     const patches = cropFrame && d.sourceDocument
       ? frameCropPatches(d.sourceDocument, cropFrame, basePatches[cropFrame]) : basePatches
     if (d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale' || d.kind === 'rotate') {
@@ -6007,25 +5997,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         editor.insertComponent(componentId, p)
         return
       }
-      for (const file of e.dataTransfer.files) {
-        if (!current()) return
-        const image = await imageData(file, maxPixels, editor.state?.doc?.colorManagement)
-        if (!current()) return
-        if (image.resized)
-          editor.notify(`图片超过 ${Math.floor(maxPixels / 1e4)} 万像素预算，已降采样至 ${image.width}×${image.height}`)
-        const k = Math.min(1, 600 / image.width, 600 / image.height)
-        const width = image.width * k, height = image.height * k
-        const imageNode = node('rectangle', p.x, p.y, width, height)
-        imageNode.name = file.name
-        imageNode.fills = [{ ...paint('#ffffff'), kind: 'image', image: image.data }]
-        const inserted = editor.change('导入图片', (doc) => {
-          doc.nodes[imageNode.id] = imageNode
-          doc.pages.find(page => page.id === editor.state.page)?.children.push(imageNode.id)
-        }, [imageNode.id])
-        if (inserted?.status === 'committed' && image.animation === 'first-frame') {
-          editor.notify(isGifImportFile(file) ? GIF_FIRST_FRAME_RULE : WEBP_FIRST_FRAME_RULE)
-        }
-      }
+      const files = Array.from(e.dataTransfer.files)
+      const offered = offerLocalPngDrop(editor, files, p, current)
+      if (offered && await offered) return
+      await importDroppedImages(editor, files, p, maxPixels, current)
     } catch (error) {
       if (current()) editor.notify(String(error))
     } finally {

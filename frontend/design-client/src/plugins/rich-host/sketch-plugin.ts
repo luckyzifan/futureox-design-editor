@@ -7,6 +7,7 @@ type SketchCommandSpec = {
   name: string
   script: string
   handler: string
+  supplierActions?: Record<string, string>
 }
 
 function cleanText(value: unknown, fallback: string, max: number): string {
@@ -59,6 +60,8 @@ export function parseSketchManifest(raw: unknown): {
   if (!Array.isArray(obj.commands) || obj.commands.length === 0 || obj.commands.length > 40) {
     throw new PluginApiError('invalid_manifest', 'Sketch manifest must declare 1–40 commands')
   }
+  let unsupportedSupplier = false
+  let unsupportedSelectionAction = false
   const commands: SketchCommandSpec[] = []
   const seenIds = new Set<string>()
   for (let i = 0; i < obj.commands.length; i++) {
@@ -81,24 +84,120 @@ export function parseSketchManifest(raw: unknown): {
       if (typeof h.run === 'string' && h.run.trim()) {
         handler = cleanText(h.run, 'onRun', 80)
       } else if (h.actions && typeof h.actions === 'object' && !Array.isArray(h.actions)) {
-        const firstAction = Object.values(h.actions as Record<string, unknown>).find(v => typeof v === 'string')
+        const actions = Object.entries(h.actions).filter(([, value]) => typeof value === 'string')
+        // Selection listeners do not have a regular command context.
+        if (actions.length && actions.every(([action]) => /^SelectionChanged(?:[.](?:begin|finish))?$/.test(action))) {
+          unsupportedSelectionAction = true
+          continue
+        }
+        const firstAction = actions[0]?.[1]
         if (typeof firstAction === 'string' && firstAction.trim()) {
           handler = cleanText(firstAction, 'onRun', 80)
         }
       }
     }
-    commands.push({ identifier, name: cmdName, script, handler })
+    const handlers = entry.handlers as { run?: unknown; actions?: Record<string, unknown> } | undefined
+    const actions = handlers?.actions
+    const supplierActions = obj.suppliesData === true && obj.commands.length === 1 &&
+      entry.handler === undefined && handlers?.run === undefined && actions && typeof actions === 'object' && !Array.isArray(actions) && Object.keys(actions).length <= 24
+      ? Object.fromEntries(Object.entries(actions).filter(([key, value]) =>
+        !['__proto__', 'constructor', 'prototype'].includes(key) && /^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(key) && typeof value === 'string' && /^[a-zA-Z_$][a-zA-Z0-9_$]{0,79}$/.test(value),
+      )) as Record<string, string>
+      : undefined
+    // A supplier action is not a standalone menu command. The local
+    // adapter can run a single registered lifecycle through its Startup.
+    const manual = (typeof entry.handler === 'string' && entry.handler.trim()) ||
+      (typeof handlers?.run === 'string' && handlers.run.trim())
+    if (obj.suppliesData === true && actions && !manual && !supplierActions?.Startup) {
+      unsupportedSupplier = true
+      continue
+    }
+    commands.push({ identifier, name: cmdName, script, handler, ...(supplierActions?.Startup ? { supplierActions } : {}) })
   }
   if (!commands.length) {
+    if (unsupportedSupplier) throw new PluginApiError('unsupported_api', 'Sketch data supplier needs a single supported Startup lifecycle')
+    if (unsupportedSelectionAction) {
+      throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged action handlers are not supported as commands')
+    }
     throw new PluginApiError('invalid_manifest', 'Sketch manifest has no runnable script commands')
   }
   return { name, id, commands }
 }
 
+const SKETCH_TEXT_SUPPLIER_SHIM = String.raw`
+  const registered = new Map()
+  let pending = null
+  const dataSupplier = Object.freeze({
+    registerDataSupplier: function (kind, name, action) {
+      if (!Object.hasOwn(__supplier, action) || action === 'Startup' || action === 'Shutdown' ||
+          typeof name !== 'string' || name.length > 80) throw new Error('Invalid Sketch supplier registration')
+      if (kind === 'public.text' || kind === 'public.image') registered.set(action, { kind: kind === 'public.text' ? 'text' : 'image', name })
+    },
+    deregisterDataSuppliers: function () { registered.clear() },
+    supplyData: function (key, values) {
+      if (!pending || key !== pending.key || !Array.isArray(values) ||
+          values.length !== pending.count || pending.values.some(value => value !== undefined))
+        throw new Error('Invalid Sketch text supplier batch')
+      pending.values = Array.from(values)
+    },
+    supplyDataAtIndex: function (key, value, index) {
+      if (!pending || key !== pending.key || !Number.isInteger(index) ||
+          index < 0 || index >= pending.count || pending.values[index] !== undefined)
+        throw new Error('Invalid Sketch text supplier index')
+      pending.values[index] = value
+    },
+  })
+  __builtins.sketch = Object.freeze(Object.assign({}, __rt.sketch, { DataSupplier: dataSupplier }))
+  __builtins['sketch/data-supplier'] = dataSupplier
+  // Local plain arrays only; never resolve the Node builtin module.
+  __builtins.util = Object.freeze({ toArray: value => Array.isArray(value) ? value.slice() : [] })
+
+  async function __invokeSupplier(exports, context, action) {
+    const findHandler = name => {
+      const key = __hasOwn(__supplier, name) && __supplier[name]
+      if (key) {
+        const receiver = __cache[__selected.script].receiver
+        const owner = __hasOwn(exports, key) ? exports : receiver
+        const descriptor = __ownDescriptor(owner, key)
+        if (descriptor && __hasOwn(descriptor, 'value') && typeof descriptor.value === 'function')
+          return owner === receiver ? arg => __apply(descriptor.value, receiver, [arg]) : descriptor.value
+      }
+      throw new Error('Sketch supplier action is not exported: ' + name)
+    }
+    await findHandler('Startup')(context)
+    try {
+      const registration = registered.get(action)
+      if (!registration) throw new Error('Only registered Sketch text and package image actions are supported')
+      const count = host('sketchTextSupplyPrepare', { kind: registration.kind })
+      const key = 'current'
+      const items = Array.from({ length: count }, () => Object.freeze({ type: registration.kind === 'text' ? 'Text' : 'Shape' }))
+      Object.defineProperty(items, 'count', { value: () => count })
+      pending = { count: count, key: key, values: new Array(count) }
+      await findHandler(action)(Object.assign({}, context, {
+        plugin: { urlForResourceNamed: function (name) {
+          const token = host('sketchResourceUrl', { name: String(name) })
+          if (!token) throw new Error('Sketch package resource is missing')
+          return Object.freeze({ path: () => token })
+        } },
+        data: {
+        key: key, description: registration.name, requestedCount: count,
+        items: Object.freeze(items), isSymbolInstanceOverride: false,
+      } }))
+      await __rt.waitUntilDone()
+    } finally {
+      if (Object.hasOwn(__supplier, 'Shutdown')) await findHandler('Shutdown')(context)
+    }
+    if (!pending) throw new Error('Sketch text supplier did not run')
+    const result = pending.values
+    pending = null
+    host('sketchTextSupplyApply', { values: result })
+    figma.closePlugin()
+  }
+`
+
 const SKETCH_RUNTIME_SHIM = String.raw`
 function __createSketchRuntime(figma) {
   const appSettings = Object.create(null)
-  const sketchGroupIds = Object.create(null)
   const sketchArtboardIds = Object.create(null)
   const selectionLayerNodes = new WeakMap()
   const frameProxies = new WeakMap()
@@ -197,6 +296,9 @@ function __createSketchRuntime(figma) {
     if (!src) return null
     if (typeof src === 'string') {
       const trimmed = src.trim()
+      const resourcePrefix = 'sketch-bundle-resource:'
+      if (trimmed.indexOf(resourcePrefix) === 0)
+        return host('sketchResourceImage', { name: trimmed.slice(resourcePrefix.length) }).hash
       if (/^[0-9a-f]{40}$/i.test(trimmed)) {
         const existing = figma.getImageByHash(trimmed)
         return existing ? existing.hash : trimmed
@@ -591,7 +693,7 @@ function __createSketchRuntime(figma) {
     if (node.type === 'GROUP' || node.type === 'SECTION') return 'Group'
     if (node.type === 'SLICE') return 'Slice'
     if (node.type === 'FRAME') {
-      if (sketchGroupIds[node.id]) return 'Group'
+      if (node.sketchOrdinaryGroup === true) return 'Group'
       try { if (typeof node.getPluginData === 'function' && node.getPluginData('sketch:layerType') === 'Group') return 'Group' } catch (_e) {}
       if (sketchArtboardIds[node.id]) return 'Artboard'
       const p = node.parent
@@ -725,6 +827,33 @@ function __createSketchRuntime(figma) {
     }
   }
 
+  function legacyLayer(node) {
+    return {
+      _figmaNode: node,
+      name: function () { return node.name },
+      setName: function (value) { node.name = String(value); return this },
+      id: function () { return node.id },
+      type: function () { return sketchTypeOf(node) },
+      remove: function () { node.remove() },
+    }
+  }
+
+  function legacySelection() {
+    const list = (figma.currentPage.selection || []).map(legacyLayer)
+    Object.defineProperties(list, {
+      count: { value: function () { return list.length } },
+      firstObject: { value: function () { return list[0] || null } },
+      lastObject: { value: function () { return list[list.length - 1] || null } },
+      objectEnumerator: {
+        value: function () {
+          let index = 0
+          return { nextObject: function () { return index < list.length ? list[index++] : null } }
+        },
+      },
+    })
+    return list
+  }
+
   function makeDocument() {
     return {
       _figmaNode: figma.root,
@@ -734,6 +863,13 @@ function __createSketchRuntime(figma) {
       get selectedPage() { return wrapPage(figma.currentPage) },
       set selectedPage(p) { if (p && p._figmaNode) figma.currentPage = p._figmaNode },
       get selectedLayers() { return makeSelection(figma.currentPage) },
+      showMessage: function (message) { figma.notify(String(message ?? '')) },
+      askForUserInput_initialValue: function () {
+        throw new Error('unsupported_api: Document.askForUserInput_initialValue is a synchronous CocoaScript prompt; use sketch/ui UI.getInputFromUser in this host')
+      },
+      askForUserInput: function () {
+        throw new Error('unsupported_api: Document.askForUserInput is a synchronous CocoaScript prompt; use sketch/ui UI.getInputFromUser in this host')
+      },
       centerOnLayer: function (layer) {
         const node = selectionLayerNodes.get(layer)
         if (!node || node.removed) return
@@ -811,13 +947,34 @@ function __createSketchRuntime(figma) {
   }
 
   function Group(opts) {
-    const f = figma.createFrame()
-    sketchGroupIds[f.id] = true
-    try { f.setPluginData('sketch:layerType', 'Group') } catch (_e) {}
+    // Admit image descriptors before staging the group so an unsupported
+    // bundled image cannot leave a blank group in the document.
+    const descriptors = Array.isArray(opts && opts.layers) ? opts.layers.map(function (child) {
+      if (!child || child._figmaNode || child.type !== 'Image') return null
+      return requiredImageHash(child.image)
+    }) : []
+    const f = figma.getNodeById(host('createSketchOrdinaryGroup', {}).id)
     f.name = opts && opts.name ? String(opts.name) : 'Group'
     f.fills = []
     f.clipsContent = false
-    return attachCommon(f, opts)
+    if (!descriptors.some(Boolean)) return attachCommon(f, opts)
+    const group = attachCommon(f, opts && { ...opts, layers: undefined })
+    if (Array.isArray(opts && opts.layers)) {
+      for (let i = 0; i < opts.layers.length; i++) {
+        const child = opts.layers[i]
+        if (child && child._figmaNode) f.appendChild(child._figmaNode)
+        else if (descriptors[i]) makeSketchImage(Object.assign({}, child, { parent: group }), descriptors[i])
+      }
+    }
+    return group
+  }
+
+  Group.Frame = function Frame(opts) {
+    const frame = figma.createFrame()
+    frame.name = 'Frame'
+    frame.fills = []
+    frame.clipsContent = !!(opts && opts.clipsContents === true)
+    return attachCommon(frame, opts)
   }
 
   // Unlike createFrame, constructing a Section must not write to the page.
@@ -903,13 +1060,20 @@ function __createSketchRuntime(figma) {
     return attachCommon(s, opts)
   }
 
+  function requiredImageHash(input) {
+    const hash = resolveSketchImageHash(input)
+    if (!hash)
+      throw new Error('unsupported_pattern_fill: Sketch Image layer requires image bytes, base64, dataUrl, or imageHash')
+    return hash
+  }
+
   function Image(opts) {
+    return makeSketchImage(opts, requiredImageHash(opts && opts.image))
+  }
+
+  function makeSketchImage(opts, hash) {
     const r = figma.createRectangle()
     r.name = opts && opts.name ? String(opts.name) : 'Image'
-    const hash = resolveSketchImageHash(opts && opts.image)
-    if (!hash) {
-      throw new Error('unsupported_pattern_fill: Sketch Image layer requires image bytes, base64, dataUrl, or imageHash')
-    }
     r.fills = [{ type: 'IMAGE', visible: true, opacity: 1, scaleMode: 'FILL', imageHash: hash }]
     return attachCommon(r, opts)
   }
@@ -1179,6 +1343,7 @@ function __createSketchRuntime(figma) {
     ui: UI,
     settings: Settings,
     async: Async,
+    legacySelection: legacySelection,
     hydrateSettings: hydrateSettings,
     waitUntilDone: function () {
       return new Promise(function (resolve) {
@@ -1227,10 +1392,11 @@ export function buildSketchPluginBundle(
       }
       moduleEntries.push(`${JSON.stringify(relPath)}: function(module) { module.exports = ${source}; }`)
     } else {
-      // Expose declared handler functions even when authored as top-level `var onRun = ...` or `function onRun(context)` inside CocoaScript style.
+      // Lexical exports take precedence over the selected script's receiver.
+      // Never read arbitrary properties of the receiver during module initialization.
       const handlerHooks = parsed.commands
         .filter(c => c.script === relPath)
-        .map(c => c.handler)
+        .flatMap(c => c.supplierActions ? Object.values(c.supplierActions) : [c.handler])
         .filter((h, idx, arr) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(h) && arr.indexOf(h) === idx)
         .map(h => `if (typeof ${h} === 'function' && exports[${JSON.stringify(h)}] === undefined) { exports[${JSON.stringify(h)}] = ${h}; }`)
         .join('\n')
@@ -1240,6 +1406,7 @@ export function buildSketchPluginBundle(
     }
   }
 
+  const supplier = parsed.commands[0].supplierActions
   const commandsJson = JSON.stringify(parsed.commands)
   const main = `${SKETCH_RUNTIME_SHIM}
 (async function() {
@@ -1256,6 +1423,10 @@ export function buildSketchPluginBundle(
     ${moduleEntries.join(',\n    ')}
   })
   const __cache = Object.create(null)
+  ${supplier ? 'const __supplier = ' + JSON.stringify(supplier) + ';' + SKETCH_TEXT_SUPPLIER_SHIM : ''}
+  const __apply = Reflect.apply
+  const __ownDescriptor = Object.getOwnPropertyDescriptor
+  const __hasOwn = Object.hasOwn
 
   function __normalizePath(baseDir, request) {
     const combined = (baseDir ? baseDir + '/' + request : request).split('/')
@@ -1282,11 +1453,16 @@ export function buildSketchPluginBundle(
         if (Object.prototype.hasOwnProperty.call(__modules, candidates[i])) { resolved = candidates[i]; break }
       }
       if (!resolved) throw new Error('Cannot find Sketch module "' + key + '"')
-      if (Object.prototype.hasOwnProperty.call(__cache, resolved)) return __cache[resolved].exports
+      if (Object.prototype.hasOwnProperty.call(__cache, resolved)) return __cache[resolved].module.exports
       const mod = { exports: {} }
-      __cache[resolved] = mod
+      // skpm uses the script's top-level receiver for declared entry points.
+      // Do not give a command or dependency the shared module table as "this".
+      const receiver = Object.create(null)
+      __cache[resolved] = { module: mod, receiver }
       const logFn = function() { console.log.apply(console, arguments) }
-      __modules[resolved](mod, mod.exports, __makeRequire(resolved, context), context, logFn, logFn)
+      const requireFn = __makeRequire(resolved, context)
+      Object.assign(receiver, { exports: mod.exports, module: mod, require: requireFn, context })
+      __apply(__modules[resolved], receiver, [mod, mod.exports, requireFn, context, logFn, logFn])
       return mod.exports
     }
   }
@@ -1300,10 +1476,24 @@ export function buildSketchPluginBundle(
     }
   }
   const __doc = __rt.dom.getSelectedDocument()
+  const __legacyCommandValue = function(value) {
+    const method = function() { return value }
+    method.toString = function() { return value }
+    method.valueOf = function() { return value }
+    return method
+  }
   const __context = {
     document: __doc,
-    selection: __doc.selectedLayers.layers,
-    command: { identifier: __selected.identifier, name: __selected.name },
+    selection: __rt.legacySelection(),
+    command: {
+      identifier: __legacyCommandValue(__selected.identifier),
+      name: __legacyCommandValue(__selected.name),
+    },
+    plugin: {
+      urlForResourceNamed: function (name) {
+        return host('sketchResourceUrl', { name: String(name) })
+      },
+    },
     scriptPath: 'Contents/Sketch/' + __selected.script,
     api: function() { return __rt.sketch },
   }
@@ -1312,14 +1502,26 @@ export function buildSketchPluginBundle(
   globalThis.print = globalThis.log
 
   const __exported = __makeRequire('', __context)(__selected.script)
+  ${supplier ? 'return __invokeSupplier(__exported, __context, __wanted)' : ''}
   let __fn = null
+  let __fnReceiver
   if (typeof __exported === 'function') __fn = __exported
   else if (__exported && typeof __exported[__selected.handler] === 'function') __fn = __exported[__selected.handler]
   else if (__exported && typeof __exported.default === 'function') __fn = __exported.default
   else if (__exported && typeof __exported.onRun === 'function') __fn = __exported.onRun
+  if (!__fn) {
+    // Consult only the selected script's own declared handler. Accessors and
+    // prototype handlers do not participate, and require() still returns exports.
+    const receiver = __cache[__selected.script].receiver
+    const descriptor = __ownDescriptor(receiver, __selected.handler)
+    if (descriptor && __hasOwn(descriptor, 'value') && typeof descriptor.value === 'function') {
+      __fn = descriptor.value
+      __fnReceiver = receiver
+    }
+  }
   if (!__fn) throw new Error('Sketch command handler "' + __selected.handler + '" was not exported by ' + __selected.script)
 
-  const __ret = __fn(__context)
+  const __ret = __fnReceiver ? __apply(__fn, __fnReceiver, [__context]) : __fn(__context)
   if (__ret && typeof __ret.then === 'function') {
     await __ret
   }
@@ -1332,8 +1534,10 @@ export function buildSketchPluginBundle(
 });
 `
 
-  const manifestCommands: PluginCommand[] =
-    parsed.commands.length > 1
+  const manifestCommands: PluginCommand[] = supplier
+    ? Object.keys(supplier).filter(action => action !== 'Startup' && action !== 'Shutdown')
+      .map(action => ({ name: action.replace(/([a-z])([A-Z])/g, '$1 $2'), command: action }))
+    : parsed.commands.length > 1
       ? parsed.commands.map(c => ({ name: c.name, command: c.identifier }))
       : []
 

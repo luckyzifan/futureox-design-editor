@@ -16,3 +16,6 @@ unicode-segmentation.workspace = true
 
 [build-dependencies]
 cc = "1.11.0"
+
+[features]
+cuda-preview = []

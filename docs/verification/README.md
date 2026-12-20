@@ -14,6 +14,14 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 ## 记录
 
 - [2026-12-19 原生平台字体匹配、精确渐变场与十六进制颜色 LUT](NATIVE_FONT_COLOR_DATA_20261219.zh-CN.md)（CoreText / DirectWrite / fontconfig / Android AFontMatcher 名称到路径加速与 grapheme 安全截断、逐位等价稠密渐变场、8-bit 十六进制颜色 LUT；宿主单测与 Zig 交叉编译，未在 Windows / Linux / Android / iOS 实机、Electron 或 GPU 上运行）
+- [2026-12-20 复杂矢量、滤镜、半透明与高刷新率合成](VIEWPORT_VECTOR_FILTERS_20261220.zh-CN.md)（WebGPU 实窗、窗口变化采样、呈现器峰值、分页编码与临时工作区验证）
+- [2026-12-19 分页编辑、超预算增量编码与缩放停稳](LARGE_DOCUMENTS_SETTLE_20261219.zh-CN.md)（普通文档、SQLite 临时工作区和 Mac 实窗的隔离对照，包含连续输入与呈现器占用边界）
+- [2026-12-19 普通编辑、增量保存与视口驻留](LARGE_DOCUMENTS_P0_P1_20261219.zh-CN.md)
+- [2026-12-19 工作集分块传输与版本查询](LARGE_DOCUMENTS_NODE_READS_20261219.zh-CN.md)
+- [2026-12-19 超大文档的增量编辑、版本存储与单点查询](LARGE_DOCUMENTS_PHASE3_20261219.zh-CN.md)
+- [2026-12-19 空间索引、AI 编辑和可编辑文件交付](SOA_EDITABLE_EXPORT_20261219.zh-CN.md)
+- [2026-12-19 桌面原生 PGO 与 Zig 交叉编译](NATIVE_PGO_AND_ZIG_20261219.zh-CN.md)
+
 - [2026-12-19 Windows 字体注册表目录：避免宿主重复查询](WIN_FONT_REGISTRY_DISCOVERY_20261219.zh-CN.md)（Windows host spec 不再同步启动 reg.exe；活注册表目录仍由 Rust Win32 system_roots 合并；未在 Windows 实机运行）
 - [2026-12-19 客户端整图/整瓦片 RGBA 字节复制消除](CLIENT_COPY_ELIMINATION_20261219.zh-CN.md)（WebGPU straight 上传紧凑 bytesPerRow、CPU 瓦片与 importPresentation 借用 ImageData 视图；JS 单测、typecheck、契约/ratchet 与 helper 微基准；未测真实 Electron/WebGPU 上传与帧时）
 - [2026-12-19 滑窗模糊的倒数除法实验](SHADER_BOX_MEAN_DIVISION_20261219.zh-CN.md)（集成版本按奇数窗口取最近整数，包含穷举和 Metal 读回验证。）

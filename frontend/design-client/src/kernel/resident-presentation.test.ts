@@ -164,3 +164,24 @@ test('ACK admission rejects only known retired or incomplete capture contexts',(
  expect(tracker.rejectsAcknowledgement(actual(first,[11]))).toBe(true)
  expect(tracker.rejectsAcknowledgement(actual(second,[22,55]))).toBe(false)
 })
+
+test('releasing a bitmap pan rejects delayed edge frames without invalidating a snapshot in progress', () => {
+  const tracker = new ResidentPresentation()
+  const initial = source()
+  const first = tracker.stage(initial)!
+  tracker.resolve(acknowledgement(first, initial.view))
+  expect(tracker.setPanActive(true)).toBe(false)
+  const drag = tracker.stage({ ...initial, preview: true })!
+  const read = tracker.snapshotResolver()
+  expect(tracker.setPanActive(true)).toBe(false)
+  expect(tracker.setPanActive(false)).toBe(true)
+  const old = { ...acknowledgement(drag), panBacking: true, width: 1224, height: 816 }
+  expect(tracker.rejectsAcknowledgement(old)).toBe(true)
+  expect(tracker.resolve(old)).toBeUndefined()
+  expect(read(acknowledgement(first, initial.view))?.preview).toBe(false)
+  const settled = tracker.stage(initial)!
+  expect(settled).not.toBe(first)
+  expect(tracker.setPanActive(false)).toBe(false)
+  expect(tracker.resolve(acknowledgement(settled, initial.view))?.preview).toBe(false)
+  expect(tracker.rejectsAcknowledgement(old)).toBe(true)
+})

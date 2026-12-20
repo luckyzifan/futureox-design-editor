@@ -63,3 +63,58 @@ test.each(['miss','invalid','conflict','maxWords','maxEntries'] as const)('exact
   const after=arena.exactPlan(values,[p])!
   expect(after.words.buffer).toBe(buffer);expect(after.words).toEqual(words);expect(after.upload).toBeUndefined()
 })
+
+test('a capacity miss replaces a completed cold slot, protecting exact hits and same-hash aliases', () => {
+  const arena = new ResidentPrograms(16, 4)
+  const device = new Uint32Array(16)
+  const run = (values:number[], valid:number, recycle:boolean) => {
+    const src = new Uint32Array(values)
+    const paths = Array.from({length:src.length/4}, (_,i) => area(i,1,7))
+    const plan = arena.plan(new Float32Array(src.buffer),paths,valid,4,recycle)
+    if (!plan) throw Error('Expected a valid plan')
+    for (const upload of plan.uploads ?? []) device.set(upload.data,upload.offset/4)
+    for (const p of paths) {
+      const index = plan.offsets.get(p.first)
+      if (index === undefined) throw Error('Missing program')
+      expect(device.slice(index*4,index*4+4)).toEqual(src.slice(p.first*4,p.first*4+4))
+    }
+    return plan
+  }
+  const a=[0x80000000,0x7fc00001,1,2], b=[4,5,6,7], c=[8,9,10,11], d=[12,13,14,15]
+  run([...a,...b,...c,...d],0,false)
+  const after = run([...c,...a,0,0x7fc00002,1,2],16,true)
+  expect(after.hits).toBe(2)
+  expect(after.uploads?.map(u=>[u.offset,u.data.byteLength])).toEqual([[16,16]])
+  expect(after.offsets.get(0)).toBe(2)
+  expect(after.offsets.get(1)).toBe(0)
+  expect(run([...a,...d],16,true).hits).toBe(2)
+  expect(run([...c,...b],0,true).hits).toBe(0)
+})
+
+test('recycling declines size mismatches without leaking a partial plan', () => {
+  const arena = new ResidentPrograms(12, 3)
+  arena.plan(Float32Array.from({length:12},(_,i)=>i),[area(0,1,1),area(1,1,2),area(2,1,3)])
+  const values = Float32Array.from({length:12},(_,i)=>i<4?i:i+80)
+  const result=arena.plan(values,[area(0,1,1),area(1,2,4)],12,4,true)
+  expect(result?.hits).toBe(0)
+  expect(result?.words).toEqual(new Uint32Array(values.buffer))
+  expect(arena.bytes).toBeLessThanOrEqual(48)
+})
+
+test('the history cap responds to host display occupancy without truncating the requested geometry', async () => {
+  const { programHistoryWords } = await import('./resident-programs')
+  const mib = 1024*1024
+  expect(programHistoryWords(128*mib,0)).toBe(4*mib)
+  expect(programHistoryWords(128*mib,126*mib)).toBe(mib/4)
+  expect(programHistoryWords(512*mib,513*mib)).toBe(0)
+  expect(programHistoryWords(NaN,0)).toBe(0)
+  const arena = new ResidentPrograms(8192)
+  const values = new Float32Array(512).fill(2.5)
+  arena.plan(values,[area(0,64,1)])
+  expect(arena.bytes).toBe(16384)
+  const compact = arena.plan(values,[area(0,64,1)],4096,1024,true,512)
+  expect(compact?.words.byteLength).toBe(1024)
+  expect(arena.bytes).toBe(2048)
+  expect(arena.plan(values,[area(0,64,1)],512,1024,true,128)).toBeUndefined()
+  expect(arena.exactPlan(values,[area(0,64,1)])?.hits).toBe(1)
+})

@@ -5,6 +5,44 @@ const unavailable = message => Object.assign(new Error(`${message}; narrow or sp
 const jsonBytes = value => Buffer.byteLength(JSON.stringify(value))
 const previewMedia = { 'image/png': 'png', 'image/jpeg': 'jpeg', 'image/webp': 'webp', 'application/pdf': 'pdf' }
 
+const designFilesFormat = 'futureox.design-files.v1'
+const designFileTypes = new Map([
+  ['fd', 'application/vnd.futureox-desgin'],
+  ['sketch', 'application/zip'],
+  ['fig', 'application/zip'],
+])
+const designFileFields = new Set(['format', 'filename', 'bytes', 'mimeType', 'encoding', 'lossless', 'warnings', 'base64'])
+
+/** Validate the whole snapshot before any cache admission. Construct the
+ * public manifest by projection so file bytes never enter model text. */
+function collectDesignFiles(response, candidates) {
+  const { result, documentId, revision, session } = response
+  if (response.method !== 'document.exportFiles' || result.format !== designFilesFormat ||
+      Object.keys(result).some(key => !['format', 'sourceDocumentId', 'revision', 'session', 'files'].includes(key)) ||
+      typeof documentId !== 'string' || !documentId || result.sourceDocumentId !== documentId ||
+      !Number.isSafeInteger(revision) || revision < 0 || result.revision !== revision ||
+      !Number.isSafeInteger(session) || session < 0 || result.session !== session ||
+      !Array.isArray(result.files) || !result.files.length || result.files.length > designFileTypes.size)
+    throw unavailable('The backend returned an invalid design snapshot')
+  const seen = new Set()
+  return result.files.map((file, index) => {
+    if (!isRecord(file) || Object.keys(file).some(key => !designFileFields.has(key)) ||
+        !designFileTypes.has(file.format) || seen.has(file.format) || file.filename !== 'design.' + file.format ||
+        file.mimeType !== designFileTypes.get(file.format) || file.lossless !== (file.format === 'fd') ||
+        !Array.isArray(file.warnings) || !file.warnings.every(item => isRecord(item) &&
+          Object.keys(item).every(key => key === 'code' || key === 'message') &&
+          typeof item.code === 'string' && typeof item.message === 'string') ||
+        file.encoding !== 'base64' || !file.base64 || !validBase64(file.base64) ||
+        file.bytes !== Buffer.byteLength(file.base64, 'base64'))
+      throw unavailable('The backend returned an invalid design file')
+    seen.add(file.format)
+    const { base64, ...metadata } = file
+    const field = `files[${index}].base64`
+    candidates.push({ field, name: file.filename, mimeType: file.mimeType, encoding: file.encoding, blob: base64 })
+    return { ...metadata, field }
+  })
+}
+
 /** Attach actual small preview bytes, never fabricate/re-render. */
 export function previewImage(response, maxBytes = 256 * 1024) {
   const result = response?.result
@@ -33,6 +71,7 @@ export class ArtifactResources {
   }
 
   project(response, { metadataBytes = 128 * 1024 } = {}) {
+    if (response?.ok === true && response.method === 'document.exportFiles' && !isRecord(response.result)) throw unavailable('The design exporter returned invalid data')
     if (response?.ok === true && response.method === 'clipboard.export' && !isRecord(response.result)) throw unavailable('The clipboard exporter returned invalid result data')
     if (response.ok !== true || !isRecord(response.result)) return { value: response, links: [] }
     const result = response.result, metadata = { ...result }, candidates = []
@@ -49,7 +88,9 @@ export class ArtifactResources {
       if (!validBase64(result[field])) throw unavailable('The backend returned invalid binary export data')
       candidates.push({ field, name, mimeType, encoding: 'base64', blob: result[field] }); delete metadata[field]
     }
-    if (result.format === 'futureox.design-clipboard.v1') {
+    if (response.method === 'document.exportFiles' || result.format === designFilesFormat) {
+      metadata.files = collectDesignFiles(response, candidates)
+    } else if (result.format === 'futureox.design-clipboard.v1') {
       const fields = new Set(['format', 'mimeType', 'encoding', 'kind', 'propertyKind', 'byteLength', 'rootCount', 'nodeCount', 'sourceDocumentId', 'session', 'revision', 'content'])
       const count = (value, max) => Number.isSafeInteger(value) && value >= 1 && value <= max
       if (response.method !== 'clipboard.export' || Object.keys(result).some(key => !fields.has(key)) ||

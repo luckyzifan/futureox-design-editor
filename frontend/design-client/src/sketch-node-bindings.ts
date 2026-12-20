@@ -2,10 +2,12 @@ import { emptySystem } from './design-system'
 import type { DesignDocument, DesignNode } from './model'
 
 export const sketchExportPresetBindings = ['sketchExportFormatFields', 'sketchTrimTransparentPixels'] as const
+export const sketchOrdinaryGroupBinding = 'sketchPluginOrdinaryGroup'
 export const sketchInheritedCopyBindings = [
   ...sketchExportPresetBindings,
   'sketchSourceBitmap',
   'sketchSourceHotspot',
+  sketchOrdinaryGroupBinding,
 ] as const
 
 export function readSketchNodeBinding(document: DesignDocument, node: DesignNode, key: string): string | undefined {
@@ -40,4 +42,11 @@ export function deleteSketchNodeBinding(document: DesignDocument, node: DesignNo
     if (!Object.keys(metadata[node.id].bindings!).length) delete metadata[node.id].bindings
     if (!Object.keys(metadata[node.id]).length) delete metadata[node.id]
   }
+}
+
+/** Copy only the host's ordinary-group tag. Portable selections never carry
+ * arbitrary plugin data or unrelated Sketch metadata. */
+export function copySketchOrdinaryGroupBinding(source: DesignDocument, original: DesignNode, target: DesignDocument, copy: DesignNode) {
+  if (original.kind === 'frame' && copy.kind === 'frame' && readSketchNodeBinding(source, original, sketchOrdinaryGroupBinding) === 'true')
+    setSketchNodeBinding(target, copy, sketchOrdinaryGroupBinding, 'true')
 }

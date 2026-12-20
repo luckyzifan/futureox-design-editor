@@ -16,6 +16,7 @@ pub mod gpu_buffer_simd;
 pub mod gpu_frame_slots;
 pub mod pixel_simd;
 pub mod platform_shm;
+pub mod preview_q12;
 pub mod sha256_hw;
 pub mod spatial_simd;
 

@@ -1,8 +1,11 @@
 //! Small, admitted working sets use the existing scene codec and editor. Cold
 //! source data remains in the source spool; it is never represented as missing
 //! live scene nodes or implicitly deleted by a working-set commit.
+mod json_delta;
+mod json_stream;
 use super::*;
 use futureox_design_kernel::{interop, scene::Document};
+pub(super) use json_stream::read_chunk;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -11,7 +14,7 @@ use std::sync::OnceLock;
 pub(super) struct SketchContext {
     document: Value,
     save_metadata: Value,
-    symbols: OnceLock<std::result::Result<super::symbol_index::Symbols,String>>,
+    symbols: OnceLock<std::result::Result<super::symbol_index::Symbols, String>>,
     revision: u64,
     directory: PathBuf,
 }
@@ -19,7 +22,9 @@ impl SketchContext {
     pub fn new(s: &Session) -> Result<Self> {
         Ok(Self {
             document: json_part(s, "document.json")?,
-            save_metadata: s.parts.iter()
+            save_metadata: s
+                .parts
+                .iter()
                 .find(|part| part.name == "meta.json")
                 .map(|part| sketch_save_metadata(&s.directory.join(&part.file), part.base_bytes))
                 .unwrap_or_default(),
@@ -28,49 +33,105 @@ impl SketchContext {
             directory: s.directory.clone(),
         })
     }
-    pub(super) fn symbol(&self, s: &Session, symbol: &str, cancel:&AtomicBool) -> Result<Option<(usize, usize)>> {
+    pub(super) fn symbol(
+        &self,
+        s: &Session,
+        symbol: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Option<(usize, usize)>> {
         check_cancel(cancel).map_err(issue)?;
-        if s.revision!=self.revision || s.directory!=self.directory {return Err(issue("Symbol source revision changed"));}
+        if s.revision != self.revision || s.directory != self.directory {
+            return Err(issue("Symbol source revision changed"));
+        }
         let lookup = self.symbols.get_or_init(|| {
-            let mut result=super::symbol_index::Symbols::new(&s.directory);
+            let mut result = super::symbol_index::Symbols::new(&s.directory);
             for (p, part) in s.parts.iter().enumerate() {
-                check_cancel(cancel).map_err(|e|e.to_string())?;
-                let Ok(mut records)=part.index.records(&s.directory) else {continue;};
-                let Ok(mut source)=File::open(s.directory.join(&part.file)) else {continue;};
-                for (n, _) in part.index.entries.iter().enumerate().filter(|(_, e)| e.kind == "symbolMaster") {
-                    check_cancel(cancel).map_err(|e|e.to_string())?;
-                    let Ok(record)=records.entry(n) else {continue;};
-                    let Some(span)=record.fields.iter().find(|f|f.key=="symbolID").map(|f|f.value) else {continue;};
-                    let Some(id)=s.state.changes[p].fragment(&mut source,span,part.base_bytes).ok()
-                        .and_then(|bytes|serde_json::from_slice::<String>(&bytes).ok()) else {continue;};
-                    result.insert(id,(p,n),||{
-                        // Count lightweight rows only if the RAM catalog spills.
-                        // Small imports do not pay for a second metadata scan.
-                        let mut count=0u64;
-                        for part in &s.parts {for row in &part.index.entries {
-                            check_cancel(cancel)?;
-                            if row.kind=="symbolMaster" {count=count.checked_add(1).ok_or_else(||io::Error::other("Symbol count overflow"))?;}
-                        }}
-                        Ok(count)
-                    },cancel).map_err(|e|e.to_string())?;
+                check_cancel(cancel).map_err(|e| e.to_string())?;
+                let Ok(mut records) = part.index.records(&s.directory) else {
+                    continue;
+                };
+                let Ok(mut source) = File::open(s.directory.join(&part.file)) else {
+                    continue;
+                };
+                for (n, _) in part
+                    .index
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.kind == "symbolMaster")
+                {
+                    check_cancel(cancel).map_err(|e| e.to_string())?;
+                    let Ok(record) = records.entry(n) else {
+                        continue;
+                    };
+                    let Some(span) = record
+                        .fields
+                        .iter()
+                        .find(|f| f.key == "symbolID")
+                        .map(|f| f.value)
+                    else {
+                        continue;
+                    };
+                    let Some(id) = s.state.changes[p]
+                        .fragment(&mut source, span, part.base_bytes)
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok())
+                    else {
+                        continue;
+                    };
+                    result
+                        .insert(
+                            id,
+                            (p, n),
+                            || {
+                                // Count lightweight rows only if the RAM catalog spills.
+                                // Small imports do not pay for a second metadata scan.
+                                let mut count = 0u64;
+                                for part in &s.parts {
+                                    for row in &part.index.entries {
+                                        check_cancel(cancel)?;
+                                        if row.kind == "symbolMaster" {
+                                            count = count.checked_add(1).ok_or_else(|| {
+                                                io::Error::other("Symbol count overflow")
+                                            })?;
+                                        }
+                                    }
+                                }
+                                Ok(count)
+                            },
+                            cancel,
+                        )
+                        .map_err(|e| e.to_string())?;
                 }
             }
             Ok(result)
         });
-        let lookup=lookup.as_ref().map_err(issue)?;
-        let found=lookup.get(symbol,cancel).map_err(issue)?;
-        if lookup.on_disk() {if let Some((p,n))=found {
-            if s.parts.get(p).and_then(|p|p.index.entries.get(n)).is_none_or(|row|row.kind!="symbolMaster") ||
-                field(s,p,n,"symbolID").ok().and_then(|v|serde_json::from_slice::<String>(&v).ok()).as_deref()!=Some(symbol) {
-                return Err(issue("Symbol locator no longer matches its source"));
+        let lookup = lookup.as_ref().map_err(issue)?;
+        let found = lookup.get(symbol, cancel).map_err(issue)?;
+        if lookup.on_disk() {
+            if let Some((p, n)) = found {
+                if s.parts
+                    .get(p)
+                    .and_then(|p| p.index.entries.get(n))
+                    .is_none_or(|row| row.kind != "symbolMaster")
+                    || field(s, p, n, "symbolID")
+                        .ok()
+                        .and_then(|v| serde_json::from_slice::<String>(&v).ok())
+                        .as_deref()
+                        != Some(symbol)
+                {
+                    return Err(issue("Symbol locator no longer matches its source"));
+                }
             }
-        }}
+        }
         Ok(found)
     }
 }
 
 #[cfg_attr(test, derive(Clone, Debug, PartialEq))]
 pub(super) struct Projection {
+    encoded_bytes: usize,
+    transfer: Option<json_stream::Transfer>,
     key: String,
     revision: u64,
     document: Document,
@@ -144,12 +205,11 @@ pub(super) fn sketch_save_metadata(path: &Path, bytes: u64) -> Value {
     let Ok(file) = File::open(path) else {
         return Value::Null;
     };
-    let metadata: Value = match serde_json::from_reader(
-        std::io::BufReader::new(file.take(bytes + 1)),
-    ) {
-        Ok(metadata) => metadata,
-        Err(_) => return Value::Null,
-    };
+    let metadata: Value =
+        match serde_json::from_reader(std::io::BufReader::new(file.take(bytes + 1))) {
+            Ok(metadata) => metadata,
+            Err(_) => return Value::Null,
+        };
     match metadata["app"].as_str() {
         Some("com.bohemiancoding.sketch3" | "com.bohemiancoding.sketchtool") => json!({
             "app": metadata["app"], "appVersion": metadata["appVersion"], "version": metadata["version"],
@@ -160,12 +220,17 @@ pub(super) fn sketch_save_metadata(path: &Path, bytes: u64) -> Value {
 // Nested replacements may be the only reference to a real local master.
 // Include them in the same bounded closure as the default symbol. Otherwise
 // a cold-but-present replacement can be mistaken for a stale historical ID.
-fn instance_symbols(layer:&Value,symbols:&mut HashSet<String>) {
-    if let Some(id)=layer["symbolID"].as_str(){symbols.insert(id.to_owned());}
-    if let Some(values)=layer["overrideValues"].as_array() {
+fn instance_symbols(layer: &Value, symbols: &mut HashSet<String>) {
+    if let Some(id) = layer["symbolID"].as_str() {
+        symbols.insert(id.to_owned());
+    }
+    if let Some(values) = layer["overrideValues"].as_array() {
         for value in values {
-            if value["overrideName"].as_str().is_some_and(|key|key.ends_with("_symbolID"))
-                && let Some(id)=value["value"].as_str().filter(|id|!id.is_empty()){
+            if value["overrideName"]
+                .as_str()
+                .is_some_and(|key| key.ends_with("_symbolID"))
+                && let Some(id) = value["value"].as_str().filter(|id| !id.is_empty())
+            {
                 symbols.insert(id.to_owned());
             }
         }
@@ -184,7 +249,11 @@ impl RootFacts {
         // to layer objects reached through actual `layers` arrays. Keep that
         // distinction even for malformed nested arrays and unknown fields.
         #[derive(Clone, Copy)]
-        enum Context { Layer, Layers, Other }
+        enum Context {
+            Layer,
+            Layers,
+            Other,
+        }
         // Retain the original parser-bounded recursion depth instead of
         // allocating a breadth-sized stack for wide source trees.
         fn visit(value: &Value, context: Context, result: &mut RootFacts) {
@@ -192,23 +261,47 @@ impl RootFacts {
                 Value::Object(map) => {
                     let class = map.get("_class").and_then(Value::as_str);
                     if class == Some("symbolInstance") {
-                        instance_symbols(value,&mut result.symbols);
+                        instance_symbols(value, &mut result.symbols);
                     }
-                    if let Some(reference) = map.get("_ref").and_then(Value::as_str).filter(|r| r.starts_with("images/")) {
+                    if let Some(reference) = map
+                        .get("_ref")
+                        .and_then(Value::as_str)
+                        .filter(|r| r.starts_with("images/"))
+                    {
                         result.images.insert(reference.into());
                     }
                     let layer = matches!(context, Context::Layer);
                     if layer {
                         result.has_component |= class == Some("symbolMaster");
-                        result.has_private_compatibility |= value.pointer("/userInfo/com.futureox.design-kernel").is_some();
+                        result.has_private_compatibility |= value
+                            .pointer("/userInfo/com.futureox.design-kernel")
+                            .is_some();
                     }
                     for (key, value) in map {
-                        visit(value, if layer && key == "layers" && value.is_array() { Context::Layers } else { Context::Other }, result);
+                        visit(
+                            value,
+                            if layer && key == "layers" && value.is_array() {
+                                Context::Layers
+                            } else {
+                                Context::Other
+                            },
+                            result,
+                        );
                     }
                 }
-                Value::Array(items) => for value in items {
-                    visit(value, if matches!(context, Context::Layers) { Context::Layer } else { Context::Other }, result);
-                },
+                Value::Array(items) => {
+                    for value in items {
+                        visit(
+                            value,
+                            if matches!(context, Context::Layers) {
+                                Context::Layer
+                            } else {
+                                Context::Other
+                            },
+                            result,
+                        );
+                    }
+                }
                 _ => {}
             }
         }
@@ -220,7 +313,8 @@ impl RootFacts {
         (!self.has_private_compatibility).then_some(self.has_component || !self.symbols.is_empty())
     }
     fn append(&mut self, facts: Self) {
-        self.symbols.extend(facts.symbols); self.images.extend(facts.images);
+        self.symbols.extend(facts.symbols);
+        self.images.extend(facts.images);
         self.has_component |= facts.has_component;
         self.has_private_compatibility |= facts.has_private_compatibility;
     }
@@ -229,14 +323,24 @@ fn legacy_refs(value: &Value, symbols: &mut HashSet<String>, images: &mut HashSe
     match value {
         Value::Object(map) => {
             if map.get("_class").and_then(Value::as_str) == Some("symbolInstance") {
-                instance_symbols(value,symbols);
+                instance_symbols(value, symbols);
             }
-            if let Some(reference) = map.get("_ref").and_then(Value::as_str).filter(|r| r.starts_with("images/")) {
+            if let Some(reference) = map
+                .get("_ref")
+                .and_then(Value::as_str)
+                .filter(|r| r.starts_with("images/"))
+            {
                 images.insert(reference.into());
             }
-            for value in map.values() { legacy_refs(value, symbols, images); }
+            for value in map.values() {
+                legacy_refs(value, symbols, images);
+            }
         }
-        Value::Array(items) => for item in items { legacy_refs(item, symbols, images); },
+        Value::Array(items) => {
+            for item in items {
+                legacy_refs(item, symbols, images);
+            }
+        }
         _ => {}
     }
 }
@@ -247,9 +351,16 @@ fn legacy_policy(root: &Value) -> Option<bool> {
     let mut component = !symbols.is_empty();
     let mut pending = vec![root];
     while let Some(layer) = pending.pop() {
-        if layer.pointer("/userInfo/com.futureox.design-kernel").is_some() { return None; }
+        if layer
+            .pointer("/userInfo/com.futureox.design-kernel")
+            .is_some()
+        {
+            return None;
+        }
         component |= layer.get("_class").and_then(Value::as_str) == Some("symbolMaster");
-        if let Some(children) = layer.get("layers").and_then(Value::as_array) { pending.extend(children); }
+        if let Some(children) = layer.get("layers").and_then(Value::as_array) {
+            pending.extend(children);
+        }
     }
     Some(component)
 }
@@ -265,7 +376,14 @@ pub(super) fn sketch_window(
     n: usize,
     limit: u64,
 ) -> Result<(Document, Vec<String>)> {
-    sketch_window_in(s, p, n, limit, &SketchContext::new(s)?, &AtomicBool::new(false))
+    sketch_window_in(
+        s,
+        p,
+        n,
+        limit,
+        &SketchContext::new(s)?,
+        &AtomicBool::new(false),
+    )
 }
 pub(super) fn sketch_window_in(
     s: &Session,
@@ -291,31 +409,58 @@ pub(super) fn sketch_window_in(
     if legacy_refs_enabled() {
         let mut facts = RootFacts::default();
         legacy_refs(&root, &mut facts.symbols, &mut facts.images);
-        return sketch_roots_in(s, vec![root.clone()], facts, source_bytes, limit, context,cancel);
+        return sketch_roots_in(
+            s,
+            vec![root.clone()],
+            facts,
+            source_bytes,
+            limit,
+            context,
+            cancel,
+        );
     }
     let facts = RootFacts::scan(&root);
-    sketch_roots_in(s, vec![root], facts, source_bytes, limit, context,cancel)
+    sketch_roots_in(s, vec![root], facts, source_bytes, limit, context, cancel)
 }
 /// A bounded conversion batch shares archive metadata and dependency decoding.
 /// It is still the same importer and original source, never an editing baseline.
-pub(super) fn sketch_batch_in(s:&Session,locations:&[(usize,usize)],limit:u64,cancel:&AtomicBool,context:&SketchContext)->Result<(Document,Vec<String>)> {
-    let mut roots=Vec::new();let mut bytes=0u64;
+pub(super) fn sketch_batch_in(
+    s: &Session,
+    locations: &[(usize, usize)],
+    limit: u64,
+    cancel: &AtomicBool,
+    context: &SketchContext,
+) -> Result<(Document, Vec<String>)> {
+    let mut roots = Vec::new();
+    let mut bytes = 0u64;
     let mut facts = RootFacts::default();
     let mut first_policy = None;
     let mut compatible = true;
     let legacy = legacy_refs_enabled();
-    for &(p,n) in locations {
+    for &(p, n) in locations {
         check_cancel(cancel).map_err(issue)?;
-        let span=s.parts[p].index.entries[n].span;
-        bytes=bytes.checked_add(span.len()).ok_or_else(||issue("Source batch size overflow"))?;
-        if bytes>limit{return Err(issue("Source batch exceeds conversion window"));}
-        let root:Value=serde_json::from_slice(&read_window(s,p,span,limit)?).map_err(issue)?;
-        if root.get("do_objectID").and_then(Value::as_str).is_none() || matches!(root.get("_class").and_then(Value::as_str),None|Some("page"|"document")) {
+        let span = s.parts[p].index.entries[n].span;
+        bytes = bytes
+            .checked_add(span.len())
+            .ok_or_else(|| issue("Source batch size overflow"))?;
+        if bytes > limit {
+            return Err(issue("Source batch exceeds conversion window"));
+        }
+        let root: Value =
+            serde_json::from_slice(&read_window(s, p, span, limit)?).map_err(issue)?;
+        if root.get("do_objectID").and_then(Value::as_str).is_none()
+            || matches!(
+                root.get("_class").and_then(Value::as_str),
+                None | Some("page" | "document")
+            )
+        {
             return Err(issue("Select a layer/subtree for canvas editing"));
         }
         let root_facts = if legacy {
             let policy = legacy_policy(&root);
-            if roots.is_empty() { first_policy = policy; }
+            if roots.is_empty() {
+                first_policy = policy;
+            }
             compatible &= policy.is_some() && policy == first_policy;
             let mut facts = RootFacts::default();
             legacy_refs(&root, &mut facts.symbols, &mut facts.images);
@@ -323,37 +468,51 @@ pub(super) fn sketch_batch_in(s:&Session,locations:&[(usize,usize)],limit:u64,ca
         } else {
             let facts = RootFacts::scan(&root);
             let policy = facts.policy();
-            if roots.is_empty() { first_policy = policy; }
+            if roots.is_empty() {
+                first_policy = policy;
+            }
             compatible &= policy.is_some() && policy == first_policy;
             facts
         };
         facts.append(root_facts);
         roots.push(root);
     }
-    if roots.is_empty(){return Err(issue("Empty source conversion batch"));}
-    if roots.len()>1 {
+    if roots.is_empty() {
+        return Err(issue("Empty source conversion batch"));
+    }
+    if roots.len() > 1 {
         // Symbol admission assigns stable keys to the entire conversion
         // window. Mixing independent plain roots with component roots would
         // add keys that their original singleton conversion did not have.
         // Unknown private compatibility semantics keep the singleton path.
-        if !compatible { return Err(issue("Source batch requires independent component admission")); }
+        if !compatible {
+            return Err(issue(
+                "Source batch requires independent component admission",
+            ));
+        }
     }
-    sketch_roots_in(s,roots,facts,bytes,limit,context,cancel)
+    sketch_roots_in(s, roots, facts, bytes, limit, context, cancel)
 }
 // A placed Ghent variant refers to one master UUID. Import the enclosing
 // set once, including its catalog and subsections, so separate conversion
 // windows agree on the same component definitions. Do not follow other
 // parent types or clone an entire page.
-fn variant_dependency(s:&Session,p:usize,n:usize)->Result<usize>{
+fn variant_dependency(s: &Session, p: usize, n: usize) -> Result<usize> {
     let part = &s.parts[p];
     let mut parent = part.index.entries[n].parent;
     while let Some(i) = parent {
         let row = &part.index.entries[i];
-        if row.kind != "group" { break }
+        if row.kind != "group" {
+            break;
+        }
         let record = part.index.entry(i, &s.directory)?;
-        let Some(field) = record.fields.iter().find(|f|f.key == "groupBehavior") else {break};
-        if field.value.len() > 8 { break }
-        match serde_json::from_slice::<u64>(&read_span(s,p,field.value)?).ok() {
+        let Some(field) = record.fields.iter().find(|f| f.key == "groupBehavior") else {
+            break;
+        };
+        if field.value.len() > 8 {
+            break;
+        }
+        match serde_json::from_slice::<u64>(&read_span(s, p, field.value)?).ok() {
             Some(3) => return Ok(i),
             Some(4) => parent = row.parent,
             _ => break,
@@ -362,23 +521,41 @@ fn variant_dependency(s:&Session,p:usize,n:usize)->Result<usize>{
     Ok(n)
 }
 
-fn collect_master_ids(layer:&Value, ids:&mut HashSet<String>) {
-    if layer["_class"] == "symbolMaster" && let Some(id) = layer["symbolID"].as_str() {
+fn collect_master_ids(layer: &Value, ids: &mut HashSet<String>) {
+    if layer["_class"] == "symbolMaster"
+        && let Some(id) = layer["symbolID"].as_str()
+    {
         ids.insert(id.into());
     }
     if let Some(items) = layer["layers"].as_array() {
-        for item in items { collect_master_ids(item,ids); }
+        for item in items {
+            collect_master_ids(item, ids);
+        }
     }
 }
 
-fn sketch_roots_in(s:&Session,roots:Vec<Value>,facts:RootFacts,mut source_bytes:u64,limit:u64,context:&SketchContext,cancel:&AtomicBool)->Result<(Document,Vec<String>)> {
+fn sketch_roots_in(
+    s: &Session,
+    roots: Vec<Value>,
+    facts: RootFacts,
+    mut source_bytes: u64,
+    limit: u64,
+    context: &SketchContext,
+    cancel: &AtomicBool,
+) -> Result<(Document, Vec<String>)> {
     let document = &context.document;
-    let RootFacts { symbols, mut images, .. } = facts;
+    let RootFacts {
+        symbols,
+        mut images,
+        ..
+    } = facts;
     let mut masters = BTreeMap::new();
     let mut unresolved = symbols;
     let mut embedded = HashSet::new();
     if !unresolved.is_empty() {
-        for root in &roots { collect_master_ids(root, &mut embedded); }
+        for root in &roots {
+            collect_master_ids(root, &mut embedded);
+        }
     }
     let initial_count = embedded.len();
     while let Some(symbol) = unresolved.iter().next().cloned() {
@@ -387,25 +564,28 @@ fn sketch_roots_in(s:&Session,roots:Vec<Value>,facts:RootFacts,mut source_bytes:
         if embedded.contains(&symbol) || masters.contains_key(&symbol) {
             continue;
         }
-        let found = if let Some((p, n)) = context.symbol(s, &symbol,cancel)? {
-                    let n = variant_dependency(s,p,n)?;
-                    let entry = &s.parts[p].index.entries[n];
-                    source_bytes = source_bytes.saturating_add(entry.span.len());
-                    if source_bytes > limit {
-                        return Err(issue("Choose a smaller component dependency working set"));
-                    }
-                    Some(
-                        serde_json::from_slice::<Value>(&read_window(s, p, entry.span, limit)?)
-                            .map_err(issue)?,
-                    )
-        } else { None };
+        let found = if let Some((p, n)) = context.symbol(s, &symbol, cancel)? {
+            let n = variant_dependency(s, p, n)?;
+            let entry = &s.parts[p].index.entries[n];
+            source_bytes = source_bytes.saturating_add(entry.span.len());
+            if source_bytes > limit {
+                return Err(issue("Choose a smaller component dependency working set"));
+            }
+            Some(
+                serde_json::from_slice::<Value>(&read_window(s, p, entry.span, limit)?)
+                    .map_err(issue)?,
+            )
+        } else {
+            None
+        };
         if let Some(master) = found {
             collect_master_ids(&master, &mut embedded);
             if embedded.len() - initial_count > 512 {
                 return Err(issue("Choose a smaller component dependency working set"));
             }
             let facts = RootFacts::scan(&master);
-            unresolved.extend(facts.symbols); images.extend(facts.images);
+            unresolved.extend(facts.symbols);
+            images.extend(facts.images);
             masters.insert(symbol, master);
         }
         // Embedded foreign masters are already retained in document.json and
@@ -414,14 +594,32 @@ fn sketch_roots_in(s:&Session,roots:Vec<Value>,facts:RootFacts,mut source_bytes:
             return Err(issue("Select a smaller component dependency working set"));
         }
     }
-    let (mut document,warnings)=import_source_roots(roots, masters, images, document, &context.save_metadata, &s.directory.join("source"), false)?;
-    working_groups::apply(s,&mut document)?;
-    Ok((document,warnings))
+    let (mut document, warnings) = import_source_roots(
+        roots,
+        masters,
+        images,
+        document,
+        &context.save_metadata,
+        &s.directory.join("source"),
+        false,
+    )?;
+    working_groups::apply(s, &mut document)?;
+    Ok((document, warnings))
 }
 
-pub(super) fn empty_sketch_page(s: &Session, context: &SketchContext) -> Result<(Document, Vec<String>)> {
-    import_source_roots(Vec::new(), BTreeMap::new(), HashSet::new(), &context.document,
-        &context.save_metadata, &s.directory.join("source"), false)
+pub(super) fn empty_sketch_page(
+    s: &Session,
+    context: &SketchContext,
+) -> Result<(Document, Vec<String>)> {
+    import_source_roots(
+        Vec::new(),
+        BTreeMap::new(),
+        HashSet::new(),
+        &context.document,
+        &context.save_metadata,
+        &s.directory.join("source"),
+        false,
+    )
 }
 
 pub(super) fn preview_dependencies(root: &Value) -> (HashSet<String>, HashSet<String>) {
@@ -429,21 +627,37 @@ pub(super) fn preview_dependencies(root: &Value) -> (HashSet<String>, HashSet<St
     (facts.symbols, facts.images)
 }
 
-pub(super) fn import_source_roots(roots: Vec<Value>, masters: BTreeMap<String,Value>,
-    images: HashSet<String>, document: &Value, save_metadata: &Value, archive_path: &Path, thumbnail: bool) -> Result<(Document,Vec<String>)> {
+pub(super) fn import_source_roots(
+    roots: Vec<Value>,
+    masters: BTreeMap<String, Value>,
+    images: HashSet<String>,
+    document: &Value,
+    save_metadata: &Value,
+    archive_path: &Path,
+    thumbnail: bool,
+) -> Result<(Document, Vec<String>)> {
     let page_id = "00000000-0000-4000-8000-000000000001";
     let dependency_page_id = "00000000-0000-4000-8000-000000000002";
     // Sketch interop derives page IDs from member references. Keep those IDs
     // UUIDs as required by the shared frontend scene contract.
-    let page_references=json!([{"_ref":format!("pages/{page_id}")},{"_ref":format!("pages/{dependency_page_id}")}]);
+    let page_references =
+        json!([{"_ref":format!("pages/{page_id}")},{"_ref":format!("pages/{dependency_page_id}")}]);
     let mut page = json!({"_class":"page","do_objectID":page_id,"name":"当前对象"});
-    page["layers"]=Value::Array(roots);
+    page["layers"] = Value::Array(roots);
     let dependencies = json!({"_class":"page","do_objectID":"00000000-0000-4000-8000-000000000002","name":"组件依赖","layers":masters.into_values().collect::<Vec<_>>()});
-    let pages = BTreeMap::from([(page_id.to_owned(),page),(dependency_page_id.to_owned(),dependencies)]);
+    let pages = BTreeMap::from([
+        (page_id.to_owned(), page),
+        (dependency_page_id.to_owned(), dependencies),
+    ]);
     let mut entries = BTreeMap::new();
     // File-backed embedded fonts belong to the same bounded archive workset as images.
     let mut resources = images;
-    for reference in document.get("fontReferences").and_then(Value::as_array).into_iter().flatten() {
+    for reference in document
+        .get("fontReferences")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let data = &reference["fontData"];
         if data["_class"] == "MSJSONFileReference" && data["_ref_class"] == "MSFontData" {
             if let Some(path) = data["_ref"].as_str().filter(|p| p.starts_with("fonts/")) {
@@ -451,18 +665,21 @@ pub(super) fn import_source_roots(roots: Vec<Value>, masters: BTreeMap<String,Va
             }
         }
     }
-    let mut bitmaps=interop::SourceBitmapRefs::new();
+    let mut bitmaps = interop::SourceBitmapRefs::new();
     if !resources.is_empty() {
         let mut archive =
-            zip::ZipArchive::new(File::open(archive_path).map_err(issue)?)
-                .map_err(issue)?;
-        let mut image_bytes=0u64;
+            zip::ZipArchive::new(File::open(archive_path).map_err(issue)?).map_err(issue)?;
+        let mut image_bytes = 0u64;
         for i in 0..archive.len() {
-            let file=archive.by_index_raw(i).map_err(issue)?;
-            if file.name_raw().starts_with(b"images/"){image_bytes=image_bytes.saturating_add(file.size());}
-            if image_bytes>16*1024*1024{break;}
+            let file = archive.by_index_raw(i).map_err(issue)?;
+            if file.name_raw().starts_with(b"images/") {
+                image_bytes = image_bytes.saturating_add(file.size());
+            }
+            if image_bytes > 16 * 1024 * 1024 {
+                break;
+            }
         }
-        let large=image_bytes>16*1024*1024;
+        let large = image_bytes > 16 * 1024 * 1024;
         let mut size = 0u64;
         for resource in resources {
             let mut entry = archive.by_name(&resource).map_err(issue)?;
@@ -487,7 +704,10 @@ pub(super) fn import_source_roots(roots: Vec<Value>, masters: BTreeMap<String,Va
                 } else {
                     prefix = Some(header);
                 }
-            } else if large && resource.starts_with("images/") && resource.to_ascii_lowercase().ends_with(".png") {
+            } else if large
+                && resource.starts_with("images/")
+                && resource.to_ascii_lowercase().ends_with(".png")
+            {
                 if let Some((uri, dims)) = super::bitmaps::project(
                     archive_path,
                     &resource,
@@ -518,53 +738,108 @@ pub(super) fn import_source_roots(roots: Vec<Value>, masters: BTreeMap<String,Va
             entries.insert(resource, bytes);
         }
     }
-    let report = interop::import_sketch_source_bitmap_window(&entries,save_metadata,document,&pages,&page_references,&bitmaps).map_err(issue)?;
+    let report = interop::import_sketch_source_bitmap_window(
+        &entries,
+        save_metadata,
+        document,
+        &pages,
+        &page_references,
+        &bitmaps,
+    )
+    .map_err(issue)?;
     Ok((report.document, report.warnings))
 }
-fn json_projection(s: &Session, p: usize, n: usize) -> Result<(Document, Vec<String>)> {
+/// The JSON source tree starts at the file envelope. The editable catalogue
+/// starts at direct members of its node map, never metadata or paint records.
+/// Paging without search can address the compact navigation slice directly.
+pub(super) fn list_json_nodes(
+    s: &Session,
+    request: &Request,
+    query: Option<&str>,
+) -> Result<Value> {
+    let [part] = s.parts.as_slice() else {
+        return Err(issue("Invalid JSON source parts"));
+    };
+    let index = &part.index;
+    let map = index.json_nodes(&s.directory)?;
+    let offset = request.offset;
+    let limit = request.limit.unwrap_or(100).clamp(1, 200);
+    let rows = index.children(Some(map));
+    let mut items = Vec::new();
+    let item = |n: usize| {
+        let row = &index.entries[n];
+        json!({"key":format!("0:{n}"),"id":row.id,"name":row.name,"kind":row.kind,
+            "bytes":row.span.len(),"part":part.name,"hasChildren":false})
+    };
+    let total = if request.key.is_some() {
+        // Source node records are flat. Their authored children are resolved
+        // by the working-set dependency walk when the row is opened.
+        0
+    } else if let Some(query) = query {
+        let mut count = 0;
+        for &n in rows {
+            if index.name_matches(n, query) || index.entries[n].id.eq_ignore_ascii_case(query) {
+                if count >= offset && items.len() < limit {
+                    items.push(item(n));
+                }
+                count += 1;
+            }
+        }
+        count
+    } else {
+        items.extend(rows.iter().skip(offset).take(limit).map(|n| item(*n)));
+        rows.len()
+    };
+    let has_more = offset.saturating_add(items.len()) < total;
+    Ok(
+        json!({"owner":s.owner,"revision":s.revision,"items":items,"total":total,"offset":offset,"hasMore":has_more}),
+    )
+}
+
+fn json_projection(
+    s: &Session,
+    p: usize,
+    n: usize,
+    cancel: &AtomicBool,
+) -> Result<(Document, Vec<String>)> {
     let entry = &s.parts[p].index.entries[n];
-    let nodes_span = s.parts[p]
-        .index
-        .entry(0, &s.directory)?
-        .fields
-        .into_iter()
-        .find(|f| f.key == "nodes")
-        .ok_or_else(|| issue("This JSON object is not a shared design node; use JSON properties"))?
-        .value;
-    let nodes_map = s.parts[p]
-        .index
-        .entries
-        .iter()
-        .position(|e| e.span == nodes_span)
-        .ok_or_else(|| issue("Source nodes index unavailable"))?;
-    let lookup: HashMap<&str, usize> = s.parts[p]
-        .index
-        .entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.parent == Some(nodes_map))
-        .map(|(n, e)| (e.id.as_str(), n))
-        .collect();
-    if lookup.get(entry.id.as_str()) != Some(&n) {
+    let index = &s.parts[p].index;
+    let nodes_map = index.json_nodes(&s.directory)?;
+    if index.json_node(nodes_map, &entry.id)? != Some(n) {
         return Err(issue("Select a design node from the nodes collection"));
     }
+    // Open the immutable source once for the complete dependency walk.
+    let mut file = File::open(s.directory.join(&s.parts[p].file)).map_err(issue)?;
     let schema: Value = serde_json::from_slice(&field(s, p, 0, "schemaVersion")?).map_err(issue)?;
     let mut nodes = serde_json::Map::new();
     let mut pending = vec![entry.id.clone()];
-    let mut bytes = 0;
+    let mut remaining = json_stream::limit() as u64;
+    let mut input = s.state.changes[p]
+        .reader(&mut file, s.parts[p].base_bytes)
+        .map_err(issue)?;
+    let mut raw = Vec::new();
     while let Some(id) = pending.pop() {
+        check_cancel(cancel).map_err(issue)?;
         if nodes.contains_key(&id) {
             continue;
         }
-        let index = *lookup
-            .get(id.as_str())
+        let ordinal = index
+            .json_node(nodes_map, &id)?
             .ok_or_else(|| issue("Working-set dependency is missing from source nodes"))?;
-        let raw = read_span(s, p, s.parts[p].index.entries[index].span)?;
-        bytes += raw.len();
-        if bytes > 2 * 1024 * 1024 {
-            return Err(issue(
-                "Choose a smaller canvas subtree/dependency working set",
-            ));
+        let span = index.entries[ordinal].span;
+        remaining = remaining
+            .checked_sub(span.len())
+            .ok_or_else(|| issue("Choose a smaller canvas subtree/dependency working set"))?;
+        raw.clear();
+        raw.try_reserve(span.len() as usize).map_err(issue)?;
+        input.seek(SeekFrom::Start(span.start)).map_err(issue)?;
+        input
+            .by_ref()
+            .take(span.len())
+            .read_to_end(&mut raw)
+            .map_err(issue)?;
+        if raw.len() as u64 != span.len() {
+            return Err(issue("Truncated source node"));
         }
         let node: Value = serde_json::from_slice(&raw).map_err(issue)?;
         if let Some(children) = node.get("children").and_then(Value::as_array) {
@@ -592,7 +867,7 @@ fn json_projection(s: &Session, p: usize, n: usize) -> Result<(Document, Vec<Str
     document.validate().map_err(issue)?;
     Ok((document, Vec::new()))
 }
-pub(super) fn project(s: &mut Session, request: Request) -> Result<Value> {
+pub(super) fn project(s: &mut Session, request: Request, cancel: &AtomicBool) -> Result<Value> {
     let (p, n) = location(s, request.key.as_deref())?;
     let working_id = request
         .working_document_id
@@ -602,7 +877,7 @@ pub(super) fn project(s: &mut Session, request: Request) -> Result<Value> {
     let (mut document, warnings) = if s.format == "sketch" {
         sketch_projection(s, p, n)?
     } else {
-        json_projection(s, p, n)?
+        json_projection(s, p, n, cancel)?
     };
     document.id = working_id.into();
     // Match the existing editing-adoption profile normalization. Otherwise a
@@ -616,20 +891,7 @@ pub(super) fn project(s: &mut Session, request: Request) -> Result<Value> {
         });
     }
     document.validate().map_err(issue)?;
-    let json = serde_json::to_string(&document).map_err(issue)?;
-    if json.len() > 2 * 1024 * 1024 {
-        return Err(issue(
-            "Choose a smaller object; the canvas working set exceeds 2 MiB",
-        ));
-    }
-    s.projection = Some(Projection {
-        key: request.key.clone().unwrap(),
-        revision: s.revision,
-        document,
-    });
-    Ok(
-        json!({"owner":s.owner,"revision":s.revision,"key":request.key,"json":json,"warnings":warnings}),
-    )
+    json_stream::publish(s, request, document, warnings, cancel)
 }
 fn source_layer_views(
     session: &Session,
@@ -647,12 +909,17 @@ fn source_layer_views(
     allowed_refs.extend(links.values().map(|(member, _)| member.as_str()));
     let after_refs = report_image_links(&after);
     if !after_refs.is_subset(&allowed_refs) {
-        return Err(issue("New Sketch image references require a source asset transaction"));
+        return Err(issue(
+            "New Sketch image references require a source asset transaction",
+        ));
     }
     if !after_refs.is_empty() {
         let linked_members: HashSet<&str> =
             links.values().map(|(member, _)| member.as_str()).collect();
-        if after_refs.iter().any(|reference| !linked_members.contains(reference)) {
+        if after_refs
+            .iter()
+            .any(|reference| !linked_members.contains(reference))
+        {
             let archive_members = super::bitmaps::archive_image_members(session, cancel)?;
             if after_refs
                 .iter()
@@ -673,7 +940,9 @@ fn report_image_links(roots: &[Value]) -> HashSet<&str> {
     while let Some(value) = pending.pop() {
         match value {
             Value::Object(fields) => {
-                if let Some(reference) = fields.get("_ref").and_then(Value::as_str)
+                if let Some(reference) = fields
+                    .get("_ref")
+                    .and_then(Value::as_str)
                     .filter(|reference| reference.starts_with("images/"))
                 {
                     references.insert(reference);
@@ -1096,10 +1365,8 @@ pub(super) fn raw_object_units(
             let merged = if let (Some(raw), Some(b)) = (fields.get(key), before.get(key)) {
                 if b.is_object() && value.is_object() {
                     String::from_utf8(raw_object(raw.get().as_bytes(), b, value)?).map_err(issue)?
-                } else if matches!(
-                    key,
-                    "fills" | "borders" | "shadows" | "innerShadows"
-                ) && b.is_array()
+                } else if matches!(key, "fills" | "borders" | "shadows" | "innerShadows")
+                    && b.is_array()
                     && value.is_array()
                 {
                     raw_paints(raw.get(), b.as_array().unwrap(), value.as_array().unwrap())?
@@ -1109,7 +1376,10 @@ pub(super) fn raw_object_units(
             } else {
                 serde_json::to_string(value).map_err(issue)?
             };
-            fields.insert(key.to_owned(), RawValue::from_string(merged).map_err(issue)?);
+            fields.insert(
+                key.to_owned(),
+                RawValue::from_string(merged).map_err(issue)?,
+            );
         } else {
             fields.remove(key);
         }
@@ -1181,7 +1451,10 @@ pub(super) fn preserve_point_order(
 /// parents. Match them against the original bytes by identity, not by their
 /// former parent, so regrouping retains fields that the editor never decoded.
 fn reconcile_layers(
-    originals: &[&serde_json::value::RawValue], baseline: &[Value], edited: &[Value], cancel: &AtomicBool,
+    originals: &[&serde_json::value::RawValue],
+    baseline: &[Value],
+    edited: &[Value],
+    cancel: &AtomicBool,
 ) -> Result<Vec<Box<serde_json::value::RawValue>>> {
     use serde_json::value::RawValue;
     #[derive(Deserialize)]
@@ -1192,13 +1465,24 @@ fn reconcile_layers(
         layers: Vec<&'a RawValue>,
     }
     fn layer_id(object: &Value) -> Result<String> {
-        object.get("do_objectID").and_then(Value::as_str).filter(|id| !id.is_empty())
-            .map(str::to_ascii_uppercase).ok_or_else(|| issue("Sketch subtree has a layer without identity"))
+        object
+            .get("do_objectID")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_ascii_uppercase)
+            .ok_or_else(|| issue("Sketch subtree has a layer without identity"))
     }
     fn children(object: &Value) -> impl Iterator<Item = &Value> {
-        object.get("layers").and_then(Value::as_array).into_iter().flatten()
+        object
+            .get("layers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
     }
-    fn index_values<'a>(roots: &'a [Value], cancel: &AtomicBool) -> Result<HashMap<String, &'a Value>> {
+    fn index_values<'a>(
+        roots: &'a [Value],
+        cancel: &AtomicBool,
+    ) -> Result<HashMap<String, &'a Value>> {
         let mut found = HashMap::new();
         let mut todo: Vec<_> = roots.iter().collect();
         while let Some(node) = todo.pop() {
@@ -1211,13 +1495,22 @@ fn reconcile_layers(
         Ok(found)
     }
     fn without_children(object: &Value) -> Result<Value> {
-        let fields = object.as_object().ok_or_else(|| issue("Invalid Sketch layer object"))?;
-        Ok(Value::Object(fields.iter().filter(|(field, _)| field.as_str() != "layers")
-            .map(|(field, value)| (field.clone(), value.clone())).collect()))
+        let fields = object
+            .as_object()
+            .ok_or_else(|| issue("Invalid Sketch layer object"))?;
+        Ok(Value::Object(
+            fields
+                .iter()
+                .filter(|(field, _)| field.as_str() != "layers")
+                .map(|(field, value)| (field.clone(), value.clone()))
+                .collect(),
+        ))
     }
     fn rebuild(
-        edited: &Value, baseline: &HashMap<String, &Value>,
-        original: &HashMap<String, &RawValue>, cancel: &AtomicBool,
+        edited: &Value,
+        baseline: &HashMap<String, &Value>,
+        original: &HashMap<String, &RawValue>,
+        cancel: &AtomicBool,
     ) -> Result<Box<RawValue>> {
         check_cancel(cancel).map_err(issue)?;
         let id = layer_id(edited)?;
@@ -1227,20 +1520,27 @@ fn reconcile_layers(
             }
         }
         let after = without_children(edited)?;
-        let mut fields: BTreeMap<String, Box<RawValue>> =
-            if let (Some(before), Some(raw)) = (baseline.get(&id), original.get(&id)) {
-                let mut original_fields: BTreeMap<&str, &RawValue> = serde_json::from_str(raw.get()).map_err(issue)?;
-                original_fields.remove("layers");
-                let shallow = serde_json::to_vec(&original_fields).map_err(issue)?;
-                let patched = raw_object(&shallow, &without_children(before)?, &after)?;
-                serde_json::from_slice(&patched).map_err(issue)?
-            } else {
-                serde_json::from_slice(&serde_json::to_vec(&after).map_err(issue)?).map_err(issue)?
-            };
+        let mut fields: BTreeMap<String, Box<RawValue>> = if let (Some(before), Some(raw)) =
+            (baseline.get(&id), original.get(&id))
+        {
+            let mut original_fields: BTreeMap<&str, &RawValue> =
+                serde_json::from_str(raw.get()).map_err(issue)?;
+            original_fields.remove("layers");
+            let shallow = serde_json::to_vec(&original_fields).map_err(issue)?;
+            let patched = raw_object(&shallow, &without_children(before)?, &after)?;
+            serde_json::from_slice(&patched).map_err(issue)?
+        } else {
+            serde_json::from_slice(&serde_json::to_vec(&after).map_err(issue)?).map_err(issue)?
+        };
         if edited.get("layers").is_some() {
-            let descendants = children(edited).map(|child| rebuild(child, baseline, original, cancel))
+            let descendants = children(edited)
+                .map(|child| rebuild(child, baseline, original, cancel))
                 .collect::<Result<Vec<_>>>()?;
-            fields.insert("layers".into(), RawValue::from_string(serde_json::to_string(&descendants).map_err(issue)?).map_err(issue)?);
+            fields.insert(
+                "layers".into(),
+                RawValue::from_string(serde_json::to_string(&descendants).map_err(issue)?)
+                    .map_err(issue)?,
+            );
         }
         RawValue::from_string(serde_json::to_string(&fields).map_err(issue)?).map_err(issue)
     }
@@ -1252,15 +1552,25 @@ fn reconcile_layers(
     while let Some(raw) = todo.pop() {
         check_cancel(cancel).map_err(issue)?;
         let layer: Layer<'_> = serde_json::from_str(raw.get()).map_err(issue)?;
-        if raw_index.insert(layer.id.to_ascii_uppercase(), raw).is_some() {
+        if raw_index
+            .insert(layer.id.to_ascii_uppercase(), raw)
+            .is_some()
+        {
             return Err(issue("Ambiguous source layer identity"));
         }
         todo.extend(layer.layers);
     }
-    if raw_index.len() != baseline_index.len() || !raw_index.keys().all(|id| baseline_index.contains_key(id)) {
-        return Err(issue("Source subtree is incomplete; reload a complete object before editing its structure"));
+    if raw_index.len() != baseline_index.len()
+        || !raw_index.keys().all(|id| baseline_index.contains_key(id))
+    {
+        return Err(issue(
+            "Source subtree is incomplete; reload a complete object before editing its structure",
+        ));
     }
-    edited.iter().map(|node| rebuild(node, &baseline_index, &raw_index, cancel)).collect()
+    edited
+        .iter()
+        .map(|node| rebuild(node, &baseline_index, &raw_index, cancel))
+        .collect()
 }
 
 fn validate_topology_changes(
@@ -1272,18 +1582,27 @@ fn validate_topology_changes(
     cancel: &AtomicBool,
 ) -> Result<(Vec<Value>, Vec<Value>)> {
     if s.format != "sketch" || !s.state.group_placements.is_empty() {
-        return Err(issue("This source object does not support a structure commit"));
+        return Err(issue(
+            "This source object does not support a structure commit",
+        ));
     }
     preserve_dependency_scope(baseline, edited)?;
     edited.validate().map_err(issue)?;
     let mut links = retained_links.clone();
     links.extend(super::bitmaps::existing_links(s, baseline, cancel)?);
     let mut owned = HashSet::new();
-    let mut todo: Vec<_> = edited.pages[0].children.iter().map(String::as_str).collect();
+    let mut todo: Vec<_> = edited.pages[0]
+        .children
+        .iter()
+        .map(String::as_str)
+        .collect();
     while let Some(id) = todo.pop() {
         check_cancel(cancel).map_err(issue)?;
         if owned.insert(id) {
-            let node = edited.nodes.get(id).ok_or_else(|| issue("Missing edited source layer"))?;
+            let node = edited
+                .nodes
+                .get(id)
+                .ok_or_else(|| issue("Missing edited source layer"))?;
             todo.extend(node.children.iter().map(String::as_str));
         }
     }
@@ -1298,7 +1617,9 @@ fn validate_topology_changes(
             }
         } else {
             if !owned.contains(id.as_str()) || !new.insert(id.to_ascii_uppercase()) {
-                return Err(issue("New Sketch layer is outside the selected subtree or has an ambiguous identity"));
+                return Err(issue(
+                    "New Sketch layer is outside the selected subtree or has an ambiguous identity",
+                ));
             }
             interop::validate_sketch_new_layer_in_source_with_presets(
                 node,
@@ -1309,10 +1630,14 @@ fn validate_topology_changes(
             .map_err(issue)?;
         }
     }
-    if s.parts.iter().flat_map(|part| &part.index.entries)
+    if s.parts
+        .iter()
+        .flat_map(|part| &part.index.entries)
         .any(|entry| new.contains(&entry.id.to_ascii_uppercase()))
     {
-        return Err(issue("New working node conflicts with an unloaded source node"));
+        return Err(issue(
+            "New working node conflicts with an unloaded source node",
+        ));
     }
     source_layer_views(s, baseline, edited, retained_links, cancel)
 }
@@ -1331,25 +1656,46 @@ pub(super) fn commit_scene_subtree(
     let entry = &s.parts[p].index.entries[n];
     let root = entry.id.clone();
     let selected = baseline.pages.first().map(|page| page.children.as_slice());
-    if entry.kind == "page" || !matches!(selected, Some([only]) if only.eq_ignore_ascii_case(&root)) {
-        return Err(issue("Open one complete source object before editing its structure"));
+    if entry.kind == "page" || !matches!(selected, Some([only]) if only.eq_ignore_ascii_case(&root))
+    {
+        return Err(issue(
+            "Open one complete source object before editing its structure",
+        ));
     }
     if edited.pages[0].children != baseline.pages[0].children {
-        return Err(issue("Keep the selected source root while editing its descendants"));
+        return Err(issue(
+            "Keep the selected source root while editing its descendants",
+        ));
     }
-    let (before, after) =
-        validate_topology_changes(s, baseline, edited, retained_links, retained_presets, cancel)?;
+    let (before, after) = validate_topology_changes(
+        s,
+        baseline,
+        edited,
+        retained_links,
+        retained_presets,
+        cancel,
+    )?;
     if before.len() != 1 || after.len() != 1 {
         return Err(issue("Keep the selected Sketch object as the working root"));
     }
     let bytes = read_window(s, p, entry.span, MAX_FRAGMENT_BYTES)?;
     let original: &RawValue = serde_json::from_slice(&bytes).map_err(issue)?;
     let mut result = reconcile_layers(&[original], &before, &after, cancel)?;
-    let bytes = result.pop().ok_or_else(|| issue("Edited Sketch root is missing"))?.get().as_bytes().to_vec();
+    let bytes = result
+        .pop()
+        .ok_or_else(|| issue("Edited Sketch root is missing"))?
+        .get()
+        .as_bytes()
+        .to_vec();
     let mut next = s.state.clone();
-    next.changes[p].replace(entry.span, bytes.clone(), s.parts[p].base_bytes).map_err(issue)?;
+    next.changes[p]
+        .replace(entry.span, bytes.clone(), s.parts[p].base_bytes)
+        .map_err(issue)?;
     let index = branch_index(s, p, n, &bytes)?;
-    let mut roots = index.entries.iter().enumerate()
+    let mut roots = index
+        .entries
+        .iter()
+        .enumerate()
         .filter(|(_, entry)| entry.id.eq_ignore_ascii_case(&root));
     let Some((ordinal, _)) = roots.next() else {
         return Err(issue("Selected source root is no longer present"));
@@ -1358,7 +1704,13 @@ pub(super) fn commit_scene_subtree(
         return Err(issue("Source canvas identity is ambiguous"));
     }
     let next_key = format!("{p}:{ordinal}");
-    let mut receipt = commit(s, next, HistoryTransition::PushEdit, Some((p, index)), cancel)?;
+    let mut receipt = commit(
+        s,
+        next,
+        HistoryTransition::PushEdit,
+        Some((p, index)),
+        cancel,
+    )?;
     receipt["key"] = json!(next_key);
     Ok((next_key, receipt))
 }
@@ -1383,69 +1735,148 @@ pub(super) fn commit_scene_page_window(
         return Err(issue("Source edit range belongs to a different object"));
     }
     let page_id = source.id.clone();
-    let layers = part.index.entry(n, &s.directory)?.fields.into_iter()
-        .find(|field| field.key == "layers").ok_or_else(|| issue("Source page layers are missing"))?.value;
-    let roots: Vec<_> = part.index.entries.iter().filter(|entry| {
-        entry.parent == Some(n) && entry.span.start >= layers.start && entry.span.end <= layers.end
-    }).collect();
-    let old = roots.get(window.offset..window.end).ok_or_else(|| issue("Source page edit range is stale"))?;
-    if roots.len() != window.total_roots || old.len() != baseline.pages[0].children.len()
-        || !old.iter().zip(&baseline.pages[0].children).all(|(entry, id)| entry.id.eq_ignore_ascii_case(id))
+    let layers = part
+        .index
+        .entry(n, &s.directory)?
+        .fields
+        .into_iter()
+        .find(|field| field.key == "layers")
+        .ok_or_else(|| issue("Source page layers are missing"))?
+        .value;
+    let roots: Vec<_> = part
+        .index
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry.parent == Some(n)
+                && entry.span.start >= layers.start
+                && entry.span.end <= layers.end
+        })
+        .collect();
+    let old = roots
+        .get(window.offset..window.end)
+        .ok_or_else(|| issue("Source page edit range is stale"))?;
+    if roots.len() != window.total_roots
+        || old.len() != baseline.pages[0].children.len()
+        || !old
+            .iter()
+            .zip(&baseline.pages[0].children)
+            .all(|(entry, id)| entry.id.eq_ignore_ascii_case(id))
     {
         return Err(issue("Source page edit identities changed"));
     }
-    let (before, after) =
-        validate_topology_changes(s, baseline, edited, retained_links, retained_presets, cancel)?;
-    if old.iter().map(|entry| entry.span.end - entry.span.start).sum::<u64>()
+    let (before, after) = validate_topology_changes(
+        s,
+        baseline,
+        edited,
+        retained_links,
+        retained_presets,
+        cancel,
+    )?;
+    if old
+        .iter()
+        .map(|entry| entry.span.end - entry.span.start)
+        .sum::<u64>()
         > futureox_design_kernel::capacity::document_byte_limit() as u64
     {
-        return Err(issue("Choose a smaller source page window for structural editing"));
+        return Err(issue(
+            "Choose a smaller source page window for structural editing",
+        ));
     }
-    let originals = old.iter().map(|entry| read_window(s, p, entry.span, MAX_FRAGMENT_BYTES))
+    let originals = old
+        .iter()
+        .map(|entry| read_window(s, p, entry.span, MAX_FRAGMENT_BYTES))
         .collect::<Result<Vec<_>>>()?;
-    let raw = originals.iter().map(|bytes| serde_json::from_slice::<&RawValue>(bytes).map_err(issue))
+    let raw = originals
+        .iter()
+        .map(|bytes| serde_json::from_slice::<&RawValue>(bytes).map_err(issue))
         .collect::<Result<Vec<_>>>()?;
     let new = reconcile_layers(&raw, &before, &after, cancel)?;
     let mut replacement = Vec::new();
     for (i, layer) in new.iter().enumerate() {
-        if i != 0 { replacement.push(b','); }
+        if i != 0 {
+            replacement.push(b',');
+        }
         replacement.extend_from_slice(layer.get().as_bytes());
     }
     // An empty visible window can accept another insertion without a reload.
     let edit = if let (Some(first), Some(last)) = (old.first(), old.last()) {
         if !new.is_empty() {
-            Span { start: first.span.start, end: last.span.end }
+            Span {
+                start: first.span.start,
+                end: last.span.end,
+            }
         } else if let Some(next) = roots.get(window.end) {
-            Span { start: first.span.start, end: next.span.start }
+            Span {
+                start: first.span.start,
+                end: next.span.start,
+            }
         } else if window.offset > 0 {
-            Span { start: roots[window.offset - 1].span.end, end: last.span.end }
+            Span {
+                start: roots[window.offset - 1].span.end,
+                end: last.span.end,
+            }
         } else {
-            Span { start: first.span.start, end: last.span.end }
+            Span {
+                start: first.span.start,
+                end: last.span.end,
+            }
         }
     } else if let Some(next) = roots.get(window.offset) {
-        if !new.is_empty() { replacement.push(b','); }
-        Span { start: next.span.start, end: next.span.start }
+        if !new.is_empty() {
+            replacement.push(b',');
+        }
+        Span {
+            start: next.span.start,
+            end: next.span.start,
+        }
     } else if let Some(previous) = roots.last() {
-        if !new.is_empty() { replacement.insert(0, b','); }
-        Span { start: previous.span.end, end: previous.span.end }
+        if !new.is_empty() {
+            replacement.insert(0, b',');
+        }
+        Span {
+            start: previous.span.end,
+            end: previous.span.end,
+        }
     } else {
-        let start = layers.start.checked_add(1).ok_or_else(|| issue("Invalid source layers span"))?;
+        let start = layers
+            .start
+            .checked_add(1)
+            .ok_or_else(|| issue("Invalid source layers span"))?;
         Span { start, end: start }
     };
     let mut next = s.state.clone();
-    next.changes[p].splice(edit, replacement, part.base_bytes).map_err(issue)?;
+    next.changes[p]
+        .splice(edit, replacement, part.base_bytes)
+        .map_err(issue)?;
     let index = rebuild_index(s, p, &next.changes[p], cancel)?;
-    let mut pages = index.entries.iter().enumerate()
+    let mut pages = index
+        .entries
+        .iter()
+        .enumerate()
         .filter(|(_, entry)| entry.kind == "page" && entry.id.eq_ignore_ascii_case(&page_id));
-    let Some((ordinal, _)) = pages.next() else { return Err(issue("Edited source page is missing")); };
-    if pages.next().is_some() { return Err(issue("Source page identity is ambiguous")); }
+    let Some((ordinal, _)) = pages.next() else {
+        return Err(issue("Edited source page is missing"));
+    };
+    if pages.next().is_some() {
+        return Err(issue("Source page identity is ambiguous"));
+    }
     let key = format!("{p}:{ordinal}");
     let end = window.offset + new.len();
     let total_roots = roots.len() - old.len() + new.len();
     let range = super::scene::PageRange {
-        offset: window.offset, end, total_roots, next_offset: (end < total_roots).then_some(end),
+        offset: window.offset,
+        end,
+        total_roots,
+        next_offset: (end < total_roots).then_some(end),
     };
-    let mut receipt = commit(s, next, HistoryTransition::PushEdit, Some((p, index)), cancel)?;
+    let mut receipt = commit(
+        s,
+        next,
+        HistoryTransition::PushEdit,
+        Some((p, index)),
+        cancel,
+    )?;
     receipt["key"] = json!(key);
     receipt["pageRange"] = json!(range);
     Ok((key, range, receipt))
@@ -1457,7 +1888,9 @@ pub(super) fn commit_canvas(
     cancel: &AtomicBool,
 ) -> Result<Value> {
     if !s.state.group_placements.is_empty() {
-        return Err(issue("Use the source canvas property session while independent group placements are present"));
+        return Err(issue(
+            "Use the source canvas property session while independent group placements are present",
+        ));
     }
     let (p, n) = location(s, request.key.as_deref())?;
     let root_id = s.parts[p].index.entries[n].id.clone();
@@ -1466,20 +1899,29 @@ pub(super) fn commit_canvas(
         .as_ref()
         .filter(|p| p.revision == s.revision && Some(p.key.as_str()) == request.key.as_deref())
         .ok_or_else(|| issue("Reload the canvas working set after a source edit"))?;
+    if projection.transfer.is_some() {
+        return Err(issue("Finish reading the projected document first"));
+    }
+    let limit = json_stream::canvas_limit(s);
     let text = request
         .json
         .as_deref()
-        .filter(|s| s.len() <= 2 * 1024 * 1024)
-        .ok_or_else(|| issue("Canvas working set exceeds 2 MiB"))?;
-    futureox_design_kernel::validate_document_json(text).map_err(issue)?;
+        .filter(|s| s.len() <= limit)
+        .ok_or_else(|| issue("Canvas working set exceeds the session allowance"))?;
+    if s.format == "json" && text.trim_start().starts_with('[') {
+        return json_delta::apply(s, p, n, text, cancel);
+    }
+    futureox_design_kernel::capacity::check_document_bytes(text.len()).map_err(issue)?;
     let document: Document = serde_json::from_str(text).map_err(issue)?;
+    document.validate().map_err(issue)?;
     if s.format == "sketch" {
         let links = super::bitmaps::existing_links(s, &projection.document, cancel)?;
         // Check every new ID, including descendants, before the existing-node
         // encoder, any source serialization, index construction or mutation.
         for (id, node) in &document.nodes {
             if !projection.document.nodes.contains_key(id) {
-                interop::validate_sketch_new_layer_in_source(node, &projection.document, &document).map_err(issue)?;
+                interop::validate_sketch_new_layer_in_source(node, &projection.document, &document)
+                    .map_err(issue)?;
             }
         }
         for (id, old) in &projection.document.nodes {
@@ -1568,7 +2010,9 @@ pub(super) fn commit_canvas(
         let (before, after) =
             source_layer_views(s, &projection.document, &document, &empty_links, cancel)?;
         let ([before], [after]) = (before.as_slice(), after.as_slice()) else {
-            return Err(issue("Keep the selected working root; edit its descendants inside it"));
+            return Err(issue(
+                "Keep the selected working root; edit its descendants inside it",
+            ));
         };
         let original = read_span(s, p, s.parts[p].index.entries[n].span)?;
         let bytes = raw_object(&original, before, after)?;
@@ -1581,56 +2025,37 @@ pub(super) fn commit_canvas(
             .map_err(issue)?;
         branch_index(s, p, n, &bytes)?
     } else {
-        let nodes_span = s.parts[p]
-            .index
-            .entry(0, &s.directory)?
-            .fields
-            .into_iter()
-            .find(|f| f.key == "nodes")
-            .ok_or_else(|| issue("Source nodes metadata unavailable"))?
-            .value;
-        let map = s.parts[p]
-            .index
-            .entries
-            .iter()
-            .position(|e| e.span == nodes_span)
-            .ok_or_else(|| issue("Source nodes index unavailable"))?;
-        let fields: Vec<_> = s.parts[p]
-            .index
-            .entries
-            .iter()
-            .filter(|e| e.parent == Some(map))
-            .map(|e| (e.id.as_str(), e.span, e.member))
-            .collect();
-        let field_by_id: HashMap<&str, usize> = fields
-            .iter()
-            .enumerate()
-            .map(|(idx, f)| (f.0, idx))
-            .collect();
+        let source = &s.parts[p].index;
+        let map = source.json_nodes(&s.directory)?;
+        let fields = source.children(Some(map));
         let mut edits = Vec::new();
         let mut removed = Vec::new();
         let mut inserted = Vec::new();
         for (id, node) in &projection.document.nodes {
-            let field = field_by_id
-                .get(id.as_str())
-                .copied()
+            let ordinal = source
+                .json_node(map, id)?
                 .ok_or_else(|| issue("Working node left source scope"))?;
             if let Some(after) = document.nodes.get(id) {
                 if node != after {
                     let before = serde_json::to_value(node).map_err(issue)?;
                     let after = serde_json::to_value(after).map_err(issue)?;
                     if !equal(Some(&before), Some(&after)) {
-                        let original = read_span(s, p, fields[field].1)?;
-                        edits.push((fields[field].1, raw_object(&original, &before, &after)?));
+                        let span = source.entries[ordinal].span;
+                        let original = read_window(s, p, span, limit as u64)?;
+                        edits.push((span, raw_object(&original, &before, &after)?));
                     }
                 }
             } else {
-                removed.push(field);
+                removed.push(
+                    fields
+                        .binary_search(&ordinal)
+                        .map_err(|_| issue("Working node left source scope"))?,
+                );
             }
         }
         for (id, node) in &document.nodes {
             if !projection.document.nodes.contains_key(id) {
-                if field_by_id.contains_key(id.as_str()) {
+                if source.json_node(map, id)?.is_some() {
                     return Err(issue(
                         "New working node conflicts with an unloaded source node",
                     ));
@@ -1651,18 +2076,18 @@ pub(super) fn commit_canvas(
         for (start, end) in ranges {
             let span = if end + 1 < fields.len() {
                 Span {
-                    start: fields[start].2.start,
-                    end: fields[end + 1].2.start,
+                    start: source.entries[fields[start]].member.start,
+                    end: source.entries[fields[end + 1]].member.start,
                 }
             } else if start > 0 {
                 Span {
-                    start: fields[start - 1].1.end,
-                    end: fields[end].1.end,
+                    start: source.entries[fields[start - 1]].span.end,
+                    end: source.entries[fields[end]].span.end,
                 }
             } else {
                 Span {
-                    start: fields[start].2.start,
-                    end: fields[end].1.end,
+                    start: source.entries[fields[start]].member.start,
+                    end: source.entries[fields[end]].span.end,
                 }
             };
             edits.push((span, Vec::new()));
@@ -1685,30 +2110,59 @@ pub(super) fn commit_canvas(
         }
         edits.sort_by_key(|(span, _)| std::cmp::Reverse(span.start));
         for (span, bytes) in edits {
-            next.changes[p]
-                .splice(span, bytes, s.parts[p].base_bytes)
-                .map_err(issue)?;
+            json_stream::splice(
+                &mut next.changes[p],
+                span,
+                bytes,
+                s.parts[p].base_bytes,
+                cancel,
+            )?;
         }
         rebuild_index(s, p, &next.changes[p], cancel)?
     };
     // JSON node-map edits can shift a selected subtree's catalog ordinal too.
     // Rebind before commit, and refuse missing/ambiguous identities atomically.
-    let roots = index.entries.iter().enumerate()
-        .filter(|(_, entry)| !root_id.is_empty() && if s.format == "sketch" {
-            entry.id.eq_ignore_ascii_case(&root_id)
-        } else {
-            // Shared JSON node IDs are case-sensitive, matching json_projection
-            // and Document validation. Distinct node / Node IDs are not ambiguous.
-            entry.id == root_id
+    let roots = index
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            !root_id.is_empty()
+                && if s.format == "sketch" {
+                    entry.id.eq_ignore_ascii_case(&root_id)
+                } else {
+                    // Shared JSON node IDs are case-sensitive, matching json_projection
+                    // and Document validation. Distinct node / Node IDs are not ambiguous.
+                    entry.id == root_id
+                }
         })
-        .map(|(n, _)| n).collect::<Vec<_>>();
+        .map(|(n, _)| n)
+        .collect::<Vec<_>>();
     if roots.len() != 1 {
-        return Err(issue("Source canvas identity is ambiguous; reload the source before saving"));
+        return Err(issue(
+            "Source canvas identity is ambiguous; reload the source before saving",
+        ));
     }
     let next_key = format!("{p}:{}", roots[0]);
-    let mut value = commit(s, next, HistoryTransition::PushEdit, Some((p, index)), cancel)?;
+    let encoded_bytes = if s.format == "json" {
+        super::scene::serialized_size(&document)?
+    } else {
+        text.len()
+    };
+    if encoded_bytes > limit {
+        return Err(issue("Expanded canvas exceeds the session allowance"));
+    }
+    let mut value = commit(
+        s,
+        next,
+        HistoryTransition::PushEdit,
+        Some((p, index)),
+        cancel,
+    )?;
     value["key"] = json!(next_key);
     s.projection = Some(Projection {
+        encoded_bytes,
+        transfer: None,
         key: next_key,
         revision: s.revision,
         document,
@@ -1722,7 +2176,10 @@ mod tests {
     fn empty_session() -> Session {
         Session {
             version: 1,
-            owner: Owner { document_id: "synthetic".into(), session_epoch: 1 },
+            owner: Owner {
+                document_id: "synthetic".into(),
+                session_epoch: 1,
+            },
             name: "synthetic-over-limit.sketch".into(),
             format: "sketch".into(),
             source_hash: "00".into(),
@@ -1747,16 +2204,34 @@ mod tests {
     #[test]
     fn over_limit_span_is_rejected_before_the_read_buffer_and_keeps_the_64_mib_window() {
         assert_eq!(CONVERSION_WINDOW_LIMIT, 64 * 1024 * 1024);
-        let cache = include_str!("window_cache.rs");
-        let snapshot = include_str!("canvas_snapshot.rs");
-        assert!(cache.contains("sketch_window_in(s, p, n, projection::CONVERSION_WINDOW_LIMIT, context,cancel)"));
-        assert!(snapshot.contains("sketch_batch_in(s,batch,projection::CONVERSION_WINDOW_LIMIT,cancel,context)"));
-        assert!(!cache.contains("sketch_window_in(s, p, n, 64 * 1024 * 1024"));
+        // Check the limit argument, including after rustfmt wraps a call.
+        let compact = |source: &str| {
+            source
+                .split_whitespace()
+                .collect::<String>()
+                .replace(",)", ")")
+        };
+        let cache = compact(include_str!("window_cache.rs"));
+        let snapshot = compact(include_str!("canvas_snapshot.rs"));
+        assert!(cache.contains(
+            "sketch_window_in(s,p,n,projection::CONVERSION_WINDOW_LIMIT,context,cancel)"
+        ));
+        assert!(snapshot.contains(
+            "sketch_batch_in(s,batch,projection::CONVERSION_WINDOW_LIMIT,cancel,context)"
+        ));
+        assert!(!cache.contains("sketch_window_in(s,p,n,64*1024*1024"));
         let session = empty_session();
-        let message = "Source subtree exceeds the bounded conversion window; select a smaller subtree";
+        let message =
+            "Source subtree exceeds the bounded conversion window; select a smaller subtree";
         for (span, limit) in [
             (Span { start: 0, end: 1 }, 0),
-            (Span { start: 4, end: 4 + CONVERSION_WINDOW_LIMIT + 1 }, CONVERSION_WINDOW_LIMIT),
+            (
+                Span {
+                    start: 4,
+                    end: 4 + CONVERSION_WINDOW_LIMIT + 1,
+                },
+                CONVERSION_WINDOW_LIMIT,
+            ),
         ] {
             let error = read_window(&session, 0, span, limit).unwrap_err();
             assert_eq!(error.code, "LARGE_DOCUMENT_ERROR");
@@ -1770,12 +2245,26 @@ mod tests {
             match value {
                 Value::Object(map) => {
                     if map.get("_class").and_then(Value::as_str) == Some("symbolInstance") {
-                        if let Some(id) = map.get("symbolID").and_then(Value::as_str) { symbols.insert(id.into()); }
+                        if let Some(id) = map.get("symbolID").and_then(Value::as_str) {
+                            symbols.insert(id.into());
+                        }
                     }
-                    if let Some(id) = map.get("_ref").and_then(Value::as_str).filter(|id| id.starts_with("images/")) { images.insert(id.into()); }
-                    for value in map.values() { refs(value, symbols, images); }
+                    if let Some(id) = map
+                        .get("_ref")
+                        .and_then(Value::as_str)
+                        .filter(|id| id.starts_with("images/"))
+                    {
+                        images.insert(id.into());
+                    }
+                    for value in map.values() {
+                        refs(value, symbols, images);
+                    }
                 }
-                Value::Array(values) => for value in values { refs(value, symbols, images); },
+                Value::Array(values) => {
+                    for value in values {
+                        refs(value, symbols, images);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1786,15 +2275,23 @@ mod tests {
             json!({"_class":"group","layers":[{"userInfo":{"com.futureox.design-kernel":null}}]}),
             json!({"_class":"group","layers":[[{"_class":"symbolMaster","userInfo":{"com.futureox.design-kernel":{}}}]]}),
         ] {
-            let (mut symbols, mut images) = (HashSet::new(), HashSet::new()); refs(&source, &mut symbols, &mut images);
-            let mut component = !symbols.is_empty(); let mut private = false; let mut pending = vec![&source];
+            let (mut symbols, mut images) = (HashSet::new(), HashSet::new());
+            refs(&source, &mut symbols, &mut images);
+            let mut component = !symbols.is_empty();
+            let mut private = false;
+            let mut pending = vec![&source];
             while let Some(layer) = pending.pop() {
-                private |= layer.pointer("/userInfo/com.futureox.design-kernel").is_some();
+                private |= layer
+                    .pointer("/userInfo/com.futureox.design-kernel")
+                    .is_some();
                 component |= layer.get("_class").and_then(Value::as_str) == Some("symbolMaster");
-                if let Some(children) = layer.get("layers").and_then(Value::as_array) { pending.extend(children); }
+                if let Some(children) = layer.get("layers").and_then(Value::as_array) {
+                    pending.extend(children);
+                }
             }
             let actual = RootFacts::scan(&source);
-            assert_eq!(actual.symbols, symbols); assert_eq!(actual.images, images);
+            assert_eq!(actual.symbols, symbols);
+            assert_eq!(actual.images, images);
             assert_eq!(actual.policy(), (!private).then_some(component));
         }
     }
@@ -1913,7 +2410,8 @@ mod tests {
             name: "Dependencies".into(),
             children: vec![id.clone()],
             background: "#ffffff".into(),
-         variable_modes: Default::default() });
+            variable_modes: Default::default(),
+        });
         before.validate().unwrap();
         let mut after = before.clone();
         assert!(preserve_dependency_scope(&before, &after).is_ok());

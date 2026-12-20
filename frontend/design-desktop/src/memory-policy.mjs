@@ -19,7 +19,7 @@ export const MAX_MEMORY_SIGNAL_COOLDOWN_MS = 900_000
 export const DEFAULT_MEMORY_SIGNAL_COOLDOWN_MS = 120_000
 export const MEMORY_PRESSURE_LEVELS = Object.freeze(['elevated', 'over'])
 
-export function selectMemoryGovernorPolicy({ documentMemoryBytes, configured } = {}) {
+export function selectMemoryGovernorPolicy({ documentMemoryBytes, configured, total, available, constrained } = {}) {
   if (!Number.isSafeInteger(documentMemoryBytes) || documentMemoryBytes < MIB || documentMemoryBytes > MAX_DOCUMENT_MEMORY_BYTES)
     throw new TypeError('Invalid trusted document memory allowance')
   const ceiling = Math.min(MAX_DESKTOP_MEMORY_BUDGET_MIB * MIB,
@@ -33,8 +33,18 @@ export function selectMemoryGovernorPolicy({ documentMemoryBytes, configured } =
       throw new TypeError('CORE_DESKTOP_MEMORY_BUDGET_MIB exceeds the detected desktop memory allowance')
     budgetBytes = mib * MIB
   }
+  // Count editor, browser, GPU and preparation utilities as one additional
+  // pressure signal. Keep one quarter of measured startup headroom outside
+  // it. The renderer-only threshold still applies independently.
+  const sample = [total, available, constrained].filter(value => Number.isSafeInteger(value) && value > 0)
+  const groupBudgetBytes = Math.max(MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB, Math.min(
+    MAX_DESKTOP_MEMORY_BUDGET_MIB * MIB, Math.floor(1.5 * budgetBytes),
+    Math.floor(Math.min(...sample) * 0.75)))
   return Object.freeze({
     rendererBudgetBytes: budgetBytes,
+    groupBudgetBytes,
+    // This only limits the existing opt-in CPU tile pool. It cannot enable it.
+    cpuTileWorkers: Math.max(1, Math.floor(Math.min(budgetBytes, groupBudgetBytes) / (1024 * MIB))),
     sampleIntervalMs: DEFAULT_MEMORY_SAMPLE_INTERVAL_MS,
     signalCooldownMs: DEFAULT_MEMORY_SIGNAL_COOLDOWN_MS,
   })
@@ -49,16 +59,35 @@ export function rendererWorkingSetBytes(metrics, processId) {
     const kilobytes = metric.memory?.workingSetSize
     if (!Number.isSafeInteger(kilobytes) || kilobytes <= 0 || kilobytes > Number.MAX_SAFE_INTEGER / 1024) return undefined
     bytes += kilobytes * 1024
+    if (!Number.isSafeInteger(bytes)) return undefined
   }
   return bytes > 0 ? bytes : undefined
+}
+
+function desktopWorkingSetBytes(metrics, editor, rendererBytes) {
+  let total = rendererBytes
+  const counted = new Set([editor])
+  for (const metric of metrics) {
+    if (!Number.isSafeInteger(metric?.pid) || metric.pid <= 0 || counted.has(metric.pid)) continue
+    if (!(metric.type === 'Browser' && metric.pid === process.pid) &&
+        metric.type !== 'GPU' && !(metric.type === 'Utility' && metric.name === 'design-prepare')) continue
+    const kb = metric.memory?.workingSetSize
+    if (!Number.isSafeInteger(kb) || kb <= 0 || !Number.isSafeInteger(total + kb * 1024)) continue
+    counted.add(metric.pid)
+    total += kb * 1024
+  }
+  return total
 }
 
 function validateInterval(value, min, max, message) {
   if (!Number.isSafeInteger(value) || value < min || value > max) throw new TypeError(message)
 }
 
-export function createMemoryGovernor({ policy, metrics, processId, notify, now = Date.now } = {}) {
+export function createMemoryGovernor({ policy, metrics, processId, notify, onLevel, now = Date.now } = {}) {
   const budgetBytes = policy?.rendererBudgetBytes
+  const groupBudget = policy?.groupBudgetBytes
+  if (groupBudget !== undefined) validateInterval(groupBudget, MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB,
+    MAX_DESKTOP_MEMORY_BUDGET_MIB * MIB, 'Invalid desktop aggregate budget')
   const sampleIntervalMs = policy?.sampleIntervalMs
   const signalCooldownMs = policy?.signalCooldownMs
   validateInterval(budgetBytes, MIN_DESKTOP_MEMORY_BUDGET_MIB * MIB, MAX_DESKTOP_MEMORY_BUDGET_MIB * MIB,
@@ -72,11 +101,17 @@ export function createMemoryGovernor({ policy, metrics, processId, notify, now =
   const elevatedBytes = Math.ceil(budgetBytes * ELEVATED_PRESSURE_RATIO)
   let timer, samples = 0, signals = 0, lastLevel, lastSignalAt = -Infinity
   const sample = () => {
-    let bytes
-    try { bytes = rendererWorkingSetBytes(metrics(), processId()) } catch { return undefined }
-    if (bytes === undefined) return undefined
+    let level
+    try {
+      const snapshot = metrics(), editor = processId()
+      const bytes = rendererWorkingSetBytes(snapshot, editor)
+      if (bytes === undefined) return undefined
+      const aggregate = groupBudget === undefined ? 0 : desktopWorkingSetBytes(snapshot, editor, bytes)
+      if (bytes >= budgetBytes || groupBudget !== undefined && aggregate >= groupBudget) level = 'over'
+      else if (bytes >= elevatedBytes || groupBudget !== undefined && aggregate >= groupBudget * ELEVATED_PRESSURE_RATIO) level = 'elevated'
+      onLevel?.(level ?? 'none')
+    } catch { return undefined }
     samples++
-    const level = bytes >= budgetBytes ? 'over' : bytes >= elevatedBytes ? 'elevated' : undefined
     if (!level) { lastLevel = undefined; return undefined }
     const at = now()
     if (lastLevel === level && at - lastSignalAt < signalCooldownMs) return undefined
@@ -102,4 +137,21 @@ export function createMemoryGovernor({ policy, metrics, processId, notify, now =
     },
     status() { return Object.freeze({ samples, signals, level: lastLevel ?? 'none' }) }
   }
+}
+
+// The governor outlives individual transfers. Closing a window retires its
+// sampler without resetting reservations still held by a terminating child.
+export function startDesktopMemoryGovernor(app, window, policy, transfers, largeDocuments) {
+  const governor = createMemoryGovernor({
+    policy,
+    metrics: () => app.getAppMetrics?.(),
+    processId: () => window.webContents.getOSProcessId?.(),
+    onLevel: level => transfers.pressure(level),
+    notify: ({ level }) => {
+      largeDocuments.clearRememberedScenes()
+      if (!window.isDestroyed()) window.webContents.send('design-desktop:memory-pressure', { level })
+    },
+  })
+  governor.start()
+  return governor
 }
