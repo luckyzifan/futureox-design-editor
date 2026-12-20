@@ -201,6 +201,12 @@ export function keepCompleteCameraBacking(backing: ResidentAcknowledgement | und
   allowed: boolean, zooming = false, target?: CameraWindow, history?: CameraWindow, preserveZoomBasis = false) {
   const backingComplete = !!backing && (!backing.preview || (backing.zoomUnderlay === true && !(backing.previewGaps?.length)))
   if (!allowed || !backing || !backingComplete || backing.interaction || next.interaction) return false
+  // A delayed preview may have no uncovered pixels and still be a resample.
+  // Do not let it overwrite an exact, same-device return to the live camera.
+  if (target && next.preview && !backing.preview && backing.dpr === next.dpr &&
+      backing.width === target.width && backing.height === target.height &&
+      backing.view.x === target.view.x && backing.view.y === target.view.y &&
+      backing.view.zoom === target.view.zoom && !backing.gpuOverlay && !next.gpuOverlay) return true
   // A fit or zoom-out past 2× still owns the last complete picture. A preview
   // or a frame with gaps is not the closer replacement, so it must not punch
   // rectangles through that picture. A gap-free frame may replace it only when

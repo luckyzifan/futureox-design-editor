@@ -3605,7 +3605,11 @@ export function ProgressiveSurfaceImpl(
           ? {rim:boardRim,cacheLimitSkipped:0}
           : cameraMoving ? { rim: cameraDependent ? [] : panPrefetch(rim, previousView, view, viewport), cacheLimitSkipped: 0, protect: true }
           : { rim, cacheLimitSkipped: planned.cacheLimitSkipped }
-        desired.current = plan.map((t) => t.key)
+        // Publish the same admitted viewport as request() before the first
+        // commit can expose a different tile partition at this camera.
+        const restoredViewport = canWholeViewportRefineBase && !adaptivePan && !bands && !matchedPreflight &&
+          !props.zoomFocusCapture && !props.progressiveBlurWarm ? matchingCommittedViewport() : undefined
+        desired.current = (restoredViewport ?? plan).map(t => t.key)
         if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && !adaptivePan && !bands && plan.length > 0 && plan.length <= 64) {
           lastExactPlanTiles.current = { pageId, camera: { ...renderCamera }, width, height, dpr, tiles: plan }
         }
@@ -3621,10 +3625,7 @@ export function ProgressiveSurfaceImpl(
           residents: new Map(),
         }
         commitRef.current()
-        // Apply and acknowledge the patch before selecting resident misses.
-        // Damage messages precede this zero-tile completion, including when
-        // earlier cancelled requests had already applied their patches. Thus
-        // stale resident keys captured before damage never skip real work.
+        // Acknowledge damage before selecting misses, including cancelled edits.
         const focus = renderScale >= 32 ? props.zoomFocusCapture : undefined
         const captureFocus = focus && focusCaptureAttempt.current !== frameKey ? focus : undefined
         const warm = !props.progressiveBlurDragActive && !cameraMoving && !navigationZoom.active &&
