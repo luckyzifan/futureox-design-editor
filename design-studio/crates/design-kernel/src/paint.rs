@@ -490,7 +490,10 @@ fn decode_bytes(
                     );
                 }
             } else {
-                crate::image_color::premultiplied_srgb8_slice(bytes.as_raw(), &mut surface.pixels);
+                crate::native_accel::premultiplied_srgb8_to_pixels(
+                    bytes.as_raw(),
+                    &mut surface.pixels,
+                );
             }
             return Ok((surface, size));
         }
@@ -643,7 +646,7 @@ fn decode_bytes(
                 );
             }
         } else {
-            crate::image_color::premultiplied_srgb8_slice(bytes.as_raw(), &mut surface.pixels);
+            crate::native_accel::premultiplied_srgb8_to_pixels(bytes.as_raw(), &mut surface.pixels);
         }
         return Ok((surface, size));
     }

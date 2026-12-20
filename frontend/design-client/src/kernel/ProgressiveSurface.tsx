@@ -2182,17 +2182,16 @@ export function ProgressiveSurfaceImpl(
     const canReuseCommittedViewport = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' &&
       wholeViewportExactEffects && wholeViewportCropAligned &&
       residentDisplay && backend === 'webgpu' && !hdrCompositing &&
-      !cameraMoving && !zooming && !props.panGestureActive &&
-      !nativeVisibleTiles && !sharpNavigation && !cameraDependent &&
+      (!cameraMoving || (!navigationZoom.active && !props.interaction?.active && !retainedEditViewport)) &&
+      !zooming && !props.panGestureActive && !nativeVisibleTiles && !sharpNavigation && !cameraDependent &&
       !props.grid && !props.checkerboard && !props.pixelPreview && !props.animation &&
       phaseExact && renderScale === detailLevel && stableDensity === detailLevel &&
       physW >= 1 && physH >= 1 && physW <= 4096 && physH <= 4096 && physW * physH <= 4_194_304
-    const canWholeViewportRefineBase = canReuseCommittedViewport &&
+    const canWholeViewportRefineBase = canReuseCommittedViewport && !cameraMoving &&
       !reuseOverviewTiles && !navigationZoom.active && !props.interaction?.active && (!retainedEditViewport || batchEdit)
     const matchingCommittedViewport = () => {
-      if (!canReuseCommittedViewport || syncedDoc.current !== doc) return undefined
       const device = previewDevice.current
-      if (device.client !== c || !device.key) return undefined
+      if (!canReuseCommittedViewport || syncedDoc.current !== doc || device.client !== c || !device.key) return undefined
       return committedViewport(tileRef.current.values(), tile => tile.document===doc &&
         tile.revision===contract.revision && tile.gpuTile!==undefined && Number.isSafeInteger(tile.gpuTile) &&
         tile.gpuTile>0 && ready.current.has(tile.key) &&
@@ -3608,7 +3607,11 @@ export function ProgressiveSurfaceImpl(
           ? {rim:boardRim,cacheLimitSkipped:0}
           : cameraMoving ? { rim: cameraDependent ? [] : panPrefetch(rim, previousView, view, viewport), cacheLimitSkipped: 0, protect: true }
           : { rim, cacheLimitSkipped: planned.cacheLimitSkipped }
-        desired.current = plan.map((t) => t.key)
+        // Keep the original exact partition through the first commit and the request.
+        const restoredViewport = !navigationZoom.active && !props.interaction?.active && !adaptivePan && !bands &&
+          !matchedPreflight && !retainedEditViewport && !props.zoomFocusCapture && !props.progressiveBlurWarm
+          ? matchingCommittedViewport() : undefined
+        desired.current = (restoredViewport ?? plan).map(t => t.key)
         if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && !adaptivePan && !bands && plan.length > 0 && plan.length <= 64) {
           lastExactPlanTiles.current = { pageId, camera: { ...renderCamera }, width, height, dpr, tiles: plan }
         }
@@ -3624,10 +3627,7 @@ export function ProgressiveSurfaceImpl(
           residents: new Map(),
         }
         commitRef.current()
-        // Apply and acknowledge the patch before selecting resident misses.
-        // Damage messages precede this zero-tile completion, including when
-        // earlier cancelled requests had already applied their patches. Thus
-        // stale resident keys captured before damage never skip real work.
+        // Acknowledge damage before selecting misses, including cancelled edits.
         const focus = renderScale >= 32 ? props.zoomFocusCapture : undefined
         const captureFocus = focus && focusCaptureAttempt.current !== frameKey ? focus : undefined
         const warm = !props.progressiveBlurDragActive && !cameraMoving && !navigationZoom.active &&

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
+  AARCH64_ASM_UNITS,
   AARCH64_ASM_ZIG_TARGETS,
   AARCH64_ASM_CONSUMERS,
   CHECKED_UNITS,
@@ -45,6 +46,11 @@ test('host C/C++ compilers build native-accel C11 and C++17 units cleanly with -
   if (process.platform === 'darwin') {
     assert.ok(result.checked.some(entry => entry.unit === 'coretext_outline.c' && entry.target === 'darwin-host'))
   }
+  if (process.arch === 'arm64' && ['darwin', 'linux'].includes(process.platform)) {
+    for (const unit of AARCH64_ASM_UNITS) {
+      assert.ok(result.checked.some(entry => entry.unit === unit && entry.target === 'host'), `missing host asm ${unit}`)
+    }
+  }
   assert.ok(result.checked.some(entry => entry.unit === 'abi_layout.h' && entry.target === 'host'))
 })
 
@@ -73,8 +79,7 @@ test('Zig cross-compiles all C11 SIMD/Crypto/SHM and C++17 Pixel/DirectWrite uni
     ['dwrite_outline.cpp', DWRITE_ZIG_TARGETS],
     ['linux_dmabuf.c', LINUX_DMABUF_ZIG_TARGETS],
     ['win_dxgi_shared.cpp', WIN_DXGI_ZIG_TARGETS],
-    ['aarch64_kernels.S', AARCH64_ASM_ZIG_TARGETS],
-    ['aarch64_vector_color_kernels.S', AARCH64_ASM_ZIG_TARGETS],
+    ...AARCH64_ASM_UNITS.map(unit => [unit, AARCH64_ASM_ZIG_TARGETS]),
   ]) {
     assert.deepEqual(
       result.checked.filter(entry => entry.unit === unit).map(entry => entry.target),
