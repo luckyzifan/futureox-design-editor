@@ -1,6 +1,9 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import { useEditorPanelSlice } from './editor-selectors'
 import { Crop, Frame, PenTool, Play, Plus, Gem, Shapes, PencilRuler, Paintbrush, TextCursor, Type, RotateCw, Scissors, Sparkles, ZoomIn, Database } from 'lucide-react'
+import { ActionContextMenu } from './ActionContextMenu'
+import { clampAnchoredMenu } from './anchored-menu'
 import { getAgentDock, subscribeAgentDock } from './design-ai/design-agent-dock'
 import { SketchIcon } from './SketchIcon'
 import { canReplaceSketchSelection } from './sketch-replace-selection'
@@ -30,6 +33,39 @@ import { sketchInsertTools, sketchToolMenu } from './interface-layout'
 import { rememberDocumentEditor } from './sketch-document-editor'
 
 type Menu = 'insert' | 'shapes' | 'group' | 'tools' | 'combine' | 'view'
+export type SketchToolbarGroupKey = 'create' | 'edit' | 'tools' | 'combine' | 'preview'
+type SketchToolbarGroups = Record<SketchToolbarGroupKey, boolean>
+const SKETCH_TOOLBAR_GROUPS_STORAGE_KEY = 'futureox.sketch.toolbar.groups.v1'
+const DEFAULT_SKETCH_TOOLBAR_GROUPS: SketchToolbarGroups = {
+  create: true,
+  edit: true,
+  tools: true,
+  combine: true,
+  preview: true,
+}
+function loadSketchToolbarGroups(): SketchToolbarGroups {
+  try {
+    const raw = globalThis.localStorage?.getItem(SKETCH_TOOLBAR_GROUPS_STORAGE_KEY)
+    if (!raw) return { ...DEFAULT_SKETCH_TOOLBAR_GROUPS }
+    const parsed = JSON.parse(raw) as Partial<SketchToolbarGroups>
+    return {
+      create: parsed.create !== false,
+      edit: parsed.edit !== false,
+      tools: parsed.tools !== false,
+      combine: parsed.combine !== false,
+      preview: parsed.preview !== false,
+    }
+  } catch {
+    return { ...DEFAULT_SKETCH_TOOLBAR_GROUPS }
+  }
+}
+function saveSketchToolbarGroups(groups: SketchToolbarGroups) {
+  try {
+    globalThis.localStorage?.setItem(SKETCH_TOOLBAR_GROUPS_STORAGE_KEY, JSON.stringify(groups))
+  } catch {
+    // Ignore storage quota / sandbox restrictions.
+  }
+}
 
 export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextStyle, onInsertSymbol, onInsertFrameTemplate, onInsertGraphicTemplate, onReplaceTemplate, onImages, onSystems, onVariables, onShapeBuilder, onSection, onEditText, onPreview, previewDisabled = false, onDataPopulate, onDataRefresh, onToggleAgents, onStartAgentSession }: {
   editor: Editor
@@ -56,8 +92,49 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const { locale } = useInterfacePreferences(), text = canvasText[locale]
   const agentDockOpen = useSyncExternalStore(subscribeAgentDock, () => getAgentDock().open, () => getAgentDock().open)
   const [open, setOpen] = useState<Menu | null>(null)
+  const [toolbarMenu, setToolbarMenu] = useState<{ x: number; y: number } | null>(null)
+  const [customizeAnchor, setCustomizeAnchor] = useState<{ x: number; y: number } | null>(null)
+  const [visibleGroups, setVisibleGroups] = useState<SketchToolbarGroups>(loadSketchToolbarGroups)
+  const customizePopoverRef = useRef<HTMLDivElement>(null)
   const imageInput = useRef<HTMLInputElement>(null)
   const pickingImages = useRef(false)
+  const updateVisibleGroups = useCallback((next: SketchToolbarGroups) => {
+    setVisibleGroups(next)
+    saveSketchToolbarGroups(next)
+  }, [])
+  useEffect(() => {
+    const toolbarEl = imageInput.current?.closest<HTMLElement>('.sketch-window-tools')
+    if (!toolbarEl) return
+    const onContextMenu = (event: MouseEvent) => {
+      event.preventDefault()
+      event.stopPropagation()
+      setOpen(null)
+      setCustomizeAnchor(null)
+      setToolbarMenu({ x: event.clientX, y: event.clientY })
+    }
+    toolbarEl.addEventListener('contextmenu', onContextMenu)
+    return () => toolbarEl.removeEventListener('contextmenu', onContextMenu)
+  }, [])
+  useEffect(() => {
+    if (!customizeAnchor) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (customizePopoverRef.current?.contains(event.target as Node)) return
+      setCustomizeAnchor(null)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setCustomizeAnchor(null)
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [customizeAnchor])
   const s = useEditorPanelSlice(
     editor,
     panel => ({
@@ -217,15 +294,15 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         if (files.length) onImages(files)
       }} />
     </div>
-    <div className="tool-group" data-sketch-tools="create">
+    {visibleGroups.create && <div className="tool-group" data-sketch-tools="create">
       {insertTool('frame', label('画框','Frame'), <SketchIcon name="frame"/>, 4)}
       {insertTool('graphic', label('图形','Graphic'), <SketchIcon name="graphic"/>, 4)}
       {insertTool('text', label('字符','Text'), locale === 'zh-CN' ? <SketchIcon name="textZh"/> : <Type size={20}/>, 4)}
       {menu('shapes', label('形状','Shapes'), <Shapes size={17}/>, shapeMenuItems, true, 'sketch-main-tool sketch-tier-4')}
       {insertTool('pen', label('矢量','Vector'), <PenTool size={20}/>, 4)}
       {insertTool('cut', label('剪刀','Scissors'), <Scissors size={17}/>, 1)}
-    </div>
-    <div className="tool-group sketch-object-edit" data-sketch-tools="edit">
+    </div>}
+    {visibleGroups.edit && <div className="tool-group sketch-object-edit" data-sketch-tools="edit">
       <button type="button" className="sketch-secondary-tool sketch-tier-4 sketch-edit-tool" aria-pressed={!!s.frameCrop || s.tool === 'vector' && node?.kind !== 'text'}
         aria-label={editLabel} data-tooltip={editLabel} disabled={!canEdit} onClick={edit}>
         {cropFrame ? <Crop size={17} /> : node?.kind === 'text' ? <TextCursor size={17} /> : <SketchIcon name="edit" />}
@@ -266,8 +343,8 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
           {isText ? <Type size={18}/> : <Paintbrush size={18}/>}
         </button>
       })()}
-    </div>
-    <div className="tool-group">
+    </div>}
+    {visibleGroups.tools && <div className="tool-group" data-sketch-tools="tools">
       {menu('tools', label('工具', 'Tools'), <PencilRuler size={17} />, <>
         {sketchToolMenu.map(menuTool)}
         <button type="button" role="menuitem" tabIndex={-1} disabled={!canEdit} onClick={edit}>{editLabel}</button>
@@ -305,8 +382,8 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
           <Sparkles size={17} />
         </button>
       )}
-    </div>
-    <div className="tool-group" data-sketch-tools="combine">
+    </div>}
+    {visibleGroups.combine && <div className="tool-group" data-sketch-tools="combine">
       {menu('combine', label('结合', 'Combine'), <Shapes size={17} />, <>
         {([['boolean-add', label('添加形状', 'Add Shapes')], ['boolean-union', canvasPhrase('union', locale, 'sketch')], ['boolean-subtract', canvasPhrase('subtract', locale, 'sketch')],
           ['boolean-intersect', canvasPhrase('intersect', locale, 'sketch')], ['boolean-exclude', canvasPhrase('exclude', locale, 'sketch')]] as const)
@@ -315,13 +392,83 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         <button type="button" role="menuitem" tabIndex={-1}
           onClick={() => { setOpen(null); void editor.geometry('divide') }}>{text.divideLegacy}</button>
       </>, canCombine)}
-    </div>
-    {onPreview && (
-    <div className="tool-group">
+    </div>}
+    {onPreview && visibleGroups.preview && (
+    <div className="tool-group" data-sketch-tools="preview">
       <button type="button" className="sketch-preview-tool" aria-label={label('预览', 'Preview')}
         data-tooltip={label('预览', 'Preview')} disabled={previewDisabled || !onPreview}
         onClick={() => { setOpen(null); onPreview?.() }}><Play size={17} /></button>
     </div>
+    )}
+    {toolbarMenu && (
+      <ActionContextMenu
+        className="sketch-toolbar-context-menu"
+        point={toolbarMenu}
+        label={label('工具栏选项', 'Toolbar options')}
+        onClose={() => setToolbarMenu(null)}
+      >
+        <button type="button" role="menuitem" data-menu-command="customize-toolbar" onClick={() => {
+          const anchor = toolbarMenu
+          setToolbarMenu(null)
+          setCustomizeAnchor(anchor)
+        }}>
+          {label('自定义工具栏…', 'Customize Toolbar…')}
+        </button>
+        <button type="button" role="menuitem" data-menu-command="reset-toolbar" onClick={() => {
+          setToolbarMenu(null)
+          updateVisibleGroups({ ...DEFAULT_SKETCH_TOOLBAR_GROUPS })
+        }}>
+          {label('恢复默认工具栏', 'Reset Default Toolbar')}
+        </button>
+      </ActionContextMenu>
+    )}
+    {customizeAnchor && typeof document !== 'undefined' && createPortal(
+      (() => {
+        const clamped = clampAnchoredMenu(
+          { left: customizeAnchor.x, top: customizeAnchor.y, right: customizeAnchor.x + 1, bottom: customizeAnchor.y + 1 },
+          { width: 230, height: 220 },
+          { viewport: { width: window.innerWidth || 1280, height: window.innerHeight || 800 } },
+        )
+        const groupOptions: readonly [SketchToolbarGroupKey, string, string][] = [
+          ['create', '创建工具（画框 / 图形 / 文本 / 形状 / 矢量）', 'Create (Frame, Text, Shapes, Vector)'],
+          ['edit', '编辑与排列（编组 / 层叠 / 蒙版 / 视图）', 'Edit & Arrange (Group, Stack, Mask, View)'],
+          ['tools', '工具与代理', 'Tools & Agents'],
+          ['combine', '布尔运算（结合）', 'Boolean Operations'],
+          ...(onPreview ? [['preview', '预览', 'Preview'] as [SketchToolbarGroupKey, string, string]] : []),
+        ]
+        return (
+          <div
+            ref={customizePopoverRef}
+            className="sketch-customize-toolbar-popover"
+            data-testid="sketch-customize-toolbar-popover"
+            role="dialog"
+            aria-label={label('自定义工具栏', 'Customize Toolbar')}
+            style={{ position: 'fixed', left: clamped.left, top: clamped.top, zIndex: 1200 }}
+          >
+            <div className="sketch-customize-toolbar-header">
+              <strong>{label('自定义工具栏', 'Customize Toolbar')}</strong>
+              <button type="button" className="sketch-customize-toolbar-reset"
+                onClick={() => updateVisibleGroups({ ...DEFAULT_SKETCH_TOOLBAR_GROUPS })}>
+                {label('恢复默认', 'Reset')}
+              </button>
+            </div>
+            <div className="sketch-customize-toolbar-list">
+              {groupOptions.map(([key, zh, en]) => (
+                <label key={key} className="sketch-customize-toolbar-item">
+                  <input
+                    type="checkbox"
+                    data-toolbar-group-toggle={key}
+                    checked={visibleGroups[key]}
+                    onChange={event => updateVisibleGroups({ ...visibleGroups, [key]: event.currentTarget.checked })}
+                  />
+                  <span>{label(zh, en)}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        )
+      })(),
+      document.body,
     )}
   </DesignToolbar>
 }

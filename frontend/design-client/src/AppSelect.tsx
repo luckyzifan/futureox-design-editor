@@ -64,11 +64,13 @@ export function AppSelect<T extends string>({
   triggerTestId,
   menuTestId,
   minMenuWidth = 160,
+  onOptionHover,
 }: {
   id?: string
   value: T
   options: readonly AppSelectOption<T>[]
   onChange: (value: T) => void
+  onOptionHover?: (value: T | null) => void
   ariaLabel?: string
   ariaLabelledBy?: string
   ariaDescribedBy?: string
@@ -86,6 +88,14 @@ export function AppSelect<T extends string>({
   const [portal, setPortal] = useState<HTMLElement | null>(null)
   const [active, setActive] = useState(0)
   const [placement, setPlacement] = useState<Placement>({ left: 8, top: 8, width: Math.max(minMenuWidth, 120), maxHeight: 240 })
+  const onOptionHoverRef = useRef(onOptionHover)
+  onOptionHoverRef.current = onOptionHover
+  const hoveredValueRef = useRef<T | null>(null)
+  const emitHover = useCallback((next: T | null) => {
+    if (hoveredValueRef.current === next) return
+    hoveredValueRef.current = next
+    onOptionHoverRef.current?.(next)
+  }, [])
   const selectedIndex = options.findIndex(option => option.value === value)
   const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined
 
@@ -160,15 +170,17 @@ export function AppSelect<T extends string>({
   }, [disabled, firstEnabled, selectedIndex])
 
   const close = useCallback((restoreFocus = false) => {
+    emitHover(null)
     setOpen(false)
     if (restoreFocus) trigger.current?.focus({ preventScroll: true })
-  }, [])
+  }, [emitHover])
 
   const choose = useCallback((next: T) => {
+    emitHover(null)
     setOpen(false)
     trigger.current?.focus({ preventScroll: true })
     if (next !== value) onChange(next)
-  }, [onChange, value])
+  }, [emitHover, onChange, value])
 
   useLayoutEffect(() => {
     if (!open) return
@@ -185,6 +197,12 @@ export function AppSelect<T extends string>({
       window.removeEventListener('scroll', onScroll, true)
     }
   }, [open, place])
+
+  useEffect(() => {
+    if (!open) emitHover(null)
+  }, [open, emitHover])
+
+  useEffect(() => () => { emitHover(null) }, [emitHover])
 
   useEffect(() => {
     if (disabled) setOpen(false)
@@ -210,13 +228,24 @@ export function AppSelect<T extends string>({
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       if (!open) show()
-      else setActive(index => moveActive(index, event.key === 'ArrowDown' ? 1 : -1))
+      else {
+        const next = moveActive(active, event.key === 'ArrowDown' ? 1 : -1)
+        setActive(next)
+        const opt = options[next]
+        emitHover(opt && !opt.disabled ? opt.value : null)
+      }
     } else if (event.key === 'Home' && open) {
       event.preventDefault()
-      setActive(firstEnabled())
+      const next = firstEnabled()
+      setActive(next)
+      const opt = options[next]
+      emitHover(opt && !opt.disabled ? opt.value : null)
     } else if (event.key === 'End' && open) {
       event.preventDefault()
-      setActive(lastEnabled())
+      const next = lastEnabled()
+      setActive(next)
+      const opt = options[next]
+      emitHover(opt && !opt.disabled ? opt.value : null)
     } else if ((event.key === 'Enter' || event.key === ' ') && open) {
       event.preventDefault()
       const option = options[active]
@@ -266,6 +295,7 @@ export function AppSelect<T extends string>({
           data-testid={menuTestId}
           style={{ left: placement.left, top: placement.top, width: placement.width, maxHeight: placement.maxHeight }}
           onMouseDown={event => event.preventDefault()}
+          onMouseLeave={() => emitHover(null)}
         >
           {options.map((option, index) => (
             <Fragment key={option.value}>
@@ -283,7 +313,7 @@ export function AppSelect<T extends string>({
                 data-option-index={index}
                 data-value={option.value}
                 className={`app-select-option${index === active ? ' is-active' : ''}${option.value === value ? ' is-selected' : ''}`}
-                onMouseEnter={() => { if (!option.disabled) setActive(index) }}
+                onMouseEnter={() => { if (!option.disabled) { setActive(index); emitHover(option.value) } }}
                 onClick={() => { if (!option.disabled) choose(option.value) }}
               >
                 {option.label}

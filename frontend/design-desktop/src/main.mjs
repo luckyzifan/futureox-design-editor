@@ -2948,6 +2948,43 @@ async function buildWindow() {
       setIgnoreMenuShortcuts: (ignore) => ownedWindow.webContents.setIgnoreMenuShortcuts(ignore),
     })
   })
+  window.webContents.on('context-menu', (_event, params) => {
+    if (!params?.isEditable || ownedWindow.isDestroyed()) return
+    const en = interfaceLocale === 'en'
+    const editFlags = params.editFlags ?? {}
+    const template = []
+    if (typeof params.misspelledWord === 'string' && params.misspelledWord.length > 0) {
+      const suggestions = Array.isArray(params.dictionarySuggestions) ? params.dictionarySuggestions.slice(0, 6) : []
+      for (const suggestion of suggestions) {
+        if (typeof suggestion !== 'string' || !suggestion.length) continue
+        template.push({
+          label: suggestion,
+          click: () => {
+            if (!ownedWindow.isDestroyed()) ownedWindow.webContents.replaceMisspelling?.(suggestion)
+          },
+        })
+      }
+      template.push({
+        label: en ? 'Add to Dictionary' : '添加到词典',
+        click: () => {
+          if (!ownedWindow.isDestroyed()) ownedWindow.webContents.session?.addWordToSpellCheckerDictionary?.(params.misspelledWord)
+        },
+      })
+      template.push({ type: 'separator' })
+    }
+    template.push(
+      { role: 'undo', label: en ? 'Undo' : '撤销', enabled: editFlags.canUndo ?? true },
+      { role: 'redo', label: en ? 'Redo' : '重做', enabled: editFlags.canRedo ?? true },
+      { type: 'separator' },
+      { role: 'cut', label: en ? 'Cut' : '剪切', enabled: editFlags.canCut ?? true },
+      { role: 'copy', label: en ? 'Copy' : '复制', enabled: editFlags.canCopy ?? true },
+      { role: 'paste', label: en ? 'Paste' : '粘贴', enabled: editFlags.canPaste ?? true },
+      { role: 'delete', label: en ? 'Delete' : '删除', enabled: editFlags.canDelete ?? true },
+      { type: 'separator' },
+      { role: 'selectAll', label: en ? 'Select All' : '全选', enabled: editFlags.canSelectAll ?? true },
+    )
+    Menu.buildFromTemplate(template).popup({ window: ownedWindow })
+  })
   window.webContents.on('will-navigate', (event) => event.preventDefault())
   window.webContents.on('will-frame-navigate', (event) => event.preventDefault())
   window.webContents.on('will-redirect', (event) => event.preventDefault())
