@@ -112,46 +112,20 @@ fn rfCertifiedChannel(point:vec2<f32>,axis:vec2<f32>,channel:u32)->vec2<u32> {
  if(same||maximum==0u){return vec2<u32>(first,1u);}
  if(maximum-minimum>min(40u,51u-(bsHigh(2u*reach)+1u))){return vec2<u32>(0u,0u);}
  var lowerAcc:vec4<u32>=vec4<u32>(0u);var widthAcc:vec3<u32>=vec3<u32>(0u);
- // Accumulate center tap (k=0) once, then symmetric pairs (-k, +k) sharing a
- // single Q48 coefficient load. Modulo-2^128 integer sums are exact and commutative.
- let centerBits:u32=bitcast<u32>(rfCertifiedSource(point)[channel]);
- let centerExp:u32=(centerBits>>23u)&255u;
- let centerMant:u32=(centerBits&0x7fffffu)|select(0u,0x800000u,centerExp!=0u);
- if(centerMant!=0u){
-  let rawLow:u32=rfCertifiedLoad(4u,dimensions);let rawHigh:u32=rfCertifiedLoad(5u,dimensions);
-  let low:u32=select(rawLow,(rawLow>>16u)|(rawHigh<<16u),wide);let high:u32=select(rawHigh,rawHigh>>16u,wide);
-  if(high>65536u||(high==65536u&&low!=0u)){return vec2<u32>(0u,0u);}
-  let upperLow:u32=low+1u;let upperHigh:u32=high+select(0u,1u,upperLow==0u);
-  let shift:u32=max(centerExp,1u)-minimum;let negative:bool=(centerBits>>31u)!=0u;
-  if(negative){lowerAcc=cfAdd(lowerAcc,centerMant,upperLow,upperHigh,shift,true);}
-  else{lowerAcc=cfAdd(lowerAcc,centerMant,low,high,shift,false);}
-  widthAcc=cfAddWidth(widthAcc,centerMant,shift);
- }
- for(var k:u32=1u;k<=reach;k=k+1u){
-  let delta:vec2<f32>=axis*f32(k);
-  let negBits:u32=bitcast<u32>(rfCertifiedSource(point-delta)[channel]);
-  let posBits:u32=bitcast<u32>(rfCertifiedSource(point+delta)[channel]);
-  let negExp:u32=(negBits>>23u)&255u;let posExp:u32=(posBits>>23u)&255u;
-  let negMant:u32=(negBits&0x7fffffu)|select(0u,0x800000u,negExp!=0u);
-  let posMant:u32=(posBits&0x7fffffu)|select(0u,0x800000u,posExp!=0u);
-  if((negMant|posMant)==0u){continue;}
-  let at:u32=4u+2u*k;
+ for(var tap:i32=-i32(reach);tap<=i32(reach);tap=tap+1){
+  let bits:u32=bitcast<u32>(rfCertifiedSource(point+axis*f32(tap))[channel]);
+  let exponent:u32=(bits>>23u)&255u;
+  let mantissa:u32=(bits&0x7fffffu)|select(0u,0x800000u,exponent!=0u);
+  if(mantissa==0u){continue;}
+  let at:u32=4u+2u*u32(abs(tap));
   let rawLow:u32=rfCertifiedLoad(at,dimensions);let rawHigh:u32=rfCertifiedLoad(at+1u,dimensions);
   let low:u32=select(rawLow,(rawLow>>16u)|(rawHigh<<16u),wide);let high:u32=select(rawHigh,rawHigh>>16u,wide);
   if(high>65536u||(high==65536u&&low!=0u)){return vec2<u32>(0u,0u);}
   let upperLow:u32=low+1u;let upperHigh:u32=high+select(0u,1u,upperLow==0u);
-  if(negMant!=0u){
-   let shift:u32=max(negExp,1u)-minimum;let negative:bool=(negBits>>31u)!=0u;
-   if(negative){lowerAcc=cfAdd(lowerAcc,negMant,upperLow,upperHigh,shift,true);}
-   else{lowerAcc=cfAdd(lowerAcc,negMant,low,high,shift,false);}
-   widthAcc=cfAddWidth(widthAcc,negMant,shift);
-  }
-  if(posMant!=0u){
-   let shift:u32=max(posExp,1u)-minimum;let negative:bool=(posBits>>31u)!=0u;
-   if(negative){lowerAcc=cfAdd(lowerAcc,posMant,upperLow,upperHigh,shift,true);}
-   else{lowerAcc=cfAdd(lowerAcc,posMant,low,high,shift,false);}
-   widthAcc=cfAddWidth(widthAcc,posMant,shift);
-  }
+  let shift:u32=max(exponent,1u)-minimum;let negative:bool=(bits>>31u)!=0u;
+  if(negative){lowerAcc=cfAdd(lowerAcc,mantissa,upperLow,upperHigh,shift,true);}
+  else{lowerAcc=cfAdd(lowerAcc,mantissa,low,high,shift,false);}
+  widthAcc=cfAddWidth(widthAcc,mantissa,shift);
  }
  // Upper = lower + sum(abs(sample)), in the shared Q48 integer quantum.
  // This is bit-for-bit the former per-tap upper sum, including cancellation.

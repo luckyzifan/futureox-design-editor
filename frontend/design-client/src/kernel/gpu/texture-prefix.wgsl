@@ -184,8 +184,7 @@ fn prefixScan(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_i
  }
 }
 fn prefixPairAt(base:u32,index:u32)->PrefixPair{return prefixes[base+index];}
-fn prefixSumAt(base:u32,index:u32)->PrefixInt{return prefixes[base+index].sum;}
-fn prefixValueAt(base:u32,index:u32)->PrefixInt{return prefix_sub(prefixSumAt(base,index+1u),prefixSumAt(base,index));}
+fn prefixValueAt(base:u32,index:u32)->PrefixInt{return prefix_sub(prefixPairAt(base,index+1u).sum,prefixPairAt(base,index).sum);}
 fn prefixValueOrZero(base:u32,index:i32,length:u32)->PrefixInt{
  if(index<0||index>=i32(length)){return PrefixInt(0u);}return prefixValueAt(base,u32(index));
 }
@@ -226,7 +225,7 @@ fn prefixRational(base:u32,x:u32,length:u32,interior:u32,quantum:i32)->vec2<u32>
  let sums=prefix_add(leftSum,rightSum);
  let distances=prefix_add(prefix_sub(prefix_mul_u32(leftSum,x),prefix_sub(middle.moment,before.moment)),
   prefix_sub(prefix_sub(after.moment,afterCenter.moment),prefix_mul_u32(rightSum,x)));
- let pixel=prefix_sub(afterCenter.sum,middle.sum);var factored=PrefixLinearFactor(PrefixInt(0u),0u);
+ let pixel=prefixValueAt(base,x);var factored=PrefixLinearFactor(PrefixInt(0u),0u);
  if(PREFIX_FACTOR){factored=prefix_try_linear_factor(pixel,sums,distances,center,slope,intercept);}
  var numerator=factored.numerator;
  if(factored.accepted==0u){numerator=prefix_add(prefix_mul(pixel,center),prefix_sub(prefix_mul(sums,intercept),prefix_mul(distances,slope)));}
@@ -247,7 +246,7 @@ fn prefixSolve(@builtin(global_invocation_id) id:vec3<u32>){
  if(u(49u).z==4.){
   let centre=i32(id.x)+i32(u(50u).x);let reach=i32(radius);
   let start=u32(clamp(centre-reach,0,i32(length)));let end=u32(clamp(centre+reach+1,0,i32(length)));
-  let sum=prefix_sub(prefixSumAt(base,end),prefixSumAt(base,start));
+  let sum=prefix_sub(prefixPairAt(base,end).sum,prefixPairAt(base,start).sum);
   prefixResults[resultIndex]=prefix_round_ratio(sum,2u*radius+1u,i32(lineInfo.x)-150);return;
  }
  if(PREFIX_CERTIFIED_TENT&&u(49u).z==2.){prefixResults[resultIndex]=prefixCertified(base,x,length,radius,lineInfo.x,lineInfo.y);return;}
@@ -257,13 +256,12 @@ fn prefixSolve(@builtin(global_invocation_id) id:vec3<u32>){
   prefixResults[resultIndex]=prefixRational256(base,x,length,radius,i32(lineInfo.x)-150);return;}
  if(u(49u).z>0.5){prefixResults[resultIndex]=prefixRational(base,x,length,radius,i32(lineInfo.x)-150);return;}
  let before=prefixPairAt(base,left);let center=prefixPairAt(base,x+1u);let after=prefixPairAt(base,right);
- let centerValue=prefix_sub(center.sum,prefixSumAt(base,x));
  let a=prefix_mul_i32(prefix_sub(center.sum,before.sum),i32(radius)-i32(x));
  let b=prefix_mul_i32(prefix_sub(after.sum,center.sum),i32(radius)+i32(x));
  let triangle=prefix_add(prefix_add(a,prefix_sub(center.moment,before.moment)),prefix_sub(b,prefix_sub(after.moment,center.moment)));
- var numerator=prefix_sub(prefix_mul_u32(triangle,6u),prefix_mul_u32(centerValue,2u));
- if(x>=radius){numerator=prefix_add(numerator,prefix_sub(before.sum,prefixSumAt(base,x-radius)));}
- if(x+radius<length){numerator=prefix_add(numerator,prefix_sub(prefixSumAt(base,right+1u),after.sum));}
+ var numerator=prefix_sub(prefix_mul_u32(triangle,6u),prefix_mul_u32(prefixValueAt(base,x),2u));
+ if(x>=radius){numerator=prefix_add(numerator,prefixValueAt(base,x-radius));}
+ if(x+radius<length){numerator=prefix_add(numerator,prefixValueAt(base,x+radius));}
  prefixResults[resultIndex]=prefix_round_ratio(numerator,6u*radius*radius,i32(lineInfo.x)-150);
 }
 // Opaque RGB candidate: two vec2 slots per output pixel hold RGB bits and
@@ -294,13 +292,12 @@ fn prefixSolveRgb(@builtin(global_invocation_id) id:vec3<u32>){
   prefixStoreRgbResult(resultIndex,prefixRational256(base,x,length,radius,i32(lineInfo.x)-150));return;}
  if(u(49u).z>0.5){prefixStoreRgbResult(resultIndex,prefixRational(base,x,length,radius,i32(lineInfo.x)-150));return;}
  let before=prefixPairAt(base,left);let center=prefixPairAt(base,x+1u);let after=prefixPairAt(base,right);
- let centerValue=prefix_sub(center.sum,prefixSumAt(base,x));
  let a=prefix_mul_i32(prefix_sub(center.sum,before.sum),i32(radius)-i32(x));
  let b=prefix_mul_i32(prefix_sub(after.sum,center.sum),i32(radius)+i32(x));
  let triangle=prefix_add(prefix_add(a,prefix_sub(center.moment,before.moment)),prefix_sub(b,prefix_sub(after.moment,center.moment)));
- var numerator=prefix_sub(prefix_mul_u32(triangle,6u),prefix_mul_u32(centerValue,2u));
- if(x>=radius){numerator=prefix_add(numerator,prefix_sub(before.sum,prefixSumAt(base,x-radius)));}
- if(x+radius<length){numerator=prefix_add(numerator,prefix_sub(prefixSumAt(base,right+1u),after.sum));}
+ var numerator=prefix_sub(prefix_mul_u32(triangle,6u),prefix_mul_u32(prefixValueAt(base,x),2u));
+ if(x>=radius){numerator=prefix_add(numerator,prefixValueAt(base,x-radius));}
+ if(x+radius<length){numerator=prefix_add(numerator,prefixValueAt(base,x+radius));}
  prefixStoreRgbResult(resultIndex,prefix_round_ratio(numerator,6u*radius*radius,i32(lineInfo.x)-150));
 }
 fn prefixRgbChannel(index:u32,channel:u32,point:vec2<f32>,direction:vec2<f32>)->f32{
