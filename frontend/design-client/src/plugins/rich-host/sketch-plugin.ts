@@ -144,10 +144,15 @@ const SKETCH_TEXT_SUPPLIER_SHIM = String.raw`
 
   async function __invokeSupplier(exports, context, action) {
     const findHandler = name => {
-      const handler = Object.hasOwn(__supplier, name) && Object.hasOwn(exports, __supplier[name])
-        ? exports[__supplier[name]] : null
-      if (typeof handler !== 'function') throw new Error('Sketch supplier action is not exported: ' + name)
-      return handler
+      const key = __hasOwn(__supplier, name) && __supplier[name]
+      if (key) {
+        const receiver = __cache[__selected.script].receiver
+        const owner = __hasOwn(exports, key) ? exports : receiver
+        const descriptor = __ownDescriptor(owner, key)
+        if (descriptor && __hasOwn(descriptor, 'value') && typeof descriptor.value === 'function')
+          return owner === receiver ? arg => __apply(descriptor.value, receiver, [arg]) : descriptor.value
+      }
+      throw new Error('Sketch supplier action is not exported: ' + name)
     }
     await findHandler('Startup')(context)
     try {
