@@ -15,14 +15,7 @@ impl Contour {
 }
 
 /// Evaluates a cubic Bézier curve at `ts[..]` using SIMD batch evaluation (0 ULP, no FMA).
-pub fn eval_cubic_batch(
-    a: Point,
-    b: Point,
-    c: Point,
-    d: Point,
-    ts: &[f64],
-    out: &mut Vec<Point>,
-) {
+pub fn eval_cubic_batch(a: Point, b: Point, c: Point, d: Point, ts: &[f64], out: &mut Vec<Point>) {
     if ts.is_empty() {
         return;
     }
@@ -1694,7 +1687,10 @@ mod rational_tests {
         commands.push(Command::Close);
         commands.push(Command::Move(Point::new(100., -20.)));
         for i in 1..20 {
-            commands.push(Command::Line(Point::new(100. + f64::from(i) * 3., -20. - f64::from(i))));
+            commands.push(Command::Line(Point::new(
+                100. + f64::from(i) * 3.,
+                -20. - f64::from(i),
+            )));
         }
         let path = Path {
             commands,
@@ -1737,7 +1733,10 @@ mod rational_tests {
                 _ => unreachable!(),
             };
             let exp = m.point(local);
-            assert_eq!([pt.x.to_bits(), pt.y.to_bits()], [exp.x.to_bits(), exp.y.to_bits()]);
+            assert_eq!(
+                [pt.x.to_bits(), pt.y.to_bits()],
+                [exp.x.to_bits(), exp.y.to_bits()]
+            );
         }
 
         // Contour::transform_in_place and eval_cubic_batch parity.
@@ -1746,7 +1745,10 @@ mod rational_tests {
         let expected_pts: Vec<Point> = c.points.iter().map(|&p| inv.point(p)).collect();
         c.transform_in_place(inv);
         for (a, b) in c.points.iter().zip(expected_pts.iter()) {
-            assert_eq!([a.x.to_bits(), a.y.to_bits()], [b.x.to_bits(), b.y.to_bits()]);
+            assert_eq!(
+                [a.x.to_bits(), a.y.to_bits()],
+                [b.x.to_bits(), b.y.to_bits()]
+            );
         }
 
         let ts: Vec<f64> = (0..19).map(|i| i as f64 / 18.0).collect();

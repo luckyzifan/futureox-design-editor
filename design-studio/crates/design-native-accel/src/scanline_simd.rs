@@ -143,7 +143,11 @@ pub fn scalar_box_blur_exact_line<const CHANNELS: usize>(
     for at in 0..leaving {
         emit(&mut dest[at], &sum);
         if clamp_edges {
-            step(&mut sum, &source[(at + radius + 1).min(len - 1)], &source[0]);
+            step(
+                &mut sum,
+                &source[(at + radius + 1).min(len - 1)],
+                &source[0],
+            );
         } else if let Some(entering) = source.get(at + radius + 1) {
             step(&mut sum, entering, &[0_f32; CHANNELS]);
         }
@@ -406,7 +410,12 @@ mod tests {
                     let mut simd_alpha = vec![[f32::NAN]; len];
                     let mut ref_alpha = vec![[f32::NAN]; len];
                     box_blur_exact_alpha_line(&alpha_src, &mut simd_alpha, radius, clamp_edges);
-                    scalar_box_blur_exact_line::<1>(&alpha_src, &mut ref_alpha, radius, clamp_edges);
+                    scalar_box_blur_exact_line::<1>(
+                        &alpha_src,
+                        &mut ref_alpha,
+                        radius,
+                        clamp_edges,
+                    );
                     for (i, (a, b)) in simd_alpha.iter().zip(&ref_alpha).enumerate() {
                         assert_eq!(
                             a[0].to_bits(),

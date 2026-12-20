@@ -9,8 +9,8 @@
 
 pub mod android_font;
 pub mod apple_iosurface;
-pub mod box_blur_simd;
 pub mod bilinear_tint_simd;
+pub mod box_blur_simd;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cpu_features;
 pub mod float16_simd;
@@ -24,20 +24,20 @@ pub mod preview_q12;
 pub mod scanline_simd;
 pub mod sha256_hw;
 pub mod spatial_simd;
-pub mod vector_color_simd;
 pub mod surface_ops_simd;
+pub mod vector_color_simd;
 
 pub use android_font::android_match_system_font_file;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use apple_iosurface::AppleIoSurfaceSlot;
+pub use bilinear_tint_simd::{
+    BilinearRowCoords, BilinearRowSource, apply_tint_pixels, bilinear_certified_rgba,
+    bilinear_row_certified, scalar_apply_tint_pixels, scalar_bilinear_certified_rgba,
+};
 pub use box_blur_simd::{
     box_blur_exact_rgba_f32, box_blur_exact_rgba_flat, premultiplied_srgb8_to_f32,
     premultiplied_srgb8_to_pixels, scalar_box_blur_exact_rgba_f32,
     scalar_premultiplied_srgb8_to_f32,
-};
-pub use bilinear_tint_simd::{
-    BilinearRowCoords, BilinearRowSource, apply_tint_pixels, bilinear_certified_rgba,
-    bilinear_row_certified, scalar_apply_tint_pixels, scalar_bilinear_certified_rgba,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use cpu_features::{CpuFeatures, SimdBackend};
@@ -65,14 +65,14 @@ pub use pixel_simd::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use platform_shm::MappedFrameBuffer;
 pub use platform_shm::{host_perf_core_count, os_page_size};
+pub use png_filter_simd::{
+    f32_unit_exponent_bounds, png_unfilter_rows, scalar_f32_unit_exponent_bounds,
+    scalar_png_unfilter_rows,
+};
 pub use scanline_simd::{
     box_blur_exact_alpha_line, box_blur_exact_rgba_line, exact_line_by_exponents,
     fill_opaque_solid_masked, scalar_box_blur_exact_line, scalar_exact_line_by_exponents,
     scalar_fill_opaque_solid_masked, scalar_shade_solid_normal_masked, shade_solid_normal_masked,
-};
-pub use png_filter_simd::{
-    f32_unit_exponent_bounds, png_unfilter_rows, scalar_f32_unit_exponent_bounds,
-    scalar_png_unfilter_rows,
 };
 pub use sha256_hw::{
     Sha256Stream, digest32_to_hex, sha256_digest, sha256_hex, sha256_hw_supported,
@@ -82,6 +82,11 @@ pub use sha256_hw::{legacy_sha256_digest, legacy_sha256_hex};
 pub use spatial_simd::{
     morton_encode_2d_batch, scalar_aabb_intersect_soa, scalar_morton_encode_2d_batch,
     scalar_morton_encode_2d_u32, simd_aabb_intersect_soa,
+};
+pub use surface_ops_simd::{
+    dct8x8_quantize_zigzag_f64, rgb24_block_is_flat, rgb24_fill_block,
+    scalar_dct8x8_quantize_zigzag_f64, scalar_rgb24_block_is_flat, scalar_shadow_alpha_tint_row,
+    scalar_surface_alpha_all_finite, shadow_alpha_tint_row, surface_alpha_all_finite,
 };
 pub use vector_color_simd::{
     Phase2SimdTier, affine_bounds, affine_bounds_f64, affine_transform_points,
@@ -97,11 +102,6 @@ pub use vector_color_simd::{
     transpose_gather_row_slices_rgba, transpose_scatter_alpha, transpose_scatter_pixels_alpha,
     transpose_scatter_pixels_rgba, transpose_scatter_rgba, transpose_scatter_row_slices_alpha,
     transpose_scatter_row_slices_rgba,
-};
-pub use surface_ops_simd::{
-    dct8x8_quantize_zigzag_f64, rgb24_block_is_flat, rgb24_fill_block,
-    scalar_dct8x8_quantize_zigzag_f64, scalar_rgb24_block_is_flat, scalar_shadow_alpha_tint_row,
-    scalar_surface_alpha_all_finite, shadow_alpha_tint_row, surface_alpha_all_finite,
 };
 
 const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

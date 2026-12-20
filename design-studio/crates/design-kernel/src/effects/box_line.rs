@@ -304,8 +304,7 @@ pub(super) fn same_row<const C: usize>(
     };
     // Reject different interiors before walking a shared transparent margin.
     let mid = pixels.len() / 2;
-    matches(&pixels[mid], &previous[mid])
-        && pixels.iter().zip(previous).all(|(p, v)| matches(p, v))
+    matches(&pixels[mid], &previous[mid]) && pixels.iter().zip(previous).all(|(p, v)| matches(p, v))
 }
 
 pub(super) fn repeat_column<const C: usize>(

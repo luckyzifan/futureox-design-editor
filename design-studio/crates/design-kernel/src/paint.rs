@@ -490,7 +490,10 @@ fn decode_bytes(
                     );
                 }
             } else {
-                crate::native_accel::premultiplied_srgb8_to_pixels(bytes.as_raw(), &mut surface.pixels);
+                crate::native_accel::premultiplied_srgb8_to_pixels(
+                    bytes.as_raw(),
+                    &mut surface.pixels,
+                );
             }
             return Ok((surface, size));
         }
@@ -514,7 +517,11 @@ fn decode_bytes(
         } else {
             for (out, p) in surface.pixels.iter_mut().zip(image.pixels()) {
                 let pixel = Pixel::rgba(p[0], p[1], p[2], p[3]);
-                *out = if settings.is_none() { pixel.rgba8_quantized() } else { pixel };
+                *out = if settings.is_none() {
+                    pixel.rgba8_quantized()
+                } else {
+                    pixel
+                };
             }
         }
         return Ok((surface, size));
@@ -673,7 +680,11 @@ fn decode_bytes(
     } else {
         for (out, p) in surface.pixels.iter_mut().zip(image.pixels()) {
             let pixel = Pixel::rgba(p[0], p[1], p[2], p[3]);
-            *out = if settings.is_none() && !encoded_srgb { pixel.rgba8_quantized() } else { pixel };
+            *out = if settings.is_none() && !encoded_srgb {
+                pixel.rgba8_quantized()
+            } else {
+                pixel
+            };
         }
     }
     Ok((surface, size))
