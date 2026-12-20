@@ -14,7 +14,7 @@ export const PLUGIN_LIMITS = {
   hostCalls: 20_000,
   guestMemoryBytes: 64 * 1024 * 1024,
   guestStackBytes: 1024 * 1024,
-  findNodes: 2_000,
+  findNodes: 10_000,
   batchOps: 400,
   messageBytes: 4 * 1024 * 1024,
   payloadBytes: 1_000_000,
@@ -53,6 +53,7 @@ export type PluginHostLimitOverrides = {
   imageBytes?: number
   exportBase64Chars?: number
   fetchResponseBytes?: number
+  findNodes?: number
 }
 
 export type ResolvedPluginHostLimits = {
@@ -62,6 +63,7 @@ export type ResolvedPluginHostLimits = {
   base64Bytes: number
   base64Chars: number
   fetchResponseBytes: number
+  findNodes: number
 }
 
 function narrowCap(requested: number | undefined, hardMax: number): number {
@@ -76,6 +78,7 @@ export function resolvePluginHostLimits(overrides?: PluginHostLimitOverrides): R
   const imageBase64Chars = Math.min(PLUGIN_LIMITS.imageBase64Chars, 4 * Math.ceil(imageBytes / 3))
   const exportBase64Chars = narrowCap(overrides?.exportBase64Chars, PLUGIN_LIMITS.exportBase64Chars)
   const fetchResponseBytes = narrowCap(overrides?.fetchResponseBytes, PLUGIN_LIMITS.fetchResponseBytes)
+  const findNodes = narrowCap(overrides?.findNodes, PLUGIN_LIMITS.findNodes)
   return {
     imageBytes,
     imageBase64Chars,
@@ -83,5 +86,6 @@ export function resolvePluginHostLimits(overrides?: PluginHostLimitOverrides): R
     base64Bytes: PLUGIN_LIMITS.base64Bytes,
     base64Chars: PLUGIN_LIMITS.base64Chars,
     fetchResponseBytes,
+    findNodes,
   }
 }
