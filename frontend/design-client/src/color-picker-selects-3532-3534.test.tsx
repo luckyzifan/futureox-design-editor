@@ -168,14 +168,20 @@ for (const uiMode of ['sketch', 'figma'] as const) {
   })
 
   test(`#3533 ${uiMode}: gamut listbox keeps sRGB/Display P3 order and selection updates the fill color`, async () => {
+    editor.change('P3 fixture', d => {
+      d.colorManagement = { ...defaultColorSettings(), documentSpace: 'display-p3' }
+      d.nodes[id].fills[0].color = 'color(srgb 0.31 0.274 0.898)'
+    })
     await openPicker(uiMode)
     const trigger = triggerOf('color-picker-gamut')!
     expect(trigger.textContent).toContain('sRGB')
     const { menu } = await openMenu('color-picker-gamut')
     expect(menu.getAttribute('aria-label')).toBe('色域')
+    expect(dialog()!.querySelector('[data-testid="color-picker-gamut-note"]')).toBeNull()
     const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
     expect(options.map(option => option.dataset.value)).toEqual(['srgb', 'display-p3'])
     expect(options.map(option => option.textContent)).toEqual(['sRGB', 'Display P3'])
+    expect(options[1].disabled).toBe(false)
     expect(options[0].getAttribute('aria-selected')).toBe('true')
     await act(async () => options[1].click())
     expect(menuOf('color-picker-gamut')).toBeNull()

@@ -9,8 +9,9 @@ import { ColorEditSession } from './color-edit-session'
 import { ColorPickerPopover } from './ColorPickerPopover'
 import { Inspector } from './Inspector'
 import { Editor } from './engine'
-import { blank, node, stroke, validateDocument } from './model'
+import { blank, node, paint, stroke, validateDocument } from './model'
 import { defaultColorSettings } from './color'
+import { parsePickerColor } from './color-field'
 import { PendingEditContext } from './pending-edit-context'
 import { dispatchEditorCommand } from './editor-commands'
 import { ownedPropertyPreviewTarget } from './property-preview'
@@ -589,6 +590,125 @@ test('native tool command settles its own focused popover but cannot bypass an i
   await act(async () => dispatchEditorCommand(editor, 'set-tool-rectangle'))
   expect(editor.state.tool).toBe('rectangle'); expect(editor.propertyPreviewActive).toBe(false)
   expect(editor.state.version).toBe(1); expect(editor.state.doc.nodes[id].fills[0].color).toBe('#abcdef')
+})
+
+test('#4383 gradient stop opacity edits active stop alpha only, preserving paint opacity and sibling stops', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  const doc = blank(), rect = node('rectangle', 0, 0, 80, 60)
+  rect.fills = [{
+    ...paint('#818cf8'), color: '#818cf8', kind: 'linear', opacity: 0.8, angle: 0,
+    stops: [{ offset: 0, color: '#818cf8' }, { offset: 1, color: '#f5b8dc' }],
+  }]
+  doc.nodes[rect.id] = rect; doc.pages[0].children = [rect.id]
+  editor.load(doc); editor.select([rect.id])
+  await act(async () => root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>))
+  await click(button('颜色'))
+  const alpha = field('填充不透明度 %')
+  expect(alpha.value).toBe('100')
+  await type(alpha, '0')
+  const updated = editor.state.doc.nodes[rect.id].fills[0]
+  expect(updated.kind).toBe('linear')
+  expect(updated.opacity).toBe(0.8)
+  expect(updated.stops[1].color).toBe('#f5b8dc')
+  const parsed = parsePickerColor(updated.stops[0].color)
+  expect(parsed?.alpha).toBe(0)
+  expect(parsed?.rgb.map(channel => Math.round(channel * 255))).toEqual([129, 140, 248])
+  await click(button('关闭颜色编辑'))
+  expect(editor.state.doc.nodes[rect.id].fills[0].opacity).toBe(0.8)
+  await act(async () => editor.undo())
+  expect(editor.state.doc.nodes[rect.id].fills[0].opacity).toBe(0.8)
+  expect(editor.state.doc.nodes[rect.id].fills[0].stops[0].color).toBe('#818cf8')
+})
+
+test('#4384 unmanaged and managed sRGB documents disable Display P3 with an explanation', async () => {
+  await open()
+  expect(document.querySelector('[data-testid="color-picker-gamut-note"]')?.textContent).toContain('sRGB')
+  const trigger = dialog()!.querySelector<HTMLButtonElement>('[data-testid="color-picker-gamut"]')!
+  await click(trigger)
+  const option = dialog()!.querySelector<HTMLButtonElement>('[role="option"][data-value="display-p3"]')!
+  expect(option.disabled).toBe(true)
+  expect(option.getAttribute('aria-disabled')).toBe('true')
+  await click(option)
+  expect(editor.state.doc.nodes[id].fills[0].color).toBe('#123456')
+  expect(dialog()!.querySelector('[aria-invalid="true"]')).toBeNull()
+  expect(dialog()!.querySelector('[role="alert"]')).toBeNull()
+  await click(button('取消颜色编辑'))
+  await act(async () => editor.change('managed srgb', d => {
+    d.schemaVersion = 3; d.rasterProfile = 'figma'; d.colorManagement = defaultColorSettings()
+  }))
+  await click(button('Fill'))
+  expect(dialog()!.querySelector('[data-testid="color-picker-gamut-note"]')).not.toBeNull()
+  await click(dialog()!.querySelector<HTMLButtonElement>('[data-testid="color-picker-gamut"]')!)
+  const srgbOption = dialog()!.querySelector<HTMLButtonElement>('[role="option"][data-value="display-p3"]')!
+  expect(srgbOption.disabled).toBe(true)
+  await click(srgbOption)
+  expect(editor.state.doc.nodes[id].fills[0].color).toBe('#123456')
+})
+
+test('#4384 Display P3-managed documents allow the gamut switch without invalid input', async () => {
+  await act(async () => editor.change('managed p3', d => {
+    d.schemaVersion = 3; d.rasterProfile = 'figma'
+    d.colorManagement = { ...defaultColorSettings(), documentSpace: 'display-p3' }
+    d.nodes[id].fills[0].color = 'color(srgb 0.071 0.204 0.337)'
+  }))
+  await open()
+  expect(dialog()!.querySelector('[data-testid="color-picker-gamut-note"]')).toBeNull()
+  await click(dialog()!.querySelector<HTMLButtonElement>('[data-testid="color-picker-gamut"]')!)
+  const option = dialog()!.querySelector<HTMLButtonElement>('[role="option"][data-value="display-p3"]')!
+  expect(option.disabled).toBe(false)
+  await click(option)
+  expect(editor.state.doc.nodes[id].fills[0].color).toMatch(/^color\(display-p3 /)
+  expect(dialog()!.querySelector('[aria-invalid="true"]')).toBeNull()
+  expect(dialog()!.querySelector('[role="alert"]')).toBeNull()
+})
+
+test('#4389 CSS input keeps typed draft for CSS names and rgb() then normalizes on blur/Enter', async () => {
+  await open()
+  await click(button('颜色模型'))
+  await click(button('CSS'))
+  const css = field('CSS 颜色')
+  await type(css, '')
+  let prefix = ''
+  for (const ch of 'blue') {
+    prefix += ch
+    await type(css, prefix)
+    expect(css.value).toBe(prefix)
+    expect(editor.state.doc.nodes[id].fills[0].color).toBe('#123456')
+  }
+  await act(async () => css.blur())
+  expect(css.value).toBe('rgba(0, 0, 255, 0.6)')
+  expect(editor.state.doc.nodes[id].fills[0].color).toBe('#0000ff')
+  await type(css, '')
+  prefix = ''
+  for (const ch of 'rgb(0, 128, 255)') {
+    prefix += ch
+    await type(css, prefix)
+    expect(css.value).toBe(prefix)
+  }
+  await key(css, 'Enter')
+  expect(dialog()).toBeNull()
+  expect(editor.authoredDocument.nodes[id].fills[0].color).toBe('#0080ff')
+  expect(editor.state.version).toBe(1)
+})
+
+test('#4389 Hex input keeps drafts while typing, defers shorthand parsing, and normalizes on blur', async () => {
+  await open()
+  const hex = field('填充颜色值')
+  await type(hex, '')
+  let prefix = ''
+  for (const ch of '#f00') {
+    prefix += ch
+    await type(hex, prefix)
+    expect(hex.value).toBe(prefix)
+    expect(editor.state.doc.nodes[id].fills[0].color).toBe('#123456')
+  }
+  await act(async () => hex.blur())
+  expect(hex.value).toBe('#ff0000')
+  expect(editor.state.doc.nodes[id].fills[0].color).toBe('#ff0000')
+  await type(hex, '#00ff00')
+  expect(hex.value).toBe('#00ff00')
+  expect(editor.state.doc.nodes[id].fills[0].color).toBe('#00ff00')
+  expect(dialog()!.querySelector('[aria-invalid="true"]')).toBeNull()
 })
 
 test('Sketch shows a bound fill on one layer and detaching keeps its color and history', async () => {
