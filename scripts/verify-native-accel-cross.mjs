@@ -35,6 +35,7 @@ export const PORTABLE_CPP17_UNITS = Object.freeze([
   'pixel_simd.cpp',
   'gpu_buffer_simd.cpp',
   'spatial_simd.cpp',
+  'image_mipmap_simd.cpp',
 ])
 
 export const DWRITE_ZIG_TARGETS = Object.freeze([
@@ -55,6 +56,11 @@ export const WIN_DXGI_ZIG_TARGETS = Object.freeze([
 export const AARCH64_ASM_ZIG_TARGETS = Object.freeze([
   'aarch64-macos',
   'aarch64-linux-gnu',
+])
+
+export const AARCH64_ASM_UNITS = Object.freeze([
+  'aarch64_kernels.S',
+  'aarch64_diff_kernels.S',
 ])
 
 // build.rs defines this macro for the C and C++ dispatchers together with
@@ -90,7 +96,7 @@ export const CHECKED_UNITS = Object.freeze([
   'linux_dmabuf.c',
   'dwrite_outline.cpp',
   'win_dxgi_shared.cpp',
-  'aarch64_kernels.S',
+  ...AARCH64_ASM_UNITS,
 ])
 
 // Units named by `.file("csrc/...")` in the build script source.
@@ -211,7 +217,7 @@ function buildCheckPlan({
   const dwriteOutline = path.join(csrcDir, 'dwrite_outline.cpp')
   const linuxDmabuf = path.join(csrcDir, 'linux_dmabuf.c')
   const winDxgiShared = path.join(csrcDir, 'win_dxgi_shared.cpp')
-  const aarch64Asm = path.join(csrcDir, 'aarch64_kernels.S')
+  const aarch64Asm = AARCH64_ASM_UNITS.map(unit => path.join(csrcDir, unit))
 
   const requiredFiles = [
     ...CUDA_UNITS.map(unit => path.join(csrcDir, unit)),
@@ -221,6 +227,7 @@ function buildCheckPlan({
     path.join(csrcDir, 'pixel_simd.hpp'),
     path.join(csrcDir, 'gpu_buffer_simd.hpp'),
     path.join(csrcDir, 'spatial_simd.hpp'),
+    path.join(csrcDir, 'image_mipmap_simd.hpp'),
     path.join(csrcDir, 'sha256_hw.h'),
     path.join(csrcDir, 'platform_shm.h'),
     path.join(csrcDir, 'android_font_ndk.h'),
@@ -237,7 +244,7 @@ function buildCheckPlan({
     dwriteOutline,
     linuxDmabuf,
     winDxgiShared,
-    aarch64Asm,
+    ...aarch64Asm,
   ]
   for (const unit of requiredFiles) {
     if (!existsSync(unit)) {
@@ -300,14 +307,16 @@ function buildCheckPlan({
       )
 
       if (process.arch === 'arm64' && ['darwin', 'linux'].includes(process.platform)) {
-        const hostObj = path.join(scratch, 'host-aarch64_kernels.o')
-        add(
-          ccBin,
-          ['-c', aarch64Asm, '-o', hostObj],
-          'host cc aarch64_kernels.S',
-          hostObj,
-          { tool: ccBin, unit: 'aarch64_kernels.S', target: 'host' },
-        )
+        for (const [index, unit] of AARCH64_ASM_UNITS.entries()) {
+          const hostObj = path.join(scratch, `host-${unit}.o`)
+          add(
+            ccBin,
+            ['-c', aarch64Asm[index], '-o', hostObj],
+            `host cc ${unit}`,
+            hostObj,
+            { tool: ccBin, unit, target: 'host' },
+          )
+        }
         if (haveHostCxx(cxxBin)) planAssemblyDispatch({ csrcDir, scratch, add, target: 'host', cc: ccBin, cxx: cxxBin })
       }
 
@@ -439,14 +448,16 @@ function buildCheckPlan({
       }
 
       for (const target of AARCH64_ASM_ZIG_TARGETS) {
-        const outObj = path.join(scratch, `aarch64_kernels-${target}.o`)
-        add(
-          zigBin,
-          ['cc', '-target', target, '-c', aarch64Asm, '-o', outObj],
-          `zig cc (${target}) aarch64_kernels.S`,
-          outObj,
-          { tool: `${zigBin} cc`, unit: 'aarch64_kernels.S', target },
-        )
+        for (const [index, unit] of AARCH64_ASM_UNITS.entries()) {
+          const outObj = path.join(scratch, `${unit}-${target}.o`)
+          add(
+            zigBin,
+            ['cc', '-target', target, '-c', aarch64Asm[index], '-o', outObj],
+            `zig cc (${target}) ${unit}`,
+            outObj,
+            { tool: `${zigBin} cc`, unit, target },
+          )
+        }
         planAssemblyDispatch({ csrcDir, scratch, add, target, cc: zigBin, cxx: zigBin, cross: true })
       }
 
