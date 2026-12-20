@@ -760,6 +760,11 @@ function __createSketchRuntime(figma) {
       moveForward: function () { host('moveSketchLayer', { id: node.id, direction: 'forward' }); return this },
       moveBackward: function () { host('moveSketchLayer', { id: node.id, direction: 'backward' }); return this },
       get layers() { return Array.isArray(node.children) ? node.children.map(wrapLayer) : [] },
+      get lineSpacing() { return node.type === 'TEXT' ? host('readSketchTextSpacing', { id: node.id }) : undefined },
+      set lineSpacing(value) {
+        if (node.type !== 'TEXT') throw new Error('invalid_kind: Sketch typesetter requires a text layer')
+        host('writeSketchTextSpacing', { id: node.id, mode: value })
+      },
       get text() { return node.type === 'TEXT' ? node.characters : undefined },
       set text(v) {
         if (node.type === 'TEXT') {
@@ -1052,6 +1057,7 @@ function __createSketchRuntime(figma) {
     }
     return attachCommon(t, opts)
   }
+  Text.LineSpacing = { variable: 'variable', constantBaseline: 'constantBaseline' }
   Text.Alignment = { left: 'left', center: 'center', right: 'right', justify: 'justify' }
 
   function Slice(opts) {
