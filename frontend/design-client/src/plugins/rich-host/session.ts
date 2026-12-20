@@ -864,6 +864,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     else if (key === 'locked') patch.locked = boolean(value, 'locked')
     else if (key === 'opacity') patch.opacity = finite(value, 'opacity', 0, 1)
     else if (key === 'clipsContent') patch.clip = boolean(value, 'clipsContent')
+    else if (key === 'isMask' && !options.sketchCompatibility) patch.mask = boolean(value, 'isMask')
     else if (key === 'blendMode') {
       const blend = FIGMA_TO_BLEND[String(value)]
       if (!blend) throw new PluginApiError('unsupported_api', `Blend mode ${String(value)} is not available`)
@@ -1457,6 +1458,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       relativeTransform: toTransform(node.transform),
       absoluteTransform: toTransform(absolute),
       absoluteBoundingBox: absoluteBox(id, node, doc, absolute),
+      ...(!options.sketchCompatibility ? { isMask: node.mask } : {}),
       visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL',
       fills: toFigmaFills(node.fills, images, imageUrls, id),
       strokes: node.strokes.map(item => ({ ...toFigmaFills([item.paint], images, imageUrls)[0], strokeWeight: item.width })),

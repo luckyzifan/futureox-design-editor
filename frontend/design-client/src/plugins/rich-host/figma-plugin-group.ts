@@ -227,7 +227,13 @@ export function runFigmaPluginGroupOp(
     if (prepMoves.length) ctx.batch(prepMoves)
   }
   const groupId = crypto.randomUUID()
-  if (selectionHasComponentOrInstance(ctx.doc(), selected)) {
+  const doc = ctx.doc()
+  const siblingCount = doc.nodes[parentId]?.children.length ?? doc.pages.find(page => page.id === parentId)?.children.length
+  // Figma's explicit position is in the original parent. If wrapping makes
+  // that slot disappear, insert before removing the selected layers.
+  const needsPreWrapIndex = index !== undefined && allSameParent && parents[0] === parentId &&
+    siblingCount !== undefined && index <= siblingCount && index > siblingCount - selected.length
+  if (needsPreWrapIndex || selectionHasComponentOrInstance(doc, selected)) {
     return { id: ctx.resultId(ctx.batch([{ method: 'plugin.figma.group', params: { ids: selected, parentId, id: groupId, ...(index === undefined ? {} : { index }) } }])) }
   }
   const needsMove = (allSameParent && parents[0] !== parentId) || index !== undefined

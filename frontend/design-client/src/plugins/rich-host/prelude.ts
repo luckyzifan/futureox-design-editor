@@ -233,6 +233,12 @@ function wrap(id) {
       if (dead.has(id)) return key === 'id' || key === 'removed' || Reflect.has(target, key)
       // Keep scene-node introspection aligned with Figma's per-type property mixins.
       if (key === 'locked') return typeof read(id).locked === 'boolean'
+      if (key === 'rotation' || key === 'isMask') {
+        const snap = read(id)
+        return snap.type !== 'SECTION' && (key === 'rotation'
+          ? typeof snap.rotation === 'number'
+          : snap.type !== 'SLICE' && typeof snap.isMask === 'boolean')
+      }
       if (key === 'fills') {
         const snap = read(id)
         return Boolean(FILLS_TYPES[snap.type]) && Object.prototype.hasOwnProperty.call(snap, key)
