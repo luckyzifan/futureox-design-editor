@@ -61,6 +61,7 @@ export function parseSketchManifest(raw: unknown): {
     throw new PluginApiError('invalid_manifest', 'Sketch manifest must declare 1–40 commands')
   }
   let unsupportedSupplier = false
+  let unsupportedSelectionAction = false
   const commands: SketchCommandSpec[] = []
   const seenIds = new Set<string>()
   for (let i = 0; i < obj.commands.length; i++) {
@@ -83,7 +84,13 @@ export function parseSketchManifest(raw: unknown): {
       if (typeof h.run === 'string' && h.run.trim()) {
         handler = cleanText(h.run, 'onRun', 80)
       } else if (h.actions && typeof h.actions === 'object' && !Array.isArray(h.actions)) {
-        const firstAction = Object.values(h.actions as Record<string, unknown>).find(v => typeof v === 'string')
+        const actions = Object.entries(h.actions).filter(([, value]) => typeof value === 'string')
+        // Selection listeners do not have a regular command context.
+        if (actions.length && actions.every(([action]) => /^SelectionChanged(?:[.](?:begin|finish))?$/.test(action))) {
+          unsupportedSelectionAction = true
+          continue
+        }
+        const firstAction = actions[0]?.[1]
         if (typeof firstAction === 'string' && firstAction.trim()) {
           handler = cleanText(firstAction, 'onRun', 80)
         }
@@ -109,6 +116,9 @@ export function parseSketchManifest(raw: unknown): {
   }
   if (!commands.length) {
     if (unsupportedSupplier) throw new PluginApiError('unsupported_api', 'Sketch data supplier needs a single supported Startup lifecycle')
+    if (unsupportedSelectionAction) {
+      throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged action handlers are not supported as commands')
+    }
     throw new PluginApiError('invalid_manifest', 'Sketch manifest has no runnable script commands')
   }
   return { name, id, commands }
