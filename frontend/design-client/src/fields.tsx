@@ -46,7 +46,7 @@ export function sliderDisplayValue(value: number, scale: number) {
 export function sliderEditedValue(value: number, scale: number) {
   return scale === 1 ? value : Number((value / scale).toPrecision(12))
 }
-export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, hideUnitSuffix = false, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, placeholder, testId, onSubmit, onCancel }: {
+export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, hideUnitSuffix = false, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, placeholder, displayText, testId, onSubmit, onCancel }: {
   label: string
   value: number
   onChange: (v: number) => void
@@ -80,6 +80,8 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   /** Double-click reset in the displayed slider's units. */
   sliderResetValue?: number
   placeholder?: string
+  /** Presentation text shown while the authored numeric value is unchanged (e.g. Auto). */
+  displayText?: string
   testId?: string
   /** Enter committed a valid value; hosts use this to close menus and refocus. */
   onSubmit?: () => void
@@ -161,7 +163,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
             original.current = value
             draft.current = String(value)
             dirty.current = false
-            if (input.current) input.current.value = shown(value)
+            if (input.current) input.current.value = displayText ?? shown(value)
             setValidity('')
             changed()
           }
@@ -313,9 +315,9 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   useEffect(() => {
     if (!dirty.current && !composing.current) {
       original.current = value; draft.current = String(value)
-      if (input.current) input.current.value = shown(value)
+      if (input.current) input.current.value = displayText ?? shown(value)
     }
-  }, [value])
+  }, [value, displayText])
   const shownLabel = tr(label)
   const resolvedUnitSuffix = unitSuffix ?? (unit === 'percent' ? '%' : unit === 'angle' ? '°' : undefined)
   const rawCaption = caption === undefined ? shownLabel : tr(caption)
@@ -347,7 +349,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       }}
       onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); stopScrub(true) } }}
     >{shownCaption}{shownUnit && <small title={shownUnit}>＊</small>}</span>
-    <input ref={input} data-testid={testId} disabled={disabled} placeholder={placeholder} aria-label={shownLabel} aria-description={shownUnit} type="text" inputMode={resolveInput ? 'text' : 'decimal'} role="spinbutton" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} title={shownUnit ? `${value}${locale === 'en' ? '; ' : '；'}${shownUnit}` : String(value)} defaultValue={shown(value)}
+    <input ref={input} data-testid={testId} disabled={disabled} placeholder={placeholder} aria-label={shownLabel} aria-description={shownUnit} type="text" inputMode={resolveInput ? 'text' : 'decimal'} role="spinbutton" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} title={shownUnit ? `${value}${locale === 'en' ? '; ' : '；'}${shownUnit}` : String(value)} defaultValue={displayText ?? shown(value)}
       onFocus={(e) => { diagnostic.event(InputPhase.focus); if (!dirty.current) e.currentTarget.select() }}
       onPointerDown={event => {
         if (event.button !== 0 || !event.isPrimary) return
@@ -377,7 +379,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
         }
         if (e.key === 'Escape') {
           e.preventDefault(); e.stopPropagation(); diagnostic.cancel(); original.current = value; draft.current = String(value); dirty.current = false
-          e.currentTarget.value = shown(value); setValidity(''); changed()
+          e.currentTarget.value = displayText ?? shown(value); setValidity(''); changed()
           if (onCancel) {
             onCancel()
             return

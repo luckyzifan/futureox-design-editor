@@ -566,3 +566,31 @@ test('#2639 adding/wrapping/removing Auto Layout inside a Master Component succe
   const removedSub = parity(addedSub, [sub.id], 'none')
   expect(removedSub.nodes[sub.id].layout).toBeUndefined()
 })
+
+test('Figma vertical layout conversion clears Wrap fields while Sketch keeps vertical Wrap', () => {
+  const f = fixture()
+  f.doc.schemaVersion = 38
+  f.frame.layout = { ...defaultLayout(), mode: 'horizontal', wrap: true, alignContent: 'space-between', sketchWrapAlignment: 'center' }
+  const figma = prepareLayoutAdd(f.doc, [f.frame.id], { mode: 'vertical' }, { fresh: true }, false)
+  expect(figma.layout).toMatchObject({ mode: 'vertical', wrap: false })
+  expect(figma.layout.alignContent).toBeUndefined()
+  expect(figma.layout.sketchWrapAlignment).toBeUndefined()
+  const sketch = prepareLayoutAdd(f.doc, [f.frame.id], { mode: 'vertical' }, { fresh: true }, true)
+  expect(sketch.layout).toMatchObject({ mode: 'vertical', wrap: true, alignContent: 'space-between', sketchWrapAlignment: 'center' })
+  interfacePreference.set({ uiMode: 'figma' })
+  const editor = new Editor(f.doc)
+  try {
+    editor.select([f.frame.id])
+    const before = structuredClone(editor.state.doc)
+    editor.autoLayout('vertical')
+    expect(editor.state.doc.nodes[f.frame.id].layout).toMatchObject({ mode: 'vertical', wrap: false })
+    expect(editor.state.doc.nodes[f.frame.id].layout?.alignContent).toBeUndefined()
+    expect(editor.state.doc.nodes[f.frame.id].layout?.sketchWrapAlignment).toBeUndefined()
+    editor.undo()
+    expect(editor.state.doc).toEqual(before)
+    interfacePreference.set({ uiMode: 'sketch' })
+    editor.autoLayout('horizontal')
+    editor.autoLayout('vertical')
+    expect(editor.state.doc.nodes[f.frame.id].layout?.wrap).toBe(true)
+  } finally { editor.dispose(); interfacePreference.reset() }
+})

@@ -19,6 +19,7 @@ const sources: Record<OperationStatus['key'], string> = {
  importInputInvalid: readFileSync(new URL('./import-input-policy.ts', import.meta.url), 'utf8'),
  openCanvasBeforeImageImport: app,
  instanceDetachHint: readFileSync(new URL('./Canvas.tsx', import.meta.url), 'utf8'),
+ sizingSetToFixed: readFileSync(new URL('./layout-sizing.ts', import.meta.url), 'utf8'),
 }
 test.each(Object.keys(sources) as OperationStatus['key'][])('explicit producer %s localizes only tagged display; raw diagnostic/history APIs remain raw', key => {
  expect(sources[key]).toContain(`'${key}'`)
