@@ -18,12 +18,14 @@ export const NATIVE_SAFETY_C_UNITS = Object.freeze([
   'sha256_hw.c',
   'platform_shm.c',
   'android_font_ndk.c',
+  'surface_ops_simd.c',
 ])
 
 export const NATIVE_SAFETY_CPP_UNITS = Object.freeze([
   'pixel_simd.cpp',
   'gpu_buffer_simd.cpp',
   'spatial_simd.cpp',
+  'bilinear_tint_simd.cpp',
 ])
 
 export function haveCompiler(bin) {
@@ -88,7 +90,7 @@ export function runNativeMemorySafety({
       const out = path.join(scratch, `${unit}.o`)
       runChecked(
         ccBin,
-        [...common, '-std=c11', '-c', path.join(csrcDir, unit), '-o', out],
+        [...common, '-std=c11', '-ffp-contract=off', '-c', path.join(csrcDir, unit), '-o', out],
         `sanitize cc ${unit}`,
       )
       if (!existsSync(out) || statSync(out).size <= 0) {

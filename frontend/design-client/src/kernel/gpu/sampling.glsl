@@ -83,28 +83,32 @@ uint bsCompactRound(uvec4 val,int quantum){
  if(rawExponent>=255u){return sign|0x7f800000u;}
  return sign|(rawExponent<<23u)|(mantissa&0x7fffffu);
 }
+uvec4 bsWeightedLane(uvec4 acc,uint bits,uvec2 weight,uint minimum){
+ uint exponent=(bits>>23u)&255u;
+ uint mantissa=(bits&0x7fffffu)|sbSelect(0u,0x800000u,exponent!=0u);
+ if(mantissa==0u||(weight.x|weight.y)==0u){return acc;}
+ uvec2 low=bsMultiply(weight.x,mantissa);uvec2 high=bsMultiply(weight.y,mantissa);
+ uint middle=low.y+high.x;uvec3 product=uvec3(low.x,middle,high.y+sbSelect(0u,1u,middle<low.y));
+ uint shift=max(exponent,1u)-minimum;bool negative=(bits>>31u)!=0u;
+ return bsCompactAdd(acc,product,shift,negative);
+}
 uvec2 bsPositiveWeighted(vec4 p,uvec2 x,uvec2 y,uvec2 w0,uvec2 w1,uvec2 w2,uvec2 w3){
  uvec4 raw=floatBitsToUint(p);
+ uvec4 exps=(raw>>uvec4(23u))&uvec4(255u);
+ if(any(equal(exps,uvec4(255u)))){return uvec2(0u,0u);}
+ uvec4 mags=raw&uvec4(0x7fffffffu);
  uint minimum=255u;uint maximum=0u;
- for(uint i=0u;i<4u;i=i+1u){
-  uint exponent=(raw[i]>>23u)&255u;if(exponent==255u){return uvec2(0u,0u);}
-  if((raw[i]&0x7fffffffu)!=0u){minimum=min(minimum,max(exponent,1u));maximum=max(maximum,max(exponent,1u));}
- }
+ if(mags.x!=0u){uint e=max(exps.x,1u);minimum=min(minimum,e);maximum=max(maximum,e);}
+ if(mags.y!=0u){uint e=max(exps.y,1u);minimum=min(minimum,e);maximum=max(maximum,e);}
+ if(mags.z!=0u){uint e=max(exps.z,1u);minimum=min(minimum,e);maximum=max(maximum,e);}
+ if(mags.w!=0u){uint e=max(exps.w,1u);minimum=min(minimum,e);maximum=max(maximum,e);}
  if(maximum==0u){return uvec2(0u,1u);}
  if(maximum-minimum>48u||maximum-minimum+x.y+y.y>102u){return uvec2(0u,0u);}
  uvec4 acc=uvec4(0u);
- for(uint term=0u;term<4u;term=term+1u){
-  uint exponent=(raw[term]>>23u)&255u;
-  uint mantissa=(raw[term]&0x7fffffu)|sbSelect(0u,0x800000u,exponent!=0u);
-  if(mantissa==0u){continue;}
-  uvec2 weight=w0;
-  if(term==1u){weight=w1;}else if(term==2u){weight=w2;}else if(term==3u){weight=w3;}
-  if((weight.x|weight.y)==0u){continue;}
-  uvec2 low=bsMultiply(weight.x,mantissa);uvec2 high=bsMultiply(weight.y,mantissa);
-  uint middle=low.y+high.x;uvec3 product=uvec3(low.x,middle,high.y+sbSelect(0u,1u,middle<low.y));
-  uint shift=max(exponent,1u)-minimum;bool negative=(raw[term]>>31u)!=0u;
-  acc=bsCompactAdd(acc,product,shift,negative);
- }
+ acc=bsWeightedLane(acc,raw.x,w0,minimum);
+ acc=bsWeightedLane(acc,raw.y,w1,minimum);
+ acc=bsWeightedLane(acc,raw.z,w2,minimum);
+ acc=bsWeightedLane(acc,raw.w,w3,minimum);
  uint bits=bsCompactRound(acc,int(minimum)-150-int(x.y)-int(y.y));
  return uvec2(bits,sbSelect(0u,1u,(bits&0x7f800000u)!=0x7f800000u));
 }
@@ -126,7 +130,8 @@ uvec2 bsWindowed(vec4 p,float u,float v){
  uint ub=floatBitsToUint(u);uint vb=floatBitsToUint(v);
  if((ub&0x7fffffffu)>0x3f800000u||(vb&0x7fffffffu)>0x3f800000u||ub>0x80000000u||vb>0x80000000u){return uvec2(0u,0u);}
  uvec4 raw=floatBitsToUint(p);
- for(uint i=0u;i<4u;i=i+1u){if(((raw[i]>>23u)&255u)==255u){return uvec2(0u,0u);}}
+ uvec4 exps=(raw>>uvec4(23u))&uvec4(255u);
+ if(any(equal(exps,uvec4(255u)))){return uvec2(0u,0u);}
  uvec3 one=uvec3(0x800000u,127u,0u);
  uvec3 pu=bsParts(u);uvec3 pv=bsParts(v);
  uvec3 p0=bsParts(p.x);uvec3 p1=bsParts(p.y);
@@ -189,10 +194,10 @@ float bsBilinearWide(vec4 p,float u,float v,uint wordLimit,uint termCount){
  return uintBitsToFloat((negative?0x80000000u:0u)|(uint(exponent)<<23u)|(mantissa&0x7fffffu));
 }
 float bsBilinearWithWeights(vec4 p,float u,float v,uvec2 x,uvec2 y,uvec2 w0,uvec2 w1,uvec2 w2,uvec2 w3,bool hasWeights,uint wordLimit,uint termCount){
- uvec4 raw=floatBitsToUint(p),pb=raw;
- for(uint i=0u;i<4u;i++){if((raw[i]&0x7fffffffu)==0u)pb[i]=0u;}
+ uvec4 raw=floatBitsToUint(p),mags=raw&uvec4(0x7fffffffu);
+ uvec4 pb=uvec4(mags.x==0u?0u:raw.x,mags.y==0u?0u:raw.y,mags.z==0u?0u:raw.z,mags.w==0u?0u:raw.w);
  uint ub=floatBitsToUint(u)&0x7fffffffu,vb=floatBitsToUint(v)&0x7fffffffu;
- for(uint i=0u;i<4u;i++){if((raw[i]&0x7fffffffu)>0x7f7fffffu){return p[i];}}
+ if(any(greaterThan(mags,uvec4(0x7f7fffffu)))){if(mags.x>0x7f7fffffu){return p.x;}if(mags.y>0x7f7fffffu){return p.y;}if(mags.z>0x7f7fffffu){return p.z;}return p.w;}
  if(ub>0x3f800000u||vb>0x3f800000u||floatBitsToUint(u)>0x80000000u||floatBitsToUint(v)>0x80000000u){return uintBitsToFloat((ub&0x7fffffu)|0x7fc00000u);}
  if(all(equal(pb,uvec4(pb.x)))){return uintBitsToFloat(pb.x);}
  if(ub==0u&&vb==0u){return uintBitsToFloat(pb.x);}if(ub==0x3f800000u&&vb==0u){return uintBitsToFloat(pb.y);}
@@ -204,9 +209,10 @@ float bsBilinearWithWeights(vec4 p,float u,float v,uvec2 x,uvec2 y,uvec2 w0,uvec
  return bsBilinearWide(p,u,v,wordLimit,termCount);
 }
 float bsBilinear(vec4 p,float u,float v,uint wordLimit,uint termCount){
- uvec4 pb=floatBitsToUint(p);for(int i=0;i<4;i++)if((pb[i]&0x7fffffffu)==0u)pb[i]=0u;
+ uvec4 raw=floatBitsToUint(p),mags=raw&uvec4(0x7fffffffu);
+ uvec4 pb=uvec4(mags.x==0u?0u:raw.x,mags.y==0u?0u:raw.y,mags.z==0u?0u:raw.z,mags.w==0u?0u:raw.w);
  uint ub=floatBitsToUint(u)&0x7fffffffu,vb=floatBitsToUint(v)&0x7fffffffu;
- for(int i=0;i<4;i++)if((pb[i]&0x7fffffffu)>0x7f7fffffu)return p[i];
+ if(any(greaterThan(mags,uvec4(0x7f7fffffu)))){if(mags.x>0x7f7fffffu){return p.x;}if(mags.y>0x7f7fffffu){return p.y;}if(mags.z>0x7f7fffffu){return p.z;}return p.w;}
  if(ub>0x3f800000u||vb>0x3f800000u||floatBitsToUint(u)>0x80000000u||floatBitsToUint(v)>0x80000000u)return uintBitsToFloat((ub&0x7fffffu)|0x7fc00000u);
  if(all(equal(pb,uvec4(pb.x))))return uintBitsToFloat(pb.x);
  if(ub==0u&&vb==0u)return uintBitsToFloat(pb.x);if(ub==0x3f800000u&&vb==0u)return uintBitsToFloat(pb.y);

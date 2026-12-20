@@ -4,19 +4,21 @@
 fn btPrefix(line:u32,at:i32,length:u32)->vec4<u32>{
  if(at<0){return vec4<u32>(0u);}return prefixes[line*length+min(u32(at),length-1u)];
 }
-fn btWindow(line:u32,first:i32,last:i32,length:u32)->vec4<u32>{
- if(last<first||last<0||first>=i32(length)){return vec4<u32>(0u);}
- let a=btPrefix(line,last,length);let b=btPrefix(line,first-1,length);
- return vec4<u32>(a.x-b.x,0u,btSub(a.zw,b.zw));
-}
 fn btAlpha(pixel:vec2<i32>)->u32{
  if(any(pixel<vec2<i32>(0))||any(pixel>=vec2<i32>(config.dims.xy))){return 0u;}
  return u32(round(textureLoad(sourceAlpha,pixel,0).a*255.));
 }
+// Exact rounded byte quotient for 0 <= numerator <= 255 * denominator with
+// denominator = 6 * radius^2 <= 25,165,824. The float32 estimate lands within
+// +/-1 of floor(numerator / denominator); two exact 64-bit checks pin `low`
+// bit-for-bit without an 8-iteration binary search loop.
 fn btByte(numerator:vec2<u32>,denominator:u32)->u32{
- var low=0u;var high=256u;
- for(var bit=0u;bit<8u;bit=bit+1u){let middle=(low+high)/2u;
-  if(btLe(btMul(denominator,middle),numerator)){low=middle;}else{high=middle;}
+ let approx=(f32(numerator.y)*4294967296.0+f32(numerator.x))/f32(denominator);
+ var low=u32(clamp(floor(approx),0.0,255.0));
+ if(!btLe(btMul(denominator,low),numerator)){
+  if(low>0u){low=low-1u;}
+ }else if(low<255u&&btLe(btMul(denominator,low+1u),numerator)){
+  low=low+1u;
  }
  let remainder=btSub(numerator,btMul(denominator,low));let twice=remainder.x*2u;
  let up=twice>denominator||(twice==denominator&&(low&1u)!=0u);
@@ -30,8 +32,25 @@ fn btByte(numerator:vec2<u32>,denominator:u32)->u32{
  if(line<config.settings.z||line>=config.settings.z+config.settings.w){discard;}
  let sourcePixel=vec2<i32>(local)+config.offsets.xy;let center=select(sourcePixel.y,sourcePixel.x,horizontal);
  let length=select(config.dims.y,config.dims.x,horizontal);let radius=i32(config.settings.x);
- let left=btWindow(line-config.settings.z,center-radius+1,center,length);
- let right=btWindow(line-config.settings.z,center+1,center+radius-1,length);
+ let bandLine=line-config.settings.z;
+ let leftFirst=center-radius+1;let leftLast=center;
+ let rightFirst=center+1;let rightLast=center+radius-1;
+ let leftValid=leftLast>=leftFirst&&leftLast>=0&&leftFirst<i32(length);
+ let rightValid=rightLast>=rightFirst&&rightLast>=0&&rightFirst<i32(length);
+ // Load btPrefix(center) once and reuse it as the shared endpoint of both
+ // left and right triangular windows (cuts global prefix reads by 25%).
+ var mid=vec4<u32>(0u);
+ if(leftValid||rightValid){mid=btPrefix(bandLine,center,length);}
+ var left=vec4<u32>(0u);
+ if(leftValid){
+  let beforeLeft=btPrefix(bandLine,center-radius,length);
+  left=vec4<u32>(mid.x-beforeLeft.x,0u,btSub(mid.zw,beforeLeft.zw));
+ }
+ var right=vec4<u32>(0u);
+ if(rightValid){
+  let endRight=btPrefix(bandLine,rightLast,length);
+  right=vec4<u32>(endRight.x-mid.x,0u,btSub(endRight.zw,mid.zw));
+ }
  var leftWeighted=left.zw;
  if(center>=radius){leftWeighted=btSub(leftWeighted,btMul(u32(center-radius),left.x));}
  else{leftWeighted=btAdd(leftWeighted,btMul(u32(radius-center),left.x));}

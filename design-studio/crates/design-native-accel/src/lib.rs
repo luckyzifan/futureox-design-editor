@@ -9,6 +9,7 @@
 
 pub mod android_font;
 pub mod apple_iosurface;
+pub mod bilinear_tint_simd;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cpu_features;
 pub mod float16_simd;
@@ -19,10 +20,15 @@ pub mod platform_shm;
 pub mod preview_q12;
 pub mod sha256_hw;
 pub mod spatial_simd;
+pub mod surface_ops_simd;
 
 pub use android_font::android_match_system_font_file;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use apple_iosurface::AppleIoSurfaceSlot;
+pub use bilinear_tint_simd::{
+    BilinearRowCoords, BilinearRowSource, apply_tint_pixels, bilinear_certified_rgba,
+    bilinear_row_certified, scalar_apply_tint_pixels, scalar_bilinear_certified_rgba,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use cpu_features::{CpuFeatures, SimdBackend};
 pub use float16_simd::{decode_f16, decode_f16_into, encode_f16, encode_f16_into};
@@ -57,6 +63,11 @@ pub use sha256_hw::{legacy_sha256_digest, legacy_sha256_hex};
 pub use spatial_simd::{
     morton_encode_2d_batch, scalar_aabb_intersect_soa, scalar_morton_encode_2d_batch,
     scalar_morton_encode_2d_u32, simd_aabb_intersect_soa,
+};
+pub use surface_ops_simd::{
+    dct8x8_quantize_zigzag_f64, rgb24_block_is_flat, rgb24_fill_block,
+    scalar_dct8x8_quantize_zigzag_f64, scalar_rgb24_block_is_flat, scalar_shadow_alpha_tint_row,
+    scalar_surface_alpha_all_finite, shadow_alpha_tint_row, surface_alpha_all_finite,
 };
 
 const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

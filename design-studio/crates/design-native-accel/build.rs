@@ -43,7 +43,12 @@ fn main() {
         "csrc/gpu_buffer_simd.cpp",
         "csrc/spatial_simd.hpp",
         "csrc/spatial_simd.cpp",
+        "csrc/surface_ops_simd.h",
+        "csrc/surface_ops_simd.c",
+        "csrc/bilinear_tint_simd.hpp",
+        "csrc/bilinear_tint_simd.cpp",
         "csrc/aarch64_kernels.S",
+        "csrc/aarch64_resample_tint_kernels.S",
     ] {
         println!("cargo::rerun-if-changed={file}");
     }
@@ -81,9 +86,15 @@ fn main() {
         .file("csrc/sha256_hw.c")
         .file("csrc/platform_shm.c")
         .file("csrc/android_font_ndk.c")
+        .file("csrc/surface_ops_simd.c")
         // simd_scan.c requires _Static_assert and _Alignas on MSVC too.
         .std("c11")
         .opt_level(3);
+    if target_env == "msvc" {
+        c_build.flag("/fp:precise");
+    } else {
+        c_build.flag("-ffp-contract=off");
+    }
     if aarch64_asm {
         c_build.define("FUTUREOX_HAVE_AARCH64_ASM", None);
     }
@@ -110,6 +121,7 @@ fn main() {
         asm_build
             .include("csrc")
             .file("csrc/aarch64_kernels.S")
+            .file("csrc/aarch64_resample_tint_kernels.S")
             .opt_level(3);
         asm_build.compile("futureox_native_accel_asm");
     }
@@ -122,6 +134,7 @@ fn main() {
         .file("csrc/pixel_simd.cpp")
         .file("csrc/gpu_buffer_simd.cpp")
         .file("csrc/spatial_simd.cpp")
+        .file("csrc/bilinear_tint_simd.cpp")
         .opt_level(3);
     if aarch64_asm {
         cpp_build.define("FUTUREOX_HAVE_AARCH64_ASM", None);
