@@ -259,10 +259,17 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBu
     const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles, sketchResources)
     return { ...sketchBundle, sketchResources, storageScope: `zip:${archiveFingerprint}:${sketchBundle.manifest.id}` }
   }
-  const read = (relative: string, limit: number) => {
+  const read = (relative: string, limit: number, kind?: 'ui') => {
     const data = files.get(`${root}${relative}`)
     if (!data) throw missingPluginSource(manifest, relative)
-    if (data.byteLength > limit) throw new PluginApiError('plugin_too_large', `${relative} is too large`)
+    if (data.byteLength > limit) {
+      throw new PluginApiError(
+        'plugin_too_large',
+        kind === 'ui'
+          ? `${relative} is too large (${data.byteLength} bytes; the local plugin UI panel limit is ${limit} bytes)`
+          : `${relative} is too large (${data.byteLength} bytes; the limit is ${limit} bytes)`,
+      )
+    }
     return textFile(data, relative)
   }
   const manifest = parsePluginManifest(rawManifest)
@@ -278,7 +285,7 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBu
   for (const declared of pluginUiPaths(manifest)) {
     const uiPath = pluginUiSourcePaths(declared).find(path => files.has(root + path))
     if (!uiPath) throw missingPluginSource(manifest, declared)
-    const ui = read(uiPath, remaining)
+    const ui = read(uiPath, remaining, 'ui')
     remaining -= assertPluginSource(ui, uiPath, remaining)
     sources.set(declared, ui)
   }

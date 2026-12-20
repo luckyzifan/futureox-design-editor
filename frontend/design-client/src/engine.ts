@@ -49,7 +49,15 @@ import { interfacePreference, type UiMode } from './interface-preference'
 import { sketchSourceDisabledFields, sketchSourcePropertyFilter } from './sketch-source-overrides'
 import { CameraState, savedCamera } from './camera-state'
 import { zoomAt } from './canvas-camera'
-import { hasGradientBlur,hasLocalTools,hasRulerGuides,hasSchema12FrameProperties,hasImageAdjusts,hasPatternTiles } from './model'
+import {
+  type AutoLayout, type ComponentProperty, type DesignDocument, type DesignNode, type Kind, type Matrix, type Network, type Point,
+  blank, container, copyName, defaultLayout, defaultSizing, demo, duplicateName, hasExtendedPrototypeTriggers, hasGradientBlur,
+  hasImageAdjusts, hasLayerExports, hasLocalTools, hasLocalVariableModes, hasPatternTiles, hasRulerGuides, hasSchema12FrameProperties,
+  hasSchema17Features, hasSchema18Features, hasSchema19Features, hasSchema20Features, hasSchema21Features, hasSchema22Features,
+  hasSchema27Features, hasSchema33Features, hasSchema37Features, hasStrokeMarkers, identity, maskChild, node, paint,
+  PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_STICKY_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA, uid, validateDocument,
+  validateMovedStructure, validateStructure,
+} from './model'
 import { canDeletePage, userPages } from './fig-document'
 import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
@@ -68,7 +76,6 @@ import { pruneAnimations, promoteLayoutSpacingSchema } from './animation'
 import { hasInvalidMotionPathTrim } from './motion-tracks'
 import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
 import { invalidatedFlowStarts } from './prototype-flows'
-import { hasExtendedPrototypeTriggers, PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_STICKY_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA } from './model'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
 import { editableNetwork } from './editable-network'
 import { defaultPencil, defaultBrush, defaultMarker, defaultTape, SKETCH_PENCIL_COLOR, type PencilSettings } from './freehand'
@@ -79,43 +86,6 @@ import { breakOpenPageMaskChain, creationToolStaysArmed } from './shape-creation
 import { isEmptyLeafAlphaMask } from './mask-coverage'
 import { deeperSelectionHit, interactivePath, navigateSelection, shallowSelectionHit, sketchDeleteSuccessor } from './selection-hierarchy'
 import * as Components from './components'
-import type { ComponentProperty } from './model'
-import {
-  type DesignDocument,
-  type DesignNode,
-  type Kind,
-  type Point,
-  type Matrix,
-  type Network,
-  uid,
-  node,
-  copyName,
-  duplicateName,
-  paint,
-  blank,
-  demo,
-  container,
-  maskChild,
-  validateDocument,
-  hasSchema17Features,
-  hasSchema18Features,
-  hasSchema19Features,
-  hasSchema20Features,
-  hasSchema21Features,
-  hasSchema27Features,
-  hasSchema22Features,
-  hasSchema33Features,
-  hasSchema37Features,
-  hasLocalVariableModes,
-  hasStrokeMarkers,
-  hasLayerExports,
-  validateStructure,
-  validateMovedStructure,
-  identity,
-  defaultLayout,
-  defaultSizing,
-  type AutoLayout,
-} from './model'
 import {
   allParents,
   worldMatrix,
@@ -2175,6 +2145,26 @@ export class Editor {
     return result
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
+  }
+  /** Roll back only the exact latest uncommitted turn entry issued by `receipt`. */
+  rollbackCommittedEdit(receipt: CommittedEditReceipt): boolean {
+    const latest = this.undoStack.at(-1)
+    if (!latest || !this.historyCore || this.amendableHistoryEntries.get(receipt) !== latest ||
+      receipt.document !== this.state.doc || receipt.session !== this.sessionGeneration ||
+      receipt.revision !== this.state.version) return false
+    const rolled = this.historyCore.rollbackLast(this.historyCore.revision)
+    if (!rolled) return false
+    this.undoStack.pop(); this.redoStack = []; this.repeatedDuplicate = null
+    activateDocumentFonts(rolled.document); retirePoseDocument(rolled.document); renewComponentResolution(rolled.document)
+    const editIdentity = { documentId: rolled.document.id, session: this.sessionGeneration, revision: this.state.version + 1 }
+    const notificationFailure = this.publishCommittedState({
+      page: latest.page, selection: [...latest.selection], doc: rolled.document, tool: this.state.tool,
+      commentSelection: undefined, commentDraft: undefined, editingVertex: null, editingVertices: [],
+      version: editIdentity.revision, message: '',
+    })
+    this.publishEdit('undo', latest.label, 'user', editIdentity)
+    if (notificationFailure) reportPostcommitSubscriberError(notificationFailure.error)
+    return true
   }
   redo(source: EditorEditEvent['source'] = 'user') {
     if(this.restricted(this.redoStack.at(-1)?.label)){this.notify(this.mutationRestriction||'');return}
