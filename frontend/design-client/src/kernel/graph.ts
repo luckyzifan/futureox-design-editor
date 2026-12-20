@@ -92,6 +92,10 @@ export class Graph {
     this.api.append_page_leaf_scoped(pageId, index, nodeJson, JSON.stringify(scope))
   }
 
+  historyTransforms(ids: readonly string[], redo: boolean): Float64Array {
+    return this.api.history_transforms(this.api.transform_base_revision(), redo, JSON.stringify(ids))
+  }
+
   documentJson(): string {
     return this.api.document_json()
   }

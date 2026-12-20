@@ -8,12 +8,57 @@
  */
 import {
   isGradientKind, isNodeLike, isPaintLike, isPlaceholderStops, isRecord, isStrokeLike,
-  serializeEditorDocument,
+  serializeEditorDocument, serializeEditorPart,
 } from '../../design-desktop/src/document-compact-json.mjs'
+
+import { projectionPages } from './immutable-document'
+import type { DesignDocument, DesignNode, Paint } from './model'
 
 type RecordValue = Record<string, any>
 
-export const serializeDocumentJson = serializeEditorDocument
+// Keep page strings weakly associated with their exact immutable owner.
+// Account conservatively as UTF-16 and drop the generation at the cap.
+const pageBudget = 8 * 1024 * 1024
+let pageBytes = 0
+let encodedPages = new WeakMap<object,{fig:boolean; text:string}>()
+
+export function serializeDocumentJson(value: unknown): string {
+  const projection = projectionPages(value)
+  if (!projection) return serializeEditorDocument(value)
+  const { doc } = projection
+  const source = doc.designSystem?.sketchContainers?.figDocument
+  const fig = !!source && typeof source==='object' && 'source' in source && source.source==='figma'
+  const parts: string[] = []
+  let fields: Record<string, unknown> = Object.create(null)
+  const flush = () => {
+    const body = serializeEditorPart(fields,false,fig).slice(1,-1)
+    if (body) parts.push(body)
+    fields = Object.create(null)
+  }
+  for (const key of Object.keys(doc) as (keyof DesignDocument)[]) {
+    if (key !== 'nodes') { fields[key] = doc[key]; continue }
+    flush()
+    const members:string[] = []
+    for (const page of projection.pages()) {
+      const prior = encodedPages.get(page.token)
+      let text: string
+      if (prior && prior.fig === fig) text = prior.text
+      else {
+        text = serializeEditorPart(page.rows(),true,fig).slice(1,-1)
+        const charge = 2*text.length + 128
+        if (charge <= pageBudget) {
+          if (pageBytes + charge > pageBudget) { encodedPages = new WeakMap(); pageBytes=0 }
+          encodedPages.set(page.token,{fig,text})
+          pageBytes += charge
+        }
+      }
+      if (text) members.push(text)
+    }
+    parts.push('"nodes":{' + members.join(',') + '}')
+  }
+  flush()
+  return '{' + parts.join(',') + '}'
+}
 
 function isDefaultField(key: string, value: unknown, defaults: RecordValue): boolean {
   if (!Object.hasOwn(defaults, key)) return false

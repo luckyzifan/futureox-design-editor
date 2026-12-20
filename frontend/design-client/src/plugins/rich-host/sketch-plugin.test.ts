@@ -5,7 +5,7 @@ import { blank, defaultLayout, node, type DesignDocument } from '../../model'
 import { VectorEngine } from '../../generated/design-kernel/design_kernel'
 import { openPlugin, type PluginPromptRequest, type PluginPromptResult } from './index'
 import { memoryPluginStorage } from './client-storage'
-import { buildSketchPluginBundle } from './sketch-plugin'
+import { buildSketchPluginBundle, parseSketchManifest } from './sketch-plugin'
 
 const editors: Editor[] = []
 
@@ -28,6 +28,27 @@ function sketchBundle(script: string, id = 'sketch.test.compat') {
     new Map([['command.js', script]]),
   )
 }
+
+describe('Sketch selection action-only declarations', () => {
+  const actions = { 'SelectionChanged.finish': 'onSelectionChanged' }
+  const actionOnly = { identifier: 'watch', name: 'Watch', script: 'watch.js', handlers: { actions } }
+
+  it.each(['SelectionChanged', 'SelectionChanged.begin', 'SelectionChanged.finish'])(
+    'does not promote %s to a runnable command',
+    key => {
+      expect(() => parseSketchManifest({ commands: [{
+        ...actionOnly, handlers: { actions: { [key]: 'onSelectionChanged' } },
+      }] })).toThrow(expect.objectContaining({ code: 'unsupported_api', message: expect.stringContaining('SelectionChanged') }))
+    },
+  )
+
+  it('keeps mixed packages runnable through their explicit commands', () => {
+    const explicit = { ...actionOnly, identifier: 'manual', handler: 'runOriginal' }
+    const legacy = { ...actionOnly, identifier: 'legacy', handlers: { actions, run: 'runLegacy' } }
+    expect(parseSketchManifest({ commands: [actionOnly, explicit, legacy] }).commands)
+      .toMatchObject([{ identifier: 'manual', handler: 'runOriginal' }, { identifier: 'legacy', handler: 'runLegacy' }])
+  })
+})
 
 describe('Sketch plugin compatibility fixes (#2168)', () => {
   afterEach(() => {
@@ -96,6 +117,93 @@ describe('Sketch plugin compatibility fixes (#2168)', () => {
     expect(headlessResult.err).toContain('ui_input_unavailable')
     expect(headlessResult.value).toBeUndefined()
     run3.close()
+  })
+
+  it('supports legacy CocoaScript command/selection/name methods and reports synchronous prompts explicitly', async () => {
+    const doc = blank('Legacy Rename Layers')
+    const first = node('rectangle', 12, 18, 60, 40); first.name = 'One'
+    const second = node('rectangle', 90, 18, 60, 40); second.name = 'Two'
+    doc.nodes[first.id] = first
+    doc.nodes[second.id] = second
+    doc.pages[0].children = [first.id, second.id]
+    const editor = new Editor(doc)
+    editors.push(editor)
+    editor.select([first.id, second.id])
+    const manifest = {
+      name: 'Rename Layers', identifier: 'me.sebj.rename-layers',
+      commands: [
+        { script: 'script.cocoascript', handler: 'onRun', name: 'Replace Name', identifier: 'replace-name' },
+        { script: 'script.cocoascript', handler: 'onRun', name: 'Add Prefix', identifier: 'add-prefix' },
+        { script: 'script.cocoascript', handler: 'onRun', name: 'Add Suffix', identifier: 'add-suffix' },
+      ],
+    }
+    const script = (prompt: boolean) => `
+      var onRun = function(context) {
+        var doc = context.document
+        var selection = context.selection
+        var identifier = context.command.identifier()
+        if (selection.count() == 0) {
+          doc.showMessage("Please select one or more items.")
+          return
+        }
+        var newName = ${prompt ? 'doc.askForUserInput_initialValue("Layer name prefix", "")' : '"prefix-"' }
+        var loop = selection.objectEnumerator()
+        while (layer = loop.nextObject()) {
+          layer.setName(newName + layer.name())
+        }
+      }
+      var functions = { replaceName: function() {}, addPrefix: function() {}, addSuffix: function() {} }
+    `
+    const bundle = (prompt: boolean) => buildSketchPluginBundle(
+      manifest,
+      new Map([['script.cocoascript', script(prompt)]]),
+    )
+    const run = await openPlugin(editor, bundle(false), { command: 'add-prefix' })
+    expect(Object.values(editor.state.doc.nodes).map(n => n.name)).toEqual(['prefix-One', 'prefix-Two'])
+    run.close()
+
+    // The original CocoaScript synchronous prompt cannot block QuickJS in this
+    // host; reaching it must fail with an explicit method diagnosis rather than
+    // the generic "not a function" error before selection/mutation.
+    const beforePrompt = editor.authoredDocument
+    await expect(openPlugin(editor, bundle(true), { command: 'add-prefix' }))
+      .rejects.toMatchObject({ code: 'unsupported_api', message: expect.stringContaining('askForUserInput_initialValue') })
+    expect(editor.authoredDocument).toBe(beforePrompt)
+  })
+
+  it('resolves skpm global onRun receivers per module without leaking helpers across scripts', async () => {
+    const ed = makeEditor()
+    const skpmManifest = {
+      name: 'Font Changer', identifier: 'com.example.skpm.entry',
+      commands: [{ name: 'Open', identifier: 'open', script: 'command.js', handlers: { run: 'onRun' } }],
+    }
+    const skpmBundle = buildSketchPluginBundle(skpmManifest, new Map([
+      ['command.js', `
+        var globalThis = this;
+        function __skpm_run(key, context) {
+          globalThis.context = context;
+          if (key !== 'default') throw new Error('missing export ' + key);
+          var page = context.document.selectedPage;
+          new (require('sketch/dom').ShapePath)({ parent: page, name: 'skpm-entry', frame: { x: 0, y: 0, width: 20, height: 20 } });
+        }
+        globalThis['onRun'] = __skpm_run.bind(this, 'default');
+      `],
+    ]))
+    const run = await openPlugin(ed, skpmBundle)
+    expect(Object.values(ed.state.doc.nodes).map(n => n.name)).toContain('skpm-entry')
+    run.close()
+
+    // A helper required by another module cannot supply that module's declared
+    // handler through its own per-module `this` receiver.
+    const ed2 = makeEditor()
+    const isolated = buildSketchPluginBundle(
+      { name: 'Isolated Helper', identifier: 'com.example.skpm.helper', commands: [{ name: 'Run', identifier: 'run', script: 'main.js', handler: 'onRun' }] },
+      new Map([
+        ['helper.js', `var globalThis = this; globalThis['onRun'] = function() {}; module.exports = 1;`],
+        ['main.js', `var helper = require('./helper');`],
+      ]),
+    )
+    await expect(openPlugin(ed2, isolated)).rejects.toThrow(/onRun.*was not exported/)
   })
 
   it('Settings.setSettingForKey and settingForKey persist across separate plugin runs via clientStorage', async () => {

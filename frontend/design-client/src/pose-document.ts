@@ -1,7 +1,7 @@
 import { movePreviewPoseLimit } from './kernel/render-flag-policy'
 import type { DesignDocument, DesignNode, Matrix } from './model'
 import { produceNodeTransformsDraft, producePoseDocument as produceBoundedPose } from './document-patch'
-import { freezeOwnedDocument, immutableDocument } from './immutable-document'
+import { freezeOwnedDocument, immutableDocument, hasProjectedNode, projectedNode } from './immutable-document'
 
 type PoseSource = { before:WeakRef<DesignDocument>; transforms:Readonly<Record<string,Matrix>> }
 type CommittedPose = { before: WeakRef<DesignDocument>; ids: string[] }
@@ -32,14 +32,14 @@ function copyTransform(patch: Partial<DesignNode>): Matrix | undefined {
 export function producePoseDocument(before: DesignDocument, patches: Readonly<Record<string,Partial<DesignNode>>>, reuseOwnedPose = false, currentPreview?: DesignDocument): DesignDocument | undefined {
   const ids = Object.keys(patches)
   if (!ids.length || ids.length>4096) return
-  const transforms: Record<string,Matrix> = {}
+  const transforms: Record<string,Matrix> = Object.create(null)
   for (const id of ids) {
-    if (!Object.hasOwn(before.nodes,id)) return
+    if (!hasProjectedNode(before,id)) return
     const transform=copyTransform(patches[id])
     if (!transform) return
     transforms[id]=transform
   }
-  if (ids.every(id=>transforms[id].every((v,i)=>Object.is(v,before.nodes[id].transform[i])))) return before
+  if (ids.every(id=>transforms[id].every((v,i)=>Object.is(v,projectedNode(before,id).transform[i])))) return before
   const previous = activePose(before), root = previous?.before.deref()
   const combined = root ? {...previous!.transforms,...transforms} : transforms
   if (Object.keys(combined).length>4096) return
@@ -87,6 +87,6 @@ export function scenePoseSource(document: DesignDocument) {
   const before = source?.before.deref()
   if (!source || !before || !immutableDocument(before) || !immutableDocument(document)) return
   const transforms = 'transforms' in source ? source.transforms
-    : Object.fromEntries(source.ids.map(id => [id, document.nodes[id].transform]))
+    : Object.fromEntries(source.ids.map(id => [id, projectedNode(document,id).transform]))
   return { document: before, transforms }
 }

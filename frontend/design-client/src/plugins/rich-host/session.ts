@@ -1,12 +1,16 @@
 import { parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './figma-geometry'
+import { parameterValues, type PluginParameterValue } from './parameter-values'
+import { prepareSketchDataSupplier } from '../../sketch-data'
+import { bundledResource, supplierImage } from './sketch-resource-images'
 import { createEditorDesignAutomation } from '../../automation'
+import { planSystemFont } from './system-font-import'
 import { capturePluginRegion } from '../../automation/export'
 import { AutomationError } from '../../automation/types'
 import { emptySystem, variableValue as resolveVariableValue } from '../../design-system'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, translate, unionBounds, worldMatrix } from '../../geometry'
 import { fitBounds } from '../../canvas-camera'
-import { selectionParentBounds } from '../../canvas-view'
-import { frameCropPatches } from '../../selection-properties'
+import { readSketchNodeBinding, sketchOrdinaryGroupBinding } from '../../sketch-node-bindings'
+import { sketchGroupFitPatches, sketchOrdinaryGroupExtension } from './sketch-ordinary-group'
 import { prepareSelectionScaleBake, SelectionScaleError } from '../../selection-scale'
 import type { CommittedEditReceipt, Editor } from '../../engine'
 import { hasSchema38Features } from '../../schema-features'
@@ -26,10 +30,12 @@ import { PLUGIN_FETCH_METHODS, matchNetworkAccess, pluginFetchHeaders, type Plug
 import { figmaColorToDocumentColor, hexToFigmaColor } from './colors'
 import { boolean, finite, record, shortText } from './value-guards'
 import {
-  BLEND_TO_FIGMA, FIGMA_TO_BLEND, blankStroke, mapEffects, mapFills, mapStrokePaint,
+  BLEND_TO_FIGMA, FIGMA_TO_BLEND, blankStroke, mapEffects, mapFills, mapNodeFills, mapStrokePaint,
   toFigmaEffects, toFigmaFills, type PluginImage,
 } from './figma-paints'
 import { PluginApiError, PluginClosed } from './errors'
+import { unpackHostBinaryMessage } from './plugin-binary-message'
+import { WEIGHT_NAMES, formatFontStyle, matchSystemFont, parseFontStyle, styleName } from './system-font-style'
 import { figmaType } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
 import { pluginEditorType, type PluginLaunchMode } from './manifest'
@@ -60,7 +66,7 @@ type Assignment = { key: string; value: unknown }
 type GroupFitPatch = Pick<Partial<DesignNode>, 'transform' | 'width' | 'height' | 'constraints'>
 type Command =
   | { type: 'sketchSection'; id: string; parentId: string; name: string; box: { x: number; y: number; width: number; height: number }; childTransforms: Map<string, Matrix> }
-  | { type: 'create'; id: string; kind: Kind; assignments: Assignment[] }
+  | { type: 'create'; id: string; kind: Kind; assignments: Assignment[]; sketchOrdinary?: true }
   | { type: 'update'; id: string; assignments: Assignment[] }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
   | { type: 'rescaleGeometry'; id: string; patch: Partial<DesignNode>; working: Working }
@@ -98,6 +104,7 @@ type Working = {
   height: number
   radii: [number, number, number, number]
   strokes: Stroke[]
+  fills: Paint[]
   strokePrefs: StrokeStylePrefs
   layout: AutoLayout | null
   counterAxisLinked: boolean
@@ -136,6 +143,7 @@ export type PluginSessionOptions = {
   name: string
   pluginId: string
   sketchCompatibility?: boolean
+  sketchResources?: ReadonlyMap<string, Uint8Array>
   /** Isolated storage namespace for Web clientStorage (host-derived, never raw manifest.id alone). */
   storageScope?: string
   command?: string
@@ -150,7 +158,7 @@ export type PluginSessionOptions = {
   /** Manifest permission names. They are recorded, and only teamlibrary reads an empty local catalog. */
   permissions?: readonly string[]
   /** Values supplied by the host for a quick-action run. No parameter prompt is opened. */
-  parameters?: Readonly<Record<string, string | boolean>> | null
+  parameters?: Readonly<Record<string, PluginParameterValue>> | null
   /** Open-document file key for a use_figma run. The Plugins panel leaves this unset. */
   fileKey?: string | null
   fetch?: PluginFetch
@@ -180,6 +188,7 @@ export type PluginSystemFonts = {
   read(request: { id: string }): Promise<{ face: PluginSystemFontFace; data: string } | null>
 }
 export type PluginFontJob = { id: string; family: string; style: string }
+type PendingFontImport = NonNullable<ReturnType<typeof planSystemFont>['pending']>
 export type PluginExportJob = { id: string; nodeId: string; pageId: string; format: 'png' | 'jpeg' | 'pdf'; scale: number }
 
 const KINDS = new Set<Kind>(['slice', 'frame', 'section', 'group', 'rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector', 'text'])
@@ -193,52 +202,11 @@ const ALIGN_TO_FIGMA: Record<string, string> = {
   'unsafe-center': 'CENTER', 'unsafe-end': 'MAX',
 }
 const FIGMA_TO_ALIGN: Record<string, Constraints['horizontal']> = { MIN: 'start', CENTER: 'center', MAX: 'end', STRETCH: 'stretch', SCALE: 'scale' }
-const WEIGHTS: Record<string, number> = {
-  thin: 100, 'extra light': 200, extralight: 200, light: 300, regular: 400, normal: 400, medium: 500,
-  'semi bold': 600, semibold: 600, bold: 700, 'extra bold': 800, extrabold: 800, black: 900,
-}
-const WEIGHT_NAMES: [number, string][] = [[100, 'Thin'], [200, 'Extra Light'], [300, 'Light'], [400, 'Regular'], [500, 'Medium'], [600, 'Semi Bold'], [700, 'Bold'], [800, 'Extra Bold'], [900, 'Black']]
 /** There is no account or collaboration session; the plugin still sees a stable local identity. */
 const LOCAL_USER = Object.freeze({ id: 'local', name: 'Local user', color: '#0D99FF', photoUrl: null })
 
-function parameterValues(value: PluginSessionOptions['parameters']) {
-  if (value == null) return null
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new PluginApiError('invalid_value', 'Plugin parameters must be an object')
-  const result: Record<string, string | boolean> = {}
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry !== 'string' && typeof entry !== 'boolean')
-      throw new PluginApiError('invalid_value', 'Plugin parameter values must be strings or booleans')
-    result[key] = entry
-  }
-  return result
-}
-
 function clampSize(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
-}
-function styleName(weight: number): string {
-  let best = WEIGHT_NAMES[3]
-  for (const entry of WEIGHT_NAMES) if (Math.abs(entry[0] - weight) < Math.abs(best[0] - weight)) best = entry
-  return best[1]
-}
-function unpackHostBinaryMessage(value: unknown, depth = 0): unknown {
-  if (depth > 32 || value === null || typeof value !== 'object') return value
-  if (Array.isArray(value)) return value.map(item => unpackHostBinaryMessage(item, depth + 1))
-  const rec = value as Record<string, unknown>
-  const keys = Object.keys(rec)
-  if (keys.length === 1 && keys[0] === '__futureox_u8__' && typeof rec.__futureox_u8__ === 'string') {
-    const binary = atob(rec.__futureox_u8__)
-    const out = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
-    return out
-  }
-  const out: Record<string, unknown> = {}
-  for (const key of keys) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
-    out[key] = unpackHostBinaryMessage(rec[key], depth + 1)
-  }
-  return out
 }
 export type PluginSession = ReturnType<typeof createPluginSession>
 
@@ -248,7 +216,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let undoGroupTail: CommittedEditReceipt | undefined
   const amendLastForMutation = () => undoGroupTail
   const noteMutationCommitted = (receipt: CommittedEditReceipt | undefined) => { undoGroupTail = receipt }
-  const api = createEditorDesignAutomation(editor, undefined, [pluginDataExtension], {
+  const api = createEditorDesignAutomation(editor, undefined, [pluginDataExtension, ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension] : [])], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
   })
@@ -275,6 +243,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const systemFonts = options.systemFonts
   const systemFontAliases = new Map<string, string>()
   const systemFaceImports = new Map<string, string>()
+  /** A preload is available to staged layout across read-only turns. Only
+   * flush imports with authored operations. A preload alone must not change
+   * the document, create an undo entry or split a later text edit. */
+  const pendingFonts = new Map<string, PendingFontImport>()
   let fontJobSerial = 0
   let exportJobSerial = 0
   let promptJobSerial = 0
@@ -287,7 +259,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const logs: string[] = []
   let ui: PluginUiState | null = null
   let uiShown = false
-  const listeners = new Set<PluginEditorEvent>()
+  const listeners = new Set<PluginEditorEvent | 'drop'>()
   let runListening = false
   let codegenListening = false
   const codegenOutputs: PluginCodegenOutput[] = []
@@ -296,6 +268,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let closeMessage = ''
   let flushing = false
   let flushes = 0
+  let textSupplyStarted = false
+  let textSupply: ReturnType<typeof prepareSketchDataSupplier> | undefined
   let calls = 0
   let applying = 0
   let pluginStore: PluginDataStore = {}
@@ -331,9 +305,23 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     map.set(oldMode, newMode)
   }
+  function pendingFontImportOps(): { method: string; params: Record<string, unknown> }[] {
+    return [...pendingFonts.values()].map(font => ({ method: 'font.import', params: font.params }))
+  }
+  function dropPendingFontState(fontIds: Iterable<string>) {
+    const dropped = new Set(fontIds)
+    if (!dropped.size) return
+    for (const [faceId, fontId] of [...systemFaceImports]) {
+      if (dropped.has(fontId)) systemFaceImports.delete(faceId)
+    }
+    for (const [alias, fontId] of [...systemFontAliases]) {
+      if (dropped.has(fontId)) systemFontAliases.delete(alias)
+    }
+    fontFamilies = null
+  }
   function stagedView(): { document: DesignDocument; pageId: string; selection: string[] } {
     failIfReplaced()
-    if (!commands.length && !pluginStoreDirty) {
+    if (!commands.length && !pluginStoreDirty && !pendingFonts.size) {
       return { document: editor.authoredDocument, pageId: editor.state.page, selection: editor.state.selection }
     }
     const selectionKey = editor.state.selection.join('\0')
@@ -346,7 +334,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     ) {
       return cachedStaged
     }
-    const ops = compile(commands, editor.state.page)
+    const ops = [...pendingFontImportOps(), ...compile(commands, editor.state.page)]
     if (pluginStoreDirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
     const preview = api.preview(ops)
     const stagedDocument = preview.document.schemaVersion < 38 && hasSchema38Features(preview.document)
@@ -432,13 +420,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return id
   }
   function pendingOpCount() {
-    return commands.length + (options.sketchCompatibility
-      ? commands.filter(command => command.type === 'sketchSection' && command.childTransforms.size > 0).length
+    return pendingFonts.size + commands.length + (options.sketchCompatibility
+      ? commands.filter(command => command.type === 'sketchSection' ? command.childTransforms.size > 0 : command.type === 'create' && command.sketchOrdinary).length
       : 0)
   }
-  function ensureRoom() {
+  function ensureRoom(cost = 1) {
     requireDesignWrite()
-    if (pendingOpCount() >= PLUGIN_LIMITS.batchOps) flushQueued()
+    if (pendingOpCount() + cost > PLUGIN_LIMITS.batchOps) flushQueued()
   }
   function hasMove(id: string) {
     return commands.some(command => command.type === 'move' && command.id === id)
@@ -455,22 +443,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   function cloneWorking(w: Working): Working {
     return {
-      kind: w.kind,
+      ...w,
       transform: [...w.transform] as Matrix,
-      width: w.width,
-      height: w.height,
       radii: [...w.radii] as Working['radii'],
       strokes: structuredClone(w.strokes),
       strokePrefs: { ...w.strokePrefs },
       layout: w.layout ? structuredClone(w.layout) : null,
-      counterAxisLinked: w.counterAxisLinked,
       sizing: w.sizing ? structuredClone(w.sizing) : null,
       constraints: w.constraints ? structuredClone(w.constraints) : null,
       textStyle: w.textStyle ? structuredClone(w.textStyle) : null,
-      fontSize: w.fontSize,
-      text: w.text,
-      italic: w.italic,
-      textDecoration: w.textDecoration,
       textRuns: w.textRuns ? structuredClone(w.textRuns) : undefined,
     }
   }
@@ -506,7 +487,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const doc = execute('document.get', {}, false) as { fonts?: Record<string, { family: string }> }
       fontFamilies = doc.fonts || {}
     }
-    return fontFamilies
+    if (!pendingFonts.size) return fontFamilies
+    const merged: Record<string, { family: string }> = { ...fontFamilies }
+    for (const font of pendingFonts.values()) merged[font.id] = { family: font.family }
+    return merged
   }
   function resolveFamilyDoc(family: string): string | null {
     const wanted = family.trim()
@@ -514,22 +498,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     for (const [id, font] of Object.entries(families()))
       if (font.family === wanted || font.family.toLowerCase() === wanted.toLowerCase()) return id
     return null
-  }
-  /** Parse a Figma font style string such as "Regular", "Bold", "Italic", "Bold Italic", or "Semi Bold Oblique". */
-  function parseFontStyle(style: string): { weight: number; italic: boolean } | null {
-    const trimmed = style.trim().toLowerCase()
-    if (!trimmed) return null
-    const italic = /\b(?:italic|oblique)\b/i.test(trimmed)
-    const base = trimmed.replace(/\b(?:italic|oblique)\b/gi, '').replace(/\s+/g, ' ').trim()
-    if (!base && italic) return { weight: 400, italic: true }
-    const weight = WEIGHTS[base]
-    if (!weight) return null
-    return { weight, italic }
-  }
-  function formatFontStyle(weight: number, italic: boolean): string {
-    const base = styleName(weight)
-    if (!italic) return base
-    return base === 'Regular' ? 'Italic' : `${base} Italic`
   }
   /** Session imports alias per family+weight+italic so static families keep separate
    * faces per weight/slant while variable families share one embedded face. */
@@ -553,19 +521,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     for (const [entryKey, fontId] of systemFontAliases) if (entryKey.startsWith(prefix)) return fontId
     return resolveFamilyDoc(family)
   }
-  function matchSystemFont(faces: readonly PluginSystemFontFace[], family: string, style: string): PluginSystemFontFace | null {
-    const parsed = parseFontStyle(style)
-    if (!parsed) return null
-    const wanted = family.trim().toLowerCase()
-    const familyFaces = faces.filter(face => face.family.trim().toLowerCase() === wanted)
-    if (!familyFaces.length) return null
-    const slantMatches = familyFaces.filter(face => Boolean(face.italic) === parsed.italic)
-    const candidates = slantMatches.length ? slantMatches : familyFaces
-    const named = style.trim().toLowerCase()
-    return candidates.find(face => face.style.trim().toLowerCase() === named)
-      ?? candidates.find(face => (face.weight ?? 400) === parsed.weight)
-      ?? candidates.reduce((best, face) => Math.abs((face.weight ?? 400) - parsed.weight) < Math.abs((best.weight ?? 400) - parsed.weight) ? face : best)
-  }
   /** Registers catalog bytes through the same `font.import` admission as any
    * other caller: face parsing, embedding rights, and the 24 MiB document
    * budget. Rejections surface to the plugin's loadFontAsync promise. */
@@ -575,18 +530,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     // reuse it (the text weight field drives the wght axis at render time).
     let fontId = systemFaceImports.get(face.id)
     if (!fontId) {
-      const slug = (text: string) => text.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'font'
-      // Mutating registry calls answer with the batch envelope, not the bare result.
-      const result = execute('font.import', {
-        id: `font:sys:${slug(job.family)}-${slug(job.style)}`,
-        data,
-        faceIndex: face.index ?? 0,
-        embeddingAllowed: true,
-      }, true) as { id?: string; operations?: { method: string; result?: { id?: string } }[] }
-      fontId = result.id ?? result.operations?.find(op => op.method === 'font.import')?.result?.id
-      if (!fontId) throw new PluginApiError('font_failed', 'font.import did not return a font id')
+      if (pendingOpCount() >= PLUGIN_LIMITS.batchOps) flushQueued()
+      const plan = planSystemFont(editor.authoredDocument.fonts, pendingFonts.values(), job, data, face.index ?? 0)
+      fontId = plan.id
+      if (plan.pending) {
+        pendingFonts.set(fontId, plan.pending)
+        fontFamilies = null
+        markCommandsDirty()
+      }
       systemFaceImports.set(face.id, fontId)
-      fontFamilies = null
     }
     const key = job.family.trim().toLowerCase()
     systemFontAliases.set(`${key}|${parsed.weight}|${parsed.italic ? 'i' : 'n'}`, fontId)
@@ -746,7 +698,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function defaults(kind: Kind, id?: string): Working {
     const [width, height] = CREATE_SIZE[kind] ?? [100, 100]
     return {
-      kind, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: [],
+      kind, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: [], fills: [],
       strokePrefs: id ? { ...(committedStrokePrefs.get(id) ?? {}) } : {},
       layout: null, counterAxisLinked: false, sizing: null, constraints: null, textStyle: kind === 'text' ? defaultTextStyle() : null,
       fontSize: 28, text: '', italic: false, textDecoration: 'NONE',
@@ -766,6 +718,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       height: node.height,
       radii: [...node.radii] as Working['radii'],
       strokes: structuredClone(node.strokes),
+      fills: node.fills,
       strokePrefs,
       layout: node.layout ? structuredClone(node.layout) : null,
       counterAxisLinked: counterAxisSpacingLinked(pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument), id),
@@ -812,7 +765,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const blend = FIGMA_TO_BLEND[String(value)]
       if (!blend) throw new PluginApiError('unsupported_api', `Blend mode ${String(value)} is not available`)
       patch.blend = blend
-    } else if (key === 'fills') patch.fills = mapFills(value, images)
+    } else if (key === 'fills') {
+      working.fills = mapNodeFills(value, images, nodeId, working.fills)
+      patch.fills = working.fills
+    }
     else if (key === 'strokes') {
       if (!Array.isArray(value) || value.length > 16) throw new PluginApiError('invalid_value', 'strokes must be an array of at most 16 strokes')
       const prev = working.strokes[0]
@@ -1076,6 +1032,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           method: 'node.create',
           params: { id: command.id, kind: command.kind, parentId: page, x: working.transform[4], y: working.transform[5], width: working.width, height: working.height, ...(Object.keys(patch).length ? { patch } : {}) },
         })
+        if (command.sketchOrdinary) ops.push({ method: 'plugin.sketch.markOrdinaryGroup', params: { id: command.id } })
       } else if (command.type === 'sketchSection') {
         const { id, parentId, name, box, childTransforms } = command
         parentById.set(id, parentId)
@@ -1181,18 +1138,25 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     flushing = true
     const list = commands.splice(0)
     const dirty = pluginStoreDirty
+    const pending = [...pendingFonts.values()]
     try {
-      const ops = compile(list, editor.state.page)
+      const ops: AutomationOp[] = pending.map(font => ({ method: 'font.import', params: font.params }))
+      ops.push(...compile(list, editor.state.page))
       if (dirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
       if (ops.length) batch(ops)
       if (dirty && pluginDataEmpty(pluginStore)) pluginStore = {}
       pluginStoreDirty = false
+      for (const font of pending) pendingFonts.delete(font.id)
+      if (pending.length) fontFamilies = null
       for (const [id, w] of workingPreview) {
         if (Object.keys(w.strokePrefs).length) committedStrokePrefs.set(id, { ...w.strokePrefs })
       }
       workingPreview.clear()
       markCommandsDirty()
     } catch (error) {
+      // The batch is atomic: none of this turn's deferred fonts were written.
+      for (const font of pending) pendingFonts.delete(font.id)
+      dropPendingFontState(pending.map(font => font.id))
       // Never re-queue a failed batch onto commands[]; clear transient preview so
       // subsequent valid writes in a try/catch block can proceed cleanly.
       pluginStoreDirty = false
@@ -1325,6 +1289,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }))
     return {
       id: node.id, type, name: node.name, x: node.transform[4], y: node.transform[5],
+      ...(options.sketchCompatibility && type === 'FRAME' && readSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding) === 'true'
+        ? { sketchOrdinaryGroup: true } : {}),
       ...(type === 'FRAME' || type === 'COMPONENT' || type === 'INSTANCE'
         ? { numberOfFixedChildren: fixedChildCount(node, doc), layoutGrids } : {}),
       width: node.width,
@@ -1334,7 +1300,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       absoluteTransform: toTransform(worldMatrix(doc, id)),
       absoluteBoundingBox: absoluteBox(id, node, doc),
       visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL',
-      fills: toFigmaFills(node.fills, images, imageUrls),
+      fills: toFigmaFills(node.fills, images, imageUrls, id),
       strokes: node.strokes.map(item => ({ ...toFigmaFills([item.paint], images, imageUrls)[0], strokeWeight: item.width })),
       strokeWeight: firstStroke?.width ?? prefs?.weight ?? 1,
       strokeAlign: (firstStroke?.align ?? prefs?.align ?? 'center').toUpperCase(),
@@ -1754,7 +1720,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   return {
     notifications, logs,
     get ui() { return ui }, get uiShown() { return uiShown }, get listening() { return listeners.size > 0 || codegenListening }, get applying() { return applying > 0 },
-    watches: (type: PluginEditorEvent) => listeners.has(type),
+    watches: (type: PluginEditorEvent | 'drop') => listeners.has(type),
     get launchMode() { return mode }, listensToRun: () => runListening,
     get codegenOutputs() { return codegenOutputs },
     takeCodegenRefresh() { const wanted = codegenRefresh; codegenRefresh = false; return wanted },
@@ -1764,6 +1730,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     /** Drop the queued turn after a failed run. Already flushed history stays. */
     abandonTurn() {
       commands.splice(0)
+      const droppedFonts = [...pendingFonts.keys()]
+      pendingFonts.clear()
+      dropPendingFontState(droppedFonts)
       undoGroupTail = undefined
       pluginStoreDirty = false
       workingPreview.clear()
@@ -1815,6 +1784,24 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       calls += 1
       if (calls > PLUGIN_LIMITS.hostCalls) throw new PluginApiError('plugin_limit', `Plugin exceeded ${PLUGIN_LIMITS.hostCalls} host calls`)
       const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
+      if (op === 'sketchTextSupplyPrepare' || op === 'sketchTextSupplyApply') {
+        if (!options.sketchCompatibility || mode !== 'default' || !options.command)
+          throw new PluginApiError('unsupported_api', 'Start a local Sketch supplier command first')
+        if (op === 'sketchTextSupplyPrepare') {
+          if (textSupplyStarted) throw new PluginApiError('invalid_value', 'Only one Sketch text supplier request is allowed per run')
+          textSupplyStarted = true
+          if (body.kind !== 'text' && body.kind !== 'image')
+            throw new PluginApiError('invalid_value', 'Only text and package raster suppliers are supported')
+          textSupply = prepareSketchDataSupplier(editor, body.kind, supplierImage(options.sketchResources, hostLimits.imageBytes))
+          return textSupply.count
+        }
+        if (!textSupply || pendingOpCount() || pluginStoreDirty) throw new PluginApiError('invalid_value', 'No isolated text supplier request is pending')
+        const request = textSupply
+        textSupply = undefined
+        applying += 1
+        try { request.apply(body.values) } finally { applying -= 1 }
+        return null
+      }
       if (op === 'readReactions') {
         const id = shortText(body.id, 'id', 80)
         const doc = stagedView().document
@@ -2045,7 +2032,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           codegenListening = body.active !== false
           return null
         }
-        if (type !== 'documentchange' && type !== 'currentpagechange' && type !== 'selectionchange')
+        if (type === 'drop' && (mode !== 'default' || options.sketchCompatibility))
+          throw new PluginApiError('unsupported_api', 'PNG drop listeners are available to Figma design plugins only')
+        if (type !== 'drop' && type !== 'documentchange' && type !== 'currentpagechange' && type !== 'selectionchange')
           throw new PluginApiError('invalid_value', 'Unknown plugin editor event')
         if (body.active === false) listeners.delete(type)
         else listeners.add(type)
@@ -2458,13 +2447,16 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         for (const nodeId of [id, ...ids]) workingPreview.set(nodeId, workingFromNode(nodeId, next.nodes[nodeId]!))
         return { id }
       }
-      if (op === 'create') {
-        const kind = body.kind
+      if (op === 'create' || op === 'createSketchOrdinaryGroup') {
+        const ordinary = op === 'createSketchOrdinaryGroup'
+        if (ordinary && !options.sketchCompatibility)
+          throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const kind = ordinary ? 'frame' : body.kind
         if (typeof kind !== 'string' || !KINDS.has(kind as Kind) || kind === 'group')
           throw new PluginApiError('unsupported_api', `Cannot create ${String(kind)}`)
-        ensureRoom()
+        ensureRoom(ordinary ? 2 : 1)
         const id = crypto.randomUUID()
-        commands.push({ type: 'create', id, kind: kind as Kind, assignments: [] })
+        commands.push({ type: 'create', id, kind: kind as Kind, assignments: [], ...(ordinary ? { sketchOrdinary: true as const } : {}) })
         workingPreview.set(id, defaults(kind as Kind, id))
         markCommandsDirty()
         return { id }
@@ -2577,34 +2569,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         requireDesignWrite()
         const id = shortText(body.id, 'id', 80)
-        const doc = stagedView().document
-        const node = doc.nodes[id]
-        if (!node) throw new PluginApiError('not_found', 'Group does not exist')
-        if ((node.kind !== 'frame' && node.kind !== 'group') || (node.layout && node.layout.mode !== 'none'))
-          throw new PluginApiError('unsupported_api', 'Adjust to Fit requires an ordinary Sketch group')
-        if (!node.children.length) return null
-        const parents = allParents(doc)
-        for (let cursor: string | undefined = id; cursor !== undefined; cursor = parents.get(cursor)) {
-          if (doc.nodes[cursor]?.locked) throw new PluginApiError('locked', 'Group or its parent is locked')
-          if (cursor === id) {
-            const parent = doc.nodes[parents.get(cursor) ?? '']
-            if (parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute)
-              throw new PluginApiError('unsupported_api', 'Adjust to Fit cannot rebase a group positioned by its parent layout')
-          }
-        }
-        const box = unionBounds(node.children.map(child => selectionParentBounds(doc, child)))
-        if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0)
-          throw new PluginApiError('invalid_value', 'Group children do not have a finite non-empty bounds')
-        const near = (a: number, b: number) => Math.abs(a - b) <= 1e-10 * Math.max(1, Math.abs(b))
-        if (near(box.x, 0) && near(box.y, 0) && near(box.width, node.width) && near(box.height, node.height)) return null
-        const origin = apply(node.transform, { x: box.x, y: box.y })
-        const patches = Object.entries(frameCropPatches(doc, id, {
-          transform: [node.transform[0], node.transform[1], node.transform[2], node.transform[3], origin.x, origin.y],
-          width: box.width,
-          height: box.height,
-        }))
-        if (patches.some(([target]) => doc.nodes[target]?.locked))
-          throw new PluginApiError('locked', 'A group child is locked')
+        const patches = sketchGroupFitPatches(stagedView().document, id)
+        if (!patches.length) return null
         // Keep the group and all children in one guarded, undoable batch.
         if (compile(commands, editor.state.page).length + patches.length + Number(pluginStoreDirty) > PLUGIN_LIMITS.batchOps)
           throw new PluginApiError('plugin_limit', 'Group fit exceeds the plugin edit batch limit')
@@ -2922,6 +2888,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         markCommandsDirty()
         return null
+      }
+      if (op === 'sketchResourceUrl' || op === 'sketchResourceImage') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Bundled resources are available to local Sketch plugins only')
+        const name = shortText(body.name, 'resource name', 160)
+        return bundledResource(op, name, options.sketchResources, hostLimits.imageBytes, images, imageUrls)
       }
       if (op === 'imageCreate') {
         if (typeof body.base64 !== 'string' || !body.base64) throw new PluginApiError('invalid_value', 'createImage expects image bytes')
