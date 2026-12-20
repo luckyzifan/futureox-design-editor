@@ -1,4 +1,4 @@
-import { parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './figma-geometry'
+import { figmaExportSettings, parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './figma-geometry'
 import { parameterValues, type PluginParameterValue } from './parameter-values'
 import { prepareSketchDataSupplier } from '../../sketch-data'
 import { bundledResource, supplierImage } from './sketch-resource-images'
@@ -1291,7 +1291,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         ? { sketchOrdinaryGroup: true } : {}),
       ...(type === 'FRAME' || type === 'COMPONENT' || type === 'INSTANCE'
         ? { numberOfFixedChildren: fixedChildCount(node, doc), layoutGrids } : {}),
-      width: node.width,
+      width: node.width, exportSettings: figmaExportSettings(node.exportSettings),
       height: node.kind === 'line' && node.height <= 0.01 ? 0 : node.height,
       rotation: rotationOf(node.transform),
       relativeTransform: toTransform(node.transform),
