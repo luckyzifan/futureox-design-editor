@@ -149,7 +149,12 @@ function walkPage(doc: DesignDocument, pageId: string, pageName: string, revisio
 function disambiguateDocumentPaths(tasks: AllAssetTask[]) {
   const key = (path: string) => path.normalize('NFC').toLocaleLowerCase('en-US')
   const groups = new Map<string, AllAssetTask[]>()
-  for (const task of tasks) groups.set(key(task.path), [...(groups.get(key(task.path)) ?? []), task])
+  for (const task of tasks) {
+    const groupKey = key(task.path)
+    const group = groups.get(groupKey)
+    if (group) group.push(task)
+    else groups.set(groupKey, [task])
+  }
   const used = new Set<string>()
   for (const group of groups.values()) if (new Set(group.map(task => task.pageId)).size <= 1) used.add(key(group[0].path))
   for (const group of groups.values()) {

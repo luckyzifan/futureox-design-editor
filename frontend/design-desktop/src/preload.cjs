@@ -324,6 +324,8 @@ contextBridge.exposeInMainWorld(
       respondNativeHostRequest: value => invoke('plugins-native-host-response', value),
       sendNativeHostEvent: value => invoke('plugins-native-event', value),
       compileSource: value => invoke('plugins-compile-source', value),
+      catalog: value => invoke('plugins-catalog', value),
+      installCatalog: value => invoke('plugins-install-catalog', value),
       fetch: value => invoke('plugins-fetch', value),
       storage: Object.freeze({
         begin: value => invoke('plugins-storage-begin', value),
