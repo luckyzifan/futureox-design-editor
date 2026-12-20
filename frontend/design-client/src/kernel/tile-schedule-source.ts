@@ -9,6 +9,13 @@ import { createTileSchedulePolicy, validDisplayFrequencyHz, type TileSchedulePol
 let activeBridge: DesktopBridge | undefined
 let unsubscribe: (() => void) | undefined
 let tileSchedulePolicy: TileSchedulePolicy = createTileSchedulePolicy({})
+const listeners = new Set<(policy: TileSchedulePolicy) => void>()
+
+function notifyListeners() {
+  for (const listener of [...listeners]) {
+    try { listener(tileSchedulePolicy) } catch { /* Schedule observers must not disrupt policy updates. */ }
+  }
+}
 
 function syncBridge() {
   const bridge = desktopBridge()
@@ -26,12 +33,21 @@ function syncBridge() {
     // else keeps the last trusted policy instead of applying unverified data.
     if (hz === undefined || validDisplayFrequencyHz(hz)) {
       tileSchedulePolicy = createTileSchedulePolicy({ ...tileSchedulePolicy, displayFrequencyHz: hz })
+      notifyListeners()
     }
   })
   if (typeof maybeOff === 'function') unsubscribe = maybeOff
 }
 
 syncBridge()
+
+/** Subscribe to live trusted host display-frequency policy changes (e.g. moving
+ * across displays or refresh-rate switches). */
+export function subscribeTileSchedulePolicy(listener: (policy: TileSchedulePolicy) => void): () => void {
+  syncBridge()
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
 
 /** Current trusted host tile schedule policy, read per fill/plan/maintenance
  * tick so a cross-display move takes effect without a reload. */

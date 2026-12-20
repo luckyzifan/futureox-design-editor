@@ -30,39 +30,50 @@ export function transferNavigationInput(owner: object, from: CanvasCamera, to: C
   }
 }
 /** Accepted-handler CPU observation, not device timestamp or input-to-photon.
- * One latest scalar camera only; the journal and terminal bound their output. */
+ * Bounded ring of recent accepted cameras so high-rate bursts cannot clobber
+ * an in-flight frame's identity before React flushes its presentation request. */
+const MAX_CORRELATION_ENTRIES = 8
 export class NavigationInputTrace implements Sink {
   private sequence = 0
-  private latest: { view: CanvasCamera; inputSequence: number; inputAt: number; inputTimeOrigin: number; generation: number } | undefined
+  private entries: Array<{ view: CanvasCamera; inputSequence: number; inputAt: number; inputTimeOrigin: number; generation: number }> = []
   constructor(private journal: NavigationJournal,
     private terminal: { enabled: boolean; record(event: string, values: Record<string, number>): void },
     private now = () => performance.now(), private origin = () => performance.timeOrigin,
     private observed: (sequence:number,epoch:number)=>void = () => {}) {}
   enabled() { return this.journal.recording || this.terminal.enabled }
-  reset() { this.latest = undefined }
+  reset() { this.entries.length = 0 }
   record(event: Wheel, size: CanvasSize, view: CanvasCamera, pinch: boolean) {
     if (!this.enabled()) return
     const delta = wheelDeltaPixels({ deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode, shiftKey: false }, size)
     const values = { inputSequence: ++this.sequence, inputAt: this.now(), inputTimeOrigin: this.origin(),
       inputKind: pinch ? 2 : 1, deltaMode: event.deltaMode, deltaX: delta.x, deltaY: delta.y,
       x: view.x, y: view.y, zoom: view.zoom }
-    this.latest = { view, inputSequence: values.inputSequence, inputAt: values.inputAt,
-      inputTimeOrigin: values.inputTimeOrigin, generation: this.journal.generation }
+    this.entries.push({ view, inputSequence: values.inputSequence, inputAt: values.inputAt,
+      inputTimeOrigin: values.inputTimeOrigin, generation: this.journal.generation })
+    if (this.entries.length > MAX_CORRELATION_ENTRIES) this.entries.shift()
     this.journal.record(1, values)
     this.terminal.record('camera-input', values)
     this.observed(values.inputSequence,values.inputAt+values.inputTimeOrigin)
   }
   transfer(from: CanvasCamera, to: CanvasCamera) {
-    const last = this.latest
-    if (last?.view === from) last.view = to
+    for (let i = this.entries.length - 1; i >= 0; i--) {
+      if (this.entries[i].view === from) {
+        this.entries[i].view = to
+        return
+      }
+    }
   }
   // Identity proves this is the accepted camera, not an equal-valued camera
   // restored on another page or a different programmatic navigation.
   correlation(view: CanvasCamera): Record<string, number> {
-    const last = this.latest
-    if (!this.enabled() || !last || (this.journal.recording && last.generation !== this.journal.generation) ||
-      last.view !== view) return {}
-    return { inputSequence: last.inputSequence, inputAt: last.inputAt, inputTimeOrigin: last.inputTimeOrigin,
-      inputAgeMs: Math.max(0, this.now() - last.inputAt) }
+    if (!this.enabled() || !this.entries.length) return {}
+    for (let i = this.entries.length - 1; i >= 0; i--) {
+      const entry = this.entries[i]
+      if (entry.view !== view) continue
+      if (this.journal.recording && entry.generation !== this.journal.generation) return {}
+      return { inputSequence: entry.inputSequence, inputAt: entry.inputAt, inputTimeOrigin: entry.inputTimeOrigin,
+        inputAgeMs: Math.max(0, this.now() - entry.inputAt) }
+    }
+    return {}
   }
 }

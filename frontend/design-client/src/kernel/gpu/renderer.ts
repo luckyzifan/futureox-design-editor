@@ -122,6 +122,15 @@ import { viewportRuns } from './viewport-runs'
 export class GpuRenderer {
   private canvasBlurEnabled = import.meta.env.VITE_DESIGN_CANVAS_BLUR_FLOAT !== '0'
   private encodeYield = new EncodeYield()
+  private displayFrequencyHz?: number
+  setDisplayFrequencyHz(hz?: number) {
+    this.displayFrequencyHz = typeof hz === 'number' && Number.isFinite(hz) && hz >= 1 && hz <= 1000 ? hz : undefined
+  }
+  private interactiveEncodeSliceMs() {
+    const hz = this.displayFrequencyHz
+    if (hz === undefined || hz <= 60) return 4
+    return Math.min(4, Math.max(1.5, Math.floor((1000 / hz) * 0.45 * 2) / 2))
+  }
   private frameCurrent?: () => boolean
   private displayBackpressure = false
   private sliceDraws = 0
@@ -162,7 +171,7 @@ export class GpuRenderer {
           finally { this.checkpointMs += performance.now() - started }
           this.checkFrameCurrent()
           const encodeSliceMs = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-            this.scene?.queuedClippedMotion === true ? 1.5 : 4
+            this.scene?.queuedClippedMotion === true ? 1.5 : this.interactiveEncodeSliceMs()
           this.encodeYield.begin(encodeSliceMs)
         } else this.driver.submitPending?.()
         const draws=this.driver.drawCalls,now=performance.now()
