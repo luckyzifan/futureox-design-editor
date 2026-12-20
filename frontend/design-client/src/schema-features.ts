@@ -124,6 +124,7 @@ export function hasSchema38Features(d: DesignDocument, nodes = Object.values(d.n
       (n.layout?.gridRows?.length ?? 0) > 0 ||
       n.sizing?.columnStart !== undefined ||
       n.sizing?.rowStart !== undefined ||
+      n.sizing?.justifySelf != null ||
       hasBinding(n.bindings)
     ) return true
     if (n.instance?.overrides) {
@@ -132,7 +133,7 @@ export function hasSchema38Features(d: DesignDocument, nodes = Object.values(d.n
           const ovFills = (ov as { fills?: unknown[] }).fills
           const ovStrokes = (ov as { strokes?: { paint?: unknown }[] }).strokes
           const ovLayout = (ov as { layout?: { alignContent?: unknown; sketchWrapAlignment?: unknown; gridColumns?: unknown[]; gridRows?: unknown[] } }).layout
-          const ovSizing = (ov as { sizing?: { columnStart?: unknown; rowStart?: unknown } }).sizing
+          const ovSizing = (ov as { sizing?: { columnStart?: unknown; rowStart?: unknown; justifySelf?: unknown } }).sizing
           if (
             Object.hasOwn(ov, 'strokeWeights') || Object.hasOwn(ov, 'cornerStyle') || Object.hasOwn(ov, 'cornerStyles') || Object.hasOwn(ov, 'autoCorners') ||
             (Array.isArray(ovFills) && ovFills.some(paintRequires38)) ||
@@ -143,6 +144,7 @@ export function hasSchema38Features(d: DesignDocument, nodes = Object.values(d.n
             (ovLayout?.gridRows?.length ?? 0) > 0 ||
             ovSizing?.columnStart !== undefined ||
             ovSizing?.rowStart !== undefined ||
+            ovSizing?.justifySelf != null ||
             hasBinding((ov as { bindings?: unknown }).bindings)
           ) return true
         }

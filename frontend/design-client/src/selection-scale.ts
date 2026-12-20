@@ -155,8 +155,12 @@ function bakedStyle(n: DesignNode, factor: number): Partial<DesignNode> {
   if (n.layout) {
     const layout = n.layout
     const track = (value: number) => clamp(value * factor, 0, 1e5)
-    const scaleTracks = (tracks: NonNullable<typeof layout.gridColumns> | undefined) => tracks?.map(item =>
-      item.mode === 'fixed' ? { ...item, value: track(item.value) } : item)
+    const scaleTracks = (tracks: NonNullable<typeof layout.gridColumns> | undefined) => tracks?.map(item => ({
+      ...item,
+      ...(item.mode === 'fixed' ? { value: track(item.value) } : {}),
+      ...(item.min !== undefined ? { min: track(item.min) } : {}),
+      ...(item.max !== undefined ? { max: track(item.max) } : {}),
+    }))
     patch.layout = {
       ...layout,
       gap: clamp(layout.gap * factor, -1e5, 1e5),

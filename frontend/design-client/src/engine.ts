@@ -40,6 +40,7 @@ import * as ComponentSlots from './component-slots'
 import { previewLayoutSuggestion, applyLayoutSuggestion, type LayoutSuggestionPreview } from './layout-suggestions'
 import { syncCodeBlockHeight } from './board-tools'
 import { applyIslandLayout, layoutFlowIsland, sameChildOrder } from './layout-reorder-island'
+import { gridDragPreview } from './layout-grid-drag'
 import { sameLiveRotation, type LiveRotation } from './rotation-field'
 import { sameLiveBlur, type LiveBlur } from './live-blur'
 import { sameSelectionPivot, type SelectionPivot } from './selection-pivot'
@@ -3052,25 +3053,24 @@ export class Editor {
   }
   previewLayoutOrder(id: string, point: Point): boolean {
     const base = this.transaction?.previewBase || this.transaction?.doc || this.state.doc,
-      // This is the published immutable gesture baseline, not the mutable
-      // candidate constructed below. Reuse its existing topology index.
-      parents = this.parentMap(base),
-      parent = parents.get(id),
-      // The children order must come from the live preview, not the gesture
-      // baseline: reading the baseline made "drag past, then drag back" compare
-      // equal to the starting order and stop updating the preview forever.
-      p = this.state.doc.nodes[parent || ''] ?? base.nodes[parent || ''],
-      n = base.nodes[id]
+      parents = this.parentMap(base), parent = parents.get(id),
+      // Flow order comes from the live preview so dragging back still updates.
+      p = this.state.doc.nodes[parent || ''] ?? base.nodes[parent || ''], n = base.nodes[id]
     if (!p?.layout || p.layout.mode === 'none' || n.sizing?.absolute) return false
     const cursor = apply(inverse(worldMatrix(base, p.id, parents)), point),
       axis = p.layout.mode === 'vertical' ? 1 : 0
-    const reverse = p.layout.mode !== 'grid' && stackOrder(p.layout) === 'first-on-top'
-    const flow = p.children.filter(
-      (child) => child !== id && base.nodes[child].visible && !base.nodes[child].sizing?.absolute,
-    )
+    if (p.layout.mode === 'grid') {
+      const preview = gridDragPreview(base, p.id, id, cursor)
+      if (!preview) return false
+      if (preview.doc) this.set({ doc: preview.doc })
+      else if (this.state.doc !== base) this.set({ doc: base })
+      return true
+    }
+    const reverse = stackOrder(p.layout) === 'first-on-top'
+    const flow = p.children.filter(child => child !== id && base.nodes[child].visible && !base.nodes[child].sizing?.absolute)
     if (reverse) flow.reverse()
     let before: string | undefined
-    if (p.layout.mode === 'grid' || p.layout.wrap)
+    if (p.layout.wrap)
       before = wrappedInsertion(this.state.doc.nodes, flow, cursor, axis)
     else
       before = flow.find((child) => {
@@ -3082,8 +3082,6 @@ export class Editor {
     const children = p.children.filter((child) => child !== id)
     const at = before ? children.indexOf(before) + Number(!!reverse) : reverse ? 0 : children.length
     children.splice(at, 0, id)
-    // Most pointer samples stay in the same slot. Publishing a new document
-    // there re-solves and invalidates the whole scene for an unchanged order.
     if (sameChildOrder(p.children, children)) return true
     try {
       const island = layoutFlowIsland(base, parents, p.id, children)

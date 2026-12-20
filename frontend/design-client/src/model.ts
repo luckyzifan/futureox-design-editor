@@ -1981,7 +1981,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         !finite(z.maxHeight, z.minHeight) ||
         typeof z.absolute !== 'boolean' ||
         (z.alignSelf !== null && !['start', 'center', 'end', 'stretch'].includes(z.alignSelf)) ||
-        (z.justifySelf !== undefined && z.justifySelf !== null && !['start', 'center', 'end', 'stretch'].includes(z.justifySelf)) ||
+        (z.justifySelf !== undefined && z.justifySelf !== null &&
+          (d.schemaVersion < 38 || !['start', 'center', 'end', 'stretch'].includes(z.justifySelf))) ||
         ![z.rowSpan, z.columnSpan].every((v) => Number.isInteger(v) && finite(v, 1, 64)) ||
         (z.columnStart !== undefined && (d.schemaVersion < 38 || !Number.isInteger(z.columnStart) || !finite(z.columnStart, 1, 64))) ||
         (z.rowStart !== undefined && (d.schemaVersion < 38 || !Number.isInteger(z.rowStart) || !finite(z.rowStart, 1, 256)))

@@ -3671,10 +3671,7 @@ impl FigImporter<'_> {
                 if let Some(parsed) = parse_fig_grid_tracks(record)? {
                     grid_fixed_height = parsed.has_flex_row
                         || (!parsed.grid_rows.is_empty()
-                            && parsed
-                                .grid_rows
-                                .iter()
-                                .all(|t| matches!(t, GridTrack::Fixed { .. })));
+                            && parsed.grid_rows.iter().all(|t| t.is_fixed()));
                     node.layout = Some(Box::new(Layout {
                         mode: Flow::Grid,
                         gap,
@@ -3927,42 +3924,7 @@ impl FigImporter<'_> {
                     has_sizing = true;
                 }
             }
-            let grid_align = |field: &str| -> Result<Align, Error> {
-                match enum_str(record, field) {
-                    None | Some("AUTO") | Some("MIN") => Ok(Align::Start),
-                    Some("CENTER") => Ok(Align::Center),
-                    Some("MAX") => Ok(Align::End),
-                    Some("STRETCH") => Ok(Align::Stretch),
-                    Some(other) => Err(layout_unsupported(field, other)),
-                }
-            };
-            let h_align = grid_align("gridChildHorizontalAlign")?;
-            let v_align = grid_align("gridChildVerticalAlign")?;
-            if h_align == Align::Stretch {
-                sizing.width = SizeMode::Fill;
-                has_sizing = true;
-            }
-            if v_align == Align::Stretch {
-                sizing.height = SizeMode::Fill;
-                has_sizing = true;
-            }
-            let non_stretch_h = (h_align != Align::Stretch).then_some(h_align);
-            let non_stretch_v = (v_align != Align::Stretch).then_some(v_align);
-            if let (Some(h), Some(v)) = (non_stretch_h, non_stretch_v)
-                && h != v
-            {
-                untranslated.push(format!(
-                    "gridChildAlign={},{}(degraded to horizontal)",
-                    str_of(record, "gridChildHorizontalAlign").unwrap_or("MIN"),
-                    str_of(record, "gridChildVerticalAlign").unwrap_or("MIN")
-                ));
-            }
-            if let Some(cell_align) = non_stretch_h.or(non_stretch_v)
-                && cell_align != Align::Start
-            {
-                sizing.align_self = Some(cell_align);
-                has_sizing = true;
-            }
+            has_sizing |= apply_fig_grid_child_alignment(record, &mut sizing)?;
         }
         for (field, prefix) in [("minSize", "min"), ("maxSize", "max")] {
             let Some(value) = record.get(field).and_then(|m| m.get("value")) else {

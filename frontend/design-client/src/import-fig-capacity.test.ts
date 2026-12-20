@@ -308,7 +308,7 @@ test('Figma Draw constructs, uniform FLEX GRID, dormant layout bindings, and pix
     gridColumns: [{ mode: 'flex', value: 1 }, { mode: 'flex', value: 2 }],
   })
 
-  // Unequal minmax(FIXED 100, FIXED 300) tracks retain authored child geometry with an explicit note.
+  // Unequal minmax(FIXED 100, FIXED 300) tracks stay as native minmax tracks.
   const minmax = structuredClone(baseChanges)
   minmax.find(c => c.name === 'See it in action')!.gridColumnsSizing = {
     entries: [{ id: guid(801), trackSize: { minSizing: { type: 'FIXED', value: 100 }, maxSizing: { type: 'FIXED', value: 300 } } }],
@@ -316,9 +316,13 @@ test('Figma Draw constructs, uniform FLEX GRID, dormant layout bindings, and pix
   const minmaxImported = importFig(buildCanvas(minmax))
   const minmaxPrepared = prepareDocumentForEditing(createImportedCopy(minmaxImported.document))
   const minmaxGrid = Object.values(minmaxPrepared.nodes).find(n => n.name === 'See it in action')!
-  expect(minmaxGrid.layout).toBeUndefined()
-  const gridNote = (minmaxImported.document.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: { figUntranslated?: string } }>)[minmaxGrid.id]?.bindings?.figUntranslated
-  expect(gridNote).toContain('stackMode=GRID(non-uniform tracks retained with authored child geometry)')
+  expect(minmaxGrid.layout).toMatchObject({
+    mode: 'grid',
+    columns: 1,
+    gridColumns: [{ mode: 'hug', min: 100, max: 300 }],
+  })
+  const minmaxNote = (minmaxImported.document.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: { figUntranslated?: string } }>)[minmaxGrid.id]?.bindings?.figUntranslated
+  expect(minmaxNote ?? '').not.toContain('stackMode=GRID(non-uniform tracks retained')
 
   // Malformed GRID without column tracks still rejects cleanly.
   const malformed = structuredClone(baseChanges)
