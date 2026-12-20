@@ -120,6 +120,34 @@ test('Tab indents the edited list instead of moving focus out and closing the ed
   expect(close).not.toHaveBeenCalled()
 })
 
+test('Tab in plain text is prevented instead of blurring and closing the edit session', async () => {
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  await act(async () => area.focus())
+  const tab = new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true, cancelable: true })
+  await act(async () => area.dispatchEvent(tab))
+  expect(tab.defaultPrevented).toBe(true)
+  expect(close).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(area)
+})
+
+test('caret and edit border stay one CSS pixel wide at high zoom', async () => {
+  await render([16, 0, 0, 16, 0, 0])
+  const area = input()
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(0, 0)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  const caret = mount.querySelector('svg rect[fill="#7755dd"]')!
+  expect(Number(caret.getAttribute('width'))).toBeCloseTo(1 / 16, 6)
+  const border = mount.querySelector('[data-testid="canvas-text-edit-border"]')!
+  expect(Number(border.getAttribute('stroke-width'))).toBeCloseTo(1 / 16, 6)
+  await render([2, 0, 0, 2, 0, 0])
+  expect(Number(mount.querySelector('svg rect[fill="#7755dd"]')!.getAttribute('width'))).toBeCloseTo(0.5, 6)
+  expect(Number(mount.querySelector('[data-testid="canvas-text-edit-border"]')!.getAttribute('stroke-width'))).toBeCloseTo(0.5, 6)
+})
+
 test('floating underline toggles off and a collapsed caret formats without throwing', async () => {
   await render([1, 0, 0, 1, 0, 0])
   const area = input()

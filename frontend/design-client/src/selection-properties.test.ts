@@ -38,6 +38,22 @@ test('property width preserves text hug height without changing the legacy canva
   expect(source.sizing.width).toBe('hug')
 })
 
+test('vertical canvas resize of auto-width text keeps wrap off and fixes only the height axis', () => {
+  const source = node('text', 12, 20, 200, 40)
+  source.text = 'Auto width text'
+  source.fontSize = 20
+  source.textStyle = { ...defaultTextStyle(), wrap: false }
+  source.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+  const tall = resizedNode(source, multiply(source.transform, [1, 0, 0, 1.5, 0, 0]), ['height'])
+  expect(tall.sizing).toMatchObject({ width: 'hug', height: 'fixed' })
+  expect(tall.textStyle?.wrap).toBe(false)
+  const wide = resizedNode(source, multiply(source.transform, [1.5, 0, 0, 1, 0, 0]), ['width'])
+  expect(wide.sizing).toMatchObject({ width: 'fixed', height: 'hug' })
+  expect(wide.textStyle?.wrap).toBe(true)
+  const exact = resizedNode(source, multiply(source.transform, [1, 0, 0, 1.5, 0, 0]), ['height'], true)
+  expect(exact.textStyle?.wrap).toBe(false)
+})
+
 test('group dimensions use displayed units under scaled parents', () => {
   const doc = blank(), frame = node('frame', 0, 0, 1000, 1000), group = node('group', 10, 20, 100, 50)
   frame.transform = [2, 0, 0, 2, 0, 0]; frame.children = [group.id]

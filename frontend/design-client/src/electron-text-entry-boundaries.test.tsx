@@ -17,7 +17,7 @@ import { nudgePreference } from './nudge-preference'
 import { encodeDocumentBinary } from './kernel/binfmt'
 import { TextStylePanel } from './TextStylePanel'
 import { FontManagementPanel } from './FontManagementPanel'
-import { defaultTextStyle, type DesignDocument } from './model'
+import { defaultSizing, defaultTextStyle, type DesignDocument } from './model'
 import { emptySystem } from './design-system'
 import { FONT_IMPORT_ACCEPT } from './font-file-import'
 import { fontTestBytes } from './font-test-fixtures'
@@ -140,6 +140,25 @@ async function openMenuText(textId: string) {
   return field<HTMLTextAreaElement>('画布文字编辑')
 }
 
+test('T09 centered auto-width inline editing follows preview layout matrix while typing',async()=>{
+  const doc=blank('Centered text'),text=node('text',240,120,120,40)
+  text.text='AB';text.fontSize=20;text.textStyle={...defaultTextStyle(),align:'center',wrap:false};text.sizing={...defaultSizing(),width:'hug',height:'hug'}
+  doc.nodes[text.id]=text;doc.pages[0].children=[text.id]
+  await renderDoc(doc,[text.id]);const input=await openDouble(text.id)
+  const left=()=>{
+    const transform=mount.querySelector<SVGElement>('.rich-text-editor svg')!.parentElement!.style.transform
+    const match=/matrix\(([^)]+)\)/.exec(transform);expect(match).toBeTruthy()
+    return Number(match![1].split(',')[4])
+  }
+  const beforeDoc=editor.state.doc,initialLeft=left()
+  await type(input,'ABCDEFGHIJKLMNOPQRSTUV')
+  expect(editor.state.doc).toBe(beforeDoc)
+  expect(left()).toBeLessThan(initialLeft-0.5)
+  expect(Number(mount.querySelector('[data-testid="canvas-text-edit-border"]')!.getAttribute('width')))
+    .toBeGreaterThan(beforeDoc.nodes[text.id].width)
+  await click(button('取消'))
+  expect(editor.state.doc).toBe(beforeDoc)
+})
 test('T01 nested Canvas double-click existing text enters without mutation then Done commits one history',async()=>{
   const f=textFixture();const before=await renderDoc(f.doc,[f.text.id]);const version=editor.state.version
   const input=await openDouble(f.text.id);expect(editor.state.doc).toBe(before);expect(editor.canUndo).toBe(false)

@@ -288,12 +288,7 @@ export function CanvasSceneAnnotationsSvg({
                     data-section-chip={entry.id}
                     opacity={shown}
                     pointerEvents="all"
-                    onPointerDown={event => {
-                      event.preventDefault()
-                      event.stopPropagation()
-                      if (!state.doc.nodes[entry.id]?.locked) editor.select([entry.id])
-                    }}
-                    style={{ cursor: state.doc.nodes[entry.id]?.locked ? 'default' : 'pointer' }}
+                    style={{ cursor: entry.locked ? 'default' : state.tool === 'hand' || spaceHeld ? 'grab' : 'default' }}
                     x={(label.offset.x - 6) / zoom}
                     y={(label.offset.y - 14) / zoom}
                     width={(Math.max(label.text.length, 1) * 11 + 12) / zoom}

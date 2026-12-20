@@ -10,6 +10,14 @@ export function frameTitleHit(document:DesignDocument,page:string,id:string|null
   return n&&['frame','section'].includes(n.kind)&&interactivePath(document,page,id).length?id:null
 }
 
+/** Owned canvas title chrome: the text label or the section capsule behind it. */
+export function frameTitleTargetId(target: Element | null | undefined): string | null {
+  if (!target) return null
+  const title = target.closest('[data-frame-title]')?.getAttribute('data-frame-title')
+  if (title) return title
+  return target.closest('[data-section-chip]')?.getAttribute('data-section-chip') ?? null
+}
+
 export type SelectionPointerIntent = {
   /** Selection used while the pointer is held, including when a drag starts. */
   selection: string[]
