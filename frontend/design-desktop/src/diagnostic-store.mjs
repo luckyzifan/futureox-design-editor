@@ -2,14 +2,38 @@
 export const DIAGNOSTIC_LIMIT = 256
 export const DIAGNOSTIC_BYTES = 128 * 1024
 const components = new Set(['runtime', 'react', 'storage', 'workspace', 'import', 'export', 'render', 'automation', 'desktop'])
-const codes = new Set(['UNCAUGHT_ERROR', 'UNHANDLED_REJECTION', 'REACT_ERROR', 'STORAGE_ERROR', 'QUOTA_EXCEEDED', 'NETWORK_ERROR', 'TIMEOUT', 'ABORTED', 'INVALID_DATA', 'PERMISSION_DENIED', 'NOT_FOUND', 'OUT_OF_MEMORY', 'DEVICE_LOST', 'OPERATION_FAILED'])
+const codes = new Set(['UNCAUGHT_ERROR', 'UNHANDLED_REJECTION', 'REACT_ERROR', 'PANEL_MODULE_LOAD_FAILED', 'STORAGE_ERROR', 'QUOTA_EXCEEDED', 'NETWORK_ERROR', 'TIMEOUT', 'ABORTED', 'INVALID_DATA', 'PERMISSION_DENIED', 'NOT_FOUND', 'OUT_OF_MEMORY', 'DEVICE_LOST', 'OPERATION_FAILED'])
 const count = value => Number.isSafeInteger(value) && value >= 0 ? Math.min(value, Number.MAX_SAFE_INTEGER - 1) : 0
+/** Intentional render supersession is not a user-visible error. Match the
+ * same strict sentinel contract as the render-result classifier. */
+export function isCancelledDiagnostic(error) {
+  try {
+    if (error === 'PREVIEW_CANCELLED') return true
+    if (typeof error?.code === 'string' && error.code === 'PREVIEW_CANCELLED') return true
+    const message = typeof error?.message === 'string' ? error.message : ''
+    return message === 'PREVIEW_CANCELLED' || message.startsWith('PREVIEW_CANCELLED:')
+  } catch { return false }
+}
 export function classifyDiagnostic(error) {
   try {
   const name = typeof error?.name === 'string' ? error.name : ''
   const code = typeof error?.code === 'string' ? error.code : ''
   if (codes.has(code)) return code
-  const native = {BACKEND_TIMEOUT:'TIMEOUT', BACKEND_UNAVAILABLE:'STORAGE_ERROR', WORKSPACE_UNAVAILABLE:'STORAGE_ERROR', WORKSPACE_INVALID:'INVALID_DATA', WORKSPACE_NOT_FOUND:'NOT_FOUND', WORKSPACE_LIMIT:'QUOTA_EXCEEDED', INVALID_DOCUMENT:'INVALID_DATA', STALE_DIRECTORY:'PERMISSION_DENIED'}
+  const native = {
+    BACKEND_TIMEOUT:'TIMEOUT', BACKEND_UNAVAILABLE:'STORAGE_ERROR', WORKSPACE_UNAVAILABLE:'STORAGE_ERROR',
+    WORKSPACE_WRITE_FAILED:'STORAGE_ERROR', SOURCE_WRITE_FAILED:'STORAGE_ERROR', WORKSPACE_MIGRATION:'STORAGE_ERROR',
+    WORKSPACE_JOURNAL_UNAVAILABLE:'STORAGE_ERROR', PLUGIN_STORAGE_FAILED:'STORAGE_ERROR',
+    WORKSPACE_INVALID:'INVALID_DATA', WORKSPACE_FUTURE_VERSION:'INVALID_DATA', INVALID_DOCUMENT:'INVALID_DATA',
+    INVALID_PATH:'INVALID_DATA', RECOVERY_INVALID:'INVALID_DATA', CATALOG_INVALID:'INVALID_DATA', UNSUPPORTED_FORMAT:'INVALID_DATA',
+    WORKSPACE_NOT_FOUND:'NOT_FOUND', ENOENT:'NOT_FOUND', SOURCE_UNAVAILABLE:'NOT_FOUND', PLUGIN_FILE_MISSING:'NOT_FOUND',
+    WORKSPACE_LIMIT:'QUOTA_EXCEEDED', WORKSPACE_STORAGE_FULL:'QUOTA_EXCEEDED', SOURCE_STORAGE_FULL:'QUOTA_EXCEEDED',
+    DOCUMENT_TOO_LARGE:'QUOTA_EXCEEDED', DOCUMENT_RESOURCE_LIMIT:'QUOTA_EXCEEDED', TOO_LARGE:'QUOTA_EXCEEDED',
+    IMAGE_TOO_LARGE:'QUOTA_EXCEEDED', FONT_TOO_LARGE:'QUOTA_EXCEEDED', SKETCH_ARCHIVE_TOO_LARGE:'QUOTA_EXCEEDED',
+    CLIPBOARD_TOO_LARGE:'QUOTA_EXCEEDED', RECOVERY_LIMIT:'QUOTA_EXCEEDED', PLUGIN_STORAGE_LIMIT:'QUOTA_EXCEEDED',
+    STALE_DIRECTORY:'PERMISSION_DENIED', DIRECTORY_RESELECT:'PERMISSION_DENIED', EACCES:'PERMISSION_DENIED',
+    PLUGIN_NETWORK_DENIED:'PERMISSION_DENIED', INVALID_EXTERNAL_URL:'PERMISSION_DENIED',
+    MEMORY_LIMIT:'OUT_OF_MEMORY',
+  }
   if (Object.hasOwn(native, code)) return native[code]
   const names = {QuotaExceededError:'QUOTA_EXCEEDED', NetworkError:'NETWORK_ERROR', TimeoutError:'TIMEOUT', AbortError:'ABORTED', SyntaxError:'INVALID_DATA', NotAllowedError:'PERMISSION_DENIED', SecurityError:'PERMISSION_DENIED', NotFoundError:'NOT_FOUND'}
   return Object.hasOwn(names, name) ? names[name] : 'OPERATION_FAILED'
@@ -74,8 +98,13 @@ export function browserDiagnosticAdapter(storage) {
   return { read: () => storage().getItem(key), write: value => storage().setItem(key, value) }
 }
 export function installDiagnosticHooks(target, store) {
-  const error = event => store.record({component:'runtime', code:classifyDiagnostic(event.error) === 'OPERATION_FAILED' ? 'UNCAUGHT_ERROR' : classifyDiagnostic(event.error)})
-  const rejection = event => store.record({component:'runtime', code:classifyDiagnostic(event.reason) === 'OPERATION_FAILED' ? 'UNHANDLED_REJECTION' : classifyDiagnostic(event.reason)})
+  const record = (value, fallback) => {
+    if (isCancelledDiagnostic(value)) return
+    const classified = classifyDiagnostic(value)
+    store.record({component:'runtime', code:classified === 'OPERATION_FAILED' ? fallback : classified})
+  }
+  const error = event => record(event.error, 'UNCAUGHT_ERROR')
+  const rejection = event => record(event.reason, 'UNHANDLED_REJECTION')
   const flush = () => { void store.flush() }
   target.addEventListener('error', error); target.addEventListener('unhandledrejection', rejection); target.addEventListener('pagehide', flush)
   return () => { target.removeEventListener('error', error); target.removeEventListener('unhandledrejection', rejection); target.removeEventListener('pagehide', flush) }

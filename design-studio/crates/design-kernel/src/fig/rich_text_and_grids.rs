@@ -26,14 +26,32 @@ pub(crate) fn styled_text_runs(
         .get("styleOverrideTable")
         .and_then(Value::as_array)
         .unwrap_or(&empty_table);
+    if table.is_empty() || style_ids.is_empty() {
+        return Vec::new();
+    }
+    let table_map: Option<std::collections::HashMap<u64, &Value>> = if table.len() > 4 {
+        let mut map = std::collections::HashMap::with_capacity(table.len());
+        for e in table {
+            if let Some(id) = e.get("styleID").and_then(Value::as_u64) {
+                map.entry(id).or_insert(e);
+            }
+        }
+        Some(map)
+    } else {
+        None
+    };
     let entry_of = |id: &Value| -> Option<&Value> {
         let id = id.as_u64()?;
         if id == 0 {
             return None;
         }
-        table
-            .iter()
-            .find(|e| e.get("styleID").and_then(Value::as_u64) == Some(id))
+        if let Some(map) = &table_map {
+            map.get(&id).copied()
+        } else {
+            table
+                .iter()
+                .find(|e| e.get("styleID").and_then(Value::as_u64) == Some(id))
+        }
     };
     let mut runs = Vec::new();
     let mut dropped: Vec<String> = Vec::new();
@@ -124,11 +142,14 @@ pub(crate) fn styled_text_runs(
             })
             && let Some(color) = paint.get("color")
         {
-            let mut color = color.clone();
-            color["a"] = Value::from(
-                alpha_of(Some(&color)) * paint.get("opacity").and_then(Value::as_f64).unwrap_or(1.),
-            );
-            run.color = Some(fig_color(&color, display_p3, alpha_of(Some(&color))));
+            let product = alpha_of(Some(color))
+                * paint.get("opacity").and_then(Value::as_f64).unwrap_or(1.);
+            let alpha = if product.is_finite() {
+                product.clamp(0., 1.)
+            } else {
+                1.
+            };
+            run.color = Some(fig_color(color, display_p3, alpha));
         }
         if let Some(link) = entry.get("hyperlink").filter(|v| !v.is_null()) {
             if let Some(url) = str_of(link, "url").filter(|u| !u.is_empty()) {
@@ -458,6 +479,7 @@ pub(super) fn paragraph_byte_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
     paragraphs
 }
 
+#[allow(dead_code)]
 pub(super) fn utf16_prefix(text: &str, byte: usize) -> usize {
     text.get(..byte)
         .map(|prefix| prefix.encode_utf16().count())
@@ -568,6 +590,7 @@ pub(super) fn attach_paragraph(
     }
 }
 
+#[allow(dead_code)]
 pub(super) fn paragraph_coverage(
     text: &str,
     range: std::ops::Range<usize>,
@@ -697,12 +720,35 @@ pub(super) fn apply_line_lists(
         if listed.is_empty() {
             return;
         }
+        let mut byte_cursor = 0usize;
+        let mut utf16_cursor = 0usize;
         for (paragraph, item) in paragraphs.iter().zip(&executable) {
             let Some((kind, level)) = item else { continue };
-            let Some((start, end)) = paragraph_coverage(characters, paragraph.clone()) else {
+            if paragraph.start > byte_cursor {
+                utf16_cursor += characters[byte_cursor..paragraph.start]
+                    .encode_utf16()
+                    .count();
+                byte_cursor = paragraph.start;
+            }
+            let start = utf16_cursor;
+            let end = if paragraph.end > paragraph.start {
+                utf16_cursor += characters[paragraph.start..paragraph.end]
+                    .encode_utf16()
+                    .count();
+                byte_cursor = paragraph.end;
+                utf16_cursor
+            } else if let Some(next) = characters
+                .get(paragraph.start..)
+                .and_then(|s| s.chars().next())
+            {
+                start + next.len_utf16()
+            } else {
+                start
+            };
+            if end <= start {
                 push_note(notes, "an empty trailing list item was not styled");
                 continue;
-            };
+            }
             attach_paragraph(runs, start, end, listed_paragraph(style, kind, *level));
         }
         return;

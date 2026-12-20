@@ -31,13 +31,8 @@ import { publishedDocumentJson } from './document-json.mjs'
 import { revealWorkspaceLibrary } from './workspace-reveal.mjs'
 import { assertIndependentExport } from './independent-export.mjs'
 import { isSupportedLaunchFilePath, launchFilesFromArgv, resolveAcceptanceProfile, selectDesktopProfile } from './release-launch.mjs'
-import {
-  cleanupLocalWindowProfile,
-  createLocalWindowProfile,
-  resolvePrimaryUserDataProfile,
-  seedLocalWindowProfile,
-  sweepOrphanedLocalWindowProfiles,
-} from './local-window-profile.mjs'
+import { cleanupLocalWindowProfile, createLocalWindowProfile, resolvePrimaryUserDataProfile, seedLocalWindowProfile, sweepOrphanedLocalWindowProfiles } from './local-window-profile.mjs'
+import { createGpuCrashTracker } from './gpu-crash-policy.mjs'
 import { DEEP_LINK_SCHEME, deepLinksFromArgv, parseDeepLinkUrl } from './deep-link.mjs'
 import { parsePeerLifecycleMessage, requestPeerChildrenQuit, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
@@ -518,11 +513,13 @@ let recoveryId = randomUUID()
 let shutdownPromise
 let shutdownComplete = false
 let quitRequested = false
-function processExitReason(reason) { return ['clean-exit','abnormal-exit','killed','crashed','oom','launch-failed','integrity-failure','memory-eviction'].indexOf(reason)+1 }
-app.on('child-process-gone', (_event,details)=>{
-  if(details.type!=='GPU')return
-  terminalDiagnostics.record('gpu-exit',{exitCode:details.exitCode,reasonCode:processExitReason(details.reason),quitRequested,permitClose})
+const gpuCrashTracker = createGpuCrashTracker()
+app.on('child-process-gone', (_event, details) => {
+  if (details.type !== 'GPU') return
+  const status = gpuCrashTracker.record(details.reason, quitRequested || permitClose)
+  terminalDiagnostics.record('gpu-exit', { exitCode: details.exitCode, reasonCode: status.reasonCode, quitRequested, permitClose })
   terminalDiagnostics.flush()
+  if (window && !window.isDestroyed() && rendererReady) window.webContents.send('design-desktop:gpu-process-gone', status)
 })
 let hostReady = false
 let windowOpening

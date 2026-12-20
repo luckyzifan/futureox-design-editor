@@ -1211,6 +1211,7 @@ export function AnimationPreview({
     setPlaying(false)
   }
   async function exportFrame() {
+    if (exportClient.current) return
     const client = new KernelClient()
     exportClient.current = client
     setExporting(true)
@@ -1229,6 +1230,7 @@ export function AnimationPreview({
       const blob = new Blob([new Uint8Array(frame.bytes)], { type: 'image/png' })
       const name = `${clip.name}-${Math.round(time)}ms.png`
       await saveExportBlob(blob, name, 'image/png', '.png')
+      if (exportClient.current !== client) return
       setAsset({
         url: URL.createObjectURL(blob),
         name,
@@ -1266,6 +1268,7 @@ export function AnimationPreview({
     }
   }
   async function exportVideo(format: 'mp4' | 'webm') {
+    if (exportClient.current) return
     const bridge = desktopBridge()?.videoEncode
     if (!bridge) {
       setError('桌面未提供 FFmpeg 编码')
@@ -1304,6 +1307,7 @@ export function AnimationPreview({
       const blob = new Blob([encoded.bytes], { type: encoded.mime })
       const name = motionFileName(clip.name, format)
       await saveExportBlob(blob, name, encoded.mime, `.${format}`)
+      if (exportClient.current !== client) return
       setAsset({
         url: URL.createObjectURL(blob),
         name,

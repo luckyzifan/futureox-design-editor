@@ -270,8 +270,10 @@ pub(crate) fn journal_unavailable() -> BackendError {
 }
 /// Read-side performance pragmas applied to every pooled connection. A bounded
 /// 256 MiB memory map lets SQLite serve hot pages without a read syscall per
-/// page, and an in-memory temp store keeps sort/scratch work off disk. Neither
-/// changes durability: `synchronous=FULL` and the WAL remain authoritative.
+/// page, a 32 MiB page cache keeps multi-project B-tree and overflow pages
+/// resident across tab switches, and an in-memory temp store keeps sort/scratch
+/// work off disk. None of these change durability: `synchronous=FULL` and the
+/// WAL remain authoritative.
 async fn performance_pragmas(
     connection: &mut sqlx::SqliteConnection,
 ) -> std::result::Result<(), sqlx::Error> {
@@ -281,6 +283,12 @@ async fn performance_pragmas(
     sqlx::query("PRAGMA temp_store=MEMORY")
         .execute(&mut *connection)
         .await?;
+    // Best-effort page cache enlargement: `PRAGMA cache_size` touches the pager
+    // and can return SQLITE_READONLY on a 0o555 WAL directory, which must be
+    // surfaced by schema/write queries rather than timing out in `after_connect`.
+    let _ = sqlx::query("PRAGMA cache_size=-32768")
+        .execute(&mut *connection)
+        .await;
     Ok(())
 }
 fn migration_failure(error: BackendError) -> BackendError {

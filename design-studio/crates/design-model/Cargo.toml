@@ -6,11 +6,18 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+futureox-design-color = { path = "../design-color" }
 futureox-design-foundation = { path = "../design-foundation" }
 futureox-design-geometry = { path = "../design-geometry" }
 futureox-design-native-accel = { path = "../design-native-accel" }
 futureox-design-text = { path = "../design-text" }
+base64.workspace = true
 image.workspace = true
+png.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 unicode-segmentation.workspace = true
+
+[dev-dependencies]
+futureox-design-color = { path = "../design-color", features = ["test-support"] }
+moxcms.workspace = true

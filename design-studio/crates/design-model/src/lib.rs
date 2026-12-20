@@ -5,6 +5,7 @@
 pub mod animation_audio;
 pub mod code_highlight;
 pub mod fd_extensions;
+pub mod image_rows;
 pub mod raster_import;
 pub mod read_cache;
 pub mod reviews;

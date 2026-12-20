@@ -12,7 +12,7 @@ import { navigationPreviewContinues, navigationPreviewScheduleKey } from './navi
 import { isOptInFlagEnabled } from './render-flag-policy'
 import { NavigationCost } from './navigation-cost'
 import { initializeKernelModule } from './module'
-import { shouldUseExactCpuFallback } from './cpu-fallback'
+import { shouldAllowTransientDeviceRecovery, shouldUseExactCpuFallback } from './cpu-fallback'
 import { renderFailureFields } from './render-failure-telemetry'
 import { isRecoverablePreviewBudget } from './preview-budget-recovery'
 import { allowsResidentSdr, usesDesktopDisplay, usesProgressiveNativeRepair } from './render-policy'
@@ -441,7 +441,7 @@ export function ProgressiveSurfaceImpl(
   const [nativeNavigationHandoff] = useState(() => new NativeNavigationHandoff())
   const [navigationCost] = useState(() => new NavigationCost())
   const [navigationBudgetLatch] = useState(() => new NavigationBudgetLatch())
-  const startupPreviewAttempt = useRef<object | null>(null)
+  const startupPreviewAttempt = useRef<object | null>(null), transientLossRef = useRef({ count: 0, since: 0 })
   const [owner] = useState(displayOwner)
   const [tiles, setTiles] = useState<Map<string, PaintedTile>>(() => new Map())
   const tileRef = useRef(tiles),
@@ -2385,7 +2385,7 @@ export function ProgressiveSurfaceImpl(
           completedRepair = true
         } catch (error) {
           if (prefetchOnly) {
-            console.debug('[tile-scheduler] prefetch chunk dropped', error)
+            if (import.meta.env.DEV) console.debug('[tile-scheduler] prefetch chunk dropped', error)
             return
           }
           // A cancelled required batch can leave the current camera without
@@ -2565,7 +2565,7 @@ export function ProgressiveSurfaceImpl(
           try {
             await rimScheduler.fill(rimMissing)
           } catch (error) {
-            console.debug('[tile-scheduler] background prefetch dropped', error)
+            if (import.meta.env.DEV) console.debug('[tile-scheduler] background prefetch dropped', error)
           } finally {
             scheduleCounters.current = {
               frames: baseCounters.frames + rimScheduler.counters.frames,
@@ -2587,7 +2587,7 @@ export function ProgressiveSurfaceImpl(
     }
     const failed = (error: unknown) => {
       if (!current()) return
-      if (/device lost|GPU device|has been lost|设备已丢失|上下文已丢失|worker.*(?:failed|error)/i.test(String(error))) {
+      if (/device lost|GPU device|has been lost|设备已丢失|上下文已丢失|worker.*(?:failed|error)|渲染线程(?:失败|未就绪|消息解码失败)/i.test(String(error))) {
         coverageGeneration.current++
         coverageFlight.current = null
         previewDevice.current = { client: c }
@@ -2611,7 +2611,7 @@ export function ProgressiveSurfaceImpl(
       // Recovery changes the renderer, not the fact that this GPU request failed.
       // Keep failure observers informed before handing off to the CPU surface.
       latestContext.current.onRenderFailure?.()
-      if (shouldUseExactCpuFallback(backend, error))
+      if (shouldUseExactCpuFallback(backend, error) && !shouldAllowTransientDeviceRecovery(transientLossRef.current, backend, error))
         props.onFallback(String(error))
       else setFailure(String(error))
     }
@@ -4004,7 +4004,7 @@ export function ProgressiveSurfaceImpl(
               await fillOverview()
               if (baseOverview.tiles.every(tile=>ready.current.has(tile.key))) coverageBootstrap.current = contract.revision
             } catch (error) {
-              console.debug('[coverage] startup overview unavailable', String(error))
+              if (import.meta.env.DEV) console.debug('[coverage] startup overview unavailable', String(error))
             }
           } : undefined
 // With page continuity already displayed, refine the content before
@@ -4091,7 +4091,7 @@ export function ProgressiveSurfaceImpl(
         // A transient worker/GPU failure must not pin the canvas on the
         // previous document's pixels until the next camera move; retry the
         // same plan a bounded number of times before leaving the error up.
-        if (current() && /device lost|GPU device|设备已丢失|上下文已丢失|worker.*(?:failed|error)/i.test(String(error)) && runAttempts++ < 2)
+        if (current() && /device lost|GPU device|设备已丢失|上下文已丢失|worker.*(?:failed|error)|渲染线程(?:失败|未就绪|消息解码失败)/i.test(String(error)) && runAttempts++ < 2)
           setTimeout(() => { if (current()) void run() }, 500)
       } finally {
         runningCoverage?.finish()
@@ -4774,8 +4774,8 @@ export function ProgressiveSurfaceImpl(
             recordRenderDiagnostic({ kind: 'error', zoom: requestedView.zoom, dpr,
               requestedDensity: requestedView.zoom * dpr, errorCode })
             if (import.meta.env.DEV && import.meta.env.VITE_DESIGN_TRACE_PASSES === 'tile') console.debug('DESIGN_PRESENTATION_FAILURE '+errorCode)
-            setFailure(message); props.onRenderFailure?.();
-            if (residentDisplay || backend === 'auto') props.onFallback(`PREVIEW_CPU_FALLBACK: ${message}`) }}
+            setFailure(message); props.onRenderFailure?.()
+            if (message.startsWith('PREPARATION_RESET:')) setDisplayRetry(v => v + 1); else if (residentDisplay || backend === 'auto' || shouldUseExactCpuFallback(backend, message)) props.onFallback(`PREVIEW_CPU_FALLBACK: ${message}`) }}
         /> })() : visible.map((tile) => {
           const fineVisible = !inactiveSet.has(tile) && fineTile(tile)
           const baseVisible = !inactiveSet.has(tile) && baseTile(tile)

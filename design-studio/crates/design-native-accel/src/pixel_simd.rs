@@ -75,6 +75,11 @@ unsafe extern "C" {
         pixel_count: usize,
         m: *const f32,
     );
+    fn futureox_cpp_simd_color_matrix_3x4_f32x4(
+        pixels_f32x4: *mut f32,
+        pixel_count: usize,
+        m: *const f32,
+    );
     fn futureox_cpp_simd_gradient_blur_composite_f32x4(
         target_f32x4: *mut f32,
         blurred_f32x4: *const f32,
@@ -351,6 +356,22 @@ pub fn scalar_color_matrix_3x3_f32x4(pixels: &mut [[f32; 4]], m: &[[f32; 3]; 3])
             (m[0][0] * r + m[0][1] * g) + m[0][2] * b,
             (m[1][0] * r + m[1][1] * g) + m[1][2] * b,
             (m[2][0] * r + m[2][1] * g) + m[2][2] * b,
+            a,
+        ];
+    }
+}
+
+/// Scalar reference for `color_matrix_3x4_f32x4`, matching `apply_matrix`.
+pub fn scalar_color_matrix_3x4_f32x4(pixels: &mut [[f32; 4]], m: &[f32; 12]) {
+    for px in pixels {
+        let [r, g, b, a] = *px;
+        if a == 0.0 {
+            continue;
+        }
+        *px = [
+            ((m[0] * r + m[1] * g) + m[2] * b) + m[3] * a,
+            ((m[4] * r + m[5] * g) + m[6] * b) + m[7] * a,
+            ((m[8] * r + m[9] * g) + m[10] * b) + m[11] * a,
             a,
         ];
     }
@@ -944,6 +965,31 @@ pub fn color_matrix_3x3_f32x4(pixels: &mut [[f32; 4]], matrix: &[[f32; 3]; 3]) {
     scalar_color_matrix_3x3_f32x4(pixels, matrix);
 }
 
+/// Vectorized 3x4 affine color-control matrix transform matching
+/// `design_color::color_controls::apply_matrix` bit-for-bit, including the
+/// `alpha == 0` early return and alpha preservation.
+#[inline]
+pub fn color_matrix_3x4_f32x4(pixels: &mut [[f32; 4]], matrix: &[f32; 12]) {
+    if pixels.is_empty() {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // SAFETY: `pixels` has `pixels.len() * 4` writable `f32`s and `matrix`
+        // has 12 `f32`s.
+        unsafe {
+            futureox_cpp_simd_color_matrix_3x4_f32x4(
+                pixels.as_mut_ptr().cast(),
+                pixels.len(),
+                matrix.as_ptr(),
+            );
+        }
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    scalar_color_matrix_3x4_f32x4(pixels, matrix);
+}
+
 /// Safe wrapper for the C++17 full-rectangle gradient-blur composite kernel.
 /// Returns `false` (without touching either slice) when the target lacks a
 /// verified kernel or the rectangle/length contract does not hold; the caller
@@ -1314,6 +1360,12 @@ pub fn color_matrix_pixels_3x3(pixels: &mut [Pixel], matrix: &[[f32; 3]; 3]) {
     color_matrix_3x3_f32x4(pixels_as_f32x4_mut(pixels), matrix);
 }
 
+/// Zero-copy `Pixel` slice wrapper around `color_matrix_3x4_f32x4`.
+#[inline]
+pub fn color_matrix_pixels_3x4(pixels: &mut [Pixel], matrix: &[f32; 12]) {
+    color_matrix_3x4_f32x4(pixels_as_f32x4_mut(pixels), matrix);
+}
+
 /// Zero-copy `Pixel` slice wrapper around `gradient_blur_composite_f32x4`.
 #[inline]
 pub fn gradient_blur_composite_pixels(
@@ -1401,6 +1453,61 @@ mod tests {
                     pb[c].to_bits()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn cpp_simd_color_matrix_3x4_matches_scalar_across_lengths_tails_and_offsets() {
+        let matrix: [f32; 12] = [
+            1.13, -0.21, 0.07, 0.125, -0.08, 0.92, 0.19, -0.0625, 0.04, 0.11, 0.87, 0.25,
+        ];
+        for (len, offset) in [
+            (0_usize, 0_usize),
+            (1, 0),
+            (2, 0),
+            (3, 0),
+            (4, 0),
+            (5, 0),
+            (7, 1),
+            (8, 1),
+            (9, 1),
+            (15, 0),
+            (16, 1),
+            (17, 0),
+            (33, 1),
+        ] {
+            let mut samples: Vec<[f32; 4]> = (0..len)
+                .map(|i| {
+                    let a = match i % 7 {
+                        0 => 0.0,
+                        1 => -0.0,
+                        2 => 1.0,
+                        _ => ((i * 5) % 23) as f32 / 23.0,
+                    };
+                    [
+                        ((i * 3) % 17) as f32 / 17.0 - 0.25,
+                        ((i * 11) % 19) as f32 / 19.0,
+                        ((i * 13) % 29) as f32 / 29.0 - 0.1,
+                        a,
+                    ]
+                })
+                .collect();
+            if len > 3 {
+                samples[3] = [1.75, -0.5, f32::NAN, 0.0];
+            }
+            if len > 4 {
+                samples[4] = [f32::INFINITY, -0.25, 0.5, -0.0];
+            }
+            if len > 5 {
+                samples[5] = [0.25, f32::NAN, -0.5, f32::from_bits(0x7fc0_0001)];
+            }
+            let mut simd = vec![[9.0_f32; 4]; len + offset + 1];
+            let mut scalar = simd.clone();
+            simd[offset..offset + len].copy_from_slice(&samples);
+            scalar[offset..offset + len].copy_from_slice(&samples);
+            color_matrix_3x4_f32x4(&mut simd[offset..offset + len], &matrix);
+            scalar_color_matrix_3x4_f32x4(&mut scalar[offset..offset + len], &matrix);
+            assert_f32x4_bits_eq(&simd, &scalar, &format!("3x4 len={len} offset={offset}"));
         }
     }
 
@@ -1572,6 +1679,34 @@ mod tests {
         color_matrix_3x3_f32x4(&mut dst_simd, &srgb_to_p3);
         scalar_color_matrix_3x3_f32x4(&mut dst_scalar, &srgb_to_p3);
         assert_f32x4_bits_eq(&dst_simd, &dst_scalar, "color_matrix_3x3_f32x4");
+
+        let controls_matrix: [f32; 12] = [
+            1.13, -0.21, 0.07, 0.125, -0.08, 0.92, 0.19, -0.0625, 0.04, 0.11, 0.87, 0.25,
+        ];
+        let mut control_simd: Vec<[f32; 4]> = (0..69)
+            .map(|i| {
+                let a = match i % 7 {
+                    0 => 0.0,
+                    1 => -0.0,
+                    2 => 1.0,
+                    _ => ((i * 5) % 23) as f32 / 23.0,
+                };
+                [
+                    ((i * 3) % 17) as f32 / 17.0 - 0.25,
+                    ((i * 11) % 19) as f32 / 19.0,
+                    ((i * 13) % 29) as f32 / 29.0 - 0.1,
+                    a,
+                ]
+            })
+            .collect();
+        // A transparent pixel with non-zero RGB must keep every lane/bit.
+        control_simd[3] = [1.75, -0.5, f32::NAN, 0.0];
+        control_simd[10] = [f32::INFINITY, -0.25, 0.5, -0.0];
+        control_simd[17] = [0.25, f32::NAN, -0.5, f32::from_bits(0x7fc0_0001)];
+        let mut control_scalar = control_simd.clone();
+        color_matrix_3x4_f32x4(&mut control_simd, &controls_matrix);
+        scalar_color_matrix_3x4_f32x4(&mut control_scalar, &controls_matrix);
+        assert_f32x4_bits_eq(&control_simd, &control_scalar, "color_matrix_3x4_f32x4");
 
         // Translucent & masked normal compositing must match `over_mode(*dst, src.opacity(alpha), Normal)` to 0 ULP.
         let masks: Vec<f32> = (0..src.len())

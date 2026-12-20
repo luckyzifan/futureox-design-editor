@@ -157,6 +157,53 @@ public final class FutureoxMobileEngine {
         )
     }
 
+    /// Zero-JSON smart-guide world snap over `[x, y, w, h]` f64 rectangles.
+    /// Returns the same 30 IEEE-754 f64 words as the Web TypedArray packet ABI.
+    public func snapGuides(
+        movingRect: [Double],
+        parentRect: [Double]? = nil,
+        siblingRects: [Double] = [],
+        threshold: Double
+    ) throws -> [Double] {
+        guard movingRect.count == 4, parentRect == nil || parentRect?.count == 4 else {
+            throw FutureoxMobileError.invalidArgument
+        }
+        guard siblingRects.count % 4 == 0, siblingRects.count / 4 <= 65_536 else {
+            throw FutureoxMobileError.invalidArgument
+        }
+        var packet = [Double](repeating: 0.0, count: 30)
+        let status: Int32 = movingRect.withUnsafeBufferPointer { moving in
+            packet.withUnsafeMutableBufferPointer { output in
+                siblingRects.withUnsafeBufferPointer { siblings in
+                    let siblingCount = siblings.count / 4
+                    let siblingBase = siblings.isEmpty ? nil : siblings.baseAddress
+                    if let parentRect {
+                        return parentRect.withUnsafeBufferPointer { parent in
+                            futureox_mobile_snap_guides_f64(
+                                moving.baseAddress,
+                                parent.baseAddress,
+                                siblingBase,
+                                siblingCount,
+                                threshold,
+                                output.baseAddress
+                            )
+                        }
+                    }
+                    return futureox_mobile_snap_guides_f64(
+                        moving.baseAddress,
+                        nil,
+                        siblingBase,
+                        siblingCount,
+                        threshold,
+                        output.baseAddress
+                    )
+                }
+            }
+        }
+        try FutureoxMobileError.check(status)
+        return packet
+    }
+
     public func render(toIOSurfaceID surfaceID: UInt32) throws {
         guard let live = handle else { throw FutureoxMobileError.nullPointer }
         try FutureoxMobileError.check(futureox_mobile_session_render_iosurface(live, surfaceID))

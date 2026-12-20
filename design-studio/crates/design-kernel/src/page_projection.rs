@@ -16,18 +16,20 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 fn add_id<'a>(
-    id: &'a str,
+    id: &str,
     nodes: &'a DocumentNodes,
     included: &mut HashSet<&'a str>,
     queue: &mut VecDeque<&'a str>,
 ) {
-    if nodes.contains_key(id) && included.insert(id) {
-        queue.push_back(id);
+    if let Some((key, _)) = nodes.get_key_value(id)
+        && included.insert(key.as_str())
+    {
+        queue.push_back(key.as_str());
     }
 }
 
 fn add_component_value<'a>(
-    value: &'a Value,
+    value: &Value,
     nodes: &'a DocumentNodes,
     included: &mut HashSet<&'a str>,
     queue: &mut VecDeque<&'a str>,
@@ -56,7 +58,7 @@ fn add_component_value<'a>(
 }
 
 fn add_instance_swap_default<'a>(
-    property: &'a crate::components::Property,
+    property: &crate::components::Property,
     nodes: &'a DocumentNodes,
     included: &mut HashSet<&'a str>,
     queue: &mut VecDeque<&'a str>,
@@ -84,7 +86,16 @@ fn included_has_cross_page_reference(node: &Node) -> bool {
 
 /// Build a closed render document for `page_id`, or return `None` when the
 /// document needs the ordinary whole-document resolver.
+#[cfg(test)]
 pub(crate) fn build(source: &Document, page_id: &str) -> Result<Option<Document>, String> {
+    build_with_index(source, page_id, None)
+}
+
+pub(crate) fn build_with_index(
+    source: &Document,
+    page_id: &str,
+    index: Option<&crate::render_index::RenderIndex>,
+) -> Result<Option<Document>, String> {
     if source.color_management.is_some()
         || !source.animations.is_empty()
         || source.prototype.is_some()
@@ -96,29 +107,46 @@ pub(crate) fn build(source: &Document, page_id: &str) -> Result<Option<Document>
     };
     // These features resolve across page boundaries or construct document-wide
     // derived graphs; keep the complete resolver for them.
-    if source.nodes.values().any(|node| {
-        node.connector.is_some()
-            || node.repeat.is_some()
-            || node.spatial.is_some()
-            || node.vector_brush.is_some()
-            || node.mask_chain.is_some()
-    }) {
+    let has_cross_page_features = if let Some(idx) = index {
+        idx.has_connectors
+            || idx.has_repeats
+            || idx.has_spatial
+            || idx.has_vector_brush
+            || idx.has_mask_chain
+    } else {
+        source.nodes.values().any(|node| {
+            node.connector.is_some()
+                || node.repeat.is_some()
+                || node.spatial.is_some()
+                || node.vector_brush.is_some()
+                || node.mask_chain.is_some()
+        })
+    };
+    if has_cross_page_features {
         return Ok(None);
     }
 
     let nodes = &source.nodes;
-    let mut parent: HashMap<&str, &str> = HashMap::with_capacity(nodes.len());
-    for node in nodes.values() {
-        for child in &node.children {
-            parent.insert(child.as_str(), node.id.as_str());
+    let fallback_parent: Option<HashMap<&str, &str>> = if index.is_some() {
+        None
+    } else {
+        let mut parent: HashMap<&str, &str> = HashMap::with_capacity(nodes.len());
+        for node in nodes.values() {
+            for child in &node.children {
+                parent.insert(child.as_str(), node.id.as_str());
+            }
         }
-    }
-    let mut top_page: HashMap<&str, usize> = HashMap::new();
-    for (index, page) in source.pages.iter().enumerate() {
-        for child in &page.children {
-            top_page.insert(child.as_str(), index);
+        Some(parent)
+    };
+    let parent_of = |id: &str| -> Option<&str> {
+        if let Some(idx) = index {
+            idx.parents.parent_of(id)
+        } else {
+            fallback_parent
+                .as_ref()
+                .and_then(|map| map.get(id).copied())
         }
-    }
+    };
 
     let mut included = HashSet::<&str>::new();
     let mut queue = VecDeque::<&str>::new();
@@ -171,7 +199,7 @@ pub(crate) fn build(source: &Document, page_id: &str) -> Result<Option<Document>
         // set subtree when that container was reached only through an instance.
         let mut extra_sets: Vec<&str> = Vec::new();
         for &id in &included {
-            if let Some(&parent_id) = parent.get(id)
+            if let Some(parent_id) = parent_of(id)
                 && nodes[parent_id].component_set
                 && !included.contains(parent_id)
             {
@@ -207,12 +235,13 @@ pub(crate) fn build(source: &Document, page_id: &str) -> Result<Option<Document>
         stack.extend(node.children.iter().map(String::as_str));
     }
 
+    let mut top_page: Option<HashMap<&str, usize>> = None;
     let mut dependency_roots: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for &id in &included {
         if target_reachable.contains(id) {
             continue;
         }
-        let direct_parent = parent.get(id).copied();
+        let direct_parent = parent_of(id);
         if direct_parent.is_some_and(|parent_id| included.contains(parent_id)) {
             continue;
         }
@@ -223,9 +252,18 @@ pub(crate) fn build(source: &Document, page_id: &str) -> Result<Option<Document>
                 return Ok(None);
             }
             top = parent_id;
-            ancestor = parent.get(parent_id).copied();
+            ancestor = parent_of(parent_id);
         }
-        let Some(page_index) = top_page.get(top).copied() else {
+        let top_page_map = top_page.get_or_insert_with(|| {
+            let mut map = HashMap::new();
+            for (index, page) in source.pages.iter().enumerate() {
+                for child in &page.children {
+                    map.insert(child.as_str(), index);
+                }
+            }
+            map
+        });
+        let Some(page_index) = top_page_map.get(top).copied() else {
             return Ok(None);
         };
         dependency_roots
