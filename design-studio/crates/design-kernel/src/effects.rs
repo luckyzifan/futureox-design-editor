@@ -1527,21 +1527,9 @@ fn load_filtered_line<const CHANNELS: usize>(
     }
 }
 
-fn scatter_filtered_columns<const CHANNELS: usize>(
-    pixels: &mut [crate::blend::Pixel],
-    width: usize,
-    base: usize,
-    columns: usize,
-    height: usize,
-    values: &[[f32; CHANNELS]],
-) {
-    for row in 0..height {
-        let start = row * width + base;
-        for c in 0..columns {
-            pixels[start + c].0[4 - CHANNELS..].copy_from_slice(&values[c * height + row]);
-        }
-    }
-}
+use self::box_alpha::{gather_filtered_columns, scatter_filtered_columns};
+#[cfg(not(target_arch = "wasm32"))]
+use self::box_alpha::{gather_vertical_band_columns, scatter_vertical_band_columns};
 
 #[cfg(not(target_arch = "wasm32"))]
 fn horizontal_band<const CHANNELS: usize>(
@@ -1656,21 +1644,6 @@ fn parallel_box_lines<const CHANNELS: usize>(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn scatter_vertical_band_columns<const CHANNELS: usize>(
-    rows: &mut [&mut [crate::blend::Pixel]],
-    base: usize,
-    columns: usize,
-    length: usize,
-    values: &[[f32; CHANNELS]],
-) {
-    for (at, row) in rows.iter_mut().enumerate() {
-        for c in 0..columns {
-            row[base + c].0[4 - CHANNELS..].copy_from_slice(&values[c * length + at]);
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn vertical_band<const CHANNELS: usize>(
     rows: &mut [&mut [crate::blend::Pixel]],
     start: usize,
@@ -1705,13 +1678,7 @@ fn vertical_band<const CHANNELS: usize>(
     while base < columns {
         let count = column_block.min(columns - base);
         check_cancel(caller)?;
-        for (at, row) in rows.iter().enumerate() {
-            let pixels = &row[base..base + count];
-            for (c, pixel) in pixels.iter().enumerate() {
-                source_lines[c * length + at] =
-                    std::array::from_fn(|channel| pixel.0[4 - CHANNELS + channel]);
-            }
-        }
+        gather_vertical_band_columns(rows, base, count, length, &mut source_lines);
         for c in 0..count {
             if c > 0
                 && let Err(error) = check_cancel(caller)
@@ -1865,14 +1832,7 @@ fn box_pass_in_place_domain_core<const CHANNELS: usize>(
     while base < columns {
         let count = vertical_block.min(columns - base);
         crate::render_cancellation::checkpoint()?;
-        for at in 0..height {
-            let row = at * width + base;
-            let pixels = &input.pixels[row..row + count];
-            for (c, pixel) in pixels.iter().enumerate() {
-                source_lines[c * height + at] =
-                    std::array::from_fn(|channel| pixel.0[4 - CHANNELS + channel]);
-            }
-        }
+        gather_filtered_columns(&input.pixels, width, base, count, height, &mut source_lines);
         for c in 0..count {
             if c > 0
                 && let Err(error) = crate::render_cancellation::checkpoint()

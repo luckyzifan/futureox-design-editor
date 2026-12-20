@@ -10,6 +10,9 @@ pub(super) fn shade_normal_row(
     row: &mut [Pixel],
     color: Pixel,
 ) -> usize {
+    if let Some(masks) = mask.row_slice(y, origin_x, row.len()) {
+        return crate::native_accel::shade_solid_normal_masked(row, masks, color);
+    }
     let mut shaded = 0;
     for (i, dst) in row.iter_mut().enumerate() {
         let alpha = mask.at(origin_x + i as i32, y);
@@ -29,6 +32,9 @@ pub(super) fn fill_opaque_row(
     row: &mut [Pixel],
     src: Pixel,
 ) -> usize {
+    if let Some(masks) = mask.row_slice(y, origin_x, row.len()) {
+        return crate::native_accel::fill_opaque_solid_masked(row, masks, src);
+    }
     let mut x = 0usize;
     let mut shaded = 0usize;
     while x < row.len() {

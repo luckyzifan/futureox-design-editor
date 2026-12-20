@@ -710,6 +710,7 @@ version = "0.1.0"
 dependencies = [
  "foldhash",
  "futureox-design-foundation",
+ "futureox-design-native-accel",
  "serde",
  "serde_json",
 ]

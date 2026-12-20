@@ -578,13 +578,11 @@ impl Decoder {
             && matches!(self.space, None | Some(ColorSpace::Srgb))
         {
             let encoded = decoded.into_rgba8();
+            let len = encoded.as_raw().len();
             let mut pixels = Vec::new();
-            pixels
-                .try_reserve_exact(encoded.as_raw().len())
-                .map_err(|e| e.to_string())?;
-            for sample in encoded.pixels() {
-                pixels.extend_from_slice(&image_color::premultiplied_srgb8(sample.0).0);
-            }
+            pixels.try_reserve_exact(len).map_err(|e| e.to_string())?;
+            pixels.resize(len, 0.0);
+            image_color::premultiplied_srgb8_f32_slice(encoded.as_raw(), &mut pixels);
             return Ok(pixels);
         }
         if self.managed_srgb8_lut_eligible() {
@@ -640,10 +638,7 @@ impl Decoder {
                     self.profile = None;
                 }
                 self.transform.as_mut().unwrap().apply(&mut image)?;
-                let storage = image_color::SdrStorage::shared();
-                for pixel in image.pixels_mut() {
-                    pixel.0 = storage.pixel(pixel.0).0;
-                }
+                image_color::SdrStorage::shared().encode_in_place(image.as_mut());
             } else {
                 for p in image.pixels_mut() {
                     p.0 = Pixel::rgba(p[0], p[1], p[2], p[3]).rgba8_quantized().0;
@@ -790,15 +785,14 @@ pub fn srgb8_band_window(
         pixels
             .try_reserve_exact(out_floats)
             .map_err(|e| e.to_string())?;
-        for row in y_rel..y_rel + h {
+        pixels.resize(out_floats, 0.0);
+        for (row_idx, row) in (y_rel..y_rel + h).enumerate() {
             let start = row as usize * stride + left;
-            let slice = &band[start..start + row_bytes];
-            for sample in slice.chunks_exact(4) {
-                pixels.extend_from_slice(
-                    &image_color::premultiplied_srgb8([sample[0], sample[1], sample[2], sample[3]])
-                        .0,
-                );
-            }
+            let dst_start = row_idx * row_bytes;
+            image_color::premultiplied_srgb8_f32_slice(
+                &band[start..start + row_bytes],
+                &mut pixels[dst_start..dst_start + row_bytes],
+            );
         }
         return Ok(pixels);
     }
