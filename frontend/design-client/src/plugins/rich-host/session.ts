@@ -356,25 +356,22 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     return cachedStaged
   }
-  function findParentInDoc(doc: DesignDocument, id: string): { parentId?: string; pageId: string } {
-    for (const page of doc.pages) {
-      if (page.children.includes(id)) return { parentId: page.id, pageId: page.id }
+  // The guest only reads authored/current staged snapshots, never mutable drafts.
+  const topology = new WeakMap<DesignDocument, { parents: ReturnType<typeof allParents>; pages: Set<string> }>()
+  function snapshotTopology(doc: DesignDocument) {
+    let index = topology.get(doc)
+    if (!index) {
+      index = { parents: allParents(doc), pages: new Set(doc.pages.map(page => page.id)) }
+      topology.set(doc, index)
     }
-    for (const [candidateId, candidate] of Object.entries(doc.nodes)) {
-      if (candidate.children.includes(id)) {
-        // Walk up to find owning page
-        let cur = candidateId
-        for (let guard = 0; guard < 256; guard++) {
-          const owningPage = doc.pages.find(p => p.children.includes(cur))
-          if (owningPage) return { parentId: candidateId, pageId: owningPage.id }
-          const nextParent = Object.entries(doc.nodes).find(([, n]) => n.children.includes(cur))?.[0]
-          if (!nextParent) break
-          cur = nextParent
-        }
-        return { parentId: candidateId, pageId: doc.pages[0]?.id ?? '' }
-      }
-    }
-    return { parentId: undefined, pageId: doc.pages[0]?.id ?? '' }
+    return index
+  }
+  function findParentInDoc(doc: DesignDocument, id: string) {
+    const { parents, pages } = snapshotTopology(doc)
+    const parentId = parents.get(id)
+    let page = parentId
+    for (let depth = 0; page && depth < 256 && !pages.has(page); depth++) page = parents.get(page)
+    return { parentId, pageId: page && pages.has(page) ? page : doc.pages[0]?.id ?? '', parents }
   }
 
   function failIfReplaced() {
@@ -1199,8 +1196,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function toTransform(matrix: Matrix) {
     return [[matrix[0], matrix[2], matrix[4]], [matrix[1], matrix[3], matrix[5]]]
   }
-  function absoluteBox(id: string, node: DesignNode, doc: DesignDocument) {
-    const matrix = worldMatrix(doc, id)
+  function absoluteBox(id: string, node: DesignNode, doc: DesignDocument, matrix = worldMatrix(doc, id)) {
     return bounds([
       apply(matrix, { x: 0, y: 0 }),
       apply(matrix, { x: node.width, y: 0 }),
@@ -1226,7 +1222,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const { document: doc } = stagedView()
     const node = doc.nodes[id]
     if (!node) return null
-    const { parentId, pageId } = findParentInDoc(doc, id)
+    const { parentId, pageId, parents } = findParentInDoc(doc, id)
+    const absolute = worldMatrix(doc, id, parents)
     const type = figmaType(node)
     const same = node.radii.every(radius => radius === node.radii[0])
     const layout = node.layout
@@ -1295,8 +1292,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       height: node.kind === 'line' && node.height <= 0.01 ? 0 : node.height,
       rotation: rotationOf(node.transform),
       relativeTransform: toTransform(node.transform),
-      absoluteTransform: toTransform(worldMatrix(doc, id)),
-      absoluteBoundingBox: absoluteBox(id, node, doc),
+      absoluteTransform: toTransform(absolute),
+      absoluteBoundingBox: absoluteBox(id, node, doc, absolute),
       visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL',
       fills: toFigmaFills(node.fills, images, imageUrls, id),
       strokes: node.strokes.map(item => ({ ...toFigmaFills([item.paint], images, imageUrls)[0], strokeWeight: item.width })),
