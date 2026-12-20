@@ -106,6 +106,15 @@ export function assembleCpuTilePixels(
     const copyWidth = Math.min(tile.width - srcStartX, viewportWidth - dstStartX)
     const copyHeight = Math.min(tile.height - srcStartY, viewportHeight - dstStartY)
     if (copyWidth <= 0 || copyHeight <= 0) continue
+    if (srcStartX === 0 && dstStartX === 0 && copyWidth === tile.width && copyWidth === viewportWidth) {
+      const srcStart = srcStartY * tile.width * 4
+      const byteLength = copyHeight * viewportWidth * 4
+      const slice = srcStart === 0 && byteLength === tile.bytes.byteLength
+        ? tile.bytes
+        : tile.bytes.subarray(srcStart, srcStart + byteLength)
+      output.set(slice, dstStartY * viewportWidth * 4)
+      continue
+    }
     const rowBytes = copyWidth * 4
     for (let row = 0; row < copyHeight; row += 1) {
       const srcOffset = ((srcStartY + row) * tile.width + srcStartX) * 4
