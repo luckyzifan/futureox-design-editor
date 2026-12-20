@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, parseDisplayDither, parseHdrDisplay, selectDisplayDither, selectDisplayFrequencyHz, selectHdrDisplay, selectWindowDisplay } from '../src/display-policy.mjs'
+import { EventEmitter } from 'node:events'
+import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, parseDisplayDither, parseHdrDisplay, selectDisplayDither, selectDisplayFrequencyHz, selectHdrDisplay, selectWindowDisplay, watchWindowDisplayFrequency } from '../src/display-policy.mjs'
 import { displayProbeCapability, displayProbeReport, probeHostDisplay } from '../src/display-probe.mjs'
 
 test('HDR display launches stay off unless the host explicitly opts in', () => {
@@ -163,7 +164,8 @@ test('main forwards the launch display frequency and refresh-rate-derived budget
   // Cross-display moves, display topology/metric changes and wake re-report the frequency.
   assert.match(main, /watchWindowDisplayFrequency\(ownedWindow, screen, powerMonitor\)/)
   const policy = await readFile(new URL('../src/display-policy.mjs', import.meta.url), 'utf8')
-  assert.match(policy, /selectWindowDisplay\(screen, window\.getBounds\?\.\(\)\)/)
+  assert.match(policy, /const bounds = window\.getBounds\?\.\(\)/)
+  assert.match(policy, /selectWindowDisplay\(screen, bounds\)/)
   assert.match(policy, /const topology = \['display-added', 'display-removed', 'display-metrics-changed'\]/)
   assert.match(policy, /powerMonitor\.on\('resume', publish\)/)
   assert.match(policy, /contents\.send\('design-desktop:display-frequency', hz\)/)
@@ -283,4 +285,36 @@ test('the probe never spawns on macOS/Linux and fails closed on every error', ()
   assert.equal(probeHostDisplay({ ...ok(), spawn: () => ({ error: new Error('missing'), status: null }) }), undefined)
   assert.equal(probeHostDisplay({ ...ok(), spawn: () => { throw new Error('boom') } }), undefined)
   assert.equal(probeHostDisplay({ ...ok(), spawn: () => ({ status: 0, stdout: '{"schema":2}' }) }), undefined)
+})
+
+test('coalesces identical bounds only, rematching after wake, reload and failed probes', () => {
+  const bounds = { x: 0, y: 0, width: 1280, height: 820 }
+  const sent = []
+  const webContents = Object.assign(new EventEmitter(), { send: (_, hz) => sent.push(hz) })
+  const window = Object.assign(new EventEmitter(), { isDestroyed: () => false, getBounds: () => bounds, webContents })
+  const power = new EventEmitter()
+  let matches = 0, hz = 120
+  const screen = Object.assign(new EventEmitter(), { getDisplayMatching() {
+    matches++
+    if (hz === null) throw Error('temporary display failure')
+    return { displayFrequency: hz }
+  } })
+  const detach = watchWindowDisplayFrequency(window, screen, power)
+  webContents.emit('did-finish-load')
+  for (let i = 0; i < 100; i++) { window.emit('move'); window.emit('resize') }
+  assert.equal(matches, 1)
+  bounds.x++
+  window.emit('move')
+  assert.equal(matches, 2)
+  hz = 144
+  screen.emit('display-metrics-changed')
+  hz = null
+  power.emit('resume')
+  hz = 60
+  window.emit('resize')
+  webContents.emit('did-finish-load')
+  assert.deepEqual(sent, [120, 144, undefined, 60, 60])
+  detach()
+  assert.equal(window.listenerCount('move'), 0)
+  assert.equal(window.listenerCount('resize'), 0)
 })

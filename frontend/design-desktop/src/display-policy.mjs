@@ -77,25 +77,37 @@ export function selectWindowDisplay(screen, bounds, fallback) {
  * and wake. A newly loaded renderer starts with its launch arguments. */
 export function watchWindowDisplayFrequency(window, screen, powerMonitor) {
   const contents = window.webContents
-  const layout = ['move', 'resize', 'maximize', 'unmaximize', 'restore', 'focus', 'enter-full-screen', 'leave-full-screen']
+  const layout = ['maximize', 'unmaximize', 'restore', 'focus', 'enter-full-screen', 'leave-full-screen']
   const topology = ['display-added', 'display-removed', 'display-metrics-changed']
-  let last
-  const publish = () => {
+  let last, lastBounds
+  // A single bounds update can produce both move and resize. Never reuse
+  // the match across display changes, reloads, focus changes or wake.
+  const update = (geometryOnly) => {
     if (window.isDestroyed() || contents.isDestroyed?.()) return
-    const hz = selectDisplayFrequencyHz(selectWindowDisplay(screen, window.getBounds?.()))
+    const bounds = window.getBounds?.()
+    if (geometryOnly && lastBounds && bounds?.x === lastBounds.x && bounds.y === lastBounds.y &&
+        bounds.width === lastBounds.width && bounds.height === lastBounds.height) return
+    const hz = selectDisplayFrequencyHz(selectWindowDisplay(screen, bounds))
+    lastBounds = hz === undefined ? undefined : { ...bounds }
     if (hz === last) return
     last = hz
     contents.send('design-desktop:display-frequency', hz)
   }
+  const publish = () => update(false)
+  const onBounds = () => update(true)
   const reload = () => {
     last = null
     publish()
   }
+  window.on('move', onBounds)
+  window.on('resize', onBounds)
   for (const event of layout) window.on(event, publish)
   for (const event of topology) screen.on(event, publish)
   powerMonitor.on('resume', publish)
   contents.on('did-finish-load', reload)
   return () => {
+    window.removeListener('move', onBounds)
+    window.removeListener('resize', onBounds)
     for (const event of layout) window.removeListener(event, publish)
     for (const event of topology) screen.removeListener(event, publish)
     powerMonitor.removeListener('resume', publish)
