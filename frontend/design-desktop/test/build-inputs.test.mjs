@@ -272,7 +272,7 @@ test('profile capture admits a completed profiling install while a normal deskto
 })
 
 
-test('promoted idle-warm selection flags are not forced off by desktop switch forwarding', () => {
+test('opt-in idle-warm selection flags are not forced off by desktop switch forwarding', () => {
   const forced = rendererSwitchEnvironment(renderExperiments({}))
   for (const name of ['VITE_DESIGN_TEXT_SELECTION_WARM', 'VITE_DESIGN_VECTOR_SELECTION_WARM',
     'VITE_DESIGN_VIEWPORT_POSE_WARM']) {
@@ -281,6 +281,16 @@ test('promoted idle-warm selection flags are not forced off by desktop switch fo
     assert.deepEqual(renderExperiments({ [name]: '0' }), [])
   }
   assert.equal(Object.hasOwn(forced, 'VITE_DESIGN_OVERVIEW_WARM_AFTER_PRESENT'), false)
+})
+
+test('drag control switches pass through to Vite untouched by the opt-in switch environment', () => {
+  // Promoted flags default on when absent; an explicit shell '0' must reach
+  // Vite's loadEnv through the process environment rather than being
+  // overwritten by the strict opt-in experiment list.
+  const defaults = rendererSwitchEnvironment(renderExperiments({}))
+  assert.equal('VITE_DESIGN_DEFER_DRAG_REPARENT' in defaults, false)
+  const merged = { ...{ VITE_DESIGN_DEFER_DRAG_REPARENT: '0' }, ...defaults }
+  assert.equal(merged.VITE_DESIGN_DEFER_DRAG_REPARENT, '0')
 })
 
 test('the presentation switches used for stale checks match the exact Vite environment', () => {

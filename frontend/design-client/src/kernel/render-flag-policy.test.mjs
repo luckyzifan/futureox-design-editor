@@ -54,6 +54,15 @@ test('opt-in flags require exact string "1" and promoted flags disable only on e
   assert.equal(isDefaultOnFlagEnabled({ VITE_DESIGN_DYNAMIC_UNIFORMS: '0' }, 'VITE_DESIGN_DYNAMIC_UNIFORMS'), false)
 })
 
+test('deferred cross-parent reparenting requires the explicit host opt-in', () => {
+  const flag = 'VITE_DESIGN_DEFER_DRAG_REPARENT'
+  assert.ok(EXPERIMENTAL_OPT_IN_FLAGS.includes(flag))
+  assert.equal(PROMOTED_DEFAULT_ON_FLAGS.includes(flag), false)
+  for (const off of [undefined, '', '0', 'true', 'false', 0, 1, true])
+    assert.equal(isOptInFlagEnabled({ [flag]: off }, flag), false)
+  assert.equal(isOptInFlagEnabled({ [flag]: '1' }, flag), true)
+})
+
 test('generation freshness rejects invalid/future generations and marks stale generations independent of feature flags', () => {
   assert.equal(evaluateRenderGeneration(4, 4), 'current')
   assert.equal(evaluateRenderGeneration(0, 0), 'current')
@@ -108,6 +117,8 @@ test('source files never invert registered opt-in or promoted flag polarities', 
       const inverted = new RegExp(`import\\.meta\\.env\\.${flag}\\s*===\\s*['"]1['"]`)
       if (inverted.test(content)) violations.push(`${rel}: promoted default-on flag ${flag} checked with === '1'`)
     }
+    if (rel.endsWith('Canvas.tsx') && !content.includes("isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_DEFER_DRAG_REPARENT')"))
+      violations.push(`${rel}: deferred drag reparent must use isOptInFlagEnabled`)
   }
   assert.deepEqual(violations, [])
 })
