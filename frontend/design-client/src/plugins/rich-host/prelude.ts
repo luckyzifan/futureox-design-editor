@@ -174,6 +174,7 @@ function wrap(id) {
           default: return false
         }
       }
+      if (key === 'exportSettings') return !dead.has(id) && Array.isArray(read(id).exportSettings)
       if (key === 'children' || key === 'appendChild' || key === 'insertChild') {
         if (dead.has(id)) return false
         const type = read(id).type
