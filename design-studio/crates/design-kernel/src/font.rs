@@ -18,17 +18,17 @@ use std::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 mod fallback;
-mod pretty_wrap;
-pub mod sfnt;
 pub(crate) use crate::text_model::validate_node_with_color;
 pub use crate::text_model::{
     FontResource, SKETCH_UI_DISPLAY_ID, SKETCH_UI_TEXT_ID, SketchSourceNames, TextCase,
     TextParagraph, TextRun, TextStyle, TextVariation, valid_run_variations, validate_node,
 };
 use crate::text_model::{TextMetrics, TextSize, sketch_source_names_by_node, valid_font_id};
+pub use futureox_design_text::sfnt;
 #[cfg(not(target_arch = "wasm32"))]
-use sfnt::checked_face_name;
-pub use sfnt::face_name_value;
+use futureox_design_text::sfnt::checked_face_name;
+pub use futureox_design_text::sfnt::face_name_value;
+use futureox_design_text::wrap::{balanced_wrap_width, greedy_wrap_ranges};
 
 /// Parse OpenType `fvar` axes and named instances from a TTF/OTF font buffer.
 pub fn font_variation_axes(bytes: &[u8]) -> Result<serde_json::Value, String> {
@@ -1589,109 +1589,6 @@ fn text_truncation_limit(node: &crate::scene::Node) -> Option<f64> {
         return None;
     }
     (node.height.is_finite() && node.height > 0.).then_some(node.height)
-}
-
-fn greedy_wrap_ranges(
-    entries: &[(usize, f64)],
-    paragraph: std::ops::Range<usize>,
-    maximum: f64,
-    [list_indent, first_indent]: [f64; 2],
-    overflow_unbroken: bool,
-    measure: impl Fn(usize) -> (bool, f64),
-    can_break: impl Fn(usize) -> bool,
-) -> Vec<std::ops::Range<usize>> {
-    let mut ranges = Vec::new();
-    let mut begin = 0;
-    while begin < entries.len() {
-        let mut end = begin;
-        let mut advance = 0.;
-        let mut legal = None;
-        while end < entries.len() {
-            // Compare occupied width directly: subtracting the inset from an
-            // exact-fit Hug width can round down. A space that itself
-            // overflows hangs on this line. Breaking there rewinds to the
-            // previous legal break and drops the word that already fit.
-            let (hanging, tracking) = measure(end);
-            if end > begin
-                && !hanging
-                && advance + entries[end].1 - tracking
-                    + list_indent
-                    + if begin == 0 { first_indent } else { 0. }
-                    > maximum
-            {
-                break;
-            }
-            advance += entries[end].1;
-            end += 1;
-            if can_break(end) {
-                legal = Some(end);
-            }
-        }
-        if end < entries.len() {
-            let fitting = legal.filter(|index| *index > begin);
-            if let Some(index) = fitting {
-                end = index;
-            } else if overflow_unbroken {
-                // No legal break fits. Keep an unbreakable run whole so an
-                // overflowing token (such as fallback-font text in an authored
-                // box) overflows on one line instead of splitting mid-token,
-                // then resume at the next legal break after the overflow.
-                while end < entries.len() {
-                    end += 1;
-                    if end == entries.len() || can_break(end) {
-                        break;
-                    }
-                }
-            }
-        }
-        let from = if begin == 0 {
-            paragraph.start
-        } else {
-            entries[begin].0
-        };
-        let to = entries.get(end).map_or(paragraph.end, |entry| entry.0);
-        ranges.push(from..to);
-        begin = end;
-    }
-    ranges
-}
-
-/// Smallest width that still wraps into the greedy line count. That is the
-/// Figma Balance result: the same number of lines, with the longest one as
-/// short as the legal breaks allow.
-fn balanced_wrap_width(
-    entries: &[(usize, f64)],
-    maximum: f64,
-    target_lines: usize,
-    lines_at: impl Fn(f64) -> usize,
-) -> f64 {
-    if target_lines < 2 || entries.is_empty() {
-        return maximum;
-    }
-    let widest = entries
-        .iter()
-        .map(|(_, advance)| *advance)
-        .fold(0., f64::max);
-    let mut low = widest.min(maximum);
-    let mut high = maximum;
-    if low >= high - 1e-4 {
-        return maximum;
-    }
-    if lines_at(low) <= target_lines {
-        return low;
-    }
-    for _ in 0..32 {
-        if high - low <= 0.01 {
-            break;
-        }
-        let mid = (low + high) * 0.5;
-        if lines_at(mid) <= target_lines {
-            high = mid;
-        } else {
-            low = mid;
-        }
-    }
-    high
 }
 
 /// Underline top offset and thickness for a Figma line box, in pixels below
@@ -3811,7 +3708,7 @@ impl Fonts {
                     &can_break,
                 );
                 if style.wrap_style == "pretty" && style.writing_mode != "vertical" {
-                    pretty_wrap::avoid_orphan(
+                    futureox_design_text::wrap::avoid_orphan(
                         text,
                         &entries,
                         &mut greedy,
