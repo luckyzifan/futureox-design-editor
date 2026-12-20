@@ -219,7 +219,7 @@ function removeNodes(doc: DesignDocument, selected: string[]): string[] {
   for (const id of removed) delete doc.nodes[id]
   return removed
 }
-function moveNodes(doc: DesignDocument, selected: string[], parent: string, index?: unknown, preserveWorld = true, allowPreRemovalEnd = false): string[] {
+function moveNodes(doc: DesignDocument, selected: string[], parent: string, index?: unknown, preserveWorld = true, usePreRemovalIndex = false): string[] {
   const parents = allParents(doc), top = roots(doc, selected, parents), moving = new Set(subtree(doc, top, parents))
   if (moving.has(parent)) fail('cyclic_parent', 'A node cannot be moved into its own subtree')
   childList(doc, parent, true, parents)
@@ -233,11 +233,12 @@ function moveNodes(doc: DesignDocument, selected: string[], parent: string, inde
     if (preserveWorld) transforms.set(id, reparentedTransform(parentWorld!, worldMatrix(doc, id, parents)))
   }
   const lists = [...new Set([...top.map(id => parents.get(id)!), parent])].map(owner => ({ parent: owner, children: childList(doc, owner, true, parents) }))
-  const originalCount = childList(doc, parent, true, parents).length
-  const remaining = originalCount - top.filter(id => parents.get(id) === parent).length
-  // Figma insertChild allows the terminal slot of the current parent even
-  // when the inserted layer is already a child. Core node.move stays post-removal.
-  const at = insertionIndex(allowPreRemovalEnd && index === originalCount ? remaining : index, remaining)
+  const siblings = childList(doc, parent, true, parents)
+  const remaining = siblings.length - top.filter(id => parents.get(id) === parent).length
+  // Only local Figma insertChild uses a pre-removal index for a single node.
+  // The public node.move API continues to use a post-removal index.
+  const previousIndex = usePreRemovalIndex && top.length === 1 ? siblings.indexOf(top[0]) : -1
+  const at = insertionIndex(typeof index === 'number' && previousIndex >= 0 && previousIndex < index ? index - 1 : index, remaining)
   applyChildListPlan(doc, planChildReparent(CORE_SELECTION_PROFILE, top.map(id => ({ id, parent: parents.get(id)! })), lists, parent, at))
   applyTransformPlan(doc, [...transforms].map(([id, transform]) => ({ id, transform })))
   return top

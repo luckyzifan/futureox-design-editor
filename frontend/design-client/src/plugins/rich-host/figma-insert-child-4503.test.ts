@@ -60,3 +60,28 @@ it('rejects an index beyond the pre-removal end without editing the document', a
     expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
   }finally{editor.dispose()}
 })
+
+it('preserves an unselected trailing layer while moving existing siblings before it', async () => {
+  const doc=blank('Figma pre-removal index with a trailing anchor')
+  const a=node('ellipse',9,18,20,15), b=node('rectangle',28,32,23,17)
+  const c=node('ellipse',52,40,13,12), anchor=node('rectangle',191,200,15,15)
+  Object.assign(doc.nodes, Object.fromEntries([a,b,c,anchor].map(n=>[n.id,n])))
+  doc.pages[0].children=[a.id,b.id,c.id,anchor.id]
+  const editor=new Editor(doc)
+  try{
+    const before=encodeDocumentBinary(editor.authoredDocument)
+    const plugin=await launch(editor,`
+      const parent=figma.currentPage
+      const [a,b,c,anchor]=parent.children
+      const slot=parent.children.indexOf(anchor)
+      for(const item of [c,a,b]) parent.insertChild(slot,item)
+      figma.closePlugin()
+    `)
+    try{
+      const after=decodeDocumentBinary(encodeDocumentBinary(editor.authoredDocument)) as DesignDocument
+      expect(after.pages[0].children).toEqual([c.id,a.id,b.id,anchor.id])
+      for(const n of [a,b,c,anchor])expect(after.nodes[n.id].transform).toEqual(n.transform)
+      editor.undo();expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
+    }finally{plugin.close()}
+  }finally{editor.dispose()}
+})
