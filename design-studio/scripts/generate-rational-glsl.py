@@ -102,6 +102,13 @@ def translate(source):
     source=source.replace('textureDimensions(', 'textureSize(')
     source=re.sub(r'\bu\(([^()]+)\)',r'u[\1]',source)
     source=source.replace('select(', 'rfSelect(')
+    # GLSL ES reserves `sample` (as a stage input qualifier) even though WGSL
+    # accepts it as an ordinary local name. Rename it in code, preserving
+    # comments, so generated shaders compile on WebGL2 drivers instead of
+    # accumulating hand-edited drift.
+    parts=re.split(r'(//[^\n]*)',source)
+    source=''.join(part if index%2 else re.sub(r'\bsample\b','texel',part)
+                   for index,part in enumerate(parts))
     # GLSL comparisons of vectors use named builtins.
     source=source.replace('q<ivec2(0)','lessThan(q,ivec2(0))').replace('q>=ivec2(u[1].zw)','greaterThanEqual(q,ivec2(u[1].zw))').replace('q>=ivec2(u[2].zw)','greaterThanEqual(q,ivec2(u[2].zw))')
     source=re.sub(r'all\(([\w.]+)==(uvec[234]\(0u?\))\)',r'all(equal(\1,\2))',source)

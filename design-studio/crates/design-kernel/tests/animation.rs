@@ -37,12 +37,14 @@ fn animated() -> Document {
         name: "Move".into(),
         page_id: "p".into(),
         motion: None,
+        motion_blur: None,
         duration_ms: 1000.,
         delay_ms: 0.,
         repeat: Repeat::Once,
         tracks: vec![Track {
             node_id: "r".into(),
             rotation_turns: 0,
+            motion_path: None,
             keyframes: vec![
                 Keyframe {
                     time_ms: 0.,
@@ -500,12 +502,14 @@ fn spacing_document() -> (Document, Pose, Pose) {
         name: "Move".into(),
         page_id: "p".into(),
         motion: None,
+        motion_blur: None,
         duration_ms: 1000.,
         delay_ms: 0.,
         repeat: Repeat::Once,
         tracks: vec![Track {
             node_id: "board".into(),
             rotation_turns: 0,
+            motion_path: None,
             keyframes: vec![
                 Keyframe {
                     time_ms: 0.,
@@ -648,6 +652,7 @@ fn spacing_reflow_keeps_existing_position_tracks() {
     doc.animations[0].tracks.push(Track {
         node_id: "b".into(),
         rotation_turns: 0,
+        motion_path: None,
         keyframes: vec![
             Keyframe {
                 time_ms: 0.,
@@ -693,12 +698,14 @@ fn flip_keyframes_interpolate_through_a_collapsed_axis_and_keep_invertible_sampl
         name: "Flip".into(),
         page_id: "p".into(),
         motion: None,
+        motion_blur: None,
         duration_ms: 1000.,
         delay_ms: 0.,
         repeat: Repeat::Once,
         tracks: vec![Track {
             node_id: "r".into(),
             rotation_turns: 0,
+            motion_path: None,
             keyframes: vec![
                 Keyframe {
                     time_ms: 0.,
@@ -747,12 +754,14 @@ fn visibility_keyframes_are_compatible_and_step_at_the_next_keyframe() {
         name: "Fade".into(),
         page_id: "p".into(),
         motion: None,
+        motion_blur: None,
         duration_ms: 1000.,
         delay_ms: 0.,
         repeat: Repeat::Once,
         tracks: vec![Track {
             node_id: "r".into(),
             rotation_turns: 0,
+            motion_path: None,
             keyframes: vec![
                 Keyframe {
                     time_ms: 0.,

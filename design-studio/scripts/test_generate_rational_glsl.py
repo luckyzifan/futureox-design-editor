@@ -33,6 +33,17 @@ class MaterialTests(unittest.TestCase):
                 f'{path.name} uses implementation-defined GLSL round',
             )
 
+    def test_glsl_es_reserved_sample_identifier_is_renamed(self):
+        translated = generator['translate']('let sample:f32=1.0; return sample;')
+        self.assertNotRegex(translated, r'\bsample\b')
+        self.assertIn('texel', translated)
+        for path in sorted((generator['ROOT'] / 'frontend/design-client/src/kernel/gpu').glob('*.glsl')):
+            code = re.sub(r'//[^\n]*', '', path.read_text())
+            self.assertIsNone(
+                re.search(r'\bsample\b', code),
+                f'{path.name} keeps the reserved GLSL sample identifier',
+            )
+
     def test_unknown_declaration_and_array_are_rejected(self):
         for text in ["let x=other();", "fn x()->array<vec4<u32>,5>{}"]:
             with self.assertRaises((KeyError, ValueError)):

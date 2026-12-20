@@ -2,6 +2,7 @@ use crate::{
     math::Point,
     path::{Contour, area},
 };
+use foldhash::{HashMap, HashMapExt};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -197,8 +198,7 @@ pub fn boolean_with_rules(
     }
     let cell = weld_tol;
     let weld_sq = weld_tol * weld_tol;
-    let mut grid: std::collections::HashMap<(i64, i64), Vec<usize>> =
-        std::collections::HashMap::with_capacity(endpoints.len());
+    let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::with_capacity(endpoints.len());
     for (i, &p) in endpoints.iter().enumerate() {
         let cx = (p.x / cell).floor() as i64;
         let cy = (p.y / cell).floor() as i64;

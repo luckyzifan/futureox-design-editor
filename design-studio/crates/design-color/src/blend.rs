@@ -97,9 +97,16 @@ pub fn sample_from(x: f64, y: f64, at: impl Fn(i32, i32) -> Pixel) -> Pixel {
 /// Bilinearly interpolate four premultiplied texels with the exact per-channel
 /// rounding shared by every software/GPU-compatible sampler.
 pub fn sample_bilinear_texels(p: [Pixel; 4], u: f32, v: f32) -> Pixel {
-    Pixel(std::array::from_fn(|channel| {
-        crate::sampling::bilinear(p.map(|pixel| pixel.0[channel]), u, v)
-    }))
+    let (mut out, mask) = futureox_design_native_accel::bilinear_certified_rgba(p, u, v);
+    if mask == 0xF {
+        return out;
+    }
+    for channel in 0..4 {
+        if (mask & (1u32 << channel)) == 0 {
+            out.0[channel] = crate::sampling::bilinear(p.map(|pixel| pixel.0[channel]), u, v);
+        }
+    }
+    out
 }
 
 pub fn sample_linear_from(x: f64, y: f64, at: impl Fn(i32, i32) -> Pixel) -> Pixel {
@@ -150,6 +157,16 @@ impl Surface {
             return;
         }
         let mode = BlendMode::from_name(mode);
+        if tint.0[3] > 0.
+            && futureox_design_native_accel::apply_tint_pixels(
+                &mut self.pixels,
+                tint,
+                mode,
+                quantize_rgba8,
+            )
+        {
+            return;
+        }
         for p in &mut self.pixels {
             if p.0[3] > 0. {
                 let tinted = p.tint_atop(tint, mode);
@@ -321,11 +338,132 @@ impl Surface {
         let (ix, iy) = (fx as i32, fy as i32);
         if let Some(ps) = self.interior_texels(ix, iy) {
             let (u, v) = ((sx - fx) as f32, (sy - fy) as f32);
-            return Pixel(std::array::from_fn(|c| {
-                crate::sampling::bilinear(ps.map(|p| p.0[c]), u, v)
-            }));
+            return sample_bilinear_texels(ps, u, v);
         }
         sample_linear_from(x, y, |x, y| self.at(x, y))
+    }
+
+    /// Batched exact linear-light scanline sampling at fixed vertical coordinate
+    /// `y` and horizontal coordinates `xs`, matching `self.sample_linear(xs[i], y)`
+    /// bit-for-bit while routing certified interior spans through native SIMD /
+    /// AArch64 assembly.
+    pub fn sample_linear_row(&self, xs: &[f64], y: f64, dst: &mut [Pixel]) {
+        assert_eq!(xs.len(), dst.len(), "sample_linear_row length mismatch");
+        if xs.is_empty() {
+            return;
+        }
+        let sy = y - 0.5;
+        let fy = sy.floor();
+        let rel_y = (fy as i32 as i64) - i64::from(self.rect.y);
+        let w = self.rect.w as usize;
+        let h = self.rect.h as usize;
+        let v = (sy - fy) as f32;
+        if w >= 2
+            && h >= 2
+            && sy.is_finite()
+            && rel_y >= 0
+            && (rel_y as usize) + 1 < h
+            && (0.0..=1.0).contains(&v)
+        {
+            let iy = rel_y as i32;
+            let origin_x = i64::from(self.rect.x);
+            let max_ix = (w - 1) as i64;
+            // Fixed-stack chunking keeps zero heap allocation per scanline.
+            const CHUNK: usize = 256;
+            let mut ix_buf = [0i32; CHUNK];
+            let mut u_buf = [0.0f32; CHUNK];
+            let mut retry_flags = [0u8; CHUNK];
+            let mut offset = 0usize;
+            while offset < xs.len() {
+                let n = (xs.len() - offset).min(CHUNK);
+                for i in 0..n {
+                    let sx = xs[offset + i] - 0.5;
+                    if !sx.is_finite() {
+                        ix_buf[i] = -1;
+                        u_buf[i] = f32::NAN;
+                    } else {
+                        let fx = sx.floor();
+                        let rel_x = (fx as i32 as i64) - origin_x;
+                        if rel_x < 0 || rel_x >= max_ix {
+                            ix_buf[i] = -1;
+                            u_buf[i] = 0.0;
+                        } else {
+                            ix_buf[i] = rel_x as i32;
+                            u_buf[i] = (sx - fx) as f32;
+                        }
+                    }
+                }
+                let retries = futureox_design_native_accel::bilinear_row_certified(
+                    futureox_design_native_accel::BilinearRowSource {
+                        pixels: &self.pixels,
+                        width: w,
+                        height: h,
+                    },
+                    futureox_design_native_accel::BilinearRowCoords {
+                        iy,
+                        v,
+                        ix: &ix_buf[..n],
+                        u: &u_buf[..n],
+                    },
+                    1.0,
+                    &mut dst[offset..offset + n],
+                    &mut retry_flags[..n],
+                );
+                if retries != 0 {
+                    for i in 0..n {
+                        if retry_flags[i] != 0 {
+                            dst[offset + i] = self.sample_linear(xs[offset + i], y);
+                        }
+                    }
+                }
+                offset += n;
+            }
+            return;
+        }
+        for (slot, &x) in dst.iter_mut().zip(xs.iter()) {
+            *slot = self.sample_linear(x, y);
+        }
+    }
+
+    /// Allocation-free variant of [`Self::sample_linear_row`] for unit-stepped
+    /// pixel centers `x_start + col + 0.5` along fixed vertical `y`.
+    pub fn sample_linear_unit_span(&self, x_start: f64, y: f64, dst: &mut [Pixel]) {
+        const CHUNK: usize = 256;
+        let mut xs = [0.0f64; CHUNK];
+        let mut offset = 0usize;
+        while offset < dst.len() {
+            let n = (dst.len() - offset).min(CHUNK);
+            for i in 0..n {
+                xs[i] = x_start + f64::from((offset + i) as u32) + 0.5;
+            }
+            self.sample_linear_row(&xs[..n], y, &mut dst[offset..offset + n]);
+            offset += n;
+        }
+    }
+
+    /// Allocation-free variant of [`Self::sample_linear_row`] for clamped
+    /// backdrop resolve coordinates `(px + 0.5 - origin_x).clamp(min_x, max_x)`.
+    pub fn sample_linear_clamped_span(
+        &self,
+        start_px: i32,
+        origin_x: f64,
+        min_x: f64,
+        max_x: f64,
+        y: f64,
+        dst: &mut [Pixel],
+    ) {
+        const CHUNK: usize = 256;
+        let mut xs = [0.0f64; CHUNK];
+        let mut offset = 0usize;
+        while offset < dst.len() {
+            let n = (dst.len() - offset).min(CHUNK);
+            for i in 0..n {
+                let px = start_px + (offset + i) as i32;
+                xs[i] = (f64::from(px) + 0.5 - origin_x).clamp(min_x, max_x);
+            }
+            self.sample_linear_row(&xs[..n], y, &mut dst[offset..offset + n]);
+            offset += n;
+        }
     }
     /// Bilinear resampling at an RGBA8 filter boundary. Interpolate byte values
     /// before normalizing so binary UNORM representations cannot move exact

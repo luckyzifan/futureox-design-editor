@@ -255,3 +255,98 @@ fn tiny_and_halo_only_sources_fall_back_for_the_whole_node_in_every_crop() {
         TileOutcome::Unsupported
     )));
 }
+
+#[test]
+fn axis_aligned_rect_vector_cw_and_ccw_match_rectangle_texture_replay_and_official_pngs() {
+    use futureox_design_kernel::{Engine, RenderOptions};
+    use std::path::Path;
+
+    let rect_replay = get(input(), [0.; 2]).unwrap().expect("rectangle replay");
+    let make_rect_vector = |ccw: bool| {
+        let mut v = input();
+        let w = 1001.0;
+        let h = 701.0;
+        v["nodes"]["leaf"]["kind"] = json!("vector");
+        v["nodes"]["leaf"]["network"] = if ccw {
+            json!({
+                "fillRule": "nonzero",
+                "vertices": [
+                    {"id": "v0", "x": 0, "y": 0},
+                    {"id": "v1", "x": 0, "y": h},
+                    {"id": "v2", "x": w, "y": h},
+                    {"id": "v3", "x": w, "y": 0}
+                ],
+                "edges": [
+                    {"id": "e0", "from": "v0", "to": "v1"},
+                    {"id": "e1", "from": "v1", "to": "v2"},
+                    {"id": "e2", "from": "v2", "to": "v3"},
+                    {"id": "e3", "from": "v3", "to": "v0"}
+                ]
+            })
+        } else {
+            json!({
+                "fillRule": "nonzero",
+                "vertices": [
+                    {"id": "v0", "x": 0, "y": 0},
+                    {"id": "v1", "x": w, "y": 0},
+                    {"id": "v2", "x": w, "y": h},
+                    {"id": "v3", "x": 0, "y": h}
+                ],
+                "edges": [
+                    {"id": "e0", "from": "v0", "to": "v1"},
+                    {"id": "e1", "from": "v1", "to": "v2"},
+                    {"id": "e2", "from": "v2", "to": "v3"},
+                    {"id": "e3", "from": "v3", "to": "v0"}
+                ]
+            })
+        };
+        v
+    };
+
+    for ccw in [false, true] {
+        let replay = get(make_rect_vector(ccw), [0.; 2])
+            .unwrap()
+            .expect("axis-aligned rectangular vector must use texture replay");
+        assert_eq!(replay.node_size, rect_replay.node_size);
+        assert_eq!(replay.paint, rect_replay.paint);
+    }
+
+    // Negative controls: curved edge, non-rectangle corner, open path, empty filledFaces.
+    let mut curved = make_rect_vector(false);
+    curved["nodes"]["leaf"]["network"]["edges"][0]["c1"] = json!({"x": 500, "y": -10});
+    assert!(get(curved, [0.; 2]).unwrap().is_none());
+
+    let mut trapezoid = make_rect_vector(false);
+    trapezoid["nodes"]["leaf"]["network"]["vertices"][1]["x"] = json!(900.0);
+    assert!(get(trapezoid, [0.; 2]).unwrap().is_none());
+
+    let mut open = make_rect_vector(false);
+    open["nodes"]["leaf"]["network"]["edges"].as_array_mut().unwrap().pop();
+    assert!(get(open, [0.; 2]).unwrap().is_none());
+
+    let mut unfilled = make_rect_vector(false);
+    unfilled["nodes"]["leaf"]["network"]["filledFaces"] = json!([]);
+    assert!(get(unfilled, [0.; 2]).unwrap().is_none());
+
+    // Exact 0-byte-diff verification against the official Figma texture-path-controls-2026-10-09 PNGs.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let pack = root.join("frontend/design-client/public/fidelity/texture-path-controls-2026-10-09");
+    let cases: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(pack.join("cases.json")).unwrap()).unwrap();
+    assert_eq!(cases.len(), 3);
+    for case in &cases {
+        let id = case["id"].as_str().unwrap();
+        let expected = image::open(pack.join(case["reference"].as_str().unwrap()))
+            .unwrap()
+            .into_rgba8();
+        let mut engine = Engine::new();
+        engine.load_document(&case["document"].to_string()).unwrap();
+        for profile in ["figma", "figmaSoftware"] {
+            let mut opts = case["options"].clone();
+            opts["rasterProfile"] = json!(profile);
+            let opts: RenderOptions = serde_json::from_value(opts).unwrap();
+            let actual = engine.render(&opts).unwrap();
+            assert_eq!(actual, expected.as_raw().as_slice(), "{id}/{profile}");
+        }
+    }
+}

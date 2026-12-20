@@ -256,3 +256,87 @@ test('request framing does not collide with sentinel-shaped mutationId or arbitr
     await codec.close()
   }
 })
+
+test('SWAR JSON string scanner accepts multi-byte UTF-8 runs and rejects control bytes at every 4-byte lane', async () => {
+  const codec = createWorkspaceSqliteCodec()
+  try {
+    // 0x80..0x9f continuation bytes immediately adjacent to 0x20 space must NOT
+    // trigger false cross-lane borrows in the 32-bit SWAR control-byte check.
+    const utf8Long = '€ '.repeat(64) + '设计😀 '.repeat(32) + 'escaped\\"\\\\\\u0041' + 'A'.repeat(128)
+    const valid = { schemaVersion: 6, id: 'doc-swar', name: utf8Long, nodes: {} }
+    const encoded = await codec.encodeRequest('swar-ok', 'workspace.commit', {
+      documentJson: JSON.stringify(valid),
+      expectedRevision: 1,
+      mutationId: 'swar-1',
+    })
+    assert.deepEqual(JSON.parse(Buffer.from(encoded.frame).toString('utf8')).params.document, valid)
+
+    // Unescaped control bytes (< 0x20) inside a long string (> 32 bytes) must be
+    // rejected regardless of 4-byte alignment offset (0, 1, 2, 3) and byte value.
+    for (const lane of [0, 1, 2, 3]) {
+      for (const ctrl of [0x00, 0x09, 0x0a, 0x1f]) {
+        const bad = `{"a":"${'A'.repeat(40 + lane)}${String.fromCharCode(ctrl)}${'B'.repeat(40)}"}`
+        await assert.rejects(
+          codec.encodeRequest(`swar-bad-${lane}-${ctrl}`, 'workspace.commit', { documentJson: bad }),
+          /Invalid document/,
+        )
+      }
+    }
+    // Truncated escape inside a long string must also be rejected.
+    await assert.rejects(
+      codec.encodeRequest('swar-bad-esc', 'workspace.commit', {
+        documentJson: `{"a":"${'A'.repeat(64)}\\u123"}`,
+      }),
+      /Invalid document/,
+    )
+  } finally {
+    await codec.close()
+  }
+})
+
+test('SWAR streaming validator handles UTF-8, escapes, and rejects control/bad-escape bytes at every alignment offset', async () => {
+  const codec = createWorkspaceSqliteCodec()
+  try {
+    // >= 32 KiB valid document containing escapes, Unicode/emoji, and multi-byte UTF-8 across every mod-4 offset.
+    const rich = {
+      schemaVersion: 6,
+      id: 'swar-valid',
+      a: 'x'.repeat(1) + '中文😀"\\\n\t\r\u001f' + 'y'.repeat(10_000),
+      bb: 'x'.repeat(2) + '日本語🧪"\\' + 'z'.repeat(10_000),
+      ccc: 'x'.repeat(3) + '한국어🎨\\/' + 'w'.repeat(10_000),
+      dddd: 'x'.repeat(4) + 'plain-ascii-run-'.repeat(1000),
+      nums: [0, -0, 123456, -987.654, 1.5e-10, 2.5E+12, true, false, null],
+      nodes: {},
+    }
+    const validJson = JSON.stringify(rich)
+    assert.ok(Buffer.byteLength(validJson, 'utf8') >= 32 * 1024)
+    const encoded = await codec.encodeRequest('swar-ok', 'workspace.commit', { documentJson: validJson })
+    assert.deepEqual(JSON.parse(encoded.frame.toString('utf8')).params.document, JSON.parse(validJson))
+
+    // Unescaped control bytes and malformed \u escapes at mod-4 offsets 0..3 inside a >= 32 KiB string must fail closed.
+    const filler = 'a'.repeat(34_000)
+    for (let padLen = 0; padLen < 4; padLen++) {
+      const pad = 'p'.repeat(padLen)
+      await assert.rejects(
+        codec.encodeRequest(`swar-ctrl-${padLen}`, 'workspace.commit', {
+          documentJson: `{"k":"${pad}${filler}\x1fend"}`,
+        }),
+        /Invalid document/,
+      )
+      await assert.rejects(
+        codec.encodeRequest(`swar-hex-${padLen}`, 'workspace.commit', {
+          documentJson: `{"k":"${pad}${filler}\\u123g"}`,
+        }),
+        /Invalid document/,
+      )
+      await assert.rejects(
+        codec.encodeRequest(`swar-esc-${padLen}`, 'workspace.commit', {
+          documentJson: `{"k":"${pad}${filler}\\x20"}`,
+        }),
+        /Invalid document/,
+      )
+    }
+  } finally {
+    await codec.close()
+  }
+})

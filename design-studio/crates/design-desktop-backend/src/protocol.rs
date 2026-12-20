@@ -55,6 +55,53 @@ fn output_opened(opened: crate::workspace::Opened) -> Result<Value> {
     Ok(value)
 }
 
+fn output_opened_document(opened: crate::OpenedDocument) -> Result<Value> {
+    let crate::OpenedDocument {
+        document,
+        hash,
+        path,
+        readonly,
+        immutable,
+        external_lock,
+    } = opened;
+    fn skip_false(value: &bool) -> bool {
+        !*value
+    }
+    #[derive(Serialize)]
+    struct OpenedMeta {
+        hash: String,
+        path: PathBuf,
+        #[serde(skip_serializing_if = "skip_false")]
+        readonly: bool,
+        #[serde(skip_serializing_if = "skip_false")]
+        immutable: bool,
+        #[serde(rename = "externalLock", skip_serializing_if = "skip_false")]
+        external_lock: bool,
+    }
+    let mut value = output(OpenedMeta {
+        hash,
+        path,
+        readonly,
+        immutable,
+        external_lock,
+    })?;
+    value
+        .as_object_mut()
+        .ok_or_else(|| BackendError::new("INTERNAL_ERROR", "Opened document is not an object"))?
+        .insert("document".into(), document);
+    Ok(value)
+}
+
+fn output_recovery_record(record: crate::RecoveryRecord) -> Result<Value> {
+    let crate::RecoveryRecord { entry, document } = record;
+    let mut value = output(entry)?;
+    value
+        .as_object_mut()
+        .ok_or_else(|| BackendError::new("INTERNAL_ERROR", "Recovery record is not an object"))?
+        .insert("document".into(), document);
+    Ok(value)
+}
+
 pub(crate) fn valid_id(id: &Value) -> bool {
     match id {
         Value::String(s) => !s.is_empty() && s.len() <= 128,
@@ -657,7 +704,7 @@ fn dispatch(
     struct SaveParams {
         path: PathBuf,
         directory_id: Option<String>,
-        document: Value,
+        document: Box<RawValue>,
         // Value rather than Option makes an omitted baseline an invalid request.
         expected_hash: Value,
     }
@@ -800,7 +847,7 @@ fn dispatch(
             let request = parse_params::<PathParams>(params)?;
             check_directory(backend, request.directory_id.as_deref(), &request.path)?;
             let mut result = if method == "open" {
-                output(backend.open(&request.path)?)?
+                output_opened_document(backend.open(&request.path)?)?
             } else {
                 output(backend.stat(&request.path)?)?
             };
@@ -825,7 +872,7 @@ fn dispatch(
             }
             check_directory(backend, request.directory_id.as_deref(), &request.path)?;
             backend.file_write_gate(&request.path)?;
-            let mut saved = crate::storage::save_guarded(
+            let mut saved = crate::storage::save_raw_guarded(
                 &request.path,
                 &request.document,
                 request.expected_hash.as_str(),
@@ -871,9 +918,9 @@ fn dispatch(
             parse_params::<Empty>(params)?;
             output(backend.recovery_list()?)
         }
-        "recovery.read" => {
-            output(backend.recovery_read(&parse_params::<RecoveryId>(params)?.recovery_id)?)
-        }
+        "recovery.read" => output_recovery_record(
+            backend.recovery_read(&parse_params::<RecoveryId>(params)?.recovery_id)?,
+        ),
         "recovery.remove" => Ok(
             json!({"removed":backend.recovery_remove(&parse_params::<RecoveryId>(params)?.recovery_id)?}),
         ),

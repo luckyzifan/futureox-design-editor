@@ -1,0 +1,57 @@
+[
+  {
+    "id": "ResolveQA-rectangle-1x",
+    "strictComparable": true,
+    "mappingNote": "Authored from design-kernel/tests/fidelity.rs::rectangle_matches_the_official_browser_export and testing/fixtures/design/figma-rectangle-reference.json.",
+    "document": {
+      "schemaVersion": 1,
+      "id": "ResolveQA-rectangle-1x",
+      "name": "ResolveQA-rectangle-1x",
+      "pages": [
+        {
+          "id": "p",
+          "name": "p",
+          "children": [
+            "r"
+          ],
+          "background": "#ffffff"
+        }
+      ],
+      "nodes": {
+        "r": {
+          "id": "r",
+          "kind": "rectangle",
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            8.125,
+            8.125
+          ],
+          "width": 20.4,
+          "height": 12.6,
+          "fills": [
+            {
+              "kind": "solid",
+              "color": "#000000"
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 128,
+      "height": 128,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": false
+    },
+    "reference": "ResolveQA-rectangle-1x.png",
+    "referenceSha256": "49efb66d57948dc00e45eacc3902e3bcc6005b1783d3e6eb6229f38ccf4e7831"
+  }
+]

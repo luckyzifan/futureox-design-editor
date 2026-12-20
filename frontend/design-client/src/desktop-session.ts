@@ -5,6 +5,7 @@ import { KERNEL_ERROR_CODES } from './kernel/error-codes'
 import {
   ResidentDocumentEncoder,
   documentEncodedByteHint,
+  hasMaterializedDocumentJson,
   materializeDocumentJson,
   retainDocumentText,
   sameDocumentText,
@@ -16,7 +17,8 @@ import { desktopPet } from './desktop-pet'
 import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, subscribePendingEdits } from './pending-edits'
 import type { Editor } from './engine'
 import type { WorkspaceAutomationGuard } from './automation/workspace-bridge'
-import { prepareDocument, prepareDocumentJson, prepareDocumentJsonInWorker, takePreparedDocument, forkPreparedDocument, ensurePreparedDocument, preparedDocumentAdoptionOwner, preparedDocumentEncoding, retainPreparedDocument, type PreparedDocument } from './prepared-document'
+import { prepareDocument, prepareDocumentJson, prepareDocumentJsonInWorker, takePreparedDocument, forkPreparedDocument, ensurePreparedDocument, preparedDocumentAdoptionOwner, preparedDocumentEncoding, retainPreparedDocument, retainImmutableDocument, type PreparedDocument } from './prepared-document'
+import { immutableDocument } from './immutable-document'
 import { readDesktopWorkspacePreview, validStartupPreview, writeDesktopWorkspacePreview, type PreviewPixels, type StartupPreview } from './startup-preview'
 import { isEmptyWorkspaceSaveDelta, workspaceSaveDelta } from './workspace-save-delta'
 import { documentStage, documentStageAsync, DocumentStage } from './document-lifecycle-diagnostics'
@@ -29,6 +31,7 @@ import { consumeDocumentPreparationSourceFailure } from './document-preparation-
 import { documentPreparationRuntime } from './document-preparation-identity'
 import { ensureKernelLayoutEngine, kernelLayoutReady } from './kernel/picking'
 import { AUTOSAVE_IDLE_MS, BufferedAutosave } from './buffered-autosave'
+import { WorkspacePager, type WorkspacePageEntry, type WorkspacePageText } from './workspace-pager'
 import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
@@ -70,24 +73,48 @@ const rejectedWorkspaceWrite = (result: DesktopResult<unknown>) => result.status
 
 /** Disk acknowledgements are scoped to immutable snapshots, never to the latest edit. */
 export type WorkspaceTab = { id: string; name: string; persisted: boolean; dirty?: boolean }
-type WorkspaceText = { bytes: number; read(): DocumentText | Promise<DocumentText> }
-type WorkspaceCacheEntry = {
-  revision: number; name: string; hash: string; updatedAt: number; bytes: number
-  snapshot: WorkspaceText
-  prepared?: ReturnType<typeof retainPreparedDocument>
-}
+type WorkspaceText = WorkspacePageText
+type WorkspaceCacheEntry = WorkspacePageEntry<ReturnType<typeof retainPreparedDocument>>
 type TabRequest = { id: string; waiters: Array<(opened: boolean) => void> }
 type OpeningProgress = { adopted: () => void; finish: (opened: boolean) => void }
 const WORKSPACE_CACHE_BYTES = 32 * 1024 * 1024
 const WORKSPACE_CACHE_ENTRIES = 8
+const WORKSPACE_SWAP_BYTES = 16 * 1024 * 1024
+const WORKSPACE_SWAP_ENTRIES = 24
 // A tab switch may revisit any of several open tabs. Keep the same bounded
 // entry count as the disk startup-artifact cache (each preview is <= 1 MiB).
 const WORKSPACE_PREVIEW_ENTRIES = 8
 
 /** A Blob owns its bytes outside the JS string; decoding is asynchronous
  * and the expanded text belongs only to the active admission. */
-function readOnlyWorkspaceBlob(blob: Blob): WorkspaceText {
-  return { bytes: blob.size, read: async () => ({ json: await blob.text() }) }
+function readOnlyWorkspaceBlob(blob: Blob, swapSource?: WorkspacePageText['swapSource']): WorkspaceText {
+  return { bytes: blob.size, read: async () => ({ json: await blob.text() }), swapSource }
+}
+
+function immutableDocumentMemoryBytes(document: DesignDocument, utf8Limit?: number): number {
+  let bytes = Math.max(1024, Object.keys(document.nodes).length * 512)
+  if (document.fonts) {
+    for (const font of Object.values(document.fonts)) {
+      if (typeof font?.data === 'string') bytes += font.data.length
+    }
+  }
+  const addPaints = (paints: readonly { image?: unknown }[] | undefined) => {
+    if (!Array.isArray(paints)) return
+    for (const paint of paints) {
+      if (typeof paint?.image === 'string') bytes += paint.image.length
+    }
+  }
+  for (const node of Object.values(document.nodes)) {
+    addPaints((node as { fills?: readonly { image?: unknown }[] }).fills)
+    const strokes = (node as { strokes?: readonly { paint?: { image?: unknown } }[] }).strokes
+    if (Array.isArray(strokes)) {
+      for (const stroke of strokes) {
+        if (typeof stroke?.paint?.image === 'string') bytes += stroke.paint.image.length
+      }
+    }
+  }
+  if (utf8Limit !== undefined && utf8Limit > 0) return Math.min(bytes, utf8Limit)
+  return bytes
 }
 
 function compactWorkspaceSize(text: DocumentText, plainBytes: number): number | undefined {
@@ -114,12 +141,22 @@ export function workspaceTabSwitchPlan(input: { sessionBusy: boolean; hostBusy: 
 export class DesktopSession {
   private readonly tabListeners = new Set<() => void>()
   private tabsValue: WorkspaceTab[] = []
-  private readonly workspaceCache = new Map<string, WorkspaceCacheEntry>()
+  private readonly workspacePager = new WorkspacePager<ReturnType<typeof retainPreparedDocument>>({
+    ramMaxEntries: WORKSPACE_CACHE_ENTRIES,
+    ramMaxBytes: WORKSPACE_CACHE_BYTES,
+    swapMaxEntries: WORKSPACE_SWAP_ENTRIES,
+    swapMaxBytes: WORKSPACE_SWAP_BYTES,
+  })
+  private get workspaceCache(): ReadonlyMap<string, WorkspaceCacheEntry> {
+    return this.workspacePager.ramEntries
+  }
+  private get workspaceCacheBytes(): number {
+    return this.workspacePager.ramBytes
+  }
   private readonly workspacePreviews = new Map<string, StartupPreview>()
   private readonly presentedWorkspaceRevisions = new Map<string, number>()
   private previewHead?: WorkspaceDocument
   private visitPreview?: { document: DesignDocument; pixels: StartupPreview }
-  private workspaceCacheBytes = 0
   private tabRequest?: TabRequest
   private pendingTab?: TabRequest
   private tabRetry?: ReturnType<typeof setTimeout>
@@ -550,10 +587,12 @@ export class DesktopSession {
       if (documentJson === undefined) {
         if (!confirmed || result.id !== request.id || result.revision !== confirmed.revision || result.hash !== confirmed.hash ||
             result.name !== confirmed.name || result.deleted) throw Error('本机快照校验回执无效')
+        if (confirmed.prepared) {
+          const cachedJson = confirmed.prepared.validatedJson ?? ''
+          return finishAdoption(this.adoptWorkspace(confirmed.prepared.restore(), { ...result, documentJson: cachedJson }, false, true, true, confirmed.snapshot, true))
+        }
         documentJson = await materializeDocumentJson(await confirmed.snapshot.read())
         if (this.tabRequest !== request || !this.authorized(approved)) return false
-        if (confirmed.prepared)
-          return finishAdoption(this.adoptWorkspace(confirmed.prepared.restore(), { ...result, documentJson }, false, true, true, confirmed.snapshot))
       }
       const [document, diskPreview] = await Promise.all([
         this.parse(documentJson),
@@ -826,30 +865,68 @@ export class DesktopSession {
     return false
   }
   private forgetWorkspaceSnapshot(id: string) {
-    const entry = this.workspaceCache.get(id)
-    if (entry && this.workspaceCache.delete(id)) this.workspaceCacheBytes -= entry.bytes
+    this.workspacePager.forget(id)
   }
   private rememberWorkspaceEncoding(opened: WorkspaceDocument, encoding: DocumentText,
     prepared?: ReturnType<typeof retainPreparedDocument>, retained?: WorkspaceText) {
     this.forgetWorkspaceSnapshot(opened.id)
     if (opened.deleted) return
     if (opened.id === this.currentDocument.id) this.previewHead = opened
-    let snapshot = retained ?? retainDocumentText(encoding)
+    const plainSwapSource: WorkspacePageText['swapSource'] = encoding.documentDeflate
+      ? { kind: 'deflate', bytes: encoding.documentDeflate }
+      : { kind: 'json', json: encoding.json }
+    if (prepared && immutableDocument(prepared.document)) {
+      const jsonText = prepared.validatedJson ?? (hasMaterializedDocumentJson(encoding) ? (encoding.json || undefined) : undefined)
+      const utf8Size = jsonText ? utf8Bytes(jsonText) : undefined
+      const smallTextBudget = WORKSPACE_CACHE_BYTES / WORKSPACE_CACHE_ENTRIES
+      const keptJson = prepared.validatedJson && prepared.validatedJson.length * 2 <= smallTextBudget
+        ? prepared.validatedJson
+        : undefined
+      const modelBytes = immutableDocumentMemoryBytes(prepared.document, utf8Size)
+      const effectivePrepared = keptJson !== undefined
+        ? prepared
+        : retainImmutableDocument(prepared.document, undefined, modelBytes)
+      if (effectivePrepared) {
+        const retainedDeflate = encoding.documentDeflate ? retainDocumentText(encoding) : undefined
+        const deflateBytes = retainedDeflate && retainedDeflate.bytes <= smallTextBudget ? retainedDeflate.bytes : 0
+        const extraJsonBytes = keptJson !== undefined ? keptJson.length * 2 : 0
+        const bytes = modelBytes + extraJsonBytes + deflateBytes
+        if (bytes > 0 && bytes <= WORKSPACE_CACHE_BYTES) {
+          const snapshot: WorkspaceText = retainedDeflate && deflateBytes > 0
+            ? { ...retainedDeflate, swapSource: plainSwapSource }
+            : keptJson !== undefined
+              ? { bytes: extraJsonBytes, read: () => ({ json: keptJson }), swapSource: plainSwapSource }
+              : { bytes: 0, read: () => this.encodeText(effectivePrepared.document), swapSource: plainSwapSource }
+          this.workspacePager.put(opened.id, {
+            revision: opened.revision,
+            name: opened.name,
+            hash: opened.hash,
+            updatedAt: opened.updatedAt,
+            snapshot,
+            prepared: effectivePrepared,
+            bytes,
+          }, this.currentDocument.id)
+          return
+        }
+      }
+      prepared = undefined
+    }
+    let snapshot: WorkspaceText = retained
+      ? (retained.swapSource ? retained : { ...retained, swapSource: plainSwapSource })
+      : { ...retainDocumentText(encoding), swapSource: plainSwapSource }
     if (snapshot.bytes + (prepared?.bytes || 0) > WORKSPACE_CACHE_BYTES) prepared = undefined
     const compactBytes = !prepared && !retained ? compactWorkspaceSize(encoding, snapshot.bytes) : undefined
     const bytes = (compactBytes ?? snapshot.bytes) + (prepared?.bytes || 0)
     if (!bytes || bytes > WORKSPACE_CACHE_BYTES) return
-    while (this.workspaceCache.size >= WORKSPACE_CACHE_ENTRIES || this.workspaceCacheBytes + bytes > WORKSPACE_CACHE_BYTES)
-      this.forgetWorkspaceSnapshot(this.workspaceCache.keys().next().value!)
+    // Blob compaction exists specifically to release the UTF-16 JS string; never pin encoding.json alongside it.
     if (compactBytes !== undefined) snapshot = readOnlyWorkspaceBlob(new Blob([encoding.json]))
-    this.workspaceCache.set(opened.id, {
+    this.workspacePager.put(opened.id, {
       revision: opened.revision,
       name: opened.name,
       hash: opened.hash,
       updatedAt: opened.updatedAt,
       snapshot, prepared, bytes,
-    })
-    this.workspaceCacheBytes += bytes
+    }, this.currentDocument.id)
   }
   retainWorkspacePreview(document: DesignDocument, version: number, pixels: PreviewPixels) {
     const revision = this.workspaceHeads.get(document.id)
@@ -871,19 +948,19 @@ export class DesktopSession {
     return this.visitPreview?.document === document ? this.visitPreview.pixels : undefined
   }
   private compatibleCache(id: string) {
-    const cached = this.workspaceCache.get(id)
-    if (!cached) return undefined
     const head = this.workspaceHeads.get(id)
-    if (head !== undefined && head !== cached.revision) return undefined
-    return cached
+    return this.workspacePager.get(id, head)
   }
   private async openCachedWorkspace(request: TabRequest, approved: number) {
     const { id } = request
     const cached = this.compatibleCache(id)
     if (!cached) return this.armTabWait(request)
-    const documentJson = await materializeDocumentJson(await cached.snapshot.read())
+    const restored = cached.prepared?.restore()
+    const documentJson = restored
+      ? (cached.prepared?.validatedJson ?? '')
+      : await materializeDocumentJson(await cached.snapshot.read())
     if (this.tabRequest !== request || !this.authorized(approved)) return false
-    const prepared = cached.prepared?.restore() ?? await this.parse(documentJson)
+    const prepared = restored ?? await this.parse(documentJson)
     const opened = { id, name: cached.name, revision: cached.revision, hash: cached.hash, updatedAt: cached.updatedAt, deleted: false, documentJson }
     this.assertWorkspace(prepared, opened, id)
     if (this.tabRequest !== request || !this.authorized(approved) || !this.adoptWorkspace(prepared, opened, false, false, false)) return false
@@ -921,20 +998,25 @@ export class DesktopSession {
       }
     } catch { /* A late refresh must not surface a file-lock error over the cached tab. */ }
   }
-  private adoptWorkspace(document: DesignDocument | PreparedDocument, result: WorkspaceOpened, preserveView = false, announce = true, cache = true, retained?: WorkspaceText) {
+  private adoptWorkspace(document: DesignDocument | PreparedDocument, result: WorkspaceOpened, preserveView = false, announce = true, cache = true, retained?: WorkspaceText, confirmedWarm = false) {
     this.assertWorkspace(document, result)
     const prepared = cache ? retainPreparedDocument(document) : undefined
     const encoding = preparedDocumentEncoding(document)
     if (!this.load(document, true, undefined, result.name, preserveView, true)) return false
+    const retainedPrepared = prepared?.document === this.currentDocument
+      ? prepared
+      : cache && immutableDocument(this.currentDocument)
+        ? retainImmutableDocument(this.currentDocument, encoding?.json, Math.max(1, retained?.bytes ?? 1))
+        : undefined
     if (cache) this.rememberWorkspaceEncoding(result, { json: result.documentJson },
-      prepared?.document === this.currentDocument ? prepared : undefined, retained)
+      retainedPrepared, retained)
     this.workspaceHeads.set(result.id, result.revision)
     this.previewHead = result
     const storedMatches = !!encoding && (encoding.json === result.documentJson || (() => {
       try { return serializeDocumentJson(parseDocumentJson(result.documentJson)) === encoding.json }
       catch { return false }
     })())
-    if (storedMatches && encoding?.adopted(this.currentDocument) && !this.dirty)
+    if ((storedMatches && encoding?.adopted(this.currentDocument) || confirmedWarm && immutableDocument(this.currentDocument)) && !this.dirty)
       this.workspaceDeltaBase = { document: this.currentDocument, revision: result.revision }
     const pixels = cache ? this.workspacePreviews.get(result.id) : undefined
     if (pixels && validStartupPreview(pixels, result.id, result.revision) && !this.dirty &&
@@ -1261,7 +1343,7 @@ export class DesktopSession {
       const recovery = await this.bridge.readRecovery()
       if (recovery.status === 'cancelled') {
         if (!deferLatest && this.bridge.workspace && this.generation === 0 && this.isDefaultBlank(this.currentDocument)) {
-          const listed = await this.bridge.workspace.list()
+          const listed = await this.bridge.workspace.list({ limit: 1 })
           if (listed.status !== 'ok') return listed.status === 'cancelled' ? true : this.failed(listed)
           const latest = listed.documents.filter((d) => !d.deleted).sort((a, b) => b.updatedAt - a.updatedAt)[0]
           if (latest && this.generation === 0) {
@@ -1757,8 +1839,7 @@ export class DesktopSession {
     this.workspacePending = undefined
     this.workspaceDeltaPending = undefined
     this.cancelTabRequest()
-    this.workspaceCache.clear()
-    this.workspaceCacheBytes = 0
+    this.workspacePager.clear()
     this.workspaceHeads.clear()
     this.workspacePreviews.clear()
     this.presentedWorkspaceRevisions.clear()
@@ -2268,6 +2349,10 @@ export class DesktopSession {
       this.workspaceBusyRetries = 0
       this.workspaceHeads.set(document.id, result.revision)
       this.forgetWorkspaceSnapshot(document.id)
+      if (!this.disposed && immutableDocument(document)) {
+        const prepared = retainImmutableDocument(document, undefined, 1)
+        if (prepared) this.rememberWorkspaceEncoding(result, { json: '' }, prepared)
+      }
       if (!this.disposed && this.currentDocument.id === document.id) {
         this.previewHead = result
         this.workspaceDeltaBase = { document, revision: result.revision }
@@ -2346,7 +2431,17 @@ export class DesktopSession {
       this.workspaceBusyRetries = 0
       desktopPet.event('save')
       this.workspaceHeads.set(result.id, result.revision)
-      this.rememberWorkspaceEncoding(result, olderEncoding)
+      this.rememberWorkspaceEncoding(
+        result,
+        olderEncoding,
+        older.committedDocument
+          ? retainImmutableDocument(
+              older.committedDocument,
+              hasMaterializedDocumentJson(olderEncoding) ? (olderEncoding.json || undefined) : undefined,
+              Math.max(1, documentEncodedByteHint(olderEncoding)),
+            )
+          : undefined,
+      )
       this.workspacePending = undefined
       if (this.currentDocument.id === older.id) {
         if (older.committedDocument) this.workspaceDeltaBase = { document: older.committedDocument, revision: result.revision }
@@ -2388,7 +2483,17 @@ export class DesktopSession {
     this.workspaceBusyRetries = 0
     desktopPet.event('save')
     this.workspaceHeads.set(result.id, result.revision)
-    this.rememberWorkspaceEncoding(result, encoding)
+    this.rememberWorkspaceEncoding(
+      result,
+      encoding,
+      committedDocument
+        ? retainImmutableDocument(
+            committedDocument,
+            hasMaterializedDocumentJson(encoding) ? (encoding.json || undefined) : undefined,
+            Math.max(1, documentEncodedByteHint(encoding)),
+          )
+        : undefined,
+    )
     if (!this.disposed && this.currentDocument.id === id) {
       if (committedDocument) this.workspaceDeltaBase = { document: committedDocument, revision: result.revision }
       this.baselineGeneration = generation

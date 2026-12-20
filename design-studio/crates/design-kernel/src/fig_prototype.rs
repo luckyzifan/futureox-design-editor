@@ -274,6 +274,9 @@ pub(crate) fn prototype_schema_floor(proto: &Prototype) -> u32 {
             {
                 floor = floor.max(37);
             }
+            if matches!(event.trigger.as_str(), "on-media-hit" | "on-media-end") {
+                floor = floor.max(38);
+            }
             let mut stack: Vec<&Action> = event
                 .actions
                 .iter()
@@ -286,7 +289,15 @@ pub(crate) fn prototype_schema_floor(proto: &Prototype) -> u32 {
                 if let Some(branch) = &action.else_actions {
                     stack.extend(branch);
                 }
-                if matches!(action.kind.as_str(), "media" | "set-visibility") {
+                if matches!(
+                    action.kind.as_str(),
+                    "media"
+                        | "set-visibility"
+                        | "swap-with"
+                        | "play-animation"
+                        | "pause-animation"
+                        | "stop-animation"
+                ) {
                     floor = floor.max(38);
                 }
                 if action.kind == "if"
@@ -703,6 +714,11 @@ fn playable_interaction(
             }
             None => return Err("invalid after-delay timeout"),
         }
+    } else if trigger == "on-media-hit" {
+        match media_hit_time_ms(event) {
+            Some(hit_ms) => hit_ms,
+            None => return Err("invalid mediaHitTime"),
+        }
     } else {
         0
     };
@@ -760,6 +776,8 @@ fn classify_trigger(trigger: &str, maintained: bool) -> Option<&'static str> {
         "ON_PRESS" => "while-pressing",
         "ON_KEY_DOWN" => "key",
         "AFTER_TIMEOUT" => "after-delay",
+        "ON_MEDIA_HIT" => "on-media-hit",
+        "ON_MEDIA_END" => "on-media-end",
         _ => return None,
     })
 }
@@ -842,7 +860,7 @@ fn playable_action(
         "CONDITIONAL" => return playable_conditional(action, ctx, depth, action_nodes),
         "UPDATE_MEDIA_RUNTIME" => return playable_media_runtime(action, ctx),
         "OBJECT_ANIMATION" | "UPDATE_ANIMATION_TIMELINE_STATE" => {
-            return Err("timeline animation action is unsupported");
+            return playable_animation_bridge(action, ctx);
         }
         "INTERNAL_NODE" | "NONE" => {}
         _ => return Err("unsupported connectionType"),
@@ -856,6 +874,7 @@ fn playable_action(
         "NAVIGATE" => "navigate",
         "OVERLAY" => "overlay",
         "SWAP" | "SWAP_OVERLAY" => "swap-overlay",
+        "SWAP_WITH" | "SWAP_SCREEN" | "REPLACE" => "swap-with",
         "SWAP_STATE" | "CHANGE_TO" => "change-to",
         "SCROLL_TO" => "scroll-to",
         _ => return Err("unsupported navigationType"),
@@ -1406,7 +1425,9 @@ fn styled(mut action: Action, source: &Value) -> Result<Action, &'static str> {
         Some(seconds) => seconds_to_ms(seconds).ok_or("invalid transitionDuration")?,
     };
     action.transition_style = match action.kind.as_str() {
-        "navigate" | "back" | "swap-overlay" | "change-to" => style.map(str::to_string),
+        "navigate" | "swap-with" | "back" | "swap-overlay" | "change-to" => {
+            style.map(str::to_string)
+        }
         "overlay" => style
             .filter(|s| !matches!(*s, "none" | "dissolve"))
             .map(str::to_string),
@@ -1517,6 +1538,58 @@ fn playable_media_runtime(action: &Value, ctx: &MapContext<'_>) -> Result<Action
         media_skip_to_time,
         ..Action::default()
     })
+}
+
+fn playable_animation_bridge(action: &Value, ctx: &MapContext<'_>) -> Result<Action, &'static str> {
+    let raw_clip = action
+        .get("clipId")
+        .or_else(|| action.get("animationClipId"))
+        .or_else(|| action.get("timelineId"))
+        .or_else(|| action.get("animationId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty() && id.len() <= 128)
+        .ok_or("timeline animation action is unsupported")?;
+    if !ctx.doc.animations.iter().any(|c| c.id == raw_clip) {
+        return Err("timeline animation action references unknown clip");
+    }
+    let raw_state = action
+        .get("animationAction")
+        .or_else(|| action.get("timelineState"))
+        .or_else(|| action.get("state"))
+        .and_then(Value::as_str)
+        .unwrap_or("PLAY");
+    let kind = match raw_state {
+        "PLAY" | "play" | "PLAY_ANIMATION" | "play-animation" => "play-animation",
+        "PAUSE" | "pause" | "PAUSE_ANIMATION" | "pause-animation" => "pause-animation",
+        "STOP" | "stop" | "RESET" | "STOP_ANIMATION" | "stop-animation" => "stop-animation",
+        _ => return Err("timeline animation action is unsupported"),
+    };
+    Ok(Action {
+        kind: kind.into(),
+        clip_id: Some(raw_clip.to_string()),
+        ..Action::default()
+    })
+}
+
+fn media_hit_time_ms(event: &Value) -> Option<u32> {
+    if let Some(ms) = event.get("mediaHitTimeMs").and_then(Value::as_f64) {
+        if !ms.is_finite() || !(0. ..=3_600_000.).contains(&ms) {
+            return None;
+        }
+        return Some(ms.round() as u32);
+    }
+    let raw = event
+        .get("mediaHitTime")
+        .or_else(|| event.get("mediaHitTimeSeconds"))
+        .and_then(Value::as_f64)?;
+    if !raw.is_finite() || raw < 0. {
+        return None;
+    }
+    let ms = (raw * 1000.).round();
+    if !(0. ..=3_600_000.).contains(&ms) {
+        return None;
+    }
+    Some(ms as u32)
 }
 
 fn seconds_to_ms(seconds: f64) -> Option<u32> {

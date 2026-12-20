@@ -29,7 +29,15 @@ jobs:
       - name: Check that recorded debt only falls and files respect their line budgets
         run: node scripts/check-ratchets.mjs
       - name: Run repository contract and script hygiene tests
-        run: node --test scripts/repo-contracts.test.mjs scripts/check-ratchets.test.mjs scripts/invoked.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs scripts/run-platform-matrix.test.mjs scripts/capture-perf-metrics.test.mjs
+        run: node --test scripts/repo-contracts.test.mjs scripts/check-ratchets.test.mjs scripts/invoked.test.mjs scripts/test-entrypoints.test.mjs scripts/verify-mobile-bindings.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs scripts/run-platform-matrix.test.mjs scripts/capture-perf-metrics.test.mjs
+      - name: Verify generated WebGL2 shaders match shared WGSL
+        run: |
+          python3 design-studio/scripts/generate-rational-glsl.py --check
+          python3 design-studio/scripts/generate-bounded-sampling-glsl.py --check
+          python3 design-studio/scripts/generate-certified-rational-glsl.py --check
+          python3 -m unittest design-studio/scripts/test_generate_rational_glsl.py
+      - name: Verify mobile host bindings and JNI symbol parity
+        run: node scripts/verify-mobile-bindings.mjs
       - name: Run zero-dependency kernel policy and diagnostics contracts
         working-directory: frontend/design-client
         run: node --import ./scripts/node-ts-local-resolver.mjs --test src/kernel/render-flag-policy.test.mjs src/kernel/render-diagnostics.test.mjs scripts/node-ts-local-resolver.test.mjs
@@ -88,7 +96,7 @@ jobs:
       - name: Check that recorded debt only falls and files respect their line budgets
         run: node scripts/check-ratchets.mjs
       - name: Run repository contract and script hygiene tests
-        run: node --test scripts/repo-contracts.test.mjs scripts/check-ratchets.test.mjs scripts/invoked.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs scripts/run-platform-matrix.test.mjs scripts/capture-perf-metrics.test.mjs
+        run: node --test scripts/repo-contracts.test.mjs scripts/check-ratchets.test.mjs scripts/invoked.test.mjs scripts/test-entrypoints.test.mjs scripts/verify-mobile-bindings.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs scripts/run-platform-matrix.test.mjs scripts/capture-perf-metrics.test.mjs
       - name: Install the locked desktop dependencies
         shell: pwsh
         run: bun install --cwd frontend/design-desktop --frozen-lockfile
@@ -182,7 +190,7 @@ jobs:
       - name: Check that recorded debt only falls and files respect their line budgets
         run: node scripts/check-ratchets.mjs
       - name: Run repository contract and script hygiene tests
-        run: node --test scripts/repo-contracts.test.mjs scripts/check-ratchets.test.mjs scripts/invoked.test.mjs scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs scripts/run-platform-matrix.test.mjs scripts/capture-perf-metrics.test.mjs
+        run: node --test scripts/repo-contracts.test.mjs scripts/check-ratchets.test.mjs scripts/invoked.test.mjs scripts/test-entrypoints.test.mjs scripts/verify-mobile-bindings.test.mjs scripts/run-regression-suite.test.mjs scripts/run-desktop-review.test.mjs scripts/run-platform-matrix.test.mjs scripts/capture-perf-metrics.test.mjs
       - name: Install the locked desktop dependencies
         shell: pwsh
         run: bun install --cwd frontend/design-desktop --frozen-lockfile
@@ -305,6 +313,8 @@ jobs:
           xcrun clang -std=c11 -O3 -I design-studio/crates/design-native-accel/csrc -c design-studio/crates/design-native-accel/csrc/coretext_outline.c -o "$RUNNER_TEMP/futureox-coretext-outline.o"
           xcrun clang -std=c11 -O3 -I design-studio/crates/design-native-accel/csrc -c design-studio/crates/design-native-accel/csrc/apple_iosurface.c -o "$RUNNER_TEMP/futureox-apple-iosurface.o"
           rm -f "$RUNNER_TEMP/futureox-coretext-outline.o" "$RUNNER_TEMP/futureox-apple-iosurface.o"
+      - name: Verify Swift mobile wrapper and Android JNI bridge
+        run: node scripts/verify-mobile-bindings.mjs
       - name: Run macOS-specific desktop host unit suites
         working-directory: frontend/design-desktop
         run: node --test test/build-inputs.test.mjs test/build-runner.test.mjs test/main.test.mjs test/preload.test.mjs test/resident-document-codec.test.mjs test/window-state.test.mjs test/settings-entry.test.mjs test/sketch-menubar-1264.test.mjs test/figma-menubar-1527.test.mjs test/app-identity.test.mjs test/memory-cleanup.test.mjs test/async-error-hardening.test.mjs

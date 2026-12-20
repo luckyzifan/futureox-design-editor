@@ -1,0 +1,116 @@
+import { projectedNode } from '../immutable-document'
+import type { CanvasCamera } from '../canvas-camera'
+import type { SurfaceProps } from './Surface'
+import type { TileResult, KernelClient } from './client'
+import type { BackendPreference } from './gpu/types'
+import type { RasterTile } from './tile-cache'
+import type { ViewportPreviewCacheEntry } from './viewport-preview-cache'
+import type { PresentationOwnership } from './presentation-ownership'
+import { tileHasNativePhase } from './tile-preview'
+
+/** Inspect at most `limit + 1` nodes for a selected container over budget.
+ * Single or <=16 leaf selections stay false so localized leaf edits preserve
+ * their 512px world-tile cache; complex artboard/group transforms (`Products`,
+ * 9k+ nodes) become eligible for atomic `wholeViewportCommit` once >=75% of the
+ * visible tile lattice is damaged (#1507). */
+export function selectionSubtreeExceeds(
+  doc: SurfaceProps['document'],
+  selection: readonly string[] | undefined,
+  limit: number,
+): boolean {
+  if (!selection?.length || selection.length > 4096) return false
+  let hasContainer = false
+  for (const id of selection) {
+    if (projectedNode(doc,id)?.children.length) { hasContainer = true; break }
+  }
+  if (!hasContainer) return false
+  const stack = [...selection]
+  const seen = new Set<string>()
+  let count = 0
+  while (stack.length > 0) {
+    const id = stack.pop()
+    if (id === undefined) break
+    if (seen.has(id)) continue
+    seen.add(id)
+    const entry = projectedNode(doc,id)
+    if (!entry) continue
+    count += 1
+    if (count > limit) return true
+    for (let i = 0; i < entry.children.length; i += 1) stack.push(entry.children[i])
+  }
+  return false
+}
+
+export type PaintedTile = TileResult & {
+  revision: number
+  serial: number
+  document?: SurfaceProps['document']
+  color: SurfaceProps['document']['colorManagement']
+  /** Transient coarse-layer tile (Sketch drawTiles-style LOD pre-layer):
+   * rendered at a bucket scale below the exact camera, displayed upscaled
+   * until the exact tiles of the active plan commit. */
+  lod?: boolean
+  overview?: boolean
+  viewportCache?: ViewportPreviewCacheEntry
+  /** A complete viewport result may atomically activate a new revision. This
+   * records production ownership, not GPU completion or alpha opacity. */
+  previewSource?: Readonly<{ contract: object; generation: number; client: KernelClient;
+    view: Readonly<SurfaceProps['view']>; width: number; height: number; dpr: number; device?: string;
+    precision: string; profile: string }>
+  /** Native navigation may hand off only to the presenter known at capture. */
+  nativeNavigationDevice?: string
+  /** Stamped only for ready handles named by an actual presenter ACK. */
+  residentDevice?: Readonly<{ client: object; key: string }>
+}
+/** Every resident pixel participates in display, including overlap gutters. */
+export function tileWorldRect(tile: RasterTile) {
+  return {
+    x: (tile.x - (tile.phaseX || 0)) / tile.zoom,
+    y: (tile.y - (tile.phaseY || 0)) / tile.zoom,
+    width: tile.width / tile.zoom,
+    height: tile.height / tile.zoom,
+  }
+}
+export type DisplayFrame = {
+  /** Preview activation preserves continuity, never certifies exact quality. */
+  preview?: true
+  adaptivePan?: true
+  key: string
+  revision: number
+  document: SurfaceProps['document']
+  view: SurfaceProps['view']
+  dpr: number
+  rasterScale: number
+  samplingDensity: number
+  samplingMode: 'native' | 'density-cache'
+  width: number
+  height: number
+  pageId: string
+  epoch: number
+  checkerboard?: boolean
+  grid: boolean
+  pixelPreview: SurfaceProps['pixelPreview']
+  rasterProfile: SurfaceProps['rasterProfile']
+  managed: boolean
+  computeBackend: BackendPreference
+  displayCapability?: string
+  settleMilliseconds?: number
+  ids: Set<string>
+  /** Hold the actual mounted canvases through same-key pixel replacement.
+   * Key equality alone cannot identify a completed document's pixels. */
+  residents: Map<string, PaintedTile>
+}
+export function nativeHistoryFrame(frame: DisplayFrame, client: KernelClient, deviceKey: string, ownership: PresentationOwnership) {
+  return !frame.preview && !frame.managed && frame.computeBackend === 'webgpu' &&
+    !frame.grid && !frame.checkerboard && !frame.pixelPreview && frame.rasterProfile === 'analytic' &&
+    frame.rasterScale === frame.view.zoom * frame.dpr &&
+    frame.residents.size > 0 && frame.residents.size === frame.ids.size &&
+    [...frame.residents.values()].every(tile =>
+      tile.backend === 'webgpu' && !tile.bitmap && tile.gpuTile !== undefined && ownership.has(tile.gpuTile) &&
+      tile.residentDevice?.client === client && tile.residentDevice.key === deviceKey &&
+      (tile.committedViewport || !tile.viewportPreview && !tile.lod) && tileHasNativePhase(tile, frame.view, frame.dpr))
+}
+export function historyViewportMatches(frame: DisplayFrame, view: CanvasCamera, width: number, height: number, dpr: number) {
+  return frame.width === width && frame.height === height && frame.dpr === dpr &&
+    Object.is(frame.view.x, view.x) && Object.is(frame.view.y, view.y) && Object.is(frame.view.zoom, view.zoom)
+}

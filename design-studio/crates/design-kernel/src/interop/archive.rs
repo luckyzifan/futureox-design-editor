@@ -1,7 +1,7 @@
 //! ZIP32 admission and member reads for converted documents and local libraries.
 use super::{Error, Result};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Read, Write};
 
 /// Resource ceilings shared with the lossless Sketch archive adapter. These
@@ -143,33 +143,33 @@ pub(super) fn read_zip_bounded_filtered(
 /// admitted name is returned with the raw archive spelling for name filters.
 fn admitted_member(
     file: &mut zip::read::ZipFile<'_, std::io::Cursor<&[u8]>>,
-    names: &mut BTreeSet<String>,
+    names: &mut HashSet<String>,
 ) -> Result<Option<(String, String)>> {
     let raw_name = file
         .name()
         .map_err(|e| Error::Io(e.to_string()))?
         .into_owned();
     let is_dir = file.is_dir() || raw_name.ends_with('/') || raw_name.ends_with('\\');
-    if file
-        .unix_mode()
-        .is_some_and(|mode| mode & 0o170000 == 0o120000)
-    {
-        return Err(Error::NotAZip("archive symlink".into()));
+    match crate::sketch::archive::admit_archive_member(&raw_name, is_dir, file.unix_mode(), names) {
+        Ok(Some(name)) => Ok(Some((name, raw_name))),
+        Ok(None) => Ok(None),
+        Err(crate::sketch::archive::ArchiveMemberError::Symlink) => {
+            Err(Error::NotAZip("archive symlink".into()))
+        }
+        Err(crate::sketch::archive::ArchiveMemberError::UnsafeOrDuplicatePath) => Err(
+            Error::NotAZip(format!("unsafe/duplicate archive path: {raw_name}")),
+        ),
     }
-    let Some(name) = crate::sketch::archive::normalize_archive_path(&raw_name, is_dir)
-        .map_err(|()| Error::NotAZip(format!("unsafe/duplicate archive path: {raw_name}")))?
-    else {
-        return Ok(None);
-    };
-    if !names.insert(name.clone()) {
-        return Err(Error::NotAZip(format!(
-            "unsafe/duplicate archive path: {raw_name}"
-        )));
-    }
-    if is_dir {
-        return Ok(None);
-    }
-    Ok(Some((name, raw_name)))
+}
+
+pub(super) fn fig_archive_markers(files: &BTreeMap<String, Vec<u8>>) -> bool {
+    files
+        .keys()
+        .any(|name| name.eq_ignore_ascii_case("canvas.fig"))
+}
+
+pub(super) fn is_fig_archive(bytes: &[u8]) -> bool {
+    matches!(read_fig_zip(bytes), Ok(files) if fig_archive_markers(&files))
 }
 
 fn read_zip_bounded_filtered_inner(
@@ -180,7 +180,7 @@ fn read_zip_bounded_filtered_inner(
 ) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut archive = checked_archive(bytes, limits)?;
     let mut out = BTreeMap::new();
-    let mut names = std::collections::BTreeSet::new();
+    let mut names = HashSet::new();
     let mut total = 0u64;
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| Error::Io(e.to_string()))?;
@@ -239,7 +239,7 @@ pub(super) struct ZipMember {
 pub(super) fn sketch_zip_members(bytes: &[u8], limits: ArchiveLimits) -> Result<Vec<ZipMember>> {
     let mut archive = checked_archive(bytes, limits)?;
     let mut members = Vec::new();
-    let mut names = BTreeSet::new();
+    let mut names = HashSet::new();
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| Error::Io(e.to_string()))?;
         let Some((name, _)) = admitted_member(&mut file, &mut names)? else {

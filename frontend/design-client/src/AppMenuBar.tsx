@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { appMenuLabel, buildAppMenuBarModel, type AppMenu, type AppMenuLocale } from './app-menu-bar'
 import type { DesktopBridge, DesktopCommand } from './desktop'
 import type { UiMode } from './interface-preference'
@@ -10,7 +10,7 @@ const MENU_VIEWPORT_MARGIN = 8
 /** App-owned top menu bar for the Linux desktop shell (#3399).
  * The native Electron/GTK menu bar stays hidden and Alt no longer reveals it;
  * this menu dispatches the same renderer commands as the native menu. */
-export function AppMenuBar({ uiMode, locale, desktop, onCommand, disabled = false }: {
+export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, onCommand, disabled = false }: {
   uiMode: UiMode
   locale: AppMenuLocale
   desktop?: DesktopBridge | null
@@ -200,4 +200,4 @@ export function AppMenuBar({ uiMode, locale, desktop, onCommand, disabled = fals
       </div>
     })}
   </nav>
-}
+})

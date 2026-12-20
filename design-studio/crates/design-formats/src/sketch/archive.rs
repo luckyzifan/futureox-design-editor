@@ -107,6 +107,40 @@ pub fn normalize_archive_path(raw: &str, is_dir: bool) -> std::result::Result<Op
     Ok(Some(trimmed.to_owned()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveMemberError {
+    Symlink,
+    UnsafeOrDuplicatePath,
+}
+
+/// Shared ZIP member admission for both the native Sketch adapter and the
+/// kernel interop reader: reject symlinks, normalize benign `./` and Windows
+/// separators, reject unsafe paths, and reject colliding normalized identities.
+/// Returns the admitted normalized name for regular files, `Ok(None)` for
+/// ignored directories or root entries.
+pub fn admit_archive_member(
+    raw_name: &str,
+    is_dir: bool,
+    unix_mode: Option<u32>,
+    names: &mut HashSet<String>,
+) -> std::result::Result<Option<String>, ArchiveMemberError> {
+    if unix_mode.is_some_and(|mode| mode & 0o170000 == 0o120000) {
+        return Err(ArchiveMemberError::Symlink);
+    }
+    let Some(name) = normalize_archive_path(raw_name, is_dir)
+        .map_err(|()| ArchiveMemberError::UnsafeOrDuplicatePath)?
+    else {
+        return Ok(None);
+    };
+    if !names.insert(name.clone()) {
+        return Err(ArchiveMemberError::UnsafeOrDuplicatePath);
+    }
+    if is_dir {
+        return Ok(None);
+    }
+    Ok(Some(name))
+}
+
 /// Locate the ZIP32 End of Central Directory record (`PK\x05\x06`) whose
 /// trailing comment extends exactly to the end of `bytes`. Never scans inside
 /// the ZIP32 archive comment.
@@ -309,22 +343,16 @@ pub fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
             .map_err(|e| Error::Archive(e.to_string()))?
             .into_owned();
         let is_dir = file.is_dir() || raw_name.ends_with('/') || raw_name.ends_with('\\');
-        if file.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000) {
-            return Err(Error::Invalid("archive symlink".into()));
-        }
-        let Some(name) = normalize_archive_path(&raw_name, is_dir)
-            .map_err(|()| Error::Invalid(format!("unsafe/duplicate archive path: {raw_name}")))?
+        let Some(name) = admit_archive_member(&raw_name, is_dir, file.unix_mode(), &mut names)
+            .map_err(|error| match error {
+                ArchiveMemberError::Symlink => Error::Invalid("archive symlink".into()),
+                ArchiveMemberError::UnsafeOrDuplicatePath => {
+                    Error::Invalid(format!("unsafe/duplicate archive path: {raw_name}"))
+                }
+            })?
         else {
             continue;
         };
-        if !names.insert(name.clone()) {
-            return Err(Error::Invalid(format!(
-                "unsafe/duplicate archive path: {raw_name}"
-            )));
-        }
-        if is_dir {
-            continue;
-        }
         let size = file.size();
         let limit = entry_limit(&name);
         if size > limit {

@@ -526,7 +526,7 @@ impl AgentCore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(flag) = map.get(session_id) {
-            flag.store(true, Ordering::Relaxed);
+            flag.store(true, Ordering::Release);
         }
     }
 }
@@ -573,8 +573,10 @@ async fn chat_stream_handler(
     let config = core.inner.config.read().await.clone();
     let (candidates, known_secrets) = {
         let set = core.inner.providers.read().await;
-        let cd = core.inner.cooldowns.read().await;
-        let candidates = router::resolve_candidates(&set, request.provider_id.as_deref(), &config, &cd);
+        let candidates = {
+            let cd = core.inner.cooldowns.read().await;
+            router::resolve_candidates(&set, request.provider_id.as_deref(), &config, &cd)
+        };
         let mut secrets = Vec::new();
         for p in &set.items {
             for s in p.effective_secrets() {
@@ -626,9 +628,11 @@ async fn cancel_handler(State(core): State<AgentCore>, Json(body): Json<Value>) 
 }
 
 async fn list_providers(State(core): State<AgentCore>) -> Json<Value> {
-    let set = core.inner.providers.read().await;
-    let (mode, label) = providers::availability(&set);
-    let views = set.views();
+    let (views, mode, label) = {
+        let set = core.inner.providers.read().await;
+        let (mode, label) = providers::availability(&set);
+        (set.views(), mode, label)
+    };
     Json(json!({ "providers": views, "mode": mode, "label": label }))
 }
 
@@ -761,80 +765,102 @@ struct GatewayConfigUpdate {
 }
 
 async fn get_config(State(core): State<AgentCore>) -> Json<GatewayConfigView> {
-    let cfg = core.inner.config.read().await;
-    let cd = core.inner.cooldowns.read().await;
+    // Snapshot config and release its lock before acquiring cooldowns so these
+    // two RwLocks are never nested here.
+    let (auto_fallback, fallback_order, cooldown_secs, default_permission_mode, auto_compact_tokens, privacy) = {
+        let cfg = core.inner.config.read().await;
+        (
+            cfg.auto_fallback,
+            cfg.fallback_order.clone(),
+            cfg.cooldown_secs,
+            cfg.default_permission_mode.clone(),
+            cfg.auto_compact_tokens,
+            cfg.privacy.view(),
+        )
+    };
+    let cooldowns = core.inner.cooldowns.read().await.active_list();
     Json(GatewayConfigView {
-        auto_fallback: cfg.auto_fallback,
-        fallback_order: cfg.fallback_order.clone(),
-        cooldown_secs: cfg.cooldown_secs,
-        default_permission_mode: cfg.default_permission_mode.clone(),
-        auto_compact_tokens: cfg.auto_compact_tokens,
-        privacy: cfg.privacy.view(),
-        cooldowns: cd.active_list(),
+        auto_fallback,
+        fallback_order,
+        cooldown_secs,
+        default_permission_mode,
+        auto_compact_tokens,
+        privacy,
+        cooldowns,
     })
 }
 
 async fn update_config(State(core): State<AgentCore>, Json(update): Json<GatewayConfigUpdate>) -> Json<GatewayConfigView> {
-    let mut guard = core.inner.config.write().await;
-    if let Some(auto_fallback) = update.auto_fallback {
-        guard.auto_fallback = auto_fallback;
-    }
-    if let Some(fallback_order) = update.fallback_order {
-        guard.fallback_order = fallback_order;
-    }
-    if let Some(cooldown_secs) = update.cooldown_secs {
-        guard.cooldown_secs = cooldown_secs.min(3600);
-    }
-    if let Some(auto_compact_tokens) = update.auto_compact_tokens {
-        guard.auto_compact_tokens = auto_compact_tokens.clamp(4_000, 500_000);
-    }
-    if let Some(mode) = update.default_permission_mode {
-        guard.default_permission_mode = if matches!(mode.as_str(), "auto" | "ask" | "plan") {
-            mode
-        } else {
-            "auto".into()
-        };
-    }
-    if let Some(p) = update.privacy {
-        if let Some(enabled) = p.enabled {
-            guard.privacy.enabled = enabled;
+    let (auto_fallback, fallback_order, cooldown_secs, default_permission_mode, auto_compact_tokens, privacy) = {
+        let mut guard = core.inner.config.write().await;
+        if let Some(auto_fallback) = update.auto_fallback {
+            guard.auto_fallback = auto_fallback;
         }
-        if let Some(strict_entropy) = p.strict_entropy {
-            guard.privacy.strict_entropy = strict_entropy;
+        if let Some(fallback_order) = update.fallback_order {
+            guard.fallback_order = fallback_order;
         }
-        if let Some(restore_on_return) = p.restore_on_return {
-            guard.privacy.restore_on_return = restore_on_return;
+        if let Some(cooldown_secs) = update.cooldown_secs {
+            guard.cooldown_secs = cooldown_secs.min(3600);
         }
-        if let Some(skip_localhost) = p.skip_localhost {
-            guard.privacy.skip_localhost = skip_localhost;
+        if let Some(auto_compact_tokens) = update.auto_compact_tokens {
+            guard.auto_compact_tokens = auto_compact_tokens.clamp(4_000, 500_000);
         }
-        if let Some(kind_actions) = p.kind_actions {
-            guard.privacy.kind_actions = kind_actions;
+        if let Some(mode) = update.default_permission_mode {
+            guard.default_permission_mode = if matches!(mode.as_str(), "auto" | "ask" | "plan") {
+                mode
+            } else {
+                "auto".into()
+            };
         }
-        if let Some(custom_secrets) = p.custom_secrets {
-            guard.privacy.custom_secrets = custom_secrets
-                .into_iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
+        if let Some(p) = update.privacy {
+            if let Some(enabled) = p.enabled {
+                guard.privacy.enabled = enabled;
+            }
+            if let Some(strict_entropy) = p.strict_entropy {
+                guard.privacy.strict_entropy = strict_entropy;
+            }
+            if let Some(restore_on_return) = p.restore_on_return {
+                guard.privacy.restore_on_return = restore_on_return;
+            }
+            if let Some(skip_localhost) = p.skip_localhost {
+                guard.privacy.skip_localhost = skip_localhost;
+            }
+            if let Some(kind_actions) = p.kind_actions {
+                guard.privacy.kind_actions = kind_actions;
+            }
+            if let Some(custom_secrets) = p.custom_secrets {
+                guard.privacy.custom_secrets = custom_secrets
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
+            if let Some(allowlist) = p.allowlist {
+                guard.privacy.allowlist = allowlist
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
         }
-        if let Some(allowlist) = p.allowlist {
-            guard.privacy.allowlist = allowlist
-                .into_iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-        }
-    }
-    let cd = core.inner.cooldowns.read().await;
+        (
+            guard.auto_fallback,
+            guard.fallback_order.clone(),
+            guard.cooldown_secs,
+            guard.default_permission_mode.clone(),
+            guard.auto_compact_tokens,
+            guard.privacy.view(),
+        )
+    };
+    let cooldowns = core.inner.cooldowns.read().await.active_list();
     Json(GatewayConfigView {
-        auto_fallback: guard.auto_fallback,
-        fallback_order: guard.fallback_order.clone(),
-        cooldown_secs: guard.cooldown_secs,
-        default_permission_mode: guard.default_permission_mode.clone(),
-        auto_compact_tokens: guard.auto_compact_tokens,
-        privacy: guard.privacy.view(),
-        cooldowns: cd.active_list(),
+        auto_fallback,
+        fallback_order,
+        cooldown_secs,
+        default_permission_mode,
+        auto_compact_tokens,
+        privacy,
+        cooldowns,
     })
 }
 

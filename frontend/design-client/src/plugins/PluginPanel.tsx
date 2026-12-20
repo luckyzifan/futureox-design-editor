@@ -835,8 +835,19 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             if (delivered) void delivered.catch(failed)
           } catch (failure) { failed(failure) }
         })
+        const offDrop = desktop.plugins.onUiDrop?.(message => {
+          if (token !== generation.current || next.closed || !next.watches('drop')) return
+          const { clientX, clientY, items, dropMetadata } = message.pluginDrop
+          void next.dispatchItemDrop(
+            items,
+            Number.isFinite(clientX) ? clientX : 0,
+            Number.isFinite(clientY) ? clientY : 0,
+            dropMetadata,
+            () => token === generation.current && controller.current === next && !next.closed,
+          ).catch(failed)
+        })
         const offClosed = desktop.plugins.onUiClosed(() => { if (token === generation.current) stop() })
-        unlisten.current = () => { offMessage(); offClosed() }
+        unlisten.current = () => { offMessage(); offDrop?.(); offClosed() }
       }
     } catch (cause) { failed(cause) }
   }

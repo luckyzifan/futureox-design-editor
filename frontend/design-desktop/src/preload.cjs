@@ -115,7 +115,7 @@ const displayDitherArguments = process.argv.filter(value => value === '--desktop
 if (displayDitherArguments.length > 1 || (displayDitherArguments.length === 1 && displayDitherArguments[0] !== '--desktop-display-dither'))
   throw new TypeError('--desktop-display-dither must occur at most once without a value')
 const displayDither = displayDitherArguments.length === 1
-// Host-reported primary display capability. Advisory and fail-closed: malformed
+// Host-reported window display capability. Advisory and fail-closed: malformed
 // entries are dropped so the renderer keeps its CSS media-query behavior, and
 // Host reported values are normalized again by the renderer, so a bad argument
 // cannot inject an unrecognized color space or bit depth.
@@ -339,6 +339,8 @@ contextBridge.exposeInMainWorld(
       setUiVisible: value => invoke('plugins-ui-visible', value),
       onUiMessage: callback => subscribe('design-desktop:plugin-ui-message', callback,
         value => !!value && typeof value === 'object' && Object.hasOwn(value, 'pluginMessage')),
+      onUiDrop: callback => subscribe('design-desktop:plugin-ui-drop', callback,
+        value => !!value && typeof value === 'object' && !!value.pluginDrop && Array.isArray(value.pluginDrop.items)),
       onUiClosed: callback => subscribe('design-desktop:plugin-ui-closed', callback,
         value => !!value && value.closed === true),
       onLaunch: callback => subscribe('design-desktop:plugin-launch', callback,
@@ -357,6 +359,11 @@ contextBridge.exposeInMainWorld(
     powerState: () => invoke('power-state'),
     onPowerState: callback => subscribe('design-desktop:power-state', callback, value => !!value && typeof value === 'object' &&
       value.version === 1 && ['ac', 'battery', 'unknown'].includes(value.state) && typeof value.adaptive === 'boolean'),
+    onGpuProcessGone: callback => subscribe('design-desktop:gpu-process-gone', callback, value => !!value && typeof value === 'object' &&
+      !Array.isArray(value) && Object.keys(value).length === 3 &&
+      Object.hasOwn(value, 'reasonCode') && Object.hasOwn(value, 'crashCount') && Object.hasOwn(value, 'gpuDisabled') &&
+      Number.isSafeInteger(value.reasonCode) && value.reasonCode >= 0 && value.reasonCode <= 8 &&
+      Number.isSafeInteger(value.crashCount) && value.crashCount >= 0 && typeof value.gpuDisabled === 'boolean'),
     diagnostics: Object.freeze({ read: () => invoke('diagnostics-read'), write: value => invoke('diagnostics-write', value),
       onError: callback => { if (typeof callback !== 'function') throw new TypeError('Expected a callback'); diagnosticListeners.add(callback); return () => diagnosticListeners.delete(callback) },
     }),

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { modalKeyDown } from './modal-keyboard'
 import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
@@ -14,10 +15,14 @@ import {
   SPRING_PRESETS,
   TIMELINE_MAX_ZOOM,
   TIMELINE_MIN_ZOOM,
+  accumulateRgbaFrames,
   clampKeyframeTime,
+  clampMotionBlur,
   clampTimelineZoom,
   createClip,
+  duplicateKeyframeAt,
   easeInOut,
+  motionBlurSubframeTimes,
   moveKeyframeTime,
   movePropertyKeyframeTime,
   PlaybackClock,
@@ -26,6 +31,7 @@ import {
   removeKeyframeAt,
   removePropertyKeyframeAt,
   sampleEasingCurvePoints,
+  sampleTrackNumericGraph,
   scaleClipDuration,
   setKeyframeEasing,
   setTrackEasing,
@@ -37,12 +43,20 @@ import {
   type AnimationClip,
   type AnimationPropertyChannel,
   type AnimationSample,
+  type AnimationTrack,
   type Easing,
   type NamedEasing,
+  type NumericGraphChannel,
 } from './animation'
 import {
+  decodePngRgba,
+  encodeAnimatedGif,
+  encodeAnimatedPng,
+  encodePngFromRgba,
   exportAnimationCss,
   exportAnimationLottieJson,
+  exportAnimationSvgSmil,
+  exportPngSequenceZip,
 } from './animation-export'
 import {
   startOrchestratedPlayback,
@@ -66,6 +80,11 @@ import {
   MOTION_VIDEO_FPS_OPTIONS,
   useVideoEncodeAvailable,
 } from './motion-video'
+import {
+  MOTION_EXPORT_RESOLUTION_PRESETS,
+  resolveMotionExportDimensions,
+  type MotionExportResolutionPreset,
+} from './motion-preview'
 import './animation.css'
 
 export type SelectedKeyframe = {
@@ -498,10 +517,191 @@ const easingNames: Record<Easing['kind'], string> = {
 
 const ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4]
 
+const GRAPH_CHANNEL_LABELS: Record<NumericGraphChannel, string> = {
+  positionX: '位置 X',
+  positionY: '位置 Y',
+  width: '宽度',
+  height: '高度',
+  rotation: '旋转 °',
+  opacity: '不透明度 %',
+  rotateX: '3D 旋转 X',
+  rotateY: '3D 旋转 Y',
+  rotateZ: '3D 旋转 Z',
+  depth: '3D 深度 Z',
+}
+
+const CONTEXT_MENU_EASINGS: ReadonlyArray<{ id: string; label: string; easing: Easing }> = [
+  { id: 'linear', label: 'Linear (线性)', easing: { kind: 'linear' } },
+  { id: 'ease-in-out', label: 'Ease In-Out (缓入缓出)', easing: { kind: 'cubic', x1: 0.42, y1: 0, x2: 0.58, y2: 1 } },
+  { id: 'ease-out', label: 'Ease Out (缓出)', easing: { kind: 'cubic', x1: 0, y1: 0, x2: 0.58, y2: 1 } },
+  { id: 'spring', label: 'Spring (弹簧)', easing: { kind: 'spring', mass: 1, stiffness: 170, damping: 18, velocity: 0 } },
+  { id: 'hold', label: 'Hold (保持)', easing: { kind: 'hold' } },
+]
+
+function easingSummaryLabel(easing: Easing): string {
+  if (easing.kind === 'named') return easing.name
+  if (easing.kind === 'cubic') return `cubic(${easing.x1}, ${easing.y1}, ${easing.x2}, ${easing.y2})`
+  if (easing.kind === 'spring') return `spring(k=${easing.stiffness}, d=${easing.damping})`
+  return easing.kind
+}
+
+export function TrackGraphView({
+  mode,
+  track,
+  durationMs,
+  channel,
+  onChannelChange,
+  selectedTimeMs,
+  onSelectKeyframe,
+  onApplyEasing,
+}: {
+  mode: 'value' | 'speed'
+  track: AnimationTrack | undefined
+  durationMs: number
+  channel: NumericGraphChannel
+  onChannelChange: (channel: NumericGraphChannel) => void
+  selectedTimeMs?: number
+  onSelectKeyframe?: (timeMs: number) => void
+  onApplyEasing?: (timeMs: number, easing: Easing) => void
+}) {
+  const { tr } = useProfessionalDialogText()
+  const graph = useMemo(
+    () => (track ? sampleTrackNumericGraph(track, channel, durationMs, 72) : null),
+    [track, channel, durationMs],
+  )
+  if (!track || !graph) {
+    return (
+      <div className="animation-graph-container" data-testid="animation-graph-view">
+        <span>{tr('选择包含关键帧的图层轨道以查看数值/速度曲线')}</span>
+      </div>
+    )
+  }
+
+  const W = 520
+  const H = 132
+  const padL = 42
+  const padR = 14
+  const padT = 14
+  const padB = 22
+  const plotW = W - padL - padR
+  const plotH = H - padT - padB
+  const spanMs = Math.max(1, durationMs)
+  const yMin = mode === 'speed' ? 0 : graph.minValue
+  const yMax = mode === 'speed' ? Math.max(1, graph.maxSpeed * 1.1) : graph.maxValue
+  const ySpan = Math.max(0.001, yMax - yMin)
+  const toX = (t: number) => padL + (Math.min(spanMs, Math.max(0, t)) / spanMs) * plotW
+  const toY = (v: number) => padT + ((yMax - v) / ySpan) * plotH
+
+  const pathD = graph.points
+    .map((pt, i) => {
+      const yVal = mode === 'speed' ? pt.speed : pt.value
+      return `${i === 0 ? 'M' : 'L'} ${toX(pt.timeMs).toFixed(2)} ${toY(yVal).toFixed(2)}`
+    })
+    .join(' ')
+
+  const activeKf =
+    graph.keyframes.find((k) => selectedTimeMs !== undefined && Math.abs(k.timeMs - selectedTimeMs) < 1) ??
+    graph.keyframes[0]
+
+  return (
+    <div className="animation-graph-container" data-testid="animation-graph-view" data-graph-mode={mode}>
+      <div className="animation-graph-header">
+        <label>
+          {tr('属性通道')}
+          <select
+            aria-label={tr('曲线属性通道')}
+            data-testid="graph-channel-select"
+            value={channel}
+            onChange={(e) => onChannelChange(e.target.value as NumericGraphChannel)}
+          >
+            {(Object.keys(GRAPH_CHANNEL_LABELS) as NumericGraphChannel[]).map((ch) => (
+              <option key={ch} value={ch}>
+                {tr(GRAPH_CHANNEL_LABELS[ch])}
+              </option>
+            ))}
+          </select>
+        </label>
+        <span>
+          {mode === 'speed'
+            ? `${tr('峰值速度')}: ${graph.maxSpeed.toFixed(1)} /s`
+            : `${tr('范围')}: ${graph.minValue.toFixed(1)} → ${graph.maxValue.toFixed(1)}`}
+        </span>
+        {activeKf && onApplyEasing && (
+          <span className="animation-keyframe-badge" data-testid="graph-selected-easing">
+            {Math.round(activeKf.timeMs)}ms · {easingSummaryLabel(activeKf.easing)}
+          </span>
+        )}
+      </div>
+      <svg
+        className="animation-graph-svg"
+        data-testid="animation-graph-svg"
+        viewBox={`0 0 ${W} ${H}`}
+        role="img"
+        aria-label={mode === 'speed' ? tr('速度曲线图') : tr('数值曲线图')}
+      >
+        <line x1={padL} y1={padT} x2={padL} y2={H - padB} stroke="#cbd5e1" strokeWidth="1" />
+        <line x1={padL} y1={H - padB} x2={W - padR} y2={H - padB} stroke="#cbd5e1" strokeWidth="1" />
+        <line x1={padL} y1={padT + plotH * 0.5} x2={W - padR} y2={padT + plotH * 0.5} stroke="#e2e8f0" strokeDasharray="3 3" strokeWidth="1" />
+        <text x={padL - 4} y={padT + 4} textAnchor="end" fontSize="9" fill="#64748b">
+          {yMax.toFixed(0)}
+        </text>
+        <text x={padL - 4} y={H - padB} textAnchor="end" fontSize="9" fill="#64748b">
+          {yMin.toFixed(0)}
+        </text>
+        <text x={padL} y={H - 6} fontSize="9" fill="#64748b">0s</text>
+        <text x={W - padR} y={H - 6} textAnchor="end" fontSize="9" fill="#64748b">
+          {(spanMs / 1000).toFixed(2).replace(/\.?0+$/, '')}s
+        </text>
+        <path
+          d={pathD}
+          fill="none"
+          stroke={mode === 'speed' ? '#0f766e' : '#2563eb'}
+          strokeWidth="2"
+          data-testid="animation-graph-path"
+        />
+        {graph.keyframes.map((kf, idx) => {
+          const sampleNear = graph.points.reduce(
+            (best, pt) => (Math.abs(pt.timeMs - kf.timeMs) < Math.abs(best.timeMs - kf.timeMs) ? pt : best),
+            graph.points[0],
+          )
+          const cx = toX(kf.timeMs)
+          const cy = toY(mode === 'speed' ? sampleNear.speed : kf.value)
+          const isSelected = selectedTimeMs !== undefined && Math.abs(kf.timeMs - selectedTimeMs) < 1
+          return (
+            <circle
+              key={`${idx}:${kf.timeMs}`}
+              cx={cx}
+              cy={cy}
+              r={isSelected ? 5 : 4}
+              fill={isSelected ? '#f97316' : '#ffffff'}
+              stroke={mode === 'speed' ? '#0f766e' : '#2563eb'}
+              strokeWidth="2"
+              data-testid={`graph-kf-${Math.round(kf.timeMs)}`}
+              style={{ cursor: 'pointer' }}
+              onClick={() => onSelectKeyframe?.(kf.timeMs)}
+            >
+              <title>{`${Math.round(kf.timeMs)}ms · ${kf.value.toFixed(1)} · ${easingSummaryLabel(kf.easing)}`}</title>
+            </circle>
+          )
+        })}
+      </svg>
+    </div>
+  )
+}
+
+type TimelineContextMenuState = {
+  x: number
+  y: number
+  nodeId: string
+  timeMs: number
+  index?: number
+  channel?: AnimationPropertyChannel
+}
+
 /**
  * Visual keyframe timeline with zoom/horizontal scroll, interactive ruler
- * playhead scrubbing, expandable per-property sub-tracks, and single-keyframe
- * selection.
+ * playhead scrubbing, expandable per-property sub-tracks, hover badges,
+ * right-click keyframe/track context menu, and Value/Speed Graph views.
  */
 export function Timeline({
   clip,
@@ -533,6 +733,16 @@ export function Timeline({
   const [internalZoom, setInternalZoom] = useState(1)
   const [expandedTracks, setExpandedTracks] = useState<Record<string, boolean>>({})
   const [scrubbing, setScrubbing] = useState<{ laneLeft: number; laneWidth: number } | null>(null)
+  const [hoveredKey, setHoveredKey] = useState<{
+    nodeId: string
+    nodeName: string
+    timeMs: number
+    easing: Easing
+    channel?: AnimationPropertyChannel
+  } | null>(null)
+  const [contextMenu, setContextMenu] = useState<TimelineContextMenuState | null>(null)
+  const [viewMode, setViewMode] = useState<'dopesheet' | 'value' | 'speed'>('dopesheet')
+  const [graphChannel, setGraphChannel] = useState<NumericGraphChannel>('positionX')
   const [drag, setDrag] = useState<{
     nodeId: string
     channel?: AnimationPropertyChannel
@@ -542,6 +752,20 @@ export function Timeline({
     laneWidth: number
   } | null>(null)
   const dragMoved = useRef(false)
+
+  useEffect(() => {
+    if (!contextMenu || typeof window === 'undefined') return
+    const close = () => setContextMenu(null)
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setContextMenu(null)
+    }
+    window.addEventListener('pointerdown', close)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('pointerdown', close)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [contextMenu])
 
   const selectedKey = controlledSelectedKey !== undefined ? controlledSelectedKey : internalSelectedKey
   const setSelectedKey = (next: SelectedKeyframe | null) => {
@@ -582,9 +806,44 @@ export function Timeline({
     onScrub?.(ms)
   }
 
+  const activeGraphTrack =
+    clip.tracks.find((t) => t.nodeId === selectedKey?.nodeId) ?? clip.tracks[0]
+
   return (
     <div className="animation-timeline">
       <div className="animation-timeline-toolbar">
+        <div className="animation-timeline-tabs" role="tablist" aria-label={tr('时间轴视图')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'dopesheet'}
+            className={viewMode === 'dopesheet' ? 'is-active' : undefined}
+            data-testid="timeline-tab-dopesheet"
+            onClick={() => setViewMode('dopesheet')}
+          >
+            {tr('关键帧轨道')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'value'}
+            className={viewMode === 'value' ? 'is-active' : undefined}
+            data-testid="timeline-tab-value-graph"
+            onClick={() => setViewMode('value')}
+          >
+            {tr('数值曲线')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'speed'}
+            className={viewMode === 'speed' ? 'is-active' : undefined}
+            data-testid="timeline-tab-speed-graph"
+            onClick={() => setViewMode('speed')}
+          >
+            {tr('速度曲线')}
+          </button>
+        </div>
         <div className="animation-timeline-zoom">
           <button
             type="button"
@@ -618,7 +877,36 @@ export function Timeline({
             </button>
           )}
         </div>
+        {hoveredKey && (
+          <span className="animation-keyframe-badge" data-testid="timeline-keyframe-badge" role="status">
+            {hoveredKey.nodeName}
+            {hoveredKey.channel ? ` · ${tr(PROPERTY_CHANNEL_LABELS[hoveredKey.channel])}` : ''}
+            {` · ${Math.round(hoveredKey.timeMs)}ms · ${easingSummaryLabel(hoveredKey.easing)}`}
+          </span>
+        )}
       </div>
+      {viewMode !== 'dopesheet' ? (
+        <TrackGraphView
+          mode={viewMode}
+          track={activeGraphTrack}
+          durationMs={clip.durationMs}
+          channel={graphChannel}
+          onChannelChange={setGraphChannel}
+          selectedTimeMs={selectedKey?.timeMs ?? time}
+          onSelectKeyframe={(ms) => {
+            if (activeGraphTrack) setSelectedKey({ nodeId: activeGraphTrack.nodeId, timeMs: ms })
+            onTime(ms)
+            onScrub?.(ms)
+          }}
+          onApplyEasing={(ms, nextEasing) => {
+            if (!activeGraphTrack) return
+            editor.change('修改关键帧缓动', (d) => {
+              const c = d.animations?.find((x) => x.id === clip.id)
+              if (c) setKeyframeEasing(c, activeGraphTrack.nodeId, ms, nextEasing)
+            })
+          }}
+        />
+      ) : (
       <div className="animation-timeline-scroll" data-testid="timeline-scroll">
         <div
           className="animation-timeline-canvas"
@@ -697,6 +985,16 @@ export function Timeline({
                   className="animation-track"
                   role="group"
                   aria-label={tr(`轨道 ${nodeName}`)}
+                  onContextMenu={(e) => {
+                    if ((e.target as HTMLElement).closest?.('.animation-keyframe')) return
+                    e.preventDefault()
+                    setContextMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      nodeId: track.nodeId,
+                      timeMs: playheadLocalMs ?? time,
+                    })
+                  }}
                   onDoubleClick={(e) => {
                     if ((e.target as HTMLElement).closest('button')) return
                     const rect = (e.currentTarget as HTMLElement)
@@ -762,6 +1060,14 @@ export function Timeline({
                         <button
                           type="button"
                           aria-label={`${nodeName} ${Math.round(liveTime)}ms`}
+                          title={`${nodeName} · ${Math.round(liveTime)}ms · ${easingSummaryLabel(keyframe.easing)}`}
+                          data-hovered={
+                            hoveredKey?.nodeId === track.nodeId &&
+                            !hoveredKey.channel &&
+                            hoveredKey.timeMs === keyframe.timeMs
+                              ? 'true'
+                              : undefined
+                          }
                           aria-pressed={
                             (selectedKey?.nodeId === track.nodeId &&
                               !selectedKey.channel &&
@@ -771,6 +1077,27 @@ export function Timeline({
                           className="animation-keyframe"
                           key={`${index}:${keyframe.timeMs}`}
                           style={{ left: `${timelineRatio(liveTime, clip.durationMs) * 100}%` }}
+                          onMouseEnter={() =>
+                            setHoveredKey({
+                              nodeId: track.nodeId,
+                              nodeName,
+                              timeMs: liveTime,
+                              easing: keyframe.easing,
+                            })
+                          }
+                          onMouseLeave={() => setHoveredKey(null)}
+                          onContextMenu={(e) => {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            setSelectedKey({ nodeId: track.nodeId, timeMs: keyframe.timeMs })
+                            setContextMenu({
+                              x: e.clientX,
+                              y: e.clientY,
+                              nodeId: track.nodeId,
+                              timeMs: keyframe.timeMs,
+                              index,
+                            })
+                          }}
                           onClick={() => {
                             if (dragMoved.current) {
                               dragMoved.current = false
@@ -938,6 +1265,14 @@ export function Timeline({
                               <button
                                 type="button"
                                 aria-label={`${nodeName} ${channel} ${Math.round(liveTime)}ms`}
+                                title={`${nodeName} · ${tr(PROPERTY_CHANNEL_LABELS[channel])} · ${Math.round(liveTime)}ms · ${easingSummaryLabel(pk.easing)}`}
+                                data-hovered={
+                                  hoveredKey?.nodeId === track.nodeId &&
+                                  hoveredKey.channel === channel &&
+                                  hoveredKey.timeMs === pk.timeMs
+                                    ? 'true'
+                                    : undefined
+                                }
                                 aria-pressed={
                                   selectedKey?.nodeId === track.nodeId &&
                                   selectedKey.channel === channel &&
@@ -946,6 +1281,29 @@ export function Timeline({
                                 className="animation-keyframe"
                                 key={`${channel}:${idx}:${pk.timeMs}`}
                                 style={{ left: `${timelineRatio(liveTime, clip.durationMs) * 100}%` }}
+                                onMouseEnter={() =>
+                                  setHoveredKey({
+                                    nodeId: track.nodeId,
+                                    nodeName,
+                                    timeMs: liveTime,
+                                    easing: pk.easing,
+                                    channel,
+                                  })
+                                }
+                                onMouseLeave={() => setHoveredKey(null)}
+                                onContextMenu={(e) => {
+                                  e.preventDefault()
+                                  e.stopPropagation()
+                                  setSelectedKey({ nodeId: track.nodeId, timeMs: pk.timeMs, channel })
+                                  setContextMenu({
+                                    x: e.clientX,
+                                    y: e.clientY,
+                                    nodeId: track.nodeId,
+                                    timeMs: pk.timeMs,
+                                    index: idx,
+                                    channel,
+                                  })
+                                }}
                                 onClick={() => {
                                   if (dragMoved.current) {
                                     dragMoved.current = false
@@ -1047,8 +1405,201 @@ export function Timeline({
           })}
         </div>
       </div>
+      )}
+      {contextMenu && (
+        <div
+          className="animation-context-menu"
+          data-testid="timeline-context-menu"
+          role="menu"
+          aria-label={tr('时间轴上下文菜单')}
+          style={{ left: Math.max(8, contextMenu.x), top: Math.max(8, contextMenu.y) }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {contextMenu.index !== undefined && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="kf-menu-duplicate"
+                onClick={() => {
+                  const ctx = contextMenu
+                  setContextMenu(null)
+                  let newTime: number | null = null
+                  editor.change('复制关键帧', (d) => {
+                    const c = d.animations?.find((x) => x.id === clip.id)
+                    const target = c?.tracks.find((t) => t.nodeId === ctx.nodeId)
+                    if (c && target && ctx.index !== undefined) {
+                      newTime = duplicateKeyframeAt(target, ctx.index, c.durationMs, ctx.channel)
+                    }
+                  })
+                  if (newTime !== null) {
+                    setSelectedKey({ nodeId: ctx.nodeId, timeMs: newTime, channel: ctx.channel })
+                    onTime(newTime)
+                  }
+                }}
+              >
+                {tr('复制关键帧')}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="kf-menu-delete"
+                onClick={() => {
+                  const ctx = contextMenu
+                  setContextMenu(null)
+                  editor.change('删除关键帧', (d) => {
+                    const c = d.animations?.find((x) => x.id === clip.id)
+                    const target = c?.tracks.find((t) => t.nodeId === ctx.nodeId)
+                    if (!c || !target || ctx.index === undefined) return
+                    if (ctx.channel) {
+                      removePropertyKeyframeAt(target, ctx.channel, ctx.index, c.durationMs)
+                    } else {
+                      target.keyframes = removeKeyframeAt(target.keyframes, ctx.index)
+                      if (!target.keyframes.length) c.tracks = c.tracks.filter((t) => t !== target)
+                    }
+                  })
+                  setSelectedKey(null)
+                }}
+              >
+                {tr('删除关键帧')}
+              </button>
+              <div className="animation-context-menu-sep" />
+              <div className="animation-context-menu-heading">{tr('设置缓动')}</div>
+              {CONTEXT_MENU_EASINGS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  role="menuitem"
+                  data-testid={`kf-menu-easing-${preset.id}`}
+                  onClick={() => {
+                    const ctx = contextMenu
+                    setContextMenu(null)
+                    editor.change('修改当前关键帧缓动', (d) => {
+                      const c = d.animations?.find((x) => x.id === clip.id)
+                      if (c) setKeyframeEasing(c, ctx.nodeId, ctx.timeMs, preset.easing, ctx.channel)
+                    })
+                  }}
+                >
+                  {tr(preset.label)}
+                </button>
+              ))}
+              <div className="animation-context-menu-sep" />
+            </>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="track-menu-add-keyframe"
+            onClick={() => {
+              const ctx = contextMenu
+              const atMs = Math.min(clip.durationMs, Math.max(0, Math.round(playheadLocalMs ?? time)))
+              setContextMenu(null)
+              editor.change('记录动画关键帧', (d) => {
+                const c = d.animations?.find((x) => x.id === clip.id)
+                if (!c) return
+                if (ctx.channel) recordPropertyKeyframe(d, c, [ctx.nodeId], ctx.channel, atMs, easing, false)
+                else recordKeyframe(d, c, [ctx.nodeId], atMs, easing, false)
+              })
+              setSelectedKey({ nodeId: ctx.nodeId, timeMs: atMs, channel: ctx.channel })
+              onTime(atMs)
+            }}
+          >
+            {tr('在播放头添加关键帧')}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="track-menu-delete"
+            onClick={() => {
+              const ctx = contextMenu
+              setContextMenu(null)
+              editor.change('删除动画轨道', (d) => {
+                const c = d.animations?.find((x) => x.id === clip.id)
+                if (c) c.tracks = c.tracks.filter((t) => t.nodeId !== ctx.nodeId)
+              })
+              if (selectedKey?.nodeId === ctx.nodeId) setSelectedKey(null)
+            }}
+          >
+            {tr('删除轨道')}
+          </button>
+        </div>
+      )}
     </div>
   )
+}
+
+async function renderMotionFramesWithBlur({
+  client,
+  document,
+  clip,
+  exportSize,
+  exportView,
+  fps,
+  transparent,
+  isCancelled,
+}: {
+  client: KernelClient
+  document: DesignDocument
+  clip: AnimationClip
+  exportSize: { width: number; height: number }
+  exportView: ReturnType<typeof fitBounds>
+  fps: number
+  transparent: boolean
+  isCancelled: () => boolean
+}): Promise<{
+  plan: ReturnType<typeof motionClipExportPlan>
+  pngFrames: Uint8Array[]
+  rgbaFrames?: Array<{ rgba: Uint8Array; delayMs: number }>
+}> {
+  const plan = motionClipExportPlan(clip, fps)
+  const delayMs = Math.max(10, Math.round(1000 / Math.max(1, plan.fps)))
+  const pngFrames: Uint8Array[] = []
+  const rgbaFrames: Array<{ rgba: Uint8Array; delayMs: number }> = []
+  const maxTimeMs = clip.delayMs + clip.durationMs * (clip.repeat === 'once' ? 1 : 2)
+  const blurEnabled = Boolean(clip.motionBlur?.enabled && clip.motionBlur.shutterAngle > 0)
+
+  for (const timeMs of plan.times) {
+    if (isCancelled()) return { plan, pngFrames, rgbaFrames }
+    const subTimes = blurEnabled
+      ? motionBlurSubframeTimes(timeMs, plan.fps, clip.motionBlur, { minMs: 0, maxMs: maxTimeMs })
+      : [timeMs]
+    if (subTimes.length <= 1) {
+      const frame = await client.render(document, {
+        ...exportSize,
+        pageId: clip.pageId,
+        view: exportView,
+        grid: false,
+        transparent,
+        rasterProfile: document.rasterProfile || 'analytic',
+        animation: { clipId: clip.id, timeMs: subTimes[0] },
+      }, true)
+      pngFrames.push(frame.bytes)
+    } else {
+      const subRgba: Uint8Array[] = []
+      let width = exportSize.width
+      let height = exportSize.height
+      for (const subMs of subTimes) {
+        if (isCancelled()) return { plan, pngFrames, rgbaFrames }
+        const subFrame = await client.render(document, {
+          ...exportSize,
+          pageId: clip.pageId,
+          view: exportView,
+          grid: false,
+          transparent,
+          rasterProfile: document.rasterProfile || 'analytic',
+          animation: { clipId: clip.id, timeMs: subMs },
+        }, true)
+        const decoded = decodePngRgba(subFrame.bytes)
+        width = decoded.width
+        height = decoded.height
+        subRgba.push(decoded.rgba)
+      }
+      const accumulated = accumulateRgbaFrames(subRgba, width, height)
+      rgbaFrames.push({ rgba: accumulated, delayMs })
+      pngFrames.push(encodePngFromRgba(accumulated, width, height))
+    }
+  }
+  return { plan, pngFrames, rgbaFrames: rgbaFrames.length === pngFrames.length ? rgbaFrames : undefined }
 }
 
 export function AnimationPreview({
@@ -1062,7 +1613,7 @@ export function AnimationPreview({
   onClose: () => void
   onTime?: (ms: number) => void
 }) {
-  const { tr } = useProfessionalDialogText()
+  const { tr, locale } = useProfessionalDialogText()
   const clock = useRef(new PlaybackClock()),
     [time, setTime] = useState(0),
     [playing, setPlaying] = useState(false),
@@ -1072,6 +1623,7 @@ export function AnimationPreview({
     [asset, setAsset] = useState<{ url: string; name: string } | null>(null)
   const exportDurationMs = motionClipExportDurationMs(clip)
   const [videoFps, setVideoFps] = useState(() => defaultMotionFps(exportDurationMs))
+  const [resolutionPreset, setResolutionPreset] = useState<MotionExportResolutionPreset>('frame')
   useEffect(() => {
     setVideoFps(defaultMotionFps(exportDurationMs))
   }, [clip.id, exportDurationMs])
@@ -1210,6 +1762,7 @@ export function AnimationPreview({
     setPlaying(false)
   }
   async function exportFrame() {
+    if (exportClient.current) return
     const client = new KernelClient()
     exportClient.current = client
     setExporting(true)
@@ -1228,6 +1781,7 @@ export function AnimationPreview({
       const blob = new Blob([new Uint8Array(frame.bytes)], { type: 'image/png' })
       const name = `${clip.name}-${Math.round(time)}ms.png`
       await saveExportBlob(blob, name, 'image/png', '.png')
+      if (exportClient.current !== client) return
       setAsset({
         url: URL.createObjectURL(blob),
         name,
@@ -1264,7 +1818,76 @@ export function AnimationPreview({
       setPlaying(true)
     }
   }
+  async function exportOfflineRaster(format: 'gif' | 'apng' | 'zip') {
+    const client = new KernelClient()
+    exportClient.current = client
+    setExporting(true)
+    try {
+      const exportSize = resolveMotionExportDimensions(resolutionPreset, size)
+      const exportView = fitBounds(bounds, exportSize, { padding: 24, maxZoom: 4 })
+      const transparent = format !== 'gif'
+      const rendered = await renderMotionFramesWithBlur({
+        client,
+        document,
+        clip,
+        exportSize,
+        exportView,
+        fps: videoFps,
+        transparent,
+        isCancelled: () => exportClient.current !== client,
+      })
+      if (exportClient.current !== client) return
+      let bytes: Uint8Array
+      let mime: string
+      let ext: string
+      if (format === 'zip') {
+        bytes = exportPngSequenceZip({ name: clip.name, fps: rendered.plan.fps, frames: rendered.pngFrames })
+        mime = 'application/zip'
+        ext = '.zip'
+      } else {
+        const delayMs = Math.max(10, Math.round(1000 / Math.max(1, rendered.plan.fps)))
+        const decodedFrames = rendered.rgbaFrames ?? rendered.pngFrames.map((png) => ({
+          rgba: decodePngRgba(png).rgba,
+          delayMs,
+        }))
+        const firstInfo = decodePngRgba(rendered.pngFrames[0])
+        if (format === 'gif') {
+          bytes = encodeAnimatedGif({
+            width: firstInfo.width,
+            height: firstInfo.height,
+            frames: decodedFrames,
+            repeat: clip.repeat === 'once' ? 1 : 0,
+          })
+          mime = 'image/gif'
+          ext = '.gif'
+        } else {
+          bytes = encodeAnimatedPng({
+            width: firstInfo.width,
+            height: firstInfo.height,
+            frames: decodedFrames,
+            plays: clip.repeat === 'once' ? 1 : 0,
+          })
+          mime = 'image/apng'
+          ext = '.png'
+        }
+      }
+      const blob = new Blob([new Uint8Array(bytes)], { type: mime })
+      const name = motionFileName(clip.name, format)
+      await saveExportBlob(blob, name, mime, ext)
+      setAsset({ url: URL.createObjectURL(blob), name })
+      setError('')
+    } catch (e) {
+      if (exportClient.current === client) setError(String(e))
+    } finally {
+      client.dispose()
+      if (exportClient.current === client) {
+        exportClient.current = null
+        setExporting(false)
+      }
+    }
+  }
   async function exportVideo(format: 'mp4' | 'webm') {
+    if (exportClient.current) return
     const bridge = desktopBridge()?.videoEncode
     if (!bridge) {
       setError('桌面未提供 FFmpeg 编码')
@@ -1274,35 +1897,32 @@ export function AnimationPreview({
     exportClient.current = client
     setExporting(true)
     try {
-      const exportSize = {
-        width: Math.max(64, size.width - (size.width % 2)),
-        height: Math.max(64, size.height - (size.height % 2)),
-      }
+      const exportSize = resolveMotionExportDimensions(resolutionPreset, size)
       const exportView = fitBounds(bounds, exportSize, { padding: 24, maxZoom: 4 })
-      const plan = motionClipExportPlan(clip, videoFps)
-      const frames: Uint8Array[] = []
-      for (const timeMs of plan.times) {
-        if (exportClient.current !== client) return
-        const frame = await client.render(document, {
-          ...exportSize,
-          pageId: clip.pageId,
-          view: exportView,
-          grid: false,
-          // MP4 has no alpha channel; WebM preserves the transparent stage.
-          transparent: format === 'webm',
-          rasterProfile: document.rasterProfile || 'analytic',
-          animation: { clipId: clip.id, timeMs },
-        }, true)
-        frames.push(frame.bytes)
-      }
+      const rendered = await renderMotionFramesWithBlur({
+        client,
+        document,
+        clip,
+        exportSize,
+        exportView,
+        fps: videoFps,
+        transparent: format === 'webm',
+        isCancelled: () => exportClient.current !== client,
+      })
       if (exportClient.current !== client) return
-      const audio = await mixMotionAudio(clip, plan.durationMs)
+      const audio = await mixMotionAudio(clip, rendered.plan.durationMs)
       if (exportClient.current !== client) return
-      const encoded = await encodeDesktopFrames(bridge, { format, fps: plan.fps, frames, ...(audio ? { audio } : {}) })
+      const encoded = await encodeDesktopFrames(bridge, {
+        format,
+        fps: rendered.plan.fps,
+        frames: rendered.pngFrames,
+        ...(audio ? { audio } : {}),
+      })
       if (exportClient.current !== client) return
       const blob = new Blob([encoded.bytes], { type: encoded.mime })
       const name = motionFileName(clip.name, format)
       await saveExportBlob(blob, name, encoded.mime, `.${format}`)
+      if (exportClient.current !== client) return
       setAsset({
         url: URL.createObjectURL(blob),
         name,
@@ -1475,20 +2095,43 @@ export function AnimationPreview({
           <button type="button" disabled={exporting} onClick={() => void exportFrame()}>
             {tr('导出当前帧 PNG')}
           </button>
+          <select
+            aria-label={tr('导出分辨率')}
+            data-testid="motion-export-resolution"
+            value={resolutionPreset}
+            disabled={exporting}
+            onChange={(e) => setResolutionPreset(e.target.value as MotionExportResolutionPreset)}
+          >
+            {MOTION_EXPORT_RESOLUTION_PRESETS.map((preset) => (
+              <option key={preset.id} value={preset.id}>
+                {locale === 'en' ? preset.labelEn : preset.labelZh}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label={tr('视频帧率')}
+            data-testid="motion-export-fps"
+            value={videoFps}
+            disabled={exporting}
+            onChange={(e) => setVideoFps(Number(e.target.value))}
+          >
+            {MOTION_VIDEO_FPS_OPTIONS.map((fps) => (
+              <option key={fps} value={fps}>
+                {fps} fps
+              </option>
+            ))}
+          </select>
+          <button type="button" disabled={exporting} data-testid="preview-export-gif" onClick={() => void exportOfflineRaster('gif')}>
+            {tr('导出 GIF')}
+          </button>
+          <button type="button" disabled={exporting} data-testid="preview-export-apng" onClick={() => void exportOfflineRaster('apng')}>
+            {tr('导出 APNG')}
+          </button>
+          <button type="button" disabled={exporting} data-testid="preview-export-zip" onClick={() => void exportOfflineRaster('zip')}>
+            {tr('导出 PNG 序列 ZIP')}
+          </button>
           {videoReady && (
             <>
-              <select
-                aria-label={tr('视频帧率')}
-                value={videoFps}
-                disabled={exporting}
-                onChange={(e) => setVideoFps(Number(e.target.value))}
-              >
-                {MOTION_VIDEO_FPS_OPTIONS.map((fps) => (
-                  <option key={fps} value={fps}>
-                    {fps} fps
-                  </option>
-                ))}
-              </select>
               <button type="button" disabled={exporting} onClick={() => void exportVideo('mp4')}>
                 {tr('导出 MP4')}
               </button>
@@ -1520,18 +2163,25 @@ export function AnimationPanel({
 }) {
   const { tr, locale } = useProfessionalDialogText()
   const { uiMode } = useInterfacePreferences()
-  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
-    clips = s.doc.animations?.filter((c) => c.pageId === s.page) || []
+  const s = useEditorPanelSlice(
+    editor,
+    panel => ({ doc: panel.doc, page: panel.page, selection: panel.selection }),
+  ),
+    clips = useMemo(() => s.doc.animations?.filter((c) => c.pageId === s.page) || [], [s.doc.animations, s.page])
   const [selected, setSelected] = useState(''),
     [includeDescendants, setIncludeDescendants] = useState(false),
     [time, setTime] = useState(1000),
-    [easing, setEasing] = useState<Easing>(structuredClone(easeInOut)),
+    [easing, setEasing] = useState<Easing>(() => structuredClone(easeInOut)),
     [selectedKey, setSelectedKey] = useState<SelectedKeyframe | null>(null),
     [preview, setPreview] = useState(false),
     [previewTime, setPreviewTime] = useState<number | null>(null),
     [inlinePlaying, setInlinePlaying] = useState(false),
+    [sideOpen, setSideOpen] = useState(true),
+    [panelExporting, setPanelExporting] = useState(false),
+    [panelFps, setPanelFps] = useState<number>(24),
+    [panelResolution, setPanelResolution] = useState<MotionExportResolutionPreset>('frame'),
     [exported, setExported] = useState<{
-      format: 'css' | 'lottie'
+      format: 'css' | 'lottie' | 'smil'
       filename: string
       mime: string
       extension: string
@@ -1539,10 +2189,17 @@ export function AnimationPanel({
       warnings: string[]
     } | null>(null),
     [copied, setCopied] = useState(false)
-  const inlineClock = useRef(new PlaybackClock())
+  const [initialClock] = useState(() => new PlaybackClock())
+  const inlineClock = useRef(initialClock)
+  const panelExportClient = useRef<KernelClient | null>(null)
+  const videoReady = useVideoEncodeAvailable()
   const clip = clips.find((c) => c.id === selected) || clips[0]
 
-  useEffect(() => () => onPreviewSample?.(null), [onPreviewSample])
+  useEffect(() => () => {
+    panelExportClient.current?.dispose()
+    panelExportClient.current = null
+    onPreviewSample?.(null)
+  }, [onPreviewSample])
 
   // Inline main-canvas playback loop driven by PlaybackClock.
   useEffect(() => {
@@ -1617,65 +2274,162 @@ export function AnimationPanel({
     return match ? { nodeId: track.nodeId, timeMs: match.timeMs } : null
   }, [clip, selectedKey, selectedNode, time])
 
+  const activeTrack = clip?.tracks.find((t) => t.nodeId === (selectedKey?.nodeId || selectedNode)) || clip?.tracks[0]
+
+  async function exportPanelBinary(format: 'gif' | 'apng' | 'zip' | 'mp4' | 'webm') {
+    if (!clip) return
+    if ((format === 'mp4' || format === 'webm') && !desktopBridge()?.videoEncode) {
+      editor.notify(tr('桌面未提供 FFmpeg 编码'))
+      return
+    }
+    const client = new KernelClient()
+    panelExportClient.current = client
+    setPanelExporting(true)
+    try {
+      const pageBounds = unionBounds(scene(s.doc, clip.pageId).map((e) => e.bounds))
+      const baseSize = {
+        width: Math.max(64, Math.min(1920, Math.round(pageBounds.width || 800))),
+        height: Math.max(64, Math.min(1080, Math.round(pageBounds.height || 450))),
+      }
+      const exportSize = resolveMotionExportDimensions(panelResolution, baseSize)
+      const exportView = fitBounds(pageBounds, exportSize, { padding: 24, maxZoom: 4 })
+      const rendered = await renderMotionFramesWithBlur({
+        client,
+        document: s.doc,
+        clip,
+        exportSize,
+        exportView,
+        fps: panelFps,
+        transparent: format === 'apng' || format === 'zip' || format === 'webm',
+        isCancelled: () => panelExportClient.current !== client,
+      })
+      if (panelExportClient.current !== client) return
+      let bytes: Uint8Array
+      let mime: string
+      let ext: string
+      if (format === 'mp4' || format === 'webm') {
+        const audio = await mixMotionAudio(clip, rendered.plan.durationMs)
+        const encoded = await encodeDesktopFrames(desktopBridge()!.videoEncode!, {
+          format,
+          fps: rendered.plan.fps,
+          frames: rendered.pngFrames,
+          ...(audio ? { audio } : {}),
+        })
+        bytes = encoded.bytes
+        mime = encoded.mime
+        ext = `.${format}`
+      } else if (format === 'zip') {
+        bytes = exportPngSequenceZip({ name: clip.name, fps: rendered.plan.fps, frames: rendered.pngFrames })
+        mime = 'application/zip'
+        ext = '.zip'
+      } else {
+        const delayMs = Math.max(10, Math.round(1000 / Math.max(1, rendered.plan.fps)))
+        const frames = rendered.rgbaFrames ?? rendered.pngFrames.map((png) => ({
+          rgba: decodePngRgba(png).rgba,
+          delayMs,
+        }))
+        const firstInfo = decodePngRgba(rendered.pngFrames[0])
+        if (format === 'gif') {
+          bytes = encodeAnimatedGif({
+            width: firstInfo.width,
+            height: firstInfo.height,
+            frames,
+            repeat: clip.repeat === 'once' ? 1 : 0,
+          })
+          mime = 'image/gif'
+          ext = '.gif'
+        } else {
+          bytes = encodeAnimatedPng({
+            width: firstInfo.width,
+            height: firstInfo.height,
+            frames,
+            plays: clip.repeat === 'once' ? 1 : 0,
+          })
+          mime = 'image/apng'
+          ext = '.png'
+        }
+      }
+      const blob = new Blob([new Uint8Array(bytes)], { type: mime })
+      const name = motionFileName(clip.name, format)
+      await saveExportBlob(blob, name, mime, ext)
+    } catch (e) {
+      if (panelExportClient.current === client) editor.notify(String(e))
+    } finally {
+      client.dispose()
+      if (panelExportClient.current === client) {
+        panelExportClient.current = null
+        setPanelExporting(false)
+      }
+    }
+  }
+
   return (
-    <section className="animation-panel" data-ui-mode={uiMode} aria-label={tr('动画时间轴')}>
-      <div className="animation-heading">
-        <strong>{tr('动画')}</strong>
-        <AppSelect
-          ariaLabel={tr('当前动画')}
-          value={clip?.id || ''}
-          options={[
-            ...(!clips.length ? [{ value: '', label: tr('尚未创建动画') }] : []),
-            ...clips.map((c) => ({ value: c.id, label: c.name })),
-          ]}
-          onChange={(value) => {
-            setSelected(value)
-            setSelectedKey(null)
-            setExported(null)
-          }}
-        />
-        <button
-          type="button"
-          disabled={!s.selection.length}
-          onClick={() => {
-            try {
-              const next = createClip(s.doc, s.page, s.selection, includeDescendants, locale)
-              editor.change('创建动画', (d) => {
-                d.animations = [...(d.animations || []), next]
-              })
-              setSelected(next.id)
+    <section className="animation-panel" data-ui-mode={uiMode} data-testid="animation-dock" aria-label={tr('动画时间轴')}>
+      <div className="animation-dock-topbar" data-testid="animation-dock-topbar">
+        <div className="animation-heading">
+          <strong>{tr('动画')}</strong>
+          <AppSelect
+            ariaLabel={tr('当前动画')}
+            value={clip?.id || ''}
+            options={[
+              ...(!clips.length ? [{ value: '', label: tr('尚未创建动画') }] : []),
+              ...clips.map((c) => ({ value: c.id, label: c.name })),
+            ]}
+            onChange={(value) => {
+              setSelected(value)
               setSelectedKey(null)
-              setTime(1000)
-            } catch (e) {
-              editor.notify(String(e))
-            }
-          }}
-        >
-          {tr('从选区创建动画')}
-        </button>
-        <label>
-          <input
-            type="checkbox"
-            checked={includeDescendants}
-            onChange={(e) => setIncludeDescendants(e.target.checked)}
+              setExported(null)
+            }}
           />
-          {tr('包含子图层轨道')}
-        </label>
-        <button
-          type="button"
-          onClick={() => {
-            setInlinePlaying(false)
-            onPreviewSample?.(null)
-            onClose()
-          }}
-        >
-          {tr('收起动画')}
-        </button>
-      </div>
-      {!clip ? (
-        <p>{tr('选择图层后创建动画；编辑画布上的位置、颜色或效果，再记录关键帧。')}</p>
-      ) : (
-        <>
+          <button
+            type="button"
+            disabled={!s.selection.length}
+            onClick={() => {
+              try {
+                const next = createClip(s.doc, s.page, s.selection, includeDescendants, locale)
+                editor.change('创建动画', (d) => {
+                  d.animations = [...(d.animations || []), next]
+                })
+                setSelected(next.id)
+                setSelectedKey(null)
+                setTime(1000)
+              } catch (e) {
+                editor.notify(String(e))
+              }
+            }}
+          >
+            {tr('从选区创建动画')}
+          </button>
+          <label>
+            <input
+              type="checkbox"
+              checked={includeDescendants}
+              onChange={(e) => setIncludeDescendants(e.target.checked)}
+            />
+            {tr('包含子图层轨道')}
+          </label>
+          {clip && (
+            <button
+              type="button"
+              data-testid="toggle-curve-drawer"
+              aria-pressed={sideOpen}
+              onClick={() => setSideOpen((v) => !v)}
+            >
+              {tr(sideOpen ? '隐藏曲线面板' : '显示曲线面板')}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setInlinePlaying(false)
+              onPreviewSample?.(null)
+              onClose()
+            }}
+          >
+            {tr('收起动画')}
+          </button>
+        </div>
+        {clip && (
           <div className="animation-properties">
             <label>
               {tr('名称')}
@@ -1822,6 +2576,84 @@ export function AnimationPanel({
             </button>
             <button
               type="button"
+              data-testid="export-animation-smil"
+              onClick={() => {
+                const result = exportAnimationSvgSmil(s.doc, clip)
+                setCopied(false)
+                setExported({
+                  format: 'smil',
+                  filename: `${clip.name || 'animation'}.svg`,
+                  mime: 'image/svg+xml',
+                  extension: '.svg',
+                  content: result.svg,
+                  warnings: result.warnings,
+                })
+              }}
+            >
+              {tr('导出 SVG SMIL')}
+            </button>
+            <button
+              type="button"
+              data-testid="export-animation-gif"
+              disabled={panelExporting}
+              onClick={() => void exportPanelBinary('gif')}
+            >
+              {tr('导出 GIF')}
+            </button>
+            <button
+              type="button"
+              data-testid="export-animation-apng"
+              disabled={panelExporting}
+              onClick={() => void exportPanelBinary('apng')}
+            >
+              {tr('导出 APNG')}
+            </button>
+            <button
+              type="button"
+              data-testid="export-animation-zip"
+              disabled={panelExporting}
+              onClick={() => void exportPanelBinary('zip')}
+            >
+              {tr('导出 PNG ZIP')}
+            </button>
+            {videoReady && (
+              <>
+                <button type="button" data-testid="export-animation-mp4" disabled={panelExporting} onClick={() => void exportPanelBinary('mp4')}>
+                  {tr('导出 MP4')}
+                </button>
+                <button type="button" data-testid="export-animation-webm" disabled={panelExporting} onClick={() => void exportPanelBinary('webm')}>
+                  {tr('导出 WebM')}
+                </button>
+              </>
+            )}
+            <select
+              aria-label={tr('导出分辨率')}
+              data-testid="panel-export-resolution"
+              value={panelResolution}
+              disabled={panelExporting}
+              onChange={(e) => setPanelResolution(e.target.value as MotionExportResolutionPreset)}
+            >
+              {MOTION_EXPORT_RESOLUTION_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {locale === 'en' ? preset.labelEn : preset.labelZh}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label={tr('导出帧率')}
+              data-testid="panel-export-fps"
+              value={panelFps}
+              disabled={panelExporting}
+              onChange={(e) => setPanelFps(Number(e.target.value))}
+            >
+              {MOTION_VIDEO_FPS_OPTIONS.map((fps) => (
+                <option key={fps} value={fps}>
+                  {fps} fps
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
               onClick={() => {
                 setInlinePlaying(false)
                 setPreviewTime(null)
@@ -1834,137 +2666,264 @@ export function AnimationPanel({
               {tr('删除动画')}
             </button>
           </div>
-          <div className="animation-record">
-            <label>
-              {tr('记录时间 ms')}
-              <input
-                type="number"
-                aria-label={tr('关键帧时间')}
-                min="0"
-                max={clip.durationMs}
-                value={time}
-                onChange={(e) => {
-                  const n = e.currentTarget.valueAsNumber
-                  if (Number.isFinite(n)) setTime(Math.max(0, Math.min(clip.durationMs, n)))
+        )}
+      </div>
+      {!clip ? (
+        <p>{tr('选择图层后创建动画；编辑画布上的位置、颜色或效果，再记录关键帧。')}</p>
+      ) : (
+        <div
+          className={`animation-dock-body${sideOpen ? '' : ' is-side-collapsed'}`}
+          data-testid="animation-dock-body"
+        >
+          <div className="animation-dock-main" data-testid="animation-dock-main">
+            <div className="animation-record">
+              <label>
+                {tr('记录时间 ms')}
+                <input
+                  type="number"
+                  aria-label={tr('关键帧时间')}
+                  min="0"
+                  max={clip.durationMs}
+                  value={time}
+                  onChange={(e) => {
+                    const n = e.currentTarget.valueAsNumber
+                    if (Number.isFinite(n)) setTime(Math.max(0, Math.min(clip.durationMs, n)))
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                disabled={!s.selection.length}
+                onClick={() =>
+                  editor.change('记录动画关键帧', (d) => {
+                    const c = d.animations?.find((c) => c.id === clip.id)
+                    if (c) recordKeyframe(d, c, s.selection, time, easing, includeDescendants)
+                  })
+                }
+              >
+                {tr('记录选区当前状态')}
+              </button>
+              <button
+                type="button"
+                data-testid="apply-easing-selected-keyframe"
+                disabled={!activeKeyframeTarget}
+                onClick={() => {
+                  if (!activeKeyframeTarget) return
+                  update('修改当前关键帧缓动', (c) => {
+                    setKeyframeEasing(
+                      c,
+                      activeKeyframeTarget.nodeId,
+                      activeKeyframeTarget.timeMs,
+                      easing,
+                      activeKeyframeTarget.channel,
+                    )
+                  })
                 }}
-              />
-            </label>
-            <button
-              type="button"
-              disabled={!s.selection.length}
-              onClick={() =>
-                editor.change('记录动画关键帧', (d) => {
-                  const c = d.animations?.find((c) => c.id === clip.id)
-                  if (c) recordKeyframe(d, c, s.selection, time, easing, includeDescendants)
-                })
-              }
-            >
-              {tr('记录选区当前状态')}
-            </button>
-            <button
-              type="button"
-              data-testid="apply-easing-selected-keyframe"
-              disabled={!activeKeyframeTarget}
-              onClick={() => {
-                if (!activeKeyframeTarget) return
-                update('修改当前关键帧缓动', (c) => {
-                  setKeyframeEasing(
-                    c,
-                    activeKeyframeTarget.nodeId,
-                    activeKeyframeTarget.timeMs,
-                    easing,
-                    activeKeyframeTarget.channel,
-                  )
-                })
-              }}
-            >
-              {tr('应用缓动到当前关键帧')}
-            </button>
-            <button
-              type="button"
-              data-testid="apply-easing-all-track"
-              disabled={!selectedTracks.length && !selectedKey}
-              onClick={() =>
-                update('修改轨道全部关键帧缓动', (c) => {
-                  const nodeIds = selectedTracks.length
-                    ? selectedTracks.map((t) => t.nodeId)
-                    : selectedKey
-                      ? [selectedKey.nodeId]
-                      : []
-                  setTrackEasing(c, nodeIds, easing, selectedKey?.channel)
-                })
-              }
-            >
-              {tr('应用缓动到轨道全部关键帧')}
-            </button>
-            <span>{tr(`${clip.tracks.length} 个图层轨道`)}</span>
-          </div>
-          <EasingControls value={easing} onChange={setEasing} durationMs={clip.durationMs} />
-          {s.selection.length === 1 && <MotionPathControls key={`${clip.id}:${selectedNode}`}
-            editor={editor} clip={clip} nodeId={selectedNode} time={time} easing={easing} />}
-          {s.selection.length === 1 && <MotionTextControls key={`text:${clip.id}:${selectedNode}`}
-            editor={editor} clip={clip} nodeId={selectedNode} easing={easing} />}
-          <MotionAudioControls key={clip.id} editor={editor} clip={clip} time={time} />
-          <Timeline
-            clip={clip}
-            editor={editor}
-            easing={easing}
-            time={time}
-            onTime={setTime}
-            playheadMs={previewTime}
-            selectedKey={selectedKey}
-            onSelectKey={setSelectedKey}
-            onScrub={(ms) => {
-              const sampleTime = clip.delayMs + ms
-              setInlinePlaying(false)
-              inlineClock.current.pause(performance.now())
-              inlineClock.current.seek(sampleTime, performance.now())
-              setPreviewTime(sampleTime)
-              onPreviewSample?.({ clipId: clip.id, timeMs: sampleTime })
-            }}
-          />
-          {exported && (
-            <div className="animation-export-box" data-testid="animation-export-output">
-              <div className="animation-export-actions">
-                <strong>{exported.filename}</strong>
-                <button
-                  type="button"
-                  data-testid="copy-animation-export"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(exported.content)
-                    setCopied(true)
-                  }}
-                >
-                  {tr('复制导出结果')}
-                </button>
-                <button
-                  type="button"
-                  data-testid="save-animation-export"
-                  onClick={() => {
-                    const blob = new Blob([exported.content], { type: exported.mime })
-                    void saveExportBlob(blob, exported.filename, exported.mime, exported.extension)
-                  }}
-                >
-                  {tr('保存导出文件')}
-                </button>
-                <button type="button" onClick={() => setExported(null)}>
-                  {tr('关闭导出面板')}
-                </button>
-                {copied && <span role="status">{tr('已复制到剪贴板')}</span>}
-              </div>
-              <pre className="animation-export-code">
-                <code>{exported.content}</code>
-              </pre>
-              {exported.warnings.length > 0 && (
-                <ul className="animation-export-warnings" aria-label={tr('导出注意事项')}>
-                  {exported.warnings.map((w) => (
-                    <li key={w}>{w}</li>
-                  ))}
-                </ul>
-              )}
+              >
+                {tr('应用缓动到当前关键帧')}
+              </button>
+              <button
+                type="button"
+                data-testid="apply-easing-all-track"
+                disabled={!selectedTracks.length && !selectedKey}
+                onClick={() =>
+                  update('修改轨道全部关键帧缓动', (c) => {
+                    const nodeIds = selectedTracks.length
+                      ? selectedTracks.map((t) => t.nodeId)
+                      : selectedKey
+                        ? [selectedKey.nodeId]
+                        : []
+                    setTrackEasing(c, nodeIds, easing, selectedKey?.channel)
+                  })
+                }
+              >
+                {tr('应用缓动到轨道全部关键帧')}
+              </button>
+              <span>{tr(`${clip.tracks.length} 个图层轨道`)}</span>
             </div>
+            <Timeline
+              clip={clip}
+              editor={editor}
+              easing={easing}
+              time={time}
+              onTime={setTime}
+              playheadMs={previewTime}
+              selectedKey={selectedKey}
+              onSelectKey={setSelectedKey}
+              onScrub={(ms) => {
+                const sampleTime = clip.delayMs + ms
+                setInlinePlaying(false)
+                inlineClock.current.pause(performance.now())
+                inlineClock.current.seek(sampleTime, performance.now())
+                setPreviewTime(sampleTime)
+                onPreviewSample?.({ clipId: clip.id, timeMs: sampleTime })
+              }}
+            />
+            {exported && (
+              <div className="animation-export-box" data-testid="animation-export-output">
+                <div className="animation-export-actions">
+                  <strong>{exported.filename}</strong>
+                  <button
+                    type="button"
+                    data-testid="copy-animation-export"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(exported.content)
+                      setCopied(true)
+                    }}
+                  >
+                    {tr('复制导出结果')}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="save-animation-export"
+                    onClick={() => {
+                      const blob = new Blob([exported.content], { type: exported.mime })
+                      void saveExportBlob(blob, exported.filename, exported.mime, exported.extension)
+                    }}
+                  >
+                    {tr('保存导出文件')}
+                  </button>
+                  <button type="button" onClick={() => setExported(null)}>
+                    {tr('关闭导出面板')}
+                  </button>
+                  {copied && <span role="status">{tr('已复制到剪贴板')}</span>}
+                </div>
+                <pre className="animation-export-code">
+                  <code>{exported.content}</code>
+                </pre>
+                {exported.warnings.length > 0 && (
+                  <ul className="animation-export-warnings" aria-label={tr('导出注意事项')}>
+                    {exported.warnings.map((w) => (
+                      <li key={w}>{w}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+            {s.selection.length === 1 && <MotionPathControls key={`${clip.id}:${selectedNode}`}
+              editor={editor} clip={clip} nodeId={selectedNode} time={time} easing={easing} />}
+            {s.selection.length === 1 && <MotionTextControls key={`text:${clip.id}:${selectedNode}`}
+              editor={editor} clip={clip} nodeId={selectedNode} easing={easing} />}
+            <MotionAudioControls key={clip.id} editor={editor} clip={clip} time={time} />
+          </div>
+          {sideOpen && (
+            <aside className="animation-dock-side" data-testid="animation-dock-side" aria-label={tr('缓动与动效参数')}>
+              <EasingControls value={easing} onChange={setEasing} durationMs={clip.durationMs} />
+              <div className="animation-motion-settings" data-testid="motion-blur-controls">
+                <label>
+                  <input
+                    type="checkbox"
+                    aria-label={tr('启用运动模糊')}
+                    checked={Boolean(clip.motionBlur?.enabled)}
+                    onChange={(e) => {
+                      const enabled = e.target.checked
+                      update('切换运动模糊', (c) => {
+                        c.motionBlur = clampMotionBlur({
+                          enabled,
+                          shutterAngle: c.motionBlur?.shutterAngle ?? 180,
+                          samples: c.motionBlur?.samples ?? 4,
+                        })
+                      })
+                    }}
+                  />
+                  {tr('运动模糊')}
+                </label>
+                {clip.motionBlur?.enabled && (
+                  <>
+                    <label>
+                      {tr('快门角度')}
+                      <input
+                        type="number"
+                        aria-label={tr('快门角度')}
+                        min={0}
+                        max={360}
+                        value={clip.motionBlur.shutterAngle}
+                        onChange={(e) => {
+                          const v = e.currentTarget.valueAsNumber
+                          if (!Number.isFinite(v)) return
+                          update('修改运动模糊快门角度', (c) => {
+                            c.motionBlur = clampMotionBlur({ ...c.motionBlur, enabled: true, shutterAngle: v })
+                          })
+                        }}
+                      />
+                    </label>
+                    <label>
+                      {tr('采样数')}
+                      <input
+                        type="number"
+                        aria-label={tr('运动模糊采样数')}
+                        min={2}
+                        max={8}
+                        value={clip.motionBlur.samples}
+                        onChange={(e) => {
+                          const v = e.currentTarget.valueAsNumber
+                          if (!Number.isFinite(v)) return
+                          update('修改运动模糊采样数', (c) => {
+                            c.motionBlur = clampMotionBlur({ ...c.motionBlur, enabled: true, samples: v })
+                          })
+                        }}
+                      />
+                    </label>
+                  </>
+                )}
+              </div>
+              {activeTrack && (
+                <div className="animation-motion-settings" data-testid="motion-path-controls">
+                  <label>
+                    <input
+                      type="checkbox"
+                      aria-label={tr('沿空间运动路径')}
+                      checked={Boolean(activeTrack.motionPath)}
+                      onChange={(e) => {
+                        const enabled = e.target.checked
+                        update('切换空间运动路径', (c) => {
+                          const t = c.tracks.find((trTrack) => trTrack.nodeId === activeTrack.nodeId)
+                          if (!t) return
+                          if (!enabled) {
+                            delete t.motionPath
+                          } else {
+                            const first = t.keyframes[0]?.value
+                            const last = t.keyframes[t.keyframes.length - 1]?.value ?? first
+                            const x0 = first?.transform[4] ?? 0
+                            const y0 = first?.transform[5] ?? 0
+                            const x1 = last?.transform[4] ?? x0 + 160
+                            const y1 = last?.transform[5] ?? y0
+                            const midY = Math.min(y0, y1) - 80
+                            t.motionPath = {
+                              points: [
+                                { x: x0, y: y0, outX: x0 + (x1 - x0) * 0.33, outY: midY },
+                                { x: x1, y: y1, inX: x0 + (x1 - x0) * 0.67, inY: midY },
+                              ],
+                              orientToPath: false,
+                            }
+                          }
+                        })
+                      }}
+                    />
+                    {tr('空间路径')}
+                  </label>
+                  {activeTrack.motionPath && (
+                    <label>
+                      <input
+                        type="checkbox"
+                        aria-label={tr('沿路径自动旋转')}
+                        checked={Boolean(activeTrack.motionPath.orientToPath)}
+                        onChange={(e) => {
+                          const orient = e.target.checked
+                          update('切换沿路径旋转', (c) => {
+                            const t = c.tracks.find((trTrack) => trTrack.nodeId === activeTrack.nodeId)
+                            if (t?.motionPath) t.motionPath.orientToPath = orient
+                          })
+                        }}
+                      />
+                      {tr('沿路径朝向')}
+                    </label>
+                  )}
+                </div>
+              )}
+            </aside>
           )}
-        </>
+        </div>
       )}
       {preview && clip && (
         <AnimationPreview

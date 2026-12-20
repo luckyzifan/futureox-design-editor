@@ -4,12 +4,16 @@
 //! generated instance. Re-expanding the owner rebuilds every nested instance
 //! and variant binding even though the variant did not change. When the
 //! materialized tree already matches that override, callers keep it.
+use super::topology::{
+    ParentLookup, TopologyIndex, ancestors, borrowed_parents,
+    connector_targets_transformed_subtree_scan,
+};
 use crate::{
     editing::DocumentPatch,
     layout::{self, Flow, SizeMode},
     scene::{Document, Node},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[cfg(test)]
 std::thread_local! {
@@ -89,13 +93,13 @@ fn transform_only_instance(old: &Node, next: &Node) -> bool {
 }
 
 fn subtree_blocks(doc: &Document, root: &str) -> bool {
-    let mut stack = vec![root.to_owned()];
-    let mut seen = BTreeSet::new();
+    let mut stack = vec![root];
+    let mut seen = HashSet::new();
     while let Some(id) = stack.pop() {
-        if !seen.insert(id.clone()) {
+        if !seen.insert(id) {
             return true;
         }
-        let Some(node) = doc.nodes.get(&id) else {
+        let Some(node) = doc.nodes.get(id) else {
             return true;
         };
         if node.mask
@@ -113,14 +117,14 @@ fn subtree_blocks(doc: &Document, root: &str) -> bool {
         {
             return true;
         }
-        stack.extend(node.children.iter().cloned());
+        stack.extend(node.children.iter().map(String::as_str));
     }
     false
 }
 
-fn ancestor_blocks(doc: &Document, id: &str, parents: &BTreeMap<String, String>) -> bool {
-    for (index, id) in super::ancestors(id, parents).into_iter().enumerate() {
-        let Some(node) = doc.nodes.get(&id) else {
+fn ancestor_blocks(doc: &Document, id: &str, parents: &impl ParentLookup) -> bool {
+    for (index, anc) in ancestors(id, parents).into_iter().enumerate() {
+        let Some(node) = doc.nodes.get(anc) else {
             return true;
         };
         if index > 0
@@ -146,7 +150,9 @@ fn ancestor_blocks(doc: &Document, id: &str, parents: &BTreeMap<String, String>)
         {
             return true;
         }
-        let parent = parents.get(&id).and_then(|parent| doc.nodes.get(parent));
+        let parent = parents
+            .parent_of(anc)
+            .and_then(|parent| doc.nodes.get(parent));
         if !layout::pose_constraint_fixed(node, parent, parent.is_none()) {
             return true;
         }
@@ -154,43 +160,18 @@ fn ancestor_blocks(doc: &Document, id: &str, parents: &BTreeMap<String, String>)
     false
 }
 
-fn connector_follows(
-    doc: &Document,
-    moved: &BTreeSet<&str>,
-    parents: &BTreeMap<String, String>,
-) -> bool {
-    doc.nodes.values().any(|node| {
-        node.connector.as_ref().is_some_and(|connector| {
-            [
-                connector.from.node_id.as_deref(),
-                connector.to.node_id.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .any(|target| {
-                let mut id = target.to_owned();
-                let mut seen = BTreeSet::new();
-                loop {
-                    if moved.contains(id.as_str()) {
-                        return true;
-                    }
-                    if !seen.insert(id.clone()) {
-                        return true;
-                    }
-                    match parents.get(&id) {
-                        Some(parent) => id.clone_from(parent),
-                        None => return false,
-                    }
-                }
-            })
-        })
-    })
-}
-
 /// Moved nested-instance ids, when the patch is only their translation overrides.
 pub(crate) fn translation(
     doc: &Document,
     patch: &DocumentPatch,
+) -> Option<BTreeMap<String, crate::math::Transform>> {
+    translation_with(doc, patch, None)
+}
+
+pub(super) fn translation_with(
+    doc: &Document,
+    patch: &DocumentPatch,
+    topology: Option<&TopologyIndex>,
 ) -> Option<BTreeMap<String, crate::math::Transform>> {
     if !patch.fields.is_empty() || patch.nodes.is_empty() || patch.nodes.len() > 16 {
         return None;
@@ -207,14 +188,19 @@ pub(crate) fn translation(
     }) {
         return None;
     }
-    if !doc.animations.is_empty()
-        || doc.prototype.is_some()
-        || crate::repeat::has_repeats(doc)
-        || crate::spatial::has_spatial(doc)
-    {
+    if !doc.animations.is_empty() || doc.prototype.is_some() {
         return None;
     }
-    let parents = super::parents(doc);
+    let (has_repeats, has_spatial) = match topology {
+        Some(index) => (index.has_repeats(), index.has_spatial(doc)),
+        None => (
+            crate::repeat::has_repeats(doc),
+            crate::spatial::has_spatial(doc),
+        ),
+    };
+    if has_repeats || has_spatial {
+        return None;
+    }
     let mut moves = BTreeMap::new();
     let mut owners: BTreeMap<String, BTreeMap<String, crate::math::Transform>> = BTreeMap::new();
     for (id, next) in &patch.nodes {
@@ -248,14 +234,31 @@ pub(crate) fn translation(
             }
         }
     }
-    if connector_follows(doc, &moved_ids, &parents) {
-        return None;
-    }
-    for (id, transform) in &moves {
-        let origin = doc.nodes[id].instance_origin.as_ref()?;
-        let expected = owners.get(&origin.owner)?.get(&origin.key)?;
-        if expected != transform || subtree_blocks(doc, id) || ancestor_blocks(doc, id, &parents) {
+    if let Some(index) = topology {
+        if index.connector_targets_transformed_subtree(doc, &moved_ids, false) {
             return None;
+        }
+        for (id, transform) in &moves {
+            let origin = doc.nodes[id].instance_origin.as_ref()?;
+            let expected = owners.get(&origin.owner)?.get(&origin.key)?;
+            if expected != transform || subtree_blocks(doc, id) || ancestor_blocks(doc, id, index) {
+                return None;
+            }
+        }
+    } else {
+        let parents = borrowed_parents(doc);
+        if connector_targets_transformed_subtree_scan(doc, &moved_ids, &parents, false) {
+            return None;
+        }
+        for (id, transform) in &moves {
+            let origin = doc.nodes[id].instance_origin.as_ref()?;
+            let expected = owners.get(&origin.owner)?.get(&origin.key)?;
+            if expected != transform
+                || subtree_blocks(doc, id)
+                || ancestor_blocks(doc, id, &parents)
+            {
+                return None;
+            }
         }
     }
     for (owner, overrides) in &owners {

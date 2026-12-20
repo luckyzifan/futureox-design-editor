@@ -208,12 +208,14 @@ fn animated_materials_interpolate_and_cannot_bypass_schema_validation() {
         name: "material".into(),
         page_id: "p".into(),
         motion: None,
+        motion_blur: None,
         duration_ms: 1000.,
         delay_ms: 0.,
         repeat: Repeat::Once,
         tracks: vec![Track {
             node_id: "a".into(),
             rotation_turns: 0,
+            motion_path: None,
             keyframes: vec![
                 Keyframe {
                     time_ms: 0.,

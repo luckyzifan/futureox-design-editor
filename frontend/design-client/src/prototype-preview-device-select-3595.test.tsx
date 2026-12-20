@@ -71,10 +71,22 @@ test('Figma prototype device options use the in-app select and preserve Escape a
     expect(menu()?.getAttribute('role')).toBe('listbox')
     const options = [...menu()!.querySelectorAll<HTMLButtonElement>('[role="option"]')]
     expect(options.map(option => option.dataset.value)).toEqual([
-      'none', 'auto', 'iphone-16-pro', 'ipad-pro-11', 'macbook-pro-14', 'desktop-1440',
+      'none', 'auto',
+      'iphone-16', 'iphone-16-pro', 'iphone-16-pro-max', 'iphone-se',
+      'pixel-9', 'galaxy-s25',
+      'ipad-pro-11', 'ipad-pro-13',
+      'apple-watch-ultra',
+      'macbook-pro-14', 'macbook-pro-16',
+      'desktop-1440', 'desktop-1920',
     ])
     expect(options.map(option => option.textContent)).toEqual([
-      '无外框', '自动外框', 'iPhone 16 Pro', 'iPad Pro 11"', 'MacBook Pro 14"', '桌面浏览器',
+      '无外框', '自动外框',
+      'iPhone 16', 'iPhone 16 Pro', 'iPhone 16 Pro Max', 'iPhone SE',
+      'Pixel 9', 'Galaxy S25',
+      'iPad Pro 11"', 'iPad Pro 13"',
+      'Apple Watch Ultra',
+      'MacBook Pro 14"', 'MacBook Pro 16"',
+      '桌面浏览器 1440', '桌面浏览器 1920',
     ])
     expect(options[0].getAttribute('aria-selected')).toBe('true')
 

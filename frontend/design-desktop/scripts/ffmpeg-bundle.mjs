@@ -19,7 +19,9 @@ export function ffmpegExecutableName(platform = process.platform) {
 }
 
 export function requiresBundledFfmpeg(platform, arch, env = process.env) {
-  if (platform === 'win32' && (env.FUTUREOX_FFMPEG_REQUIRED === '1' || env.FUTUREOX_RELEASE_PACKAGING === '1')) return true
+  if ((platform === 'win32' || platform === 'darwin') && (env.FUTUREOX_FFMPEG_REQUIRED === '1' || env.FUTUREOX_RELEASE_PACKAGING === '1')) {
+    return platform === 'win32' || env.FUTUREOX_FFMPEG_REQUIRED === '1'
+  }
   return platform === 'linux' && arch === 'x64'
 }
 
@@ -89,7 +91,7 @@ export async function installBundledFfmpeg({
     }
     return { installed: false, triple, source }
   }
-  if (platform === 'win32') await vendoredFfmpegDigest(desktop, triple)
+  if (platform === 'win32' || platform === 'darwin') await vendoredFfmpegDigest(desktop, triple)
   const dest = path.join(destDir, exe)
   await copyFile(source, dest, constants.COPYFILE_FICLONE)
   if (platform !== 'win32') await chmod(dest, 0o755)
@@ -135,6 +137,12 @@ export async function assertPackagedFfmpeg({
   }
   if (platform === 'win32' && packaged.subarray(0, 2).toString('ascii') !== 'MZ') {
     throw new Error('bundled ffmpeg.exe must be a PE executable')
+  }
+  if (platform === 'darwin') {
+    const magic = packaged.subarray(0, 4).toString('hex')
+    if (!['feedfacf', 'cffaedfe', 'feedface', 'cefaedfe', 'cafebabe', 'bebafeca'].includes(magic)) {
+      throw new Error('bundled darwin ffmpeg must be a Mach-O executable')
+    }
   }
   if (required) {
     for (const name of LINUX_NOTICES) {

@@ -1740,15 +1740,8 @@ impl FigImporter<'_> {
                     .unwrap_or(if polygon { 0. } else { 0.382 });
             }
             "BOOLEAN_OPERATION" => {
-                node.boolean_operation = match str_of(change, "booleanOperation") {
-                    Some("INTERSECT") => Some(crate::boolean::Operation::Intersect),
-                    Some("SUBTRACT") => Some(crate::boolean::Operation::Subtract),
-                    Some("XOR") => Some(crate::boolean::Operation::Exclude),
-                    None | Some("UNION") => Some(crate::boolean::Operation::Union),
-                    Some(other) => {
-                        return Err(Error::Unsupported(format!("booleanOperation={other}")));
-                    }
-                };
+                node.boolean_operation =
+                    canvas_assembly::fig_boolean_operation(change, self.futureox_generator)?;
                 let baked = |field: &str| {
                     change[field]
                         .as_array()
@@ -4045,12 +4038,10 @@ impl FigImporter<'_> {
                 frame_scoped: None,
             };
             if let Some((w, h)) = reference {
-                if w.is_finite() && w > 0. {
-                    constraints.reference_width = Some(w);
-                }
-                if h.is_finite() && h > 0. {
-                    constraints.reference_height = Some(h);
-                }
+                // Binary32 0.01 decodes below the f64 constraint floor.
+                let reference_bound = |v: f64| (v.is_finite() && v > 0.).then(|| v.max(0.01));
+                constraints.reference_width = reference_bound(w);
+                constraints.reference_height = reference_bound(h);
             }
             node.constraints = Some(constraints);
         }

@@ -4,8 +4,12 @@ if (window.top === window && window.location.protocol === 'data:') {
   window.addEventListener('message', event => {
     if (event.source !== window) return
     const data = event.data
-    if (!data || typeof data !== 'object' || !Object.hasOwn(data, 'pluginMessage') || data.fromHost === true) return
-    ipcRenderer.send('design-desktop:plugin-ui-message', { pluginMessage: data.pluginMessage })
+    if (!data || typeof data !== 'object' || data.fromHost === true) return
+    if (Object.hasOwn(data, 'pluginMessage')) {
+      ipcRenderer.send('design-desktop:plugin-ui-message', { pluginMessage: data.pluginMessage })
+    } else if (Object.hasOwn(data, 'pluginDrop')) {
+      ipcRenderer.send('design-desktop:plugin-ui-drop', { pluginDrop: data.pluginDrop })
+    }
   })
   ipcRenderer.on('design-desktop:plugin-ui-deliver', (_event, value) => {
     if (!value || typeof value !== 'object' || !Object.hasOwn(value, 'pluginMessage')) return

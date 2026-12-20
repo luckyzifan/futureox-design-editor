@@ -1,14 +1,34 @@
 export const MOTION_PREVIEW_FPS = 12
 export const MOTION_EXPORT_DEFAULT_FPS = 24
 export const MOTION_VIDEO_FPS_OPTIONS = [12, 24, 30, 60] as const
-export const MOTION_PREVIEW_MAX_FRAMES = 300
+export const MOTION_PREVIEW_MAX_FRAMES = 1800
 export const MOTION_PREVIEW_MAX_MS = Math.floor((MOTION_PREVIEW_MAX_FRAMES / MOTION_PREVIEW_FPS) * 1000)
 export const MOTION_PREVIEW_WIDTH = 960
 export const MOTION_PREVIEW_HEIGHT = 540
 
+export type MotionExportResolutionPreset = 'frame' | '720p' | '1080p'
+export const MOTION_EXPORT_RESOLUTION_PRESETS = [
+  { id: 'frame', labelZh: '画框尺寸', labelEn: 'Frame size', width: 0, height: 0 },
+  { id: '720p', labelZh: '720p HD (1280×720)', labelEn: '720p HD (1280×720)', width: 1280, height: 720 },
+  { id: '1080p', labelZh: '1080p Full HD (1920×1080)', labelEn: '1080p Full HD (1920×1080)', width: 1920, height: 1080 },
+] as const
+
+export function resolveMotionExportDimensions(
+  preset: MotionExportResolutionPreset,
+  frameSize: { width: number; height: number },
+): { width: number; height: number } {
+  const even = (n: number) => Math.max(64, Math.min(3840, Math.floor(Math.max(64, n) / 2) * 2))
+  if (preset === '720p') return { width: 1280, height: 720 }
+  if (preset === '1080p') return { width: 1920, height: 1080 }
+  const w = Number.isFinite(frameSize.width) && frameSize.width > 0 ? frameSize.width : MOTION_PREVIEW_WIDTH
+  const h = Number.isFinite(frameSize.height) && frameSize.height > 0 ? frameSize.height : MOTION_PREVIEW_HEIGHT
+  return { width: even(w), height: even(h) }
+}
+
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 
 export type MotionVideoFormat = 'mp4' | 'webm'
+export type MotionExportFormat = 'mp4' | 'webm' | 'gif' | 'apng' | 'svg' | 'zip' | 'lottie' | 'css'
 export type MotionEncodeBridge = {
   encode(request: { format: MotionVideoFormat; fps: number; frames: Uint8Array[]; audio?: Uint8Array }): Promise<
     | { status: 'ok'; bytes: Uint8Array; mime: string; container: MotionVideoFormat; byteLength?: number }
@@ -110,9 +130,10 @@ export function motionClipExportPlan(
   return { fps, times, durationMs }
 }
 
-export function motionFileName(name: string, format: MotionVideoFormat) {
+export function motionFileName(name: string, format: MotionExportFormat) {
   const base = name.replace(/[\u0000-\u001f/\\]+/g, ' ').trim().slice(0, 80) || 'motion'
-  return `${base}.${format}`
+  const ext = format === 'lottie' ? 'lottie.json' : format === 'apng' ? 'apng.png' : format
+  return `${base}.${ext}`
 }
 
 export async function encodeDesktopFrames(

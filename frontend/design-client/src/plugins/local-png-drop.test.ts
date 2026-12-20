@@ -61,3 +61,36 @@ it('preserves the normal import path for out-of-scope and stale drops', async ()
     expect(editor.authoredDocument).toEqual(before)
   } finally { stop(); plugin.close(); editor.dispose() }
 })
+
+it('#4189 delivers bounded pluginDrop SVG items and DropFile.getTextAsync for Icon Drag-and-Drop', async () => {
+  const editor = new Editor(blank('Icon Drop'))
+  const plugin = await openPlugin(editor, { manifest, ui: null, main: `
+    figma.on('drop', event => {
+      if (event.items.length === 1 && event.items[0].type === 'image/svg+xml') {
+        const rect = figma.createRectangle()
+        rect.name = 'Dropped-' + (event.dropMetadata && event.dropMetadata.icon || '') + ':' + event.items[0].data.length
+        rect.x = event.x
+        rect.y = event.y
+        return false
+      }
+      if (event.files.length === 1) {
+        event.files[0].getTextAsync().then(text => figma.notify('text:' + text.length))
+        return false
+      }
+    })
+  ` })
+  try {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#0066ff"/></svg>'
+    expect(await plugin.dispatchItemDrop([{ type: 'image/svg+xml', data: svg }], 24, 36, { icon: 'star' })).toBe(true)
+    const dropped = Object.values(editor.state.doc.nodes).find(n => n.name === 'Dropped-star:' + svg.length)
+    expect(dropped).toBeTruthy()
+    expect(dropped?.transform[4]).toBe(24)
+    expect(dropped?.transform[5]).toBe(36)
+    // Unsupported MIME types and >8 items fail closed without mutating the document.
+    expect(await plugin.dispatchItemDrop([{ type: 'text/html', data: '<script/>' }], 0, 0)).toBe(false)
+    expect(await plugin.dispatchItemDrop(Array.from({ length: 9 }, () => ({ type: 'text/plain', data: 'a' })), 0, 0)).toBe(false)
+    // Dropped PNG also exposes getTextAsync().
+    expect(await plugin.dispatchPngDrop('a.png', png, 1, 2, () => true)).toBe(true)
+    expect(plugin.notifications.some(m => m.startsWith('text:'))).toBe(true)
+  } finally { plugin.close(); editor.dispose() }
+})

@@ -91,16 +91,15 @@ pub fn jpeg_roundtrip_flat_blocks(rgb: &mut [u8], width: u32, height: u32) -> Re
             let first = [rgb[at], rgb[at + 1], rgb[at + 2]];
             let x_end = (block_x + 8).min(width);
             let y_end = (block_y + 8).min(height);
-            let mut flat = true;
-            'scan: for y in block_y..y_end {
-                for x in block_x..x_end {
-                    let p = (y * width + x) * 3;
-                    if rgb[p] != first[0] || rgb[p + 1] != first[1] || rgb[p + 2] != first[2] {
-                        flat = false;
-                        break 'scan;
-                    }
-                }
-            }
+            let stride = width * 3;
+            let cols = x_end - block_x;
+            let rows = y_end - block_y;
+            let flat = futureox_design_runtime::native_accel::rgb24_block_is_flat(
+                &rgb[at..],
+                stride,
+                rows,
+                cols,
+            );
             if flat {
                 let key =
                     u32::from(first[0]) | u32::from(first[1]) << 8 | u32::from(first[2]) << 16;
@@ -117,12 +116,13 @@ pub fn jpeg_roundtrip_flat_blocks(rgb: &mut [u8], width: u32, height: u32) -> Re
                     }
                     value
                 };
-                for y in block_y..y_end {
-                    for x in block_x..x_end {
-                        let p = (y * width + x) * 3;
-                        rgb[p..p + 3].copy_from_slice(&value);
-                    }
-                }
+                futureox_design_runtime::native_accel::rgb24_fill_block(
+                    &mut rgb[at..],
+                    stride,
+                    rows,
+                    cols,
+                    value,
+                );
             }
             block_x += 8;
         }
@@ -229,8 +229,9 @@ pub fn encode_progressive_jpeg(
         chr_q[i] = ((STD_CHR_QUANT[i] * q_scale + 50) / 100).clamp(1, 255) as u8;
     }
 
-    // Precompute 8x8 orthonormal DCT-II basis matrix.
+    // Precompute 8x8 orthonormal DCT-II basis matrix and its transpose once per image.
     let mut cos_tab = [[0.0f64; 8]; 8];
+    let mut cos_tab_t = [[0.0f64; 8]; 8];
     for k in 0..8 {
         let alpha = if k == 0 {
             (1.0 / 8.0f64).sqrt()
@@ -238,38 +239,15 @@ pub fn encode_progressive_jpeg(
             (2.0 / 8.0f64).sqrt()
         };
         for n in 0..8 {
-            cos_tab[k][n] =
-                alpha * ((2 * n + 1) as f64 * (k as f64) * std::f64::consts::PI / 16.0).cos();
+            let c = alpha * ((2 * n + 1) as f64 * (k as f64) * std::f64::consts::PI / 16.0).cos();
+            cos_tab[k][n] = c;
+            cos_tab_t[n][k] = c;
         }
     }
     let dct_quantize = |block: &[f64; 64], q: &[u8; 64]| -> [i16; 64] {
-        let mut tmp = [0.0f64; 64];
-        for r in 0..8 {
-            let row = r * 8;
-            for u in 0..8 {
-                let mut sum = 0.0;
-                for x in 0..8 {
-                    sum += block[row + x] * cos_tab[u][x];
-                }
-                tmp[row + u] = sum;
-            }
-        }
-        let mut coeffs = [0i16; 64];
-        for v in 0..8 {
-            for u in 0..8 {
-                let mut sum = 0.0;
-                for y in 0..8 {
-                    sum += tmp[y * 8 + u] * cos_tab[v][y];
-                }
-                let idx = v * 8 + u;
-                coeffs[idx] = (sum / f64::from(q[idx])).round().clamp(-1023.0, 1023.0) as i16;
-            }
-        }
-        let mut zz = [0i16; 64];
-        for i in 0..64 {
-            zz[i] = coeffs[ZIGZAG[i]];
-        }
-        zz
+        futureox_design_runtime::native_accel::dct8x8_quantize_zigzag_f64(
+            block, &cos_tab, &cos_tab_t, q,
+        )
     };
 
     let bx_count = w.div_ceil(8);

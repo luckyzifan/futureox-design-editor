@@ -110,11 +110,17 @@ impl DocumentNodes {
     /// Rebuild the editor's ordered index only when the set of keys changes.
     /// Borrow keys until publication and carry over the original node Arcs.
     /// Imports and property-only patches keep their existing storage paths.
-    pub(crate) fn structural_patch(&self, changes: &BTreeMap<String, Option<Node>>) -> Option<Self> {
+    pub(crate) fn structural_patch(
+        &self,
+        changes: &BTreeMap<String, Option<Node>>,
+    ) -> Option<Self> {
         let Storage::Shared { index, slots } = &self.0 else {
             return None;
         };
-        if !changes.iter().any(|(id, node)| index.contains_key(id) != node.is_some()) {
+        if !changes
+            .iter()
+            .any(|(id, node)| index.contains_key(id) != node.is_some())
+        {
             return None;
         }
         let mut next: BTreeMap<_, _> = index
@@ -221,6 +227,15 @@ impl DocumentNodes {
             Storage::Shared { index, slots } => Some(slots[*index.get(id)?].as_ref()),
         }
     }
+    pub fn get_key_value(&self, id: &str) -> Option<(&String, &Node)> {
+        match &self.0 {
+            Storage::Owned(map) => map.get_key_value(id),
+            Storage::Shared { index, slots } => {
+                let (key, &slot) = index.get_key_value(id)?;
+                Some((key, slots[slot].as_ref()))
+            }
+        }
+    }
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Node> {
         match &mut self.0 {
             Storage::Owned(map) => map.get_mut(id),
@@ -281,8 +296,9 @@ impl DocumentNodes {
         ) = (&self.0, &after.0)
             && Arc::ptr_eq(before_index, after_index)
         {
-            for (id, (before_node, after_node)) in
-                after_index.keys().zip(before_slots.iter().zip(after_slots.iter()))
+            for (id, (before_node, after_node)) in after_index
+                .keys()
+                .zip(before_slots.iter().zip(after_slots.iter()))
             {
                 if !Arc::ptr_eq(before_node, after_node) && before_node != after_node {
                     out.insert(id.clone(), Some((**after_node).clone()));

@@ -250,6 +250,9 @@ pub struct Pose {
     /// does not reflow children; other layout fields stay on the node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_gap: Option<f64>,
+    /// Optional 3D spatial pose keyframed on the target node (`spatial.pose`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial: Option<crate::spatial::Pose>,
 }
 impl From<&Node> for Pose {
     fn from(n: &Node) -> Self {
@@ -273,6 +276,7 @@ impl From<&Node> for Pose {
                 .as_ref()
                 .filter(|layout| layout.mode != crate::layout::Flow::None)
                 .map(|layout| layout.gap),
+            spatial: n.spatial.as_ref().and_then(|s| s.pose),
         }
     }
 }
@@ -296,6 +300,18 @@ impl Pose {
             && layout.mode != crate::layout::Flow::None
         {
             layout.gap = gap;
+        }
+        if let Some(sp) = self.spatial {
+            match n.spatial.as_mut() {
+                Some(existing) => existing.pose = Some(sp),
+                None => {
+                    n.spatial = Some(Box::new(crate::spatial::SpatialEffects {
+                        pose: Some(sp),
+                        perspective: None,
+                        preserve3d: false,
+                    }));
+                }
+            }
         }
     }
     fn validate(
@@ -324,6 +340,24 @@ impl Pose {
                 } else {
                     "Invalid animated layout spacing".into()
                 });
+            }
+        }
+        if let Some(sp) = self.spatial {
+            if schema_version < 24 {
+                return Err("Animated 3D spatial pose requires schema 24".into());
+            }
+            if matches!(self.kind.as_str(), "slice" | "section")
+                || [sp.rotate_x, sp.rotate_y, sp.rotate_z]
+                    .iter()
+                    .any(|angle| !angle.is_finite() || !(-36_000. ..=36_000.).contains(angle))
+                || !sp.depth.is_finite()
+                || !(-1e6..=1e6).contains(&sp.depth)
+                || sp
+                    .origin
+                    .iter()
+                    .any(|axis| !axis.is_finite() || !(0. ..=1.).contains(axis))
+            {
+                return Err("Invalid animated 3D spatial pose".into());
             }
         }
         if self.transform.inverse().is_err()
@@ -457,6 +491,192 @@ pub struct Keyframe {
     #[serde(default)]
     pub easing: Easing,
 }
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MotionPathPoint {
+    pub x: f64,
+    pub y: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_y: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_y: Option<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MotionPath {
+    pub points: Vec<MotionPathPoint>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub orient_to_path: bool,
+}
+
+impl MotionPath {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.points.len() < 2 || self.points.len() > 256 {
+            return Err("Motion path requires 2 to 256 control points".into());
+        }
+        let valid_coord = |v: f64| v.is_finite() && v.abs() <= 1e7;
+        for pt in &self.points {
+            if !valid_coord(pt.x)
+                || !valid_coord(pt.y)
+                || [pt.in_x, pt.in_y, pt.out_x, pt.out_y]
+                    .into_iter()
+                    .flatten()
+                    .any(|v| !valid_coord(v))
+            {
+                return Err("Invalid motion path control point coordinates".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Arc-length parameterized evaluation of the cubic bezier motion path at `u in [0, 1]`.
+    /// Returns `(x, y, tangent_radians)`.
+    pub fn sample(&self, u: f64) -> Option<(f64, f64, f64)> {
+        if self.points.len() < 2 {
+            return None;
+        }
+        let u = if u.is_finite() { u.clamp(0., 1.) } else { 0. };
+        let seg_count = self.points.len() - 1;
+        const STEPS_PER_SEG: usize = 32;
+
+        let eval_cubic = |seg: usize, t: f64| -> (f64, f64, f64, f64) {
+            let p0 = &self.points[seg];
+            let p3 = &self.points[seg + 1];
+            let x0 = p0.x;
+            let y0 = p0.y;
+            let x1 = p0.out_x.unwrap_or(x0);
+            let y1 = p0.out_y.unwrap_or(y0);
+            let x3 = p3.x;
+            let y3 = p3.y;
+            let x2 = p3.in_x.unwrap_or(x3);
+            let y2 = p3.in_y.unwrap_or(y3);
+            let mt = 1. - t;
+            let mt2 = mt * mt;
+            let t2 = t * t;
+            let x = mt2 * mt * x0 + 3. * mt2 * t * x1 + 3. * mt * t2 * x2 + t2 * t * x3;
+            let y = mt2 * mt * y0 + 3. * mt2 * t * y1 + 3. * mt * t2 * y2 + t2 * t * y3;
+            let mut dx = 3. * mt2 * (x1 - x0) + 6. * mt * t * (x2 - x1) + 3. * t2 * (x3 - x2);
+            let mut dy = 3. * mt2 * (y1 - y0) + 6. * mt * t * (y2 - y1) + 3. * t2 * (y3 - y2);
+            if dx.hypot(dy) < 1e-8 {
+                let eps = if t < 0.5 { 1e-4 } else { -1e-4 };
+                let t_alt = (t + eps).clamp(0., 1.);
+                let mt_a = 1. - t_alt;
+                let x_a = mt_a.powi(3) * x0
+                    + 3. * mt_a * mt_a * t_alt * x1
+                    + 3. * mt_a * t_alt * t_alt * x2
+                    + t_alt.powi(3) * x3;
+                let y_a = mt_a.powi(3) * y0
+                    + 3. * mt_a * mt_a * t_alt * y1
+                    + 3. * mt_a * t_alt * t_alt * y2
+                    + t_alt.powi(3) * y3;
+                let sign = if eps > 0. { 1. } else { -1. };
+                dx = (x_a - x) * sign;
+                dy = (y_a - y) * sign;
+                if dx.hypot(dy) < 1e-8 {
+                    dx = x3 - x0;
+                    dy = y3 - y0;
+                }
+            }
+            (x, y, dx, dy)
+        };
+
+        let total_samples = seg_count * STEPS_PER_SEG;
+        let mut lengths = Vec::with_capacity(total_samples + 1);
+        lengths.push(0.0f64);
+        let mut prev_x = self.points[0].x;
+        let mut prev_y = self.points[0].y;
+        let mut acc = 0.0f64;
+        for seg in 0..seg_count {
+            for step in 1..=STEPS_PER_SEG {
+                let t = step as f64 / STEPS_PER_SEG as f64;
+                let (x, y, _, _) = eval_cubic(seg, t);
+                acc += (x - prev_x).hypot(y - prev_y);
+                lengths.push(acc);
+                prev_x = x;
+                prev_y = y;
+            }
+        }
+        if acc <= 1e-9 {
+            let (x, y, dx, dy) = eval_cubic(0, 0.);
+            return Some((x, y, dy.atan2(dx)));
+        }
+        let target = u * acc;
+        let idx = lengths.partition_point(|&len| len < target);
+        let (seg, local_t) = if idx == 0 {
+            (0, 0.0)
+        } else if idx >= lengths.len() {
+            (seg_count - 1, 1.0)
+        } else {
+            let l0 = lengths[idx - 1];
+            let l1 = lengths[idx];
+            let frac = if l1 > l0 {
+                (target - l0) / (l1 - l0)
+            } else {
+                0.0
+            };
+            let global_step = (idx - 1) as f64 + frac;
+            let seg = ((global_step / STEPS_PER_SEG as f64).floor() as usize).min(seg_count - 1);
+            let local_t =
+                ((global_step - (seg * STEPS_PER_SEG) as f64) / STEPS_PER_SEG as f64).clamp(0., 1.);
+            (seg, local_t)
+        };
+        let (x, y, dx, dy) = eval_cubic(seg, local_t);
+        Some((
+            clamp_finite(x, -1e7, 1e7),
+            clamp_finite(y, -1e7, 1e7),
+            dy.atan2(dx),
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MotionBlur {
+    pub enabled: bool,
+    pub shutter_angle: f64,
+    pub samples: u8,
+}
+
+impl MotionBlur {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.shutter_angle.is_finite()
+            || !(0. ..=360.).contains(&self.shutter_angle)
+            || !(2..=8).contains(&self.samples)
+        {
+            return Err("Invalid motion blur settings (shutterAngle 0..=360, samples 2..=8)".into());
+        }
+        Ok(())
+    }
+
+    /// Deterministic centered sub-frame time offsets in milliseconds for one output frame at `fps`.
+    pub fn subframe_offsets_ms(&self, fps: f64) -> Vec<f64> {
+        if !self.enabled
+            || !self.shutter_angle.is_finite()
+            || self.shutter_angle <= 0.
+            || !fps.is_finite()
+            || fps <= 0.
+        {
+            return vec![0.];
+        }
+        let n = usize::from(self.samples.clamp(2, 8));
+        let frame_ms = 1000. / fps;
+        let shutter_ms = frame_ms * (self.shutter_angle.clamp(0., 360.) / 360.);
+        let half = shutter_ms * 0.5;
+        (0..n)
+            .map(|i| -half + shutter_ms * (i as f64 / (n - 1) as f64))
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Track {
@@ -464,6 +684,8 @@ pub struct Track {
     pub keyframes: Vec<Keyframe>,
     #[serde(default)]
     pub rotation_turns: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_path: Option<MotionPath>,
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -487,6 +709,8 @@ pub struct Clip {
     pub tracks: Vec<Track>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<MotionTracks>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_blur: Option<MotionBlur>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -707,6 +931,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 }
             }
         }
+        if let Some(motion_blur) = &clip.motion_blur {
+            motion_blur.validate()?;
+        }
         let mut targets = HashSet::new();
         for track in &clip.tracks {
             let base = doc
@@ -720,6 +947,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 || track.keyframes.len() > 256
             {
                 return Err("Invalid animation track".into());
+            }
+            if let Some(motion_path) = &track.motion_path {
+                motion_path.validate()?;
             }
             total += track.keyframes.len();
             if total > 16384 {
@@ -1078,6 +1308,32 @@ pub(crate) fn interpolate(
     if let (Some(left), Some(right)) = (a.layout_gap, b.layout_gap) {
         out.layout_gap = Some(clamp_finite(mix(left, right, t), -1e5, 1e5));
     }
+    if a.spatial.is_some() || b.spatial.is_some() {
+        let neutral = crate::spatial::Pose {
+            rotate_x: 0.,
+            rotate_y: 0.,
+            rotate_z: 0.,
+            depth: 0.,
+            origin: [0.5, 0.5],
+            backface_visible: true,
+            visible: true,
+        };
+        let sa = a.spatial.unwrap_or(neutral);
+        let sb = b.spatial.unwrap_or(neutral);
+        let step_pose = if t < 0.5 { sa } else { sb };
+        out.spatial = Some(crate::spatial::Pose {
+            rotate_x: clamp_finite(mix(sa.rotate_x, sb.rotate_x, t), -36_000., 36_000.),
+            rotate_y: clamp_finite(mix(sa.rotate_y, sb.rotate_y, t), -36_000., 36_000.),
+            rotate_z: clamp_finite(mix(sa.rotate_z, sb.rotate_z, t), -36_000., 36_000.),
+            depth: clamp_finite(mix(sa.depth, sb.depth, t), -1e6, 1e6),
+            origin: [
+                clamp_finite(mix(sa.origin[0], sb.origin[0], t), 0., 1.),
+                clamp_finite(mix(sa.origin[1], sb.origin[1], t), 0., 1.),
+            ],
+            backface_visible: step_pose.backface_visible,
+            visible: step_pose.visible,
+        });
+    }
     if let (Some(out), Some(a), Some(b)) = (&mut out.network, &a.network, &b.network) {
         let out = std::sync::Arc::make_mut(out);
         for ((v, a), b) in out.vertices.iter_mut().zip(&a.vertices).zip(&b.vertices) {
@@ -1132,25 +1388,61 @@ pub(crate) fn sample_validated(
     let mut spacing_ids = Vec::new();
     for track in &clip.tracks {
         let index = track.keyframes.partition_point(|k| k.time_ms <= local_ms);
-        let value = if index == 0 {
-            track.keyframes[0].value.clone()
+        let (mut value, path_progress) = if index == 0 {
+            (track.keyframes[0].value.clone(), 0.0f64)
         } else if index == track.keyframes.len() {
-            track.keyframes[index - 1].value.clone()
+            (track.keyframes[index - 1].value.clone(), 1.0f64)
         } else {
             let a = &track.keyframes[index - 1];
             let b = &track.keyframes[index];
             let span = b.time_ms - a.time_ms;
+            let eased = a.easing.sample((local_ms - a.time_ms) / span, span);
             // `rotationTurns` is the total for the whole track. Passing it to
             // every adjacent segment rotated N-1 full turns (3 keyframes = 720°).
             let segments = track.keyframes.len().saturating_sub(1).max(1) as f64;
-            interpolate(
-                &a.value,
-                &b.value,
-                a.easing.sample((local_ms - a.time_ms) / span, span),
-                f64::from(track.rotation_turns) / segments,
-                doc.color_management,
+            let first_ms = track.keyframes[0].time_ms;
+            let total_span = track.keyframes[track.keyframes.len() - 1].time_ms - first_ms;
+            let u = if total_span > 0. {
+                (((a.time_ms + eased * span) - first_ms) / total_span).clamp(0., 1.)
+            } else {
+                0.
+            };
+            (
+                interpolate(
+                    &a.value,
+                    &b.value,
+                    eased,
+                    f64::from(track.rotation_turns) / segments,
+                    doc.color_management,
+                ),
+                u,
             )
         };
+        if let Some(motion_path) = &track.motion_path
+            && let Some((px, py, tangent_rad)) = motion_path.sample(path_progress)
+        {
+            let [a, b, c, d, _, _] = value.transform.0;
+            if motion_path.orient_to_path {
+                let mut sx = a.hypot(b);
+                if sx < 1e-6 {
+                    sx = 1.;
+                }
+                let mut sy = (a * d - b * c) / sx;
+                if sy.abs() < 1e-6 {
+                    sy = 1.;
+                }
+                let shear = (a * c + b * d) / (sx * sy);
+                let (sin, cos) = tangent_rad.sin_cos();
+                let m0 = clamp_finite(cos * sx, -1e7, 1e7);
+                let m1 = clamp_finite(sin * sx, -1e7, 1e7);
+                let m2 = clamp_finite((cos * shear - sin) * sy, -1e7, 1e7);
+                let m3 = clamp_finite((sin * shear + cos) * sy, -1e7, 1e7);
+                value.transform = Transform([m0, m1, m2, m3, px, py]);
+            } else {
+                value.transform.0[4] = px;
+                value.transform.0[5] = py;
+            }
+        }
         if value.layout_gap.is_some() {
             spacing_ids.push(track.node_id.clone());
         }
@@ -1221,3 +1513,246 @@ pub(crate) fn sample_validated(
 
 #[cfg(test)]
 mod issue_2636_tests;
+
+#[cfg(test)]
+mod ae_motion_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn base_doc() -> Document {
+        serde_json::from_value(json!({
+            "schemaVersion": 42,
+            "id": "ae-doc",
+            "name": "AE Motion",
+            "pages": [{"id": "p1", "name": "Page 1", "background": "#ffffff", "children": ["n1"]}],
+            "nodes": {
+                "n1": {
+                    "id": "n1",
+                    "kind": "rectangle",
+                    "name": "Card",
+                    "width": 100.0,
+                    "height": 80.0,
+                    "spatial": {
+                        "pose": {
+                            "rotateX": 0.0,
+                            "rotateY": 0.0,
+                            "rotateZ": 0.0,
+                            "depth": 0.0,
+                            "origin": [0.5, 0.5],
+                            "backfaceVisible": true,
+                            "visible": true
+                        }
+                    }
+                }
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn spatial_pose_keyframing_interpolates_and_applies_to_node() {
+        let mut doc = base_doc();
+        let start_pose = Pose::from(&doc.nodes["n1"]);
+        let mut end_pose = start_pose.clone();
+        end_pose.spatial = Some(crate::spatial::Pose {
+            rotate_x: 40.0,
+            rotate_y: -60.0,
+            rotate_z: 90.0,
+            depth: 120.0,
+            origin: [0.2, 0.8],
+            backface_visible: false,
+            visible: true,
+        });
+        doc.animations = vec![Clip {
+            id: "c1".into(),
+            name: "3D Flip".into(),
+            page_id: "p1".into(),
+            duration_ms: 1000.0,
+            delay_ms: 0.0,
+            repeat: Repeat::Once,
+            tracks: vec![Track {
+                node_id: "n1".into(),
+                rotation_turns: 0,
+                motion_path: None,
+                keyframes: vec![
+                    Keyframe {
+                        time_ms: 0.0,
+                        value: start_pose,
+                        easing: Easing::Linear,
+                    },
+                    Keyframe {
+                        time_ms: 1000.0,
+                        value: end_pose,
+                        easing: Easing::Linear,
+                    },
+                ],
+            }],
+            motion: None,
+            motion_blur: None,
+        }];
+
+        let (mid, _) = sample(
+            &doc,
+            &Sample {
+                clip_id: "c1".into(),
+                time_ms: 500.0,
+            },
+        )
+        .unwrap();
+        let sp = mid.nodes["n1"].spatial.as_ref().unwrap().pose.unwrap();
+        assert!((sp.rotate_x - 20.0).abs() < 1e-6);
+        assert!((sp.rotate_y - -30.0).abs() < 1e-6);
+        assert!((sp.rotate_z - 45.0).abs() < 1e-6);
+        assert!((sp.depth - 60.0).abs() < 1e-6);
+        assert!((sp.origin[0] - 0.35).abs() < 1e-6);
+        assert!((sp.origin[1] - 0.65).abs() < 1e-6);
+
+        // Fail closed on out-of-bounds spatial angles.
+        doc.animations[0].tracks[0].keyframes[1]
+            .value
+            .spatial
+            .as_mut()
+            .unwrap()
+            .rotate_x = 99999.0;
+        assert!(validate(&doc).is_err());
+    }
+
+    #[test]
+    fn spatial_motion_path_evaluates_cubic_curve_and_orient_to_path() {
+        let mut doc = base_doc();
+        let p0 = Pose::from(&doc.nodes["n1"]);
+        let p1 = p0.clone();
+        doc.animations = vec![Clip {
+            id: "c-path".into(),
+            name: "Arc Move".into(),
+            page_id: "p1".into(),
+            duration_ms: 1000.0,
+            delay_ms: 0.0,
+            repeat: Repeat::Once,
+            tracks: vec![Track {
+                node_id: "n1".into(),
+                rotation_turns: 0,
+                motion_path: Some(MotionPath {
+                    points: vec![
+                        MotionPathPoint {
+                            x: 0.0,
+                            y: 0.0,
+                            in_x: None,
+                            in_y: None,
+                            out_x: Some(0.0),
+                            out_y: Some(200.0),
+                        },
+                        MotionPathPoint {
+                            x: 200.0,
+                            y: 0.0,
+                            in_x: Some(200.0),
+                            in_y: Some(200.0),
+                            out_x: None,
+                            out_y: None,
+                        },
+                    ],
+                    orient_to_path: true,
+                }),
+                keyframes: vec![
+                    Keyframe {
+                        time_ms: 0.0,
+                        value: p0,
+                        easing: Easing::Linear,
+                    },
+                    Keyframe {
+                        time_ms: 1000.0,
+                        value: p1,
+                        easing: Easing::Linear,
+                    },
+                ],
+            }],
+            motion: None,
+            motion_blur: None,
+        }];
+
+        let (mid, _) = sample(
+            &doc,
+            &Sample {
+                clip_id: "c-path".into(),
+                time_ms: 500.0,
+            },
+        )
+        .unwrap();
+        let m = mid.nodes["n1"].transform.0;
+        // Midpoint of symmetric arch (0,0)->(0,200)->(200,200)->(200,0) is (100, 150) with horizontal tangent (angle ~ 0).
+        assert!((m[4] - 100.0).abs() < 0.5, "expected x ~ 100, got {}", m[4]);
+        assert!((m[5] - 150.0).abs() < 0.5, "expected y ~ 150, got {}", m[5]);
+        let angle_mid = m[1].atan2(m[0]).to_degrees();
+        assert!(angle_mid.abs() < 2.0, "expected tangent ~ 0 deg, got {angle_mid}");
+
+        let (early, _) = sample(
+            &doc,
+            &Sample {
+                clip_id: "c-path".into(),
+                time_ms: 50.0,
+            },
+        )
+        .unwrap();
+        let em = early.nodes["n1"].transform.0;
+        let angle_early = em[1].atan2(em[0]).to_degrees();
+        assert!(angle_early > 45.0, "expected steep upward tangent early, got {angle_early}");
+
+        // Reject malformed path with fewer than 2 points.
+        doc.animations[0].tracks[0].motion_path.as_mut().unwrap().points.pop();
+        assert!(validate(&doc).is_err());
+    }
+
+    #[test]
+    fn motion_blur_bounds_and_subframe_offsets() {
+        let mut doc = base_doc();
+        let p0 = Pose::from(&doc.nodes["n1"]);
+        doc.animations = vec![Clip {
+            id: "c-blur".into(),
+            name: "Blur".into(),
+            page_id: "p1".into(),
+            duration_ms: 1000.0,
+            delay_ms: 0.0,
+            repeat: Repeat::Once,
+            tracks: vec![Track {
+                node_id: "n1".into(),
+                rotation_turns: 0,
+                motion_path: None,
+                keyframes: vec![Keyframe {
+                    time_ms: 0.0,
+                    value: p0,
+                    easing: Easing::Linear,
+                }],
+            }],
+            motion: None,
+            motion_blur: Some(MotionBlur {
+                enabled: true,
+                shutter_angle: 180.0,
+                samples: 5,
+            }),
+        }];
+        assert!(validate(&doc).is_ok());
+        let offsets = doc.animations[0]
+            .motion_blur
+            .unwrap()
+            .subframe_offsets_ms(25.0);
+        assert_eq!(offsets.len(), 5);
+        // At 25fps (40ms frame) with 180deg shutter -> 20ms window centered [-10, -5, 0, +5, +10].
+        assert!((offsets[0] - -10.0).abs() < 1e-6);
+        assert!((offsets[2] - 0.0).abs() < 1e-6);
+        assert!((offsets[4] - 10.0).abs() < 1e-6);
+
+        // Reject out-of-bounds samples or shutterAngle.
+        doc.animations[0].motion_blur = Some(MotionBlur {
+            enabled: true,
+            shutter_angle: 180.0,
+            samples: 1,
+        });
+        assert!(validate(&doc).is_err());
+        doc.animations[0].motion_blur = Some(MotionBlur {
+            enabled: true,
+            shutter_angle: 400.0,
+            samples: 4,
+        });
+        assert!(validate(&doc).is_err());
+    }
+}

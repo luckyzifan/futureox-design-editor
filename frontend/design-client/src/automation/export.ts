@@ -318,15 +318,16 @@ function sliceContentSelection(document: DesignDocument, pageId: string, scope: 
 const resolveAutomationLayout = (document: DesignDocument) =>
   kernelLayout(document, immutableDocument(document) ? document : undefined)
 function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
-    collect?: (node:DesignNode,declarations:readonly string[],border?:string)=>void) {
+    collect?: (node:DesignNode,declarations:readonly string[],border?:string)=>void, declarationOnly = false) {
   const options = codeOptions(input as Record<string, unknown>)
+  const maxDepth = declarationOnly ? 0 : 64
   // An explicit region is bounded after intersecting page layers are pruned;
   // checking the whole page budget first would reject large canvases whose
   // region only owns a handful of nodes.
   let sourceContext: ReturnType<typeof contextEntries> | undefined
   if (!input.region) {
-    sourceContext = contextEntries(document, { ...options, maxDepth: 64, limit: 500 })
-    if (sourceContext.omittedByDepth) throw new AutomationError('invalid_params', 'Code export exceeds 64 levels; select a smaller subtree')
+    sourceContext = contextEntries(document, { ...options, maxDepth, limit: 500 })
+    if (!declarationOnly && sourceContext.omittedByDepth) throw new AutomationError('invalid_params', 'Code export exceeds 64 levels; select a smaller subtree')
     if (sourceContext.entries.length > options.maxNodes!) throw new AutomationError('invalid_params', `Code export exceeds maxNodes (${options.maxNodes}); select a smaller subtree`)
   }
   const resolved = resolveAutomationLayout(document)
@@ -345,7 +346,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     : contextEntries(resolved, {
       ...options,
       ...(scopedIds?.length ? { nodeIds: scopedIds } : sliceScope ? { nodeIds: sliceScope.ids } : {}),
-      maxDepth: 64, limit: 500,
+      maxDepth, limit: 500,
     })
   const page = resolvedContext?.page ?? scopePage!
   const omittedByDepth = resolvedContext?.omittedByDepth ?? 0
@@ -360,7 +361,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       : resolvedContext.roots
     : []
   const slicePrunedParents = sliceSelection?.prunedParents ?? new Set<string>()
-  if (entries.length > options.maxNodes! || omittedByDepth) throw new AutomationError('invalid_params', 'Resolved component subtree exceeds export limits; select a smaller subtree')
+  if (entries.length > options.maxNodes! || (!declarationOnly && omittedByDepth)) throw new AutomationError('invalid_params', 'Resolved component subtree exceeds export limits; select a smaller subtree')
   const warnings: DesignAutomationWarning[] = []
   const warnedKeys = new Set<string>()
   const warn = (code: string, message: string, nodeId?: string) => {
@@ -1135,6 +1136,55 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   if (scssResult) for (const warning of scssResult.warnings) warn(warning.code, warning.message, warning.nodeId)
   const result = { format: 'futureox.design-code.v1', language: 'html-css', html, css, ...(scssResult ? { scss: scssResult.scss } : {}), nodeIdMap, assets, warnings, fidelity: 'approximate', sourceDocumentId: document.id, pageId: page.id, bounds: { x: sceneOrigin.x, y: sceneOrigin.y, width: sceneWidth, height: sceneHeight } }
   if (new TextEncoder().encode(JSON.stringify(result)).byteLength > EXPORT_LIMITS.bytes) throw new AutomationError('invalid_params', 'Code export exceeds 8 MiB; select a smaller subtree')
+  return result
+}
+
+/** Split the generated flat declaration list without breaking a quoted
+ * font name or semicolon inside a function such as url(data:...). */
+function* inspectorDeclarationParts(line: string): Iterable<string> {
+  let start = 0, depth = 0, quote = ''
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (ch === '\\') { i++; continue }
+    if (quote) {
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue }
+    if (ch === '(') depth++
+    else if (ch === ')') depth = Math.max(0, depth - 1)
+    else if (ch === ';' && depth === 0) {
+      yield line.slice(start, i)
+      start = i + 1
+    }
+  }
+  yield line.slice(start)
+}
+
+/** Return the local Inspector's CSS declaration map for one layer. It shares
+ * the handoff CSS values but does not traverse the selected layer's children. */
+export function nodeInspectorCss(document: DesignDocument, pageId: string, nodeId: string): Record<string, string> {
+  const target = document.nodes[nodeId]
+  if (!target || target.kind === 'slice') throw new AutomationError('invalid_params', 'No CSS declarations available for this layer')
+  let result: Record<string, string> | undefined
+  generateDesignCode(document, { pageId, nodeIds: [nodeId], keepBoxPaint: true }, (node, declarations, border) => {
+    if (node.id !== nodeId) return
+    const values: [string, string][] = []
+    for (const line of declarations) {
+      for (const declaration of inspectorDeclarationParts(line)) {
+        const colon = declaration.indexOf(':')
+        if (colon <= 0) continue
+        const key = declaration.slice(0, colon).trim()
+        if (!/^(-[a-z]+-)?[a-z][a-z-]*$/.test(key) || key === 'z-index' || key === 'position') continue
+        values.push([key, declaration.slice(colon + 1).trim()])
+      }
+    }
+    // An inside/centered stroke can be drawn by a pseudo-element in the HTML
+    // handoff, which cannot be represented in a single-node property map.
+    if (border && !values.some(([key]) => key === 'outline')) values.push(['border', border.slice('border:'.length)])
+    result = Object.fromEntries(values)
+  }, true)
+  if (!result) throw new AutomationError('invalid_params', 'No CSS declarations available for this layer')
   return result
 }
 

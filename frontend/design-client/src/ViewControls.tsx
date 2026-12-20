@@ -14,7 +14,107 @@ import { NumberField } from './fields'
 import { PendingEditContext } from './pending-edit-context'
 import { Check, ChevronRight } from 'lucide-react'
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { AppSelect } from './AppSelect'
+
+const noopSubscribe = () => () => {}
+
+/** Isolated camera-subscribing summary so 60-120fps pinch/wheel zooming does not
+ * re-render the full 400-line ViewControls menu tree on every camera frame. */
+const ViewZoomSummary = memo(function ViewZoomSummary({
+  editor,
+  sketch,
+  label,
+}: {
+  editor: Editor
+  sketch: boolean
+  label: string
+}) {
+  const liveZoom = useSyncExternalStore(
+    editor.subscribeCamera,
+    () => editor.effectiveView().zoom,
+    () => editor.state.view.zoom,
+  )
+  const zoomPercentage = sketch ? Math.floor(liveZoom * 100 + 1e-9) : Number((liveZoom * 100).toFixed(1))
+  return <summary aria-label={label} aria-haspopup="dialog" data-testid="zoom-readout">{zoomPercentage}%</summary>
+})
+
+const ViewZoomNumberField = memo(function ViewZoomNumberField({
+  editor,
+  sketch,
+  active,
+  label,
+  onZoom,
+  onCloseMenu,
+}: {
+  editor: Editor
+  sketch: boolean
+  active: boolean
+  label: string
+  onZoom: (value: number) => void
+  onCloseMenu: (restoreFocus?: boolean) => void
+}) {
+  const liveZoom = useSyncExternalStore(
+    active ? editor.subscribeCamera : noopSubscribe,
+    () => editor.effectiveView().zoom,
+    () => editor.state.view.zoom,
+  )
+  return (
+    <PendingEditContext.Provider value={null}><NumberField
+      label={label}
+      unit={sketch ? 'number' : 'percent'}
+      unitSuffix=""
+      value={liveZoom * 100}
+      min={MIN_CANVAS_ZOOM * 100}
+      max={MAX_CANVAS_ZOOM * 100}
+      onChange={(v) => onZoom(v / 100)}
+      onSubmit={() => {
+        // Enter applies the zoom, dismisses the dropdown and hands the
+        // keyboard back to the canvas (single-key tools keep working).
+        onCloseMenu()
+        const focusCanvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusCanvas)
+        else setTimeout(focusCanvas, 0)
+      }}
+      onCancel={() => onCloseMenu(true)}
+    /></PendingEditContext.Provider>
+  )
+})
+
+const ViewZoomPresets = memo(function ViewZoomPresets({
+  editor,
+  sketch,
+  active,
+  locale,
+  zoom100Key,
+  onZoom,
+  onCloseMenu,
+}: {
+  editor: Editor
+  sketch: boolean
+  active: boolean
+  locale: 'zh-CN' | 'en'
+  zoom100Key?: string
+  onZoom: (value: number) => void
+  onCloseMenu: (restoreFocus?: boolean) => void
+}) {
+  const liveZoom = useSyncExternalStore(
+    active ? editor.subscribeCamera : noopSubscribe,
+    () => editor.effectiveView().zoom,
+    () => editor.state.view.zoom,
+  )
+  return (
+    <div className={sketch ? "zoom-presets" : "zoom-presets figma-zoom-presets"}>
+      {(sketch ? [25, 50, 100, 200, 400, 800] : [50, 100, 200]).map((p) => (
+        <button type="button" key={p} aria-pressed={Math.abs(liveZoom * 100 - p) < .05}
+          onClick={() => { onZoom(p / 100); onCloseMenu() }}>
+          {sketch ? `${p}%` : (locale === 'en' ? `Zoom to ${p}%` : `缩放到 ${p}%`)}
+          {!sketch && p === 100 && zoom100Key && <kbd>{zoom100Key}</kbd>}
+        </button>
+      ))}
+    </div>
+  )
+})
 export function ViewControls({
   editor,
   size,
@@ -29,14 +129,35 @@ export function ViewControls({
   fit: (selection?: boolean) => void
 }) {
   const text = useInterfaceText()
-  const readPanel = editor.panelSnapshot ?? (() => editor.state)
-  const s = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
   const preferences = useInterfacePreferences()
   const { locale, uiMode, figmaPropertyLabels } = preferences
+  const sketch = uiMode === 'sketch'
+  const viewState = useEditorPanelSlice(
+    editor,
+    panel => ({
+      hasSelection: panel.selection.length > 0,
+      grid: panel.grid,
+      checkerboard: panel.checkerboard,
+      snap: panel.snap,
+      snapPixels: panel.snapPixels,
+      pixelGrid: panel.pixelGrid,
+      rulers: !!panel.rulers,
+      outlines: !!panel.outlines,
+      outlineHiddenLayers: panel.outlineHiddenLayers !== false,
+      outlineObjectBounds: !!panel.outlineObjectBounds,
+      showOverview: !!panel.showOverview,
+      showAuthoredLayout: panel.showAuthoredLayout !== false,
+      pixelPreview: panel.pixelPreview,
+      scrollWheelZoom: panel.scrollWheelZoom,
+      interactionActive: editor.interactionActive,
+      sketchLayoutVisible: sketch ? sketchLayoutShown(editor) : false,
+    }),
+    undefined,
+    [sketch],
+  )
   const profile = useShortcutProfile()
   const profileMode = useShortcutProfileMode()
   const shortcut = { profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: profileMode !== 'follow-layout' }
-  const sketch = uiMode === 'sketch'
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
   const centerKey = shortcutLabel('center-selection', shortcut)
   const topFrameKey = shortcutLabel('zoom-top-level-frame', { ...shortcut, uiMode })
@@ -47,10 +168,8 @@ export function ViewControls({
   const prototypingKey = shortcutLabel('sketch-show-prototyping', shortcut)
   const shortcutReferenceKey = shortcutLabel('open-shortcut-reference', shortcut)
   const zoom100Key = shortcutLabel('zoom-100', shortcut)
-  const liveZoom = useSyncExternalStore(editor.subscribeCamera, () => editor.effectiveView().zoom, () => editor.state.view.zoom)
   const guidesLocked = useGuidesLocked()
   const rulerOrigin = useRulerOrigin(editor)
-  const zoomPercentage = sketch ? Math.floor(liveZoom * 100 + 1e-9) : Number((liveZoom * 100).toFixed(1))
   const menu = useRef<HTMLDetailsElement>(null)
   const pixelId = useId()
   const pixelTrigger = useRef<HTMLButtonElement>(null)
@@ -188,7 +307,7 @@ export function ViewControls({
   const fitSelectionKey = shortcutLabel('zoom-selection', shortcut)
   const fitButtons = <>
     <button type="button" onClick={() => { fit(); closeMenu() }}>{text.fitAll}{fitAllKey && <kbd>{fitAllKey}</kbd>}</button>
-    {(sketch || !!s.selection.length) && <button type="button" onClick={() => { fit(true); closeMenu() }}>
+    {(sketch || viewState.hasSelection) && <button type="button" onClick={() => { fit(true); closeMenu() }}>
       {text.fitSelection}{fitSelectionKey && <kbd>{fitSelectionKey}</kbd>}
     </button>}
   </>
@@ -245,55 +364,30 @@ export function ViewControls({
         if (!event.currentTarget.open) setPixelOpen(false)
         else if (!sketch) event.currentTarget.querySelector<HTMLInputElement>('input[role="spinbutton"]')?.focus()
       }}>
-        <summary aria-label={text.zoomView} aria-haspopup="dialog" data-testid="zoom-readout">{zoomPercentage}%</summary>
+        <ViewZoomSummary editor={editor} sketch={sketch} label={text.zoomView} />
         <div className="view-menu-body" role={menuOpen ? 'dialog' : undefined} aria-label={menuOpen ? label('视图菜单', 'View menu') : undefined}>
           {sketch && zoomSteps}
-          <PendingEditContext.Provider value={null}><NumberField
-            label={text.zoomRatio}
-            unit={sketch ? 'number' : 'percent'}
-            unitSuffix=""
-            value={liveZoom * 100}
-            min={MIN_CANVAS_ZOOM * 100}
-            max={MAX_CANVAS_ZOOM * 100}
-            onChange={(v) => zoom(v / 100)}
-            onSubmit={() => {
-              // Enter applies the zoom, dismisses the dropdown and hands the
-              // keyboard back to the canvas (single-key tools keep working).
-              closeMenu()
-              const focusCanvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
-              if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusCanvas)
-              else setTimeout(focusCanvas, 0)
-            }}
-            onCancel={() => closeMenu(true)}
-          /></PendingEditContext.Provider>
+          <ViewZoomNumberField editor={editor} sketch={sketch} active={menuOpen} label={text.zoomRatio} onZoom={zoom} onCloseMenu={closeMenu} />
           {!sketch && zoomSteps}
           {!sketch && fitButtons}
-          <div className={sketch ? "zoom-presets" : "zoom-presets figma-zoom-presets"}>
-            {(sketch ? [25, 50, 100, 200, 400, 800] : [50, 100, 200]).map((p) => (
-              <button type="button" key={p} aria-pressed={Math.abs(liveZoom * 100 - p) < .05}
-                onClick={() => { zoom(p / 100); closeMenu() }}>
-                {sketch ? `${p}%` : label(`缩放到 ${p}%`, `Zoom to ${p}%`)}
-                {!sketch && p === 100 && zoom100Key && <kbd>{zoom100Key}</kbd>}
-              </button>
-            ))}
-          </div>
+          <ViewZoomPresets editor={editor} sketch={sketch} active={menuOpen} locale={locale} zoom100Key={zoom100Key} onZoom={zoom} onCloseMenu={closeMenu} />
           {sketch && fitButtons}
-          {sketch && <button type="button" disabled={!s.selection.length} onClick={() => {
+          {sketch && <button type="button" disabled={!viewState.hasSelection} onClick={() => {
             closeMenu(true)
             void dispatchEditorCommand(editor, 'zoom-top-level-frame')
           }}>{label('缩放到顶层画框', 'Zoom to fit top-level frame')}{topFrameKey && <kbd>{topFrameKey}</kbd>}</button>}
-          {sketch && <button type="button" disabled={!s.selection.length} onClick={() => {
+          {sketch && <button type="button" disabled={!viewState.hasSelection} onClick={() => {
             closeMenu(true)
             void dispatchEditorCommand(editor, 'center-selection')
           }}>{label('中心选择', 'Center selection')}{centerKey && <kbd>{centerKey}</kbd>}</button>}
           {sketch && <>
-            <label><input type="checkbox" checked={s.grid}
+            <label><input type="checkbox" checked={viewState.grid}
               onChange={e => editor.set({ grid: e.target.checked })} />{label('显示网格', 'Show grid')}{shortcutLabel('toggle-grid', shortcut) && <kbd>{shortcutLabel('toggle-grid', shortcut)}</kbd>}</label>
             <button type="button" onClick={() => {
               closeMenu(true)
               void dispatchEditorCommand(editor, 'sketch-grid-settings')
             }}>{label('网格设置…', 'Grid settings…')}{shortcutLabel('sketch-grid-settings', shortcut) && <kbd>{shortcutLabel('sketch-grid-settings', shortcut)}</kbd>}</button>
-            <label><input type="checkbox" checked={sketchLayoutShown(editor)}
+            <label><input type="checkbox" checked={viewState.sketchLayoutVisible}
               onChange={e => editor.set({ showAuthoredLayout: e.target.checked })} />{label('显示布局', 'Show layout guides')}{shortcutLabel('toggle-layout-guides', shortcut) && <kbd>{shortcutLabel('toggle-layout-guides', shortcut)}</kbd>}</label>
             {([['sketchOutlines','显示图层选框','Show Layer Selection'],
               ['sketchHighlights','显示图层高亮','Show Layer Highlight'],
@@ -312,16 +406,16 @@ export function ViewControls({
                 void dispatchEditorCommand(editor, 'sketch-layout-settings')
               }}>{label('布局设置…', 'Layout settings…')}{shortcutLabel('sketch-layout-settings', shortcut) && <kbd>{shortcutLabel('sketch-layout-settings', shortcut)}</kbd>}</button>
           </>}
-          <label><input type="checkbox" data-testid="view-toggle-minimap" checked={!!s.showOverview}
+          <label><input type="checkbox" data-testid="view-toggle-minimap" checked={viewState.showOverview}
             onChange={e => editor.set({ showOverview: e.target.checked })} />{label('显示迷你地图', 'Show minimap')}{profile === 'sketch-like' && shortcut.platform === 'mac' && <kbd>⌃ M</kbd>}</label>
-          <label><input type="checkbox" aria-label={text.wheelZoom} checked={s.scrollWheelZoom}
+          <label><input type="checkbox" aria-label={text.wheelZoom} checked={viewState.scrollWheelZoom}
             onChange={e => editor.setScrollWheelZoom(e.target.checked)}/>{text.wheelZoom}</label>
           <small>{platformModifierText(text.viewNavigationHelp, shortcut.platform)}</small>
           {sketch ? <label>
             {text.pixelPreview}{pixelPreviewKey && <kbd>{pixelPreviewKey}</kbd>}
             <AppSelect<'0' | '1' | '2'>
               ariaLabel={text.pixelPreview}
-              value={String(s.pixelPreview) as '0' | '1' | '2'}
+              value={String(viewState.pixelPreview) as '0' | '1' | '2'}
               options={[
                 { value: '0', label: text.vectorPreview },
                 { value: '1', label: '1×' },
@@ -356,17 +450,17 @@ export function ViewControls({
                 choices[next]?.focus()
               }}>
               {([0, 1, 2] as const).map(value => <button type="button" key={value} role="menuitemradio" tabIndex={-1}
-                aria-checked={s.pixelPreview === value} onClick={() => { preview(value); closeMenu(true) }}>
-                <span className="pixel-preview-check" aria-hidden="true">{s.pixelPreview === value && <Check size={13} />}</span>
+                aria-checked={viewState.pixelPreview === value} onClick={() => { preview(value); closeMenu(true) }}>
+                <span className="pixel-preview-check" aria-hidden="true">{viewState.pixelPreview === value && <Check size={13} />}</span>
                 {value === 0 ? label('关闭', 'Disabled') : `${value}×`}
               </button>)}
             </div>}
           </div>}
-          <label><input type="checkbox" aria-label={text.checkerboard} checked={s.checkerboard} onChange={e => editor.set({ checkerboard: e.target.checked })}/>{text.checkerboard}</label>
+          <label><input type="checkbox" aria-label={text.checkerboard} checked={viewState.checkerboard} onChange={e => editor.set({ checkerboard: e.target.checked })}/>{text.checkerboard}</label>
           <label>
             <input
               type="checkbox"
-              checked={s.pixelGrid}
+              checked={viewState.pixelGrid}
               onChange={(e) => editor.set({ pixelGrid: e.target.checked })}
             />
             {text.pixelGrid} <small>{text.pixelGridThreshold}</small>{pixelGridKey && <kbd>{pixelGridKey}</kbd>}
@@ -374,7 +468,7 @@ export function ViewControls({
           <label>
             <input
               type="checkbox"
-              checked={s.snapPixels}
+              checked={viewState.snapPixels}
               onChange={(e) => editor.set({ snapPixels: e.target.checked })}
             />
             {text.snapPixels}{pixelSnapKey && <kbd>{pixelSnapKey}</kbd>}
@@ -402,36 +496,36 @@ export function ViewControls({
             onChange={event => interfacePreference.set({ figmaPropertyLabels: event.currentTarget.checked })} />
             {label('属性标签', 'Property labels')}
           </label>}
-          {!sketch && <label><input type="checkbox" checked={s.showAuthoredLayout !== false}
+          {!sketch && <label><input type="checkbox" checked={viewState.showAuthoredLayout}
             onChange={event => editor.set({ showAuthoredLayout: event.target.checked })} />
             {label('布局参考线', 'Layout guides')}{layoutGuidesKey && <kbd>{layoutGuidesKey}</kbd>}
           </label>}
           <label>
             <input
               type="checkbox"
-              checked={s.snap}
+              checked={viewState.snap}
               onChange={(e) => editor.set({ snap: e.target.checked })}
             />
             {sketch ? text.snap : label('吸附几何图形', 'Snap to geometry')}
           </label>
-          <label><input type="checkbox" checked={!!s.rulers} onChange={e=>editor.set({rulers:e.target.checked})}/>{text.rulers}{shortcutLabel('toggle-rulers', shortcut) && <kbd>{shortcutLabel('toggle-rulers', shortcut)}</kbd>}</label>
+          <label><input type="checkbox" checked={viewState.rulers} onChange={e=>editor.set({rulers:e.target.checked})}/>{text.rulers}{shortcutLabel('toggle-rulers', shortcut) && <kbd>{shortcutLabel('toggle-rulers', shortcut)}</kbd>}</label>
           <label><input type="checkbox" checked={guidesLocked} onChange={e=>guidesLockedPreference.set(e.target.checked)}/>{label('锁定参考线', 'Lock guides')}</label>
-          {!!s.rulers && (rulerOrigin.x !== 0 || rulerOrigin.y !== 0) && (
+          {viewState.rulers && (rulerOrigin.x !== 0 || rulerOrigin.y !== 0) && (
             <button type="button" onClick={() => { resetRulerOrigin(editor); closeMenu() }}>
               {label('重设标尺原点', 'Reset ruler origin')}
             </button>
           )}
           {outlineAvailable && <details className="view-outline-options" data-testid="view-outline-options">
             <summary>{label('轮廓', 'Outlines')}</summary>
-            <label><input type="checkbox" checked={!!s.outlines} disabled={editor.interactionActive}
+            <label><input type="checkbox" checked={viewState.outlines} disabled={viewState.interactionActive}
               onChange={e => editor.set({ outlines: e.target.checked })} />
               {label('显示轮廓', 'Show outlines')} <kbd>{shortcutLabel('toggle-outlines', shortcut)}</kbd>
             </label>
-            <label><input type="checkbox" checked={s.outlineHiddenLayers !== false}
+            <label><input type="checkbox" checked={viewState.outlineHiddenLayers}
               onChange={e => editor.set({ outlineHiddenLayers: e.target.checked })} />
               {label('包含隐藏图层', 'Include hidden layers')}
             </label>
-            <label><input type="checkbox" checked={!!s.outlineObjectBounds}
+            <label><input type="checkbox" checked={viewState.outlineObjectBounds}
               onChange={e => editor.set({ outlineObjectBounds: e.target.checked })} />
               {label('包含对象边界', 'Include object bounds')}
             </label>
@@ -445,7 +539,7 @@ export function ViewControls({
       <button type="button" onClick={() => fit()} title={text.fitAll}>
         {text.fit}
       </button></>}
-      {!!s.pixelPreview && <span className="pixel-preview-badge">{text.pixel} {s.pixelPreview}×</span>}
+      {!!viewState.pixelPreview && <span className="pixel-preview-badge">{text.pixel} {viewState.pixelPreview}×</span>}
     </div>
   )
 }

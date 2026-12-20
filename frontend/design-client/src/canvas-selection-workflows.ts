@@ -1,4 +1,4 @@
-import { allParents, apply, contours, intersects, pointInContours, strokeWalks, walkPoints, type ParentMap, type SceneEntry, type SpatialIndex } from './geometry'
+import { allParents, apply, contours, intersects, pointInContours, strokeWalks, vertexIndex, walkPoints, type ParentMap, type SceneEntry, type SpatialIndex } from './geometry'
 import type { Bounds, DesignDocument, Point } from './model'
 import { kernelSpatialDocument } from './kernel/picking'
 import { interactivePath, marqueeScope } from './selection-hierarchy'
@@ -80,8 +80,9 @@ function marqueeOutline(document: DesignDocument, entry: SceneEntry): MarqueeOut
       filled: false,
     }
   if (node.network) {
+    const vertices = vertexIndex(node.network)
     const loops = strokeWalks(node.network).map(walk => ({
-      points: walkPoints(node.network!, walk).map(point => apply(entry.matrix, point)),
+      points: walkPoints(node.network!, walk, vertices).map(point => apply(entry.matrix, point)),
       closed: walk.closed,
     })).filter(loop => loop.points.length >= 2)
     if (loops.length) {

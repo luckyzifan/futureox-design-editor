@@ -164,6 +164,40 @@ test('DocumentFrameAssembler rejects non-canonical trailing bits and over-chunk 
     output = assembler.accept(frame)
   }
   assert.deepEqual(output, exactPayload)
+
+  // Fast-path chunk framing matches JSON.stringify byte-for-byte even with escaped transferId.
+  const specialId = 'id-"quoted"\\中文'
+  const sample = Buffer.alloc(DOCUMENT_CHUNK_BYTES + 17, 0x5a)
+  const frames = [...documentFrames(sample, specialId, DOCUMENT_CHUNK_BYTES)]
+  assert.equal(frames.length, 2)
+  for (let i = 0; i < frames.length; i++) {
+    const offset = i * DOCUMENT_CHUNK_BYTES
+    const expectedLine = JSON.stringify({
+      desktopChunk: {
+        version: 1,
+        id: specialId,
+        total: sample.length,
+        offset,
+        data: sample.subarray(offset, offset + DOCUMENT_CHUNK_BYTES).toString('base64'),
+      },
+    }) + '\n'
+    assert.equal(frames[i].toString('utf8'), expectedLine)
+  }
+  const assembler2 = new DocumentFrameAssembler(sample.length)
+  let reassembled
+  for (const frame of frames) reassembled = assembler2.accept(frame.subarray(0, frame.length - 1))
+  assert.deepEqual(reassembled, sample)
+
+  // Fast-path chunk decoder rejects unaligned bad base64 bytes and duplicate/forged "data" keys.
+  const goodB64 = Buffer.alloc(192, 0x33).toString('base64')
+  const badByteInLongChunk = Buffer.from(JSON.stringify({
+    desktopChunk: { version: 1, id: 'bad-long', total: 192, offset: 0, data: goodB64.slice(0, 77) + '!' + goodB64.slice(78) },
+  }))
+  assert.throws(() => new DocumentFrameAssembler(1024).accept(badByteInLongChunk), /Invalid desktop document chunk/)
+  const dupDataLine = Buffer.from(`{"desktopChunk":{"version":1,"id":"dup","total":192,"offset":0,"data":"${goodB64}","data":"${goodB64}"}}`)
+  const validAsm = new DocumentFrameAssembler(1024)
+  // Duplicate keys fall back to standard JSON.parse; exact length and data still match JSON.parse semantics.
+  assert.equal(validAsm.accept(dupDataLine).length, 192)
 })
 
 test('workspace sqlite codec transfers unpooled documentDeflate zero-copy and preserves pooled Buffer slabs', async () => {

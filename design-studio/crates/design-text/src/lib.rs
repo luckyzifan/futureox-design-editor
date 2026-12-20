@@ -8,6 +8,9 @@
 
 use std::sync::Arc;
 
+pub mod sfnt;
+pub mod wrap;
+
 pub use harfrust::{
     Buffer as UnicodeBuffer, BufferFlags, ClusterLevel, Direction, Feature, GlyphInfo,
     GlyphPosition, Language, Script, ShapeError, ShapeOptions, ShapePlan, ShaperFont,

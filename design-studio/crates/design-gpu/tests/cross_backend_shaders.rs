@@ -148,12 +148,15 @@ fn all_native_and_webgpu_shaders_compile_to_msl_hlsl_and_spirv() {
         )
     );
     let webgpu_texture_prefix = composed_webgpu_texture_prefix_wgsl();
+    let webgpu_byte_box_scan =
+        include_str!("../../../../frontend/design-client/src/kernel/gpu/byte-box-scan.wgsl");
 
     // Universal modules compiled across all 3 native targets (Metal MSL, DX12 HLSL, Vulkan SPIR-V).
     for (label, source) in [
         ("solid-batch", SOLID_BATCH_SHADER),
         ("exact-rational-filter", exact_filter.as_str()),
         ("slide-blur-compute", slide_blur),
+        ("webgpu-byte-box-scan", webgpu_byte_box_scan),
         ("webgpu-byte-tent-scan", byte_tent_scan.as_str()),
         ("webgpu-byte-tent-resolve", byte_tent_resolve.as_str()),
         ("webgpu-texture-prefix", webgpu_texture_prefix.as_str()),

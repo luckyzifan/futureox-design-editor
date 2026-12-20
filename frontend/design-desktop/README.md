@@ -280,19 +280,20 @@ invalid values fail closed with a launch error on Windows. macOS, Linux, and
 
 The background tile fill scheduler paces off-screen rasterizations with a
 per-frame time budget. The host owns this budget: the main process reads the
-refresh rate of the display that owns the editor window
-(`screen.getDisplayMatching(window.getBounds()).displayFrequency`) and
-forwards it to the preload as `--desktop-display-frequency=<Hz>` (a decimal
-from 1 to 1000 with at most 3 fractional digits, e.g. `59.94` or `119.88`;
-OS float noise near a whole Hz is normalized to that integer, and unknown or
-out-of-range values are not forwarded). The renderer derives
-`min(16 ms, 1000/Hz)` from it, so a 60 Hz display keeps the exact 16 ms
-product default while 120 Hz paces to ~8.33 ms (119.88 Hz to ~8.34 ms). When
-the window moves to another display, or a display's metrics change, the host
-re-sends the validated frequency over the `design-desktop:display-frequency`
-channel; the next fill uses it. Renderer storage, documents and render
-requests can never set this budget, and a web (non-Electron) host always
-keeps the 16 ms default.
+refresh rate of the display that hosts the placed editor window
+(`screen.getDisplayMatching(placement.bounds)` at launch and
+`screen.getDisplayMatching(window.getBounds())` live) and forwards it to the
+preload as `--desktop-display-frequency=<Hz>` (a decimal from 1 to 1000 with
+at most 3 fractional digits, e.g. `59.94` or `119.88`; OS float noise near a
+whole Hz is normalized to that integer, and unknown or out-of-range values
+are not forwarded). The renderer derives `min(16 ms, 1000/Hz)` from it, so a
+60 Hz display keeps the exact 16 ms product default while 120 Hz paces to
+~8.33 ms (119.88 Hz to ~8.34 ms). When the window moves to another display,
+a display is added/removed or its metrics change, or the host resumes, the
+host re-sends the validated frequency over the
+`design-desktop:display-frequency` channel; the next fill uses it. Renderer
+storage, documents and render requests can never set this budget, and a web
+(non-Electron) host always keeps the 16 ms default.
 
 For A/B measurement the derived value can be pinned at launch:
 

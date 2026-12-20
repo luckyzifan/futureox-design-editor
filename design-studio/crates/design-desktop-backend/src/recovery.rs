@@ -41,6 +41,41 @@ pub struct RecoveryEntry {
     pub warning: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoveryRecordRaw<'a> {
+    recovery_id: String,
+    document_id: String,
+    name: String,
+    updated_at: u64,
+    #[serde(default)]
+    sequence: u64,
+    hash: String,
+    source_path: Option<String>,
+    source_hash: Option<String>,
+    #[serde(borrow)]
+    document: &'a serde_json::value::RawValue,
+}
+
+impl<'a> RecoveryRecordRaw<'a> {
+    fn into_parts(self) -> (RecoveryEntry, &'a serde_json::value::RawValue) {
+        (
+            RecoveryEntry {
+                recovery_id: self.recovery_id,
+                document_id: self.document_id,
+                name: self.name,
+                updated_at: self.updated_at,
+                sequence: self.sequence,
+                hash: self.hash,
+                source_path: self.source_path,
+                source_hash: self.source_hash,
+                warning: None,
+            },
+            self.document,
+        )
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryRecord {
@@ -109,24 +144,20 @@ impl RecoveryStore {
         Ok(store)
     }
 
-    fn validated_record(&self, bytes: &[u8]) -> Result<RecoveryRecord> {
-        let record: RecoveryRecord = serde_json::from_slice(bytes).map_err(|e| {
-            BackendError::new(
-                "INVALID_RECOVERY",
-                format!("Recovery snapshot is damaged; retained unchanged: {e}"),
-            )
-        })?;
-        let document = document_bytes(&record.document)?;
-        validate_hash(record.entry.source_hash.as_deref())?;
+    fn check_entry_metadata(
+        &self,
+        entry: &RecoveryEntry,
+        doc_id: Option<&str>,
+        doc_name: Option<&str>,
+        hash_ok: bool,
+    ) -> Result<()> {
+        validate_hash(entry.source_hash.as_deref())?;
         // Reject a record whose id cannot name a recovery file before any rename.
-        self.path(&record.entry.recovery_id)?;
-        // Records written by pre-fix x86 SHA-NI builds carry the legacy digest;
-        // accept it for compatibility while new writes keep the canonical hash.
-        if !hash_matches_or_legacy(&document, &record.entry.hash)
-            || record.document["id"].as_str() != Some(&record.entry.document_id)
-            || record.document["name"].as_str() != Some(&record.entry.name)
-            || record
-                .entry
+        self.path(&entry.recovery_id)?;
+        if !hash_ok
+            || doc_id != Some(entry.document_id.as_str())
+            || doc_name != Some(entry.name.as_str())
+            || entry
                 .source_path
                 .as_deref()
                 .is_some_and(|p| !Path::new(p).is_absolute() || p.len() > MAX_PATH_BYTES)
@@ -136,10 +167,85 @@ impl RecoveryStore {
                 "Recovery metadata/hash mismatch; snapshot retained unchanged",
             ));
         }
-        Ok(record)
+        Ok(())
     }
 
-    fn read_temporary_record(&self, path: &Path) -> Result<Option<RecoveryRecord>> {
+    fn validated_record(&self, bytes: &[u8]) -> Result<RecoveryRecord> {
+        let raw: RecoveryRecordRaw<'_> = serde_json::from_slice(bytes).map_err(|e| {
+            BackendError::new(
+                "INVALID_RECOVERY",
+                format!("Recovery snapshot is damaged; retained unchanged: {e}"),
+            )
+        })?;
+        let (entry, raw_doc) = raw.into_parts();
+        let doc_str = raw_doc.get();
+        let document: Value = serde_json::from_str(doc_str).map_err(|e| {
+            BackendError::new(
+                "INVALID_RECOVERY",
+                format!("Recovery snapshot is damaged; retained unchanged: {e}"),
+            )
+        })?;
+        // Records written by RecoveryStore store canonical compact JSON, so
+        // hashing the raw slice directly skips re-serializing `document`.
+        let hash_ok = if doc_str.len() <= document_byte_limit()
+            && hash_matches_or_legacy(doc_str.as_bytes(), &entry.hash)
+        {
+            crate::validate_document(&document)?;
+            true
+        } else {
+            let canonical = document_bytes(&document)?;
+            hash_matches_or_legacy(&canonical, &entry.hash)
+        };
+        self.check_entry_metadata(
+            &entry,
+            document["id"].as_str(),
+            document["name"].as_str(),
+            hash_ok,
+        )?;
+        Ok(RecoveryRecord { entry, document })
+    }
+
+    /// Validate a recovery snapshot and return only its metadata entry without
+    /// materializing a `serde_json::Value` tree on the canonical fast path.
+    fn validated_entry(&self, bytes: &[u8]) -> Result<RecoveryEntry> {
+        let raw: RecoveryRecordRaw<'_> = serde_json::from_slice(bytes).map_err(|e| {
+            BackendError::new(
+                "INVALID_RECOVERY",
+                format!("Recovery snapshot is damaged; retained unchanged: {e}"),
+            )
+        })?;
+        let (entry, raw_doc) = raw.into_parts();
+        let doc_str = raw_doc.get();
+        if doc_str.len() <= document_byte_limit()
+            && hash_matches_or_legacy(doc_str.as_bytes(), &entry.hash)
+        {
+            let doc = crate::validate_document_str(doc_str)?;
+            self.check_entry_metadata(
+                &entry,
+                Some(doc.id.as_str()),
+                Some(doc.name.as_str()),
+                true,
+            )?;
+            return Ok(entry);
+        }
+        // Non-canonical JSON (e.g., pretty-printed) or hash mismatch: fall back
+        // to full canonicalization so behavior and error classification stay exact.
+        self.validated_record(bytes).map(|record| record.entry)
+    }
+
+    fn read_entry(&self, id: &str) -> Result<RecoveryEntry> {
+        let bytes = storage::read_bounded(&self.path(id)?, recovery_byte_limit())?;
+        let entry = self.validated_entry(&bytes)?;
+        if entry.recovery_id != id {
+            return Err(BackendError::new(
+                "INVALID_RECOVERY",
+                "Recovery metadata/hash mismatch; snapshot retained unchanged",
+            ));
+        }
+        Ok(entry)
+    }
+
+    fn read_temporary_entry(&self, path: &Path) -> Result<Option<RecoveryEntry>> {
         if !path
             .file_name()
             .and_then(|name| name.to_str())
@@ -152,14 +258,16 @@ impl RecoveryStore {
             Err(error)
                 if matches!(
                     error.code,
-                    "INVALID_PATH" | "NOT_FOUND" | futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE
+                    "INVALID_PATH"
+                        | "NOT_FOUND"
+                        | futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE
                 ) =>
             {
                 return Ok(None);
             }
             Err(error) => return Err(error),
         };
-        Ok(self.validated_record(&bytes).ok())
+        Ok(self.validated_entry(&bytes).ok())
     }
 
     /// Publish only a fully parsed temporary snapshot. Partial temps stay on disk
@@ -170,20 +278,20 @@ impl RecoveryStore {
         for item in directory.take(RECOVERY_DIRECTORY_ENTRIES) {
             let item = item.map_err(|e| BackendError::io("Cannot inspect recovery entry", e))?;
             let path = item.path();
-            let Ok(Some(record)) = self.read_temporary_record(&path) else {
+            let Ok(Some(record_entry)) = self.read_temporary_entry(&path) else {
                 continue;
             };
-            let dest = self.path(&record.entry.recovery_id)?;
-            match self.read(&record.entry.recovery_id) {
+            let dest = self.path(&record_entry.recovery_id)?;
+            match self.read_entry(&record_entry.recovery_id) {
                 Ok(existing) => {
                     // Prefer the monotonic write counter; it stays correct when
                     // two writes share a millisecond. Equal counters (legacy
                     // records, or a stale leftover) fall back to wall-clock time
                     // so an older temp never replaces a newer published snapshot.
-                    let newer = if record.entry.sequence != existing.entry.sequence {
-                        record.entry.sequence > existing.entry.sequence
+                    let newer = if record_entry.sequence != existing.sequence {
+                        record_entry.sequence > existing.sequence
                     } else {
-                        record.entry.updated_at > existing.entry.updated_at
+                        record_entry.updated_at > existing.updated_at
                     };
                     if !newer {
                         // A superseded older/duplicate temp is already covered by the
@@ -280,7 +388,7 @@ impl RecoveryStore {
         let old = storage::file_hash(&path, recovery_byte_limit())?;
         let prior_sequence = if old.is_some() {
             // Do not silently overwrite a corrupt recovery copy with new data.
-            self.read(id)?.entry.sequence
+            self.read_entry(id)?.sequence
         } else {
             if self.files()?.len() >= MAX_RECOVERIES {
                 return Err(BackendError::new(
@@ -306,17 +414,23 @@ impl RecoveryStore {
             source_hash: source_hash.map(str::to_owned),
             warning: None,
         };
-        // Serialize by reference so large embedded assets are not cloned.
+        // Reuse the already-serialized canonical JSON bytes via RawValue instead
+        // of traversing and re-serializing `document` a second time.
+        let raw_doc = serde_json::value::RawValue::from_string(
+            String::from_utf8(bytes)
+                .map_err(|e| BackendError::new("INVALID_DOCUMENT", e.to_string()))?,
+        )
+        .map_err(|e| BackendError::new("INVALID_DOCUMENT", e.to_string()))?;
         #[derive(Serialize)]
         struct RecordRef<'a> {
             #[serde(flatten)]
             entry: &'a RecoveryEntry,
-            document: &'a Value,
+            document: &'a serde_json::value::RawValue,
         }
         let record = bounded_json(
             &RecordRef {
                 entry: &entry,
-                document,
+                document: &raw_doc,
             },
             recovery_byte_limit(),
             futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
@@ -344,8 +458,8 @@ impl RecoveryStore {
             issues: Vec::new(),
         };
         for (id, _) in self.files()? {
-            match self.read(&id) {
-                Ok(record) => list.entries.push(record.entry),
+            match self.read_entry(&id) {
+                Ok(entry) => list.entries.push(entry),
                 Err(error) => list.issues.push(RecoveryIssue {
                     recovery_id: id,
                     message: error.to_string(),
@@ -373,8 +487,8 @@ impl RecoveryStore {
         for item in self.directory_entries()? {
             let candidate = item.path();
             if self
-                .read_temporary_record(&candidate)?
-                .is_some_and(|record| record.entry.recovery_id == id)
+                .read_temporary_entry(&candidate)?
+                .is_some_and(|entry| entry.recovery_id == id)
             {
                 pending.push(candidate);
             }
@@ -433,13 +547,95 @@ mod tests {
         drop(store);
 
         let reopened = RecoveryStore::new(&root).unwrap();
-        assert_eq!(reopened.read("session-clean").unwrap().document["name"], "New");
+        assert_eq!(
+            reopened.read("session-clean").unwrap().document["name"],
+            "New"
+        );
         for i in 0..5 {
             assert!(
                 !root.join(format!(".fd-write-stale-{i}.tmp")).exists(),
                 "stale temp {i} must be deleted instead of leaking"
             );
         }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn exact_json_value_len_matches_count_bounded_json_across_edge_cases() {
+        let mut control_str = String::new();
+        for b in 0u8..=0x20 {
+            control_str.push(b as char);
+        }
+        control_str.push_str(r#"\"/hello 世界 🚀"#);
+        let value = json!({
+            "a": null,
+            "b": true,
+            "c": false,
+            "d": 0,
+            "e": -42,
+            "f": 18446744073709551615u64,
+            "g": -0.0,
+            "h": 3.141592653589793,
+            "i": control_str,
+            "j": [],
+            "k": {},
+            "l": [1, "plain-ascii-longer-than-32-bytes-0123456789abcdef", {"nested": control_str}]
+        });
+        let expected = crate::count_bounded_json(&value, 1_000_000, "TOO_LARGE").unwrap();
+        let actual = crate::exact_json_value_len(&value, 1_000_000, "TOO_LARGE").unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(
+            crate::exact_json_value_len(&value, expected, "TOO_LARGE").unwrap(),
+            expected
+        );
+        let err = crate::exact_json_value_len(&value, expected - 1, "TOO_LARGE").unwrap_err();
+        assert_eq!(err.code, "TOO_LARGE");
+    }
+
+    #[test]
+    fn validated_entry_and_raw_write_preserve_hash_and_pretty_printed_fallback() {
+        let root =
+            std::env::temp_dir().join(format!("futureox-recovery-parity-{}", crate::unique_id()));
+        let store = RecoveryStore::new(&root).unwrap();
+        let doc1 = json!({
+            "schemaVersion": 1,
+            "id": "10000000-0000-4000-8000-000000000011",
+            "name": "Doc One",
+            "pages": [{"id": "10000000-0000-4000-8000-000000000012", "name": "P", "children": [], "background": "#ffffff"}],
+            "nodes": {}
+        });
+        let e1 = store.write("rec-1", &doc1, None, None).unwrap();
+        assert_eq!(e1.sequence, 1);
+        let expected_hash = crate::hash(&crate::document_bytes(&doc1).unwrap());
+        assert_eq!(e1.hash, expected_hash);
+
+        let e2 = store.write("rec-1", &doc1, None, None).unwrap();
+        assert_eq!(e2.sequence, 2);
+        let listed = store.list().unwrap();
+        assert_eq!(listed.entries.len(), 1);
+        assert_eq!(listed.entries[0].sequence, 2);
+        assert!(listed.issues.is_empty());
+
+        // Pretty-print the recovery JSON on disk to exercise the non-canonical fallback.
+        let rec_path = root.join("rec-1.recovery.json");
+        let parsed: Value = serde_json::from_slice(&fs::read(&rec_path).unwrap()).unwrap();
+        fs::write(&rec_path, serde_json::to_vec_pretty(&parsed).unwrap()).unwrap();
+        let listed_pretty = store.list().unwrap();
+        assert_eq!(listed_pretty.entries.len(), 1);
+        assert_eq!(listed_pretty.entries[0].sequence, 2);
+        let read_pretty = store.read("rec-1").unwrap();
+        assert_eq!(read_pretty.document, doc1);
+
+        // Tamper document name without updating hash -> must fail closed as INVALID_RECOVERY.
+        let mut tampered = parsed;
+        tampered["document"]["name"] = json!("Tampered");
+        fs::write(&rec_path, serde_json::to_vec(&tampered).unwrap()).unwrap();
+        assert_eq!(store.read("rec-1").unwrap_err().code, "INVALID_RECOVERY");
+        assert_eq!(
+            store.read_entry("rec-1").unwrap_err().code,
+            "INVALID_RECOVERY"
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 }
