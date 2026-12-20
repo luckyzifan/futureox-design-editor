@@ -131,7 +131,7 @@ export class PluginController {
 
   static async open(bundle: PluginBundle, editor: Parameters<typeof createPluginSession>[0], hooks?: PluginHooks, parameterDiscovery = false) {
     assertPluginBundle(bundle)
-    const launch = pluginLaunchContext(bundle.manifest, hooks?.mode ?? 'default')
+    const launch = pluginLaunchContext(bundle.manifest, hooks?.mode ?? 'default', hooks?.command)
     hooks?.signal?.throwIfAborted()
     const quick = await quickJs()
     hooks?.signal?.throwIfAborted()

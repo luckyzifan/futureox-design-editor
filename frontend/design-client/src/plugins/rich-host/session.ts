@@ -36,7 +36,7 @@ import {
   BLEND_TO_FIGMA, FIGMA_TO_BLEND, blankStroke, mapEffects, mapFills, mapNodeFills, mapStrokePaint,
   toFigmaEffects, toFigmaFills, type PluginImage,
 } from './figma-paints'
-import { PluginApiError, PluginClosed } from './errors'
+import { PluginApiError, PluginClosed, textReviewUnavailable } from './errors'
 import { createSketchHostSupport } from './sketch-host'
 import type { SketchProcessRunner } from './sketch-process'
 import { unpackHostBinaryMessage } from './plugin-binary-message'
@@ -2196,7 +2196,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (type === 'drop' && (mode !== 'default' || options.sketchCompatibility))
           throw new PluginApiError('unsupported_api', 'PNG drop listeners are available to Figma design plugins only')
         if (type !== 'drop' && type !== 'documentchange' && type !== 'currentpagechange' && type !== 'selectionchange')
-          throw new PluginApiError('invalid_value', 'Unknown plugin editor event')
+          throw type === 'textreview' ? textReviewUnavailable() : new PluginApiError('invalid_value', 'Unknown plugin editor event')
         if (body.active === false) listeners.delete(type)
         else listeners.add(type)
         return null

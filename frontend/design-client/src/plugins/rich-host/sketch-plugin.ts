@@ -168,18 +168,33 @@ const SKETCH_TEXT_SUPPLIER_SHIM = String.raw`
   __builtins.util = Object.freeze({ toArray: value => Array.isArray(value) ? value.slice() : [] })
 
   async function __invokeSupplier(exports, context, action) {
+    const resolved = new Map()
     const findHandler = name => {
       const key = __hasOwn(__supplier, name) && __supplier[name]
-      if (key) {
-        const receiver = __cache[__selected.script].receiver
-        const owner = __hasOwn(exports, key) ? exports : receiver
-        const descriptor = __ownDescriptor(owner, key)
-        if (descriptor && !__hasOwn(descriptor, 'value'))
-          throw new Error('unsupported_api: Sketch data supplier ' + name + ' must be exported as a direct function')
-        if (descriptor && __hasOwn(descriptor, 'value') && typeof descriptor.value === 'function')
-          return owner === receiver ? arg => __apply(descriptor.value, receiver, [arg]) : descriptor.value
+      if (!key) throw new Error('Sketch supplier action is not exported: ' + name)
+      if (resolved.has(key)) return resolved.get(key)
+      const receiver = __cache[__selected.script].receiver
+      const owner = __hasOwn(exports, key) ? exports : receiver
+      const descriptor = __ownDescriptor(owner, key)
+      let value
+      if (descriptor && __hasOwn(descriptor, 'value')) {
+        value = descriptor.value
+      } else if (descriptor && descriptor.enumerable === true && typeof descriptor.get === 'function') {
+        try {
+          value = owner[key]
+        } catch (error) {
+          const reason = error && typeof error.message === 'string' ? error.message : String(error)
+          throw new Error('plugin_error: Sketch data supplier ' + name + ' export getter failed: ' + reason.slice(0, 200))
+        }
+      } else if (descriptor) {
+        throw new Error('unsupported_api: Sketch data supplier ' + name + ' must be exported as a direct function')
+      } else {
+        throw new Error('Sketch supplier action is not exported: ' + name)
       }
-      throw new Error('Sketch supplier action is not exported: ' + name)
+      if (typeof value !== 'function') throw new Error('Sketch supplier action is not exported: ' + name)
+      const handler = owner === receiver ? arg => __apply(value, receiver, [arg]) : value
+      resolved.set(key, handler)
+      return handler
     }
     await findHandler('Startup')(context)
     // A direct launch with no requested action runs registration only.
@@ -2569,7 +2584,10 @@ export function buildSketchPluginBundle(
         .filter(c => c.script === relPath)
         .flatMap(c => c.supplierActions ? Object.values(c.supplierActions) : [c.handler])
         .filter((h, idx, arr) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(h) && arr.indexOf(h) === idx)
-        .map(h => `if (typeof ${h} === 'function' && exports[${JSON.stringify(h)}] === undefined) { exports[${JSON.stringify(h)}] = ${h}; }`)
+        .map(h => {
+          const key = JSON.stringify(h)
+          return `{ const __pluginExportDescriptor = __ownDescriptor(exports, ${key}); if (typeof ${h} === 'function' && (__pluginExportDescriptor === undefined || (__hasOwn(__pluginExportDescriptor, 'value') && __pluginExportDescriptor.value === undefined))) { exports[${key}] = ${h}; } }`
+        })
         .join('\n')
       moduleEntries.push(
         `${JSON.stringify(relPath)}: function(module, exports, require, context, log, print) {\n${source}\n${handlerHooks}\n}`,
