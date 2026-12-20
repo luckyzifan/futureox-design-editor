@@ -17,6 +17,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 - [选择预热的时机和边界](IDLE_WARM_SELECTION_DEFAULT_20261220.zh-CN.md)
 - [跨容器拖动和切页取消](DEFER_DRAG_REPARENT_DEFAULT_20261220.zh-CN.md)
+- [2026-12-20 多语言边界与共享着色器同源验证](POLYGLOT_SHADER_BOUNDARIES_20261220.zh-CN.md)（3×4 颜色控制 SIMD、Swift/Kotlin smart-guide 入口、Android JNI/ABI Zig 交叉检查、Go 工具 CI、WGSL/GLSL 生成器同源与显示显式 mip 采样）
 - [2026-12-19 原生平台字体匹配、精确渐变场与十六进制颜色 LUT](NATIVE_FONT_COLOR_DATA_20261219.zh-CN.md)（CoreText / DirectWrite / fontconfig / Android AFontMatcher 名称到路径加速与 grapheme 安全截断、逐位等价稠密渐变场、8-bit 十六进制颜色 LUT；宿主单测与 Zig 交叉编译，未在 Windows / Linux / Android / iOS 实机、Electron 或 GPU 上运行）
 - [2026-12-20 复杂矢量、滤镜、半透明与高刷新率合成](VIEWPORT_VECTOR_FILTERS_20261220.zh-CN.md)（WebGPU 实窗、窗口变化采样、呈现器峰值、分页编码与临时工作区验证）
 - [2026-12-19 分页编辑、超预算增量编码与缩放停稳](LARGE_DOCUMENTS_SETTLE_20261219.zh-CN.md)（普通文档、SQLite 临时工作区和 Mac 实窗的隔离对照，包含连续输入与呈现器占用边界）
