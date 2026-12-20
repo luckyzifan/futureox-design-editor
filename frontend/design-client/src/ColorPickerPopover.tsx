@@ -14,7 +14,7 @@ import { clearBindingOverride } from './components'
 import { defaultMeshGradient, meshCssPreviewBackground } from './mesh-gradient'
 import { validColor } from './color'
 import {
-  aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, formatCssColor, formatHex, formatPickerColor,
+  aaBoundary, collectFileColors, colorWithNotation, colorWithRgbChannel, contrastAgainst, documentPickerColor, downgradeColorForDocument, formatCssColor, formatHex, formatPickerColor,
   gamutMark, hsbToRgb, hueCss, inferChannelDepth, nearestStopIndex, notationReadout, pageBackgroundRgb, parseColorInput, parseCssColorEntry, parsePickerColor, pickerCss,
   pickerOpacityPercent, reencodeParsed, rgbToHsb, swatchPaint, withPickerOpacity, type ChannelDepth, type ColorNotation, type PickerSpace,
 } from './color-field'
@@ -754,6 +754,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   const composing = useRef(false), drag = useRef<{ pointerId: number; color: string; opacity: string } | null>(null)
   const draft = { color: colorValue, opacity: opacityValue }
   const documentSpace = editor?.state.doc.colorManagement?.documentSpace
+  const managedDocument = !!editor?.state.doc.colorManagement
   const p3GamutAllowed = documentSpace === 'display-p3'
   const parsed = documentPickerColor(draft.color, documentSpace)
   const editable = !!parsed?.editable
@@ -1275,15 +1276,16 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
               <div className="property-color-swatches">
                 {recentColors.slice(0, 12).map(swatch => {
                   const normalized = /^#[0-9a-f]{6}$/i.test(swatch) ? swatch.toLowerCase() : swatch
+                  const applied = managedDocument ? normalized : downgradeColorForDocument(normalized, false)
                   return (
                     <button type="button" key={`recent:${swatch}`}
                       aria-label={`${tr('最近使用')} ${swatch}`} title={swatch}
-                      onMouseEnter={() => onPreviewSwatch?.(normalized)}
+                      onMouseEnter={() => onPreviewSwatch?.(applied)}
                       onMouseLeave={() => onPreviewSwatch?.(null)}
-                      onFocus={() => onPreviewSwatch?.(normalized)}
+                      onFocus={() => onPreviewSwatch?.(applied)}
                       onBlur={() => onPreviewSwatch?.(null)}
-                      onClick={() => { onPreviewSwatch?.(null); update({ color: normalized }) }}
-                      style={{ background: swatchPaint(swatch, documentSpace) ?? swatch }} />
+                      onClick={() => { onPreviewSwatch?.(null); update({ color: applied }) }}
+                      style={{ background: swatchPaint(applied, documentSpace) ?? applied }} />
                   )
                 })}
               </div>

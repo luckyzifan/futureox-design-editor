@@ -25,6 +25,7 @@ import { hasLogic } from './prototype-logic'
 import type { PrototypeAction } from './prototype'
 type PrototypeEvent = NonNullable<DesignDocument['prototype']>['interactions'][string][number]
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { sanitizeDesignSystemForUnmanaged, sanitizeNodeForUnmanaged } from './unmanaged-colors'
 
 export const PROPERTY_PREFIX = 'FUTUREOX-DESGIN-PROPERTIES-V1\n'
 export type PropertyKind = 'all' | 'fills' | 'strokes' | 'effects'
@@ -374,11 +375,14 @@ export function pasteProperties(
   options: { includeCorners?: boolean } = {},
 ) {
   const source = cloneValue(packet.node)
+  const managed = !!target.colorManagement
+  if (!managed) sanitizeNodeForUnmanaged(source, false)
   const allowed = fields(packet.kind, source.kind === 'text').filter(
     key => options.includeCorners !== false || !cornerFields.has(key),
   )
   keepReferences(source, allowed)
   const deps = importDesignDependencies(target, packet.document, [source])
+  if (!managed) sanitizeDesignSystemForUnmanaged(target.designSystem, false)
   importFonts(target, packet.document, [source])
   remapDesignDependencies(source, deps)
   const sourceIsPrimitive = ['polygon', 'star'].includes(source.kind)
@@ -482,6 +486,8 @@ export function pasteSelectiveProperties(
 ) {
   if (!ids.length) throw Error('请选择未锁定的粘贴目标')
   const source = cloneValue(packet.node)
+  const managed = !!target.colorManagement
+  if (!managed) sanitizeNodeForUnmanaged(source, false)
   const selective = packet.selective
 
   if (mode === 'position') {
@@ -593,6 +599,7 @@ export function pasteSelectiveProperties(
 
   keepReferences(source, allowedKeys)
   const deps = importDesignDependencies(target, packet.document, [source])
+  if (!managed) sanitizeDesignSystemForUnmanaged(target.designSystem, false)
   remapDesignDependencies(source, deps)
 
   if (isFills) {

@@ -7,7 +7,7 @@ import { isFloatImageBudgetError } from './display-budget'
 import { gpuDiagnosticsEnabled, recordGpuDiagnostic } from '../../../../design-desktop/src/render-terminal-diagnostics.mjs'
 import { SurfaceAllocationSite, surfaceAllocationTag } from '../../../../design-desktop/src/render-surface-ledger.mjs'
 import { exactFilterKey } from './horizontal-filter-cache'
-import { adjustLinearPremultiplied, adjustRgba8Premultiplied, imageAdjustActive, imageAdjustTag } from './image-adjust'
+import { adjustLinearPremultiplied, adjustRgba8Premultiplied, imageAdjustActive, imageAdjustLinearDomain, imageAdjustTag } from './image-adjust'
 import { linearImageDimensionsSupported } from './linear-image-rows'
 import { compactSourceAxes, hostedDenseByteFrame, readDenseSourceGrid, readDenseSourceGridBytes, readSourceGrid, readSourceWindow } from './source-bitmap-grid'
 import { copySourceWindow, sourceImageWindow } from './source-image-window'
@@ -50,10 +50,11 @@ export function uploadImage(this: GpuRendererHost, uri: string, level: number, i
         }
       }
     }
+    const linearDomain = imageAdjustLinearDomain(this.scene.colorManagement)
     const bake = (bytes: Uint8Array) =>
       imageAdjustActive(adjust) ? adjustRgba8Premultiplied(bytes, adjust) : bytes
     const bakeFloats = (values: Float32Array) =>
-      imageAdjustActive(adjust) ? adjustLinearPremultiplied(values, adjust) : values
+      imageAdjustActive(adjust) ? adjustLinearPremultiplied(values, adjust, linearDomain) : values
     if (managed) {
       if (!this.managedImageLoader || !this.driver.uploadLinear)
         throw new Error('后端缺少受管理的浮点图片解码器')
@@ -393,7 +394,7 @@ export function pngSparseGrid(this: GpuRendererHost, n:GpuNode,p:GpuPaint,dims:[
     if(!pixels)return
     const tag=['png-sparse-texels',uri,b,source.matrix,n.size,phase,p.adjust,windowKey]
     const image=this.materialField(tag,rect(0,0,w,h),
-      ()=>imageAdjustActive(p.adjust)?adjustLinearPremultiplied(pixels,p.adjust):pixels,
+      ()=>imageAdjustActive(p.adjust)?adjustLinearPremultiplied(pixels,p.adjust,imageAdjustLinearDomain(this.scene.colorManagement)):pixels,
       this.driver.uploadLinear,undefined,w*h*16,false)
     const field=this.materialField(['png-sparse-axes',...tag],rect(n.rect.x,n.rect.y,Math.max(b.w,b.h),2),
       ()=>axes,this.driver.uploadParameters)
@@ -553,7 +554,7 @@ export function sourceImagePaint(this: GpuRendererHost, n:GpuNode,p:GpuPaint,def
           return copySourceWindow(decoded,window)
         }finally{decoded.dispose?.()}
         })())
-        texture=this.driver.uploadLinear(imageAdjustActive(p.adjust)?adjustLinearPremultiplied(pixels,p.adjust):pixels,w,h)
+        texture=this.driver.uploadLinear(imageAdjustActive(p.adjust)?adjustLinearPremultiplied(pixels,p.adjust,imageAdjustLinearDomain(this.scene.colorManagement)):pixels,w,h)
       }
       image={texture,rect:rect(0,0,w,h),imageUri:uri}
       this.images.set(key,image);this.imageAssetCounters.uploads++

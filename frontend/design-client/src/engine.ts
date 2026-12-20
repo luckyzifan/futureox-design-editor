@@ -2143,8 +2143,11 @@ export class Editor {
         const editIdentity = { documentId: committed.document.id, session: this.sessionGeneration, revision: this.state.version + 1 }
         const committedPage = this.state.page
         const result = { status: 'committed' as const, revision: editIdentity.revision }
-        this.committedEditReceipts.set(result, Object.freeze({ ...editIdentity, document: committed.document, pageId: committedPage,
-          selection: Object.freeze([...this.state.selection]), canUndo: this.canUndo, canRedo: this.canRedo }))
+        const receipt = Object.freeze({ ...editIdentity, document: committed.document, pageId: committedPage,
+          selection: Object.freeze([...this.state.selection]), canUndo: this.canUndo, canRedo: this.canRedo })
+        this.committedEditReceipts.set(result, receipt)
+        const entry = this.undoStack.at(-1)
+        if (entry) this.amendableHistoryEntries.set(receipt, entry)
         const notificationFailure = measureCpuStage(CpuStage.commitPublish, () => this.publishCommittedRelease({ doc: committed.document, version: editIdentity.revision, message: before.label }))
         if (operation !== null) this.operationDiagnostics.finish(operation, 'committed', editIdentity.session, editIdentity.revision, committed.document, committedPage)
         this.publishEdit('edit', before.label, 'user', editIdentity)
@@ -2258,6 +2261,36 @@ export class Editor {
       version: editIdentity.revision, message: '',
     })
     this.publishEdit('undo', latest.label, 'user', editIdentity)
+    if (notificationFailure) reportPostcommitSubscriberError(notificationFailure.error)
+    return true
+  }
+  /** Atomically roll back this exact consecutive tail of committed entries
+   * without adding an undo step or leaving redo entries behind. */
+  rollbackCommittedEdits(receipts: readonly CommittedEditReceipt[]): boolean {
+    if (!receipts.length || !this.historyCore) return false
+    const entries = this.undoStack.slice(-receipts.length)
+    const last = receipts[receipts.length - 1]
+    if (entries.length !== receipts.length || !last ||
+        last.document !== this.state.doc || last.session !== this.sessionGeneration || last.revision !== this.state.version ||
+        receipts.some((receipt, index) => this.amendableHistoryEntries.get(receipt) !== entries[index] ||
+          receipt.session !== this.sessionGeneration)) return false
+    let rolled: ReturnType<typeof this.historyCore.rollbackLast> = null
+    for (let index = 0; index < receipts.length; index++) {
+      rolled = this.historyCore.rollbackLast(this.historyCore.revision)
+      if (!rolled) return false
+    }
+    if (!rolled) return false
+    this.undoStack.splice(this.undoStack.length - receipts.length)
+    this.redoStack = []
+    this.repeatedDuplicate = null
+    activateDocumentFonts(rolled.document); retirePoseDocument(rolled.document); renewComponentResolution(rolled.document)
+    const editIdentity = { documentId: rolled.document.id, session: this.sessionGeneration, revision: this.state.version + 1 }
+    const notificationFailure = this.publishCommittedState({
+      page: entries[0].page, selection: [...entries[0].selection], doc: rolled.document, tool: this.state.tool,
+      commentSelection: undefined, commentDraft: undefined, editingVertex: null, editingVertices: [],
+      version: editIdentity.revision, message: '',
+    })
+    this.publishEdit('undo', entries[entries.length - 1].label, 'user', editIdentity)
     if (notificationFailure) reportPostcommitSubscriberError(notificationFailure.error)
     return true
   }

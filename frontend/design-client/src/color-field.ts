@@ -123,9 +123,9 @@ export function encodedRgbToOklch(rgb: readonly [number, number, number], space:
   return { l: Math.max(0, Math.min(1, L)), c: Math.max(0, C), h: H }
 }
 
-export function oklchToEncodedRgb(l: number, c: number, h: number, space: PickerSpace = 'srgb'): [number, number, number] {
+export function oklchToLinearSrgb(l: number, c: number, h: number): [number, number, number] {
   const L = Math.max(0, Math.min(1, l))
-  const C = Math.max(0, Math.min(0.4, c))
+  const C = Math.max(0, c)
   const rad = ((((h % 360) + 360) % 360) * Math.PI) / 180
   const a = C * Math.cos(rad)
   const b = C * Math.sin(rad)
@@ -135,12 +135,37 @@ export function oklchToEncodedRgb(l: number, c: number, h: number, space: Picker
   const lc = l_ * l_ * l_
   const mc = m_ * m_ * m_
   const sc = s_ * s_ * s_
-  const lr = +4.0767416621 * lc - 3.3077115913 * mc + 0.2309699292 * sc
-  const lg = -1.2684380046 * lc + 2.6097574011 * mc - 0.3413193965 * sc
-  const lb = -0.0041960863 * lc - 0.7034186147 * mc + 1.7076147010 * sc
+  return [
+    +4.0767416621 * lc - 3.3077115913 * mc + 0.2309699292 * sc,
+    -1.2684380046 * lc + 2.6097574011 * mc - 0.3413193965 * sc,
+    -0.0041960863 * lc - 0.7034186147 * mc + 1.7076147010 * sc,
+  ]
+}
+
+export function oklchToEncodedRgb(l: number, c: number, h: number, space: PickerSpace = 'srgb'): [number, number, number] {
+  const [lr, lg, lb] = oklchToLinearSrgb(l, c, h)
   const srgb: [number, number, number] = [srgbEncode(lr), srgbEncode(lg), srgbEncode(lb)]
   const target = space === 'srgb' ? srgb : convertEncoded(srgb, 'srgb', 'display-p3')
   return target.map(v => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0))) as [number, number, number]
+}
+
+/** Parse OKLCH into the narrowest picker space that holds it without clipping.
+ * Wide-gamut values need color management; unmanaged callers fail closed when
+ * the color cannot be encoded in bounded sRGB. */
+export function oklchToPickerColor(l: number, c: number, h: number): PickerColor {
+  const [lr, lg, lb] = oklchToLinearSrgb(l, c, h)
+  const srgb: [number, number, number] = [srgbEncode(lr), srgbEncode(lg), srgbEncode(lb)]
+  if (srgb.every(channel => Number.isFinite(channel) && channel >= -1e-4 && channel <= 1 + 1e-4)) {
+    const rgb = srgb.map(channel => Math.max(0, Math.min(1, channel))) as [number, number, number]
+    return { space: 'srgb', rgb, editable: true }
+  }
+  const p3 = convertEncoded(srgb, 'srgb', 'display-p3')
+  if (p3.every(channel => Number.isFinite(channel) && channel >= -1e-4 && channel <= 1 + 1e-4)) {
+    const rgb = p3.map(channel => Math.max(0, Math.min(1, channel))) as [number, number, number]
+    return { space: 'display-p3', rgb, editable: true }
+  }
+  const rgb = p3.map(channel => Number.isFinite(channel) ? channel : 0) as [number, number, number]
+  return { space: 'display-p3', rgb, editable: false }
 }
 
 /** Compact readout used by the eyedropper tooltip. `#D9D9D9` is `HSB 0° 0 85`. */
@@ -269,6 +294,10 @@ function finite(value: number) {
   return Number.isFinite(value)
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
 /** Untagged #rrggbb follows the document profile. Explicit color() keeps its own space. */
 export function documentPickerColor(color: string, documentSpace: string | undefined): PickerColor | null {
   const parsed = parsePickerColor(color)
@@ -325,6 +354,12 @@ export function formatPickerColor(space: PickerSpace, rgb: readonly [number, num
     return formatHex([channels[0] * 255, channels[1] * 255, channels[2] * 255])
   }
   const text = channels.map(formatUnit).join(' ')
+  return alpha === undefined ? `color(${space} ${text})` : `color(${space} ${text} / ${formatUnit(alpha)})`
+}
+
+/** Full-precision color() formatter without clamping extended-range channels. */
+function formatExtendedPickerColor(space: PickerSpace, rgb: readonly [number, number, number], alpha?: number) {
+  const text = rgb.map(formatUnit).join(' ')
   return alpha === undefined ? `color(${space} ${text})` : `color(${space} ${text} / ${formatUnit(alpha)})`
 }
 
@@ -552,15 +587,21 @@ function parseCssFunctionColor(text: string): PickerColor | null {
     const rgb = hslToRgb(hue, saturation / 100, lightness / 100).map(channel => channel / 255) as [number, number, number]
     return { space: 'srgb', rgb, alpha: legacyAlpha, editable: true }
   }
-  // oklch(L C H) with L as 0..1 or a percentage and H in degrees.
+  // oklch(L C H): L is 0..1 or a percentage, C is 0..0.4 or a percentage of
+  // that reference range (CSS Color 4: 100% chroma = 0.4), H is an angle.
   if (tokens.length !== 3) return null
   const rawLightness = tokens[0]
   const lightness = Number(rawLightness.endsWith('%') ? Number(rawLightness.slice(0, -1)) / 100 : rawLightness)
-  const chroma = Number(tokens[1].replace(/%$/, ''))
-  const hue = Number(tokens[2].replace(/deg$/i, ''))
-  if (![lightness, chroma, hue].every(finite)) return null
-  const rgb = oklchToEncodedRgb(lightness, chroma, hue)
-  return { space: 'srgb', rgb, alpha, editable: true }
+  const rawChroma = tokens[1]
+  const chroma = Number(rawChroma.endsWith('%') ? Number(rawChroma.slice(0, -1)) * 0.4 / 100 : rawChroma)
+  const rawHue = tokens[2]
+  const hueText = rawHue.replace(/deg$/i, '')
+  const turnMatch = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(deg|grad|rad|turn)$/i.exec(rawHue)
+  const hue = turnMatch
+    ? Number(turnMatch[1]) * (turnMatch[2].toLowerCase() === 'turn' ? 360 : turnMatch[2].toLowerCase() === 'grad' ? 0.9 : turnMatch[2].toLowerCase() === 'rad' ? 180 / Math.PI : 1)
+    : Number(hueText)
+  if (![lightness, chroma, hue].every(finite) || chroma < 0) return null
+  return { ...oklchToPickerColor(lightness, chroma, hue), alpha }
 }
 
 export function parseCssColorEntry(text: string, previous: string, depth: ChannelDepth, documentSpace?: string) {
@@ -638,14 +679,24 @@ export function contrastAgainst(parsed: PickerColor, background: readonly [numbe
   // WCAG contrast uses the actual primaries of the authored space. Rounding a
   // Display P3 color through sRGB truncates its luminance (P3 red Y=0.22897
   // vs sRGB Y=0.2126). Composite translucent foregrounds over the background
-  // before measuring instead of treating 10% black as opaque black.
+  // in their own authored space before measuring instead of treating 10%
+  // black as opaque black.
   let color: PickerColor = parsed
-  if (parsed.alpha !== undefined && parsed.alpha < 1 && parsed.space === 'srgb') {
+  if (parsed.alpha !== undefined && parsed.alpha < 1) {
     const alpha = Math.max(0, Math.min(1, parsed.alpha))
-    color = {
-      ...parsed,
-      alpha: undefined,
-      rgb: parsed.rgb.map((channel, index) => channel * alpha + background[index] * (1 - alpha)) as [number, number, number],
+    if (parsed.space === 'srgb') {
+      color = {
+        ...parsed,
+        alpha: undefined,
+        rgb: parsed.rgb.map((channel, index) => channel * alpha + background[index] * (1 - alpha)) as [number, number, number],
+      }
+    } else {
+      const backgroundP3 = convertEncoded(background, 'srgb', 'display-p3')
+      color = {
+        ...parsed,
+        alpha: undefined,
+        rgb: parsed.rgb.map((channel, index) => channel * alpha + backgroundP3[index] * (1 - alpha)) as [number, number, number],
+      }
     }
   }
   const linear = color.rgb.map(channel => {
@@ -661,14 +712,13 @@ export function contrastAgainst(parsed: PickerColor, background: readonly [numbe
 }
 
 function displayP3Luminance(r: number, g: number, b: number) {
-  const linearR = srgbDecode(r), linearG = srgbDecode(g), linearB = srgbDecode(b)
-  const x = P3_TO_XYZ[0][0] * linearR + P3_TO_XYZ[0][1] * linearG + P3_TO_XYZ[0][2] * linearB
-  const y = P3_TO_XYZ[1][0] * linearR + P3_TO_XYZ[1][1] * linearG + P3_TO_XYZ[1][2] * linearB
-  const z = P3_TO_XYZ[2][0] * linearR + P3_TO_XYZ[2][1] * linearG + P3_TO_XYZ[2][2] * linearB
-  const sr = srgbEncode(XYZ_TO_SRGB[0][0] * x + XYZ_TO_SRGB[0][1] * y + XYZ_TO_SRGB[0][2] * z)
-  const sg = srgbEncode(XYZ_TO_SRGB[1][0] * x + XYZ_TO_SRGB[1][1] * y + XYZ_TO_SRGB[1][2] * z)
-  const sb = srgbEncode(XYZ_TO_SRGB[2][0] * x + XYZ_TO_SRGB[2][1] * y + XYZ_TO_SRGB[2][2] * z)
-  return srgbLuminance(sr, sg, sb)
+  // Use the actual Display P3 primaries directly instead of round-tripping
+  // through a clipped sRGB encoding, matching contrastAgainst's P3 branch.
+  const linear = [r, g, b].map(channel => {
+    const value = Math.max(0, channel)
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+  })
+  return Math.max(0, P3_TO_XYZ[1][0] * linear[0] + P3_TO_XYZ[1][1] * linear[1] + P3_TO_XYZ[1][2] * linear[2])
 }
 
 export function aaBoundary(hue: number, space: PickerSpace, background: readonly [number, number, number], target = 4.5) {
@@ -712,37 +762,111 @@ export function aaBoundary(hue: number, space: PickerSpace, background: readonly
   return points.join(' ')
 }
 
-function rewrittenHex(hex: string, from: PickerSpace, to: PickerSpace) {
-  const bytes = parseHex(hex)
-  if (!bytes || from === to) return hex
-  const unit = [bytes[0] / 255, bytes[1] / 255, bytes[2] / 255] as [number, number, number]
-  const converted = convertEncoded(unit, from, to)
-  if (converted.some(channel => channel < -1e-4 || channel > 1 + 1e-4)) return formatPickerColor(from, unit, 'full')
-  if (to === 'srgb' && inferChannelDepth(converted) === 8) return formatPickerColor('srgb', converted, 8)
-  return formatPickerColor(to, converted, 'full')
+function convertedColorString(value: string, from: PickerSpace, to: PickerSpace, mode: 'convert' | 'assign'): string {
+  const trimmed = value.trim()
+  if (mode === 'assign') {
+    // Untagged hex already carries bare numeric coordinates; the profile
+    // reinterpretation happens by changing documentSpace.
+    if (HEX_COLOR.test(trimmed)) return value
+    const parsed = parsePickerColor(trimmed)
+    if (!parsed || parsed.space !== from || parsed.space === to) return value
+    if (parsed.alpha === undefined && inferChannelDepth(parsed.rgb) === 8) {
+      return formatPickerColor(to, parsed.rgb, 8, undefined, to)
+    }
+    return formatExtendedPickerColor(to, parsed.rgb, parsed.alpha)
+  }
+  if (HEX_COLOR.test(trimmed)) {
+    const bytes = parseHex(trimmed)
+    if (!bytes) return value
+    const unit = [bytes[0] / 255, bytes[1] / 255, bytes[2] / 255] as [number, number, number]
+    if (from === to) return value
+    const converted = convertEncoded(unit, from, to)
+    if (to === 'srgb' && !converted.some(channel => channel < -1e-4 || channel > 1 + 1e-4) &&
+        inferChannelDepth(converted) === 8) return formatPickerColor('srgb', converted, 8)
+    // Out-of-gamut and non-8-bit values keep their exact target-space numbers
+    // as an explicit color(<target> ...) instead of silently clipping or
+    // falling back to the source profile tag.
+    return formatExtendedPickerColor(to, converted)
+  }
+  const parsed = parsePickerColor(trimmed)
+  if (!parsed || parsed.space === to) return value
+  const converted = convertEncoded(parsed.rgb, parsed.space, to)
+  return formatExtendedPickerColor(to, converted, parsed.alpha)
 }
 
-/** Retag untagged #rrggbb when the document profile changes. Explicit color() stays put. */
-export function rewriteUntaggedHex(root: unknown, from: PickerSpace, to: PickerSpace) {
+/** Convert or assign all authored color fields when the document profile
+ * changes. Explicit color() spaces convert to the target profile; untagged hex
+ * is interpreted in the source profile for convert and stays bare for assign. */
+export function rewriteDocumentColorsForSpace(
+  root: unknown,
+  from: PickerSpace,
+  to: PickerSpace,
+  mode: 'convert' | 'assign',
+) {
   if (from === to) return
+  const colorKeys = new Set(['color', 'background', 'secondaryColor', 'tintColor'])
   const visit = (node: unknown) => {
     if (!node || typeof node !== 'object') return
     if (Array.isArray(node)) { node.forEach(visit); return }
     const record = node as Record<string, unknown>
+    const convertColorValue = (value: unknown): unknown =>
+      typeof value === 'string' && (HEX_COLOR.test(value.trim()) || /^color\(/i.test(value.trim()))
+        ? convertedColorString(value, from, to, mode)
+        : value
     if (record.kind === 'color' && record.values && typeof record.values === 'object' && !Array.isArray(record.values)) {
       const values = record.values as Record<string, unknown>
-      for (const [mode, value] of Object.entries(values)) {
-        if (typeof value === 'string' && HEX_COLOR.test(value)) values[mode] = rewrittenHex(value, from, to)
+      for (const [modeName, value] of Object.entries(values)) {
+        if (typeof value === 'string' && (HEX_COLOR.test(value.trim()) || /^color\(/i.test(value.trim()))) {
+          values[modeName] = convertedColorString(value, from, to, mode)
+        }
+      }
+    }
+    // Extended collections store sparse per-variable mode overrides outside
+    // the variable record's own values map.
+    if (record.variables && record.collections && typeof record.variables === 'object' && typeof record.collections === 'object') {
+      const variables = record.variables as Record<string, unknown>
+      const colorVariables = new Set(Object.entries(variables)
+        .filter(([, variable]) => isRecord(variable) && variable.kind === 'color')
+        .map(([variableId]) => variableId))
+      for (const collection of Object.values(record.collections as Record<string, unknown>)) {
+        if (!isRecord(collection) || !isRecord(collection.overrides)) continue
+        for (const [variableId, modes] of Object.entries(collection.overrides)) {
+          if (!colorVariables.has(variableId) || !isRecord(modes)) continue
+          for (const modeName of Object.keys(modes)) modes[modeName] = convertColorValue(modes[modeName])
+        }
       }
     }
     for (const [key, value] of Object.entries(record)) {
       if (key === 'values' && record.kind === 'color') continue
-      if (typeof value === 'string' && (key === 'color' || key === 'background' || key === 'secondaryColor') && HEX_COLOR.test(value)) {
-        record[key] = rewrittenHex(value, from, to)
+      if (typeof value === 'string' && colorKeys.has(key) &&
+          (HEX_COLOR.test(value.trim()) || /^color\(/i.test(value.trim()))) {
+        record[key] = convertedColorString(value, from, to, mode)
       } else if (value && typeof value === 'object') visit(value)
     }
   }
   visit(root)
+}
+
+/** Backwards-compatible convert entry point for untagged hex + explicit tags. */
+export function rewriteUntaggedHex(root: unknown, from: PickerSpace, to: PickerSpace) {
+  rewriteDocumentColorsForSpace(root, from, to, 'convert')
+}
+
+/** Convert a wide-gamut/HDR color to a string valid in an unmanaged (bounded
+ * sRGB) document, clipping only the channel coordinates which that document
+ * cannot encode. Returns the input unchanged when it is already valid. */
+export function downgradeColorForDocument(value: string, managed: boolean): string {
+  if (managed || validColor(value, false)) return value
+  const parsed = parsePickerColor(value)
+  if (!parsed) return value
+  const converted = parsed.space === 'srgb'
+    ? parsed.rgb
+    : convertEncoded(parsed.rgb, parsed.space, 'srgb')
+  const clamped = converted.map(channel => Math.max(0, Math.min(1, Number.isFinite(channel) ? channel : 0))) as [number, number, number]
+  if (parsed.alpha !== undefined && parsed.alpha < 1) {
+    return `color(srgb ${clamped.map(formatUnit).join(' ')} / ${formatUnit(Math.max(0, Math.min(1, parsed.alpha)))})`
+  }
+  return formatHex([clamped[0] * 255, clamped[1] * 255, clamped[2] * 255])
 }
 
 export function nearestStopIndex(stops: readonly { offset: number }[], offset: number) {

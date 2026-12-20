@@ -1,6 +1,7 @@
 /** Source-only fixtures. Not run in this candidate. Install alongside core. */
 import {test,expect,vi,afterEach} from 'vitest'
-import {blank,node,paint,defaultTextStyle} from './model'
+import {blank,node,paint,stroke,effect,defaultTextStyle,validateDocument} from './model'
+import {defaultColorSettings} from './color'
 import {guardPurePlanner} from './clipboard-invariants'
 import {emptySystem} from './design-system'
 guardPurePlanner()
@@ -106,4 +107,23 @@ test('portable root budget rejects before document/dependency validation or plan
  const packet=JSON.stringify({format:'forma-nodes',version:1,roots:Array.from({length:65},()=>crypto.randomUUID()),document:{fonts:{untrusted:'not admitted'}}})
  expect(()=>parsePortablePacket(packet)).toThrow(/at most 64 roots/)
  const target=blank(),before=JSON.stringify(target);expect(()=>planNodePaste(target,packet,{pageId:target.pages[0].id,mode:'inPlace'})).toThrow(/at most 64 roots/);expect(JSON.stringify(target)).toBe(before)
+})
+
+
+test('#4487 P3 node paste into an unmanaged document downgrades colors and validates',()=>{
+ const source=blank('P3 source'),a=node('rectangle',0,0,40,30)
+ source.schemaVersion=3;source.rasterProfile='figma'
+ source.colorManagement={...defaultColorSettings(),documentSpace:'display-p3',compositingSpace:'display-p3'}
+ a.fills=[{...paint('#ffffff'),color:'color(display-p3 1 0 0)'}]
+ a.strokes=[{...stroke('#ffffff'),paint:{...paint('#ffffff'),color:'color(display-p3 0 1 0)'}}]
+ a.effects=[{...effect('shadow'),color:'color(display-p3 0 0 1)'}]
+ source.nodes[a.id]=a;source.pages[0].children=[a.id]
+ const packet=serializeNodePacket(source,[a.id]),target=blank('Unmanaged target')
+ expect(()=>validateDocument(target)).not.toThrow()
+ const plan=planNodePaste(target,packet,{pageId:target.pages[0].id,mode:'inPlace'})
+ const pasted=plan.candidate.nodes[plan.createdRoots[0]]
+ expect(pasted.fills[0].color).toBe('#ff0000')
+ expect(pasted.strokes[0].paint.color).toBe('#00ff00')
+ expect(pasted.effects[0].color).toBe('#0000ff')
+ expect(validateDocument(plan.candidate)).toBeTruthy()
 })

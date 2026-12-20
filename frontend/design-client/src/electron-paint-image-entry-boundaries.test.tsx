@@ -191,8 +191,6 @@ async function completeDecode(index: number) {
 async function assertAccepted(before: DesignDocument, version: number) {
   const expected = structuredClone(before)
   expected.nodes[targetId].fills[0].image = PNG_DATA
-  expected.nodes[targetId].fills[0].fit = 'cover'
-  delete expected.nodes[targetId].fills[0].transform
   expect(editor.state.doc).toEqual(expected)
   expect(editor.state.doc.nodes[targetId].fills[0].id).toBe(fillId)
   expect(editor.state.doc.nodes[targetId].fills[1]).toEqual(before.nodes[targetId].fills[1])

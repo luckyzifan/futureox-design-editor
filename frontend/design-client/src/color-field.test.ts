@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { applyNotationChannel, colorWithNotation, colorWithRgbChannel, commitPaintEntry, commitPaintReadout, convertEncoded, documentPickerColor, eyedropperReadout, formatCssColor, formatPickerColor, nearestStopIndex, normalizePaintHex, notationChannels, opaqueHexColor, parseColorInput, parseCssColorEntry, parsePickerColor, reencodeParsed, rewriteUntaggedHex, swatchPaint } from './color-field'
+import { applyNotationChannel, colorWithNotation, colorWithRgbChannel, commitPaintEntry, commitPaintReadout, contrastAgainst, convertEncoded, documentPickerColor, downgradeColorForDocument, eyedropperReadout, formatCssColor, formatPickerColor, nearestStopIndex, normalizePaintHex, notationChannels, opaqueHexColor, parseColorInput, parseCssColorEntry, parsePickerColor, reencodeParsed, rewriteDocumentColorsForSpace, rewriteUntaggedHex, swatchPaint } from './color-field'
 
 test('#4382 opaqueHexColor scales normalized 0..1 picker channels to bytes', () => {
   expect(opaqueHexColor('color(srgb 0.1 0.8 0.3 / 0.5)')).toBe('#1acc4d')
@@ -119,4 +119,69 @@ test('normalizePaintHex and commitPaintEntry canonicalize the same entry', () =>
   expect(commitPaintEntry('FF000080', '#123456')).toEqual({ color: '#ff0000', opacity: 0.502 })
   expect(commitPaintEntry('00ff00', '#123456')).toEqual({ color: '#00ff00' })
   expect(commitPaintEntry('#zz', '#123456')).toBeNull()
+})
+
+
+test('#4487 Convert/Assign rewrite explicit P3 colors without promoting hex back to P3', () => {
+  const doc = {
+    pages: [{ background: '#ff0000' }],
+    nodes: {
+      a: { fills: [{ color: 'color(display-p3 1 0 0)' }] },
+      b: { fills: [{ color: '#ff0000' }] },
+      c: { fills: [{ color: 'color(display-p3 0.2 0.6 0.3 / 0.5)' }] },
+    },
+  }
+  rewriteDocumentColorsForSpace(doc, 'display-p3', 'srgb', 'convert')
+  expect(doc.nodes.a.fills[0].color).toMatch(/^color\(srgb /)
+  expect(doc.nodes.a.fills[0].color).not.toContain('display-p3')
+  expect(doc.nodes.b.fills[0].color).toMatch(/^color\(srgb /)
+  expect(doc.nodes.c.fills[0].color).toMatch(/^color\(srgb .* \/ 0\.5\)$/)
+  // Converting the extended sRGB coordinates back yields the original P3 color.
+  const srgbChannels = doc.nodes.a.fills[0].color.slice(11, -1).trim().split(/\s+/).map(Number) as [number, number, number]
+  const back = convertEncoded(srgbChannels, 'srgb', 'display-p3')
+  expect(back[0]).toBeCloseTo(1, 6)
+  expect(back[1]).toBeCloseTo(0, 6)
+  expect(back[2]).toBeCloseTo(0, 6)
+
+  const assigned = {
+    nodes: {
+      a: { fills: [{ color: 'color(display-p3 1 0 0)' }] },
+      b: { fills: [{ color: '#ff0000' }] },
+      c: { fills: [{ color: 'color(display-p3 0.2 0.6 0.3 / 0.5)' }] },
+    },
+  }
+  rewriteDocumentColorsForSpace(assigned, 'display-p3', 'srgb', 'assign')
+  expect(assigned.nodes.a.fills[0].color).toBe('#ff0000')
+  expect(assigned.nodes.b.fills[0].color).toBe('#ff0000')
+  expect(assigned.nodes.c.fills[0].color).toBe('color(srgb 0.2 0.6 0.3 / 0.5)')
+})
+
+test('#4487 oklch percentage chroma uses the 0.4 reference range and keeps P3 gamut', () => {
+  const percent = parseCssColorEntry('oklch(70% 10% 145)', '#000000', 8, 'display-p3')
+  const decimal = parseCssColorEntry('oklch(70% 0.04 145)', '#000000', 8, 'display-p3')
+  expect(percent).not.toBeNull()
+  expect(percent?.color).toBe(decimal?.color)
+  expect(percent?.color).not.toBe('#00ff00')
+  const wide = parseCssColorEntry('oklch(70% 0.28 145)', '#000000', 8, 'display-p3')
+  expect(wide?.color).toMatch(/^color\(display-p3 /)
+  expect(wide?.color).not.toContain('color(srgb 0 ')
+  expect(parseCssColorEntry('oklch(70% 0.28 145)', '#000000', 8)?.color).toMatch(/^color\(display-p3 /)
+})
+
+test('#4487 Display P3 contrast composites alpha and matches P3 luminance', () => {
+  const translucentBlack = contrastAgainst({ space: 'display-p3', rgb: [0, 0, 0], alpha: 0.1, editable: true }, [1, 1, 1])
+  const expectedLinear = Math.max(0, ((0.9 + 0.055) / 1.055) ** 2.4)
+  const expectedRatio = 1.05 / (expectedLinear + 0.05)
+  expect(translucentBlack.ratio).toBeCloseTo(expectedRatio, 6)
+  expect(translucentBlack.ratio).toBeLessThan(2)
+  expect(translucentBlack.grade).not.toBe('AAA')
+  const p3Red = contrastAgainst({ space: 'display-p3', rgb: [1, 0, 0], editable: true }, [1, 1, 1])
+  const expectedRedRatio = 1.05 / (0.2289745640697488 + 0.05)
+  expect(p3Red.ratio).toBeCloseTo(expectedRedRatio, 6)
+})
+
+test('#4487 unmanaged downgrade maps P3 colors to bounded sRGB', () => {
+  expect(downgradeColorForDocument('color(display-p3 1 0 0)', false)).toBe('#ff0000')
+  expect(downgradeColorForDocument('#123456', false)).toBe('#123456')
+  expect(downgradeColorForDocument('color(display-p3 0.2 0.6 0.3 / 0.5)', false)).toBe('color(srgb 0 0.61017434 0.25943899 / 0.5)')
 })

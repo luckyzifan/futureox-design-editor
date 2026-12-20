@@ -1,6 +1,7 @@
 import { cloneValue } from './draft'
 import { uid, type DesignNode, type Paint, type Stroke } from './model'
 import { clearWholeTextRunColor } from './text'
+import { sanitizePaintValueForUnmanaged, sanitizeStrokeValueForUnmanaged } from './unmanaged-colors'
 
 /** Single-paint row editing for the inspector Fill/Stroke stacks. The clipboard
  * is app-local and only ever carries one authored paint (including gradients
@@ -27,13 +28,22 @@ export function resetPaintRowClipboard() {
   copied = null
 }
 
-function freshPaint(source: Paint): Paint {
-  return { ...cloneValue(source), id: uid() }
+type ManagedContext = boolean | { colorManagement?: unknown }
+function managedDocument(value: ManagedContext): boolean {
+  return typeof value === 'boolean' ? value : !!value.colorManagement
 }
 
-function freshStroke(source: Stroke): Stroke {
+function freshPaint(source: Paint, managed: ManagedContext = true): Paint {
+  const next = { ...cloneValue(source), id: uid() }
+  sanitizePaintValueForUnmanaged(next, managedDocument(managed))
+  return next
+}
+
+function freshStroke(source: Stroke, managed: ManagedContext = true): Stroke {
   const copiedStroke = cloneValue(source)
-  return { ...copiedStroke, id: uid(), paint: { ...copiedStroke.paint, id: uid() } }
+  const next = { ...copiedStroke, id: uid(), paint: { ...copiedStroke.paint, id: uid() } }
+  sanitizeStrokeValueForUnmanaged(next, managedDocument(managed))
+  return next
 }
 
 /** Paint/stroke bindings are index-addressed. Deleting or moving a row must
@@ -69,16 +79,16 @@ function remapPaintBindings(node: DesignNode, field: PaintRowField, index: (at: 
 }
 
 /** Append the copied paint/stroke as one authored change. Returns the new index. */
-export function appendCopiedPaintRow(node: DesignNode, field: PaintRowField): number | null {
+export function appendCopiedPaintRow(node: DesignNode, field: PaintRowField, managed: ManagedContext = true): number | null {
   if (!copied || copied.field !== field) return null
   if (field === 'fills') {
     if (node.fills.length >= MAX_PAINT_ROWS) return null
-    node.fills.push(freshPaint(copied.value as Paint))
+    node.fills.push(freshPaint(copied.value as Paint, managed))
     clearWholeTextRunColor(node)
     return node.fills.length - 1
   }
   if (node.strokes.length >= MAX_PAINT_ROWS) return null
-  node.strokes.push(freshStroke(copied.value as Stroke))
+  node.strokes.push(freshStroke(copied.value as Stroke, managed))
   return node.strokes.length - 1
 }
 

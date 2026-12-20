@@ -13,7 +13,7 @@ import {
   type ColorOutput,
   type ColorSpace,
 } from './color'
-import { rewriteUntaggedHex, type PickerSpace } from './color-field'
+import { rewriteDocumentColorsForSpace, type PickerSpace } from './color-field'
 import { FontManagementPanel } from './FontManagementPanel'
 export function ColorPanel({
   editor,
@@ -77,8 +77,8 @@ export function ColorPanel({
     try {
       const result = editor.change(mode === 'convert' ? '转换文档色彩空间' : '指定文档色彩空间', (d) => {
         const current = (d.colorManagement || defaultColorSettings()).documentSpace
-        if (mode === 'convert' && (current === 'srgb' || current === 'display-p3') && (next === 'srgb' || next === 'display-p3')) {
-          rewriteUntaggedHex(d, current as PickerSpace, next)
+        if ((current === 'srgb' || current === 'display-p3') && (next === 'srgb' || next === 'display-p3')) {
+          rewriteDocumentColorsForSpace(d, current as PickerSpace, next, mode === 'convert' ? 'convert' : 'assign')
         }
         d.colorManagement = { ...(d.colorManagement || defaultColorSettings()), documentSpace: next }
         if (next !== 'display-p3') delete d.colorManagement.compositingSpace
