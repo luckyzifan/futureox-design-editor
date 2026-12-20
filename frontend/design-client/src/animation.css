@@ -1,11 +1,53 @@
 .animation-panel {
   flex: none;
-  padding: 12px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 14px;
   background: #fff;
   border-top: 1px solid var(--workspace-border);
+  height: 292px;
   max-height: 360px;
-  overflow: auto;
+  overflow: hidden;
   font-size: 12px;
+}
+.animation-dock-topbar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--workspace-border);
+}
+.animation-dock-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 336px;
+  gap: 10px;
+  overflow: hidden;
+}
+.animation-dock-body.is-side-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+.animation-dock-main {
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 4px;
+}
+.animation-dock-side {
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  border-left: 1px solid var(--workspace-border);
+  padding-left: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 .animation-heading,
 .animation-properties,
@@ -14,14 +56,14 @@
 .animation-transport {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .animation-heading {
-  margin-bottom: 10px;
+  margin-bottom: 0;
 }
 .animation-heading strong {
-  font-size: 15px;
+  font-size: 13px;
 }
 .animation-heading > button:last-child {
   margin-left: auto;
@@ -30,50 +72,60 @@
 .animation-easing label {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 .animation-panel input,
 .animation-panel select,
 .animation-transport select {
   border: 1px solid var(--workspace-border);
   border-radius: 5px;
-  padding: 6px;
+  padding: 4px 6px;
   background: #fff;
   font: inherit;
 }
 .animation-panel .app-select-trigger {
   border: 1px solid var(--workspace-border);
   border-radius: 5px;
-  padding: 6px 8px;
+  padding: 4px 8px;
   background: #fff;
   font: inherit;
-  min-height: 30px;
+  min-height: 26px;
 }
 .animation-panel input[type="number"] {
-  width: 85px;
+  width: 72px;
 }
 .animation-panel button,
 .animation-player button,
 .animation-player a {
-  padding: 7px 11px;
+  padding: 4px 8px;
   border: 1px solid var(--workspace-border);
   border-radius: 6px;
   background: var(--workspace-field);
   color: var(--workspace-text);
   font: inherit;
+  cursor: pointer;
+}
+.animation-panel button[aria-pressed="true"],
+.animation-panel button.is-active {
+  background: color-mix(in srgb, var(--workspace-accent, #0d99ff) 16%, #fff);
+  border-color: var(--workspace-accent, #0d99ff);
 }
 .animation-panel button:disabled {
   opacity: 0.4;
+  cursor: default;
 }
 .animation-properties,
 .animation-record,
 .animation-easing {
-  margin: 8px 0;
+  margin: 0;
 }
-/* Keyframe timeline: one compact row per track, ruler ticks per second. */
+/* Keyframe timeline: persistent top-of-dock track rows always visible above the fold. */
 .animation-timeline {
-  margin: 8px 0;
+  margin: 0;
   user-select: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 .animation-track {
   display: flex;
@@ -302,11 +354,131 @@
   border-radius: 2px;
   cursor: ew-resize;
   touch-action: none;
+  transition: transform 0.1s ease, box-shadow 0.1s ease, background-color 0.1s ease;
+}
+.animation-panel .animation-keyframe:hover,
+.animation-panel .animation-keyframe[data-hovered="true"] {
+  transform: translate(-50%, -50%) rotate(45deg) scale(1.28);
+  background: #2563eb;
+  border-color: #1d4ed8;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.25);
+  z-index: 3;
 }
 .animation-panel .animation-keyframe[aria-pressed="true"] {
   background: var(--workspace-selected);
   border-color: var(--workspace-text);
   box-shadow: 0 0 0 2px #1674e833;
+}
+.animation-keyframe-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.1);
+  color: #1e40af;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.animation-timeline-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.animation-timeline-tabs button {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.animation-graph-container {
+  border: 1px solid var(--workspace-border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: #fafbfc;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.animation-graph-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+}
+.animation-graph-svg {
+  display: block;
+  width: 100%;
+  height: 132px;
+  background: #fff;
+  border: 1px solid var(--workspace-border);
+  border-radius: 5px;
+}
+.animation-context-menu {
+  position: fixed;
+  z-index: 1400;
+  min-width: 184px;
+  padding: 4px;
+  background: var(--workspace-panel, #fff);
+  color: var(--workspace-text, #1e1e1e);
+  border: 1px solid var(--workspace-border, #d8dce4);
+  border-radius: 8px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.animation-context-menu button {
+  text-align: left;
+  padding: 5px 10px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.animation-context-menu button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--workspace-accent, #0d99ff) 14%, transparent);
+}
+.animation-context-menu-sep {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--workspace-border, #e5e7eb);
+}
+.animation-context-menu-heading {
+  padding: 3px 10px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--workspace-muted, #64748b);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.animation-motion-settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 6px;
+  background: var(--workspace-field);
+  font-size: 11px;
+}
+.animation-motion-settings input[type="number"] {
+  width: 56px;
+}
+@media (max-width: 960px) {
+  .animation-dock-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .animation-dock-side {
+    border-left: none;
+    border-top: 1px solid var(--workspace-border);
+    padding-left: 0;
+    padding-top: 8px;
+  }
 }
 .animation-modal {
   position: fixed;
