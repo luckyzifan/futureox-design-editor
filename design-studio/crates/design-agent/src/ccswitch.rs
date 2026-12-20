@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
-use std::sync::{Mutex, OnceLock};
+use std::sync::{OnceLock, RwLock};
 #[cfg(unix)]
 use std::time::Duration;
 
@@ -39,7 +39,7 @@ struct CachedPool {
 }
 
 #[cfg(unix)]
-static POOL_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedPool>>> = OnceLock::new();
+static POOL_CACHE: OnceLock<RwLock<HashMap<PathBuf, CachedPool>>> = OnceLock::new();
 #[cfg(unix)]
 const MAX_CACHED_POOLS: usize = 4;
 
@@ -55,13 +55,13 @@ async fn database_identity(db: &Path) -> Result<(u64, u64), String> {
 }
 
 #[cfg(unix)]
-async fn read_pool(db: &Path) -> Result<SqlitePool, String> {
-    let identity = database_identity(db).await?;
-    let cache = POOL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(existing) = cache
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get(db)
+async fn read_pool_with_identity(db: &Path, identity: (u64, u64)) -> Result<SqlitePool, String> {
+    let cache = POOL_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    // Shared read lock lets concurrent catalog reads reuse cached pools without
+    // serializing. A poisoned optional cache is bypassed rather than masking
+    // potentially inconsistent map state.
+    if let Ok(guard) = cache.read()
+        && let Some(existing) = guard.get(db)
         && existing.identity == identity
     {
         return Ok(existing.pool.clone());
@@ -80,30 +80,42 @@ async fn read_pool(db: &Path) -> Result<SqlitePool, String> {
     if database_identity(db).await? != identity {
         return Ok(pool);
     }
-    let mut guard = cache.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(existing) = guard.get(db)
-        && existing.identity == identity
-    {
-        return Ok(existing.pool.clone());
-    }
-    let replaced = guard.remove(db);
-    let evicted = if guard.len() >= MAX_CACHED_POOLS {
-        let key = guard.keys().next().cloned();
-        key.and_then(|path| guard.remove(&path))
-    } else {
-        None
+    let (result_pool, dropped_pools) = match cache.write() {
+        Ok(mut guard) => {
+            if let Some(existing) = guard.get(db)
+                && existing.identity == identity
+            {
+                (existing.pool.clone(), (None, None))
+            } else {
+                let replaced = guard.remove(db);
+                let evicted = if guard.len() >= MAX_CACHED_POOLS {
+                    let key = guard.keys().next().cloned();
+                    key.and_then(|path| guard.remove(&path))
+                } else {
+                    None
+                };
+                guard.insert(
+                    db.to_path_buf(),
+                    CachedPool {
+                        identity,
+                        pool: pool.clone(),
+                    },
+                );
+                (pool, (replaced, evicted))
+            }
+        }
+        // Bypass a poisoned cache cleanly without failing the read-only query.
+        Err(_) => (pool, (None, None)),
     };
-    guard.insert(
-        db.to_path_buf(),
-        CachedPool {
-            identity,
-            pool: pool.clone(),
-        },
-    );
-    drop(guard);
     // Active snapshots keep their pool alive until the current read completes.
-    drop((replaced, evicted));
-    Ok(pool)
+    drop(dropped_pools);
+    Ok(result_pool)
+}
+
+#[cfg(unix)]
+async fn read_pool(db: &Path) -> Result<SqlitePool, String> {
+    let identity = database_identity(db).await?;
+    read_pool_with_identity(db, identity).await
 }
 
 #[derive(Clone)]
@@ -243,17 +255,41 @@ pub async fn default_db() -> PathBuf {
 pub async fn load_catalog(db: &Path) -> Catalog {
     let database = db.display().to_string();
     let owned = db.to_path_buf();
-    let exists = tokio::task::spawn_blocking(move || owned.exists())
-        .await
-        .unwrap_or(false);
-    if !exists {
+    #[cfg(unix)]
+    let identity = tokio::task::spawn_blocking(move || {
+        std::fs::metadata(owned)
+            .ok()
+            .map(|metadata| (metadata.dev(), metadata.ino()))
+    })
+    .await
+    .ok()
+    .flatten();
+    #[cfg(unix)]
+    let Some(identity) = identity else {
         return Catalog {
             database,
             detail: format!("CC Switch database is not at {}", db.display()),
             ..Catalog::default()
         };
+    };
+    #[cfg(not(unix))]
+    {
+        let exists = tokio::task::spawn_blocking(move || owned.exists())
+            .await
+            .unwrap_or(false);
+        if !exists {
+            return Catalog {
+                database,
+                detail: format!("CC Switch database is not at {}", db.display()),
+                ..Catalog::default()
+            };
+        }
     }
-    match read_rows(db).await {
+    #[cfg(unix)]
+    let rows = read_rows_with_identity(db, identity).await;
+    #[cfg(not(unix))]
+    let rows = read_rows(db).await;
+    match rows {
         Ok(profiles) => Catalog {
             database,
             profiles,
@@ -318,17 +354,38 @@ pub async fn candidate_providers(active: &Provider, db: &Path) -> Vec<Provider> 
         .collect()
 }
 
+#[cfg(unix)]
+async fn read_rows_with_identity(db: &Path, identity: (u64, u64)) -> Result<Vec<Profile>, String> {
+    let pool = read_pool_with_identity(db, identity).await?;
+    read_rows_from_pool(&pool).await
+}
+
+#[cfg(unix)]
+async fn read_rows(db: &Path) -> Result<Vec<Profile>, String> {
+    let pool = read_pool(db).await?;
+    read_rows_from_pool(&pool).await
+}
+
+#[cfg(unix)]
+async fn read_rows_from_pool(pool: &SqlitePool) -> Result<Vec<Profile>, String> {
+    // Inspect and query the same read-only snapshot, even if CC Switch updates
+    // the schema or replaces the database while a catalog is loading.
+    let transaction = pool.begin().await;
+    read_rows_from_tx(transaction).await
+}
+
+#[cfg(not(unix))]
 async fn read_rows(db: &Path) -> Result<Vec<Profile>, String> {
     // Inspect and query the same read-only snapshot, even if CC Switch updates
     // the schema or replaces the database while a catalog is loading.
-    #[cfg(unix)]
-    let pool = read_pool(db).await?;
-    #[cfg(not(unix))]
     let mut connection = open(db).await?;
-    #[cfg(unix)]
-    let transaction = pool.begin().await;
-    #[cfg(not(unix))]
     let transaction = connection.begin().await;
+    read_rows_from_tx(transaction).await
+}
+
+async fn read_rows_from_tx<'a>(
+    transaction: Result<sqlx::Transaction<'a, Sqlite>, sqlx::Error>,
+) -> Result<Vec<Profile>, String> {
     let mut snapshot = transaction.map_err(|error| error.to_string())?;
     let columns =
         sqlx::query_scalar::<Sqlite, String>("SELECT name FROM pragma_table_info('providers')")
@@ -756,6 +813,41 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("no such table"), "{error}");
         connection.close().await.unwrap();
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn concurrent_catalog_loads_reuse_cached_pool_and_preserve_missing_db_detail() {
+        let dir = std::env::temp_dir().join(format!("ccswitch-conc-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("absent.db");
+        let absent = load_catalog(&missing).await;
+        assert!(absent.profiles.is_empty());
+        assert!(absent.detail.contains("CC Switch database is not at"));
+
+        let db = dir.join("cc-switch.db");
+        let sql = r#"CREATE TABLE providers (
+            id TEXT NOT NULL, app_type TEXT NOT NULL, name TEXT NOT NULL, settings_config TEXT NOT NULL,
+            meta TEXT NOT NULL DEFAULT '{}', is_current INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (id, app_type));
+        INSERT INTO providers VALUES ('api','codex','Shop API','{"env":{"OPENAI_BASE_URL":"https://api.example/v1","OPENAI_API_KEY":"secret-value"}}','{}',1);"#;
+        write_test_db(&db, sql).await;
+
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let db = db.clone();
+            handles.push(tokio::spawn(async move {
+                for _ in 0..10 {
+                    let catalog = load_catalog(&db).await;
+                    assert!(catalog.detail.is_empty(), "{}", catalog.detail);
+                    assert_eq!(catalog.profiles.len(), 1);
+                    assert_eq!(catalog.profiles[0].id, "api");
+                }
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
         std::fs::remove_dir_all(dir).ok();
     }
 }

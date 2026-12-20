@@ -798,10 +798,10 @@ impl NativeGpu {
             }
         };
         let info = adapter.get_info();
-        // Timestamp diagnostics are opt-in twice over: the host must ask, and
-        // the adapter must expose both the query feature and the encoder-level
-        // writes this path uses. Otherwise nothing is requested and the
-        // default device is described exactly as before.
+        if info.device_type == wgpu::DeviceType::Cpu {
+            return Err("No native hardware GPU adapter (software adapter rejected)".into());
+        }
+        // Timestamp diagnostics require both host opt-in and adapter query support.
         let adapter_features = adapter.features();
         let timings_requested = gpu_timestamps_from_env();
         let timestamps = timings_requested
@@ -1596,7 +1596,7 @@ impl NativeGpu {
             .map_err(|e| format!("GPU mapped range: {e}"))?;
         Ok(ReadbackMapping {
             buffer: &batch.buffer,
-            view,
+            view: Some(view),
             slots: &batch.slots,
         })
     }
@@ -2133,7 +2133,7 @@ pub(crate) struct ReadbackBatch {
 /// unmaps the buffer.
 pub(crate) struct ReadbackMapping<'a> {
     buffer: &'a wgpu::Buffer,
-    view: wgpu::BufferView,
+    view: Option<wgpu::BufferView>,
     slots: &'a [ReadbackSlot],
 }
 
@@ -2148,12 +2148,18 @@ impl ReadbackMapping<'_> {
             .slots
             .get(index)
             .ok_or_else(|| "GPU readback slot outside its batch".to_owned())?;
-        unpad_readback_slot(&self.view, slot)
+        unpad_readback_slot(
+            self.view
+                .as_ref()
+                .ok_or_else(|| "GPU readback view dropped".to_owned())?,
+            slot,
+        )
     }
 }
 
 impl Drop for ReadbackMapping<'_> {
     fn drop(&mut self) {
+        drop(self.view.take());
         self.buffer.unmap();
     }
 }

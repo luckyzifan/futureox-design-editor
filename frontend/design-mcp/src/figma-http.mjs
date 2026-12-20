@@ -7,7 +7,7 @@ import { TemporaryAssetStore, assetIdFromPath } from './figma-assets.mjs'
 import { bearerAuthorized as authorized, loopbackAddressAllowed, loopbackHostAllowed } from './figma-shared.mjs'
 import { MODERN_PROTOCOL_VERSION } from './modern-protocol.mjs'
 import { SocketDesignBackend } from './socket-backend.mjs'
-import { isDirectInvocation, parseOptions } from './cli.mjs'
+import { isDirectInvocation, parseOptions, redactBridgeToken } from './cli.mjs'
 import { isRequestId } from './framing.mjs'
 
 export { loopbackAddressAllowed, loopbackHostAllowed }
@@ -533,5 +533,8 @@ async function main(argv = process.argv.slice(2)) {
 }
 
 if (isDirectInvocation(import.meta.url)) {
-  main().catch(error => { process.stderr.write(`[futureox-figma-mcp] ${error.message}\n`); process.exitCode = 1 })
+  main().catch(error => {
+    process.stderr.write(`[futureox-figma-mcp] ${redactBridgeToken(error?.message ?? error)}\n`)
+    process.exitCode = 1
+  })
 }

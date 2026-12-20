@@ -97,3 +97,26 @@ test('a linked diagnostics directory cannot redirect writes', { skip: process.pl
   createHostErrorReporter({ ...f, enabled: true })('shutdown')
   assert.deepEqual(await readdir(f.root), ['log'])
 })
+
+test('expanded host error vocabulary and preparation error sanitizer reject host paths and OS errors', async t => {
+  const { sanitizePreparationError } = await import('../src/preparation.mjs')
+  const f = await fixture(t)
+  const report = createHostErrorReporter({ ...f, enabled: true, now: () => 500 })
+  for (const op of ['native-render-shm-cleanup', 'preparation-fatal', 'automation-error-dialog']) report(op)
+  assert.equal(f.calls.length, 3)
+  assert.deepEqual(JSON.parse(await readFile(f.log, 'utf8')).entries.map(e => e.operation), [
+    'native-render-shm-cleanup', 'preparation-fatal', 'automation-error-dialog',
+  ])
+  assert.equal(
+    sanitizePreparationError(new Error('spawn /opt/private/bin ENOENT')),
+    'Native preparation failed',
+  )
+  assert.equal(
+    sanitizePreparationError(new Error('PERMISSION DENIED (os error 13)'), 'Fallback'),
+    'Fallback',
+  )
+  assert.equal(
+    sanitizePreparationError(new Error('DOCUMENT_TOO_LARGE: limit reached')),
+    'DOCUMENT_TOO_LARGE: limit reached',
+  )
+})

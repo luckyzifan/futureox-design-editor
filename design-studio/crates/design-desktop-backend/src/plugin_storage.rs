@@ -206,6 +206,15 @@ async fn configure_connection(
             "Plugin storage page limit could not be enforced; database preserved".into(),
         ));
     }
+    let _ = sqlx::query("PRAGMA temp_store=MEMORY")
+        .execute(&mut *connection)
+        .await;
+    let _ = sqlx::query("PRAGMA cache_size=-8192")
+        .execute(&mut *connection)
+        .await;
+    let _ = sqlx::query("PRAGMA mmap_size=67108864")
+        .execute(&mut *connection)
+        .await;
     Ok(())
 }
 
@@ -271,7 +280,8 @@ impl PluginStorage {
             }
             storage_schema(&mut reader).await?;
             reader.commit().await.map_err(database)
-        }.await;
+        }
+        .await;
         preflight.close().await;
         checked?;
 
@@ -387,10 +397,10 @@ mod tests {
 
     #[tokio::test]
     async fn wal_activation_retries_transient_locks_and_remains_required() {
-        let dir = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("futureox-plugin-storage-wal-{}", crate::unique_id()));
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "futureox-plugin-storage-wal-{}",
+            crate::unique_id()
+        ));
         fs::create_dir(&dir).unwrap();
         let options = SqliteConnectOptions::new()
             .filename(dir.join("prefs.sqlite3"))
@@ -423,7 +433,9 @@ mod tests {
             .expect_err("the old one-shot WAL switch must observe the lock");
         assert_eq!(database(immediate_error).code, "PLUGIN_STORAGE_BUSY");
 
-        let busy_error = enable_wal(&pool, Duration::from_millis(60)).await.unwrap_err();
+        let busy_error = enable_wal(&pool, Duration::from_millis(60))
+            .await
+            .unwrap_err();
         assert_eq!(busy_error.code, "PLUGIN_STORAGE_BUSY");
         let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
             .fetch_one(&pool)
@@ -431,13 +443,10 @@ mod tests {
             .unwrap();
         assert_eq!(mode, "delete");
 
-        let (activated, released) = tokio::join!(
-            enable_wal(&pool, WAL_BUSY_BUDGET),
-            async {
-                tokio::time::sleep(Duration::from_millis(60)).await;
-                held.commit().await
-            }
-        );
+        let (activated, released) = tokio::join!(enable_wal(&pool, WAL_BUSY_BUDGET), async {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            held.commit().await
+        });
         released.unwrap();
         activated.unwrap();
         let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
@@ -457,10 +466,10 @@ mod tests {
 
     #[tokio::test]
     async fn enforces_max_page_count_readback_and_quick_check_on_open() {
-        let dir = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("futureox-plugin-storage-2767-{}", crate::unique_id()));
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "futureox-plugin-storage-2767-{}",
+            crate::unique_id()
+        ));
         fs::create_dir(&dir).unwrap();
         let db = dir.join("plugin-storage-v1.sqlite3");
 
@@ -482,7 +491,9 @@ mod tests {
                 &scope,
                 Operation::Set {
                     key: "006b".into(),
-                    value: Entry::Json { json: "\"v\"".into() },
+                    value: Entry::Json {
+                        json: "\"v\"".into(),
+                    },
                 },
                 true,
             )
@@ -499,7 +510,10 @@ mod tests {
             *b = 0xFF;
         }
         fs::write(&db, &bytes).unwrap();
-        let err = PluginStorage::open(&db).await.err().expect("corrupt DB must fail quick_check");
+        let err = PluginStorage::open(&db)
+            .await
+            .err()
+            .expect("corrupt DB must fail quick_check");
         assert!(
             matches!(err.code, "PLUGIN_STORAGE_INVALID" | "PLUGIN_STORAGE_FAILED"),
             "unexpected error code: {}",
@@ -517,10 +531,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_open_and_writes_on_a_fresh_database_succeed() {
         const ROUNDS: usize = 16;
-        let dir = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("futureox-plugin-storage-2979-open-{}", crate::unique_id()));
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "futureox-plugin-storage-2979-open-{}",
+            crate::unique_id()
+        ));
         fs::create_dir(&dir).unwrap();
         let scope = "a".repeat(64);
         for round in 0..ROUNDS {
@@ -546,7 +560,9 @@ mod tests {
                     &scope,
                     Operation::Set {
                         key: "0061".into(),
-                        value: Entry::Json { json: "\"first\"".into() },
+                        value: Entry::Json {
+                            json: "\"first\"".into()
+                        },
                     },
                     true,
                 ),
@@ -554,7 +570,9 @@ mod tests {
                     &scope,
                     Operation::Set {
                         key: "0062".into(),
-                        value: Entry::Json { json: "\"second\"".into() },
+                        value: Entry::Json {
+                            json: "\"second\"".into()
+                        },
                     },
                     true,
                 ),
@@ -589,10 +607,10 @@ mod tests {
     async fn wal_transition_retries_behind_concurrent_initializers() {
         const ROUNDS: usize = 16;
         const RACERS: usize = 4;
-        let dir = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("futureox-plugin-storage-2979-wal-{}", crate::unique_id()));
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "futureox-plugin-storage-2979-wal-{}",
+            crate::unique_id()
+        ));
         fs::create_dir(&dir).unwrap();
         for round in 0..ROUNDS {
             let db = dir.join(format!("wal-{round}.sqlite3"));

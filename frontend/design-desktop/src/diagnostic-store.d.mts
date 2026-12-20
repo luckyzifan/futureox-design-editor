@@ -4,5 +4,6 @@ export interface DiagnosticAdapter {read():string|null|Promise<string|null>; wri
 export interface DiagnosticStore {ready:Promise<void>; flush():Promise<void>; record(value:Partial<DiagnosticRecord>):string; snapshot():DiagnosticSnapshot; subscribe(listener:()=>void):()=>void; exportJSON():string}
 export function createDiagnosticStore(options?:{adapter?:DiagnosticAdapter; now?:()=>number; random?:()=>Uint32Array; delay?:number}):DiagnosticStore
 export function browserDiagnosticAdapter(storage:()=>Storage):DiagnosticAdapter
+export function isCancelledDiagnostic(error:unknown):boolean
 export function classifyDiagnostic(error:unknown):string
 export function installDiagnosticHooks(target:Window, store:DiagnosticStore):()=>void

@@ -1,12 +1,12 @@
 //! Native-resolution PNG rows for GPU uploads without a complete float image.
 //! Source dimensions/encoded length are not cache-capacity quotas. The upload
 //! destination still checks the actual device's dimensions and residency.
-use crate::{
+use base64::Engine as _;
+use futureox_design_color::{
     blend::Pixel,
     color::{ColorSettings, ColorSpace},
     image_color,
 };
-use base64::Engine as _;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -60,6 +60,38 @@ pub struct Decoder {
     /// Measurement-only: rows the last band call inflated.
     rows_inflated: u32,
 }
+fn write_srgb8_row(dst: &mut [u8], src: &[u8], color: png::ColorType) -> Result<(), String> {
+    match color {
+        png::ColorType::Rgba => dst.copy_from_slice(src),
+        png::ColorType::Rgb => {
+            for (p, out) in src.chunks_exact(3).zip(dst.chunks_exact_mut(4)) {
+                out[0] = p[0];
+                out[1] = p[1];
+                out[2] = p[2];
+                out[3] = 255;
+            }
+        }
+        png::ColorType::GrayscaleAlpha => {
+            for (p, out) in src.chunks_exact(2).zip(dst.chunks_exact_mut(4)) {
+                out[0] = p[0];
+                out[1] = p[0];
+                out[2] = p[0];
+                out[3] = p[1];
+            }
+        }
+        png::ColorType::Grayscale => {
+            for (&v, out) in src.iter().zip(dst.chunks_exact_mut(4)) {
+                out[0] = v;
+                out[1] = v;
+                out[2] = v;
+                out[3] = 255;
+            }
+        }
+        _ => return Err("Unsupported PNG source channels".into()),
+    }
+    Ok(())
+}
+
 impl Decoder {
     /// `null` is an unmanaged document. Parsing it as `ColorSettings` is the
     /// tile failure `invalid type: null, expected struct ColorSettings`.
@@ -206,10 +238,11 @@ impl Decoder {
             return Ok(Vec::new());
         }
         self.failed = true;
+        let total = self.width as usize * self.height as usize * 4;
         let mut pixels = Vec::new();
-        pixels
-            .try_reserve_exact(self.width as usize * self.height as usize * 4)
-            .map_err(|e| e.to_string())?;
+        pixels.try_reserve_exact(total).map_err(|e| e.to_string())?;
+        pixels.resize(total, 0);
+        let mut out_at = 0;
         while self.row < self.height {
             let row = self
                 .reader
@@ -219,25 +252,13 @@ impl Decoder {
             if row.data().len() != self.width as usize * self.color.samples() {
                 return Err("Unexpected PNG row width".into());
             }
-            match self.color {
-                png::ColorType::Rgba => pixels.extend_from_slice(row.data()),
-                png::ColorType::Rgb => {
-                    for p in row.data().chunks_exact(3) {
-                        pixels.extend_from_slice(&[p[0], p[1], p[2], 255])
-                    }
-                }
-                png::ColorType::GrayscaleAlpha => {
-                    for p in row.data().chunks_exact(2) {
-                        pixels.extend_from_slice(&[p[0], p[0], p[0], p[1]])
-                    }
-                }
-                png::ColorType::Grayscale => {
-                    for &v in row.data() {
-                        pixels.extend_from_slice(&[v, v, v, 255])
-                    }
-                }
-                _ => return Err("Unsupported PNG source channels".into()),
-            }
+            let row_out = self.width as usize * 4;
+            write_srgb8_row(
+                &mut pixels[out_at..out_at + row_out],
+                row.data(),
+                self.color,
+            )?;
+            out_at += row_out;
             self.row += 1;
         }
         self.certify()?;
@@ -274,10 +295,12 @@ impl Decoder {
         self.failed = true;
         self.rows_inflated = 0;
         let expected_row = self.width as usize * self.color.samples();
+        let total = self.width as usize * h as usize * 4;
         let mut pixels = Vec::new();
-        pixels
-            .try_reserve_exact(self.width as usize * h as usize * 4)
-            .map_err(|e| e.to_string())?;
+        pixels.try_reserve_exact(total).map_err(|e| e.to_string())?;
+        pixels.resize(total, 0);
+        let row_out = self.width as usize * 4;
+        let mut out_at = 0;
         let end = y + h;
         // A certified source was fully validated on an earlier read of these
         // exact bytes, so this read only inflates up to the band's last row.
@@ -294,25 +317,12 @@ impl Decoder {
                 return Err("Unexpected PNG row width".into());
             }
             if self.row >= y && self.row < end {
-                match self.color {
-                    png::ColorType::Rgba => pixels.extend_from_slice(row.data()),
-                    png::ColorType::Rgb => {
-                        for p in row.data().chunks_exact(3) {
-                            pixels.extend_from_slice(&[p[0], p[1], p[2], 255]);
-                        }
-                    }
-                    png::ColorType::GrayscaleAlpha => {
-                        for p in row.data().chunks_exact(2) {
-                            pixels.extend_from_slice(&[p[0], p[0], p[0], p[1]]);
-                        }
-                    }
-                    png::ColorType::Grayscale => {
-                        for &v in row.data() {
-                            pixels.extend_from_slice(&[v, v, v, 255]);
-                        }
-                    }
-                    _ => return Err("Unsupported PNG source channels".into()),
-                }
+                write_srgb8_row(
+                    &mut pixels[out_at..out_at + row_out],
+                    row.data(),
+                    self.color,
+                )?;
+                out_at += row_out;
             }
             self.row += 1;
         }
@@ -593,19 +603,23 @@ impl Decoder {
             // table was built with the same u8→f32→f64 decode as the full
             // float path, so premultiplying its words is bit-exact here too.
             let encoded = decoded.into_rgba8();
+            let source = encoded.as_raw();
             let [rgb, alpha] = srgb8_channels();
             let mut pixels = Vec::new();
             pixels
-                .try_reserve_exact(encoded.as_raw().len())
+                .try_reserve_exact(source.len())
                 .map_err(|e| e.to_string())?;
-            for sample in encoded.as_raw().chunks_exact(4) {
-                let p = Pixel::rgba(
-                    rgb[sample[0] as usize],
-                    rgb[sample[1] as usize],
-                    rgb[sample[2] as usize],
-                    alpha[sample[3] as usize],
+            pixels.resize(source.len(), 0.0);
+            for (sample, out) in source.chunks_exact(4).zip(pixels.chunks_exact_mut(4)) {
+                out.copy_from_slice(
+                    &Pixel::rgba(
+                        rgb[sample[0] as usize],
+                        rgb[sample[1] as usize],
+                        rgb[sample[2] as usize],
+                        alpha[sample[3] as usize],
+                    )
+                    .0,
                 );
-                pixels.extend_from_slice(&p.0);
             }
             return Ok(pixels);
         }
@@ -711,7 +725,7 @@ pub fn source_jpeg_srgb8(uri: &str) -> Result<Vec<u8>, String> {
 }
 /// Table words come from the same 8-bit conversion and working transform as a
 /// full RGBA32F upload. The shader premultiplies each texel before bilinear filtering.
-pub(crate) fn srgb8_channels() -> &'static [[f32; 256]; 2] {
+pub fn srgb8_channels() -> &'static [[f32; 256]; 2] {
     static CHANNELS: std::sync::OnceLock<[[f32; 256]; 2]> = std::sync::OnceLock::new();
     CHANNELS.get_or_init(|| {
         // Use image's own byte-to-float conversion before the same working
@@ -808,18 +822,25 @@ pub fn srgb8_band_window(
         pixels
             .try_reserve_exact(out_floats)
             .map_err(|e| e.to_string())?;
+        pixels.resize(out_floats, 0.0);
+        let row_out = w as usize * 4;
+        let mut out_at = 0;
         for row in y_rel..y_rel + h {
             let start = row as usize * stride + left;
             let slice = &band[start..start + row_bytes];
-            for sample in slice.chunks_exact(4) {
-                let p = Pixel::rgba(
-                    rgb[sample[0] as usize],
-                    rgb[sample[1] as usize],
-                    rgb[sample[2] as usize],
-                    alpha[sample[3] as usize],
+            let out_slice = &mut pixels[out_at..out_at + row_out];
+            for (sample, out) in slice.chunks_exact(4).zip(out_slice.chunks_exact_mut(4)) {
+                out.copy_from_slice(
+                    &Pixel::rgba(
+                        rgb[sample[0] as usize],
+                        rgb[sample[1] as usize],
+                        rgb[sample[2] as usize],
+                        alpha[sample[3] as usize],
+                    )
+                    .0,
                 );
-                pixels.extend_from_slice(&p.0);
             }
+            out_at += row_out;
         }
         return Ok(pixels);
     }

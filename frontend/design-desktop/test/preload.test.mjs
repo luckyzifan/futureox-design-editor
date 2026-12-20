@@ -64,6 +64,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'onPowerState',
       'powerState',
       'onDisplayFrequency',
+      'onGpuProcessGone',
       'diagnostics',
       'automation',
       'initialInterfaceLocale',
@@ -984,4 +985,20 @@ test('trusted CPU tile cap is immutable, bounded by the original default and abs
     assert.throws(() => load([`--core-cpu-tile-workers=${bad}`]), /core-cpu-tile-workers/)
   assert.throws(() => load(['--core-cpu-tile-workers']), /core-cpu-tile-workers/)
   assert.throws(() => load(['--core-cpu-tile-workers=1', '--core-cpu-tile-workers=8']), /occur once/)
+})
+
+test('GPU child loss only exposes the bounded host summary, and detaches cleanly', () => {
+  const { api, events } = load()
+  const seen = []
+  const off = api.onGpuProcessGone(event => seen.push(event))
+  const send = data => events.emit('design-desktop:gpu-process-gone', {}, data)
+  const status = { reasonCode: 4, crashCount: 3, gpuDisabled: true }
+  for (const invalid of [undefined, {}, { ...status, crashCount: -1 }, { ...status, crashCount: Infinity },
+    { ...status, reasonCode: -1 }, { ...status, reasonCode: 9 }, { ...status, gpuDisabled: 'yes' },
+    { ...status, reason: 'private' }]) send(invalid)
+  assert.deepEqual(seen, [])
+  send(status)
+  off()
+  send({ reasonCode: 0, crashCount: 4, gpuDisabled: true })
+  assert.deepEqual(seen, [status])
 })

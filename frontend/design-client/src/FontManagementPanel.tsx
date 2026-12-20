@@ -1,5 +1,6 @@
 import { usePropertyText, fontEditStatus, propertyStatusText, type PropertyStatus } from './property-interface-messages'
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import { documentTransitionNodeIds } from './document-patch'
@@ -39,8 +40,13 @@ function hasFontSourceRelevantChange(before: DesignDocument, after: DesignDocume
 /** Metadata-only panel: no eager font loading, glyph previews, or camera subscriptions. */
 export function FontManagementPanel({ editor, ids, includeNative = true, detachSharedStyle, onDetachSharedStyleChange }: { editor: Editor; ids?: string[]; includeNative?: boolean; detachSharedStyle?: boolean; onDetachSharedStyleChange?: (value: boolean) => void }) {
   const { locale, tr } = usePropertyText()
-  const { doc, selection } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
-  const selected = ids || selection
+  const { doc, selection } = useEditorPanelSlice(
+    editor,
+    panel => ({ doc: panel.doc, selection: ids ? undefined : panel.selection }),
+    undefined,
+    [Boolean(ids)],
+  )
+  const selected = ids || selection || []
   const choices = useMemo(() => documentFontChoices(doc, locale), [doc.fonts, locale])
   const [query, setQuery] = useState(''), [target, setTarget] = useState('default'), [source, setSource] = useState('default')
   const [scope, setScope] = useState('selection'), [fallbacks, setFallbacks] = useState(false), [localDetach, setLocalDetach] = useState(false)

@@ -1533,3 +1533,97 @@ select option {
   background: var(--workspace-panel, #ffffff);
   color: var(--workspace-text, #1e1e1e);
 }
+
+/* Inspector 2.5D / 3D quick-entry pill button in Effects / Transform header. */
+.inspector h3 .inspector-3d-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 20px;
+  padding: 0 5px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--workspace-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+.inspector h3 .inspector-3d-quick-btn:hover:not(:disabled) {
+  background: var(--workspace-hover);
+  color: var(--workspace-text);
+}
+.inspector h3 .inspector-3d-quick-btn[aria-pressed="true"] {
+  border-color: var(--workspace-accent);
+  background: var(--workspace-selected);
+  color: var(--workspace-accent);
+}
+
+/* Sketch toolbar customization popover opened via toolbar right-click. */
+.sketch-customize-toolbar-popover {
+  min-width: 224px;
+  max-width: 280px;
+  padding: 10px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 10px;
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24), 0 2px 6px rgba(0, 0, 0, 0.12);
+  font-size: 12px;
+}
+.sketch-customize-toolbar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--workspace-border);
+}
+.sketch-customize-toolbar-reset {
+  padding: 2px 6px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--workspace-muted);
+  font-size: 11px;
+}
+.sketch-customize-toolbar-reset:hover {
+  background: var(--workspace-hover);
+  color: var(--workspace-text);
+}
+.sketch-customize-toolbar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sketch-customize-toolbar-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  line-height: 1.35;
+}
+.sketch-customize-toolbar-item input {
+  margin: 0;
+  flex: none;
+}
+
+/* Inline component rename form in Figma AssetsPanel. */
+.component-asset-renaming {
+  display: flex;
+  align-items: center;
+  padding: 6px;
+}
+.component-asset-rename-input {
+  width: 100%;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--workspace-accent);
+  border-radius: 5px;
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
+  font-size: 12px;
+}

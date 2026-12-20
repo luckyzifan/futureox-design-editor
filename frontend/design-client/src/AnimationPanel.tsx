@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { modalKeyDown } from './modal-keyboard'
 import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
@@ -1210,6 +1211,7 @@ export function AnimationPreview({
     setPlaying(false)
   }
   async function exportFrame() {
+    if (exportClient.current) return
     const client = new KernelClient()
     exportClient.current = client
     setExporting(true)
@@ -1228,6 +1230,7 @@ export function AnimationPreview({
       const blob = new Blob([new Uint8Array(frame.bytes)], { type: 'image/png' })
       const name = `${clip.name}-${Math.round(time)}ms.png`
       await saveExportBlob(blob, name, 'image/png', '.png')
+      if (exportClient.current !== client) return
       setAsset({
         url: URL.createObjectURL(blob),
         name,
@@ -1265,6 +1268,7 @@ export function AnimationPreview({
     }
   }
   async function exportVideo(format: 'mp4' | 'webm') {
+    if (exportClient.current) return
     const bridge = desktopBridge()?.videoEncode
     if (!bridge) {
       setError('桌面未提供 FFmpeg 编码')
@@ -1303,6 +1307,7 @@ export function AnimationPreview({
       const blob = new Blob([encoded.bytes], { type: encoded.mime })
       const name = motionFileName(clip.name, format)
       await saveExportBlob(blob, name, encoded.mime, `.${format}`)
+      if (exportClient.current !== client) return
       setAsset({
         url: URL.createObjectURL(blob),
         name,
@@ -1520,12 +1525,15 @@ export function AnimationPanel({
 }) {
   const { tr, locale } = useProfessionalDialogText()
   const { uiMode } = useInterfacePreferences()
-  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
-    clips = s.doc.animations?.filter((c) => c.pageId === s.page) || []
+  const s = useEditorPanelSlice(
+    editor,
+    panel => ({ doc: panel.doc, page: panel.page, selection: panel.selection }),
+  ),
+    clips = useMemo(() => s.doc.animations?.filter((c) => c.pageId === s.page) || [], [s.doc.animations, s.page])
   const [selected, setSelected] = useState(''),
     [includeDescendants, setIncludeDescendants] = useState(false),
     [time, setTime] = useState(1000),
-    [easing, setEasing] = useState<Easing>(structuredClone(easeInOut)),
+    [easing, setEasing] = useState<Easing>(() => structuredClone(easeInOut)),
     [selectedKey, setSelectedKey] = useState<SelectedKeyframe | null>(null),
     [preview, setPreview] = useState(false),
     [previewTime, setPreviewTime] = useState<number | null>(null),
@@ -1539,7 +1547,8 @@ export function AnimationPanel({
       warnings: string[]
     } | null>(null),
     [copied, setCopied] = useState(false)
-  const inlineClock = useRef(new PlaybackClock())
+  const [initialClock] = useState(() => new PlaybackClock())
+  const inlineClock = useRef(initialClock)
   const clip = clips.find((c) => c.id === selected) || clips[0]
 
   useEffect(() => () => onPreviewSample?.(null), [onPreviewSample])

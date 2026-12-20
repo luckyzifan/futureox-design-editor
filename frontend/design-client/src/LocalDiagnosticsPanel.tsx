@@ -20,6 +20,7 @@ const codeZh: Readonly<Record<string, string>> = {
   UNCAUGHT_ERROR: '未捕获错误',
   UNHANDLED_REJECTION: '未处理的异步拒绝',
   REACT_ERROR: '界面渲染错误',
+  PANEL_MODULE_LOAD_FAILED: '面板加载失败',
   STORAGE_ERROR: '存储错误',
   QUOTA_EXCEEDED: '存储空间不足',
   NETWORK_ERROR: '网络错误',

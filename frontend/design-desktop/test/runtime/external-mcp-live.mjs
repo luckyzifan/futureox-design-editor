@@ -206,8 +206,58 @@ function formatKimiActions(tools, actions, token) {
   }
 }
 
+export function resolveKimiCli1Command(lookup, env) {
+  const legacy = lookup('kimi-cli', env)
+  if (legacy) return legacy
+  const kimi = lookup('kimi', env)
+  // Legacy Kimi CLI 1.x ships as a Python launcher with an absolute shebang
+  // and supports `mcp test`. Kimi Code CLI 2.x (`kimi`) is a native binary
+  // without an `mcp` subcommand and must be exercised via --client-sessions=kimi-code.
+  return kimi && interpreterFromLauncher(kimi) ? kimi : null
+}
+
+function kimiCodeReport({ lookup, env }) {
+  const command = lookup('kimi', env)
+  if (!command || interpreterFromLauncher(command)) {
+    return {
+      id: 'kimi-code',
+      title: 'Kimi Code CLI',
+      status: 'missing_environment',
+      evidence: command ? 'kimi on PATH is a Python launcher (Kimi CLI 1.x), not Kimi Code CLI 2.x' : 'command not on PATH',
+      steps: LIVE_STEPS.map(id => step(id, 'not_run', 'client is not installed')),
+    }
+  }
+  return {
+    id: 'kimi-code',
+    title: 'Kimi Code CLI',
+    status: 'present_not_exercised',
+    evidence: 'Kimi Code CLI 2.x does not expose a model-free mcp test subcommand; exercise live tools via --client-sessions=kimi-code',
+    steps: LIVE_STEPS.map(id => step(id, 'not_run', 'requires --client-sessions=kimi-code')),
+  }
+}
+
+function dshReport({ lookup, env }) {
+  const command = lookup('dsh', env)
+  if (!command) {
+    return {
+      id: 'dsh',
+      title: 'DeepSeek Harness',
+      status: 'missing_environment',
+      evidence: 'command not on PATH',
+      steps: LIVE_STEPS.map(id => step(id, 'not_run', 'client is not installed')),
+    }
+  }
+  return {
+    id: 'dsh',
+    title: 'DeepSeek Harness',
+    status: 'present_not_exercised',
+    evidence: 'DeepSeek Harness does not expose a model-free mcp test subcommand; exercise live tools via --client-sessions=dsh',
+    steps: LIVE_STEPS.map(id => step(id, 'not_run', 'requires --client-sessions=dsh')),
+  }
+}
+
 function kimiReport({ spawnSync, lookup, config, tempDir, env, token }) {
-  const command = lookup('kimi-cli', env) ?? lookup('kimi', env)
+  const command = resolveKimiCli1Command(lookup, env)
   if (!command) {
     return { id: 'kimi-cli-1', title: 'Kimi CLI 1.x', status: 'missing_environment', evidence: 'command not on PATH', steps: LIVE_STEPS.map(id => step(id, 'not_run', 'client is not installed')) }
   }
@@ -234,7 +284,7 @@ function kimiReport({ spawnSync, lookup, config, tempDir, env, token }) {
 }
 
 async function kimiReportAsync({ spawn, lookup, config, tempDir, env, token }) {
-  const command = lookup('kimi-cli', env) ?? lookup('kimi', env)
+  const command = resolveKimiCli1Command(lookup, env)
   if (!command) {
     return { id: 'kimi-cli-1', title: 'Kimi CLI 1.x', status: 'missing_environment', evidence: 'command not on PATH', steps: LIVE_STEPS.map(id => step(id, 'not_run', 'client is not installed')) }
   }
@@ -375,7 +425,9 @@ export function runLiveExternalClients(config, { tempDir, env = process.env, spa
   const clients = [
     claudeReport({ spawnSync, lookup, config, tempDir, env, token: secret }),
     kimiReport({ spawnSync, lookup, config, tempDir, env, token: secret }),
+    kimiCodeReport({ lookup, env }),
     codexReport({ spawnSync, lookup, config, tempDir, env, token: secret }),
+    dshReport({ lookup, env }),
   ]
   if (JSON.stringify(clients).includes('FUTUREOX_DESIGN_BRIDGE_TOKEN') || (secret && JSON.stringify(clients).includes(secret))) {
     throw new Error('Live client report included a credential')
@@ -390,7 +442,9 @@ export async function runLiveExternalClientsAsync(config, { tempDir, env = proce
   const clients = [
     await claudeReportAsync({ spawn, lookup, config, tempDir, env, token: secret }),
     await kimiReportAsync({ spawn, lookup, config, tempDir, env, token: secret }),
+    kimiCodeReport({ lookup, env }),
     await codexReportAsync({ spawn, lookup, config, tempDir, env, token: secret }),
+    dshReport({ lookup, env }),
   ]
   if (JSON.stringify(clients).includes('FUTUREOX_DESIGN_BRIDGE_TOKEN') || (secret && JSON.stringify(clients).includes(secret))) {
     throw new Error('Live client report included a credential')
@@ -409,8 +463,8 @@ function formatOldConfigAfterRevoke(result, secret) {
 
 export function verifyOldConfigAfterRevoke(config, { tempDir, env = process.env, spawnSync = defaultSpawnSync, lookup = commandPath, token } = {}) {
   const secret = token ?? config.env?.FUTUREOX_DESIGN_BRIDGE_TOKEN
-  const command = lookup('kimi-cli', env) ?? lookup('kimi', env)
-  if (!command) return { status: 'missing_environment', evidence: 'Kimi CLI is not installed' }
+  const command = resolveKimiCli1Command(lookup, env)
+  if (!command) return { status: 'missing_environment', evidence: 'Kimi CLI 1.x is not installed' }
   const share = path.join(tempDir, 'revoked-kimi-cli')
   writePrivateJson(path.join(share, 'mcp.json'), kimiConfig(config))
   const result = run(spawnSync, command, ['mcp', 'test', 'futureox_design'], { env: { ...env, KIMI_SHARE_DIR: share } })
@@ -419,8 +473,8 @@ export function verifyOldConfigAfterRevoke(config, { tempDir, env = process.env,
 
 export async function verifyOldConfigAfterRevokeAsync(config, { tempDir, env = process.env, spawn = defaultSpawn, lookup = commandPath, token } = {}) {
   const secret = token ?? config.env?.FUTUREOX_DESIGN_BRIDGE_TOKEN
-  const command = lookup('kimi-cli', env) ?? lookup('kimi', env)
-  if (!command) return { status: 'missing_environment', evidence: 'Kimi CLI is not installed' }
+  const command = resolveKimiCli1Command(lookup, env)
+  if (!command) return { status: 'missing_environment', evidence: 'Kimi CLI 1.x is not installed' }
   const share = path.join(tempDir, 'revoked-kimi-cli')
   writePrivateJson(path.join(share, 'mcp.json'), kimiConfig(config))
   const result = await runAsync(spawn, command, ['mcp', 'test', 'futureox_design'], { env: { ...env, KIMI_SHARE_DIR: share } })

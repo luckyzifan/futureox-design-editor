@@ -346,12 +346,12 @@ export function CanvasSceneAnnotationsSvg({
         )}
         {utilityPins}
         {!hidePanChrome &&
-          widthNode &&
-          widthHandles.map((h) => {
+          widthNode && (() => {
+            const m = worldMatrix(state.doc, widthNode.id, editor.parentMap(state.doc))
+            return widthHandles.map((h) => {
             const st = widthNode.strokes[state.widthStroke],
               p = st.widthProfile![h.index]
-            const m = worldMatrix(state.doc, widthNode.id),
-              factor = (st.width / 2) * (st.align === 'center' ? 1 : 2)
+            const factor = (st.width / 2) * (st.align === 'center' ? 1 : 2)
             const center = apply(m, h.point)
             const ends = (['left', 'right'] as const).map((side) => {
               const sign = side === 'left' ? 1 : -1
@@ -388,7 +388,8 @@ export function CanvasSceneAnnotationsSvg({
                 ))}
               </g>
             )
-          })}
+          })
+          })()}
         {(() => {
           if (hidePanChrome || selection.size !== 1) return null
           const frame = state.doc.nodes[[...selection][0]]
@@ -466,6 +467,32 @@ export function CanvasSceneAnnotationsSvg({
                 d={d} fill="none" stroke={color} strokeWidth={2 / zoom} strokeLinejoin="round"
                 fillRule="evenodd" pointerEvents="none" />
             }
+            // Group and Auto-Layout containers render a dashed hover outline to
+            // distinguish containers from regular leaf shapes.
+            const hoverContainerKind = !node.mask
+              ? node.kind === 'group'
+                ? 'group'
+                : node.layout?.mode && node.layout.mode !== 'none'
+                  ? 'auto-layout'
+                  : null
+              : null
+            if (hoverContainerKind) {
+              return (
+                <polygon
+                  data-testid="canvas-hover-outline"
+                  data-chrome="hover"
+                  data-hover-container={hoverContainerKind}
+                  data-node-id={hover}
+                  points={points.map(point => `${point.x},${point.y}`).join(' ')}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={HOVER_STROKE_PX}
+                  strokeDasharray={hoverContainerKind === 'group' ? '4 3' : '6 3'}
+                  vectorEffect="non-scaling-stroke"
+                  pointerEvents="none"
+                />
+              )
+            }
             const d = crispOutlinePath(points, displayView, HOVER_STROKE_PX)
             if (!d) return null
             return (
@@ -491,9 +518,35 @@ export function CanvasSceneAnnotationsSvg({
         (exactOverlayMatches || ownedDrag?.kind === 'width') &&
         (() => {
           const e = currentScene.entry(hover)
-          if (!e || !state.doc.nodes[hover]) return null
+          const node = state.doc.nodes[hover]
+          if (!e || !node) return null
           const points = selectionMemberCorners(state.doc, hover, e.matrix)
           if (!points) return null
+          const color = node.mask ? MASK_OUTLINE_GREEN : uiMode === 'sketch' ? selectionColor
+            : componentChromeNode(node) ? COMPONENT_PURPLE : HOVER_BLUE
+          const hoverContainerKind = !node.mask
+            ? node.kind === 'group'
+              ? 'group'
+              : node.layout?.mode && node.layout.mode !== 'none'
+                ? 'auto-layout'
+                : null
+            : null
+          if (hoverContainerKind) {
+            return (
+              <polygon
+                data-testid="canvas-hover-outline"
+                data-chrome="hover"
+                data-hover-container={hoverContainerKind}
+                data-node-id={hover}
+                points={points.map(point => `${point.x * zoom + displayView.x},${point.y * zoom + displayView.y}`).join(' ')}
+                fill="none"
+                stroke={color}
+                strokeWidth={HOVER_STROKE_PX}
+                strokeDasharray={hoverContainerKind === 'group' ? '4 3' : '6 3'}
+                pointerEvents="none"
+              />
+            )
+          }
           const d = crispScreenOutlinePath(points, displayView, size.width, size.height, HOVER_STROKE_PX)
           if (!d) return null
           return (
@@ -502,8 +555,7 @@ export function CanvasSceneAnnotationsSvg({
               data-chrome="hover"
               data-node-id={hover}
               d={d}
-              fill={state.doc.nodes[hover].mask ? MASK_OUTLINE_GREEN : uiMode === 'sketch' ? selectionColor
-                : componentChromeNode(state.doc.nodes[hover]) ? COMPONENT_PURPLE : HOVER_BLUE}
+              fill={color}
               stroke="none"
               shapeRendering="crispEdges"
               pointerEvents="none"

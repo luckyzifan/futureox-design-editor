@@ -1,4 +1,5 @@
 import type { DesktopBridge } from '../desktop'
+import { recordLocalError } from '../local-diagnostics'
 import type { PreparationMethod } from './preparation-channel'
 import { CancellationPoll } from './cancellation-poll'
 import { subscribePowerState } from './power-source'
@@ -175,7 +176,7 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
     for (const pending of active.values()) pending.settle()
     for (const poll of polls) poll.stop()
     polls.clear()
-    void session.then(owner => bridge.close(owner)).catch(error => console.warn('Native preparation cleanup failed', error))
+    void session.then(owner => bridge.close(owner)).catch(error => recordLocalError('runtime', error, 'OPERATION_FAILED'))
   }
   const serialize = async (value: unknown): Promise<string> => {
     const owner = await session

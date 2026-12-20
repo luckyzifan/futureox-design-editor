@@ -42,6 +42,8 @@ describe('KERNEL_ERROR_CODES & base64ToBytes', () => {
     expect(isPreviewCancelledError(new Error('OTHER_FAILURE'))).toBe(false)
     expect(isDocumentCapacityError(new Error('DOCUMENT_TOO_LARGE'))).toBe(true)
     expect(isDocumentCapacityError('DOCUMENT_RESOURCE_LIMIT: limit')).toBe(true)
+    expect(isDocumentCapacityError('NATIVE_RENDER_TOO_LARGE: chunked document totalBytes exceeds limit')).toBe(true)
+    expect(isKernelErrorCode('GPU_DEVICE_LOST: adapter lost', KERNEL_ERROR_CODES.GPU_DEVICE_LOST)).toBe(true)
     expect(isDocumentCapacityError('OTHER_FAILURE')).toBe(false)
     expect(isKernelErrorCode(new Error('OTHER_FAILURE'), KERNEL_ERROR_CODES.DERIVED_STATE_STALE)).toBe(false)
   })

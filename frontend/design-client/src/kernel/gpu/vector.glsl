@@ -428,15 +428,6 @@ vec4 softwareOver(vec4 dst,vec4 src){
  uvec4 a=softwareEncodeBytes(src);uvec4 b=softwareEncodeBytes(dst);
  return softwareByteValue(min(a+(b*(255u-a.w)+uvec4(127u))/255u,uvec4(255u)));
 }
-vec4 figmaSampleQ8(uvec4 p0,uvec4 p1,uvec4 p2,uvec4 p3,uint wx,uint wy) {
-    if(softwareRasterByte()){return softwareByteValue(softwareSampleBytes(p0,p1,p2,p3,wx,wy));}
-    uint w0=(256u-wx)*(256u-wy);
-    uint w1=wx*(256u-wy);
-    uint w2=(256u-wx)*wy;
-    uint w3=wx*wy;
-    uvec4 sum=p0*w0+p1*w1+p2*w2+p3*w3;
-    return vec4(figmaNormalizeQ4((sum.x+2048u)>>12u),figmaNormalizeQ4((sum.y+2048u)>>12u),figmaNormalizeQ4((sum.z+2048u)>>12u),figmaNormalizeQ4((sum.w+2048u)>>12u));
-}
 vec2 figmaSampleQ8Pair(uvec2 p0,uvec2 p1,uvec2 p2,uvec2 p3,uint wx,uint wy) {
     if(softwareRasterByte()){
         uint top=softwareLerpByte(p0.x,p1.x,wx);
@@ -455,13 +446,22 @@ vec2 figmaSampleQ8Pair(uvec2 p0,uvec2 p1,uvec2 p2,uvec2 p3,uint wx,uint wy) {
     uint alpha=p0.y*w0+p1.y*w1+p2.y*w2+p3.y*w3;
     return vec2(figmaNormalizeQ4((color+2048u)>>12u),figmaNormalizeQ4((alpha+2048u)>>12u));
 }
-uvec2 bytePairAt(sampler2D tex,vec2 p,vec4 r,uint channel){
+uvec2 bytePairAt(highp sampler2D tex,vec2 p,vec4 r,uint channel){
  vec4 texel=at(tex,p,r);
  return uvec2(uint(roundEven(texel[channel]*255.)),uint(roundEven(texel.w*255.)));
 }
-uvec2 bytePairClamped(sampler2D tex,ivec2 p,ivec2 last,uint channel){
+uvec2 bytePairClamped(highp sampler2D tex,ivec2 p,ivec2 last,uint channel){
  vec4 texel=texelFetch(tex,clamp(p,ivec2(0),last),0);
  return uvec2(uint(roundEven(texel[channel]*255.)),uint(roundEven(texel.w*255.)));
+}
+vec4 figmaSampleQ8(uvec4 p0,uvec4 p1,uvec4 p2,uvec4 p3,uint wx,uint wy) {
+    if(softwareRasterByte()){return softwareByteValue(softwareSampleBytes(p0,p1,p2,p3,wx,wy));}
+    uint w0=(256u-wx)*(256u-wy);
+    uint w1=wx*(256u-wy);
+    uint w2=(256u-wx)*wy;
+    uint w3=wx*wy;
+    uvec4 sum=p0*w0+p1*w1+p2*w2+p3*w3;
+    return vec4(figmaNormalizeQ4((sum.x+2048u)>>12u),figmaNormalizeQ4((sum.y+2048u)>>12u),figmaNormalizeQ4((sum.z+2048u)>>12u),figmaNormalizeQ4((sum.w+2048u)>>12u));
 }
 uint figmaNormalizedResolveSum(uint sum) {
     uint quotient=sum/4u;
@@ -621,8 +621,8 @@ float textureClipWeightQ4(highp sampler2D math,uint original,uint displaced){
  uint index=high*(high+1u)/2u+low;
  float a=uintBitsToFloat(textureClipReadWord(math,original));
  float b=uintBitsToFloat(textureClipReadWord(math,displaced));
- uint packedWord=textureClipReadWord(math,4081u+index/8u);
- uint code=(packedWord>>((index%8u)*4u))&15u;
+ uint packed=textureClipReadWord(math,4081u+index/8u);
+ uint code=(packed>>((index%8u)*4u))&15u;
  return uintBitsToFloat(floatBitsToUint(mulRN(a,b))+code-5u);
 }
 float textureClipWeight(highp sampler2D math,float original,float displaced){
@@ -916,7 +916,9 @@ vec2 opticalRayChannelAlpha(vec2 p,vec2 delta,float factor,uint channel){
  }
  vec2 offset=vec2(addRN(u[11].x,mulRN(delta.x,factor)),addRN(u[11].y,mulRN(delta.y,factor)));
  vec2 base=p+floor(offset);vec2 k=offset-floor(offset);
- if(!BYTE_SURFACE){return bsBilinearChannelAlpha(at(sourceA,base,u[1]),at(sourceA,base+vec2(1,0),u[1]),at(sourceA,base+vec2(0,1),u[1]),at(sourceA,base+vec2(1,1),u[1]),k,channel,uint(u[63].w),uint(u[63].z));}
+ if(!BYTE_SURFACE){
+  return bsBilinearChannelAlpha(at(sourceA,base,u[1]),at(sourceA,base+vec2(1,0),u[1]),at(sourceA,base+vec2(0,1),u[1]),at(sourceA,base+vec2(1,1),u[1]),k,channel,uint(u[63].w),uint(u[63].z));
+ }
  uvec2 a=bytePairAt(sourceA,base,u[1],channel);
  uvec2 b=bytePairAt(sourceA,base+vec2(1,0),u[1],channel);
  uvec2 c=bytePairAt(sourceA,base+vec2(0,1),u[1],channel);

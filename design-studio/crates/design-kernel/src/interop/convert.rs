@@ -125,8 +125,7 @@ pub fn is_sketch_file(bytes: &[u8]) -> bool {
 /// A `.fig` bundle is a zip containing `canvas.fig` (Kiwi scene graph) or a
 /// raw `fig-kiwi` stream.
 pub fn is_fig_file(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"fig-kiwi")
-        || matches!(read_zip(bytes), Ok(files) if files.contains_key("canvas.fig"))
+    bytes.starts_with(b"fig-kiwi") || is_fig_archive(bytes)
 }
 
 /// Detect and import either supported foreign format in one call.
@@ -140,9 +139,9 @@ pub fn import_any(bytes: &[u8]) -> Result<Document> {
     // Sniff once so a zip-shaped bundle that fails archive admission keeps its
     // resource-limit diagnostic instead of falling through to the generic
     // "markers not found" message that hides the real rejection reason.
-    let sniffed = read_zip(bytes);
+    let sniffed = read_fig_zip(bytes);
     let sketch = matches!(&sniffed, Ok(files) if sketch_archive_markers(files));
-    let fig = matches!(&sniffed, Ok(files) if files.contains_key("canvas.fig"));
+    let fig = matches!(&sniffed, Ok(files) if fig_archive_markers(files));
     if sketch {
         return import_sketch(bytes);
     }

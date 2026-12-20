@@ -11,6 +11,7 @@ Executable contracts and tests are the source of truth for engineering rules:
 
 - Project overview: [README.md](../README.md) · [README.zh-CN.md](../README.zh-CN.md) · [CONTRIBUTING.md](../CONTRIBUTING.md)
 - End-user desktop usage & roadmap: [USAGE.zh-CN.md](USAGE.zh-CN.md) · [ROADMAP.md](ROADMAP.md)
+- Language and shader boundaries: [LANGUAGE_BOUNDARIES.zh-CN.md](LANGUAGE_BOUNDARIES.zh-CN.md)
 - Figma/Sketch feature parity (2026-12-09): [FEATURE_PARITY_FIGMA_SKETCH_20261209.zh-CN.md](FEATURE_PARITY_FIGMA_SKETCH_20261209.zh-CN.md)
 - Plugin format/API/platform support matrix and gaps (2026-12-20): [PLUGIN_SUPPORT_MATRIX_20261220.zh-CN.md](PLUGIN_SUPPORT_MATRIX_20261220.zh-CN.md)
 - Native CLI plugin ABI v1 (2026-12-20): [NATIVE_PLUGIN_ABI_20261220.zh-CN.md](NATIVE_PLUGIN_ABI_20261220.zh-CN.md)

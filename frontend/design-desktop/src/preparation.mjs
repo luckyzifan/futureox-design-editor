@@ -6,11 +6,24 @@ import path from 'node:path'
 import { createRenderDiagnostics, PREFIX } from './render-terminal-diagnostics.mjs'
 import { MAX_LANE_BYTES } from './transfer-budget.mjs'
 import { rendererHostMethods } from './preparation-protocol.mjs'
+import { hasHostPathOrOsError } from './security.mjs'
+import { createHostErrorReporter } from './host-error-log.mjs'
+
+const reportPreparationHostError = createHostErrorReporter()
+
+export function sanitizePreparationError(error, fallback = 'Native preparation failed') {
+ const raw = typeof error === 'string' ? error : (error instanceof Error && error.message ? error.message : String(error ?? ''))
+ const cleaned = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim()
+ if (!cleaned || hasHostPathOrOsError(cleaned)) return fallback
+ return cleaned.slice(0, 512)
+}
 // Renderer-visible names come from preparation-methods-v1.ts. Private source
 // snapshots stay on loadSourceSnapshot, and codec names stay in the Node worker.
 const methods=rendererHostMethods()
 const sourceSnapshotRequests=new WeakSet()
 const cpuRenderMethods=new Set(['render_linear','render_png','render_color_png','render_region_png','render_cpu_frame'])
+const POSE_PORT_METHODS=new Set(['apply_interaction_transforms','apply_document_patch_with_damage','compile_gpu_packet'])
+const CANVAS_PATCH_OPTION_KEYS=new Set(['expectedBaseReceipt','bitmapRotation','analyticDisplayDamage'])
 // A single host-wide ledger includes every preparation/codec session. A close
 // rejects callers immediately but holds their leases until the worker exits:
 // rejecting a promise does not free a clone already queued in another thread.
@@ -79,11 +92,15 @@ export class NativePreparation {
   const sourceSnapshot=!!request&&sourceSnapshotRequests.has(request)
   if(sourceSnapshot)sourceSnapshotRequests.delete(request)
   const codecReset=this.codecOnly&&request?.method==='reset'&&Array.isArray(request.args)&&request.args.length===0
-  if(!request||!['canvas','interaction'].includes(request.lane)||(!methods.has(request.method)&&!sourceSnapshot&&!codecReset)||!Array.isArray(request.args)||request.args.length>3)
+  if(!request||(request.lane!=='canvas'&&request.lane!=='interaction')||(!methods.has(request.method)&&!sourceSnapshot&&!codecReset)||!Array.isArray(request.args)||request.args.length>3)
    return Promise.reject(Error('Invalid native preparation request'))
   if(this.pending.size>=32||this.sequence>=0xffffffff)return Promise.reject(Error('Native preparation queue or sequence limit exceeded'))
-  if(request.cancellationId!==undefined&&((request.method!=='compile_gpu_packet'&&request.method!=='render_cpu_frame')||!Number.isSafeInteger(request.cancellationId)||request.cancellationId<=0||
-    [...this.pending.values()].some(p=>p.cancellationId===request.cancellationId)))return Promise.reject(Error('Invalid preparation cancellation owner'))
+  if(request.cancellationId!==undefined){
+   let duplicate=false
+   for(const p of this.pending.values()){if(p.cancellationId===request.cancellationId){duplicate=true;break}}
+   if((request.method!=='compile_gpu_packet'&&request.method!=='render_cpu_frame')||!Number.isSafeInteger(request.cancellationId)||request.cancellationId<=0||duplicate)
+    return Promise.reject(Error('Invalid preparation cancellation owner'))
+  }
   const id=this.sequence+1
   const input=request.diagnostics
   const diagnostic=this.diagnostics.enabled&&input&&Number.isSafeInteger(input.originChannelId)&&input.originChannelId>=0&&input.originChannelId<=0xffffffffffff&&Number.isSafeInteger(input.requestId)&&input.requestId>=0&&Number.isSafeInteger(input.preparationId)&&input.preparationId>0
@@ -187,8 +204,19 @@ function portMovesArrayBuffers(port, readyMessage = { terminalReady: true }) {
 }
 function releasePoseBuffers(transfers) {
   if (!transfers.length) return
+  // Prefer ES2024 ArrayBuffer.prototype.transfer(0) to detach backing storage
+  // synchronously in-process without spawning/closing a MessageChannel per frame.
+  let fallback
+  for (let i = 0; i < transfers.length; i++) {
+    const buffer = transfers[i]
+    if (typeof buffer?.transfer === 'function') {
+      try { buffer.transfer(0); continue } catch { /* fall through to channel sink */ }
+    }
+    (fallback ??= []).push(buffer)
+  }
+  if (!fallback) return
   const sink = new MessageChannel()
-  try { sink.port1.postMessage(null, transfers) }
+  try { sink.port1.postMessage(null, fallback) }
   catch { /* The peer already holds its clone. Keeping the source is safer than retiring the session. */ }
   finally { sink.port1.close(); sink.port2.close() }
 }
@@ -198,7 +226,8 @@ export function bindPosePreparationPort(port,worker,current,retire){
  let active=0,last=0,closed=false
  let movesBuffers=false
  const fatal=error=>{
-  if(!closed&&current())port.postMessage({fatal:String(error)})
+  reportPreparationHostError('preparation-fatal')
+  if(!closed&&current())port.postMessage({fatal:sanitizePreparationError(error,'Terminal preparation session failed')})
   closed=true;retire();port.close()
  }
  const unwrap=port instanceof ThreadMessagePort?message=>message:event=>event?.data
@@ -209,7 +238,7 @@ export function bindPosePreparationPort(port,worker,current,retire){
   if(data?.cancel!==undefined){if(active&&data.cancel===active)worker.cancel(active);return}
   const {id,lane,method,args,cancellable,diagnostics}=data??{}
   if(active||!Number.isSafeInteger(id)||id<=last||lane!=='interaction'||
-     !['apply_interaction_transforms','apply_document_patch_with_damage','compile_gpu_packet'].includes(method)||
+     !POSE_PORT_METHODS.has(method)||
      !Array.isArray(args)||typeof args[0]!=='string'||
      (args.length!==1&&!(method==='compile_gpu_packet'&&args.length===2&&args[1]===2))){
    port.postMessage({id,error:'Invalid terminal preparation request'});return
@@ -237,9 +266,8 @@ export function bindPosePreparationPort(port,worker,current,retire){
  * ordinary calls without stalling behind main-thread UI rendering. */
 function validCanvasPatchOptions(value) {
  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
- const allowed = new Set(['expectedBaseReceipt', 'bitmapRotation', 'analyticDisplayDamage'])
  for (const key of Object.keys(value)) {
-  if (!allowed.has(key)) return false
+  if (!CANVAS_PATCH_OPTION_KEYS.has(key)) return false
  }
  if (Object.hasOwn(value, 'bitmapRotation') && typeof value.bitmapRotation !== 'boolean') return false
  if (Object.hasOwn(value, 'analyticDisplayDamage') &&
@@ -249,7 +277,8 @@ function validCanvasPatchOptions(value) {
 export function bindCanvasPatchPort(port,worker,current,retire){
  let active=0,last=0,closed=false
  const fatal=error=>{
-  if(!closed&&current())port.postMessage({fatal:String(error)})
+  reportPreparationHostError('preparation-fatal')
+  if(!closed&&current())port.postMessage({fatal:sanitizePreparationError(error,'Canvas patch preparation session failed')})
   closed=true;retire();port.close()
  }
  const unwrap=port instanceof ThreadMessagePort?message=>message:event=>event?.data
@@ -280,7 +309,8 @@ export function bindCanvasCompilePort(port,worker,current,retire){
  let active=0,last=0,closed=false
  let movesBuffers=false
  const fatal=error=>{
-  if(!closed&&current())port.postMessage({fatal:String(error)})
+  reportPreparationHostError('preparation-fatal')
+  if(!closed&&current())port.postMessage({fatal:sanitizePreparationError(error,'Canvas compile preparation session failed')})
   closed=true;retire();port.close()
  }
  const unwrap=port instanceof ThreadMessagePort?message=>message:event=>event?.data

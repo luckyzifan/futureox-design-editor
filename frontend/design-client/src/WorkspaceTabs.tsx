@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, File, CirclePlus, X } from 'lucide-react'
 import type { DesktopSession } from './desktop-session'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
@@ -38,7 +38,7 @@ function revealWorkspaceError(platform: ReturnType<typeof shortcutPlatform>, en:
   return en ? 'Could not show the workspace in File Manager' : '无法在文件管理器中显示工作副本'
 }
 
-export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOpenNewTab, newDocumentTab, onActivateDocument }: {
+export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOpenNewTab, newDocumentTab, onActivateDocument }: {
   session: DesktopSession; activeId: string; sidebar?: boolean; editor?: Editor; onOpenNewTab?: () => void
   newDocumentTab?: { selected: boolean; select: () => void; close: () => void }
   onActivateDocument?: () => void
@@ -106,8 +106,11 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
   // Each layout keeps its own order. Reordering the Sketch document list does not rearrange Figma's tab strip.
   const orders = sidebar ? sketchOrders : figmaOrders
   const [order, setOrder] = useState(() => orders.get(session) ?? [])
-  const rank = new Map(order.map((id, i) => [id, i]))
-  const shown = order.length ? [...tabs].sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length)) : tabs
+  const shown = useMemo(() => {
+    if (!order.length) return tabs
+    const rank = new Map(order.map((id, i) => [id, i]))
+    return [...tabs].sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length))
+  }, [order, tabs])
   const scrollTabIntoView = (element: HTMLElement | null) => {
     const list = tablistRef.current
     if (!list || !element) return
@@ -225,6 +228,7 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
   const docsLabel = en ? 'Documents' : '文档'
   const disclosureLabel = en ? (expanded ? 'Hide Document List' : 'Show Document List') : (expanded ? '隐藏文档列表' : '显示文档列表')
   const menuTab = menu ? shown.find(tab => tab.id === menu.id) : undefined
+  const menuTabIndex = menuTab ? shown.findIndex(tab => tab.id === menuTab.id) : -1
   // Only documents opened from a disk file this session expose source actions.
   const menuSource = menuTab ? session.sourceNameFor?.(menuTab.id) : undefined
   function beginRename(id: string) {
@@ -246,6 +250,24 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
     setBusy(true)
     try {
       for (const tab of others) {
+        if (!await closeTabWithHistory(tab)) break
+      }
+    } finally { setBusy(false) }
+  }
+  async function closeTabsToRight(id: string) {
+    setMenu(null)
+    if (busy) return
+    const index = shown.findIndex(tab => tab.id === id)
+    if (index < 0 || index >= shown.length - 1) return
+    const toClose = shown.slice(index + 1)
+    if (!toClose.length) return
+    if (toClose.some(tab => tab.id === activeId)) {
+      const switched = await activateDocument(id)
+      if (!switched) return
+    }
+    setBusy(true)
+    try {
+      for (const tab of toClose) {
         if (!await closeTabWithHistory(tab)) break
       }
     } finally { setBusy(false) }
@@ -345,7 +367,18 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
           onContextMenu={event => {
             event.preventDefault()
             event.stopPropagation()
-            setMenu({ id: tab.id, x: event.clientX, y: event.clientY })
+            const rect = event.currentTarget.getBoundingClientRect()
+            const x = event.clientX || rect.left
+            const y = event.clientY || rect.bottom
+            setMenu({ id: tab.id, x, y })
+          }}
+          onKeyDown={event => {
+            if (event.repeat || event.nativeEvent.isComposing || event.keyCode === 229) return
+            if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
+            event.preventDefault()
+            event.stopPropagation()
+            const rect = event.currentTarget.getBoundingClientRect()
+            setMenu({ id: tab.id, x: rect.left, y: rect.bottom })
           }}
           onAuxClick={event => {
             if (event.button !== 1 || busy) return
@@ -424,6 +457,11 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
         onClick={() => { setMenu(null); void open(() => closeTabWithHistory(menuTab)) }}>{en ? 'Close' : '关闭'}</button>
       <button type="button" role="menuitem" data-menu-command="close-other-tabs" disabled={busy || shown.length < 2}
         onClick={() => void closeOtherTabs(menuTab.id)}>{sidebar ? (en ? 'Close other documents' : '关闭其他文档') : (en ? 'Close other tabs' : '关闭其他标签')}</button>
+      <button type="button" role="menuitem" data-menu-command="close-tabs-to-right"
+        disabled={busy || menuTabIndex < 0 || menuTabIndex >= shown.length - 1}
+        onClick={() => void closeTabsToRight(menuTab.id)}>
+        {sidebar ? (en ? 'Close documents below' : '关闭下方文档') : (en ? 'Close tabs to the right' : '关闭右侧标签')}
+      </button>
       <button type="button" role="menuitem" data-menu-command="close-all-tabs" disabled={busy || shown.length < 2}
         onClick={() => void closeAllTabs(menuTab.id)}>{sidebar ? (en ? 'Close all documents' : '关闭全部文档') : (en ? 'Close all tabs' : '关闭全部标签')}</button>
       {closedTabs.length > 0 && <button type="button" role="menuitem" data-menu-command="reopen-closed-tab" disabled={busy}
@@ -442,4 +480,4 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
         onClick={() => void revealWorkspace()}>{revealWorkspaceLabel(shortcutPlatform(), en)}</button>
     </ActionContextMenu>}
   </nav>
-}
+})
