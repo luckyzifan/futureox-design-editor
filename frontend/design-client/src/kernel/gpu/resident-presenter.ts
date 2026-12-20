@@ -1,4 +1,4 @@
-import { PresenterTexturePool } from './presenter-texture-pool'
+import { PresenterTexturePool, type PresenterTextureKey } from './presenter-texture-pool'
 import type { Rect } from './types'
 import { MAX_NAVIGATION_GAPS, NAVIGATION_BACKING_BYTES } from '../navigation-backing'
 import { PresenterPayloadLedger, type PayloadToken } from './presenter-payload-ledger'
@@ -203,7 +203,7 @@ export class ResidentPresenter {
   private sampler: GPUSampler
   private uniforms: GPUBuffer
   private readonly pool?: PresenterTexturePool
-  private textures = new Map<number, { reusable?: boolean; texture: GPUTexture; bytes: number; bind: GPUBindGroup; payload: PayloadToken; background?:PageBackgroundProof; content?:PixelContentProof; raster?:{view:CanvasCamera; rect:Rect; gutter:number}; repair?:{owner:object;bounds:PaintRect;rects?:PaintRect[]}; constantBackground?:boolean;linear?:boolean;samples?:1|4 }>()
+  private textures = new Map<number, { reusable?: boolean; texture: GPUTexture; view: GPUTextureView; poolKey?: PresenterTextureKey; bytes: number; bind: GPUBindGroup; payload: PayloadToken; background?:PageBackgroundProof; content?:PixelContentProof; raster?:{view:CanvasCamera; rect:Rect; gutter:number}; repair?:{owner:object;bounds:PaintRect;rects?:PaintRect[]}; constantBackground?:boolean;linear?:boolean;samples?:1|4 }>()
   private readonly composedViewports = new WeakSet<GPUTexture>()
   private readonly clippedReplays = new WeakMap<
     GPUTexture,
@@ -501,32 +501,43 @@ export class ResidentPresenter {
     if (this.disposed) throw Error('Display device retired')
     if(samples!==1&&samples!==4||samples===4&&!linear)throw Error('Invalid retained sample encoding')
     const bytes = width * height * (linear?8:4)*samples
-    const reusable = !!this.pool && fullOverwrite && !linear && samples === 1
-    const cached = reusable ? this.pool?.take(width, height) : undefined
+    const format = linear ? 'rgba16float' : this.format
+    const usage =
+      GPUTextureUsage.RENDER_ATTACHMENT |
+      GPUTextureUsage.TEXTURE_BINDING |
+      GPUTextureUsage.COPY_DST |
+      GPUTextureUsage.COPY_SRC
+    const layout = samples===4?this.sampleLayout:this.layout
+    const key: PresenterTextureKey = { width, height, format, linear, samples, usage, layout }
+    const reusable = !!this.pool && fullOverwrite
+    const cached = reusable ? this.pool?.take(key) : undefined
     let texture: GPUTexture | undefined = cached?.texture
     let payload: PayloadToken | undefined
     try {
       payload = this.payload.reserve(bytes)
-      texture ??= this.device.createTexture({
-      size: [width, height,samples],
-      format: linear?'rgba16float':this.format,
-      usage:
-        GPUTextureUsage.RENDER_ATTACHMENT |
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_DST |
-        GPUTextureUsage.COPY_SRC,
-      })
+      let view: GPUTextureView, bind: GPUBindGroup
+      if (cached && texture) {
+        view = cached.view
+        bind = cached.bind
+      } else {
+        texture ??= this.device.createTexture({
+        size: [width, height,samples],
+        format,
+        usage,
+        })
+        view = texture.createView({dimension:samples===4?'2d-array':'2d'})
+        bind = this.device.createBindGroup({
+          layout,
+          entries: [
+            { binding: 0, resource: { buffer: this.uniforms, size: 48 } },
+            { binding: 1, resource: view },
+            { binding: 2, resource: this.sampler },
+          ],
+        })
+      }
       const id = ++nextTexture
-      const bind = cached?.bind ?? this.device.createBindGroup({
-        layout: samples===4?this.sampleLayout:this.layout,
-        entries: [
-          { binding: 0, resource: { buffer: this.uniforms, size: 48 } },
-          { binding: 1, resource: texture.createView({dimension:samples===4?'2d-array':'2d'}) },
-          { binding: 2, resource: this.sampler },
-        ],
-      })
       this.payload.commit(payload)
-      this.textures.set(id, { texture, bytes, bind, payload, background, content,linear,samples, reusable })
+      this.textures.set(id, { texture, view, poolKey: reusable ? key : undefined, bytes, bind, payload, background, content,linear,samples, reusable })
       this.bytes += bytes
       this.captures++
       return { id, texture }
@@ -589,7 +600,7 @@ export class ResidentPresenter {
     const entry = this.disposed ? undefined : this.textures.get(slot)
     return entry && (this.clippedReplays.get(entry.texture)?.token ?? (entry.reusable ? entry.payload : entry.texture))
   }
-  private retireTile(entry: { texture: GPUTexture; bytes: number; bind: GPUBindGroup; payload: PayloadToken; reusable?: boolean }) {
+  private retireTile(entry: { texture: GPUTexture; view: GPUTextureView; poolKey?: PresenterTextureKey; bytes: number; bind: GPUBindGroup; payload: PayloadToken; reusable?: boolean }) {
     const { texture } = entry
     this.affineBinds.delete(texture)
     // A displayed capture still owns its texture. Transfer its allocation to
@@ -598,8 +609,8 @@ export class ResidentPresenter {
       this.backbuffer.borrowed = undefined
       return
     }
-    const completed = entry.reusable && !this.disposed && !this.payload.snapshot().closed
-      ? this.pool?.retire(entry) : undefined
+    const completed = entry.reusable && entry.poolKey && !this.disposed && !this.payload.snapshot().closed
+      ? this.pool?.retire({ key: entry.poolKey, texture, view: entry.view, bind: entry.bind, bytes: entry.bytes }) : undefined
     if (completed) {
       this.textureSerials?.delete(texture)
       this.clippedReplays.delete(texture)
@@ -1963,7 +1974,7 @@ export class ResidentPresenter {
    * linear/backbuffer targets) without tearing down the presenter or swapchain. */
   reclaimIdle() {
     if (this.disposed) return
-    this.pool?.clear()
+    this.pool?.reclaim()
     this.clearBitmapPresentation()
     if (this.navigationBacking) {
       this.payload.retire(this.navigationBacking)
