@@ -8,7 +8,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub(crate) mod axis;
 mod grid_solver;
+use axis::*;
 use grid_solver::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -509,6 +511,9 @@ impl Node {
         self.sizing_ref().clone()
     }
     pub fn validate_layout(&self) -> Result<(), String> {
+        if !axis::target_aspect_ratio_valid(self.target_aspect_ratio) {
+            return Err("Invalid target aspect ratio".into());
+        }
         let valid = |v: f64, lo: f64, hi: f64| v.is_finite() && (lo..=hi).contains(&v);
         if let Some(l) = &self.layout
             && (!matches!(self.kind.as_str(), "frame" | "group" | "section")
@@ -834,35 +839,8 @@ fn place(n: &mut Node, x: f64, y: f64, border: [f64; 4]) {
     n.transform.0[4] = x - m[0];
     n.transform.0[5] = y - m[1];
 }
-// Project a local extent onto the stack axis as scale × size + cross + outset.
-fn axis_projection(n: &Node, axis: usize, border: [f64; 4]) -> (f64, f64, f64) {
-    let [a, b, c, d, _, _] = n.transform.0;
-    let outset = projected_outset_span(n, border)[axis];
-    if axis == 0 {
-        (a.abs(), c.abs() * n.height, outset)
-    } else {
-        (d.abs(), b.abs() * n.width, outset)
-    }
-}
-fn fit_axis(n: &mut Node, axis: usize, extent: f64, border: [f64; 4]) {
-    let (coeff, other, outset) = axis_projection(n, axis, border);
-    if coeff > 1e-9 {
-        let size = ((extent - other - outset) / coeff).max(0.01);
-        resize_axis(n, axis, size);
-    }
-}
 fn mode(s: &Sizing, axis: usize) -> SizeMode {
     if axis == 0 { s.width } else { s.height }
-}
-fn limits(n: &Node, axis: usize, border: [f64; 4]) -> (f64, f64) {
-    let s = n.sizing_ref();
-    let (scale, cross, outset) = axis_projection(n, axis, border);
-    let (min, max) = if axis == 0 {
-        (s.min_width, s.max_width)
-    } else {
-        (s.min_height, s.max_height)
-    };
-    (scale * min + cross + outset, scale * max + cross + outset)
 }
 const SPACE_BETWEEN_NEGATIVE_GAP_CLAMP: bool = true;
 
@@ -947,60 +925,6 @@ fn fit_relative_line(
             resize_axis(n, axis, size);
         }
     }
-}
-fn fill_sizes(
-    nodes: &crate::scene::DocumentNodes,
-    ids: &[String],
-    axis: usize,
-    available: f64,
-    gap: f64,
-    outset: impl Fn(&str) -> [f64; 4],
-) -> Vec<f64> {
-    let mut active = Vec::new();
-    let mut sizes: Vec<_> = ids
-        .iter()
-        .enumerate()
-        .map(|(index, id)| {
-            let n = &nodes[id];
-            let sizing = n.sizing_value();
-            if mode(&sizing, axis) == SizeMode::Fill {
-                let (scale, cross, border) = axis_projection(n, axis, outset(id));
-                let (min, max) = if axis == 0 {
-                    (sizing.min_width, sizing.max_width)
-                } else {
-                    (sizing.min_height, sizing.max_height)
-                };
-                active.push((index, scale * min, scale * max));
-                cross + border
-            } else {
-                metrics(n, outset(id))[axis + 2]
-            }
-        })
-        .collect();
-    let mut remaining =
-        available - gap * ids.len().saturating_sub(1) as f64 - sizes.iter().sum::<f64>();
-    while !active.is_empty() {
-        let share = remaining / active.len() as f64;
-        // A minimum constrains a child's share without giving it a head start.
-        // If clamping overspends the line, freeze minima; if it underspends,
-        // freeze maxima. The other side may become unconstrained on the next pass.
-        let violation: f64 = active
-            .iter()
-            .map(|&(_, min, max)| share.clamp(min, max) - share)
-            .sum();
-        active.retain(|&(i, min, max)| {
-            if violation == 0. || (violation > 0. && share < min) || (violation < 0. && share > max)
-            {
-                let size = share.clamp(min, max);
-                sizes[i] += size;
-                remaining -= size;
-                false
-            } else {
-                true
-            }
-        });
-    }
-    sizes
 }
 fn enforce_stack_layout_invariants(
     doc: &Document,
@@ -1111,6 +1035,7 @@ fn flex<F: TextMetrics>(
     if l.reverses_flow() {
         ids.reverse();
     }
+    let has_flow_children = !ids.is_empty();
     let inset = if l.borders_affect_layout {
         border_inset_sides(&doc.nodes[id])
     } else {
@@ -1205,7 +1130,7 @@ fn flex<F: TextMetrics>(
     // extent on that axis while it has relative children.
     // Hug computes the container's local dimension directly (`resize` clamps to
     // local min/max), never parent-space projected `limits()`.
-    if mode(&sizing, axis) == SizeMode::Hug && !relative_axes[axis] {
+    if has_flow_children && mode(&sizing, axis) == SizeMode::Hug && !relative_axes[axis] {
         let extent = intrinsic_main + pad_start[axis] + pad_end[axis];
         let p = doc.nodes.get_mut(id).unwrap();
         if axis == 0 {
@@ -1331,7 +1256,7 @@ fn flex<F: TextMetrics>(
     }
     let intrinsic_cross =
         line_cross.iter().sum::<f64>() + l.line_gap * lines.len().saturating_sub(1) as f64;
-    if mode(&sizing, cross) == SizeMode::Hug && !relative_axes[cross] {
+    if has_flow_children && mode(&sizing, cross) == SizeMode::Hug && !relative_axes[cross] {
         let extent = intrinsic_cross + pad_start[cross] + pad_end[cross];
         let p = doc.nodes.get_mut(id).unwrap();
         if cross == 0 {
@@ -1384,7 +1309,7 @@ fn flex<F: TextMetrics>(
             (cross_capacity - sum).max(0.) / (lines.len() - 1) as f64,
         )
     } else {
-        (l.align.overflow_offset(free), l.line_gap)
+        (l.align.offset(free), l.line_gap)
     };
     let mut cross_cursor = pad_start[cross] + line_offset;
     for (row, (line, span)) in lines.iter().zip(line_cross).enumerate() {

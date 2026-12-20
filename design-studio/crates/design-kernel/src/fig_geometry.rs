@@ -801,6 +801,7 @@ pub fn round_network(
                         | "handleMirroring"
                         | "strokeCap"
                         | "strokeJoin"
+                        | "futureoxStrokeCap"
                 )
             }) {
                 decoded.corner_skip = Some("paint-style".into());
@@ -825,7 +826,11 @@ pub fn round_network(
                 decoded.corner_skip = Some("duplicate-style".into());
                 return Ok(false);
             }
-            if let Some(cap) = style.get("strokeCap").and_then(serde_json::Value::as_str) {
+            if let Some(cap) = style
+                .get("futureoxStrokeCap")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| style.get("strokeCap").and_then(serde_json::Value::as_str))
+            {
                 caps.insert(id, cap.to_string());
             }
             if let Some(join) = style.get("strokeJoin").and_then(serde_json::Value::as_str) {

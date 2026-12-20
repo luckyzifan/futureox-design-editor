@@ -422,10 +422,13 @@ test('existing master frame layout is a property edit, updates instances and rem
  const editor=new Editor(after)
  try{
   const before=editor.state.doc
-  expect(()=>editor.autoLayout('horizontal',[instance.id])).toThrow('instance')
-  expect(editor.state.doc).toBe(before)
-  expect(()=>editor.autoLayout('horizontal',[f.frame.id,instance.id])).toThrow()
-  expect(editor.state.doc).toBe(before)
+  expect(editor.autoLayout('horizontal',[instance.id])).toMatchObject({status:'committed'})
+  expect(editor.state.doc.nodes[instance.id].layout?.mode).toBe('horizontal')
+  editor.undo(); expect(editor.state.doc).toEqual(before)
+  const wrapped=editor.autoLayout('horizontal',[f.frame.id,instance.id])
+  expect(wrapped).toMatchObject({status:'committed'})
+  expect(editor.state.doc.nodes[editor.state.selection[0]].children).toEqual(expect.arrayContaining([f.frame.id,instance.id]))
+  editor.undo(); expect(editor.state.doc).toEqual(before)
  }finally{editor.dispose()}
 })
 

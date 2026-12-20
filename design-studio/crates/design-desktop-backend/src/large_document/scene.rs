@@ -690,7 +690,12 @@ fn promote_schema_version(doc: &mut Document) {
         && doc
             .nodes
             .values()
-            .any(|n| n.arc.is_some() || n.corner_radius != 0. || n.constrain_proportions)
+            .any(|n| {
+                n.arc.is_some()
+                    || n.corner_radius != 0.
+                    || n.constrain_proportions
+                    || n.target_aspect_ratio.is_some()
+            })
     {
         doc.schema_version = 7;
     }

@@ -886,19 +886,6 @@ impl FigImporter<'_> {
         }
     }
 
-    fn has_positive_aspect_ratio(value: Option<&Value>) -> bool {
-        let Some(vec) = value.and_then(|v| v.get("value").or(Some(v))) else {
-            return false;
-        };
-        matches!(
-            (
-                vec.get("x").and_then(Value::as_f64),
-                vec.get("y").and_then(Value::as_f64),
-            ),
-            (Some(x), Some(y)) if x.is_finite() && y.is_finite() && x > 0. && y > 0.
-        )
-    }
-
     fn parse_dash_pattern(value: Option<&Value>) -> String {
         value
             .and_then(Value::as_array)
@@ -1037,10 +1024,10 @@ impl FigImporter<'_> {
         node.name = str_of(change, "name").unwrap_or_default().into();
         node.visible = bool_of(change, "visible").unwrap_or(true);
         node.locked = bool_of(change, "locked").unwrap_or(false);
-        node.constrain_proportions = match bool_of(change, "proportionsConstrained") {
-            Some(value) => value,
-            None => Self::has_positive_aspect_ratio(change.get("targetAspectRatio")),
-        };
+        node.target_aspect_ratio =
+            properties::fig_target_aspect_ratio(change.get("targetAspectRatio"));
+        node.constrain_proportions = bool_of(change, "proportionsConstrained")
+            .unwrap_or(node.target_aspect_ratio.is_some());
         node.opacity = change.get("opacity").and_then(Value::as_f64).unwrap_or(1.);
         node.blend = change
             .get("blendMode")
@@ -3715,16 +3702,9 @@ impl FigImporter<'_> {
                 let align_content = (wrap
                     && str_of(record, "stackCounterAlignContent") == Some("SPACE_BETWEEN"))
                 .then_some(Align::SpaceBetween);
-                // A wrapping FIG stack has a single cross-axis alignment and it
-                // places the wrapped line group. Sketch keeps line-group and
-                // per-item alignment apart, so the source value must also
-                // reach `sketch_wrap_alignment`; otherwise every exported line
-                // silently collapses to the top edge.
-                let sketch_wrap_alignment = match (wrap, align_content, align) {
-                    (true, None, Align::Center | Align::UnsafeCenter) => Some(Align::Center),
-                    (true, None, Align::End | Align::UnsafeEnd) => Some(Align::End),
-                    _ => None,
-                };
+                // A wrapping FIG stack has one cross alignment. It places the
+                // wrapped line group directly, so no separate Sketch-only
+                // `sketch_wrap_alignment` carrier is synthesized here.
                 let gap = spacing(record, "stackSpacing")?;
                 node.layout = Some(Box::new(Layout {
                     mode,
@@ -3739,7 +3719,6 @@ impl FigImporter<'_> {
                     justify,
                     align,
                     align_content,
-                    sketch_wrap_alignment,
                     borders_affect_layout: bool_of(record, "bordersTakeSpace")
                         .or_else(|| bool_of(record, "strokesIncludedInLayout"))
                         .unwrap_or(false),

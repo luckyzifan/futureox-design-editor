@@ -369,7 +369,8 @@ export function CanvasTextEditor({
     // clearing the field must remove that layer instead of leaving an invisible
     // ghost, and its first commit stays part of the creation undo step.
     if (discardIfEmpty && !latest.current.text.trim()) {
-      if (editor.state.doc.nodes[node.id]) editor.removeNodes([node.id], '删除空白文字')
+      const live = editor.state.doc.nodes[node.id]
+      if (live && !editor.rollbackCreatedLayer(node.id)) editor.removeNodes([node.id], '删除空白文字')
       diagnostic.cancel()
       fontRequests.invalidate()
       pendingFont.current = undefined
@@ -915,7 +916,7 @@ export function CanvasTextEditor({
         : false),
     runUnderline = !!(pendingAtCaret?.underline ?? activeRun?.underline),
     runStrikethrough = !!(pendingAtCaret?.strikethrough ?? activeRun?.strikethrough),
-    styleUnitScale = propertyUnits(editor.state.doc, node.id).style,
+    styleUnitScale = editor.state.doc.nodes[node.id] ? propertyUnits(editor.state.doc, node.id).style : 1,
     runFontSize = (pendingAtCaret?.fontSize ?? activeRun?.fontSize ?? draft.fontSize) * styleUnitScale,
     rawRunColor = pendingAtCaret?.color ?? activeRun?.color ?? fill,
     runColorHex = /^#[0-9a-f]{6}$/i.test(rawRunColor) ? rawRunColor : '#222222',

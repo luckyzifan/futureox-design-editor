@@ -264,7 +264,7 @@ pub(super) fn grid_node_tracks(
             }
         }
     }
-    if sizing.width == SizeMode::Hug {
+    if !slots.is_empty() && sizing.width == SizeMode::Hug {
         let mut unit_fr = 0.0_f64;
         for &(c_idx, _, col, _, span) in &slots {
             let fr_sum: f64 = col_tracks[col..col + span]
@@ -362,7 +362,7 @@ pub(super) fn grid_node_tracks(
             }
         }
     }
-    if sizing.height == SizeMode::Hug {
+    if !slots.is_empty() && sizing.height == SizeMode::Hug {
         let mut unit_fr = 0.0_f64;
         for &(c_idx, row, _, span, _) in &slots {
             let fr_sum: f64 = row_tracks[row..row + span]
@@ -618,7 +618,8 @@ fn uniform_grid_tracks(
             ((metrics(&nodes[c], outset(c))[2] - l.gap * (*span - 1) as f64) / *span as f64).max(0.)
         })
         .fold(0., f64::max);
-    if sizing.width == SizeMode::Hug {
+    if !slots.is_empty() && sizing.width == SizeMode::Hug {
+        let mut unit_fr = 0.0_f64;
         let p = nodes.get_mut(id).unwrap();
         resize(
             p,
@@ -662,7 +663,7 @@ fn uniform_grid_tracks(
     }
     let natural =
         heights.iter().sum::<f64>() + l.line_gap * rows.saturating_sub(1) as f64 + pad[0] + pad[2];
-    if sizing.height == SizeMode::Hug {
+    if !slots.is_empty() && sizing.height == SizeMode::Hug {
         let p = nodes.get_mut(id).unwrap();
         resize(p, p.width, natural)
     }
