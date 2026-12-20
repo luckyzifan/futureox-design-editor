@@ -13,6 +13,7 @@ import { clampAnchoredMenu } from './anchored-menu'
 import { clampContextMenu, wholeRowsHeight } from './canvas-menu-model'
 import { desktopBridge } from './desktop'
 import { dispatchEditorCommand } from './editor-commands'
+import { requestExportSelected } from './export-request'
 import { pageMenuActions, type PageMenuAction } from './page-menu'
 import './design-ai/design-agent.css'
 
@@ -390,6 +391,8 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
         const label = (action: PageMenuAction) => action === 'copy-link' ? text.copyPageLink
           : action === 'rename' ? text.renamePage
           : action === 'duplicate' ? text.duplicatePage
+          : action === 'add-divider' ? (locale === 'en' ? 'Add divider' : '添加分隔线')
+          : action === 'export-page' ? (locale === 'en' ? 'Export page…' : '导出页面…')
           : action === 'move-up' ? text.movePageUp
           : action === 'move-down' ? text.movePageDown
           : action === 'move-to-top' ? text.movePageToTop
@@ -397,6 +400,28 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
         const run = (command: PageMenuAction) => {
           if (command === 'copy-link') action(id => { void copyPageLink(id) })
           else if (command === 'rename') action(onRename)
+          else if (command === 'add-divider') action(id => {
+            setSearch('')
+            const created = editor.addPage()
+            if (!created) return
+            const dividerId = editor.state.page
+            editor.renamePage('---')
+            const allPages = editor.state.doc.pages
+            const targetIdx = allPages.findIndex(p => p.id === id)
+            const beforeId = targetIdx >= 0 ? allPages[targetIdx + 1]?.id : undefined
+            if (beforeId && beforeId !== dividerId) editor.reorderPage(dividerId, beforeId)
+            editor.switchPage(id)
+          }, true)
+          else if (command === 'export-page') action(id => {
+            const targetPage = editor.state.doc.pages.find(p => p.id === id)
+            if (!targetPage) return
+            if (editor.state.page !== id) editor.switchPage(id)
+            if (!editor.state.selection.length && targetPage.children.length) {
+              editor.select([...targetPage.children])
+            }
+            requestExportSelected(editor)
+            void dispatchEditorCommand(editor, 'export-selected')
+          })
           else if (command === 'duplicate') action(id => {
             let duplicated = false
             for (const item of batchTargets(id)) {
@@ -491,6 +516,8 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
           data-page-menu-action={item} data-page-command={item}
           disabled={
             (item === 'rename' && menuTargets.length !== 1) ||
+            (item === 'add-divider' && (devLock || !canMutatePages())) ||
+            (item === 'export-page' && (pageDivider(target) || !(target.children.length > 0))) ||
             (item === 'move-up' && menuTargets.every(page => page.id === visible[0]?.id)) ||
             (item === 'move-down' && menuTargets.every(page => page.id === visible.at(-1)?.id)) ||
             (item === 'delete' && visible.length - menuTargets.length < 1)

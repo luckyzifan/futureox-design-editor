@@ -1461,7 +1461,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }, 150)
   }
   useEffect(() => () => { if (hoverTimer.current !== null) clearTimeout(hoverTimer.current) }, [])
-  const [contextMenu, setContextMenu] = useState<Pick<CanvasContextMenuProps, 'x' | 'y' | 'worldPoint' | 'origin' | 'candidates' | 'layerPickerOnly'> | null>(null)
+  const [contextMenu, setContextMenu] = useState<Pick<CanvasContextMenuProps, 'x' | 'y' | 'worldPoint' | 'origin' | 'candidates' | 'layerPickerOnly' | 'vectorTarget'> | null>(null)
   const [layerMenuPreview, setLayerMenuPreview] = useState<string | null>(null)
   const hover = uiMode === 'sketch' && !sketchHighlights ? null : contextMenu ? layerMenuPreview : state.hover
   useEffect(() => setContextMenu(null), [state.page, editor.sessionGeneration])
@@ -6271,8 +6271,20 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (!host.current?.contains(e.target as Node)) return
         if (shortcutTargetOwnsKeyboard(e.target)) return
         e.preventDefault()
-        if (drag.current || pencil.current || editor.interactionActive || !geometryReady || !displayedSnapshot) return
+        if (drag.current || pencil.current || editor.interactionActive || space.current || editor.state.tool === 'hand' || !geometryReady || !displayedSnapshot) return
         if (!commitPendingEdits(editor)) return
+        if (editor.state.tool === 'vector' && vectorNode && !devInspect) {
+          host.current?.focus({ preventScroll: true })
+          setContextMenu({
+            x: e.clientX,
+            y: e.clientY,
+            worldPoint: world(e),
+            candidates: [],
+            origin: 'canvas',
+            vectorTarget: { nodeId: vectorNode.id, vertexId: editor.state.editingVertex ?? undefined },
+          })
+          return
+        }
         const displayedIndex = getDisplayedIndex()
         if (!displayedIndex) {
           const point = world(e)
@@ -7179,6 +7191,16 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           locale={locale}
           vectorAnchorHover={vectorAnchorHover}
           onSetVectorAnchorHover={setVectorAnchorHover}
+          onVectorContextMenu={(e, target) => {
+            e.preventDefault()
+            e.stopPropagation()
+            if (drag.current || pencil.current || editor.interactionActive || space.current || editor.state.tool === 'hand' || !commitPendingEdits(editor)) return
+            if (target.vertexId && !(editor.state.editingVertices?.includes(target.vertexId) || editor.state.editingVertex === target.vertexId)) {
+              editor.set({ editingVertex: target.vertexId, editingVertices: [target.vertexId] })
+            }
+            host.current?.focus({ preventScroll: true })
+            setContextMenu({ x: e.clientX, y: e.clientY, worldPoint: world(e), candidates: [], origin: 'canvas', vectorTarget: target })
+          }}
           onEditSketchAnchors={editSketchAnchors}
           onStartHandleOrVertex={(e, kind, nodeId, vertex, edge, control) =>
             start(e, kind, undefined, nodeId, vertex, edge, control)

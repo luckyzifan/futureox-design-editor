@@ -42,6 +42,8 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
   const { locale } = useInterfacePreferences()
   const [search, setSearch] = useState('')
   const [collapsedSets, setCollapsedSets] = useState<Record<string, boolean>>({})
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
   const [menu, setMenu] = useState<{
     id: string; point: { x: number; y: number }; trigger: HTMLButtonElement
     document: string; page: string; session: number
@@ -104,10 +106,84 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     currentMenu.trigger.focus({ preventScroll: true })
     void dispatchEditorCommand(editor, 'jump-to-node', { nodeId: currentMenu.id })
   }
+  const beginRenameAsset = () => {
+    if (!currentMenu) return
+    const target = editor.state.doc.nodes[currentMenu.id]
+    setMenu(null)
+    if (!target || target.locked || editor.state.busy || editor.interactionActive) return
+    setRenamingId(target.id)
+    setRenameDraft(target.name)
+  }
+  const commitRenameAsset = (id: string) => {
+    const trimmed = renameDraft.trim()
+    setRenamingId(null)
+    if (!trimmed || trimmed.length > 200 || editor.state.busy || editor.interactionActive) return
+    const current = editor.state.doc.nodes[id]
+    if (!current || current.locked || current.name === trimmed) return
+    editor.change('重命名组件', draft => {
+      const target = draft.nodes[id]
+      if (target) target.name = trimmed
+    })
+  }
+  const duplicateAsset = () => {
+    if (!currentMenu) return
+    const id = currentMenu.id
+    const target = editor.state.doc.nodes[id]
+    setMenu(null)
+    if (!target || target.locked || editor.state.busy || editor.interactionActive) return
+    const ownerPage = editor.state.doc.pages.find(p => {
+      const stack = [...p.children]
+      while (stack.length) {
+        const cur = stack.pop()!
+        if (cur === id) return true
+        const n = editor.state.doc.nodes[cur]
+        if (n?.children?.length) stack.push(...n.children)
+      }
+      return false
+    })
+    if (ownerPage && editor.state.page !== ownerPage.id) editor.switchPage(ownerPage.id)
+    editor.select([id])
+    editor.duplicate()
+  }
+  const deleteAsset = () => {
+    if (!currentMenu) return
+    const id = currentMenu.id
+    const target = editor.state.doc.nodes[id]
+    setMenu(null)
+    if (!target || target.locked || editor.state.busy || editor.interactionActive) return
+    editor.removeNodes([id], '删除组件')
+  }
   const renderCard = (n: DesignNode, groupedPrefix?: string) => {
     const shortName = groupedPrefix && n.name.startsWith(groupedPrefix)
       ? n.name.slice(groupedPrefix.length).replace(/^[\s/=-]+/, '') || n.name
       : n.name
+    if (renamingId === n.id) {
+      return (
+        <div key={n.id} className="component-asset component-asset-renaming" data-testid="asset-rename-form">
+          <ComponentMiniPreview doc={doc} item={n} />
+          <input
+            type="text"
+            autoFocus
+            aria-label={locale === 'en' ? 'Rename component' : '重命名组件'}
+            value={renameDraft}
+            maxLength={200}
+            onFocus={event => event.currentTarget.select()}
+            onChange={event => setRenameDraft(event.currentTarget.value)}
+            onBlur={() => commitRenameAsset(n.id)}
+            onKeyDown={event => {
+              event.stopPropagation()
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                commitRenameAsset(n.id)
+              } else if (event.key === 'Escape') {
+                event.preventDefault()
+                setRenamingId(null)
+              }
+            }}
+          />
+        </div>
+      )
+    }
     return (
     <button
       className="component-asset has-preview"
@@ -193,11 +269,26 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
         )
       })}
       {singles.map(item => renderCard(item))}
-      {currentMenu && <ActionContextMenu point={currentMenu.point} returnFocus={currentMenu.trigger}
-        label={tr('组件操作')} onClose={() => setMenu(null)}>
-        <button type="button" role="menuitem" onClick={() => void place()}>{tr('插入实例')}</button>
-        <button type="button" role="menuitem" onClick={reveal}>{tr('查看主组件')}</button>
-      </ActionContextMenu>}
+      {currentMenu && (() => {
+        const assetNode = doc.nodes[currentMenu.id]
+        const assetLocked = !assetNode || assetNode.locked || editor.state.busy || editor.interactionActive
+        return <ActionContextMenu point={currentMenu.point} returnFocus={currentMenu.trigger}
+          label={tr('组件操作')} onClose={() => setMenu(null)}>
+          <button type="button" role="menuitem" data-menu-command="insert-instance" onClick={() => void place()}>{tr('插入实例')}</button>
+          <button type="button" role="menuitem" data-menu-command="go-to-main-component" onClick={reveal}>{tr('查看主组件')}</button>
+          <div role="separator" />
+          <button type="button" role="menuitem" data-menu-command="rename-component" disabled={assetLocked} onClick={beginRenameAsset}>
+            {locale === 'en' ? 'Rename' : '重命名'}
+          </button>
+          <button type="button" role="menuitem" data-menu-command="duplicate-component" disabled={assetLocked} onClick={duplicateAsset}>
+            {locale === 'en' ? 'Duplicate' : '创建副本'}
+          </button>
+          <div role="separator" />
+          <button type="button" role="menuitem" data-menu-command="delete-component" className="context-danger" disabled={assetLocked} onClick={deleteAsset}>
+            {locale === 'en' ? 'Delete' : '删除'}
+          </button>
+        </ActionContextMenu>
+      })()}
       {!items.length && <div className="assets-empty">
         <p className="muted">{tr('暂无匹配的组件')}</p>
         <div className="assets-empty-actions">
