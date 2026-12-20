@@ -342,3 +342,68 @@ test('#2620 fractional scaling keeps sizing admissible instead of writing sub-mi
   expect(scaled.sizing!.maxHeight).toBeGreaterThanOrEqual(scaled.sizing!.minHeight)
   expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
 })
+
+test('Scale keeps perspective, depth and extrusion depth within schema bounds', () => {
+  const doc = blank('spatial scale')
+  doc.schemaVersion = 24
+  const frame = node('frame', 0, 0, 100, 80)
+  frame.spatial = {
+    pose: {
+      rotateX: 10, rotateY: 20, rotateZ: 0, depth: 120, origin: [0.5, 0.5],
+      backfaceVisible: true, visible: true, extrusion: { depth: 20, color: '#336699', lighting: 0.5 },
+    },
+    perspective: { distance: 2000, visible: true },
+  }
+  doc.nodes[frame.id] = frame
+  doc.pages[0].children = [frame.id]
+  const doubled = scaleSubtreePatches(doc, [frame.id], 2, { x: 0, y: 0 })[frame.id]
+  expect(doubled.spatial?.pose?.depth).toBe(240)
+  expect(doubled.spatial?.pose?.extrusion?.depth).toBe(40)
+  expect(doubled.spatial?.perspective?.distance).toBe(4000)
+  const large = scaleSubtreePatches(doc, [frame.id], 10000, { x: 0, y: 0 })[frame.id]
+  expect(large.spatial?.pose?.depth).toBe(1e6)
+  expect(large.spatial?.pose?.extrusion?.depth).toBe(2000)
+  expect(large.spatial?.perspective?.distance).toBe(1e7)
+  expect(() => validateDocument({
+    ...doc, nodes: { ...doc.nodes, [frame.id]: { ...frame, ...large } },
+  })).not.toThrow()
+
+  const edge = structuredClone(doc)
+  const edgeFrame = edge.nodes[frame.id]
+  edgeFrame.spatial!.pose!.depth = 600000
+  edgeFrame.spatial!.perspective!.distance = 10
+  edgeFrame.spatial!.pose!.extrusion = { depth: 20 }
+  const scaled = scaleSubtreePatches(edge, [frame.id], 2, { x: 0, y: 0 })[frame.id]
+  expect(scaled.spatial?.pose?.depth).toBe(1e6)
+  expect(scaled.spatial?.pose?.extrusion?.depth).toBe(40)
+  expect(scaled.spatial?.perspective?.distance).toBe(20)
+  const tiny = scaleSubtreePatches(edge, [frame.id], 0.01, { x: 0, y: 0 })[frame.id]
+  expect(tiny.spatial?.perspective?.distance).toBe(1)
+  expect(tiny.spatial?.pose?.extrusion?.depth).toBe(0.2)
+  expect(() => validateDocument({
+    ...edge, nodes: { ...edge.nodes, [frame.id]: { ...edgeFrame, ...tiny } },
+  })).not.toThrow()
+})
+test('Editor scaleSelection commits valid scaled 3D spatial parameters', () => {
+  const doc = blank('spatial scale editor')
+  doc.schemaVersion = 24
+  const frame = node('frame', 0, 0, 100, 80)
+  frame.spatial = {
+    pose: {
+      rotateX: 12, rotateY: 24, rotateZ: 0, depth: 500000, origin: [0.5, 0.5],
+      backfaceVisible: true, visible: true, extrusion: { depth: 20 },
+    },
+    perspective: { distance: 10, visible: true },
+  }
+  doc.nodes[frame.id] = frame
+  doc.pages[0].children = [frame.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.select([frame.id])
+  expect(editor.scaleSelection(2)).toBe(true)
+  const spatial = editor.state.doc.nodes[frame.id].spatial
+  expect(spatial?.pose?.depth).toBe(1e6)
+  expect(spatial?.pose?.extrusion?.depth).toBe(40)
+  expect(spatial?.perspective?.distance).toBe(20)
+  expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
+})

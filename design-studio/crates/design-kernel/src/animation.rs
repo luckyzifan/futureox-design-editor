@@ -1455,19 +1455,11 @@ pub(crate) fn sample_validated(
         value.validate(node, doc.color_management, doc.schema_version)?;
         value.apply(node);
     }
-    // Item spacing is part of the frame pose. Reflow only those stacks, then
-    // put tracked nodes back so position tracks keep the sampled pose. Padding
-    // and the other layout fields stay on the static node.
+    // Item spacing is part of the frame pose. Reflow the animated stacks so
+    // Hug sizing and flow children (including tracked nodes) follow the
+    // sampled gap. Padding and the other layout fields stay on the static node.
     if !spacing_ids.is_empty() {
-        let saved: BTreeMap<String, crate::scene::Node> = clip
-            .tracks
-            .iter()
-            .map(|track| (track.node_id.clone(), result.nodes[&track.node_id].clone()))
-            .collect();
         crate::layout::reflow_animated_stacks(&mut result, &spacing_ids, fonts)?;
-        for (id, node) in saved {
-            result.nodes.insert(id, node);
-        }
     }
     if let Some(motion) = &clip.motion {
         for track in &motion.path_trims {

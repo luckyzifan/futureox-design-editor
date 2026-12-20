@@ -496,3 +496,84 @@ fn session_revision_bump_rebuilds_and_shared_context_surfaces_conflicts() {
         "after release the warm cache serves the freed pair"
     );
 }
+
+#[test]
+fn smart_animate_keeps_child_motion_when_container_style_changes() {
+    let mut doc = transition_document();
+    doc.schema_version = 38;
+    let mut old_card = frame("old-card", &["old-content"], 20., 20.);
+    old_card.name = "Card".into();
+    old_card.width = 180.;
+    old_card.height = 120.;
+    old_card.fills.clear();
+    let mut new_card = frame("new-card", &["new-content"], 20., 20.);
+    new_card.name = "Card".into();
+    new_card.width = 180.;
+    new_card.height = 120.;
+    new_card.fills = vec![serde_json::from_value(json!({"kind":"solid","color":"#ff0044"})).unwrap()];
+    new_card.effects = vec![serde_json::from_value(json!({
+        "kind":"shadow","radius":8.,"x":0.,"y":4.,"spread":0.,"color":"#000000","opacity":0.25
+    })).unwrap()];
+    let old_content = rect("old-content", "Content", [1., 0., 0., 1., 10., 20.]);
+    let new_content = rect("new-content", "Content", [1., 0., 0., 1., 110., 20.]);
+    doc.nodes.insert("old-card".into(), old_card);
+    doc.nodes.insert("new-card".into(), new_card);
+    doc.nodes.insert("old-content".into(), old_content);
+    doc.nodes.insert("new-content".into(), new_content);
+    doc.nodes.get_mut("old").unwrap().children = vec!["old-card".into()];
+    doc.nodes.get_mut("new").unwrap().children = vec!["new-card".into()];
+    for id in ["shared-old", "shared-new", "outgoing", "incoming"] {
+        doc.nodes.remove(id);
+    }
+    let mid = PlanTree::sample_document(&doc, "old", "new", 0.5).unwrap();
+    let card = &mid.nodes["new-card"];
+    assert!((card.opacity - 1.).abs() < 1e-9, "container must not cross-fade its subtree");
+    assert_eq!(card.fills.len(), 1);
+    let content = &mid.nodes["new-content"];
+    assert!((content.transform.0[4] - 60.).abs() < 1e-6, "matched child still Smart Animates");
+    assert!((content.opacity - 1.).abs() < 1e-9);
+}
+
+#[test]
+fn smart_animate_interpolates_text_size_and_style_when_content_matches() {
+    let mut doc = transition_document();
+    doc.schema_version = 38;
+    let style = |weight: f64, letter_spacing: f64| {
+        serde_json::from_value::<futureox_design_kernel::font::TextStyle>(json!({
+            "fontId":"default","fallbacks":[],"weight":weight,"lineHeight":1.35,
+            "letterSpacing":letter_spacing,"wrap":false,"align":"start","direction":"auto"
+        }))
+        .unwrap()
+    };
+    let mut old_text = sample_node("old-text", "text");
+    old_text.name = "Title".into();
+    old_text.text = "Hello".into();
+    old_text.font_size = 20.;
+    old_text.text_style = Some(Box::new(style(400., 0.)));
+    old_text.width = 120.;
+    old_text.height = 32.;
+    old_text.transform = Transform([1., 0., 0., 1., 10., 20.]);
+    let mut new_text = sample_node("new-text", "text");
+    new_text.name = "Title".into();
+    new_text.text = "Hello".into();
+    new_text.font_size = 40.;
+    new_text.text_style = Some(Box::new(style(800., 2.)));
+    new_text.width = 200.;
+    new_text.height = 48.;
+    new_text.transform = Transform([1., 0., 0., 1., 110., 20.]);
+    doc.nodes.insert("old-text".into(), old_text);
+    doc.nodes.insert("new-text".into(), new_text);
+    doc.nodes.get_mut("old").unwrap().children = vec!["old-text".into()];
+    doc.nodes.get_mut("new").unwrap().children = vec!["new-text".into()];
+    for id in ["shared-old", "shared-new", "outgoing", "incoming"] {
+        doc.nodes.remove(id);
+    }
+    let mid = PlanTree::sample_document(&doc, "old", "new", 0.5).unwrap();
+    let text = &mid.nodes["new-text"];
+    assert!((text.opacity - 1.).abs() < 1e-9, "text style change must not cross-fade");
+    assert!((text.font_size - 30.).abs() < 1e-9);
+    let mixed = text.text_style.as_ref().expect("text style retained");
+    assert!((mixed.weight - 600.).abs() < 1e-6);
+    assert!((mixed.letter_spacing - 1.).abs() < 1e-9);
+    assert!((text.transform.0[4] - 60.).abs() < 1e-6);
+}

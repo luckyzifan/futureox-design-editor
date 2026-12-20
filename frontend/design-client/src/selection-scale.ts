@@ -100,6 +100,26 @@ function scaledPaints<T extends Paint>(paints: readonly T[], factor: number): T[
   if (!paints.some(paint => paint.tile)) return undefined
   return paints.map(paint => paint.tile ? { ...paint, tile: scaleTile(paint.tile, factor) } : paint)
 }
+function scaledSpatial(spatial: NonNullable<DesignNode['spatial']>, factor: number): NonNullable<DesignNode['spatial']> {
+  return {
+    ...spatial,
+    ...(spatial.pose ? {
+      pose: {
+        ...spatial.pose,
+        depth: clamp(spatial.pose.depth * factor, -1e6, 1e6),
+        ...(spatial.pose.extrusion ? {
+          extrusion: {
+            ...spatial.pose.extrusion,
+            depth: clamp(spatial.pose.extrusion.depth * factor, 0, 2000),
+          },
+        } : {}),
+      },
+    } : {}),
+    ...(spatial.perspective ? {
+      perspective: { ...spatial.perspective, distance: clamp(spatial.perspective.distance * factor, 1, 1e7) },
+    } : {}),
+  }
+}
 function bakedStyle(n: DesignNode, factor: number): Partial<DesignNode> {
   const patch: Partial<DesignNode> = { width: n.width * factor, height: n.height * factor }
   if (n.pathOffset !== undefined) patch.pathOffset = clamp(n.pathOffset * factor, -10000, 10000)
@@ -122,15 +142,7 @@ function bakedStyle(n: DesignNode, factor: number): Partial<DesignNode> {
       layers: n.vectorBrush.layers.map(layer => ({ ...layer, source: scaleNetwork(layer.source, factor) })),
     } : {}),
   }
-  if (n.spatial) patch.spatial = {
-    ...n.spatial,
-    ...(n.spatial.pose ? {
-      pose: { ...n.spatial.pose, depth: clamp(n.spatial.pose.depth * factor, -1e7, 1e7) },
-    } : {}),
-    ...(n.spatial.perspective ? {
-      perspective: { ...n.spatial.perspective, distance: clamp(n.spatial.perspective.distance * factor, 0.01, 1e7) },
-    } : {}),
-  }
+  if (n.spatial) patch.spatial = scaledSpatial(n.spatial, factor)
   const fills = scaledPaints(n.fills, factor)
   if (fills) patch.fills = fills
   if (n.radii.some(value => value !== 0)) patch.radii = n.radii.map(value => value * factor) as DesignNode['radii']
@@ -231,7 +243,7 @@ const INSTANCE_SCALE_FIELDS = new Set([
   'width', 'height', 'transform', 'fontSize', 'textStyle', 'textRuns',
   'fills', 'strokes', 'strokeWeights', 'effects', 'radii', 'cornerRadius',
   'layout', 'sizing', 'network', 'vectorGeometry', 'arc', 'points',
-  'innerRadius', 'clip', 'opacity', 'visible', 'blend', 'mask', 'repeat', 'constraints',
+  'innerRadius', 'clip', 'opacity', 'visible', 'blend', 'mask', 'repeat', 'constraints', 'spatial',
 ])
 type OverrideFields = Record<string, Record<string, unknown>>
 function mergeOverrideFields(...sources: Array<Record<string, unknown> | undefined>): Record<string, unknown> {
@@ -331,6 +343,14 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
     if (n.instance) {
       const instance = scaledInstanceSubtree(doc, n, factor)
       if (instance) patches[id] = { ...patches[id], instance }
+      const rootOverrides = n.instance.overrides.$root ?? {}
+      const rootSpatial = instance?.overrides.$root?.spatial
+      if (Object.hasOwn(rootOverrides, 'spatial') && rootOverrides.spatial === null) {
+        const rest = { ...patches[id] }
+        delete rest.spatial
+        patches[id] = rest
+      } else if (rootSpatial && typeof rootSpatial === 'object')
+        patches[id] = { ...patches[id], spatial: rootSpatial as DesignNode['spatial'] }
       return
     }
     if (n.instanceOrigin) return

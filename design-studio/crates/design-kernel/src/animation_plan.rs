@@ -109,6 +109,87 @@ impl PlanNode {
     }
 }
 
+fn mix_finite(a: f64, b: f64, t: f64, lo: f64, hi: f64) -> f64 {
+    let value = a + (b - a) * t;
+    let value = if value.is_finite() { value } else { b };
+    value.clamp(lo, hi)
+}
+
+fn normalize_text_style_numeric(style: &mut crate::font::TextStyle) {
+    style.weight = 0.;
+    style.line_height = 0.;
+    style.line_height_pixels = None;
+    style.letter_spacing = 0.;
+    style.paragraph_spacing = 0.;
+    style.paragraph_indent = 0.;
+    style.list_spacing = None;
+}
+
+fn interpolate_text_node(node: &mut Node, old: &Node, new: &Node, t: f64) {
+    node.font_size = mix_finite(old.font_size, new.font_size, t, 1., 4096.);
+    if let (Some(a), Some(b)) = (old.text_style.as_deref(), new.text_style.as_deref()) {
+        let mut a_discrete = a.clone();
+        let mut b_discrete = b.clone();
+        normalize_text_style_numeric(&mut a_discrete);
+        normalize_text_style_numeric(&mut b_discrete);
+        if a_discrete == b_discrete {
+            let mut mixed = b.clone();
+            mixed.weight =
+                mix_finite(f64::from(a.weight), f64::from(b.weight), t, 1., 1000.) as f32;
+            mixed.line_height = mix_finite(a.line_height, b.line_height, t, 0.1, 10.);
+            mixed.letter_spacing =
+                mix_finite(a.letter_spacing, b.letter_spacing, t, -1000., 1000.);
+            mixed.paragraph_spacing =
+                mix_finite(a.paragraph_spacing, b.paragraph_spacing, t, 0., 10000.);
+            mixed.paragraph_indent =
+                mix_finite(a.paragraph_indent, b.paragraph_indent, t, -10000., 10000.);
+            if let (Some(left), Some(right)) = (a.line_height_pixels, b.line_height_pixels) {
+                mixed.line_height_pixels = Some(mix_finite(left, right, t, 0.1, 40960.));
+            }
+            if let (Some(left), Some(right)) = (a.list_spacing, b.list_spacing) {
+                mixed.list_spacing = Some(mix_finite(left, right, t, 0., 10000.));
+            }
+            node.text_style = Some(Box::new(mixed));
+        }
+    }
+    if !old.text_runs.is_empty() && old.text_runs.len() == new.text_runs.len() {
+        let matches = old.text_runs.iter().zip(new.text_runs.iter()).all(|(a, b)| {
+            let (mut a_discrete, mut b_discrete) = (a.clone(), b.clone());
+            for run in [&mut a_discrete, &mut b_discrete] {
+                run.font_size = None;
+                run.weight = None;
+                run.letter_spacing = None;
+                run.line_height = None;
+            }
+            a_discrete == b_discrete
+        });
+        if matches {
+            let mut mixed: Vec<_> = new.text_runs.iter().cloned().collect();
+            for ((a, b), out) in old
+                .text_runs
+                .iter()
+                .zip(new.text_runs.iter())
+                .zip(mixed.iter_mut())
+            {
+                if let (Some(left), Some(right)) = (a.font_size, b.font_size) {
+                    out.font_size = Some(mix_finite(left, right, t, 1., 4096.));
+                }
+                if let (Some(left), Some(right)) = (a.weight, b.weight) {
+                    out.weight =
+                        Some(mix_finite(f64::from(left), f64::from(right), t, 1., 1000.) as f32);
+                }
+                if let (Some(left), Some(right)) = (a.letter_spacing, b.letter_spacing) {
+                    out.letter_spacing = Some(mix_finite(left, right, t, -1000., 1000.));
+                }
+                if let (Some(left), Some(right)) = (a.line_height, b.line_height) {
+                    out.line_height = Some(mix_finite(left, right, t, 0.1, 10.));
+                }
+            }
+            node.text_runs = mixed.into();
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlanTree {
     pub root: PlanNode,
@@ -252,15 +333,35 @@ impl PlanTree {
                 let Some(new) = doc.nodes.get(id) else { return };
                 let a = crate::animation::Pose::from(old);
                 let b = crate::animation::Pose::from(new);
-                let compatible = crate::animation::compatible(&a, &b)
-                    && (old.kind != "text"
-                        || (old.text == new.text
-                            && old.font_size == new.font_size
-                            && old.text_style == new.text_style
-                            && old.text_runs == new.text_runs));
-                if compatible {
-                    crate::animation::interpolate(&a, &b, t, 0.0, doc.color_management)
-                        .apply(output.nodes.get_mut(id).unwrap());
+                let content_compatible =
+                    old.kind != "text" || (new.kind == "text" && old.text == new.text);
+                if content_compatible {
+                    let pose = if crate::animation::compatible(&a, &b) {
+                        crate::animation::interpolate(&a, &b, t, 0.0, doc.color_management)
+                    } else {
+                        // Paint/effect topology changed (for example a container
+                        // gained a fill or shadow). Keep the new style, but still
+                        // tween geometry/opacity and recurse into matched children.
+                        let mut styled_old = a.clone();
+                        styled_old.kind = b.kind.clone();
+                        styled_old.fills = b.fills.clone();
+                        styled_old.strokes = b.strokes.clone();
+                        styled_old.effects = b.effects.clone();
+                        styled_old.network = b.network.clone();
+                        styled_old.vector_geometry = b.vector_geometry.clone();
+                        crate::animation::interpolate(
+                            &styled_old,
+                            &b,
+                            t,
+                            0.0,
+                            doc.color_management,
+                        )
+                    };
+                    let node = output.nodes.get_mut(id).unwrap();
+                    pose.apply(node);
+                    if old.kind == "text" && new.kind == "text" && old.text == new.text {
+                        interpolate_text_node(node, old, new, t);
+                    }
                     for child in &plan.children {
                         sample(child, doc, output, t, id);
                     }
@@ -268,6 +369,9 @@ impl PlanTree {
                     output.nodes.get_mut(id).unwrap().opacity = new.opacity * t.clamp(0., 1.);
                     if old.id != new.id {
                         retire_to_target(output, &old.id, parent, t);
+                    }
+                    for child in &plan.children {
+                        sample(child, doc, output, t, id);
                     }
                 }
             } else if plan.old_canvas_transform.is_some() {

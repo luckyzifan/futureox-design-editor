@@ -53,7 +53,7 @@ import { zoomAt } from './canvas-camera'
 import {
   type AutoLayout, type ComponentProperty, type DesignDocument, type DesignNode, type Kind, type Matrix, type Network, type Point,
   blank, container, copyName, defaultLayout, defaultSizing, demo, duplicateName, hasExtendedPrototypeTriggers, hasGradientBlur,
-  hasImageAdjusts, hasLayerExports, hasLocalTools, hasLocalVariableModes, hasPatternTiles, hasRulerGuides, hasSchema12FrameProperties,
+  hasAnimatedSpatialPose, hasImageAdjusts, hasLayerExports, hasLocalTools, hasLocalVariableModes, hasPatternTiles, hasRulerGuides, hasSchema12FrameProperties,
   hasSchema17Features, hasSchema18Features, hasSchema19Features, hasSchema20Features, hasSchema21Features, hasSchema22Features,
   hasSchema27Features, hasSchema33Features, hasSchema37Features, hasStrokeMarkers, identity, maskChild, node, paint,
   PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_STICKY_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA, uid, validateDocument,
@@ -1420,7 +1420,7 @@ export class Editor {
         if(draft.schemaVersion < 21 && hasSchema21Features(featureDocOf(authored), featureNodesOf(authored)))draft.schemaVersion=21
         if(draft.schemaVersion < 22 && hasSchema22Features(featureDocOf(authored), featureNodesOf(authored)))draft.schemaVersion=22
         if(draft.schemaVersion < 23 && featureNodesOf(authored).some(n => n.graphic)) draft.schemaVersion = 23
-        if(draft.schemaVersion < 24 && featureNodesOf(authored).some(n => n.spatial)) draft.schemaVersion = 24
+        if(draft.schemaVersion < 24 && (featureNodesOf(authored).some(n => n.spatial) || hasAnimatedSpatialPose(draft))) draft.schemaVersion = 24
         if(draft.schemaVersion < 25 && featureNodesOf(authored).some(n => n.spatial?.preserve3d)) draft.schemaVersion = 25
         if(draft.schemaVersion < 26 && featureNodesOf(authored).some(n => n.sketchLayerStyleOverridden)) draft.schemaVersion = 26
         if(draft.schemaVersion < 27 && hasSchema27Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = 27
@@ -1458,7 +1458,7 @@ export class Editor {
         // Later schemas carry other features and keep their declaration.
         if (draft.schemaVersion === 24 || draft.schemaVersion === 25) {
           const spatial = Object.values(draft.nodes).map(n => n.spatial).filter((s): s is NonNullable<typeof s> => !!s)
-          if (!spatial.length) draft.schemaVersion = 23
+          if (!spatial.length && !hasAnimatedSpatialPose(draft)) draft.schemaVersion = 23
           else if (draft.schemaVersion === 25 && !spatial.some(s => s.preserve3d)) draft.schemaVersion = 24
         }
         draft.rasterProfile ??= before.doc.rasterProfile || (draft.colorManagement ? 'figma' : 'analytic')

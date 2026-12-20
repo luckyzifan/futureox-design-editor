@@ -3844,7 +3844,7 @@ impl Document {
         if !matches!(self.schema_version, 24 | 25) {
             return self.schema_version;
         }
-        let (mut any, mut shared) = (false, false);
+        let (mut any, mut shared) = (crate::spatial::has_animated_spatial(self), false);
         for effects in self.nodes.values().filter_map(|node| node.spatial.as_ref()) {
             any = true;
             shared |= effects.preserve3d;

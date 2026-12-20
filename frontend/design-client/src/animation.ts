@@ -203,25 +203,33 @@ export function sampleEasing(easing: Easing, progress: number, durationMs = 1000
   const stiffness = Math.max(0.01, easing.stiffness)
   const damping = Math.max(0, easing.damping)
   const velocity = Number.isFinite(easing.velocity) ? easing.velocity : 0
-  const t = (progress * Math.max(1, durationMs)) / 1000
+  const seconds = durationMs / 1000
+  if (!(Number.isFinite(seconds) && seconds > 0)) return 1
   const omega = Math.sqrt(stiffness / mass)
   const zeta = damping / (2 * Math.sqrt(stiffness * mass))
-  let displacement: number
-  if (Math.abs(zeta - 1) < 1e-7) {
-    displacement = (-1 + (velocity - omega) * t) * Math.exp(-omega * t)
-  } else if (zeta < 1) {
-    const wd = omega * Math.sqrt(1 - zeta * zeta)
-    displacement =
-      Math.exp(-omega * zeta * t) *
-      (-Math.cos(wd * t) + ((velocity - zeta * omega) / wd) * Math.sin(wd * t))
-  } else {
-    const q = Math.sqrt(zeta * zeta - 1)
-    const r1 = -omega / (zeta + q)
-    const r2 = -omega * (zeta + q)
-    const a = (velocity + r2) / (r1 - r2)
-    displacement = a * Math.exp(r1 * t) + (-1 - a) * Math.exp(r2 * t)
+  const curve = (t: number) => {
+    let displacement: number
+    if (Math.abs(zeta - 1) < 1e-7) {
+      displacement = (-1 + (velocity - omega) * t) * Math.exp(-omega * t)
+    } else if (zeta < 1) {
+      const wd = omega * Math.sqrt(1 - zeta * zeta)
+      displacement =
+        Math.exp(-omega * zeta * t) *
+        (-Math.cos(wd * t) + ((velocity - zeta * omega) / wd) * Math.sin(wd * t))
+    } else {
+      const q = Math.sqrt(zeta * zeta - 1)
+      const r1 = -omega / (zeta + q)
+      const r2 = -omega * (zeta + q)
+      const a = (velocity + r2) / (r1 - r2)
+      displacement = a * Math.exp(r1 * t) + (-1 - a) * Math.exp(r2 * t)
+    }
+    return 1 + displacement
   }
-  return 1 + displacement
+  // Spring physics has not necessarily settled at the fixed segment end.
+  // Add the missing end offset linearly so the curve stays continuous through
+  // the final sample and still lands exactly on the target (mirrors Rust).
+  const end = curve(seconds)
+  return curve(progress * seconds) + progress * (1 - end)
 }
 
 /** Sample (t, y) curve points for SVG easing visualization and CSS linear() / Lottie baking. */
@@ -815,6 +823,7 @@ function interpolatePose(a: Pose, b: Pose, t: number, rotationTurns = 0): Pose {
       ],
       backfaceVisible: step.backfaceVisible,
       visible: step.visible,
+      ...(step.extrusion ? { extrusion: cloneValue(step.extrusion) } : {}),
     }
   }
   return base

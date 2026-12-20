@@ -2398,6 +2398,13 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
     for effects in doc.nodes.values().filter_map(|node| node.spatial.as_ref()) {
         spatial_band = spatial_band.max(if effects.preserve3d { 25 } else { 24 });
     }
+    if doc.animations.iter().any(|clip| {
+        clip.tracks
+            .iter()
+            .any(|track| track.keyframes.iter().any(|key| key.value.spatial.is_some()))
+    }) {
+        spatial_band = spatial_band.max(24);
+    }
     if spatial_band != 0 {
         *version = (*version).max(spatial_band);
     }

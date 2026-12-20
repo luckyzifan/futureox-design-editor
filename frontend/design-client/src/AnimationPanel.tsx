@@ -2275,6 +2275,13 @@ export function AnimationPanel({
   }, [clip, selectedKey, selectedNode, time])
 
   const activeTrack = clip?.tracks.find((t) => t.nodeId === (selectedKey?.nodeId || selectedNode)) || clip?.tracks[0]
+  const changeEasing = (next: Easing) => {
+    setEasing(next)
+    if (!activeKeyframeTarget) return
+    update('修改当前关键帧缓动', (c) => {
+      setKeyframeEasing(c, activeKeyframeTarget.nodeId, activeKeyframeTarget.timeMs, next, activeKeyframeTarget.channel)
+    })
+  }
 
   async function exportPanelBinary(format: 'gif' | 'apng' | 'zip' | 'mp4' | 'webm') {
     if (!clip) return
@@ -2808,7 +2815,7 @@ export function AnimationPanel({
           </div>
           {sideOpen && (
             <aside className="animation-dock-side" data-testid="animation-dock-side" aria-label={tr('缓动与动效参数')}>
-              <EasingControls value={easing} onChange={setEasing} durationMs={clip.durationMs} />
+              <EasingControls value={easing} onChange={changeEasing} durationMs={clip.durationMs} />
               <div className="animation-motion-settings" data-testid="motion-blur-controls">
                 <label>
                   <input
