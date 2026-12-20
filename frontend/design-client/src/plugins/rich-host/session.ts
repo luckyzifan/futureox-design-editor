@@ -2499,31 +2499,26 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           } else if (key === 'gridStyleId') {
             assertDataTarget('node', id)
             const styleId = value === null || value === '' ? null : shortText(value, 'gridStyleId', 128)
-            if (!styleId) {
+            const style = styleId ? styleRecord(styleId) : null
+            if (styleId && !style) {
+              loadPluginStore()
+              nodeGridStyleSet(pluginStore, id, styleId)
+              pluginStoreDirty = true
+            } else {
+              if (style) {
+                if (style.kind !== 'grid') throw new PluginApiError('invalid_value', 'gridStyleId must reference a grid style')
+                const target = stagedView().document.nodes[id]
+                if (target && target.kind !== 'frame') throw new PluginApiError('invalid_kind', 'gridStyleId is only available on frames')
+              }
+              ensureRoom()
               loadPluginStore()
               if (nodeGridStyleGet(pluginStore, id)) {
                 nodeGridStyleSet(pluginStore, id, null)
                 pluginStoreDirty = true
               }
-              ensureRoom()
-              commands.push({ type: 'styleApply', nodeId: id, field: 'layoutGrids', styleId: null })
-              markCommandsDirty()
-            } else {
-              const style = styleRecord(styleId)
-              if (style) {
-                if (style.kind !== 'grid') throw new PluginApiError('invalid_value', 'gridStyleId must reference a grid style')
-                const target = stagedView().document.nodes[id]
-                if (target && target.kind !== 'frame') throw new PluginApiError('invalid_kind', 'gridStyleId is only available on frames')
-                ensureRoom()
-                commands.push({ type: 'styleApply', nodeId: id, field: 'layoutGrids', styleId })
-                markCommandsDirty()
-              } else {
-                loadPluginStore()
-                nodeGridStyleSet(pluginStore, id, styleId)
-                pluginStoreDirty = true
-                markCommandsDirty()
-              }
+              commands.push({ type: 'styleApply', nodeId: id, field: 'layoutGrids', styleId })
             }
+            markCommandsDirty()
           } else write(id, key, value)
         }
         return null
