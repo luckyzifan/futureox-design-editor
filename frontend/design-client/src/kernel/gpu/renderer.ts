@@ -2703,6 +2703,7 @@ export class GpuRenderer {
     return surface
   }
   private gradientAxisGrid(n:GpuNode,p:GpuPaint):Surface|undefined {
+    if (p.paintProjection) return
     if(this.sourceTileOcclusion && p.kind==='radial' && this.driver.gradientPhaseFields && this.driver.uploadParameters &&
         this.sampleIndex!==undefined && this.sampleIndex<4 && p.stops.length>=2 && p.stops.length<=32 &&
         p.blend==='normal'&&p.stops.every((stop,i)=>(!i||stop.offset-p.stops[i-1].offset>=1/64)&&

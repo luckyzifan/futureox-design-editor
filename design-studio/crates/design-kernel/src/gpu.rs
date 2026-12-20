@@ -1181,7 +1181,7 @@ pub struct GpuPaint {
     /// Inverse homography for a perspective paint. Flat fills omit it, so
     /// existing GPU packets and their affine gradient planes stay unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) paint_projection: Option<crate::spatial::PaintProjection>,
+    pub paint_projection: Option<crate::spatial::PaintProjection>,
 }
 impl std::ops::Deref for GpuPaint {
     type Target = Paint;
@@ -1190,6 +1190,84 @@ impl std::ops::Deref for GpuPaint {
     }
 }
 impl GpuPaint {
+    fn with_active_projection<T>(
+        &self,
+        run: impl FnOnce(&Paint) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let Some(projection) = self.paint_projection else {
+            return run(&self.paint);
+        };
+        let mut value = serde_json::to_value(&self.paint).map_err(|e| e.to_string())?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert(
+                "paintProjection".into(),
+                serde_json::to_value(projection).map_err(|e| e.to_string())?,
+            );
+        }
+        let json = serde_json::to_string(&value).map_err(|e| e.to_string())?;
+        let (paint, _scope) = crate::paint::parse_sampling_paint(&json)?;
+        run(&paint)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_sampling_field_with_sketch_sampling(
+        &self,
+        rect: Rect,
+        matrix: Transform,
+        size: [f64; 2],
+        image: [u32; 2],
+        sample: Option<usize>,
+        level: u32,
+        origin: [i32; 2],
+        sketch_bitmap: bool,
+        motion_axis: Option<u8>,
+    ) -> Result<Vec<f32>, String> {
+        self.with_active_projection(|paint| {
+            crate::paint::image_sampling_field_with_sketch_sampling(
+                rect,
+                matrix,
+                size,
+                image,
+                paint,
+                sample,
+                level,
+                origin,
+                sketch_bitmap,
+                motion_axis,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_byte_sampling_field_placed(
+        &self,
+        rect: Rect,
+        matrix: Transform,
+        size: [f64; 2],
+        image: [u32; 2],
+        sample: Option<usize>,
+        level: u32,
+        origin: [i32; 2],
+    ) -> Result<Vec<f32>, String> {
+        self.with_active_projection(|paint| {
+            crate::paint::image_byte_sampling_field_placed(
+                rect, matrix, size, image, paint, sample, level, origin,
+            )
+        })
+    }
+
+    pub fn gradient_sampling_grid(
+        &self,
+        rect: Rect,
+        matrix: Transform,
+        size: [f64; 2],
+        sample: Option<usize>,
+    ) -> Result<Vec<f32>, String> {
+        self.with_active_projection(|paint| {
+            crate::paint::gradient_sampling_grid(rect, matrix, size, paint, sample)
+        })
+    }
+
     fn with_sketch_bitmap_sampling(mut self, allowed: bool) -> Self {
         self.sketch_bitmap_sampling = allowed
             && self
@@ -4161,8 +4239,10 @@ impl Compiler<'_> {
                             if sketch_gradient {
                                 paint.fixed_gradient = None;
                             }
-                            if matches!(p.kind.as_str(), "linear" | "image" | "mesh")
-                                && let Some(projection) = n.copied_paint_projection()
+                            if matches!(
+                                p.kind.as_str(),
+                                "linear" | "radial" | "angular" | "diamond" | "image" | "mesh"
+                            ) && let Some(projection) = n.copied_paint_projection()
                             {
                                 // The projected contour stays the coverage path.
                                 // Affine gradient planes would recolor that contour
@@ -7131,5 +7211,91 @@ mod pose_area_warm_tests {
             "parallel pose programs must match a fresh fractional compile"
         );
         assert!(engine.gpu_compile_cache_stats()["builds"].as_u64().unwrap() > 48);
+    }
+
+    #[test]
+    fn gpu_emits_paint_projection_for_all_six_paint_kinds_and_samples_projectively() {
+        let mut doc = json!({
+            "id": "gpu-proj-kinds",
+            "name": "GPU Projection Kinds",
+            "schemaVersion": 42,
+            "pages": [{"id": "p", "name": "P", "children": ["stage"], "background": "#ffffff"}],
+            "nodes": {
+                "stage": {
+                    "id": "stage", "kind": "frame", "width": 240, "height": 180,
+                    "children": ["shape"],
+                    "spatial": {"perspective": {"distance": 500, "visible": true}}
+                },
+                "shape": {
+                    "id": "shape", "kind": "rectangle", "width": 100, "height": 80,
+                    "transform": [1, 0, 0, 1, 70, 50],
+                    "fills": [],
+                    "spatial": {"pose": {
+                        "rotateX": 20, "rotateY": 25, "rotateZ": 0, "depth": 0,
+                        "origin": [0.5, 0.5], "backfaceVisible": true, "visible": true
+                    }}
+                }
+            }
+        });
+        let stops = json!([
+            {"offset": 0.0, "color": "#2563eb"},
+            {"offset": 1.0, "color": "#f97316"}
+        ]);
+        let png_1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let paints = [
+            ("linear", json!({"kind": "linear", "color": "#000000", "angle": 30, "stops": stops})),
+            ("radial", json!({"kind": "radial", "color": "#000000", "stops": stops})),
+            ("angular", json!({"kind": "angular", "color": "#000000", "angle": 20, "stops": stops})),
+            ("diamond", json!({"kind": "diamond", "color": "#000000", "angle": 10, "stops": stops})),
+            ("image", json!({"kind": "image", "color": "#000000", "image": png_1x1, "fit": "cover"})),
+            ("mesh", json!({
+                "kind": "mesh",
+                "color": "#000000",
+                "mesh": {
+                    "rows": 2,
+                    "columns": 2,
+                    "points": [
+                        {"x": 0.0, "y": 0.0, "color": "#ff0000"},
+                        {"x": 1.0, "y": 0.0, "color": "#00ff00"},
+                        {"x": 0.0, "y": 1.0, "color": "#0000ff"},
+                        {"x": 1.0, "y": 1.0, "color": "#ffff00"}
+                    ]
+                }
+            })),
+        ];
+        let request = json!({
+            "pageId": "p", "width": 240, "height": 180, "transparent": true,
+            "view": {"x": 0, "y": 0, "zoom": 1}
+        });
+        for (kind, fill) in paints {
+            doc["nodes"]["shape"]["fills"] = json!([fill]);
+            let mut engine = crate::renderer::Engine::new();
+            engine.load_document(&doc.to_string()).unwrap();
+            let scene = engine.compile_gpu_request(&request.to_string()).unwrap();
+            let node = scene.nodes.get("shape").expect("shape node");
+            let paint = node.fills.first().expect("shape fill");
+            assert!(
+                paint.paint_projection.is_some(),
+                "{kind}: GpuPaint must carry paint_projection"
+            );
+            assert!(paint.gradient_plane.is_none(), "{kind}: gradient_plane must be cleared");
+            assert!(paint.fixed_gradient.is_none(), "{kind}: fixed_gradient must be cleared");
+            assert!(!paint.figma_gradient && !paint.sketch_gradient);
+
+            if matches!(kind, "linear" | "radial" | "angular" | "diamond") {
+                let projected_grid = paint
+                    .gradient_sampling_grid(node.rect, node.matrix, node.size, None)
+                    .unwrap();
+                let mut flat_paint = paint.clone();
+                flat_paint.paint_projection = None;
+                let affine_grid = flat_paint
+                    .gradient_sampling_grid(node.rect, node.matrix, node.size, None)
+                    .unwrap();
+                assert_ne!(
+                    projected_grid, affine_grid,
+                    "{kind}: GpuPaint::gradient_sampling_grid must apply paint_projection"
+                );
+            }
+        }
     }
 }

@@ -38,7 +38,7 @@ impl SpatialMatrix {
         ])
     }
 
-    fn pose(node: &Node, pose: Option<Pose>) -> Self {
+    fn pose(node: &Node, pose: Option<&Pose>) -> Self {
         let Some(pose) = pose else {
             return Self::offset(0., 0., 0.);
         };
@@ -252,8 +252,6 @@ fn accepts_flat_style(node: &Node) -> bool {
         && node.boolean_operation.is_none()
         && node.vector_brush.is_none()
         && node.path_offset == 0.
-        && node.bindings.is_empty()
-        && node.style_refs.is_empty()
         && node.instance.is_none()
         && !node
             .effects
@@ -292,7 +290,7 @@ impl<'a> Collector<'a> {
         let pose = node
             .spatial
             .as_ref()
-            .and_then(|effects| effects.pose.filter(|pose| pose.visible));
+            .and_then(|effects| effects.pose.as_ref().filter(|pose| pose.visible));
         let node_basis = parent.concat(SpatialMatrix::embed(node.transform));
         let world = node_basis.concat(SpatialMatrix::pose(node, pose));
         let pivot =
@@ -329,9 +327,10 @@ impl<'a> Collector<'a> {
                 .and_then(|s| s.perspective)
                 .filter(|lens| lens.visible)
             {
+                let [ox, oy] = lens.effective_origin();
                 child_space = child_space.concat(SpatialMatrix::perspective(
                     lens.distance,
-                    Point::new(node.width / 2., node.height / 2.),
+                    Point::new(node.width * ox, node.height * oy),
                 ));
             }
             if node.spatial.is_some() {
@@ -367,8 +366,8 @@ impl<'a> Collector<'a> {
             }
             return Ok(());
         }
-        if self.faces.len() >= 32 {
-            return Err("Shared 3D space exceeds 32 visible faces".into());
+        if self.faces.len() >= 128 {
+            return Err("Shared 3D space exceeds 128 visible faces".into());
         }
         let deferred_text = node.kind == "text" && self.fonts.is_none() && self.defer_text;
         let is_text = node.kind == "text"
@@ -407,7 +406,7 @@ impl<'a> Collector<'a> {
             paint.visible
                 && matches!(
                     paint.kind.as_str(),
-                    "linear" | "radial" | "angular" | "diamond" | "image"
+                    "linear" | "radial" | "angular" | "diamond" | "image" | "mesh"
                 )
         });
         let scene_to_local = placement.inverse()?;
@@ -471,7 +470,7 @@ fn projected_pivot(
     node: &Node,
     page_from_frame: Transform,
     basis: SpatialMatrix,
-    pose: Pose,
+    pose: &Pose,
 ) -> Option<PivotPlane> {
     let at_depth = basis.concat(SpatialMatrix::offset(0., 0., pose.depth));
     pivot_plane(node, page_from_frame, |point| {
@@ -497,7 +496,7 @@ pub(crate) fn project_scene(
     frame: &Node,
     camera: Option<Camera>,
     page_from_frame: Transform,
-    pose: Option<Pose>,
+    pose: Option<&Pose>,
     fonts: Option<&dyn crate::text_model::TextMetrics>,
     defer_text: bool,
 ) -> Result<BTreeMap<String, Projection>, String> {

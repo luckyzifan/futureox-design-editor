@@ -3403,9 +3403,9 @@ impl<'a> FigExporter<'a> {
                 // Native FIG disables perspective with the -1 sentinel. A
                 // preserve3d-only frame must not fabricate a hidden 1000px
                 // camera that reappears on reimport.
-                let (dist, vis) = match sp.perspective {
-                    Some(p) => (p.distance, p.visible),
-                    None => (-1., false),
+                let (dist, vis, origin) = match sp.perspective {
+                    Some(p) => (p.distance, p.visible, p.effective_origin()),
+                    None => (-1., false, crate::spatial::Perspective::DEFAULT_ORIGIN),
                 };
                 m.insert(
                     "scene3d".into(),
@@ -3414,13 +3414,13 @@ impl<'a> FigExporter<'a> {
                         "preserve3d": sp.preserve3d,
                         "visible": vis,
                         "perspectiveOrigin": {
-                            "x": { "value": 50., "units": "PERCENT" },
-                            "y": { "value": 50., "units": "PERCENT" },
+                            "x": { "value": origin[0] * 100., "units": "PERCENT" },
+                            "y": { "value": origin[1] * 100., "units": "PERCENT" },
                         },
                     }),
                 );
             }
-            if let Some(pose) = sp.pose {
+            if let Some(pose) = &sp.pose {
                 m.insert(
                     "transform3d".into(),
                     json!({
@@ -5623,6 +5623,28 @@ fn track_size_json(track: GridTrack) -> Value {
             "minSizing": { "type": "HUG", "value": 0.0 },
             "maxSizing": { "type": "HUG", "value": 0.0 },
         }),
+        GridTrack::MinMax { base, min, max } => {
+            let min_sizing = match min {
+                Some(v) => json!({ "type": "FIXED", "value": v }),
+                None => match base {
+                    crate::layout::GridTrackBase::Fixed(v) => json!({ "type": "FIXED", "value": v }),
+                    crate::layout::GridTrackBase::Flex(v) => json!({ "type": "FLEX", "value": v }),
+                    crate::layout::GridTrackBase::Hug => json!({ "type": "HUG", "value": 0.0 }),
+                },
+            };
+            let max_sizing = match max {
+                Some(v) => json!({ "type": "FIXED", "value": v }),
+                None => match base {
+                    crate::layout::GridTrackBase::Fixed(v) => json!({ "type": "FIXED", "value": v }),
+                    crate::layout::GridTrackBase::Flex(v) => json!({ "type": "FLEX", "value": v }),
+                    crate::layout::GridTrackBase::Hug => json!({ "type": "HUG", "value": 0.0 }),
+                },
+            };
+            json!({
+                "minSizing": min_sizing,
+                "maxSizing": max_sizing,
+            })
+        }
     }
 }
 

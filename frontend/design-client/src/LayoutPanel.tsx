@@ -453,12 +453,12 @@ export function LayoutPanel({
               />
               <div className="field-grid">
                 <label className="number-field">
-                  <span title={locale === 'en' ? 'Column tracks (e.g. 120px 1fr 2fr)' : '列轨道模板（如 120px 1fr 2fr）'}>
+                  <span title={locale === 'en' ? 'Column tracks (e.g. repeat(3, 1fr), minmax(100px, 1fr))' : '列轨道模板（如 repeat(3, 1fr)、minmax(100px, 1fr)）'}>
                     {locale === 'en' ? 'Col tracks' : '列轨道模板'}
                   </span>
                   <DraftInput
                     aria-label={locale === 'en' ? 'Column tracks' : '列轨道模板'}
-                    placeholder="120px 1fr 2fr"
+                    placeholder="repeat(3, 1fr)"
                     value={formatGridTrackTemplate(layout.gridColumns)}
                     validate={(text) => text.trim() === '' || parseGridTrackTemplate(text) !== null}
                     onCommit={(text) => {
@@ -473,7 +473,7 @@ export function LayoutPanel({
                   />
                 </label>
                 <label className="number-field">
-                  <span title={locale === 'en' ? 'Row tracks (e.g. 60px hug 1fr)' : '行轨道模板（如 60px hug 1fr）'}>
+                  <span title={locale === 'en' ? 'Row tracks (e.g. 60px minmax(80px, 240px) 1fr)' : '行轨道模板（如 60px minmax(80px, 240px) 1fr）'}>
                     {locale === 'en' ? 'Row tracks' : '行轨道模板'}
                   </span>
                   <DraftInput
@@ -659,23 +659,66 @@ export function LayoutPanel({
           </label>}
           {!sizing.absolute && (
             <>
-              <label className="labeled-select">{tr("自身对齐")}<MenuSelect
-                  label={tr("自身对齐")}
-                  value={sizing.alignSelf ? (sketchMode ? safeAlignment(sizing.alignSelf) : sizing.alignSelf) : 'auto'}
-                  options={[
-                    { value: 'auto', label: tr("跟随容器") },
-                    ...alignments.map(([value, label]) => ({ value, label: tr(label) })),
-                  ]}
-                  onChange={alignSelf =>
-                    updateSize({
-                      alignSelf:
-                        alignSelf === 'auto'
-                          ? null
-                          : ((sketchMode ? safeAlignment(alignSelf) : alignSelf) as Sizing['alignSelf']),
-                    })
-                  }
-                />
-              </label>
+              {parent.layout?.mode === 'grid' ? (
+                <div className="field-grid" data-testid="grid-cell-alignment">
+                  <label className="labeled-select">
+                    {locale === 'en' ? 'Horizontal align' : '水平对齐'}
+                    <MenuSelect
+                      label={locale === 'en' ? 'Horizontal cell align' : '水平单元格对齐'}
+                      value={sizing.justifySelf ? (sketchMode ? safeAlignment(sizing.justifySelf) : sizing.justifySelf) : 'auto'}
+                      options={[
+                        { value: 'auto', label: tr('跟随容器') },
+                        ...alignments.map(([value, label]) => ({ value, label: tr(label) })),
+                      ]}
+                      onChange={justifySelf =>
+                        updateSize({
+                          justifySelf:
+                            justifySelf === 'auto'
+                              ? undefined
+                              : ((sketchMode ? safeAlignment(justifySelf) : justifySelf) as Sizing['justifySelf']),
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="labeled-select">
+                    {locale === 'en' ? 'Vertical align' : '垂直对齐'}
+                    <MenuSelect
+                      label={locale === 'en' ? 'Vertical cell align' : '垂直单元格对齐'}
+                      value={sizing.alignSelf ? (sketchMode ? safeAlignment(sizing.alignSelf) : sizing.alignSelf) : 'auto'}
+                      options={[
+                        { value: 'auto', label: tr('跟随容器') },
+                        ...alignments.map(([value, label]) => ({ value, label: tr(label) })),
+                      ]}
+                      onChange={alignSelf =>
+                        updateSize({
+                          alignSelf:
+                            alignSelf === 'auto'
+                              ? null
+                              : ((sketchMode ? safeAlignment(alignSelf) : alignSelf) as Sizing['alignSelf']),
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+              ) : (
+                <label className="labeled-select">{tr("自身对齐")}<MenuSelect
+                    label={tr("自身对齐")}
+                    value={sizing.alignSelf ? (sketchMode ? safeAlignment(sizing.alignSelf) : sizing.alignSelf) : 'auto'}
+                    options={[
+                      { value: 'auto', label: tr("跟随容器") },
+                      ...alignments.map(([value, label]) => ({ value, label: tr(label) })),
+                    ]}
+                    onChange={alignSelf =>
+                      updateSize({
+                        alignSelf:
+                          alignSelf === 'auto'
+                            ? null
+                            : ((sketchMode ? safeAlignment(alignSelf) : alignSelf) as Sizing['alignSelf']),
+                      })
+                    }
+                  />
+                </label>
+              )}
               {parent.layout?.mode === 'grid' && (
                 <div className="field-grid">
                   <label className="number-field">
