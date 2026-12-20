@@ -335,8 +335,11 @@ export class TileAdmissionTracker<T extends AdmissionTile> {
         const entry = this.entries.get(tile.key)
         if (entry && entry.tile === tile) selected.push({ key: tile.key, tile, ticket: entry.ticket })
       }
-      selected.sort((left, right) => left.ticket.order - right.ticket.order)
       const reorder = selected.length > 0 && selected.length !== live.size
+      // A full-set touch preserves insertion order. Prefetch still rebuilds
+      // from the selected entries and needs them in ticket order.
+      if ((reorder || incoming.prefetch) && selected.length > 1)
+        selected.sort((left, right) => left.ticket.order - right.ticket.order)
       let map: Map<string, T>
       if (incoming.prefetch) {
         map = new Map()

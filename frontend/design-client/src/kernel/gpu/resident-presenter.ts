@@ -1238,15 +1238,34 @@ export class ResidentPresenter {
       const backgroundView=frame.backgroundTranslation ? {
         ...view,x:view.x+frame.backgroundTranslation.x*view.zoom,y:view.y+frame.backgroundTranslation.y*view.zoom,
       } : view
-      const source=rows.find(row=>row.entry.background?.pixel&&
-        backgroundPaintRects(row.entry.background,backgroundView,dpr,w,h)!==undefined),proof=source?.entry.background
-      backgroundDecline=rows.some(row=>row.entry.background)?3:2
-      if(!source&&rows.some(row=>row.entry.background?.pixel))backgroundDecline=4
+      // Keep projected bounds local to this draw. Preview bounds are never
+      // reused as an exact proof. The physical rows stay fixed until success.
+      const findPaint = (project: typeof backgroundPaintRects) => {
+        for (const row of rows) {
+          const certificate = row.entry.background
+          if (!certificate?.pixel) continue
+          const paint = project(certificate, backgroundView, dpr, w, h)
+          if (paint) return { row, certificate, paint }
+        }
+      }
+      let checkedGaps: ReturnType<typeof physicalCoverageGaps>
+      let gapsReady = false
+      const getGaps = () => {
+        if (!gapsReady) {
+          checkedGaps = physicalCoverageGaps(rows.map(row => ({ ...row.raster, blend: row.item.blend })), w, h)
+          gapsReady = true
+        }
+        return checkedGaps
+      }
+      const native = findPaint(backgroundPaintRects)
+      const source = native?.row, proof = native?.certificate
+      backgroundDecline = native || rows.some(row => row.entry.background?.pixel) ? 4 :
+        rows.some(row => row.entry.background) ? 3 : 2
       if(source&&proof&&rows.every(row=>row.entry.content?.owner===proof.owner&&row.entry.content.contract===proof.contract)){
         backgroundDecline=4
         const board=frame.interaction&&!frame.backgroundTranslation?frame.backgroundBoard:undefined
         const density=view.zoom*dpr
-        let paint=backgroundPaintRects(proof,backgroundView,dpr,w,h)
+        let paint: ReturnType<typeof backgroundPaintRects> = native?.paint
         if(board&&[board.moving,...board.stationary].every(b=>[b.x,b.y,b.width,b.height].every(Number.isFinite)&&b.width>0&&b.height>0)){
           paint=backgroundPaintRects({ ...proof, view: { x: 0, y: 0, zoom: density },
             bounds: board.stationary.map(b=>[b.x*density,b.y*density,(b.x+b.width)*density,(b.y+b.height)*density]) },view,dpr,w,h)
@@ -1257,7 +1276,7 @@ export class ResidentPresenter {
           const moved=compositeRasterQuad({left,top,width,height},{left,top,right:left+width,bottom:top+height},frame.width,frame.height,dpr)
           if(moved)paint?.push(moved)
         }
-        const gaps=paint&&physicalCoverageGaps(rows.map(row=>({...row.raster,blend:row.item.blend})),w,h)
+        const gaps=paint&&getGaps()
         if(paint)backgroundDecline=5
         if(paint&&gaps?.every(gap=>!paint.some(b=>gap.x<b.x+b.width&&gap.x+gap.width>b.x&&gap.y<b.y+b.height&&gap.y+gap.height>b.y))){
           const [u,v]=proof.pixel!
@@ -1270,12 +1289,11 @@ export class ResidentPresenter {
       // certified page paint rects can still fill that pasteboard with the
       // sampled background texel without ever certifying settled exact output.
       if(!complete&&!frame.interaction&&!frame.terminalQuality&&(frame.zoomSample||frame.zoomUnderlay||frame.cameraPreview)){
-        const previewSource=rows.find(row=>row.entry.background?.pixel&&
-          previewBackgroundPaintRects(row.entry.background,backgroundView,dpr,w,h)!==undefined)
-        const previewProof=previewSource?.entry.background,previewPixel=previewProof?.pixel
+        const projected = findPaint(previewBackgroundPaintRects)
+        const previewSource=projected?.row,previewProof=projected?.certificate,previewPixel=previewProof?.pixel
         if(previewSource&&previewProof&&previewPixel&&rows.every(row=>row.entry.content?.owner===previewProof.owner&&row.entry.content.contract===previewProof.contract)){
-          const paint=previewBackgroundPaintRects(previewProof,backgroundView,dpr,w,h)
-          const gaps=paint&&physicalCoverageGaps(rows.map(row=>({...row.raster,blend:row.item.blend})),w,h)
+          const paint=projected?.paint
+          const gaps=paint&&getGaps()
           if(paint&&gaps?.every(gap=>!paint.some(b=>gap.x<b.x+b.width&&gap.x+gap.width>b.x&&gap.y<b.y+b.height&&gap.y+gap.height>b.y))){
             const [u,v]=previewPixel
             rows.unshift({item:{...previewSource.item,blend:false},entry:previewSource.entry,constant:true,
