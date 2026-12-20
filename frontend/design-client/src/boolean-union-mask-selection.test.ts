@@ -40,7 +40,8 @@ async function createRedBooleanUnionFixture() {
   cornerEllipse.fills = [paint('#D9D9D9')]
 
   doc.nodes = { [rect.id]: rect, [cornerEllipse.id]: cornerEllipse }
-  doc.pages[0].children = [rect.id, cornerEllipse.id]
+  // Figma union inherits the front-most operand; keep the red rectangle on top.
+  doc.pages[0].children = [cornerEllipse.id, rect.id]
 
   const editor = new Editor(doc)
   editor.select([rect.id, cornerEllipse.id])

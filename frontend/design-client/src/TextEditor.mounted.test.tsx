@@ -253,6 +253,41 @@ test.each(['figma', 'sketch'] as const)('%s leaves Escape with the active compos
   }
 })
 
+test('#4416 cancelling an empty new text layer rolls back creation so one undo restores the prior shape state', async () => {
+  editor.load(blank('empty text creation'))
+  const before = editor.state.doc
+  const rect = node('rectangle', 40, 50, 60, 40)
+  const createdRect = editor.change('创建矩形', draft => {
+    draft.nodes[rect.id] = rect
+    draft.pages[0].children.push(rect.id)
+  }, [rect.id])
+  expect(createdRect.status).toBe('committed')
+  const empty = node('text', 120, 90, 1, 20)
+  empty.text = ''
+  const createdText = editor.change('创建文字', draft => {
+    draft.nodes[empty.id] = empty
+    draft.pages[0].children.push(empty.id)
+  }, [empty.id])
+  expect(createdText.status).toBe('committed')
+  expect(editor.undoLabel).toBe('创建文字')
+  expect(editor.state.doc.nodes[empty.id]).toBeDefined()
+  await act(async () => root.render(<CanvasTextEditor
+    node={editor.state.doc.nodes[empty.id]} document={editor.state.doc} editor={editor}
+    matrix={[1, 0, 0, 1, 0, 0]} viewport={{ width: 1000, height: 700 }} onClose={close} onPreview={preview}
+    discardIfEmpty newLayer />))
+  const area = input()
+  await act(async () => area.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(editor.state.doc.nodes[empty.id]).toBeUndefined()
+  expect(editor.state.doc.nodes[rect.id]).toBeDefined()
+  expect(editor.undoLabel).toBe('创建矩形')
+  expect(editor.canUndo).toBe(true)
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.state.doc.nodes[empty.id]).toBeUndefined()
+  expect(editor.canUndo).toBe(false)
+})
+
 test('sketch CanvasTextEditor commits on Escape and syncs default text layer name', async () => {
   const previousMode = interfacePreference.getSnapshot().uiMode
   interfacePreference.set({ uiMode: 'sketch' })
