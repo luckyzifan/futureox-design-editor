@@ -68,6 +68,9 @@ import {
   pluginDataExtension, type PluginDataScope, type PluginDataStore, type StoredFigmaLayoutGrid,
 } from './plugin-data'
 import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
+import { appendPluginMoveOps, figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
+import { toFigmaExportSettings } from './figma-export-settings'
+import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 
 type Assignment = { key: string; value: unknown }
@@ -77,6 +80,7 @@ type Command =
   | { type: 'create'; id: string; kind: Kind; assignments: Assignment[]; sketchOrdinary?: true }
   | { type: 'update'; id: string; assignments: Assignment[] }
   | { type: 'sketchTextSpacing'; id: string; mode: ReturnType<typeof requireSketchTextSpacing> }
+  | { type: 'sketchMask'; params: Record<string, unknown> }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
   | { type: 'rescaleGeometry'; id: string; patch: Partial<DesignNode>; working: Working }
   | { type: 'textRange'; id: string; text: string; fontSize: number; textStyle: TextStyle | null; textStyleChanged?: boolean; textRuns: TextRun[] }
@@ -200,7 +204,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let undoGroupTail: CommittedEditReceipt | undefined
   const amendLastForMutation = () => undoGroupTail
   const noteMutationCommitted = (receipt: CommittedEditReceipt | undefined) => { undoGroupTail = receipt }
-  const api = createEditorDesignAutomation(editor, undefined, [pluginDataExtension, ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension] : [])], {
+  const api = createEditorDesignAutomation(editor, undefined, [
+    pluginDataExtension, figmaPluginGroupExtension,
+    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
+  ], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
   })
@@ -979,6 +986,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const ops: AutomationOp[] = []
     const synthetic = new Map<string, Working>()
     const parentById = allParents(editor.authoredDocument)
+    const groupRemaining = new Map<string, Set<string>>()
+    const kindOf = (nodeId: string): Kind | undefined => synthetic.get(nodeId)?.kind ?? editor.authoredDocument.nodes[nodeId]?.kind
     const parentLayoutModeOf = (nodeId: string): AutoLayout['mode'] | null => {
       const parentId = parentById.get(nodeId)
       if (!parentId) return null
@@ -1033,6 +1042,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         working.textStyle = sketchTextSpacingStyle(working, command.mode) ?? null
         synthetic.set(command.id, working)
         ops.push({ method: 'plugin.sketch.textSpacing', params: { id: command.id, mode: command.mode } })
+      } else if (command.type === 'sketchMask') {
+        ops.push({ method: 'plugin.sketch.setMask', params: command.params })
       } else if (command.type === 'sketchFitGeometry') {
         const working = synthetic.get(command.id) ?? fromDocument(command.id)
         Object.assign(working, command.patch)
@@ -1063,10 +1074,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         ops.push({ method: 'node.update', params: { ids: [command.id], patch } })
       } else if (command.type === 'remove') ops.push({ method: 'node.delete', params: { ids: [command.id] } })
-      else if (command.type === 'move') {
-        parentById.set(command.id, command.parentId)
-        ops.push({ method: 'node.move', params: { ids: [command.id], parentId: command.parentId, ...(command.index === undefined ? {} : { index: command.index }), preserveWorld: false } })
-      }
+      else if (command.type === 'move') appendPluginMoveOps(ops, editor.authoredDocument, parentById, groupRemaining, command, kindOf)
       else if (command.type === 'selection') {
         if (command.pageId && command.pageId !== page) pageSelections.set(command.pageId, [...command.ids])
         else ops.push({ method: 'selection.set', params: { ids: command.ids } })
@@ -1279,6 +1287,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       cornerRadius: same ? node.radii[0] : null,
       topLeftRadius: node.radii[0], topRightRadius: node.radii[1], bottomRightRadius: node.radii[2], bottomLeftRadius: node.radii[3],
       clipsContent: node.clip, effects: toFigmaEffects(node.effects),
+      exportSettings: toFigmaExportSettings(node.exportSettings),
       constraints: {
         horizontal: align(node.constraints?.horizontal, 'MIN'),
         vertical: align(node.constraints?.vertical, 'MIN'),
@@ -1709,6 +1718,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const droppedFonts = [...pendingFonts.keys()]
       pendingFonts.clear()
       dropPendingFontState(droppedFonts)
+      if (undoGroupTail) editor.rollbackCommittedEdit(undoGroupTail)
       undoGroupTail = undefined
       pluginStoreDirty = false
       workingPreview.clear()
@@ -2037,8 +2047,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'showUI') {
         const html = typeof body.html === 'string' ? body.html : options.uiHtml
         if (!html) throw new PluginApiError('missing_ui', 'showUI needs HTML or a manifest ui file')
-        if (new TextEncoder().encode(html).byteLength > PLUGIN_LIMITS.uiBytes)
-          throw new PluginApiError('plugin_too_large', 'Plugin UI is too large')
+        const uiBytes = new TextEncoder().encode(html).byteLength
+        if (uiBytes > PLUGIN_LIMITS.uiBytes)
+          throw new PluginApiError('plugin_too_large', `Plugin UI is too large (${uiBytes} bytes; the local plugin UI panel limit is ${PLUGIN_LIMITS.uiBytes} bytes)`)
         const visible = body.visible === undefined ? true : boolean(body.visible, 'visible')
         publishUi({
           html,
@@ -2542,6 +2553,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         return null
       }
+      const sketchMask = handleSketchMaskHostOp(op, body, {
+        sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document,
+        requireDesignWrite, flushQueued, ids, batch,
+        queueMask: params => { ensureRoom(); const command: Command = { type: 'sketchMask', params }; api.preview(compile([...commands, command], editor.state.page)); commands.push(command); markCommandsDirty() },
+      })
+      if (sketchMask.handled) return sketchMask.value
       if (op === 'readSketchTextFragments') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const id = shortText(body.id, 'id', 80)
@@ -2702,34 +2719,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           if (!id) throw new PluginApiError('plugin_failed', 'Clone did not return a node')
           return { id }
         }
-        if (op === 'group') {
-          const selected = ids(body.ids, 'group')
-          const parentId = shortText(body.parentId, 'parentId', 80)
-          const index = body.index
-          if (index !== undefined && (typeof index !== 'number' || !Number.isInteger(index) || index < 0))
-            throw new PluginApiError('invalid_value', 'index must be a non-negative integer')
-          const parents = selected.map(id => (execute('node.get', { id }, false) as { parentId?: string }).parentId)
-          const allSameParent = parents.length > 0 && parents.every(p => p === parents[0])
-          if (!allSameParent) {
-            const prepMoves: AutomationOp[] = []
-            for (let i = 0; i < selected.length; i++) {
-              if (parents[i] !== parentId) {
-                prepMoves.push({ method: 'node.move', params: { ids: [selected[i]], parentId, preserveWorld: false } })
-              }
-            }
-            if (prepMoves.length) batch(prepMoves)
-          }
-          const groupId = crypto.randomUUID()
-          const needsMove = (allSameParent && parents[0] !== parentId) || index !== undefined
-          const groupOps: AutomationOp[] = [{ method: 'node.group', params: { ids: selected, id: groupId } }]
-          if (needsMove) {
-            groupOps.push({
-              method: 'node.move',
-              params: { ids: [groupId], parentId, ...(index === undefined ? {} : { index }), preserveWorld: false },
-            })
-          }
-          return { id: resultId(batch(groupOps)) }
-        }
+        if (op === 'group') return runFigmaPluginGroupOp(body, {
+          doc: () => editor.authoredDocument, ids,
+          parentOf: id => (execute('node.get', { id }, false) as { parentId?: string }).parentId,
+          batch, resultId,
+        })
         if (op === 'ungroup') {
           const ungrouped = batch([{ method: 'node.ungroup', params: { ids: [shortText(body.id, 'id', 80)] } }]) as { operations?: { result?: { ids?: string[] } }[] }
           return { ids: ungrouped.operations?.[0]?.result?.ids ?? [] }
