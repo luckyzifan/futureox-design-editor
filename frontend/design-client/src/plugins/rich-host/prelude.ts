@@ -270,6 +270,10 @@ function wrap(id) {
       if (key === 'children' || key === 'appendChild' || key === 'insertChild') {
         return Boolean(CONTAINER_TYPES[read(id).type])
       }
+      if (key === 'clone') {
+        const snap = read(id)
+        return (snap.type === 'RECTANGLE' || snap.type === 'COMPONENT') && snap.parentIsPage && snap.parentId === readDocument().currentPageId
+      }
       return key === 'resize' || key === 'resizeWithoutConstraints' || key === 'rescale' || key === 'getCSSAsync' || Reflect.has(target, key)
     },
     get: function (target, prop) {

@@ -71,6 +71,7 @@ import {
 import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
 import { appendPluginMoveOps, figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
 import { toFigmaExportSettings } from './figma-export-settings'
+import { figmaClonePageRootExtension } from './figma-clone-page-root'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 
@@ -320,6 +321,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const noteMutationCommitted = (receipt: CommittedEditReceipt | undefined) => { undoGroupTail = receipt }
   const api = createEditorDesignAutomation(editor, undefined, [
     pluginDataExtension, figmaPluginGroupExtension,
+    ...(options.sketchCompatibility ? [] : [figmaClonePageRootExtension]),
     ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
   ], {
     amendLast: amendLastForMutation,
@@ -2986,6 +2988,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'clone' || op === 'group' || op === 'ungroup' || op === 'component' || op === 'componentFromNode' || op === 'combineVariants' || op === 'instance' || op === 'detach' || op === 'boolean') {
         flushQueued()
         if (op === 'clone') {
+          const source = editor.authoredDocument.nodes[shortText(body.id, 'id', 80)]
+          if (!options.sketchCompatibility && source &&
+            (source.component || source.kind === 'rectangle') &&
+            !source.instanceOrigin && editor.authoredDocument.pages.find(page => page.id === editor.state.page)?.children.includes(source.id)) {
+            return { id: resultId(batch([{ method: 'plugin.figma.clonePageRoot', params: { id: source.id, pageId: editor.state.page } }])) }
+          }
           const duplicated = execute('batch.apply', { operations: [{ method: 'node.duplicate', params: { ids: [shortText(body.id, 'id', 80)], ...(options.sketchCompatibility ? {} : { selectCopies: false }) } }], label: `Plugin: ${pluginName}`.slice(0, 200) }, true) as { operations?: { result?: { ids?: string[] } }[] }
           flushes += 1
           const id = duplicated.operations?.[0]?.result?.ids?.[0]
