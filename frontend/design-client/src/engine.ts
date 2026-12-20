@@ -63,7 +63,7 @@ import { canActivatePage, canDeletePage, firstRealPageId, pageCountWithoutDivide
 import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
 import { prepareSelectionScaleBake } from './selection-scale'
-import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
+import { autoLayoutInsertionParent, canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
 import { duplicateGraph, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
 import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { appendDocument } from './append-document'
@@ -3156,7 +3156,7 @@ export class Editor {
     const v = this.state.view,
       p = position || { x: (160 - v.x) / v.zoom, y: (140 - v.y) / v.zoom }
     this.change('插入组件实例', (d) => {
-      id = Components.insertInstance(d, componentId, this.state.page, p, parent)
+      id = Components.insertInstance(d, componentId, this.state.page, p, parent ?? autoLayoutInsertionParent(d, this.state.page, p, position ? undefined : this.state.selection))
       if (interfacePreference.getSnapshot().uiMode === 'sketch') {
         const set = Components.family(d, componentId)
         if (set) d.nodes[id].name = set.name

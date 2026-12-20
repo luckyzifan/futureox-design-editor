@@ -175,6 +175,54 @@ fn nested_instances_use_qualified_override_paths() {
     assert_eq!(d, before);
 }
 #[test]
+fn component_set_defaults_sync_to_each_variant_target_layer() {
+    let mut icon_mark = shape("iconMark", "text");
+    icon_mark["text"] = json!("Icon");
+    let other_mark = shape("otherMark", "ellipse");
+    let mut icon = main_node("icon", &["iconMark"]);
+    icon["componentKey"] = json!("$root");
+    let mut other = main_node("other", &["otherMark"]);
+    other["componentKey"] = json!("$root");
+    let mut title1 = shape("title1", "text");
+    title1["text"] = json!("Primary");
+    title1["componentKey"] = json!("title");
+    let mut slot = instance("slot", "icon");
+    slot["componentKey"] = json!("iconSlot");
+    let mut v1 = main_node("v1", &["title1", "slot"]);
+    v1["component"]["variants"] = json!({"State":"Primary"});
+    let mut title2 = shape("title2", "text");
+    title2["text"] = json!("Secondary");
+    title2["componentKey"] = json!("title");
+    let mut v2 = main_node("v2", &["title2"]);
+    v2["component"]["variants"] = json!({"State":"Secondary"});
+    let mut set = shape("set", "section");
+    set["componentSet"] = json!(true);
+    set["children"] = json!(["v1", "v2"]);
+    set["componentSetProperties"] = json!({
+        "caption": {
+            "name": "Caption", "kind": "text", "targetKey": "title",
+            "variantTargets": {"v1": ["title"], "v2": ["title"]},
+            "defaultValue": "Set default"
+        },
+        "swapIcon": {
+            "name": "Swap", "kind": "instance-swap", "targetKey": "iconSlot",
+            "variantTargets": {"v1": ["iconSlot"]}, "defaultValue": "other"
+        }
+    });
+    let mut d = doc(
+        vec![icon, icon_mark, other, other_mark, set, v1, title1, slot, v2, title2],
+        &["set", "icon", "other"],
+    );
+    resolve(&mut d);
+    assert_eq!(d.nodes["title1"].text, "Set default");
+    assert_eq!(d.nodes["title2"].text, "Set default");
+    assert_eq!(
+        d.nodes["slot"].instance.as_ref().unwrap().component_id,
+        "other"
+    );
+}
+
+#[test]
 fn nested_swap_property_updates_the_referenced_component() {
     let mut d = nested();
     d.nodes.get_mut("button").unwrap().component.as_mut().unwrap().properties=serde_json::from_value(json!({"icon":{"name":"Icon","kind":"instance-swap","targetKey":"iconSlot","defaultValue":"icon"}})).unwrap();
