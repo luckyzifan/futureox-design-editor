@@ -79,6 +79,8 @@ fn multi_page_document() -> Document {
             name: "Theme".into(),
             modes: vec!["light".into()],
             default_mode: "light".into(),
+            extends_collection_id: None,
+            overrides: BTreeMap::new(),
         },
     );
     design.variables.insert(

@@ -16,8 +16,18 @@ import { remapReferences } from './components'
 export type VariableValue = string | number | boolean | { alias: string }
 export type VariableCodeSyntax = { WEB?: string; ANDROID?: string; iOS?: string }
 export const MOTION_VARIABLE_SCHEMA = 36
+export const MAX_COLLECTION_INHERITANCE_DEPTH = 16
 export type VariableKind = 'color' | 'number' | 'boolean' | 'string' | 'timing' | 'easing'
 export const isMotionVariable = (kind: unknown) => kind === 'timing' || kind === 'easing'
+export type VariableCollection = {
+  name: string
+  modes: string[]
+  defaultMode: string
+  /** Optional parent collection ID for Figma Extended Variable Collections. */
+  extendsCollectionId?: string
+  /** Sparse per-inherited-variable mode overrides (`variableId -> modeName -> value`). */
+  overrides?: Record<string, Record<string, VariableValue>>
+}
 export type DesignSystem = {
   rasterAssets?: Record<string, string>
   motionTextStyles?: Record<string, import('./motion-tracks').TextMotionStyle>
@@ -26,7 +36,7 @@ export type DesignSystem = {
   fontSources?: Record<string, { style?: string; runs?: Record<string, string>; resolved?: string[]; digest?: string; runDigests?: Record<string, string> }>
   /** Format metadata is preserved separately from executable variable bindings. */
   sketchContainers?: Record<string, unknown>
-  collections: Record<string, { name: string; modes: string[]; defaultMode: string }>
+  collections: Record<string, VariableCollection>
   variables: Record<
     string,
     {
@@ -180,12 +190,43 @@ export function importDesignDependencies(
       }
     }
   }
+  // Include ancestor collections and override variable/alias references for extended collections.
+  const pendingCols = [...collections]
+  while (pendingCols.length) {
+    const cid = pendingCols.pop()!
+    const col = incoming.collections[cid]
+    if (!col) throw new Error('剪贴板缺少变量或集合')
+    if (col.extendsCollectionId && !collections.has(col.extendsCollectionId)) {
+      collections.add(col.extendsCollectionId)
+      pendingCols.push(col.extendsCollectionId)
+    }
+    for (const [varId, modeMap] of Object.entries(col.overrides || {})) {
+      if (!variables.has(varId)) {
+        variables.add(varId)
+        pending.push(varId)
+      }
+      for (const val of Object.values(modeMap || {})) {
+        if (typeof val === 'object' && val !== null && !variables.has(val.alias)) {
+          variables.add(val.alias)
+          pending.push(val.alias)
+        }
+      }
+    }
+  }
   while (pending.length) {
     const id = pending.pop()!,
       variable = incoming.variables[id]
     if (!variable || !incoming.collections[variable.collection])
       throw new Error('剪贴板缺少变量或集合')
-    collections.add(variable.collection)
+    if (!collections.has(variable.collection)) {
+      collections.add(variable.collection)
+      let anc = incoming.collections[variable.collection]?.extendsCollectionId
+      while (anc && !collections.has(anc)) {
+        if (!incoming.collections[anc]) throw new Error('剪贴板缺少变量或集合')
+        collections.add(anc)
+        anc = incoming.collections[anc]?.extendsCollectionId
+      }
+    }
     for (const value of Object.values(variable.values))
       if (typeof value === 'object' && value !== null && !variables.has(value.alias)) {
         variables.add(value.alias)
@@ -213,7 +254,25 @@ export function importDesignDependencies(
   mapIds(styles, system.styles, incoming.styles, result.styles)
   for (const [id, local] of collectionIds) {
     if (local === id && sameDocument && system.collections[local]) continue
-    system.collections[local] = cloneValue(incoming.collections[id])
+    const cloned = cloneValue(incoming.collections[id])
+    if (cloned.extendsCollectionId) {
+      cloned.extendsCollectionId = collectionIds.get(cloned.extendsCollectionId) || cloned.extendsCollectionId
+    }
+    if (cloned.overrides) {
+      const remapped: Record<string, Record<string, VariableValue>> = {}
+      for (const [varId, modeMap] of Object.entries(cloned.overrides)) {
+        const mappedVarId = result.variables.get(varId) || varId
+        const nextModes: Record<string, VariableValue> = {}
+        for (const [m, val] of Object.entries(modeMap)) {
+          nextModes[m] = typeof val === 'object' && val !== null
+            ? { alias: result.variables.get(val.alias) || val.alias }
+            : val
+        }
+        remapped[mappedVarId] = nextModes
+      }
+      cloned.overrides = remapped
+    }
+    system.collections[local] = cloned
     system.activeModes[local] = incoming.activeModes[id] ?? incoming.collections[id].defaultMode
   }
   for (const [id, local] of result.variables) {
@@ -263,23 +322,418 @@ export function remapDesignDependencies(n: DesignNode, ids: DesignDependencyMap)
         references.styleRefs[field] = ids.styles.get(id) || id
   }
 }
+const ALLOWED_COLLECTION_KEYS = new Set(['name', 'modes', 'defaultMode', 'extendsCollectionId', 'overrides'])
+const UNSAFE_COLLECTION_NAMES = new Set(['__proto__', 'constructor', 'prototype'])
+
+function validCollectionName(value: string): boolean {
+  const trimmed = value.trim()
+  return !!trimmed && new TextEncoder().encode(trimmed).length <= 512 &&
+    !UNSAFE_COLLECTION_NAMES.has(trimmed) && !/[\u0000-\u001f\u007f]/.test(trimmed)
+}
+
+function isAliasValue(value: unknown): value is { alias: string } {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) &&
+    Object.keys(value).length === 1 && typeof (value as { alias?: unknown }).alias === 'string'
+}
+
+/** Return `[collectionId, parentId, grandparentId, ...]` enforcing existence, acyclicity, and max depth 16. */
+export function collectionInheritanceChain(system: DesignSystem, collectionId: string): string[] {
+  if (!Object.hasOwn(system.collections, collectionId)) {
+    throw new Error('变量集合不存在')
+  }
+  const chain: string[] = [collectionId]
+  const seen = new Set<string>([collectionId])
+  let current = collectionId
+  let depth = 0
+  while (true) {
+    const col = system.collections[current]
+    const parentId = col?.extendsCollectionId
+    if (parentId === undefined) break
+    if (typeof parentId !== 'string' || !parentId.length) {
+      throw new Error('扩展集合引用的父集合无效')
+    }
+    depth += 1
+    if (depth > MAX_COLLECTION_INHERITANCE_DEPTH || seen.has(parentId)) {
+      throw new Error('集合继承循环或超过最大层级 (16)')
+    }
+    if (!Object.hasOwn(system.collections, parentId)) {
+      throw new Error('扩展集合引用的父集合不存在')
+    }
+    seen.add(parentId)
+    chain.push(parentId)
+    current = parentId
+  }
+  return chain
+}
+
+function hasAliasCycleWithOverrides(system: DesignSystem): boolean {
+  const colors = new Map<string, 1 | 2>()
+  const visit = (id: string, depth: number): boolean => {
+    if (depth > 64) return true
+    const state = colors.get(id)
+    if (state === 1) return true
+    if (state === 2) return false
+    colors.set(id, 1)
+    const v = system.variables[id]
+    if (v) {
+      for (const val of Object.values(v.values)) {
+        if (isAliasValue(val) && Object.hasOwn(system.variables, val.alias)) {
+          if (visit(val.alias, depth + 1)) return true
+        }
+      }
+      for (const col of Object.values(system.collections)) {
+        const modeMap = col.overrides?.[id]
+        if (!modeMap) continue
+        for (const val of Object.values(modeMap)) {
+          if (isAliasValue(val) && Object.hasOwn(system.variables, val.alias)) {
+            if (visit(val.alias, depth + 1)) return true
+          }
+        }
+      }
+    }
+    colors.set(id, 2)
+    return false
+  }
+  return Object.keys(system.variables).some(id => visit(id, 0))
+}
+
+/** Fail-closed validation of extended variable collection links, cycles, depth, and sparse overrides. */
+export function validateCollectionInheritance(system: DesignSystem): void {
+  for (const [id, col] of Object.entries(system.collections)) {
+    if (!col || typeof col !== 'object' || Array.isArray(col)) {
+      throw new Error('无效的变量集合对象')
+    }
+    for (const key of Object.keys(col)) {
+      if (!ALLOWED_COLLECTION_KEYS.has(key)) {
+        throw new Error(`变量集合包含未知字段: ${key}`)
+      }
+    }
+    if (col.extendsCollectionId !== undefined) {
+      collectionInheritanceChain(system, id)
+    }
+    if (col.overrides !== undefined) {
+      if (!col.overrides || typeof col.overrides !== 'object' || Array.isArray(col.overrides)) {
+        throw new Error('集合覆盖结构无效')
+      }
+      const entries = Object.entries(col.overrides)
+      if (entries.length > 0 && !col.extendsCollectionId) {
+        throw new Error('仅扩展集合可以设置变量覆盖')
+      }
+      if (entries.length > 4096) {
+        throw new Error('设计系统变量覆盖数量超出上限')
+      }
+      const ancestors = col.extendsCollectionId
+        ? new Set(collectionInheritanceChain(system, id).slice(1))
+        : new Set<string>()
+      for (const [varId, modeMap] of entries) {
+        if (!Object.hasOwn(system.variables, varId)) {
+          throw new Error('集合覆盖引用了不存在的变量')
+        }
+        const variable = system.variables[varId]
+        if (!ancestors.has(variable.collection)) {
+          throw new Error('集合覆盖只能覆盖父级集合继承的变量')
+        }
+        if (!modeMap || typeof modeMap !== 'object' || Array.isArray(modeMap)) {
+          throw new Error('集合覆盖模式映射无效')
+        }
+        for (const [mode, val] of Object.entries(modeMap)) {
+          if (!col.modes.includes(mode)) {
+            throw new Error('集合覆盖引用了不存在的模式')
+          }
+          if (isAliasValue(val)) {
+            const target = system.variables[val.alias]
+            if (!target) throw new Error('变量别名目标不存在')
+            if (target.kind !== variable.kind) throw new Error('变量别名类型不匹配')
+          } else if (typeof val === 'object' && val !== null) {
+            throw new Error('集合覆盖值无效')
+          }
+        }
+      }
+    }
+  }
+  if (hasAliasCycleWithOverrides(system)) {
+    throw new Error('变量别名循环或超过 64 层')
+  }
+}
+
+function uniqueExtendingCollection(
+  s: DesignSystem,
+  baseCollectionId: string,
+  modes: Record<string, string>,
+): string | undefined {
+  if (Object.hasOwn(modes, baseCollectionId)) return undefined
+  const candidates: Array<{ id: string; chain: string[] }> = []
+  for (const cid of Object.keys(modes)) {
+    if (cid === baseCollectionId || !Object.hasOwn(s.collections, cid)) continue
+    if (!s.collections[cid].extendsCollectionId) continue
+    try {
+      const chain = collectionInheritanceChain(s, cid)
+      if (chain.includes(baseCollectionId)) candidates.push({ id: cid, chain })
+    } catch {
+      return undefined
+    }
+  }
+  if (candidates.length === 0) return undefined
+  if (candidates.length === 1) return candidates[0].id
+  // Pick the unique deepest descendant if all others lie strictly on its ancestor chain.
+  candidates.sort((a, b) => b.chain.length - a.chain.length)
+  const deepest = candidates[0]
+  const deepestSet = new Set(deepest.chain)
+  return candidates.slice(1).every(other => deepestSet.has(other.id)) ? deepest.id : undefined
+}
+
 export function variableValue(
   s: DesignSystem,
   id: string,
   modes = s.activeModes,
   seen = new Set<string>(),
+  collectionId?: string,
 ): string | number | boolean {
+  let currentId = id
+  let activeCollectionHint = collectionId
   for (;;) {
-    if (seen.has(id) || seen.size >= 64) throw new Error('变量别名循环或超过 64 层')
-    seen.add(id)
-    const v = s.variables[id],
-      c = v && s.collections[v.collection]
-    if (!v || !c) throw new Error('变量或集合不存在')
-    const value = v.values[modes[v.collection] ?? c.defaultMode]
-    if (value === undefined) throw new Error('变量缺少模式值')
-    if (typeof value !== 'object') return value
-    id = value.alias
+    if (seen.has(currentId) || seen.size >= 64) throw new Error('变量别名循环或超过 64 层')
+    seen.add(currentId)
+    const v = s.variables[currentId]
+    if (!v || !Object.hasOwn(s.collections, v.collection)) throw new Error('变量或集合不存在')
+    let resolveCol = v.collection
+    if (activeCollectionHint !== undefined) {
+      const hintChain = collectionInheritanceChain(s, activeCollectionHint)
+      if (hintChain.includes(v.collection)) {
+        resolveCol = activeCollectionHint
+      }
+    } else {
+      resolveCol = uniqueExtendingCollection(s, v.collection, modes) ?? v.collection
+    }
+    const startCol = s.collections[resolveCol]
+    if (!startCol) throw new Error('变量或集合不存在')
+    const requestedMode = Object.hasOwn(modes, resolveCol) ? modes[resolveCol] : startCol.defaultMode
+    const chain = collectionInheritanceChain(s, resolveCol)
+    let raw: VariableValue | undefined
+    for (let step = 0; step < chain.length; step++) {
+      const cid = chain[step]
+      const col = s.collections[cid]
+      const mode = step === 0
+        ? requestedMode
+        : col.modes.includes(requestedMode) ? requestedMode : col.defaultMode
+      const overrideVal = col.overrides?.[currentId]?.[mode]
+      if (overrideVal !== undefined) {
+        raw = overrideVal
+        break
+      }
+      if (v.collection === cid) {
+        raw = v.values[mode]
+        break
+      }
+    }
+    if (raw === undefined) throw new Error('变量缺少模式值')
+    if (typeof raw !== 'object') return raw
+    if (!isAliasValue(raw)) throw new Error('变量值格式无效')
+    const target = s.variables[raw.alias]
+    if (!target) throw new Error('变量别名目标不存在')
+    if (target.kind !== v.kind) throw new Error('变量别名类型不匹配')
+    activeCollectionHint = resolveCol
+    currentId = raw.alias
   }
+}
+
+export function resolveCollectionVariableValue(
+  s: DesignSystem,
+  collectionId: string,
+  variableId: string,
+  modes = s.activeModes,
+): string | number | boolean {
+  return variableValue(s, variableId, modes, new Set<string>(), collectionId)
+}
+
+export type EffectiveVariableEntry = {
+  id: string
+  variable: DesignSystem['variables'][string]
+  sourceCollectionId: string
+  inherited: boolean
+  overridden: boolean
+  overriddenModes: string[]
+  effectiveValues: Record<string, VariableValue>
+  modeSources: Record<string, 'local' | 'override' | 'inherited'>
+}
+
+/** List every local and inherited variable effective in `collectionId` along with override provenance. */
+export function listEffectiveVariablesForCollection(
+  system: DesignSystem,
+  collectionId: string,
+): EffectiveVariableEntry[] {
+  const chain = collectionInheritanceChain(system, collectionId)
+  const chainSet = new Set(chain)
+  const targetCol = system.collections[collectionId]
+  const entries: EffectiveVariableEntry[] = []
+  for (const [id, variable] of Object.entries(system.variables)) {
+    if (!chainSet.has(variable.collection)) continue
+    const inherited = variable.collection !== collectionId
+    const ownOverrideMap = targetCol.overrides?.[id]
+    const overriddenModes = inherited && ownOverrideMap
+      ? targetCol.modes.filter(mode => Object.hasOwn(ownOverrideMap, mode))
+      : []
+    const effectiveValues: Record<string, VariableValue> = {}
+    const modeSources: Record<string, 'local' | 'override' | 'inherited'> = {}
+    for (const mode of targetCol.modes) {
+      let foundValue: VariableValue | undefined
+      let source: 'local' | 'override' | 'inherited' = inherited ? 'inherited' : 'local'
+      for (let step = 0; step < chain.length; step++) {
+        const cid = chain[step]
+        const col = system.collections[cid]
+        const lookupMode = step === 0
+          ? mode
+          : col.modes.includes(mode) ? mode : col.defaultMode
+        const ov = col.overrides?.[id]?.[lookupMode]
+        if (ov !== undefined) {
+          foundValue = ov
+          source = step === 0 ? 'override' : 'inherited'
+          break
+        }
+        if (variable.collection === cid) {
+          foundValue = variable.values[lookupMode]
+          source = step === 0 ? 'local' : 'inherited'
+          break
+        }
+      }
+      if (foundValue !== undefined) {
+        effectiveValues[mode] = foundValue
+        modeSources[mode] = source
+      }
+    }
+    entries.push({
+      id,
+      variable,
+      sourceCollectionId: variable.collection,
+      inherited,
+      overridden: overriddenModes.length > 0,
+      overriddenModes,
+      effectiveValues,
+      modeSources,
+    })
+  }
+  entries.sort((a, b) => a.variable.name.localeCompare(b.variable.name) || a.id.localeCompare(b.id))
+  return entries
+}
+
+/** Create a new variable collection extending `parentId` (inheriting its modes & variables). */
+export function createExtendedCollection(
+  doc: DesignDocument,
+  parentId: string,
+  name?: string,
+  modes?: string[],
+): string {
+  const s = doc.designSystem
+  if (!s || !Object.hasOwn(s.collections, parentId)) {
+    throw new Error('扩展集合引用的父集合不存在')
+  }
+  const chain = collectionInheritanceChain(s, parentId)
+  if (chain.length > MAX_COLLECTION_INHERITANCE_DEPTH) {
+    throw new Error('集合继承循环或超过最大层级 (16)')
+  }
+  const parent = s.collections[parentId]
+  const nextName = (name ?? `${parent.name} Extended`).trim()
+  if (!validCollectionName(nextName)) {
+    throw new Error('集合名称不能为空、包含控制字符或超过 512 字节')
+  }
+  const nextModes = modes ? modes.map(m => m.trim()) : [...parent.modes]
+  if (
+    !nextModes.length ||
+    nextModes.length > 32 ||
+    nextModes.some(m => !validCollectionName(m)) ||
+    new Set(nextModes).size !== nextModes.length
+  ) {
+    throw new Error('无效的集合模式列表')
+  }
+  const defaultMode = nextModes.includes(parent.defaultMode) ? parent.defaultMode : nextModes[0]
+  const id = uid()
+  s.collections[id] = {
+    name: nextName,
+    modes: nextModes,
+    defaultMode,
+    extendsCollectionId: parentId,
+  }
+  s.activeModes[id] = defaultMode
+  try {
+    validateCollectionInheritance(s)
+  } catch (err) {
+    delete s.collections[id]
+    delete s.activeModes[id]
+    throw err
+  }
+  return id
+}
+
+/** Set a mode-specific override for an inherited variable on an extended collection. */
+export function setCollectionOverride(
+  doc: DesignDocument,
+  collectionId: string,
+  variableId: string,
+  mode: string,
+  value: VariableValue,
+): void {
+  const s = doc.designSystem
+  if (!s || !Object.hasOwn(s.collections, collectionId)) {
+    throw new Error('变量集合不存在')
+  }
+  const col = s.collections[collectionId]
+  if (!col.extendsCollectionId) {
+    throw new Error('仅扩展集合可以设置变量覆盖')
+  }
+  if (!col.modes.includes(mode)) {
+    throw new Error('变量模式不存在')
+  }
+  const variable = s.variables[variableId]
+  if (!variable) throw new Error('变量不存在')
+  const ancestors = new Set(collectionInheritanceChain(s, collectionId).slice(1))
+  if (!ancestors.has(variable.collection)) {
+    throw new Error('集合覆盖只能覆盖父级集合继承的变量')
+  }
+  if (typeof value === 'object') {
+    if (!isAliasValue(value)) throw new Error('集合覆盖值无效')
+    const target = s.variables[value.alias]
+    if (!target || target.kind !== variable.kind || value.alias === variableId) {
+      throw new Error('别名必须引用其他同类型变量')
+    }
+  }
+  const prevOverrides = col.overrides ? cloneValue(col.overrides) : undefined
+  col.overrides ??= {}
+  col.overrides[variableId] = { ...(col.overrides[variableId] || {}), [mode]: typeof value === 'object' ? { alias: value.alias } : value }
+  try {
+    validateCollectionInheritance(s)
+  } catch (err) {
+    if (prevOverrides) col.overrides = prevOverrides
+    else delete col.overrides
+    throw err
+  }
+}
+
+/** Clear one mode override (or all mode overrides for a variable) on an extended collection. */
+export function clearCollectionOverride(
+  doc: DesignDocument,
+  collectionId: string,
+  variableId: string,
+  mode?: string,
+): boolean {
+  const s = doc.designSystem
+  if (!s || !Object.hasOwn(s.collections, collectionId)) {
+    throw new Error('变量集合不存在')
+  }
+  const col = s.collections[collectionId]
+  if (!col.overrides || !Object.hasOwn(col.overrides, variableId)) return false
+  if (mode === undefined) {
+    delete col.overrides[variableId]
+  } else {
+    if (!Object.hasOwn(col.overrides[variableId], mode)) return false
+    delete col.overrides[variableId][mode]
+    if (!Object.keys(col.overrides[variableId]).length) {
+      delete col.overrides[variableId]
+    }
+  }
+  if (!Object.keys(col.overrides).length) {
+    delete col.overrides
+  }
+  return true
 }
 export type StyleBindableSlot = {
   path: string
@@ -771,6 +1225,8 @@ export function uninstallLibrary(doc: DesignDocument, id: string) {
   }
   if (references.length)
     throw new Error(`组件库仍被 ${references.length} 个图层引用；请先分离或替换这些实例和样式引用`)
+  if (Object.entries(system.collections).some(([key, col]) => !key.startsWith(prefix) && foreignReference(col.extendsCollectionId)))
+    throw new Error('本地扩展集合仍继承此组件库')
   if (Object.entries(system.variables).some(([key, variable]) => !key.startsWith(prefix) &&
       (foreignReference(variable.collection) || Object.values(variable.values).some(value =>
         typeof value === 'object' && foreignReference(value.alias)))))
@@ -852,6 +1308,18 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
   if (p.document.designSystem) {
     const incoming = structuredClone(p.document.designSystem)
     for (const [id, c] of Object.entries(incoming.collections)) {
+      if (c.extendsCollectionId) c.extendsCollectionId = ns(c.extendsCollectionId)
+      if (c.overrides) {
+        const nextOverrides: Record<string, Record<string, VariableValue>> = {}
+        for (const [varId, modeMap] of Object.entries(c.overrides)) {
+          const nextModeMap: Record<string, VariableValue> = {}
+          for (const [mode, val] of Object.entries(modeMap)) {
+            nextModeMap[mode] = typeof val === 'object' && val !== null ? { alias: ns(val.alias) } : val
+          }
+          nextOverrides[ns(varId)] = nextModeMap
+        }
+        c.overrides = nextOverrides
+      }
       s.collections[ns(id)] = c
       if (!c.modes.includes(s.activeModes[ns(id)])) s.activeModes[ns(id)] = c.defaultMode
     }

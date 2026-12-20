@@ -146,6 +146,8 @@ pub(super) fn admit(doc: &mut Document) {
                 name: library,
                 modes: vec!["Default".into()],
                 default_mode: "Default".into(),
+                extends_collection_id: None,
+                overrides: BTreeMap::new(),
             });
         let variable = Variable {
             name,
