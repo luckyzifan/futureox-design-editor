@@ -11,6 +11,7 @@ import { figConversionKey, readFigConversion } from './fig-conversion-cache'
 import { uid, validateDocument, type DesignDocument } from './model'
 import { hydrateDocumentValue, parseDocumentJson, serializeDocumentJson } from './document-compact-json'
 import { nodeFromKernel } from './document-patch'
+import { prepareSketchLayers } from './sketch-import-ids'
 type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; prepareRuntime?: DocumentPreparationRuntime } & ({ bytes: ArrayBuffer } | { file: File })
   | { document: DesignDocument; format: 'sketch-export' }
   | { document: DesignDocument; format: 'sketch-export-report' }
@@ -69,8 +70,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       importStage = 233 // decode
       const [project, ...attached] = buffers
       const result = parseDocumentJson<{ document: DesignDocument }>(kernel.import_sketch_with_libraries_json(new Uint8Array(project), attached.map(buffer => new Uint8Array(buffer))))
-      for (const [id, value] of Object.entries(result.document.nodes))
-        result.document.nodes[id] = nodeFromKernel(value as DesignDocument['nodes'][string])
+      prepareSketchLayers(result.document)
       result.document.id = uid()
       result.document.name = event.data.name || result.document.name
       await matchBundledImportFonts(result.document)
@@ -202,8 +202,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const { import_sketch_document, import_sketch_library_json } = await import('./generated/design-kernel/design_kernel')
       importStage = 233 // decode
       result = format === 'sketch-library' ? parseDocumentJson(import_sketch_library_json(bytes)) : hydrateDocumentValue(import_sketch_document(bytes))
-      for (const [id, value] of Object.entries(result.document.nodes))
-        result.document.nodes[id] = nodeFromKernel(value)
+      prepareSketchLayers(result.document)
       if (format !== 'sketch-library') result.document.id = uid()
       result.document.name = name || result.document.name
       await matchBundledImportFonts(result.document)
