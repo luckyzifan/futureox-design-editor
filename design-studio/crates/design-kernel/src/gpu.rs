@@ -6131,8 +6131,7 @@ impl Engine {
         let analytic_foreground_tile = analytic_tile && regional_foreground;
         let uniform_shadow_tiles = unmanaged_foreground && regional_foreground;
         if pose_leaf.is_none() {
-            let policy = fragments::FragmentPolicyRef::new(
-                options,
+            let region = fragments::FragmentRegion {
                 viewport,
                 extent,
                 emission_guard,
@@ -6143,7 +6142,8 @@ impl Engine {
                 source_filter_fields,
                 analytic_foreground_tile,
                 uniform_shadow_tiles,
-            );
+            };
+            let policy = fragments::FragmentPolicyRef::new(options, region);
             fragments.select(policy, retain_fragments, retain_tile_fragments);
         }
         let fragment_targets: std::collections::HashSet<&str> = if retain_fragments {

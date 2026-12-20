@@ -305,9 +305,18 @@ fn hot_switching_between_recent_pages_reuses_cached_projections_without_rebuildi
     engine.load_document(&json).unwrap();
 
     // First visit to each page builds its closed projection once.
-    assert_eq!(engine.render_unretained(&options("start")).unwrap(), start_ref);
-    assert_eq!(engine.render_unretained(&options("other")).unwrap(), other_ref);
-    assert_eq!(engine.render_unretained(&options("library")).unwrap(), library_ref);
+    assert_eq!(
+        engine.render_unretained(&options("start")).unwrap(),
+        start_ref
+    );
+    assert_eq!(
+        engine.render_unretained(&options("other")).unwrap(),
+        other_ref
+    );
+    assert_eq!(
+        engine.render_unretained(&options("library")).unwrap(),
+        library_ref
+    );
     let (builds_after_cold, hits_after_cold, resident) = engine.page_projection_counts();
     assert_eq!(builds_after_cold, 3);
     assert_eq!(hits_after_cold, 0);
@@ -316,15 +325,27 @@ fn hot_switching_between_recent_pages_reuses_cached_projections_without_rebuildi
     // Hot-switching back and forth hits the bounded LRU with zero rebuilds
     // and keeps byte-identical RGBA output.
     for _ in 0..3 {
-        assert_eq!(engine.render_unretained(&options("start")).unwrap(), start_ref);
+        assert_eq!(
+            engine.render_unretained(&options("start")).unwrap(),
+            start_ref
+        );
         assert_eq!(engine.projected_page(), Some("start"));
-        assert_eq!(engine.render_unretained(&options("other")).unwrap(), other_ref);
+        assert_eq!(
+            engine.render_unretained(&options("other")).unwrap(),
+            other_ref
+        );
         assert_eq!(engine.projected_page(), Some("other"));
-        assert_eq!(engine.render_unretained(&options("library")).unwrap(), library_ref);
+        assert_eq!(
+            engine.render_unretained(&options("library")).unwrap(),
+            library_ref
+        );
         assert_eq!(engine.projected_page(), Some("library"));
     }
     let (builds_after_hot, hits_after_hot, resident_after_hot) = engine.page_projection_counts();
-    assert_eq!(builds_after_hot, 3, "hot page switches must reuse LRU projections");
+    assert_eq!(
+        builds_after_hot, 3,
+        "hot page switches must reuse LRU projections"
+    );
     assert_eq!(hits_after_hot, 9);
     assert_eq!(resident_after_hot, 3);
 

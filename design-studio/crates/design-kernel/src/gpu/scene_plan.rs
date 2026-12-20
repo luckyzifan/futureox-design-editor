@@ -353,10 +353,9 @@ fn build<'a>(roots: &'a [String], nodes: BTreeMap<&'a str, NodePlan<'a>>) -> Sce
         for &id in order {
             let node = &nodes[id];
             if node.sample_independent
-                && node
-                    .children
-                    .iter()
-                    .all(|child| !nodes.contains_key(child.as_str()) || independent.contains(child.as_str()))
+                && node.children.iter().all(|child| {
+                    !nodes.contains_key(child.as_str()) || independent.contains(child.as_str())
+                })
             {
                 independent.insert(id);
             }

@@ -76,8 +76,7 @@ pub enum LocalPaths {
     Text(std::sync::Arc<Path>),
 }
 const _: () = assert!(
-    std::mem::size_of::<LocalPaths>()
-        <= std::mem::size_of::<Path>() + std::mem::align_of::<Path>()
+    std::mem::size_of::<LocalPaths>() <= std::mem::size_of::<Path>() + std::mem::align_of::<Path>()
 );
 impl LocalPaths {
     pub fn pair(&self) -> (&Path, &Path) {

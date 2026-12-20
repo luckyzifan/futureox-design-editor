@@ -134,7 +134,10 @@ impl EditScope {
 pub enum OpError {
     UnknownNode(String),
     UnknownParent(String),
-    BadIndex { parent: String, index: usize },
+    BadIndex {
+        parent: String,
+        index: usize,
+    },
     BadFacet(String),
     /// Content replacement tried to retarget a different node id.
     ContentIdentity(String),
@@ -154,10 +157,9 @@ impl std::fmt::Display for OpError {
             OpError::ContentIdentity(id) => {
                 write!(f, "content update cannot change the id of `{id}`")
             }
-            OpError::ContentStructure(id) => write!(
-                f,
-                "content update cannot change the children of `{id}`"
-            ),
+            OpError::ContentStructure(id) => {
+                write!(f, "content update cannot change the children of `{id}`")
+            }
         }
     }
 }
@@ -653,7 +655,10 @@ mod tests {
             ("ai", EditSource::Ai),
         ];
         for (wire, value) in expected {
-            assert_eq!(serde_json::to_string(&value).unwrap(), format!("\"{wire}\""));
+            assert_eq!(
+                serde_json::to_string(&value).unwrap(),
+                format!("\"{wire}\"")
+            );
             let parsed: EditSource = serde_json::from_str(&format!("\"{wire}\"")).unwrap();
             assert_eq!(parsed, value);
             assert_eq!(value.as_str(), wire);
@@ -680,7 +685,10 @@ mod tests {
             })
         );
         // A default scope also deserializes from `{}`.
-        assert_eq!(serde_json::from_str::<EditScope>("{}").unwrap(), EditScope::default());
+        assert_eq!(
+            serde_json::from_str::<EditScope>("{}").unwrap(),
+            EditScope::default()
+        );
     }
 
     #[test]
@@ -706,8 +714,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(log.store().get("f1").unwrap().name, "silent");
-        assert_eq!(log.undo_depth(), 0, "ignored batch must not enter the undo stack");
-        assert_eq!(log.redo_depth(), 0, "document moved on, redo entries are stale");
+        assert_eq!(
+            log.undo_depth(),
+            0,
+            "ignored batch must not enter the undo stack"
+        );
+        assert_eq!(
+            log.redo_depth(),
+            0,
+            "document moved on, redo entries are stale"
+        );
         let scope = log.last_commit_scope().unwrap();
         assert!(scope.ignore_undo_redo && scope.source == EditSource::System);
     }

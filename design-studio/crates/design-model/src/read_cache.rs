@@ -155,9 +155,7 @@ impl<K: Eq + Hash, V> ReadCache<K, V> {
     {
         let hash = self.hash_key(key);
         let slot_idx = self.find_slot(key, hash)?;
-        let entry = self.slots[slot_idx]
-            .as_ref()
-            .expect("located cache slot");
+        let entry = self.slots[slot_idx].as_ref().expect("located cache slot");
         entry.recent.store(true, Ordering::Relaxed);
         self.hits.fetch_add(1, Ordering::Relaxed);
         Some(entry.value.clone())
@@ -167,9 +165,7 @@ impl<K: Eq + Hash, V> ReadCache<K, V> {
         // A second worker may have built the same value outside the write lock.
         let hash = self.hash_key(&key);
         if let Some(slot_idx) = self.find_slot(&key, hash) {
-            let entry = self.slots[slot_idx]
-                .as_ref()
-                .expect("located cache slot");
+            let entry = self.slots[slot_idx].as_ref().expect("located cache slot");
             entry.recent.store(true, Ordering::Relaxed);
             self.hits.fetch_add(1, Ordering::Relaxed);
             return entry.value.clone();

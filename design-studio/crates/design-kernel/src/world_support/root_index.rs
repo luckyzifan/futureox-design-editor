@@ -91,7 +91,12 @@ impl RootIndex {
             .capacity()
             .saturating_add(self.fallback.capacity())
             .saturating_mul(size_of::<u32>())
-            .saturating_add(self.nodes.links.capacity().saturating_mul(size_of::<Branch>()))
+            .saturating_add(
+                self.nodes
+                    .links
+                    .capacity()
+                    .saturating_mul(size_of::<Branch>()),
+            )
             .saturating_add(
                 self.nodes
                     .support

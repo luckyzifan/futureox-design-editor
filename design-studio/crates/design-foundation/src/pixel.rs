@@ -68,9 +68,7 @@ pub struct Pixel(pub [f32; 4]);
 
 // C/C++ native-accel and WGSL kernels rely on tightly packed 16-byte RGBA32F
 // pixels with 4-byte float alignment.
-const _: () = assert!(
-    std::mem::size_of::<Pixel>() == 16 && std::mem::align_of::<Pixel>() == 4
-);
+const _: () = assert!(std::mem::size_of::<Pixel>() == 16 && std::mem::align_of::<Pixel>() == 4);
 
 impl Pixel {
     pub fn straight_rgba8(self) -> [u8; 4] {
