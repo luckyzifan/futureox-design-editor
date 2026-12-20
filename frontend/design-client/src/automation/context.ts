@@ -291,7 +291,7 @@ export function checkDesign(document: DesignDocument, options: ContextOptions = 
   try { validateDocument(document) } catch (error) {
     return { format: 'futureox.design-check.v1', documentId: document.id, checkedNodes: 0, issues: [{ code: 'INVALID_DOCUMENT', message: error instanceof Error ? error.message : String(error), severity: 'error', certainty: 'structural' }], complete: false }
   }
-  const resolved = kernelLayout(document), context = getDesignContext(resolved, options, scope)
+  const resolved = kernelLayout(document, immutableDocument(document) ? document : undefined), context = getDesignContext(resolved, options, scope)
   const add = (code: string, message: string, nodeId: string, certainty: 'structural' | 'heuristic', metrics?: Record<string, number>) => {
     issues.push({ code, message, nodeId, certainty, severity: certainty === 'structural' ? 'error' : 'warning', ...(metrics ? { metrics } : {}) })
   }

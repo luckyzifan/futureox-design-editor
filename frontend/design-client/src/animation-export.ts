@@ -1,17 +1,20 @@
+import { unzlibSync, zipSync, zlibSync } from 'fflate'
 import {
   ANIMATION_PROPERTY_CHANNELS,
   decomposeTransform2d,
   sampleEasing,
   sampleEasingCurvePoints,
   sampleTrackPose,
+  validateMotionPath,
   type AnimationClip,
   type AnimationTrack,
   type Easing,
+  type MotionPath,
   type NamedEasing,
   type Pose,
   type PropertyKeyframe,
 } from './animation'
-import type { DesignDocument } from './model'
+import type { CurveCommand, DesignDocument, Network, Paint, VectorGeometry } from './model'
 
 export type AnimationCssExport = {
   css: string
@@ -31,7 +34,7 @@ export type LottieAnimatedProperty =
   | { a: 0; k: number | number[] }
   | { a: 1; k: LottieKeyframe[] }
 
-export type LottieLayer = {
+export type LottieShapeLayer = {
   ddd: 0
   ind: number
   ty: 4
@@ -52,6 +55,48 @@ export type LottieLayer = {
   bm: 0
 }
 
+export type LottieTextLayer = {
+  ddd: 0
+  ind: number
+  ty: 5
+  nm: string
+  sr: 1
+  ks: {
+    o: LottieAnimatedProperty
+    r: LottieAnimatedProperty
+    p: LottieAnimatedProperty
+    a: { a: 0; k: [number, number, number] }
+    s: LottieAnimatedProperty
+  }
+  ao: 0
+  t: {
+    d: {
+      k: Array<{
+        s: {
+          s: number
+          f: string
+          t: string
+          j: number
+          tr: number
+          lh: number
+          ls: number
+          fc: [number, number, number]
+        }
+        t: number
+      }>
+    }
+    p: Record<string, never>
+    m: { g: 1; a: { a: 0; k: [number, number] } }
+    a: unknown[]
+  }
+  ip: number
+  op: number
+  st: 0
+  bm: 0
+}
+
+export type LottieLayer = LottieShapeLayer | LottieTextLayer
+
 export type LottieAnimation = {
   v: '5.7.4'
   fr: number
@@ -62,6 +107,9 @@ export type LottieAnimation = {
   nm: string
   ddd: 0
   assets: unknown[]
+  fonts?: {
+    list: Array<{ fName: string; fFamily: string; fStyle: string; ascent: number }>
+  }
   layers: LottieLayer[]
 }
 
@@ -387,10 +435,247 @@ function trackChannelStops<T>(
   }))
 }
 
+type LottieBezierShape = {
+  c: boolean
+  v: Array<[number, number]>
+  i: Array<[number, number]>
+  o: Array<[number, number]>
+}
+
+function round3(n: number): number {
+  const v = Number(n.toFixed(3))
+  return Object.is(v, -0) ? 0 : v
+}
+
+function round4(n: number): number {
+  const v = Number(n.toFixed(4))
+  return Object.is(v, -0) ? 0 : v
+}
+
+function lottieShapesFromCurveCommands(
+  commands: readonly CurveCommand[],
+  cx: number,
+  cy: number,
+): LottieBezierShape[] {
+  const shapes: LottieBezierShape[] = []
+  let v: Array<[number, number]> = []
+  let iTan: Array<[number, number]> = []
+  let oTan: Array<[number, number]> = []
+  let cur: [number, number] = [0, 0]
+  let closed = false
+
+  const flush = () => {
+    if (v.length >= 2) {
+      shapes.push({ c: closed, v, i: iTan, o: oTan })
+    }
+    v = []
+    iTan = []
+    oTan = []
+    closed = false
+  }
+
+  for (const cmd of commands) {
+    if (cmd === 'close') {
+      if (v.length >= 2) {
+        const first = v[0]
+        const last = v[v.length - 1]
+        if (Math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-3 && v.length > 2) {
+          iTan[0] = iTan[v.length - 1]
+          v.pop()
+          iTan.pop()
+          oTan.pop()
+        }
+        closed = true
+      }
+      flush()
+      continue
+    }
+    if ('move' in cmd) {
+      flush()
+      cur = [round3(cmd.move[0] - cx), round3(cmd.move[1] - cy)]
+      v.push(cur)
+      iTan.push([0, 0])
+      oTan.push([0, 0])
+      continue
+    }
+    if (!v.length) {
+      v.push([0, 0])
+      iTan.push([0, 0])
+      oTan.push([0, 0])
+      cur = [0, 0]
+    }
+    if ('line' in cmd) {
+      const next: [number, number] = [round3(cmd.line[0] - cx), round3(cmd.line[1] - cy)]
+      oTan[oTan.length - 1] = [0, 0]
+      v.push(next)
+      iTan.push([0, 0])
+      oTan.push([0, 0])
+      cur = next
+    } else if ('quad' in cmd) {
+      const [qxRaw, qyRaw, nxRaw, nyRaw] = cmd.quad
+      const qx = qxRaw - cx
+      const qy = qyRaw - cy
+      const nx = round3(nxRaw - cx)
+      const ny = round3(nyRaw - cy)
+      const c1x = cur[0] + (2 / 3) * (qx - cur[0])
+      const c1y = cur[1] + (2 / 3) * (qy - cur[1])
+      const c2x = nx + (2 / 3) * (qx - nx)
+      const c2y = ny + (2 / 3) * (qy - ny)
+      oTan[oTan.length - 1] = [round3(c1x - cur[0]), round3(c1y - cur[1])]
+      v.push([nx, ny])
+      iTan.push([round3(c2x - nx), round3(c2y - ny)])
+      oTan.push([0, 0])
+      cur = [nx, ny]
+    } else if ('cubic' in cmd) {
+      const [c1xRaw, c1yRaw, c2xRaw, c2yRaw, nxRaw, nyRaw] = cmd.cubic
+      const nx = round3(nxRaw - cx)
+      const ny = round3(nyRaw - cy)
+      oTan[oTan.length - 1] = [round3(c1xRaw - cx - cur[0]), round3(c1yRaw - cy - cur[1])]
+      v.push([nx, ny])
+      iTan.push([round3(c2xRaw - cx - nx), round3(c2yRaw - cy - ny)])
+      oTan.push([0, 0])
+      cur = [nx, ny]
+    }
+  }
+  flush()
+  return shapes
+}
+
+function lottieShapesFromNetwork(network: Network, cx: number, cy: number): LottieBezierShape[] {
+  const byId = new Map(network.vertices.map((vt) => [vt.id, vt]))
+  const used = new Set<number>()
+  const shapes: LottieBezierShape[] = []
+
+  const buildChain = (startIdx: number) => {
+    const startEdge = network.edges[startIdx]
+    const vStart = byId.get(startEdge.from)
+    const vNext = byId.get(startEdge.to)
+    if (!vStart || !vNext) return
+    used.add(startIdx)
+
+    const v: Array<[number, number]> = [[round3(vStart.x - cx), round3(vStart.y - cy)]]
+    const iTan: Array<[number, number]> = [[0, 0]]
+    const oTan: Array<[number, number]> = [[0, 0]]
+    let curId = startEdge.to
+    let prevPt = vStart
+
+    const appendEdge = (fromId: string, toId: string, c1?: { x: number; y: number }, c2?: { x: number; y: number }) => {
+      const a = byId.get(fromId)
+      const b = byId.get(toId)
+      if (!a || !b) return
+      const outRel: [number, number] = c1 ? [round3(c1.x - a.x), round3(c1.y - a.y)] : [0, 0]
+      const inRel: [number, number] = c2 ? [round3(c2.x - b.x), round3(c2.y - b.y)] : [0, 0]
+      oTan[oTan.length - 1] = outRel
+      if (toId === startEdge.from) {
+        iTan[0] = inRel
+        return true
+      }
+      v.push([round3(b.x - cx), round3(b.y - cy)])
+      iTan.push(inRel)
+      oTan.push([0, 0])
+      prevPt = b
+      return false
+    }
+
+    let closed = Boolean(appendEdge(startEdge.from, startEdge.to, startEdge.c1, startEdge.c2))
+    while (!closed) {
+      let foundIdx = -1
+      let reversed = false
+      for (let idx = 0; idx < network.edges.length; idx++) {
+        if (used.has(idx)) continue
+        const ed = network.edges[idx]
+        if (ed.from === curId) {
+          foundIdx = idx
+          reversed = false
+          break
+        }
+        if (ed.to === curId) {
+          foundIdx = idx
+          reversed = true
+          break
+        }
+      }
+      if (foundIdx === -1) break
+      used.add(foundIdx)
+      const ed = network.edges[foundIdx]
+      const fromId = reversed ? ed.to : ed.from
+      const toId = reversed ? ed.from : ed.to
+      const c1 = reversed ? ed.c2 : ed.c1
+      const c2 = reversed ? ed.c1 : ed.c2
+      closed = Boolean(appendEdge(fromId, toId, c1, c2))
+      curId = toId
+    }
+    void prevPt
+    if (v.length >= 2) {
+      shapes.push({ c: closed, v, i: iTan, o: oTan })
+    }
+  }
+
+  for (let idx = 0; idx < network.edges.length; idx++) {
+    if (!used.has(idx)) buildChain(idx)
+  }
+  return shapes
+}
+
+function buildLottieGradientFill(
+  paint: Paint,
+  width: number,
+  height: number,
+  name: string,
+): Record<string, unknown> {
+  const isRadial = paint.kind === 'radial'
+  const stops = paint.stops.length >= 2
+    ? [...paint.stops].sort((a, b) => a.offset - b.offset)
+    : [
+        { offset: 0, color: paint.color || '#000000' },
+        { offset: 1, color: paint.color || '#ffffff' },
+      ]
+  const colorFloats: number[] = []
+  const alphaFloats: number[] = []
+  let hasAlpha = false
+  for (const st of stops) {
+    const rgba = parseHexColor(st.color) ?? [0.5, 0.5, 0.5, 1]
+    const off = round4(Math.min(1, Math.max(0, st.offset)))
+    colorFloats.push(off, round4(rgba[0]), round4(rgba[1]), round4(rgba[2]))
+    if (rgba[3] < 0.999) hasAlpha = true
+    alphaFloats.push(off, round4(rgba[3]))
+  }
+  const rad = ((paint.angle ?? 0) * Math.PI) / 180
+  const halfW = width * 0.5
+  const halfH = height * 0.5
+  const dx = Math.cos(rad) * halfW
+  const dy = Math.sin(rad) * halfH
+  const startPt = isRadial ? [0, 0] : [round3(-dx), round3(-dy)]
+  const endPt = isRadial ? [round3(Math.max(halfW, halfH)), 0] : [round3(dx), round3(dy)]
+
+  return {
+    ty: 'gf',
+    o: { a: 0, k: Number((paint.opacity * 100).toFixed(2)) },
+    r: 1,
+    bm: 0,
+    g: {
+      p: stops.length,
+      k: { a: 0, k: hasAlpha ? [...colorFloats, ...alphaFloats] : colorFloats },
+    },
+    s: { a: 0, k: startPt },
+    e: { a: 0, k: endPt },
+    t: isRadial ? 2 : 1,
+    ...(isRadial ? { h: { a: 0, k: 0 }, a: { a: 0, k: 0 } } : {}),
+    nm: name,
+  }
+}
+
+function lottieTextAlignCode(align: string | undefined): number {
+  if (align === 'end') return 1
+  if (align === 'center') return 2
+  return 0
+}
+
 /**
  * Deterministically exports an AnimationClip to a valid Lottie v5.7.4 JSON schema.
- * Per-property tracks map directly to independent Lottie `ks` channels (`p`, `s`, `r`, `o`).
- * Unsupported layer kinds, effects, gradients, or vector morphs are reported explicitly in `warnings`.
+ * Emits real vector bezier paths (`sh`), Path Trim operators (`tm`), linear/radial
+ * gradient fills (`gf`), and native Lottie Text layers (`ty: 5`), while reporting
+ * unsupported effects (shadows/blurs/glass) and spring baking explicitly in `warnings`.
  */
 export function exportAnimationLottieJson(
   doc: DesignDocument,
@@ -421,18 +706,13 @@ export function exportAnimationLottieJson(
   const width = Number.isFinite(minX) && maxX > minX ? Math.max(1, Math.ceil(maxX - Math.min(0, minX))) : 800
   const height = Number.isFinite(minY) && maxY > minY ? Math.max(1, Math.ceil(maxY - Math.min(0, minY))) : 600
 
+  const fontFamilies = new Map<string, { fName: string; fFamily: string; fStyle: string; ascent: number }>()
   const layers: LottieLayer[] = []
   clip.tracks.forEach((track, index) => {
     const node = doc.nodes[track.nodeId]
     const initial = sampleTrackPose(track, 0)
     const name = node?.name || `Layer ${index + 1}`
 
-    if (initial.kind === 'text') {
-      warnings.add(`Text layer "${name}" is exported as a bounding-box shape placeholder in Lottie JSON; text glyph outlines are not embedded.`)
-    }
-    if (initial.network || initial.vectorGeometry) {
-      warnings.add(`Vector geometry on "${name}" is exported as a bounding-box shape in Lottie JSON; custom vector path morphing is not yet exported.`)
-    }
     if (initial.effects.some((e) => e.visible)) {
       warnings.add(`Layer effects on "${name}" (shadows/blurs/glass) are omitted from Lottie JSON export.`)
     }
@@ -446,7 +726,6 @@ export function exportAnimationLottieJson(
       (p) => ({ x: p.transform[4] + p.width / 2, y: p.transform[5] + p.height / 2 }),
       (v) => [v.x, v.y, 0],
     )
-    // When position came from track.properties.position, shift from top-left to shape center.
     if (track.properties?.position?.length) {
       for (const stop of posStops) {
         const poseAtT = sampleTrackPose(track, stop.timeMs)
@@ -494,8 +773,112 @@ export function exportAnimationLottieJson(
       (v) => [v * 100],
     )
 
+    const ks = {
+      o: buildLottieProperty(opacityStops, fps, warnings),
+      r: buildLottieProperty(rotStops, fps, warnings),
+      p: buildLottieProperty(posStops, fps, warnings),
+      a: { a: 0 as const, k: [0, 0, 0] as [number, number, number] },
+      s: buildLottieProperty(scaleStops, fps, warnings),
+    }
+
+    // Native Lottie Text Layer (`ty: 5`) for text nodes.
+    if (initial.kind === 'text') {
+      const fontSize = Math.max(1, node?.fontSize ?? 16)
+      const style = node?.textStyle
+      const fontFamily = (style?.fontId && doc.fonts?.[style.fontId]?.family) || style?.fontId || 'Inter'
+      const weight = style?.weight ?? 400
+      const fStyle = `${weight >= 700 ? 'Bold' : weight >= 600 ? 'SemiBold' : weight >= 500 ? 'Medium' : 'Regular'}${style?.italic ? ' Italic' : ''}`
+      const fName = `${fontFamily}-${fStyle.replace(/\s+/g, '')}`
+      if (!fontFamilies.has(fName)) {
+        fontFamilies.set(fName, { fName, fFamily: fontFamily, fStyle, ascent: 75 })
+      }
+      const solidFill = initial.fills.find((f) => f.visible && f.kind === 'solid')
+      const rgba = solidFill ? (parseHexColor(solidFill.color) ?? [0, 0, 0, 1]) : [0, 0, 0, 1]
+      const lh = style?.lineHeightPixels ?? fontSize * (style?.lineHeight || 1.2)
+      layers.push({
+        ddd: 0,
+        ind: index + 1,
+        ty: 5,
+        nm: name,
+        sr: 1,
+        ks,
+        ao: 0,
+        t: {
+          d: {
+            k: [
+              {
+                s: {
+                  s: round3(fontSize),
+                  f: fName,
+                  t: node?.text ?? '',
+                  j: lottieTextAlignCode(style?.align),
+                  tr: round3((style?.letterSpacing ?? 0) * 1000 / Math.max(1, fontSize)),
+                  lh: round3(lh),
+                  ls: 0,
+                  fc: [round4(rgba[0]), round4(rgba[1]), round4(rgba[2])],
+                },
+                t: 0,
+              },
+            ],
+          },
+          p: {},
+          m: { g: 1, a: { a: 0, k: [0, 0] } },
+          a: [],
+        },
+        ip: 0,
+        op: totalFrames,
+        st: 0,
+        bm: 0,
+      })
+      return
+    }
+
     const shapeItems: Record<string, unknown>[] = []
-    if (initial.kind === 'ellipse') {
+    const cx = initial.width * 0.5
+    const cy = initial.height * 0.5
+    const vectorGeom: VectorGeometry | undefined = initial.vectorGeometry ?? node?.vectorGeometry
+    const vectorNet: Network | undefined = initial.network ?? node?.network
+
+    if (vectorGeom && (vectorGeom.fill.length > 0 || (vectorGeom.stroke?.length ?? 0) > 0)) {
+      const sourceCommands = vectorGeom.fill.length > 0 ? vectorGeom.fill : (vectorGeom.stroke ?? [])
+      const beziers = lottieShapesFromCurveCommands(sourceCommands, cx, cy)
+      beziers.forEach((bz, bIdx) => {
+        shapeItems.push({
+          ty: 'sh',
+          d: 1,
+          ind: bIdx,
+          ks: { a: 0, k: bz },
+          nm: `Path ${bIdx + 1}`,
+        })
+      })
+    } else if (vectorNet && vectorNet.edges.length > 0) {
+      const beziers = lottieShapesFromNetwork(vectorNet, cx, cy)
+      beziers.forEach((bz, bIdx) => {
+        shapeItems.push({
+          ty: 'sh',
+          d: 1,
+          ind: bIdx,
+          ks: { a: 0, k: bz },
+          nm: `Path ${bIdx + 1}`,
+        })
+      })
+    } else if (initial.kind === 'line') {
+      shapeItems.push({
+        ty: 'sh',
+        d: 1,
+        ind: 0,
+        ks: {
+          a: 0,
+          k: {
+            c: false,
+            v: [[round3(-cx), 0], [round3(cx), 0]],
+            i: [[0, 0], [0, 0]],
+            o: [[0, 0], [0, 0]],
+          },
+        },
+        nm: 'Line',
+      })
+    } else if (initial.kind === 'ellipse') {
       shapeItems.push({
         ty: 'el',
         d: 1,
@@ -514,6 +897,29 @@ export function exportAnimationLottieJson(
       })
     }
 
+    // Path Trim operator (`ty: 'tm'`) when clip.motion.pathTrims targets this node.
+    const trimTrack = clip.motion?.pathTrims?.find((pt) => pt.nodeId === track.nodeId)
+    if (trimTrack && ((trimTrack.start?.length ?? 0) > 0 || (trimTrack.end?.length ?? 0) > 0)) {
+      const startStops = (trimTrack.start ?? []).map((k) => ({
+        timeMs: k.timeMs,
+        value: [Math.min(100, Math.max(0, k.value * 100))],
+        easing: k.easing,
+      }))
+      const endStops = (trimTrack.end ?? []).map((k) => ({
+        timeMs: k.timeMs,
+        value: [Math.min(100, Math.max(0, k.value * 100))],
+        easing: k.easing,
+      }))
+      shapeItems.push({
+        ty: 'tm',
+        s: startStops.length ? buildLottieProperty(startStops, fps, warnings) : { a: 0, k: 0 },
+        e: endStops.length ? buildLottieProperty(endStops, fps, warnings) : { a: 0, k: 100 },
+        o: { a: 0, k: 0 },
+        m: 1,
+        nm: 'Trim Paths',
+      })
+    }
+
     const visibleFills = initial.fills.filter((f) => f.visible)
     if (visibleFills.length) {
       const f = visibleFills[0]
@@ -527,6 +933,8 @@ export function exportAnimationLottieJson(
           bm: 0,
           nm: 'Fill',
         })
+      } else if (f.kind === 'linear' || f.kind === 'radial') {
+        shapeItems.push(buildLottieGradientFill(f, initial.width, initial.height, 'Gradient Fill'))
       } else {
         warnings.add(`Non-solid fill (${f.kind}) on "${name}" is omitted from Lottie JSON export.`)
       }
@@ -576,13 +984,7 @@ export function exportAnimationLottieJson(
       ty: 4,
       nm: name,
       sr: 1,
-      ks: {
-        o: buildLottieProperty(opacityStops, fps, warnings),
-        r: buildLottieProperty(rotStops, fps, warnings),
-        p: buildLottieProperty(posStops, fps, warnings),
-        a: { a: 0, k: [0, 0, 0] },
-        s: buildLottieProperty(scaleStops, fps, warnings),
-      },
+      ks,
       ao: 0,
       shapes: [
         {
@@ -609,6 +1011,7 @@ export function exportAnimationLottieJson(
     nm: clip.name,
     ddd: 0,
     assets: [],
+    ...(fontFamilies.size > 0 ? { fonts: { list: [...fontFamilies.values()] } } : {}),
     layers,
   }
 
@@ -617,4 +1020,771 @@ export function exportAnimationLottieJson(
     json: JSON.stringify(lottie, null, 2),
     warnings: [...warnings],
   }
+}
+
+// ---------------------------------------------------------------------------
+// SVG SMIL Animated Export
+// ---------------------------------------------------------------------------
+
+export type AnimationSvgSmilExport = {
+  svg: string
+  warnings: string[]
+}
+
+function xmlEscape(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;')
+}
+
+function svgPathFromMotionPath(mp: MotionPath): string {
+  const pts = mp.points
+  if (pts.length < 2) return ''
+  const cmds: string[] = [`M ${fmt(pts[0].x)} ${fmt(pts[0].y)}`]
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i]
+    const b = pts[i + 1]
+    const c1x = a.outX ?? a.x
+    const c1y = a.outY ?? a.y
+    const c2x = b.inX ?? b.x
+    const c2y = b.inY ?? b.y
+    cmds.push(`C ${fmt(c1x)} ${fmt(c1y)}, ${fmt(c2x)} ${fmt(c2y)}, ${fmt(b.x)} ${fmt(b.y)}`)
+  }
+  return cmds.join(' ')
+}
+
+function svgPathFromCurveCommands(commands: readonly CurveCommand[]): string {
+  const out: string[] = []
+  for (const cmd of commands) {
+    if (cmd === 'close') out.push('Z')
+    else if ('move' in cmd) out.push(`M ${fmt(cmd.move[0])} ${fmt(cmd.move[1])}`)
+    else if ('line' in cmd) out.push(`L ${fmt(cmd.line[0])} ${fmt(cmd.line[1])}`)
+    else if ('quad' in cmd) out.push(`Q ${fmt(cmd.quad[0])} ${fmt(cmd.quad[1])}, ${fmt(cmd.quad[2])} ${fmt(cmd.quad[3])}`)
+    else if ('cubic' in cmd) out.push(`C ${fmt(cmd.cubic[0])} ${fmt(cmd.cubic[1])}, ${fmt(cmd.cubic[2])} ${fmt(cmd.cubic[3])}, ${fmt(cmd.cubic[4])} ${fmt(cmd.cubic[5])}`)
+  }
+  return out.join(' ')
+}
+
+function smilSplineForEasing(easing: Easing): string {
+  if (easing.kind === 'cubic') {
+    return `${fmt(Math.min(1, Math.max(0, easing.x1)))} ${fmt(easing.y1)} ${fmt(Math.min(1, Math.max(0, easing.x2)))} ${fmt(easing.y2)}`
+  }
+  if (easing.kind === 'named') {
+    const [x1, y1, x2, y2] = NAMED_CUBIC[easing.name]
+    return `${fmt(x1)} ${fmt(y1)} ${fmt(x2)} ${fmt(y2)}`
+  }
+  return '0 0 1 1'
+}
+
+/**
+ * Emits a self-contained animated `<svg>` using SVG SMIL `<animate>`,
+ * `<animateTransform>`, and `<animateMotion>` for position, scale, rotation,
+ * opacity, and solid fill color.
+ */
+export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip): AnimationSvgSmilExport {
+  const warnings = new Set<string>()
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const track of clip.tracks) {
+    for (const kf of track.keyframes) {
+      minX = Math.min(minX, kf.value.transform[4])
+      minY = Math.min(minY, kf.value.transform[5])
+      maxX = Math.max(maxX, kf.value.transform[4] + kf.value.width)
+      maxY = Math.max(maxY, kf.value.transform[5] + kf.value.height)
+    }
+  }
+  const vx = Number.isFinite(minX) ? Math.min(0, Math.floor(minX)) : 0
+  const vy = Number.isFinite(minY) ? Math.min(0, Math.floor(minY)) : 0
+  const vw = Number.isFinite(maxX) && maxX > vx ? Math.max(1, Math.ceil(maxX - vx)) : 800
+  const vh = Number.isFinite(maxY) && maxY > vy ? Math.max(1, Math.ceil(maxY - vy)) : 600
+  const dur = `${fmt(Math.max(1, clip.durationMs) / 1000, 3)}s`
+  const begin = clip.delayMs > 0 ? ` begin="${fmt(clip.delayMs / 1000, 3)}s"` : ''
+  const repeatCount = clip.repeat === 'once' ? '1' : 'indefinite'
+  if (clip.repeat === 'alternate') {
+    warnings.add('SMIL alternate ping-pong repeats by concatenating mirrored keyframes.')
+  }
+
+  const elements: string[] = []
+  clip.tracks.forEach((track, idx) => {
+    const node = doc.nodes[track.nodeId]
+    const name = node?.name || `Layer ${idx + 1}`
+    const initial = sampleTrackPose(track, 0)
+    const keys = track.keyframes.filter((k) => !k.baked)
+    const stops = keys.length >= 2 ? keys : track.keyframes
+    const rawTimes = stops.map((k) => (clip.durationMs > 0 ? Math.min(1, Math.max(0, k.timeMs / clip.durationMs)) : 0))
+    const hasSpring = stops.some((k) => k.easing.kind === 'spring')
+    const hasHold = stops.some((k) => k.easing.kind === 'hold')
+    if (hasSpring) {
+      warnings.add(`Spring easing on "${name}" is sampled into dense linear SMIL keyframes.`)
+    }
+    const sampleFracs = hasSpring
+      ? Array.from({ length: 25 }, (_, i) => i / 24)
+      : rawTimes
+    const keyTimesAttr = sampleFracs.map((f) => fmt(f, 4)).join(';')
+    const calcMode = !hasSpring && hasHold ? 'discrete' : !hasSpring && stops.some((k) => k.easing.kind === 'cubic' || k.easing.kind === 'named') ? 'spline' : 'linear'
+    const keySplinesAttr = calcMode === 'spline'
+      ? ` keySplines="${stops.slice(0, -1).map((k) => smilSplineForEasing(k.easing)).join(';')}"`
+      : ''
+
+    const sampledPoses = sampleFracs.map((f) => sampleTrackPose(track, f * clip.durationMs))
+    const decomp = sampledPoses.map((p) => decomposeTransform2d(p.transform))
+
+    const fillColor = (p: Pose) => {
+      const f = p.fills.find((item) => item.visible && item.kind === 'solid')
+      return f ? f.color : 'none'
+    }
+    const strokeInfo = initial.strokes.find((s) => s.visible && s.paint.visible && s.paint.kind === 'solid')
+    const strokeAttrs = strokeInfo
+      ? ` stroke="${xmlEscape(strokeInfo.paint.color)}" stroke-width="${fmt(strokeInfo.width)}"`
+      : ''
+
+    const anims: string[] = []
+    if (track.motionPath && validateMotionPath(track.motionPath)) {
+      const d = svgPathFromMotionPath(track.motionPath)
+      const rot = track.motionPath.orientToPath ? ' rotate="auto"' : ''
+      anims.push(`    <animateMotion dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" path="${xmlEscape(d)}"${rot} />`)
+    } else if (sampledPoses.length >= 2) {
+      const txValues = decomp.map((d) => `${fmt(d.tx)} ${fmt(d.ty)}`).join(';')
+      anims.push(
+        `    <animateTransform attributeName="transform" type="translate" additive="sum" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${txValues}" />`,
+      )
+    }
+
+    if (sampledPoses.length >= 2) {
+      const rotValues = decomp.map((d, i) => `${fmt(d.rotationDeg)} ${fmt(sampledPoses[i].width * 0.5)} ${fmt(sampledPoses[i].height * 0.5)}`).join(';')
+      if (decomp.some((d) => Math.abs(d.rotationDeg - decomp[0].rotationDeg) > 1e-3 || Math.abs(d.rotationDeg) > 1e-3)) {
+        anims.push(
+          `    <animateTransform attributeName="transform" type="rotate" additive="sum" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${rotValues}" />`,
+        )
+      }
+      const scaleValues = sampledPoses.map((p, i) => {
+        const sx = (p.width / Math.max(0.01, initial.width)) * decomp[i].sx
+        const sy = (p.height / Math.max(0.01, initial.height)) * decomp[i].sy
+        return `${fmt(sx)} ${fmt(sy)}`
+      }).join(';')
+      if (sampledPoses.some((p, i) => Math.abs(p.width - initial.width) > 1e-2 || Math.abs(p.height - initial.height) > 1e-2 || Math.abs(decomp[i].sx - 1) > 1e-3 || Math.abs(decomp[i].sy - 1) > 1e-3)) {
+        anims.push(
+          `    <animateTransform attributeName="transform" type="scale" additive="sum" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${scaleValues}" />`,
+        )
+      }
+      const opValues = sampledPoses.map((p) => fmt(p.opacity)).join(';')
+      if (sampledPoses.some((p) => Math.abs(p.opacity - initial.opacity) > 1e-3)) {
+        anims.push(
+          `    <animate attributeName="opacity" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${opValues}" />`,
+        )
+      }
+      const fills = sampledPoses.map(fillColor)
+      if (fills.some((c) => c !== fills[0])) {
+        anims.push(
+          `    <animate attributeName="fill" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${fills.map(xmlEscape).join(';')}" />`,
+        )
+      }
+    }
+
+    const baseFill = xmlEscape(fillColor(initial))
+    const baseOpacity = fmt(initial.opacity)
+    const shapeAnims = anims.join('\n')
+    const idAttr = `id="${xmlEscape(safeIdent(name, `layer-${idx + 1}`))}"`
+
+    if (initial.kind === 'ellipse') {
+      elements.push(
+        `  <g ${idAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
+        `    <ellipse cx="${fmt(initial.width * 0.5)}" cy="${fmt(initial.height * 0.5)}" rx="${fmt(initial.width * 0.5)}" ry="${fmt(initial.height * 0.5)}" />\n` +
+        `${shapeAnims}\n  </g>`,
+      )
+    } else if (initial.kind === 'text') {
+      const fontSize = node?.fontSize ?? 16
+      elements.push(
+        `  <g ${idAttr} opacity="${baseOpacity}" fill="${baseFill}">\n` +
+        `    <text x="0" y="${fmt(fontSize)}" font-size="${fmt(fontSize)}">${xmlEscape(node?.text ?? '')}</text>\n` +
+        `${shapeAnims}\n  </g>`,
+      )
+    } else if (initial.vectorGeometry?.fill.length || node?.vectorGeometry?.fill.length) {
+      const geom = initial.vectorGeometry ?? node!.vectorGeometry!
+      const d = svgPathFromCurveCommands(geom.fill)
+      elements.push(
+        `  <g ${idAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
+        `    <path d="${xmlEscape(d)}" />\n` +
+        `${shapeAnims}\n  </g>`,
+      )
+    } else {
+      const rx = initial.radii[0] > 0 ? ` rx="${fmt(initial.radii[0])}"` : ''
+      elements.push(
+        `  <g ${idAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
+        `    <rect x="0" y="0" width="${fmt(initial.width)}" height="${fmt(initial.height)}"${rx} />\n` +
+        `${shapeAnims}\n  </g>`,
+      )
+    }
+  })
+
+  const svg =
+    `<?xml version="1.0" encoding="UTF-8"?>\n` +
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx} ${vy} ${vw} ${vh}" width="${vw}" height="${vh}">\n` +
+    `  <title>${xmlEscape(clip.name)}</title>\n` +
+    `${elements.join('\n')}\n` +
+    `</svg>\n`
+
+  return { svg, warnings: [...warnings] }
+}
+
+// ---------------------------------------------------------------------------
+// PNG / APNG Binary Codec (Full 32-bit RGBA + CRC32 + fflate zlib)
+// ---------------------------------------------------------------------------
+
+const PNG_SIG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1)
+    table[n] = c >>> 0
+  }
+  return table
+})()
+
+function crc32(bytes: Uint8Array): number {
+  let c = 0xffffffff
+  for (let i = 0; i < bytes.length; i++) {
+    c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8)
+  }
+  return (c ^ 0xffffffff) >>> 0
+}
+
+function u32be(v: number): Uint8Array {
+  return new Uint8Array([(v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff])
+}
+
+function u16be(v: number): Uint8Array {
+  return new Uint8Array([(v >>> 8) & 0xff, v & 0xff])
+}
+
+function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
+  let total = 0
+  for (const p of parts) total += p.byteLength
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const p of parts) {
+    out.set(p, offset)
+    offset += p.byteLength
+  }
+  return out
+}
+
+function makePngChunk(type: string, data: Uint8Array): Uint8Array {
+  const typeBytes = new Uint8Array([
+    type.charCodeAt(0),
+    type.charCodeAt(1),
+    type.charCodeAt(2),
+    type.charCodeAt(3),
+  ])
+  const crcInput = new Uint8Array(4 + data.byteLength)
+  crcInput.set(typeBytes, 0)
+  crcInput.set(data, 4)
+  return concatBytes([u32be(data.byteLength), typeBytes, data, u32be(crc32(crcInput))])
+}
+
+function compressRgbaScanlines(rgba: Uint8Array, width: number, height: number): Uint8Array {
+  const stride = width * 4
+  const raw = new Uint8Array((stride + 1) * height)
+  for (let y = 0; y < height; y++) {
+    raw[y * (stride + 1)] = 0
+    raw.set(rgba.subarray(y * stride, (y + 1) * stride), y * (stride + 1) + 1)
+  }
+  return zlibSync(raw, { level: 6 })
+}
+
+/** Encodes a single 32-bit RGBA buffer into a valid PNG byte array. */
+export function encodePngFromRgba(rgba: Uint8Array, width: number, height: number): Uint8Array {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 4096 || height > 4096) {
+    throw new Error('Invalid PNG dimensions')
+  }
+  if (rgba.byteLength !== width * height * 4) {
+    throw new Error('RGBA buffer length does not match PNG dimensions')
+  }
+  const ihdr = concatBytes([u32be(width), u32be(height), new Uint8Array([8, 6, 0, 0, 0])])
+  const idat = compressRgbaScanlines(rgba, width, height)
+  return concatBytes([
+    PNG_SIG,
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('IDAT', idat),
+    makePngChunk('IEND', new Uint8Array(0)),
+  ])
+}
+
+function paethPredictor(a: number, b: number, c: number): number {
+  const p = a + b - c
+  const pa = Math.abs(p - a)
+  const pb = Math.abs(p - b)
+  const pc = Math.abs(p - c)
+  if (pa <= pb && pa <= pc) return a
+  if (pb <= pc) return b
+  return c
+}
+
+/** Decodes a standard 8-bit non-interlaced RGB or RGBA PNG into raw RGBA bytes. */
+export function decodePngRgba(png: Uint8Array): { width: number; height: number; rgba: Uint8Array } {
+  if (png.byteLength < 33 || PNG_SIG.some((b, i) => png[i] !== b)) {
+    throw new Error('Invalid PNG signature')
+  }
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength)
+  let offset = 8
+  let width = 0
+  let height = 0
+  let bitDepth = 0
+  let colorType = 0
+  const idatChunks: Uint8Array[] = []
+
+  while (offset + 12 <= png.byteLength) {
+    const len = view.getUint32(offset, false)
+    const type = String.fromCharCode(png[offset + 4], png[offset + 5], png[offset + 6], png[offset + 7])
+    const dataStart = offset + 8
+    const dataEnd = dataStart + len
+    if (dataEnd + 4 > png.byteLength) throw new Error('Truncated PNG chunk')
+    if (type === 'IHDR') {
+      width = view.getUint32(dataStart, false)
+      height = view.getUint32(dataStart + 4, false)
+      bitDepth = png[dataStart + 8]
+      colorType = png[dataStart + 9]
+      const interlace = png[dataStart + 12]
+      if (bitDepth !== 8 || (colorType !== 6 && colorType !== 2) || interlace !== 0) {
+        throw new Error('Only 8-bit non-interlaced RGB/RGBA PNG frames are supported')
+      }
+    } else if (type === 'IDAT') {
+      idatChunks.push(png.subarray(dataStart, dataEnd))
+    } else if (type === 'IEND') {
+      break
+    }
+    offset = dataEnd + 4
+  }
+  if (width < 1 || height < 1 || !idatChunks.length) throw new Error('Missing PNG image data')
+  const bpp = colorType === 6 ? 4 : 3
+  const stride = width * bpp
+  const inflated = unzlibSync(concatBytes(idatChunks))
+  if (inflated.byteLength < height * (stride + 1)) throw new Error('Truncated PNG scanlines')
+
+  const recon = new Uint8Array(height * stride)
+  for (let y = 0; y < height; y++) {
+    const rowIn = y * (stride + 1)
+    const filter = inflated[rowIn]
+    const rowOut = y * stride
+    for (let x = 0; x < stride; x++) {
+      const raw = inflated[rowIn + 1 + x]
+      const left = x >= bpp ? recon[rowOut + x - bpp] : 0
+      const up = y > 0 ? recon[rowOut - stride + x] : 0
+      const upLeft = x >= bpp && y > 0 ? recon[rowOut - stride + x - bpp] : 0
+      let val = raw
+      if (filter === 1) val = (raw + left) & 0xff
+      else if (filter === 2) val = (raw + up) & 0xff
+      else if (filter === 3) val = (raw + ((left + up) >> 1)) & 0xff
+      else if (filter === 4) val = (raw + paethPredictor(left, up, upLeft)) & 0xff
+      else if (filter !== 0) throw new Error(`Unsupported PNG filter ${filter}`)
+      recon[rowOut + x] = val
+    }
+  }
+  if (bpp === 4) return { width, height, rgba: recon }
+  const rgba = new Uint8Array(width * height * 4)
+  for (let i = 0, j = 0; i < recon.byteLength; i += 3, j += 4) {
+    rgba[j] = recon[i]
+    rgba[j + 1] = recon[i + 1]
+    rgba[j + 2] = recon[i + 2]
+    rgba[j + 3] = 255
+  }
+  return { width, height, rgba }
+}
+
+export type RasterAnimationFrame = {
+  rgba: Uint8Array
+  delayMs: number
+}
+
+/**
+ * Pure offline spec-compliant APNG encoder (`IHDR` + `acTL` + `fcTL` + `IDAT`/`fdAT` + `IEND`)
+ * preserving full 32-bit RGBA alpha with zero external dependencies beyond `fflate`.
+ */
+export function encodeAnimatedPng(input: {
+  width: number
+  height: number
+  frames: readonly RasterAnimationFrame[]
+  plays?: number
+}): Uint8Array {
+  const { width, height, frames } = input
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 4096 || height > 4096) {
+    throw new Error('Invalid APNG dimensions')
+  }
+  if (!frames.length || frames.length > 1800) {
+    throw new Error('APNG frame count must be between 1 and 1800')
+  }
+  const expectedLen = width * height * 4
+  const plays = Math.max(0, Math.min(0x7fffffff, Math.round(input.plays ?? 0)))
+
+  const ihdr = concatBytes([u32be(width), u32be(height), new Uint8Array([8, 6, 0, 0, 0])])
+  const actl = concatBytes([u32be(frames.length), u32be(plays)])
+  const chunks: Uint8Array[] = [
+    PNG_SIG,
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('acTL', actl),
+  ]
+
+  let seq = 0
+  for (let index = 0; index < frames.length; index++) {
+    const frame = frames[index]
+    if (frame.rgba.byteLength !== expectedLen) {
+      throw new Error(`APNG frame ${index + 1} byte length mismatch`)
+    }
+    const delayNum = Math.max(1, Math.min(65535, Math.round(Number.isFinite(frame.delayMs) ? frame.delayMs : 42)))
+    const delayDen = 1000
+    const fctl = concatBytes([
+      u32be(seq++),
+      u32be(width),
+      u32be(height),
+      u32be(0),
+      u32be(0),
+      u16be(delayNum),
+      u16be(delayDen),
+      new Uint8Array([1, 0]), // dispose_op=1 (BACKGROUND), blend_op=0 (SOURCE)
+    ])
+    chunks.push(makePngChunk('fcTL', fctl))
+    const compressed = compressRgbaScanlines(frame.rgba, width, height)
+    if (index === 0) {
+      chunks.push(makePngChunk('IDAT', compressed))
+    } else {
+      chunks.push(makePngChunk('fdAT', concatBytes([u32be(seq++), compressed])))
+    }
+  }
+  chunks.push(makePngChunk('IEND', new Uint8Array(0)))
+  return concatBytes(chunks)
+}
+
+// ---------------------------------------------------------------------------
+// Pure Offline Animated GIF (GIF89a) Encoder (Median-Cut 256-Color + LZW)
+// ---------------------------------------------------------------------------
+
+function quantizeRgbaPalette(frames: readonly RasterAnimationFrame[]): {
+  palette: Uint8Array
+  hasTransparency: boolean
+} {
+  // Collect deterministic subsampled opaque RGB histogram (5-bit per channel bucket -> 32768 max bins).
+  const counts = new Uint32Array(32768)
+  const rSum = new Float64Array(32768)
+  const gSum = new Float64Array(32768)
+  const bSum = new Float64Array(32768)
+  let hasTransparency = false
+
+  let totalPixels = 0
+  for (const f of frames) totalPixels += f.rgba.byteLength >> 2
+  const stride = Math.max(1, Math.floor(totalPixels / 65536))
+
+  let cursor = 0
+  for (const f of frames) {
+    const buf = f.rgba
+    for (let i = 0; i < buf.byteLength; i += 4) {
+      if (buf[i + 3] < 128) {
+        hasTransparency = true
+        continue
+      }
+      if ((cursor++ % stride) !== 0) continue
+      const r = buf[i]
+      const g = buf[i + 1]
+      const b = buf[i + 2]
+      const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)
+      counts[key] += 1
+      rSum[key] += r
+      gSum[key] += g
+      bSum[key] += b
+    }
+  }
+
+  type BucketEntry = { r: number; g: number; b: number; w: number }
+  const entries: BucketEntry[] = []
+  for (let key = 0; key < 32768; key++) {
+    const w = counts[key]
+    if (!w) continue
+    entries.push({ r: rSum[key] / w, g: gSum[key] / w, b: bSum[key] / w, w })
+  }
+
+  const maxColors = hasTransparency ? 255 : 256
+  type Box = { items: BucketEntry[]; weight: number; span: number; axis: 'r' | 'g' | 'b' }
+  const makeBox = (items: BucketEntry[]): Box => {
+    let minR = 255, maxR = 0, minG = 255, maxG = 0, minB = 255, maxB = 0, weight = 0
+    for (const e of items) {
+      if (e.r < minR) minR = e.r
+      if (e.r > maxR) maxR = e.r
+      if (e.g < minG) minG = e.g
+      if (e.g > maxG) maxG = e.g
+      if (e.b < minB) minB = e.b
+      if (e.b > maxB) maxB = e.b
+      weight += e.w
+    }
+    const dr = maxR - minR
+    const dg = maxG - minG
+    const db = maxB - minB
+    const axis = dg >= dr && dg >= db ? 'g' : dr >= db ? 'r' : 'b'
+    return { items, weight, span: Math.max(dr, dg, db), axis }
+  }
+
+  const boxes: Box[] = entries.length ? [makeBox(entries)] : []
+  while (boxes.length < maxColors) {
+    let splitIdx = -1
+    let bestScore = -1
+    for (let i = 0; i < boxes.length; i++) {
+      const box = boxes[i]
+      if (box.items.length < 2 || box.span <= 0) continue
+      const score = box.span * Math.log2(box.weight + 1)
+      if (score > bestScore) {
+        bestScore = score
+        splitIdx = i
+      }
+    }
+    if (splitIdx === -1) break
+    const box = boxes.splice(splitIdx, 1)[0]
+    const axis = box.axis
+    box.items.sort((a, b) => a[axis] - b[axis] || a.r - b.r || a.g - b.g || a.b - b.b)
+    let half = box.weight * 0.5
+    let cut = 1
+    let acc = box.items[0].w
+    while (cut < box.items.length - 1 && acc < half) {
+      acc += box.items[cut].w
+      cut++
+    }
+    boxes.push(makeBox(box.items.slice(0, cut)), makeBox(box.items.slice(cut)))
+  }
+
+  const palette = new Uint8Array(256 * 3)
+  boxes.forEach((box, idx) => {
+    let rw = 0, gw = 0, bw = 0, tw = 0
+    for (const e of box.items) {
+      rw += e.r * e.w
+      gw += e.g * e.w
+      bw += e.b * e.w
+      tw += e.w
+    }
+    palette[idx * 3] = Math.round(rw / Math.max(1, tw))
+    palette[idx * 3 + 1] = Math.round(gw / Math.max(1, tw))
+    palette[idx * 3 + 2] = Math.round(bw / Math.max(1, tw))
+  })
+  return { palette, hasTransparency }
+}
+
+function mapFrameToPalette(
+  rgba: Uint8Array,
+  palette: Uint8Array,
+  opaqueCount: number,
+  transparentIndex: number,
+  hasTransparency: boolean,
+): Uint8Array {
+  const pixelCount = rgba.byteLength >> 2
+  const indices = new Uint8Array(pixelCount)
+  const lut = new Int16Array(32768).fill(-1)
+
+  for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
+    if (hasTransparency && rgba[i + 3] < 128) {
+      indices[p] = transparentIndex
+      continue
+    }
+    const r = rgba[i]
+    const g = rgba[i + 1]
+    const b = rgba[i + 2]
+    const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)
+    let nearest = lut[key]
+    if (nearest === -1) {
+      let bestDist = Infinity
+      nearest = 0
+      for (let c = 0; c < opaqueCount; c++) {
+        const dr = r - palette[c * 3]
+        const dg = g - palette[c * 3 + 1]
+        const db = b - palette[c * 3 + 2]
+        const d = dr * dr + dg * dg + db * db
+        if (d < bestDist) {
+          bestDist = d
+          nearest = c
+          if (d === 0) break
+        }
+      }
+      lut[key] = nearest
+    }
+    indices[p] = nearest
+  }
+  return indices
+}
+
+function encodeGifLzw(indices: Uint8Array, minCodeSize = 8): Uint8Array {
+  const clearCode = 1 << minCodeSize
+  const eoiCode = clearCode + 1
+  const outBytes: number[] = []
+  let bitBuf = 0
+  let bitCount = 0
+
+  const emitCode = (code: number, width: number) => {
+    bitBuf |= code << bitCount
+    bitCount += width
+    while (bitCount >= 8) {
+      outBytes.push(bitBuf & 0xff)
+      bitBuf >>>= 8
+      bitCount -= 8
+    }
+  }
+
+  let codeSize = minCodeSize + 1
+  let nextCode = eoiCode + 1
+  let table = new Map<number, number>()
+  emitCode(clearCode, codeSize)
+
+  if (indices.length > 0) {
+    let prefix = indices[0]
+    for (let i = 1; i < indices.length; i++) {
+      const k = indices[i]
+      const key = (prefix << 8) | k
+      const found = table.get(key)
+      if (found !== undefined) {
+        prefix = found
+      } else {
+        emitCode(prefix, codeSize)
+        if (nextCode < 4096) {
+          table.set(key, nextCode++)
+          if (nextCode > (1 << codeSize) && codeSize < 12) {
+            codeSize++
+          }
+        } else {
+          emitCode(clearCode, codeSize)
+          table = new Map<number, number>()
+          codeSize = minCodeSize + 1
+          nextCode = eoiCode + 1
+        }
+        prefix = k
+      }
+    }
+    emitCode(prefix, codeSize)
+  }
+  emitCode(eoiCode, codeSize)
+  if (bitCount > 0) outBytes.push(bitBuf & 0xff)
+
+  // Pack LZW bitstream into GIF sub-blocks (<= 255 bytes each) + 0x00 terminator.
+  const subBlocks: number[] = [minCodeSize]
+  for (let offset = 0; offset < outBytes.length; offset += 255) {
+    const chunkLen = Math.min(255, outBytes.length - offset)
+    subBlocks.push(chunkLen)
+    for (let j = 0; j < chunkLen; j++) subBlocks.push(outBytes[offset + j])
+  }
+  subBlocks.push(0x00)
+  return new Uint8Array(subBlocks)
+}
+
+/**
+ * Pure offline Animated GIF (GIF89a) encoder using deterministic 256-color
+ * median-cut quantization + variable-width LZW compression. Works identically
+ * on macOS, Windows, and Linux with zero external binaries.
+ */
+export function encodeAnimatedGif(input: {
+  width: number
+  height: number
+  frames: readonly RasterAnimationFrame[]
+  repeat?: number
+}): Uint8Array {
+  const { width, height, frames } = input
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 4096 || height > 4096) {
+    throw new Error('Invalid GIF dimensions')
+  }
+  if (!frames.length || frames.length > 1800) {
+    throw new Error('GIF frame count must be between 1 and 1800')
+  }
+  const expectedLen = width * height * 4
+  for (let i = 0; i < frames.length; i++) {
+    if (frames[i].rgba.byteLength !== expectedLen) {
+      throw new Error(`GIF frame ${i + 1} byte length mismatch`)
+    }
+  }
+
+  const { palette, hasTransparency } = quantizeRgbaPalette(frames)
+  const transparentIndex = 255
+  const opaqueCount = hasTransparency ? 255 : 256
+  const loopCount = Math.max(0, Math.min(65535, Math.round(input.repeat ?? 0)))
+
+  const parts: Uint8Array[] = []
+  // Header "GIF89a"
+  parts.push(new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]))
+  // Logical Screen Descriptor (global color table 256 entries -> packed 0xF7)
+  parts.push(new Uint8Array([
+    width & 0xff, (width >> 8) & 0xff,
+    height & 0xff, (height >> 8) & 0xff,
+    0xf7,
+    hasTransparency ? transparentIndex : 0,
+    0x00,
+  ]))
+  // Global Color Table (256 * 3 bytes)
+  parts.push(palette)
+  // NETSCAPE2.0 Application Extension for animation looping
+  parts.push(new Uint8Array([
+    0x21, 0xff, 0x0b,
+    0x4e, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30,
+    0x03, 0x01, loopCount & 0xff, (loopCount >> 8) & 0xff,
+    0x00,
+  ]))
+
+  for (const frame of frames) {
+    const delayCs = Math.max(2, Math.min(65535, Math.round((Number.isFinite(frame.delayMs) ? frame.delayMs : 42) / 10)))
+    const packedGce = (2 << 2) | (hasTransparency ? 1 : 0) // disposal=2 (restore background)
+    parts.push(new Uint8Array([
+      0x21, 0xf9, 0x04,
+      packedGce,
+      delayCs & 0xff, (delayCs >> 8) & 0xff,
+      hasTransparency ? transparentIndex : 0,
+      0x00,
+    ]))
+    // Image Descriptor (full canvas, uses global color table)
+    parts.push(new Uint8Array([
+      0x2c,
+      0x00, 0x00, 0x00, 0x00,
+      width & 0xff, (width >> 8) & 0xff,
+      height & 0xff, (height >> 8) & 0xff,
+      0x00,
+    ]))
+    const indices = mapFrameToPalette(frame.rgba, palette, opaqueCount, transparentIndex, hasTransparency)
+    parts.push(encodeGifLzw(indices, 8))
+  }
+
+  // GIF Trailer
+  parts.push(new Uint8Array([0x3b]))
+  return concatBytes(parts)
+}
+
+// ---------------------------------------------------------------------------
+// PNG Image Sequence ZIP Exporter
+// ---------------------------------------------------------------------------
+
+/** Bundles rendered PNG frames (`frame_0001.png`...) into a downloadable `.zip` via `fflate`. */
+export function exportPngSequenceZip(input: {
+  name: string
+  fps: number
+  frames: readonly Uint8Array[]
+}): Uint8Array {
+  const { frames, fps, name } = input
+  if (!frames.length || frames.length > 1800) {
+    throw new Error('PNG sequence frame count must be between 1 and 1800')
+  }
+  const pad = frames.length >= 10000 ? 5 : 4
+  const files: Record<string, Uint8Array> = {}
+  for (let i = 0; i < frames.length; i++) {
+    const frame = frames[i]
+    if (frame.byteLength < 8 || PNG_SIG.some((b, idx) => frame[idx] !== b)) {
+      throw new Error(`Sequence frame ${i + 1} is not a valid PNG`)
+    }
+    files[`frame_${String(i + 1).padStart(pad, '0')}.png`] = frame
+  }
+  const manifest = JSON.stringify(
+    {
+      name: name || 'motion',
+      fps,
+      frameCount: frames.length,
+      durationMs: Math.round((frames.length / Math.max(1, fps)) * 1000),
+    },
+    null,
+    2,
+  )
+  files['manifest.json'] = new TextEncoder().encode(`${manifest}\n`)
+  return zipSync(files, { level: 0 })
 }

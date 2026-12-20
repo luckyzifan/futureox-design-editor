@@ -1,0 +1,174 @@
+[
+  {
+    "id": "TextureRamp-x-0",
+    "strictComparable": true,
+    "mappingNote": "Zero-texture linear ramp baseline authored from frontend/design-client/scripts/check-grain-reference.ts.",
+    "document": {
+      "schemaVersion": 10,
+      "id": "TextureRamp-x-0",
+      "name": "TextureRamp-x-0",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "frame"
+          ]
+        }
+      ],
+      "nodes": {
+        "frame": {
+          "id": "frame",
+          "kind": "frame",
+          "width": 256,
+          "height": 256,
+          "clip": true,
+          "fills": [],
+          "children": [
+            "a"
+          ]
+        },
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 256,
+          "height": 256,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1,
+              "transform": [
+                1,
+                0,
+                0,
+                1,
+                0,
+                0
+              ],
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "#000000"
+                },
+                {
+                  "offset": 1,
+                  "color": "#ffffff"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 256,
+      "height": 256,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": true
+    },
+    "reference": "TextureRamp-x-0.png",
+    "referenceSha256": "1a1f2433e9b67de9fad1406deb08f49759ecd88b46d0dafc3d451b51823683fe"
+  },
+  {
+    "id": "TextureRamp-y-0",
+    "strictComparable": true,
+    "mappingNote": "Zero-texture linear ramp baseline authored from frontend/design-client/scripts/check-grain-reference.ts.",
+    "document": {
+      "schemaVersion": 10,
+      "id": "TextureRamp-y-0",
+      "name": "TextureRamp-y-0",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "frame"
+          ]
+        }
+      ],
+      "nodes": {
+        "frame": {
+          "id": "frame",
+          "kind": "frame",
+          "width": 256,
+          "height": 256,
+          "clip": true,
+          "fills": [],
+          "children": [
+            "a"
+          ]
+        },
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 256,
+          "height": 256,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1,
+              "transform": [
+                0,
+                1,
+                -1,
+                0,
+                1,
+                0
+              ],
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "#000000"
+                },
+                {
+                  "offset": 1,
+                  "color": "#ffffff"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 256,
+      "height": 256,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": true
+    },
+    "reference": "TextureRamp-y-0.png",
+    "referenceSha256": "b18c84b9f5ccac3418428f69d0753f9b09561d3c51a89402deadaec978857ae2"
+  }
+]

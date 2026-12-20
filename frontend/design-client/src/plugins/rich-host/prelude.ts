@@ -5,7 +5,11 @@ export const PLUGIN_PRELUDE = String.raw`
 ${GUEST_NUMERIC_COLLATION}
 const __bridge = globalThis.__host
 try { delete globalThis.__host } catch (error) {}
-const FIND_LIMIT = 2000
+const DEFAULT_FIND_LIMIT = 10000
+function currentFindLimit() {
+  const hostLimit = typeof __pluginMeta !== 'undefined' && __pluginMeta && __pluginMeta.limits && __pluginMeta.limits.findNodes
+  return (typeof hostLimit === 'number' && Number.isFinite(hostLimit) && hostLimit > 0) ? hostLimit : DEFAULT_FIND_LIMIT
+}
 const cache = new Map()
 let documentCache = null
 const dead = new Set()
@@ -121,7 +125,8 @@ function visit(id, callback, into, state, inInstance, hiddenInstance) {
     const hidden = !!hiddenInstance || !node.visible
     if (skipInvisibleInstanceChildren && inInstance && hidden) continue
     state.count += 1
-    if (state.count > FIND_LIMIT) throw new Error('findAll visited more than ' + FIND_LIMIT + ' nodes')
+    const limit = currentFindLimit()
+    if (state.count > limit) throw new Error('plugin_limit: findAll visited more than ' + limit + ' nodes')
     if (!callback || callback(node)) into.push(node)
     // Invisible instance children hide their whole subtree, not only the
     // directly hidden node.
@@ -197,23 +202,23 @@ const CONTAINER_TYPES = {
   FRAME: 1, GROUP: 1, SECTION: 1, COMPONENT: 1, COMPONENT_SET: 1, INSTANCE: 1, BOOLEAN_OPERATION: 1,
 }
 // Keep host paint provenance out of ordinary guest JSON. Enumerable symbols
-// follow object spread, but not a fresh Figma image-paint literal.
-const imagePaintOrigin = Symbol()
-function exposeImagePaints(fills) {
+// follow object spread, but not a fresh Figma paint literal.
+const nodePaintOrigin = Symbol()
+function exposeNodePaints(fills) {
   return fills.map(function (fill) {
-    if (fill.type === 'IMAGE' && typeof fill.__futureoxPaintOrigin === 'string') {
-      Object.defineProperty(fill, imagePaintOrigin, { value: fill.__futureoxPaintOrigin, enumerable: true })
+    if (typeof fill.__futureoxPaintOrigin === 'string') {
+      Object.defineProperty(fill, nodePaintOrigin, { value: fill.__futureoxPaintOrigin, enumerable: true })
       delete fill.__futureoxPaintOrigin
     }
     return fill
   })
 }
-function marshalImagePaints(fills) {
+function marshalNodePaints(fills) {
   return fills.map(function (fill) {
     if (!fill || typeof fill !== 'object') return fill
     const result = { ...fill }
     delete result.__futureoxPaintOrigin
-    if (typeof fill[imagePaintOrigin] === 'string') result.__futureoxPaintOrigin = fill[imagePaintOrigin]
+    if (typeof fill[nodePaintOrigin] === 'string') result.__futureoxPaintOrigin = fill[nodePaintOrigin]
     return result
   })
 }
@@ -259,7 +264,7 @@ function wrap(id) {
       if (key === 'children' || key === 'appendChild' || key === 'insertChild') {
         return Boolean(CONTAINER_TYPES[read(id).type])
       }
-      return key === 'resize' || key === 'resizeWithoutConstraints' || key === 'rescale' || Reflect.has(target, key)
+      return key === 'resize' || key === 'resizeWithoutConstraints' || key === 'rescale' || key === 'getCSSAsync' || Reflect.has(target, key)
     },
     get: function (target, prop) {
       if (typeof prop !== 'string' || prop === 'then') return undefined
@@ -278,7 +283,8 @@ function wrap(id) {
       if (prop === 'children') return read(nodeId).childIds.map(wrap)
       if (prop === 'mainComponent') { const main = read(nodeId).mainComponentId; return main ? wrap(main) : null }
       if (prop === 'cornerRadius') { const radius = read(nodeId).cornerRadius; return radius === null ? figma.mixed : radius }
-      if (prop === 'resize' || prop === 'resizeWithoutConstraints') return function (width, height) { host('resize', { id: nodeId, width: width, height: height }) }
+      if (prop === 'resize') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: true }) }
+      if (prop === 'resizeWithoutConstraints') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: false }) }
       if (prop === 'rescale') return function (factor) { host('rescale', { id: nodeId, factor: factor }) }
       if (prop === 'remove') return function () { host('remove', { id: nodeId }); dead.add(nodeId) }
       if (prop === 'clone') return function () { return wrap(host('clone', { id: nodeId }).id) }
@@ -292,6 +298,7 @@ function wrap(id) {
       if (prop === 'detachInstance') return function () { host('detach', { id: nodeId }); return wrap(nodeId) }
       if (prop === 'getPluginData' || prop === 'setPluginData' || prop === 'getPluginDataKeys' || prop === 'getSharedPluginData' || prop === 'setSharedPluginData' || prop === 'getSharedPluginDataKeys')
         return pluginDataMethods('node', nodeId)[prop]
+      if (prop === 'getCSSAsync') return async function () { return host('readNodeCss', { id: nodeId }) }
       if (prop === 'exportAsync') return function (settings) {
         const format = settings && settings.format || 'PNG'
         const constraint = settings && settings.constraint
@@ -415,7 +422,7 @@ function wrap(id) {
       const snap = read(nodeId)
       if (prop === 'vectorNetwork' && snap.type === 'VECTOR') return host('readVectorNetwork', { id: nodeId })
       if (prop === 'vectorPaths' && snap.type === 'VECTOR') return host('readVectorPaths', { id: nodeId })
-      if (prop === 'fills' && Array.isArray(snap.fills)) return exposeImagePaints(snap.fills)
+      if (prop === 'fills' && Array.isArray(snap.fills)) return exposeNodePaints(snap.fills)
       if (prop === 'exportSettings' && Array.isArray(snap.exportSettings)) return cloneExportSettings(snap.exportSettings)
       if (prop === 'layoutGrids' && Array.isArray(snap.layoutGrids)) return gridAutoCount(snap.layoutGrids, 0, Infinity)
       if (Object.prototype.hasOwnProperty.call(snap, prop)) return snap[prop]
@@ -431,7 +438,7 @@ function wrap(id) {
         host('writeVectorPaths', { id: target.id, paths: value })
         return true
       }
-      host('patch', { id: target.id, props: { [prop]: prop === 'fills' && Array.isArray(value) ? marshalImagePaints(value) : value } })
+      host('patch', { id: target.id, props: { [prop]: prop === 'fills' && Array.isArray(value) ? marshalNodePaints(value) : value } })
       return true
     },
   })
@@ -840,7 +847,8 @@ const figma = {
       get children() { return readDocument().pages.map(function (page) { return pageProxy(page.id) }) },
       findChildren: function (callback) {
         const pages = readDocument().pages
-        if (pages.length > FIND_LIMIT) throw new Error('findChildren visited more than ' + FIND_LIMIT + ' pages')
+        const limit = currentFindLimit()
+        if (pages.length > limit) throw new Error('plugin_limit: findChildren visited more than ' + limit + ' pages')
         return pages.map(function (page) { return pageProxy(page.id) })
           .filter(function (page) { return !callback || callback(page) })
       },
@@ -1313,8 +1321,32 @@ globalThis.__deliverPluginPngDrop = function (name, base64, x, y) {
   documentCache = null
   const file = { name: name, type: 'image/png',
     getBytesAsync: async function () { return base64DecodeLocal(base64) },
+    getTextAsync: async function () { return utf8DecodeBytes(base64DecodeLocal(base64)) },
   }
   const event = { node: figma.currentPage, x: x, y: y, absoluteX: x, absoluteY: y, items: [], files: [file] }
+  let handled = false
+  for (const callback of list) if (callback(event) === false) handled = true
+  return handled
+}
+// Bounded pluginDrop items (e.g. SVG / plain text dragged from the plugin UI).
+globalThis.__deliverPluginItemDrop = function (items, x, y, dropMetadata) {
+  const list = listeners.drop.slice()
+  if (!list.length) return false
+  cache.clear()
+  documentCache = null
+  const safeItems = Array.isArray(items)
+    ? items.map(function (item) { return { type: String(item.type), data: String(item.data) } })
+    : []
+  const event = {
+    node: figma.currentPage,
+    x: x,
+    y: y,
+    absoluteX: x,
+    absoluteY: y,
+    items: safeItems,
+    files: [],
+    ...(dropMetadata === undefined ? {} : { dropMetadata: dropMetadata }),
+  }
   let handled = false
   for (const callback of list) if (callback(event) === false) handled = true
   return handled

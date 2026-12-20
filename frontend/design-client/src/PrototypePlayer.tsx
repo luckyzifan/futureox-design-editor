@@ -52,10 +52,30 @@ import {
 import { kernelLayout } from './kernel/picking'
 import { allParents, apply, boxPoints, inverse, scene, type SceneEntry } from './geometry'
 import { createAnimationBakeSession, kernelBakeRevision, type KernelAnimationBakeSession } from './kernel/bake-session'
-import { applyPrototypePointer, normalizePrototypeKey, type PrototypeGesture, type PrototypePointerEvent } from './prototype-triggers'
+import {
+  applyPrototypePointer,
+  computeDragScrubProgress,
+  DRAG_THRESHOLD_PX,
+  normalizePrototypeKey,
+  resolveDragScrubAxis,
+  shouldCommitDragScrub,
+  type DragScrubAxis,
+  type PrototypeGesture,
+  type PrototypePointerEvent,
+} from './prototype-triggers'
+import { PlaybackClock, type AnimationSample } from './animation'
 import { animatePrototypeScroll } from './prototype-scroll'
 import { computeStickyScreenTop, offsetStickyDocument, prototypeStickySplit } from './prototype-sticky'
-import { DEVICE_FRAME_PRESETS, PRESENTATION_BACKDROPS, resolveDeviceFrame, type DeviceFramePresetId, type PresentationBackdropId } from './prototype-device'
+import {
+  DEVICE_FRAME_PRESETS,
+  DEVICE_SHELL_COLORS,
+  PRESENTATION_BACKDROPS,
+  resolveDeviceFrame,
+  type DeviceFramePresetId,
+  type DeviceOrientation,
+  type DeviceShellColorId,
+  type PresentationBackdropId,
+} from './prototype-device'
 import { formatOverlayBackdropCss, readAuthoredOverlayBackdropConfig, readPrototypeDevicePreset } from './prototype-presentation'
 import {
   computeFigmaPreviewMetrics,
@@ -306,6 +326,8 @@ export function PrototypePlayer({
   const [hideToolbar, setHideToolbar] = useState(false)
   const [hint, setHint] = useState(0)
   const [deviceOverride, setDeviceOverride] = useState<DeviceFramePresetId | null>(null)
+  const [deviceOrientation, setDeviceOrientation] = useState<DeviceOrientation>('portrait')
+  const [deviceShellColor, setDeviceShellColor] = useState<DeviceShellColorId>('obsidian')
   const [stageBackdrop, setStageBackdrop] = useState<PresentationBackdropId>('default')
   const [showHotspotHints, setShowHotspotHints] = useState(true)
   useEffect(() => {
@@ -485,10 +507,31 @@ export function PrototypePlayer({
   snapshot.current = source
   // Preview deliberately owns an immutable design version and temporary values.
   const [progress, setProgress] = useState(1)
+  const [dragScrubActive, setDragScrubActive] = useState(false)
+  const dragScrubRef = useRef<{
+    hotspotId: string
+    sourceState: typeof state
+    targetState: typeof state
+    startX: number
+    startY: number
+    lastX: number
+    lastY: number
+    lastTime: number
+    axis: DragScrubAxis
+    sign: 1 | -1
+    distance: number
+    progress: number
+    velocity: number
+    started: boolean
+    revertCancel?: () => void
+  } | null>(null)
+  const dragScrubbingRef = useRef(false)
+  dragScrubbingRef.current = dragScrubActive
   const transition = state.transition
   const animateBaseScreen = state.transitionTarget !== 'overlay'
   const lightweight = !!state.transitionFallback || (!!transition && framesNeedLightweightMotion(snapshot.current, transition.from, transition.to))
   useLayoutEffect(() => {
+    if (dragScrubbingRef.current) return
     const isDirectional = !!state.transitionStyle && (
       state.transitionStyle.startsWith('slide-') ||
       state.transitionStyle.startsWith('move-in-') ||
@@ -637,9 +680,70 @@ export function PrototypePlayer({
   const screen = sketch && (scrollX || scrollY) ? sketchViewport(doc, n) ?? frame : frame
   const devicePreset = deviceOverride ?? readPrototypeDevicePreset(doc, doc.nodes[current])
   const device = useMemo(
-    () => resolveDeviceFrame(sketch || native ? 'none' : devicePreset, frame.width, frame.height),
-    [sketch, native, devicePreset, frame.width, frame.height],
+    () => resolveDeviceFrame(sketch || native ? 'none' : devicePreset, frame.width, frame.height, deviceOrientation),
+    [sketch, native, devicePreset, frame.width, frame.height, deviceOrientation],
   )
+  const activeShellColor = useMemo(
+    () => DEVICE_SHELL_COLORS.find((c) => c.id === deviceShellColor) ?? DEVICE_SHELL_COLORS[0],
+    [deviceShellColor],
+  )
+  const activeAnimationEntry = useMemo(() => {
+    const runtime = state.animationRuntime
+    if (!runtime) return undefined
+    const entriesList = Object.values(runtime).filter((item) => {
+      const clipDef = doc.animations?.find((c) => c.id === item.clipId)
+      return !!clipDef && clipDef.pageId === page.id && item.status !== 'stopped'
+    })
+    entriesList.sort((a, b) => b.serial - a.serial)
+    return entriesList[0]
+  }, [state.animationRuntime, doc.animations, page.id])
+  const activeAnimationClip = useMemo(
+    () => (activeAnimationEntry ? doc.animations?.find((c) => c.id === activeAnimationEntry.clipId) : undefined),
+    [activeAnimationEntry, doc.animations],
+  )
+  const animationClockRef = useRef(new PlaybackClock())
+  const [animationSample, setAnimationSample] = useState<AnimationSample | null>(null)
+  useEffect(() => {
+    if (!activeAnimationEntry || !activeAnimationClip) {
+      setAnimationSample(null)
+      return
+    }
+    const clock = animationClockRef.current
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    if (activeAnimationEntry.status === 'paused') {
+      clock.seek(activeAnimationEntry.timeMs, now)
+      clock.pause(now)
+      setAnimationSample({ clipId: activeAnimationClip.id, timeMs: activeAnimationEntry.timeMs })
+      return
+    }
+    clock.seek(activeAnimationEntry.timeMs, now)
+    clock.play(now)
+    setAnimationSample({ clipId: activeAnimationClip.id, timeMs: activeAnimationEntry.timeMs })
+    let raf = 0
+    const total = activeAnimationClip.delayMs + activeAnimationClip.durationMs
+    const rafFn = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : window.requestAnimationFrame?.bind(window)
+    const cancelRafFn = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : window.cancelAnimationFrame?.bind(window)
+    if (!rafFn) return
+    const tickAnim = (ts: number) => {
+      const t = clock.value(ts)
+      const elapsed = Math.max(0, t - activeAnimationClip.delayMs)
+      const phase =
+        activeAnimationClip.repeat === 'once'
+          ? Math.min(elapsed, activeAnimationClip.durationMs)
+          : activeAnimationClip.repeat === 'alternate' && Math.floor(elapsed / activeAnimationClip.durationMs) % 2
+            ? activeAnimationClip.durationMs - (elapsed % activeAnimationClip.durationMs)
+            : elapsed % activeAnimationClip.durationMs
+      const sampleTime = t < activeAnimationClip.delayMs ? t : activeAnimationClip.delayMs + phase
+      setAnimationSample({ clipId: activeAnimationClip.id, timeMs: sampleTime })
+      if (activeAnimationClip.repeat === 'once' && t >= total) {
+        clock.pause(ts)
+        return
+      }
+      raf = rafFn(tickAnim)
+    }
+    raf = rafFn(tickAnim)
+    return () => cancelRafFn?.(raf)
+  }, [activeAnimationEntry?.clipId, activeAnimationEntry?.status, activeAnimationEntry?.serial, activeAnimationClip])
   const devicePadW = device.id === 'none' ? 0 : device.bezelPx * 2 + 8
   const devicePadH = device.id === 'none' ? 0
     : device.bezelPx * 2 + (device.notch === 'browser' ? 22 : 0) + (device.hasChin ? 24 : 0) + 8
@@ -808,7 +912,139 @@ export function PrototypePlayer({
       setError(String(e))
     }
   }
+  const firedMediaHitsRef = useRef<Map<string, Set<number>>>(new Map())
+  const lastMediaTimeRef = useRef<Map<string, number>>(new Map())
+
+  const findScrubbableDragInteraction = (id: string): Interaction | undefined => {
+    const list = effectivePrototypeInteractions(settledRef.current, id)
+    return list.find(
+      (item) =>
+        item.trigger === 'drag' &&
+        item.actions.some((a) => ['navigate', 'swap-with', 'back', 'change-to'].includes(a.kind)),
+    )
+  }
+
+  const finishDragScrub = (commit: boolean) => {
+    const scrub = dragScrubRef.current
+    if (!scrub) return
+    scrub.revertCancel?.()
+    dragScrubRef.current = null
+    setDragScrubActive(false)
+    dragScrubbingRef.current = false
+    if (!scrub.started) return
+    const canAnimate = !reducedMotionRequested() && typeof requestAnimationFrame === 'function'
+    if (commit) {
+      const startP = scrub.progress
+      if (startP >= 0.99 || !canAnimate) {
+        setProgress(1)
+        return
+      }
+      const remainingMs = Math.max(80, Math.round((scrub.targetState.transitionMs || 280) * (1 - startP)))
+      startTransitionClock(remainingMs, (t) => {
+        const eased = prototypeEase('ease-out', t)
+        setProgress(startP + (1 - startP) * eased)
+      })
+    } else {
+      const startP = scrub.progress
+      if (startP <= 0.01 || !canAnimate) {
+        stateRef.current = scrub.sourceState
+        setState(scrub.sourceState)
+        setProgress(1)
+        return
+      }
+      const revertMs = Math.max(120, Math.round((scrub.targetState.transitionMs || 280) * Math.max(0.4, startP)))
+      const cancel = startTransitionClock(revertMs, (t) => {
+        const eased = prototypeEase('spring', t)
+        const nextP = Math.max(0, startP * (1 - eased))
+        setProgress(nextP)
+        if (t >= 1) {
+          stateRef.current = scrub.sourceState
+          setState(scrub.sourceState)
+          setProgress(1)
+        }
+      })
+      void cancel
+    }
+  }
+
   const runPointer = (event: PrototypePointerEvent) => {
+    if (event.type === 'down') {
+      const dragInteraction = findScrubbableDragInteraction(event.id)
+      if (dragInteraction) {
+        try {
+          const sourceState = stateRef.current
+          const targetState = prototypeEvent(settledRef.current, sourceState, event.id, 'drag', dragInteraction)
+          if (targetState !== sourceState) {
+            const firstTransitionAction = dragInteraction.actions.find((a) =>
+              ['navigate', 'swap-with', 'back', 'change-to'].includes(a.kind),
+            )
+            const { axis, sign } = resolveDragScrubAxis(
+              firstTransitionAction?.transitionStyle ?? targetState.transitionStyle,
+              targetState.transition?.frameDelta,
+            )
+            const distance = axis === 'y'
+              ? Math.max(80, height * 0.7)
+              : Math.max(80, width * 0.7)
+            dragScrubRef.current = {
+              hotspotId: event.id,
+              sourceState,
+              targetState,
+              startX: event.x,
+              startY: event.y,
+              lastX: event.x,
+              lastY: event.y,
+              lastTime: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+              axis,
+              sign,
+              distance,
+              progress: 0,
+              velocity: 0,
+              started: false,
+            }
+          }
+        } catch {
+          dragScrubRef.current = null
+        }
+      }
+    } else if (event.type === 'move' && dragScrubRef.current && dragScrubRef.current.hotspotId === event.id) {
+      const scrub = dragScrubRef.current
+      const dx = event.x - scrub.startX
+      const dy = event.y - scrub.startY
+      if (!scrub.started && Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX) {
+        scrub.started = true
+        dragScrubbingRef.current = true
+        setDragScrubActive(true)
+        pointer.current = { gesture: pointer.current.gesture ? { ...pointer.current.gesture, dragged: true } : null, suppressClick: true }
+        setState(scrub.targetState)
+        setError('')
+      }
+      if (scrub.started) {
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+        const dt = Math.max(1, now - scrub.lastTime)
+        const stepDx = event.x - scrub.lastX
+        const stepDy = event.y - scrub.lastY
+        const axisStep = scrub.axis === 'x' ? stepDx * scrub.sign : scrub.axis === 'y' ? stepDy * scrub.sign : Math.hypot(stepDx, stepDy)
+        scrub.velocity = axisStep / dt
+        scrub.lastX = event.x
+        scrub.lastY = event.y
+        scrub.lastTime = now
+        scrub.progress = computeDragScrubProgress(dx, dy, scrub.distance, scrub.axis, scrub.sign)
+        setProgress(scrub.progress)
+        return
+      }
+    } else if (event.type === 'up' && dragScrubRef.current && dragScrubRef.current.hotspotId === event.id) {
+      const scrub = dragScrubRef.current
+      if (scrub.started) {
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+        const effectiveVelocity = now - scrub.lastTime > 80 ? 0 : scrub.velocity
+        const commit = shouldCommitDragScrub(scrub.progress, effectiveVelocity)
+        finishDragScrub(commit)
+        pointer.current = { gesture: null, suppressClick: true }
+        publish(current => endPrototypeMaintainedTrigger(settledRef.current, current, event.id, 'while-pressing'))
+        return
+      }
+      dragScrubRef.current = null
+    }
     const next = applyPrototypePointer(pointer.current.gesture, pointer.current.suppressClick, event)
     pointer.current = { gesture: next.gesture, suppressClick: next.suppressClick }
     if (!next.cues.length) return
@@ -829,7 +1065,15 @@ export function PrototypePlayer({
   // hotspot or a variant switch remounts the button before release, finish
   // `while-pressing` (and outside `while-hovering`) so Hover never deadlocks.
   useEffect(() => {
+    const trackDragMove = (event: globalThis.PointerEvent) => {
+      const scrub = dragScrubRef.current
+      if (!scrub || !scrub.started) return
+      runPointerRef.current({ type: 'move', id: scrub.hotspotId, x: event.clientX, y: event.clientY })
+    }
     const releaseStrayPress = (event: globalThis.PointerEvent) => {
+      if (dragScrubRef.current) {
+        runPointerRef.current({ type: 'up', id: dragScrubRef.current.hotspotId })
+      }
       if (activePressedRef.current.size === 0) return
       const pending = [...activePressedRef.current.entries()]
       activePressedRef.current.clear()
@@ -848,17 +1092,39 @@ export function PrototypePlayer({
         }
       }
     }
+    window.addEventListener('pointermove', trackDragMove)
     window.addEventListener('pointerup', releaseStrayPress)
     window.addEventListener('pointercancel', releaseStrayPress)
     return () => {
+      window.removeEventListener('pointermove', trackDragMove)
       window.removeEventListener('pointerup', releaseStrayPress)
       window.removeEventListener('pointercancel', releaseStrayPress)
     }
   }, [])
-  const syncVideoRuntime = (nodeId: string, update: { currentTime: number; playing?: boolean }) => {
+  const syncVideoRuntime = (nodeId: string, update: { currentTime: number; playing?: boolean; ended?: boolean }) => {
+    const nextTime = Number.isFinite(update.currentTime) ? Math.max(0, update.currentTime) : 0
+    const prevTime = lastMediaTimeRef.current.get(nodeId) ?? 0
+    lastMediaTimeRef.current.set(nodeId, nextTime)
+    let fired = firedMediaHitsRef.current.get(nodeId)
+    if (!fired) {
+      fired = new Set<number>()
+      firedMediaHitsRef.current.set(nodeId, fired)
+    }
+    const interactions = effectivePrototypeInteractions(settledRef.current, nodeId)
+    const hitMatches: Interaction[] = []
+    interactions.forEach((item, idx) => {
+      if (item.trigger !== 'on-media-hit') return
+      const hitSec = (item.mediaHitTimeMs ?? item.delayMs ?? 0) / 1000
+      if (nextTime < hitSec && prevTime >= hitSec) {
+        fired!.delete(idx)
+      }
+      if (nextTime >= hitSec && !fired!.has(idx)) {
+        fired!.add(idx)
+        hitMatches.push(item)
+      }
+    })
     setState(currentState => {
       const prev = currentState.mediaRuntime?.[nodeId] ?? { playing: false, currentTime: 0, muted: false, serial: 0, seekSerial: 0 }
-      const nextTime = Number.isFinite(update.currentTime) ? Math.max(0, update.currentTime) : prev.currentTime
       const nextPlaying = update.playing !== undefined ? update.playing : prev.playing
       if (Math.abs(prev.currentTime - nextTime) < 1e-4 && prev.playing === nextPlaying) return currentState
       const nextMediaRuntime = {
@@ -873,6 +1139,25 @@ export function PrototypePlayer({
       stateRef.current = nextState
       return nextState
     })
+    if (hitMatches.length) {
+      publish(current => {
+        for (const match of hitMatches) {
+          current = prototypeEvent(settledRef.current, current, nodeId, 'on-media-hit', match)
+        }
+        return current
+      })
+    }
+    if (update.ended) {
+      const endMatches = interactions.filter((item) => item.trigger === 'on-media-end')
+      if (endMatches.length) {
+        publish(current => {
+          for (const match of endMatches) {
+            current = prototypeEvent(settledRef.current, current, nodeId, 'on-media-end', match)
+          }
+          return current
+        })
+      }
+    }
   }
   const playKey = (key: string) => {
     const canonical = normalizePrototypeKey(key)
@@ -953,7 +1238,10 @@ export function PrototypePlayer({
       event.currentTarget.setPointerCapture?.(event.pointerId)
       runPointer({ type: 'down', id, x: event.clientX, y: event.clientY })
     },
-    onPointerMove: (event: PointerEvent<HTMLButtonElement>) => runPointer({ type: 'move', id, x: event.clientX, y: event.clientY }),
+    onPointerMove: (event: PointerEvent<HTMLButtonElement>) => {
+      if (dragScrubRef.current?.started && dragScrubRef.current.hotspotId === id) return
+      runPointer({ type: 'move', id, x: event.clientX, y: event.clientY })
+    },
     onPointerUp: (event: PointerEvent<HTMLButtonElement>) => {
       activePressedRef.current.delete(id)
       runPointer({ type: 'up', id })
@@ -1574,6 +1862,38 @@ export function PrototypePlayer({
             onChange={next => setDeviceOverride(next)}
           />
         </label>
+        {device.id !== 'none' && (
+          <>
+            {device.supportsOrientation && (
+              <div className="prototype-option-actions">
+                <button
+                  type="button"
+                  data-testid="prototype-device-orientation"
+                  aria-pressed={deviceOrientation === 'landscape'}
+                  onClick={() => setDeviceOrientation((o) => (o === 'portrait' ? 'landscape' : 'portrait'))}
+                >
+                  {deviceOrientation === 'portrait'
+                    ? (locale === 'en' ? 'Orientation: Portrait' : '方向：竖屏')
+                    : (locale === 'en' ? 'Orientation: Landscape' : '方向：横屏')}
+                </button>
+              </div>
+            )}
+            <label className="prototype-option-field">
+              <span>{locale === 'en' ? 'Shell color' : '机身配色'}</span>
+              <AppSelect<DeviceShellColorId>
+                ariaLabel={locale === 'en' ? 'Device shell color' : '设备机身颜色'}
+                triggerTestId="prototype-device-color"
+                menuTestId="prototype-device-color-menu"
+                value={deviceShellColor}
+                options={DEVICE_SHELL_COLORS.map((c) => ({
+                  value: c.id,
+                  label: locale === 'en' ? c.en : c.zh,
+                }))}
+                onChange={setDeviceShellColor}
+              />
+            </label>
+          </>
+        )}
         {presentMode && (
           <label className="prototype-option-field">
             <span>{locale === 'en' ? 'Background' : '背景'}</span>
@@ -1677,9 +1997,17 @@ export function PrototypePlayer({
       className={device.id === 'none' ? 'prototype-frame-stage' : `prototype-device-shell prototype-device-${device.category}`}
       data-testid={device.id === 'none' ? undefined : 'prototype-device-shell'}
       data-device-frame={device.id === 'none' ? undefined : device.id}
+      data-device-orientation={device.id === 'none' ? undefined : deviceOrientation}
+      data-device-color={device.id === 'none' ? undefined : activeShellColor.id}
       style={device.id === 'none'
         ? { marginTop: native && hideToolbar ? 'auto' : undefined }
-        : { padding: scaledDevice.bezelPx, borderRadius: scaledDevice.outerRadius, marginTop: native && hideToolbar ? 'auto' : undefined }}
+        : {
+            padding: scaledDevice.bezelPx,
+            borderRadius: scaledDevice.outerRadius,
+            backgroundColor: activeShellColor.bezelBg,
+            borderColor: activeShellColor.borderColor,
+            marginTop: native && hideToolbar ? 'auto' : undefined,
+          }}
     >
       {device.notch === 'browser' && (
         <div className="prototype-device-browser-bar" aria-hidden="true" style={{ paddingBottom: scaledDevice.browserBarPaddingBottom }}>
@@ -1760,6 +2088,7 @@ export function PrototypePlayer({
                   x={-frame.x * zoom - scrollPosition.left}
                   y={-frame.y * zoom - scrollPosition.top}
                   zoom={zoom}
+                  animation={animationSample}
                 />
               </div>
               {entries
@@ -2078,6 +2407,10 @@ export function PrototypePlayer({
         data-device-frame={device.id}
         data-figma-hints={!sketch && showHotspotHints && !!hint ? 'true' : undefined}
         data-transition-progress={progress}
+        data-drag-scrubbing={dragScrubActive ? 'true' : undefined}
+        data-drag-scrub-progress={dragScrubActive ? progress.toFixed(3) : undefined}
+        data-active-animation-clip={activeAnimationEntry?.clipId}
+        data-active-animation-status={activeAnimationEntry?.status}
         data-transition-ms={state.transitionMs}
         data-transition-easing={state.transitionEasing || 'linear'}
         data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : state.transitionStyle === 'dissolve' ? 'dissolve' : directionalTransition ? (isPush ? 'push' : state.transitionStyle?.startsWith('move-') ? 'move' : 'slide') : 'none'}
@@ -2527,7 +2860,7 @@ export function PrototypePlayer({
   )
 }
 
-const StillFrame = memo(function StillFrame({ document, pageId, width, height, x, y, zoom }: {
+const StillFrame = memo(function StillFrame({ document, pageId, width, height, x, y, zoom, animation }: {
   document: DesignDocument
   pageId: string
   width: number
@@ -2535,8 +2868,9 @@ const StillFrame = memo(function StillFrame({ document, pageId, width, height, x
   x: number
   y: number
   zoom: number
+  animation?: AnimationSample | null
 }) {
-  return <KernelSurface document={document} pageId={pageId} width={width} height={height} view={{ x, y, zoom }} grid={false} suppressLoadingPlaceholder />
+  return <KernelSurface document={document} pageId={pageId} width={width} height={height} view={{ x, y, zoom }} grid={false} suppressLoadingPlaceholder animation={animation ?? undefined} />
 })
 
 function PrototypeVideoLayer({
@@ -2565,7 +2899,7 @@ function PrototypeVideoLayer({
   clipPath?: string
   radii: readonly [number, number, number, number]
   runtime?: PrototypeMediaRuntime
-  onRuntimeSync?: (nodeId: string, update: { currentTime: number; playing?: boolean }) => void
+  onRuntimeSync?: (nodeId: string, update: { currentTime: number; playing?: boolean; ended?: boolean }) => void
   settings?: import('./model').VideoPlaybackSettings
 }) {
   const ref = useRef<HTMLVideoElement>(null)
@@ -2611,7 +2945,7 @@ function PrototypeVideoLayer({
     }
     const handleEnded = () => {
       const endTime = Number.isFinite(video.duration) ? video.duration : video.currentTime
-      syncRef.current?.(nodeId, { currentTime: Number.isFinite(endTime) ? endTime : 0, playing: false })
+      syncRef.current?.(nodeId, { currentTime: Number.isFinite(endTime) ? endTime : 0, playing: false, ended: true })
     }
     video.addEventListener('timeupdate', handleTimeUpdate)
     video.addEventListener('ended', handleEnded)
@@ -2645,6 +2979,7 @@ function PrototypeVideoLayer({
         } else {
           video.pause()
           video.currentTime = trimEnd
+          syncRef.current?.(nodeId, { currentTime: trimEnd, playing: false, ended: true })
         }
       }
     }
@@ -2721,7 +3056,7 @@ function Overlay({
   zoom: number
   valuesKey: string
   mediaRuntime?: Record<string, PrototypeMediaRuntime>
-  onRuntimeSync?: (nodeId: string, update: { currentTime: number; playing?: boolean }) => void
+  onRuntimeSync?: (nodeId: string, update: { currentTime: number; playing?: boolean; ended?: boolean }) => void
   inactive?: boolean
   blocked: (id: string) => boolean
   dispatch: (id: string, trigger: Interaction['trigger'], only?: Interaction) => void

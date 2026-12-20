@@ -2,7 +2,8 @@
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { desktopText } from './native-locale.mjs'
-import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
+import { createPluginCatalog } from './plugin-catalog.mjs'
+import { PLUGIN_ZIP_BYTES, createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
 import { createPluginRuntimeNetwork } from './plugin-ui-network.mjs'
@@ -43,6 +44,7 @@ export function createDesktopPluginHost({
   isQuitRequested,
   rebuildApplicationMenu,
   sendCommand,
+  catalogNetwork = null,
 }) {
   let pluginDirectories = null
   let pluginUi = null
@@ -50,8 +52,14 @@ export function createDesktopPluginHost({
   let pluginScan = null
   let pluginCatalogWatcher = null
   let pendingPluginLaunch = null
+  let pluginCatalog = null
   const pluginRuntimeNetwork = createPluginRuntimeNetwork()
   const nativeSessions = new Map()
+  const pluginCatalogNetwork = catalogNetwork ?? createPluginRuntimeNetwork({
+    maxBodyBytes: PLUGIN_ZIP_BYTES,
+    timeoutMs: 20000,
+    maxRedirects: 3,
+  })
 
   function pluginDirectoryHost() {
     if (!pluginDirectories) {
@@ -62,6 +70,16 @@ export function createDesktopPluginHost({
       })
     }
     return pluginDirectories
+  }
+
+  function pluginCatalogHost() {
+    if (!pluginCatalog) {
+      pluginCatalog = createPluginCatalog({
+        profileRoot: getProfileRoot(),
+        network: pluginCatalogNetwork,
+      })
+    }
+    return pluginCatalog
   }
 
   const pluginStorage = createPluginStorageHost({
@@ -164,6 +182,16 @@ export function createDesktopPluginHost({
     if (value !== undefined) throw new Error('Unexpected arguments')
     await loadDeclaredPlugins()
     return { status: 'ok', plugins: localPlugins.map(publicDeclaredPlugin) }
+  }, false)
+  register('plugins-catalog', async value => {
+    const { source } = record(value, ['source'])
+    return { status: 'ok', ...await pluginCatalogHost().list({ source }) }
+  }, false)
+  register('plugins-install-catalog', async value => {
+    const { source, id } = record(value, ['source', 'id'])
+    const installed = await pluginCatalogHost().install({ source, id })
+    await loadDeclaredPlugins()
+    return { status: 'ok', source: installed.source, id: installed.id, pluginId: installed.pluginId, name: installed.name }
   }, false)
   register('plugins-read', async value => {
     record(value, ['grant', 'paths'])

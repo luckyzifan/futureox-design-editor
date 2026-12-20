@@ -33,6 +33,7 @@ import {residentFrameMessage} from './gpu/resident-frame'
 import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation } from './native-preparation'
 import { currentPreparedDocumentJson } from '../prepared-document'
+import { notifyMemoryReclaim } from './memory-reclaim-bus'
 import { figReceipt } from '../fig-document'
 import { interactionDocumentSource, poseOrigin } from './interaction-document-source'
 import { isZoomSourceHaloAdmission } from './zoom-source-preview'
@@ -45,6 +46,7 @@ import { subscribeDesktopMemoryPressure } from './memory-pressure'
 import { clearVerifiedBundledFontCache } from '../bundled-import-fonts'
 import { certifiedKernelModuleSha256, postKernelModuleShare } from './module-sharing'
 import { retireWorker } from './retired-worker'
+import { isSessionGpuUnavailable, markSessionGpuUnavailable } from './cpu-fallback'
 
 function figmaExportPngProfile(
   document: DesignDocument,
@@ -189,11 +191,17 @@ export const renderExecutionPolicy = hostRenderPolicy(
 // Touch live display-frequency subscription on startup so cross-display moves
 // keep `currentTileSchedulePolicy()` updated for both tile fills and idle maintenance.
 void currentTileSchedulePolicy()
+// Subscribe once to trusted host GPU crash-loop notifications. Monotonic
+// narrowing only: once the host disables GPU for this session, new clients and
+// canvases start directly on exact CPU instead of retrying a crash-looping GPU.
+desktopHost?.onGpuProcessGone?.(event => {
+  if (event.gpuDisabled) markSessionGpuUnavailable()
+})
 export function backendPreference(): BackendPreference {
   // One product renderer. Legacy per-browser choices must not silently put a
   // returning document on another backend. Trusted CPU-only hosts and explicit
   // internal reference/export requests keep their execution-policy contract.
-  return effectiveBackend(renderExecutionPolicy, 'webgpu')
+  return effectiveBackend(renderExecutionPolicy, isSessionGpuUnavailable() ? 'cpu' : 'webgpu')
 }
 
 export function canWarmDesktopCanvas(): boolean {
@@ -234,6 +242,7 @@ export function activeKernelClients(): readonly KernelClient[] {
   return [...activeClients]
 }
 export function reclaimAllKernelMemory(): void {
+  notifyMemoryReclaim()
   for (const client of activeClients) client.reclaimMemory()
 }
 
@@ -537,18 +546,22 @@ function recordDamage(damage: TileDamage) {
     console.debug(`[damage] full=${damage.full} reason=${damage.reason ?? '-'} bounds=${JSON.stringify(damage.bounds ?? null)}`)
 }
 // Electron's contextBridge marshals deep-frozen object graphs property-by-property
-// across the isolated world boundary, stalling the renderer main thread for tens
-// of seconds on 10k-40k node documents (vs <1s for direct JSON.stringify). Keep
-// nativeSerializer for small payloads and serialize large documents/patches
-// directly with the exact same JSON.stringify codec.
-const NATIVE_SERIALIZER_MAX_NODES = 2048
+// across the isolated world boundary, stalling the renderer main thread on
+// large or font/image-heavy documents (vs milliseconds for direct JSON.stringify).
+// Keep nativeSerializer for small font-free payloads and serialize larger or
+// embedded-font documents directly with the exact same JSON.stringify codec.
+const NATIVE_SERIALIZER_MAX_NODES = 512
 function serializeDocumentForWorker(
   document: DesignDocument,
   serializer?: (value: unknown) => Promise<string>,
 ): string | Promise<string> {
   const prepared = currentPreparedDocumentJson(document)
   if (prepared !== undefined) return prepared
-  if (serializer && Object.keys(document.nodes).length < NATIVE_SERIALIZER_MAX_NODES) {
+  if (
+    serializer &&
+    Object.keys(document.nodes).length < NATIVE_SERIALIZER_MAX_NODES &&
+    (!document.fonts || Object.keys(document.fonts).length === 0)
+  ) {
     return serializer(document)
   }
   return serializeDocumentJson(document)
@@ -723,6 +736,7 @@ export class KernelClient {
    * Default WebGPU/WebGL2 sessions never instantiate pool workers. */
   private cpuTilePool?: CpuTileWorkerPool
   private closeNativePreparation?: () => void
+  private nativePreparationFailed = false
   private serializeNative?: (value: unknown) => Promise<string>
   private nativeSubmission: Promise<void> = Promise.resolve()
   private nativeSubmissionIdle = true
@@ -827,10 +841,16 @@ export class KernelClient {
     if (initialHz !== undefined) worker.postMessage({ command: 'display-frequency', hz: initialHz })
     const certifiedSha = certifiedKernelModuleSha256()
     shareCompiledKernelWithWorker(worker)
-    if (desktopHost?.preparation) {
+    if (desktopHost?.preparation && !this.nativePreparationFailed) {
       const channel = new MessageChannel()
       const native = connectNativePreparation(desktopHost.preparation, channel.port1, error => {
-        if (this.worker === worker) this.reset(error)
+        if (this.worker === worker) {
+          this.nativePreparationFailed = true
+          this.closeNativePreparation?.()
+          this.closeNativePreparation = undefined
+          this.serializeNative = undefined
+          this.reset(error, 3)
+        }
       }, fields => this.terminalDiagnostics.record('preparation', fields))
       this.closeNativePreparation = native.close
       this.serializeNative = native.serialize
@@ -1065,7 +1085,8 @@ export class KernelClient {
     const effectiveError = this.terminalError ?? error
     if(this.presentationAttached&&!this.disposed){
       this.presentationAttached=false
-      this.onPresentation?.({error:`GPU 显示线程已重置: ${effectiveError.message}`})
+      const prefix = resetCode === 3 && !this.terminalError ? 'PREPARATION_RESET' : 'GPU 显示线程已重置'
+      this.onPresentation?.({error:`${prefix}: ${effectiveError.message}`})
     }
     const retiringWorker = this.worker
     this.worker = undefined
@@ -1210,7 +1231,7 @@ export class KernelClient {
       activeGpuClients--
       const next = gpuClientQueue.shift()
       if (next) {
-        console.debug('[kernel-client] GPU slot handed to the next queued client')
+        if (import.meta.env.DEV) console.debug('[kernel-client] GPU slot handed to the next queued client')
         next.resolve()
       }
     }
@@ -1589,14 +1610,14 @@ export class KernelClient {
     if (!canWarmDesktopCanvas() || this.disposed) return
     await this.request({ command: 'warm-canvas-preparation', backend: 'webgpu', channel: 'canvas' })
   }
-  renderSource(snapshot:SourceRenderSnapshot,options:KernelOptions,progress?:(tile:TileResult)=>void,signal?:AbortSignal):Promise<KernelResult> {
+  renderSource(snapshot:SourceRenderSnapshot,options:KernelOptions,progress?:(tile:TileResult)=>void,signal?:AbortSignal,backendOverride?:BackendPreference):Promise<KernelResult> {
     if(this.disposed)return Promise.reject(Error('渲染器已关闭'))
     if(this.documentSnapshot||this.interactionSnapshot)return Promise.reject(Error('Use a separate native source render owner'))
     let source:SourceRenderSnapshot
     try{source=sourceRenderSnapshot(snapshot)}catch(error){return Promise.reject(error)}
     if(options.pageId!==source.pageId||options.interactionChannel)return Promise.reject(Error('Invalid source canvas render scope'))
     this.sourceCanvas=true
-    const backend=effectiveBackend(renderExecutionPolicy,backendPreference(),false)
+    const backend=effectiveBackend(renderExecutionPolicy,backendOverride ?? backendPreference(),false)
     if(options.renderIntent!=='preview'||!options.tileViewport)signal=undefined
     const submit=()=>{
       if(this.disposed)return Promise.reject(Error('渲染器已关闭'))

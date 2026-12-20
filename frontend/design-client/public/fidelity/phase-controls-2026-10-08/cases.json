@@ -1,0 +1,281 @@
+[
+  {
+    "id": "PhaseQA-main-513x257",
+    "strictComparable": true,
+    "mappingNote": "Authored directly from testing/fixtures/design/figma-phase-controls-2026-10-08.json Plugin API readback.",
+    "figmaNodeId": "136:2",
+    "document": {
+      "schemaVersion": 4,
+      "id": "PhaseQA-main-513x257",
+      "name": "PhaseQA-main-513x257",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "frame"
+          ]
+        }
+      ],
+      "nodes": {
+        "frame": {
+          "id": "frame",
+          "kind": "frame",
+          "width": 513,
+          "height": 257,
+          "clip": true,
+          "fills": [
+            {
+              "kind": "solid",
+              "color": "#ffffff",
+              "opacity": 1
+            }
+          ],
+          "children": [
+            "a"
+          ]
+        },
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "width": 513,
+          "height": 257,
+          "opacity": 1,
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "color(srgb 0 0.46666667 0.5 / 1)"
+                },
+                {
+                  "offset": 1,
+                  "color": "color(srgb 1 0.46666667 0.5 / 1)"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 513,
+      "height": 257,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": false
+    },
+    "reference": "PhaseQA-main-513x257.png",
+    "referenceSha256": "ad94728d8e2cd47982fbb2ee88682b604cf0a5bc4506e88131587da66c31100b"
+  },
+  {
+    "id": "PhaseQA-offset-282x270",
+    "strictComparable": true,
+    "mappingNote": "Authored directly from testing/fixtures/design/figma-phase-controls-2026-10-08.json Plugin API readback.",
+    "figmaNodeId": "136:4",
+    "document": {
+      "schemaVersion": 4,
+      "id": "PhaseQA-offset-282x270",
+      "name": "PhaseQA-offset-282x270",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "frame"
+          ]
+        }
+      ],
+      "nodes": {
+        "frame": {
+          "id": "frame",
+          "kind": "frame",
+          "width": 282,
+          "height": 270,
+          "clip": true,
+          "fills": [
+            {
+              "kind": "solid",
+              "color": "#ffffff",
+              "opacity": 1
+            }
+          ],
+          "children": [
+            "a"
+          ]
+        },
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            13,
+            7
+          ],
+          "width": 256,
+          "height": 256,
+          "opacity": 1,
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "color(srgb 0 0.46666667 0.5 / 1)"
+                },
+                {
+                  "offset": 1,
+                  "color": "color(srgb 1 0.46666667 0.5 / 1)"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 282,
+      "height": 270,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": false
+    },
+    "reference": "PhaseQA-offset-282x270.png",
+    "referenceSha256": "da0fca5a31b78321f2aa1891077ff0e1105ba415789903bbdceca70869ee1a5d"
+  },
+  {
+    "id": "PhaseQA-isolated-282x270",
+    "strictComparable": true,
+    "mappingNote": "Authored directly from testing/fixtures/design/figma-phase-controls-2026-10-08.json Plugin API readback.",
+    "figmaNodeId": "136:6",
+    "document": {
+      "schemaVersion": 4,
+      "id": "PhaseQA-isolated-282x270",
+      "name": "PhaseQA-isolated-282x270",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "frame"
+          ]
+        }
+      ],
+      "nodes": {
+        "frame": {
+          "id": "frame",
+          "kind": "frame",
+          "width": 282,
+          "height": 270,
+          "clip": true,
+          "fills": [
+            {
+              "kind": "solid",
+              "color": "#ffffff",
+              "opacity": 1
+            }
+          ],
+          "children": [
+            "g"
+          ]
+        },
+        "g": {
+          "id": "g",
+          "kind": "frame",
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            13,
+            7
+          ],
+          "width": 256,
+          "height": 256,
+          "clip": true,
+          "opacity": 0.625,
+          "blend": "normal",
+          "fills": [],
+          "children": [
+            "a"
+          ]
+        },
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "width": 256,
+          "height": 256,
+          "opacity": 1,
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "color(srgb 0 0.46666667 0.5 / 1)"
+                },
+                {
+                  "offset": 1,
+                  "color": "color(srgb 1 0.46666667 0.5 / 1)"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 282,
+      "height": 270,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": false
+    },
+    "reference": "PhaseQA-isolated-282x270.png",
+    "referenceSha256": "6bfc9cb388649e835ef60bfc3d24deec5585f9e69005acffc7c0975abc404cc2"
+  }
+]

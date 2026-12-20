@@ -7,6 +7,17 @@ import { WorkspaceAutomationHost, isWorkspaceAutomationMethod, permitsAutomation
 import { attachFigmaMcp, codexMcpToml } from './figma-mcp-host.mjs'
 import { desktopText } from './native-locale.mjs'
 import { probeUnixDomainSocket } from './unix-domain-socket.mjs'
+import { hasHostPathOrOsError } from './security.mjs'
+import { createHostErrorReporter } from './host-error-log.mjs'
+
+const reportAutomationHostError = createHostErrorReporter()
+
+function safeAutomationDialogDetail(error, fallback) {
+  const raw = error instanceof Error ? error.message : String(error ?? '')
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!cleaned || hasHostPathOrOsError(cleaned)) return fallback
+  return cleaned.slice(0, 300)
+}
 
 export const AUTOMATION_PROTOCOL_VERSION = 1
 export const MAX_AUTOMATION_FRAME_BYTES = 32 * 1024 * 1024
@@ -523,8 +534,16 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
         if (connection) clipboard.writeText(JSON.stringify(copy.response === 2 && clientConfig ? clientConfig(connection) : connection, null, 2))
       }
     } catch (error) {
+      reportAutomationHostError('automation-error-dialog')
       const window = getWindow()
-      if (window && !window.isDestroyed()) await dialog.showMessageBox(window, { type: 'error', message: text().automationEnableFailed, detail: error.message })
+      const t = text()
+      if (window && !window.isDestroyed()) {
+        await dialog.showMessageBox(window, {
+          type: 'error',
+          message: t.automationEnableFailed,
+          detail: safeAutomationDialogDetail(error, t.automationEnableFailed),
+        })
+      }
     } finally { dialogOpen = false }
   }
   const persisted = async (method, value) => {

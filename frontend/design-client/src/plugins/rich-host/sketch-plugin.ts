@@ -1,8 +1,8 @@
 import { PluginApiError } from './errors'
 import { PLUGIN_LIMITS } from './limits'
-import { expandSketchImports } from './sketch-imports'
 import { detectCocoaScriptObjCSyntax } from './sketch-syntax'
 import type { PluginBundle, PluginCommand, PluginManifest } from './manifest'
+import { expandSketchCocoaImports } from './sketch-cocoa-imports'
 
 type SketchCommandSpec = {
   identifier: string
@@ -1489,6 +1489,9 @@ function __createSketchRuntime(figma) {
       },
       get length() { return (page.selection || []).length },
       get isEmpty() { return (page.selection || []).length === 0 },
+      get nativeLayers() {
+        throw new Error('unsupported_api: Selection.nativeLayers (native macOS Sketch Objective-C layers) is not supported in Futureox Design; use Selection.layers instead')
+      },
       clear: function () { page.selection = []; return this },
       forEach: function (fn) {
         const list = this.layers
@@ -2485,6 +2488,10 @@ function __createSketchRuntime(figma) {
     },
     version: { sketch: '101.0', api: '1.0.0' },
   })
+  // Legacy Sketch API 1.x property (context.api().selectedDocument), used by
+  // released plugins such as Groupie (#4249). Defined as a getter so every read
+  // sees the current active document facade.
+  Object.defineProperty(sketch, 'selectedDocument', { enumerable: true, get: makeDocument })
 
   return {
     sketch: sketch,
@@ -2511,15 +2518,20 @@ export function buildSketchPluginBundle(
   sketchResources: ReadonlyMap<string, Uint8Array> = new Map(),
 ): PluginBundle {
   const parsed = parseSketchManifest(manifestRaw)
-  scriptFiles = expandSketchImports(scriptFiles)
+  const expandedScripts = new Map<string, string>()
   let totalBytes = 0
+  const encoder = new TextEncoder()
   for (const [path, code] of scriptFiles) {
-    const size = new TextEncoder().encode(code).byteLength
+    const isJson = /\.json$/i.test(path)
+    const expanded = !isJson && code.includes('@import') ? expandSketchCocoaImports(path, scriptFiles) : code
+    const size = encoder.encode(expanded).byteLength
     totalBytes += size
     if (size > PLUGIN_LIMITS.mainBytes || totalBytes > PLUGIN_LIMITS.mainBytes) {
       throw new PluginApiError('plugin_too_large', `${path} exceeds plugin script budget`)
     }
+    expandedScripts.set(path, expanded)
   }
+  scriptFiles = expandedScripts
   for (const cmd of parsed.commands) {
     if (!scriptFiles.has(cmd.script)) {
       throw new PluginApiError(
@@ -2697,6 +2709,13 @@ export function buildSketchPluginBundle(
   globalThis.context = __context
   globalThis.log = function() { console.log.apply(console, arguments) }
   globalThis.print = globalThis.log
+  // Call-time Cocoa bridge stub (#4281): preserves empty-selection early exits
+  // while reporting an explicit unsupported_api error when a plugin invokes
+  // native macOS Cocoa classes such as NSPasteboard.
+  globalThis.NSClassFromString = function(className) {
+    const name = String(className || '')
+    throw new Error('unsupported_api: Native macOS Cocoa class "' + name + '" via NSClassFromString is not supported in Futureox Design')
+  }
 
   const __exported = __makeRequire('', __context)(__selected.script)
   ${supplier ? 'return __invokeSupplier(__exported, __context, __wanted)' : ''}

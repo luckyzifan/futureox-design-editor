@@ -1,21 +1,124 @@
 import type { Editor } from './engine'
-import type { DesignDocument } from './model'
+import { uid, type DesignDocument } from './model'
+import { usePropertyText } from './property-interface-messages'
 import { swatchMode, type Asset } from './sketch-assets'
 import { createSketchSwatch } from './sketch-swatch'
 import { deleteVariable } from './variable-editing'
 
+export type SketchAppearancePreview = 'auto' | 'light' | 'dark'
+
+const SKETCH_LIGHT_MODE = 'Light'
+const SKETCH_DARK_MODE = 'Dark'
+
+function isSketchColorCollectionId(id: string): boolean {
+  return id === 'SketchColors' || id.endsWith('/SketchColors')
+}
+
+function isAdaptiveModes(modes: readonly string[] | undefined): boolean {
+  return !!modes && modes.includes(SKETCH_LIGHT_MODE) && modes.includes(SKETCH_DARK_MODE)
+}
+
+export function adaptiveSketchColorCollections(doc: DesignDocument): string[] {
+  const collections = doc.designSystem?.collections
+  if (!collections) return []
+  return Object.entries(collections)
+    .filter(([id, col]) => isSketchColorCollectionId(id) && isAdaptiveModes(col.modes))
+    .map(([id]) => id)
+    .sort()
+}
+
+export function hasAdaptiveSketchColors(doc: DesignDocument): boolean {
+  return adaptiveSketchColorCollections(doc).length > 0
+}
+
+export function currentSketchAppearancePreview(doc: DesignDocument): SketchAppearancePreview {
+  const cols = adaptiveSketchColorCollections(doc)
+  if (!cols.length) return 'auto'
+  const active = doc.designSystem?.activeModes ?? {}
+  if (cols.every(id => active[id] === SKETCH_DARK_MODE)) return 'dark'
+  if (cols.every(id => active[id] === SKETCH_LIGHT_MODE)) return 'light'
+  return 'auto'
+}
+
+export function setSketchAppearancePreview(editor: Editor, mode: SketchAppearancePreview): boolean {
+  if (editor.interactionActive || editor.state.busy) return false
+  const cols = adaptiveSketchColorCollections(editor.authoredDocument)
+  if (!cols.length) return false
+  if (mode !== 'auto' && mode !== 'light' && mode !== 'dark') return false
+  const label = mode === 'dark' ? '切换深色外观预览' : mode === 'light' ? '切换浅色外观预览' : '重置自动外观预览'
+  return (
+    editor.change(label, draft => {
+      const system = draft.designSystem
+      if (!system) return
+      for (const id of cols) {
+        if (mode === 'auto') delete system.activeModes[id]
+        else system.activeModes[id] = mode === 'dark' ? SKETCH_DARK_MODE : SKETCH_LIGHT_MODE
+      }
+    }).status === 'committed'
+  )
+}
+
+export function SketchAppearancePreviewToggle({ editor, doc }: { editor: Editor; doc: DesignDocument }) {
+  const { locale } = usePropertyText()
+  const en = locale === 'en'
+  if (!hasAdaptiveSketchColors(doc)) return null
+  const current = currentSketchAppearancePreview(doc)
+  const options: readonly { value: SketchAppearancePreview; label: string }[] = [
+    { value: 'light', label: en ? 'Light' : '浅色' },
+    { value: 'dark', label: en ? 'Dark' : '深色' },
+    { value: 'auto', label: en ? 'Auto' : '自动' },
+  ]
+  return (
+    <section
+      data-property-section="sketch-appearance-preview"
+      data-testid="sketch-appearance-preview"
+      aria-label={en ? 'Appearance Preview' : '外观预览'}
+    >
+      <div className="sketch-appearance-preview-row" role="radiogroup" aria-label={en ? 'Appearance Preview' : '外观预览'}>
+        <span className="sketch-appearance-preview-label">{en ? 'Appearance' : '外观预览'}</span>
+        <div className="sketch-appearance-preview-segmented">
+          {options.map(option => {
+            const active = current === option.value
+            return (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                data-appearance-option={option.value}
+                className={active ? 'active' : undefined}
+                onClick={() => setSketchAppearancePreview(editor, option.value)}
+              >
+                {option.label}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+    </section>
+  )
+}
+
 export function localSwatches(doc: DesignDocument, rows: Asset[]) {
   const system = doc.designSystem
   const ids = system?.sketchContainers?.sketchSwatchVariables as Record<string, string> | undefined
+  const collection = system?.collections.SketchColors
+  const supportedCollection =
+    !!collection &&
+    ((collection.modes.length === 1 && collection.defaultMode === 'Default') ||
+      (collection.modes.length === 2 && isAdaptiveModes(collection.modes)))
   return (
     rows.length > 0 &&
-    rows.every(
-      ({ id }) =>
+    supportedCollection &&
+    rows.every(({ id }) => {
+      const mode = swatchMode(doc, id)
+      return (
         ids?.[id] === id &&
-        swatchMode(doc, id) === 'Default' &&
-        system?.variables[id].collection === 'SketchColors' &&
-        system.collections.SketchColors.modes.length === 1,
-    )
+        !!mode &&
+        system?.variables[id]?.collection === 'SketchColors' &&
+        (collection.modes.length === 1 ? mode === 'Default' : mode === SKETCH_LIGHT_MODE || mode === SKETCH_DARK_MODE)
+      )
+    })
   )
 }
 
@@ -29,14 +132,33 @@ export function duplicateSwatches(editor: Editor, doc: DesignDocument, rows: Ass
     return false
   return (
     editor.change('创建颜色变量副本', draft => {
-      const names = new Set(Object.values(draft.designSystem!.variables).map(v => v.name))
+      const system = draft.designSystem!
+      const names = new Set(Object.values(system.variables).map(v => v.name))
+      const adaptive = isAdaptiveModes(system.collections.SketchColors?.modes)
       for (const row of rows) {
         let i = 2
         while (names.has(row.name + ' ' + i)) i++
         const name = row.name + ' ' + i
         names.add(name)
-        const id = createSketchSwatch(draft, name, row.color!)
-        if (row.keywords) draft.designSystem!.variables[id].description = row.keywords
+        if (adaptive) {
+          const source = system.variables[row.id]
+          const id = uid().toUpperCase()
+          system.variables[id] = {
+            name,
+            collection: 'SketchColors',
+            kind: 'color',
+            values: { ...source.values },
+            ...(row.keywords ? { description: row.keywords } : {}),
+          }
+          const fields = (system.sketchContainers ??= {})
+          fields.sketchSwatchVariables = {
+            ...(fields.sketchSwatchVariables as Record<string, string>),
+            [id]: id,
+          }
+        } else {
+          const id = createSketchSwatch(draft, name, row.color!)
+          if (row.keywords) system.variables[id].description = row.keywords
+        }
       }
     }).status === 'committed'
   )
@@ -78,7 +200,11 @@ export function removeSwatches(editor: Editor, doc: DesignDocument, rows: Asset[
           if (!match) continue
           const paint = match[2] === undefined ? node.strokes[+match[3]]?.paint : node.fills[+match[2]]
           if (paint?.kind !== 'solid') continue
-          paint.color = String(system.variables[id].values.Default)
+          const variable = system.variables[id]
+          const collection = system.collections[variable.collection]
+          const mode = system.activeModes[variable.collection] ?? collection?.defaultMode ?? 'Default'
+          const fallback = variable.values[mode] ?? variable.values[collection?.defaultMode ?? 'Default'] ?? variable.values.Default
+          paint.color = String(fallback)
           delete node.bindings![path]
         }
       }

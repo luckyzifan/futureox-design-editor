@@ -31,12 +31,12 @@ import { useProfessionalDialogText } from '../professional-dialog-messages'
 
 export { designAiAnchor }
 
-type AssistantMode = 'generate' | 'decompose' | 'edit' | 'object-edit' | 'expand' | 'vectorize'
+type AssistantMode = 'generate' | 'decompose' | 'edit' | 'object-edit' | 'expand' | 'vectorize' | 'remove-background'
 
 export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridge?: DesignAiBridge }) {
   const { locale, tr } = useProfessionalDialogText()
   useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? (() => editor.state))
-  const [configured, setConfigured] = useState(false), [key, setKey] = useState(''), [savingKey, setSavingKey] = useState(false)
+  const [configured, setConfigured] = useState(false), [localVision, setLocalVision] = useState(false), [key, setKey] = useState(''), [savingKey, setSavingKey] = useState(false)
   const [mode, setMode] = useState<AssistantMode>('generate')
   const [model, setModel] = useState<DesignAiModel>('pro'), [size, setSize] = useState<'1K' | '1.5K' | '2K'>('2K')
   const [count, setCount] = useState<DesignAiVariantCount>(1)
@@ -78,7 +78,10 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
   useEffect(() => {
     let current = true
     void bridge?.status().then(status => {
-      if (current && status.status === 'ok') setConfigured(status.configured)
+      if (current && status.status === 'ok') {
+        setConfigured(status.configured)
+        setLocalVision(status.localRemoveBackground === true)
+      }
     }).catch(() => { if (current) setError('无法读取图片服务状态。') })
     return () => { current = false; generation.current++; if (request.current) void bridge?.cancel({ requestId: request.current }).catch(() => {}) }
   }, [bridge])
@@ -279,8 +282,63 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
     setPickedIndices(prev => (prev.includes(index) ? prev.filter(i => i !== index) : [...prev, index].sort((a, b) => a - b)))
   }
 
+  const runLocalRemoveBackground = async () => {
+    if (!bridge || !selected || busy) return
+    const token = ++generation.current
+    const owner = captureDesignAiOwner(editor)
+    const anchor = designAiAnchor(editor)
+    setBusy(true); setError(''); setUnsupported(null); setInserted(false)
+    setStage(locale === 'en' ? 'Running on-device macOS Vision foreground mask…' : '正在调用 macOS 本机 Vision 离线抠图…')
+    try {
+      const id = crypto.randomUUID()
+      request.current = id
+      const reply = await bridge.run({
+        requestId: id,
+        mode: 'remove-background',
+        provider: 'local',
+        image: selected,
+      })
+      if (generation.current !== token) return
+      if (reply.status === 'cancelled') {
+        setStage(locale === 'en' ? 'Background removal cancelled.' : '抠图任务已取消。')
+        return
+      }
+      if (reply.status !== 'ok') throw new Error(reply.message)
+      setResult(reply.result)
+      setPickedIndices([0])
+      const imported = await importDesignAiLayers(
+        editor,
+        reply.result,
+        anchor,
+        () => {
+          if (generation.current !== token) throw new DOMException('Cancelled', 'AbortError')
+          owner()
+        },
+        pngImageDimensions,
+        '本机抠图',
+      )
+      if (generation.current !== token) return
+      setInserted(true)
+      setStage(
+        locale === 'en'
+          ? `Added ${imported.count} cutout layer offline (undoable).`
+          : `已离线添加 ${imported.count} 个透明抠图图层，可单步撤销。`,
+      )
+    } catch (failure) {
+      if (generation.current !== token) return
+      if (failure instanceof DOMException && failure.name === 'AbortError') {
+        setStage(locale === 'en' ? 'Background removal cancelled.' : '抠图任务已取消。')
+      } else {
+        setError(failure instanceof Error ? failure.message : '本机离线抠图失败，原图未改动。')
+        setStage('')
+      }
+    } finally {
+      if (generation.current === token) { request.current = null; setBusy(false) }
+    }
+  }
+
   const isMultiVariantResult = variants.length > 1
-  const localMode = mode === 'expand' || mode === 'vectorize'
+  const localMode = mode === 'expand' || mode === 'vectorize' || mode === 'remove-background'
   const canGenerate = Boolean(
     bridge &&
       configured &&
@@ -316,6 +374,7 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
         { value: 'edit', label: tr('修改选中原图') },
         { value: 'expand', label: tr('按比例扩图（本机）') },
         { value: 'vectorize', label: tr('位图转可编辑矢量（本机）') },
+        { value: 'remove-background', label: locale === 'en' ? 'Remove background (Offline macOS Vision)' : '一键抠图去背景（本机离线）' },
         { value: 'object-edit', label: tr('对象点选局部重绘（暂不支持）') },
       ]} /></label>
       {!localMode && <label>{tr('模型')}<AppSelect ariaLabel={tr('模型')} value={model} onChange={next => setModel(next as DesignAiModel)} disabled={busy} options={[
@@ -348,6 +407,37 @@ export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridg
     {(mode === 'expand' || mode === 'vectorize') && <small>{tr(selected
       ? '本机操作：不调用图片生成服务。扩图可选镜像延伸或透明画布；预览、取消和提交后的撤销都不改变源图层的原始像素。'
       : '先关闭面板，选中一个 PNG / JPEG / WebP 图片图层，再回来操作。')}</small>}
+    {mode === 'remove-background' && (
+      <div className="design-ai-local-op" data-local-op="remove-background" data-local-vision={localVision ? 'ready' : 'unavailable'}>
+        <small role="status">
+          {localVision
+            ? (selected
+              ? (locale === 'en'
+                ? 'On-device macOS Vision is ready. Runs 100% offline with zero cloud uploads; original layer stays untouched.'
+                : 'macOS 本机 Vision 已就绪：全程离线执行、不上传云端，输出透明背景 PNG 新图层，原图保持不变。')
+              : (locale === 'en'
+                ? 'Select a layer with an embedded PNG or JPEG fill first.'
+                : '请先选中一个含嵌入式 PNG / JPEG 图片填充的图层。'))
+            : (locale === 'en'
+              ? 'Offline background removal requires macOS 14+ with Apple Vision runtime.'
+              : '本机离线抠图需要 macOS 14 及以上系统与 Vision 运行时。')}
+        </small>
+        <div className="design-ai-actions">
+          <button
+            type="button"
+            className="primary"
+            data-local-action="remove-background"
+            disabled={busy || !localVision || !selected || !bridge}
+            onClick={() => void runLocalRemoveBackground()}
+          >
+            {busy
+              ? (locale === 'en' ? 'Removing background…' : '正在本机抠图…')
+              : (locale === 'en' ? 'Remove background offline' : '一键离线抠图')}
+          </button>
+          {busy && <button type="button" onClick={cancel}>{tr('取消')}</button>}
+        </div>
+      </div>
+    )}
     {mode === 'expand' && selectedImage && expandPreview && (
       <div className="design-ai-local-op" data-local-op="expand">
         <label>{tr('目标比例')}<AppSelect ariaLabel={tr('目标比例')} value={expandAspect} disabled={busy}

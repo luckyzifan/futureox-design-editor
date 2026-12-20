@@ -566,3 +566,90 @@ fn unsafe_urls_and_unsupported_runtime_actions_stay_receipts_with_clear_notes() 
     assert_eq!(stored[0]["connectionType"], "URL");
     assert_eq!(stored[3]["connectionType"], "UPDATE_MEDIA_RUNTIME");
 }
+
+#[test]
+fn media_hit_media_end_swap_with_and_animation_bridge_roundtrip() {
+    let mut doc = frames();
+    let clip: crate::animation::Clip = serde_json::from_value(json!({
+        "id": "clip-hero",
+        "name": "Hero Intro",
+        "pageId": "fig-0-1",
+        "durationMs": 1000,
+        "delayMs": 0,
+        "repeat": "once",
+        "tracks": [{
+            "nodeId": "fig-1-2",
+            "rotationTurns": 0,
+            "keyframes": [{
+                "timeMs": 0,
+                "easing": {"kind": "linear"},
+                "value": crate::animation::Pose::from(&doc.nodes["fig-1-2"])
+            }]
+        }]
+    }))
+    .unwrap();
+    doc.animations = vec![clip];
+    let mut records = BTreeMap::new();
+    records.insert(
+        "fig-1-2".into(),
+        json!({
+            "guid": {"sessionID": 1, "localID": 2},
+            "type": "FRAME",
+            "prototypeInteractions": [
+                {
+                    "event": {"interactionType": "ON_MEDIA_HIT", "mediaHitTime": 2.5},
+                    "actions": [{
+                        "connectionType": "UPDATE_ANIMATION_TIMELINE_STATE",
+                        "clipId": "clip-hero",
+                        "timelineState": "PLAY"
+                    }]
+                },
+                {
+                    "event": {"interactionType": "ON_MEDIA_END"},
+                    "actions": [{
+                        "connectionType": "INTERNAL_NODE",
+                        "navigationType": "SWAP_WITH",
+                        "transitionNodeID": {"sessionID": 1, "localID": 3},
+                        "transitionType": "DISSOLVE",
+                        "transitionDuration": 0.25
+                    }]
+                },
+                {
+                    "event": {"interactionType": "ON_CLICK"},
+                    "actions": [
+                        {"connectionType": "OBJECT_ANIMATION", "clipId": "clip-hero", "state": "PAUSE"},
+                        {"connectionType": "OBJECT_ANIMATION", "clipId": "clip-hero", "state": "STOP"}
+                    ]
+                }
+            ]
+        }),
+    );
+
+    let installed = install_fig_prototype(&mut doc, &records);
+    assert!(installed.notes.is_empty(), "{:?}", installed.notes);
+    assert!(installed.schema_floor >= 38);
+    doc.schema_version = installed.schema_floor;
+    assert!(doc.validate().is_ok(), "{:?}", doc.validate());
+
+    let events = &doc.prototype.as_ref().unwrap().interactions["fig-1-2"];
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].trigger, "on-media-hit");
+    assert_eq!(events[0].delay_ms, 2500);
+    assert_eq!(events[0].actions[0].kind, "play-animation");
+    assert_eq!(events[0].actions[0].clip_id.as_deref(), Some("clip-hero"));
+    assert_eq!(events[1].trigger, "on-media-end");
+    assert_eq!(events[1].actions[0].kind, "swap-with");
+    assert_eq!(events[1].actions[0].target.as_deref(), Some("fig-1-3"));
+    assert_eq!(events[2].actions[0].kind, "pause-animation");
+    assert_eq!(events[2].actions[1].kind, "stop-animation");
+
+    // Verify JSON wire emits mediaHitTimeMs for on-media-hit and roundtrips via binfmt.
+    let serialized = serde_json::to_value(&events[0]).unwrap();
+    assert_eq!(serialized["mediaHitTimeMs"], json!(2500));
+    assert!(serialized.get("delayMs").is_none());
+
+    let encoded =
+        crate::binfmt::encode_authored_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let reopened = crate::binfmt::decode(&encoded).unwrap();
+    assert_eq!(reopened.prototype, doc.prototype);
+}

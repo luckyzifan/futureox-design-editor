@@ -151,6 +151,6 @@ struct V { @builtin(position) p:vec4<f32>, @location(0) uv:vec2<f32> }
     for(const draw of draws){pass.setBindGroup(0,draw.entry.bind,[draw.offset]);pass.draw(6)}
     pass.end()
   }
-  dispose(){for(const entry of this.entries.values())entry.texture.destroy();this.entries.clear();this.uniform.destroy()}
+  dispose(){for(const entry of this.entries.values())entry.texture.destroy();this.entries.clear();this.bytes=0;this.uniform.destroy()}
   get residentBytes(){return this.bytes+this.uniform.size}
 }

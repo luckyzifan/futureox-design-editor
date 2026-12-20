@@ -197,6 +197,17 @@ where
                     )),
                     frame.0.len(),
                 )
+            } else if !assembler.incomplete()
+                && frame.0.len() <= 16 * 1024
+                && !frame.0.starts_with(b"{\"desktopChunk\":")
+            {
+                // Small single-line control/RPC frames only parse the envelope
+                // header with `params` kept as RawValue, so parsing inline
+                // avoids a blocking-pool hop and keeps `cancel`/`health`/
+                // `large.progress` responsive even when the blocking pool is
+                // saturated.
+                let bytes = frame.0.len();
+                (protocol::parse_admitted_frame(&frame.0), bytes)
             } else {
                 // Assembly and parsing run in one blocking-pool job so ordinary
                 // frames pay one worker handoff instead of two. Only one
@@ -867,5 +878,86 @@ mod tests {
             "SQLite busy wait occupied the last blocking slot: {delay:?}"
         );
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn small_control_frames_stay_responsive_when_blocking_pool_is_saturated() {
+        use std::sync::{Arc, Barrier};
+        use std::time::Duration;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        struct Release(Option<Arc<Barrier>>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                if let Some(barrier) = self.0.take() {
+                    barrier.wait();
+                }
+            }
+        }
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let handle = runtime.handle().clone();
+        let root = std::env::temp_dir().join(format!("fo-ctrl-sat-{}", crate::unique_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let backend = Arc::new(Backend::new(&root).unwrap());
+
+        // Saturate every blocking-pool thread before sending control RPCs.
+        let entered = Arc::new(Barrier::new(3));
+        let release = Arc::new(Barrier::new(3));
+        let mut blockers = Vec::new();
+        for _ in 0..2 {
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            blockers.push(handle.spawn_blocking(move || {
+                entered.wait();
+                release.wait();
+            }));
+        }
+        entered.wait();
+        let release_guard = Release(Some(release));
+
+        handle.block_on(async {
+            let (mut input, read) = tokio::io::duplex(8192);
+            let (write, output) = tokio::io::duplex(8192);
+            let server = tokio::spawn(serve(Arc::clone(&backend), read, write));
+            let mut output = BufReader::new(output);
+            input
+                .write_all(b"{\"id\":1,\"method\":\"health\",\"params\":{}}\n")
+                .await
+                .unwrap();
+            input
+                .write_all(b"{\"id\":2,\"method\":\"cancel\",\"params\":{\"requestId\":\"absent\"}}\n")
+                .await
+                .unwrap();
+            let mut first = String::new();
+            let mut second = String::new();
+            tokio::time::timeout(Duration::from_millis(500), output.read_line(&mut first))
+                .await
+                .expect("health must not stall behind a saturated blocking pool")
+                .unwrap();
+            tokio::time::timeout(Duration::from_millis(500), output.read_line(&mut second))
+                .await
+                .expect("cancel must not stall behind a saturated blocking pool")
+                .unwrap();
+            let v1: Value = serde_json::from_str(&first).unwrap();
+            let v2: Value = serde_json::from_str(&second).unwrap();
+            assert_eq!(v1["id"], 1);
+            assert_eq!(v1["result"]["protocolVersion"], 1);
+            assert_eq!(v2["id"], 2);
+            assert_eq!(v2["result"]["cancelled"], false);
+            input.shutdown().await.unwrap();
+            server.await.unwrap().unwrap();
+        });
+
+        drop(release_guard);
+        for blocker in blockers {
+            handle.block_on(blocker).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

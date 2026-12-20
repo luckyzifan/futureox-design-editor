@@ -69,26 +69,34 @@ impl State {
 }
 impl Opening {
     pub(super) fn clear(&self, owner: Option<&Owner>) {
-        let mut slot = self.current.lock().unwrap_or_else(|e| e.into_inner());
-        if slot
-            .as_ref()
-            .is_some_and(|(id, _)| owner.is_none_or(|o| o == id))
-        {
-            if let Some((_, job)) = slot.take() {
-                let _state = job.state.lock().unwrap_or_else(|e| e.into_inner());
-                job.cancelled.store(true, Ordering::Release);
-                job.admission.notify_all();
+        let taken = {
+            let mut slot = self.current.lock().unwrap_or_else(|e| e.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|(id, _)| owner.is_none_or(|o| o == id))
+            {
+                slot.take().map(|(_, job)| job)
+            } else {
+                None
             }
+        };
+        if let Some(job) = taken {
+            let _state = job.state.lock().unwrap_or_else(|e| e.into_inner());
+            job.cancelled.store(true, Ordering::Release);
+            drop(_state);
+            job.admission.notify_all();
         }
     }
     pub(super) fn admitted(&self, owner: &Owner) {
-        if let Some((_, job)) = self
-            .current
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .filter(|(id, _)| id == owner)
-        {
+        let job = {
+            self.current
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .filter(|(id, _)| id == owner)
+                .map(|(_, job)| Arc::clone(job))
+        };
+        if let Some(job) = job {
             job.state.lock().unwrap_or_else(|e| e.into_inner()).admitted = true;
             job.admission.notify_all();
         }
@@ -102,7 +110,7 @@ impl Opening {
         let complete = images.len() == catalog.items.len();
         let saved_images = images.len();
         let bytes = images.iter().map(|(_, png)| png.len()).sum();
-        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = Some((
+        let replacement = (
             owner,
             Arc::new(Job {
                 cancelled: AtomicBool::new(false),
@@ -112,13 +120,22 @@ impl Opening {
                     images,
                     finished: complete,
                     saved_images,
-                    saved_details:details.len(),details,
+                    saved_details: details.len(),
+                    details,
                     bytes,
                     cache_hit: true,
                     ..State::default()
                 }),
             }),
-        ));
+        );
+        // Drop any replaced Job outside `self.current` so `Job::drop` file
+        // cleanup never executes while holding the outer slot mutex.
+        let replaced = self
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(replacement);
+        drop(replaced);
         complete
     }
     pub(super) fn resume_indexed(&self,session:&super::Session,hash:&str,cancel:&AtomicBool)->Result<()>{
@@ -184,87 +201,193 @@ impl Opening {
         }
     }
     pub(super) fn read(&self, r: &OpeningRequest) -> Result<Value> {
-        let slot = self.current.lock().map_err(issue)?;
-        let Some((_, job)) = slot
-            .as_ref()
-            .filter(|(owner, _)| owner == &r.owner && r.expected_revision == 0)
-        else {
-            return Ok(json!({"phase":"absent"}));
+        // Clone Arc<Job> and release `self.current` immediately so we never
+        // nest `self.current` -> `job.state` or serialize JSON under `current`.
+        let job = {
+            let slot = self.current.lock().map_err(issue)?;
+            let Some((_, job)) = slot
+                .as_ref()
+                .filter(|(owner, _)| owner == &r.owner && r.expected_revision == 0)
+            else {
+                return Ok(json!({"phase":"absent"}));
+            };
+            Arc::clone(job)
         };
-        let mut s = job.state.lock().map_err(issue)?;
-        let Some(c) = s.catalog.clone() else {
-            return Ok(json!({"phase":if s.finished{"unavailable"}else{"pending"}}));
+        let (
+            c,
+            changed,
+            end,
+            images_raw,
+            cursor,
+            detail_raw,
+            next_detail,
+            detail_pending,
+            detail_base,
+            more_details,
+            more_images,
+            finished,
+            page_finished,
+            indexing,
+            cache_hit,
+            rendered,
+            material_snapshot,
+            window_limit,
+        ) = {
+            let mut s = job.state.lock().map_err(issue)?;
+            let Some(c) = s.catalog.clone() else {
+                return Ok(json!({"phase":if s.finished{"unavailable"}else{"pending"}}));
+            };
+            if r.offset > c.items.len() || r.cursor > s.images.len() {
+                return Err(issue("Invalid preview cursor"));
+            }
+            if let Some(id) = &r.page_id {
+                if !c.pages.iter().any(|(v, _, _)| v == id) {
+                    return Err(issue("Unknown preview page"));
+                }
+            }
+            if let Some(n) = r.material {
+                if n >= c.items.len() {
+                    return Err(issue("Unknown preview material"));
+                }
+            }
+            if r.viewport.is_some_and(|b| {
+                ![b.x, b.y, b.width, b.height, b.x + b.width, b.y + b.height]
+                    .iter()
+                    .all(|v| v.is_finite())
+                    || b.width <= 0.
+                    || b.height <= 0.
+            }) {
+                return Err(issue("Invalid opening viewport"));
+            }
+            if r.viewport_density
+                .is_some_and(|n| !n.is_finite() || n <= 0. || n > 65536. || r.viewport.is_none())
+            {
+                return Err(issue("Invalid opening viewport density"));
+            }
+            if r.viewport_anchor
+                .is_some_and(|[x, y]| !x.is_finite() || !y.is_finite() || r.viewport.is_none())
+            {
+                return Err(issue("Invalid opening viewport anchor"));
+            }
+            let changed = s.page != r.page_id
+                || s.selected != r.material
+                || s.viewport != r.viewport
+                || s.viewport_density != r.viewport_density
+                || s.viewport_anchor != r.viewport_anchor;
+            if changed {
+                s.viewport_density = r.viewport_density;
+                s.viewport_anchor = r.viewport_anchor;
+                s.viewport = r.viewport;
+                s.page = r.page_id.clone();
+                s.selected = r.material;
+            }
+            if r.detail_cursor > s.detail_end() {
+                return Err(issue("Invalid detail preview cursor"));
+            }
+            let detail_cursor = r.detail_cursor.max(s.detail_base);
+            let end = (r.offset + 128).min(c.items.len());
+            let mut bytes = 0;
+            let mut images_raw = Vec::new();
+            for (ordinal, data) in &s.images[r.cursor..] {
+                if bytes + data.len() > MAX_THUMB_ENCODED || images_raw.len() >= 32 {
+                    break;
+                }
+                bytes += data.len();
+                images_raw.push((*ordinal, data.clone()));
+            }
+            let cursor = r.cursor + images_raw.len();
+            let detail_raw = if images_raw.is_empty() && r.offset == c.items.len() {
+                s.details
+                    .get(detail_cursor - s.detail_base)
+                    .map(|(index, png)| (*index, png.clone()))
+            } else {
+                None
+            };
+            let next_detail = detail_cursor + usize::from(detail_raw.is_some());
+            let detail_pending = s.service_side.is_some_and(|side| {
+                s.detail_busy || (s.selected.is_none() && next_viewport_detail(&s, &c, side).is_some())
+            });
+            let active_done = s.base_active == 0
+                && !s.jobs.iter().any(|&i| {
+                    let item = &c.items[i];
+                    let b = item.placed;
+                    s.page.as_ref().is_none_or(|page| &item.page_id == page)
+                        && s.viewport.is_none_or(|v| {
+                            b.x < v.x + v.width
+                                && b.x + b.width > v.x
+                                && b.y < v.y + v.height
+                                && b.y + b.height > v.y
+                        })
+                });
+            let page_finished = active_done && cursor == s.images.len();
+            let detail_base = s.detail_base;
+            let more_details = next_detail < s.detail_end();
+            let more_images = cursor < s.images.len();
+            let finished = s.finished && cursor == s.images.len();
+            let indexing = !s.admitted;
+            let cache_hit = s.cache_hit;
+            let rendered = s.rendered;
+            let material_snapshot = s
+                .material_snapshot
+                .as_ref()
+                .filter(|(i, _)| Some(*i) == r.material && !s.admitted)
+                .map(|(_, snapshot)| snapshot.clone());
+            let window_limit = s.window_limit.clone();
+            (
+                c,
+                changed,
+                end,
+                images_raw,
+                cursor,
+                detail_raw,
+                next_detail,
+                detail_pending,
+                detail_base,
+                more_details,
+                more_images,
+                finished,
+                page_finished,
+                indexing,
+                cache_hit,
+                rendered,
+                material_snapshot,
+                window_limit,
+            )
         };
-        if r.offset > c.items.len() || r.cursor > s.images.len() {
-            return Err(issue("Invalid preview cursor"));
-        }
-        if let Some(id) = &r.page_id {
-            if !c.pages.iter().any(|(v, _, _)| v == id) {
-                return Err(issue("Unknown preview page"));
-            }
-        }
-        if let Some(n) = r.material {
-            if n >= c.items.len() {
-                return Err(issue("Unknown preview material"));
-            }
-        }
-        if r.viewport.is_some_and(|b| {
-            ![b.x, b.y, b.width, b.height, b.x + b.width, b.y + b.height]
-                .iter()
-                .all(|v| v.is_finite())
-                || b.width <= 0.
-                || b.height <= 0.
-        }) {
-            return Err(issue("Invalid opening viewport"));
-        }
-        if r.viewport_density.is_some_and(|n|!n.is_finite()||n<=0.||n>65536.||r.viewport.is_none()){
-            return Err(issue("Invalid opening viewport density"));
-        }
-        if r.viewport_anchor.is_some_and(|[x,y]|!x.is_finite()||!y.is_finite()||r.viewport.is_none()){
-            return Err(issue("Invalid opening viewport anchor"));
-        }
-        if s.page != r.page_id || s.selected != r.material || s.viewport != r.viewport ||
-            s.viewport_density!=r.viewport_density || s.viewport_anchor!=r.viewport_anchor {
-            s.viewport_density=r.viewport_density;s.viewport_anchor=r.viewport_anchor;
-            s.viewport = r.viewport;
-            s.page = r.page_id.clone();
-            s.selected = r.material;
+        if changed {
             job.admission.notify_all();
         }
-        if r.detail_cursor>s.detail_end(){return Err(issue("Invalid detail preview cursor"));}
-        let detail_cursor=r.detail_cursor.max(s.detail_base);
-        let end = (r.offset + 128).min(c.items.len());
-        let mut bytes = 0;
-        let mut images = Vec::new();
-        for (ordinal, data) in &s.images[r.cursor..] {
-            if bytes + data.len() > MAX_THUMB_ENCODED || images.len() >= 32 {
-                break;
-            }
-            bytes += data.len();
-            images.push(json!({"index":ordinal,"png":data}))
-        }
-        let cursor = r.cursor + images.len();
-        let detail=if images.is_empty()&&r.offset==c.items.len(){s.details.get(detail_cursor-s.detail_base)
-            .map(|(index,png)|json!({"index":index,"png":png}))}else{None};
-        let next_detail=detail_cursor+usize::from(detail.is_some());
-        let detail_pending=s.service_side.is_some_and(|side|s.detail_busy||
-            (s.selected.is_none()&&next_viewport_detail(&s,&c,side).is_some()));
-        let active_done=s.base_active==0&&!s.jobs.iter().any(|&i|{
-            let item=&c.items[i];
-            let b=item.placed;
-            s.page.as_ref().is_none_or(|page|&item.page_id==page)
-                && s.viewport.is_none_or(|v|{
-                    b.x<v.x+v.width && b.x+b.width>v.x && b.y<v.y+v.height && b.y+b.height>v.y
-                })
-        });
-        let page_finished=active_done && cursor==s.images.len();
-        Ok(
-            json!({"phase":"available","owner":r.owner,"revision":0,"bounds":c.bounds,"total":c.items.len(),
-            "pages":if r.offset==0{Some(&c.pages)}else{None},"offset":r.offset,"items":&c.items[r.offset..end],"nextOffset":end,
-             "materialSnapshot":s.material_snapshot.as_ref().filter(|(i,_)|Some(*i)==r.material&&!s.admitted).map(|(_,snapshot)|snapshot),
-            "indexing":!s.admitted,"detailBase":s.detail_base,"nextDetailCursor":next_detail,"detailPending":detail_pending,
-            "moreDetails":next_detail<s.detail_end(),"detail":detail,"cacheHit":s.cache_hit,"rendered":s.rendered,"cursor":cursor,"moreImages":cursor<s.images.len(),"images":images,"finished":s.finished && cursor==s.images.len(),"pageFinished":page_finished,"windowLimit":s.window_limit}),
-        )
+        let images: Vec<Value> = images_raw
+            .into_iter()
+            .map(|(ordinal, data)| json!({"index": ordinal, "png": data}))
+            .collect();
+        let detail = detail_raw.map(|(index, png)| json!({"index": index, "png": png}));
+        Ok(json!({
+            "phase": "available",
+            "owner": r.owner,
+            "revision": 0,
+            "bounds": c.bounds,
+            "total": c.items.len(),
+            "pages": if r.offset == 0 { Some(&c.pages) } else { None },
+            "offset": r.offset,
+            "items": &c.items[r.offset..end],
+            "nextOffset": end,
+            "materialSnapshot": material_snapshot,
+            "indexing": indexing,
+            "detailBase": detail_base,
+            "nextDetailCursor": next_detail,
+            "detailPending": detail_pending,
+            "moreDetails": more_details,
+            "detail": detail,
+            "cacheHit": cache_hit,
+            "rendered": rendered,
+            "cursor": cursor,
+            "moreImages": more_images,
+            "images": images,
+            "finished": finished,
+            "pageFinished": page_finished,
+            "windowLimit": window_limit,
+        }))
     }
 }
 
@@ -554,10 +677,16 @@ fn run(
                     if job.cancelled.load(Ordering::Acquire){return;}
                     if material {
                         if let Ok(Some(snapshot))=selected_snapshot(c,i,parts,dir,owner,name,document,&job.cancelled) {
-                            let mut s=job.state.lock().unwrap_or_else(|e| e.into_inner());
-                            if !job.cancelled.load(Ordering::Acquire) && !s.admitted && s.selected==Some(i) {
-                                s.material_snapshot=Some((i,snapshot));
-                            } else if let Some(path)=snapshot["path"].as_str() {
+                            let stale_path = {
+                                let mut s=job.state.lock().unwrap_or_else(|e| e.into_inner());
+                                if !job.cancelled.load(Ordering::Acquire) && !s.admitted && s.selected==Some(i) {
+                                    s.material_snapshot=Some((i,snapshot));
+                                    None
+                                } else {
+                                    snapshot["path"].as_str().map(str::to_owned)
+                                }
+                            };
+                            if let Some(path)=stale_path {
                                 let _=fs::remove_file(path);
                             }
                         }
@@ -772,5 +901,63 @@ mod overview_tests{
         assert_eq!(next_viewport_detail(&at_125,&c,384),Some(0));
         let at_150=State{viewport:Some(bounds),viewport_density:Some(1.5),images:vec![(0,String::new())],..Default::default()};
         assert_eq!(next_viewport_detail(&at_150,&c,384),Some(0));
+    }
+
+    #[test]
+    fn opening_read_admitted_and_clear_handle_concurrent_calls_and_poison_fails_closed() {
+        let opening = Arc::new(Opening::default());
+        let owner = Owner {
+            document_id: "opening-lock-test".into(),
+            session_epoch: 1,
+        };
+        let bounds = Box2 { x: 0., y: 0., width: 1000., height: 800. };
+        let job = Arc::new(Job {
+            cancelled: AtomicBool::new(false),
+            admission: Condvar::new(),
+            state: Mutex::new(State {
+                catalog: Some(Arc::new(Catalog {
+                    items: vec![item(0, 0., 200.)],
+                    roots: vec![],
+                    pages: vec![("p".into(), "p".into(), 1)],
+                    bounds,
+                })),
+                finished: true,
+                ..State::default()
+            }),
+        });
+        *opening.current.lock().unwrap() = Some((owner.clone(), Arc::clone(&job)));
+
+        let request = OpeningRequest {
+            owner: owner.clone(),
+            expected_revision: 0,
+            offset: 0,
+            cursor: 0,
+            detail_cursor: 0,
+            viewport_density: None,
+            viewport_anchor: None,
+            page_id: None,
+            material: None,
+            viewport: Some(bounds),
+        };
+        let view = opening.read(&request).unwrap();
+        assert_eq!(view["phase"], "available");
+        assert_eq!(view["indexing"], true);
+        opening.admitted(&owner);
+        let admitted_view = opening.read(&request).unwrap();
+        assert_eq!(admitted_view["indexing"], false);
+
+        // Poisoned job.state must fail closed on read().
+        let poison_job = Arc::clone(&job);
+        let _ = std::thread::spawn(move || {
+            let _guard = poison_job.state.lock().unwrap();
+            panic!("inject opening job.state poison");
+        })
+        .join();
+        assert!(opening.read(&request).is_err());
+
+        // clear() still cancels and detaches cleanly without double-panicking.
+        opening.clear(Some(&owner));
+        assert!(job.cancelled.load(Ordering::Acquire));
+        assert_eq!(opening.read(&request).unwrap()["phase"], "absent");
     }
 }

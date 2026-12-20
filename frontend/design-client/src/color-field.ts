@@ -591,18 +591,29 @@ export function parseCssColorEntry(text: string, previous: string, depth: Channe
   return { color: formatPickerColor(parsed.space, parsed.rgb, depth, parsed.alpha, documentSpace) }
 }
 
-function srgbLuminance(rgb: readonly [number, number, number]) {
-  const linear = rgb.map(channel => {
-    const value = Math.min(1, Math.max(0, channel))
-    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
-  })
-  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+function srgbChannelLuminance(channel: number) {
+  const value = Math.min(1, Math.max(0, channel))
+  return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+}
+
+export function srgbLuminance(r: number, g: number, b: number) {
+  const linearR = srgbChannelLuminance(r)
+  const linearG = srgbChannelLuminance(g)
+  const linearB = srgbChannelLuminance(b)
+  return 0.2126 * linearR + 0.7152 * linearG + 0.0722 * linearB
+}
+
+function contrastFromLuminance(foregroundLuminance: number, backgroundLuminance: number) {
+  const lighter = Math.max(foregroundLuminance, backgroundLuminance)
+  const darker = Math.min(foregroundLuminance, backgroundLuminance)
+  return (lighter + 0.05) / (darker + 0.05)
 }
 
 export function contrastRatio(foreground: readonly [number, number, number], background: readonly [number, number, number]) {
-  const lighter = Math.max(srgbLuminance(foreground), srgbLuminance(background))
-  const darker = Math.min(srgbLuminance(foreground), srgbLuminance(background))
-  return (lighter + 0.05) / (darker + 0.05)
+  return contrastFromLuminance(
+    srgbLuminance(foreground[0], foreground[1], foreground[2]),
+    srgbLuminance(background[0], background[1], background[2]),
+  )
 }
 
 export function contrastGrade(ratio: number) {
@@ -642,17 +653,46 @@ export function contrastAgainst(parsed: PickerColor, background: readonly [numbe
   })
   const matrix = color.space === 'display-p3' ? P3_TO_XYZ : SRGB_TO_XYZ
   const luminance = Math.max(0, matrix[1][0] * linear[0] + matrix[1][1] * linear[1] + matrix[1][2] * linear[2])
-  const backgroundLuminance = srgbLuminance(background)
+  const backgroundLuminance = srgbLuminance(background[0], background[1], background[2])
   const lighter = Math.max(luminance, backgroundLuminance), darker = Math.min(luminance, backgroundLuminance)
   const ratio = (lighter + 0.05) / (darker + 0.05)
   return { ratio, grade: contrastGrade(ratio) }
 }
 
+function displayP3Luminance(r: number, g: number, b: number) {
+  const linearR = srgbDecode(r), linearG = srgbDecode(g), linearB = srgbDecode(b)
+  const x = P3_TO_XYZ[0][0] * linearR + P3_TO_XYZ[0][1] * linearG + P3_TO_XYZ[0][2] * linearB
+  const y = P3_TO_XYZ[1][0] * linearR + P3_TO_XYZ[1][1] * linearG + P3_TO_XYZ[1][2] * linearB
+  const z = P3_TO_XYZ[2][0] * linearR + P3_TO_XYZ[2][1] * linearG + P3_TO_XYZ[2][2] * linearB
+  const sr = srgbEncode(XYZ_TO_SRGB[0][0] * x + XYZ_TO_SRGB[0][1] * y + XYZ_TO_SRGB[0][2] * z)
+  const sg = srgbEncode(XYZ_TO_SRGB[1][0] * x + XYZ_TO_SRGB[1][1] * y + XYZ_TO_SRGB[1][2] * z)
+  const sb = srgbEncode(XYZ_TO_SRGB[2][0] * x + XYZ_TO_SRGB[2][1] * y + XYZ_TO_SRGB[2][2] * z)
+  return srgbLuminance(sr, sg, sb)
+}
+
 export function aaBoundary(hue: number, space: PickerSpace, background: readonly [number, number, number], target = 4.5) {
   const points: string[] = []
+  const backgroundLuminance = srgbLuminance(background[0], background[1], background[2])
+  const H = ((hue % 360) + 360) % 360
   const at = (saturation: number, brightness: number) => {
-    const rgb = hsbToRgb(hue, saturation, brightness).map(channel => channel / 255) as [number, number, number]
-    return contrastRatio(srgbOf({ space, rgb, editable: true }), background)
+    const clampedBrightness = Math.max(0, Math.min(1, brightness))
+    const c = clampedBrightness * Math.max(0, Math.min(1, saturation))
+    const x = c * (1 - Math.abs((H / 60) % 2 - 1))
+    const m = clampedBrightness - c
+    let r = 0, g = 0, b = 0
+    if (H < 60) { r = c; g = x }
+    else if (H < 120) { r = x; g = c }
+    else if (H < 180) { g = c; b = x }
+    else if (H < 240) { g = x; b = c }
+    else if (H < 300) { r = x; b = c }
+    else { r = c; b = x }
+    const encodedR = (r + m) * 255 / 255
+    const encodedG = (g + m) * 255 / 255
+    const encodedB = (b + m) * 255 / 255
+    const foregroundLuminance = space === 'srgb'
+      ? srgbLuminance(encodedR, encodedG, encodedB)
+      : displayP3Luminance(encodedR, encodedG, encodedB)
+    return contrastFromLuminance(foregroundLuminance, backgroundLuminance)
   }
   for (let step = 0; step <= 24; step++) {
     const brightness = step / 24

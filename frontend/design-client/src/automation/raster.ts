@@ -3,6 +3,7 @@ import type { ExportTarget } from '../export-metadata'
 import { sliceExportTarget } from '../export-metadata'
 import { scene } from '../geometry'
 import { kernelLayout, ensureKernelLayoutEngine, kernelExportPlan } from '../kernel/picking'
+import { immutableDocument } from '../immutable-document'
 import { AutomationError, type AutomationMethod } from './types'
 
 export const RASTER_LIMITS = Object.freeze({ pixels: 64_000_000, maxSide: 16384, scales: 16, nodeIds: 256, bytes: 64 * 1024 * 1024, artifacts: 32, chunkBytes: 64 * 1024, lifetimeMs: 5 * 60_000 })
@@ -33,7 +34,7 @@ export async function captureRaster(document: DesignDocument, input: Record<stri
   signal.throwIfAborted()
   await ensureKernelLayoutEngine()
   signal.throwIfAborted()
-  const doc = kernelLayout(document), pageId = options.pageId ?? doc.pages[0]?.id
+  const doc = kernelLayout(document, immutableDocument(document) ? document : undefined), pageId = options.pageId ?? doc.pages[0]?.id
   if (!doc.pages.some(p => p.id === pageId)) throw new AutomationError('invalid_params', 'Raster page does not exist')
   if (options.sliceId && !scene(doc, pageId).some(e => e.id === options.sliceId)) throw new AutomationError('invalid_params', 'Slice is not on the selected page')
   const target: ExportTarget = options.sliceId ? sliceExportTarget(doc, options.sliceId) : options.nodeIds ? { kind: 'selection', nodeIds: options.nodeIds } : { kind: 'page', padding: options.padding ?? 0 }

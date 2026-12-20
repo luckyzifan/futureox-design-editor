@@ -1,0 +1,206 @@
+[
+  {
+    "id": "GradientQA-blue-clear",
+    "strictComparable": true,
+    "mappingNote": "Authored from design-kernel/tests/figma_sampling.rs::real_figma_constant_gradient_control_retains_its_exact_color.",
+    "document": {
+      "schemaVersion": 4,
+      "id": "GradientQA-blue-clear",
+      "name": "GradientQA-blue-clear",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#000000",
+          "children": [
+            "a"
+          ]
+        }
+      ],
+      "nodes": {
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 128,
+          "height": 128,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "opacity": 1,
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "color(srgb 0.26666668 0.46666667 0.8666667 / 1)"
+                },
+                {
+                  "offset": 1,
+                  "color": "color(srgb 0.26666668 0.46666667 0.8666667 / 1)"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 128,
+      "height": 128,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": true
+    },
+    "reference": "GradientQA-blue-clear.png",
+    "referenceSha256": "161488a1e723fec4b9500683907202456a618c914d2f52e9746e3d6a22afb2e1"
+  },
+  {
+    "id": "GradientQA-blue-white",
+    "strictComparable": true,
+    "mappingNote": "Constant-color gradient sibling of GradientQA-blue-clear over opaque white background (identical PNG SHA-256).",
+    "document": {
+      "schemaVersion": 4,
+      "id": "GradientQA-blue-white",
+      "name": "GradientQA-blue-white",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "a"
+          ]
+        }
+      ],
+      "nodes": {
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 128,
+          "height": 128,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "opacity": 1,
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "color(srgb 0.26666668 0.46666667 0.8666667 / 1)"
+                },
+                {
+                  "offset": 1,
+                  "color": "color(srgb 0.26666668 0.46666667 0.8666667 / 1)"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 128,
+      "height": 128,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": false
+    },
+    "reference": "GradientQA-blue-white.png",
+    "referenceSha256": "161488a1e723fec4b9500683907202456a618c914d2f52e9746e3d6a22afb2e1"
+  },
+  {
+    "id": "GradientQA-red-ramp",
+    "strictComparable": true,
+    "mappingNote": "Bit-exact control matching ExactQA-red-ramp-1x (identical PNG SHA-256).",
+    "document": {
+      "schemaVersion": 4,
+      "id": "GradientQA-red-ramp",
+      "name": "GradientQA-red-ramp",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "a"
+          ]
+        }
+      ],
+      "nodes": {
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 128,
+          "height": 128,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "opacity": 1,
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#000000",
+              "angle": 0,
+              "opacity": 1.0,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "color(srgb 0 0.46666667 0.5 / 1)"
+                },
+                {
+                  "offset": 1,
+                  "color": "color(srgb 1 0.46666667 0.5 / 1)"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 128,
+      "height": 128,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": false
+    },
+    "reference": "GradientQA-red-ramp.png",
+    "referenceSha256": "d2bc3acc4d70df1a52489c0707f671a10a54df2c9bb6f40da9134a1019ee51cd"
+  }
+]
