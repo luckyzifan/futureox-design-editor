@@ -373,7 +373,7 @@ struct Session {
     #[serde(skip)]
     scene: Option<scene::Scene>,
     #[serde(skip)]
-    canvas_layout: Option<canvas_layout::Layout>,
+    canvas_layout: Option<std::sync::Arc<canvas_layout::Layout>>,
     #[serde(skip)]
     canvas_snapshot: Option<canvas_snapshot::Snapshot>,
     #[serde(skip)]
