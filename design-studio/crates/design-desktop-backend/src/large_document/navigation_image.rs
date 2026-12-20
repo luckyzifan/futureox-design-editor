@@ -16,25 +16,39 @@ struct Queue {running_bytes:u64,next:Option<Work>}
 static QUEUE:Mutex<Queue>=Mutex::new(Queue{running_bytes:0,next:None});
 
 fn enqueue(work:Work,material:bool,budget:u64)->bool {
-    let mut queue=QUEUE.lock().unwrap_or_else(|e|e.into_inner());
-    if queue.running_bytes!=0 {
-        if !material||queue.running_bytes.saturating_add(work.bytes)>budget{return false;}
-        queue.next=Some(work);
-        return true;
-    }
-    queue.running_bytes=work.bytes;
-    let spawned=std::thread::Builder::new().name("source navigation image".into()).spawn(move||{
-        let mut work=work;
-        loop {
-            if let Some(run)=work.run.take(){let _=std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));}
-            drop(work);
-            let mut q=QUEUE.lock().unwrap_or_else(|e|e.into_inner());
-            let Some(next)=q.next.take() else {q.running_bytes=0;return};
-            q.running_bytes=next.bytes;work=next;
+    let (accepted, dropped_work) = {
+        let mut queue=QUEUE.lock().unwrap_or_else(|e|e.into_inner());
+        if queue.running_bytes!=0 {
+            if !material||queue.running_bytes.saturating_add(work.bytes)>budget{
+                // Drop rejected Work (which captures a full Document) outside QUEUE.
+                (false, Some(work))
+            } else {
+                // Drop replaced pending Work outside QUEUE to avoid freeing a large Document under lock.
+                let replaced = queue.next.replace(work);
+                (true, replaced)
+            }
+        } else {
+            queue.running_bytes=work.bytes;
+            let spawned=std::thread::Builder::new().name("source navigation image".into()).spawn(move||{
+                let mut work=work;
+                loop {
+                    if let Some(run)=work.run.take(){let _=std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));}
+                    drop(work);
+                    let mut q=QUEUE.lock().unwrap_or_else(|e|e.into_inner());
+                    let Some(next)=q.next.take() else {q.running_bytes=0;return};
+                    q.running_bytes=next.bytes;work=next;
+                }
+            });
+            if spawned.is_err(){
+                queue.running_bytes=0;
+                (false, None)
+            } else {
+                (true, None)
+            }
         }
-    });
-    if spawned.is_err(){queue.running_bytes=0;return false;}
-    true
+    };
+    drop(dropped_work);
+    accepted
 }
 
 pub(super) struct NavigationImage {
