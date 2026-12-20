@@ -68,6 +68,17 @@ test('blended fragments retain backdrop and LRU touch preserves equal-density dr
   expect([...live.keys()]).toEqual(['hidden', 'a', 'b'])
 })
 
+test('touchCompositeContributors returns an independent copy when no reorder is needed', () => {
+  const a = tile('a', 2), live = new Map([[a.key, a]])
+  for (const used of [new Set<CompositeCacheTile>(), new Set([a])]) {
+    const next = touchCompositeContributors(live, used)
+    expect(next).not.toBe(live)
+    expect([...next]).toEqual([...live])
+    next.delete(a.key)
+    expect(live.get(a.key)).toBe(a)
+  }
+})
+
 test('unchanged validated frame and eligible items reuse the cached contributor Set', () => {
   const value = tile('cached', 2), live = new Map([[value.key, value]]), ready = new Set([value.key])
   const captured = frame([value]), used = visibleCompositeContributors(captured, owner, live, ready)

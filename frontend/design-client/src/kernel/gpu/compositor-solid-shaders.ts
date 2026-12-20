@@ -36,6 +36,7 @@ export function analyticSolidBatchWgsl(
   const cornerWgsl = managed
     ? exactBsCorner4Wgsl
     : 'fn bsCorner4(a:vec4<f32>,b:vec4<f32>,c:vec4<f32>,d:vec4<f32>)->vec4<f32>{return a;}\n'
+  const viewportSolids = import.meta.env?.VITE_DESIGN_VIEWPORT_SOLIDS === '1'
   let source =
     areaCoverageWgsl +
     '\n' +
@@ -127,11 +128,11 @@ fn analyticGradientBatch(p:vec2<f32>,base:u32,count:u32)->vec4<f32>{
  if(!hit){return select(at(sourceA,p,u(1)),integerSample(sourceA,p,u(1)),u(9).z>0.5);}
  return acc;
 }
-${import.meta.env?.VITE_DESIGN_VIEWPORT_SOLIDS === '1' ? viewportSolidWgsl : ''}
+${viewportSolids ? viewportSolidWgsl : ''}
 @fragment fn analyticSolidFragment(@builtin(position) position:vec4<f32>)->@location(0) vec4<f32>{
  let p=position.xy+u(0).xy;
  let base=u32(u(9).x);let count=min(48u,u32(u(9).y));
- ${import.meta.env?.VITE_DESIGN_VIEWPORT_SOLIDS === '1' ? 'if(u(9).w>1.5){return viewportSolid(p,vec2<u32>(position.xy),base);}' : ''}
+ ${viewportSolids ? 'if(u(9).w>1.5){return viewportSolid(p,vec2<u32>(position.xy),base);}' : ''}
  if(u(9).w>0.5){return analyticGradientBatch(p,base,count);}
  var hit=false;var acc=vec4<f32>(0.);
  var local=vec4<f32>(0.);var group=0.;var open=false;var touched=false;var shape=0.;

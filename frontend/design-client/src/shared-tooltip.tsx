@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type Ref } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 
 /** Split a trailing shortcut annotation from tooltip copy. Native `title`
@@ -77,7 +77,7 @@ export function SharedTooltipHost() {
   const [hint, setHint] = useState<Hint | null>(null)
   const hintRef = useRef<Hint | null>(null)
   hintRef.current = hint
-  const [, setPosition] = useState({ left: 8, top: 8 })
+  const [position, setPosition] = useState({ left: 8, top: 8 })
   const tooltip = useRef<HTMLDivElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const candidate = useRef<HTMLElement | null>(null)
@@ -99,7 +99,8 @@ export function SharedTooltipHost() {
     candidate.current = null
     const active = hintRef.current
     if (!active) return
-    if (active.anchor.isConnected) restore(active.anchor)
+    hintRef.current = null
+    if (active) restore(active.anchor)
     setHint(null)
   }
   const present = (anchor: HTMLElement, immediate: boolean) => {
@@ -117,7 +118,7 @@ export function SharedTooltipHost() {
       return
     }
     const previous = hintRef.current
-    if (previous && previous.anchor !== anchor && previous.anchor.isConnected) restore(previous.anchor)
+    if (previous && previous.anchor !== anchor) restore(previous.anchor)
     // Warm handoff: an already-visible bubble moves immediately.
     if (previous && previous.anchor !== anchor && !immediate) return
     if (!anchor.dataset.sharedTooltipManaged) {
@@ -129,7 +130,9 @@ export function SharedTooltipHost() {
       anchor.dataset.sharedTooltipManaged = 'true'
     }
     candidate.current = anchor
-    setHint({ anchor, text })
+    const nextHint = { anchor, text }
+    hintRef.current = nextHint
+    setHint(nextHint)
   }
   const show = (element: Element | null, immediate: boolean) => {
     const anchor = eligible(element)
@@ -176,7 +179,7 @@ export function SharedTooltipHost() {
     return () => {
       clearTimer()
       const active = hintRef.current
-      if (active?.anchor.isConnected) restore(active.anchor)
+      if (active) restore(active.anchor)
       document.removeEventListener('pointerover', over, true)
       document.removeEventListener('pointerout', out, true)
       document.removeEventListener('focusin', focus, true)
@@ -210,7 +213,7 @@ export function SharedTooltipHost() {
     }
   }, [hint, hint?.text])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!hint) return
     const anchor = hint.anchor
     const described = new Set((anchor.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean))
@@ -219,8 +222,12 @@ export function SharedTooltipHost() {
     const place = () => {
       if (!tooltip.current || !anchor.isConnected) return
       const box = anchor.getBoundingClientRect(), bubble = tooltip.current.getBoundingClientRect()
-      const left = Math.max(8, Math.min(box.left + (box.width - bubble.width) / 2, window.innerWidth - bubble.width - 8))
-      const top = Math.max(8, Math.min(box.top - bubble.height - 8 >= 8 ? box.top - bubble.height - 8 : box.bottom + 8, window.innerHeight - bubble.height - 8))
+      const viewportW = window.innerWidth || 1024
+      const viewportH = window.innerHeight || 768
+      const left = Math.max(8, Math.min(box.left + (box.width - bubble.width) / 2, Math.max(8, viewportW - bubble.width - 8)))
+      const preferredTop = box.top - bubble.height - 8
+      const rawTop = preferredTop >= 8 ? preferredTop : box.bottom + 8
+      const top = Math.max(8, Math.min(rawTop, Math.max(8, viewportH - bubble.height - 8)))
       setPosition(old => old.left === left && old.top === top ? old : { left, top })
     }
     place()
@@ -236,5 +243,8 @@ export function SharedTooltipHost() {
   }, [hint, id])
 
   if (!hint || typeof document === 'undefined') return null
-  return createPortal(<TooltipBubble id={id} text={hint.text} className="toolbar-tooltip" />, document.body)
+  return createPortal(
+    <TooltipBubble id={id} text={hint.text} className="toolbar-tooltip" bubbleRef={tooltip} style={position} />,
+    document.body,
+  )
 }

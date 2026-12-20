@@ -17,6 +17,17 @@ static_assert(sizeof(float) == sizeof(uint32_t) && alignof(float) == alignof(uin
 
 #if defined(FUTUREOX_HAVE_AARCH64_ASM)
 extern "C" void futureox_asm_aarch64_unorm8_to_f32(const uint8_t* src, float* dst, size_t count);
+extern "C" size_t futureox_asm_aarch64_first_mismatch(
+    const uint8_t* a,
+    const uint8_t* b,
+    size_t len
+);
+extern "C" size_t futureox_asm_aarch64_last_mismatch_end(
+    const uint8_t* a,
+    const uint8_t* b,
+    size_t first,
+    size_t end
+);
 #endif
 
 #if defined(__aarch64__) || defined(_M_ARM64)
@@ -229,7 +240,9 @@ void unorm8_to_f32_avx512(const uint8_t* src, float* dst, size_t count) noexcept
 #endif // FUTUREOX_GPUBUF_X86_64
 
 size_t find_first_mismatch_bytes(const uint8_t* a, const uint8_t* b, size_t len) noexcept {
-#if defined(FUTUREOX_GPUBUF_NEON)
+#if defined(FUTUREOX_HAVE_AARCH64_ASM)
+    return futureox_asm_aarch64_first_mismatch(a, b, len);
+#elif defined(FUTUREOX_GPUBUF_NEON)
     size_t i = 0;
     for (; i + 256 <= len; i += 256) {
         uint8x16_t acc0 = vdupq_n_u8(0u);
@@ -333,7 +346,9 @@ size_t find_last_mismatch_end_bytes(
     size_t first,
     size_t end
 ) noexcept {
-#if defined(FUTUREOX_GPUBUF_NEON)
+#if defined(FUTUREOX_HAVE_AARCH64_ASM)
+    return futureox_asm_aarch64_last_mismatch_end(a, b, first, end);
+#elif defined(FUTUREOX_GPUBUF_NEON)
     while (end - first >= 256) {
         const size_t block = end - 256;
         uint8x16_t acc0 = vdupq_n_u8(0u);

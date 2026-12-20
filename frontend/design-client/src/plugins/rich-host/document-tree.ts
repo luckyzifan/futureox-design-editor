@@ -1,22 +1,31 @@
+import { allParents } from '../../geometry'
 import type { DesignDocument } from '../../model'
 
+type SnapshotTopology = {
+  parents: ReturnType<typeof allParents>
+  pages: Set<string>
+}
+
+function lookupParent(doc: DesignDocument, id: string, { parents, pages }: SnapshotTopology) {
+  const parentId = parents.get(id)
+  let page = parentId
+  for (let depth = 0; page && depth < 256 && !pages.has(page); depth++) page = parents.get(page)
+  return { parentId, pageId: page && pages.has(page) ? page : doc.pages[0]?.id ?? '', parents }
+}
+
 export function findParentInDoc(doc: DesignDocument, id: string): { parentId?: string; pageId: string } {
-  for (const page of doc.pages) {
-    if (page.children.includes(id)) return { parentId: page.id, pageId: page.id }
-  }
-  for (const [candidateId, candidate] of Object.entries(doc.nodes)) {
-    if (candidate.children.includes(id)) {
-      // Walk up to find owning page
-      let cur = candidateId
-      for (let guard = 0; guard < 256; guard++) {
-        const owningPage = doc.pages.find(p => p.children.includes(cur))
-        if (owningPage) return { parentId: candidateId, pageId: owningPage.id }
-        const nextParent = Object.entries(doc.nodes).find(([, n]) => n.children.includes(cur))?.[0]
-        if (!nextParent) break
-        cur = nextParent
-      }
-      return { parentId: candidateId, pageId: doc.pages[0]?.id ?? '' }
+  return lookupParent(doc, id, { parents: allParents(doc), pages: new Set(doc.pages.map(page => page.id)) })
+}
+
+/** Per-session topology cache for immutable authored/staged plugin snapshots. */
+export function createSnapshotParentFinder() {
+  const topology = new WeakMap<DesignDocument, SnapshotTopology>()
+  return (doc: DesignDocument, id: string) => {
+    let index = topology.get(doc)
+    if (!index) {
+      index = { parents: allParents(doc), pages: new Set(doc.pages.map(page => page.id)) }
+      topology.set(doc, index)
     }
+    return lookupParent(doc, id, index)
   }
-  return { parentId: undefined, pageId: doc.pages[0]?.id ?? '' }
 }

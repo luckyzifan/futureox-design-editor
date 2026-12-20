@@ -1,6 +1,6 @@
 import {beforeAll,expect,test,vi} from 'vitest'
 import {initializeKernelModule} from './module'
-import {SourceViewportPlanner,coveredSourceDetail} from './source-viewport-plan'
+import {SourceViewportPlanner,coveredSourceDetail,visibleSourceDensity} from './source-viewport-plan'
 import {tilesCoverBounds} from './tile-cache'
 import {tileIntersectsView} from './tile-preview'
 beforeAll(()=>initializeKernelModule())
@@ -123,6 +123,19 @@ test('idle source demand warms adjacent columns within its separate byte/count a
  expect(next.prefetch.every(t=>t.x>=1535)).toBe(true)
  const reverse=planner.plan({x:0,y:0,zoom:1},1,800,600,true)
  expect(reverse.prefetch.every(t=>t.x<0)).toBe(true)
+})
+
+test('zero-alloc visibleSourceDensity matches 5-point minimum across partial and layered densities',()=>{
+ const view={x:0,y:0,zoom:1},size={width:1000,height:1000},bounds={x:0,y:0,width:1000,height:1000}
+ expect(visibleSourceDensity([],view,size,bounds)).toBe(0)
+ // One small high-density tile in the center cannot raise the view rung alone.
+ const centerOnly=[{key:'c',x:399,y:399,width:202,height:202,zoom:2,gutter:1,phaseX:0,phaseY:0}]
+ expect(visibleSourceDensity(centerOnly,view,size,bounds)).toBe(0)
+ // Full coarse cover plus center detail reports the coarse floor until all 5 points are sharp.
+ const coarse=[{key:'bg',x:-1,y:-1,width:1002,height:1002,zoom:1,gutter:1,phaseX:0,phaseY:0}]
+ expect(visibleSourceDensity([...coarse,...centerOnly],view,size,bounds)).toBe(1)
+ const fullSharp=[{key:'hi',x:-1,y:-1,width:2002,height:2002,zoom:2,gutter:1,phaseX:0,phaseY:0}]
+ expect(visibleSourceDensity([...coarse,...fullSharp],view,size,bounds)).toBe(2)
 })
 
 test('fractional unmanaged cameras reuse only equivalent complete dither periods',()=>{
