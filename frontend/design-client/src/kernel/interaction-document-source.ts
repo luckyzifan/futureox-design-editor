@@ -1,5 +1,5 @@
 import type { DesignDocument,Matrix } from '../model'
-import { captureImmutableTransforms, immutableDocument } from '../immutable-document'
+import { captureImmutableTransforms, immutableDocument, hasProjectedNode, projectedNode } from '../immutable-document'
 import { scenePoseSource } from '../pose-document'
 import { MAX_LIVE_SELECTION } from './interaction-limit'
 
@@ -10,12 +10,12 @@ const sources=new WeakMap<DesignDocument,PoseSource & {readonly immutableBase: b
 export function interactionPatchedDocument(document:DesignDocument,patches:Record<string,{transform?:Matrix}>):DesignDocument {
   const immutableBase = immutableDocument(document)
   const entries=Object.entries(patches),eligible=entries.length>0&&entries.length<=MAX_LIVE_SELECTION&&entries.every(([id,p])=>
-    Object.hasOwn(document.nodes,id)&&Object.keys(p).every(key=>key==='transform')&&p.transform?.length===6&&p.transform.every(Number.isFinite))
+    hasProjectedNode(document,id)&&Object.keys(p).every(key=>key==='transform')&&p.transform?.length===6&&p.transform.every(Number.isFinite))
   const transforms:Record<string,Matrix>={}
   if (eligible && immutableBase && import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0') {
     const captured = captureImmutableTransforms(document, entries.map(([id, patch]) => [id, patch.transform!] as [string, Matrix]))
     if (captured) {
-      for (const [id] of entries) Object.defineProperty(transforms, id, { value: captured.nodes[id].transform, enumerable: true })
+      for (const [id] of entries) Object.defineProperty(transforms, id, { value: projectedNode(captured,id).transform, enumerable: true })
       sources.set(captured, Object.freeze({ document, transforms: Object.freeze(transforms), immutableBase }))
       return captured
     }

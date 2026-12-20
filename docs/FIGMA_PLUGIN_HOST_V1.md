@@ -68,7 +68,7 @@ Behavior follows the [Figma Plugin API](https://www.figma.com/plugin-docs/api/ap
 
 ## Still blocked
 
-The members that exist but cannot complete here report a named error instead of `unsupported_api`: `figma.importStyleByKeyAsync` and `figma.importComponentByKeyAsync` reject with `library_unavailable`; `figma.createGridStyle` throws `grid_style_unavailable` because frames carry layout grids but the local shared-style model has no GRID style kind. `figma.teamLibrary` reads an empty catalog only when the manifest declares the `teamlibrary` permission, and otherwise rejects with `permission_denied`. `figma.parameters` parses and validates manifest parameters and registers input handlers, but no parameter prompt is opened, so `input` never fires; a launcher that supplies values makes `run.parameters` available. `figma.annotations` reads an empty category list and rejects a new category with `annotations_unavailable`. `figma.currentUser` is a frozen local identity, never a Figma account. `SceneNode.setRelaunchData` stores descriptions in the plugin-data extension and `getRelaunchData` reads them, but no property-panel button is rendered. `strokeStyleId` is still absent; per-range text writes follow the rows below. `loadFontAsync` embeds desktop system-catalog families through `font.import` admission; it never downloads a font. Viewport center is the camera origin, not the visual center, and `scrollAndZoomIntoView` does not change zoom. Plugin data lives in FD extension metadata, so a document that has it cannot be appended into another file. `createImage` accepts 256 KiB of PNG, JPEG, or WebP. GIF bytes are refused. There is no collaboration server. This is not Figma and not a published-plugin catalog.
+The members that exist but cannot complete here report a named error instead of `unsupported_api`: `figma.importStyleByKeyAsync` and `figma.importComponentByKeyAsync` reject with `library_unavailable`. Local grid styles use the document's `grid` shared-style kind and bind frames through `styleRefs.layoutGrids`, so they stay visible to the Inspector, automation and MCP; legacy plugin-data grid bindings remain readable. `figma.teamLibrary` reads an empty catalog only when the manifest declares the `teamlibrary` permission, and otherwise rejects with `permission_denied`. `figma.parameters` parses and validates manifest parameters and registers input handlers, but no parameter prompt is opened, so `input` never fires; a launcher that supplies values makes `run.parameters` available. `figma.annotations` reads an empty category list and rejects a new category with `annotations_unavailable`. `figma.currentUser` is a frozen local identity, never a Figma account. `SceneNode.setRelaunchData` stores descriptions in the plugin-data extension and `getRelaunchData` reads them, but no property-panel button is rendered. `strokeStyleId` reads and writes local paint-style references; per-range text writes follow the rows below. `loadFontAsync` embeds desktop system-catalog families through `font.import` admission; it never downloads a font. Viewport center is the camera origin, not the visual center, and `scrollAndZoomIntoView` does not change zoom. Plugin data lives in FD extension metadata, so a document that has it cannot be appended into another file. `createImage` accepts 256 KiB of PNG, JPEG, or WebP. GIF bytes are refused. There is no collaboration server. This is not Figma and not a published-plugin catalog.
 
 ## Loading unbuilt Figma samples
 
@@ -214,7 +214,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.currentUser` | partial | A frozen local identity `{ id: 'local', name: 'Local user', color, photoUrl: null }`. There is no account or collaboration session, so the id is not a Figma user id. |
 | `figma.util.rgb` | supported | Returns {r, g, b} with channels from 0 to 1. |
 | `figma.util.solidPaint` | supported | SOLID paint from #RGB, #RRGGBB, #RRGGBBAA, or an {r, g, b} object. |
-| `figma.on` | partial | The Plugins panel forwards selectionchange, currentpagechange, and local documentchange. Document events include created/removed subtree roots and changed properties for supported authored-node fields, up to 256 changes. The plugin’s own edits do not emit these events. |
+| `figma.on` | partial | The Plugins panel forwards selectionchange, currentpagechange, and local documentchange. Document events include created/removed subtree roots and changed properties for supported authored-node fields, up to 256 changes. The plugin’s own edits do not emit these events. A drop listener can be registered, but the host does not synthesize file-drop events. |
 | `figma.skipInvisibleInstanceChildren` | supported | Honored by `findAll`, `findOne`, and `findAllWithCriteria` to skip invisible descendants inside component instances when true. |
 | `setTimeout` | partial | One-shot and repeating timers accept callback arguments, cancellation, and delays up to five seconds. setInterval uses a minimum 10 ms period and a bounded per-run callback budget. |
 | `console` | partial | log, info, debug, warn, error, and clear operate on the current plugin log, with bounded output. |
@@ -226,12 +226,12 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.getLocalPaintStylesAsync` | supported | Async form of `getLocalPaintStyles`. Remote library styles are absent. |
 | `figma.getLocalTextStylesAsync` | supported | Async form of `getLocalTextStyles`. |
 | `figma.getLocalEffectStylesAsync` | supported | Async form of `getLocalEffectStyles`. |
-| `figma.getLocalGridStyles` | partial | Lists local grid styles persisted in document plugin data. |
+| `figma.getLocalGridStyles` | partial | Lists local grid styles stored in `designSystem.styles` (kind grid), shared with the Inspector, automation and MCP. |
 | `figma.getLocalGridStylesAsync` | partial | Async form of `getLocalGridStyles`. |
 | `figma.createSlice` | supported | Creates a slice node on the current page. |
 | `figma.importComponentByKeyAsync` | unsupported | Throws `library_unavailable`. Remote component keys need a published Figma library and this host has no cloud library. |
 | `figma.importStyleByKeyAsync` | unsupported | Throws `library_unavailable`. Remote style keys need a published Figma library and this host has no cloud library. |
-| `figma.createGridStyle` | partial | Creates and persists a local layout-grid style (`name`, `description`, `layoutGrids`) in document plugin data so it survives save and undo. |
+| `figma.createGridStyle` | partial | Creates a local layout-grid style in `designSystem.styles` (kind grid) with name, description and layoutGrids so it is shared with the Inspector, automation and MCP and survives save and undo. |
 | `SceneNode.exportAsync` | partial | SVG markup bytes resolve inline. PNG, JPG, and bitmap PDF use the product CPU renderer at scales 0.1–4, with a host-owned bounded 12 MiB base64 transport cap (host-narrowable only). |
 | `SceneNode.getPluginData` | supported | String values for this manifest id. A missing key returns "". Pages and the document root use the same methods. Stored in the fdCompatibility extension design.futureox/plugin-data and undone with the edit. |
 | `SceneNode.setPluginData` | supported | Up to 50 keys and 10000 characters. An empty string deletes the key. The same limits apply to pages and figma.root. |
@@ -244,9 +244,9 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `TextNode.getStyledTextSegments` | partial | Reads UTF-16 ranges and groups equal adjacent styles. Supports fontSize, fontWeight, fontStyle, textDecoration, textCase, lineHeight, letterSpacing, paragraphSpacing, and paragraphIndent. |
 | `figma.currentPage.findAllWithCriteria` | partial | Filters by types only, up to 2000 nodes. pluginData criteria throws. |
 | `figma.createNodeFromSvg` | partial | Imports the SVG through the editor SVG importer and returns the created root. Scripts, external URLs, and animation are rejected. A multi-root import is grouped. The import is its own undo step. |
-| `figma.createPaintStyle` | partial | Creates a local paint style. name and paints can be set. No cloud library or style key. |
-| `figma.createTextStyle` | partial | Creates a local text style. fontName, lineHeight, letterSpacing, textCase, and paragraph spacing can be set. fontSize and textDecoration are kept on the node, not the style. |
-| `figma.createEffectStyle` | partial | Creates a local effect style. name and effects can be set. No cloud library. |
+| `figma.createPaintStyle` | partial | Creates a local paint style. name, description and paints can be set. No cloud library or style key. |
+| `figma.createTextStyle` | partial | Creates a local text style. name, description, fontName, fontSize, lineHeight, letterSpacing, textCase, textDecoration, and paragraph spacing can be set. |
+| `figma.createEffectStyle` | partial | Creates a local effect style. name, description and effects can be set. No cloud library. |
 | `figma.getLocalPaintStyles` | partial | Lists local paint styles. Remote library styles are absent. |
 | `figma.getLocalTextStyles` | partial | Lists local text styles with each style's persisted or referenced `fontSize` instead of a hardcoded 16. |
 | `figma.getLocalEffectStyles` | partial | Lists local effect styles. |
@@ -269,7 +269,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.strokeStyleId` | partial | Local paint style id bound to strokes, or null. No team-library styles. |
 | `SceneNode.textStyleId` | partial | Local text style id on text nodes, or null. |
 | `SceneNode.effectStyleId` | partial | Local effect style id, or null. |
-| `FrameNode.gridStyleId` | partial | Local grid style id persisted in document plugin data, or null. |
+| `FrameNode.gridStyleId` | partial | Local document grid style id bound through `styleRefs.layoutGrids`, or null. Frames only; legacy plugin-data bindings are still readable. |
 | `TextNode.insertCharacters` | supported | Inserts UTF-16 characters on grapheme boundaries with optional `BEFORE` / `AFTER` style inheritance. |
 | `TextNode.deleteCharacters` | supported | Deletes UTF-16 characters on grapheme boundaries while shifting subsequent `TextRun` offsets. |
 | `TextNode.setRangeFontSize` | supported | Writes `fontSize` (1–4096) on `[start, end)` and `getRangeFontSize` reads it back (or `figma.mixed`). |

@@ -47,7 +47,7 @@ fn spans_bits_equal(a: &[f32], b: &[f32]) -> bool {
 /// `expand(1)` bounds) and deduplicate consecutive bit-identical sub-row span
 /// slices. Every pixel inside the original crop evaluates to the exact same
 /// binary64 coverage; per-path work and float budgets were already enforced.
-fn compact_interval_program(rect: Rect, data: Vec<f32>, samples: u32) -> AreaProgram {
+fn compact_interval_program(rect: Rect, mut data: Vec<f32>, samples: u32) -> AreaProgram {
     if rect.empty() || data.len() < 4 || (data[0] != 0. && data[0] != 3.) {
         return AreaProgram { rect, data };
     }
@@ -82,6 +82,49 @@ fn compact_interval_program(rect: Rect, data: Vec<f32>, samples: u32) -> AreaPro
         };
     };
     let new_height = last_row - first_row + 1;
+    // Eight-sample area spans are emitted monotonically in header order.
+    // Move their trimmed headers first, then compact behind the read cursor.
+    // The four-phase sample emitter visits phases in Y order, so it must
+    // retain the general reordered copy below.
+    if samples == 8 {
+        let new_header = 4 + new_height * row_floats;
+        let first = 4 + first_row * row_floats;
+        if first_row > 0 {
+            data.copy_within(first..first + new_header - 4, 4);
+        }
+        data[3] = new_height as f32;
+        let mut written = new_header;
+        let mut previous = None;
+        for h in (4..new_header).step_by(4) {
+            let len = data[h + 1] as usize * 12;
+            if len == 0 {
+                previous = None;
+                continue;
+            }
+            let start = data[h] as usize * 4;
+            debug_assert!(written <= start);
+            if let Some(offset) = previous
+                && spans_bits_equal(&data[offset..written], &data[start..start + len])
+            {
+                data[h] = (offset / 4) as f32;
+            } else {
+                if written != start {
+                    data.copy_within(start..start + len, written);
+                    data[h] = (written / 4) as f32;
+                }
+                previous = Some(written);
+                written += len;
+            }
+        }
+        if written < data.len() {
+            data.truncate(written);
+            data.shrink_to_fit();
+        }
+        return AreaProgram {
+            rect: Rect::new(rect.x, rect.y + first_row as i32, rect.w, new_height as u32),
+            data,
+        };
+    }
     let mut kept_span_floats = 0usize;
     let mut prev: Option<(usize, usize)> = None;
     let mut deduped = false;
@@ -206,9 +249,9 @@ impl AreaProgram {
                 }
                 let (l, lu, lb) = endpoint(left, rect.x);
                 let (r, ru, rb) = endpoint(right, rect.x);
-                data.extend([l, r, lu, ru]);
-                data.extend(lb);
-                data.extend(rb);
+                data.extend_from_slice(&[
+                    l, r, lu, ru, lb[0], lb[1], lb[2], lb[3], rb[0], rb[1], rb[2], rb[3],
+                ]);
                 true
             })?;
         if !complete {
@@ -266,9 +309,9 @@ impl AreaProgram {
             data[header + 1] += 1.;
             let (l, lu, lb) = endpoint(left, rect.x);
             let (r, ru, rb) = endpoint(right, rect.x);
-            data.extend([l, r, lu, ru]);
-            data.extend(lb);
-            data.extend(rb);
+            data.extend_from_slice(&[
+                l, r, lu, ru, lb[0], lb[1], lb[2], lb[3], rb[0], rb[1], rb[2], rb[3],
+            ]);
             true
         })?;
         if !complete {
@@ -666,6 +709,32 @@ mod work_budget_tests {
                         decode_subrow_bits(&raw, count, y, s),
                         "mismatch at y={y} s={s} samples={samples}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_multi_span_rows_preserve_gaps_phase_and_signed_remainders() {
+        for i in 0..16 {
+            let dx = i as f64 / 23.0;
+            let polygons = [0., 7., 15.].map(|x| Contour {
+                closed: true,
+                points: [(0., 0.), (4., 0.), (4., 6.), (2., 7.), (3., 10.), (0., 10.)]
+                    .map(|(u, v)| Point::new(x + u - 0.125 + dx, v + dx))
+                    .to_vec(),
+            });
+            let clip = Rect::new(-2, -3, 26, 16);
+            for even_odd in [true, false] {
+                let raw = AreaProgram::area_at_rect(&polygons, clip, even_odd).unwrap();
+                let compact = AreaProgram::compile_crop(&polygons, clip, even_odd, false).unwrap();
+                for y in clip.y..clip.bottom() {
+                    for sub in 0..8 {
+                        assert_eq!(
+                            decode_subrow_bits(&raw, 8, y, sub),
+                            decode_subrow_bits(&compact, 8, y, sub)
+                        );
+                    }
                 }
             }
         }

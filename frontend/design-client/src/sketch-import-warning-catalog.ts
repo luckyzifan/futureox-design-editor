@@ -6,7 +6,7 @@ type BilingualMessage = readonly [zh: string, en: string]
 /** Complete user-facing translations for kernel Sketch / PDF compatibility
  * diagnostic codes (`interop.rs`, `interop/*.rs`, `pdf_import.rs`). Keys match
  * either the bare diagnostic token or the payload after a `Sketch: ` prefix. */
-const SKETCH_DIAGNOSTIC_CATALOG: Readonly<Record<string, BilingualMessage>> = Object.freeze({
+export const SKETCH_DIAGNOSTIC_CATALOG: Readonly<Record<string, BilingualMessage>> = Object.freeze({
   // Constraints, layout & resizing
   'legacy-mixed-flex-constraints-require-native-resize': [
     '部分图层使用了旧版 Sketch 混合弹性缩放约束，调整父级尺寸时表现可能与 Sketch 略有差异；原始约束已保留。',

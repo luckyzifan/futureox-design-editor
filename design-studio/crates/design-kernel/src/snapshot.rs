@@ -93,7 +93,10 @@ impl NodeStore {
         let mut result_by_id = self.by_id.clone();
         let mut previous = self.nodes.iter().peekable();
         for (id, node) in nodes {
-            while previous.peek().is_some_and(|(old_id, _)| old_id.as_str() < id.as_str()) {
+            while previous
+                .peek()
+                .is_some_and(|(old_id, _)| old_id.as_str() < id.as_str())
+            {
                 let (removed, _) = previous.next().expect("peeked previous node");
                 result.remove(removed);
                 result_by_id.remove(removed);
@@ -161,7 +164,6 @@ impl NodeStore {
         Some(removed)
     }
 
-    #[cfg(test)]
     pub(crate) fn shares_node_ids(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.node_ids, &other.node_ids)
     }
@@ -194,7 +196,6 @@ impl NodeStore {
         document
     }
 }
-
 
 /// Inspect an already successfully parsed document JSON buffer, without cloning
 /// strings or serializing nodes. Signed-zero numeric values (including exponent
@@ -251,9 +252,15 @@ fn json_supports_exact_float_equality(json: &str) -> bool {
                 }
                 // Use serde_json's own numeric conversion, including f32 fields:
                 // -1e-999 can become -0 even though it does not begin with -0.
-                let Ok(wide) = serde_json::from_slice::<f64>(token) else { return false; };
-                let Ok(narrow) = serde_json::from_slice::<f32>(token) else { return false; };
-                if (wide == 0.0 && wide.is_sign_negative()) || (narrow == 0.0 && narrow.is_sign_negative()) {
+                let Ok(wide) = serde_json::from_slice::<f64>(token) else {
+                    return false;
+                };
+                let Ok(narrow) = serde_json::from_slice::<f32>(token) else {
+                    return false;
+                };
+                if (wide == 0.0 && wide.is_sign_negative())
+                    || (narrow == 0.0 && narrow.is_sign_negative())
+                {
                     return false;
                 }
             }
@@ -439,15 +446,31 @@ mod tests {
     }
     #[test]
     fn exact_float_json_scan_handles_escaped_strings_nested_values_and_underflow() {
-        for json in [r#"{"x":-0}"#, r#"{"x":-0.0}"#, r#"{"nested":{"x":[-0e4]}}"#,
-                     r#"{"x":-1e-999}"#, r#"{"x":-1e-99}"#] {
-            assert!(!json_supports_exact_float_equality(json), "unsafe numeric token: {json}");
+        for json in [
+            r#"{"x":-0}"#,
+            r#"{"x":-0.0}"#,
+            r#"{"nested":{"x":[-0e4]}}"#,
+            r#"{"x":-1e-999}"#,
+            r#"{"x":-1e-99}"#,
+        ] {
+            assert!(
+                !json_supports_exact_float_equality(json),
+                "unsafe numeric token: {json}"
+            );
         }
-        for json in [r#"{"x":0.0,"negative":-1.0,"fraction":-0.25}"#,
-                     r#"{"text":"-0 -1e-999","nested":[1e-999,0]}"#,
-                     r#"{"text":"escaped\" -0 \\","next":-1.0}"#] {
-            assert!(serde_json::from_str::<serde_json::Value>(json).is_ok(), "test JSON must be valid");
-            assert!(json_supports_exact_float_equality(json), "safe numeric projection: {json}");
+        for json in [
+            r#"{"x":0.0,"negative":-1.0,"fraction":-0.25}"#,
+            r#"{"text":"-0 -1e-999","nested":[1e-999,0]}"#,
+            r#"{"text":"escaped\" -0 \\","next":-1.0}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<serde_json::Value>(json).is_ok(),
+                "test JSON must be valid"
+            );
+            assert!(
+                json_supports_exact_float_equality(json),
+                "safe numeric projection: {json}"
+            );
         }
     }
 
@@ -465,14 +488,24 @@ mod tests {
         let old_sibling = updated.arc_ptr("n1").unwrap();
         let replaced = updated.replacing_nodes(document.nodes.clone(), &json);
         assert!(replaced.exact_float_equality_safe);
-        assert_ne!(replaced.arc_ptr("n1").unwrap(), old_sibling, "unknown typed state conservatively gets a fresh projection");
+        assert_ne!(
+            replaced.arc_ptr("n1").unwrap(),
+            old_sibling,
+            "unknown typed state conservatively gets a fresh projection"
+        );
         let mut inserted = cloned;
-        let mut node = sample_node("n0", "frame"); node.opacity = -0.0;
+        let mut node = sample_node("n0", "frame");
+        node.opacity = -0.0;
         inserted.insert(node);
         assert!(!inserted.exact_float_equality_safe);
         let replaced = inserted.replacing_nodes(document.nodes.clone(), &json);
-        assert_eq!(replaced.get("n0").unwrap().opacity.to_bits(), document.nodes["n0"].opacity.to_bits());
-        assert!(initial.exact_float_equality_safe, "writes cannot invalidate an immutable old snapshot");
+        assert_eq!(
+            replaced.get("n0").unwrap().opacity.to_bits(),
+            document.nodes["n0"].opacity.to_bits()
+        );
+        assert!(
+            initial.exact_float_equality_safe,
+            "writes cannot invalidate an immutable old snapshot"
+        );
     }
-
 }

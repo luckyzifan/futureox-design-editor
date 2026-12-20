@@ -598,14 +598,53 @@ pub fn to_sdr(
 /// The divisor 255 is odd, so an exact byte product cannot land on a half tie.
 #[inline]
 pub fn premultiplied_srgb8([r, g, b, alpha]: [u8; 4]) -> Pixel {
-    let alpha = u16::from(alpha);
-    let premultiply = |channel| f32::from((u16::from(channel) * alpha + 127) / 255) / 255.;
-    Pixel([
-        premultiply(r),
-        premultiply(g),
-        premultiply(b),
-        f32::from(alpha) / 255.,
-    ])
+    #[cfg(target_arch = "aarch64")]
+    {
+        // Compensated multiply: round(x*r_lo + x*r_hi) is bit-identical to
+        // IEEE x/255 for every byte 0..=255 (exhaustively verified), and maps
+        // to one fmul plus one fmla instead of a scalar/vector fdiv.
+        const R_HI: f32 = 1.0 / 255.0;
+        const R_LO: f32 = -2.319_175_824e-10;
+        #[inline(always)]
+        fn unorm8_to_f32(byte: u8) -> f32 {
+            let x = f32::from(byte);
+            x.mul_add(R_HI, x * R_LO)
+        }
+        let alpha_u16 = u16::from(alpha);
+        let premultiply =
+            |channel: u8| unorm8_to_f32(((u16::from(channel) * alpha_u16 + 127) / 255) as u8);
+        Pixel([
+            premultiply(r),
+            premultiply(g),
+            premultiply(b),
+            unorm8_to_f32(alpha),
+        ])
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let alpha = u16::from(alpha);
+        let premultiply = |channel| f32::from((u16::from(channel) * alpha + 127) / 255) / 255.;
+        Pixel([
+            premultiply(r),
+            premultiply(g),
+            premultiply(b),
+            f32::from(alpha) / 255.,
+        ])
+    }
+}
+
+/// Batch conversion of straight sRGB8 RGBA bytes into premultiplied `Pixel`s,
+/// bit-identical to `premultiplied_srgb8` across all 65,536 `(channel, alpha)` pairs.
+#[inline]
+pub fn premultiplied_srgb8_slice(src_rgba8: &[u8], dst: &mut [Pixel]) {
+    futureox_design_native_accel::premultiplied_srgb8_pixels(src_rgba8, dst);
+}
+
+/// Batch conversion of straight sRGB8 RGBA bytes into flat premultiplied RGBA32F words,
+/// bit-identical to `premultiplied_srgb8` across all 65,536 `(channel, alpha)` pairs.
+#[inline]
+pub fn premultiplied_srgb8_f32_slice(src_rgba8: &[u8], dst_f32: &mut [f32]) {
+    futureox_design_native_accel::premultiplied_srgb8_batch(src_rgba8, dst_f32);
 }
 
 fn encode_sdr_channel(linear: f32) -> f32 {
@@ -682,6 +721,75 @@ impl SdrStorage {
             .rgba8_quantized()
         }
     }
+
+    /// SIMD-accelerated batch `SdrStorage::pixel` over flat linear RGBA32F slices into `dst`.
+    /// Opaque finite pixels run through hardware gather/LUT SIMD; translucent or NaN pixels
+    /// delegate to exact scalar `self.pixel` so output is 0-ULP bit-identical.
+    pub fn encode_pixels(&self, src_f32x4: &[f32], dst: &mut [Pixel]) {
+        const CHUNK: usize = 4096;
+        let total = (src_f32x4.len() / 4).min(dst.len());
+        let mut flags = [0_u8; CHUNK];
+        let mut offset = 0;
+        while offset < total {
+            let n = (total - offset).min(CHUNK);
+            let src_chunk = &src_f32x4[offset * 4..(offset + n) * 4];
+            let dst_chunk = &mut dst[offset..offset + n];
+            let flagged = futureox_design_native_accel::sdr_storage_encode_pixels(
+                src_chunk,
+                dst_chunk,
+                &self.thresholds,
+                &self.coarse,
+                &mut flags[..n],
+            );
+            if flagged > 0 {
+                for i in 0..n {
+                    if flags[i] != 0 {
+                        let base = i * 4;
+                        dst_chunk[i] = self.pixel([
+                            src_chunk[base],
+                            src_chunk[base + 1],
+                            src_chunk[base + 2],
+                            src_chunk[base + 3],
+                        ]);
+                    }
+                }
+            }
+            offset += n;
+        }
+    }
+
+    /// In-place SIMD-accelerated batch `SdrStorage::pixel` over a flat linear RGBA32F slice.
+    pub fn encode_in_place(&self, pixels_f32x4: &mut [f32]) {
+        const CHUNK: usize = 4096;
+        let total = pixels_f32x4.len() / 4;
+        let mut flags = [0_u8; CHUNK];
+        let mut offset = 0;
+        while offset < total {
+            let n = (total - offset).min(CHUNK);
+            let chunk = &mut pixels_f32x4[offset * 4..(offset + n) * 4];
+            let flagged = futureox_design_native_accel::sdr_storage_encode_in_place_f32x4(
+                chunk,
+                &self.thresholds,
+                &self.coarse,
+                &mut flags[..n],
+            );
+            if flagged > 0 {
+                for i in 0..n {
+                    if flags[i] != 0 {
+                        let base = i * 4;
+                        let px = self.pixel([
+                            chunk[base],
+                            chunk[base + 1],
+                            chunk[base + 2],
+                            chunk[base + 3],
+                        ]);
+                        chunk[base..base + 4].copy_from_slice(&px.0);
+                    }
+                }
+            }
+            offset += n;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -730,6 +838,29 @@ mod sdr_storage_tests {
                 actual,
                 SdrStorage::shared().pixel(linear.0).0.map(f32::to_bits)
             );
+        }
+    }
+
+    #[test]
+    fn premultiplied_srgb8_compensated_multiply_matches_divide_for_all_byte_pairs() {
+        for alpha in 0..=255_u8 {
+            for channel in 0..=255_u8 {
+                let expected_alpha = f32::from(alpha) / 255.;
+                let expected_channel =
+                    f32::from((u16::from(channel) * u16::from(alpha) + 127) / 255) / 255.;
+                let actual = premultiplied_srgb8([channel, channel, channel, alpha]);
+                assert_eq!(
+                    actual.0.map(f32::to_bits),
+                    [
+                        expected_channel,
+                        expected_channel,
+                        expected_channel,
+                        expected_alpha
+                    ]
+                    .map(f32::to_bits),
+                    "channel {channel} alpha {alpha}"
+                );
+            }
         }
     }
 
@@ -843,5 +974,78 @@ mod exif_tests {
         invalid[3] = 43;
         assert!(exif_orientation(&invalid).is_err());
         assert!(exif_orientation(&[0; 4 * 1024 * 1024 + 1]).is_err());
+    }
+    #[test]
+    fn batch_premultiplied_srgb8_and_sdr_storage_match_scalar_bit_exact() {
+        let mut bytes = Vec::with_capacity(515 * 4);
+        for i in 0..515_usize {
+            bytes.extend_from_slice(&[
+                (i * 13) as u8,
+                (255 - (i % 256)) as u8,
+                (i * 7 + 3) as u8,
+                (i % 256) as u8,
+            ]);
+        }
+        let mut dst_pixels = vec![super::Pixel::default(); 515];
+        let mut dst_f32 = vec![0.0_f32; 515 * 4];
+        super::premultiplied_srgb8_slice(&bytes, &mut dst_pixels);
+        super::premultiplied_srgb8_f32_slice(&bytes, &mut dst_f32);
+        for i in 0..515 {
+            let expected = super::premultiplied_srgb8([
+                bytes[i * 4],
+                bytes[i * 4 + 1],
+                bytes[i * 4 + 2],
+                bytes[i * 4 + 3],
+            ]);
+            assert_eq!(
+                dst_pixels[i].0.map(f32::to_bits),
+                expected.0.map(f32::to_bits)
+            );
+            assert_eq!(
+                [
+                    dst_f32[i * 4].to_bits(),
+                    dst_f32[i * 4 + 1].to_bits(),
+                    dst_f32[i * 4 + 2].to_bits(),
+                    dst_f32[i * 4 + 3].to_bits(),
+                ],
+                expected.0.map(f32::to_bits)
+            );
+        }
+
+        let storage = super::SdrStorage::shared();
+        let mut linear = Vec::with_capacity(67 * 4);
+        for i in 0..67_usize {
+            let a = if i % 11 == 0 { 0.5 } else { 1.0 };
+            let r = if i == 3 {
+                -0.0
+            } else if i == 19 {
+                f32::NAN
+            } else {
+                (i as f32) / 60.0 - 0.05
+            };
+            linear.extend_from_slice(&[r, (i as f32) / 64.0, 1.0 - (i as f32) / 70.0, a]);
+        }
+        let mut out_px = vec![super::Pixel::default(); 67];
+        storage.encode_pixels(&linear, &mut out_px);
+        let mut in_place = linear.clone();
+        storage.encode_in_place(&mut in_place);
+        for i in 0..67 {
+            let exp = storage.pixel([
+                linear[i * 4],
+                linear[i * 4 + 1],
+                linear[i * 4 + 2],
+                linear[i * 4 + 3],
+            ]);
+            assert_eq!(out_px[i].0.map(f32::to_bits), exp.0.map(f32::to_bits));
+            assert_eq!(
+                [
+                    in_place[i * 4].to_bits(),
+                    in_place[i * 4 + 1].to_bits(),
+                    in_place[i * 4 + 2].to_bits(),
+                    in_place[i * 4 + 3].to_bits(),
+                ],
+                exp.0.map(f32::to_bits)
+            );
+        }
     }
 }
