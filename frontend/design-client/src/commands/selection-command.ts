@@ -99,6 +99,14 @@ function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParen
   assertStructuralParent(doc, targetParent, index.parents)
   if (section && doc.nodes[targetParent] && (doc.nodes[targetParent].kind !== 'section' || doc.nodes[targetParent].componentSet))
     reject('invalid_parent', 'Sections must be on a page or inside another section')
+  if (!section) {
+    for (let at: string | undefined = targetParent; at && doc.nodes[at]; at = index.parents.get(at)) {
+      const ancestor = doc.nodes[at]
+      if (ancestor.componentSet)
+        reject('instance_structure', 'Component sets only contain main components and nested sections')
+      if (ancestor.component || ancestor.instance || ancestor.instanceOrigin) break
+    }
+  }
   if (!allowLayoutParent && activeLayout(doc.nodes[targetParent]))
     reject('unsupported_layout_topology', 'Grouping in auto-layout requires a layout-aware command')
   if (doc.nodes[targetParent]?.booleanOperation)
@@ -120,7 +128,7 @@ function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParen
   }
   for (const id of index.ids) {
     const n = doc.nodes[id]
-    if (n.instanceOrigin || !section && (n.component || n.componentSet || n.instance))
+    if (n.instanceOrigin)
       reject('instance_structure', 'Component and instance containers require their dedicated structural operations')
   }
   return targetParent

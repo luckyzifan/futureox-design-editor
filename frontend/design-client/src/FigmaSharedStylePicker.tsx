@@ -69,6 +69,16 @@ export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedS
   return true
 }
 
+function clearStyleRefs(refs: Record<string, string>, styleId: string): string[] {
+  const removed: string[] = []
+  for (const [refField, refId] of Object.entries(refs)) {
+    if (refId !== styleId) continue
+    delete refs[refField]
+    removed.push(refField)
+  }
+  return removed
+}
+
 function captureStyleRecord(field: SharedStyleField, current: DesignNode, name: string): StyleRecord {
   const bindings = captureNodeStyleBindings(field, current)
   const withBindings = bindings ? { bindings } : {}
@@ -305,15 +315,9 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
       const next = captureStyleRecord(field, current, existing.name)
       existing.value = next.value
       if (field === 'strokes') existing.strokes = next.strokes
-      if (field === 'fills' && (current.strokes.length || current.effects.length)) {
-        existing.strokes = jsonClone(current.strokes)
-        existing.effects = jsonClone(current.effects)
-      }
-      const nextBindings = captureNodeStyleBindings(
-        field,
-        current,
-        field === 'fills' && (current.strokes.length > 0 || current.effects.length > 0),
-      )
+      else delete existing.strokes
+      delete existing.effects
+      const nextBindings = captureNodeStyleBindings(field, current)
       if (nextBindings) existing.bindings = nextBindings
       else delete existing.bindings
     })
@@ -324,16 +328,20 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
       if (!draft.designSystem?.styles[styleId]) return
       delete draft.designSystem.styles[styleId]
       for (const candidate of Object.values(draft.nodes)) {
-        if (!candidate.styleRefs) continue
-        let changed = false
-        for (const [refField, refId] of Object.entries(candidate.styleRefs)) {
-          if (refId === styleId) {
-            delete candidate.styleRefs[refField]
-            if (refField === 'fills') delete candidate.sketchLayerStyleOverridden
-            changed = true
-          }
+        if (candidate.styleRefs) {
+          const removed = clearStyleRefs(candidate.styleRefs, styleId)
+          if (removed.includes('fills')) delete candidate.sketchLayerStyleOverridden
+          if (!Object.keys(candidate.styleRefs).length) delete candidate.styleRefs
         }
-        if (changed && !Object.keys(candidate.styleRefs).length) delete candidate.styleRefs
+        const overrides = candidate.instance?.overrides
+        if (!overrides) continue
+        for (const [overrideKey, fields] of Object.entries(overrides)) {
+          const refs = fields.styleRefs
+          if (!refs || typeof refs !== 'object' || Array.isArray(refs)) continue
+          clearStyleRefs(refs as Record<string, string>, styleId)
+          if (!Object.keys(refs).length) delete fields.styleRefs
+          if (!Object.keys(fields).length) delete overrides[overrideKey]
+        }
       }
     })
     if (renamingId === styleId) setRenamingId(null)
