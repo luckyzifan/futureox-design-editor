@@ -409,6 +409,7 @@ export class NavigationBacking {
         tilesCoverBounds([...this.atlas.covered.values()].map((rect,index) => ({...rect,key:String(index),zoom:1,gutter:0})),bounds)))
       this.atlas.complete = true
     this.lastClip=''
+    this.fullClip=undefined
     return true
   }
 
@@ -438,6 +439,7 @@ export class NavigationBacking {
     this.atlas.covered.set(0,bounds)
     this.frame={view:{x:-bounds.x,y:-bounds.y,zoom:1},width:bounds.width,height:bounds.height}
     this.lastClip=''
+    this.fullClip=undefined
     return true
   }
 
@@ -555,7 +557,7 @@ export class NavigationBacking {
     const previous = this.fullClip
     if (!backing.preview && (!this.atlas || this.atlas.complete)) {
       const crop = project(backing, target)
-      if (previous && previous.width === target.width && previous.height === target.height &&
+      if (this.lastClip !== '' && previous && previous.width === target.width && previous.height === target.height &&
           previous.pixelsWide === this.surface.width && previous.pixelsHigh === this.surface.height &&
           sameRect(previous.crop, crop) && sameRect(previous.history, rect)) return
       this.fullClip = { crop, history: rect, width: target.width, height: target.height,
