@@ -46,6 +46,7 @@ export type PluginDataStore = {
   relaunch?: RelaunchStore
   gridStyles?: Record<string, StoredGridStyle>
   nodeGridStyles?: Record<string, string>
+  styleDescriptions?: Record<string, string>
   textStyleMeta?: Record<string, StoredTextStyleMeta>
   counterAxisSpacingLinks?: Record<string, true>
 }
@@ -193,6 +194,24 @@ export function relaunchDataSet(store: PluginDataStore, scope: PluginDataScope, 
     group[field] = Object.keys(table).length ? table : undefined
   }
   store.relaunch = group.nodes || group.pages || group.root ? group : undefined
+}
+
+export function styleDescriptionGet(store: PluginDataStore, styleId: string): string {
+  return store.styleDescriptions?.[styleId] ?? ''
+}
+
+export function styleDescriptionSet(store: PluginDataStore, styleId: string, description: string) {
+  const next = { ...(store.styleDescriptions ?? {}) }
+  if (description) next[styleId] = description
+  else delete next[styleId]
+  store.styleDescriptions = Object.keys(next).length ? next : undefined
+}
+
+export function styleDescriptionDelete(store: PluginDataStore, styleId: string) {
+  if (!store.styleDescriptions?.[styleId]) return
+  const next = { ...store.styleDescriptions }
+  delete next[styleId]
+  store.styleDescriptions = Object.keys(next).length ? next : undefined
 }
 
 export function gridStyleList(store: PluginDataStore): Array<{ id: string } & StoredGridStyle> {
@@ -357,6 +376,7 @@ export function pluginDataEmpty(store: PluginDataStore) {
     !store.relaunch &&
     !store.gridStyles &&
     !store.nodeGridStyles &&
+    !store.styleDescriptions &&
     !store.textStyleMeta &&
     !store.counterAxisSpacingLinks
   )
@@ -412,6 +432,14 @@ function dropMissing(document: DesignDocument, store: PluginDataStore): PluginDa
       Object.entries(store.nodeGridStyles).filter(([nodeId, styleId]) => document.nodes[nodeId] && next.gridStyles?.[styleId]),
     )
     if (Object.keys(kept).length) next.nodeGridStyles = kept
+  }
+  if (store.styleDescriptions) {
+    const styles = document.designSystem?.styles ?? {}
+    const kept = Object.fromEntries(
+      Object.entries(store.styleDescriptions).filter(([styleId, description]) =>
+        Object.hasOwn(styles, styleId) && typeof description === 'string' && description.length > 0 && description.length <= 1000),
+    )
+    if (Object.keys(kept).length) next.styleDescriptions = kept
   }
   if (store.textStyleMeta) {
     const styles = document.designSystem?.styles ?? {}
