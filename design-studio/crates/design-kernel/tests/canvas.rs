@@ -202,3 +202,57 @@ fn pixel_snap_preserves_manual_input_until_an_edit_command_requests_it() {
     );
     assert!(snap_pixel(Point::new(f64::NAN, 0.)).is_err());
 }
+
+#[test]
+fn preview_plan_accepts_common_minified_two_x_viewport() {
+    let mut o = options(2, 0.5);
+    o.width = 1280;
+    o.height = 800;
+    let plan = preview::plan(&o).unwrap();
+    assert_eq!((plan.source.width, plan.source.height), (5120, 3200));
+    let mut one_x = options(1, 0.25);
+    one_x.width = 1280;
+    one_x.height = 800;
+    let plan = preview::plan(&one_x).unwrap();
+    assert_eq!((plan.source.width, plan.source.height), (5120, 3200));
+}
+
+#[test]
+fn tiled_pixel_preview_matches_an_untiled_crop_of_the_same_camera() {
+    let document = json!({
+        "schemaVersion": 1, "id": "tile-preview", "name": "preview",
+        "pages": [{"id": "p", "name": "p", "children": ["a", "b", "c"], "background": "#ffffff"}],
+        "nodes": {
+            "a": {"id": "a", "kind": "rectangle", "transform": [1, 0, 0, 1, 900.125, 100.375],
+                  "width": 300.5, "height": 200.25, "fills": [{"kind": "solid", "color": "#ff0000"}]},
+            "b": {"id": "b", "kind": "ellipse", "transform": [1, 0, 0, 1, 24.5, 20.75],
+                  "width": 80.25, "height": 64.5, "fills": [{"kind": "solid", "color": "#0000ff"}]},
+            "c": {"id": "c", "kind": "rectangle", "transform": [1, 0, 0, 1, 1010.5, 260.25],
+                  "width": 40.5, "height": 300.25, "fills": [{"kind": "solid", "color": "#00aa44"}]}
+        }
+    }).to_string();
+    let mut engine = Engine::new();
+    engine.load_document(&document).unwrap();
+    let mut full = options(2, 0.5);
+    full.width = 1280;
+    full.height = 800;
+    full.transparent = false;
+    let pixels = engine.render(&full).unwrap();
+    assert_eq!(pixels.len(), 1280 * 800 * 4);
+    // This crop spans the first tiled source boundary (output x = 512).
+    let mut crop = full.clone();
+    crop.width = 480;
+    crop.height = 220;
+    crop.view.x = -420.;
+    crop.view.y = -90.;
+    let cropped = engine.render(&crop).unwrap();
+    for y in 0..crop.height as usize {
+        let full_row = ((y + 90) * 1280 + 420) * 4;
+        let crop_row = y * crop.width as usize * 4;
+        assert_eq!(
+            &pixels[full_row..full_row + crop.width as usize * 4],
+            &cropped[crop_row..crop_row + crop.width as usize * 4],
+            "row {y}"
+        );
+    }
+}

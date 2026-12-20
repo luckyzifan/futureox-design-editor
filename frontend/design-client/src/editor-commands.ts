@@ -571,8 +571,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   if (interfacePreference.getSnapshot().uiMode === 'sketch' && command.startsWith('rotate-') &&
       editor.topSelection().some(id => editor.state.doc.nodes[id].kind === 'section')) return
   if (command === 'toggle-outlines') {
-    if (!editor.interactionActive && interfacePreference.getSnapshot().uiMode === 'figma')
-      editor.set({ outlines: !editor.state.outlines })
+    if (!editor.interactionActive) editor.set({ outlines: !editor.state.outlines })
     return
   }
   if (command === 'toggle-pixel-grid') {

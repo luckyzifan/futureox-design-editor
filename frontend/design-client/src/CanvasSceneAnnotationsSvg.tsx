@@ -408,23 +408,54 @@ export function CanvasSceneAnnotationsSvg({
           ))
         })()}
         {(() => {
-          if (hidePanChrome || selection.size !== 1) return null
-          const frame = state.doc.nodes[[...selection][0]]
-          if (!frame || frame.kind !== 'frame' || state.showAuthoredLayout === false) return null
-          if (uiMode === 'sketch' && sketchGridFor(sketchGridMap(state.doc), frame.id).layout) return null
-          const grids = frame.layoutGrids ?? (frame.layoutGrid ? [frame.layoutGrid] : [])
-          return grids.flatMap((grid, index) => {
-            if (!grid.visible) return []
-            return layoutGridRectangles(grid, frame.id, state.doc).map((r, i) => (
-              <polygon
-                key={`layout-grid-${index}-${i}`}
-                points={r.points.map((p) => `${p.x},${p.y}`).join(' ')}
-                fill={grid.color}
-                fillOpacity={grid.opacity}
-                pointerEvents="none"
-                data-testid="authored-layout-grid-band"
-              />
-            ))
+          if (hidePanChrome || state.showAuthoredLayout === false) return null
+          const sketchGrids = uiMode === 'sketch' ? sketchGridMap(state.doc) : undefined
+          const frames = currentScene.entries.filter((entry) => {
+            const frame = state.doc.nodes[entry.id]
+            if (!frame || frame.kind !== 'frame') return false
+            if (uiMode === 'sketch' && sketchGridFor(sketchGrids, frame.id).layout) return false
+            return !!(frame.layoutGrids?.length || frame.layoutGrid)
+          })
+          return frames.flatMap((entry) => {
+            const frame = state.doc.nodes[entry.id]
+            if (!frame) return []
+            const grids = frame.layoutGrids ?? (frame.layoutGrid ? [frame.layoutGrid] : [])
+            return grids.flatMap((grid, index) => {
+              if (!grid.visible) return []
+              return layoutGridRectangles(grid, frame.id, state.doc).map((r, i) => {
+                const key = `layout-grid-${entry.id}-${index}-${i}`
+                const [start, topRight, end, bottomLeft] = r.points
+                const collapsed = (Math.abs(start.x - topRight.x) < 1e-9 && Math.abs(start.y - topRight.y) < 1e-9) ||
+                  (Math.abs(start.x - bottomLeft.x) < 1e-9 && Math.abs(start.y - bottomLeft.y) < 1e-9)
+                if (collapsed) {
+                  return (
+                    <line
+                      key={key}
+                      x1={start.x}
+                      y1={start.y}
+                      x2={end.x}
+                      y2={end.y}
+                      stroke={grid.color}
+                      strokeOpacity={grid.opacity}
+                      strokeWidth={1}
+                      vectorEffect="non-scaling-stroke"
+                      pointerEvents="none"
+                      data-testid="authored-layout-grid-band"
+                    />
+                  )
+                }
+                return (
+                  <polygon
+                    key={key}
+                    points={r.points.map((p) => `${p.x},${p.y}`).join(' ')}
+                    fill={grid.color}
+                    fillOpacity={grid.opacity}
+                    pointerEvents="none"
+                    data-testid="authored-layout-grid-band"
+                  />
+                )
+              })
+            })
           })
         })()}
         {zoom <= 16 &&
