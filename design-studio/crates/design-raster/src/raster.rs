@@ -47,7 +47,10 @@ impl SampleMasks {
         let rect = self.rect.intersect(other.rect);
         let mut data = vec![0_u8; rect.pixels()];
         if rect.empty() {
-            return Self { rect, data: Arc::new(data) };
+            return Self {
+                rect,
+                data: Arc::new(data),
+            };
         }
         let width = rect.w as usize;
         let self_x = (i64::from(rect.x) - i64::from(self.rect.x)) as usize;
@@ -67,7 +70,10 @@ impl SampleMasks {
                 *dst = av & bv;
             }
         }
-        Self { rect, data: Arc::new(data) }
+        Self {
+            rect,
+            data: Arc::new(data),
+        }
     }
 }
 
@@ -242,11 +248,7 @@ fn stamp_horizontal_pixel_bars(cs: &[Contour], mask: &mut Mask) -> Result<bool, 
             return Ok(false);
         };
         let width = x1 - x0;
-        if y0.fract() != 0.
-            || x0.fract() != 0.
-            || y1 != y0 + 1.
-            || !(width > 0. && width <= 1.)
-        {
+        if y0.fract() != 0. || x0.fract() != 0. || y1 != y0 + 1. || !(width > 0. && width <= 1.) {
             return Ok(false);
         }
         let x = x0 as i32;
@@ -298,8 +300,13 @@ impl RasterWorkspace {
         if !rect.empty() {
             self.sample_spans(cs, rect, even_odd, None, |row, l, r| {
                 let bit = 1 << (row % 4);
-                for chunk in data[pixel_span(rect, row, l, r)].chunks_mut(4096) {
-                    checkpoint()?;
+                for (ci, chunk) in data[pixel_span(rect, row, l, r)]
+                    .chunks_mut(4096)
+                    .enumerate()
+                {
+                    if ci > 0 {
+                        checkpoint()?;
+                    }
                     for value in chunk {
                         *value |= bit;
                     }
@@ -331,10 +338,16 @@ impl RasterWorkspace {
             return Ok(mask);
         }
         self.sample_spans(cs, rect, even_odd, sample, |row, l, r| {
-            for chunk in mask.data[pixel_span(rect, row, l, r)].chunks_mut(4096) {
-                checkpoint()?;
+            let delta = if sample.is_some() { 1. } else { 0.25 };
+            for (ci, chunk) in mask.data[pixel_span(rect, row, l, r)]
+                .chunks_mut(4096)
+                .enumerate()
+            {
+                if ci > 0 {
+                    checkpoint()?;
+                }
                 for value in chunk {
-                    *value += if sample.is_some() { 1. } else { 0.25 };
+                    *value += delta;
                 }
             }
             Ok(true)
@@ -383,10 +396,15 @@ impl RasterWorkspace {
                 let row = (y - rect.y) as usize * rect.w as usize;
                 let inside_y = y >= full_y0 && y <= full_y1;
                 let ix0 = if inside_y { x_lo.max(full_x0) } else { x_hi };
-                let ix1 = if inside_y { (x_hi - 1).min(full_x1) } else { x_lo - 1 };
+                let ix1 = if inside_y {
+                    (x_hi - 1).min(full_x1)
+                } else {
+                    x_lo - 1
+                };
                 for x in x_lo..ix0.max(x_lo).min(x_hi) {
                     let i = row + (x - rect.x) as usize;
-                    mask.data[i] = crate::coverage::rectangle_pixel(bounds, x as f64, y as f64) as f32;
+                    mask.data[i] =
+                        crate::coverage::rectangle_pixel(bounds, x as f64, y as f64) as f32;
                 }
                 if ix1 >= ix0 && ix0 >= x_lo && ix1 < x_hi {
                     let i0 = row + (ix0 - rect.x) as usize;
@@ -394,7 +412,8 @@ impl RasterWorkspace {
                 }
                 for x in (ix1 + 1).max(x_lo)..x_hi {
                     let i = row + (x - rect.x) as usize;
-                    mask.data[i] = crate::coverage::rectangle_pixel(bounds, x as f64, y as f64) as f32;
+                    mask.data[i] =
+                        crate::coverage::rectangle_pixel(bounds, x as f64, y as f64) as f32;
                 }
             }
             return Ok(mask);
@@ -455,23 +474,48 @@ impl RasterWorkspace {
 }
 
 // Geometry-only consumers validate once before entering these scanners.
-pub fn visit_sample_spans(
+pub fn visit_sample_spans_with(
+    workspace: &mut RasterWorkspace,
     cs: &[Contour],
     rect: Rect,
     even_odd: bool,
     sample: Option<usize>,
     mut emit: impl FnMut(u32, f64, f64) -> bool,
 ) -> Result<bool, String> {
-    RasterWorkspace::default()
-        .sample_spans(cs, rect, even_odd, sample, |row, l, r| Ok(emit(row, l, r)))
+    workspace.sample_spans(cs, rect, even_odd, sample, |row, l, r| Ok(emit(row, l, r)))
 }
-pub fn visit_spans(
+pub fn visit_sample_spans(
+    cs: &[Contour],
+    rect: Rect,
+    even_odd: bool,
+    sample: Option<usize>,
+    emit: impl FnMut(u32, f64, f64) -> bool,
+) -> Result<bool, String> {
+    visit_sample_spans_with(
+        &mut RasterWorkspace::default(),
+        cs,
+        rect,
+        even_odd,
+        sample,
+        emit,
+    )
+}
+pub fn visit_spans_with(
+    workspace: &mut RasterWorkspace,
     cs: &[Contour],
     rect: Rect,
     even_odd: bool,
     mut emit: impl FnMut(u32, f64, f64) -> bool,
 ) -> Result<bool, String> {
-    RasterWorkspace::default().area_spans(cs, rect, even_odd, |row, l, r| Ok(emit(row, l, r)))
+    workspace.area_spans(cs, rect, even_odd, |row, l, r| Ok(emit(row, l, r)))
+}
+pub fn visit_spans(
+    cs: &[Contour],
+    rect: Rect,
+    even_odd: bool,
+    emit: impl FnMut(u32, f64, f64) -> bool,
+) -> Result<bool, String> {
+    visit_spans_with(&mut RasterWorkspace::default(), cs, rect, even_odd, emit)
 }
 #[cfg(test)]
 pub use scan::check_work;
@@ -504,15 +548,21 @@ mod mask_bar_tests {
         for coverage in 1u16..=255 {
             let width = f64::from(coverage) / 255.;
             let contour = bar(width);
-            let stamped = try_rasterize(std::slice::from_ref(&contour), Rect::new(0, 0, 1, 1), false)
-                .unwrap()
-                .data[0];
+            let stamped =
+                try_rasterize(std::slice::from_ref(&contour), Rect::new(0, 0, 1, 1), false)
+                    .unwrap()
+                    .data[0];
             let mut scanned = 0f32;
             workspace
-                .area_spans(std::slice::from_ref(&contour), Rect::new(0, 0, 1, 1), false, |_row, left, right| {
-                    scanned += ((right.min(1.) - left.max(0.)).max(0.) / 8.) as f32;
-                    Ok(true)
-                })
+                .area_spans(
+                    std::slice::from_ref(&contour),
+                    Rect::new(0, 0, 1, 1),
+                    false,
+                    |_row, left, right| {
+                        scanned += ((right.min(1.) - left.max(0.)).max(0.) / 8.) as f32;
+                        Ok(true)
+                    },
+                )
                 .unwrap();
             assert_eq!(
                 stamped.to_bits(),
@@ -618,7 +668,6 @@ mod mask_bar_tests {
     }
 }
 
-
 #[cfg(test)]
 mod intersect_tests {
     use super::*;
@@ -630,7 +679,10 @@ mod intersect_tests {
                 data.push(f(x, y));
             }
         }
-        SampleMasks { rect, data: Arc::new(data) }
+        SampleMasks {
+            rect,
+            data: Arc::new(data),
+        }
     }
     fn reference(a: &SampleMasks, b: &SampleMasks) -> SampleMasks {
         let rect = a.rect.intersect(b.rect);
@@ -644,7 +696,10 @@ mod intersect_tests {
                 }
             }
         }
-        SampleMasks { rect, data: Arc::new(data) }
+        SampleMasks {
+            rect,
+            data: Arc::new(data),
+        }
     }
     #[test]
     fn intersect_matches_reference_across_origins_and_overlaps() {
@@ -656,7 +711,9 @@ mod intersect_tests {
             (Rect::new(0, 0, 1, 9), Rect::new(0, 4, 1, 5)),
         ];
         for (ar, br) in cases {
-            let a = mask(ar, |x, y| (x as u8).wrapping_mul(37) ^ (y as u8).wrapping_mul(11));
+            let a = mask(ar, |x, y| {
+                (x as u8).wrapping_mul(37) ^ (y as u8).wrapping_mul(11)
+            });
             let b = mask(br, |x, y| (x as u8).wrapping_mul(17).wrapping_add(y as u8));
             let expected = reference(&a, &b);
             let actual = a.intersect(&b);
