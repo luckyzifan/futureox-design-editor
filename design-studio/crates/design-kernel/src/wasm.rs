@@ -1898,9 +1898,7 @@ impl VectorEngine {
             .fonts
             .node_layout(&node, font::node_wrap_limit(&node))
             .map_err(|e| JsValue::from_str(&e))?;
-        layout
-            .query_json()
-            .map_err(|e| JsValue::from_str(&format!("{e}")))
+        layout.query_json().map_err(|e| e.to_string().into())
     }
     pub fn text_vertical_measurement(&self, node: &str) -> Result<String, JsValue> {
         let node: scene::Node =
