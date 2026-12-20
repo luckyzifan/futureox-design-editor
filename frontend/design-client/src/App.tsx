@@ -3259,7 +3259,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     : figmaDev
       ? (['comments', 'annotate'].includes(s.tool) || !!s.commentDraft || !!s.commentSelection
           ? <ReviewsPanel editor={editor} />
-          : <Suspense fallback={null}><DevInspector key={`${s.version}:${s.selection.join(',')}`} editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} syntax={devSyntax} onSyntaxChange={setDevSyntax} /></Suspense>)
+          : <Suspense fallback={null}><DevInspector editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} syntax={devSyntax} onSyntaxChange={setDevSyntax} /></Suspense>)
     : ['comments','annotate'].includes(s.tool) ? <ReviewsPanel editor={editor} />
     : uiMode === 'figma' && activeProperties === 'prototype' ?
       <DesignTools editor={editor} initialTab="prototype" embedded onClose={() => setPropertiesTab('design')}

@@ -1,5 +1,6 @@
 import type { Bounds, Matrix, Point } from './model'
 import type { TextVerticalMeasurement } from './kernel/picking'
+import { convertDevLength, type DevUnit } from './ruler-units'
 export type MeasurementAxis = 'horizontal' | 'vertical'
 export type Measurement = { from: Point; to: Point; distance: number; axis: MeasurementAxis; tick?: boolean; role?: 'box' | 'span' | 'gap' | 'padding'; dash?: boolean }
 export type SpacingPill = { text: string; anchor: Point; offset: Point }
@@ -118,10 +119,10 @@ export function measurementTicks(measurement: Pick<Measurement, 'from' | 'to' | 
 /** Screen-pixel label placement. Padding pills sit below a horizontal line and
  * to the right of a vertical line. Other segments keep the shorter label
  * stepped off the ticks. The offset is the text baseline. */
-export function measurementLabel(measurement: Measurement, zoom = 1): { anchor: Point; offset: Point } {
+export function measurementLabel(measurement: Measurement, zoom = 1, unit: DevUnit = 'px'): { anchor: Point; offset: Point } {
   const anchor = { x: (measurement.from.x + measurement.to.x) / 2, y: (measurement.from.y + measurement.to.y) / 2 }
   if (measurement.role === 'padding') {
-    const text = distanceText(measurement.distance)
+    const text = formattedDistance(measurement.distance, unit)
     const baselineFromTop = DISTANCE_PILL_FONT_SIZE + DISTANCE_PILL_BASELINE_LEAD
     if (measurement.axis === 'vertical') {
       const boxW = selectionChromeChipWidth(text, DISTANCE_PILL_FONT_SIZE) + DISTANCE_PILL_PAD_X * 2
@@ -176,6 +177,8 @@ export function measurementHoverTarget(
 }
 
 const distanceText = (value: number) => String(Number(value.toFixed(2)))
+const formattedDistance = (value: number, unit: DevUnit = 'px') =>
+  unit === 'px' ? distanceText(value) : `${distanceText(convertDevLength(value, unit))}${unit}`
 const boxEdges = (box: Bounds): Measurement[] => [
   segment(box.x, box.y, box.x + box.width, box.y, 'horizontal'),
   segment(box.x + box.width, box.y, box.x + box.width, box.y + box.height, 'vertical'),
@@ -187,15 +190,15 @@ const boxEdges = (box: Bounds): Measurement[] => [
  * Separated siblings show only the outer-edge gap. Figma 126 and Sketch 2026
  * do not draw each shape's width or height through its interior. A gap too
  * small for one pill is labeled at both ends of the seam. */
-export function spacingDiagram(selection: Bounds, target: Bounds, zoom = 1): { lines: Measurement[]; pills: SpacingPill[] } {
+export function spacingDiagram(selection: Bounds, target: Bounds, zoom = 1, unit: DevUnit = 'px'): { lines: Measurement[]; pills: SpacingPill[] } {
   const scale = Number.isFinite(zoom) && zoom > EPS ? zoom : 1
   const pills: SpacingPill[] = []
   const outline = [...boxEdges(selection), ...boxEdges(target)]
   if (encloses(selection, target) || encloses(target, selection)) {
     const gaps = measureBounds(selection, target).map(item => ({ ...item, tick: false, role: 'padding' as const }))
     for (const line of gaps) {
-      const placed = measurementLabel(line, scale)
-      pills.push({ text: distanceText(line.distance), anchor: placed.anchor, offset: placed.offset })
+      const placed = measurementLabel(line, scale, unit)
+      pills.push({ text: formattedDistance(line.distance, unit), anchor: placed.anchor, offset: placed.offset })
     }
     return { lines: [...outline, ...gaps], pills }
   }
@@ -209,7 +212,7 @@ export function spacingDiagram(selection: Bounds, target: Bounds, zoom = 1): { l
     const line: Measurement = horizontal
       ? { ...segment(along - gap / 2, (cross0 + cross1) / 2, along + gap / 2, (cross0 + cross1) / 2, 'horizontal'), tick: true, role: 'gap' }
       : { ...segment((cross0 + cross1) / 2, along - gap / 2, (cross0 + cross1) / 2, along + gap / 2, 'vertical'), tick: true, role: 'gap' }
-    const label = distanceText(gap)
+    const label = formattedDistance(gap, unit)
     const next: SpacingPill[] = gap * scale < 18
       ? horizontal
         ? [
@@ -239,8 +242,8 @@ export function spacingDiagram(selection: Bounds, target: Bounds, zoom = 1): { l
   }
   const gaps = measureBounds(selection, target).map(item => ({ ...item, tick: true, role: 'gap' as const }))
   for (const line of gaps) {
-    const placed = measurementLabel(line, scale)
-    pills.push({ text: distanceText(line.distance), anchor: placed.anchor, offset: placed.offset })
+    const placed = measurementLabel(line, scale, unit)
+    pills.push({ text: formattedDistance(line.distance, unit), anchor: placed.anchor, offset: placed.offset })
   }
   return { lines: [...outline, ...gaps], pills }
 }
@@ -344,9 +347,9 @@ export function guideSpacingAvailable(guide: { axis: 'x' | 'y' | null; from: Poi
 }
 
 /** Authored positions of two guides. No spacing line: the reader subtracts. */
-export function guidePositionReadout(positions: readonly number[], at: Point): SpacingPill[] {
+export function guidePositionReadout(positions: readonly number[], at: Point, unit: DevUnit = 'px'): SpacingPill[] {
   return positions.map((position, index) => ({
-    text: distanceText(position),
+    text: formattedDistance(position, unit),
     anchor: at,
     offset: { x: 12, y: -14 - index * 18 },
   }))
@@ -361,7 +364,7 @@ export function measureAnchors(from: Point, to: Point): Measurement[] {
 }
 
 /** Dashed width/height rectangle from a selected anchor to the pointer. */
-export function anchorPlacementBox(from: Point, to: Point): { lines: Measurement[]; pills: SpacingPill[] } {
+export function anchorPlacementBox(from: Point, to: Point, unit: DevUnit = 'px'): { lines: Measurement[]; pills: SpacingPill[] } {
   const x0 = Math.min(from.x, to.x), y0 = Math.min(from.y, to.y)
   const x1 = Math.max(from.x, to.x), y1 = Math.max(from.y, to.y)
   const width = x1 - x0, height = y1 - y0
@@ -376,17 +379,17 @@ export function anchorPlacementBox(from: Point, to: Point): { lines: Measurement
   ].filter(item => item.distance > EPS)
   const pills: SpacingPill[] = []
   const mid = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 }
-  if (width > EPS) pills.push({ text: distanceText(width), anchor: mid, offset: { x: 0, y: -14 } })
-  if (height > EPS) pills.push({ text: distanceText(height), anchor: mid, offset: { x: 14, y: 0 } })
+  if (width > EPS) pills.push({ text: formattedDistance(width, unit), anchor: mid, offset: { x: 0, y: -14 } })
+  if (height > EPS) pills.push({ text: formattedDistance(height, unit), anchor: mid, offset: { x: 14, y: 0 } })
   return { lines, pills }
 }
 
-export function diagramFromLines(lines: readonly Measurement[], zoom = 1): { lines: Measurement[]; pills: SpacingPill[] } {
+export function diagramFromLines(lines: readonly Measurement[], zoom = 1, unit: DevUnit = 'px'): { lines: Measurement[]; pills: SpacingPill[] } {
   const pills: SpacingPill[] = []
   for (const line of lines) {
     if (line.role === 'box') continue
-    const placed = measurementLabel(line, zoom)
-    pills.push({ text: distanceText(line.distance), anchor: placed.anchor, offset: placed.offset })
+    const placed = measurementLabel(line, zoom, unit)
+    pills.push({ text: formattedDistance(line.distance, unit), anchor: placed.anchor, offset: placed.offset })
   }
   return { lines: [...lines], pills }
 }
@@ -400,7 +403,7 @@ function pointSegmentDistance(point: Point, a: Point, b: Point) {
 }
 
 /** Distance text under the pointer, for the Space readout. Box outlines are not values. */
-export function readoutAtPoint(lines: readonly Measurement[], pills: readonly SpacingPill[], point: Point, zoom: number, slackPx = 8): string | null {
+export function readoutAtPoint(lines: readonly Measurement[], pills: readonly SpacingPill[], point: Point, zoom: number, slackPx = 8, unit: DevUnit = 'px'): string | null {
   const scale = Number.isFinite(zoom) && zoom > EPS ? zoom : 1
   const lineSlack = slackPx / scale
   const pillSlack = 16 / scale
@@ -409,7 +412,7 @@ export function readoutAtPoint(lines: readonly Measurement[], pills: readonly Sp
   for (const line of lines) {
     if (line.role === 'box') continue
     const distance = pointSegmentDistance(point, line.from, line.to)
-    if (distance <= lineSlack && distance <= best) { best = distance; text = distanceText(line.distance) }
+    if (distance <= lineSlack && distance <= best) { best = distance; text = formattedDistance(line.distance, unit) }
   }
   for (const pill of pills) {
     const distance = Math.hypot(point.x - (pill.anchor.x + pill.offset.x / scale), point.y - (pill.anchor.y + pill.offset.y / scale))

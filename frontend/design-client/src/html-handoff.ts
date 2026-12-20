@@ -109,7 +109,10 @@ export function sanitizeHtmlZipName(base: string): string {
 export async function writeClipboardPlainText(text: string): Promise<void> {
   const bridge = desktopBridge()?.clipboard
   if (bridge) {
-    await bridge.write({ text })
+    const result = await bridge.write({ text })
+    if (result.status !== 'ok') {
+      throw new Error(result.status === 'cancelled' ? '复制已取消' : result.message)
+    }
     return
   }
   if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
