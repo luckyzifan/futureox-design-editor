@@ -4201,11 +4201,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               else if (!bitmap && typeof createImageBitmap === 'function' && result.buffer.byteLength) {
                 try {
                   bitmap = await createImageBitmap(
-                    new ImageData(
-                      new Uint8ClampedArray(result.buffer as ArrayBuffer),
-                      tile.width,
-                      tile.height,
-                    ),
+                    rgba8ImageData(new Uint8Array(result.buffer as ArrayBuffer), tile.width, tile.height),
                   )
                 } catch {
                   bitmap = undefined

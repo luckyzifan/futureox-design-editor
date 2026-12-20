@@ -21,6 +21,7 @@ import type { SurfaceProps, PresentedFrame } from './Surface'
 import { KernelClient, RETAINED_DOCUMENT_RELEASE_MS, currentTileSchedulePolicy, renderExecutionPolicy, type TileDamage, type TileResult } from './client'
 import { takeWarmImportCanvas } from './import-canvas-warmup'
 import { paintDamageIntersects } from './paint-damage'
+import { rgba8ImageData } from './rgba8-image-data'
 import { computeLocalizedDocumentDamage, tileOutsideDamage } from './tile-damage-reuse'
 import { recordRenderDiagnostic, renderDiagnosticError, renderDiagnostics } from './render-diagnostics'
 import type { BackendPreference } from './gpu/types'
@@ -334,11 +335,7 @@ const Tile = memo(function Tile({
           // byte fallback covers workers without ImageBitmap decoding.
           if (tile.bitmap) context.drawImage(tile.bitmap, 0, 0)
           else
-            context.putImageData(
-              new ImageData(new Uint8ClampedArray(tile.bytes), tile.width, tile.height),
-              0,
-              0,
-            )
+            context.putImageData(rgba8ImageData(tile.bytes, tile.width, tile.height), 0, 0)
         }
         if (alive) {
           if (tile.lod === true && !managed && publishLod)
