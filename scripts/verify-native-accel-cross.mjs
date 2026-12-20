@@ -30,6 +30,7 @@ export const PORTABLE_C11_UNITS = Object.freeze([
   'sha256_hw.c',
   'platform_shm.c',
   'android_font_ndk.c',
+  'surface_ops_simd.c',
 ])
 
 export const PORTABLE_CPP17_UNITS = Object.freeze([
@@ -41,6 +42,7 @@ export const PORTABLE_CPP17_UNITS = Object.freeze([
   'box_blur_simd.cpp',
   'vector_color_simd.cpp',
   'blur_transpose_simd.cpp',
+  'bilinear_tint_simd.cpp',
 ])
 
 export const DWRITE_ZIG_TARGETS = Object.freeze([
@@ -69,6 +71,7 @@ export const AARCH64_ASM_UNITS = Object.freeze([
   'aarch64_scanline_kernels.S',
   'aarch64_blur_pixel_kernels.S',
   'aarch64_vector_color_kernels.S',
+  'aarch64_resample_tint_kernels.S',
 ])
 
 export const AARCH64_ASM_CONSUMERS = Object.freeze([
@@ -78,6 +81,7 @@ export const AARCH64_ASM_CONSUMERS = Object.freeze([
   'box_blur_simd.cpp',
   'vector_color_simd.cpp',
   'blur_transpose_simd.cpp',
+  'bilinear_tint_simd.cpp',
 ])
 
 function planAssemblyDispatch({ csrcDir, scratch, add, target, cc, cxx, cross }) {
@@ -86,7 +90,9 @@ function planAssemblyDispatch({ csrcDir, scratch, add, target, cc, cxx, cross })
     const command = cpp ? cxx : cc
     const driver = cpp ? 'c++' : 'cc'
     const out = path.join(scratch, `asm-${unit}-${target}.o`)
-    const flags = cpp ? ['-std=c++17', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off'] : ['-std=c11']
+    const flags = cpp
+      ? ['-std=c++17', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off']
+      : ['-std=c11', '-ffp-contract=off']
     add(command, [
       ...(cross ? [driver, '-target', target] : []),
       ...flags, '-DFUTUREOX_HAVE_AARCH64_ASM', '-O3', '-Wall', '-Wextra', '-Werror',
@@ -245,6 +251,8 @@ function buildCheckPlan({
     path.join(csrcDir, 'scanline_simd.hpp'),
     path.join(csrcDir, 'box_blur_simd.hpp'),
     path.join(csrcDir, 'vector_color_simd.hpp'),
+    path.join(csrcDir, 'surface_ops_simd.h'),
+    path.join(csrcDir, 'bilinear_tint_simd.hpp'),
     path.join(csrcDir, 'sha256_hw.h'),
     path.join(csrcDir, 'platform_shm.h'),
     path.join(csrcDir, 'android_font_ndk.h'),
@@ -307,7 +315,7 @@ function buildCheckPlan({
         const outObj = path.join(scratch, `host-${unit}.o`)
         add(
           ccBin,
-          ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', src, '-o', outObj],
+          ['-std=c11', '-O3', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', src, '-o', outObj],
           `host cc ${unit}`,
           outObj,
           { tool: ccBin, unit, target: 'host' },
@@ -409,7 +417,7 @@ function buildCheckPlan({
           const outObj = path.join(scratch, `${unit}-${target}.o`)
           add(
             zigBin,
-            ['cc', '-target', target, '-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', src, '-o', outObj],
+            ['cc', '-target', target, '-std=c11', '-O3', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', src, '-o', outObj],
             `zig cc (${target}) ${unit}`,
             outObj,
             { tool: `${zigBin} cc`, unit, target },

@@ -6,6 +6,7 @@
 
 #include "android_font_ndk.h"
 #include "box_blur_simd.hpp"
+#include "bilinear_tint_simd.hpp"
 #include "cpu_features.h"
 #include "gpu_buffer_simd.hpp"
 #include "image_mipmap_simd.hpp"
@@ -16,6 +17,7 @@
 #include "sha256_hw.h"
 #include "spatial_simd.hpp"
 #include "vector_color_simd.hpp"
+#include "surface_ops_simd.h"
 
 #if defined(__APPLE__)
 #include "apple_iosurface.h"
@@ -550,6 +552,81 @@ static void exercise_phase2_vector_color_kernels() {
     CHECK(out_surf == surf);
 }
 
+static void exercise_wave2_surface_bilinear_tint() {
+    // 1. Alpha finiteness & shadow alpha tint row (including -0.0 and extended-range paint).
+    std::vector<float> alpha_pixels(19 * 4, 0.25f);
+    alpha_pixels[3 * 4 + 3] = -0.0f;
+    CHECK(futureox_simd_surface_alpha_all_finite_f32x4(alpha_pixels.data(), 19) == 1);
+    alpha_pixels[17 * 4 + 3] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(futureox_simd_surface_alpha_all_finite_f32x4(alpha_pixels.data(), 19) == 0);
+    alpha_pixels[17 * 4 + 3] = 0.5f;
+
+    const float paint[4] = {-0.25f, 0.5f, 1.5f, 0.75f};
+    std::vector<float> tinted_row(19 * 4, 0.0f);
+    futureox_simd_shadow_alpha_tint_row_f32x4(alpha_pixels.data(), tinted_row.data(), 19, paint);
+    uint32_t neg_zero_bits = 0;
+    std::memcpy(&neg_zero_bits, &tinted_row[3 * 4 + 0], sizeof(neg_zero_bits));
+    CHECK(neg_zero_bits == 0x80000000u); // -0.25f * +0.0f == -0.0f
+
+    // 2. JPEG 8x8 RGB24 flat-block check/fill & exact 8x8 DCT-II quantize+zigzag.
+    std::vector<uint8_t> rgb24(16 * 16 * 3, 0);
+    const uint8_t color[3] = {124u, 92u, 215u};
+    futureox_simd_rgb24_fill_block(rgb24.data(), 16 * 3, 8, 8, color);
+    CHECK(futureox_simd_rgb24_block_is_flat(rgb24.data(), 16 * 3, 8, 8) == 1);
+    rgb24[(7 * 16 + 7) * 3 + 2] ^= 1u;
+    CHECK(futureox_simd_rgb24_block_is_flat(rgb24.data(), 16 * 3, 8, 8) == 0);
+    CHECK(futureox_simd_rgb24_block_is_flat(nullptr, 24, 8, 8) == 0);
+
+    double block[64];
+    double cos_tab[64];
+    double cos_tab_t[64];
+    uint8_t quant[64];
+    int16_t zz[64];
+    for (size_t i = 0; i < 64; ++i) {
+        block[i] = static_cast<double>(static_cast<int>(i) - 32);
+        cos_tab[i] = (i % 9 == 0) ? 0.3535533905932738 : 0.125;
+        quant[i] = static_cast<uint8_t>((i % 16) + 1);
+    }
+    for (size_t u = 0; u < 8; ++u) {
+        for (size_t x = 0; x < 8; ++x) {
+            cos_tab_t[x * 8 + u] = cos_tab[u * 8 + x];
+        }
+    }
+    futureox_simd_dct8x8_quantize_zigzag_f64(block, cos_tab, cos_tab_t, quant, zz);
+    CHECK(zz[0] >= -1023 && zz[0] <= 1023);
+
+    // 3. Certified bilinear RGBA single & row + fused surface tint.
+    const float c0[4] = {-0.0f, 0.25f, 0.5f, 1.0f};
+    const float c1[4] = {0.5f, 0.75f, 0.25f, 0.5f};
+    const float c2[4] = {1.0f, 0.0f, 0.75f, 0.25f};
+    const float c3[4] = {0.25f, 0.5f, 1.0f, 0.75f};
+    float out_px[4] = {};
+    CHECK(futureox_cpp_simd_bilinear_certified_rgba_f32(c0, c1, c2, c3, 0.25f, 0.75f, out_px) == 0xFu);
+    CHECK(futureox_cpp_simd_bilinear_certified_rgba_f32(c0, c1, c2, c3, -0.1f, 0.5f, out_px) == 0u);
+
+    std::vector<float> src_img(8 * 4 * 4, 0.5f);
+    src_img[(1 * 8 + 3) * 4 + 1] = std::numeric_limits<float>::quiet_NaN();
+    const int32_t ix_buf[5] = {-1, 0, 2, 6, 7};
+    const float u_buf[5] = {0.5f, 0.25f, 0.5f, 0.25f, 0.5f};
+    std::vector<float> dst_row(5 * 4, 0.0f);
+    std::vector<uint8_t> retry(5, 0xAAu);
+    const size_t retries = futureox_cpp_simd_bilinear_row_certified_f32x4(
+        src_img.data(), 8, 4, 1, 0.5f, ix_buf, u_buf, 5, 0.8f, dst_row.data(), retry.data());
+    CHECK(retries == 3u); // ix=-1, ix=2 (hits NaN at x=3), ix=7 (out of bounds)
+    CHECK(retry[1] == 0u && retry[3] == 0u);
+
+    std::vector<float> tint_surf(17 * 4, 0.4f);
+    tint_surf[0 * 4 + 3] = 0.0f;
+    tint_surf[1 * 4 + 3] = std::numeric_limits<float>::quiet_NaN();
+    const float tint[4] = {0.25f, 0.5f, 0.75f, 0.5f};
+    CHECK(futureox_cpp_simd_apply_tint_f32x4(tint_surf.data(), 17, tint, FUTUREOX_TINT_MODE_NORMAL, 0) == 1);
+    CHECK(futureox_cpp_simd_apply_tint_f32x4(tint_surf.data(), 17, tint, FUTUREOX_TINT_MODE_NORMAL, 1) == 1);
+    CHECK(futureox_cpp_simd_apply_tint_f32x4(tint_surf.data(), 17, tint, FUTUREOX_TINT_MODE_PLUS_LIGHTER, 1) == 1);
+    CHECK(futureox_cpp_simd_apply_tint_f32x4(tint_surf.data(), 17, tint, 99u, 0) == 0);
+    CHECK(tint_surf[0 * 4 + 0] == 0.4f);
+    CHECK(std::isnan(tint_surf[1 * 4 + 3]));
+}
+
 int main() {
     exercise_cpu_feature_detector();
     exercise_host_topology();
@@ -558,6 +635,7 @@ int main() {
     exercise_png_and_box_blur_kernels();
     exercise_phase2_vector_color_kernels();
     exercise_scanners_and_sha();
+    exercise_wave2_surface_bilinear_tint();
     exercise_platform_bridges();
     if (failures != 0) {
         std::fprintf(stderr, "native memory smoke failed: %d check(s)\n", failures);

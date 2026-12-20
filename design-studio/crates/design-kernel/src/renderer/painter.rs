@@ -3845,16 +3845,15 @@ impl Painter<'_> {
                         .flatten();
                     for row in 0..capture.h {
                         crate::render_cancellation::checkpoint()?;
+                        let row_start = row as usize * capture.w as usize;
+                        if color_capture.is_none() && compat_rotated.is_none() {
+                            target.sample_linear_unit_span(x, y + f64::from(row) + 0.5, &mut surface.pixels[row_start..row_start + capture.w as usize]);
+                            continue;
+                        }
                         for column in 0..capture.w {
-                            let p =
-                                Point::new(x + f64::from(column) + 0.5, y + f64::from(row) + 0.5);
-                            surface.pixels[row as usize * capture.w as usize + column as usize] =
-                                if let Some(capture) = color_capture {
-                                    capture.sample_color_only(p, target)
-                                } else {
-                                    let at = compat_rotated.map_or(p, |capture| capture.sample(p));
-                                    target.sample_linear(at.x, at.y)
-                                };
+                            let p = Point::new(x + f64::from(column) + 0.5, y + f64::from(row) + 0.5);
+                            surface.pixels[row_start + column as usize] = if let Some(capture) = color_capture { capture.sample_color_only(p, target) }
+                            else { let at = compat_rotated.map_or(p, |capture| capture.sample(p)); target.sample_linear(at.x, at.y) };
                         }
                     }
                     let mut filtered = if let Some(gradient) = fx.sketch_ramp() {
@@ -3881,14 +3880,13 @@ impl Painter<'_> {
                         self.clamp_sketch_backdrop_controls(&mut filtered);
                     }
                     let square_coverage = !self.compatible && color_capture.is_some();
+                    let mut row_samples = vec![Pixel::default(); r.w as usize];
                     for py in r.y..r.bottom() {
-                        for px in r.x..r.right() {
-                            let sx = (f64::from(px) + 0.5 - x).clamp(0.5, w - 0.5);
-                            let sy = (f64::from(py) + 0.5 - y).clamp(0.5, h - 0.5);
+                        filtered.sample_linear_clamped_span(r.x, x, 0.5, w - 0.5, (f64::from(py) + 0.5 - y).clamp(0.5, h - 0.5), &mut row_samples);
+                        for (i, px) in (r.x..r.right()).enumerate() {
                             let c = fill.at(px, py);
                             let weight = if square_coverage { c * c } else { c };
-                            layer.pixels[r.index(px, py).expect("backdrop coverage")] =
-                                filtered.sample_linear(sx, sy).opacity(weight);
+                            layer.pixels[r.index(px, py).expect("backdrop coverage")] = row_samples[i].opacity(weight);
                         }
                     }
                 }

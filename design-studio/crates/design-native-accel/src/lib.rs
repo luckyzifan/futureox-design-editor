@@ -10,6 +10,7 @@
 pub mod android_font;
 pub mod apple_iosurface;
 pub mod box_blur_simd;
+pub mod bilinear_tint_simd;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cpu_features;
 pub mod float16_simd;
@@ -24,6 +25,7 @@ pub mod scanline_simd;
 pub mod sha256_hw;
 pub mod spatial_simd;
 pub mod vector_color_simd;
+pub mod surface_ops_simd;
 
 pub use android_font::android_match_system_font_file;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -32,6 +34,10 @@ pub use box_blur_simd::{
     box_blur_exact_rgba_f32, box_blur_exact_rgba_flat, premultiplied_srgb8_to_f32,
     premultiplied_srgb8_to_pixels, scalar_box_blur_exact_rgba_f32,
     scalar_premultiplied_srgb8_to_f32,
+};
+pub use bilinear_tint_simd::{
+    BilinearRowCoords, BilinearRowSource, apply_tint_pixels, bilinear_certified_rgba,
+    bilinear_row_certified, scalar_apply_tint_pixels, scalar_bilinear_certified_rgba,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use cpu_features::{CpuFeatures, SimdBackend};
@@ -91,6 +97,11 @@ pub use vector_color_simd::{
     transpose_gather_row_slices_rgba, transpose_scatter_alpha, transpose_scatter_pixels_alpha,
     transpose_scatter_pixels_rgba, transpose_scatter_rgba, transpose_scatter_row_slices_alpha,
     transpose_scatter_row_slices_rgba,
+};
+pub use surface_ops_simd::{
+    dct8x8_quantize_zigzag_f64, rgb24_block_is_flat, rgb24_fill_block,
+    scalar_dct8x8_quantize_zigzag_f64, scalar_rgb24_block_is_flat, scalar_shadow_alpha_tint_row,
+    scalar_surface_alpha_all_finite, shadow_alpha_tint_row, surface_alpha_all_finite,
 };
 
 const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
