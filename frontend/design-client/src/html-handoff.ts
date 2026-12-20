@@ -64,21 +64,30 @@ export function codeExportZip(result: DesignCodeResult): Uint8Array {
   return zipSync(files)
 }
 
-export function sandboxedCodePreview(result: DesignCodeResult): string {
-  let css = result.css
+/** Inline shipped image assets into HTML/CSS for standalone preview and
+ * clipboard snippets. The ZIP itself references portable `assets/...` paths. */
+function inlineCodeAssets(result: DesignCodeResult, html: string, css: string): { html: string; css: string } {
+  let nextHtml = html, nextCss = css
   for (const asset of result.assets) {
     if (
       asset.emitted &&
       asset.dataUrl &&
-      /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(asset.dataUrl)
+      /^data:image\/(png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/.test(asset.dataUrl) &&
+      /^assets\/[A-Za-z0-9][A-Za-z0-9._-]*\.(png|jpg|webp|gif|avif)$/.test(asset.path)
     ) {
-      css = css.split(asset.path).join(asset.dataUrl)
+      nextCss = nextCss.split(asset.path).join(asset.dataUrl)
+      nextHtml = nextHtml.split(asset.path).join(asset.dataUrl)
     }
   }
+  return { html: nextHtml, css: nextCss }
+}
+
+export function sandboxedCodePreview(result: DesignCodeResult): string {
+  const inlined = inlineCodeAssets(result, result.html, result.css)
   // Inline only our generated stylesheet; CSS '<' must never close the HTML style element.
-  css = css.replace(/</g, '\\3c ')
+  const css = inlined.css.replace(/</g, '\\3c ')
   const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'">`
-  return result.html
+  return inlined.html
     .replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/gi, '')
     .replace('<link rel="stylesheet" href="styles.css">', () => `<style>${css}</style>`)
     .replace('<head>', () => `<head>${policy}`)
@@ -86,9 +95,10 @@ export function sandboxedCodePreview(result: DesignCodeResult): string {
 
 /** Extract a self-contained HTML + <style> snippet suitable for clipboard handoff or code inspection. */
 export function formatHtmlCssSnippet(result: DesignCodeResult): string {
-  const match = /<main class="design-scene"[^>]*>([\s\S]*?)<\/main>/i.exec(result.html)
-  const sceneBody = match ? match[1] : result.html
-  const safeCss = result.css.trimEnd().replace(/<\/style/gi, '<\\/style')
+  const inlined = inlineCodeAssets(result, result.html, result.css)
+  const match = /<main class="design-scene"[^>]*>([\s\S]*?)<\/main>/i.exec(inlined.html)
+  const sceneBody = match ? match[1] : inlined.html
+  const safeCss = inlined.css.trimEnd().replace(/<\/style/gi, '<\\/style')
   return [
     '<!-- Futureox Design approximate handoff HTML/CSS (Flex/Grid semantic layout, not pixel-exact raster export) -->',
     '<style>',
