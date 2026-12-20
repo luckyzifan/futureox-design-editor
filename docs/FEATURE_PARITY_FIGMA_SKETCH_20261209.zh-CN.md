@@ -53,7 +53,7 @@ Sketch 2026.4.2 是 Ghent 的修复版，新增能力集中在 2026.4 与 2026.3
 | Variants | Figma 完整；Sketch 2026.4 新增 | 变体轴、组合为变体、Figma/Sketch 双模式存在 | ✅ | #2114 |
 | 组件属性 | Figma 文本/布尔/实例切换 | 属性模型存在；暴露嵌套、首选值、描述/文档链接缺失 | 🟡 | #2114 |
 | 覆写检查器 | Sketch 全量嵌套覆写 | 仅显示显式声明的 Figma 式属性；Sketch 全量覆写面板未接入检查器 | 🟡 | #2114 |
-| 共享样式 | 两家均完整（Figma 含网格样式） | 颜色/文字/效果样式存在；缺布局网格样式、样式就地编辑/改名/删除 | 🟡 | #2114 |
+| 共享样式 | 两家均完整（Figma 含网格样式） | 颜色/文字/效果/布局网格本地共享样式支持创建、就地编辑、改名、更新、删除、应用/解除及样式级变量绑定；检查器、自动化/MCP/本地 AI 与 Figma 插件宿主共享同一文档样式；仍无团队/云端库样式或 Figma style key 导入 | 🟡 | #2114 |
 | 变量、模式、作用域 | Figma 变量集合/模式/作用域/code syntax | 集合、模式、绑定存在；6 类作用域被内核拒绝，内联绑定仅 3 个字段，无页面级模式 | 🟡 | #2114 |
 | 库 | 两家均完整 | 本地/外部库、刷新、替换、解除关联已验证 | ✅ | #1696 |
 | 组件视图 | Sketch 2026.4 Assets 视图 | 资源视图三栏、缩略图、定位已验证；外部库展示仍有缺口 | 🟡 | #1916、#2161 |
@@ -112,6 +112,7 @@ Sketch 2026.4.2 是 Ghent 的修复版，新增能力集中在 2026.4 与 2026.3
 | 能力 | Figma / Sketch | Futureox 现状 | 状态 | 跟踪 |
 | --- | --- | --- | --- | --- |
 | 设计助手 | Figma Agent（视频仅作聊天参考、Dev Mode 内可用）；Figma Make/Edit image 支持单提示多图；Sketch MCP + AI 客户端 | 本地 `design-agent` 有会话、流式、技能、路由、隐私，并支持最多 4 张图片附件（png/jpeg/webp/gif）；无视频输入，生图单次 1 张 | 🟡 | #2169、[#2175](https://github.com/luckyzifan/futureox-design-editor/issues/2175) |
+| AI 深度样式（共享样式与变量绑定） | Figma/Sketch AI 客户端可通过本地 MCP/插件读写共享样式 | 本地设计助手与 MCP 可通过 `design_style_list/get/create/update/delete/apply/unapply/bindVariable/unbindVariable` 原子管理颜色/文字/效果/布局网格共享样式及样式级变量绑定，`get_variable_defs` 展开引用样式上的变量依赖；布局网格样式仅绑定画框；无团队/云端库样式与 style key 导入 | 🟡 | 本页、`docs/verification/AI_DEEP_STYLE_PARITY_20261220.zh-CN.md` |
 | AI 图像生成/编辑 | Figma Make/Edit image 可单提示生成 2/4/6 张或多模型并排；2026-11-06 对象点选限于 erase/isolate（macOS） | 宿主已有 Seedream 生图/图层分解/参考图编辑（`design-ai.mjs`、`design_image_generate`/`design_image_decompose`）；`DesignImageAssistant.tsx` 未挂载，UI 不可达；无对象点选式 erase/isolate（分解可近似 isolate） | 🟡 | [#2175](https://github.com/luckyzifan/futureox-design-editor/issues/2175) |
 | 画布内协作 AI | Figma 在 ChatGPT 中打开实时画布 | 属云端多租户能力，本地架构不在同一范围 | — | 不单独立项 |
 
@@ -208,6 +209,9 @@ Sketch 2026.4.2 是 Ghent 的修复版，新增能力集中在 2026.4 与 2026.3
 | `Plus Darker` 保留 | `.fig`/JSON 导入保留 `plus-darker`；CPU 按线性加深公式渲染，GPU 复用同一着色路径；导出写回 `PLUS_DARKER` | `blend_prepared_tests.rs`、`import-fig-properties.test.ts`、`fig.rs` 导入用例 |
 | 文字共享样式更新 | 用选中图层更新文字样式时保留 `fontSize` | `shared-style-value.test.ts` |
 | 变量作用域过滤 | 属性变量选择器按 `variableVisibleForBinding` 过滤；数值胶囊只在 `width` 绑定显示 | `variable-editing.test.ts` |
+| AI/MCP 深度样式 | `style.*` 支持布局网格样式与样式级变量绑定；`style.apply/unapply` 支持 `layoutGrids`（仅画框，替换单值 `layoutGrid`）；变量删除/校验覆盖样式绑定 | `automation/design-system.test.ts`、`design-ai/deep-style-ai.test.ts`、`variable-editing.test.ts` |
+| Figma 插件网格样式统一 | `figma.createGridStyle` / `getLocalGridStyles` / `getStyleById` / `FrameNode.gridStyleId` 读写文档 `designSystem.styles`（kind `grid`）与 `styleRefs.layoutGrids`，兼容读取旧插件数据；样式描述随文档持久化 | `plugins/rich-host/plugin-host-2168.test.ts` |
+| AI 样式依赖读取 | Figma 兼容 `get_variable_defs` 与内置助手 `get_variable_defs` 展开共享样式上的 paint/text/effect 变量绑定并识别网格样式引用；内置助手上下文包含样式引用与布局网格摘要 | `figma-facade.test.mjs`、`design-ai/deep-style-ai.test.ts` |
 
 上述改动只覆盖各自路径；未运行 Figma/Sketch 原生对照、GPU 实窗或安装包验收。
 

@@ -17,7 +17,7 @@ import { hasSchema38Features } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
 import {
   defaultLayout, defaultSizing, defaultTextStyle, uid, LAYOUT_GAP_LIMIT,
-  type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
+  type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type LayoutGrid, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
 } from '../../model'
 import { styleTextRange } from '../../text'
 import {
@@ -56,11 +56,14 @@ import type { PluginEditorEvent } from './ui-document'
 import {
   pluginDataEmpty, pluginDataGet, pluginDataKeys, pluginDataSet, readPluginData, sharedPluginDataGet, sharedPluginDataKeys, sharedPluginDataSet,
   relaunchDataGet, relaunchDataSet,
-  gridStyleCreate, gridStyleDelete, gridStyleGet, gridStyleList, gridStyleUpdate, nodeGridStyleGet, nodeGridStyleSet,
+  gridStyleGet, nodeGridStyleGet, nodeGridStyleSet,
+  styleDescriptionDelete, styleDescriptionGet, styleDescriptionSet,
   textStyleMetaDelete, textStyleMetaGet, textStyleMetaSet,
   counterAxisSpacingLinked, setCounterAxisSpacingLinked,
   pluginDataExtension, type PluginDataScope, type PluginDataStore, type StoredFigmaLayoutGrid,
 } from './plugin-data'
+import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
+import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 
 type Assignment = { key: string; value: unknown }
 type GroupFitPatch = Pick<Partial<DesignNode>, 'transform' | 'width' | 'height' | 'constraints'>
@@ -78,9 +81,9 @@ type Command =
   | { type: 'setPage'; id: string }
   | { type: 'createPage'; id: string; name?: string; makeCurrent: boolean }
   | { type: 'renamePage'; id: string; name: string }
-  | { type: 'styleCreate'; id: string; kind: 'paint' | 'text' | 'effect'; name: string; value: unknown; strokes?: Stroke[] }
+  | { type: 'styleCreate'; id: string; kind: 'paint' | 'text' | 'effect' | 'grid'; name: string; value: unknown; strokes?: Stroke[] }
   | { type: 'styleUpdate'; id: string; name?: string; value?: unknown; strokes?: Stroke[] }
-  | { type: 'styleApply'; nodeId: string; field: 'fills' | 'strokes' | 'textStyle' | 'effects'; styleId: string | null }
+  | { type: 'styleApply'; nodeId: string; field: 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'; styleId: string | null }
   | { type: 'styleDelete'; id: string }
   | { type: 'collectionCreate'; id: string; name: string; modes: string[] }
   | { type: 'collectionAddMode'; id: string; mode: string }
@@ -1273,20 +1276,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       strokeAliases.sort((a, b) => a.index - b.index)
       boundVariables.strokes = strokeAliases.map(item => ({ type: 'VARIABLE_ALIAS', id: item.id }))
     }
-    const boundGridStyleId = nodeGridStyleGet(storedPluginData, node.id)
-    const boundGridStyle = boundGridStyleId ? gridStyleGet(storedPluginData, boundGridStyleId) : null
+    const boundGridStyleId = node.styleRefs?.layoutGrids ?? nodeGridStyleGet(storedPluginData, node.id)
+    const sharedGridStyle = boundGridStyleId ? doc.designSystem?.styles?.[boundGridStyleId] : undefined
+    const legacyGridStyle = boundGridStyleId && sharedGridStyle?.kind !== 'grid' ? gridStyleGet(storedPluginData, boundGridStyleId) : null
     const rawLayoutGrids = node.layoutGrid ? [node.layoutGrid] : (node.layoutGrids ?? [])
-    const layoutGrids = boundGridStyle
-      ? boundGridStyle.layoutGrids
-      : rawLayoutGrids.map(g => ({
-          pattern: g.axis === 'column' ? 'COLUMNS' : g.axis === 'row' ? 'ROWS' : 'GRID',
-          sectionSize: g.sectionSize ?? 10,
-          visible: g.visible,
-          alignment: g.alignment === 'start' ? 'MIN' : g.alignment === 'end' ? 'MAX' : g.alignment === 'center' ? 'CENTER' : 'STRETCH',
-          gutterSize: g.gutter,
-          offset: g.margin,
-          count: g.count,
-        }))
+    const layoutGrids = sharedGridStyle?.kind === 'grid' && Array.isArray(sharedGridStyle.value)
+      ? documentLayoutGridsToFigma(sharedGridStyle.value as LayoutGrid[])
+      : legacyGridStyle
+        ? legacyGridStyle.layoutGrids
+        : documentLayoutGridsToFigma(rawLayoutGrids)
     return {
       id: node.id, type, name: node.name, x: node.transform[4], y: node.transform[5],
       ...(options.sketchCompatibility && type === 'FRAME' && readSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding) === 'true'
@@ -1335,7 +1333,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       maxHeight: sizing && sizing.maxHeight !== undefined && sizing.maxHeight < 1e7 ? sizing.maxHeight : null,
       fillStyleId: node.styleRefs?.fills ?? '',
       strokeStyleId: node.styleRefs?.strokes ?? '',
-      gridStyleId: nodeGridStyleGet(storedPluginData, node.id) ?? '',
+      gridStyleId: node.styleRefs?.layoutGrids ?? nodeGridStyleGet(storedPluginData, node.id) ?? '',
       textStyleId: node.kind === 'text' ? (node.styleRefs?.textStyle ?? '') : '',
       effectStyleId: node.styleRefs?.effects ?? '',
       boundVariables,
@@ -1370,7 +1368,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const styles = stagedView().document.designSystem?.styles
     if (!styles || !Object.hasOwn(styles, id)) return null
     const found = styles[id]
-    return { id, name: found.name, kind: found.kind as 'paint' | 'text' | 'effect', value: found.value, strokes: found.strokes }
+    return { id, name: found.name, kind: found.kind as 'paint' | 'text' | 'effect' | 'grid', value: found.value, strokes: found.strokes, bindings: found.bindings }
   }
   function resolveTextStyleFontSize(styleId: string): number {
     const stored = pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument)
@@ -1403,7 +1401,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (grid.gutterSize !== undefined) out.gutterSize = finite(grid.gutterSize, 'gutterSize', 0, 1e5)
       if (grid.offset !== undefined) out.offset = finite(grid.offset, 'offset', 0, 1e5)
-      if (grid.count !== undefined) out.count = Math.round(finite(grid.count, 'count', 0, 1000))
+      if (grid.count !== undefined) out.count = Math.round(finite(grid.count, 'count', 0, 64))
       if (grid.color !== undefined) {
         const c = record(grid.color, 'color')
         out.color = {
@@ -1418,19 +1416,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   function styleView(id: string) {
     const style = styleRecord(id)
+    const stored = pluginStoreDirty ? pluginStore : readPluginData(stagedView().document)
     if (!style) {
-      const stored = pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument)
       const grid = gridStyleGet(stored, id)
-      if (!grid) return null
-      return {
-        id: grid.id,
-        type: 'GRID',
-        name: grid.name,
-        description: grid.description ?? '',
-        layoutGrids: grid.layoutGrids,
-      }
+      return grid ? legacyGridView(grid, styleDescriptionGet(stored, id) || grid.description) : null
     }
-    const stored = pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument)
+    const description = styleDescriptionGet(stored, style.id)
+    if (style.kind === 'grid') return gridStyleView(style.id, style, description)
     const text = style.kind === 'text' ? { ...defaultTextStyle(), ...(style.value as TextStyle) } : null
     const family = text ? (text.fontId === 'default' ? 'Noto Sans SC' : families()[text.fontId]?.family || 'Noto Sans SC') : ''
     const paintList =
@@ -1446,6 +1438,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       id: style.id,
       type: style.kind === 'paint' ? 'PAINT' : style.kind === 'text' ? 'TEXT' : 'EFFECT',
       name: style.name,
+      description,
       paints: paintList,
       effects: style.kind === 'effect' && Array.isArray(style.value) ? toFigmaEffects(style.value as Effect[]) : [],
       fontName: text ? { family, style: styleName(text.weight) } : null,
@@ -1478,6 +1471,18 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const current = styleRecord(id)
     if (!current) throw new PluginApiError('not_found', 'Style does not exist')
     if (typeof body.name === 'string') writeStyle(id, { name: shortText(body.name, 'name', 200) })
+    if (body.description !== undefined) {
+      loadPluginStore()
+      styleDescriptionSet(pluginStore, id, shortText(body.description, 'description', 1000))
+      pluginStoreDirty = true
+      markCommandsDirty()
+    }
+    if (current.kind === 'grid') {
+      if (body.layoutGrids !== undefined) {
+        writeStyle(id, { value: figmaLayoutGridsToDocument(validateLayoutGrids(body.layoutGrids)) })
+      }
+      return null
+    }
     if (current.kind === 'paint' && body.paints !== undefined) {
       const mapped = mapFills(body.paints, images)
       const isStrokeStyle =
@@ -2494,10 +2499,31 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           } else if (key === 'gridStyleId') {
             assertDataTarget('node', id)
             const styleId = value === null || value === '' ? null : shortText(value, 'gridStyleId', 128)
-            loadPluginStore()
-            nodeGridStyleSet(pluginStore, id, styleId)
-            pluginStoreDirty = true
-            markCommandsDirty()
+            if (!styleId) {
+              loadPluginStore()
+              if (nodeGridStyleGet(pluginStore, id)) {
+                nodeGridStyleSet(pluginStore, id, null)
+                pluginStoreDirty = true
+              }
+              ensureRoom()
+              commands.push({ type: 'styleApply', nodeId: id, field: 'layoutGrids', styleId: null })
+              markCommandsDirty()
+            } else {
+              const style = styleRecord(styleId)
+              if (style) {
+                if (style.kind !== 'grid') throw new PluginApiError('invalid_value', 'gridStyleId must reference a grid style')
+                const target = stagedView().document.nodes[id]
+                if (target && target.kind !== 'frame') throw new PluginApiError('invalid_kind', 'gridStyleId is only available on frames')
+                ensureRoom()
+                commands.push({ type: 'styleApply', nodeId: id, field: 'layoutGrids', styleId })
+                markCommandsDirty()
+              } else {
+                loadPluginStore()
+                nodeGridStyleSet(pluginStore, id, styleId)
+                pluginStoreDirty = true
+                markCommandsDirty()
+              }
+            }
           } else write(id, key, value)
         }
         return null
@@ -2810,49 +2836,20 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const binary = atob(data)
         return [...binary].map(character => character.charCodeAt(0))
       }
-      if (op === 'gridStyleList') {
-        const stored = pluginStoreDirty ? pluginStore : readPluginData(stagedView().document)
-        return gridStyleList(stored).map(item => ({ id: item.id, type: 'GRID', name: item.name, description: item.description ?? '', layoutGrids: item.layoutGrids }))
-      }
-      if (op === 'gridStyleRead') {
-        const stored = pluginStoreDirty ? pluginStore : readPluginData(stagedView().document)
-        const item = gridStyleGet(stored, shortText(body.id, 'id', 128))
-        return item ? { id: item.id, type: 'GRID', name: item.name, description: item.description ?? '', layoutGrids: item.layoutGrids } : null
-      }
-      if (op === 'gridStyleCreate') {
-        requireDesignWrite()
-        const id = crypto.randomUUID()
-        loadPluginStore()
-        gridStyleCreate(pluginStore, id, { name: 'Grid', layoutGrids: [] })
-        pluginStoreDirty = true
-        markCommandsDirty()
-        return { id }
-      }
-      if (op === 'gridStylePatch') {
-        requireDesignWrite()
-        const id = shortText(body.id, 'id', 128)
-        loadPluginStore()
-        const patch: { name?: string; description?: string; layoutGrids?: StoredFigmaLayoutGrid[] } = {}
-        if (body.name !== undefined) patch.name = shortText(body.name, 'name', 200)
-        if (body.description !== undefined) patch.description = shortText(body.description, 'description', 1000)
-        if (body.layoutGrids !== undefined) patch.layoutGrids = validateLayoutGrids(body.layoutGrids)
-        gridStyleUpdate(pluginStore, id, patch)
-        pluginStoreDirty = true
-        markCommandsDirty()
-        return null
-      }
-      if (op === 'gridStyleDelete') {
-        requireDesignWrite()
-        const id = shortText(body.id, 'id', 128)
-        loadPluginStore()
-        gridStyleDelete(pluginStore, id)
-        pluginStoreDirty = true
-        markCommandsDirty()
-        return null
+      if (op.startsWith('gridStyle')) {
+        const grid = handleGridStyleHostOp(op, {
+          body, stagedDocument: () => stagedView().document, styleRecord, writeStyle,
+          pushCommand: command => commands.push(command), newId: () => crypto.randomUUID(),
+          requireDesignWrite, ensureRoom, markCommandsDirty, validateLayoutGrids,
+          loadStore: () => { loadPluginStore(); return pluginStore },
+          currentStore: () => pluginStoreDirty ? pluginStore : readPluginData(stagedView().document),
+          setStoreDirty: () => { pluginStoreDirty = true },
+        })
+        if (grid.handled) return grid.value
       }
       if (op === 'styleList') {
         const kind = body.kind
-        if (kind !== 'paint' && kind !== 'text' && kind !== 'effect') throw new PluginApiError('invalid_value', 'Style kind is invalid')
+        if (kind !== 'paint' && kind !== 'text' && kind !== 'effect' && kind !== 'grid') throw new PluginApiError('invalid_value', 'Style kind is invalid')
         const styles = stagedView().document.designSystem?.styles ?? {}
         return Object.entries(styles)
           .filter(([, style]) => style.kind === kind)
@@ -2881,9 +2878,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         ensureRoom()
         commands.push({ type: 'styleDelete', id })
         const stored = pluginStoreDirty ? pluginStore : readPluginData(stagedView().document)
-        if (textStyleMetaGet(stored, id)) {
+        if (textStyleMetaGet(stored, id) || styleDescriptionGet(stored, id)) {
           loadPluginStore()
-          textStyleMetaDelete(pluginStore, id)
+          if (textStyleMetaGet(pluginStore, id)) textStyleMetaDelete(pluginStore, id)
+          if (styleDescriptionGet(pluginStore, id)) styleDescriptionDelete(pluginStore, id)
           pluginStoreDirty = true
         }
         markCommandsDirty()
