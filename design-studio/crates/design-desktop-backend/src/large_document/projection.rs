@@ -2204,15 +2204,22 @@ mod tests {
     #[test]
     fn over_limit_span_is_rejected_before_the_read_buffer_and_keeps_the_64_mib_window() {
         assert_eq!(CONVERSION_WINDOW_LIMIT, 64 * 1024 * 1024);
-        let cache = include_str!("window_cache.rs");
-        let snapshot = include_str!("canvas_snapshot.rs");
+        // Check the limit argument, including after rustfmt wraps a call.
+        let compact = |source: &str| {
+            source
+                .split_whitespace()
+                .collect::<String>()
+                .replace(",)", ")")
+        };
+        let cache = compact(include_str!("window_cache.rs"));
+        let snapshot = compact(include_str!("canvas_snapshot.rs"));
         assert!(cache.contains(
-            "sketch_window_in(s, p, n, projection::CONVERSION_WINDOW_LIMIT, context,cancel)"
+            "sketch_window_in(s,p,n,projection::CONVERSION_WINDOW_LIMIT,context,cancel)"
         ));
         assert!(snapshot.contains(
             "sketch_batch_in(s,batch,projection::CONVERSION_WINDOW_LIMIT,cancel,context)"
         ));
-        assert!(!cache.contains("sketch_window_in(s, p, n, 64 * 1024 * 1024"));
+        assert!(!cache.contains("sketch_window_in(s,p,n,64*1024*1024"));
         let session = empty_session();
         let message =
             "Source subtree exceeds the bounded conversion window; select a smaller subtree";
