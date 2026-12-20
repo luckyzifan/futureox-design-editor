@@ -5,7 +5,7 @@ import { blank, defaultLayout, node, type DesignDocument } from '../../model'
 import { VectorEngine } from '../../generated/design-kernel/design_kernel'
 import { openPlugin, type PluginPromptRequest, type PluginPromptResult } from './index'
 import { memoryPluginStorage } from './client-storage'
-import { buildSketchPluginBundle } from './sketch-plugin'
+import { buildSketchPluginBundle, parseSketchManifest } from './sketch-plugin'
 
 const editors: Editor[] = []
 
@@ -28,6 +28,27 @@ function sketchBundle(script: string, id = 'sketch.test.compat') {
     new Map([['command.js', script]]),
   )
 }
+
+describe('Sketch selection action-only declarations', () => {
+  const actions = { 'SelectionChanged.finish': 'onSelectionChanged' }
+  const actionOnly = { identifier: 'watch', name: 'Watch', script: 'watch.js', handlers: { actions } }
+
+  it.each(['SelectionChanged', 'SelectionChanged.begin', 'SelectionChanged.finish'])(
+    'does not promote %s to a runnable command',
+    key => {
+      expect(() => parseSketchManifest({ commands: [{
+        ...actionOnly, handlers: { actions: { [key]: 'onSelectionChanged' } },
+      }] })).toThrow(expect.objectContaining({ code: 'unsupported_api', message: expect.stringContaining('SelectionChanged') }))
+    },
+  )
+
+  it('keeps mixed packages runnable through their explicit commands', () => {
+    const explicit = { ...actionOnly, identifier: 'manual', handler: 'runOriginal' }
+    const legacy = { ...actionOnly, identifier: 'legacy', handlers: { actions, run: 'runLegacy' } }
+    expect(parseSketchManifest({ commands: [actionOnly, explicit, legacy] }).commands)
+      .toMatchObject([{ identifier: 'manual', handler: 'runOriginal' }, { identifier: 'legacy', handler: 'runLegacy' }])
+  })
+})
 
 describe('Sketch plugin compatibility fixes (#2168)', () => {
   afterEach(() => {

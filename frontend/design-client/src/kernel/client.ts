@@ -25,7 +25,7 @@ import { serializeDocumentJson } from '../document-compact-json'
 import type { BackendPreference } from './gpu/types'
 import type { TextureAttribution } from './gpu/resource-ledger'
 import { hostRenderPolicy, effectiveBackend, allowsResidentSdr } from './render-policy'
-import { currentTileSchedulePolicy } from './tile-schedule-source'
+import { currentTileSchedulePolicy, subscribeTileSchedulePolicy } from './tile-schedule-source'
 export { currentTileSchedulePolicy } from './tile-schedule-source'
 import { hdrCompositingSetting as hostHdrCompositingSetting } from './host-display-policy'
 import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartPrograms as launchGpuColdStartPrograms, gpuColdStartReference as launchGpuColdStartReference, previewSilenceMs } from './gpu-cold-start'
@@ -775,6 +775,7 @@ export class KernelClient {
   >()
   private readonly hostFonts = wasmHostFontSource()
   private readonly stopMemoryPressure?: () => void
+  private readonly stopTileSchedule?: () => void
   constructor(options?: {
     maxConsecutiveResets?: number
     resetWindowMs?: number
@@ -787,6 +788,9 @@ export class KernelClient {
     this.resetBackoffMaxMs = Math.max(this.resetBackoffBaseMs, Math.trunc(options?.resetBackoffMaxMs ?? 2_000))
     activeClients.add(this)
     this.startWorker()
+    this.stopTileSchedule = subscribeTileSchedulePolicy(policy => {
+      if (!this.disposed) this.worker?.postMessage({ command: 'display-frequency', hz: policy.displayFrequencyHz })
+    })
     this.stopMemoryPressure = subscribeDesktopMemoryPressure(desktopHost?.memory, () => {
       this.releaseRetainedDocument()
       clearVerifiedBundledFontCache()
@@ -819,6 +823,8 @@ export class KernelClient {
     this.worker = worker
     this.workerBuildsPrograms = false
     if (this.terminalDiagnostics.enabled) worker.postMessage({command:'terminal-diagnostics',session:this.diagnosticSession,detail:this.terminalDiagnostics.detail})
+    const initialHz = currentTileSchedulePolicy().displayFrequencyHz
+    if (initialHz !== undefined) worker.postMessage({ command: 'display-frequency', hz: initialHz })
     const certifiedSha = certifiedKernelModuleSha256()
     shareCompiledKernelWithWorker(worker)
     if (desktopHost?.preparation) {
@@ -1680,6 +1686,7 @@ export class KernelClient {
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    this.stopTileSchedule?.()
     this.stopMemoryPressure?.()
     this.cpuTilePool?.dispose()
     this.cpuTilePool = undefined

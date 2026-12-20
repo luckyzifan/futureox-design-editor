@@ -221,7 +221,7 @@ export class ResidentPresenter {
   // The transferred front image is immutable. Only the next same-scale pan
   // may use the vacated canvas while its predecessor awaits browser ACK.
   private bitmapFront?: ResidentPresenter['bitmapPending']
-  private readonly doubleBuffer = import.meta.env?.VITE_DESIGN_DOUBLE_BUFFER_PRESENT === '1'
+  private readonly doubleBuffer = import.meta.env?.VITE_DESIGN_DOUBLE_BUFFER_PRESENT !== '0'
   private canPipeline(frame: ResidentFrame) {
     const pending = this.bitmapPending
     if (!this.doubleBuffer || this.bitmapFront || !pending?.sent || pending.onReleased) return false
@@ -427,7 +427,7 @@ export class ResidentPresenter {
     private observeQueueCompletion?: (completion: Promise<void>) => void,
     displayBudgetBytes = DISPLAY_TEXTURE_BUDGET,
   ) {
-    if (import.meta.env?.VITE_DESIGN_PRESENTER_TEXTURE_POOL === '1' && (format === 'rgba8unorm' || format === 'bgra8unorm'))
+    if (import.meta.env?.VITE_DESIGN_PRESENTER_TEXTURE_POOL !== '0' && (format === 'rgba8unorm' || format === 'bgra8unorm'))
       this.pool = new PresenterTexturePool(displayBudgetBytes)
     this.payload = new PresenterPayloadLedger(() => device.queue.onSubmittedWorkDone(), displayBudgetBytes,
       () => this.overlay?.residentBytes || 0, undefined, this.pool)
@@ -509,7 +509,8 @@ export class ResidentPresenter {
       GPUTextureUsage.COPY_SRC
     const layout = samples===4?this.sampleLayout:this.layout
     const key: PresenterTextureKey = { width, height, format, linear, samples, usage, layout }
-    const reusable = !!this.pool && fullOverwrite
+    const reusable = !!this.pool && fullOverwrite &&
+      (!linear || import.meta.env?.VITE_DESIGN_PRESENTER_TEXTURE_POOL === '1')
     const cached = reusable ? this.pool?.take(key) : undefined
     let texture: GPUTexture | undefined = cached?.texture
     let payload: PayloadToken | undefined
@@ -1134,7 +1135,7 @@ export class ResidentPresenter {
    * the same texel lattice, and the existing display ledger admits the image. */
   private nativePanBacking(frame: ResidentFrame): ResidentFrame | undefined {
     if (import.meta.env.VITE_DESIGN_NATIVE_PAN_BACKING === '0' || !this.atomic || !frame.panGesture ||
-      frame.dpr !== 2 || frame.interaction || frame.allowEmpty || frame.linearBlend ||
+      !(Number.isFinite(frame.dpr) && frame.dpr >= 1 && frame.dpr <= 4) || frame.interaction || frame.allowEmpty || frame.linearBlend ||
       (frame.overlay?.pixelGrid && frame.view.zoom >= 4) || frame.overlay?.measurements?.length ||
       frame.gestureGuides || ![frame.width, frame.height].every(Number.isSafeInteger)) return
     const density = frame.view.zoom * frame.dpr
@@ -1145,6 +1146,7 @@ export class ResidentPresenter {
       const view = { x: frame.view.x + x, y: frame.view.y + y, zoom: frame.view.zoom }
       const width = frame.width + 2 * x, height = frame.height + 2 * y
       const w = width * frame.dpr, h = height * frame.dpr
+      if (![x * frame.dpr, y * frame.dpr, w, h].every(Number.isSafeInteger)) continue
       if (w * h > 8_388_608 || w > this.device.limits.maxTextureDimension2D || h > this.device.limits.maxTextureDimension2D) continue
       const rows = compositeDrawPlan(active as CompositeItem[], view, width, height)
       let witness: PixelContentProof | undefined
@@ -1435,7 +1437,7 @@ export class ResidentPresenter {
       ...(measureCoverage?{coverageAt}:{}),
       compositor: 'webgpu-resident',
       compositorFrames: this.frames,
-      ...(import.meta.env.VITE_DESIGN_GPU_ZOOM==='1' ? { zoomSample: !!frame.zoomSample, changedCamera } : {}),
+      ...(import.meta.env.VITE_DESIGN_GPU_ZOOM !== '0' ? { zoomSample: !!frame.zoomSample, changedCamera } : {}),
       panBackingWidth: frame.panBacking ? width : 0,
       compositorTransformUploadBytes: uploadBytes,
       compositorUploads: this.imports,
