@@ -464,6 +464,44 @@ test('fractional DPR odd viewports keep 1:1 physical CSS canvas size without res
   f.projection.dispose()
 })
 
+test('repeating a pan updates only the changed pose and still refreshes warm history', () => {
+  const { canvas, projection, backing } = fixture()
+  const view = { x: 24, y: 23, zoom: 1 }
+  const show = vi.spyOn(projection.history, 'show')
+  expect(projection.update(backing, view, 100, 80, true).changed).toBe(true)
+  expect(projection.update(backing, view, 100, 80, true).changed).toBe(false)
+  const before = canvas.style.transform
+  view.x++
+  expect(projection.update(backing, view, 100, 80, true).changed).toBe(true)
+  expect(canvas.style.transform).not.toBe(before)
+  expect(show).toHaveBeenCalledTimes(3)
+  projection.update(backing, backing.view, 100, 80, true)
+  expect(canvas.dataset.cameraReprojected).toBe('false')
+  expect(canvas.style.transform).toBe('')
+  projection.dispose()
+})
+
+test('horizontal and vertical pan strips resize independently and survive a direction reversal', () => {
+  const { projection, host, backing } = fixture()
+  const pan = (x: number, y: number) => projection.update(backing, { x, y, zoom: 1 }, 100, 80, true)
+  pan(20, 20)
+  const left = host.querySelector('div')!
+  expect(left.style.width).toBe('10px')
+  const observer = new document.defaultView!.MutationObserver(() => {})
+  observer.observe(left, { attributes: true })
+  pan(20, 30)
+  expect(observer.takeRecords()).toHaveLength(0)
+  pan(10, 20)
+  expect(left.style.display).toBe('none')
+  pan(7, 20)
+  expect(left.style.display).toBe('none')
+  pan(21.5, 20)
+  expect(left.style.display).toBe('block')
+  expect(left.style.width).toBe('11.5px')
+  observer.disconnect()
+  projection.dispose()
+})
+
 test('custom gapBackground matches the active page background while preserving #f5f5f5 default', () => {
   const f = fixture(), view = { x: 30, y: 25, zoom: 1 }
   f.projection.update(f.backing, view, 100, 80, true, undefined, false, false, '#1e1e1e')

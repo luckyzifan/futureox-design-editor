@@ -3,17 +3,24 @@
 export class BitmapRetirement {
   private closed = new WeakSet<ImageBitmap>()
   retire<T extends { bitmap?: ImageBitmap }>(victims: Iterable<T>, survivors: Iterable<T>) {
-    const live = new Set<T>()
-    const protectedBitmaps = new Set<ImageBitmap>()
-    for (const tile of survivors) {
-      live.add(tile)
-      if (tile.bitmap) protectedBitmaps.add(tile.bitmap)
-    }
+    // Most GPU-only retirements have no bitmap. Delay walking every
+    // resident until a victim actually owns a closeable resource.
+    let live: Set<T> | undefined
+    let protectedBitmaps: Set<ImageBitmap> | undefined
     for (const tile of victims) {
-      if (live.has(tile)) continue
       const bitmap = tile.bitmap
+      if (!bitmap) continue
+      if (!live || !protectedBitmaps) {
+        live = new Set()
+        protectedBitmaps = new Set()
+        for (const owner of survivors) {
+          live.add(owner)
+          if (owner.bitmap) protectedBitmaps.add(owner.bitmap)
+        }
+      }
+      if (live.has(tile)) continue
       tile.bitmap = undefined
-      if (bitmap && !protectedBitmaps.has(bitmap) && !this.closed.has(bitmap)) {
+      if (!protectedBitmaps.has(bitmap) && !this.closed.has(bitmap)) {
         this.closed.add(bitmap); bitmap.close()
       }
     }
