@@ -42,7 +42,7 @@ mod workspace_snapshot;
 use futureox_design_kernel::scene::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{io::Write, path::Path, sync::Mutex};
+use std::{io::Write, path::Path, sync::RwLock};
 
 pub use recovery::{RecoveryEntry, RecoveryList, RecoveryRecord};
 pub use storage::{OpenedDocument, SavedDocument, TargetState};
@@ -222,7 +222,11 @@ pub struct Backend {
     fonts: fonts::FontCatalog,
     sketch_sessions: sketch_session::Sessions,
     large_documents: large_document::Sessions,
-    files: Mutex<file_session::FileSessions>,
+    files: RwLock<file_session::FileSessions>,
+}
+
+fn file_sessions_poisoned() -> BackendError {
+    BackendError::new("INTERNAL_ERROR", "File session lock state is unavailable")
 }
 
 impl Backend {
@@ -242,7 +246,7 @@ impl Backend {
             ),
             sketch_sessions: sketch_session::Sessions::new(recovery_dir.to_path_buf()),
             large_documents: large_document::Sessions::new(recovery_dir.join("large-documents")),
-            files: Mutex::new(file_session::FileSessions::new()),
+            files: RwLock::new(file_session::FileSessions::new()),
         })
     }
 
@@ -353,38 +357,56 @@ impl Backend {
 
     pub fn open(&self, path: &Path) -> Result<OpenedDocument> {
         let opened = storage::open(path)?;
+        let prepared = file_session::prepare_admit(&opened.path)?;
         self.files
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .admit(opened)
+            .write()
+            .map_err(|_| file_sessions_poisoned())?
+            .admit_prepared(opened, prepared)
     }
 
     pub fn file_write_gate(&self, path: &Path) -> Result<()> {
+        let normalized = storage::document_path(path)?;
         self.files
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .write_gate(path)
+            .read()
+            .map_err(|_| file_sessions_poisoned())?
+            .write_gate_normalized(&normalized)
     }
 
     pub fn note_file_saved(&self, path: &Path, hash: &str) -> Result<()> {
+        let normalized = storage::document_path(path)?;
+        let meta = storage::checked_metadata(&normalized)?;
         self.files
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .note_saved(path, hash)
+            .write()
+            .map_err(|_| file_sessions_poisoned())?
+            .note_saved_prepared(normalized, meta, hash)
     }
 
     pub fn release_file(&self, path: &Path) -> Result<()> {
+        let normalized = storage::document_path(path)?;
         self.files
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .release(path)
+            .write()
+            .map_err(|_| file_sessions_poisoned())?
+            .release_normalized(&normalized);
+        Ok(())
     }
 
     pub fn poll_file(&self, path: &Path) -> Result<file_session::FileAccess> {
-        self.files
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .poll(path)
+        let prepared = file_session::prepare_poll(path)?;
+        let snapshot = {
+            let guard = self.files.read().map_err(|_| file_sessions_poisoned())?;
+            guard.poll_read_only(&prepared)?
+        };
+        let snapshot = match snapshot {
+            Some(snapshot) => snapshot,
+            None => self
+                .files
+                .write()
+                .map_err(|_| file_sessions_poisoned())?
+                .poll_update(&prepared)?,
+        };
+        // Compute full-file SHA-256 (when metadata changed) completely outside
+        // the `files` lock so large-file hashing never stalls other file gates.
+        snapshot.finish(&prepared.path)
     }
 
     pub fn stat(&self, path: &Path) -> Result<TargetState> {
@@ -774,4 +796,96 @@ pub(crate) fn bounded_json_framed_with_hash(
     })?;
     let digest = digest_hex(&futureox_design_kernel::native_accel::sha256_digest(&writer.bytes[embedded_start..embedded_end]));
     Ok((writer.bytes, digest, embedded_len))
+}
+
+#[cfg(test)]
+mod lock_safety_tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn sample_doc(name: &str) -> Value {
+        json!({
+            "schemaVersion": 6,
+            "id": "10000000-0000-0000-0000-000000000001",
+            "name": name,
+            "pages": [{
+                "id": "10000000-0000-0000-0000-000000000002",
+                "name": "Page",
+                "background": "#ffffff",
+                "children": []
+            }],
+            "nodes": {}
+        })
+    }
+
+    #[test]
+    fn poisoned_file_sessions_lock_fails_closed_across_all_operations() {
+        let root = std::env::temp_dir().join(format!("fo-files-poison-{}", unique_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let backend = Arc::new(Backend::new(&root.join("recovery")).unwrap());
+        let path = root.join("doc.fd");
+        backend.save(&path, &sample_doc("initial"), None).unwrap();
+        backend.open(&path).unwrap();
+
+        let poison_target = Arc::clone(&backend);
+        let _ = std::thread::spawn(move || {
+            let _guard = poison_target.files.write().unwrap();
+            panic!("inject file_sessions lock poison");
+        })
+        .join();
+
+        assert_eq!(backend.file_write_gate(&path).unwrap_err().code, "INTERNAL_ERROR");
+        assert_eq!(backend.poll_file(&path).unwrap_err().code, "INTERNAL_ERROR");
+        assert_eq!(
+            backend.note_file_saved(&path, &"0".repeat(64)).unwrap_err().code,
+            "INTERNAL_ERROR"
+        );
+        assert_eq!(backend.release_file(&path).unwrap_err().code, "INTERNAL_ERROR");
+        assert_eq!(backend.open(&path).unwrap_err().code, "INTERNAL_ERROR");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn concurrent_file_write_gate_and_poll_stay_consistent_across_threads() {
+        let root = std::env::temp_dir().join(format!("fo-files-conc-{}", unique_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let backend = Arc::new(Backend::new(&root.join("recovery")).unwrap());
+        let path_a = root.join("a.fd");
+        let path_b = root.join("b.fd");
+        backend.save(&path_a, &sample_doc("a"), None).unwrap();
+        backend.save(&path_b, &sample_doc("b"), None).unwrap();
+        backend.open(&path_a).unwrap();
+        backend.open(&path_b).unwrap();
+
+        // Externally modify `a.fd` so polling `a.fd` triggers full-file hashing
+        // outside the `files` lock while another thread polls/gates `b.fd`.
+        let modified = serde_json::to_vec(&sample_doc("a-modified-externally")).unwrap();
+        std::fs::write(&path_a, modified).unwrap();
+
+        std::thread::scope(|s| {
+            let ba = Arc::clone(&backend);
+            let pa = path_a.clone();
+            let h1 = s.spawn(move || {
+                let access = ba.poll_file(&pa).unwrap();
+                assert!(access.changed);
+                assert!(!access.readonly);
+            });
+            let bb = Arc::clone(&backend);
+            let pb = path_b.clone();
+            let h2 = s.spawn(move || {
+                for _ in 0..50 {
+                    bb.file_write_gate(&pb).unwrap();
+                    let access = bb.poll_file(&pb).unwrap();
+                    assert!(!access.changed);
+                    assert!(!access.readonly);
+                }
+            });
+            h1.join().unwrap();
+            h2.join().unwrap();
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
