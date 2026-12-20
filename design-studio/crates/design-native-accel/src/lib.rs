@@ -596,8 +596,10 @@ pub fn canonical_base64_decode_slice(src: &[u8], dst: &mut [u8]) -> Option<usize
     scalar_canonical_base64_decode_slice(src, dst)
 }
 
-/// Allocates and decodes canonical padded Base64 in a single SIMD pass.
-pub fn canonical_base64_decode(src: &[u8]) -> Option<Vec<u8>> {
+/// Appends canonical padded Base64 decoding to `dst`, filling spare capacity
+/// directly instead of zero-initializing the destination first. On failure
+/// `dst` is left unchanged.
+pub fn canonical_base64_decode_append(src: &[u8], dst: &mut Vec<u8>) -> Option<usize> {
     let len = src.len();
     if len < 4 || len % 4 != 0 {
         return None;
@@ -608,10 +610,42 @@ pub fn canonical_base64_decode(src: &[u8]) -> Option<Vec<u8>> {
         0
     };
     let expected = (len / 4) * 3 - pad;
-    let mut out = vec![0_u8; expected];
-    let written = canonical_base64_decode_slice(src, &mut out)?;
-    debug_assert_eq!(written, expected);
-    out.truncate(written);
+    let base = dst.len();
+    let target = base.checked_add(expected)?;
+    dst.try_reserve(expected).ok()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if len >= 16 {
+            // SAFETY: `src` has `len` readable bytes; `dst` has at least
+            // `expected` spare bytes at `base`. The C decoder writes at most
+            // `expected` bytes and the length is published only after it
+            // reports a complete canonical decode.
+            let written = unsafe {
+                futureox_simd_base64_decode(src.as_ptr(), len, dst.as_mut_ptr().add(base), expected)
+            };
+            if usize::try_from(written).ok() != Some(expected) {
+                return None;
+            }
+            unsafe {
+                dst.set_len(target);
+            }
+            return Some(expected);
+        }
+    }
+    dst.resize(target, 0);
+    match canonical_base64_decode_slice(src, &mut dst[base..]) {
+        Some(written) if written == expected => Some(written),
+        _ => {
+            dst.truncate(base);
+            None
+        }
+    }
+}
+
+/// Allocates and decodes canonical padded Base64 in a single SIMD pass.
+pub fn canonical_base64_decode(src: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    canonical_base64_decode_append(src, &mut out)?;
     Some(out)
 }
 
@@ -644,14 +678,52 @@ pub fn base64_encode_slice(src: &[u8], dst: &mut [u8]) -> Option<usize> {
     scalar_base64_encode_slice(src, dst)
 }
 
+/// Appends standard padded Base64 for `src` to `dst`, filling spare capacity
+/// directly on native SIMD lengths. On failure `dst` is left unchanged.
+pub fn base64_encode_append(src: &[u8], dst: &mut Vec<u8>) -> Option<usize> {
+    let needed = base64_encoded_len(src.len())?;
+    if needed == 0 {
+        return Some(0);
+    }
+    let base = dst.len();
+    let target = base.checked_add(needed)?;
+    dst.try_reserve(needed).ok()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if src.len() >= 24 {
+            // SAFETY: `src` has `src.len()` readable bytes and `dst` has at
+            // least `needed` spare bytes at `base`. The C encoder writes
+            // exactly `needed` bytes and reports that count before `set_len`.
+            let written = unsafe {
+                futureox_simd_base64_encode(src.as_ptr(), src.len(), dst.as_mut_ptr().add(base))
+            };
+            if written != needed {
+                return None;
+            }
+            unsafe {
+                dst.set_len(target);
+            }
+            return Some(needed);
+        }
+    }
+    dst.resize(target, 0);
+    match base64_encode_slice(src, &mut dst[base..]) {
+        Some(written) if written == needed => Some(written),
+        _ => {
+            dst.truncate(base);
+            None
+        }
+    }
+}
+
 /// Allocates and encodes `src` as standard padded Base64 using hardware SIMD.
 pub fn base64_encode(src: &[u8]) -> String {
-    let needed = base64_encoded_len(src.len()).expect("Base64 encoded length overflow");
-    let mut out = vec![0_u8; needed];
-    let written = base64_encode_slice(src, &mut out).expect("exact preallocated Base64 buffer");
-    out.truncate(written);
-    // All 64 Base64 alphabet bytes and '=' are 7-bit ASCII, validated here without unsafe.
-    String::from_utf8(out).expect("Base64 alphabet is valid UTF-8")
+    let mut out = Vec::new();
+    base64_encode_append(src, &mut out).expect("exact preallocated Base64 buffer");
+    debug_assert!(out.is_ascii());
+    // SAFETY: both encoder paths emit only the standard Base64 alphabet and
+    // '=' (7-bit ASCII); `debug_assert!` verifies this in checked builds.
+    unsafe { String::from_utf8_unchecked(out) }
 }
 
 /// Returns `true` iff `rgba.len() % 4 == 0` and every pixel's alpha channel is `0xFF`.
@@ -1332,6 +1404,52 @@ mod tests {
             );
             assert_eq!(canonical_base64_decoded_len(case), None);
             assert_eq!(canonical_base64_decode(case), None);
+        }
+    }
+
+    #[test]
+    fn base64_append_helpers_preserve_prefix_and_leave_destination_unchanged_on_failure() {
+        let input: Vec<u8> = (0..4100).map(|i| ((i * 73 + 19) & 0xFF) as u8).collect();
+        for len in [0usize, 1, 2, 3, 12, 23, 24, 25, 47, 48, 49, 260, 1024, 4099] {
+            let src = &input[..len];
+            let expected = base64_encode(src);
+            for prefix in [&b""[..], b"x", b"{\"data\":\""] {
+                let mut out = prefix.to_vec();
+                assert_eq!(base64_encode_append(src, &mut out), Some(expected.len()));
+                assert_eq!(&out[..prefix.len()], prefix);
+                assert_eq!(
+                    String::from_utf8(out[prefix.len()..].to_vec()).as_deref(),
+                    Ok(expected.as_str())
+                );
+
+                let mut decoded = prefix.to_vec();
+                if len == 0 {
+                    assert_eq!(
+                        canonical_base64_decode_append(expected.as_bytes(), &mut decoded),
+                        None
+                    );
+                    assert_eq!(decoded, prefix);
+                } else {
+                    assert_eq!(
+                        canonical_base64_decode_append(expected.as_bytes(), &mut decoded),
+                        Some(len)
+                    );
+                    assert_eq!(&decoded[..prefix.len()], prefix);
+                    assert_eq!(&decoded[prefix.len()..], src);
+                }
+            }
+        }
+        for invalid in [
+            &b"AB=="[..],
+            b"AAB=",
+            b"TWFu\nWFu",
+            b"TWFu-WFu",
+            b"ABC",
+            b"",
+        ] {
+            let mut out = b"keep".to_vec();
+            assert_eq!(canonical_base64_decode_append(invalid, &mut out), None);
+            assert_eq!(out, b"keep");
         }
     }
 
