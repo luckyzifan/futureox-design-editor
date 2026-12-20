@@ -1,8 +1,8 @@
 //! Authored variables/styles. Resolution is deterministic and never evaluates code.
 use crate::scene::{Document, Node};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -318,9 +318,16 @@ pub fn value(
 }
 fn value_in<'a>(
     system: &'a DesignSystem,
-    mut id: &'a str,
+    id: &'a str,
     modes: &impl ModeSelection,
 ) -> Result<Value, String> {
+    value_ref_in(system, id, modes).cloned()
+}
+fn value_ref_in<'a>(
+    system: &'a DesignSystem,
+    mut id: &'a str,
+    modes: &impl ModeSelection,
+) -> Result<&'a Value, String> {
     let mut seen = BTreeSet::new();
     loop {
         if seen.len() >= 64 || !seen.insert(id) {
@@ -343,7 +350,7 @@ fn value_in<'a>(
             }
             id = alias;
         } else {
-            return Ok(x.clone());
+            return Ok(x);
         }
     }
 }
@@ -812,53 +819,6 @@ fn style_binding_allowed(style_kind: &str, path: &str) -> bool {
     }
 }
 
-fn resolve_binding_value(
-    s: &DesignSystem,
-    field: &str,
-    id: &str,
-    modes: &impl ModeSelection,
-    json: &mut Value,
-) -> Result<Value, String> {
-    let mut resolved = value_in(s, id, modes)?;
-    if field == "text" {
-        if let Some(number) = resolved.as_f64().filter(|number| number.is_finite()) {
-            resolved = Value::String(number_variable_text(number));
-        }
-    } else if field == "textStyle.lineHeight" {
-        // Decide pixel vs multiplier semantics from the incoming value
-        // and variable scope, never from a previous mode's resolved
-        // `lineHeightPixels`: 24 (pixels) followed by 10 (multiplier)
-        // must not stay a 10px line.
-        let pixel_value = s
-            .variables
-            .get(id)
-            .and_then(|v| v.scopes.as_ref())
-            .is_some_and(|scopes| scopes.iter().any(|sc| sc == "LINE_HEIGHT"))
-            || resolved.as_f64().is_some_and(|v| v > 10.);
-        if pixel_value {
-            if let Some(pixels) = resolved
-                .as_f64()
-                .filter(|v| v.is_finite() && (0.1..=40960.).contains(v))
-            {
-                let font_size = json
-                    .get("fontSize")
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite() && *v >= 1.)
-                    .unwrap_or(16.);
-                if let Some(style_obj) = json.get_mut("textStyle").and_then(Value::as_object_mut) {
-                    style_obj.insert("lineHeightPixels".into(), Value::from(pixels));
-                    style_obj.insert("lineHeightAuto".into(), Value::Bool(false));
-                }
-                resolved = Value::from((pixels / font_size).clamp(0.1, 10.));
-            }
-        } else if let Some(style_obj) = json.get_mut("textStyle").and_then(Value::as_object_mut) {
-            // A multiplier mode replaces the pixel override entirely.
-            style_obj.remove("lineHeightPixels");
-        }
-    }
-    Ok(resolved)
-}
-
 fn validate_style_parts(doc: &Document, style: &SharedStyle) -> Result<(), String> {
     for paint in style.strokes.iter().map(|s| &s.paint) {
         if !paint.opacity.is_finite()
@@ -1093,7 +1053,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         match style.kind.as_str() {
             "paint" => {
                 let paints: Vec<crate::scene::Paint> =
-                    serde_json::from_value(style.value.clone()).map_err(|e| e.to_string())?;
+                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?;
                 for paint in paints
                     .iter()
                     .chain(style.strokes.iter().map(|stroke| &stroke.paint))
@@ -1110,7 +1070,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             }
             "text" => {
                 let s: crate::font::TextStyle =
-                    serde_json::from_value(style.value.clone()).map_err(|e| e.to_string())?;
+                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?;
                 s.validate()?;
                 if !style.strokes.is_empty() || !style.effects.is_empty() {
                     return Err("Only paint styles carry strokes/effects".into());
@@ -1118,14 +1078,14 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             }
             "effect" => {
                 let _: Vec<crate::scene::Effect> =
-                    serde_json::from_value(style.value.clone()).map_err(|e| e.to_string())?;
+                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?;
                 if !style.strokes.is_empty() || !style.effects.is_empty() {
                     return Err("Only paint styles carry strokes/effects".into());
                 }
             }
             "grid" => {
                 let grids: Vec<crate::scene::LayoutGrid> =
-                    serde_json::from_value(style.value.clone()).map_err(|e| e.to_string())?;
+                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?;
                 if grids.len() > crate::scene::MAX_LAYOUT_GRIDS {
                     return Err("Invalid shared style layout grid budget".into());
                 }
@@ -1162,7 +1122,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         if let Some(instance) = &n.instance {
             for fields in instance.overrides.values() {
                 if let Some(modes) = fields.get("variableModes") {
-                    let modes: BTreeMap<String, String> = serde_json::from_value(modes.clone())
+                    let modes: BTreeMap<String, String> = Deserialize::deserialize(modes)
                         .map_err(|_| "Invalid node variable modes")?;
                     validate_modes(s, &modes)?;
                 }
@@ -1267,29 +1227,385 @@ fn validate_node(s: &DesignSystem, n: &Node) -> Result<(), String> {
     }
     Ok(())
 }
-fn style_with_defaults(style: &SharedStyle) -> Result<Value, String> {
-    fn normalize<T: DeserializeOwned + Serialize>(value: &Value) -> Result<Value, String> {
-        let typed: T = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-        serde_json::to_value(typed).map_err(|e| e.to_string())
-    }
-    // Shared styles store authored JSON, which may omit optional fields. Fill
-    // those defaults before bindings address paths such as fills.0.opacity.
-    match style.kind.as_str() {
-        "paint" => normalize::<Vec<crate::scene::Paint>>(&style.value),
-        "text" => normalize::<crate::font::TextStyle>(&style.value),
-        "effect" => normalize::<Vec<crate::scene::Effect>>(&style.value),
-        "grid" => normalize::<Vec<crate::scene::LayoutGrid>>(&style.value),
-        _ => Err("Unknown shared style kind".into()),
+enum ParsedStyle {
+    Paint(Vec<crate::scene::Paint>),
+    Text(crate::font::TextStyle),
+    Effect(Vec<crate::scene::Effect>),
+    Grid(Vec<crate::scene::LayoutGrid>),
+}
+
+/// Per-resolution cache of typed shared styles so thousands of nodes sharing
+/// one style deserialize its JSON payload once instead of per node.
+#[derive(Default)]
+pub(crate) struct ParsedStyleCache {
+    entries: HashMap<String, ParsedStyle>,
+}
+
+impl ParsedStyleCache {
+    fn get_or_parse(&mut self, id: &str, style: &SharedStyle) -> Result<&ParsedStyle, String> {
+        if !self.entries.contains_key(id) {
+            let parsed = match style.kind.as_str() {
+                "paint" => ParsedStyle::Paint(
+                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?,
+                ),
+                "text" => ParsedStyle::Text(
+                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?,
+                ),
+                "effect" => ParsedStyle::Effect(
+                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?,
+                ),
+                "grid" => ParsedStyle::Grid(
+                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?,
+                ),
+                _ => return Err("Unknown shared style kind".into()),
+            };
+            self.entries.insert(id.to_owned(), parsed);
+        }
+        Ok(self.entries.get(id).expect("cached parsed style"))
     }
 }
+
+fn default_stroke_with_paint(paint: crate::scene::Paint) -> crate::scene::Stroke {
+    crate::scene::Stroke {
+        side_weights: None,
+        start_marker: crate::stroke::Marker::None,
+        end_marker: crate::stroke::Marker::None,
+        id: String::new(),
+        paint,
+        width: 1.0,
+        align: "center".into(),
+        cap: "round".into(),
+        join: "round".into(),
+        miter_limit: crate::stroke::default_miter_limit(),
+        dash: String::new(),
+        dash_offset: 0.0,
+        center_dashes: false,
+        visible: true,
+        width_profile: Vec::new(),
+    }
+}
+
+fn apply_typed_binding(
+    s: &DesignSystem,
+    n: &mut Node,
+    field: &str,
+    id: &str,
+    modes: &impl ModeSelection,
+) -> Result<(), String> {
+    let val = value_ref_in(s, id, modes)?;
+    let parse_f64 = |v: &Value| f64::deserialize(v).map_err(|e| e.to_string());
+    fn parse_str(v: &Value) -> Result<&str, String> {
+        v.as_str()
+            .ok_or_else(|| "invalid type: expected string".to_string())
+    }
+    if let Some(prop) = field.strip_prefix("componentOverrides.") {
+        if let Some(inst) = n.instance.as_deref_mut() {
+            inst.property_values.insert(prop.to_owned(), val.clone());
+        }
+        return Ok(());
+    }
+    match field {
+        "width" => {
+            n.width = parse_f64(val)?;
+            return Ok(());
+        }
+        "height" => {
+            n.height = parse_f64(val)?;
+            return Ok(());
+        }
+        "opacity" => {
+            n.opacity = parse_f64(val)?;
+            return Ok(());
+        }
+        "visible" => {
+            n.visible = bool::deserialize(val).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        "fontSize" => {
+            n.font_size = parse_f64(val)?;
+            return Ok(());
+        }
+        "cornerRadius" => {
+            n.corner_radius = parse_f64(val)?;
+            return Ok(());
+        }
+        "text" => {
+            if let Some(number) = val.as_f64().filter(|number| number.is_finite()) {
+                n.text = number_variable_text(number);
+            } else {
+                n.text = parse_str(val)?.to_owned();
+            }
+            return Ok(());
+        }
+        "layout.gap" => {
+            let layout = n
+                .layout
+                .as_deref_mut()
+                .ok_or("Binding property does not exist")?;
+            layout.gap = parse_f64(val)?;
+            return Ok(());
+        }
+        "layout.lineGap" => {
+            let layout = n
+                .layout
+                .as_deref_mut()
+                .ok_or("Binding property does not exist")?;
+            layout.line_gap = parse_f64(val)?;
+            return Ok(());
+        }
+        "sizing.minWidth" => {
+            n.sizing.get_or_insert_with(Default::default).min_width = parse_f64(val)?;
+            return Ok(());
+        }
+        "sizing.maxWidth" => {
+            n.sizing.get_or_insert_with(Default::default).max_width = parse_f64(val)?;
+            return Ok(());
+        }
+        "sizing.minHeight" => {
+            n.sizing.get_or_insert_with(Default::default).min_height = parse_f64(val)?;
+            return Ok(());
+        }
+        "sizing.maxHeight" => {
+            n.sizing.get_or_insert_with(Default::default).max_height = parse_f64(val)?;
+            return Ok(());
+        }
+        "textStyle.fontId" => {
+            n.text_style
+                .get_or_insert_with(Default::default)
+                .font_id = parse_str(val)?.to_owned();
+            return Ok(());
+        }
+        "textStyle.weight" => {
+            n.text_style
+                .get_or_insert_with(Default::default)
+                .weight = f32::deserialize(val).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        "textStyle.lineHeight" => {
+            let pixel_value = s
+                .variables
+                .get(id)
+                .and_then(|v| v.scopes.as_ref())
+                .is_some_and(|scopes| scopes.iter().any(|sc| sc == "LINE_HEIGHT"))
+                || val.as_f64().is_some_and(|v| v > 10.);
+            let line_height = if pixel_value {
+                if let Some(pixels) = val
+                    .as_f64()
+                    .filter(|v| v.is_finite() && (0.1..=40960.).contains(v))
+                {
+                    let font_size = if n.font_size.is_finite() && n.font_size >= 1. {
+                        n.font_size
+                    } else {
+                        16.
+                    };
+                    if let Some(ts) = n.text_style.as_deref_mut() {
+                        ts.line_height_pixels = Some(pixels);
+                        ts.line_height_auto = false;
+                    }
+                    (pixels / font_size).clamp(0.1, 10.)
+                } else {
+                    parse_f64(val)?
+                }
+            } else {
+                if let Some(ts) = n.text_style.as_deref_mut() {
+                    ts.line_height_pixels = None;
+                }
+                parse_f64(val)?
+            };
+            n.text_style
+                .get_or_insert_with(Default::default)
+                .line_height = line_height;
+            return Ok(());
+        }
+        "textStyle.letterSpacing" => {
+            n.text_style
+                .get_or_insert_with(Default::default)
+                .letter_spacing = parse_f64(val)?;
+            return Ok(());
+        }
+        "textStyle.paragraphSpacing" => {
+            n.text_style
+                .get_or_insert_with(Default::default)
+                .paragraph_spacing = parse_f64(val)?;
+            return Ok(());
+        }
+        "textStyle.paragraphIndent" => {
+            n.text_style
+                .get_or_insert_with(Default::default)
+                .paragraph_indent = parse_f64(val)?;
+            return Ok(());
+        }
+        _ => {}
+    }
+    if let Some(rest) = field.strip_prefix("radii.")
+        && let Ok(index) = rest.parse::<usize>()
+        && index < 4
+    {
+        n.radii[index] = parse_f64(val)?;
+        return Ok(());
+    }
+    if let Some(rest) = field.strip_prefix("layout.padding.")
+        && let Ok(index) = rest.parse::<usize>()
+        && index < 4
+    {
+        let layout = n
+            .layout
+            .as_deref_mut()
+            .ok_or("Binding property does not exist")?;
+        layout.padding[index] = parse_f64(val)?;
+        return Ok(());
+    }
+    if let Some(rest) = field.strip_prefix("fills.") {
+        let mut parts = rest.split('.');
+        let index = parts
+            .next()
+            .and_then(|p| p.parse::<usize>().ok())
+            .ok_or("Binding property does not exist")?;
+        let paint = n
+            .fills
+            .get_mut(index)
+            .ok_or("Binding property does not exist")?;
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some("color"), None, None, None) => {
+                paint.color = parse_str(val)?.to_owned();
+                return Ok(());
+            }
+            (Some("opacity"), None, None, None) => {
+                paint.opacity = parse_f64(val)?;
+                return Ok(());
+            }
+            (Some("stops"), Some(stop_idx), Some("color"), None) => {
+                let stop_idx = stop_idx
+                    .parse::<usize>()
+                    .map_err(|_| "Binding property does not exist".to_string())?;
+                let stop = paint
+                    .stops
+                    .get_mut(stop_idx)
+                    .ok_or("Binding property does not exist")?;
+                stop.color = parse_str(val)?.to_owned();
+                return Ok(());
+            }
+            _ => return Err("Binding property does not exist".into()),
+        }
+    }
+    if let Some(rest) = field.strip_prefix("strokes.") {
+        let mut parts = rest.split('.');
+        let index = parts
+            .next()
+            .and_then(|p| p.parse::<usize>().ok())
+            .ok_or("Binding property does not exist")?;
+        let stroke = n
+            .strokes
+            .get_mut(index)
+            .ok_or("Binding property does not exist")?;
+        match (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) {
+            (Some("width"), None, None, None, None) => {
+                stroke.width = parse_f64(val)?;
+                return Ok(());
+            }
+            (Some("paint"), Some("color"), None, None, None) => {
+                stroke.paint.color = parse_str(val)?.to_owned();
+                return Ok(());
+            }
+            (Some("paint"), Some("opacity"), None, None, None) => {
+                stroke.paint.opacity = parse_f64(val)?;
+                return Ok(());
+            }
+            (Some("paint"), Some("stops"), Some(stop_idx), Some("color"), None) => {
+                let stop_idx = stop_idx
+                    .parse::<usize>()
+                    .map_err(|_| "Binding property does not exist".to_string())?;
+                let stop = stroke
+                    .paint
+                    .stops
+                    .get_mut(stop_idx)
+                    .ok_or("Binding property does not exist")?;
+                stop.color = parse_str(val)?.to_owned();
+                return Ok(());
+            }
+            _ => return Err("Binding property does not exist".into()),
+        }
+    }
+    if let Some(rest) = field.strip_prefix("effects.") {
+        let mut parts = rest.split('.');
+        let index = parts
+            .next()
+            .and_then(|p| p.parse::<usize>().ok())
+            .ok_or("Binding property does not exist")?;
+        let effect = n
+            .effects
+            .get_mut(index)
+            .ok_or("Binding property does not exist")?;
+        match (parts.next(), parts.next()) {
+            (Some("color"), None) => {
+                effect.color = parse_str(val)?.to_owned();
+                return Ok(());
+            }
+            (Some("radius"), None) => {
+                effect.radius = parse_f64(val)?;
+                return Ok(());
+            }
+            (Some("spread"), None) => {
+                effect.spread = parse_f64(val)?;
+                return Ok(());
+            }
+            (Some("x"), None) => {
+                effect.x = parse_f64(val)?;
+                return Ok(());
+            }
+            (Some("y"), None) => {
+                effect.y = parse_f64(val)?;
+                return Ok(());
+            }
+            _ => return Err("Binding property does not exist".into()),
+        }
+    }
+    if let Some(rest) = field.strip_prefix("textRuns.") {
+        let mut parts = rest.split('.');
+        let index = parts
+            .next()
+            .and_then(|p| p.parse::<usize>().ok())
+            .ok_or("Binding property does not exist")?;
+        if matches!((parts.next(), parts.next()), (Some("color"), None)) {
+            let run = n
+                .text_runs
+                .get_mut(index)
+                .ok_or("Binding property does not exist")?;
+            run.color = Some(parse_str(val)?.to_owned());
+            return Ok(());
+        }
+        return Err("Binding property does not exist".into());
+    }
+    Err("Binding property does not exist".into())
+}
+
 /// Resolve effective references after component overrides have been merged.
 /// Explicit top-level fields (including compound fields such as fills/layout)
 /// win over bindings, which in turn win over shared styles.
+#[cfg(test)]
 pub(crate) fn resolve_node(
     system: Option<&DesignSystem>,
     n: &mut Node,
     modes: &Modes,
     overridden: impl Fn(&str) -> bool,
+) -> Result<(), String> {
+    let mut cache = ParsedStyleCache::default();
+    resolve_node_with_cache(system, n, modes, overridden, &mut cache, true)
+}
+
+pub(crate) fn resolve_node_with_cache(
+    system: Option<&DesignSystem>,
+    n: &mut Node,
+    modes: &Modes,
+    overridden: impl Fn(&str) -> bool,
+    cache: &mut ParsedStyleCache,
+    validate_refs: bool,
 ) -> Result<(), String> {
     if n.bindings.is_empty() && n.style_refs.is_empty() && n.variable_modes.is_empty() {
         return Ok(());
@@ -1297,7 +1613,9 @@ pub(crate) fn resolve_node(
     let s = system.ok_or("Bindings require a design system")?;
     // Overrides may introduce references that were absent during document
     // validation. Check them even when an explicit value masks their result.
-    validate_node(s, n)?;
+    if validate_refs {
+        validate_node(s, n)?;
+    }
     if n.bindings.is_empty() && n.style_refs.is_empty() {
         return Ok(());
     }
@@ -1320,7 +1638,9 @@ pub(crate) fn resolve_node(
     {
         corners.apply(n);
     }
-    let mut json = serde_json::to_value(&*n).map_err(|e| e.to_string())?;
+    let old_width = n.width;
+    let old_height = n.height;
+    let old_text = n.bindings.contains_key("text").then(|| n.text.clone());
     // An explicit override blocks a binding only on the same path or an
     // ancestor of it. Treating the top-level field (`fills`, `layout`) as the
     // override unit silently froze `fills.0.color` after editing
@@ -1335,21 +1655,28 @@ pub(crate) fn resolve_node(
         }
         false
     };
-    let mut deferred_style_bindings: Vec<(String, String)> = Vec::new();
-    for (field, id) in &n.style_refs {
+    let mut deferred_style_bindings: Vec<(&str, &str)> = Vec::new();
+    let mut deferred_remapped_bindings: Vec<(String, &str)> = Vec::new();
+    let mut style_entries: Vec<(String, String)> = Vec::new();
+    if !n.style_refs.is_empty() {
+        style_entries.reserve(n.style_refs.len());
+        for (field, id) in &n.style_refs {
+            style_entries.push((field.clone(), id.clone()));
+        }
+    }
+    for (field, id) in &style_entries {
         if field == "fills" && n.sketch_layer_style_overridden {
             continue;
         }
         if !overridden(field) {
-            let shared = &s.styles[id];
+            let shared = &s.styles[id.as_str()];
             // Stroke styles are paint styles whose payload is `strokes`, not fills.
             if field == "strokes" {
                 if !shared.strokes.is_empty() {
-                    json["strokes"] =
-                        serde_json::to_value(&shared.strokes).map_err(|e| e.to_string())?;
+                    n.strokes = shared.strokes.clone();
                     for (path, var_id) in &shared.bindings {
                         if path.starts_with("strokes.") {
-                            deferred_style_bindings.push((path.clone(), var_id.clone()));
+                            deferred_style_bindings.push((path.as_str(), var_id.as_str()));
                         }
                     }
                 } else {
@@ -1357,138 +1684,143 @@ pub(crate) fn resolve_node(
                     // either fills or strokes. Replace the paint of existing
                     // strokes while keeping their width/alignment (and add a
                     // minimal stroke when the layer has none yet).
-                    let paints: Vec<crate::scene::Paint> =
-                        serde_json::from_value(shared.value.clone()).map_err(|e| e.to_string())?;
-                    let mut strokes: Vec<crate::scene::Stroke> =
-                        serde_json::from_value(json.get("strokes").cloned().unwrap_or(Value::Null))
-                            .unwrap_or_default();
-                    for (at, paint) in paints.into_iter().enumerate() {
-                        if let Some(stroke) = strokes.get_mut(at) {
-                            stroke.paint = paint;
+                    let ParsedStyle::Paint(paints) = cache.get_or_parse(id, shared)? else {
+                        return Err("Shared style/property mismatch".into());
+                    };
+                    for (at, paint) in paints.iter().enumerate() {
+                        if let Some(stroke) = n.strokes.get_mut(at) {
+                            stroke.paint = paint.clone();
                         } else {
-                            let stroke: crate::scene::Stroke = serde_json::from_value(
-                                serde_json::json!({"paint": paint, "width": 1.0}),
-                            )
-                            .map_err(|e| e.to_string())?;
-                            strokes.push(stroke);
+                            n.strokes.push(default_stroke_with_paint(paint.clone()));
                         }
                     }
-                    json["strokes"] = serde_json::to_value(strokes).map_err(|e| e.to_string())?;
                     // Remap fill-style variable bindings (`fills.<i>.<rest>`) onto the
                     // corresponding stroke paint slots (`strokes.<i>.paint.<rest>`).
                     for (path, var_id) in &shared.bindings {
                         if let Some(rest) = path.strip_prefix("fills.")
                             && let Some((idx, tail)) = rest.split_once('.')
                         {
-                            deferred_style_bindings
-                                .push((format!("strokes.{idx}.paint.{tail}"), var_id.clone()));
+                            deferred_remapped_bindings
+                                .push((format!("strokes.{idx}.paint.{tail}"), var_id.as_str()));
                         }
                     }
                 }
                 continue;
             }
-            let mut value = style_with_defaults(shared)?;
-            // Shared text styles carry typography, never box sizing. Text box
-            // wrapping, overflow truncation, fixed line-box baseline, and
-            // un-included alignment belong to the layer receiving that style.
-            if field == "textStyle"
-                && let Some(local) = &n.text_style
-            {
-                value["wrap"] = Value::Bool(local.wrap);
-                if shared.value.get("wrapStyle").is_none() {
-                    value["wrapStyle"] = Value::String(local.wrap_style.clone());
-                }
-                if shared.value.get("truncation").is_none() {
-                    value["truncation"] = Value::String(local.truncation.clone());
-                }
-                if shared.value.get("maxLines").is_none() {
-                    value["maxLines"] = match local.max_lines {
-                        Some(lines) => Value::from(lines),
-                        None => Value::Null,
+            match field.as_str() {
+                "fills" => {
+                    let ParsedStyle::Paint(paints) = cache.get_or_parse(id, shared)? else {
+                        return Err("Shared style/property mismatch".into());
                     };
+                    n.fills = paints.clone();
+                    // A paint style carrying borders/shadows (full Sketch layer
+                    // style) resolves them together with the fills it replaces.
+                    if shared.kind == "paint" {
+                        if !shared.strokes.is_empty() && !overridden("strokes") {
+                            n.strokes = shared.strokes.clone();
+                        }
+                        if !shared.effects.is_empty() && !overridden("effects") {
+                            n.effects = shared.effects.clone();
+                        }
+                    }
                 }
-                if shared.value.get("writingMode").is_none() {
-                    value["writingMode"] = Value::String(local.writing_mode.clone());
-                }
-                if shared.value.get("direction").is_none() {
-                    value["direction"] = Value::String(local.direction.clone());
-                }
-                let exclude_alignment = shared
-                    .value
-                    .get("includeAlignment")
-                    .and_then(Value::as_bool)
-                    == Some(false);
-                if exclude_alignment || shared.value.get("align").is_none() {
-                    value["align"] = Value::String(local.align.clone());
-                }
-                if exclude_alignment || shared.value.get("verticalAlign").is_none() {
-                    value["verticalAlign"] = Value::String(local.vertical_align.clone());
-                }
-                let has_sketch_fidelity = s
-                    .sketch_containers
-                    .get("sharedStyleFidelity")
-                    .and_then(|styles| styles.get(id))
-                    .is_some();
-                let sketch_local_baseline = matches!(
-                    local.line_box_baseline.as_str(),
-                    "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
-                );
-                let shared_has_baseline = shared
-                    .value
-                    .get("lineBoxBaseline")
-                    .and_then(Value::as_str)
-                    .is_some_and(|baseline| !baseline.is_empty());
-                if has_sketch_fidelity || sketch_local_baseline || !shared_has_baseline {
-                    value["lineBoxBaseline"] = Value::String(local.line_box_baseline.clone());
-                }
-                if (has_sketch_fidelity || sketch_local_baseline)
-                    && shared.value.get("lineHeightAuto").and_then(Value::as_bool) != Some(false)
-                    && shared.value.get("lineHeightPixels").is_none()
-                {
-                    value["lineHeightAuto"] = Value::Bool(local.line_height_auto);
-                }
-                if exclude_alignment
-                    || shared.value.get("verticalAlign").is_none()
-                    || ((has_sketch_fidelity || sketch_local_baseline)
-                        && shared
+                "textStyle" => {
+                    let ParsedStyle::Text(parsed) = cache.get_or_parse(id, shared)? else {
+                        return Err("Shared style/property mismatch".into());
+                    };
+                    let mut style = parsed.clone();
+                    // Shared text styles carry typography, never box sizing. Text box
+                    // wrapping, overflow truncation, fixed line-box baseline, and
+                    // un-included alignment belong to the layer receiving that style.
+                    if let Some(local) = n.text_style.as_deref() {
+                        style.wrap = local.wrap;
+                        if shared.value.get("wrapStyle").is_none() {
+                            style.wrap_style = local.wrap_style.clone();
+                        }
+                        if shared.value.get("truncation").is_none() {
+                            style.truncation = local.truncation.clone();
+                        }
+                        if shared.value.get("maxLines").is_none() {
+                            style.max_lines = local.max_lines;
+                        }
+                        if shared.value.get("writingMode").is_none() {
+                            style.writing_mode = local.writing_mode.clone();
+                        }
+                        if shared.value.get("direction").is_none() {
+                            style.direction = local.direction.clone();
+                        }
+                        let exclude_alignment = shared
                             .value
-                            .get("verticalAlign")
+                            .get("includeAlignment")
+                            .and_then(Value::as_bool)
+                            == Some(false);
+                        if exclude_alignment || shared.value.get("align").is_none() {
+                            style.align = local.align.clone();
+                        }
+                        let has_sketch_fidelity = s
+                            .sketch_containers
+                            .get("sharedStyleFidelity")
+                            .and_then(|styles| styles.get(id.as_str()))
+                            .is_some();
+                        let sketch_local_baseline = matches!(
+                            local.line_box_baseline.as_str(),
+                            "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
+                        );
+                        let shared_has_baseline = shared
+                            .value
+                            .get("lineBoxBaseline")
                             .and_then(Value::as_str)
-                            .is_none_or(|v| v == "top"))
-                {
-                    value["verticalAlign"] = Value::String(local.vertical_align.clone());
+                            .is_some_and(|baseline| !baseline.is_empty());
+                        if has_sketch_fidelity || sketch_local_baseline || !shared_has_baseline {
+                            style.line_box_baseline = local.line_box_baseline.clone();
+                        }
+                        if (has_sketch_fidelity || sketch_local_baseline)
+                            && shared.value.get("lineHeightAuto").and_then(Value::as_bool)
+                                != Some(false)
+                            && shared.value.get("lineHeightPixels").is_none()
+                        {
+                            style.line_height_auto = local.line_height_auto;
+                        }
+                        if exclude_alignment
+                            || shared.value.get("verticalAlign").is_none()
+                            || ((has_sketch_fidelity || sketch_local_baseline)
+                                && shared
+                                    .value
+                                    .get("verticalAlign")
+                                    .and_then(Value::as_str)
+                                    .is_none_or(|v| v == "top"))
+                        {
+                            style.vertical_align = local.vertical_align.clone();
+                        }
+                    }
+                    n.text_style = Some(Box::new(style));
+                    // Shared text styles keep their source font size beside the
+                    // typography payload. It is a node-level field, so applying the
+                    // style must write `fontSize` as well as `textStyle` (#2622).
+                    if !overridden("fontSize")
+                        && let Some(size) = shared
+                            .value
+                            .get("fontSize")
+                            .and_then(Value::as_f64)
+                            .filter(|size| size.is_finite() && *size > 0. && *size <= 1e7)
+                    {
+                        n.font_size = size;
+                    }
                 }
-            }
-            json[field] = value;
-            // Shared text styles keep their source font size beside the
-            // typography payload. It is a node-level field, so applying the
-            // style must write `fontSize` as well as `textStyle` (#2622).
-            if field == "textStyle"
-                && !overridden("fontSize")
-                && let Some(size) = shared
-                    .value
-                    .get("fontSize")
-                    .and_then(Value::as_f64)
-                    .filter(|size| size.is_finite() && *size > 0. && *size <= 1e7)
-            {
-                json["fontSize"] = Value::from(size);
-            }
-            if field == "layoutGrids"
-                && let Some(obj) = json.as_object_mut()
-            {
-                obj.remove("layoutGrid");
-            }
-            // A paint style carrying borders/shadows (full Sketch layer
-            // style) resolves them together with the fills it replaces.
-            if field == "fills" && shared.kind == "paint" {
-                if !shared.strokes.is_empty() && !overridden("strokes") {
-                    json["strokes"] =
-                        serde_json::to_value(&shared.strokes).map_err(|e| e.to_string())?;
+                "effects" => {
+                    let ParsedStyle::Effect(effects) = cache.get_or_parse(id, shared)? else {
+                        return Err("Shared style/property mismatch".into());
+                    };
+                    n.effects = effects.clone();
                 }
-                if !shared.effects.is_empty() && !overridden("effects") {
-                    json["effects"] =
-                        serde_json::to_value(&shared.effects).map_err(|e| e.to_string())?;
+                "layoutGrids" => {
+                    let ParsedStyle::Grid(grids) = cache.get_or_parse(id, shared)? else {
+                        return Err("Shared style/property mismatch".into());
+                    };
+                    n.layout_grids = grids.iter().cloned().collect();
+                    n.layout_grid = None;
                 }
+                _ => return Err("Shared style/property mismatch".into()),
             }
             // Queue style-level variable bindings so fontSize resolves before
             // dependent typography properties such as lineHeight, and node-level
@@ -1509,84 +1841,68 @@ pub(crate) fn resolve_node(
                     _ => false,
                 };
                 if allowed {
-                    deferred_style_bindings.push((path.clone(), var_id.clone()));
+                    deferred_style_bindings.push((path.as_str(), var_id.as_str()));
                 }
             }
         }
     }
     // Resolve style-level fontSize first so pixel lineHeight calculations see it.
-    deferred_style_bindings.sort_by_key(|(path, _)| if path == "fontSize" { 0u8 } else { 1u8 });
+    deferred_style_bindings.sort_by_key(|(path, _)| if *path == "fontSize" { 0u8 } else { 1u8 });
     for (field, id) in deferred_style_bindings {
-        if !field_overridden(&field) {
-            let resolved = resolve_binding_value(s, &field, &id, modes, &mut json)?;
-            set_path(&mut json, &field, resolved)?;
-        }
-    }
-    for (field, id) in n
-        .bindings
-        .iter()
-        .filter(|(field, _)| !field.starts_with("strokeWeights."))
-    {
         if !field_overridden(field) {
-            let resolved = resolve_binding_value(s, field, id, modes, &mut json)?;
-            if let Some(prop) = field.strip_prefix("componentOverrides.") {
-                if let Some(prop_values) = json
-                    .get_mut("instance")
-                    .and_then(|inst| inst.get_mut("propertyValues"))
-                    .and_then(Value::as_object_mut)
-                {
-                    prop_values.insert(prop.to_string(), resolved);
-                }
-                continue;
-            }
-            set_path(&mut json, field, resolved)?;
+            apply_typed_binding(s, n, field, id, modes)?;
         }
     }
-    for (field, id) in n
-        .bindings
-        .iter()
-        .filter(|(field, _)| field.starts_with("strokeWeights."))
-    {
-        if !overridden("strokeWeights") {
-            let resolved = value_in(s, id, modes)?;
-            if !resolved
-                .as_f64()
-                .is_some_and(|w| w.is_finite() && (0. ..=10000.).contains(&w))
-            {
-                return Err("Invalid individual stroke weight".into());
+    for (field, id) in deferred_remapped_bindings {
+        if !field_overridden(&field) {
+            apply_typed_binding(s, n, &field, id, modes)?;
+        }
+    }
+    if !n.bindings.is_empty() {
+        let bindings: Vec<(String, String)> = n
+            .bindings
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (field, id) in bindings
+            .iter()
+            .filter(|(field, _)| !field.starts_with("strokeWeights."))
+        {
+            if !field_overridden(field) {
+                apply_typed_binding(s, n, field, id, modes)?;
             }
-            if json.get("strokeWeights").is_none_or(Value::is_null) {
-                let base_w = json
-                    .get("strokes")
-                    .and_then(Value::as_array)
-                    .and_then(|strokes| strokes.first())
-                    .and_then(|stroke| stroke.get("width"))
-                    .and_then(Value::as_f64)
+        }
+        for (field, id) in bindings
+            .iter()
+            .filter(|(field, _)| field.starts_with("strokeWeights."))
+        {
+            if !overridden("strokeWeights") {
+                let resolved = value_ref_in(s, id, modes)?;
+                let Some(weight) = resolved
+                    .as_f64()
                     .filter(|w| w.is_finite() && (0. ..=10000.).contains(w))
-                    .unwrap_or(0.);
-                if let Some(obj) = json.as_object_mut() {
-                    obj.insert(
-                        "strokeWeights".into(),
-                        serde_json::json!([base_w, base_w, base_w, base_w]),
-                    );
+                else {
+                    return Err("Invalid individual stroke weight".into());
+                };
+                let index = field
+                    .strip_prefix("strokeWeights.")
+                    .and_then(|idx| idx.parse::<usize>().ok())
+                    .filter(|&idx| idx < 4)
+                    .ok_or("Binding property does not exist")?;
+                if n.stroke_weights.is_none() {
+                    let base_w = n
+                        .strokes
+                        .first()
+                        .map(|stroke| stroke.width)
+                        .filter(|w| w.is_finite() && (0. ..=10000.).contains(w))
+                        .unwrap_or(0.);
+                    n.stroke_weights = Some(Box::new([base_w, base_w, base_w, base_w]));
                 }
+                n.stroke_weights.as_deref_mut().unwrap()[index] = weight;
             }
-            if let Some(prop) = field.strip_prefix("componentOverrides.") {
-                if let Some(prop_values) = json
-                    .get_mut("instance")
-                    .and_then(|inst| inst.get_mut("propertyValues"))
-                    .and_then(Value::as_object_mut)
-                {
-                    prop_values.insert(prop.to_string(), resolved);
-                }
-                continue;
-            }
-            set_path(&mut json, field, resolved)?;
         }
     }
-    let mut next = serde_json::from_value(json).map_err(|e| e.to_string())?;
-    crate::mutation::reconcile(n, &mut next, false, false);
-    *n = next;
+    crate::mutation::reconcile_size_and_text(n, old_width, old_height, old_text, false);
     Ok(())
 }
 pub(crate) struct NodeModeContext {
@@ -1670,7 +1986,7 @@ pub(crate) fn node_mode_contexts(
         {
             // An explicit map replaces template + placement selections, including {}.
             let local =
-                serde_json::from_value(root.clone()).map_err(|_| "Invalid node variable modes")?;
+                Deserialize::deserialize(root).map_err(|_| "Invalid node variable modes")?;
             modes = modes.with_shared(Arc::new(local));
         } else {
             if let Some(template) = n
@@ -1746,6 +2062,7 @@ pub(crate) fn resolve_authored(doc: &mut Document) -> Result<(), String> {
     } else {
         None
     };
+    let mut style_cache = ParsedStyleCache::default();
     let mut boolean_resizes = Vec::new();
     for n in doc
         .nodes
@@ -1761,9 +2078,14 @@ pub(crate) fn resolve_authored(doc: &mut Document) -> Result<(), String> {
         // Builder takes geometry/paint/text from the main component, not its
         // placement's cached values. Of the placement fields Builder preserves,
         // visible is the only property that can have a variable binding.
-        resolve_node(doc.design_system.as_ref(), n, modes, |field| {
-            placement && field != "visible"
-        })?;
+        resolve_node_with_cache(
+            doc.design_system.as_ref(),
+            n,
+            modes,
+            |field| placement && field != "visible",
+            &mut style_cache,
+            false,
+        )?;
         if n.boolean_operation.is_some() {
             boolean_resizes.push((
                 n.children.clone(),

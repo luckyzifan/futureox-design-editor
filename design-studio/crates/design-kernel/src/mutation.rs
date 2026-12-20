@@ -120,17 +120,25 @@ pub(crate) fn replace_text(n: &mut Node, text: String) {
     n.text = text;
     n.text_runs = runs.into();
 }
-/// Apply dependent-field semantics after generic field deserialization, unless
-/// the caller explicitly supplied the dependent geometry/ranges themselves.
-pub(crate) fn reconcile(old: &Node, next: &mut Node, network_explicit: bool, runs_explicit: bool) {
-    if !network_explicit && (next.width != old.width || next.height != old.height) {
+/// Apply dependent-field semantics after typed field updates, unless the caller
+/// explicitly supplied the dependent geometry/ranges themselves.
+pub(crate) fn reconcile_size_and_text(
+    next: &mut Node,
+    old_width: f64,
+    old_height: f64,
+    old_text: Option<String>,
+    network_explicit: bool,
+) {
+    if !network_explicit && (next.width != old_width || next.height != old_height) {
         let (w, h) = (next.width, next.height);
-        next.width = old.width;
-        next.height = old.height;
+        next.width = old_width;
+        next.height = old_height;
         resize(next, w, h);
     }
-    if !runs_explicit && next.text != old.text {
-        let text = std::mem::replace(&mut next.text, old.text.clone());
+    if let Some(prev_text) = old_text
+        && next.text != prev_text
+    {
+        let text = std::mem::replace(&mut next.text, prev_text);
         replace_text(next, text);
     }
 }
