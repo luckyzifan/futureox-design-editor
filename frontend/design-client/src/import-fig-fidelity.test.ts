@@ -638,7 +638,10 @@ test('FIG glass bevel width and independent Splay survive import and Rust reopen
   const glass = { type: 'GLASS', radius: 1, bevelSize: 2.5, refractionRadius: 8,
     refractionIntensity: 0.5, chromaticAberration: 0.2, specularAngle: 45, specularIntensity: 0.5, reflectionDistance: 0.5 }
   expect(subject({ effects: [glass] }).node.effects[0].glass).toMatchObject({ bevelSize: 2.5, splay: 0.5 })
-  expect(() => importFig(encoded({ effects: [{ ...glass, bevelSize: -1 }] }))).toThrow(/倒角/)
+  const clamped = importFig(encoded({ effects: [{ ...glass, bevelSize: -1 }] }))
+  validateDocument(clamped.document)
+  expect(Object.values(clamped.document.nodes).find(n => n.name === 'Subject')!.effects[0].glass).toMatchObject({ bevelSize: 0.001 })
+  expect(clamped.warnings.some(w => w.includes('倒角') && w.includes('-1'))).toBe(true)
   expect(() => importFig(encoded({ effects: [{ ...glass, reflectionDistance: 2 }] }))).toThrow(/光线扩散/)
 })
 

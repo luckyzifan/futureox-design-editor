@@ -1248,7 +1248,8 @@ fn style_binding_allowed(style_kind: &str, path: &str) -> bool {
         }
         "text" => matches!(
             path,
-            "fontSize"
+            "opacity"
+                | "fontSize"
                 | "textStyle.fontId"
                 | "textStyle.weight"
                 | "textStyle.lineHeight"
@@ -2305,7 +2306,9 @@ pub(crate) fn resolve_node_with_cache(
                                 && !shared.effects.is_empty()
                                 && !overridden("effects"))
                     }
-                    "textStyle" => path == "fontSize" || path.starts_with("textStyle."),
+                    "textStyle" => {
+                        path == "opacity" || path == "fontSize" || path.starts_with("textStyle.")
+                    }
                     "effects" => path.starts_with("effects."),
                     _ => false,
                 };

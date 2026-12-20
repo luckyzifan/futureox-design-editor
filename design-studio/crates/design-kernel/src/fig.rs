@@ -9,6 +9,7 @@
 //! The format crate owns the Kiwi schema, compression and message codecs.
 mod components;
 mod document;
+mod mixed_vector;
 mod export;
 pub(crate) mod face;
 mod properties;
@@ -761,27 +762,31 @@ impl FigImporter<'_> {
                 // FIG's IMAGE transform maps normalized node [0,1]^2 -> image UV [0,1]^2;
                 // kernel Paint.transform stores image UV [0,1]^2 -> normalized node [0,1]^2.
                 if scale_mode != Some("TILE") {
-                    if let Some(matrix) = p.get("transform") {
-                        let transform = Transform([
-                            f64_of(Some(matrix), "m00"),
-                            f64_of(Some(matrix), "m10"),
-                            f64_of(Some(matrix), "m01"),
-                            f64_of(Some(matrix), "m11"),
-                            f64_of(Some(matrix), "m02"),
-                            f64_of(Some(matrix), "m12"),
-                        ]);
-                        match transform.inverse() {
-                            Ok(inv)
-                                if inv.0.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
-                                    && inv.inverse().is_ok() =>
-                            {
-                                if scale_mode == Some("CROP") || inv != Transform::default() {
-                                    paint.transform = Some(inv);
+                    if matches!(scale_mode, Some("STRETCH" | "CROP")) {
+                        if let Some(matrix) = p.get("transform") {
+                            let transform = Transform([
+                                f64_of(Some(matrix), "m00"),
+                                f64_of(Some(matrix), "m10"),
+                                f64_of(Some(matrix), "m01"),
+                                f64_of(Some(matrix), "m11"),
+                                f64_of(Some(matrix), "m02"),
+                                f64_of(Some(matrix), "m12"),
+                            ]);
+                            match transform.inverse() {
+                                Ok(inv)
+                                    if inv.0.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
+                                        && inv.inverse().is_ok() =>
+                                {
+                                    if scale_mode == Some("CROP")
+                                        || inv != Transform::default()
+                                    {
+                                        paint.transform = Some(inv);
+                                    }
                                 }
-                            }
-                            _ => {
-                                untranslated.push("singular image crop transform".into());
-                                return None;
+                                _ => {
+                                    untranslated.push("singular image crop transform".into());
+                                    return None;
+                                }
                             }
                         }
                     }
@@ -1110,6 +1115,7 @@ impl FigImporter<'_> {
             ));
         }
         node.mask = bool_of(change, "mask").unwrap_or(false);
+        properties::apply_dev_status(change, kind, &mut node, untranslated);
         if str_of(change, "maskType") == Some("OUTLINE") {
             node.mask_type = Some("outline".into());
         } else if str_of(change, "maskType") == Some("LUMINANCE") {
@@ -1649,12 +1655,33 @@ impl FigImporter<'_> {
                         0.
                     },
                     glass: if kind == "glass" {
+                        let bevel_size = e.get("bevelSize").and_then(Value::as_f64).map(|value| {
+                            if value.is_finite() && (0.001..=1000.).contains(&value) {
+                                value
+                            } else {
+                                let clamped = if value.is_finite() {
+                                    value.clamp(0.001, 1000.)
+                                } else {
+                                    0.001
+                                };
+                                untranslated.push(format!("bevelSize={value} clamped to {clamped}"));
+                                clamped
+                            }
+                        });
+                        let splay = e.get("reflectionDistance").and_then(Value::as_f64).and_then(|value| {
+                            if value == 0. {
+                                None
+                            } else if value.is_finite() && (0. ..=1.).contains(&value) {
+                                Some(value)
+                            } else {
+                                let clamped = if value.is_finite() { value.clamp(0., 1.) } else { 0. };
+                                untranslated.push(format!("reflectionDistance={value} clamped to {clamped}"));
+                                (clamped != 0.).then_some(clamped)
+                            }
+                        });
                         Some(crate::scene::GlassParameters {
-                            bevel_size: e.get("bevelSize").and_then(Value::as_f64),
-                            splay: e
-                                .get("reflectionDistance")
-                                .and_then(Value::as_f64)
-                                .filter(|value| *value != 0.),
+                            bevel_size,
+                            splay,
                             depth: f64_of(Some(e), "refractionRadius"),
                             refraction: f64_of(Some(e), "refractionIntensity"),
                             dispersion: f64_of(Some(e), "chromaticAberration"),
@@ -2249,180 +2276,6 @@ impl FigImporter<'_> {
             fill.commands.extend(path.commands);
         }
         Ok((fill, rule))
-    }
-
-    fn styled_mixed_vector(
-        &self,
-        record: &Value,
-        notes: &mut Vec<String>,
-    ) -> Result<Option<(Node, Vec<Node>)>, Error> {
-        let style_table = record["vectorData"]["styleOverrideTable"].as_array();
-        let style_has_fill = |sid: u64| -> bool {
-            sid != 0
-                && style_table.is_some_and(|table| {
-                    table.iter().any(|entry| {
-                        entry["styleID"].as_u64() == Some(sid) && entry.get("fillPaints").is_some()
-                    })
-                })
-        };
-        let Some(entries) = record["fillGeometry"].as_array().filter(|entries| {
-            let mixed_winding = entries
-                .iter()
-                .any(|entry| matches!(str_of(entry, "windingRule"), Some("ODD" | "EVENODD")))
-                && entries
-                    .iter()
-                    .any(|entry| str_of(entry, "windingRule") == Some("NONZERO"));
-            let styled_multi_region = entries.len() > 1
-                && entries
-                    .iter()
-                    .any(|entry| style_has_fill(entry["styleID"].as_u64().unwrap_or(0)));
-            mixed_winding || styled_multi_region
-        }) else {
-            return Ok(None);
-        };
-        if str_of(record, "type") != Some("VECTOR") {
-            return Ok(None);
-        }
-        if bool_of(record, "mask") == Some(true) || record.get("strokeBrushGuid").is_some() {
-            return Err(Error::Unsupported(
-                "Mixed FIG fill geometry requires an ordinary vector layer".into(),
-            ));
-        }
-        let mixed_winding = entries
-            .iter()
-            .any(|entry| matches!(str_of(entry, "windingRule"), Some("ODD" | "EVENODD")))
-            && entries
-                .iter()
-                .any(|entry| str_of(entry, "windingRule") == Some("NONZERO"));
-        let source = &record["vectorData"];
-        let blob = source["vectorNetworkBlob"]
-            .as_u64()
-            .and_then(|id| self.kiwi_blob(id));
-        if mixed_winding && blob.is_none() {
-            return Err(Error::Malformed(
-                "Mixed FIG fill geometry has no source network".into(),
-            ));
-        }
-        let mut without_geometry = record.clone();
-        if let Some(fields) = without_geometry.as_object_mut() {
-            fields.remove("fillGeometry");
-            fields.remove("vectorData");
-        }
-        let mut layer = self.node(&without_geometry, notes)?;
-        let normalized = source.get("normalizedSize");
-        let scale = normalized
-            .map(|size| {
-                (
-                    positive_axis_scale(layer.width, f64_of(Some(size), "x")),
-                    positive_axis_scale(layer.height, f64_of(Some(size), "y")),
-                )
-            })
-            .unwrap_or((1., 1.));
-        let decoded = match blob {
-            Some(blob) => Some(
-                crate::fig_geometry::decode_network_stroke(blob, scale.0, scale.1)
-                    .map_err(Error::Malformed)?,
-            ),
-            None => None,
-        };
-        if mixed_winding
-            && decoded
-                .as_ref()
-                .is_some_and(|d| d.region_styles.len() != entries.len())
-        {
-            return Err(Error::Unsupported(
-                "Mixed FIG fill geometry does not cover every source region".into(),
-            ));
-        }
-        let mut children = Vec::with_capacity(entries.len() + 1);
-        let mut commands = 0usize;
-        for (index, entry) in entries.iter().enumerate() {
-            let style = entry["styleID"].as_u64().unwrap_or(0);
-            let (path, rule) = self.baked_geometry(std::slice::from_ref(entry))?;
-            if mixed_winding
-                && let Some(ref d) = decoded
-                && (u64::from(d.region_styles[index]) != style || d.region_windings[index] != rule)
-            {
-                return Err(Error::Unsupported(
-                    "Mixed FIG baked fill does not match its source region".into(),
-                ));
-            }
-            commands += path.commands.len();
-            if commands > crate::vector_geometry::MAX_COMMANDS {
-                return Err(Error::Malformed(
-                    "FIG baked geometry exceeds its command allowance".into(),
-                ));
-            }
-            let paints = if style == 0 {
-                layer.fills.clone()
-            } else {
-                let table = source["styleOverrideTable"]
-                    .as_array()
-                    .into_iter()
-                    .flatten();
-                let mut matches = table.filter(|entry| entry["styleID"].as_u64() == Some(style));
-                let definition = matches
-                    .next()
-                    .filter(|_| matches.next().is_none())
-                    .ok_or_else(|| {
-                        Error::Unsupported("Mixed FIG region has no unique paint style".into())
-                    })?;
-                if let Some(link) = definition.get("inheritFillStyleID")
-                    && !(link["sessionID"].as_u64() == Some(u64::from(u32::MAX))
-                        && link["localID"].as_u64() == Some(u64::from(u32::MAX)))
-                {
-                    return Err(Error::Unsupported(
-                        "Mixed FIG regions with inherited paint styles are not supported".into(),
-                    ));
-                }
-                if let Some(raw_paints) = definition.get("fillPaints") {
-                    let source_paints = raw_paints.as_array().ok_or_else(|| {
-                        Error::Unsupported("Mixed FIG region has no literal fill paints".into())
-                    })?;
-                    let paints: Vec<_> = source_paints
-                        .iter()
-                        .filter_map(|paint| {
-                            self.paint_for_node(paint, Some([layer.width, layer.height]), notes)
-                        })
-                        .collect();
-                    if paints.len() != source_paints.len() {
-                        return Err(Error::Unsupported(
-                            "Mixed FIG region fill cannot be represented".into(),
-                        ));
-                    }
-                    paints
-                } else {
-                    layer.fills.clone()
-                }
-            };
-            let mut fill =
-                crate::facet::sample_node(&format!("{}:region:{index}", layer.id), "vector");
-            fill.name = format!("Fill region {}", index + 1);
-            fill.width = layer.width;
-            fill.height = layer.height;
-            fill.fills = paints;
-            fill.vector_geometry = Some(
-                crate::vector_geometry::VectorGeometry::from_paths(&path, &path, rule)
-                    .map_err(Error::Malformed)?
-                    .into(),
-            );
-            children.push(fill);
-        }
-        if !layer.strokes.is_empty()
-            && let Some(d) = decoded
-        {
-            let mut stroke =
-                crate::facet::sample_node(&format!("{}:region-stroke", layer.id), "vector");
-            stroke.name = "Source stroke".into();
-            stroke.width = layer.width;
-            stroke.height = layer.height;
-            stroke.strokes = std::mem::take(&mut layer.strokes);
-            stroke.vector_geometry = d.vector_geometry;
-            children.push(stroke);
-        }
-        layer.kind = "group".into();
-        layer.fills.clear();
-        Ok(Some((layer, children)))
     }
 
     fn import_dynamic_stroke(node: &mut Node, change: &Value, untranslated: &mut Vec<String>) {
@@ -3284,6 +3137,9 @@ impl FigImporter<'_> {
         if let Some(font_name) = change.get("fontName") {
             if let Some(weight) = str_of(font_name, "style").and_then(style_weight) {
                 style.weight = weight;
+            }
+            if str_of(font_name, "style").is_some_and(style_italic) {
+                style.italic = true;
             }
             // the kernel only resolves fonts registered as resources; keep
             // the original family visible for later matching

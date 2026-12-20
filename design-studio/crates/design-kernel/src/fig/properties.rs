@@ -1,6 +1,24 @@
 use crate::{prototype::Overflow, scene::{ExportSetting, LayoutGrid, MAX_LAYOUT_GRIDS}};
 use serde_json::Value;
 
+pub(super) fn apply_dev_status(
+    change: &Value,
+    kind: &str,
+    node: &mut crate::scene::Node,
+    untranslated: &mut Vec<String>,
+) {
+    if !matches!(kind, "frame" | "section") {
+        return;
+    }
+    if let Some(status) = change.get("devStatus").and_then(Value::as_str) {
+        match status {
+            "READY" | "READY_FOR_DEV" => node.dev_status = Some("ready".into()),
+            "COMPLETED" => node.dev_status = Some("completed".into()),
+            other => untranslated.push(format!("devStatus={other}")),
+        }
+    }
+}
+
 pub(super) fn export_settings(value: &Value) -> (Vec<ExportSetting>, Vec<Value>, bool) {
     export_settings_impl(value, true)
 }
