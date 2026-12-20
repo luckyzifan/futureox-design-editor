@@ -383,7 +383,9 @@ export class PluginController {
   private finishTurn() {
     if (!this.context) return
     this.session.flush()
-    if (this.session.closed || (!this.session.uiShown && !this.session.listening && !this.session.nextInterval())) this.release()
+    if (!this.session.closed && !this.session.uiShown && !this.session.listening && !this.session.nextInterval())
+      this.session.complete()
+    if (this.session.closed) this.release()
     else this.scheduleInterval()
   }
 

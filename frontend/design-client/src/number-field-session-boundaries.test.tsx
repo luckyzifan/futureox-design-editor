@@ -33,6 +33,10 @@ function Harness(){
   const s=useSyncExternalStore(editor.subscribe,editor.snapshot),{locale}=useInterfacePreferences(),id=s.selection[0]??a
   return <PendingEditContext.Provider value={editor}><NumberField label={locale==='en'?'Opacity':'不透明度'} unit="percent" value={s.doc.nodes[id].opacity*100} min={0} max={100} onChange={value=>editor.updateProperties([id],{opacity:value/100},'测试不透明度')}/></PendingEditContext.Provider>
 }
+function RangeHarness(){
+  const s=useSyncExternalStore(editor.subscribe,editor.snapshot),{locale}=useInterfacePreferences(),id=s.selection[0]??a
+  return <PendingEditContext.Provider value={editor}><NumberField label={locale==='en'?'Opacity':'不透明度'} unit="percent" sliderLabel={locale==='en'?'Opacity slider':'不透明度滑块'} value={s.doc.nodes[id].opacity*100} min={0} max={100} onChange={value=>editor.updateProperties([id],{opacity:value/100},'测试不透明度')}/></PendingEditContext.Provider>
+}
 async function render(){await act(async()=>root.render(<Harness/>));return input()}
 function input(){return mount.querySelector<HTMLInputElement>('input')!}
 async function type(value:string){await act(async()=>{input().focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input(),value);input().dispatchEvent(new Event('input',{bubbles:true}))})}
@@ -42,6 +46,9 @@ async function composition(kind:'compositionstart'|'compositionend',value=''){aw
 async function adopt(doc:DesignDocument){await act(async()=>{expect(editor.load(doc,true)).toBe(true)});expect(editor.canUndo).toBe(false)}
 async function history(before:DesignDocument,after:DesignDocument){await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before);expect(editor.canUndo).toBe(false);await act(async()=>editor.redo());expect(editor.state.doc).toEqual(after);expect(editor.canRedo).toBe(false)}
 async function pointer(kind:string,x:number){const span=mount.querySelector<HTMLElement>('.number-scrub')!;await act(async()=>{const e=new MouseEvent(kind,{bubbles:true,cancelable:true,button:0,clientX:x});Object.defineProperties(e,{pointerId:{value:7},isPrimary:{value:true}});span.dispatchEvent(e)})}
+function rangePointer(target:EventTarget,kind:string,x:number){const e=new MouseEvent(kind,{bubbles:true,cancelable:true,button:0,clientX:x,clientY:12});Object.defineProperties(e,{pointerId:{value:9},isPrimary:{value:true}});target.dispatchEvent(e)}
+async function renderRange(){await act(async()=>root.render(<RangeHarness/>));return mount.querySelector<HTMLInputElement>('input[type="range"]')!}
+async function setRange(slider:HTMLInputElement,value:number){await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(slider,String(value));slider.dispatchEvent(new Event('input',{bubbles:true}))})}
 
 test.each(['input','arrow','composition'] as const)('same DOM same-value new session accepts first %s draft and exactly one undo',async(kind)=>{
   const field=await render(),replacement=structuredClone(editor.state.doc);replacement.name='Adopted'
@@ -88,6 +95,46 @@ test('old scrub pointer after adoption cannot mutate destination, new scrub stil
   await adopt(replacement);const adopted=editor.state.doc;await pointer('pointermove',30);await pointer('pointerup',30)
   expect(editor.state.doc).toBe(adopted);expect(editor.canUndo).toBe(false)
   await pointer('pointerdown',10);await pointer('pointermove',15);await pointer('pointerup',15);expect(editor.state.doc.nodes[a].opacity).toBe(.8);await history(adopted,editor.state.doc)
+})
+
+test('range drag updates continuously, ignores document scrub moves, commits on document pointerup and undoes once',async()=>{
+  const slider=await renderRange(),before=editor.state.doc
+  expect(Number(slider.value)).toBeCloseTo(62.5)
+  await act(async()=>{rangePointer(slider,'pointerdown',25)})
+  await setRange(slider,25)
+  expect(editor.state.doc.nodes[a].opacity).toBe(.25)
+  await act(async()=>{rangePointer(document,'pointermove',29)})
+  expect(editor.state.doc.nodes[a].opacity).toBe(.25)
+  await setRange(slider,40)
+  expect(editor.state.doc.nodes[a].opacity).toBe(.4)
+  await act(async()=>{rangePointer(document,'pointerup',29)})
+  expect(editor.state.doc.nodes[a].opacity).toBe(.4)
+  expect(editor.interactionActive).toBe(false)
+  expect(slider.value).toBe('40')
+  await act(async()=>editor.undo())
+  expect(editor.state.doc).toEqual(before)
+  await act(async()=>editor.redo())
+  expect(editor.state.doc.nodes[a].opacity).toBe(.4)
+})
+test('range drag cancel restores the starting value without history',async()=>{
+  const slider=await renderRange(),before=editor.state.doc
+  await act(async()=>{rangePointer(slider,'pointerdown',25)})
+  await setRange(slider,30)
+  expect(editor.state.doc.nodes[a].opacity).toBe(.3)
+  await act(async()=>{rangePointer(document,'pointercancel',30)})
+  expect(editor.state.doc).toBe(before)
+  expect(editor.interactionActive).toBe(false)
+  expect(editor.canUndo).toBe(false)
+})
+test('label scrub still drives document-level pointer moves and pointerup',async()=>{
+  await render()
+  await pointer('pointerdown',10)
+  await pointer('pointermove',15)
+  expect(editor.state.doc.nodes[a].opacity).toBe(.675)
+  await pointer('pointerup',15)
+  expect(editor.state.doc.nodes[a].opacity).toBe(.675)
+  expect(editor.interactionActive).toBe(false)
+  expect(editor.canUndo).toBe(true)
 })
 
 test('synchronous select before React rerender cannot bind new target owner to old onChange callback',async()=>{

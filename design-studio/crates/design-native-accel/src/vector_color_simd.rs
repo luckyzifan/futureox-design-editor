@@ -43,6 +43,12 @@ const _: () = {
 #[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" {
     fn futureox_cpp_simd_phase2_tier() -> u32;
+    fn futureox_cpp_simd_f32_all_finite(values: *const f32, count: usize) -> i32;
+    fn futureox_cpp_simd_f32_straight_rgba8(
+        values: *const f32,
+        dst: *mut u8,
+        value_count: usize,
+    ) -> i32;
     fn futureox_cpp_simd_affine_transform_points_f64(
         src_xy: *const f64,
         dst_xy: *mut f64,
@@ -158,6 +164,76 @@ pub fn phase2_simd_tier() -> Phase2SimdTier {
     #[cfg(target_arch = "wasm32")]
     {
         Phase2SimdTier::Scalar
+    }
+}
+
+/// Scalar reference for [`f32_all_finite`].
+#[inline]
+pub fn scalar_f32_all_finite(values: &[f32]) -> bool {
+    values.iter().all(|value| value.is_finite())
+}
+
+/// Return `true` iff every `f32` is finite (no NaN or infinity).
+#[inline]
+pub fn f32_all_finite(values: &[f32]) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if values.is_empty() {
+            return true;
+        }
+        // SAFETY: `values` is readable for `values.len()` floats; the kernel
+        // only reads them and returns a plain boolean flag.
+        unsafe { futureox_cpp_simd_f32_all_finite(values.as_ptr(), values.len()) != 0 }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        scalar_f32_all_finite(values)
+    }
+}
+
+/// Scalar reference for [`f32_straight_rgba8`]: fail closed on any non-finite
+/// value, then map each clamped unit float with ties-away rounding.
+#[inline]
+pub fn scalar_f32_straight_rgba8(values: &[f32]) -> Option<Vec<u8>> {
+    if !scalar_f32_all_finite(values) {
+        return None;
+    }
+    Some(
+        values
+            .iter()
+            .map(|value| (value.clamp(0., 1.) * 255.).round() as u8)
+            .collect(),
+    )
+}
+
+/// Fused finite check and straight RGBA8 conversion for GPU readback.
+/// Returns `None` when any input value is NaN or infinite.
+#[inline]
+pub fn f32_straight_rgba8(values: &[f32]) -> Option<Vec<u8>> {
+    if values.is_empty() {
+        return Some(Vec::new());
+    }
+    #[cfg(all(not(target_arch = "wasm32"), target_arch = "aarch64"))]
+    {
+        let mut out: Vec<u8> = Vec::with_capacity(values.len());
+        // SAFETY: `values` has `values.len()` readable floats and `out` has
+        // `values.len()` spare bytes. The kernel writes exactly that many bytes
+        // when it returns non-zero; on failure the length stays zero.
+        let ok = unsafe {
+            futureox_cpp_simd_f32_straight_rgba8(values.as_ptr(), out.as_mut_ptr(), values.len())
+        };
+        if ok == 0 {
+            return None;
+        }
+        // SAFETY: the kernel initialized exactly `values.len()` bytes.
+        unsafe {
+            out.set_len(values.len());
+        }
+        Some(out)
+    }
+    #[cfg(not(all(not(target_arch = "wasm32"), target_arch = "aarch64")))]
+    {
+        scalar_f32_straight_rgba8(values)
     }
 }
 
@@ -1239,6 +1315,104 @@ pub fn transpose_scatter_row_slices_alpha(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f32_all_finite_matches_scalar_across_lengths_alignment_and_special_values() {
+        for len in [
+            0usize, 1, 3, 4, 5, 15, 16, 17, 31, 32, 33, 63, 64, 65, 257, 1027,
+        ] {
+            let base: Vec<f32> = (0..len)
+                .map(|index| (index as f32 - 128.0) * 0.03125)
+                .collect();
+            assert!(f32_all_finite(&base));
+            assert_eq!(f32_all_finite(&base), scalar_f32_all_finite(&base));
+            for (label, special) in [
+                ("nan", f32::NAN),
+                ("inf", f32::INFINITY),
+                ("-inf", f32::NEG_INFINITY),
+                ("snan", f32::from_bits(0x7f80_0001)),
+            ] {
+                for position in [0, len / 2, len.saturating_sub(1)] {
+                    if len == 0 {
+                        continue;
+                    }
+                    let mut values = base.clone();
+                    values[position] = special;
+                    assert!(!f32_all_finite(&values), "{label} len={len} pos={position}");
+                    assert_eq!(
+                        f32_all_finite(&values),
+                        scalar_f32_all_finite(&values),
+                        "{label} len={len} pos={position}"
+                    );
+                }
+            }
+            let mut with_neg_zero = base.clone();
+            if let Some(first) = with_neg_zero.first_mut() {
+                *first = -0.0;
+            }
+            assert!(f32_all_finite(&with_neg_zero));
+        }
+    }
+
+    #[test]
+    fn f32_straight_rgba8_matches_scalar_across_boundaries_tails_and_rejects_nonfinite() {
+        let specials = [
+            0.0_f32,
+            -0.0,
+            f32::from_bits(1),
+            f32::from_bits(0x8000_0001),
+            0.5 / 255.0,
+            1.5 / 255.0,
+            0.499_999_97 / 255.0,
+            0.5,
+            0.5 - f32::EPSILON / 2.0,
+            0.5 + f32::EPSILON / 2.0,
+            0.25,
+            0.75,
+            1.0 - f32::EPSILON / 2.0,
+            0.999_999_94,
+            1.0,
+            1.0 + f32::EPSILON,
+            2.0,
+            -1.0,
+            1e-30,
+            1e30,
+        ];
+        let mut values = Vec::new();
+        for index in 0..4096usize {
+            values.push(specials[index % specials.len()]);
+        }
+        for len in 0..=33usize {
+            let sample = &values[..len];
+            assert_eq!(
+                f32_straight_rgba8(sample),
+                scalar_f32_straight_rgba8(sample),
+                "len={len}"
+            );
+        }
+        assert_eq!(
+            f32_straight_rgba8(&values),
+            scalar_f32_straight_rgba8(&values)
+        );
+        for (label, bad) in [
+            ("nan", f32::NAN),
+            ("snan", f32::from_bits(0x7f80_0001)),
+            ("inf", f32::INFINITY),
+            ("-inf", f32::NEG_INFINITY),
+        ] {
+            for len in [1usize, 4, 17, 64, 257] {
+                for position in [0, len / 2, len - 1] {
+                    let mut broken = values[..len].to_vec();
+                    broken[position] = bad;
+                    assert_eq!(
+                        f32_straight_rgba8(&broken),
+                        None,
+                        "{label} len={len} pos={position}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn phase2_tier_matches_detected_host_cpu_features() {

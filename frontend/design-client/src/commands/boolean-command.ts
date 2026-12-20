@@ -13,6 +13,9 @@ export interface BooleanCreatePlan { wrap: SelectionWrap; wrapper: DesignNode; p
 const reject = (code: string, message: string): never => { throw new SelectionCommandError(code, message) }
 const booleanNames = { union: '联集', subtract: '减去', intersect: '交集', exclude: '排除',
   compoundNonzero: '形状结合', compoundEvenodd: '形状结合' } as const
+export function booleanOperationLabel(operation: NonNullable<DesignNode['booleanOperation']>) {
+  return booleanNames[operation]
+}
 function commonAdmission(doc: DesignDocument, ids: readonly string[]) {
   if (ids.length < 2 || ids.length > 64 || new Set(ids).size !== ids.length)
     reject('invalid_params', 'Live boolean creation requires 2–64 unique operands')
@@ -78,11 +81,12 @@ export function prepareBooleanCreate(doc: DesignDocument, ids: readonly string[]
   configureSelectionWrapper(wrapper, wrap)
   wrapper.name = options.name ?? booleanNames[options.operation]
   wrapper.booleanOperation = options.operation; wrapper.blend = 'normal'
-  // Scene children are bottom-to-top. Subtract is bottom minus all upper operands.
-  const styleSourceId = policy === 'existing-fill' || options.operation === 'subtract' ? wrap.ids[0] : wrap.ids[wrap.ids.length - 1]
+  // Scene children are bottom-to-top. Figma semantics: only subtract takes the
+  // bottom base style; union/intersect/exclude inherit the front-most operand.
+  const styleSourceId = options.operation === 'subtract' ? wrap.ids[0] : wrap.ids[wrap.ids.length - 1]
   const source = doc.nodes[styleSourceId]
   wrapper.fills = cloneValue(source.fills); wrapper.strokes = cloneValue(source.strokes)
-  if (policy === 'verified-fill') wrapper.effects = cloneValue(source.effects)
+  wrapper.effects = cloneValue(source.effects)
   return { wrap, wrapper, policy, styleSourceId }
 }
 export function applyBooleanCreate(doc: DesignDocument, plan: BooleanCreatePlan): void {

@@ -14,14 +14,32 @@ test('unequal-size row spacing and reorder preserve geometry, hierarchy and one 
  expect(ns.map(n=>e.state.doc.nodes[n.id].transform[4])).toEqual([100,10,70]);expect(e.state.doc.pages[0].children).toEqual(before.pages[0].children)
  e.undo();expect(e.state.doc).toEqual(before);e.dispose()
 })
-test('dragging one gap handle moves later tracks by the pointer delta without ordinal amplification',()=>{
+test('Figma gap drags redistribute every gap evenly while uneven-allowed lines keep single-gap drags',()=>{
  const d=blank(),ns=[node('rectangle',10,10,30,40),node('rectangle',50,10,50,30),node('rectangle',110,10,20,60)]
  d.nodes=Object.fromEntries(ns.map(n=>[n.id,n]));d.pages[0].children=ns.map(n=>n.id)
  const m=smartSelection(d,d.pages[0].id,ns.map(n=>n.id))!
- const first=smartSpacing(d,m,'x',20,0)
- expect(ns.map(n=>first[n.id].transform[4])).toEqual([10,60,120])
+ const figma=smartSpacing(d,m,'x',20,0)
+ expect(ns.map(n=>figma[n.id].transform[4])).toEqual([10,60,130])
  const all=smartSpacing(d,m,'x',20)
  expect(ns.map(n=>all[n.id].transform[4])).toEqual([10,60,130])
+ const sketch=smartSelection(d,d.pages[0].id,ns.map(n=>n.id),undefined,true)!
+ expect(sketch.allowUnevenLine).toBe(true)
+ const first=smartSpacing(d,sketch,'x',20,0)
+ expect(ns.map(n=>first[n.id].transform[4])).toEqual([10,60,120])
+})
+
+test('Figma spacing keeps the selection alive after a gap drag from 20 to 40',()=>{
+ const d=blank(),ns=[node('rectangle',0,10,40,40),node('rectangle',60,10,40,40),node('rectangle',120,10,40,40)]
+ d.nodes=Object.fromEntries(ns.map(n=>[n.id,n]));d.pages[0].children=ns.map(n=>n.id)
+ const ids=ns.map(n=>n.id),m=smartSelection(d,d.pages[0].id,ids)!
+ expect(m.gapX).toBe(20)
+ const patches=smartSpacing(d,m,'x',40,0)
+ for(const [id,patch] of Object.entries(patches))Object.assign(d.nodes[id],patch)
+ expect(ids.map(id=>d.nodes[id].transform[4])).toEqual([0,80,160])
+ const after=smartSelection(d,d.pages[0].id,ids)
+ expect(after).not.toBeNull()
+ expect(after!.gapX).toBe(40)
+ expect(after!.x).toHaveLength(3)
 })
 
 test('grid spacing is independent on each axis; locked/auto-layout/irregular selections are excluded',()=>{
