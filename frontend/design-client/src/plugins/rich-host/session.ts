@@ -50,6 +50,7 @@ import {
   applyPluginTextRangeStyle,
   parseFigmaHyperlink,
   parseFigmaRangeTextCase,
+  readTextRangeFontNames,
   readTextRangeProperty,
   styledTextSegments,
   validateRangeOffsets,
@@ -1983,7 +1984,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         return styledTextSegments(node, body.fields, body.start, body.end, helpers)
       }
-      if (op === 'textRangeRead') {
+      if (op === 'textRangeRead' || op === 'textRangeFontNames') {
         const id = shortText(body.id, 'id', 80)
         const node = stagedView().document.nodes[id]
         if (!node) throw new PluginApiError('not_found', 'Node does not exist')
@@ -1992,7 +1993,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           styleNameOf: styleName,
           nodeFills: () => toFigmaFills(node.fills, images, imageUrls),
         }
-        return readTextRangeProperty(node, body.field, body.start, body.end, helpers)
+        return op === 'textRangeFontNames'
+          ? readTextRangeFontNames(node, body.start, body.end, helpers)
+          : readTextRangeProperty(node, body.field, body.start, body.end, helpers)
       }
       if (op === 'textEdit' || op === 'textRangeWrite') {
         const id = shortText(body.id, 'id', 80)

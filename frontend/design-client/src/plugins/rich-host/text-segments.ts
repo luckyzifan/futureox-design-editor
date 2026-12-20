@@ -159,6 +159,47 @@ export function styledTextSegments(
   }))
 }
 
+/** Enumerate first-seen faces across the range without copying text or paints. */
+export function readTextRangeFontNames(
+  node: DesignNode,
+  rawStart: unknown,
+  rawEnd: unknown,
+  helpers?: TextSegmentHelpers,
+) {
+  if (node.kind !== 'text') throw new PluginApiError('invalid_kind', 'Font ranges require a text node')
+  const [start, end] = validateRangeOffsets(node.text.length, rawStart, rawEnd)
+  if (start === end) throw new PluginApiError('invalid_value', 'A font range must not be empty')
+  const { fontName } = makeReaders(node, helpers)
+  type Name = ReturnType<typeof fontName> & { variationSettings?: Record<string, number> }
+  const names = new Map<string, Name>()
+  function add(run?: TextRun) {
+    const name: Name = fontName(run)
+    if (run?.italic === undefined && node.textStyle?.italic) {
+      name.style = name.style === 'Regular' ? 'Italic' : name.style + ' Italic'
+    } else if (name.style === 'Regular Italic') {
+      name.style = 'Italic'
+    }
+    const axes = run?.variations ?? node.textStyle?.variations
+    if (axes?.length) {
+      name.variationSettings = Object.fromEntries([...axes].sort((a, b) => a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0)
+        .map(axis => [axis.tag, axis.value]))
+    }
+    const key = JSON.stringify(name)
+    if (!names.has(key)) names.set(key, name)
+  }
+  let cursor = start
+  for (const run of node.textRuns ?? []) {
+    if (run.end <= cursor) continue
+    if (run.start >= end) break
+    if (run.start > cursor) add()
+    add(run)
+    cursor = Math.min(end, run.end)
+    if (cursor === end) break
+  }
+  if (cursor < end) add()
+  return [...names.values()]
+}
+
 export function readTextRangeProperty(
   node: DesignNode,
   field: unknown,
