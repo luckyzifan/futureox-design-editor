@@ -1,4 +1,4 @@
-import { committedViewport } from './committed-viewport'
+import { committedViewport, retiresNavigationPreview } from './committed-viewport'
 import { useLazyRef } from '../use-lazy-ref'
 import { isHardwareAdapterDescription } from './hardware-adapter-description'
 import { planAdaptivePanTiles } from './adaptive-pan-tiles'
@@ -771,8 +771,7 @@ export function ProgressiveSurfaceImpl(
           progressiveNativeRepair && filteredContent && !cameraDependent && !props.animation)
           ? { view: plan.view, width: plan.width, height: plan.height, dpr: plan.dpr } : undefined,
       }, budget)
-      if (import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS==='1' && residentDisplay && actual &&
-          [...residents.values()].some(tile=>tile.committedViewport))
+      if (residentDisplay && actual && [...residents.values()].some(retiresNavigationPreview))
         dropTiles((key,tile)=>tile.document===doc && tile.revision===plan.revision && !!tile.viewportPreview &&
           !tile.committedViewport && !tile.overview && !tile.nativeCapture && key.startsWith('navigation-preview:') &&
           !plan.ids.has(key) && !protectedKeys.current.has(key) && !!tile.gpuTile && !actual.ids.has(tile.gpuTile))
@@ -852,7 +851,7 @@ export function ProgressiveSurfaceImpl(
     !hdrCompositing && !props.grid && !props.checkerboard && !props.pixelPreview && !props.animation &&
     import.meta.env.VITE_DESIGN_RASTER_BACKPRESSURE !== '0' && import.meta.env.VITE_DESIGN_RASTER_QUEUE_PACING !== '0'
   const replayOwner = useRef<{doc: WeakRef<typeof doc>; pageId: string; client: WeakRef<KernelClient>; width:number; height:number; dpr:number} | undefined>(undefined)
-  const viewportReplay = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && replayOwner.current?.doc.deref() === doc &&
+  const viewportReplay = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS !== '0' && replayOwner.current?.doc.deref() === doc &&
     replayOwner.current.pageId === pageId && replayOwner.current.client.deref() === rasterClient &&
     replayOwner.current.width === width && replayOwner.current.height === height && replayOwner.current.dpr === dpr
   const navigationGesture = useNavigationZoom(view, identity, navigationEnabled && !commandCamera,

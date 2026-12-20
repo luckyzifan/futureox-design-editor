@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-20 视口批绘默认开启与 GPU 缩放评估](VIEWPORT_GPU_ZOOM_DEFAULT_20261220.zh-CN.md)（`VITE_DESIGN_VIEWPORT_SOLIDS` 默认开启、`VITE_DESIGN_GPU_ZOOM` 保持 opt-in 的实窗 A/B、精确摘要与构建开关来源）
 - [2026-12-20 复杂矢量、滤镜、半透明与高刷新率合成](VIEWPORT_VECTOR_FILTERS_20261220.zh-CN.md)（WebGPU 实窗、窗口变化采样、呈现器峰值、分页编码与临时工作区验证）
 - [2026-12-19 分页编辑、超预算增量编码与缩放停稳](LARGE_DOCUMENTS_SETTLE_20261219.zh-CN.md)（普通文档、SQLite 临时工作区和 Mac 实窗的隔离对照，包含连续输入与呈现器占用边界）
 - [2026-12-19 普通编辑、增量保存与视口驻留](LARGE_DOCUMENTS_P0_P1_20261219.zh-CN.md)

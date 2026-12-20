@@ -1681,7 +1681,7 @@ export class ResidentPresenter {
     if(!linear&&rows.some(row=>row.entry.linear))throw Error('Linear retained layers require linear composition')
     const samples:1|4=linear&&rows.some(row=>row.entry.samples===4)?4:1
     const row = rows.length === 1 ? rows[0] : undefined
-    const immutable = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS==='1' && !this.traceAlpha && !frame.affinePreview &&
+    const immutable = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS !== '0' && !this.traceAlpha && !frame.affinePreview &&
       !frame.allowEmpty && row && !row.item.affine && !row.entry.linear && row.entry.samples===1 && row.entry.raster?.gutter===0 &&
       !row.entry.constantBackground && row.entry.texture.format===this.format &&
       (this.format==='rgba8unorm' || this.format==='bgra8unorm') ? this.textures.get(row.item.tile.gpuTile) : undefined

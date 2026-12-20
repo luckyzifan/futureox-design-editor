@@ -190,7 +190,6 @@ test.each(['unseen-paint','zoom','disabled','mixed-owner'])(
   })
 
 test.each(['release','replace','redraw','idle'] as const)('an aliased exact viewport retires once on %s', action => {
-  vi.stubEnv('VITE_DESIGN_VIEWPORT_SOLIDS','1')
   const f=descriptorPresenter(()=>{}), owner={}, view={x:0,y:0,zoom:1}
   try {
     const tile=f.presenter.capture(16,16,undefined,{owner,contract:'r',raster:{view,rect:{x:0,y:0,w:16,h:16}}})
@@ -210,6 +209,22 @@ test.each(['release','replace','redraw','idle'] as const)('an aliased exact view
     f.presenter.dispose()
     expect(resource.destroyCalls).toBe(1)
   } finally { f.presenter.dispose(); vi.unstubAllEnvs() }
+})
+
+test('the viewport solids exact-texture borrow stays available by default and is disabled by an explicit zero', () => {
+  for (const flag of [undefined, '0'] as const) {
+    if (flag !== undefined) vi.stubEnv('VITE_DESIGN_VIEWPORT_SOLIDS', flag)
+    else vi.unstubAllEnvs()
+    const f=descriptorPresenter(()=>{}), owner={}, view={x:0,y:0,zoom:1}
+    try {
+      const tile=f.presenter.capture(16,16,undefined,{owner,contract:'r',raster:{view,rect:{x:0,y:0,w:16,h:16}}})
+      const resource=Object.assign(tile.texture,{format:'rgba8unorm'}) as unknown as {destroyCalls:number}
+      f.presenter.tagExactTile(tile.id,owner,'r',0)
+      f.presenter.draw(frame([item(tile.id,16)]))
+      f.presenter.release([tile.id])
+      expect(resource.destroyCalls).toBe(flag === '0' ? 1 : 0)
+    } finally { f.presenter.dispose(); vi.unstubAllEnvs() }
+  }
 })
 
 test('a submitted GPU motion frame does not certify exact detail',()=>{

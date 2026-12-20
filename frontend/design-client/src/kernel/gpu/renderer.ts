@@ -3879,7 +3879,7 @@ export class GpuRenderer {
         } finally { this.activeNode = previous }
       }
     }
-    const paintViewport = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && !start && !scope && !clip && !skip && !focus && !repair &&
+    const paintViewport = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS !== '0' && !start && !scope && !clip && !skip && !focus && !repair &&
       !this.poseDemand && !this.interactionCapturing && !target.logicalBounds && this.sampleIndex===undefined &&
       children === this.scene.roots && this.analyticSolidBatchEnabled() && children.length>=128 &&
       !this.analyticSolidTarget(target) ? viewportRuns(this as unknown as GpuRendererHost) : undefined

@@ -413,6 +413,7 @@ test('GPU zoom keeps a reversible fitted page even when the outer pasteboard exc
   const bounds = { x:30,y:30,width:140,height:140 }
   backing.frame={view:{x:-30,y:-30,zoom:1},width:140,height:140}
   try {
+    expect(keepReversibleZoomBasis(wide,narrow,narrow,backing.reversibleBasis(wide,narrow,bounds))).toBe(true)
     vi.stubEnv('VITE_DESIGN_GPU_ZOOM','0')
     expect(keepReversibleZoomBasis(wide,narrow,narrow,backing.reversibleBasis(wide,narrow,bounds))).toBe(true)
     vi.stubEnv('VITE_DESIGN_GPU_ZOOM','1')

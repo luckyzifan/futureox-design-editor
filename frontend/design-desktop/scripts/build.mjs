@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildInputs, buildOutput, buildProfile, buildTarget, nativeBuildEnvironment, cargoArtifactDirectory, hostBundleHashes, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, rendererSwitchEnvironment, targetCrtContract, targetDetails } from './build-inputs.mjs'
+import { buildInputs, buildOutput, buildProfile, buildTarget, nativeBuildEnvironment, cargoArtifactDirectory, hostBundleHashes, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, renderKillSwitches, rendererSwitchEnvironment, targetCrtContract, targetDetails } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar, installSidecarLink } from './install-sidecar.mjs'
 import { assertStaticMsvcCrtFile } from './pe-imports.mjs'
@@ -33,6 +33,7 @@ const nativeFeatures = [
     : []),
 ]
 const experiments = renderExperiments()
+const killSwitches = renderKillSwitches()
 const ifStale = process.argv.includes('--if-stale')
 // A preview inventory needs JS module provenance even with fast Rust binaries.
 const rendererSourceMaps = process.argv.includes('--with-source-maps') ||
@@ -49,6 +50,7 @@ if (ifStale && !triple && !hasExplicitOutDir) {
     expectedTarget: null,
     expectedNativeFeatures: nativeFeatures,
     expectedRenderExperiments: experiments,
+    expectedRenderKillSwitches: killSwitches,
     expectedInputs: inputs,
   })
   if (reusable.current) {
@@ -289,6 +291,7 @@ await writeFile(
       profile,
       nativeFeatures,
       renderExperiments: experiments,
+      renderKillSwitches: killSwitches,
       rendererSourceMaps,
       sources: inputs,
       hostBundles: await hostBundleHashes(output),

@@ -3997,7 +3997,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   }
   drawAnalyticSolids(output:Texture, source:Texture, sourceRect:Rect, clip:Texture|undefined, clipRect:Rect|undefined, data:Float32Array, count:number, fullPass:boolean, gradient=false){
     const constant=(source.uniformColor || source.transparentZero) && source.width===1 && source.height===1
-    const grid=import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS==='1' && !gradient && !clip && (constant || source.width===sourceRect.w && source.height===sourceRect.h) ? viewportGrid(data,count,sourceRect) : 0
+    const grid=import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS !== '0' && !gradient && !clip && (constant || source.width===sourceRect.w && source.height===sourceRect.h) ? viewportGrid(data,count,sourceRect) : 0
     if(!this.analyticSolidPipeline||!this.curves||!this.encoder||this.lost||this.disposed||!Number.isInteger(count)||count<1||(!grid&&count>ANALYTIC_SOLID_LIMIT))return false
     const stride=gradient?ANALYTIC_GRADIENT_FLOATS:ANALYTIC_SOLID_FLOATS
     if(!(data instanceof Float32Array)||output===source||output.resource===source.resource)return false

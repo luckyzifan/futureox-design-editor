@@ -37,6 +37,12 @@ test('opt-in and promoted default-on flag registries are disjoint and sorted', (
   assert.equal(optIn.size, EXPERIMENTAL_OPT_IN_FLAGS.length)
   assert.equal(defaultOn.size, PROMOTED_DEFAULT_ON_FLAGS.length)
   for (const flag of optIn) assert.equal(defaultOn.has(flag), false, `${flag} cannot be in both registries`)
+  assert.deepEqual(EXPERIMENTAL_OPT_IN_FLAGS, [...EXPERIMENTAL_OPT_IN_FLAGS].sort((a, b) => a.localeCompare(b)))
+  assert.deepEqual(PROMOTED_DEFAULT_ON_FLAGS, [...PROMOTED_DEFAULT_ON_FLAGS].sort((a, b) => a.localeCompare(b)))
+  assert.ok(PROMOTED_DEFAULT_ON_FLAGS.includes('VITE_DESIGN_VIEWPORT_SOLIDS'))
+  assert.equal(PROMOTED_DEFAULT_ON_FLAGS.includes('VITE_DESIGN_GPU_ZOOM'), false)
+  assert.equal(EXPERIMENTAL_OPT_IN_FLAGS.includes('VITE_DESIGN_CAMERA_CADENCE'), true)
+  assert.equal(EXPERIMENTAL_OPT_IN_FLAGS.includes('VITE_DESIGN_GPU_ZOOM'), true)
   assert.ok(RUST_KERNEL_DEFAULT_ON_FLAGS.includes('FUTUREOX_POSE_GEOMETRY'))
   assert.ok(RUST_KERNEL_DEFAULT_ON_FLAGS.includes('FUTUREOX_LINE_BASIS'))
   assert.ok(RUST_KERNEL_OPT_IN_FLAGS.includes('FUTUREOX_LINE_BASIS_STRICT'))
@@ -52,6 +58,14 @@ test('opt-in flags require exact string "1" and promoted flags disable only on e
     assert.equal(isDefaultOnFlagEnabled({ VITE_DESIGN_DYNAMIC_UNIFORMS: on }, 'VITE_DESIGN_DYNAMIC_UNIFORMS'), true)
   }
   assert.equal(isDefaultOnFlagEnabled({ VITE_DESIGN_DYNAMIC_UNIFORMS: '0' }, 'VITE_DESIGN_DYNAMIC_UNIFORMS'), false)
+  for (const on of [undefined, '', '1', 'true', 'false', 0]) {
+    assert.equal(isDefaultOnFlagEnabled({ VITE_DESIGN_VIEWPORT_SOLIDS: on }, 'VITE_DESIGN_VIEWPORT_SOLIDS'), true)
+  }
+  assert.equal(isDefaultOnFlagEnabled({ VITE_DESIGN_VIEWPORT_SOLIDS: '0' }, 'VITE_DESIGN_VIEWPORT_SOLIDS'), false)
+  for (const off of [undefined, '', '0', 'true', 'false', 0]) {
+    assert.equal(isOptInFlagEnabled({ VITE_DESIGN_GPU_ZOOM: off }, 'VITE_DESIGN_GPU_ZOOM'), false)
+  }
+  assert.equal(isOptInFlagEnabled({ VITE_DESIGN_GPU_ZOOM: '1' }, 'VITE_DESIGN_GPU_ZOOM'), true)
 })
 
 test('generation freshness rejects invalid/future generations and marks stale generations independent of feature flags', () => {
@@ -87,12 +101,16 @@ test('source files never invert registered opt-in or promoted flag polarities', 
     const rel = path.relative(SRC_ROOT, file)
     const content = readFileSync(file, 'utf8')
     for (const flag of EXPERIMENTAL_OPT_IN_FLAGS) {
-      const inverted = new RegExp(`import\\.meta\\.env\\.${flag}\\s*(?:!==|===)\\s*['"]0['"]`)
+      const inverted = new RegExp(`import\\.meta\\.env\\s*(?:\\?\\.|\\.)\\s*${flag}\\s*(?:!==|===)\\s*['"]0['"]`)
       if (inverted.test(content)) violations.push(`${rel}: opt-in flag ${flag} checked against '0'`)
     }
     for (const flag of PROMOTED_DEFAULT_ON_FLAGS) {
-      const inverted = new RegExp(`import\\.meta\\.env\\.${flag}\\s*===\\s*['"]1['"]`)
-      if (inverted.test(content)) violations.push(`${rel}: promoted default-on flag ${flag} checked with === '1'`)
+      const inverted = new RegExp(`import\\.meta\\.env\\s*(?:\\?\\.|\\.)\\s*${flag}\\s*(?:===|!==)\\s*['"]1['"]`)
+      if (inverted.test(content)) violations.push(`${rel}: promoted default-on flag ${flag} checked against '1'`)
+      if (flag === 'VITE_DESIGN_VIEWPORT_SOLIDS') {
+        const optional = new RegExp(`import\\.meta\\.env\\s*\\?\\.\\s*${flag}`)
+        if (optional.test(content)) violations.push(`${rel}: promoted default-on flag ${flag} uses optional-chained env access`)
+      }
     }
   }
   assert.deepEqual(violations, [])

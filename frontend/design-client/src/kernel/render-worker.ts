@@ -3532,7 +3532,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   width === Math.ceil(frame!.width * frame!.dpr) && height === Math.ceil(frame!.height * frame!.dpr))) {
                 const rendered: { region: typeof crop; result: TileRender; driver?: Driver }[] = []
                 const owner = kernel.contentIdentity, current = () => previewCurrent() && owner === kernel.contentIdentity
-                const camera = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && wholeViewportCapture &&
+                const camera = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS !== '0' && wholeViewportCapture &&
                   !request.referenceGpu && !executionPolicy.hdrCompositing && !color && !laneState.deferredInteractionDocument
                   ? viewportCamera(owner, laneState.interactionDocument, renderOptions) : undefined
                 const regions = captureRegions(crop,!!focusCapture,camera?.strokeBands())
