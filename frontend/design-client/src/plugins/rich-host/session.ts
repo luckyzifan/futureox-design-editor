@@ -72,6 +72,7 @@ import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout
 import { appendPluginMoveOps, figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
 import { toFigmaExportSettings } from './figma-export-settings'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
+import { SKETCH_FILL_ENABLED_KEY, applySketchFillEnabledAssignment, handleSketchFillHostOp } from './sketch-fills'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 
 type Assignment = { key: string; value: unknown }
@@ -871,6 +872,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     } else if (key === 'fills') {
       working.fills = mapNodeFills(value, images, nodeId, working.fills)
       patch.fills = working.fills
+    } else if (key === SKETCH_FILL_ENABLED_KEY) {
+      applySketchFillEnabledAssignment(working, value, patch)
     }
     else if (key === 'strokes') {
       if (!Array.isArray(value) || value.length > 16) throw new PluginApiError('invalid_value', 'strokes must be an array of at most 16 strokes')
@@ -2760,6 +2763,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         queueMask: params => { ensureRoom(); const command: Command = { type: 'sketchMask', params }; api.preview(compile([...commands, command], editor.state.page)); commands.push(command); markCommandsDirty() },
       })
       if (sketchMask.handled) return sketchMask.value
+      const sketchFill = handleSketchFillHostOp(op, body, {
+        sketchCompatibility: options.sketchCompatibility === true,
+        stagedDocument: () => stagedView().document,
+        requireDesignWrite,
+        write: (id, key, value) => write(id, key, value),
+      })
+      if (sketchFill.handled) return sketchFill.value
       if (op === 'readSketchTextFragments') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const id = shortText(body.id, 'id', 80)

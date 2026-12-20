@@ -1202,11 +1202,7 @@ function __createSketchRuntime(figma) {
           return paint ? paint.visible !== false : false
         },
         set: function (value) {
-          const paints = Array.isArray(node.fills) ? node.fills : []
-          if (!paints[i]) return
-          node.fills = paints.map(function (paint, index) {
-            return index === i ? Object.assign({}, paint, { visible: Boolean(value) }) : paint
-          })
+          host('setSketchFillEnabled', { id: node.id, index: i, enabled: Boolean(value) })
         },
       })
     }
