@@ -6,15 +6,17 @@
 //! Independent read-only tools in one model step run together. Mutations stay
 //! in order because later operations share one document batch.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::json;
 use tokio::task::JoinSet;
 
-use crate::assistant::{local_turn, remote_turn, ModelTurn, ProviderFailure, ToolCall, TurnPrivacy};
-use crate::items::{item_id, McpToolCallStatus, MessagePhase, TurnItem};
-use crate::operations::{coalesce_operations, expand_tool, DesignContext, Operation};
+use crate::assistant::{
+    ModelTurn, ProviderFailure, ToolCall, TurnPrivacy, local_turn, remote_turn,
+};
+use crate::items::{McpToolCallStatus, MessagePhase, TurnItem, item_id};
+use crate::operations::{DesignContext, Operation, coalesce_operations, expand_tool};
 use crate::providers::{Provider, ProviderKind};
 use crate::skills::SkillId;
 
@@ -98,7 +100,19 @@ pub async fn run_turn_db(
     use_local_rules: bool,
 ) -> Result<TurnOutcome, String> {
     let privacy = TurnPrivacy::default();
-    run_turn_db_with_privacy(http, provider, message, earlier, ctx, prior, cancel, switch_db, use_local_rules, &privacy).await
+    run_turn_db_with_privacy(
+        http,
+        provider,
+        message,
+        earlier,
+        ctx,
+        prior,
+        cancel,
+        switch_db,
+        use_local_rules,
+        &privacy,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -119,10 +133,20 @@ pub async fn run_turn_db_with_privacy(
     }
     let skills = crate::assistant::skills_for(message, earlier, ctx);
     let mut items = prior.to_vec();
-    items.push(TurnItem::UserMessage { id: item_id(), text: message.to_string() });
+    items.push(TurnItem::UserMessage {
+        id: item_id(),
+        text: message.to_string(),
+    });
     let mut operations = Vec::new();
-    let mut assistant_name = if use_local_rules { "local-rules".to_string() } else { assistant_label(provider) };
-    let mut target = ctx.target_page_id.clone().unwrap_or_else(|| ctx.current_page_id.clone());
+    let mut assistant_name = if use_local_rules {
+        "local-rules".to_string()
+    } else {
+        assistant_label(provider)
+    };
+    let mut target = ctx
+        .target_page_id
+        .clone()
+        .unwrap_or_else(|| ctx.current_page_id.clone());
     let mut summary = String::new();
     let mut active = provider.clone();
     let mut active_force_remote = false;
@@ -134,11 +158,29 @@ pub async fn run_turn_db_with_privacy(
         let mut connected = false;
         let mut last_failure = None;
         for resolved in crate::ccswitch::candidate_providers_with_meta(provider, switch_db).await {
-            if cancel.load(Ordering::Relaxed) { return Err("cancelled".into()); }
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
             let candidate = resolved.provider;
-            match sample(http, &candidate, message, earlier, &items, &skills, ctx, privacy, resolved.via_proxy).await {
+            match sample(
+                http,
+                &candidate,
+                message,
+                earlier,
+                &items,
+                &skills,
+                ctx,
+                privacy,
+                resolved.via_proxy,
+            )
+            .await
+            {
                 Ok(turn) => {
-                    assistant_name = format!("ccswitch:{}:{}", assistant_label(&candidate), candidate.name);
+                    assistant_name = format!(
+                        "ccswitch:{}:{}",
+                        assistant_label(&candidate),
+                        candidate.name
+                    );
                     active = candidate;
                     active_force_remote = resolved.via_proxy;
                     primed = Some(turn);
@@ -155,7 +197,13 @@ pub async fn run_turn_db_with_privacy(
             }
         }
         if !connected {
-            return Ok(failure_outcome(items, skills, assistant_name, target, last_failure.unwrap_or_else(ProviderFailure::unreachable)));
+            return Ok(failure_outcome(
+                items,
+                skills,
+                assistant_name,
+                target,
+                last_failure.unwrap_or_else(ProviderFailure::unreachable),
+            ));
         }
     }
     for _step in 0..4 {
@@ -165,30 +213,57 @@ pub async fn run_turn_db_with_privacy(
         let sampled = if let Some(turn) = primed.take() {
             Ok(turn)
         } else {
-            sample(http, &active, message, earlier, &items, &skills, ctx, privacy, active_force_remote).await
+            sample(
+                http,
+                &active,
+                message,
+                earlier,
+                &items,
+                &skills,
+                ctx,
+                privacy,
+                active_force_remote,
+            )
+            .await
         };
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
         }
         let turn = match sampled {
             Ok(turn) => turn,
-            Err(failure) => return Ok(failure_outcome(items, skills, assistant_name, target, failure)),
+            Err(failure) => {
+                return Ok(failure_outcome(
+                    items,
+                    skills,
+                    assistant_name,
+                    target,
+                    failure,
+                ));
+            }
         };
         if let Some(plan) = turn.plan {
-            items.push(TurnItem::Plan { id: item_id(), text: plan });
+            items.push(TurnItem::Plan {
+                id: item_id(),
+                text: plan,
+            });
         }
         if let Some(text) = turn.message.clone() {
             items.push(TurnItem::AgentMessage {
                 id: item_id(),
                 text: text.clone(),
-                phase: if turn.tool_calls.is_empty() { MessagePhase::Final } else { MessagePhase::Commentary },
+                phase: if turn.tool_calls.is_empty() {
+                    MessagePhase::Final
+                } else {
+                    MessagePhase::Commentary
+                },
             });
             summary = text;
         }
         if turn.tool_calls.is_empty() {
             break;
         }
-        let (expanded_items, expanded_ops, next_target, next_summary) = execute_calls(&turn.tool_calls, message, ctx, cancel).await?;
+        let (expanded_items, expanded_ops, next_target, next_summary) =
+            execute_calls(&turn.tool_calls, message, ctx, cancel).await?;
         if let Some(page) = next_target {
             target = page;
         }
@@ -199,12 +274,30 @@ pub async fn run_turn_db_with_privacy(
         operations.extend(expanded_ops);
     }
     let operations = coalesce_operations(operations);
-    Ok(TurnOutcome { items, operations, skills, target_page_id: target, assistant: assistant_name, summary, failure: None })
+    Ok(TurnOutcome {
+        items,
+        operations,
+        skills,
+        target_page_id: target,
+        assistant: assistant_name,
+        summary,
+        failure: None,
+    })
 }
 
-fn failure_outcome(mut items: Vec<TurnItem>, skills: Vec<SkillId>, assistant: String, target: String, failure: ProviderFailure) -> TurnOutcome {
+fn failure_outcome(
+    mut items: Vec<TurnItem>,
+    skills: Vec<SkillId>,
+    assistant: String,
+    target: String,
+    failure: ProviderFailure,
+) -> TurnOutcome {
     let summary = failure.message.clone();
-    items.push(TurnItem::AgentMessage { id: item_id(), text: summary.clone(), phase: MessagePhase::Final });
+    items.push(TurnItem::AgentMessage {
+        id: item_id(),
+        text: summary.clone(),
+        phase: MessagePhase::Final,
+    });
     TurnOutcome {
         items,
         operations: Vec::new(),
@@ -231,10 +324,25 @@ async fn sample(
     if provider.kind == ProviderKind::Local {
         return Ok(local_turn(message, earlier, items, skills, ctx));
     }
-    remote_turn(http, provider, message, skills, items, ctx, privacy, force_remote).await
+    remote_turn(
+        http,
+        provider,
+        message,
+        skills,
+        items,
+        ctx,
+        privacy,
+        force_remote,
+    )
+    .await
 }
 
-async fn execute_calls(calls: &[ToolCall], message: &str, ctx: &DesignContext, cancel: &AtomicBool) -> Result<(Vec<TurnItem>, Vec<Operation>, Option<String>, String), String> {
+async fn execute_calls(
+    calls: &[ToolCall],
+    message: &str,
+    ctx: &DesignContext,
+    cancel: &AtomicBool,
+) -> Result<(Vec<TurnItem>, Vec<Operation>, Option<String>, String), String> {
     let mut index = 0;
     let mut items = Vec::new();
     let mut operations = Vec::new();
@@ -276,7 +384,11 @@ async fn execute_calls(calls: &[ToolCall], message: &str, ctx: &DesignContext, c
     Ok((items, operations, target, summary))
 }
 
-async fn run_parallel(calls: &[ToolCall], message: &str, ctx: &DesignContext) -> Vec<(ToolCall, Result<crate::operations::ToolExpansion, String>)> {
+async fn run_parallel(
+    calls: &[ToolCall],
+    message: &str,
+    ctx: &DesignContext,
+) -> Vec<(ToolCall, Result<crate::operations::ToolExpansion, String>)> {
     // Fast path for a single read-only tool call: execute inline with zero
     // DesignContext cloning and zero tokio JoinSet spawn overhead.
     if calls.len() == 1 {
@@ -302,10 +414,16 @@ async fn run_parallel(calls: &[ToolCall], message: &str, ctx: &DesignContext) ->
         }
     }
     finished.sort_by_key(|(index, _, _)| *index);
-    finished.into_iter().map(|(_, call, result)| (call, result)).collect()
+    finished
+        .into_iter()
+        .map(|(_, call, result)| (call, result))
+        .collect()
 }
 
-fn finish_call(call: &ToolCall, result: Result<crate::operations::ToolExpansion, String>) -> (Vec<TurnItem>, Vec<Operation>, Option<String>, String) {
+fn finish_call(
+    call: &ToolCall,
+    result: Result<crate::operations::ToolExpansion, String>,
+) -> (Vec<TurnItem>, Vec<Operation>, Option<String>, String) {
     match result {
         Ok(expanded) => {
             let output = json!({ "summary": expanded.summary, "operations": expanded.operations.len(), "readOnly": expanded.read_only });
@@ -320,7 +438,12 @@ fn finish_call(call: &ToolCall, result: Result<crate::operations::ToolExpansion,
                         result: Some(output.clone()),
                         error: None,
                     },
-                    TurnItem::FunctionCallOutput { id: item_id(), call_id: call.id.clone(), name: call.name.clone(), output: output.to_string() },
+                    TurnItem::FunctionCallOutput {
+                        id: item_id(),
+                        call_id: call.id.clone(),
+                        name: call.name.clone(),
+                        output: output.to_string(),
+                    },
                 ],
                 expanded.operations,
                 Some(expanded.target_page_id),
@@ -338,7 +461,12 @@ fn finish_call(call: &ToolCall, result: Result<crate::operations::ToolExpansion,
                     result: None,
                     error: Some(error.clone()),
                 },
-                TurnItem::FunctionCallOutput { id: item_id(), call_id: call.id.clone(), name: call.name.clone(), output: error.clone() },
+                TurnItem::FunctionCallOutput {
+                    id: item_id(),
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    output: error.clone(),
+                },
             ],
             Vec::new(),
             None,
@@ -399,9 +527,25 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(outcome.items.iter().any(|item| matches!(item, TurnItem::Plan { .. })));
-        assert!(outcome.items.iter().any(|item| matches!(item, TurnItem::McpToolCall { status: McpToolCallStatus::Completed, .. })));
-        assert!(outcome.operations.iter().any(|op| op.method == "page.create"));
+        assert!(
+            outcome
+                .items
+                .iter()
+                .any(|item| matches!(item, TurnItem::Plan { .. }))
+        );
+        assert!(outcome.items.iter().any(|item| matches!(
+            item,
+            TurnItem::McpToolCall {
+                status: McpToolCallStatus::Completed,
+                ..
+            }
+        )));
+        assert!(
+            outcome
+                .operations
+                .iter()
+                .any(|op| op.method == "page.create")
+        );
         assert!(outcome.summary.contains("秋日特惠") || outcome.items.iter().any(|item| matches!(item, TurnItem::AgentMessage { text, .. } if text.contains("秋日") || text.contains("技能"))));
         assert_eq!(outcome.assistant, "本机模式");
     }
@@ -458,8 +602,26 @@ mod tests {
         let cancel_a = AtomicBool::new(false);
         let cancel_b = AtomicBool::new(false);
         let (left, right) = tokio::join!(
-            run_turn(&http, &api, "评价一下这一页", "", &empty, &[], &cancel_a, false),
-            run_turn(&http, &plan, "评价一下这一页", "", &empty, &[], &cancel_b, false),
+            run_turn(
+                &http,
+                &api,
+                "评价一下这一页",
+                "",
+                &empty,
+                &[],
+                &cancel_a,
+                false
+            ),
+            run_turn(
+                &http,
+                &plan,
+                "评价一下这一页",
+                "",
+                &empty,
+                &[],
+                &cancel_b,
+                false
+            ),
         );
         let left = left.unwrap();
         assert_eq!(left.assistant, "api");
@@ -502,22 +664,63 @@ mod tests {
         );
         crate::ccswitch::write_test_db(&db, &sql).await;
         let mut switch = Provider {
-            id: "ccswitch".into(), name: "CC Switch".into(), kind: ProviderKind::CcSwitch,
-            base_url: String::new(), secret: String::new(), model: "unused".into(),
-            wire: Wire::OpenaiChat, profile_id: "codex:api".into(),
+            id: "ccswitch".into(),
+            name: "CC Switch".into(),
+            kind: ProviderKind::CcSwitch,
+            base_url: String::new(),
+            secret: String::new(),
+            model: "unused".into(),
+            wire: Wire::OpenaiChat,
+            profile_id: "codex:api".into(),
             ..Provider::default()
         };
         let http = reqwest::Client::new();
         let empty = DesignContext::default();
-        let api_turn = run_turn_db(&http, &switch, "评价一下这一页", "", &empty, &[], &AtomicBool::new(false), &db, false).await.unwrap();
+        let api_turn = run_turn_db(
+            &http,
+            &switch,
+            "评价一下这一页",
+            "",
+            &empty,
+            &[],
+            &AtomicBool::new(false),
+            &db,
+            false,
+        )
+        .await
+        .unwrap();
         assert!(api_turn.assistant.contains("api"), "{}", api_turn.assistant);
-        assert!(api_turn.summary.contains("api:Bearer api-secret"), "{}", api_turn.summary);
+        assert!(
+            api_turn.summary.contains("api:Bearer api-secret"),
+            "{}",
+            api_turn.summary
+        );
         assert_eq!(api_hits.load(Ordering::SeqCst), 1);
         assert_eq!(plan_hits.load(Ordering::SeqCst), 0);
         switch.profile_id = "codex:plan".into();
-        let plan_turn = run_turn_db(&http, &switch, "评价一下这一页", "", &empty, &[], &AtomicBool::new(false), &db, false).await.unwrap();
-        assert!(plan_turn.assistant.contains("token-plan"), "{}", plan_turn.assistant);
-        assert!(plan_turn.summary.contains("plan:Bearer plan-secret"), "{}", plan_turn.summary);
+        let plan_turn = run_turn_db(
+            &http,
+            &switch,
+            "评价一下这一页",
+            "",
+            &empty,
+            &[],
+            &AtomicBool::new(false),
+            &db,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(
+            plan_turn.assistant.contains("token-plan"),
+            "{}",
+            plan_turn.assistant
+        );
+        assert!(
+            plan_turn.summary.contains("plan:Bearer plan-secret"),
+            "{}",
+            plan_turn.summary
+        );
         assert!(!plan_turn.summary.contains("api-secret"));
         assert_eq!(api_hits.load(Ordering::SeqCst), 1);
         assert_eq!(plan_hits.load(Ordering::SeqCst), 1);
@@ -526,14 +729,23 @@ mod tests {
 
     fn api(base: String) -> Provider {
         Provider {
-            id: "api".into(), name: "API".into(), kind: ProviderKind::Api, base_url: base,
-            secret: "k".into(), model: "m".into(), wire: Wire::OpenaiChat, profile_id: String::new(),
+            id: "api".into(),
+            name: "API".into(),
+            kind: ProviderKind::Api,
+            base_url: base,
+            secret: "k".into(),
+            model: "m".into(),
+            wire: Wire::OpenaiChat,
+            profile_id: String::new(),
             ..Provider::default()
         }
     }
 
     async fn status_server(status: axum::http::StatusCode, body: &'static str) -> String {
-        let app = axum::Router::new().route("/v1/chat/completions", axum::routing::post(move || async move { (status, body) }));
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(move || async move { (status, body) }),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -544,50 +756,131 @@ mod tests {
     async fn configured_provider_failures_do_not_generate_or_fall_back() {
         let http = reqwest::Client::new();
         let message = "一键出图：做一个页面，标题 NETWORK_SHOULD_FAIL";
-        for (status, code) in [(axum::http::StatusCode::SERVICE_UNAVAILABLE, "unavailable"), (axum::http::StatusCode::UNAUTHORIZED, "unauthorized"), (axum::http::StatusCode::TOO_MANY_REQUESTS, "rate_limited")] {
+        for (status, code) in [
+            (axum::http::StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+            (axum::http::StatusCode::UNAUTHORIZED, "unauthorized"),
+            (axum::http::StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        ] {
             let base = status_server(status, "no").await;
-            let outcome = run_turn(&http, &api(base), message, "", &DesignContext::default(), &[], &AtomicBool::new(false), false).await.unwrap();
-            assert!(outcome.operations.is_empty(), "{status} {:?}", outcome.operations);
+            let outcome = run_turn(
+                &http,
+                &api(base),
+                message,
+                "",
+                &DesignContext::default(),
+                &[],
+                &AtomicBool::new(false),
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(
+                outcome.operations.is_empty(),
+                "{status} {:?}",
+                outcome.operations
+            );
             let failure = outcome.failure.expect("failure");
             assert_eq!(failure.code, code);
             assert_eq!(failure.status, Some(status.as_u16()));
-            assert!(outcome.summary.contains(&status.as_u16().to_string()), "{}", outcome.summary);
-            assert!(!outcome.assistant.contains("fallback"), "{}", outcome.assistant);
+            assert!(
+                outcome.summary.contains(&status.as_u16().to_string()),
+                "{}",
+                outcome.summary
+            );
+            assert!(
+                !outcome.assistant.contains("fallback"),
+                "{}",
+                outcome.assistant
+            );
             assert!(!outcome.summary.contains("已生成"), "{}", outcome.summary);
         }
         let invalid = status_server(axum::http::StatusCode::OK, "not-json").await;
-        let invalid_turn = run_turn(&http, &api(invalid), message, "", &DesignContext::default(), &[], &AtomicBool::new(false), false).await.unwrap();
+        let invalid_turn = run_turn(
+            &http,
+            &api(invalid),
+            message,
+            "",
+            &DesignContext::default(),
+            &[],
+            &AtomicBool::new(false),
+            false,
+        )
+        .await
+        .unwrap();
         assert!(invalid_turn.operations.is_empty());
         assert_eq!(invalid_turn.failure.unwrap().code, "invalid_response");
 
         let hits = Arc::new(AtomicUsize::new(0));
         let seen = hits.clone();
-        let app = axum::Router::new().route("/v1/chat/completions", axum::routing::post(move || {
-            let seen = seen.clone();
-            async move {
-                seen.fetch_add(1, Ordering::SeqCst);
-                (axum::http::StatusCode::SERVICE_UNAVAILABLE, "busy")
-            }
-        }));
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(move || {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    (axum::http::StatusCode::SERVICE_UNAVAILABLE, "busy")
+                }
+            }),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let explicit = run_turn(&http, &api(format!("http://{address}/v1")), message, "", &DesignContext::default(), &[], &AtomicBool::new(false), true).await.unwrap();
+        let explicit = run_turn(
+            &http,
+            &api(format!("http://{address}/v1")),
+            message,
+            "",
+            &DesignContext::default(),
+            &[],
+            &AtomicBool::new(false),
+            true,
+        )
+        .await
+        .unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 0);
         assert_eq!(explicit.assistant, "local-rules");
         assert!(explicit.failure.is_none());
-        assert!(explicit.operations.iter().any(|op| op.method == "page.create"));
-        assert!(explicit.summary.contains("NETWORK_SHOULD_FAIL") || explicit.operations.iter().any(|op| op.params.get("text").and_then(|value| value.as_str()) == Some("NETWORK_SHOULD_FAIL")));
+        assert!(
+            explicit
+                .operations
+                .iter()
+                .any(|op| op.method == "page.create")
+        );
+        assert!(
+            explicit.summary.contains("NETWORK_SHOULD_FAIL")
+                || explicit.operations.iter().any(|op| op
+                    .params
+                    .get("text")
+                    .and_then(|value| value.as_str())
+                    == Some("NETWORK_SHOULD_FAIL"))
+        );
 
-        let slow = axum::Router::new().route("/v1/chat/completions", axum::routing::post(|| async {
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            axum::Json(json!({"choices":[{"message":{"role":"assistant","content":"late"}}]}))
-        }));
+        let slow = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(|| async {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                axum::Json(json!({"choices":[{"message":{"role":"assistant","content":"late"}}]}))
+            }),
+        );
         let slow_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let slow_address = slow_listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(slow_listener, slow).await.unwrap() });
-        let short = reqwest::Client::builder().timeout(std::time::Duration::from_millis(200)).build().unwrap();
-        let timed = run_turn(&short, &api(format!("http://{slow_address}/v1")), message, "", &DesignContext::default(), &[], &AtomicBool::new(false), false).await.unwrap();
+        let short = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let timed = run_turn(
+            &short,
+            &api(format!("http://{slow_address}/v1")),
+            message,
+            "",
+            &DesignContext::default(),
+            &[],
+            &AtomicBool::new(false),
+            false,
+        )
+        .await
+        .unwrap();
         assert!(timed.operations.is_empty());
         assert_eq!(timed.failure.unwrap().code, "timeout");
         assert!(timed.summary.contains("超时"));

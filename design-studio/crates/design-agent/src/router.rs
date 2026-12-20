@@ -90,7 +90,10 @@ impl CooldownTracker {
         if secs == 0 {
             return;
         }
-        self.entries.insert(provider_id.to_string(), (Instant::now() + Duration::from_secs(secs), reason));
+        self.entries.insert(
+            provider_id.to_string(),
+            (Instant::now() + Duration::from_secs(secs), reason),
+        );
     }
 
     pub fn clear(&mut self, provider_id: &str) {
@@ -98,7 +101,9 @@ impl CooldownTracker {
     }
 
     pub fn is_cooled(&self, provider_id: &str) -> bool {
-        self.entries.get(provider_id).is_some_and(|(until, _)| Instant::now() < *until)
+        self.entries
+            .get(provider_id)
+            .is_some_and(|(until, _)| Instant::now() < *until)
     }
 
     pub fn active_list(&self) -> Vec<CooldownInfo> {
@@ -163,7 +168,9 @@ pub fn resolve_candidates(
             }
             if p.kind != ProviderKind::Local
                 && !p.base_for_wire(p.wire).trim().is_empty()
-                && (p.kind == ProviderKind::CcSwitch || !p.effective_secrets().is_empty() || crate::privacy::is_local_url(p.base_for_wire(p.wire)))
+                && (p.kind == ProviderKind::CcSwitch
+                    || !p.effective_secrets().is_empty()
+                    || crate::privacy::is_local_url(p.base_for_wire(p.wire)))
             {
                 ordered.push(p.clone());
             }
@@ -216,7 +223,10 @@ impl ProviderHealthTracker {
         }
         self.entries.insert(
             provider_id.to_string(),
-            ProviderHealthEntry { ewma_latency_ms: clamped, consecutive_failures: 0 },
+            ProviderHealthEntry {
+                ewma_latency_ms: clamped,
+                consecutive_failures: 0,
+            },
         );
     }
 
@@ -230,13 +240,17 @@ impl ProviderHealthTracker {
         }
         self.entries.insert(
             provider_id.to_string(),
-            ProviderHealthEntry { ewma_latency_ms: 1_000.0, consecutive_failures: 1 },
+            ProviderHealthEntry {
+                ewma_latency_ms: 1_000.0,
+                consecutive_failures: 1,
+            },
         );
     }
 
     pub fn score_ms(&self, provider_id: &str) -> Option<f64> {
         self.entries.get(provider_id).map(|entry| {
-            entry.ewma_latency_ms + f64::from(entry.consecutive_failures) * FAILURE_LATENCY_PENALTY_MS
+            entry.ewma_latency_ms
+                + f64::from(entry.consecutive_failures) * FAILURE_LATENCY_PENALTY_MS
         })
     }
 }
@@ -257,7 +271,10 @@ pub fn resolve_candidates_with_health(
     if !cfg.fallback_order.is_empty() || candidates.len() <= 2 {
         return candidates;
     }
-    let healthy_count = candidates.iter().take_while(|p| !cooldowns.is_cooled(&p.id)).count();
+    let healthy_count = candidates
+        .iter()
+        .take_while(|p| !cooldowns.is_cooled(&p.id))
+        .count();
     let active_primary_id = primary_id
         .filter(|id| !id.trim().is_empty())
         .or_else(|| set.active().map(|p| p.id.as_str()));
@@ -300,7 +317,11 @@ mod tests {
     #[test]
     fn resolves_fallback_order_and_deprioritizes_cooled_providers() {
         let set = ProviderSet {
-            items: vec![make_provider("primary"), make_provider("backup1"), make_provider("backup2")],
+            items: vec![
+                make_provider("primary"),
+                make_provider("backup1"),
+                make_provider("backup2"),
+            ],
             active: "primary".into(),
         };
         let cfg = GatewayConfig {
@@ -310,16 +331,25 @@ mod tests {
         };
         let mut cd = CooldownTracker::default();
         let list = resolve_candidates(&set, None, &cfg, &cd);
-        assert_eq!(list.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["primary", "backup1", "backup2"]);
+        assert_eq!(
+            list.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["primary", "backup1", "backup2"]
+        );
 
         cd.mark("primary", 60, "HTTP 429".into());
         let list2 = resolve_candidates(&set, None, &cfg, &cd);
-        assert_eq!(list2.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["backup1", "backup2", "primary"]);
+        assert_eq!(
+            list2.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["backup1", "backup2", "primary"]
+        );
 
         // Empty fallback_order with auto_fallback=true still discovers other configured remote providers
         let auto_cfg = GatewayConfig::default();
         let list3 = resolve_candidates(&set, None, &auto_cfg, &CooldownTracker::default());
-        assert_eq!(list3.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["primary", "backup1", "backup2"]);
+        assert_eq!(
+            list3.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["primary", "backup1", "backup2"]
+        );
     }
 
     #[test]
