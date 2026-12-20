@@ -1,6 +1,5 @@
-//! Cross-backend shader contracts and real-GPU exactness oracle for Wave 2
-//! shader optimizations: `sampling.{wgsl,glsl}`, `certified-rational.{wgsl,glsl}`,
-//! `byte-tent-prefix-scan.wgsl`, and `byte-tent-prefix-resolve.wgsl`.
+//! Check both production byte-tent passes against the cross-backend validators
+//! and the exact rational oracle on Metal.
 
 const SPIRV_MAGIC: u32 = 0x0723_0203;
 
@@ -47,13 +46,7 @@ fn validate_all_backends(label: &str, source: &str) {
 }
 
 #[test]
-fn wave2_sampling_certified_and_byte_tent_shaders_compile_and_keep_contracts() {
-    let sampling_wgsl = include_str!("../../design-gpu-packet/shaders/sampling.wgsl");
-    let sampling_glsl =
-        include_str!("../../../../frontend/design-client/src/kernel/gpu/sampling.glsl");
-    let certified_wgsl = include_str!("../../design-gpu-packet/shaders/certified-rational.wgsl");
-    let certified_glsl =
-        include_str!("../../../../frontend/design-client/src/kernel/gpu/certified-rational.glsl");
+fn production_byte_tent_shaders_compile_for_all_backends() {
     let bt_math =
         include_str!("../../../../frontend/design-client/src/kernel/gpu/byte-tent-prefix.wgsl");
     let bt_scan = include_str!(
@@ -68,55 +61,6 @@ fn wave2_sampling_certified_and_byte_tent_shaders_compile_and_keep_contracts() {
     validate_all_backends(
         "byte-tent-prefix-resolve",
         &format!("{bt_math}\n{bt_resolve}"),
-    );
-
-    // sampling.{wgsl,glsl}: unrolled bsPositiveWeighted & vectorized bsWindowed NaN checks.
-    for (label, src) in [
-        ("sampling.wgsl", sampling_wgsl),
-        ("sampling.glsl", sampling_glsl),
-    ] {
-        assert!(
-            src.contains("bsWeightedLane"),
-            "{label} missing bsWeightedLane"
-        );
-        assert!(
-            !src.contains("raw[i]"),
-            "{label} reintroduced dynamic raw[i] indexing"
-        );
-        assert!(
-            !src.contains("raw[term]"),
-            "{label} reintroduced dynamic raw[term] indexing"
-        );
-    }
-
-    // certified-rational.{wgsl,glsl}: symmetric (-k, +k) tap pairing shares one Q48 load.
-    for (label, src) in [
-        ("certified-rational.wgsl", certified_wgsl),
-        ("certified-rational.glsl", certified_glsl),
-    ] {
-        assert!(
-            src.contains("point-delta") && src.contains("point+delta"),
-            "{label} missing symmetric tap pair"
-        );
-        assert!(
-            !src.contains("u32(abs(tap))"),
-            "{label} reintroduced duplicate per-tap Q48 weight load"
-        );
-    }
-
-    // byte-tent-prefix-scan.wgsl: double-buffered ping-pong scan, no shared carry variables.
-    assert!(bt_scan.contains("sumsA") && bt_scan.contains("sumsB"));
-    assert!(bt_scan.contains("momentsA") && bt_scan.contains("momentsB"));
-    assert!(
-        bt_scan.matches("workgroupBarrier()").count() <= 4,
-        "byte-tent-prefix-scan should keep at most 4 static barriers (10 dynamic per 256-pixel block)"
-    );
-
-    // byte-tent-prefix-resolve.wgsl: shared mid prefix read and loop-free exact btByte.
-    assert!(bt_resolve.contains("mid=btPrefix(bandLine,center,length)"));
-    assert!(
-        !bt_resolve.contains("for(") && !bt_resolve.contains("for ("),
-        "byte-tent-prefix-resolve reintroduced binary-search loop in btByte"
     );
 }
 

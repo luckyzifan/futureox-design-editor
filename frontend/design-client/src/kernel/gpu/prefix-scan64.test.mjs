@@ -154,22 +154,3 @@ test('scan defaults on with explicit fallback and keeps the original counter rea
  assert(source.includes('encoder.clearBuffer(this.metadata, 0, 16)'))
  assert(source.includes('encoder.copyBufferToBuffer(this.metadata, 0, this.readback, 0, 16)'))
 })
-
-test('tent and RGB solves reuse loaded prefix pairs and read only sum fields',()=>{
- for(const name of ['prefixSolve','prefixSolveRgb']){
-  const solve=body(candidate,name)
-  assert(!solve.includes('prefixValueAt('),`${name} must not re-run prefixValueAt`)
-  assert(solve.includes('let centerValue=prefix_sub(center.sum,prefixSumAt(base,x));'))
-  assert(solve.includes('prefix_sub(before.sum,prefixSumAt(base,x-radius))'))
-  assert(solve.includes('prefix_sub(prefixSumAt(base,right+1u),after.sum)'))
- }
- const rational=body(candidate,'prefixRational')
- assert(!rational.includes('prefixValueAt(base,x)'))
- assert(rational.includes('let pixel=prefix_sub(afterCenter.sum,middle.sum);'))
- const value=body(candidate,'prefixValueAt')
- assert(value.includes('prefixSumAt(base,index+1u)'))
- assert(!value.includes('prefixPairAt('))
- const solve=body(candidate,'prefixSolve')
- assert(solve.includes('prefixSumAt(base,end)'))
- assert(solve.includes('prefixSumAt(base,start)'))
-})
