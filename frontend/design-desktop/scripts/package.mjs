@@ -144,7 +144,7 @@ await writeFile(
       productName: packageName,
       version: metadata.version,
       description: metadata.description,
-      main: 'src/main.mjs',
+      main: 'src/bootstrap.mjs',
       type: 'module',
       private: true,
     },
