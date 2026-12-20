@@ -8,7 +8,7 @@ import type { Editor } from './engine'
 import { type UiMode, useInterfacePreferences, useInterfaceText } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { editableOwnsKeyboard, modalKeyDown } from './modal-keyboard'
-import { userPages, pageDivider } from './fig-document'
+import { canDeletePage, realPages, userPages, pageDivider } from './fig-document'
 import { requestAgentTarget } from './design-ai/target-event'
 import { clampAnchoredMenu } from './anchored-menu'
 import { clampContextMenu, wholeRowsHeight } from './canvas-menu-model'
@@ -300,7 +300,7 @@ const PageListView = memo(function PageListView({
           if (open && filterOpen) { setFilterOpen(false); setSearch('') }
           else { setCollapsed(value => ({ ...value, [uiMode]: false })); setFilterOpen(true) }
         }}><Search size={15} /></button>
-      <button type="button" data-testid="add-page-divider" title={locale === 'en' ? 'Add page divider (---)' : '添加页面分隔线 (---)'} aria-label={locale === 'en' ? 'Add page divider' : '添加页面分隔线'} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); if (editor.addPage()) editor.renamePage('---') } }}>―</button>
+      <button type="button" data-testid="add-page-divider" title={locale === 'en' ? 'Add page divider (---)' : '添加页面分隔线 (---)'} aria-label={locale === 'en' ? 'Add page divider' : '添加页面分隔线'} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage({ divider: true }) } }}>―</button>
       {uiMode === 'sketch' && <button type="button" className="sketch-pages-toggle" data-testid="sketch-pages-toggle"
         title={open ? text.collapsePages : text.expandPages}
         aria-label={locale === 'en' ? (open ? 'Collapse page list' : 'Expand page list') : (open ? '折叠页面列表' : '展开页面列表')}
@@ -445,6 +445,8 @@ const PageListView = memo(function PageListView({
         if (at < 0) return null
         const target = visible[at]
         const items = pageMenuActions(uiMode, at, visible.length, !!pageLink?.(target))
+        const real = realPages(editor.state.doc)
+        const deleteTargets = new Set(menuTargets.map(page => page.id))
         const label = (action: PageMenuAction) => action === 'copy-link' ? text.copyPageLink
           : action === 'rename' ? text.renamePage
           : action === 'duplicate' ? text.duplicatePage
@@ -459,25 +461,13 @@ const PageListView = memo(function PageListView({
           else if (command === 'rename') action(onRename)
           else if (command === 'add-divider') action(id => {
             setSearch('')
-            const created = editor.addPage()
-            if (!created) return
-            const dividerId = editor.state.page
-            editor.renamePage('---')
-            const allPages = editor.state.doc.pages
-            const targetIdx = allPages.findIndex(p => p.id === id)
-            const beforeId = targetIdx >= 0 ? allPages[targetIdx + 1]?.id : undefined
-            if (beforeId && beforeId !== dividerId) editor.reorderPage(dividerId, beforeId)
-            editor.switchPage(id)
+            editor.addPage({ divider: true, after: id })
           }, true)
           else if (command === 'export-page') action(id => {
             const targetPage = editor.state.doc.pages.find(p => p.id === id)
             if (!targetPage) return
-            if (editor.state.page !== id) editor.switchPage(id)
-            if (!editor.state.selection.length && targetPage.children.length) {
-              editor.select([...targetPage.children])
-            }
-            requestExportSelected(editor)
-            void dispatchEditorCommand(editor, 'export-selected')
+            if (editor.state.page !== id && !editor.switchPage(id)) return
+            requestExportSelected(editor, 'page')
           })
           else if (command === 'duplicate') action(id => {
             let duplicated = false
@@ -559,7 +549,7 @@ const PageListView = memo(function PageListView({
           else action(id => {
             if (!valid(menu) || !canMutatePages()) return
             for (const item of batchTargets(id)) {
-              if (userPages(editor.state.doc).length > 1) editor.removePage(item.id)
+              if (canDeletePage(editor.state.doc, item.id)) editor.removePage(item.id)
             }
             requestAnimationFrame(() => {
               const nextFocus = list.current?.querySelector<HTMLButtonElement>('button.page[aria-current="page"], button.page')
@@ -577,7 +567,7 @@ const PageListView = memo(function PageListView({
             (item === 'export-page' && (pageDivider(target) || !(target.children.length > 0))) ||
             (item === 'move-up' && menuTargets.every(page => page.id === visible[0]?.id)) ||
             (item === 'move-down' && menuTargets.every(page => page.id === visible.at(-1)?.id)) ||
-            (item === 'delete' && visible.length - menuTargets.length < 1)
+            (item === 'delete' && real.every(page => deleteTargets.has(page.id)))
           } onClick={() => run(item)}>{label(item)}</button>)
       })()}
     </div>, document.body)}

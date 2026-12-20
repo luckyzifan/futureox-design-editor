@@ -223,7 +223,7 @@ function HtmlPreviewFrame({ title, srcDoc, width, height }: { title: string; src
 
 export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarget, onOpenFramesPdf, onSketchImageAppearanceRefusal }: {
   editor: Editor; onClose: () => void; exportSelectedSketch?:()=>Promise<string|undefined>
-  initialTarget?: 'assets' | 'selection-presets'
+  initialTarget?: 'assets' | 'selection-presets' | 'page'
   onOpenFramesPdf?: () => void
   /** Selection export parity with the File menu: offer the appearance-baking choice. */
   onSketchImageAppearanceRefusal?: (prompt: SketchImageAppearancePrompt) => void
@@ -235,7 +235,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const { locale, uiMode } = useInterfacePreferences()
   const tx = (zh: string, en: string) => locale === 'en' ? en : zh
   const selectionPresets = initialTarget === 'selection-presets'
-  const [kind, setKind] = useState<ExportTarget['kind'] | 'assets'>(initialTarget ? 'assets' : s.selection.length ? 'selection' : 'page')
+  const [kind, setKind] = useState<ExportTarget['kind'] | 'assets'>(initialTarget === 'page' ? 'page' : initialTarget ? 'assets' : s.selection.length ? 'selection' : 'page')
   const [pickCanvas,setPickCanvas]=useState<HTMLElement|null>(null)
   const picking=useRef(false)
   const stopPicking=useCallback(()=>{picking.current=false;setPickCanvas(null)},[])

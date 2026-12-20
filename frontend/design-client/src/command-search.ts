@@ -11,7 +11,7 @@ import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
 import { lastBatchRenameFormat } from './batch-rename-session'
 import { isChromeCommand, runChromeCommand } from './chrome-commands'
 import type { Editor, Tool } from './engine'
-import { userPages } from './fig-document'
+import { realPages } from './fig-document'
 import { interfacePreference, type InterfaceLocale, type UiMode } from './interface-preference'
 import { autoLinkLabel } from './sketch-auto-link'
 import { sketchToolbarSupportsTool } from './interface-layout'
@@ -656,7 +656,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return hasFrame ? undefined : phrase(locale, '当前页面没有画板', 'This page has no frames')
   }
   if (command === 'next-page' || command === 'previous-page') {
-    const pages = userPages(doc)
+    const pages = realPages(doc)
     const index = pages.findIndex(item => item.id === editor.state.page)
     if (command === 'next-page' && (index < 0 || index >= pages.length - 1)) return phrase(locale, '已经是最后一页', 'Already on the last page')
     if (command === 'previous-page' && index <= 0) return phrase(locale, '已经是第一页', 'Already on the first page')
@@ -1158,8 +1158,7 @@ export function commandSearchEntries(
       menuDisabled: false,
     })
   }
-  for (const pageItem of userPages(editor.state.doc)) {
-    if (/^-{3,}$/.test(pageItem.name.trim())) continue
+  for (const pageItem of realPages(editor.state.doc)) {
     push({
       id: `go-to-page-${pageItem.id}`,
       group: 'pages',

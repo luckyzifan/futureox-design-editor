@@ -376,7 +376,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showColor, setShowColor] = useState(false)
   const [colorPanelTab, setColorPanelTab] = useState<'color' | 'fonts'>('color')
   const [showExport, setShowExport] = useState(false)
-  const [exportEntry, setExportEntry] = useState<'merged' | 'assets' | 'selection-presets'>('merged')
+  const [exportEntry, setExportEntry] = useState<'merged' | 'assets' | 'selection-presets' | 'page'>('merged')
   const [showSketchData, setShowSketchData] = useState(false)
   const [showAnimation, setShowAnimation] = useState(false)
   const [liveAnimation, setLiveAnimation] = useState<AnimationSample | null>(null)
@@ -617,7 +617,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     exports.activate(editor)
     return () => exports.dispose()
   }, [editor, exports])
-  const openExportPanel = useCallback((entry: 'merged' | 'assets' | 'selection-presets' = 'merged') => {
+  const openExportPanel = useCallback((entry: 'merged' | 'assets' | 'selection-presets' | 'page' = 'merged') => {
     setExportEntry(entry)
     if (source) source.prepareExport(() => setShowExport(true))
     else setShowExport(true)
@@ -645,7 +645,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setPluginLaunch({ pluginId, command, token: pluginLaunchToken.current })
     setPluginPanelView('plugins')
   }, [])
-  useEffect(() => bindExportSelectedRequest(editor, () => openExportPanel('selection-presets')), [editor, openExportPanel])
+  useEffect(() => bindExportSelectedRequest(editor, scope => openExportPanel(scope)), [editor, openExportPanel])
   useEffect(() => bindPrintDialogRequest(editor, mode => {
     setMenu(false)
     setPrintDialogMode(mode)

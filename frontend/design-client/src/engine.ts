@@ -58,7 +58,7 @@ import {
   PROTOTYPE_FIXED_SCHEMA, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_STICKY_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA, uid, validateDocument,
   validateMovedStructure, validateStructure,
 } from './model'
-import { canDeletePage, userPages } from './fig-document'
+import { canActivatePage, canDeletePage, firstRealPageId, pageCountWithoutDividers, pageDivider, realPages, userPages } from './fig-document'
 import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
 import { prepareSelectionScaleBake } from './selection-scale'
@@ -690,7 +690,7 @@ export class Editor {
     doc = kernelLayout(doc)
     this.state = {
       doc,
-      page: userPages(doc)[0].id,
+      page: firstRealPageId(doc),
       selection: [],
       hover: null,
       hoverSource: null,
@@ -2368,7 +2368,7 @@ export class Editor {
         if (oldest !== undefined) this.workspaceTabViews.delete(oldest)
       }
     }
-    const visiblePages = userPages(doc)
+    const visiblePages = realPages(doc)
     const visiblePage = (id: unknown) =>
       typeof id === 'string' && visiblePages.some(page => page.id === id) ? id : undefined
     const tabView = restoreTabView && !preserveView ? this.workspaceTabViews.get(doc.id) : undefined
@@ -3308,36 +3308,28 @@ export class Editor {
     if (this.interactionActive || this.state.busy) return false
     return commitPendingEdits(this) && !this.interactionActive && !this.state.busy
   }
-  addPage() {
+  addPage(options: { divider?: boolean; after?: string } = {}) {
     const action = beginEditorAction(this, CanvasAction.page, ActionSource.unknown, 210)
     try {
     const session = this.sessionGeneration, documentId = this.state.doc.id
     const ownsDocument = () => this.sessionGeneration === session && this.state.doc.id === documentId
     if (!this.admitPageMutation() || !ownsDocument()) { action.result(ActionOutcome.blocked, this.interactionActive || this.state.busy ? ActionReason.busy : ActionReason.validation); return false }
-    const p = {
-      id: uid(),
-      name: interfacePreference.getSnapshot().locale === 'en'
-        ? `Page ${this.state.doc.pages.length + 1}`
-        : `页面 ${this.state.doc.pages.length + 1}`,
-      children: [],
-      background: '#eeeff3',
-    }
-    const result = this.change(
-      '新建页面',
-      (d) => {
-        d.pages.push(p)
-      },
-      [],
-    )
+    const divider = !!options.divider, activePage = this.state.page
+    const p = { id: uid(), name: divider ? '---' : interfacePreference.getSnapshot().locale === 'en'
+      ? `Page ${pageCountWithoutDividers(this.state.doc) + 1}`
+      : `页面 ${pageCountWithoutDividers(this.state.doc) + 1}`, children: [], background: '#eeeff3' }
+    const at = options.after ? this.state.doc.pages.findIndex(page => page.id === options.after) : -1
+    const result = this.change(divider ? '新建页面分隔线' : '新建页面', d => {
+      d.pages.splice(at >= 0 ? at + 1 : d.pages.length, 0, p)
+    }, divider ? [...this.state.selection] : [])
     if (result.status !== 'committed') return false
     if (!ownsDocument() || !this.state.doc.pages.some(page => page.id === p.id)) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
+    if (divider) return this.state.page === activePage
     this.set({ page: p.id })
-    if (ownsDocument() && this.state.page === p.id) {
-      const entry = this.undoStack.at(-1)
-      if (entry) entry.afterPage = p.id
-      return true
-    }
-    return false
+    if (!ownsDocument() || this.state.page !== p.id) return false
+    const entry = this.undoStack.at(-1)
+    if (entry) entry.afterPage = p.id
+    return true
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
@@ -3366,8 +3358,9 @@ export class Editor {
     if (!this.admitPageMutation() || !ownsDocument()) { action.result(ActionOutcome.blocked, this.interactionActive || this.state.busy ? ActionReason.busy : ActionReason.validation); return false }
     const source = this.state.doc, page = source.pages.find(value => value.id === id)
     if (!page) return false
-    let name = duplicateName(page.name, interfacePreference.getSnapshot().locale)
-    if (layout === 'figma') {
+    const divider = pageDivider(page)
+    let name = divider ? '---' : duplicateName(page.name, interfacePreference.getSnapshot().locale)
+    if (!divider && layout === 'figma') {
       const names = new Set(userPages(source).map(page => page.name))
       const numbered = /^(.*\S) (\d+)$/.exec(page.name)
       const suffix = Number(numbered?.[2])
@@ -3379,7 +3372,7 @@ export class Editor {
     }
     const content = this.copyGraph(page.children), copied = { ...cloneValue(page), id: uid(), name, children: [] as string[] }
     const activePage = this.state.page
-    const target = layout === 'figma' ? activePage : copied.id
+    const target = divider || layout === 'figma' ? activePage : copied.id
     const nextSelection = target === activePage ? this.state.selection : []
     const result = this.change('复制页面', d => {
       d.pages.splice(d.pages.findIndex(value => value.id === id) + 1, 0, copied)
@@ -3408,23 +3401,16 @@ export class Editor {
       this.notify('至少保留一个页面')
       return false
     }
-    const result = this.change(
-      '删除页面',
-      (d) => {
-        const p = d.pages.find((p) => p.id === page)!
-        const del = (id: string) => {
-          d.nodes[id].children.forEach(del)
-          delete d.nodes[id]
-        }
-        p.children.forEach(del)
-        d.pages = d.pages.filter((p) => p.id !== page)
-      },
-      this.state.page === page ? [] : this.state.selection,
-    )
+    const result = this.change('删除页面', d => {
+      const p = d.pages.find((p) => p.id === page)!
+      const del = (id: string) => { d.nodes[id].children.forEach(del); delete d.nodes[id] }
+      p.children.forEach(del)
+      d.pages = d.pages.filter((p) => p.id !== page)
+    }, this.state.page === page ? [] : this.state.selection)
     if (result.status !== 'committed') return false
     if (!ownsDocument()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
     if (this.state.page === page) {
-      const nextPage = userPages(this.state.doc)[0].id
+      const nextPage = firstRealPageId(this.state.doc)
       this.set({ page: nextPage })
       if (ownsDocument() && this.state.page === nextPage) {
         const entry = this.undoStack.at(-1)
@@ -3463,15 +3449,15 @@ export class Editor {
     try {
     const session = this.sessionGeneration, documentId = this.state.doc.id
     const ownsDocument = () => this.sessionGeneration === session && this.state.doc.id === documentId
-    if (!this.state.doc.pages.some(value => value.id === page)) { action.result(ActionOutcome.blocked, ActionReason.noTarget); return false }
+    if (!canActivatePage(this.state.doc, page)) { action.result(ActionOutcome.blocked, ActionReason.noTarget); return false }
     if (!commitPendingEdits(this) || !this.settleOwnedPropertyPreview('navigation')) { action.result(ActionOutcome.blocked, ActionReason.validation); return false }
     // Draft commit callbacks may replace the document. Revalidate before rollback.
     if (!ownsDocument()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
-    if (!this.state.doc.pages.some(value => value.id === page)) { action.result(ActionOutcome.blocked, ActionReason.noTarget); return false }
+    if (!canActivatePage(this.state.doc, page)) { action.result(ActionOutcome.blocked, ActionReason.noTarget); return false }
     this.cancel()
     // Cancellation publishes synchronously; a subscriber can adopt a new session
     // or remove the target. Never carry the old navigation across that boundary.
-    if (!ownsDocument() || !this.state.doc.pages.some(value => value.id === page)) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
+    if (!ownsDocument() || !canActivatePage(this.state.doc, page)) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
     this.repeatedDuplicate = null
     if (page !== this.state.page) {
       const outgoing = savedCamera(this.temporaryZoom?.view ?? this.effectiveView()) ?? this.state.view
@@ -3504,10 +3490,19 @@ export class Editor {
   renamePage(name: string) {
     const action = beginEditorAction(this, CanvasAction.page, ActionSource.unknown, 215)
     try {
-    if (name.trim())
-      this.change('重命名页面', (d) => {
-        d.pages.find((p) => p.id === this.state.page)!.name = name.trim()
-      })
+    const trimmed = name.trim()
+    if (!trimmed) return
+    const active = this.state.doc.pages.find(p => p.id === this.state.page)
+    if (!active) return
+    const becomesDivider = pageDivider({ ...active, name: trimmed })
+    if (becomesDivider && !realPages(this.state.doc).some(p => p.id !== active.id)) { this.notify('至少保留一个页面'); return }
+    const result = this.change('重命名页面', d => { d.pages.find(p => p.id === this.state.page)!.name = trimmed }, becomesDivider ? [] : undefined)
+    if (result.status !== 'committed' || !becomesDivider) return
+    const next = realPages(this.state.doc)[0]
+    if (!next) return
+    this.set({ page: next.id, selection: [], editingVertex: null, editingVertices: [] })
+    const entry = this.undoStack.at(-1)
+    if (entry) { entry.afterPage = next.id; entry.afterSelection = [] }
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
@@ -3613,7 +3608,7 @@ export class Editor {
     const { doc, page: source } = this.state, session = this.sessionGeneration
     if (source === page || this.interactionActive || this.state.busy || !commitPendingEdits(this) ||
         this.sessionGeneration !== session || this.state.page !== source || this.state.doc.id !== doc.id ||
-        this.interactionActive || this.state.busy || !userPages(this.state.doc).some(p => p.id === page)) return false
+        this.interactionActive || this.state.busy || !realPages(this.state.doc).some(p => p.id === page)) return false
     const roots = pageMoveRoots(this.state.doc, source, selected, this.parentMap(), true)
     if (!roots) return false
     const result = this.reparentMany(roots, page)

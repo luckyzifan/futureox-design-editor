@@ -160,7 +160,7 @@ import { selectAllVectorAnchors } from './figma-vector-edit'
 import { pointNetworkPatch } from './vector-point-corners'
 import { PEN_HIT_PX, constrainToAngles, penAffordance, penHandleMove, penHitsNetwork, penPointerDown, recordPenStep, redoPenDraft, translatePenAnchor, undoPenDraft, dragBezierHandle, changeCurveModes, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
 
-import { dragThresholdPassed, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
+import { dragThresholdPassed, multiSelectionContains, selectedGroupDragIntent, selectedChildDragIntent, selectedOwnedDragIntent, selectionPointerDown, frameTitleHit } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback, concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import { clampRotationHintPosition, formatRotationHint, mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
@@ -4096,11 +4096,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       } : {}),
       originSelection: [...s.selection],
       clickSelection, moved: false,
-      ...(dragKind === 'rotate' && uiMode === 'sketch' ? {
-        // Sketch: releasing without a drag chooses the layer under the hotspot
-        // instead of rotating. Any real drag keeps the rotation handle.
-        rotateHotspotClickThrough: !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey,
-      } : {}),
+      ...(dragKind === 'rotate' ? { rotateHotspotClickThrough: !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey } : {}),
       alignmentReferenceClick,
       frameTitleHitId,
       lastScreen: screen,
@@ -5667,9 +5663,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       editor.cancel()
       finishDragTrace(d, ActionOutcome.cancelled, ActionReason.none)
     } else if (d.kind === 'rotate' && d.rotateHotspotClickThrough &&
-        !dragThresholdPassed(d.screen, release, false) && e.button === 0) {
-      // Sketch: a click in the rotation hotspot selects the layer under the
-      // pointer; only a drag past the threshold rotates the current selection.
+        !dragThresholdPassed(d.screen, release, !!d.moved) && e.button === 0) {
+      // Figma and Sketch: a click in the rotation hotspot selects the layer
+      // under the pointer; only a drag past the threshold rotates the selection.
       editor.cancel()
       finishDragTrace(d, ActionOutcome.cancelled, ActionReason.belowThreshold)
       const behind = displayedHoverHit(screenToWorld(d.view, release))
@@ -6343,6 +6339,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           host.current?.focus({ preventScroll: true })
           setContextMenu({ x: e.clientX, y: e.clientY, worldPoint: point, candidates: [], origin: 'empty-canvas' })
           return
+        }
+        if (multiSelectionContains(point, editor.state.selection, selectionCorners, selectionBox, !!sharedOutline)) {
+          host.current?.focus({ preventScroll: true }); setContextMenu({ x: e.clientX, y: e.clientY, worldPoint: point, candidates, origin: 'canvas' }); return
         }
         if (hit && !editor.state.selection.includes(hit)) editor.select([hit])
         else if (!hit && uiMode === 'sketch' && editor.state.selection.length) editor.select([])
