@@ -159,6 +159,8 @@ const SKETCH_TEXT_SUPPLIER_SHIM = String.raw`
         const receiver = __cache[__selected.script].receiver
         const owner = __hasOwn(exports, key) ? exports : receiver
         const descriptor = __ownDescriptor(owner, key)
+        if (descriptor && !__hasOwn(descriptor, 'value'))
+          throw new Error('unsupported_api: Sketch data supplier ' + name + ' must be exported as a direct function')
         if (descriptor && __hasOwn(descriptor, 'value') && typeof descriptor.value === 'function')
           return owner === receiver ? arg => __apply(descriptor.value, receiver, [arg]) : descriptor.value
       }
@@ -173,12 +175,15 @@ const SKETCH_TEXT_SUPPLIER_SHIM = String.raw`
       const items = Array.from({ length: count }, () => Object.freeze({ type: registration.kind === 'text' ? 'Text' : 'Shape' }))
       Object.defineProperty(items, 'count', { value: () => count })
       pending = { count: count, key: key, values: new Array(count) }
+      const resourceNamed = name => {
+        const token = host('sketchResourceUrl', { name: String(name) })
+        if (!token) throw new Error('Sketch package resource is missing')
+        return Object.freeze({ path: () => token })
+      }
+      const packagedImages = Object.freeze({ resourceNamed })
       await findHandler(action)(Object.assign({}, context, {
-        plugin: { urlForResourceNamed: function (name) {
-          const token = host('sketchResourceUrl', { name: String(name) })
-          if (!token) throw new Error('Sketch package resource is missing')
-          return Object.freeze({ path: () => token })
-        } },
+        plugin: { urlForResourceNamed: resourceNamed },
+        ...(registration.kind === 'image' ? { api: () => packagedImages } : {}),
         data: {
         key: key, description: registration.name, requestedCount: count,
         items: Object.freeze(items), isSymbolInstanceOverride: false,
@@ -776,6 +781,11 @@ function __createSketchRuntime(figma) {
         const x = Math.min.apply(null,xs), y = Math.min.apply(null,ys)
         return new Rectangle(x,y,Math.max.apply(null,xs)-x,Math.max.apply(null,ys)-y)
       },
+      get lineSpacing() { return node.type === 'TEXT' ? host('readSketchTextSpacing', { id: node.id }) : undefined },
+      set lineSpacing(value) {
+        if (node.type !== 'TEXT') throw new Error('invalid_kind: Sketch typesetter requires a text layer')
+        host('writeSketchTextSpacing', { id: node.id, mode: value })
+      },
       get text() { return node.type === 'TEXT' ? node.characters : undefined },
       set text(v) {
         if (node.type === 'TEXT') {
@@ -1068,6 +1078,7 @@ function __createSketchRuntime(figma) {
     }
     return attachCommon(t, opts)
   }
+  Text.LineSpacing = { variable: 'variable', constantBaseline: 'constantBaseline' }
   Text.Alignment = { left: 'left', center: 'center', right: 'right', justify: 'justify' }
 
   function Slice(opts) {
