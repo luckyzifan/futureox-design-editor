@@ -1,3 +1,4 @@
+import type { ExactImageTable } from './types'
 import { registerCoveragePrograms } from './coverage-pipelines'
 import { formatWebGpuAdapterLabel } from './adapter-label'
 import { canScanByteBox, createByteBoxScan } from './byte-box-scan'
