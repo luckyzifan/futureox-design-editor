@@ -194,21 +194,21 @@ export function createGraphHistoryState(
       const entry = undoSnaps.at(-1)
       const previous = entry && materializeHistory(entry, current, graph)
       if (!previous) return this.apply(expectedRevision, candidate, scope)
-      const after = shareDocument(previous, candidate), changed = documentPatch(previous, after)
+      const after = shareDocument(previous, candidate)
+      const cancelledPatch = after === previous ? documentPatch(current, after) : undefined
       if (!graph.undo()) throw Error('内核未完成撤销')
       undoSnaps.pop()
       redoSnaps.length = 0
       current = previous
       revision++
-      if (after === previous) {
+      if (cancelledPatch) {
+        // The trusted amendment reversed its own entry. Clear only the
+        // discarded redo created by graph.undo(), without adding a new undo.
         const json = measureCpuStage(CpuStage.serialize, () => augmentedDocumentJson(after, currentPreparedDocumentJson(after)))
-        measureCpuStage(CpuStage.historyApply, () => graph.replaceDocument(json, scope))
+        measureCpuStage(CpuStage.historyApply, () => graph.replaceDocument(json, { ...scope, ignoreUndoRedo: true }))
         mode = 'document'; frameBytes = 0
-        undoSnaps.push({ full: current })
-        if (undoSnaps.length > graph.undoDepth()) undoSnaps.splice(0, undoSnaps.length - graph.undoDepth())
-        current = after
         revision++
-        return result(changed)
+        return result(cancelledPatch)
       }
       return this.apply(revision, after, scope)
     },
