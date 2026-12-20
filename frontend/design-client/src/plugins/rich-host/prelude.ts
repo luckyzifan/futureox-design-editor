@@ -337,6 +337,7 @@ function wrap(id) {
       if (prop === 'vectorNetwork' && snap.type === 'VECTOR') return host('readVectorNetwork', { id: nodeId })
       if (prop === 'vectorPaths' && snap.type === 'VECTOR') return host('readVectorPaths', { id: nodeId })
       if (prop === 'fills' && Array.isArray(snap.fills)) return exposeImagePaints(snap.fills)
+      if (prop === 'layoutGrids' && Array.isArray(snap.layoutGrids)) return gridAutoCount(snap.layoutGrids, 0, Infinity)
       if (Object.prototype.hasOwnProperty.call(snap, prop)) return snap[prop]
       return undefined
     },
@@ -364,6 +365,16 @@ function criteriaMatch(criteria, node) {
   for (let i = 0; i < criteria.types.length; i++) if (criteria.types[i] === node.type) return true
   return false
 }
+// Figma exposes Infinity for Auto rows/columns. Keep the bridge and model
+// finite; do not treat null, nonfinite sizes or a uniform GRID as Auto.
+function gridAutoCount(grids, from, to) {
+  if (!Array.isArray(grids) || grids.length > 32) return grids
+  return grids.map(function (grid) {
+    return grid && (grid.pattern === 'ROWS' || grid.pattern === 'COLUMNS') && grid.count === from
+      ? Object.assign({}, grid, { count: to })
+      : grid
+  })
+}
 function gridStyleProxy(id) {
   function read() {
     const snap = host('gridStyleRead', { id: id })
@@ -378,8 +389,8 @@ function gridStyleProxy(id) {
     get key() { return id },
     get description() { return read().description || '' },
     set description(value) { host('gridStylePatch', { id: id, description: String(value ?? '') }) },
-    get layoutGrids() { return read().layoutGrids },
-    set layoutGrids(value) { host('gridStylePatch', { id: id, layoutGrids: value }) },
+    get layoutGrids() { return gridAutoCount(read().layoutGrids, 0, Infinity) },
+    set layoutGrids(value) { host('gridStylePatch', { id: id, layoutGrids: gridAutoCount(value, Infinity, 0) }) },
     remove: function () { host('gridStyleDelete', { id: id }) },
   }
 }
