@@ -1261,7 +1261,7 @@ export class DesktopSession {
       const recovery = await this.bridge.readRecovery()
       if (recovery.status === 'cancelled') {
         if (!deferLatest && this.bridge.workspace && this.generation === 0 && this.isDefaultBlank(this.currentDocument)) {
-          const listed = await this.bridge.workspace.list()
+          const listed = await this.bridge.workspace.list({ limit: 1 })
           if (listed.status !== 'ok') return listed.status === 'cancelled' ? true : this.failed(listed)
           const latest = listed.documents.filter((d) => !d.deleted).sort((a, b) => b.updatedAt - a.updatedAt)[0]
           if (latest && this.generation === 0) {

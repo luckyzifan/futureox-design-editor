@@ -14,9 +14,9 @@ import './sketch-workspace.css'
 import './modal-system.css'
 startLocalDiagnostics()
 createRoot(document.getElementById('root')!, {
-  onUncaughtError: error => { recordLocalError('react', error, 'REACT_ERROR'); console.error(error) },
-  onCaughtError: error => { recordLocalError('react', error, 'REACT_ERROR'); console.error(error) },
-  onRecoverableError: error => { recordLocalError('react', error, 'REACT_ERROR'); console.error(error) },
+  onUncaughtError: error => { recordLocalError('react', error, 'REACT_ERROR') },
+  onCaughtError: (error, info) => { if (!info?.errorBoundary) recordLocalError('react', error, 'REACT_ERROR') },
+  onRecoverableError: error => { recordLocalError('react', error, 'REACT_ERROR') },
 }).render(desktopBridge() ? (
   <>
     <ErrorBoundary variant="root">

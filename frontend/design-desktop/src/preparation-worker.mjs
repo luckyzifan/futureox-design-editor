@@ -8,6 +8,14 @@ import { serializeDocumentJson } from './document-compact-json.mjs'
 import { preparationWrites } from './document-transport.mjs'
 import { platformFontFallbackSpec } from './font-fallbacks.mjs'
 import { killProcessTree } from './process-tree.mjs'
+import { hasHostPathOrOsError } from './security.mjs'
+
+function safeWorkerError(error, fallback = 'Native preparation failed') {
+ const raw = typeof error === 'string' ? error : (error instanceof Error && error.message ? error.message : String(error ?? ''))
+ const cleaned = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim()
+ if (!cleaned || hasHostPathOrOsError(cleaned)) return fallback
+ return cleaned.slice(0, 512)
+}
 const utilityPort = process.parentPort
 const hostPort = parentPort ?? utilityPort
 if (!hostPort) throw Error('Missing preparation host port')
@@ -33,7 +41,7 @@ const child=spawn(binary,['--font',font],{stdio:['pipe','pipe','ignore'],shell:f
 const queue=[];let active,queuedBytes=0,frame=new NativePreparationFrame(),stopped=false
 function fail(error){
  if(stopped)return;stopped=true
- post({fatal:error.message||String(error)})
+ post({fatal:safeWorkerError(error,'Native preparation failed')})
  if(process.platform==='win32'&&Number.isInteger(child.pid))void killProcessTree(child.pid).catch(()=>{})
  child.kill('SIGTERM');const timer=setTimeout(()=>child.kill('SIGKILL'),2000);timer.unref()
  child.once('close',()=>{clearTimeout(timer);closePort()})
@@ -147,6 +155,6 @@ onMessage(message=>{
   if(stopped||queue.length>=32||bytes.length>DOCUMENT_TRANSFER_BYTES||queuedBytes+bytes.length>DOCUMENT_TRANSFER_BYTES+8*1024*1024)
    throw Error('Native preparation request budget exceeded')
   queue.push({id:message.id,method:message.method,bytes,diagnostics,receivedAt});queuedBytes+=bytes.length;next()
- }catch(error){const reason=error instanceof Error&&error.message?error.message:String(error||'Native preparation failed');post({id:message.id,reply:{id:message.id,error:reason}})}
+ }catch(error){post({id:message.id,reply:{id:message.id,error:safeWorkerError(error,'Native preparation failed')}})}
 })
 hostPort.on('close',()=>{if(!stopped){if(process.platform==='win32'&&Number.isInteger(child.pid))void killProcessTree(child.pid).catch(()=>{});child.kill('SIGTERM')}})

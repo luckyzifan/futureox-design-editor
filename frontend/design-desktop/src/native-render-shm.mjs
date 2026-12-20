@@ -8,6 +8,8 @@ import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { MAX_METADATA_BYTES, MAX_RGBA_BYTES, range } from './native-render-frame.mjs'
+import { createHostErrorReporter } from './host-error-log.mjs'
+const reportHostError = createHostErrorReporter()
 const FRAME_MAGIC = Buffer.from('FRS1')
 const CONTROL_MAGIC = Buffer.from('FRB1')
 const METADATA_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -30,11 +32,11 @@ export function createFrameSlot() {
   return { dir, path: file, fd }
 }
 
-export async function releaseFrameSlot({ fd, dir }) {
+export async function releaseFrameSlot({ fd, dir }, { reportError = reportHostError } = {}) {
   if (fd !== undefined) { try { closeSync(fd) } catch {} }
   // Windows can hold the handle briefly after the renderer exits.
   try { await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) }
-  catch { console.warn('原生渲染桥:临时帧槽清理失败') }
+  catch { reportError('native-render-shm-cleanup') }
 }
 
 /** The wire parser has checked the dimensions and the maximum allocation. */

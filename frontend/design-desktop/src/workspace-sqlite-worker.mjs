@@ -7,36 +7,74 @@ import { inflateSync } from 'node:zlib'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_TRANSFER_BYTES, assertDocumentSerialization } from './document-capacity.mjs'
 import { serializeDocumentJson } from './document-compact-json.mjs'
 
-const STREAM_VALIDATE_BYTES = 4 * 1024 * 1024
 const RAW_RESPONSE_BYTES = 32 * 1024
+const SWAR_MIN_RUN = 32
 
 function isHex(b) {
   return (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66)
 }
 
+/** Borrow-free SWAR test (TAOCP Vol. 4A §7.1.3): returns true iff any of the
+ * 4 bytes in `w` is an unescaped JSON control byte `< 0x20`. Setting bit 7 in
+ * every lane before subtracting `0x20` guarantees zero cross-lane borrow. */
+function wordHasControlByte(w) {
+  const high = (w | 0x80808080) >>> 0
+  return (((high - 0x20202020) | w) & 0x80808080) !== (0x80808080 | 0)
+}
+
+function assertNoControlBytes(buf, start, end) {
+  let j = start
+  const end4 = end - 3
+  while (j < end4) {
+    if (wordHasControlByte(buf.readUInt32LE(j))) throw Error('Invalid document')
+    j += 4
+  }
+  while (j < end) {
+    if (buf[j] < 0x20) throw Error('Invalid document')
+    j++
+  }
+}
+
 function scanJsonString(buf, i) {
   const len = buf.length
   while (i < len) {
-    const c = buf[i]
-    if (c === 0x22) return i + 1
-    if (c < 0x20) throw Error('Invalid document')
-    if (c === 0x5c) {
+    // Fast inline scan for short keys/values (< 32 bytes) to avoid view allocations
+    // and guarantee O(N) total time even on documents with 100k+ short strings.
+    const fastLimit = i + SWAR_MIN_RUN < len ? i + SWAR_MIN_RUN : len
+    while (i < fastLimit) {
+      const c = buf[i]
+      if (c === 0x22) return i + 1
+      if (c < 0x20) throw Error('Invalid document')
+      if (c === 0x5c) break
       i++
-      if (i >= len) throw Error('Invalid document')
-      const e = buf[i]
-      if (e === 0x22 || e === 0x5c || e === 0x2f || e === 0x62 || e === 0x66 || e === 0x6e || e === 0x72 || e === 0x74) {
-        i++
-        continue
-      }
-      if (e === 0x75) {
-        if (i + 4 >= len || !isHex(buf[i + 1]) || !isHex(buf[i + 2]) || !isHex(buf[i + 3]) || !isHex(buf[i + 4]))
-          throw Error('Invalid document')
-        i += 5
-        continue
-      }
-      throw Error('Invalid document')
     }
+    if (i >= len) throw Error('Invalid document')
+    if (buf[i] !== 0x5c) {
+      // Long string run (e.g. embedded base64 media): use native memchr bounded
+      // strictly to [i, quote) + borrow-free 32-bit SWAR control-byte check.
+      const quote = buf.indexOf(0x22, i)
+      if (quote < 0) throw Error('Invalid document')
+      const relBs = buf.subarray(i, quote).indexOf(0x5c)
+      const stop = relBs >= 0 ? i + relBs : quote
+      assertNoControlBytes(buf, i, stop)
+      if (stop === quote) return quote + 1
+      i = stop
+    }
+    // Valid JSON escape sequence starting at backslash `i`.
     i++
+    if (i >= len) throw Error('Invalid document')
+    const e = buf[i]
+    if (e === 0x22 || e === 0x5c || e === 0x2f || e === 0x62 || e === 0x66 || e === 0x6e || e === 0x72 || e === 0x74) {
+      i++
+      continue
+    }
+    if (e === 0x75) {
+      if (i + 4 >= len || !isHex(buf[i + 1]) || !isHex(buf[i + 2]) || !isHex(buf[i + 3]) || !isHex(buf[i + 4]))
+        throw Error('Invalid document')
+      i += 5
+      continue
+    }
+    throw Error('Invalid document')
   }
   throw Error('Invalid document')
 }
@@ -69,14 +107,6 @@ function scanJsonNumber(buf, i) {
 
 function assertValidJsonObjectBytes(buf, limit, locateResponseDocument = false) {
   if (buf.length > limit) throw Error('Document exceeds the available working-memory allowance')
-  if (!locateResponseDocument && buf.length < STREAM_VALIDATE_BYTES) {
-    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf)
-    let parsed
-    try { parsed = JSON.parse(text) } catch { throw Error('Invalid document') }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('Invalid document')
-    assertDocumentSerialization(parsed, limit)
-    return
-  }
   if (!isUtf8(buf) || (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf))
     throw Error('Invalid document')
   const len = buf.length
