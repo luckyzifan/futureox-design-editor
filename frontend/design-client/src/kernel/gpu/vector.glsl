@@ -440,12 +440,12 @@ vec2 figmaSampleQ8Pair(uvec2 p0,uvec2 p1,uvec2 p2,uvec2 p3,uint wx,uint wy) {
     return vec2(figmaNormalizeQ4((color+2048u)>>12u),figmaNormalizeQ4((alpha+2048u)>>12u));
 }
 uvec2 bytePairAt(highp sampler2D tex,vec2 p,vec4 r,uint channel){
- vec4 sample=at(tex,p,r);
- return uvec2(uint(roundEven(sample[channel]*255.)),uint(roundEven(sample.w*255.)));
+ vec4 texel=at(tex,p,r);
+ return uvec2(uint(roundEven(texel[channel]*255.)),uint(roundEven(texel.w*255.)));
 }
 uvec2 bytePairClamped(highp sampler2D tex,ivec2 p,ivec2 last,uint channel){
- vec4 sample=texelFetch(tex,clamp(p,ivec2(0),last),0);
- return uvec2(uint(roundEven(sample[channel]*255.)),uint(roundEven(sample.w*255.)));
+ vec4 texel=texelFetch(tex,clamp(p,ivec2(0),last),0);
+ return uvec2(uint(roundEven(texel[channel]*255.)),uint(roundEven(texel.w*255.)));
 }
 vec4 figmaSampleQ8(uvec4 p0,uvec4 p1,uvec4 p2,uvec4 p3,uint wx,uint wy) {
     if(softwareRasterByte()){return softwareByteValue(softwareSampleBytes(p0,p1,p2,p3,wx,wy));}

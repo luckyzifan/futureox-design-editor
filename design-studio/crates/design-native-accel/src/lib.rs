@@ -887,8 +887,14 @@ mod macos_coretext {
     use super::OutlineSegment;
     use super::outline_abi::{RawOutlineCmd, with_scratch};
     use std::ffi::{CString, c_char};
+    use std::path::PathBuf;
 
     unsafe extern "C" {
+        fn futureox_macos_match_system_font(
+            name_utf8: *const c_char,
+            out_path: *mut c_char,
+            out_path_cap: usize,
+        ) -> usize;
         fn futureox_macos_pingfang_available() -> i32;
         fn futureox_macos_pingfang_outline(
             display: i32,
@@ -912,6 +918,28 @@ mod macos_coretext {
     pub fn available() -> bool {
         // SAFETY: Thread-safe `pthread_once` CoreText probe with no pointer arguments.
         unsafe { futureox_macos_pingfang_available() != 0 }
+    }
+
+    pub fn match_system_font_file(name: &str) -> Option<PathBuf> {
+        if name.is_empty() || name.len() >= 128 {
+            return None;
+        }
+        let c_name = CString::new(name).ok()?;
+        let mut buffer = [0_u8; 1024];
+        // SAFETY: `c_name` is NUL-terminated, `buffer` has 1024 writable bytes,
+        // and CoreText copies a NUL-terminated absolute path or returns 0.
+        let written = unsafe {
+            futureox_macos_match_system_font(
+                c_name.as_ptr(),
+                buffer.as_mut_ptr().cast::<c_char>(),
+                buffer.len(),
+            )
+        };
+        if written == 0 || written >= buffer.len() {
+            return None;
+        }
+        let path = PathBuf::from(std::str::from_utf8(&buffer[..written]).ok()?);
+        path.is_absolute().then_some(path)
     }
 
     pub fn outline(
@@ -970,8 +998,14 @@ mod windows_dwrite {
     use super::OutlineSegment;
     use super::outline_abi::{RawOutlineCmd, with_scratch};
     use std::ffi::{CString, c_char};
+    use std::path::PathBuf;
 
     unsafe extern "C" {
+        fn futureox_windows_match_system_font(
+            name_utf8: *const c_char,
+            out_path: *mut c_char,
+            out_path_cap: usize,
+        ) -> usize;
         fn futureox_windows_dwrite_available() -> i32;
         fn futureox_windows_system_font_outline(
             name_utf8: *const c_char,
@@ -987,6 +1021,28 @@ mod windows_dwrite {
     pub fn available() -> bool {
         // SAFETY: Thread-safe `InitOnceExecuteOnce` DirectWrite probe with no pointer arguments.
         unsafe { futureox_windows_dwrite_available() != 0 }
+    }
+
+    pub fn match_system_font_file(name: &str) -> Option<PathBuf> {
+        if name.is_empty() || name.len() >= 128 {
+            return None;
+        }
+        let c_name = CString::new(name).ok()?;
+        let mut buffer = [0_u8; 1024];
+        // SAFETY: `c_name` is NUL-terminated, `buffer` has 1024 writable bytes,
+        // and DirectWrite copies a NUL-terminated path or returns 0.
+        let written = unsafe {
+            futureox_windows_match_system_font(
+                c_name.as_ptr(),
+                buffer.as_mut_ptr().cast::<c_char>(),
+                buffer.len(),
+            )
+        };
+        if written == 0 || written >= buffer.len() {
+            return None;
+        }
+        let path = PathBuf::from(std::str::from_utf8(&buffer[..written]).ok()?);
+        path.is_absolute().then_some(path)
     }
 
     pub fn system_font_outline(
@@ -1118,6 +1174,67 @@ pub fn native_system_font_outline(
     #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
     {
         let _ = (name, optical_size, glyph, expected_units);
+        None
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub fn macos_match_system_font_file(name: &str) -> Option<std::path::PathBuf> {
+    macos_coretext::match_system_font_file(name)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+pub fn macos_match_system_font_file(_name: &str) -> Option<std::path::PathBuf> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub fn windows_match_system_font_file(name: &str) -> Option<std::path::PathBuf> {
+    windows_dwrite::match_system_font_file(name)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn windows_match_system_font_file(_name: &str) -> Option<std::path::PathBuf> {
+    None
+}
+
+/// Native host font-file matching: CoreText on macOS/iOS, DirectWrite on
+/// Windows, fontconfig on Linux, and NDK `AFontMatcher` on Android. Returns a
+/// file path (plus TTC index where the platform reports one) for a family or
+/// PostScript name. The kernel still verifies path ownership, the OpenType
+/// name table and the selected face before installing the font.
+pub fn native_match_system_font_file(
+    name: &str,
+    weight: u16,
+    italic: bool,
+) -> Option<(std::path::PathBuf, u32)> {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        let _ = (weight, italic);
+        macos_match_system_font_file(name).map(|path| (path, 0))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (weight, italic);
+        windows_match_system_font_file(name).map(|path| (path, 0))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        android_font::linux_match_system_font_file(name, weight, italic)
+    }
+    #[cfg(target_os = "android")]
+    {
+        android_font::android_match_system_font_file(name, weight, italic, "A")
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    {
+        let _ = (name, weight, italic);
         None
     }
 }
@@ -1303,6 +1420,32 @@ mod tests {
     }
 
     #[test]
+    fn simd_byte_slices_accept_one_byte_offsets_without_alignment_preconditions() {
+        let mut raw = vec![0_u8; 512];
+        for offset in 1..4 {
+            let slice = &mut raw[offset..offset + 256];
+            for pixel in slice.chunks_exact_mut(4) {
+                pixel[..3].copy_from_slice(&[1, 2, 3]);
+                pixel[3] = 0xFF;
+            }
+            assert!(rgba8_is_fully_opaque(slice));
+            assert_eq!(
+                rgba8_is_fully_opaque(slice),
+                scalar_rgba8_is_fully_opaque(slice)
+            );
+            slice[255] = 0xFE;
+            assert!(!rgba8_is_fully_opaque(slice));
+
+            let src = &raw[offset..offset + 253];
+            let mut dst = vec![0.0_f32; src.len()];
+            crate::gpu_buffer_simd::unorm8_to_f32_slice(src, &mut dst);
+            for (actual, &byte) in dst.iter().zip(src) {
+                assert_eq!(actual.to_bits(), (f32::from(byte) / 255.0).to_bits());
+            }
+        }
+    }
+
+    #[test]
     fn simd_scanners_match_scalar_above_64_byte_unrolled_threshold() {
         let mut buf = vec![b'A'; 192];
         for pos in [0, 15, 16, 31, 32, 47, 48, 63, 64, 65, 127, 128, 191] {
@@ -1361,6 +1504,21 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn coretext_matches_installed_font_files_and_rejects_missing_names() {
+        let path = macos_match_system_font_file("Helvetica")
+            .expect("Helvetica should resolve to its CoreText font file");
+        assert!(path.is_absolute());
+        assert!(path.is_file());
+        assert!(path.extension().is_some());
+        assert!(macos_match_system_font_file("").is_none());
+        assert!(macos_match_system_font_file("Futureox Missing Font 7f3a").is_none());
+        let (native, index) = native_match_system_font_file("Helvetica", 400, false).unwrap();
+        assert_eq!(native, path);
+        assert_eq!(index, 0);
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn in_process_directwrite_extracts_valid_outlines_and_rejects_bad_units() {
@@ -1378,5 +1536,10 @@ mod tests {
             assert_eq!(segs, segs2);
             assert_eq!(adv, adv2);
         }
+        if let Some(path) = windows_match_system_font_file("Segoe UI") {
+            assert!(path.is_absolute());
+            assert!(path.is_file());
+        }
+        assert!(windows_match_system_font_file("Futureox Missing Font 7f3a").is_none());
     }
 }

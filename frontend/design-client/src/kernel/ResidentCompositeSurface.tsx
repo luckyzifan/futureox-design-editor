@@ -8,6 +8,7 @@ import { flushSync } from 'react-dom'
 import type { PresentedFrame } from './Surface'
 import type { SurfaceProps } from './Surface'
 import { ResidentPresentation, type ResidentAcknowledgement } from './resident-presentation'
+import { subscribeMemoryReclaim } from './memory-reclaim-bus'
 import { registerContentPlane } from './content-plane'
 import { rasterCanvasCssSize } from './presentation'
 import type { CanvasCamera } from '../canvas-camera'
@@ -640,6 +641,40 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       // commit. Move only the already acknowledged bitmap on this task.
       if (latest.current.panGestureActive && canvas.current === el && !document.hidden) projectCamera()
     })
+    let wasHidden = typeof document !== 'undefined' && document.hidden
+    let reclaimedWhileHidden = false
+    let resumeFrame: number | undefined
+    const stopReclaim = subscribeMemoryReclaim(() => {
+      if (typeof document !== 'undefined' && document.hidden) reclaimedWhileHidden = true
+    })
+    const onVisibilityChange = () => {
+      if (typeof document === 'undefined') return
+      if (document.hidden) {
+        wasHidden = true
+        if (resumeFrame !== undefined) {
+          cancelAnimationFrame(resumeFrame)
+          resumeFrame = undefined
+        }
+        return
+      }
+      if (!wasHidden) return
+      wasHidden = false
+      const needsRecomposite = reclaimedWhileHidden
+      reclaimedWhileHidden = false
+      if (!needsRecomposite || !attached.current || canvas.current !== el) return
+      // reclaimIdle cleared presenter backbuffer/navigationBacking/zoomBasis
+      // while hidden, keeping resident GPU tile textures live. Re-composite on
+      // the first visible animation frame so the OS swapchain is active and
+      // presenter backing is warm before the first pan/zoom gesture.
+      resumeFrame = requestAnimationFrame(() => {
+        resumeFrame = undefined
+        if (typeof document !== 'undefined' && document.hidden) return
+        if (!attached.current || canvas.current !== el) return
+        lastFrameSignature.current = ''
+        repaint.current()
+      })
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange)
     const unregisterContent=registerContentPlane(el,{
       pixel:(u,v)=>actualPresentation.current?p.client.readContentPixel(u,v,actualPresentation.current):Promise.reject(Error('当前画面尚未同步')),
       capture:async()=>{const resolveSnapshot=presentation.current.snapshotResolver()
@@ -814,7 +849,10 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     return () => {
       cadence?.cancel()
       unregisterContent()
-if (p.overviewPresentation) p.overviewPresentation.current = undefined
+      if (p.overviewPresentation) p.overviewPresentation.current = undefined
+      stopReclaim()
+      if (resumeFrame !== undefined) cancelAnimationFrame(resumeFrame)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
       stopPanProjection?.()
       cancelPanDelivery()
       interactionStarted.current = false

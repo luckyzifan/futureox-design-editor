@@ -511,5 +511,119 @@ test.skipIf(process.platform !== 'darwin' || !MACOS_BACKEND_EXE)(
   120_000,
 )
 
+test('createDesktopHostFontSource resolves Windows and Linux sketchSystemFallback tiers and keeps macOS precedence (#1263)', async () => {
+  const doc = sketchHostFontDoc('cross-platform-fallback-1263', 'YouSheBiaoTiHei')
+
+  const makeBridge = (fonts: DesktopFont[]): NonNullable<DesktopBridge['fonts']> => ({
+    async list() {
+      return { status: 'ok', fonts, truncated: false, skippedCollections: 0 }
+    },
+    async read({ id }) {
+      const font = fonts.find((entry) => entry.id === id)
+      return font
+        ? {
+            status: 'ok',
+            font,
+            data: ABEEZEE_REGULAR_B64,
+            index: font.index,
+            sourceIndex: font.sourceIndex ?? 0,
+            extracted: false,
+          }
+        : { status: 'error', code: 'FONT_NOT_FOUND', message: 'missing' }
+    },
+  })
+
+  // Windows catalog: Segoe UI + Microsoft YaHei UI
+  const winFonts: DesktopFont[] = [
+    { id: 'win-yahei-bold', family: 'Microsoft YaHei UI', style: 'Bold', postscript: 'MicrosoftYaHeiUI-Bold', index: 0, sourceIndex: 0 },
+    { id: 'win-yahei', family: 'Microsoft YaHei UI', style: 'Regular', postscript: 'MicrosoftYaHeiUI', index: 0, sourceIndex: 0 },
+    { id: 'win-arial', family: 'Arial', style: 'Regular', postscript: 'ArialMT', index: 0, sourceIndex: 0 },
+    { id: 'win-segoe', family: 'Segoe UI', style: 'Regular', postscript: 'SegoeUI', index: 0, sourceIndex: 0 },
+  ]
+  const winPayload = JSON.parse((await createDesktopHostFontSource(makeBridge(winFonts))(JSON.stringify(doc))) as string) as Array<{
+    postscript?: string
+    sketchSystemFallback?: boolean
+  }>
+  expect(winPayload.map((item) => item.postscript)).toEqual(['SegoeUI', 'MicrosoftYaHeiUI'])
+  expect(winPayload.every((item) => item.sketchSystemFallback === true)).toBe(true)
+
+  // Linux catalog: DejaVu Sans + Noto Sans CJK SC
+  const linuxFonts: DesktopFont[] = [
+    { id: 'lin-wqy', family: 'WenQuanYi Micro Hei', style: 'Regular', postscript: 'WenQuanYiMicroHei', index: 0, sourceIndex: 0 },
+    { id: 'lin-dejavu', family: 'DejaVu Sans', style: 'Regular', postscript: 'DejaVuSans', index: 0, sourceIndex: 0 },
+    { id: 'lin-notocjk', family: 'Noto Sans CJK SC', style: 'Regular', postscript: 'NotoSansCJKsc-Regular', index: 0, sourceIndex: 0 },
+  ]
+  const linuxPayload = JSON.parse((await createDesktopHostFontSource(makeBridge(linuxFonts))(JSON.stringify(doc))) as string) as Array<{
+    postscript?: string
+    sketchSystemFallback?: boolean
+  }>
+  expect(linuxPayload.map((item) => item.postscript)).toEqual(['DejaVuSans', 'NotoSansCJKsc-Regular'])
+  expect(linuxPayload.every((item) => item.sketchSystemFallback === true)).toBe(true)
+
+  // Mixed catalog: macOS .SFNS-Regular + PingFangSC-Regular keep highest precedence
+  const macMixedFonts: DesktopFont[] = [
+    ...winFonts,
+    ...linuxFonts,
+    { id: 'mac-pf', family: 'PingFang SC', style: 'Regular', postscript: 'PingFangSC-Regular', index: 0, sourceIndex: 0 },
+    { id: 'mac-sfns', family: 'System Font', style: 'Regular', postscript: '.SFNS-Regular', index: 0, sourceIndex: 0 },
+  ]
+  const macPayload = JSON.parse((await createDesktopHostFontSource(makeBridge(macMixedFonts))(JSON.stringify(doc))) as string) as Array<{
+    postscript?: string
+    sketchSystemFallback?: boolean
+  }>
+  expect(macPayload.map((item) => item.postscript)).toEqual(['.SFNS-Regular', 'PingFangSC-Regular'])
+})
+
+test('createDesktopHostFontSource matches versioned and multi-weight Sketch families without cross-matching italic onto upright (#1263)', async () => {
+  const doc = sketchHostFontDoc('multiweight-1263', 'AlibabaPuHuiTi-2-65-Medium')
+  delete doc.designSystem
+  doc.nodes.t.bindings = {
+    sketchSourceFonts: JSON.stringify({
+      style: 'AlibabaPuHuiTi-2-65-Medium',
+      runs: { '0': 'Barlow-Bold', '1': 'DINPro-Italic' },
+    }),
+  }
+
+  const fonts: DesktopFont[] = [
+    { id: 'ali-reg', family: 'Alibaba PuHuiTi', style: 'Regular', postscript: 'AlibabaPuHuiTi-Regular', index: 0, sourceIndex: 0 },
+    { id: 'ali-med', family: 'Alibaba PuHuiTi', style: '65 Medium', postscript: 'AlibabaPuHuiTi-Medium', index: 0, sourceIndex: 0 },
+    { id: 'barlow-reg', family: 'Barlow', style: 'Regular', postscript: 'BarlowRegular', index: 0, sourceIndex: 0 },
+    { id: 'barlow-bold', family: 'Barlow', style: 'Bold', postscript: 'BarlowBoldAlt', index: 0, sourceIndex: 0 },
+    { id: 'din-reg', family: 'DIN Pro', style: 'Regular', postscript: 'DINPro-Regular', index: 0, sourceIndex: 0 },
+    { id: 'sys-segoe', family: 'Segoe UI', style: 'Regular', postscript: 'SegoeUI', index: 0, sourceIndex: 0 },
+  ]
+  const bridge: NonNullable<DesktopBridge['fonts']> = {
+    async list() {
+      return { status: 'ok', fonts, truncated: false, skippedCollections: 0 }
+    },
+    async read({ id }) {
+      const font = fonts.find((entry) => entry.id === id)
+      return font
+        ? {
+            status: 'ok',
+            font,
+            data: ABEEZEE_REGULAR_B64,
+            index: 0,
+            sourceIndex: 0,
+            extracted: false,
+          }
+        : { status: 'error', code: 'FONT_NOT_FOUND', message: 'missing' }
+    },
+  }
+
+  const payload = JSON.parse((await createDesktopHostFontSource(bridge)(JSON.stringify(doc))) as string) as Array<{
+    postscript?: string
+    sketchSystemFallback?: boolean
+  }>
+  // AlibabaPuHuiTi-2-65-Medium -> AlibabaPuHuiTi-Medium; Barlow-Bold -> BarlowBoldAlt;
+  // DINPro-Italic stays unresolved (never binds upright DINPro-Regular), so SegoeUI fallback appends.
+  expect(payload.map((item) => [item.postscript, Boolean(item.sketchSystemFallback)])).toEqual([
+    ['AlibabaPuHuiTi-Medium', false],
+    ['BarlowBoldAlt', false],
+    ['SegoeUI', true],
+  ])
+})
+
+
 
 

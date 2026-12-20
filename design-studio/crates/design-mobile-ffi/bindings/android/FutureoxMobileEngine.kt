@@ -52,6 +52,16 @@ object FutureoxNative {
     ): Int
 
     @JvmStatic
+    external fun nativeSnapGuides(
+        directMovingRect4: ByteBuffer,
+        directParentRect4: ByteBuffer?,
+        directSiblingRects4: ByteBuffer?,
+        siblingRectCount: Int,
+        threshold: Double,
+        directOutPacket30: ByteBuffer,
+    ): Int
+
+    @JvmStatic
     external fun nativeRenderRgba8Direct(
         sessionPtr: Long,
         directRgbaBuf: ByteBuffer,
@@ -75,6 +85,22 @@ class FutureoxMobileEngine(
 
     private val touchMetrics: ByteBuffer = ByteBuffer
         .allocateDirect(24)
+        .order(ByteOrder.nativeOrder())
+
+    private val snapMovingRect: ByteBuffer = ByteBuffer
+        .allocateDirect(4 * Double.SIZE_BYTES)
+        .order(ByteOrder.nativeOrder())
+
+    private val snapParentRect: ByteBuffer = ByteBuffer
+        .allocateDirect(4 * Double.SIZE_BYTES)
+        .order(ByteOrder.nativeOrder())
+
+    private val snapPacket: ByteBuffer = ByteBuffer
+        .allocateDirect(SNAP_PACKET_WORDS * Double.SIZE_BYTES)
+        .order(ByteOrder.nativeOrder())
+
+    private var snapSiblings: ByteBuffer = ByteBuffer
+        .allocateDirect(0)
         .order(ByteOrder.nativeOrder())
 
     private var handle: Long = 0L
@@ -176,6 +202,67 @@ class FutureoxMobileEngine(
         )
     }
 
+    /**
+     * Zero-JSON smart-guide world snap over `[x, y, w, h]` f64 rectangles.
+     * Returns the same 30 IEEE-754 f64 words as the Web TypedArray packet ABI.
+     * Input arrays are copied into reusable direct buffers; call frequency is
+     * pointer-snap rate rather than per-frame touch sampling.
+     */
+    fun snapGuides(
+        movingRect: DoubleArray,
+        parentRect: DoubleArray? = null,
+        siblingRects: DoubleArray = DoubleArray(0),
+        threshold: Double,
+    ): DoubleArray {
+        check(handle != 0L) { "FutureoxMobileEngine already closed" }
+        require(movingRect.size == 4) { "movingRect must hold 4 doubles" }
+        require(parentRect == null || parentRect.size == 4) { "parentRect must hold 4 doubles" }
+        require(siblingRects.size % 4 == 0) { "siblingRects must hold x, y, w, h rects" }
+        val siblingCount = siblingRects.size / 4
+        require(siblingCount <= MAX_SNAP_SIBLING_RECTS) {
+            "siblingRects exceeds $MAX_SNAP_SIBLING_RECTS rectangles"
+        }
+        copyDoubles(movingRect, snapMovingRect)
+        val parentBuffer = if (parentRect == null) {
+            null
+        } else {
+            copyDoubles(parentRect, snapParentRect)
+            snapParentRect
+        }
+        var siblingBuffer: ByteBuffer? = null
+        if (siblingCount > 0) {
+            val requiredBytes = siblingRects.size * Double.SIZE_BYTES
+            if (snapSiblings.capacity() < requiredBytes) {
+                snapSiblings = ByteBuffer
+                    .allocateDirect(requiredBytes)
+                    .order(ByteOrder.nativeOrder())
+            }
+            copyDoubles(siblingRects, snapSiblings)
+            siblingBuffer = snapSiblings
+        }
+        checkStatus(
+            FutureoxNative.nativeSnapGuides(
+                snapMovingRect,
+                parentBuffer,
+                siblingBuffer,
+                siblingCount,
+                threshold,
+                snapPacket,
+            ),
+        )
+        val result = DoubleArray(SNAP_PACKET_WORDS)
+        snapPacket.position(0)
+        snapPacket.asDoubleBuffer().get(result)
+        return result
+    }
+
+    private fun copyDoubles(source: DoubleArray, destination: ByteBuffer) {
+        destination.clear()
+        for (value in source) {
+            destination.putDouble(value)
+        }
+    }
+
     fun renderRgba8(directRgbaTarget: ByteBuffer) {
         check(handle != 0L) { "FutureoxMobileEngine already closed" }
         require(directRgbaTarget.isDirect) { "RGBA target must be allocateDirect" }
@@ -192,6 +279,8 @@ class FutureoxMobileEngine(
 
     companion object {
         const val TOUCH_SAMPLE_BYTES = 64
+        const val SNAP_PACKET_WORDS = 30
+        const val MAX_SNAP_SIBLING_RECTS = 65_536
         const val PHASE_BEGAN: Byte = 0
         const val PHASE_MOVED: Byte = 1
         const val PHASE_ENDED: Byte = 2

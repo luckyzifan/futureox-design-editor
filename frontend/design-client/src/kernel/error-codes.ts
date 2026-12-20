@@ -7,6 +7,8 @@ export const KERNEL_ERROR_CODES = Object.freeze({
   DOCUMENT_RESOURCE_LIMIT: 'DOCUMENT_RESOURCE_LIMIT',
   DOCUMENT_TOO_LARGE: 'DOCUMENT_TOO_LARGE',
   FRAME_TOO_LARGE: 'FRAME_TOO_LARGE',
+  GPU_DEVICE_LOST: 'GPU_DEVICE_LOST',
+  NATIVE_RENDER_TOO_LARGE: 'NATIVE_RENDER_TOO_LARGE',
   POSE_LEAF_UNAVAILABLE: 'POSE_LEAF_UNAVAILABLE',
   PREPARATION_SESSION_EXHAUSTED: 'PREPARATION_SESSION_EXHAUSTED',
   PREVIEW_CANCELLED: 'PREVIEW_CANCELLED',
@@ -38,6 +40,7 @@ export function isPreviewCancelledError(error: unknown): boolean {
 export function isDocumentCapacityError(error: unknown): boolean {
   return (
     includesKernelErrorCode(error, KERNEL_ERROR_CODES.DOCUMENT_RESOURCE_LIMIT) ||
-    includesKernelErrorCode(error, KERNEL_ERROR_CODES.DOCUMENT_TOO_LARGE)
+    includesKernelErrorCode(error, KERNEL_ERROR_CODES.DOCUMENT_TOO_LARGE) ||
+    includesKernelErrorCode(error, KERNEL_ERROR_CODES.NATIVE_RENDER_TOO_LARGE)
   )
 }

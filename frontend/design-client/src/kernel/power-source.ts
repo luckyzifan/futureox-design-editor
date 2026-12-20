@@ -14,7 +14,7 @@ function publish(next: PowerSnapshot) {
   if (next.state === snapshot.state && next.adaptive === snapshot.adaptive) return
   snapshot = next
   // Content-free transition trace: state and host switch only, no identifiers.
-  console.debug(`DESIGN_POWER ${JSON.stringify({ state: next.state, adaptive: next.adaptive })}`)
+  if (import.meta.env.DEV) console.debug(`DESIGN_POWER ${JSON.stringify({ state: next.state, adaptive: next.adaptive })}`)
   for (const listener of [...listeners]) {
     try {
       listener(next)

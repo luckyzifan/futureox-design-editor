@@ -214,31 +214,35 @@ impl ColorControls {
                     settings.prepare_to_working(space),
                 )
             });
+        let Some((from_working, to_working)) = &conversion else {
+            futureox_design_native_accel::pixel_simd::color_matrix_pixels_3x4(
+                &mut surface.pixels,
+                &matrix,
+            );
+            return;
+        };
         for pixel in &mut surface.pixels {
-            if let Some((from_working, to_working)) = &conversion {
-                let alpha = pixel.0[3];
-                if alpha == 0. {
-                    continue;
-                }
-                let input =
-                    from_working.apply([0, 1, 2].map(|i| f64::from(pixel.0[i]) / f64::from(alpha)));
-                let encoded = apply_matrix(
-                    Pixel([input[0] as f32, input[1] as f32, input[2] as f32, 1.]),
-                    &matrix,
-                );
-                let output = to_working.apply([0, 1, 2].map(|i| f64::from(encoded.0[i])));
-                *pixel = Pixel([
-                    output[0] as f32 * alpha,
-                    output[1] as f32 * alpha,
-                    output[2] as f32 * alpha,
-                    alpha,
-                ]);
-            } else {
-                *pixel = apply_matrix(*pixel, &matrix);
+            let alpha = pixel.0[3];
+            if alpha == 0. {
+                continue;
             }
+            let input =
+                from_working.apply([0, 1, 2].map(|i| f64::from(pixel.0[i]) / f64::from(alpha)));
+            let encoded = apply_matrix(
+                Pixel([input[0] as f32, input[1] as f32, input[2] as f32, 1.]),
+                &matrix,
+            );
+            let output = to_working.apply([0, 1, 2].map(|i| f64::from(encoded.0[i])));
+            *pixel = Pixel([
+                output[0] as f32 * alpha,
+                output[1] as f32 * alpha,
+                output[2] as f32 * alpha,
+                alpha,
+            ]);
         }
     }
 }
+
 pub fn apply_matrix(pixel: Pixel, matrix: &[f32; 12]) -> Pixel {
     let p = pixel.0;
     if p[3] == 0. {
@@ -361,6 +365,50 @@ mod tests {
             }
             for (a, e) in actual.pixels.iter().zip(&expected.pixels) {
                 assert_eq!(a.0.map(f32::to_bits), e.0.map(f32::to_bits));
+            }
+        }
+    }
+    #[test]
+    fn native_simd_color_controls_match_scalar_apply_matrix_bits() {
+        let control = ColorControls {
+            brightness: 0.17,
+            contrast: 1.12,
+            saturation: 0.83,
+            hue: 0.31,
+            ..Default::default()
+        };
+        let mut actual = Surface::new(crate::math::Rect::new(0, 0, 37, 5)).unwrap();
+        for (i, pixel) in actual.pixels.iter_mut().enumerate() {
+            let a = match i % 9 {
+                0 => 0.0,
+                1 => -0.0,
+                2 => 1.0,
+                _ => ((i * 7) % 29) as f32 / 29.0,
+            };
+            *pixel = Pixel([
+                ((i * 5) % 23) as f32 / 23.0,
+                ((i * 11) % 31) as f32 / 31.0 - 0.25,
+                ((i * 13) % 37) as f32 / 37.0,
+                a,
+            ]);
+        }
+        actual.pixels[4] = Pixel([1.5, -0.75, f32::NAN, 0.0]);
+        let expected: Vec<_> = actual
+            .pixels
+            .iter()
+            .map(|pixel| apply_matrix(*pixel, &control.matrix()))
+            .collect();
+        control.apply(&mut actual, None);
+        for (a, e) in actual.pixels.iter().zip(&expected) {
+            for c in 0..4 {
+                if a.0[c].is_nan() && e.0[c].is_nan() {
+                    continue;
+                }
+                assert_eq!(
+                    a.0[c].to_bits(),
+                    e.0[c].to_bits(),
+                    "channel {c}: {a:?} != {e:?}"
+                );
             }
         }
     }

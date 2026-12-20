@@ -1781,3 +1781,83 @@ fn legacy_stack_counter_align_centers_nested_layout_through_kernel_layout() {
         "{err}"
     );
 }
+
+#[test]
+fn fig_archive_detection_accepts_case_and_dot_prefix_without_falling_back() {
+    let source = include_bytes!(
+        "../../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/structure.fig"
+    );
+    let files = futureox_design_kernel::interop::read_zip_public(source).unwrap();
+    assert!(
+        files
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("canvas.fig"))
+    );
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, data) in &files {
+        let name = if name.eq_ignore_ascii_case("canvas.fig") {
+            "./Canvas.FIG"
+        } else {
+            name.as_str()
+        };
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut writer, data).unwrap();
+    }
+    let bytes = writer.finish().unwrap().into_inner();
+    assert!(
+        futureox_design_kernel::interop::is_fig_file(&bytes),
+        "case-insensitive or ./-prefixed canvas.fig must be recognized"
+    );
+    let report = futureox_design_kernel::interop::import_fig_report(&bytes)
+        .expect("the native importer, not a marker miss, must handle the archive");
+    assert_eq!(report.backend, "rust-native-fig");
+    report.document.validate().unwrap();
+    let imported = futureox_design_kernel::interop::import_any(&bytes).unwrap();
+    imported.validate().unwrap();
+    assert_eq!(imported.pages.len(), report.document.pages.len());
+    // Exported archives keep the canonical marker and reopen identically.
+    let exported = fig::export_fig(&report.document).unwrap();
+    assert!(futureox_design_kernel::interop::is_fig_file(&exported));
+    let reopened = futureox_design_kernel::interop::import_fig_report(&exported).unwrap();
+    assert_eq!(reopened.document.pages.len(), report.document.pages.len());
+    assert_eq!(reopened.document.nodes.len(), report.document.nodes.len());
+}
+
+#[test]
+fn minimum_scale_constraint_reference_survives_f32_export_roundoff() {
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 38,
+        "id": "constraint-roundoff",
+        "name": "Constraint roundoff",
+        "pages": [{"id": "page", "name": "Page", "background": "#ffffff", "children": ["parent"]}],
+        "nodes": {
+            "parent": {
+                "id": "parent", "name": "Parent", "kind": "frame",
+                "width": 0.01, "height": 0.01, "children": ["child"]
+            },
+            "child": {
+                "id": "child", "name": "Child", "kind": "rectangle",
+                "width": 0.01, "height": 0.01,
+                "constraints": {
+                    "horizontal": "scale", "vertical": "scale",
+                    "referenceWidth": 0.01, "referenceHeight": 0.01
+                }
+            }
+        }
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+    let bytes = fig::export_fig(&doc).unwrap();
+    let reopened = fig::import_fig_native(&bytes).unwrap();
+    reopened.validate().unwrap();
+    let child = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Child")
+        .expect("reopened child");
+    let constraints = child.constraints.as_ref().unwrap();
+    assert_eq!(constraints.reference_width, Some(0.01));
+    assert_eq!(constraints.reference_height, Some(0.01));
+}

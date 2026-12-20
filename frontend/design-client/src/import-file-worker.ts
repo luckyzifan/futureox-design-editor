@@ -139,14 +139,36 @@ export function importSketchWithLibraries(
   }, signal, diagnostic, importWorkerBudgetMs('sketch-with-libraries', totalBytes))
 }
 
+function exportByteLimit() {
+  return Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
+}
+
+function exportBytes(message: Record<string, unknown>, maxBytes: number, label: string) {
+  if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
+    throw new Error(`${label} 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
+  return new Uint8Array(message.bytes)
+}
+
+function figCompatibilityReport(message: Record<string, unknown>) {
+  const omittedPresetFormats = message.omittedPresetFormats
+  if (!Array.isArray(omittedPresetFormats) || omittedPresetFormats.length > 16 ||
+      omittedPresetFormats.some(format => typeof format !== 'string' || !/^[A-Z-]{2,12}$/.test(format)))
+    throw new Error('FIG 导出兼容报告无效')
+  const notes = message.fidelityNotes
+  if (notes !== undefined && (!Array.isArray(notes) || notes.length > 16 ||
+      !notes.every(note => typeof note === 'string' && /^[a-z-]{1,96}$/.test(note))))
+    throw new Error('FIG 导出兼容报告无效')
+  return {
+    omittedPresetFormats: omittedPresetFormats as string[],
+    ...(notes !== undefined && { fidelityNotes: notes as string[] }),
+  }
+}
+
 /** Compatibility export shares the same WASM codec in both application hosts. */
 export function exportSketchInWorker(document: DesignDocument, signal?: AbortSignal): Promise<Uint8Array> {
-  const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
-  return runFileWorker({ format: 'sketch-export', document }, [], 'Sketch 导出', (message) => {
-    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
-      throw new Error(`Sketch 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
-    return new Uint8Array(message.bytes)
-  }, signal, undefined, exportWorkerBudgetMs(document))
+  const maxBytes = exportByteLimit()
+  return runFileWorker({ format: 'sketch-export', document }, [], 'Sketch 导出', message =>
+    exportBytes(message, maxBytes, 'Sketch'), signal, undefined, exportWorkerBudgetMs(document))
 }
 
 /** Compatibility export that also returns the per-layer lossy notices the
@@ -154,15 +176,14 @@ export function exportSketchInWorker(document: DesignDocument, signal?: AbortSig
  * worker reports the same specific loss the MCP path re-derives on re-import. */
 export function exportSketchReportInWorker(document: DesignDocument, signal?: AbortSignal):
   Promise<{ bytes: Uint8Array; notices: string[] }> {
-  const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
+  const maxBytes = exportByteLimit()
   return runFileWorker({ format: 'sketch-export-report', document }, [], 'Sketch 导出', (message) => {
-    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
-      throw new Error(`Sketch 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
+    const bytes = exportBytes(message, maxBytes, 'Sketch')
     const notices = message.notices
     if (!Array.isArray(notices) || notices.length > 64 ||
         notices.some(notice => typeof notice !== 'string' || notice.length > 256))
       throw new Error('Sketch 导出损失提示无效')
-    return { bytes: new Uint8Array(message.bytes), notices: notices as string[] }
+    return { bytes, notices: notices as string[] }
   }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
@@ -170,14 +191,13 @@ export function exportSketchReportInWorker(document: DesignDocument, signal?: Ab
  * source document is never mutated. */
 export function exportSketchBakedInWorker(document: DesignDocument, signal?: AbortSignal):
   Promise<{ bytes: Uint8Array; baked: number }> {
-  const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
+  const maxBytes = exportByteLimit()
   return runFileWorker({ format: 'sketch-export-baked', document }, [], 'Sketch 烘焙导出', (message) => {
-    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
-      throw new Error(`Sketch 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
+    const bytes = exportBytes(message, maxBytes, 'Sketch')
     const baked = message.baked
     if (typeof baked !== 'number' || !Number.isSafeInteger(baked) || baked < 0)
       throw new Error('Sketch 烘焙导出诊断无效')
-    return { bytes: new Uint8Array(message.bytes), baked }
+    return { bytes, baked }
   }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
@@ -191,10 +211,9 @@ export type SketchImageAppearanceDiagnostic = Readonly<{
 /** Explicit rasterizing compatibility export; the source document is never mutated. */
 export function exportSketchImageAppearanceInWorker(document: DesignDocument, signal?: AbortSignal):
   Promise<{ bytes: Uint8Array; affectedLayers: SketchImageAppearanceDiagnostic[] }> {
-  const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
+  const maxBytes = exportByteLimit()
   return runFileWorker({ format: 'sketch-export-image-appearance', document }, [], 'Sketch 保留外观导出', message => {
-    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
-      throw new Error(`Sketch 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
+    const bytes = exportBytes(message, maxBytes, 'Sketch')
     const affectedLayers = message.affectedLayers
     if (!Array.isArray(affectedLayers) || affectedLayers.length > 1024 || affectedLayers.some(item =>
         !item || typeof item.layerId !== 'string' || item.layerId.length > 256 ||
@@ -203,7 +222,7 @@ export function exportSketchImageAppearanceInWorker(document: DesignDocument, si
         !Array.isArray(item.size) || item.size.length !== 2 ||
         item.size.some((value: unknown) => typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 8192)))
       throw new Error('Sketch 保留外观导出诊断无效')
-    return { bytes: new Uint8Array(message.bytes), affectedLayers: affectedLayers as SketchImageAppearanceDiagnostic[] }
+    return { bytes, affectedLayers: affectedLayers as SketchImageAppearanceDiagnostic[] }
   }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
@@ -214,58 +233,34 @@ function workerCancellationFlag() {
 
 /** Native `.fig` archive export shares the same WASM codec in both application hosts. */
 export function exportFigInWorker(document: DesignDocument, signal?: AbortSignal, pageId?: string) {
-  const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
+  const maxBytes = exportByteLimit()
   const cancellation = workerCancellationFlag()
-  return runFileWorker({ format: 'fig-export', document, pageId, ...(cancellation ? { cancellation } : {}) }, [], 'FIG 导出', (message) => {
-    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
-      throw new Error(`FIG 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
-    const omittedPresetFormats = message.omittedPresetFormats
-    if (!Array.isArray(omittedPresetFormats) || omittedPresetFormats.length > 16 ||
-        omittedPresetFormats.some(format => typeof format !== 'string' || !/^[A-Z-]{2,12}$/.test(format)))
-      throw new Error('FIG 导出兼容报告无效')
-    const notes = message.fidelityNotes
-    if (notes !== undefined && (!Array.isArray(notes) || notes.length > 16 ||
-        !notes.every(note => typeof note === 'string' && /^[a-z-]{1,96}$/.test(note))))
-      throw new Error('FIG 导出兼容报告无效')
-    return { bytes: new Uint8Array(message.bytes), omittedPresetFormats: omittedPresetFormats as string[],
-      ...(notes !== undefined && { fidelityNotes: notes as string[] }) }
-  }, signal, undefined, exportWorkerBudgetMs(document))
+  return runFileWorker({ format: 'fig-export', document, pageId, ...(cancellation ? { cancellation } : {}) }, [], 'FIG 导出', message =>
+    ({ bytes: exportBytes(message, maxBytes, 'FIG'), ...figCompatibilityReport(message) }),
+  signal, undefined, exportWorkerBudgetMs(document))
 }
 
 /** Explicit compatibility `.fig` export: the documented unrepresentable
  * features are discarded from the copy and reported; the source is unchanged. */
 export function exportFigRelaxedInWorker(document: DesignDocument, signal?: AbortSignal, pageId?: string) {
-  const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
+  const maxBytes = exportByteLimit()
   const cancellation = workerCancellationFlag()
   return runFileWorker({ format: 'fig-export-relaxed', document, pageId, ...(cancellation ? { cancellation } : {}) }, [], 'FIG 兼容导出', (message) => {
-    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
-      throw new Error(`FIG 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
-    const omittedPresetFormats = message.omittedPresetFormats
-    if (!Array.isArray(omittedPresetFormats) || omittedPresetFormats.length > 16 ||
-        omittedPresetFormats.some(format => typeof format !== 'string' || !/^[A-Z-]{2,12}$/.test(format)))
-      throw new Error('FIG 导出兼容报告无效')
-    const notes = message.fidelityNotes
-    if (notes !== undefined && (!Array.isArray(notes) || notes.length > 16 ||
-        !notes.every(note => typeof note === 'string' && /^[a-z-]{1,96}$/.test(note))))
-      throw new Error('FIG 导出兼容报告无效')
+    const bytes = exportBytes(message, maxBytes, 'FIG')
+    const report = figCompatibilityReport(message)
     const discarded = message.discardedFeatures
     if (!Array.isArray(discarded) || discarded.length > 16 ||
         discarded.some(note => typeof note !== 'string' || !/^[a-z-]{1,96}$/.test(note)))
       throw new Error('FIG 导出丢弃报告无效')
-    return { bytes: new Uint8Array(message.bytes), omittedPresetFormats: omittedPresetFormats as string[],
-      discardedFeatures: discarded as string[],
-      ...(notes !== undefined && { fidelityNotes: notes as string[] }) }
+    return { bytes, ...report, discardedFeatures: discarded as string[] }
   }, signal, undefined, exportWorkerBudgetMs(document))
 }
 
 /** Native `.fd` binary export runs off the UI thread with host-owned capacity. */
 export function exportFdInWorker(document: DesignDocument, signal?: AbortSignal): Promise<Uint8Array> {
-  const maxBytes = Math.max(64 * 1024 * 1024, documentCapacity().documentBytes)
-  return runFileWorker({ format: 'fd-export', document }, [], 'FD 导出', (message) => {
-    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > maxBytes)
-      throw new Error(`FD 导出结果无效或超过 ${Math.floor(maxBytes / (1024 * 1024))} MB`)
-    return new Uint8Array(message.bytes)
-  }, signal, undefined, exportWorkerBudgetMs(document))
+  const maxBytes = exportByteLimit()
+  return runFileWorker({ format: 'fd-export', document }, [], 'FD 导出', message =>
+    exportBytes(message, maxBytes, 'FD'), signal, undefined, exportWorkerBudgetMs(document))
 }
 
 /** The shared registry has already admitted this immutable snapshot. One

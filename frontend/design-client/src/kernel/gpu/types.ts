@@ -152,6 +152,8 @@ export type GpuNode = {
   captureReplay?: GlassCaptureReplay
   textureReplay?: TextureReplay
   tint?: GpuPaint
+  /** Every enabled Sketch group/instance tint in fill order; `tint` keeps the first entry. */
+  tints?: GpuPaint[]
   fill: PathMesh
   fills: GpuPaint[]
   strokes: { path: PathMesh; paint: GpuPaint; align: 'center' | 'inside' | 'outside' }[]

@@ -113,8 +113,19 @@ function listDirectories(directory) {
   return readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name)
 }
 
-export function ffmpegResolution({ vendorDir = VENDOR_DIR } = {}) {
-  const source = readFfmpegSource(path.join(vendorDir, 'source.json'))
+export function ffmpegResolution({ vendorDir = VENDOR_DIR, platform = process.platform, arch = process.arch } = {}) {
+  const sourcePath = path.join(vendorDir, 'source.json')
+  if (!existsSync(sourcePath) && platform === 'darwin') {
+    const triple = `darwin-${arch}`
+    return {
+      triple,
+      binary: 'ffmpeg',
+      present: existsSync(path.join(vendorDir, 'ffmpeg')),
+      standardHostPaths: ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg'],
+      instruction: 'install Homebrew ffmpeg (`brew install ffmpeg`) or set trusted host env FUTUREOX_FFMPEG_PATH',
+    }
+  }
+  const source = readFfmpegSource(sourcePath)
   const state = ffmpegState({ vendorDir })
   return {
     version: source.version,

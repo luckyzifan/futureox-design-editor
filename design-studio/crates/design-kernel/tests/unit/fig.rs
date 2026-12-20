@@ -4500,4 +4500,56 @@ mod wave_1217 {
             "{error}"
         );
     }
+
+    #[test]
+    fn native_fig_roundtrip_restores_futureox_compound_boolean_hints() {
+        let mut doc = base_doc();
+        let mut a = crate::facet::sample_node("rect-a", "rectangle");
+        a.width = 40.;
+        a.height = 40.;
+        let mut b = crate::facet::sample_node("rect-b", "rectangle");
+        b.transform = Transform([1., 0., 0., 1., 15., 15.]);
+        b.width = 40.;
+        b.height = 40.;
+        let mut nonzero = crate::facet::sample_node("bool-nz", "vector");
+        nonzero.width = 55.;
+        nonzero.height = 55.;
+        nonzero.boolean_operation = Some(crate::boolean::Operation::CompoundNonzero);
+        nonzero.children = vec!["rect-a".into(), "rect-b".into()];
+
+        let mut c = crate::facet::sample_node("rect-c", "rectangle");
+        c.width = 30.;
+        c.height = 30.;
+        let mut d = crate::facet::sample_node("rect-d", "rectangle");
+        d.transform = Transform([1., 0., 0., 1., 10., 10.]);
+        d.width = 30.;
+        d.height = 30.;
+        let mut evenodd = crate::facet::sample_node("bool-eo", "vector");
+        evenodd.transform = Transform([1., 0., 0., 1., 80., 0.]);
+        evenodd.width = 40.;
+        evenodd.height = 40.;
+        evenodd.boolean_operation = Some(crate::boolean::Operation::CompoundEvenodd);
+        evenodd.children = vec!["rect-c".into(), "rect-d".into()];
+
+        doc.pages[0].children = vec!["bool-nz".into(), "bool-eo".into()];
+        for n in [a, b, nonzero, c, d, evenodd] {
+            doc.nodes.insert(n.id.clone(), n);
+        }
+
+        let archive = export_fig(&doc).unwrap();
+        let reopened = import_fig_native(&archive).unwrap();
+        let ops: Vec<_> = reopened
+            .nodes
+            .values()
+            .filter_map(|n| n.boolean_operation)
+            .collect();
+        assert!(
+            ops.contains(&crate::boolean::Operation::CompoundNonzero),
+            "expected CompoundNonzero restored, got {ops:?}"
+        );
+        assert!(
+            ops.contains(&crate::boolean::Operation::CompoundEvenodd),
+            "expected CompoundEvenodd restored, got {ops:?}"
+        );
+    }
 }

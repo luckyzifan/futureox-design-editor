@@ -51,7 +51,7 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat || event.isComposing || event.keyCode === 229) return
       if (
-        document.querySelector('[aria-modal="true"], [role="alertdialog"], #variables-workspace .variables-removal, #variables-workspace .variables-details') ||
+        document.querySelector('[aria-modal="true"], [role="alertdialog"], #variables-workspace .variables-removal, #variables-workspace .variables-details, .variables-context-menu') ||
         [...document.querySelectorAll('[role="menu"]')].some(el => !el.closest('details:not([open])'))
       ) return
       const target = event.target

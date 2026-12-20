@@ -724,6 +724,11 @@ export function useUtilityTools(
   })()
   const overlay = gestureOverlay || connectorPortOverlay ? <>{gestureOverlay}{connectorPortOverlay}</> : null
   const [pinDrag, setPinDrag] = useState<{ id: string; dx: number; dy: number } | null>(null)
+  const pinDragCleanupRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => {
+    pinDragCleanupRef.current?.()
+    pinDragCleanupRef.current = null
+  }, [])
   const pins = (
     <g data-testid="review-pins">
       {(editor.state.doc.reviews || [])
@@ -758,10 +763,14 @@ export function useUtilityTools(
                   moved = true
                   setPinDrag({ id: r.id, dx: sdx / zoom, dy: sdy / zoom })
                 }
-                const finish = (ev: PointerEvent, commit: boolean) => {
+                const detach = () => {
                   window.removeEventListener('pointermove', onMove)
                   window.removeEventListener('pointerup', onUp)
                   window.removeEventListener('pointercancel', onCancel)
+                  if (pinDragCleanupRef.current === detach) pinDragCleanupRef.current = null
+                }
+                const finish = (ev: PointerEvent, commit: boolean) => {
+                  detach()
                   setPinDrag(null)
                   if (moved && commit) {
                     const nextWorld = {
@@ -781,6 +790,8 @@ export function useUtilityTools(
                 }
                 const onUp = (ev: PointerEvent) => finish(ev, true)
                 const onCancel = (ev: PointerEvent) => finish(ev, false)
+                pinDragCleanupRef.current?.()
+                pinDragCleanupRef.current = detach
                 window.addEventListener('pointermove', onMove)
                 window.addEventListener('pointerup', onUp)
                 window.addEventListener('pointercancel', onCancel)

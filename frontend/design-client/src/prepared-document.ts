@@ -109,7 +109,18 @@ export function retainPreparedDocument(value: PreparedDocument | DesignDocument)
   const record = owned.get(value)
   const document = record?.document, json = record?.validatedJson
   if (!document || json === undefined || !validatedPreparedPublication(document)) return
-  return { document, bytes: json.length * 2, restore: () => ownDocument(document, json) }
+  return { document, bytes: json.length * 2, validatedJson: json as string | undefined, restore: () => ownDocument(document, json) }
+}
+
+/** Retain an already-adopted immutable document (for example after incremental
+ * delta commit or full workspace commit) so switching back to that tab via
+ * `workspace.openCurrent` reuses the exact immutable object identity without
+ * re-reading SQLite BLOBs or re-parsing JSON. */
+export function retainImmutableDocument(document: DesignDocument, validatedJson?: string, estimatedBytes?: number) {
+  if (!immutableDocument(document)) return
+  const bytes = validatedJson !== undefined ? validatedJson.length * 2 : estimatedBytes
+  if (bytes === undefined || !Number.isSafeInteger(bytes) || bytes <= 0) return
+  return { document, bytes, validatedJson, restore: () => ownDocument(document, validatedJson) }
 }
 
 function ownDocument(document: DesignDocument, validatedJson?: string): PreparedDocument {

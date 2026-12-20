@@ -182,9 +182,23 @@ pub(super) fn warm_pose_area_programs(
         );
         let jobs_ref = Arc::clone(&jobs);
         let results_ref = Arc::clone(&results);
+        let workspaces = Arc::new(std::sync::Mutex::new(
+            Vec::<crate::raster::RasterWorkspace>::new(),
+        ));
+        let workspaces_ref = Arc::clone(&workspaces);
         pool.execute_indexed(total, Arc::clone(&cancel), move |index, cancel_flag| {
             let job = &jobs_ref[index];
-            let outcome = crate::area_program::AreaProgram::compile_crop(
+            let mut workspace = match workspaces_ref.lock() {
+                Ok(mut pool) => pool.pop().unwrap_or_default(),
+                Err(_) => {
+                    cancel_flag.store(true, std::sync::atomic::Ordering::Release);
+                    let _ =
+                        results_ref[index].set(Err("Raster workspace pool lock poisoned".into()));
+                    return;
+                }
+            };
+            let outcome = crate::area_program::AreaProgram::compile_crop_with(
+                &mut workspace,
                 &job.contours,
                 job.crop,
                 job.even_odd,
@@ -196,6 +210,9 @@ pub(super) fn warm_pose_area_programs(
                     keep_phase.then(|| Arc::clone(&job.contours)),
                 ))
             });
+            if let Ok(mut pool) = workspaces_ref.lock() {
+                pool.push(workspace);
+            }
             if let Err(ref error) = outcome {
                 if !soft_errors || error == crate::error_codes::PREVIEW_CANCELLED {
                     cancel_flag.store(true, std::sync::atomic::Ordering::Release);
