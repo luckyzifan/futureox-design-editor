@@ -88,6 +88,7 @@ function pageProxy(id) {
   const page = {
     get id() { return id },
     get type() { return 'PAGE' },
+    get parent() { pageRecord(id); return figma.root },
     get name() { return pageRecord(id).name },
     set name(value) { host('renamePage', { id: id, name: value }) },
     get children() { return pageRecord(id).childIds.map(wrap) },
@@ -801,6 +802,7 @@ function teamLibraryDenied() {
   return Promise.reject(new Error('permission_denied: figma.teamLibrary requires the teamlibrary permission, which this host does not grant'))
 }
 const payments = Object.freeze({ status: Object.freeze({ type: 'NOT_SUPPORTED' }) })
+let rootProxy
 const figma = {
   get payments() { return payments },
   mixed: Object.freeze({ kind: 'mixed' }),
@@ -844,9 +846,10 @@ const figma = {
   set currentPage(page) { host('setPage', { id: page.id }) },
   get root() {
     const id = readDocument().id
+    if (rootProxy && rootProxy.id === id) return rootProxy
     const data = pluginDataMethods('root', id)
     const relaunch = relaunchMethods('root', id)
-    return {
+    return rootProxy = {
       get type() { return 'DOCUMENT' },
       get id() { return id },
       get name() { return readDocument().name },
