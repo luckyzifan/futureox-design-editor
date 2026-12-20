@@ -107,14 +107,20 @@ function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParen
       if (ancestor.component || ancestor.instance || ancestor.instanceOrigin) break
     }
   }
-  if (!allowLayoutParent && activeLayout(doc.nodes[targetParent]))
-    reject('unsupported_layout_topology', 'Grouping in auto-layout requires a layout-aware command')
+  if (!section && index.ids.some(id => {
+    const n = doc.nodes[id]
+    return n.kind === 'section' && !n.componentSet
+  }))
+    reject('invalid_parent', 'Sections must be on a page or inside another section')
   if (doc.nodes[targetParent]?.booleanOperation)
     reject('unsupported_layout_topology', 'Boolean containers require their dedicated structural operations')
   const sourceParents = new Set(index.ids.map(id => index.parents.get(id)!))
   for (const sourceParent of sourceParents) {
     assertStructuralParent(doc, sourceParent, index.parents)
-    if (!allowLayoutParent && activeLayout(doc.nodes[sourceParent]))
+    // Figma/Sketch wrap flow siblings inside one auto-layout parent as a single
+    // flow item; moving a layer out of an auto-layout parent across containers
+    // still changes its flow ownership and stays rejected.
+    if (!allowLayoutParent && sourceParent !== targetParent && activeLayout(doc.nodes[sourceParent]))
       reject('unsupported_layout_topology', 'Grouping in auto-layout requires a layout-aware command')
     for (let at: string | undefined = sourceParent; at && at !== targetParent && doc.nodes[at]; at = index.parents.get(at)) {
       const ancestor = doc.nodes[at]
@@ -141,7 +147,6 @@ function assertUnwrap(doc: DesignDocument, index: SelectionIndex) {
     if (n.component || n.componentSet || n.instance || n.instanceOrigin)
       reject('instance_structure', 'Components and instances cannot be ungrouped')
     assertStructuralParent(doc, parent, index.parents)
-    if (activeLayout(n) || activeLayout(doc.nodes[parent])) reject('unsupported_layout_topology', 'Ungrouping auto-layout topology requires a layout-aware command')
     for (const child of n.children) {
       assertUnlocked(doc, child, index.parents)
       if (doc.nodes[child].instanceOrigin) reject('instance_structure', 'Instance-internal children cannot be reparented')
@@ -334,11 +339,32 @@ export function applySelectionUnwrap(doc: DesignDocument, plan: SelectionUnwrap)
   for (const entry of plan.entries) {
     applyTransformPlan(doc, entry.transforms)
     resetReparentedConstraints(doc, entry.children)
+    const parentNode = doc.nodes[entry.parent]
+    const parentFlows = activeLayout(parentNode)
     // Release only the removed container's direct mask scope. Nested scopes stay.
     // The mask layer itself stops being a mask entirely, so its mode and chain
     // marker must not survive as orphan metadata (#2621).
     for (const id of entry.children) {
       const child = doc.nodes[id]
+      if (!parentFlows && child.sizing) {
+        const sizing = { ...child.sizing }
+        let changed = false
+        if (sizing.width === 'fill' || sizing.width === 'relative') {
+          sizing.width = 'fixed'
+          delete sizing.widthRatio
+          changed = true
+        }
+        if (sizing.height === 'fill' || sizing.height === 'relative') {
+          sizing.height = 'fixed'
+          delete sizing.heightRatio
+          changed = true
+        }
+        if (sizing.absolute) {
+          sizing.absolute = false
+          changed = true
+        }
+        if (changed) child.sizing = sizing
+      }
       if (child.mask) {
         child.mask = false
         delete child.maskType
