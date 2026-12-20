@@ -39,6 +39,9 @@ export function selectDisplayDither({ flag = false, env } = {}) {
 }
 
 const COLOR_SPACES = Object.freeze(['srgb', 'display-p3'])
+const validBounds = bounds => bounds !== null && typeof bounds === 'object' &&
+  ['x', 'y', 'width', 'height'].every(key => Number.isFinite(bounds[key])) &&
+  bounds.width > 0 && bounds.height > 0
 const validDepth = value => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 64
 const validNits = value => typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 100000
 const SHA256_HEX = /^[0-9a-f]{64}$/
@@ -53,6 +56,51 @@ export function displayCapabilityArguments(display) {
   if (validDepth(display?.depthPerComponent)) args.push(`--desktop-display-depth-per-component=${display.depthPerComponent}`)
   if (validDepth(display?.colorDepth)) args.push(`--desktop-display-color-depth=${display.colorDepth}`)
   return args
+}
+
+/** Resolve the trusted display hosting a window's planned or current bounds.
+ * Electron's `screen.getDisplayMatching(rect)` selects the display that most
+ * closely intersects the rectangle. Invalid bounds, a missing API, or a host
+ * error returns `fallback` (which callers may omit to fail closed instead of
+ * inferring a frequency from the primary display). */
+export function selectWindowDisplay(screen, bounds, fallback) {
+  if (!validBounds(bounds) || typeof screen?.getDisplayMatching !== 'function') return fallback
+  try {
+    const display = screen.getDisplayMatching(bounds)
+    return display !== null && typeof display === 'object' ? display : fallback
+  } catch {
+    return fallback
+  }
+}
+
+/** Bind the refresh policy to one window, including moves, topology changes
+ * and wake. A newly loaded renderer starts with its launch arguments. */
+export function watchWindowDisplayFrequency(window, screen, powerMonitor) {
+  const contents = window.webContents
+  const layout = ['move', 'resize', 'maximize', 'unmaximize', 'restore', 'focus', 'enter-full-screen', 'leave-full-screen']
+  const topology = ['display-added', 'display-removed', 'display-metrics-changed']
+  let last
+  const publish = () => {
+    if (window.isDestroyed() || contents.isDestroyed?.()) return
+    const hz = selectDisplayFrequencyHz(selectWindowDisplay(screen, window.getBounds?.()))
+    if (hz === last) return
+    last = hz
+    contents.send('design-desktop:display-frequency', hz)
+  }
+  const reload = () => {
+    last = null
+    publish()
+  }
+  for (const event of layout) window.on(event, publish)
+  for (const event of topology) screen.on(event, publish)
+  powerMonitor.on('resume', publish)
+  contents.on('did-finish-load', reload)
+  return () => {
+    for (const event of layout) window.removeListener(event, publish)
+    for (const event of topology) screen.removeListener(event, publish)
+    powerMonitor.removeListener('resume', publish)
+    contents.removeListener('did-finish-load', reload)
+  }
 }
 
 export const MIN_DISPLAY_FREQUENCY_HZ = 1
