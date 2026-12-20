@@ -2,7 +2,7 @@
 //! Records use the existing binary64 analytic coverage compiler. No pixels,
 //! resources, display policy or document mutations cross this interface.
 use crate::{
-    area_program::AreaProgram,
+    area_program::{AreaProgram, RectangleCompile},
     math::{Point, Rect, Transform},
     path::Contour,
 };
@@ -62,20 +62,16 @@ pub fn viewport_rectangle_programs(
                 return None;
             }
         }
-        let area = AreaProgram::compile(std::slice::from_ref(&shape), extent, false).ok()?;
-        if area.rect.empty() {
-            continue;
-        }
-        if area.data.len() != 28 || area.data[0] != 1. {
-            return None;
-        }
-        target[..4].copy_from_slice(&[
-            area.rect.x as f32,
-            area.rect.y as f32,
-            area.rect.w as f32,
-            area.rect.h as f32,
-        ]);
-        target[4..].copy_from_slice(&area.data);
+        let out: &mut [f32; 28] = (&mut target[4..]).try_into().ok()?;
+        let rect =
+            match AreaProgram::compile_rectangle_into(std::slice::from_ref(&shape), extent, out)
+                .ok()?
+            {
+                RectangleCompile::Empty => continue,
+                RectangleCompile::NotRectangle => return None,
+                RectangleCompile::Encoded(rect) => rect,
+            };
+        target[..4].copy_from_slice(&[rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32]);
     }
     Some(words)
 }
