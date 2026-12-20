@@ -33,6 +33,7 @@ use sketch_identities::{SketchIdentities, native_id, original_id};
 mod start_points;
 #[path = "swatches.rs"]
 mod swatches;
+pub use swatches::set_sketch_appearance;
 #[path = "text_features.rs"]
 mod text_features;
 #[cfg(not(target_arch = "wasm32"))]
