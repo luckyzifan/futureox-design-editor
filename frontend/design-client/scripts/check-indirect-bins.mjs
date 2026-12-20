@@ -130,22 +130,23 @@ if (process.versions.electron) {
     app.exit(0)
   }).catch(error => { console.error(error); app.exit(1) })
 } else {
-  const { build } = await import('esbuild')
+  const { bundleProbe } = await import('./lib/rolldown-bundle.mjs')
   const electron = createRequire(new URL('../../design-desktop/package.json', import.meta.url))('electron')
   const dir = mkdtempSync(join(tmpdir(), 'futureox-indirect-'))
   try {
     for (const name of ['control', 'candidate']) {
-      await build({
-        entryPoints: [fileURLToPath(new URL('../src/kernel/gpu/solid-bins.ts', import.meta.url))],
-        outfile: join(dir, name + '.js'), bundle: true, format: 'iife', globalName: name,
-        loader: { '.wgsl': 'text', '.glsl': 'text' },
+      const code = await bundleProbe({
+        input: fileURLToPath(new URL('../src/kernel/gpu/solid-bins.ts', import.meta.url)),
+        format: 'iife', name, moduleTypes: { '.wgsl': 'text', '.glsl': 'text' },
         define: { 'import.meta.env': JSON.stringify({ VITE_DESIGN_GPU_DRIVEN_BINS: name === 'control' ? '0' : '1' }) },
       })
+      writeFileSync(join(dir, name + '.js'), code)
     }
-    await build({
-      entryPoints: [fileURLToPath(new URL('../src/kernel/gpu/resident-programs.ts', import.meta.url))],
-      outfile: join(dir, 'programs.js'), bundle: true, format: 'iife', globalName: 'programArena',
+    const programs = await bundleProbe({
+      input: fileURLToPath(new URL('../src/kernel/gpu/resident-programs.ts', import.meta.url)),
+      format: 'iife', name: 'programArena',
     })
+    writeFileSync(join(dir, 'programs.js'), programs)
     writeFileSync(join(dir, 'index.html'), '<!doctype html><script src="programs.js"></script><script src="control.js"></script><script src="candidate.js"></script>')
     const env = { ...process.env }
     delete env.ELECTRON_RUN_AS_NODE
