@@ -86,3 +86,14 @@ test('a recent native frame can be recalled without pinning any more tiles', () 
   coverage.trim(2, 120)
   expect(coverage.nativeKeys(1, focus.view, 855, 928, 2)).toBeUndefined()
 })
+
+test('return prefers the original pinned native viewport over a later split repair of the same extent', () => {
+  const coverage = new CoverageRetention()
+  const native = { view: { x: 40, y: 220.459, zoom: 0.68 }, width: 799, height: 782, dpr: 2 }
+  coverage.retain({ ...frame('whole', 10000), native }, 120)
+  coverage.retain({ ...frame('repair', 10000), native }, 120)
+  expect(coverage.nativeKeys(1, native.view, 799, 782, 2)).toEqual(new Set(['whole']))
+  expect(coverage.nativeKeys(1, native.view, 799, 782, 1)).toBeUndefined()
+  coverage.trim(2, 120)
+  expect(coverage.nativeKeys(1, native.view, 799, 782, 2)).toBeUndefined()
+})

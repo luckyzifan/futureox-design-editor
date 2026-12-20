@@ -518,9 +518,9 @@ function ensureSchema4(d: DesignDocument) {
 }
 export function createMain(d: DesignDocument, ids: string[], page: string, figma = false): string {
   if (!ids.length) throw new Error('请先选择图层')
-  if (ids.some((id) => instanceOwner(d, id) || definitionOwner(d, id)))
-    throw new Error('请先分离实例；主组件内部请插入实例')
   const parents = allParents(d)
+  if (ids.some((id) => instanceOwner(d, id) || definitionOwner(d, id, parents)))
+    throw new Error('请先分离实例；主组件内部请插入实例')
   let root = ids[0]
   if (ids.length !== 1 || !container(d.nodes[root])) {
     const chains = ids.map((id) => {
@@ -653,7 +653,8 @@ export function detach(d: DesignDocument, id: string, previous = d) {
   ) as Record<string, string>
   if (Object.keys(modes).length) root.variableModes = modes
   else delete root.variableModes
-  const def = definitionOwner(d, allParents(d).get(id) || '')
+  const parents = allParents(d)
+  const def = definitionOwner(d, parents.get(id) || '', parents)
   const prefix = def ? (root.componentKey || id) + '/' : ''
   for (const n of Object.values(d.nodes)) {
     if (n.instanceOrigin?.owner !== id) continue
@@ -892,7 +893,9 @@ export function remapInstance(
     for (const m of moves) next.overrides[m.to] = cloneValue(m.value)
     const oldProps = effectiveComponentProperties(d, old.id)
     const freshProps = effectiveComponentProperties(d, target)
-    const sameSet = family(d, old.id)?.id && family(d, old.id)?.id === family(d, target)?.id
+    const swapParents = allParents(d)
+    const oldSetId = family(d, old.id, swapParents)?.id
+    const sameSet = Boolean(oldSetId && oldSetId === family(d, target, swapParents)?.id)
     const properties: { from: string; to: string; value: string | boolean }[] = []
     for (const [oldId, p] of Object.entries(oldProps)) {
       if (sameSet && Object.hasOwn(freshProps, oldId) && Object.hasOwn(spec.propertyValues, oldId)) {
@@ -1510,11 +1513,11 @@ export function variantSet(d: DesignDocument, ids: string[], page: string, local
     throw new Error('组件必须位于同一容器')
   const list = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
   if (d.nodes[parent]?.componentSet) return parent
-  const pm = worldMatrix(d, parent),
+  const pm = worldMatrix(d, parent, parents),
     b = bounds(
       ids.flatMap((id) =>
         boxPoints({ x: 0, y: 0, width: d.nodes[id].width, height: d.nodes[id].height }).map((p) =>
-          apply(worldMatrix(d, id), p),
+          apply(worldMatrix(d, id, parents), p),
         ),
       ),
     ),
@@ -1533,8 +1536,9 @@ export function variantSet(d: DesignDocument, ids: string[], page: string, local
     set.maskChain = 'break'
     ensureSchema4(d)
   }
+  const invWm = inverse(wm)
   ids.forEach((id, i) => {
-    d.nodes[id].transform = multiply(inverse(wm), worldMatrix(d, id))
+    d.nodes[id].transform = multiply(invWm, worldMatrix(d, id, parents))
     if (naming) d.nodes[id].name = Object.values(naming.properties[i]).join('/')
     d.nodes[id].component!.variants = naming?.properties[i] ?? { 状态: i === 0 ? '默认' : `变体 ${i + 1}` }
     if (!d.nodes[id].mask) delete d.nodes[id].maskChain

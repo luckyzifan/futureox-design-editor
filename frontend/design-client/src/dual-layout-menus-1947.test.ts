@@ -19,7 +19,7 @@ test('Figma object menu matches UI3 actions and Linux uses Control', () => {
     const main = canvasContextItems(editor, mac, 'figma').map(item => item.command)
     expect(main).not.toContain('create-component')
     expect(main).not.toContain('rotate-180')
-    expect(main).not.toContain('copy-fills')
+    expect(main).toContain('copy-fills')
 
     editor.select([ids.a, ids.b])
     const instances = canvasContextItems(editor, mac, 'figma')

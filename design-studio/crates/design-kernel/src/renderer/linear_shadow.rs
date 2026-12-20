@@ -18,7 +18,7 @@ pub(super) fn color(
         || shape.rect != alpha.rect
         || dx.fract() != 0.
         || dy.fract() != 0.
-        || !alpha.pixels.iter().all(|p| p.0[3].is_finite())
+        || !crate::native_accel::surface_alpha_all_finite(&alpha.pixels)
     {
         return effects::color_shadow_linear(shape, alpha, paint, dx, dy, inner);
     }
@@ -41,14 +41,11 @@ pub(super) fn color(
         .skip((-dy).max(0.) as usize);
     let dst_rows = out.pixels.chunks_exact_mut(width).skip(dy.max(0.) as usize);
     for (src, dst) in src_rows.zip(dst_rows) {
-        for (sample, pixel) in src[src_x..src_x + count]
-            .iter()
-            .zip(&mut dst[dst_x..dst_x + count])
-        {
-            let a = sample.0[3];
-            // bilinear_finite canonicalizes signed zero before interpolation.
-            *pixel = paint.opacity(if a == 0. { 0. } else { a });
-        }
+        crate::native_accel::shadow_alpha_tint_row(
+            &src[src_x..src_x + count],
+            &mut dst[dst_x..dst_x + count],
+            paint,
+        );
     }
     Ok(out)
 }

@@ -3,21 +3,21 @@ import { pageMenuActions } from './page-menu'
 
 test('Figma orders the page menu by position and only offers a host page link', () => {
   expect(pageMenuActions('figma', 1, 3, true)).toEqual([
-    'copy-link', 'rename', 'duplicate', 'move-up', 'move-down', 'delete',
+    'copy-link', 'rename', 'duplicate', 'add-divider', 'export-page', 'move-up', 'move-down', 'delete',
   ])
   expect(pageMenuActions('figma', 2, 3, true)).toEqual([
-    'copy-link', 'rename', 'duplicate', 'move-up', 'move-to-top', 'delete',
+    'copy-link', 'rename', 'duplicate', 'add-divider', 'export-page', 'move-up', 'move-to-top', 'delete',
   ])
   expect(pageMenuActions('figma', 0, 3, false)).toEqual([
-    'rename', 'duplicate', 'move-down', 'delete',
+    'rename', 'duplicate', 'add-divider', 'export-page', 'move-down', 'delete',
   ])
-  expect(pageMenuActions('figma', 0, 1, false)).toEqual(['rename', 'duplicate', 'delete'])
+  expect(pageMenuActions('figma', 0, 1, false)).toEqual(['rename', 'duplicate', 'add-divider', 'export-page', 'delete'])
 })
 
 test('Sketch keeps Duplicate then Rename and omits ineffective single-page rows', () => {
-  expect(pageMenuActions('sketch', 0, 1)).toEqual(['duplicate', 'rename'])
+  expect(pageMenuActions('sketch', 0, 1)).toEqual(['duplicate', 'rename', 'add-divider', 'export-page'])
   expect(pageMenuActions('sketch', 0, 2)).toEqual([
-    'duplicate', 'rename', 'move-up', 'move-down', 'delete',
+    'duplicate', 'rename', 'add-divider', 'export-page', 'move-up', 'move-down', 'delete',
   ])
 })
 

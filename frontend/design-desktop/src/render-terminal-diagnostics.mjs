@@ -71,103 +71,120 @@ imageFieldRegionPath:2,imageFieldRegionOutcome:2,imageFieldRegionCount:1e9,
  imageFieldRegionBytes:1e12,imageFieldRegionMaxBytes:67108864,imageFieldRegionMaxWidth:16384,imageFieldRegionMaxHeight:256,imageFieldRegionSample:4,
  imageRowChunks:8192,imageRowPixels:16777216,imageRowMaxBytes:4194304,imageRowReason:2,imageRowOutcome:2}
 for (const key of Object.keys(imageFieldRegionLimits)) fields.add(key)
+const CPU_STAGE_CODES = new Set([1,2,3,4,5,10,11,12,13,14,20,21,22,23,24,30,31,32,33,34,35,36,37,40,41])
+const TILE_COST_FLOAT_KEYS = new Set(['retainedPhaseError','backgroundPhaseError','supportRectExpansionMax','fieldBuildElapsedMs','graphNonCheckpointElapsedMs'])
+const RESOURCE_MIN_ONE_KEYS = new Set(['operationId','operationPhase','actionId','actionPhase'])
+const PROVENANCE_EVENTS = new Set(['error','failure-summary','start','summary'])
+const REQUEST_COMMANDS = new Map([['display-read-pixel',2],['display-capture-content',3],['display-import',4],['gpu-memory',5],['park-gpu',6],['lose-device',7],['navigation-diagnostic',8]])
+
+const safeIntRange = (min, max) => v => (Number.isSafeInteger(v) && v >= min && v <= max ? v : undefined)
+const finiteRange = max => v => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? v : undefined)
+const intRange = max => v => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= max ? v : undefined)
+const boolOrBit = v => (typeof v === 'boolean' ? (v ? 1 : 0) : (v === 0 || v === 1 ? v : undefined))
+const scalarOrBool = max => max === 1
+  ? v => (typeof v === 'boolean' ? (v ? 1 : 0) : (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? v : undefined))
+  : finiteRange(max)
+const defaultScalar = v => (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 1e15 ? v : (typeof v === 'boolean' ? (v ? 1 : 0) : undefined))
+
+// Precompiled O(1) per-key validator dispatch preserving exact original rule precedence.
+const fieldValidators = new Map()
+const registerValidator = (key, fn) => { if (!fieldValidators.has(key)) fieldValidators.set(key, fn) }
+registerValidator('nativeGeometryMs', finiteRange(120000))
+registerValidator('nativeEncodeMs', finiteRange(120000))
+registerValidator('cpuStageCode', v => (CPU_STAGE_CODES.has(v) ? v : undefined))
+for (const [key, max] of Object.entries(pageCommitLimits)) registerValidator(key, safeIntRange(0, max))
+for (const [key, max] of Object.entries(imageFieldRegionLimits)) registerValidator(key, safeIntRange(0, max))
+for (const [key, [min, max]] of Object.entries(tileOrderLimits)) registerValidator(key, safeIntRange(min, max))
+registerValidator('tileCacheDecision', v => (v === 0 || v === 3 || v === 4 || v === 5 ? v : undefined))
+for (const [key, max] of Object.entries(tileCostLimits)) {
+  registerValidator(key, TILE_COST_FLOAT_KEYS.has(key) ? finiteRange(max) : safeIntRange(0, max))
+}
+for (const [key, max] of Object.entries(deviceLimits)) registerValidator(key, safeIntRange(0, max))
+for (const [key, max] of Object.entries(admissionLimits)) registerValidator(key, safeIntRange(0, max))
+for (const [key, max] of Object.entries(failureLimits)) registerValidator(key, safeIntRange(0, max))
+registerValidator('recovered', boolOrBit)
+registerValidator('failureCountsCapped', boolOrBit)
+registerValidator('dpr', v => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 64 ? v : undefined))
+for (const [key, max] of Object.entries(qualityLimits)) registerValidator(key, safeIntRange(0, max))
+registerValidator('retainNativePanPhase', boolOrBit)
+registerValidator('cameraDependent', boolOrBit)
+registerValidator('samplingMode', v => (v === 1 || v === 2 ? v : undefined))
+registerValidator('qualityTerminal', boolOrBit)
+registerValidator('derivationAdmitted', boolOrBit)
+registerValidator('derivationFallback', boolOrBit)
+for (const [key, max] of Object.entries(diagnosticLimits)) {
+  registerValidator(key, key === 'boundaryDurationMs' ? finiteRange(max) : intRange(max))
+}
+for (const [key, max] of Object.entries(scalarLimits)) registerValidator(key, scalarOrBool(max))
+for (const [key, max] of Object.entries(resourceLimits)) {
+  registerValidator(key, safeIntRange(RESOURCE_MIN_ONE_KEYS.has(key) ? 1 : 0, max))
+}
+for (const key of fields) {
+  if (!Object.hasOwn(textureFailureLimits, key)) registerValidator(key, defaultScalar)
+}
+
 export function sanitizeFields(value) {
   const out = {}
   if (!value || typeof value !== 'object') return out
-  for (const key of fields) {
+  let hasTextureField = false
+  const keys = Object.keys(value)
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]
+    if (Object.hasOwn(textureFailureLimits, key)) { hasTextureField = true; continue }
+    const validate = fieldValidators.get(key)
+    if (!validate) continue
     const v = value[key]
-    // Most records contain only a handful of the shared scalar fields. An
-    // absent value cannot pass any validator; avoid probing every limit map.
     if (v === undefined) continue
-    if (key === 'nativeGeometryMs' || key === 'nativeEncodeMs') {
-      if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 120000) out[key] = v
-      continue
-    }
-    // Stage numbers are a fixed dictionary, including the intentional gaps.
-    // Adding frame/planning 40/41 does not admit undeclared stages 38/39.
-    if (key === 'cpuStageCode' && ![1,2,3,4,5,10,11,12,13,14,20,21,22,23,24,30,31,32,33,34,35,36,37,40,41].includes(v)) continue
-    if(Object.hasOwn(pageCommitLimits,key)){
-      if(Number.isSafeInteger(v)&&v>=0&&v<=pageCommitLimits[key])out[key]=v
-      continue
-    }
-    if (Object.hasOwn(imageFieldRegionLimits,key)) {
-      if (Number.isSafeInteger(v) && v >= 0 && v <= imageFieldRegionLimits[key]) out[key] = v
-      continue
-    }
-    if (Object.hasOwn(tileOrderLimits,key)) {
-      const [minimum,maximum]=tileOrderLimits[key]
-      if (Number.isSafeInteger(v) && v>=minimum && v<=maximum) out[key]=v
-      continue
-    }
-    if (key === 'tileCacheDecision') { if ([0,3,4,5].includes(v)) out[key]=v; continue }
-    if (Object.hasOwn(tileCostLimits,key)) {
-      if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= tileCostLimits[key] && (['retainedPhaseError','backgroundPhaseError','supportRectExpansionMax','fieldBuildElapsedMs','graphNonCheckpointElapsedMs'].includes(key) || Number.isSafeInteger(v))) out[key]=v
-      continue
-    }
-    if (Object.hasOwn(deviceLimits,key)) { if (Number.isSafeInteger(v) && v >= 0 && v <= deviceLimits[key]) out[key]=v; continue }
-    if (Object.hasOwn(admissionLimits,key)) {
-      if (Number.isSafeInteger(v) && v >= 0 && v <= admissionLimits[key]) out[key]=v
-      continue
-    }
-    if (Object.hasOwn(failureLimits,key)) { if (Number.isSafeInteger(v) && v>=0 && v<=failureLimits[key]) out[key]=v; continue }
-    if (key === 'recovered' || key === 'failureCountsCapped') { if (typeof v === 'boolean' || v===0 || v===1) out[key]=Number(v); continue }
-    if (key === 'dpr') { if (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 64) out[key]=v; continue }
-    if (Object.hasOwn(qualityLimits,key)) {
-      if (Number.isSafeInteger(v) && v >= 0 && v <= qualityLimits[key]) out[key]=v
-      continue
-    }
-    if (key === 'retainNativePanPhase' || key === 'cameraDependent') {
-      if (typeof v === 'boolean' || v === 0 || v === 1) out[key]=Number(v)
-      continue
-    }
-    // Sampling geometry only: 1=native, 2=density-cache. Never accept strings.
-    if (key === 'samplingMode') { if (v === 1 || v === 2) out[key]=v; continue }
-    if (key === 'qualityTerminal') { if (typeof v === 'boolean' || v === 0 || v === 1) out[key]=Number(v); continue }
-    if (key==='derivationAdmitted' || key==='derivationFallback') {
-      if (typeof v==='boolean') out[key]=v?1:0
-      else if (v===0 || v===1) out[key]=v
-      continue
-    }
-    if (Object.hasOwn(diagnosticLimits,key)) {
-      if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= diagnosticLimits[key] && (key === 'boundaryDurationMs' || Number.isInteger(v))) out[key]=v
-      continue
-    }
-    if (Object.hasOwn(scalarLimits,key)) {
-      if (typeof v==='number' && Number.isFinite(v) && v>=0 && v<=scalarLimits[key]) out[key]=v
-      else if (typeof v==='boolean' && scalarLimits[key]===1) out[key]=v?1:0
-      continue
-    }
-    if (Object.hasOwn(resourceLimits,key)) {
-      if (Number.isSafeInteger(v) && v>=((key==='operationId'||key==='operationPhase'||key==='actionId'||key==='actionPhase')?1:0) && v<=resourceLimits[key]) out[key]=v
-      continue
-    }
-    if (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 1e15) out[key] = v
-    else if (typeof v === 'boolean') out[key] = v ? 1 : 0
+    const sanitized = validate(v)
+    if (sanitized !== undefined) out[key] = sanitized
   }
-  return { ...out, ...sanitizeRuntimeConfiguration(value), ...sanitizeFailureAllocation(value), ...sanitizeTextureFailure(value) }
+  if (Object.hasOwn(value, 'runtimeConfigVersion')) Object.assign(out, sanitizeRuntimeConfiguration(value))
+  if (Object.hasOwn(value, 'failureAllocationSnapshotVersion')) Object.assign(out, sanitizeFailureAllocation(value))
+  if (hasTextureField) Object.assign(out, sanitizeTextureFailure(value))
+  return out
 }
 export function sanitizeRecord(value) {
-  if (!value || value.v !== 1 || !events.has(value.event) || !['main','worker','host'].includes(value.source)) return null
-  if (!['session','seq','at'].every(k => Number.isFinite(value[k]) && value[k] >= 0 && value[k] <= 1e15)) return null
-  return {v:1, session:value.session, source:value.source, seq:value.seq, at:value.at, event:value.event, ...sanitizeFields(value), ...sanitizeProducerIdentity(value)}
+  if (!value || value.v !== 1 || !events.has(value.event) || (value.source !== 'main' && value.source !== 'worker' && value.source !== 'host')) return null
+  const { session, seq, at } = value
+  if (!Number.isFinite(session) || session < 0 || session > 1e15 || !Number.isFinite(seq) || seq < 0 || seq > 1e15 || !Number.isFinite(at) || at < 0 || at > 1e15) return null
+  return {v:1, session, source:value.source, seq, at, event:value.event, ...sanitizeFields(value), ...sanitizeProducerIdentity(value)}
 }
 export function createRenderDiagnostics({enabled=false, detail=false, session=0, source='main', sink=()=>{}, batchSink,  now=()=>Date.now(), schedule=setTimeout, cancel=clearTimeout}={}) {
   let seq=0, timer, emitted=0, suppressed=0
   const aggregates=new Map()
-  const provenance = event => seq === 0 || ['error','failure-summary','start','summary'].includes(event) ? producerIdentityFields() : {}
-  const ring=[]; let dropped=0
+  const provenance = event => seq === 0 || PROVENANCE_EVENTS.has(event) ? producerIdentityFields() : undefined
+  const RING_CAP = 512
+  const ring = detail ? new Array(RING_CAP) : []
+  let ringHead = 0, ringCount = 0, dropped = 0
   function localRecord(event, values, identity) {
     const at=now(), next=++seq
-    if (![session,next,at].every(v=>Number.isFinite(v)&&v>=0&&v<=1e15) || !['main','worker','host'].includes(source)) return null
-    return {v:1,session,source,seq:next,at,event,...sanitizeFields(values),...sanitizeFields(identity),...sanitizeProducerIdentity(identity)}
+    if (!Number.isFinite(session) || session < 0 || session > 1e15 || !Number.isFinite(next) || next < 0 || next > 1e15 || !Number.isFinite(at) || at < 0 || at > 1e15 || (source !== 'main' && source !== 'worker' && source !== 'host')) return null
+    const base = {v:1,session,source,seq:next,at,event,...sanitizeFields(values)}
+    if (identity) Object.assign(base, sanitizeFields(identity), sanitizeProducerIdentity(identity))
+    return base
   }
   function output(event, values) { const identity=provenance(event); const record=localRecord(event,values,identity); if(record) {try{sink(record)}catch{}} }
   function flush() {
     timer=undefined
     if(detail) {
-      if(dropped) ring.push(sanitizeRecord({v:1,session,source,seq:++seq,at:now(),event:'summary',dropped,...producerIdentityFields()}))
-      for(let i=0;i<ring.length;i+=64) { const batch=ring.slice(i,i+64); try{if(batchSink)batchSink(batch);else for(const row of batch)sink(row)}catch{} }
-      ring.length=0;dropped=0;return
+      const total = ringCount + (dropped ? 1 : 0)
+      const summaryRow = dropped ? sanitizeRecord({v:1,session,source,seq:++seq,at:now(),event:'summary',dropped,...producerIdentityFields()}) : null
+      for (let emittedIdx = 0; emittedIdx < total; emittedIdx += 64) {
+        const batchLen = Math.min(64, total - emittedIdx)
+        const batch = new Array(batchLen)
+        for (let j = 0; j < batchLen; j++) {
+          const idx = emittedIdx + j
+          if (idx < ringCount) {
+            const slot = (ringHead + idx) & (RING_CAP - 1)
+            batch[j] = ring[slot]
+            ring[slot] = undefined
+          } else {
+            batch[j] = summaryRow
+          }
+        }
+        try { if (batchSink) batchSink(batch); else for (let j = 0; j < batch.length; j++) sink(batch[j]) } catch {}
+      }
+      ringHead = 0; ringCount = 0; dropped = 0; return
     }
     if (suppressed) output('summary',{suppressed})
     for (const [event, row] of aggregates) output(event,{...row.last,sampleCount:row.count})
@@ -181,8 +198,8 @@ export function createRenderDiagnostics({enabled=false, detail=false, session=0,
       if(detail) {
         const identity=provenance(event)
         const row=localRecord(event,values,identity)
-        if(ring.length>=512){ring.shift();dropped++}
-        if(row)ring.push(row)
+        if(ringCount>=RING_CAP){ring[ringHead]=undefined;ringHead=(ringHead+1)&(RING_CAP-1);ringCount--;dropped++}
+        if(row){ring[(ringHead+ringCount)&(RING_CAP-1)]=row;ringCount++}
         return
       }
       // At most 8 immediate records plus one latest/count per fixed event kind each second.
@@ -190,7 +207,7 @@ export function createRenderDiagnostics({enabled=false, detail=false, session=0,
       else {suppressed++;const row=aggregates.get(event);aggregates.set(event,{count:(row?.count||0)+1,last:sanitizeFields(values)})}
     },
     flush() {if(timer!==undefined)cancel(timer);flush()},
-    close() {if(timer!==undefined)cancel(timer);timer=undefined;aggregates.clear();ring.length=0},
+    close() {if(timer!==undefined)cancel(timer);timer=undefined;aggregates.clear();for(let i=0;i<ringCount;i++)ring[(ringHead+i)&(RING_CAP-1)]=undefined;ringHead=0;ringCount=0},
   }
 }
 let gpuSink
@@ -209,8 +226,7 @@ export function sanitizeBatch(value) {return Array.isArray(value)&&value.length<
 export function renderRequestCategories(payload) {
   const p=payload&&typeof payload==='object'?payload:{}
   const o=p.options&&typeof p.options==='object'?p.options:{}
-  const commands=['display-read-pixel','display-capture-content','display-import','gpu-memory','park-gpu','lose-device','navigation-diagnostic']
-  const commandCode=p.command===undefined?1:(commands.includes(p.command)?commands.indexOf(p.command)+2:0)
+  const commandCode=p.command===undefined?1:(REQUEST_COMMANDS.get(p.command)??0)
   const renderIntent=o.renderIntent==='preview'?1:o.renderIntent==='settled'?2:o.renderIntent==='canvas'?3:0
   const isRender=p.command===undefined && !!p.options
   return {documentEnvelope:p.document!==undefined?1:p.documentPatch!==undefined?2:0,retainInteractionGraph:o.retainInteractionGraph===true,interactionNative:o.interactionNative===true,interactionOwner:o.interactionOwner,interactionGeneration:o.interactionGeneration,interactionBranch:o.interactionBranch,commandCode,purpose:!isRender?5:p.png||o.exportRegion?4:renderIntent||0,

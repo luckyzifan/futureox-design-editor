@@ -21,6 +21,8 @@ import { GlassEffectPanel, createGlassEffect, prepareGlassFill } from './GlassEf
 import { SketchFrameTemplates } from './SketchTemplateBrowser'
 import { GraphicTemplatePanel } from './GraphicTemplatePanel'
 import { CanvasContextMenu } from './CanvasContextMenu'
+import { ActionContextMenu } from './ActionContextMenu'
+import { removeSketchExportFormatIndex } from './export-metadata'
 import { propertyUnits, dashInUnits, styleUnitDescription } from './property-units'
 import { UnitNumberField } from './UnitNumberField'
 import { ScaleInspector } from './ScaleInspector'
@@ -105,6 +107,7 @@ import {
   stroke,
   effect,
   container,
+  uid,
 } from './model'
 import { backdropEffect } from './kernel/render-dependency'
 const effects: Record<Effect['kind'], string> = {
@@ -154,6 +157,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const shortcutProfileMode = useShortcutProfileMode()
   const { locale, tr } = usePropertyText()
   const [context, setContext] = useState<{ x: number; y: number } | null>(null)
+  const [rowContext, setRowContext] = useState<
+    | { kind: 'paint'; field: StyleField; index: number; itemId: string; x: number; y: number }
+    | { kind: 'export'; index: number; x: number; y: number }
+    | null
+  >(null)
   const [presetFrameId, setPresetFrameId] = useState<string | null>(null)
   const [blurToOpen, setBlurToOpen] = useState<string | null>(null)
   const [spatialOpen, setSpatialOpen] = useState<SpatialKind | null>(null)
@@ -198,11 +206,60 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   useEffect(() => {
     setPaintRow(null)
     setContext(null)
+    setRowContext(null)
     setPresetFrameId(null)
     setBlurToOpen(null)
     setSpatialOpen(null)
     setGlassToOpen(null)
-  }, [selectionKey])
+  }, [selectionKey, editor.sessionGeneration])
+  const blendMenuLabel = tr('混合模式')
+  useEffect(() => {
+    let previewingMenuBlend = false
+    const clearBlendPreview = () => {
+      if (!previewingMenuBlend) return
+      previewingMenuBlend = false
+      editor.clearTransientPreview()
+    }
+    const onMouseOver = (event: MouseEvent) => {
+      const target = event.target as Element | null
+      const option = target?.closest<HTMLElement>('.menu-select-menu[role="listbox"] [role="option"][data-value]')
+      const menuEl = option?.closest<HTMLElement>('.menu-select-menu[role="listbox"]')
+      if (!option || !menuEl || menuEl.getAttribute('aria-label') !== blendMenuLabel) return
+      const value = option.dataset.value as NodeBlend | undefined
+      if (!value || !editor.state.selection.length) return
+      const validBlend = value === 'pass-through' || blends.includes(value as Blend)
+      if (!validBlend) return
+      previewingMenuBlend = true
+      editor.setTransientPreview(draft => {
+        for (const id of editor.state.selection) {
+          const nodeTarget = draft.nodes[id]
+          if (nodeTarget) nodeTarget.blend = value
+        }
+      })
+    }
+    const onMouseOut = (event: MouseEvent) => {
+      if (!previewingMenuBlend) return
+      const related = event.relatedTarget as Element | null
+      const relatedMenu = related?.closest<HTMLElement>('.menu-select-menu[role="listbox"]')
+      if (relatedMenu && relatedMenu.getAttribute('aria-label') === blendMenuLabel) return
+      clearBlendPreview()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') clearBlendPreview()
+    }
+    const onPointerDown = () => { clearBlendPreview() }
+    document.addEventListener('mouseover', onMouseOver, true)
+    document.addEventListener('mouseout', onMouseOut, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => {
+      document.removeEventListener('mouseover', onMouseOver, true)
+      document.removeEventListener('mouseout', onMouseOut, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      clearBlendPreview()
+    }
+  }, [editor, blendMenuLabel])
   const relaunchActions = useMemo(
     () => (n ? nodeRelaunchActions(s.doc, n.id) : pageRelaunchActions(s.doc, s.page)),
     [s.doc, n, s.page],
@@ -777,6 +834,58 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       { value: 'perspective', label: locale === 'en' ? 'Perspective' : '透视', disabled: !!n.spatial?.perspective || n.kind !== 'frame' || !!n.graphic },
     ] : []),
   ]
+  const canQuick3D = allowSpatial && !['slice', 'section'].includes(n.kind)
+  const quick3DButton = canQuick3D ? (
+    <button
+      type="button"
+      className="inspector-3d-quick-btn"
+      data-testid="inspector-3d-quick-entry"
+      aria-pressed={!!n.spatial?.pose}
+      aria-label={locale === 'en' ? '2.5D / 3D Transform' : '2.5D / 3D 变换'}
+      title={locale === 'en' ? '2.5D / 3D Transform' : '2.5D / 3D 变换'}
+      disabled={layerLocked || s.busy || editor.interactionActive}
+      onClick={() => {
+        if (n.spatial?.pose) {
+          setSpatialOpen(current => current === 'pose' ? null : 'pose')
+        } else if (addSpatialEffect(editor, n.id, 'pose')) {
+          setSpatialOpen('pose')
+        }
+      }}
+    >
+      3D
+    </button>
+  ) : null
+  const handleInspectorRowContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (sketchPropertyLock || sketchLocked || s.busy || editor.interactionActive) return
+    const target = event.target as HTMLElement | null
+    if (!target || target.closest('input, textarea, select, [contenteditable="true"]')) return
+    const paintEl = target.closest<HTMLElement>('[data-paint-row][data-paint-field]')
+    if (paintEl && event.currentTarget.contains(paintEl)) {
+      const field = paintEl.dataset.paintField as StyleField | undefined
+      const index = Number(paintEl.dataset.paintIndex)
+      if ((field === 'fills' || field === 'strokes' || field === 'effects') &&
+          Number.isInteger(index) && index >= 0 && index < n[field].length) {
+        event.preventDefault()
+        event.stopPropagation()
+        const itemId = paintEl.dataset.paintId || n[field][index].id
+        setPaintRow({ field, id: itemId })
+        setContext(null)
+        setRowContext({ kind: 'paint', field, index, itemId, x: event.clientX, y: event.clientY })
+        return
+      }
+    }
+    const exportEl = target.closest<HTMLElement>('.node-export-setting')
+    if (exportEl && event.currentTarget.contains(exportEl)) {
+      const allExports = [...event.currentTarget.querySelectorAll<HTMLElement>('.node-export-setting')]
+      const index = allExports.indexOf(exportEl)
+      if (index >= 0 && n.exportSettings && index < n.exportSettings.length) {
+        event.preventDefault()
+        event.stopPropagation()
+        setContext(null)
+        setRowContext({ kind: 'export', index, x: event.clientX, y: event.clientY })
+      }
+    }
+  }
   return (
     <>
     <aside className="inspector" data-node-id={n.id} data-node-name={n.name} data-geometry-mode={uiMode} data-sketch-locked={sketchPropertyLock || undefined} aria-label={propertyOwnerLabel(n.name, locale)}>
@@ -863,7 +972,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       </div>
       <fieldset className="inspector-edit-scope" disabled={sketchPropertyLock} data-testid="inspector-edit-scope">
       {sketchStyles && !sketchPoints && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
-      <div className="inspector-scroll">
+      <div className="inspector-scroll" onContextMenu={handleInspectorRowContextMenu}>
         <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
         {insideBooleanParent && (
@@ -1093,6 +1202,18 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 {rawOpacityControl}
               </PropertyVariableSlot>
             ) : rawOpacityControl
+            const previewLayerBlend = (hovered: NodeBlend | null) => {
+              if (!hovered) {
+                editor.clearTransientPreview()
+                return
+              }
+              editor.setTransientPreview(draft => {
+                for (const id of ids) {
+                  const target = draft.nodes[id]
+                  if (target) target.blend = hovered
+                }
+              })
+            }
             const blendControl = (
               <label className="labeled-select">{tr("混合模式")}<MenuSelect
                   label={tr("混合模式")}
@@ -1101,11 +1222,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     { value: 'pass-through', label: blendModeLabel('pass-through', locale) },
                     ...blends.map((b) => ({ value: b, label: blendModeLabel(b, locale) })),
                   ]}
-                  onChange={(value) =>
+                  onChange={(value) => {
+                    editor.clearTransientPreview()
                     update((n) => {
                       n.blend = value
                     })
-                  }
+                  }}
                 /></label>
             )
             const hasCorners = ['rectangle', 'frame', 'section'].includes(n.kind)
@@ -1142,6 +1264,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       { value: 'pass-through', label: blendModeLabel('pass-through', locale) },
                       ...blends.map((b) => ({ value: b, label: blendModeLabel(b, locale) })),
                     ]}
+                    onOptionHover={previewLayerBlend}
                     onChange={(value) =>
                       update((n) => {
                         n.blend = value
@@ -1581,7 +1704,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           onEditBlur={onEditBlur} blurReadout={blurReadout} backdropFillNotice={backdropFillNotice}
           glassToOpen={glassToOpen} setGlassToOpen={setGlassToOpen}
           blurToOpen={blurToOpen} setBlurToOpen={setBlurToOpen} /> : <section data-property-section="effects">
-          <h3>{tr("效果")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="effects" />}{removeStacks ? stackButton('effects') : uiMode === 'figma'
+          <h3>{tr("效果")}<span className="inspector-heading-actions">{quick3DButton}{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="effects" />}{removeStacks ? stackButton('effects') : uiMode === 'figma'
             ? <EffectsAddMenu items={effectAddItems} onChoose={addEffectChoice} label={tr("添加效果")} />
             : <select
               aria-label={tr("添加效果")}
@@ -1972,7 +2095,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </section>}
         {allowSpatial && (sketchStyles || n.spatial || n.kind === 'frame' && !n.graphic &&
           n.children.some(id => s.doc.nodes[id]?.spatial)) && <section data-property-section="spatial-effects">
-          <h3>{locale === 'en' ? 'Transform effects' : '变换效果'}</h3>
+          <h3>{locale === 'en' ? 'Transform effects' : '变换效果'}{sketchStyles && <span className="inspector-heading-actions">{quick3DButton}</span>}</h3>
           {sketchStyles && <AppSelect
             ariaLabel={tr("添加 3D 效果")}
             className="sketch-effects-add-select"
@@ -2021,6 +2144,115 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       </div>
       </fieldset>
       {context && <CanvasContextMenu editor={editor} x={context.x} y={context.y} origin="inspector" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)} />}
+      {rowContext && (() => {
+        const en = locale === 'en'
+        if (rowContext.kind === 'paint') {
+          const { field, index } = rowContext
+          const item = n[field][index]
+          if (!item) return null
+          return (
+            <ActionContextMenu
+              className="inspector-row-context-menu"
+              point={{ x: rowContext.x, y: rowContext.y }}
+              label={tr(stackNames[field])}
+              onClose={() => setRowContext(null)}
+            >
+              <button type="button" role="menuitem" data-menu-command="copy-row" onClick={() => {
+                setRowContext(null)
+                if (field !== 'effects') {
+                  copyPaintRow(field as PaintRowField, item as Paint | Stroke)
+                } else {
+                  try { void navigator.clipboard?.writeText?.(JSON.stringify(item)) } catch {}
+                }
+              }}>
+                {en ? 'Copy' : '复制'}
+              </button>
+              <button type="button" role="menuitem" data-menu-command="duplicate-row" disabled={n[field].length >= 16} onClick={() => {
+                setRowContext(null)
+                rowEdit(node => {
+                  if (field === 'effects') {
+                    const source = node.effects[index]
+                    if (source && node.effects.length < 16) {
+                      node.effects.splice(index + 1, 0, { ...(JSON.parse(JSON.stringify(source)) as Effect), id: uid() })
+                    }
+                  } else {
+                    duplicatePaintRow(node, field as PaintRowField, index)
+                  }
+                }, `复制${stackNames[field]}`)
+              }}>
+                {en ? 'Duplicate' : '创建副本'}
+              </button>
+              <button type="button" role="menuitem" data-menu-command="toggle-row-visibility" onClick={() => {
+                setRowContext(null)
+                if (field === 'effects' && item.visible) onEditBlur?.(null)
+                update(node => {
+                  const current = node[field][index]
+                  if (!current) return
+                  current.visible = !current.visible
+                  if (field === 'fills') clearWholeTextRunColor(node)
+                }, '切换可见性')
+              }}>
+                {item.visible ? (en ? 'Hide' : '隐藏') : (en ? 'Show' : '显示')}
+              </button>
+              <div role="separator" />
+              <button type="button" role="menuitem" data-menu-command="delete-row" onClick={() => {
+                setRowContext(null)
+                if (field === 'effects') onEditBlur?.(null)
+                rowEdit(node => {
+                  if (field === 'effects') {
+                    if (node.effects[index]) node.effects.splice(index, 1)
+                  } else {
+                    removePaintRow(node, field as PaintRowField, index)
+                  }
+                }, `删除${stackNames[field]}`)
+              }}>
+                {en ? 'Delete' : '删除'}
+              </button>
+            </ActionContextMenu>
+          )
+        }
+        const setting = n.exportSettings?.[rowContext.index]
+        if (!setting) return null
+        const exportIndex = rowContext.index
+        return (
+          <ActionContextMenu
+            className="inspector-row-context-menu"
+            point={{ x: rowContext.x, y: rowContext.y }}
+            label={en ? 'Export setting' : '导出设置'}
+            onClose={() => setRowContext(null)}
+          >
+            <button type="button" role="menuitem" data-menu-command="copy-row" onClick={() => {
+              setRowContext(null)
+              try { void navigator.clipboard?.writeText?.(JSON.stringify(setting)) } catch {}
+            }}>
+              {en ? 'Copy' : '复制'}
+            </button>
+            <button type="button" role="menuitem" data-menu-command="duplicate-row" disabled={(n.exportSettings?.length ?? 0) >= 16} onClick={() => {
+              setRowContext(null)
+              rowEdit(node => {
+                const list = node.exportSettings
+                if (list && list[exportIndex] && list.length < 16) {
+                  list.splice(exportIndex + 1, 0, { ...(JSON.parse(JSON.stringify(list[exportIndex])) as NonNullable<DesignNode['exportSettings']>[number]), id: uid() })
+                }
+              }, '复制导出设置')
+            }}>
+              {en ? 'Duplicate' : '创建副本'}
+            </button>
+            <div role="separator" />
+            <button type="button" role="menuitem" data-menu-command="delete-row" onClick={() => {
+              setRowContext(null)
+              rowEdit((node, doc) => {
+                if (node.exportSettings && node.exportSettings[exportIndex]) {
+                  node.exportSettings.splice(exportIndex, 1)
+                  removeSketchExportFormatIndex(doc, node, exportIndex)
+                }
+              }, '删除导出设置')
+            }}>
+              {en ? 'Delete' : '删除'}
+            </button>
+          </ActionContextMenu>
+        )
+      })()}
     </aside>
     {presetFrameId === n.id && presetGate === 'ready' && <FramePresetPanel editor={editor} intent="apply" onClose={() => setPresetFrameId(null)} />}
     </>
