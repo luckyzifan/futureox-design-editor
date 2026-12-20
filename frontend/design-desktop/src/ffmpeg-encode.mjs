@@ -1,22 +1,30 @@
-// Resolve the bundled FFmpeg and hand that path to the Rust sidecar.
-// The renderer receives bytes, never a filesystem path. PATH is a dev-only
-// fallback used when dist/bin/ffmpeg is absent; a packaged app does not use it.
+// Resolve FFmpeg strictly under trusted host policy (bundled -> trusted host
+// env override -> verified OS standard install path -> dev-only PATH).
+// The renderer receives bytes, never a filesystem path, and can never specify
+// or override the FFmpeg executable path.
 import { randomUUID } from 'node:crypto'
-import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { execFile, spawn } from 'node:child_process'
+import { accessSync, constants as fsConstants, statSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
 export const VIDEO_LIMITS = {
-  maxFrames: 300,
+  maxFrames: 1800,
+  sidecarMaxFrames: 300,
   maxFrameBytes: 8 * 1024 * 1024,
-  maxTotalBytes: 64 * 1024 * 1024,
-  maxOutputBytes: 64 * 1024 * 1024,
-  maxAudioBytes: 4 * 1024 * 1024,
+  maxTotalBytes: 256 * 1024 * 1024,
+  maxOutputBytes: 128 * 1024 * 1024,
+  maxAudioBytes: 16 * 1024 * 1024,
   minFps: 1,
   maxFps: 60,
+}
+
+const TRUSTED_STANDARD_FFMPEG_PATHS = {
+  darwin: ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg'],
+  linux: ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg'],
+  win32: ['C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe', 'C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe'],
 }
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -85,20 +93,42 @@ export function ffmpegExecutableName(platform = process.platform) {
   return platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
 }
 
-function lookupOnPath(name, env, exists) {
+function isAbsolutePlatformPath(candidate, platform) {
+  if (typeof candidate !== 'string' || !candidate || /[\u0000-\u001f]/.test(candidate)) return false
+  return platform === 'win32' ? path.win32.isAbsolute(candidate) : path.posix.isAbsolute(candidate)
+}
+
+function defaultExecutableCheck(candidate, platform) {
+  try {
+    if (!statSync(candidate).isFile()) return false
+    if (platform !== 'win32') accessSync(candidate, fsConstants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function trustedStandardFfmpegPaths(platform = process.platform) {
+  return TRUSTED_STANDARD_FFMPEG_PATHS[platform] ?? []
+}
+
+function lookupOnPath(name, env, check) {
   const pathEnv = env.PATH || env.Path || ''
   for (const directory of pathEnv.split(path.delimiter)) {
     if (!directory) continue
     const candidate = path.join(directory, name)
-    if (exists(candidate)) return candidate
+    if (check(candidate)) return candidate
   }
   return null
 }
 
 /**
- * Packaged apps resolve `resourcesPath/bin/ffmpeg` only.
- * Development prefers `resourcesRoot/bin/ffmpeg` (dist/bin) and may fall
- * back to PATH when that file is missing.
+ * Trusted host-owned FFmpeg resolution order (fail closed):
+ * 1. Bundled binary (`resourcesPath/bin/ffmpeg` in packaged apps, `resourcesRoot/bin/ffmpeg` in dev)
+ * 2. Trusted host env override (`FUTUREOX_FFMPEG_PATH`, must be an absolute executable path)
+ * 3. Verified standard host install locations (e.g. macOS Homebrew `/opt/homebrew/bin/ffmpeg`,
+ *    `/usr/local/bin/ffmpeg`, Linux `/usr/bin/ffmpeg`, Windows Program Files)
+ * 4. Unpackaged dev-only `PATH` lookup (never used in packaged apps).
  */
 export function resolveBundledFfmpegPath({
   packaged,
@@ -106,15 +136,29 @@ export function resolveBundledFfmpegPath({
   resourcesRoot,
   platform = process.platform,
   env = process.env,
-  exists = existsSync,
+  exists,
+  isExecutable,
 } = {}) {
   const name = ffmpegExecutableName(platform)
+  const check = isExecutable ?? (exists ? candidate => Boolean(exists(candidate)) : candidate => defaultExecutableCheck(candidate, platform))
   const root = packaged ? resourcesPath : resourcesRoot
-  if (typeof root !== 'string' || !root) return { path: null, source: 'missing' }
-  const bundled = path.join(root, 'bin', name)
-  if (exists(bundled)) return { path: bundled, source: 'bundled' }
+  if (typeof root === 'string' && root) {
+    const bundled = path.join(root, 'bin', name)
+    if (check(bundled)) return { path: bundled, source: 'bundled' }
+  }
+  const hostOverride = typeof env?.FUTUREOX_FFMPEG_PATH === 'string' ? env.FUTUREOX_FFMPEG_PATH.trim() : ''
+  if (hostOverride) {
+    if (isAbsolutePlatformPath(hostOverride, platform) && check(hostOverride)) {
+      return { path: hostOverride, source: 'host-env' }
+    }
+    // Fail closed if the host explicitly configured an invalid/non-executable override.
+    return { path: null, source: 'missing' }
+  }
+  for (const standardPath of trustedStandardFfmpegPaths(platform)) {
+    if (check(standardPath)) return { path: standardPath, source: 'host-standard' }
+  }
   if (!packaged) {
-    const found = lookupOnPath(name, env, exists)
+    const found = lookupOnPath(name, env ?? {}, check)
     if (found) return { path: found, source: 'path' }
   }
   return { path: null, source: 'missing' }
@@ -126,7 +170,7 @@ function fail(code, message) {
 
 export function pngFrameBuffers(frames) {
   if (!Array.isArray(frames) || frames.length < 1 || frames.length > VIDEO_LIMITS.maxFrames) {
-    throw fail('INVALID_REQUEST', 'Frame count must be from 1 to 300')
+    throw fail('INVALID_REQUEST', `Frame count must be from 1 to ${VIDEO_LIMITS.maxFrames}`)
   }
   let total = 0
   return frames.map((frame, index) => {
@@ -153,7 +197,7 @@ export function pngFrameBuffers(frames) {
       throw fail('INVALID_REQUEST', `Frame ${index + 1} is not a bounded PNG`)
     }
     total += buffer.length
-    if (total > VIDEO_LIMITS.maxTotalBytes) throw fail('TOO_LARGE', 'PNG sequence exceeds 64 MiB')
+    if (total > VIDEO_LIMITS.maxTotalBytes) throw fail('TOO_LARGE', 'PNG sequence exceeds byte budget')
     return buffer
   })
 }
@@ -166,14 +210,114 @@ function outputMagicOk(container, bytes) {
   return head.includes(Buffer.from('ftyp'))
 }
 
-export async function encodeVideoWithSidecar({ sidecar, ffmpegPath, format, fps, frames, audio }) {
-  if (!sidecar || typeof sidecar.request !== 'function') throw fail('BACKEND_UNAVAILABLE', 'Desktop backend is not running')
+/**
+ * Streams PNG frames into FFmpeg via `image2pipe` stdin with backpressure so
+ * long clips (up to 1800 frames / 30s @ 60fps / 75s @ 24fps) encode without
+ * staging 1800 separate PNG files on disk or unbounded memory growth.
+ */
+export async function encodeVideoStreaming({
+  ffmpegPath,
+  format,
+  fps,
+  frames,
+  audio,
+  spawnProcess = spawn,
+  timeoutMs = 240_000,
+}) {
+  if (format !== 'mp4' && format !== 'webm') throw fail('INVALID_REQUEST', 'Video format must be mp4 or webm')
+  if (!Number.isInteger(fps) || fps < VIDEO_LIMITS.minFps || fps > VIDEO_LIMITS.maxFps) {
+    throw fail('INVALID_REQUEST', 'Frame rate must be an integer from 1 to 60')
+  }
+  if (typeof ffmpegPath !== 'string' || !path.isAbsolute(ffmpegPath)) {
+    throw fail('FFMPEG_UNAVAILABLE', 'FFmpeg executable is unavailable')
+  }
+  const buffers = pngFrameBuffers(frames)
+  if (audio !== undefined && (!(audio instanceof Uint8Array) || audio.byteLength <= 44 || audio.byteLength > VIDEO_LIMITS.maxAudioBytes)) {
+    throw fail('INVALID_REQUEST', 'Mixed audio must be bounded PCM wave bytes')
+  }
+  const root = await mkdtemp(path.join(tmpdir(), `futureox-ffmpeg-stream-${randomUUID()}-`))
+  try {
+    const outputPath = path.join(root, `motion.${format}`)
+    const audioPath = audio === undefined ? undefined : path.join(root, 'mixed.wav')
+    if (audioPath) await writeFile(audioPath, audio, { mode: 0o600 })
+    const args = [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-f', 'image2pipe', '-vcodec', 'png', '-framerate', String(fps), '-i', 'pipe:0',
+      ...(audioPath ? ['-f', 'wav', '-i', audioPath, '-map', '0:v:0', '-map', '1:a:0'] : []),
+      '-frames:v', String(buffers.length),
+      '-vf', 'scale=ceil(iw/2)*2:ceil(ih/2)*2',
+      ...(format === 'mp4'
+        ? ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-movflags', '+faststart']
+        : ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '6', '-b:v', '0', '-crf', '34', '-pix_fmt', 'yuva420p']),
+      ...(audioPath
+        ? ['-c:a', format === 'mp4' ? 'aac' : 'libopus', '-b:a', '128k', '-shortest']
+        : ['-an']),
+      outputPath,
+    ]
+    await new Promise((resolve, reject) => {
+      const child = spawnProcess(ffmpegPath, args, {
+        stdio: ['pipe', 'ignore', 'pipe'],
+        windowsHide: true,
+      })
+      let settled = false
+      const finish = (err) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        if (err) reject(err)
+        else resolve()
+      }
+      const timer = setTimeout(() => {
+        try { child.kill('SIGKILL') } catch {}
+        finish(fail('BACKEND_TIMEOUT', 'Video encoding timed out'))
+      }, timeoutMs)
+      child.stderr?.on('data', () => { /* drain bounded stderr without leaking details */ })
+      child.once('error', () => finish(fail('FFMPEG_UNAVAILABLE', 'FFmpeg process failed to start')))
+      child.once('close', (code) => {
+        if (code === 0) finish(null)
+        else finish(fail('VIDEO_ENCODE_FAILED', 'FFmpeg streaming encode failed'))
+      })
+      void (async () => {
+        try {
+          for (const buf of buffers) {
+            if (settled) return
+            if (!child.stdin.write(buf)) {
+              await new Promise((res) => child.stdin.once('drain', res))
+            }
+          }
+          child.stdin.end()
+        } catch {
+          // Pipe closure will surface via child close/error.
+        }
+      })()
+    })
+    const bytes = await readFile(outputPath)
+    if (bytes.length < 8 || bytes.length > VIDEO_LIMITS.maxOutputBytes || !outputMagicOk(format, bytes)) {
+      throw fail('VIDEO_ENCODE_FAILED', 'FFmpeg did not write a bounded MP4 or WebM file')
+    }
+    return {
+      status: 'ok',
+      bytes,
+      mime: format === 'mp4' ? 'video/mp4' : 'video/webm',
+      container: format,
+      byteLength: bytes.length,
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
+export async function encodeVideoWithSidecar({ sidecar, ffmpegPath, format, fps, frames, audio, spawnProcess }) {
   if (format !== 'mp4' && format !== 'webm') throw fail('INVALID_REQUEST', 'Video format must be mp4 or webm')
   if (!Number.isInteger(fps) || fps < VIDEO_LIMITS.minFps || fps > VIDEO_LIMITS.maxFps) {
     throw fail('INVALID_REQUEST', 'Frame rate must be an integer from 1 to 60')
   }
   if (typeof ffmpegPath !== 'string' || !path.isAbsolute(ffmpegPath)) throw fail('FFMPEG_UNAVAILABLE', 'Bundled FFmpeg is not installed')
   const buffers = pngFrameBuffers(frames)
+  if (buffers.length > VIDEO_LIMITS.sidecarMaxFrames) {
+    return encodeVideoStreaming({ ffmpegPath, format, fps, frames: buffers, audio, ...(spawnProcess ? { spawnProcess } : {}) })
+  }
+  if (!sidecar || typeof sidecar.request !== 'function') throw fail('BACKEND_UNAVAILABLE', 'Desktop backend is not running')
   if (audio !== undefined && (!(audio instanceof Uint8Array) || audio.byteLength <= 44 || audio.byteLength > VIDEO_LIMITS.maxAudioBytes)) {
     throw fail('INVALID_REQUEST', 'Mixed audio must be bounded PCM wave bytes')
   }
