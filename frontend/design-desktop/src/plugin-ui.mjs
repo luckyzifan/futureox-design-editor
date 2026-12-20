@@ -264,6 +264,28 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
       if (!isTrustedSender(event, child, true)) return
       try { send('design-desktop:plugin-ui-message', { pluginMessage: jsonPluginMessage(value?.pluginMessage) }) } catch { /* Drop malformed UI messages. */ }
     })
+    ipcMain.on('design-desktop:plugin-ui-drop', (event, value) => {
+      if (!isTrustedSender(event, child, true)) return
+      try {
+        const drop = value?.pluginDrop
+        if (!drop || typeof drop !== 'object' || !Array.isArray(drop.items) || drop.items.length === 0 || drop.items.length > 8) return
+        const clientX = Number.isFinite(drop.clientX) ? drop.clientX : 0
+        const clientY = Number.isFinite(drop.clientY) ? drop.clientY : 0
+        const allowed = new Set(['image/svg+xml', 'text/plain'])
+        const items = []
+        let bytes = 0
+        for (const entry of drop.items) {
+          if (!entry || typeof entry.type !== 'string' || typeof entry.data !== 'string' || !allowed.has(entry.type)) return
+          bytes += Buffer.byteLength(entry.data, 'utf8')
+          if (bytes > 512 * 1024) return
+          items.push({ type: entry.type, data: entry.data })
+        }
+        const dropMetadata = drop.dropMetadata === undefined ? undefined : jsonPluginMessage(drop.dropMetadata)
+        send('design-desktop:plugin-ui-drop', {
+          pluginDrop: { clientX, clientY, items, ...(dropMetadata === undefined ? {} : { dropMetadata }) },
+        })
+      } catch { /* Drop malformed pluginDrop payloads. */ }
+    })
     ipcMain.handle('design-desktop:plugin-ui-fetch', async (event, value) => {
       const owner = child
       if (!isTrustedSender(event, owner, true)) return { ok: false, error: 'Plugin UI network permission denied' }

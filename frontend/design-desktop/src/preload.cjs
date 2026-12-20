@@ -328,6 +328,8 @@ contextBridge.exposeInMainWorld(
       setUiVisible: value => invoke('plugins-ui-visible', value),
       onUiMessage: callback => subscribe('design-desktop:plugin-ui-message', callback,
         value => !!value && typeof value === 'object' && Object.hasOwn(value, 'pluginMessage')),
+      onUiDrop: callback => subscribe('design-desktop:plugin-ui-drop', callback,
+        value => !!value && typeof value === 'object' && !!value.pluginDrop && Array.isArray(value.pluginDrop.items)),
       onUiClosed: callback => subscribe('design-desktop:plugin-ui-closed', callback,
         value => !!value && value.closed === true),
       onLaunch: callback => subscribe('design-desktop:plugin-launch', callback,

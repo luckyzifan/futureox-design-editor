@@ -57,6 +57,7 @@ export interface PluginBridge {
   resizeUi(request: { width: number; height: number }): Promise<DesktopResult>
   setUiVisible(request: { visible: boolean }): Promise<DesktopResult>
   onUiMessage(callback: (message: { pluginMessage: unknown }) => void): () => void
+  onUiDrop?(callback: (message: { pluginDrop: { clientX: number; clientY: number; items: Array<{ type: string; data: string }>; dropMetadata?: unknown } }) => void): () => void
   onUiClosed(callback: () => void): () => void
   onLaunch(callback: (message: { grant: string }) => void): () => void
   /** Catalog rescans rotate grants; refresh cached plugin lists. */

@@ -265,6 +265,44 @@ export class PluginController {
     return handled
   }
 
+  /** Deliver bounded UI `pluginDrop` items (e.g. `image/svg+xml`, `text/plain`)
+   * to an active Figma design plugin's `figma.on('drop')` listeners (#4189). */
+  async dispatchItemDrop(
+    items: ReadonlyArray<{ type: string; data: string }>,
+    x: number,
+    y: number,
+    dropMetadata?: unknown,
+    isCurrent: () => boolean = () => true,
+  ): Promise<boolean> {
+    if (!Array.isArray(items) || items.length === 0 || items.length > 8 || !Number.isFinite(x) || !Number.isFinite(y)) {
+      return false
+    }
+    const allowedTypes = new Set(['image/svg+xml', 'text/plain'])
+    const safeItems: Array<{ type: string; data: string }> = []
+    let totalBytes = 0
+    const encoder = new TextEncoder()
+    for (const item of items) {
+      if (!item || typeof item.type !== 'string' || typeof item.data !== 'string' || !allowedTypes.has(item.type)) {
+        return false
+      }
+      totalBytes += encoder.encode(item.data).byteLength
+      if (totalBytes > PLUGIN_LIMITS.messageBytes) return false
+      safeItems.push({ type: item.type, data: item.data })
+    }
+    let metaJson = 'undefined'
+    if (dropMetadata !== undefined) {
+      const encoded = JSON.stringify(dropMetadata)
+      if (encoded === undefined || encoded.length > 65536) return false
+      metaJson = encoded
+    }
+    let handled = false
+    await this.dispatch(() => {
+      if (!isCurrent() || !this.watches('drop')) return
+      return `globalThis.__deliverPluginItemDrop(${JSON.stringify(safeItems)}, ${JSON.stringify(x)}, ${JSON.stringify(y)}, ${metaJson})`
+    }, (context, result) => { handled = context.eq(result, context.true) })
+    return handled
+  }
+
   /** Figma fires `run` once when the plugin starts, after the main script registered
    * its handlers. The host never collects quick-action parameters, so the event has
    * no parameters property, the same shape Figma sends when the parameter UI was skipped. */

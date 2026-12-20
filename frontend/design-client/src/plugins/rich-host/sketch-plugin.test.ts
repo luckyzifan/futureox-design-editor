@@ -736,3 +736,114 @@ it('keeps strict Sketch index writes, cross-page writes, and auto-layout reorder
     expect(ed.canUndo).toBe(false)
   } finally { run.close() }
 })
+
+describe('Sketch compatibility issues (#4281, #4250, #4249)', () => {
+  afterEach(() => {
+    for (const ed of editors.splice(0)) ed.dispose()
+  })
+
+  it('#4281 NSClassFromString reports explicit unsupported_api at call time while preserving empty-selection early exit', async () => {
+    const ed = makeEditor()
+    const before = ed.authoredDocument
+    const bundle = sketchBundle(`
+      const sketch = require('sketch')
+      function onRun() {
+        const sel = sketch.getSelectedDocument().selectedLayers
+        if (sel.isEmpty) { sketch.UI.message('Select a layer first'); return }
+        NSClassFromString('NSPasteboard').generalPasteboard()
+      }
+    `)
+    // Empty selection exits before calling NSClassFromString.
+    const emptyRun = await openPlugin(ed, bundle)
+    expect(emptyRun.notifications).toEqual(['Select a layer first'])
+    emptyRun.close()
+    expect(ed.authoredDocument).toEqual(before)
+
+    // With a selected layer, invoking NSClassFromString('NSPasteboard') throws explicit unsupported_api.
+    const rect = node('rectangle', 0, 0, 40, 40)
+    ed.change('add rect', d => { d.nodes[rect.id] = rect; d.pages[0].children.push(rect.id) })
+    ed.select([rect.id])
+    const snapshotBefore = ed.authoredDocument
+    await expect(openPlugin(ed, bundle)).rejects.toMatchObject({
+      code: 'unsupported_api',
+      message: expect.stringContaining('NSPasteboard'),
+    })
+    expect(ed.authoredDocument).toEqual(snapshotBefore)
+  })
+
+  it('#4250 expands bounded CocoaScript @import directives and rejects traversal or missing targets', async () => {
+    const ed = makeEditor()
+    const manifest = {
+      name: 'SelectPlus Compat',
+      identifier: 'qa.sketch.selectplus',
+      commands: [{ identifier: 'select-rect', name: 'Select Rectangle', script: 'select-rect.cocoascript', handler: 'onRun' }],
+    }
+    const bundle = buildSketchPluginBundle(
+      manifest,
+      new Map([
+        ['select-rect.cocoascript', `
+          // @import 'ignored-comment.js'
+          const literal = "@import 'ignored-string.js'"
+          @import 'lib/common.js';
+          @import "lib/common.js"
+          function onRun() {
+            const page = require('sketch').getSelectedDocument().selectedPage
+            new (require('sketch').ShapePath)({ parent: page, name: helperName(literal), frame: { x: 0, y: 0, width: 20, height: 20 } })
+          }
+        `],
+        ['lib/common.js', `
+          @import 'nested.js'
+          function helperName() { return NESTED_LABEL }
+        `],
+        ['lib/nested.js', `
+          @import '../select-rect.cocoascript'
+          const NESTED_LABEL = 'Imported-Via-CocoaScript'
+        `],
+      ]),
+    )
+    const run = await openPlugin(ed, bundle)
+    run.close()
+    expect(Object.values(ed.state.doc.nodes).map(n => n.name)).toContain('Imported-Via-CocoaScript')
+
+    // Reject path traversal outside Contents/Sketch/.
+    expect(() => buildSketchPluginBundle(
+      manifest,
+      new Map([['select-rect.cocoascript', `@import '../outside.js'\nfunction onRun() {}`]]),
+    )).toThrow(/cannot escape Contents\/Sketch/)
+
+    // Reject missing @import target.
+    expect(() => buildSketchPluginBundle(
+      manifest,
+      new Map([['select-rect.cocoascript', `@import 'lib/missing.js'\nfunction onRun() {}`]]),
+    )).toThrow(/could not be found/)
+  })
+
+  it('#4249 exposes legacy sketch.selectedDocument and fails closed on Selection.nativeLayers', async () => {
+    const ed = makeEditor()
+    const rect = node('rectangle', 17, 13, 23, 23); rect.name = 'Target'
+    ed.change('add rect', d => { d.nodes[rect.id] = rect; d.pages[0].children.push(rect.id) })
+    ed.select([rect.id])
+    const before = ed.authoredDocument
+
+    // context.api().selectedDocument.selectedLayers.layers works cleanly.
+    const okRun = await openPlugin(ed, sketchBundle(`
+      function onRun(context) {
+        const layers = context.api().selectedDocument.selectedLayers.layers
+        console.log(JSON.stringify(layers.map(function (l) { return l.name })))
+      }
+    `))
+    expect(JSON.parse(okRun.logs[0])).toEqual(['Target'])
+    okRun.close()
+
+    // Groupie's context.api().selectedDocument.selectedLayers.nativeLayers reports explicit unsupported_api.
+    await expect(openPlugin(ed, sketchBundle(`
+      function onRun(context) {
+        return context.api().selectedDocument.selectedLayers.nativeLayers
+      }
+    `))).rejects.toMatchObject({
+      code: 'unsupported_api',
+      message: expect.stringContaining('nativeLayers'),
+    })
+    expect(ed.authoredDocument).toEqual(before)
+  })
+})

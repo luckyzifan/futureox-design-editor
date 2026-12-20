@@ -1,4 +1,6 @@
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
+import * as clipboardExport from './clipboard-export'
+import { dispatchEditorCommand } from './editor-commands'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { blank, node } from './model'
@@ -55,4 +57,73 @@ test('#4039 a locked unrelated group never wraps the page during paste', () => {
   expect(editor.state.doc.nodes[group.id].locked).toBe(true)
   expect(editor.state.doc.nodes[group.id].children).toEqual([child.id])
   expect(editor.state.doc.nodes[backup.id].locked).toBe(false)
+})
+
+test('#4039 Sketch copy still updates OS clipboard when selection changes during async render, while cut still aborts', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const frame = node('frame', 400, 40, 500, 400); frame.name = '117'
+  const backup = node('rectangle', 200, 100, 80, 60); backup.name = '矩形备份'
+  const other = node('rectangle', 20, 20, 40, 40); other.name = '矩形'
+  const doc = blank('117')
+  doc.nodes = { [frame.id]: frame, [backup.id]: backup, [other.id]: other }
+  doc.pages[0].children = [other.id, backup.id, frame.id]
+  const editor = new Editor(doc); editors.push(editor)
+
+  let stored: { forma?: string; text?: string; svg?: string; image?: string } = {
+    text: 'stale-previous-clipboard',
+  }
+  const prevWindow = (globalThis as Record<string, unknown>).window
+  const fakeWindow = {
+    coreDesktop: {
+      version: 1,
+      clipboard: {
+        write: async (payload: typeof stored) => { stored = { ...payload }; return { status: 'ok' as const } },
+        read: async () => ({ status: 'ok' as const, ...stored }),
+      },
+    },
+  }
+  Object.defineProperty(globalThis, 'window', { value: fakeWindow, configurable: true, writable: true })
+
+  let releaseRender!: () => void
+  const renderSpy = vi.spyOn(clipboardExport, 'renderSketchClipboardRepresentations').mockImplementation(
+    (_doc, _page, selection) => new Promise(resolve => {
+      // Must receive the snapshotted selection taken before await.
+      expect(selection).toEqual([backup.id])
+      releaseRender = () => resolve({ svg: '<svg/>' })
+    }),
+  )
+  try {
+    editor.select([backup.id])
+    const copyPromise = dispatchEditorCommand(editor, 'copy', {})
+    // Yield until renderSketchClipboardRepresentations has been invoked, then change selection mid-copy.
+    await vi.waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(1))
+    editor.select([other.id])
+    releaseRender()
+    // Copy must NOT notify '复制期间选择已变化，原图层已保留' and MUST write backup's forma packet.
+    await copyPromise
+    expect(editor.state.message).not.toContain('复制期间选择已变化')
+    expect(stored.forma).toBeTruthy()
+    expect(stored.text).toBe('矩形备份')
+
+    // Subsequent paste inserts a copy of '矩形备份', never stale OS clipboard contents.
+    await dispatchEditorCommand(editor, 'paste', {})
+    const copies = editor.state.doc.pages[0].children
+      .map(id => editor.state.doc.nodes[id])
+      .filter(n => n.name === '矩形备份')
+    expect(copies).toHaveLength(2)
+
+    // Cut still aborts and keeps the original layer if selection changes mid-render.
+    editor.select([backup.id])
+    const cutPromise = dispatchEditorCommand(editor, 'cut', {})
+    await vi.waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(2))
+    editor.select([other.id])
+    releaseRender()
+    await cutPromise
+    expect(editor.state.message).toContain('复制期间选择已变化，原图层已保留')
+    expect(editor.state.doc.nodes[backup.id]).toBeTruthy()
+  } finally {
+    renderSpy.mockRestore()
+    if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window
+    else Object.defineProperty(globalThis, 'window', { value: prevWindow, configurable: true, writable: true })
+  }
 })
