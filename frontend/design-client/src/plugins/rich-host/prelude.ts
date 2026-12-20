@@ -174,6 +174,22 @@ function wrap(id) {
           default: return false
         }
       }
+      if (key === 'x' || key === 'y' || key === 'width' || key === 'height' ||
+          key === 'opacity' || key === 'cornerRadius' || key === 'arcData') {
+        if (dead.has(id)) return false
+        const snap = read(id)
+        if (!Object.prototype.hasOwnProperty.call(snap, key) || snap.type === 'PAGE' || snap.type === 'DOCUMENT') return false
+        if (key === 'arcData') return snap.type === 'ELLIPSE'
+        if (key === 'cornerRadius') {
+          switch (snap.type) {
+            case 'BOOLEAN_OPERATION': case 'COMPONENT': case 'COMPONENT_SET': case 'ELLIPSE': case 'FRAME':
+            case 'INSTANCE': case 'POLYGON': case 'RECTANGLE': case 'SECTION': case 'STAR': case 'VECTOR': return true
+            default: return false
+          }
+        }
+        if (key === 'opacity' && (snap.type === 'SLICE' || snap.type === 'SECTION')) return false
+        return true
+      }
       if (key === 'children' || key === 'appendChild' || key === 'insertChild') {
         if (dead.has(id)) return false
         const type = read(id).type
