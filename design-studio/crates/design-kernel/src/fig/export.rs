@@ -20,10 +20,12 @@ use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod bindings;
 mod gradients;
+mod grid;
 use bindings::{
     attach_color_binding, attach_effect_bindings, attach_paint_bindings,
     has_unrepresentable_paint_binding,
 };
+use grid::*;
 
 fn fig_style_name(weight: f32, italic: bool) -> &'static str {
     let w = if weight.is_finite() { weight } else { 400. };
@@ -531,15 +533,6 @@ fn stack_self_enum(align: Option<Align>) -> &'static str {
         Some(Align::Center | Align::UnsafeCenter) => "CENTER",
         Some(Align::End | Align::UnsafeEnd) => "MAX",
         Some(Align::Stretch) => "STRETCH",
-        _ => "AUTO",
-    }
-}
-
-fn grid_child_align_enum(align: Option<Align>) -> &'static str {
-    match align {
-        Some(Align::Start) => "MIN",
-        Some(Align::Center | Align::UnsafeCenter) => "CENTER",
-        Some(Align::End | Align::UnsafeEnd) => "MAX",
         _ => "AUTO",
     }
 }
@@ -2364,7 +2357,7 @@ impl<'a> FigExporter<'a> {
                     node.insert("fontSize".into(), json!(size));
                 }
                 if !style.bindings.is_empty() {
-                    self.encode_binding_map(&style.bindings, &mut node);
+                    self.encode_binding_map(&style.bindings, &mut node, false);
                 }
                 out.push(Value::Object(node));
             }
@@ -4385,18 +4378,20 @@ impl<'a> FigExporter<'a> {
                         {
                             m.insert("gridRowAnchor".into(), guid_json(rgid));
                         }
-                        let h_align =
-                            if s.width == SizeMode::Fill || s.align_self == Some(Align::Stretch) {
-                                "STRETCH"
-                            } else {
-                                grid_child_align_enum(s.align_self)
-                            };
-                        let v_align =
-                            if s.height == SizeMode::Fill || s.align_self == Some(Align::Stretch) {
-                                "STRETCH"
-                            } else {
-                                grid_child_align_enum(s.align_self)
-                            };
+                        let h_align = if s.width == SizeMode::Fill
+                            || s.justify_self == Some(Align::Stretch)
+                        {
+                            "STRETCH"
+                        } else {
+                            grid_child_align_enum(s.justify_self)
+                        };
+                        let v_align = if s.height == SizeMode::Fill
+                            || s.align_self == Some(Align::Stretch)
+                        {
+                            "STRETCH"
+                        } else {
+                            grid_child_align_enum(s.align_self)
+                        };
                         m.insert("gridChildHorizontalAlign".into(), json!(h_align));
                         m.insert("gridChildVerticalAlign".into(), json!(v_align));
                     }
@@ -4452,10 +4447,16 @@ impl<'a> FigExporter<'a> {
     }
 
     fn encode_variable_bindings(&self, n: &Node, m: &mut Map<String, Value>) {
-        self.encode_binding_map(&n.bindings, m);
+        let grid = n.layout.as_ref().is_some_and(|l| l.mode == Flow::Grid);
+        self.encode_binding_map(&n.bindings, m, grid);
     }
 
-    fn encode_binding_map(&self, bindings: &BTreeMap<String, String>, m: &mut Map<String, Value>) {
+    fn encode_binding_map(
+        &self,
+        bindings: &BTreeMap<String, String>,
+        m: &mut Map<String, Value>,
+        grid: bool,
+    ) {
         if bindings.is_empty() {
             return;
         }
@@ -4480,7 +4481,9 @@ impl<'a> FigExporter<'a> {
                 "sizing.maxWidth" => "MAX_WIDTH",
                 "sizing.minHeight" => "MIN_HEIGHT",
                 "sizing.maxHeight" => "MAX_HEIGHT",
+                "layout.gap" if grid => "GRID_COLUMN_GAP",
                 "layout.gap" => "STACK_SPACING",
+                "layout.lineGap" if grid => "GRID_ROW_GAP",
                 "layout.lineGap" => "STACK_COUNTER_SPACING",
                 "layout.padding.0" => "STACK_PADDING_TOP",
                 "layout.padding.1" => "STACK_PADDING_RIGHT",
@@ -5572,45 +5575,6 @@ impl<'a> FigExporter<'a> {
             m.insert("transitionShouldSmartAnimate".into(), json!(flag));
         }
         true
-    }
-}
-
-fn track_size_json(track: GridTrack) -> Value {
-    match track {
-        GridTrack::Fixed { value } => json!({
-            "minSizing": { "type": "FIXED", "value": value },
-            "maxSizing": { "type": "FIXED", "value": value },
-        }),
-        GridTrack::Flex { value } => json!({
-            "minSizing": { "type": "FLEX", "value": value },
-            "maxSizing": { "type": "FLEX", "value": value },
-        }),
-        GridTrack::Hug => json!({
-            "minSizing": { "type": "HUG", "value": 0.0 },
-            "maxSizing": { "type": "HUG", "value": 0.0 },
-        }),
-        GridTrack::MinMax { base, min, max } => {
-            let min_sizing = match min {
-                Some(v) => json!({ "type": "FIXED", "value": v }),
-                None => match base {
-                    crate::layout::GridTrackBase::Fixed(v) => json!({ "type": "FIXED", "value": v }),
-                    crate::layout::GridTrackBase::Flex(v) => json!({ "type": "FLEX", "value": v }),
-                    crate::layout::GridTrackBase::Hug => json!({ "type": "HUG", "value": 0.0 }),
-                },
-            };
-            let max_sizing = match max {
-                Some(v) => json!({ "type": "FIXED", "value": v }),
-                None => match base {
-                    crate::layout::GridTrackBase::Fixed(v) => json!({ "type": "FIXED", "value": v }),
-                    crate::layout::GridTrackBase::Flex(v) => json!({ "type": "FLEX", "value": v }),
-                    crate::layout::GridTrackBase::Hug => json!({ "type": "HUG", "value": 0.0 }),
-                },
-            };
-            json!({
-                "minSizing": min_sizing,
-                "maxSizing": max_sizing,
-            })
-        }
     }
 }
 

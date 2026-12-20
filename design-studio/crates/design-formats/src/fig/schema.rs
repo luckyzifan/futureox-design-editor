@@ -592,6 +592,8 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("LETTER_SPACING", "", false),
                 ("LINE_HEIGHT", "", false),
                 ("FONT_WEIGHT", "", false),
+                ("GRID_COLUMN_GAP", "", false),
+                ("GRID_ROW_GAP", "", false),
             ],
         ),
         (
@@ -2104,6 +2106,8 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("VariableField", "LETTER_SPACING") => 34,
                         ("VariableField", "LINE_HEIGHT") => 36,
                         ("VariableField", "FONT_WEIGHT") => 37,
+                        ("VariableField", "GRID_COLUMN_GAP") => 38,
+                        ("VariableField", "GRID_ROW_GAP") => 39,
                         _ if kind == 0 => fi as u64,
                         _ => (fi + 1) as u64,
                     },

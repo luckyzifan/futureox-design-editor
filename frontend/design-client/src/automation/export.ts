@@ -736,8 +736,14 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
     }
     return parts
   }
-  const cssGridTrack = (track: GridTrack) =>
-    track.mode === 'fixed' ? px(track.value) : track.mode === 'flex' ? `minmax(0,${number(track.value)}fr)` : 'max-content'
+  const cssGridTrack = (track: GridTrack) => {
+    if (track.min !== undefined || track.max !== undefined) {
+      if (track.mode === 'flex') return `minmax(${track.min === undefined ? '0px' : px(track.min)},${number(track.value)}fr)`
+      if (track.mode === 'hug') return `minmax(${track.min === undefined ? 'max-content' : px(track.min)},${track.max === undefined ? 'max-content' : px(track.max)})`
+      return `minmax(${px(track.min ?? track.value)},${px(track.max ?? track.value)})`
+    }
+    return track.mode === 'fixed' ? px(track.value) : track.mode === 'flex' ? `minmax(0,${number(track.value)}fr)` : 'max-content'
+  }
   const isIdentityMatrix = (m: readonly number[]) =>
     m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 1 && m[4] === 0 && m[5] === 0
   const strokeRules: { css: string; scss: string }[] = []
@@ -797,6 +803,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
         const rowPrefix = n.sizing?.rowStart !== undefined ? `${number(n.sizing.rowStart)} / ` : ''
         decl(`grid-column:${colPrefix}span ${number(n.sizing?.columnSpan ?? 1)}`, `grid-row:${rowPrefix}span ${number(n.sizing?.rowSpan ?? 1)}`)
         if (n.sizing?.width === 'fill') decl('justify-self:stretch')
+        else if (n.sizing?.justifySelf) decl(`justify-self:${align[n.sizing.justifySelf]}`)
         if (n.sizing?.height === 'fill' && !n.sizing?.alignSelf) decl('align-self:stretch')
       }
     }
