@@ -1,5 +1,6 @@
 import {expect,test} from 'vitest'
-import {sourceTileRetirement,rememberSourceTier,zoomOutRetentionCohort} from './source-tile-retirement'
+import {sourceTileRetirement,rememberSourceTier,zoomOutRetentionCohort,sourceTileRetentionPlan,sourceTileRetentionLimit,SOURCE_TILE_RETENTION_BYTES} from './source-tile-retirement'
+import {PAGE_MEMORY_POLICIES} from './page-memory-policy'
 
 test('lower-density motion keeps a complete 25-tile return view inside the same 32 slots',()=>{
   const group=(prefix:string,count:number,time:number)=>Array.from({length:count},(_,i)=>({key:prefix+i,used:time+i}))
@@ -81,5 +82,98 @@ test('ranking each key once keeps the former comparator order across every reten
     const zoomReturn = random() < 0.5 ? new Set(['k1', 'k3']) : undefined
     expect(sourceTileRetirement(tiles, history, preferLast, wider, zoomReturn))
       .toEqual(former(tiles, history, preferLast, wider, zoomReturn))
+  }
+})
+
+test('retention limits combine the existing count cap with the bounded byte default',()=>{
+  expect(SOURCE_TILE_RETENTION_BYTES).toBe(PAGE_MEMORY_POLICIES.balanced.inactiveBytes)
+  expect(sourceTileRetentionLimit(0)).toEqual({count:32,bytes:SOURCE_TILE_RETENTION_BYTES})
+  expect(sourceTileRetentionLimit(5)).toEqual({count:32,bytes:SOURCE_TILE_RETENTION_BYTES})
+  expect(sourceTileRetentionLimit(20,256)).toEqual({count:60,bytes:256})
+  expect(sourceTileRetentionLimit(Number.NaN).count).toBe(32)
+  for(const invalid of [0,-1,Number.NaN,Number.POSITIVE_INFINITY]){
+    expect(sourceTileRetentionLimit(1,invalid).bytes).toBe(Infinity)
+  }
+})
+
+test('count cap still trims tiny or unknown-byte tiles when the byte ceiling is not binding',()=>{
+  const tiles=Array.from({length:40},(_,i)=>({key:`t${i}`,used:i,width:1,height:1,gpuTile:i+1,bytes:new Uint8Array(0)}))
+  const victims=sourceTileRetentionPlan(tiles,[],false,{plannedTiles:1,protectedKeys:new Set(['t0'])})
+  expect(victims.map(tile=>tile.key)).toEqual(['t1','t2','t3','t4','t5','t6','t7','t8'])
+  expect(tiles.length-victims.length).toBe(32)
+  expect(sourceTileRetentionPlan(tiles,[],false,{plannedTiles:20})).toEqual([])
+})
+
+test('byte ceiling evicts oldest evictable tiles before the count cap is reached',()=>{
+  const tiles=Array.from({length:10},(_,i)=>({key:`b${i}`,used:i,width:4,height:4,gpuTile:i+1,bytes:new Uint8Array(0)}))
+  // Each unique GPU handle costs 4 * 4 * 4 = 64 bytes; 640 > 256.
+  const victims=sourceTileRetentionPlan(tiles,[],false,{plannedTiles:1,byteLimit:256})
+  expect(victims.map(tile=>tile.key)).toEqual(['b0','b1','b2','b3','b4','b5'])
+  expect(tiles.filter(tile=>!victims.includes(tile)).map(tile=>tile.key)).toEqual(['b6','b7','b8','b9'])
+})
+
+test('shared payload buffers, linear storage and shared bitmaps count once',()=>{
+  const shared=new ArrayBuffer(128)
+  const sharedTiles=Array.from({length:4},(_,i)=>({
+    key:`s${i}`,used:i,width:2,height:2,gpuTile:i+1,bytes:new Uint8Array(shared,i*8,8),
+  }))
+  // Shared buffer 128 once + four 16-byte GPU handles = 192.
+  expect(sourceTileRetentionPlan(sharedTiles,[],false,{plannedTiles:1,byteLimit:192})).toEqual([])
+  expect(sourceTileRetentionPlan(sharedTiles,[],false,{plannedTiles:1,byteLimit:176}).map(tile=>tile.key)).toEqual(['s0'])
+
+  const bitmap={} as ImageBitmap
+  const linear=new Float32Array(64)
+  const bitmapTiles=Array.from({length:2},(_,i)=>({
+    key:`m${i}`,used:i,width:4,height:4,bytes:new Uint8Array(0),linear,bitmap,
+  }))
+  // Linear buffer 256 once, shared bitmap 64 once, two mounted canvases 64 each = 448.
+  expect(sourceTileRetentionPlan(bitmapTiles,[],false,{plannedTiles:1,byteLimit:448})).toEqual([])
+  expect(sourceTileRetentionPlan(bitmapTiles,[],false,{plannedTiles:1,byteLimit:447}).map(tile=>tile.key)).toEqual(['m0'])
+})
+
+test('active viewport, overview and strip overview keys are never evicted',()=>{
+  const tiles=Array.from({length:6},(_,i)=>({key:`k${i}`,used:i,width:4,height:4,gpuTile:i+1,bytes:new Uint8Array(0)}))
+  const protectedKeys=new Set(['k0'])
+  const victims=sourceTileRetentionPlan(tiles,[],false,{
+    plannedTiles:1,byteLimit:128,protectedKeys,
+    isProtected:tile=>tile.key==='k1'||tile.key==='k4',
+  })
+  expect(victims.map(tile=>tile.key)).toEqual(['k2','k3','k5'])
+  expect(tiles.filter(tile=>!victims.includes(tile)).map(tile=>tile.key)).toEqual(['k0','k1','k4'])
+})
+
+test('byte eviction keeps sourceTileRetirement cohort and zoom-return ordering',()=>{
+  const group=(prefix:string,count:number,time:number)=>Array.from({length:count},(_,i)=>({
+    key:`${prefix}${i}`,used:time+i,width:4,height:4,gpuTile:time+i+1,bytes:new Uint8Array(0),
+  }))
+  const fine=group('fine',4,0),wide=group('wide',4,100),active=group('active',2,200)
+  const cache=[...fine,...wide,...active]
+  const fineKeys=new Set(fine.map(tile=>tile.key)),wideKeys=new Set(wide.map(tile=>tile.key))
+  const activeKeys=new Set(active.map(tile=>tile.key))
+  const history=[fineKeys],zoomReturn=new Set(['fine0'])
+  for(const preferLast of [false,true]){
+    const ordered=sourceTileRetirement(cache,history,preferLast,wideKeys,zoomReturn)
+      .filter(tile=>!activeKeys.has(tile.key)).slice(0,4).map(tile=>tile.key)
+    const victims=sourceTileRetentionPlan(cache,history,preferLast,{
+      plannedTiles:1,byteLimit:384,wider:wideKeys,zoomReturn,protectedKeys:activeKeys,
+    })
+    expect(victims.map(tile=>tile.key)).toEqual(ordered)
+  }
+  const victims=sourceTileRetentionPlan(cache,history,false,{
+    plannedTiles:1,byteLimit:384,wider:wideKeys,zoomReturn,protectedKeys:activeKeys,
+  })
+  expect(victims.map(tile=>tile.key)).toEqual(['fine1','fine2','fine3','wide0'])
+})
+
+test('zero or unknown tile bytes fall back to the count cap and invalid byte limits only disable bytes',()=>{
+  const unknown=Array.from({length:40},(_,i)=>({key:`u${i}`,used:i}))
+  expect(sourceTileRetentionPlan(unknown,[],false,{plannedTiles:1,byteLimit:1}).map(tile=>tile.key))
+    .toEqual(Array.from({length:8},(_,i)=>`u${i}`))
+  const zero=Array.from({length:34},(_,i)=>({key:`z${i}`,used:i,width:0,height:0,bytes:new Uint8Array(0)}))
+  expect(sourceTileRetentionPlan(zero,[],false,{plannedTiles:1,byteLimit:1}).map(tile=>tile.key))
+    .toEqual(['z0','z1'])
+  for(const byteLimit of [0,-1,Number.NaN,Number.POSITIVE_INFINITY]){
+    expect(sourceTileRetentionPlan(zero,[],false,{plannedTiles:1,byteLimit}).map(tile=>tile.key))
+      .toEqual(['z0','z1'])
   }
 })

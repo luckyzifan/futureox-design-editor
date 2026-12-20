@@ -75,7 +75,7 @@ test('right-clicking a page row opens the page actions at the pointer', async ()
   expect(menu).toBeTruthy()
   expect(menu!.style.left).toBe('36px')
   expect(menu!.style.top).toBe('72px')
-  expect([...menu!.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['复制页面', '重命名页面', '页面上移', '页面下移', '删除页面'])
+  expect([...menu!.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['复制页面', '重命名页面', '添加分隔线', '导出页面…', '页面上移', '页面下移', '删除页面'])
   const before = editor.state.doc
   await act(async () => { menu!.querySelectorAll<HTMLButtonElement>('button')[0].click() })
   expect(userPages(editor.state.doc)).toHaveLength(3)
@@ -177,7 +177,7 @@ test('the Figma menu offers a host page link, position-aware moves and one-step 
   await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 36, clientY: 72, button: 2 })) })
   const menu = document.querySelector<HTMLElement>('.page-menu')!
   expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual([
-    '复制页面链接', '重命名页面', '复制页面', '页面上移', '移到顶部', '删除页面',
+    '复制页面链接', '重命名页面', '复制页面', '添加分隔线', '导出页面…', '页面上移', '移到顶部', '删除页面',
   ])
   expect(menu.querySelector('[data-page-menu-action="move-down"]')).toBeNull()
   const before = editor.state.doc
@@ -205,7 +205,7 @@ test('a single Sketch page lists Duplicate then Rename without ineffective moves
   const row = document.querySelector<HTMLElement>(`[data-layer-drop-page="${pages[0].id}"]`)!
   await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 36, clientY: 72, button: 2 })) })
   const menu = document.querySelector<HTMLElement>('.page-menu')!
-  expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['复制页面', '重命名页面'])
+  expect([...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['复制页面', '重命名页面', '添加分隔线', '导出页面…'])
 })
 
 test('Escape closes the page menu and returns focus to its page row', async () => {

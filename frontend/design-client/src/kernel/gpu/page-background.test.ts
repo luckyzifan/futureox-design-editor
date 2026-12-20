@@ -1,5 +1,5 @@
 import { expect,test } from 'vitest'
-import { backgroundPaintRects,bindContentOwner,pageBackgroundProof,pageBackgroundSource } from './page-background'
+import { backgroundPaintRects,bindContentOwner,pageBackgroundProof,pageBackgroundSource,previewBackgroundPaintRects } from './page-background'
 import { physicalCoverageGaps } from './physical-coverage'
 import type { GpuScene } from './types'
 
@@ -35,4 +35,13 @@ test('empty tile proof preserves fractional margins and rejects content, revisio
   expect(emptyBackgroundTile(proof,owner,'page-1',view,{x:41,y:20,w:1,h:20})).toBe(true)
   for(const bad of [{...proof,owner:{}},{...proof,contract:'page-2'},{...proof,pixel:undefined},{...proof,view:{...proof.view,zoom:1}}])
     expect(emptyBackgroundTile(bad,owner,'page-1',view,{x:100,y:100,w:10,h:10})).toBe(false)
+})
+
+test('previewBackgroundPaintRects projects page bounds across zoom-out with conservative 1px guard',()=>{
+  const proof={owner:{},contract:'page-1',view:{x:0,y:0,zoom:2},bounds:[[10,20,50,60]],pixel:[.5,.5] as [number,number]}
+  // Exact same scale keeps exact rounding; zoom-out by 0.5x scales bounds and adds 1px outward margin.
+  expect(previewBackgroundPaintRects(proof,{x:0,y:0,zoom:1},2,100,100)).toEqual([{x:10,y:20,width:40,height:40}])
+  expect(previewBackgroundPaintRects(proof,{x:0,y:0,zoom:.5},2,100,100)).toEqual([{x:4,y:9,width:22,height:22}])
+  expect(previewBackgroundPaintRects({...proof,pixel:undefined},{x:0,y:0,zoom:.5},2,100,100)).toBeUndefined()
+  expect(previewBackgroundPaintRects(proof,{x:0,y:0,zoom:0},2,100,100)).toBeUndefined()
 })

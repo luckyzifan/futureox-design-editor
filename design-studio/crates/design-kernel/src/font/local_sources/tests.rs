@@ -135,6 +135,60 @@ fn registry_directories_expand_windows_env_placeholders_and_fail_closed() {
 }
 
 #[test]
+fn native_font_candidate_canonicalization_rejects_paths_outside_host_roots() {
+    let dir = std::env::temp_dir().join(format!(
+        "futureox-native-candidate-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let inside = dir.join("inside.ttf");
+    std::fs::write(&inside, b"placeholder").unwrap();
+    let canonical_root = dir.canonicalize().unwrap();
+    let canonical_inside = inside.canonicalize().unwrap();
+    assert_eq!(
+        canonical_font_file_within_roots(&inside, std::slice::from_ref(&canonical_root)),
+        Some(canonical_inside)
+    );
+    let outside = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+    ));
+    assert!(
+        canonical_font_file_within_roots(outside, std::slice::from_ref(&canonical_root)).is_none()
+    );
+    let index = super::index(std::slice::from_ref(&dir));
+    assert_eq!(index.roots, vec![canonical_root]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_candidate_resolves_macos_system_face_inside_trusted_roots() {
+    let root = PathBuf::from("/System/Library/Fonts")
+        .canonicalize()
+        .unwrap();
+    let index = Index {
+        fonts: Vec::new(),
+        roots: vec![root],
+        native_lookup: true,
+        name_bytes: AtomicUsize::new(0),
+    };
+    let path = index
+        .native_candidate("Helvetica", "helvetica")
+        .expect("CoreText should resolve Helvetica under the fixed roots");
+    assert!(path.is_file());
+    assert!(
+        index
+            .native_candidate("Futureox Missing Font 7f3a", "futureoxmissingfont7f3a")
+            .is_none()
+    );
+}
+
+#[test]
 fn name_candidate_rank_prioritizes_upright_regular_and_bold_within_cap() {
     assert_eq!(name_candidate_rank(Path::new("segoeui.ttf")), 0);
     assert_eq!(name_candidate_rank(Path::new("SegoeUI-Regular.ttf")), 0);

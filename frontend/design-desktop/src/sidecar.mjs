@@ -257,29 +257,41 @@ export class Sidecar extends EventEmitter {
     }
   }
 
+  hasPendingCancel() {
+    for (const p of this.pending.values()) if (p.method === 'cancel') return true
+    return false
+  }
+
   flushWrites() {
     if (this.stopped || this.writeBlocked) return
-    while (this.writeQueue.length && !this.writeBlocked && !this.stopped) {
-      const queued = this.writeQueue[0]
-      const { pending } = queued
-      const frame = queued.next.value
-      queued.next = queued.frames.next()
-      if (queued.next.done) { this.writeQueue.shift(); pending.allQueued = true }
-      pending.outstandingWrites++
-      pending.sent = true
-      try {
-        const accepted = this.child.stdin.write(frame, (error) => {
-          pending.outstandingWrites--
-          pending.written = pending.allQueued && pending.outstandingWrites === 0
-          this.releaseBytes(pending)
-          if (error) this.fail(failure('BACKEND_UNAVAILABLE', 'Backend write failed'))
-        })
-        if (!accepted) this.writeBlocked = true
-      } catch { this.fail(failure('BACKEND_UNAVAILABLE', 'Backend write failed')) }
+    const stdin = this.child.stdin
+    const corked = this.writeQueue.length > 0 && typeof stdin.cork === 'function' && typeof stdin.uncork === 'function'
+    if (corked) stdin.cork()
+    try {
+      while (this.writeQueue.length && !this.writeBlocked && !this.stopped) {
+        const queued = this.writeQueue[0]
+        const { pending } = queued
+        const frame = queued.next.value
+        queued.next = queued.frames.next()
+        if (queued.next.done) { this.writeQueue.shift(); pending.allQueued = true }
+        pending.outstandingWrites++
+        pending.sent = true
+        try {
+          const accepted = stdin.write(frame, (error) => {
+            pending.outstandingWrites--
+            pending.written = pending.allQueued && pending.outstandingWrites === 0
+            this.releaseBytes(pending)
+            if (error) this.fail(failure('BACKEND_UNAVAILABLE', 'Backend write failed'))
+          })
+          if (!accepted) this.writeBlocked = true
+        } catch { this.fail(failure('BACKEND_UNAVAILABLE', 'Backend write failed')) }
+      }
+    } finally {
+      if (corked) stdin.uncork()
     }
     if (this.closing && !this.writeQueue.length && !this.writeBlocked && !this.inputEnded) {
       this.inputEnded = true
-      this.child.stdin.end()
+      stdin.end()
     }
   }
 
@@ -310,7 +322,7 @@ export class Sidecar extends EventEmitter {
     }
     // Reserve one small control request for cancelling already-admitted work.
     // This cannot add a ninth data job or bypass its byte admission.
-    const control = method === 'cancel' && typeof params.requestId === 'string' && this.pending.has(params.requestId) && ![...this.pending.values()].some(p => p.method === 'cancel')
+    const control = method === 'cancel' && typeof params.requestId === 'string' && this.pending.has(params.requestId) && !this.hasPendingCancel()
     if (this.admittedCount >= 8 && !control) return Promise.reject(failure('BUSY', 'Backend queue full'))
     const id = randomUUID()
     let frame, bytes, release
@@ -391,7 +403,7 @@ export class Sidecar extends EventEmitter {
   sendBestEffortCancel(requestId) {
     if (this.stopped || this.closing) return
     if (typeof requestId !== 'string' || !this.pending.has(requestId)) return
-    if ([...this.pending.values()].some((p) => p.method === 'cancel')) return
+    if (this.hasPendingCancel()) return
     const id = randomUUID()
     let frame, bytes
     try {

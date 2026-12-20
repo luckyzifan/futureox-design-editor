@@ -459,3 +459,60 @@ test('zoom coverage treats a fractional exposed strip as missing and respects bo
     expect(canDeferActiveZoomComposite(frame, target, [...tiles, {gpuTile: count + 1, zoom: 3}], true)).toBe(false)
   }
 })
+
+test('a repeated complete crop cannot hide a new preview hole or keep a clip across hide', () => {
+  vi.spyOn(HTMLCanvasElement.prototype as { getContext(kind: '2d'): CanvasRenderingContext2D | null }, 'getContext')
+    .mockReturnValue({ clearRect() {}, drawImage() {} } as unknown as CanvasRenderingContext2D)
+  const host = document.createElement('main')
+  const cache = new NavigationBacking(host)
+  const target = { view: { x: 0, y: 0, zoom: 1 }, width: 200, height: 100 }
+  const backing = { ...target, dpr: 1, interaction: false, ids: [1], navigationBackingBytes: NAVIGATION_BACKING_BYTES }
+  cache.bind({})
+  const image = document.createElement('canvas')
+  image.width = 200
+  image.height = 100
+  cache.capture(image, backing)
+  const clip = host.querySelector<HTMLElement>('[data-camera-history]')!
+  const crop = { ...backing, width: 150 }
+  cache.show(crop, target)
+  const original = clip.style.clipPath
+  expect(original).toContain('150')
+  cache.show(crop, target)
+  cache.show({ ...crop, preview: true, previewGaps: [{ x: 30, y: 10, width: 5, height: 5 }] }, target)
+  expect(clip.style.clipPath).not.toBe(original)
+  cache.show(crop, target)
+  expect(clip.style.clipPath).toBe(original)
+  cache.hide()
+  cache.show(crop, target)
+  expect(clip.style.display).toBe('block')
+  crop.width = 149.25
+  cache.show(crop, target)
+  expect(clip.style.clipPath).toContain('149.25')
+  cache.dispose()
+})
+
+test('seeding a new atlas invalidates fullClip so show reapplies surface transform at the same geometry', () => {
+  vi.spyOn(HTMLCanvasElement.prototype as { getContext(kind: '2d'): CanvasRenderingContext2D | null }, 'getContext')
+    .mockReturnValue({ clearRect() {}, drawImage() {}, save() {}, restore() {} } as unknown as CanvasRenderingContext2D)
+  const host = document.createElement('main')
+  const cache = new NavigationBacking(host)
+  const scope = {}
+  const target = { view: { x: 0, y: 0, zoom: 1 }, width: 200, height: 100 }
+  const backing = { ...target, dpr: 1, interaction: false, ids: [1], navigationBackingBytes: NAVIGATION_BACKING_BYTES }
+  const crop = { ...backing, width: 150 }
+  cache.bind(scope)
+  const image = document.createElement('canvas')
+  image.width = 200; image.height = 100
+  cache.capture(image, backing)
+  const clip = host.querySelector<HTMLElement>('[data-camera-history]')!
+  cache.show(crop, target)
+  expect(clip.style.display).toBe('block')
+  // Seed a new atlas over the same pixel bounds; fullClip must be cleared so show() re-applies styles.
+  const seedCanvas = document.createElement('canvas')
+  seedCanvas.width = 200; seedCanvas.height = 100
+  expect(cache.seed(scope, { x: 0, y: 0, width: 200, height: 100 }, seedCanvas, 1, backing)).toBe(true)
+  clip.style.display = 'none'
+  cache.show(crop, target)
+  expect(clip.style.display).toBe('block')
+  cache.dispose()
+})

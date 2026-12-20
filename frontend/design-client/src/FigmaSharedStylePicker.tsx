@@ -211,11 +211,15 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
   }, [open, compatible.length, renamingId])
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      editor.clearTransientPreview()
+      return
+    }
     searchRef.current?.focus({ preventScroll: true })
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
       if (target && !popoverRef.current?.contains(target) && !controlRef.current?.contains(target)) {
+        editor.clearTransientPreview()
         setOpen(false)
         setRenamingId(null)
       }
@@ -229,6 +233,7 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
           setRenamingId(null)
           return
         }
+        editor.clearTransientPreview()
         setOpen(false)
         triggerRef.current?.focus({ preventScroll: true })
       }
@@ -239,9 +244,29 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
       document.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [open, renamingId])
+  }, [editor, open, renamingId])
+
+  useEffect(() => () => { editor.clearTransientPreview() }, [editor])
+
+  const previewStyle = (styleId: string | null) => {
+    if (!styleId) {
+      editor.clearTransientPreview()
+      return
+    }
+    editor.setTransientPreview(draft => {
+      const target = draft.nodes[node.id]
+      const style = draft.designSystem?.styles[styleId]
+      if (!target || !style || !compatibleStyle(field, style)) return
+      if (field === 'textStyle' && target.kind !== 'text') return
+      if (field === 'layoutGrids' && target.kind !== 'frame') return
+      target.styleRefs = { ...target.styleRefs, [field]: styleId }
+      if (field === 'fills') delete target.sketchLayerStyleOverridden
+      if (field === 'layoutGrids') delete target.layoutGrid
+    })
+  }
 
   const applyStyle = (styleId: string) => {
+    editor.clearTransientPreview()
     editor.change('应用共享样式', draft => {
       const target = draft.nodes[node.id]
       const style = draft.designSystem?.styles[styleId]
@@ -390,7 +415,8 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
             value={search}
             onChange={event => setSearch(event.currentTarget.value)}
           />
-          <div className="figma-shared-style-list" role="listbox" aria-label={label}>
+          <div className="figma-shared-style-list" role="listbox" aria-label={label}
+            onMouseLeave={() => previewStyle(null)}>
             {compatible.map(([id, style]) => {
               const swatch = styleSwatchColor(field, style, doc)
               const isRenaming = renamingId === id
@@ -432,6 +458,9 @@ export function FigmaSharedStylePicker({ editor, node, field, inlineBadge = fals
                         role="option"
                         className="figma-shared-style-option"
                         aria-selected={linkedId === id}
+                        onMouseEnter={() => previewStyle(id)}
+                        onFocus={() => previewStyle(id)}
+                        onBlur={() => previewStyle(null)}
                         onClick={() => applyStyle(id)}
                       >
                         {swatch ? <span className="figma-shared-style-swatch" style={{ background: swatch }} aria-hidden="true" /> : <FourDotIcon />}

@@ -11,7 +11,7 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
     sync::{
-        Mutex,
+        Arc, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -42,10 +42,12 @@ fn now() -> i64 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Identity {
     path: PathBuf,
-    #[cfg(not(windows))]
-    key: String,
+    #[cfg(unix)]
+    key: (u64, u64),
     #[cfg(windows)]
     key: std::sync::Arc<same_file::Handle>,
+    #[cfg(not(any(unix, windows)))]
+    key: String,
 }
 fn identity(path: &Path) -> Result<Identity> {
     let m = fs::symlink_metadata(path).map_err(|_| stale())?;
@@ -55,7 +57,7 @@ fn identity(path: &Path) -> Result<Identity> {
     #[cfg(unix)]
     let key = {
         use std::os::unix::fs::MetadataExt;
-        format!("{}:{}", m.dev(), m.ino())
+        (m.dev(), m.ino())
     };
     #[cfg(windows)]
     let key = {
@@ -72,7 +74,7 @@ fn identity(path: &Path) -> Result<Identity> {
         key,
     })
 }
-fn lineage(path: &Path) -> Result<Vec<Identity>> {
+fn validate_lineage_path(path: &Path) -> Result<()> {
     if !path.is_absolute()
         || path.as_os_str().len() > MAX_PATH_BYTES
         || path
@@ -81,10 +83,64 @@ fn lineage(path: &Path) -> Result<Vec<Identity>> {
     {
         return Err(stale());
     }
+    Ok(())
+}
+fn lineage(path: &Path) -> Result<Vec<Identity>> {
+    validate_lineage_path(path)?;
     if path.ancestors().count() > 64 {
         return Err(stale());
     }
     path.ancestors().map(identity).collect()
+}
+fn identity_matches(path: &Path, expected: &Identity) -> Result<()> {
+    let m = fs::symlink_metadata(path).map_err(|_| stale())?;
+    if !m.is_dir() || m.file_type().is_symlink() {
+        return Err(stale());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (m.dev(), m.ino()) != expected.key {
+            return Err(stale());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes() & 0x400 != 0 {
+            return Err(stale());
+        }
+        let handle = same_file::Handle::from_path(path).map_err(|_| stale())?;
+        if handle != *expected.key {
+            return Err(stale());
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let key = format!("{:?}", m.created().map_err(|_| stale())?);
+        if key != expected.key {
+            return Err(stale());
+        }
+    }
+    let canonical = path.canonicalize().map_err(|_| stale())?;
+    if canonical != expected.path {
+        return Err(stale());
+    }
+    Ok(())
+}
+fn verify_lineage(path: &Path, expected: &[Identity]) -> Result<()> {
+    validate_lineage_path(path)?;
+    let mut ancestors = path.ancestors();
+    for pin in expected {
+        let Some(ancestor) = ancestors.next() else {
+            return Err(stale());
+        };
+        identity_matches(ancestor, pin)?;
+    }
+    if ancestors.next().is_some() {
+        return Err(stale());
+    }
+    Ok(())
 }
 
 /// SQLite's page limit is a per-connection safety setting. SQLx may recycle the
@@ -174,7 +230,7 @@ fn prepare_database_file(path: &Path) -> Result<()> {
 
 pub struct Catalog {
     pool: SqlitePool,
-    grants: Mutex<HashMap<String, Vec<Identity>>>,
+    grants: RwLock<HashMap<String, Arc<[Identity]>>>,
 }
 impl Catalog {
     pub async fn open(path: &Path) -> Result<Self> {
@@ -212,7 +268,7 @@ impl Catalog {
         }
         Ok(Self {
             pool,
-            grants: Mutex::new(HashMap::new()),
+            grants: RwLock::new(HashMap::new()),
         })
     }
     async fn migrate(pool: &SqlitePool) -> Result<()> {
@@ -312,19 +368,22 @@ impl Catalog {
         }
         tx.commit().await.map_err(db)?;
         self.grants
-            .lock()
+            .write()
             .map_err(|_| stale())?
-            .insert(directory.clone(), pins);
+            .insert(directory.clone(), Arc::from(pins));
         Ok(
             json!({"project":{"id":project,"name":name,"updatedAt":timestamp},"directory":{"id":directory,"projectId":project,"path":path_text,"updatedAt":timestamp}}),
         )
     }
     pub fn validate_directory(&self, id: &str, path: &Path) -> Result<()> {
-        let actual = lineage(path)?;
-        if self.grants.lock().map_err(|_| stale())?.get(id) != Some(&actual) {
-            return Err(stale());
-        }
-        Ok(())
+        // Clone the Arc pin slice under a shared read lock and release the lock
+        // before performing filesystem stat/canonicalize I/O. Unknown IDs fail
+        // closed immediately without touching disk.
+        let expected = {
+            let grants = self.grants.read().map_err(|_| stale())?;
+            grants.get(id).cloned().ok_or_else(stale)?
+        };
+        verify_lineage(path, &expected)
     }
     pub fn validate_file(&self, id: &str, path: &Path) -> Result<()> {
         let root = path.parent().ok_or_else(stale)?;
@@ -513,6 +572,49 @@ mod tests {
             .unwrap();
         assert_eq!(actual, expected);
         drop(replacement);
+        catalog.close().await;
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_grant_validation_and_poison_fail_closed() {
+        let root =
+            std::env::temp_dir().join(format!("forma-catalog-locks-{}", crate::unique_id()));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let file = root.join("sample.fd");
+        fs::write(&file, b"{}").unwrap();
+        let catalog = Arc::new(Catalog::open(&root.join("catalog.sqlite3")).await.unwrap());
+        let registered = catalog.register(&root, Some("LockTest")).await.unwrap();
+        let id = registered["directory"]["id"].as_str().unwrap().to_owned();
+
+        assert_eq!(
+            catalog.validate_file("unknown-grant", &file).unwrap_err().code,
+            "STALE_DIRECTORY"
+        );
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let catalog = Arc::clone(&catalog);
+                let id = id.clone();
+                let file = file.clone();
+                scope.spawn(move || {
+                    for _ in 0..40 {
+                        catalog.validate_file(&id, &file).unwrap();
+                    }
+                });
+            }
+        });
+
+        let poison_target = Arc::clone(&catalog);
+        let _ = std::thread::spawn(move || {
+            let _guard = poison_target.grants.write().unwrap();
+            panic!("inject catalog grants poison");
+        })
+        .join();
+        assert_eq!(
+            catalog.validate_directory(&id, &root).unwrap_err().code,
+            "STALE_DIRECTORY"
+        );
         catalog.close().await;
         fs::remove_dir_all(root).unwrap();
     }

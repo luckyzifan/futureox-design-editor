@@ -91,6 +91,10 @@ static inline int is_plain_json_ascii(uint8_t b) {
     return b >= 0x20u && b < 0x80u && b != (uint8_t)'"' && b != (uint8_t)'\\';
 }
 
+static inline int is_json_whitespace(uint8_t b) {
+    return b == (uint8_t)' ' || b == (uint8_t)'\t' || b == (uint8_t)'\n' || b == (uint8_t)'\r';
+}
+
 static inline int base64_sextet(uint8_t c) {
     if (c >= 'A' && c <= 'Z') return (int)(c - 'A');
     if (c >= 'a' && c <= 'z') return (int)(c - 'a') + 26;
@@ -124,6 +128,29 @@ static size_t json_plain_ascii_prefix_avx2(const uint8_t *buf, size_t len) {
         i += 32;
     }
     while (i < len && is_plain_json_ascii(buf[i])) {
+        i++;
+    }
+    return i;
+}
+
+__attribute__((target("avx2")))
+static size_t json_whitespace_prefix_avx2(const uint8_t *buf, size_t len) {
+    size_t i = 0;
+    const __m256i v_space = _mm256_set1_epi8(' ');
+    const __m256i v_tab = _mm256_set1_epi8('\t');
+    const __m256i v_lf = _mm256_set1_epi8('\n');
+    const __m256i v_cr = _mm256_set1_epi8('\r');
+    while (i + 32 <= len) {
+        const __m256i chunk = _mm256_loadu_si256((const __m256i *)(buf + i));
+        const __m256i ws = _mm256_or_si256(
+            _mm256_or_si256(_mm256_cmpeq_epi8(chunk, v_space), _mm256_cmpeq_epi8(chunk, v_tab)),
+            _mm256_or_si256(_mm256_cmpeq_epi8(chunk, v_lf), _mm256_cmpeq_epi8(chunk, v_cr)));
+        if (_mm256_movemask_epi8(ws) != -1) {
+            break;
+        }
+        i += 32;
+    }
+    while (i < len && is_json_whitespace(buf[i])) {
         i++;
     }
     return i;
@@ -578,6 +605,73 @@ size_t futureox_simd_json_plain_ascii_prefix(const uint8_t *buf, size_t len) {
     }
 #endif
     while (i < len && is_plain_json_ascii(buf[i])) {
+        i++;
+    }
+    return i;
+}
+
+size_t futureox_simd_json_whitespace_prefix(const uint8_t *buf, size_t len) {
+    size_t i = 0;
+#if defined(FUTUREOX_HAVE_NEON)
+    const uint8x16_t v_space = vdupq_n_u8((uint8_t)' ');
+    const uint8x16_t v_tab = vdupq_n_u8((uint8_t)'\t');
+    const uint8x16_t v_lf = vdupq_n_u8((uint8_t)'\n');
+    const uint8x16_t v_cr = vdupq_n_u8((uint8_t)'\r');
+    while (i + 64 <= len) {
+        uint8x16_t c0 = vld1q_u8(buf + i);
+        uint8x16_t c1 = vld1q_u8(buf + i + 16);
+        uint8x16_t c2 = vld1q_u8(buf + i + 32);
+        uint8x16_t c3 = vld1q_u8(buf + i + 48);
+        uint8x16_t ok0 = vorrq_u8(
+            vorrq_u8(vceqq_u8(c0, v_space), vceqq_u8(c0, v_tab)),
+            vorrq_u8(vceqq_u8(c0, v_lf), vceqq_u8(c0, v_cr)));
+        uint8x16_t ok1 = vorrq_u8(
+            vorrq_u8(vceqq_u8(c1, v_space), vceqq_u8(c1, v_tab)),
+            vorrq_u8(vceqq_u8(c1, v_lf), vceqq_u8(c1, v_cr)));
+        uint8x16_t ok2 = vorrq_u8(
+            vorrq_u8(vceqq_u8(c2, v_space), vceqq_u8(c2, v_tab)),
+            vorrq_u8(vceqq_u8(c2, v_lf), vceqq_u8(c2, v_cr)));
+        uint8x16_t ok3 = vorrq_u8(
+            vorrq_u8(vceqq_u8(c3, v_space), vceqq_u8(c3, v_tab)),
+            vorrq_u8(vceqq_u8(c3, v_lf), vceqq_u8(c3, v_cr)));
+        uint8x16_t all_ok = vandq_u8(vandq_u8(ok0, ok1), vandq_u8(ok2, ok3));
+        if (vminvq_u8(all_ok) == 0) {
+            break;
+        }
+        i += 64;
+    }
+    while (i + 16 <= len) {
+        uint8x16_t chunk = vld1q_u8(buf + i);
+        uint8x16_t ok = vorrq_u8(
+            vorrq_u8(vceqq_u8(chunk, v_space), vceqq_u8(chunk, v_tab)),
+            vorrq_u8(vceqq_u8(chunk, v_lf), vceqq_u8(chunk, v_cr)));
+        if (vminvq_u8(ok) == 0) {
+            break;
+        }
+        i += 16;
+    }
+#elif defined(FUTUREOX_HAVE_SSE2)
+#if defined(FUTUREOX_HAVE_AVX2_DISPATCH)
+    if (len >= 32 && cpu_has_avx2()) {
+        return json_whitespace_prefix_avx2(buf, len);
+    }
+#endif
+    const __m128i v_space = _mm_set1_epi8(' ');
+    const __m128i v_tab = _mm_set1_epi8('\t');
+    const __m128i v_lf = _mm_set1_epi8('\n');
+    const __m128i v_cr = _mm_set1_epi8('\r');
+    while (i + 16 <= len) {
+        __m128i chunk = _mm_loadu_si128((const __m128i *)(buf + i));
+        __m128i ok = _mm_or_si128(
+            _mm_or_si128(_mm_cmpeq_epi8(chunk, v_space), _mm_cmpeq_epi8(chunk, v_tab)),
+            _mm_or_si128(_mm_cmpeq_epi8(chunk, v_lf), _mm_cmpeq_epi8(chunk, v_cr)));
+        if (_mm_movemask_epi8(ok) != 0xFFFF) {
+            break;
+        }
+        i += 16;
+    }
+#endif
+    while (i < len && is_json_whitespace(buf[i])) {
         i++;
     }
     return i;
