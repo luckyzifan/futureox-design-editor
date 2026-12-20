@@ -1,7 +1,8 @@
 import { expect, test } from 'vitest'
 import { blank, defaultLayout, node, type DesignDocument } from './model'
 import { documentPatch } from './document-patch'
-import { LayerRowsCache, layerTreeRows } from './layer-tree'
+import { allParents } from './geometry'
+import { LayerRowsCache, layerTreeRows, relatedLayerRows } from './layer-tree'
 import { layerSelection } from './layer-selection'
 import { Editor } from './engine'
 function fixture(count = 20) {
@@ -124,6 +125,75 @@ test('Figma panel keeps the flow order through both stacking choices and caches 
   expect(display(last, true)).toEqual(flow)
   expect(display(last, false)).toEqual([...flow].reverse())
   expect(display(last, true)).toEqual(flow)
+})
+
+test('related rows keep ancestors, scopes and descendants in exact row order', () => {
+  const doc = fixture(8)
+  const nested = node('frame', 0, 0, 10, 10); nested.id = 'nested'; nested.name = 'Nested'
+  const section = node('section', 0, 0, 10, 10); section.id = 'section'; section.name = 'Section'
+  const insideSection = node('frame', 0, 0, 10, 10); insideSection.id = 'inside'; insideSection.name = 'Inside'
+  const leaf = node('text', 0, 0, 10, 10); leaf.id = 'leaf'; leaf.name = 'Leaf'
+  const outside = node('text', 0, 0, 10, 10); outside.id = 'outside'; outside.name = 'Outside'
+  const pageTop = node('text', 0, 0, 10, 10); pageTop.id = 'pageTop'; pageTop.name = 'Page Top'
+  for (const extra of [nested, section, insideSection, leaf, outside, pageTop]) doc.nodes[extra.id] = extra
+  doc.nodes.frame.children = [doc.nodes.frame.children[0], 'section', ...doc.nodes.frame.children.slice(1)]
+  doc.nodes.section.children = ['nested', 'outside']
+  doc.nodes.nested.children = ['inside']
+  doc.nodes.inside.children = ['leaf']
+  doc.pages[0].children = ['frame', 'pageTop']
+  const rows = layerTreeRows(doc, doc.pages[0].id, new Set(), '')
+  const parents = allParents(doc)
+  const oracle = (selection: string[]) => {
+    if (!selection.length) return rows
+    const scopes = new Set<string>()
+    for (const selected of selection) {
+      let scope: string | undefined
+      for (let id = parents.get(selected); id && doc.nodes[id]; id = parents.get(id)) {
+        const node = doc.nodes[id]
+        if (node.kind === 'section' && scope) break
+        if (node.kind === 'frame' || node.kind === 'section') scope = id
+      }
+      if (!scope) return rows
+      scopes.add(scope)
+    }
+    const ancestors = new Set<string>()
+    for (const scope of scopes)
+      for (let id = parents.get(scope); id && doc.nodes[id]; id = parents.get(id)) ancestors.add(id)
+    return rows.filter(row => {
+      if (ancestors.has(row.id)) return true
+      for (let id: string | undefined = row.id; id && doc.nodes[id]; id = parents.get(id))
+        if (scopes.has(id)) return true
+      return false
+    })
+  }
+  const flat = rows.map(row => ({ ...row, depth: 0 }))
+  const check = (selection: string[]) => {
+    const expected = oracle(selection)
+    expect(relatedLayerRows(doc, rows, selection, parents).map(row => row.id)).toEqual(expected.map(row => row.id))
+    expect(relatedLayerRows(doc, flat, selection, parents, true).map(row => row.id)).toEqual(expected.map(row => row.id))
+    if (expected === rows) expect(relatedLayerRows(doc, rows, selection, parents)).toBe(rows)
+  }
+  for (const selection of [['leaf'], ['inside'], ['section'], ['nested'], ['outside'], ['pageTop'], ['missing'], [],
+    ['leaf', 'n2'], ['leaf', 'outside'], ['n3', 'n5']])
+    check(selection)
+  check(Array.from({ length: 8 }, (_, i) => `n${i}`))
+  expect(relatedLayerRows(doc, rows, ['leaf'], parents).map(row => row.id))
+    .toEqual(['frame', 'section', 'nested', 'inside', 'leaf'])
+  expect(relatedLayerRows(doc, flat, ['leaf'], parents, true).map(row => row.id))
+    .toEqual(['frame', 'section', 'nested', 'inside', 'leaf'])
+  expect(relatedLayerRows(doc, rows, ['n2'], parents).map(row => row.id))
+    .toEqual(['frame', 'n7', 'n6', 'n5', 'n4', 'n3', 'n2', 'n1', 'section', 'outside', 'nested', 'inside', 'leaf', 'n0'])
+})
+
+test('indexed layer selection matches linear row lookup semantics', () => {
+  const rows = ['top', 'child', 'middle', 'bottom'], index = new Map(rows.map((id, i) => [id, i]))
+  for (const selection of [[], ['top'], ['top', 'middle']])
+    for (const target of [...rows, 'missing']) for (const anchor of [null, ...rows, 'removed'])
+      for (const range of [false, true]) for (const toggle of [false, true]) {
+        const modifiers = { range, toggle, family: new Set(['top']) }
+        expect(layerSelection(rows, selection, target, anchor, { ...modifiers, index }))
+          .toEqual(layerSelection(rows, selection, target, anchor, modifiers))
+      }
 })
 
 test('real editor commit, undo and redo preserve certified rows; clear releases cached snapshot', () => {

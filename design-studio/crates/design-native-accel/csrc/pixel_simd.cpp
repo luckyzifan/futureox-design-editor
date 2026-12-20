@@ -442,6 +442,24 @@ void scale_f32x4_avx2(float* pixels, size_t pixel_count, float factor) noexcept 
 
 } // namespace
 
+#if defined(FUTUREOX_PIXEL_NEON)
+[[maybe_unused]] inline void neon_store_rgba4(
+    uint8_t* dp,
+    uint8x8_t r,
+    uint8x8_t g,
+    uint8x8_t b,
+    uint8x8_t a
+) noexcept {
+    // Pack four planar channel quartets into one 16-byte RGBA8 pixel store.
+    const uint8x8_t rg = vzip1_u8(r, g);
+    const uint8x8_t ba = vzip1_u8(b, a);
+    const uint16x8_t wide = vzip1q_u16(
+        vreinterpretq_u16_u8(vcombine_u8(rg, rg)),
+        vreinterpretq_u16_u8(vcombine_u8(ba, ba)));
+    vst1q_u8(dp, vreinterpretq_u8_u16(wide));
+}
+#endif
+
 extern "C" void futureox_cpp_simd_quantize_rgba8_f32x4(
     float* rgba_f32,
     size_t pixel_count
@@ -529,17 +547,12 @@ extern "C" void futureox_cpp_simd_premul_f32_to_rgba8(
                 const uint16x4_t u16 = vmovn_u32(u32);
                 out_channels[c] = vmovn_u16(vcombine_u16(u16, u16));
             }
-            const uint8x8x4_t packed = {
+            neon_store_rgba4(
+                dp,
                 out_channels[0],
                 out_channels[1],
                 out_channels[2],
-                vdup_n_u8(255u)
-            };
-            // Store lower 4 pixels (16 bytes) by interleaving 4 lanes.
-            vst4_lane_u8(dp + 0, packed, 0);
-            vst4_lane_u8(dp + 4, packed, 1);
-            vst4_lane_u8(dp + 8, packed, 2);
-            vst4_lane_u8(dp + 12, packed, 3);
+                vdup_n_u8(255u));
             continue;
         }
 
@@ -585,16 +598,12 @@ extern "C" void futureox_cpp_simd_premul_f32_to_rgba8(
             out_channels[c] = vmovn_u16(vcombine_u16(u16, u16));
         }
         const uint16x4_t a16 = vmovn_u32(alpha_u32);
-        const uint8x8x4_t packed = {
+        neon_store_rgba4(
+            dp,
             out_channels[0],
             out_channels[1],
             out_channels[2],
-            vmovn_u16(vcombine_u16(a16, a16))
-        };
-        vst4_lane_u8(dp + 0, packed, 0);
-        vst4_lane_u8(dp + 4, packed, 1);
-        vst4_lane_u8(dp + 8, packed, 2);
-        vst4_lane_u8(dp + 12, packed, 3);
+            vmovn_u16(vcombine_u16(a16, a16)));
     }
 #elif defined(FUTUREOX_PIXEL_X86_64)
     const __m128 zero = _mm_setzero_ps();

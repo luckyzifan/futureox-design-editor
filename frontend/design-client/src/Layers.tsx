@@ -8,7 +8,7 @@ import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
 import { getShortcutProfile } from './shortcut-preference'
 import { SketchIcon, sketchLayerGlyph } from './SketchIcon'
-import { layerExpanded, LayerRowsCache, loweredLayerName, visibleLayerBranch } from './layer-tree'
+import { layerExpanded, LayerRowsCache, loweredLayerName, relatedLayerRows, visibleLayerBranch } from './layer-tree'
 import { layerFlowOrder } from './layer-order'
 import { maskCropBySibling } from './mask-crop'
 import { CanvasContextMenu } from './CanvasContextMenu'
@@ -833,32 +833,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   }, [activeTypeFilters, expansion, visualFlow, layerQuery, rowCache, s.doc, s.page, typeFilters])
   const rows = useMemo(() => {
     if (!filterRelated || !s.selection.length) return allRows
-    const parents = editor.parentMap(s.doc)
-    const scopes = new Set<string>()
-    for (const selected of s.selection) {
-      // Focus applies inside an enclosing frame (or section). Selecting
-      // the frame itself keeps its siblings available in the list.
-      let scope: string | undefined
-      for (let id = parents.get(selected); id && s.doc.nodes[id]; id = parents.get(id)) {
-        const node = s.doc.nodes[id]
-        if (node.kind === 'section' && scope) break
-        if (node.kind === 'frame' || node.kind === 'section') scope = id
-      }
-      if (!scope) return allRows
-      scopes.add(scope)
-    }
-    const ancestors = new Set<string>()
-    for (const scope of scopes) {
-      for (let id = parents.get(scope); id && s.doc.nodes[id]; id = parents.get(id)) ancestors.add(id)
-    }
-    return allRows.filter(row => {
-      if (ancestors.has(row.id)) return true
-      for (let id: string | undefined = row.id; id && s.doc.nodes[id]; id = parents.get(id)) {
-        if (scopes.has(id)) return true
-      }
-      return false
-    })
-  }, [allRows, editor, filterRelated, s.doc, s.selection])
+    // Focus applies inside an enclosing frame (or section). Selecting the frame
+    // itself keeps its siblings available in the list.
+    return relatedLayerRows(s.doc, allRows, s.selection, editor.parentMap(s.doc), activeTypeFilters)
+  }, [activeTypeFilters, allRows, editor, filterRelated, s.doc, s.selection])
   rowsRef.current = rows
   const sections = useMemo(() => {
     const result: {id: string; name: string}[] = []
@@ -881,12 +859,16 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   }, [filterRelated])
 
   // Row ids are unique, so one index replaces the per-render linear scans that
-  // look a row up by id. First-wins keeps `findIndex` semantics exactly. It is
-  // rebuilt only when the row list changes, which already costs a full pass.
-  const rowIndex = useMemo(() => {
-    const index = new Map<string, number>()
-    for (let i = 0; i < rows.length; i++) if (!index.has(rows[i].id)) index.set(rows[i].id, i)
-    return index
+  // look a row up by id. First-wins keeps `findIndex` semantics exactly. The
+  // ordered id snapshot is shared by selection updates and drag range capture.
+  const { index: rowIndex, ids: rowIds } = useMemo(() => {
+    const index = new Map<string, number>(), ids = new Array<string>(rows.length)
+    for (let i = 0; i < rows.length; i++) {
+      const id = rows[i].id
+      ids[i] = id
+      if (!index.has(id)) index.set(id, i)
+    }
+    return { index, ids }
   }, [rows])
   useEffect(() => {
     if (findOpen) return
@@ -946,7 +928,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       !editor.state.doc.nodes[id]) return
     reveal.current = id
     const family = toggle ? selectionFamilyIds(editor.state.doc, id, editor.parentMap(editor.state.doc)) : undefined
-    editor.select(layerSelection(rows.map((row) => row.id), editor.state.selection, id, selectionAnchor.current, { range, toggle, family }))
+    editor.select(layerSelection(rowIds, editor.state.selection, id, selectionAnchor.current, { range, toggle, family, index: rowIndex }))
     // Figma pans this selection into view and keeps the current zoom.
     // Sketch keeps that zoom and viewport; Zoom to Selection frames the layer.
     // Canvas clicks do not route through here.
@@ -954,7 +936,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (!range) selectionAnchor.current = id
     setFocused(id)
     if (focus) {
-      const index = rows.findIndex((row) => row.id === id), top = index * rowHeight, bottom = top + rowHeight
+      const index = rowIndex.get(id) ?? -1, top = index * rowHeight, bottom = top + rowHeight
       if (list.current && top < list.current.scrollTop) list.current.scrollTop = top
       if (list.current && bottom > list.current.scrollTop + height) list.current.scrollTop = bottom - height
       if (list.current) setScroll(list.current.scrollTop)
@@ -982,7 +964,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     // name, select the adjacent layer and open its rename field. The sibling
     // hover toggles never take focus.
     if (editor.interactionActive || editor.state.busy) return
-    const at = rows.findIndex(row => row.id === from)
+    const at = rowIndex.get(from) ?? -1
     if (at < 0) return
     if (!commitPendingEdits(editor)) return
     const parents = editor.parentMap(editor.state.doc)
@@ -999,7 +981,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     editor.select([target])
     if (uiMode !== 'sketch') editor.requestReveal([target])
     setFocused(target)
-    const index = rows.findIndex(row => row.id === target)
+    const index = rowIndex.get(target) ?? -1
     if (list.current && index >= 0) {
       const top = index * rowHeight, bottom = top + rowHeight
       if (top < list.current.scrollTop) list.current.scrollTop = top
@@ -1313,7 +1295,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
           if (renaming) {
             const nextStart = Math.max(0, Math.floor(nextScroll / rowHeight) - 6)
             const nextEnd = Math.min(rows.length, nextStart + Math.ceil(height / rowHeight) + 12)
-            const renamingIndex = rows.findIndex(row => row.id === renaming)
+            const renamingIndex = rowIndex.get(renaming) ?? -1
             if (renamingIndex >= 0 && (renamingIndex < nextStart || renamingIndex >= nextEnd)) {
               // Commit any valid dirty rename draft while DraftInput is still mounted,
               // then clear renamingLayer so virtual unmount never drops drafts or blocks drag-and-drop.
@@ -1400,7 +1382,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   }
                   if (uiMode === 'sketch' && plainKey && e.key === 'Escape') {
                     const parent = editor.parentMap(s.doc).get(id)
-                    if (parent && rows.some(row => row.id === parent)) {
+                    if (parent && rowIndex.has(parent)) {
                       e.preventDefault(); e.stopPropagation()
                       if (!e.repeat) choose(parent, false, false, true)
                       return
@@ -1413,7 +1395,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   }
                   if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) {
                     e.preventDefault(); e.stopPropagation()
-                    const at = rows.findIndex((row) => row.id === id)
+                    const at = rowIndex.get(id) ?? -1
                     const next = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1 : Math.max(0, Math.min(rows.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))
                     choose(rows[next].id, e.shiftKey, e.metaKey || e.ctrlKey, true)
                   }
@@ -1423,7 +1405,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                     if (n.children.length && !layerQuery.trim() && !activeTypeFilters && expanded !== expand) setLayerExpanded(id, expand)
                     else {
                       const parent = expand ? undefined : editor.parentMap(s.doc).get(id)
-                      const next = expand ? rows[rows.findIndex((row) => row.id === id) + 1] : rows.find((row) => row.id === parent)
+                      const next = expand ? rows[(rowIndex.get(id) ?? -1) + 1] : (parent ? rows[rowIndex.get(parent) ?? -1] : undefined)
                       if (next && (!expand || next.depth > depth)) choose(next.id, false, false, true)
                     }
                   }
@@ -1483,7 +1465,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   const capture = list.current ?? event.currentTarget
                   lastPointerPos.current = { clientX: event.clientX, clientY: event.clientY }
                   pointerDrag.current = { pointer: event.pointerId, target: capture, x: event.clientX, y: event.clientY, id, moved: false,
-                    ...(fromName ? {range:{initial:[...editor.state.selection],rows:rows.map(row=>row.id)}} : {}) }
+                    ...(fromName ? {range:{initial:[...editor.state.selection],rows:rowIds}} : {}) }
                 }}
                 onDragStart={(e) => {
                   if (devMode || renaming || !commitPendingEdits(editor)) { e.preventDefault(); return }

@@ -103,6 +103,7 @@ struct Reference {
     kind: Kind,
 }
 
+#[derive(Clone)]
 pub(super) struct Group {
     first: String,
     ordinal: usize,
@@ -157,6 +158,22 @@ pub(super) fn index(bytes: &[u8], blocks: &[(Range<usize>, String)]) -> Option<V
 }
 
 impl Group {
+    pub(super) fn retained(&self) -> usize {
+        self.first.capacity() + self.assets.capacity() + self.data_hash.capacity()
+    }
+    pub(super) fn refresh(
+        &mut self,
+        blocks: &[(Range<usize>, String)],
+        bytes: &[u8],
+        changed: &[Range<usize>],
+    ) {
+        let start = blocks[self.ordinal].0.start + self.skip;
+        let span = start..start + self.size;
+        if super::blocks::overlaps(changed, &span) {
+            self.data_hash = hash(&bytes[span]);
+        }
+    }
+
     fn proof(&self, id: &str, revision: i64, document_hash: &str) -> String {
         let mut digest = futureox_design_kernel::native_accel::Sha256Stream::new();
         for part in [

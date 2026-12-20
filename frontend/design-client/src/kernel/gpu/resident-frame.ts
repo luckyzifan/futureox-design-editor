@@ -56,6 +56,7 @@ export function residentFrameMessage(frame: ResidentFrame): ResidentFrame {
     dpr: frame.dpr,
     interaction: frame.interaction,
     panGesture: frame.panGesture===true || undefined,
+    ...(frame.zoomSample===true && import.meta.env?.VITE_DESIGN_GPU_ZOOM==='1' ? {zoomSample:true as const} : {}),
     gestureGuides: frame.gestureGuides,
     allowEmpty: frame.allowEmpty,
     allowBackground: frame.allowBackground,
@@ -125,6 +126,7 @@ export function residentFrameSignature(frame: ResidentFrame) {
     frame.dpr,
     frame.interaction,
     frame.panGesture,
+    ...(frame.zoomSample ? [true] : []),
     frame.gestureGuides,
     // Same snapped pixels can acknowledge a new modifier/guide decision.
     // Live captures expose only their sampled input here, so unfinished

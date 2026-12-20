@@ -1058,3 +1058,48 @@ async fn permanent_delete_and_empty_trash_remove_rows_assets_and_history() {
     assert_eq!(reopened.list(true).await.unwrap()["documents"], json!([]));
     reopened.close().await;
 }
+
+#[tokio::test]
+#[ignore = "explicit large workspace acceptance requires a document allowance over 132 MiB"]
+async fn workspace_beyond_delta_lru_reopens_after_equal_and_variable_length_writes() {
+    let f = Fixture::new();
+    let store = WorkspaceStore::open(&f.db()).await.unwrap();
+    let key = "30000000-0000-4000-8000-000000000002";
+    let mut doc = document();
+    doc["extensionData"]["extra"] = Value::String("q".repeat(132 * 1024 * 1024));
+    doc["pages"][0]["children"] = json!([key]);
+    doc["nodes"][key] = json!({"id":key,"kind":"rectangle","width":10,"height":11,"name":"init"});
+    let first = store.commit(&doc, None, "oversize").await.unwrap();
+    drop(doc);
+    let mut head = first.clone();
+    for (i, name) in ["test", "next", "变长", "init"].into_iter().enumerate() {
+        let patch = serde_json::from_value(json!({"nodes":{(key):{"name":name}}})).unwrap();
+        let started = std::time::Instant::now();
+        head = store
+            .commit_delta(ID, head.revision, &format!("edit-{i}"), patch)
+            .await
+            .unwrap();
+        println!(
+            "edit={i} elapsed_ms={:.2}",
+            started.elapsed().as_secs_f64() * 1000.
+        );
+        let selected = store
+            .read_nodes(ID, head.revision, vec![key.into()])
+            .await
+            .unwrap();
+        assert_eq!(selected["nodes"][key]["name"], name);
+    }
+    assert_eq!(head.hash, first.hash);
+    store.close().await;
+    let reopened = WorkspaceStore::open(&f.db()).await.unwrap();
+    let saved = reopened.read(ID, None).await.unwrap();
+    assert_eq!(saved.entry, head);
+    assert_eq!(
+        saved.document["extensionData"]["extra"]
+            .as_str()
+            .unwrap()
+            .len(),
+        132 * 1024 * 1024
+    );
+    reopened.close().await;
+}
