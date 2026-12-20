@@ -131,16 +131,24 @@ pub struct SharedStyle {
 /// field presence (`align`, `direction`, `writingMode`, ...) as an override
 /// signal. Typed import strings therefore write the same full default fields
 /// that the pre-compaction serializer emitted instead of leaving them out.
-pub(crate) fn shared_paint_value(
-    paint: &crate::scene::Paint,
-) -> Result<Value, serde_json::Error> {
+pub(crate) fn shared_paint_value(paint: &crate::scene::Paint) -> Result<Value, serde_json::Error> {
     let mut value = serde_json::to_value(paint)?;
     if let Some(object) = value.as_object_mut() {
-        object.entry("opacity").or_insert_with(|| serde_json::json!(1.0));
-        object.entry("visible").or_insert_with(|| serde_json::json!(true));
-        object.entry("stops").or_insert_with(|| serde_json::json!([]));
-        object.entry("fit").or_insert_with(|| serde_json::json!("cover"));
-        object.entry("blend").or_insert_with(|| serde_json::json!("normal"));
+        object
+            .entry("opacity")
+            .or_insert_with(|| serde_json::json!(1.0));
+        object
+            .entry("visible")
+            .or_insert_with(|| serde_json::json!(true));
+        object
+            .entry("stops")
+            .or_insert_with(|| serde_json::json!([]));
+        object
+            .entry("fit")
+            .or_insert_with(|| serde_json::json!("cover"));
+        object
+            .entry("blend")
+            .or_insert_with(|| serde_json::json!("normal"));
     }
     Ok(value)
 }
@@ -160,19 +168,45 @@ pub(crate) fn shared_text_style_value(
 ) -> Result<Value, serde_json::Error> {
     let mut value = serde_json::to_value(style)?;
     if let Some(object) = value.as_object_mut() {
-        object.entry("paragraphSpacing").or_insert_with(|| serde_json::json!(style.paragraph_spacing));
-        object.entry("paragraphIndent").or_insert_with(|| serde_json::json!(style.paragraph_indent));
-        object.entry("fontId").or_insert_with(|| serde_json::json!(style.font_id));
-        object.entry("fallbacks").or_insert_with(|| serde_json::json!(style.fallbacks));
-        object.entry("weight").or_insert_with(|| serde_json::json!(style.weight));
-        object.entry("lineHeight").or_insert_with(|| serde_json::json!(style.line_height));
-        object.entry("letterSpacing").or_insert_with(|| serde_json::json!(style.letter_spacing));
-        object.entry("wrap").or_insert_with(|| serde_json::json!(style.wrap));
-        object.entry("align").or_insert_with(|| serde_json::json!(style.align));
-        object.entry("direction").or_insert_with(|| serde_json::json!(style.direction));
-        object.entry("features").or_insert_with(|| serde_json::json!(style.features));
-        object.entry("variations").or_insert_with(|| serde_json::json!(style.variations));
-        object.entry("writingMode").or_insert_with(|| serde_json::json!(style.writing_mode));
+        object
+            .entry("paragraphSpacing")
+            .or_insert_with(|| serde_json::json!(style.paragraph_spacing));
+        object
+            .entry("paragraphIndent")
+            .or_insert_with(|| serde_json::json!(style.paragraph_indent));
+        object
+            .entry("fontId")
+            .or_insert_with(|| serde_json::json!(style.font_id));
+        object
+            .entry("fallbacks")
+            .or_insert_with(|| serde_json::json!(style.fallbacks));
+        object
+            .entry("weight")
+            .or_insert_with(|| serde_json::json!(style.weight));
+        object
+            .entry("lineHeight")
+            .or_insert_with(|| serde_json::json!(style.line_height));
+        object
+            .entry("letterSpacing")
+            .or_insert_with(|| serde_json::json!(style.letter_spacing));
+        object
+            .entry("wrap")
+            .or_insert_with(|| serde_json::json!(style.wrap));
+        object
+            .entry("align")
+            .or_insert_with(|| serde_json::json!(style.align));
+        object
+            .entry("direction")
+            .or_insert_with(|| serde_json::json!(style.direction));
+        object
+            .entry("features")
+            .or_insert_with(|| serde_json::json!(style.features));
+        object
+            .entry("variations")
+            .or_insert_with(|| serde_json::json!(style.variations));
+        object
+            .entry("writingMode")
+            .or_insert_with(|| serde_json::json!(style.writing_mode));
     }
     Ok(value)
 }
