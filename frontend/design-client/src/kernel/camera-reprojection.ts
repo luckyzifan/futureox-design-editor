@@ -64,7 +64,11 @@ export function consumePresentationBitmap(context:ImageBitmapRenderingContext,ca
  * raster worker is busy. This owns no texture and certifies no new pixels.
  * Callers must first prove the same document/page/session/display contract. */
 export class CameraReprojection {
-  private key = ''
+  private pose?: {
+    active: boolean; tx?: number; ty?: number; scale?: number
+    width: number; height: number; backingWidth?: number; backingHeight?: number
+    x: number; y: number; zoom: number; hasUnderlay: boolean; scaleOk: boolean
+  }
   private displayedBacking?: ResidentAcknowledgement
   private displayedView?: CanvasCamera
   /** Requested camera last refused while a cold zoom-out kept the old picture. */
@@ -74,7 +78,8 @@ export class CameraReprojection {
   get holdingCommandJump() { return this.heldCommandJump }
   private gaps: HTMLDivElement[] = []
   private zoom?:number
-  private size=''
+  private width?: number
+  private height?: number
   private zoomTimer?:ReturnType<typeof setTimeout>
   private cancelZoomJumpTask?:()=>void
   private zoomHold?:ReturnType<typeof setTimeout>
@@ -83,10 +88,10 @@ export class CameraReprojection {
   constructor(private canvas: HTMLCanvasElement, private host: HTMLElement,private zoomSettled?:()=>void) { this.history = new NavigationBacking(host) }
 
   update(backing: ResidentAcknowledgement | undefined, view: CanvasCamera, width: number, height: number, allowed: boolean, bounds?: ScreenRect, hasUnderlay=false, commandCamera=false) {
-    const size=`${width}/${height}`
-    const sameSize = size===this.size
+    const sameSize = width === this.width && height === this.height
     if(!allowed||!backing||!sameSize){this.cancelZoomJumpTask?.();this.cancelZoomJumpTask=undefined;clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.zoom=undefined}
-    this.size=size
+    this.width = width
+    this.height = height
     if(allowed&&backing){
       if(this.zoom!==undefined&&this.zoom!==view.zoom){
         // Preserve the wide immutable basis across wheel reversals. Two quiet
@@ -183,15 +188,24 @@ export class CameraReprojection {
     const wantHeight = `${canvasSize.height}px`
     if (this.canvas.style.width !== wantWidth) this.canvas.style.width = wantWidth
     if (this.canvas.style.height !== wantHeight) this.canvas.style.height = wantHeight
-    const key = `${active ? 1 : 0}|${transform ? `${transform.x},${transform.y},${transform.scale}` : ''}|${width}|${height}|${backing?.width ?? ''}|${backing?.height ?? ''}|${shown.x}|${shown.y}|${shown.zoom}|${hasUnderlay ? 1 : 0}`
-    const changed = key !== this.key
+    // The same pose may arrive from input, React and a worker receipt.
+    // Keep primitive snapshots: callers can reuse a mutable camera object.
+    const prior = this.pose
+    const changed = !prior || prior.active !== active || prior.tx !== transform?.x || prior.ty !== transform?.y ||
+      prior.scale !== transform?.scale || prior.width !== width || prior.height !== height ||
+      prior.backingWidth !== backing?.width || prior.backingHeight !== backing?.height ||
+      prior.x !== shown.x || prior.y !== shown.y || prior.zoom !== shown.zoom ||
+      prior.hasUnderlay !== hasUnderlay || prior.scaleOk !== scaleOk
     if (changed) {
-      this.canvas.style.transformOrigin = '0 0'
+      if (!prior) this.canvas.style.transformOrigin = '0 0'
       this.canvas.style.transform = placed && transform ? `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})` : ''
-      this.canvas.style.visibility = active && !placed ? 'hidden' : ''
-      this.canvas.style.imageRendering = placed ? 'auto' : ''
-      this.canvas.dataset.cameraReprojected = String(placed)
-      this.canvas.dataset.previewUpscaleRejected = String(active && !scaleOk)
+      if (!prior || prior.active !== active || (prior.scale !== undefined) !== placed) {
+        this.canvas.style.visibility = active && !placed ? 'hidden' : ''
+        this.canvas.style.imageRendering = placed ? 'auto' : ''
+        this.canvas.dataset.cameraReprojected = String(placed)
+      }
+      if (!prior || prior.active !== active || prior.scaleOk !== scaleOk)
+        this.canvas.dataset.previewUpscaleRejected = String(active && !scaleOk)
       this.canvas.dataset.projectedCamera = JSON.stringify(shown)
       // Same-zoom pans expose strips around the accepted canvas. Keep them
       // out of the picture and let the acknowledged history fill them.
@@ -218,7 +232,9 @@ export class CameraReprojection {
         }
         Object.assign(gap.style, { display: 'block', left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` })
       }
-      this.key = key
+      this.pose = { active, tx: transform?.x, ty: transform?.y, scale: transform?.scale,
+        width, height, backingWidth: backing?.width, backingHeight: backing?.height,
+        x: shown.x, y: shown.y, zoom: shown.zoom, hasUnderlay, scaleOk }
     }
     this.syncStageTransform(placed ? shown : undefined)
     this.displayedView = allowed && backing ? {...view} : undefined
@@ -262,5 +278,5 @@ export class CameraReprojection {
       ? { x: shown.x, y: shown.y, scale, css: style.transform }
       : undefined
   }
-  dispose() { this.cachedStage = null; this.history.dispose(); this.cancelZoomJumpTask?.(); this.cancelZoomJumpTask = undefined; clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.gaps.forEach(gap => gap.remove()); this.gaps = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
+  dispose() { this.pose = undefined; this.cachedStage = null; this.history.dispose(); this.cancelZoomJumpTask?.(); this.cancelZoomJumpTask = undefined; clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.gaps.forEach(gap => gap.remove()); this.gaps = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
 }

@@ -463,3 +463,20 @@ test('fractional DPR odd viewports keep 1:1 physical CSS canvas size without res
   expect(f.canvas.style.height).toBe(`${1292 / 1.5}px`)
   f.projection.dispose()
 })
+
+test('repeating a pan updates only the changed pose and still refreshes warm history', () => {
+  const { canvas, projection, backing } = fixture()
+  const view = { x: 24, y: 23, zoom: 1 }
+  const show = vi.spyOn(projection.history, 'show')
+  expect(projection.update(backing, view, 100, 80, true).changed).toBe(true)
+  expect(projection.update(backing, view, 100, 80, true).changed).toBe(false)
+  const before = canvas.style.transform
+  view.x++
+  expect(projection.update(backing, view, 100, 80, true).changed).toBe(true)
+  expect(canvas.style.transform).not.toBe(before)
+  expect(show).toHaveBeenCalledTimes(3)
+  projection.update(backing, backing.view, 100, 80, true)
+  expect(canvas.dataset.cameraReprojected).toBe('false')
+  expect(canvas.style.transform).toBe('')
+  projection.dispose()
+})
