@@ -493,7 +493,7 @@ export class NavigationBacking {
     // A complete page atlas may exclude the pasteboard surrounding a
     // fitted page. Check the actual painted intersection first. Requiring
     // the atlas to cover empty margins stalls every inward GPU zoom frame.
-    if (import.meta.env?.VITE_DESIGN_GPU_ZOOM === '1' && bounds && this.coversPage(next,backing,bounds))
+    if (import.meta.env?.VITE_DESIGN_GPU_ZOOM !== '0' && bounds && this.coversPage(next,backing,bounds))
       return {view:{...backing.view},width:backing.width,height:backing.height}
     if (this.completeFrame) return this.completeFrame
     if (bounds && this.coversPage(next, backing, bounds))
