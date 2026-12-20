@@ -1,3 +1,4 @@
+import { createSketchDateFormat } from './sketch-date-format'
 import { createSnapshotParentFinder } from './document-tree'
 import { sketchTextFragments } from './sketch-text-fragments'
 import type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
@@ -313,6 +314,7 @@ function clampSize(value: number, min: number, max: number) {
 export type PluginSession = ReturnType<typeof createPluginSession>
 
 export function createPluginSession(editor: Editor, options: PluginSessionOptions) {
+  const formatSketchDate = options.sketchCompatibility ? createSketchDateFormat(options.locale ?? 'en-US') : null
   // Host-owned undo grouping: one plugin turn merges its committed mutations
   // into one editor undo entry until commitUndo/closePlugin/end of turn.
   let undoGroupTail: CommittedEditReceipt | undefined
@@ -1960,6 +1962,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       calls += 1
       if (calls > PLUGIN_LIMITS.hostCalls) throw new PluginApiError('plugin_limit', `Plugin exceeded ${PLUGIN_LIMITS.hostCalls} host calls`)
       const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
+      if (op === 'sketchFormatDate') {
+        if (!formatSketchDate) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        return formatSketchDate(body)
+      }
       const sketch = sketchHost.handle(op, body)
       if (sketch.handled) return sketch.value
       if (op === 'sketchSessionVariableGet' || op === 'sketchSessionVariableSet' || op === 'sketchSessionVariableDelete')

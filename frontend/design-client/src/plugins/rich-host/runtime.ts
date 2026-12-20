@@ -156,6 +156,7 @@ export class PluginController {
         sketchResources: bundle.sketchAdapter === true ? bundle.sketchResources : undefined,
         storageScope: effectiveStorageScope,
         command: hooks?.command,
+        locale: hooks?.locale,
         mode: launch.mode,
         codegenLanguages: bundle.manifest.codegenLanguages.map(language => language.value),
         isModeCurrent: hooks?.isModeCurrent,
