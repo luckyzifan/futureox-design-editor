@@ -1461,12 +1461,14 @@ fn insert_reports_new_footprint_and_removal_reports_old() {
         &[Op::InsertNode {
             parent: "p".into(),
             index: 1,
-            node: serde_json::from_value(json!({
-                "id": "new", "kind": "rectangle", "width": 30., "height": 30.,
-                "transform": [1., 0., 0., 1., 1500., 200.],
-                "fills": [{"kind": "solid", "color": "#00ff00"}]
-            }))
-            .unwrap(),
+            node: Box::new(
+                serde_json::from_value(json!({
+                    "id": "new", "kind": "rectangle", "width": 30., "height": 30.,
+                    "transform": [1., 0., 0., 1., 1500., 200.],
+                    "fills": [{"kind": "solid", "color": "#00ff00"}]
+                }))
+                .unwrap(),
+            ),
         }],
         &grid(),
         VIEWPORT,

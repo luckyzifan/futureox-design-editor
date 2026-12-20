@@ -125,52 +125,8 @@ mod pan_pixels;
 use pan_pixels::{copy_packed_rect, fill_rgba8};
 pub use pan_pixels::{pan_repaint_rects, shift_viewport_bytes, shift_viewport_bytes_in_place};
 
-/// Integer device translation from a retained camera of the same frame.
-/// `None` when the pictures cannot be the same samples shifted by whole pixels.
-fn integer_pan_delta(
-    key: &ExactViewportKey,
-    byte_len: usize,
-    options: &RenderOptions,
-    revision: u64,
-    expected: usize,
-) -> Option<(i32, i32, i32)> {
-    if key.revision != revision
-        || key.page != options.page_id
-        || key.width != options.width
-        || key.height != options.height
-        || key.zoom != options.view.zoom.to_bits()
-        || key.profile != options.raster_profile
-        || key.transparent != options.transparent
-        || key.grid != options.grid
-        || byte_len != expected
-    {
-        return None;
-    }
-    let old_x = f64::from_bits(key.x);
-    let old_y = f64::from_bits(key.y);
-    let dx = options.view.x - old_x;
-    let dy = options.view.y - old_y;
-    if !dx.is_finite()
-        || !dy.is_finite()
-        || dx.fract() != 0.
-        || dy.fract() != 0.
-        || old_x.fract() != options.view.x.fract()
-        || old_y.fract() != options.view.y.fract()
-    {
-        return None;
-    }
-    let dx_i = dx as i32;
-    let dy_i = dy as i32;
-    if dx as f64 != f64::from(dx_i) || dy as f64 != f64::from(dy_i) || (dx_i == 0 && dy_i == 0) {
-        return None;
-    }
-    let width = options.width as i32;
-    let height = options.height as i32;
-    if dx_i.abs() >= width || dy_i.abs() >= height {
-        return None;
-    }
-    Some((dx_i, dy_i, dx_i.abs().saturating_add(dy_i.abs())))
-}
+mod integer_pan_delta;
+use integer_pan_delta::integer_pan_delta;
 
 fn color_is_opaque(color: &str) -> bool {
     crate::color::parse(color, crate::color::ColorSpace::Srgb)
@@ -1082,6 +1038,7 @@ pub struct LoadedDocumentSummary {
 
 struct PageProjection {
     key: PageProjectionKey,
+    nodes: usize,
     engine: Engine,
 }
 
@@ -1091,6 +1048,108 @@ struct PageProjectionKey {
     revision: u64,
     quantized: bool,
     image_mips: bool,
+}
+
+/// Bounded multi-page LRU cache for cold unmanaged page projections so
+/// switching back and forth between recent pages reuses the resolved
+/// projection without rebuilding layout/component closures, while staying
+/// strictly bounded by both page count and total projected nodes and clearing
+/// atomically on any document/font/policy invalidation.
+#[derive(Default)]
+struct PageProjectionCache {
+    entries: std::collections::VecDeque<Box<PageProjection>>,
+    total_nodes: usize,
+    #[cfg(test)]
+    builds: u64,
+    #[cfg(test)]
+    hits: u64,
+}
+
+impl PageProjectionCache {
+    const MAX_PAGES: usize = 4;
+    const MAX_TOTAL_NODES: usize = 64_000;
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.total_nodes = 0;
+    }
+
+    #[cfg(test)]
+    fn is_some(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    #[cfg(test)]
+    fn is_none(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn active(&self) -> Option<&PageProjection> {
+        self.entries.back().map(Box::as_ref)
+    }
+
+    fn activate(&mut self, key: &PageProjectionKey) -> bool {
+        let Some(index) = self.entries.iter().position(|entry| entry.key == *key) else {
+            return false;
+        };
+        if index + 1 != self.entries.len() {
+            let entry = self.entries.remove(index).expect("located projection");
+            self.entries.push_back(entry);
+        }
+        #[cfg(test)]
+        {
+            self.hits += 1;
+        }
+        true
+    }
+
+    fn insert(&mut self, projection: Box<PageProjection>) {
+        // Drop any stale revision entries so only the current revision stays resident.
+        let revision = projection.key.revision;
+        let quantized = projection.key.quantized;
+        let image_mips = projection.key.image_mips;
+        let mut retained = 0usize;
+        self.entries.retain(|entry| {
+            let keep = entry.key.revision == revision
+                && entry.key.quantized == quantized
+                && entry.key.image_mips == image_mips
+                && entry.key.page_id != projection.key.page_id;
+            if keep {
+                retained += entry.nodes;
+            }
+            keep
+        });
+        self.total_nodes = retained;
+        if projection.nodes > Self::MAX_TOTAL_NODES {
+            self.clear();
+        } else {
+            while self.entries.len() >= Self::MAX_PAGES
+                || self.total_nodes.saturating_add(projection.nodes) > Self::MAX_TOTAL_NODES
+            {
+                let Some(evicted) = self.entries.pop_front() else {
+                    break;
+                };
+                self.total_nodes = self.total_nodes.saturating_sub(evicted.nodes);
+            }
+        }
+        self.total_nodes = self.total_nodes.saturating_add(projection.nodes);
+        self.entries.push_back(projection);
+        #[cfg(test)]
+        {
+            self.builds += 1;
+        }
+    }
+
+    fn take_active(&mut self) -> Option<Box<PageProjection>> {
+        let active = self.entries.pop_back()?;
+        self.total_nodes = self.total_nodes.saturating_sub(active.nodes);
+        Some(active)
+    }
+
+    fn restore_active(&mut self, active: Box<PageProjection>) {
+        self.total_nodes = self.total_nodes.saturating_add(active.nodes);
+        self.entries.push_back(active);
+    }
 }
 
 pub struct Engine {
@@ -1106,9 +1165,9 @@ pub struct Engine {
     animation_sample: Option<crate::animation::Sample>,
     layout_dirty: bool,
     layout_noop_verified: bool,
-    /// Cold, unmanaged single-page render projection. The authoritative
+    /// Cold, unmanaged multi-page LRU render projections. The authoritative
     /// authored/source documents stay untouched; this is derived render state.
-    page_projection: Option<Box<PageProjection>>,
+    page_projection: PageProjectionCache,
     resolved_asset_page: Option<String>,
     pub(crate) doc: Option<SharedDocument>,
     pub fonts: Fonts,
@@ -1138,7 +1197,7 @@ pub struct Engine {
     /// reports real allocation-side facts, never estimates.
     gpu_memory: crate::memory::GpuMemoryLedger,
     linear_tiles: std::collections::HashMap<(usize, [i32; 2]), (u64, std::sync::Arc<Vec<Pixel>>)>,
-    linear_tiles_order: Vec<(usize, [i32; 2])>,
+    linear_tiles_order: std::collections::VecDeque<(usize, [i32; 2])>,
     linear_tiles_options: Option<(
         String,
         crate::render_instruction::InstructionOptions,
@@ -1235,7 +1294,7 @@ impl Engine {
             animation_sample: None,
             layout_dirty: true,
             layout_noop_verified: false,
-            page_projection: None,
+            page_projection: PageProjectionCache::default(),
             resolved_asset_page: None,
             doc: None,
             fonts,
@@ -1255,7 +1314,7 @@ impl Engine {
             degrade_prepared: None,
             gpu_memory: crate::memory::GpuMemoryLedger::default(),
             linear_tiles: std::collections::HashMap::new(),
-            linear_tiles_order: Vec::new(),
+            linear_tiles_order: std::collections::VecDeque::new(),
             linear_tiles_options: None,
             geo_revision: 0,
             interaction_transform_revision: None,
@@ -1293,7 +1352,7 @@ impl Engine {
         }
         self.layout_dirty = true;
         self.layout_noop_verified = false;
-        self.page_projection = None;
+        self.page_projection.clear();
         self.pending_camera = None;
         self.pending_layout = None;
         self.paths.clear();
@@ -1319,7 +1378,7 @@ impl Engine {
         self.text_base = None;
         self.layout_dirty = true;
         self.layout_noop_verified = false;
-        self.page_projection = None;
+        self.page_projection.clear();
         self.pending_camera = None;
         self.pending_layout = None;
         self.paths.clear();
@@ -1378,7 +1437,7 @@ impl Engine {
             self.pending_cpu_geometry = None;
             self.world_support = None;
             self.page_support = None;
-            self.page_projection = None;
+            self.page_projection.clear();
         }
         self.fonts.set_glyph_origin_quantization(on);
     }
@@ -1443,7 +1502,7 @@ impl Engine {
             self.pan_tiles.clear();
             self.settled_off_bucket_exact = None;
             self.tiled = None;
-            self.page_projection = None;
+            self.page_projection.clear();
             self.clear_linear_tiles();
             self.image_planes = crate::image_plane::ImagePlaneCache::default();
         }
@@ -1545,10 +1604,10 @@ impl Engine {
         self.page_halo_cache = None;
         self.plain_root_cache = None;
         self.image_planes = crate::image_plane::ImagePlaneCache::default();
-        // Page projections own a separate engine. Unlike the installed
+        // Page projections own separate engines. Unlike the installed
         // layout and its editable text pre-image, they can be recreated
         // from the source even when the incoming document is rejected.
-        self.page_projection = None;
+        self.page_projection.clear();
         self.degrade_frame = None;
         self.degrade_prepared = None;
         self.false_half_fixes.clear();
@@ -1616,7 +1675,7 @@ impl Engine {
         self.animation_sample = None;
         self.layout_dirty = true;
         self.layout_noop_verified = false;
-        self.page_projection = None;
+        self.page_projection.clear();
         self.pending_camera = None;
         self.pending_layout = None;
         self.render_index = None;
@@ -3997,7 +4056,7 @@ impl Engine {
         self.layout_dirty = true;
         self.layout_noop_verified = false;
         self.resolved_asset_page = None;
-        self.page_projection = None;
+        self.page_projection.clear();
         self.geo_revision += 1;
         self.camera_prepare = None;
         self.camera_residency.clear();
@@ -4407,11 +4466,7 @@ impl Engine {
             quantized: self.fonts.glyph_origin_quantization(),
             image_mips: self.image_mips(),
         };
-        if self
-            .page_projection
-            .as_ref()
-            .is_some_and(|projection| projection.key == key)
-        {
+        if self.page_projection.activate(&key) {
             return Ok(true);
         }
         let Some(source) = self.source_doc.clone() else {
@@ -4420,6 +4475,7 @@ impl Engine {
         let Some(document) = crate::page_projection::build(&source, page_id)? else {
             return Ok(false);
         };
+        let projected_nodes = document.nodes.len();
         crate::render_cancellation::checkpoint()?;
         let mut engine = Engine::with_fonts(self.fonts.clone());
         engine.set_image_mips(self.image_mips());
@@ -4431,19 +4487,31 @@ impl Engine {
             crate::render_cancellation::checkpoint()?;
             return Ok(false);
         }
-        self.page_projection = Some(Box::new(PageProjection { key, engine }));
+        self.page_projection.insert(Box::new(PageProjection {
+            key,
+            nodes: projected_nodes,
+            engine,
+        }));
         Ok(true)
     }
     pub(crate) fn projected_engine(&self) -> Option<&Engine> {
         self.page_projection
-            .as_ref()
+            .active()
             .map(|projection| &projection.engine)
     }
     #[cfg(test)]
     pub(crate) fn projected_page(&self) -> Option<&str> {
         self.page_projection
-            .as_ref()
+            .active()
             .map(|projection| projection.key.page_id.as_str())
+    }
+    #[cfg(test)]
+    pub(crate) fn page_projection_counts(&self) -> (u64, u64, usize) {
+        (
+            self.page_projection.builds,
+            self.page_projection.hits,
+            self.page_projection.entries.len(),
+        )
     }
     fn render_unretained_via_projection(
         &mut self,
@@ -4456,11 +4524,11 @@ impl Engine {
         }
         let mut projection = self
             .page_projection
-            .take()
+            .take_active()
             .ok_or("Missing page projection after resolution")?;
         let result = projection.engine.render_unretained(options);
         let stats = projection.engine.stats.clone();
-        self.page_projection = Some(projection);
+        self.page_projection.restore_active(projection);
         let bytes = result?;
         self.stats = stats;
         Ok(Some(bytes))
@@ -6622,7 +6690,7 @@ impl Engine {
             // One LRU record per key, including a tile rebuilt at a new
             // revision. An old duplicate must not evict its replacement.
             self.linear_tiles_order.retain(|old| *old != key);
-            self.linear_tiles_order.push(key);
+            self.linear_tiles_order.push_back(key);
             let wx = address[0] as f64 * tile_world;
             let wy = address[1] as f64 * tile_world;
             let dx0 = wx * zoom + options.view.x;
@@ -6642,8 +6710,9 @@ impl Engine {
             // Assemble before eviction: a viewport can contain more than the
             // retained 24 tiles and must still present every visible pixel.
             while self.linear_tiles_order.len() > 24 {
-                let evict = self.linear_tiles_order.remove(0);
-                self.linear_tiles.remove(&evict);
+                if let Some(evict) = self.linear_tiles_order.pop_front() {
+                    self.linear_tiles.remove(&evict);
+                }
             }
         }
         Ok(out)
@@ -7738,7 +7807,7 @@ impl Engine {
             animation_sample: self.animation_sample.clone(),
             layout_dirty: self.layout_dirty,
             layout_noop_verified: self.layout_noop_verified,
-            page_projection: None,
+            page_projection: PageProjectionCache::default(),
             resolved_asset_page: self.resolved_asset_page.clone(),
             doc: self.doc.clone(),
             fonts: self.fonts.clone(),
@@ -7760,7 +7829,7 @@ impl Engine {
             // not split across engine clones (clone = same Arc state).
             gpu_memory: self.gpu_memory.clone(),
             linear_tiles: std::collections::HashMap::new(),
-            linear_tiles_order: Vec::new(),
+            linear_tiles_order: std::collections::VecDeque::new(),
             linear_tiles_options: None,
             geo_revision: self.geo_revision,
             interaction_transform_revision: None,
