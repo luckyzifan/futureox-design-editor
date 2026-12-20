@@ -3631,13 +3631,8 @@ impl PlainLinearImage {
 pub fn solid_rgba8(color: &str, opacity: f32) -> Result<Pixel, String> {
     Ok(premultiply_byte_color(Pixel::hex(color, 1.)?, opacity))
 }
-fn premultiply_byte_color(color: Pixel, opacity: f32) -> Pixel {
-    Pixel(
-        color.0.map(|v| {
-            ((v * 255.).round_ties_even() * opacity.clamp(0., 1.)).round_ties_even() / 255.
-        }),
-    )
-}
+mod byte_color;
+use byte_color::premultiply_byte_color;
 
 #[cfg(test)]
 mod tests;
