@@ -486,7 +486,10 @@ fn decode_bytes(
                     );
                 }
             } else {
-                crate::native_accel::premultiplied_srgb8_to_pixels(bytes.as_raw(), &mut surface.pixels);
+                crate::native_accel::premultiplied_srgb8_to_pixels(
+                    bytes.as_raw(),
+                    &mut surface.pixels,
+                );
             }
             return Ok((surface, size));
         }

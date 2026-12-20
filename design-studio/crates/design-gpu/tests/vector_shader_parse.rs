@@ -34,17 +34,37 @@ fn float_and_byte_vector_shaders_parse() {
     let filter_module = validate("exact rational filter shader", &filter);
 
     for (label, source) in [
-        ("float vector shader", futureox_design_kernel::gpu::VECTOR_SHADER),
-        ("byte vector shader", futureox_design_kernel::gpu::BYTE_VECTOR_SHADER),
+        (
+            "float vector shader",
+            futureox_design_kernel::gpu::VECTOR_SHADER,
+        ),
+        (
+            "byte vector shader",
+            futureox_design_kernel::gpu::BYTE_VECTOR_SHADER,
+        ),
     ] {
-        for forbidden in ["cvWords", "cvWidth", "areaCoverage", "rfChannel", "solidData", "solidFragment"] {
+        for forbidden in [
+            "cvWords",
+            "cvWidth",
+            "areaCoverage",
+            "rfChannel",
+            "solidData",
+            "solidFragment",
+        ] {
             assert!(
                 !source.contains(forbidden),
                 "{label} still retains unisolated symbol `{forbidden}`"
             );
         }
     }
-    for forbidden in ["cvWords", "cvWidth", "areaCoverage", "rfChannel", "bsCompact", "bsBilinear"] {
+    for forbidden in [
+        "cvWords",
+        "cvWidth",
+        "areaCoverage",
+        "rfChannel",
+        "bsCompact",
+        "bsBilinear",
+    ] {
         assert!(
             !futureox_design_kernel::gpu::SOLID_BATCH_SHADER.contains(forbidden),
             "solid-batch shader still retains unisolated symbol `{forbidden}`"
@@ -101,9 +121,12 @@ fn float_and_byte_vector_shaders_parse() {
 #[test]
 fn coverage64_and_prefix_shaders_keep_register_only_arithmetic_and_reuse_pairs() {
     let coverage64_wgsl = include_str!("../../design-gpu-packet/shaders/coverage64.wgsl");
-    let coverage64_glsl = include_str!("../../../../frontend/design-client/src/kernel/gpu/coverage64.glsl");
-    let prefix128 = include_str!("../../../../frontend/design-client/src/kernel/gpu/prefix-int128.wgsl");
-    let prefix256 = include_str!("../../../../frontend/design-client/src/kernel/gpu/prefix-int256.wgsl");
+    let coverage64_glsl =
+        include_str!("../../../../frontend/design-client/src/kernel/gpu/coverage64.glsl");
+    let prefix128 =
+        include_str!("../../../../frontend/design-client/src/kernel/gpu/prefix-int128.wgsl");
+    let prefix256 =
+        include_str!("../../../../frontend/design-client/src/kernel/gpu/prefix-int256.wgsl");
     let certified_prefix =
         include_str!("../../../../frontend/design-client/src/kernel/gpu/certified-prefix.wgsl");
 
