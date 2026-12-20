@@ -60,6 +60,7 @@ export function parseSketchManifest(raw: unknown): {
   if (!Array.isArray(obj.commands) || obj.commands.length === 0 || obj.commands.length > 40) {
     throw new PluginApiError('invalid_manifest', 'Sketch manifest must declare 1–40 commands')
   }
+  let unsupportedSupplier = false
   const commands: SketchCommandSpec[] = []
   const seenIds = new Set<string>()
   for (let i = 0; i < obj.commands.length; i++) {
@@ -96,9 +97,18 @@ export function parseSketchManifest(raw: unknown): {
         !['__proto__', 'constructor', 'prototype'].includes(key) && /^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(key) && typeof value === 'string' && /^[a-zA-Z_$][a-zA-Z0-9_$]{0,79}$/.test(value),
       )) as Record<string, string>
       : undefined
+    // A supplier action is not a standalone menu command. The local
+    // adapter can run a single registered lifecycle through its Startup.
+    const manual = (typeof entry.handler === 'string' && entry.handler.trim()) ||
+      (typeof handlers?.run === 'string' && handlers.run.trim())
+    if (obj.suppliesData === true && actions && !manual && !supplierActions?.Startup) {
+      unsupportedSupplier = true
+      continue
+    }
     commands.push({ identifier, name: cmdName, script, handler, ...(supplierActions?.Startup ? { supplierActions } : {}) })
   }
   if (!commands.length) {
+    if (unsupportedSupplier) throw new PluginApiError('unsupported_api', 'Sketch data supplier needs a single supported Startup lifecycle')
     throw new PluginApiError('invalid_manifest', 'Sketch manifest has no runnable script commands')
   }
   return { name, id, commands }
