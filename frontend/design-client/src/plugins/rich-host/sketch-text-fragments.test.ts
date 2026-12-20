@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { transformSync } from 'esbuild'
 import { zipSync, strToU8 } from 'fflate'
 import { afterEach, expect, it } from 'vitest'
 import { Editor } from '../../engine'
@@ -57,7 +56,7 @@ it.skipIf(!process.env.FUTUREOX_SKETCH_TEXT_FIXTURES).each([['baselines',2,0],['
   const source=process.env.FUTUREOX_SKETCH_TEXT_FIXTURES
   if(!source) throw new Error('FUTUREOX_SKETCH_TEXT_FIXTURES is required')
   const manifest=readFileSync(join(source,'manifest.json'),'utf8')
-  const script=transformSync(readFileSync(join(source,'text-utilities.js'),'utf8'),{format:'cjs',target:'es2019',loader:'js'}).code
+  const script=readFileSync(join(source,'text-utilities.js'),'utf8')
   const loaded=await pluginBundleFromZip(zipSync({'Text Utilities.sketchplugin/Contents/Sketch/manifest.json':strToU8(manifest),'Text Utilities.sketchplugin/Contents/Sketch/text-utilities.js':strToU8(script)}))
   const plugin=await openPlugin(e,loaded,{command})
   plugin.close()
