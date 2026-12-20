@@ -207,11 +207,13 @@ test('moving layers to another page rejects a mixed selection containing an inst
     editor.dispose()
   }
 })
-test('real materialized instance roots and internal children cannot be structurally wrapped or unwrapped', () => {
+test('real materialized instance roots wrap as whole placements while internal children and unwrap remain protected', () => {
   const f = actualInstanceFixture()
   expect(f.doc.nodes[f.child].instanceOrigin?.owner).toBe(f.id)
-  for (const id of [f.id, f.child])
-    rejectedParity(f.doc, [id], ui => ui.group(), 'node.group', { ids: [id] }, 'instance_structure')
+  rejectedParity(f.doc, [f.child], ui => ui.group(), 'node.group', { ids: [f.child] }, 'instance_structure')
+  const wrapped = completeParity(f.doc, [f.id], ui => ui.group(), 'node.group', ui => ({ ids: [f.id], id: ui.state.selection[0] }))
+  const wrapper = Object.values(wrapped.nodes).find(node => node.kind === 'group' && node.children.includes(f.id))!
+  expect(wrapper.children).toEqual([f.id])
   rejectedParity(f.doc, [f.id], ui => ui.ungroup(), 'node.ungroup', { ids: [f.id] }, 'instance_structure')
 })
 test('real instance root alignment preserves links and internal alignment uses native overrides', () => {

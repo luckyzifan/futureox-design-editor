@@ -47,7 +47,7 @@ export function exportVariableModeTokens(doc: DesignDocument, collectionId: stri
     if (motion) extensions['com.futureox.variableKind'] = variable.kind
     const syntax = codeSyntaxRecord(variable.codeSyntax)
     if (syntax) extensions['com.figma.codeSyntax'] = syntax
-    if (variable.scopes?.length) extensions['com.figma.scopes'] = [...variable.scopes]
+    if (variable.scopes !== undefined) extensions['com.figma.scopes'] = [...variable.scopes]
     token.$extensions = extensions
     insertToken(root, tokenParts(variable.name), token)
   }
