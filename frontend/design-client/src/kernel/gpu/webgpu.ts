@@ -1,3 +1,5 @@
+import { registerCoveragePrograms } from './coverage-pipelines'
+import { formatWebGpuAdapterLabel } from './adapter-label'
 import { canScanByteBox, createByteBoxScan } from './byte-box-scan'
 import { displayTextureBudget } from './display-budget'
 import {DENSE_PAINT_MODE,densePaintWgsl} from './dense-paint-shader'
@@ -145,32 +147,7 @@ type ParkedDriver = {
   reaper: ReturnType<typeof setTimeout>
 }
 
-/** Format a bounded, sanitized WebGPU adapter label from `GPUAdapterInfo` so
- * users on dual-GPU Windows hosts can see whether Chromium selected an iGPU
- * or dGPU even when `info.description` is masked to an empty string (#2218). */
-export function formatWebGpuAdapterLabel(info?: {
-  vendor?: string
-  architecture?: string
-  device?: string
-  description?: string
-} | null): string {
-  const clean = (raw?: string) =>
-    typeof raw === 'string'
-      ? raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/[\\/]/g, ' ').replace(/\s+/g, ' ').trim()
-      : ''
-  const description = clean(info?.description)
-  const vendor = clean(info?.vendor)
-  const architecture = clean(info?.architecture)
-  const device = clean(info?.device)
-  let label = description
-  if (label && vendor && !label.toLowerCase().includes(vendor.toLowerCase())) {
-    label = `${vendor} ${label}`
-  }
-  if (!label) {
-    label = [vendor, architecture, device].filter(Boolean).join(' ')
-  }
-  return (label || 'WebGPU').slice(0, 96)
-}
+export { formatWebGpuAdapterLabel } from './adapter-label'
 
 export class WebGpuDriver implements Driver {
   private gaussianAutoEnabled=import.meta.env.VITE_DESIGN_GAUSSIAN_AUTO!=='0'
@@ -1315,46 +1292,17 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       }
     })
     if (this.managed) {
-      const buildBinary = (modes: readonly number[]) => () => {
-        const device = this.device
-        const jobs = modes.filter(mode => !this.binaryPipelines.has(mode)).map(async (mode) => {
-        this.assertPipelinePublicationOwner(device)
-        const pipeline = await device.createRenderPipelineAsync({ layout,
-          vertex: { module, entryPoint: 'quad' },
-          fragment: { ...this.compositorStage(module, 'fragment', { COMPOSITOR_MODE: mode }), targets: [{ format: 'rgba8unorm' }] },
-          primitive: { topology: 'triangle-list' },
-        })
-        this.assertPipelinePublicationOwner(device)
-        this.binaryPipelines.set(mode, pipeline)
-        })
-        return Promise.all(jobs).then(() => {})
-      }
-      register('binary', buildBinary([12, 20]))
-      // The cold-start fallback only needs mode 12 for opaque coverage; analytic
-      // scene demand prepares the original pair before its first frame.
-      if (this.coldStartPrograms) this.pipelines.register('binary:12', buildBinary([12]), false)
-    }
-    if(this.managed)register('scalar', () => {
       const device = this.device
-      const scalarExtrema = import.meta.env.VITE_DESIGN_SCALAR_MASK_EXTREMA !== '0' && !this.hdr && !this.displayMath
-      // Cold-start managed frames only select the scalar extrema program; the
-      // coverage storage r32float modes come from the area group when used.
-      const modes = this.coldStartPrograms
-        ? scalarExtrema ? [5] : []
-        : scalarExtrema ? [5, 12, 17, 20] : [12, 17, 20]
-      const jobs = modes.map(async mode=>{
-      this.assertPipelinePublicationOwner(device)
-      // Mode 5 draws the mask extrema entry, which binds no mode constant;
-      // the other modes keep their specialized compositor entry.
-      const pipeline = await device.createRenderPipelineAsync({layout,
-        vertex:{module,entryPoint:'quad'},
-        fragment:{...this.compositorStage(module, mode===5?'maskExtrema':'fragment', mode===5?(this.compositorEntries?undefined:{}):{COMPOSITOR_MODE:mode}),targets:[{format:'r32float'}]},
-        primitive:{topology:'triangle-list'}})
-      this.assertPipelinePublicationOwner(device)
-      this.scalarPipelines.set(mode, pipeline)
+      registerCoveragePrograms({
+        registry: this.pipelines, device, module, layout, cold: this.coldStartPrograms,
+        binary: this.binaryPipelines, scalar: this.scalarPipelines,
+        scalarExtrema: import.meta.env.VITE_DESIGN_SCALAR_MASK_EXTREMA !== '0' && !this.hdr && !this.displayMath,
+        checkOwner: () => this.assertPipelinePublicationOwner(device),
+        fragment: mode => mode === 5
+          ? this.compositorStage(module, 'maskExtrema', this.compositorEntries ? undefined : {})
+          : this.compositorStage(module, 'fragment', { COMPOSITOR_MODE: mode }),
       })
-      return Promise.all(jobs).then(() => {})
-    })
+    }
     register('present', async () => {
     this.presentPipeline = await this.device.createRenderPipelineAsync({
       layout,
