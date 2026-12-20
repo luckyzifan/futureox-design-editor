@@ -2583,7 +2583,7 @@ pub(super) fn schema_floor(doc: &Document) -> u32 {
                 .and_then(Value::as_f64)
                 .is_some_and(|value| value != 0.)
                 || fields.get("arc").is_some()
-                || fields.get("constrainProportions") == Some(&Value::Bool(true))
+                || super::properties::has_locked_aspect_fields(fields)
             {
                 version = version.max(7);
             }
@@ -3499,14 +3499,14 @@ pub(super) fn import(
                     "pluginData" | "derivedTextData" => {
                         unsupported.insert(key.clone());
                     }
-                    "proportionsConstrained" => match value.as_bool() {
-                        Some(constrained) => {
-                            fields.insert("constrainProportions".into(), json!(constrained));
-                        }
-                        None => {
-                            unsupported.insert("proportionsConstrained".into());
-                        }
-                    },
+                    "proportionsConstrained" | "targetAspectRatio" => {
+                        super::properties::import_proportion_override(
+                            key,
+                            value,
+                            &mut fields,
+                            &mut unsupported,
+                        );
+                    }
                     other => {
                         unsupported.insert(other.to_string());
                     }

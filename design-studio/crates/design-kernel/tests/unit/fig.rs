@@ -4201,6 +4201,7 @@ mod wave_1217 {
     use crate::font::{TextParagraph, TextRun, TextStyle};
     use crate::layout::{Align, Flow, Layout, SizeMode, Sizing};
     use crate::scene::{Document, Page};
+    use serde_json::json;
 
     fn base_doc() -> Document {
         Document {
@@ -4229,13 +4230,13 @@ mod wave_1217 {
 
     #[test]
     fn wrapping_stack_keeps_its_line_group_alignment_through_fig() {
-        // #3743: a wrapping FIG stack has one cross alignment and it places
-        // the line group. The reopened document must keep it instead of
-        // pinning every line to the top edge.
+        // #3743/#4372: a wrapping FIG stack has one cross alignment and it
+        // places the line group directly. Reopening keeps that alignment on
+        // `layout.align` without synthesizing a separate Sketch carrier.
         for (align, expected) in [
-            (Align::Center, Some(Align::Center)),
-            (Align::End, Some(Align::End)),
-            (Align::Start, None),
+            (Align::Center, Align::UnsafeCenter),
+            (Align::End, Align::UnsafeEnd),
+            (Align::Start, Align::Start),
         ] {
             let mut doc = base_doc();
             let mut stack = sample_node("stack", "frame");
@@ -4272,7 +4273,8 @@ mod wave_1217 {
                 .and_then(|n| n.layout.as_ref())
                 .expect("stack layout");
             assert!(layout.wrap);
-            assert_eq!(layout.sketch_wrap_alignment, expected, "align {align:?}");
+            assert_eq!(layout.align, expected, "align {align:?}");
+            assert_eq!(layout.sketch_wrap_alignment, None, "align {align:?}");
         }
     }
 
@@ -4551,5 +4553,239 @@ mod wave_1217 {
             ops.contains(&crate::boolean::Operation::CompoundEvenodd),
             "expected CompoundEvenodd restored, got {ops:?}"
         );
+    }
+
+    #[test]
+    fn matching_wrap_sketch_alignment_does_not_warn_but_divergent_still_does() {
+        for align in [Align::Center, Align::End] {
+            let mut doc = base_doc();
+            let mut stack = sample_node("stack", "frame");
+            stack.width = 100.;
+            stack.height = 130.;
+            stack.layout = Some(
+                Layout {
+                    mode: Flow::Horizontal,
+                    gap: 5.,
+                    line_gap: 10.,
+                    padding: [10., 0., 10., 0.],
+                    wrap: true,
+                    align,
+                    sketch_wrap_alignment: Some(align),
+                    ..Layout::default()
+                }
+                .into(),
+            );
+            for (id, size) in [("a", (50., 20.)), ("b", (40., 10.)), ("c", (60., 20.))] {
+                let mut child = sample_node(id, "rect");
+                child.width = size.0;
+                child.height = size.1;
+                stack.children.push(id.into());
+                doc.nodes.insert(id.into(), child);
+            }
+            doc.pages[0].children.push("stack".into());
+            doc.nodes.insert("stack".into(), stack);
+            let (_, _, notes) = export_fig_owned(doc, None, None).unwrap();
+            assert!(
+                !notes.contains("stack-line-group-alignment-not-expressible-in-fig"),
+                "align {align:?}: {notes:?}"
+            );
+        }
+        let mut doc = base_doc();
+        let mut stack = sample_node("stack", "frame");
+        stack.layout = Some(
+            Layout {
+                mode: Flow::Horizontal,
+                wrap: true,
+                align: Align::Start,
+                sketch_wrap_alignment: Some(Align::Center),
+                ..Layout::default()
+            }
+            .into(),
+        );
+        doc.pages[0].children.push("stack".into());
+        doc.nodes.insert("stack".into(), stack);
+        let (_, _, notes) = export_fig_owned(doc, None, None).unwrap();
+        assert!(
+            notes.contains("stack-line-group-alignment-not-expressible-in-fig"),
+            "{notes:?}"
+        );
+        // Distributed Sketch line alignment still has no FIG stack carrier.
+        for alignment in [Align::SpaceAround, Align::SpaceEvenly] {
+            let mut doc = base_doc();
+            let mut stack = sample_node("stack", "frame");
+            stack.layout = Some(
+                Layout {
+                    mode: Flow::Horizontal,
+                    wrap: true,
+                    align: Align::Start,
+                    sketch_wrap_alignment: Some(alignment),
+                    ..Layout::default()
+                }
+                .into(),
+            );
+            doc.pages[0].children.push("stack".into());
+            doc.nodes.insert("stack".into(), stack);
+            let (_, _, notes) = export_fig_owned(doc, None, None).unwrap();
+            assert!(
+                notes.contains("stack-line-group-alignment-not-expressible-in-fig"),
+                "{alignment:?}: {notes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fig_wrap_center_and_end_import_keeps_cross_fill_without_export_warning() {
+        let g = |session: u64, local: u64| json!({"sessionID": session, "localID": local});
+        let placed = |kind: &str, local: u64, parent: (u64, u64), position: &str, w: f64, h: f64| {
+            json!({
+                "guid": g(1, local), "type": kind,
+                "name": format!("{kind}-{local}"),
+                "parentIndex": {"guid": g(parent.0, parent.1), "position": position},
+                "size": {"x": w, "y": h},
+            })
+        };
+        for (counter, expected) in [
+            ("CENTER", Align::UnsafeCenter),
+            ("MAX", Align::UnsafeEnd),
+        ] {
+            let mut frame = placed("FRAME", 2, (0, 1), "!", 200., 400.);
+            frame["stackMode"] = json!("HORIZONTAL");
+            frame["stackWrap"] = json!("WRAP");
+            frame["stackSpacing"] = json!(10.);
+            frame["stackCounterSpacing"] = json!(0.);
+            frame["stackHorizontalPadding"] = json!(0.);
+            frame["stackVerticalPadding"] = json!(0.);
+            frame["stackPrimarySizing"] = json!("FIXED");
+            frame["stackCounterSizing"] = json!("FIXED");
+            frame["stackPrimaryAlignItems"] = json!("MIN");
+            frame["stackCounterAlignItems"] = json!(counter);
+            let mut first = placed("RECTANGLE", 3, (1, 2), "!", 120., 40.);
+            first["stackChildAlignSelf"] = json!("STRETCH");
+            let mut second = placed("RECTANGLE", 4, (1, 2), "\"", 120., 20.);
+            second["stackChildAlignSelf"] = json!("STRETCH");
+            let canvas = json!({"nodeChanges": [
+                {"guid": g(0, 0), "type": "DOCUMENT", "name": "Doc"},
+                {"guid": g(0, 1), "type": "CANVAS", "name": "Page",
+                 "parentIndex": {"guid": g(0, 0), "position": "!"}},
+                frame, first, second,
+            ]});
+            let mut doc = document_from_canvas(&canvas, BTreeMap::new(), vec![]).unwrap();
+            let layout = doc.nodes["fig-1-2"].layout.as_ref().unwrap();
+            assert_eq!(layout.align, expected, "{counter}");
+            assert_eq!(layout.sketch_wrap_alignment, None, "{counter}");
+            let (_, _, notes) = export_fig_owned(doc.clone(), None, None).unwrap();
+            assert!(
+                !notes.contains("stack-line-group-alignment-not-expressible-in-fig"),
+                "{counter}: {notes:?}"
+            );
+            crate::layout::resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+            assert!((doc.nodes["fig-1-3"].height - 200.).abs() < 1e-6, "{counter}");
+            assert!((doc.nodes["fig-1-4"].height - 200.).abs() < 1e-6, "{counter}");
+        }
+    }
+
+    #[test]
+    fn empty_implicit_size_hug_frame_survives_fig_round_trip() {
+        let g = |session: u64, local: u64| json!({"sessionID": session, "localID": local});
+        let canvas = json!({"nodeChanges": [
+            {"guid": g(0, 0), "type": "DOCUMENT", "name": "Doc"},
+            {"guid": g(0, 1), "type": "CANVAS", "name": "Page",
+             "parentIndex": {"guid": g(0, 0), "position": "!"}},
+            {
+                "guid": g(1, 2), "type": "FRAME", "name": "Frame 3",
+                "parentIndex": {"guid": g(0, 1), "position": "!"},
+                "size": {"x": 240., "y": 140.},
+                "stackMode": "HORIZONTAL",
+                "stackPrimarySizing": "FIXED",
+                "stackCounterSizing": "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE",
+                "stackHorizontalPadding": 10.,
+                "stackVerticalPadding": 10.,
+            },
+        ]});
+        let mut doc = document_from_canvas(&canvas, BTreeMap::new(), vec![]).unwrap();
+        let sizing = doc.nodes["fig-1-2"].sizing_value();
+        assert_eq!((sizing.width, sizing.height), (SizeMode::Fixed, SizeMode::Hug));
+        crate::layout::resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+        assert_eq!((doc.nodes["fig-1-2"].width, doc.nodes["fig-1-2"].height), (240., 140.));
+        let archive = export_fig(&doc).unwrap();
+        let files = crate::interop::read_zip_public(&archive).unwrap();
+        let decoded = decode_canvas(&files["canvas.fig"]).unwrap();
+        let raw = decoded["nodeChanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["name"] == "Frame 3")
+            .unwrap();
+        assert_eq!(raw["stackCounterSizing"], "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE");
+        let mut reopened = import_fig_native(&archive).unwrap();
+        crate::layout::resolve(&mut reopened, &crate::font::Fonts::default()).unwrap();
+        let frame = reopened
+            .nodes
+            .values()
+            .find(|n| n.name == "Frame 3")
+            .unwrap();
+        assert_eq!((frame.width, frame.height), (240., 140.));
+    }
+
+    #[test]
+    fn target_aspect_ratio_round_trips_through_fig_and_validates() {
+        let mut doc = base_doc();
+        let mut locked = sample_node("locked", "rectangle");
+        locked.name = "Locked".into();
+        locked.width = 208.;
+        locked.height = 104.;
+        locked.constrain_proportions = true;
+        locked.target_aspect_ratio = Some([100., 50.]);
+        let mut derived = sample_node("derived", "rectangle");
+        derived.name = "Derived".into();
+        derived.width = 112.;
+        derived.height = 67.;
+        derived.constrain_proportions = true;
+        doc.pages[0].children.extend(["locked".into(), "derived".into()]);
+        doc.nodes.insert("locked".into(), locked);
+        doc.nodes.insert("derived".into(), derived);
+        let mut invalid = sample_node("invalid", "rectangle");
+        invalid.target_aspect_ratio = Some([0., 50.]);
+        invalid.constrain_proportions = true;
+        doc.nodes.insert("invalid".into(), invalid);
+        assert!(doc.validate().is_err(), "non-positive target ratio must reject");
+        doc.nodes.remove("invalid");
+
+        let archive = export_fig(&doc).unwrap();
+        let files = crate::interop::read_zip_public(&archive).unwrap();
+        let decoded = decode_canvas(&files["canvas.fig"]).unwrap();
+        let rows = decoded["nodeChanges"].as_array().unwrap();
+        let locked_row = rows.iter().find(|n| n["name"] == "Locked").unwrap();
+        assert_eq!(
+            locked_row["targetAspectRatio"],
+            json!({"value": {"x": 100., "y": 50.}})
+        );
+        assert_eq!(locked_row["proportionsConstrained"], json!(true));
+        let derived_row = rows.iter().find(|n| n["name"] == "Derived").unwrap();
+        assert_eq!(
+            derived_row["targetAspectRatio"],
+            json!({"value": {"x": 112., "y": 67.}})
+        );
+        let reopened = import_fig_native(&archive).unwrap();
+        let locked = reopened.nodes.values().find(|n| n.name == "Locked").unwrap();
+        assert_eq!(locked.target_aspect_ratio, Some([100., 50.]));
+        assert!(locked.constrain_proportions);
+        let derived = reopened.nodes.values().find(|n| n.name == "Derived").unwrap();
+        assert_eq!(derived.target_aspect_ratio, Some([112., 67.]));
+
+        let g = |session: u64, local: u64| json!({"sessionID": session, "localID": local});
+        let canvas = json!({"nodeChanges": [
+            {"guid": g(0, 0), "type": "DOCUMENT", "name": "Doc"},
+            {"guid": g(0, 1), "type": "CANVAS", "name": "Page",
+             "parentIndex": {"guid": g(0, 0), "position": "!"}},
+            {"guid": g(1, 2), "type": "RECTANGLE", "name": "Aspect",
+             "parentIndex": {"guid": g(0, 1), "position": "!"},
+             "size": {"x": 112., "y": 67.},
+             "targetAspectRatio": {"value": {"x": 100., "y": 50.}}},
+        ]});
+        let imported = document_from_canvas(&canvas, BTreeMap::new(), vec![]).unwrap();
+        let aspect = imported.nodes.values().find(|n| n.name == "Aspect").unwrap();
+        assert!(aspect.constrain_proportions);
+        assert_eq!(aspect.target_aspect_ratio, Some([100., 50.]));
     }
 }

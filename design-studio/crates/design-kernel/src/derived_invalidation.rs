@@ -62,6 +62,7 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         arc,
         corner_radius,
         constrain_proportions,
+        target_aspect_ratio,
         graphic,
         sketch_template,
         sketch_fade,
@@ -139,6 +140,7 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         && *arc == next.arc
         && *corner_radius == next.corner_radius
         && *constrain_proportions == next.constrain_proportions
+        && *target_aspect_ratio == next.target_aspect_ratio
         && *graphic == next.graphic
         && *sketch_template == next.sketch_template
         && *sketch_fade == next.sketch_fade

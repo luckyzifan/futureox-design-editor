@@ -2971,9 +2971,7 @@ impl<'a> FigExporter<'a> {
             }),
         );
         m.insert("transform".into(), matrix_json(n.transform));
-        if n.constrain_proportions {
-            m.insert("proportionsConstrained".into(), json!(true));
-        }
+        super::properties::write_proportion_fields(n, &mut m);
         if matches!(fig_type, "FRAME" | "SYMBOL" | "INSTANCE" | "SECTION") {
             m.insert("frameMaskDisabled".into(), json!(!n.clip));
         } else if fig_type == "GROUP"
@@ -4282,17 +4280,12 @@ impl<'a> FigExporter<'a> {
                     // A wrapping FIG stack keeps one cross alignment, which
                     // places the line group, and `stackCounterAlignContent` is
                     // AUTO or SPACE_BETWEEN. An independent line-group
-                    // alignment cannot survive; name it instead of letting the
-                    // reopened stack move every line.
-                    if let Some(alignment) = l.align_content.or(l.sketch_wrap_alignment) {
-                        let representable = match alignment {
-                            Align::Start => true,
-                            Align::SpaceBetween => l.wrap,
-                            _ => false,
-                        };
-                        if !representable {
-                            self.note_fidelity("stack-line-group-alignment-not-expressible-in-fig");
-                        }
+                    // alignment cannot survive; name it unless
+                    // `stackCounterAlignItems` already writes the same value.
+                    if let Some(alignment) = l.align_content.or(l.sketch_wrap_alignment)
+                        && !super::properties::wrap_line_alignment_representable(l, alignment)
+                    {
+                        self.note_fidelity("stack-line-group-alignment-not-expressible-in-fig");
                     }
                     let (primary, counter) = if l.mode == Flow::Horizontal {
                         (s.width, s.height)
@@ -4737,9 +4730,9 @@ impl<'a> FigExporter<'a> {
                         let flag = value.as_bool().ok_or_else(|| unsupported(key))?;
                         ov.insert(key.clone(), json!(flag));
                     }
-                    "constrainProportions" => {
-                        let flag = value.as_bool().ok_or_else(|| unsupported(key))?;
-                        ov.insert("proportionsConstrained".into(), json!(flag));
+                    "constrainProportions" | "targetAspectRatio" => {
+                        super::properties::export_proportion_override(key, value, &mut ov)
+                            .map_err(|_| unsupported(key))?;
                     }
                     "opacity" => {
                         let opacity = value
