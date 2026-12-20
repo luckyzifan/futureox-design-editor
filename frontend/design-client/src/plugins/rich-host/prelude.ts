@@ -1071,7 +1071,23 @@ const figma = {
       else resolve(undefined)
     })
   },
-  listAvailableFontsAsync: function () { return Promise.resolve().then(function () { return host('fonts', null) }) },
+  listAvailableFontsAsync: async function () {
+    const local = host('fonts', null)
+    if (!systemFontNames) {
+      systemFontNames = new Promise(function (resolve, reject) {
+        const id = host('fontCatalog', null)
+        if (id) fontWaiters[id] = { resolve: resolve, reject: reject }
+        else resolve([])
+      })
+    }
+    const seen = new Set()
+    return local.concat(await systemFontNames).filter(function (entry) {
+      const key = JSON.stringify([entry.fontName.family.toLowerCase(), entry.fontName.style.toLowerCase()])
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    }).map(function (entry) { return { fontName: { family: entry.fontName.family, style: entry.fontName.style } } })
+  },
   createImage: function (data) {
     if (!data || typeof data.length !== 'number') throw new Error('invalid_value: createImage expects bytes')
     return imageObject(host('imageCreate', { base64: figma.base64Encode(data) }).hash)
@@ -1399,12 +1415,13 @@ globalThis.__finishExport = function (id, payload) {
 }
 let fetchSerial = 1
 const fontWaiters = {}
+let systemFontNames
 globalThis.__finishFont = function (id, payload) {
   const waiter = fontWaiters[id]
   delete fontWaiters[id]
   if (!waiter) return
   if (!payload || payload.ok === false) waiter.reject(new Error((payload && payload.code || 'font_unavailable') + ': ' + (payload && payload.message || 'Font did not load')))
-  else waiter.resolve(undefined)
+  else waiter.resolve(payload.fonts)
 }
 globalThis.fetch = function (input, init) {
   return new Promise(function (resolve, reject) {

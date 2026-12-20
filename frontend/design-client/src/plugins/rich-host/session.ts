@@ -341,7 +341,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const imageUrls = new Map<string, string>()
   const hostLimits = resolvePluginHostLimits(options.limits)
   const networkJobs: { id: number; url: string; method: string; headers: Record<string, string>; body: string | null }[] = []
-  const fontJobs: PluginFontJob[] = []
+  const fontJobs: (PluginFontJob | { id: string; catalog: true })[] = []
   const exportJobs: PluginExportJob[] = []
   const promptJobs: PluginPromptJob[] = []
   const timers = new Map<number, { due: number; period: number | null }>()
@@ -2532,6 +2532,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           { fontName: { family: font.family, style: 'Italic' } },
         ]),
       ] }
+      if (op === 'fontCatalog') {
+        if (!systemFonts) return null
+        const id = `font-${++fontJobSerial}`
+        fontJobs.push({ id, catalog: true })
+        return id
+      }
       if (op === 'loadFont') {
         const family = shortText(body.family, 'family', 200)
         const style = shortText(body.style ?? 'Regular', 'style', 80)

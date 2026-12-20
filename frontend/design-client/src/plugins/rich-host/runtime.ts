@@ -550,7 +550,7 @@ export class PluginController {
       if (this.session.hasFontJobs()) {
         const job = this.session.takeFontJobs()
         if (!job) break
-        const payload = await this.loadSystemFont(job)
+        const payload = 'catalog' in job ? await this.listSystemFontNames() : await this.loadSystemFont(job)
         this.inject(`globalThis.__finishFont(${JSON.stringify(job.id)}, ${JSON.stringify(payload)})`)
         this.drain()
         continue
@@ -585,6 +585,23 @@ export class PluginController {
       }
     }
   }
+  private async listSystemFontNames() {
+    const fonts: Array<{ fontName: { family: string; style: string } }> = []
+    try {
+      if (this.systemFonts) {
+        this.systemFaces ??= this.systemFonts.list()
+        for (const face of (await this.systemFaces) ?? []) {
+          if (typeof face.family !== 'string' || !face.family.trim() || face.family.length > 200 ||
+              typeof face.style !== 'string' || !face.style.trim() || face.style.length > 80) continue
+          fonts.push({ fontName: { family: face.family, style: face.style } })
+          // Names only, with a bounded payload into the guest.
+          if (fonts.length >= 4096) break
+        }
+      }
+    } catch { /* Built-in and document faces remain usable if the OS catalog is unavailable. */ }
+    return { ok: true, fonts }
+  }
+
   /** Resolves one loadFontAsync miss: catalog match, byte read, then the same
    * `font.import` admission (parsing, embedding rights, budgets) as any other
    * caller. The plugin promise resolves only after the document owns the font. */
