@@ -219,7 +219,7 @@ function removeNodes(doc: DesignDocument, selected: string[]): string[] {
   for (const id of removed) delete doc.nodes[id]
   return removed
 }
-function moveNodes(doc: DesignDocument, selected: string[], parent: string, index?: unknown, preserveWorld = true): string[] {
+function moveNodes(doc: DesignDocument, selected: string[], parent: string, index?: unknown, preserveWorld = true, allowPreRemovalEnd = false): string[] {
   const parents = allParents(doc), top = roots(doc, selected, parents), moving = new Set(subtree(doc, top, parents))
   if (moving.has(parent)) fail('cyclic_parent', 'A node cannot be moved into its own subtree')
   childList(doc, parent, true, parents)
@@ -233,12 +233,21 @@ function moveNodes(doc: DesignDocument, selected: string[], parent: string, inde
     if (preserveWorld) transforms.set(id, reparentedTransform(parentWorld!, worldMatrix(doc, id, parents)))
   }
   const lists = [...new Set([...top.map(id => parents.get(id)!), parent])].map(owner => ({ parent: owner, children: childList(doc, owner, true, parents) }))
-  const remaining = childList(doc, parent, true, parents).length - top.filter(id => parents.get(id) === parent).length
-  const at = insertionIndex(index, remaining)
+  const originalCount = childList(doc, parent, true, parents).length
+  const remaining = originalCount - top.filter(id => parents.get(id) === parent).length
+  // Figma insertChild allows the terminal slot of the current parent even
+  // when the inserted layer is already a child. Core node.move stays post-removal.
+  const at = insertionIndex(allowPreRemovalEnd && index === originalCount ? remaining : index, remaining)
   applyChildListPlan(doc, planChildReparent(CORE_SELECTION_PROFILE, top.map(id => ({ id, parent: parents.get(id)! })), lists, parent, at))
   applyTransformPlan(doc, [...transforms].map(([id, transform]) => ({ id, transform })))
   return top
 }
+/** Registered only by the local Figma plugin session, never as a built-in tool. */
+export const figmaPluginInsertChildExtension = operation(
+  'plugin.figma.insertChild', 'Insert a single child at an explicit local Figma parent slot.',
+  schema({ id: stringSchema, parentId: stringSchema, index: indexSchema, preserveWorld: { type: 'boolean' } }, ['id', 'parentId', 'index']), true,
+  (doc, p) => ({ ids: moveNodes(doc, [text(p.id, 'id')], text(p.parentId, 'parentId'), p.index, p.preserveWorld !== false, true) }),
+)
 function copyGraph(doc: DesignDocument, selected: string[]): GraphCopy {
   const source = structuredClone(doc), parents = allParents(source), top = roots(source, selected, parents)
   return { document: source, roots: top, nodes: Object.fromEntries(subtree(source, top, parents).map(id => [id, source.nodes[id]])) }

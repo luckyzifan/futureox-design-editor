@@ -166,6 +166,7 @@ export function appendPluginMoveOps(
   groupRemaining: Map<string, Set<string>>,
   command: { id: string; parentId: string; index?: number },
   kindOf: (id: string) => Kind | undefined,
+  useFigmaInsertChild = false,
 ) {
   const ensureGroupSet = (groupId: string) => {
     let set = groupRemaining.get(groupId)
@@ -179,15 +180,22 @@ export function appendPluginMoveOps(
   const leavingGroup = Boolean(oldParentId && oldParentId !== command.parentId && kindOf(oldParentId) === 'group')
   const enteringGroup = Boolean(command.parentId !== oldParentId && kindOf(command.parentId) === 'group')
   parentById.set(command.id, command.parentId)
-  ops.push({
-    method: 'node.move',
-    params: {
-      ids: [command.id],
-      parentId: command.parentId,
-      ...(command.index === undefined ? {} : { index: command.index }),
-      preserveWorld: leavingGroup,
-    },
-  })
+  if (useFigmaInsertChild && command.index !== undefined) {
+    ops.push({
+      method: 'plugin.figma.insertChild',
+      params: { id: command.id, parentId: command.parentId, index: command.index, preserveWorld: leavingGroup },
+    })
+  } else {
+    ops.push({
+      method: 'node.move',
+      params: {
+        ids: [command.id],
+        parentId: command.parentId,
+        ...(command.index === undefined ? {} : { index: command.index }),
+        preserveWorld: leavingGroup,
+      },
+    })
+  }
   if (enteringGroup) {
     ensureGroupSet(command.parentId).add(command.id)
   }
