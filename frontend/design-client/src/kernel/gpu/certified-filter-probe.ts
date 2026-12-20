@@ -56,7 +56,8 @@ export async function checkCertifiedFilter() {
 @group(0) @binding(0) var<storage,read> inputs:array<u32>;
 @group(0) @binding(1) var<storage,read_write> outputs:array<u32>;
 var<private> caseIndex:u32;
-fn rfCertifiedLoad(index:u32)->u32{return inputs[inputs[caseIndex*4u]+index];}
+fn rfCertifiedLoad(index:u32,dimensions:vec2<u32>)->u32{return inputs[inputs[caseIndex*4u]+index];}
+fn rfCertifiedDimensions()->vec2<u32>{return vec2<u32>(1u,1u);}
 fn rfCertifiedSource(p:vec2<f32>)->vec4<f32>{let at=u32(i32(p.x)+i32(inputs[caseIndex*4u+2u]));return vec4<f32>(bitcast<f32>(inputs[inputs[caseIndex*4u+1u]+at]));}
 ` + certifiedWgsl.slice(certifiedWgsl.indexOf('fn cfAdd')) + `
 @compute @workgroup_size(32) fn main(@builtin(global_invocation_id) id:vec3<u32>){
@@ -103,7 +104,8 @@ uniform highp usampler2D inputs;
 layout(location=0) out highp uvec4 result;
 uint caseIndex;
 uint word(uint i){uint texel=i/4u;return texelFetch(inputs,ivec2(int(texel%256u),int(texel/256u)),0)[i%4u];}
-uint rfCertifiedLoad(uint i){return word(word(caseIndex*4u)+i);}
+uint rfCertifiedLoad(uint index,uvec2 dimensions){return word(word(caseIndex*4u)+index);}
+uvec2 rfCertifiedDimensions(){return uvec2(1u,1u);}
 vec4 rfCertifiedSource(vec2 p){uint at=uint(int(p.x)+int(word(caseIndex*4u+2u)));return vec4(uintBitsToFloat(word(word(caseIndex*4u+1u)+at)));}
 ` + samplingGlsl.slice(0, samplingGlsl.indexOf('uvec3 bsParts')) +
         certifiedGlsl.slice(0, certifiedGlsl.indexOf('uint rfCertifiedLoad')) +

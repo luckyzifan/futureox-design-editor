@@ -17,6 +17,9 @@ uint rfCertifiedLoad(uint index,uvec2 dimensions) {
  uvec4 bytes=uvec4(roundEven(texelFetch(sourceC,point,0)*255.));
  return bytes.x|(bytes.y<<8u)|(bytes.z<<16u)|(bytes.w<<24u);
 }
+uvec2 rfCertifiedDimensions(){
+ return uvec2(textureSize(sourceC,0));
+}
 vec4 rfCertifiedSource(vec2 point) {
  vec2 p=point;
  if(u[9].z>0.5){p=clamp(p,u[1].xy+0.5,u[1].xy+u[1].zw-0.5);}
@@ -100,7 +103,7 @@ uint cfRound(uvec4 val,int quantum) {
  return sign|(rawExponent<<23u)|(mantissa&0x7fffffu);
 }
 uvec2 rfCertifiedChannel(vec2 point,vec2 axis,uint channel) {
- uvec2 dimensions=uvec2(textureSize(sourceC,0));
+ uvec2 dimensions=rfCertifiedDimensions();
  uint reach=rfCertifiedLoad(1u,dimensions);bool wide=rfCertifiedLoad(3u,dimensions)==64u;
  if(rfCertifiedLoad(0u,dimensions)!=0x38345143u||rfCertifiedLoad(2u,dimensions)!=48u||reach>2048u){return uvec2(0u,0u);}
  uint minimum=255u;uint maximum=0u;uint first=0u;bool same=true;
@@ -115,20 +118,38 @@ uvec2 rfCertifiedChannel(vec2 point,vec2 axis,uint channel) {
  if(same||maximum==0u){return uvec2(first,1u);}
  if(maximum-minimum>min(40u,51u-(bsHigh(2u*reach)+1u))){return uvec2(0u,0u);}
  uvec4 lowerAcc=uvec4(0u);uvec3 widthAcc=uvec3(0u);
- for(int tap=-int(reach);tap<=int(reach);tap=tap+1){
-  uint bits=floatBitsToUint(rfCertifiedSource(point+axis*float(tap))[channel]);
-  uint exponent=(bits>>23u)&255u;
-  uint mantissa=(bits&0x7fffffu)|cfSelect(0u,0x800000u,exponent!=0u);
-  if(mantissa==0u){continue;}
-  uint at=4u+2u*uint(abs(tap));
+ // Pair the symmetric +distance/-distance taps: both use the same coefficient
+ // word pair, so load and validate it once. Modular integer addition and the
+ // positive enclosure width are commutative within their proved bounds.
+ for(uint distance=0u;distance<=reach;distance=distance+1u){
+  uint bitsPositive=floatBitsToUint(rfCertifiedSource(point+axis*float(distance))[channel]);
+  uint exponentPositive=(bitsPositive>>23u)&255u;
+  uint mantissaPositive=(bitsPositive&0x7fffffu)|cfSelect(0u,0x800000u,exponentPositive!=0u);
+  uint bitsNegative=0u;uint mantissaNegative=0u;
+  if(distance!=0u){
+   bitsNegative=floatBitsToUint(rfCertifiedSource(point-axis*float(distance))[channel]);
+   uint exponentNegative=(bitsNegative>>23u)&255u;
+   mantissaNegative=(bitsNegative&0x7fffffu)|cfSelect(0u,0x800000u,exponentNegative!=0u);
+  }
+  if(mantissaPositive==0u&&mantissaNegative==0u){continue;}
+  uint at=4u+2u*distance;
   uint rawLow=rfCertifiedLoad(at,dimensions);uint rawHigh=rfCertifiedLoad(at+1u,dimensions);
   uint low=cfSelect(rawLow,(rawLow>>16u)|(rawHigh<<16u),wide);uint high=cfSelect(rawHigh,rawHigh>>16u,wide);
   if(high>65536u||(high==65536u&&low!=0u)){return uvec2(0u,0u);}
   uint upperLow=low+1u;uint upperHigh=high+cfSelect(0u,1u,upperLow==0u);
-  uint shift=max(exponent,1u)-minimum;bool negative=(bits>>31u)!=0u;
-  if(negative){lowerAcc=cfAdd(lowerAcc,mantissa,upperLow,upperHigh,shift,true);}
-  else{lowerAcc=cfAdd(lowerAcc,mantissa,low,high,shift,false);}
-  widthAcc=cfAddWidth(widthAcc,mantissa,shift);
+  if(mantissaNegative!=0u){
+   uint exponentNegative=(bitsNegative>>23u)&255u;
+   uint shift=max(exponentNegative,1u)-minimum;bool negative=(bitsNegative>>31u)!=0u;
+   if(negative){lowerAcc=cfAdd(lowerAcc,mantissaNegative,upperLow,upperHigh,shift,true);}
+   else{lowerAcc=cfAdd(lowerAcc,mantissaNegative,low,high,shift,false);}
+   widthAcc=cfAddWidth(widthAcc,mantissaNegative,shift);
+  }
+  if(mantissaPositive!=0u){
+   uint shift=max(exponentPositive,1u)-minimum;bool negative=(bitsPositive>>31u)!=0u;
+   if(negative){lowerAcc=cfAdd(lowerAcc,mantissaPositive,upperLow,upperHigh,shift,true);}
+   else{lowerAcc=cfAdd(lowerAcc,mantissaPositive,low,high,shift,false);}
+   widthAcc=cfAddWidth(widthAcc,mantissaPositive,shift);
+  }
  }
  // Upper = lower + sum(abs(sample)), in the shared Q48 integer quantum.
  // This is bit-for-bit the former per-tap upper sum, including cancellation.

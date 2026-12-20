@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-21 WGSL 有理滤波/精确前缀加载与商估计优化](WGSL_RATIONAL_FILTER_LOADS_20261221.zh-CN.md)（`rational-filter`/`certified-rational` 维度提升、连续字增量寻址与精确认证快速商；`certified-prefix`/`prefix-int256` 系数复用与 256 位快速商；Apple M2 Pro Metal wgpu 微基准 1.15–2.32×、两次独立运行逐字节一致；保留了既有协议的精确回退；Windows/Linux 与其他 GPU 未运行）
 - [视口批绘和导航预览的回收](VIEWPORT_GPU_ZOOM_DEFAULT_20261220.zh-CN.md)
 
 - [选择预热的时机和边界](IDLE_WARM_SELECTION_DEFAULT_20261220.zh-CN.md)
