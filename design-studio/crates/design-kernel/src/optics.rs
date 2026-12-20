@@ -1129,6 +1129,38 @@ fn encode_with_raster(pixel: Pixel, software: bool) -> Pixel {
     }
 }
 
+/// Resolve a glass tint into a premultiplied working-space pixel.
+pub fn glass_tint(
+    glass: &GlassParameters,
+    settings: Option<crate::color::ColorSettings>,
+) -> Result<Option<Pixel>, String> {
+    let Some(tint) = glass.tint_color() else {
+        return Ok(None);
+    };
+    crate::color::pixel(settings, tint, 1.).map(Some)
+}
+
+/// Apply a premultiplied tint atop the glass lens while preserving its alpha.
+/// Identical to `Pixel::tint_atop(tint, Normal)`; absent tint is a bitwise
+/// no-op so existing untinted documents keep their exact output.
+fn apply_glass_tint(pixel: Pixel, tint: Option<Pixel>) -> Pixel {
+    let Some(tint) = tint else {
+        return pixel;
+    };
+    let alpha = tint.0[3];
+    if alpha <= 0. || pixel.0[3] <= 0. {
+        return pixel;
+    }
+    let inverse = 1. - alpha;
+    let da = pixel.0[3];
+    Pixel([
+        tint.0[0] * da + pixel.0[0] * inverse,
+        tint.0[1] * da + pixel.0[1] * inverse,
+        tint.0[2] * da + pixel.0[2] * inverse,
+        da,
+    ])
+}
+
 pub fn render(
     backdrop: &Surface,
     shape: GlassShape,
@@ -1140,6 +1172,14 @@ pub fn render(
     render_with_raster(backdrop, shape, matrix, glass, sample, linear, false)
 }
 
+#[derive(Clone, Copy)]
+pub struct GlassRenderOptions {
+    pub sample: Option<usize>,
+    pub linear: bool,
+    pub software: bool,
+    pub tint: Option<Pixel>,
+}
+
 pub fn render_with_raster(
     backdrop: &Surface,
     shape: GlassShape,
@@ -1149,16 +1189,36 @@ pub fn render_with_raster(
     linear: bool,
     software: bool,
 ) -> Result<Surface, String> {
-    render_region_with_raster(
+    let tint = glass_tint(glass, None)?;
+    render_with_tint_and_raster(
+        backdrop,
+        shape,
+        matrix,
+        glass,
+        GlassRenderOptions {
+            sample,
+            linear,
+            software,
+            tint,
+        },
+    )
+}
+
+pub fn render_with_tint_and_raster(
+    backdrop: &Surface,
+    shape: GlassShape,
+    matrix: Transform,
+    glass: &GlassParameters,
+    options: GlassRenderOptions,
+) -> Result<Surface, String> {
+    render_region_with_tint_and_raster(
         backdrop,
         backdrop.rect,
         backdrop.rect,
         shape,
         matrix,
         glass,
-        sample,
-        linear,
-        software,
+        options,
     )
 }
 
@@ -1175,6 +1235,38 @@ pub(crate) fn render_region_with_raster(
     linear: bool,
     software: bool,
 ) -> Result<Surface, String> {
+    let tint = glass_tint(glass, None)?;
+    render_region_with_tint_and_raster(
+        backdrop,
+        basis,
+        output,
+        shape,
+        matrix,
+        glass,
+        GlassRenderOptions {
+            sample,
+            linear,
+            software,
+            tint,
+        },
+    )
+}
+
+pub(crate) fn render_region_with_tint_and_raster(
+    backdrop: &Surface,
+    basis: Rect,
+    output: Rect,
+    shape: GlassShape,
+    matrix: Transform,
+    glass: &GlassParameters,
+    options: GlassRenderOptions,
+) -> Result<Surface, String> {
+    let GlassRenderOptions {
+        sample,
+        linear,
+        software,
+        tint,
+    } = options;
     let software = software && !linear;
     let geometry = Geometry::with_raster(basis, shape, matrix, glass, sample, software)?;
     let mut result = backdrop.new_like(output)?;
@@ -1282,6 +1374,7 @@ pub(crate) fn render_region_with_raster(
             } else {
                 shade(params, dispersion, false, ray)
             };
+            let pixel = apply_glass_tint(pixel, tint);
             result.pixels[output.index(x, y).expect("glass output")] = if linear {
                 pixel
             } else {
@@ -1481,6 +1574,13 @@ pub fn render_captured(
     )
 }
 
+#[derive(Clone, Copy)]
+pub struct GlassCaptureOptions {
+    pub sample: usize,
+    pub software: bool,
+    pub tint: Option<Pixel>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_captured_with_raster(
     template: &Surface,
@@ -1492,6 +1592,36 @@ pub fn render_captured_with_raster(
     output: Rect,
     software: bool,
 ) -> Result<Surface, String> {
+    let tint = glass_tint(glass, None)?;
+    render_captured_tint_with_raster(
+        template,
+        replay,
+        shape,
+        matrix,
+        glass,
+        output,
+        GlassCaptureOptions {
+            sample,
+            software,
+            tint,
+        },
+    )
+}
+
+pub fn render_captured_tint_with_raster(
+    template: &Surface,
+    replay: &crate::glass_capture::Replay,
+    shape: GlassShape,
+    matrix: Transform,
+    glass: &GlassParameters,
+    output: Rect,
+    options: GlassCaptureOptions,
+) -> Result<Surface, String> {
+    let GlassCaptureOptions {
+        sample,
+        software,
+        tint,
+    } = options;
     let geometry =
         Geometry::with_raster(template.rect, shape, matrix, glass, Some(sample), software)?;
     let mut result = template.new_like(template.rect)?;
@@ -1517,6 +1647,7 @@ pub fn render_captured_with_raster(
                 };
                 let raw = ray(1.);
                 let pixel = shade(params, glass.chromatic_aberration(), true, ray);
+                let pixel = apply_glass_tint(pixel, tint);
                 let encoded = encode_with_raster(pixel, software);
                 if std::env::var_os("DESIGN_GLASS_DEBUG").is_some() {
                     eprintln!(

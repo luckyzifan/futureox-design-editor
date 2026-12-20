@@ -149,7 +149,7 @@ import { createShapeSeed, resolveShapeCreation, creationPointCount, creationTool
 import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
 import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
-import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientStopOffset, gradientSupportsCrossAxis, maxCornerRadius as maxRectCornerRadius, readGradientCrossRadius, rectangleCornerTarget, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
+import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCenterPoint, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientOffsetAtLocal, gradientSupportsCrossAxis, maxCornerRadius as maxRectCornerRadius, rectangleCornerTarget, setGradientAngle, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
 import { endGradientCanvasEdit, gradientCanvasEdit, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { beginArcDrag, cornerRadiusAfterDrag, dragEllipseArc, ellipseArcClosed, ellipseHandleHit, shapeParameterCaption } from './shape-control-handles'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
@@ -4929,24 +4929,27 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const strokes = isStroke ? structuredClone(d.node.strokes) : undefined
         const fill = isStroke ? strokes?.[d.materialFill]?.paint : fills?.[d.materialFill]
         if (fill && d.parameter === 'gradientAngle') {
-          const radius = gradientSupportsCrossAxis(fill.kind)
-            ? readGradientCrossRadius(d.node.width, d.node.height, fill.angle, fill.transform) : undefined
-          fill.angle = gradientAngleFromLocal(d.node.width, d.node.height, local, e.shiftKey, fill.angle)
-          if (radius !== undefined) {
-            const transform = gradientEllipseTransform(d.node.width, d.node.height, fill.angle, radius)
-            if (transform) fill.transform = transform
-            else delete fill.transform
+          const center = gradientCenterPoint(d.node.width, d.node.height, fill.transform)
+          const relative = {
+            x: d.node.width / 2 + (local.x - center.x),
+            y: d.node.height / 2 + (local.y - center.y),
           }
+          const nextAngle = gradientAngleFromLocal(d.node.width, d.node.height, relative, e.shiftKey, fill.angle)
+          const next = setGradientAngle(fill, nextAngle, { width: d.node.width, height: d.node.height })
+          fill.angle = next.angle
+          if (next.transform) fill.transform = next.transform
+          else delete fill.transform
         }
         if (fill && d.parameter === 'gradientCross' && gradientSupportsCrossAxis(fill.kind)) {
           const transform = gradientEllipseTransform(d.node.width, d.node.height, fill.angle,
-            gradientCrossRadiusFromLocal(d.node.width, d.node.height, fill.angle, local))
+            gradientCrossRadiusFromLocal(d.node.width, d.node.height, fill.angle, local, fill.transform))
           if (transform) fill.transform = transform
           else delete fill.transform
         }
         if (fill && d.parameter === 'gradientStop' && d.materialStop !== undefined && fill.stops[d.materialStop]) {
-          const ends = gradientEndpoints(d.node.width, d.node.height, fill.angle)
-          fill.stops[d.materialStop].offset = gradientStopOffset(ends.start, ends.end, local)
+          fill.stops[d.materialStop].offset = gradientOffsetAtLocal(
+            d.node.width, d.node.height, fill.angle, fill.kind, fill.transform, local,
+          )
         }
         if (fill?.mesh && d.parameter === 'meshPoint' && d.handle !== undefined && fill.mesh.points[d.handle] && d.node.width > 0 && d.node.height > 0) {
           const clamp = (value: number) => Math.max(-2, Math.min(3, Math.round(value * 1000) / 1000))

@@ -968,7 +968,7 @@ export const effect = (kind: Effect['kind']): Effect => ({
   spread: 0,
   color: '#172033',
   opacity: kind === 'noise' ? 0.2 : kind === 'glass' ? 0.5 : 0.25,
-  amount: kind === 'glass' ? 14 : kind === 'texture' ? 3 : 0.65,
+  amount: kind === 'glass' ? 14 : kind === 'texture' ? 3 : kind === 'noise' ? 0.5 : 0.65,
   ...(kind === 'zoom-blur' ? {zoomBlur:{amount:10,center:[0.5,0.5] as [number,number]},radius:0,amount:0,opacity:1} : {}),
   ...(kind === 'motion-blur' ? {motionAngle:0} : {}),
   ...(kind === 'color-controls' ? { colorControls: defaultColorControls(), radius: 0, amount: 0, opacity: 1 } : {}),
@@ -1871,6 +1871,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
               finite(e.glass.depth, 0, 1000) &&
               (e.glass.splay === undefined || finite(e.glass.splay, 0, 1)) &&
               (e.glass.bevelSize === undefined || finite(e.glass.bevelSize, 0.001, 1000)) &&
+              (e.glass.material === undefined || ['clear', 'tinted', 'custom'].includes(e.glass.material)) &&
+              (e.glass.tintColor === undefined || color.test(e.glass.tintColor)) &&
               finite(e.glass.lightAngle, -1e7, 1e7) &&
               [e.glass.refraction, e.glass.dispersion, e.glass.lightIntensity].every((v) =>
                 finite(v, 0, 1),

@@ -1645,6 +1645,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   <div className="figma-paint-item">
                     <PaintEditor
                       editor={editor}
+                      nodeId={n.id}
                       channel="stroke"
                       maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
                       value={st.paint}
@@ -1678,6 +1679,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 check={sketchStyles && visibilityCheckbox('strokes', i)} actions={listControls('strokes', i, true)}>
                 <PaintEditor
                   editor={editor}
+                  nodeId={n.id}
                   channel="stroke"
                   maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
                   value={st.paint}
@@ -1763,9 +1765,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         ? k !== 'amount'
                         : ['blur', 'gaussian-blur', 'motion-blur', 'background-blur'].includes(fx.kind)
                           ? k === 'radius'
-                          : ['noise', 'texture'].includes(fx.kind)
-                            ? ['amount', 'opacity'].includes(k)
-                            : ['radius', 'amount', 'opacity'].includes(k),
+                          : fx.kind === 'noise'
+                            ? k === 'opacity'
+                            : fx.kind === 'texture'
+                              ? ['amount', 'opacity'].includes(k)
+                              : ['radius', 'amount', 'opacity'].includes(k),
                   )
                   .map((key) => (
                     <UnitNumberField unitDescription={['radius', 'x', 'y', 'spread'].includes(key) || (key === 'amount' && fx.kind !== 'noise') ? styleDescription : undefined} historyLabel={
@@ -1827,6 +1831,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     if (!current) return
                     current.noise = { ...noise, ...(current.noise ?? {}), noiseSize: [...(current.noise?.noiseSize ?? noise.noiseSize)] as [number, number] }
                     mutate(current.noise)
+                    // `amount` is the shader/CPU density field; keep both authored
+                    // representations in lockstep when editing the dedicated control.
+                    current.amount = current.noise.density
                   }, label)
                 return (
                   <div className="noise-effect-controls" data-testid="noise-effect-controls">
