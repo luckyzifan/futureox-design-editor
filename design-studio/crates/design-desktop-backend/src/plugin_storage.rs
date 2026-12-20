@@ -206,6 +206,15 @@ async fn configure_connection(
             "Plugin storage page limit could not be enforced; database preserved".into(),
         ));
     }
+    let _ = sqlx::query("PRAGMA temp_store=MEMORY")
+        .execute(&mut *connection)
+        .await;
+    let _ = sqlx::query("PRAGMA cache_size=-8192")
+        .execute(&mut *connection)
+        .await;
+    let _ = sqlx::query("PRAGMA mmap_size=67108864")
+        .execute(&mut *connection)
+        .await;
     Ok(())
 }
 

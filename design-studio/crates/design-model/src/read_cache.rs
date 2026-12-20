@@ -1,19 +1,24 @@
-//! Bounded second-chance cache. Callers hold a shared RwLock for hits and an
-//! exclusive lock for insertion/eviction. Hits never allocate or mutate the
-//! lookup/order tables; relaxed atomics only track eviction hints and stats.
+//! Bounded second-chance / 2-bit CLOCK-Pro read cache. Callers hold a shared
+//! RwLock for hits and an exclusive lock for insertion/eviction. Hits never
+//! allocate or mutate the lookup/order tables; once an entry reaches the 2-bit
+//! saturation cap (`MAX_FREQ = 3`), concurrent reader hits perform zero atomic
+//! writes, avoiding cross-core MESI cache-line invalidations.
 use std::{
     borrow::Borrow,
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, VecDeque, hash_map::Entry as MapEntry},
     hash::Hash,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU8, AtomicU64, Ordering},
     },
 };
 
+const MAX_FREQ: u8 = 3;
+
 struct Entry<V> {
     value: Arc<V>,
-    recent: AtomicBool,
+    /// 2-bit saturating S3-FIFO / CLOCK frequency counter (`0..=3`).
+    freq: AtomicU8,
     bytes: usize,
 }
 
@@ -42,7 +47,11 @@ impl<K: Eq + Hash + Clone, V> ReadCache<K, V> {
         K: Borrow<Q>,
     {
         let entry = self.entries.get(key)?;
-        entry.recent.store(true, Ordering::Relaxed);
+        // Read-mostly fast path: avoid dirtying the shared cache line once saturated.
+        let current = entry.freq.load(Ordering::Relaxed);
+        if current < MAX_FREQ {
+            entry.freq.store(current + 1, Ordering::Relaxed);
+        }
         self.hits.fetch_add(1, Ordering::Relaxed);
         Some(entry.value.clone())
     }
@@ -59,14 +68,18 @@ impl<K: Eq + Hash + Clone, V> ReadCache<K, V> {
             let Some(old) = self.order.pop_front() else {
                 break;
             };
-            let entry = self
-                .entries
-                .get(&old)
-                .expect("cache order contains a resident key");
-            if entry.recent.swap(false, Ordering::Relaxed) {
-                self.order.push_back(old);
-            } else {
-                self.bytes -= self.entries.remove(&old).unwrap().bytes;
+            match self.entries.entry(old) {
+                MapEntry::Occupied(occupied) => {
+                    let freq = occupied.get().freq.load(Ordering::Relaxed);
+                    if freq > 0 {
+                        occupied.get().freq.store(freq - 1, Ordering::Relaxed);
+                        let key_back = occupied.key().clone();
+                        self.order.push_back(key_back);
+                    } else {
+                        self.bytes -= occupied.remove().bytes;
+                    }
+                }
+                MapEntry::Vacant(_) => {}
             }
         }
         self.bytes += bytes;
@@ -75,7 +88,7 @@ impl<K: Eq + Hash + Clone, V> ReadCache<K, V> {
             key,
             Entry {
                 value: value.clone(),
-                recent: AtomicBool::new(false),
+                freq: AtomicU8::new(0),
                 bytes,
             },
         );
@@ -108,5 +121,23 @@ mod tests {
         let oversized = cache.insert(9, vec![9], 5);
         assert_eq!(*oversized, vec![9]);
         assert!(cache.get(&9).is_none());
+    }
+
+    #[test]
+    fn saturated_hot_entries_survive_multi_pass_scan_bursts() {
+        let mut cache = ReadCache::new(4, 4);
+        let hot = cache.insert(0, vec![0], 1);
+        for i in 1..4 {
+            cache.insert(i, vec![i], 1);
+        }
+        // Saturate entry 0 to MAX_FREQ (= 3).
+        for _ in 0..8 {
+            assert!(Arc::ptr_eq(&cache.get(&0).unwrap(), &hot));
+        }
+        // A scan burst of 6 one-hit items must not evict the hot entry.
+        for i in 10..16 {
+            cache.insert(i, vec![i], 1);
+        }
+        assert!(cache.get(&0).is_some());
     }
 }

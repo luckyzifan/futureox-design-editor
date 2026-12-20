@@ -55,6 +55,50 @@ inline bool aabb_overlaps_scalar(
     return !(x1 < qx0 || x0 > qx1 || y1 < qy0 || y0 > qy1);
 }
 
+#if defined(FUTUREOX_SPATIAL_NEON)
+inline uint64x2_t part1by1_u32x2_neon(uint32x2_t v) noexcept {
+    const uint64x2_t m16 = vdupq_n_u64(0x0000FFFF0000FFFFULL);
+    const uint64x2_t m8 = vdupq_n_u64(0x00FF00FF00FF00FFULL);
+    const uint64x2_t m4 = vdupq_n_u64(0x0F0F0F0F0F0F0F0FULL);
+    const uint64x2_t m2 = vdupq_n_u64(0x3333333333333333ULL);
+    const uint64x2_t m1 = vdupq_n_u64(0x5555555555555555ULL);
+    uint64x2_t x = vmovl_u32(v);
+    x = vandq_u64(vorrq_u64(x, vshlq_n_u64(x, 16)), m16);
+    x = vandq_u64(vorrq_u64(x, vshlq_n_u64(x, 8)), m8);
+    x = vandq_u64(vorrq_u64(x, vshlq_n_u64(x, 4)), m4);
+    x = vandq_u64(vorrq_u64(x, vshlq_n_u64(x, 2)), m2);
+    x = vandq_u64(vorrq_u64(x, vshlq_n_u64(x, 1)), m1);
+    return x;
+}
+
+void morton_encode_2d_neon(
+    const uint32_t* xs,
+    const uint32_t* ys,
+    uint64_t* out_codes,
+    size_t count
+) noexcept {
+    size_t i = 0;
+    for (; i + 4 <= count; i += 4) {
+        const uint32x4_t vx = vld1q_u32(xs + i);
+        const uint32x4_t vy = vld1q_u32(ys + i);
+        const uint64x2_t x_lo = part1by1_u32x2_neon(vget_low_u32(vx));
+        const uint64x2_t y_lo = part1by1_u32x2_neon(vget_low_u32(vy));
+        const uint64x2_t x_hi = part1by1_u32x2_neon(vget_high_u32(vx));
+        const uint64x2_t y_hi = part1by1_u32x2_neon(vget_high_u32(vy));
+        vst1q_u64(out_codes + i, vorrq_u64(x_lo, vshlq_n_u64(y_lo, 1)));
+        vst1q_u64(out_codes + i + 2, vorrq_u64(x_hi, vshlq_n_u64(y_hi, 1)));
+    }
+    for (; i + 2 <= count; i += 2) {
+        const uint64x2_t x = part1by1_u32x2_neon(vld1_u32(xs + i));
+        const uint64x2_t y = part1by1_u32x2_neon(vld1_u32(ys + i));
+        vst1q_u64(out_codes + i, vorrq_u64(x, vshlq_n_u64(y, 1)));
+    }
+    for (; i < count; ++i) {
+        out_codes[i] = morton_2d_scalar(xs[i], ys[i]);
+    }
+}
+#endif // FUTUREOX_SPATIAL_NEON
+
 #if defined(FUTUREOX_SPATIAL_X86_64)
 #if defined(__clang__)
 #define FUTUREOX_SPATIAL_TARGET_BMI2 __attribute__((target("bmi2")))
@@ -93,6 +137,44 @@ void morton_encode_2d_bmi2(
         out_codes[i] =
             _pdep_u64(static_cast<uint64_t>(xs[i]), EVEN_BITS) |
             _pdep_u64(static_cast<uint64_t>(ys[i]), ODD_BITS);
+    }
+}
+
+FUTUREOX_SPATIAL_TARGET_AVX2
+void morton_encode_2d_avx2(
+    const uint32_t* xs,
+    const uint32_t* ys,
+    uint64_t* out_codes,
+    size_t count
+) noexcept {
+    const __m256i m16 = _mm256_set1_epi64x(static_cast<long long>(0x0000FFFF0000FFFFULL));
+    const __m256i m8 = _mm256_set1_epi64x(static_cast<long long>(0x00FF00FF00FF00FFULL));
+    const __m256i m4 = _mm256_set1_epi64x(static_cast<long long>(0x0F0F0F0F0F0F0F0FULL));
+    const __m256i m2 = _mm256_set1_epi64x(static_cast<long long>(0x3333333333333333ULL));
+    const __m256i m1 = _mm256_set1_epi64x(static_cast<long long>(0x5555555555555555ULL));
+    size_t i = 0;
+    for (; i + 4 <= count; i += 4) {
+        const __m128i vx32 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(xs + i));
+        const __m128i vy32 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ys + i));
+        __m256i vx = _mm256_cvtepu32_epi64(vx32);
+        vx = _mm256_and_si256(_mm256_or_si256(vx, _mm256_slli_epi64(vx, 16)), m16);
+        vx = _mm256_and_si256(_mm256_or_si256(vx, _mm256_slli_epi64(vx, 8)), m8);
+        vx = _mm256_and_si256(_mm256_or_si256(vx, _mm256_slli_epi64(vx, 4)), m4);
+        vx = _mm256_and_si256(_mm256_or_si256(vx, _mm256_slli_epi64(vx, 2)), m2);
+        vx = _mm256_and_si256(_mm256_or_si256(vx, _mm256_slli_epi64(vx, 1)), m1);
+
+        __m256i vy = _mm256_cvtepu32_epi64(vy32);
+        vy = _mm256_and_si256(_mm256_or_si256(vy, _mm256_slli_epi64(vy, 16)), m16);
+        vy = _mm256_and_si256(_mm256_or_si256(vy, _mm256_slli_epi64(vy, 8)), m8);
+        vy = _mm256_and_si256(_mm256_or_si256(vy, _mm256_slli_epi64(vy, 4)), m4);
+        vy = _mm256_and_si256(_mm256_or_si256(vy, _mm256_slli_epi64(vy, 2)), m2);
+        vy = _mm256_and_si256(_mm256_or_si256(vy, _mm256_slli_epi64(vy, 1)), m1);
+
+        const __m256i code = _mm256_or_si256(vx, _mm256_slli_epi64(vy, 1));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out_codes + i), code);
+    }
+    for (; i < count; ++i) {
+        out_codes[i] = morton_2d_scalar(xs[i], ys[i]);
     }
 }
 
@@ -208,9 +290,17 @@ extern "C" void futureox_cpp_morton_encode_2d_batch(
     if (xs == nullptr || ys == nullptr || out_codes == nullptr || count == 0) {
         return;
     }
-#if defined(FUTUREOX_SPATIAL_X86_64)
-    if ((futureox_cpu_features() & FUTUREOX_CPU_X86_BMI2) != 0u) {
+#if defined(FUTUREOX_SPATIAL_NEON)
+    morton_encode_2d_neon(xs, ys, out_codes, count);
+    return;
+#elif defined(FUTUREOX_SPATIAL_X86_64)
+    const uint64_t x86_features = futureox_cpu_features();
+    if ((x86_features & FUTUREOX_CPU_X86_BMI2) != 0u) {
         morton_encode_2d_bmi2(xs, ys, out_codes, count);
+        return;
+    }
+    if ((x86_features & FUTUREOX_CPU_X86_AVX2) != 0u) {
+        morton_encode_2d_avx2(xs, ys, out_codes, count);
         return;
     }
 #endif

@@ -56,6 +56,7 @@ import {
   HTML_PREVIEW_FALLBACK_WIDTH,
   sandboxedCodePreview,
 } from './html-handoff'
+import { copyDesignTailwindHtml, exportDesignTailwindZip } from './tailwind-handoff'
 import { exportDesignCode, type CodeExportOptions } from './automation/export'
 import { KernelClient } from './kernel/client'
 import {
@@ -1747,6 +1748,42 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 })()}
               >
                 {tx('导出 HTML 组件包 (.zip)', 'Export HTML bundle (.zip)')}
+              </button>
+              <button
+                type="button"
+                className="dialog-btn"
+                onClick={() => void (async () => {
+                  try {
+                    const options = htmlScopeOptions()
+                    await copyDesignTailwindHtml(s.doc, options)
+                    setStatus(tx('已复制 Tailwind CSS HTML 代码到剪贴板（近似语义交付）', 'Copied approximate Tailwind CSS HTML to clipboard.'))
+                  } catch (error) {
+                    setStatus(error instanceof Error ? error.message : String(error))
+                  }
+                })()}
+              >
+                {tx('复制 Tailwind HTML', 'Copy Tailwind HTML')}
+              </button>
+              <button
+                type="button"
+                className="dialog-btn"
+                onClick={() => void (async () => {
+                  try {
+                    const options = htmlScopeOptions()
+                    const base = htmlZipBaseName(options)
+                    const out = await exportDesignTailwindZip(s.doc, base, options)
+                    if (out.status === 'cancelled') {
+                      setStatus(tx('已取消导出 Tailwind HTML 包', 'Tailwind HTML bundle export cancelled.'))
+                    } else {
+                      if (out.revealToken) setRevealToken(out.revealToken)
+                      setStatus(tx(`已导出 ${out.displayName ?? 'design-tailwind.zip'}`, `Exported ${out.displayName ?? 'design-tailwind.zip'}`))
+                    }
+                  } catch (error) {
+                    setStatus(error instanceof Error ? error.message : String(error))
+                  }
+                })()}
+              >
+                {tx('导出 Tailwind 包 (.zip)', 'Export Tailwind (.zip)')}
               </button>
               <button
                 type="button"

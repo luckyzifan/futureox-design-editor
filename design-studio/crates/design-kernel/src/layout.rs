@@ -287,9 +287,29 @@ pub struct Constraints {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_scoped: Option<bool>,
 }
+static DEFAULT_SIZING: Sizing = Sizing {
+    width: SizeMode::Fixed,
+    height: SizeMode::Fixed,
+    width_ratio: None,
+    height_ratio: None,
+    min_width: 0.01,
+    min_height: 0.01,
+    max_width: 1e7,
+    max_height: 1e7,
+    absolute: false,
+    align_self: None,
+    column_span: 1,
+    row_span: 1,
+    column_start: None,
+    row_start: None,
+};
 impl Node {
+    #[inline]
+    pub(crate) fn sizing_ref(&self) -> &Sizing {
+        self.sizing.as_ref().unwrap_or(&DEFAULT_SIZING)
+    }
     pub fn sizing_value(&self) -> Sizing {
-        self.sizing.clone().unwrap_or_default()
+        self.sizing_ref().clone()
     }
     pub fn validate_layout(&self) -> Result<(), String> {
         let valid = |v: f64, lo: f64, hi: f64| v.is_finite() && (lo..=hi).contains(&v);
@@ -632,7 +652,7 @@ fn mode(s: &Sizing, axis: usize) -> SizeMode {
     if axis == 0 { s.width } else { s.height }
 }
 fn limits(n: &Node, axis: usize, border: [f64; 4]) -> (f64, f64) {
-    let s = n.sizing_value();
+    let s = n.sizing_ref();
     let (scale, cross, outset) = axis_projection(n, axis, border);
     let (min, max) = if axis == 0 {
         (s.min_width, s.max_width)
@@ -1275,11 +1295,11 @@ fn grid_node_tracks(
         .filter(|id| {
             let n = &nodes[*id];
             let out_of_flow_mask = n.mask && n.mask_type.as_deref() != Some("shape");
-            n.visible && !n.sizing_value().absolute && !out_of_flow_mask
+            n.visible && !n.sizing_ref().absolute && !out_of_flow_mask
         })
         .cloned()
         .collect();
-    let mut placed: Vec<Option<(String, usize, usize, usize, usize)>> = vec![None; ids.len()];
+    let mut placed: Vec<Option<(usize, usize, usize, usize, usize)>> = vec![None; ids.len()];
     let mut occupied: Vec<u64> = Vec::new();
     let mut work = 0usize;
     let ensure_rows = |occupied: &mut Vec<u64>, end: usize| -> Result<(), String> {
@@ -1308,7 +1328,7 @@ fn grid_node_tracks(
 
     // Pass 1: items with both explicit row_start and column_start (1-based).
     for (idx, child) in ids.iter().enumerate() {
-        let s = nodes[child].sizing_value();
+        let s = nodes[child].sizing_ref();
         if let (Some(rs), Some(cs)) = (s.row_start, s.column_start) {
             let span = s.column_span.min(cols_count);
             let rows = s.row_span;
@@ -1316,7 +1336,7 @@ fn grid_node_tracks(
             let col = cs.saturating_sub(1).min(cols_count - span);
             ensure_rows(&mut occupied, row + rows)?;
             mark_occupied(&mut occupied, row, col, rows, span);
-            placed[idx] = Some((child.clone(), row, col, rows, span));
+            placed[idx] = Some((idx, row, col, rows, span));
         }
     }
 
@@ -1325,7 +1345,7 @@ fn grid_node_tracks(
         if placed[idx].is_some() {
             continue;
         }
-        let s = nodes[child].sizing_value();
+        let s = nodes[child].sizing_ref();
         if let (Some(rs), None) = (s.row_start, s.column_start) {
             let span = s.column_span.min(cols_count);
             let rows = s.row_span;
@@ -1339,7 +1359,7 @@ fn grid_node_tracks(
                 ensure_rows(&mut occupied, row + rows)?;
                 if is_free(&occupied, row, col, rows, span) {
                     mark_occupied(&mut occupied, row, col, rows, span);
-                    placed[idx] = Some((child.clone(), row, col, rows, span));
+                    placed[idx] = Some((idx, row, col, rows, span));
                     break;
                 }
                 col += 1;
@@ -1357,7 +1377,7 @@ fn grid_node_tracks(
         if placed[idx].is_some() {
             continue;
         }
-        let s = nodes[child].sizing_value();
+        let s = nodes[child].sizing_ref();
         let span = s.column_span.min(cols_count);
         let rows = s.row_span;
         if let Some(cs) = s.column_start {
@@ -1371,7 +1391,7 @@ fn grid_node_tracks(
                 ensure_rows(&mut occupied, row + rows)?;
                 if is_free(&occupied, row, col, rows, span) {
                     mark_occupied(&mut occupied, row, col, rows, span);
-                    placed[idx] = Some((child.clone(), row, col, rows, span));
+                    placed[idx] = Some((idx, row, col, rows, span));
                     cursor = row * cols_count + col + span;
                     break;
                 }
@@ -1388,7 +1408,7 @@ fn grid_node_tracks(
                 ensure_rows(&mut occupied, row + rows)?;
                 if is_free(&occupied, row, col, rows, span) {
                     mark_occupied(&mut occupied, row, col, rows, span);
-                    placed[idx] = Some((child.clone(), row, col, rows, span));
+                    placed[idx] = Some((idx, row, col, rows, span));
                     cursor += span;
                     break;
                 }
@@ -1430,28 +1450,22 @@ fn grid_node_tracks(
         l.padding[2] + inset[2],
         l.padding[3] + inset[3],
     ];
-    let borders: BTreeMap<_, [f64; 4]> = if l.borders_affect_layout {
+    let borders: Vec<[f64; 4]> = if l.borders_affect_layout {
         ids.iter()
-            .filter_map(|child| {
-                let border = border_outset_sides(&nodes[child]);
-                border
-                    .iter()
-                    .any(|&v| v > 0.)
-                    .then(|| (child.clone(), border))
-            })
+            .map(|child| border_outset_sides(&nodes[child]))
             .collect()
     } else {
-        BTreeMap::new()
+        Vec::new()
     };
-    let outset = |child: &str| borders.get(child).copied().unwrap_or([0.; 4]);
+    let outset = |idx: usize| borders.get(idx).copied().unwrap_or([0.; 4]);
 
     let mut sizing = nodes[id].sizing_value();
     // Resolve hug/fill dependencies locally for this pass without mutating
     // the node's authored Hug sizing mode.
     if sizing.width == SizeMode::Hug
-        && slots.iter().any(|(c_id, _, col, _, span)| {
-            nodes[c_id].sizing_value().width == SizeMode::Fill
-                && col_tracks[*col..*col + *span]
+        && slots.iter().any(|&(c_idx, _, col, _, span)| {
+            nodes[&ids[c_idx]].sizing_ref().width == SizeMode::Fill
+                && col_tracks[col..col + span]
                     .iter()
                     .any(|t| matches!(t, GridTrack::Flex { .. }))
         })
@@ -1463,9 +1477,9 @@ fn grid_node_tracks(
             || row_tracks
                 .iter()
                 .any(|t| matches!(t, GridTrack::Flex { .. }))
-            || slots.iter().any(|(c_id, row, _, span, _)| {
-                nodes[c_id].sizing_value().height == SizeMode::Fill
-                    && row_tracks[*row..*row + *span]
+            || slots.iter().any(|&(c_idx, row, _, span, _)| {
+                nodes[&ids[c_idx]].sizing_ref().height == SizeMode::Fill
+                    && row_tracks[row..row + span]
                         .iter()
                         .any(|t| !matches!(t, GridTrack::Fixed { .. }))
             }))
@@ -1481,53 +1495,50 @@ fn grid_node_tracks(
             GridTrack::Flex { .. } | GridTrack::Hug => 0.,
         })
         .collect();
-    for (c_id, _, col, _, span) in &slots {
-        if *span == 1 && matches!(col_tracks[*col], GridTrack::Hug) {
-            col_widths[*col] =
-                col_widths[*col].max(grid_intrinsic_extent(&nodes[c_id], 0, outset(c_id)));
+    for &(c_idx, _, col, _, span) in &slots {
+        if span == 1 && matches!(col_tracks[col], GridTrack::Hug) {
+            col_widths[col] =
+                col_widths[col].max(grid_intrinsic_extent(&nodes[&ids[c_idx]], 0, outset(c_idx)));
         }
     }
-    for (c_id, _, col, _, span) in &slots {
-        if *span > 1
-            && !col_tracks[*col..*col + *span]
+    for &(c_idx, _, col, _, span) in &slots {
+        if span > 1
+            && !col_tracks[col..col + span]
                 .iter()
                 .any(|t| matches!(t, GridTrack::Flex { .. }))
         {
-            let hug_cols: Vec<usize> = (*col..*col + *span)
+            let hug_count = (col..col + span)
                 .filter(|&c| matches!(col_tracks[c], GridTrack::Hug))
-                .collect();
-            if !hug_cols.is_empty() {
+                .count();
+            if hug_count > 0 {
                 let current: f64 =
-                    col_widths[*col..*col + *span].iter().sum::<f64>() + l.gap * (*span - 1) as f64;
-                let deficit = (grid_intrinsic_extent(&nodes[c_id], 0, outset(c_id)) - current)
+                    col_widths[col..col + span].iter().sum::<f64>() + l.gap * (span - 1) as f64;
+                let deficit = (grid_intrinsic_extent(&nodes[&ids[c_idx]], 0, outset(c_idx))
+                    - current)
                     .max(0.)
-                    / hug_cols.len() as f64;
-                for c in hug_cols {
-                    col_widths[c] += deficit;
+                    / hug_count as f64;
+                for c in col..col + span {
+                    if matches!(col_tracks[c], GridTrack::Hug) {
+                        col_widths[c] += deficit;
+                    }
                 }
             }
         }
     }
     if sizing.width == SizeMode::Hug {
         let mut unit_fr = 0.0_f64;
-        for (c_id, _, col, _, span) in &slots {
-            let fr_sum: f64 = col_tracks[*col..*col + *span]
+        for &(c_idx, _, col, _, span) in &slots {
+            let fr_sum: f64 = col_tracks[col..col + span]
                 .iter()
-                .map(|t| {
-                    if let GridTrack::Flex { value } = *t {
-                        value
-                    } else {
-                        0.
-                    }
-                })
+                .map(|t| match *t { GridTrack::Flex { value } => value, _ => 0. })
                 .sum();
             if fr_sum > 0. {
-                let non_fr: f64 = (*col..*col + *span)
+                let non_fr: f64 = (col..col + span)
                     .filter(|&c| !matches!(col_tracks[c], GridTrack::Flex { .. }))
                     .map(|c| col_widths[c])
                     .sum();
-                let need = ((grid_intrinsic_extent(&nodes[c_id], 0, outset(c_id))
-                    - l.gap * (*span - 1) as f64
+                let need = ((grid_intrinsic_extent(&nodes[&ids[c_idx]], 0, outset(c_idx))
+                    - l.gap * (span - 1) as f64
                     - non_fr)
                     / fr_sum)
                     .max(0.);
@@ -1546,13 +1557,7 @@ fn grid_node_tracks(
     } else {
         let total_fr: f64 = col_tracks
             .iter()
-            .map(|t| {
-                if let GridTrack::Flex { value } = *t {
-                    value
-                } else {
-                    0.
-                }
-            })
+            .map(|t| match *t { GridTrack::Flex { value } => value, _ => 0. })
             .sum();
         if total_fr > 0. {
             let fixed_hug_sum: f64 = col_widths.iter().sum();
@@ -1571,11 +1576,11 @@ fn grid_node_tracks(
     }
 
     // Resolve row heights (fit horizontal children first so wrapping text measures at column width).
-    for (child, _, col, _, cols) in &slots {
-        let w = col_widths[*col..*col + *cols].iter().sum::<f64>() + l.gap * (*cols - 1) as f64;
-        let border = outset(child);
-        let n = nodes.get_mut(child).unwrap();
-        let s = n.sizing_value();
+    for &(c_idx, _, col, _, cols) in &slots {
+        let w = col_widths[col..col + cols].iter().sum::<f64>() + l.gap * (cols - 1) as f64;
+        let border = outset(c_idx);
+        let n = nodes.get_mut(&ids[c_idx]).unwrap();
+        let s = n.sizing_ref();
         if s.width == SizeMode::Fill || s.align_self.unwrap_or(l.align) == Align::Stretch {
             fit_axis(n, 0, w, border);
         }
@@ -1587,53 +1592,50 @@ fn grid_node_tracks(
             GridTrack::Flex { .. } | GridTrack::Hug => 0.,
         })
         .collect();
-    for (child, row, _, span, _) in &slots {
-        if *span == 1 && matches!(row_tracks[*row], GridTrack::Hug) {
-            heights[*row] =
-                heights[*row].max(grid_intrinsic_extent(&nodes[child], 1, outset(child)));
+    for &(c_idx, row, _, span, _) in &slots {
+        if span == 1 && matches!(row_tracks[row], GridTrack::Hug) {
+            heights[row] =
+                heights[row].max(grid_intrinsic_extent(&nodes[&ids[c_idx]], 1, outset(c_idx)));
         }
     }
-    for (child, row, _, span, _) in &slots {
-        if *span > 1
-            && !row_tracks[*row..*row + *span]
+    for &(c_idx, row, _, span, _) in &slots {
+        if span > 1
+            && !row_tracks[row..row + span]
                 .iter()
                 .any(|t| matches!(t, GridTrack::Flex { .. }))
         {
-            let hug_rows: Vec<usize> = (*row..*row + *span)
+            let hug_count = (row..row + span)
                 .filter(|&r| matches!(row_tracks[r], GridTrack::Hug))
-                .collect();
-            if !hug_rows.is_empty() {
-                let current: f64 = heights[*row..*row + *span].iter().sum::<f64>()
-                    + l.line_gap * (*span - 1) as f64;
-                let deficit = (grid_intrinsic_extent(&nodes[child], 1, outset(child)) - current)
+                .count();
+            if hug_count > 0 {
+                let current: f64 = heights[row..row + span].iter().sum::<f64>()
+                    + l.line_gap * (span - 1) as f64;
+                let deficit = (grid_intrinsic_extent(&nodes[&ids[c_idx]], 1, outset(c_idx))
+                    - current)
                     .max(0.)
-                    / hug_rows.len() as f64;
-                for r in hug_rows {
-                    heights[r] += deficit;
+                    / hug_count as f64;
+                for r in row..row + span {
+                    if matches!(row_tracks[r], GridTrack::Hug) {
+                        heights[r] += deficit;
+                    }
                 }
             }
         }
     }
     if sizing.height == SizeMode::Hug {
         let mut unit_fr = 0.0_f64;
-        for (child, row, _, span, _) in &slots {
-            let fr_sum: f64 = row_tracks[*row..*row + *span]
+        for &(c_idx, row, _, span, _) in &slots {
+            let fr_sum: f64 = row_tracks[row..row + span]
                 .iter()
-                .map(|t| {
-                    if let GridTrack::Flex { value } = *t {
-                        value
-                    } else {
-                        0.
-                    }
-                })
+                .map(|t| match *t { GridTrack::Flex { value } => value, _ => 0. })
                 .sum();
             if fr_sum > 0. {
-                let non_fr: f64 = (*row..*row + *span)
+                let non_fr: f64 = (row..row + span)
                     .filter(|&r| !matches!(row_tracks[r], GridTrack::Flex { .. }))
                     .map(|r| heights[r])
                     .sum();
-                let need = ((grid_intrinsic_extent(&nodes[child], 1, outset(child))
-                    - l.line_gap * (*span - 1) as f64
+                let need = ((grid_intrinsic_extent(&nodes[&ids[c_idx]], 1, outset(c_idx))
+                    - l.line_gap * (span - 1) as f64
                     - non_fr)
                     / fr_sum)
                     .max(0.);
@@ -1654,13 +1656,7 @@ fn grid_node_tracks(
     } else {
         let total_row_fr: f64 = row_tracks
             .iter()
-            .map(|t| {
-                if let GridTrack::Flex { value } = *t {
-                    value
-                } else {
-                    0.
-                }
-            })
+            .map(|t| match *t { GridTrack::Flex { value } => value, _ => 0. })
             .sum();
         if total_row_fr > 0. && rows > 0 {
             let non_flex_h: f64 = (0..rows)
@@ -1680,14 +1676,13 @@ fn grid_node_tracks(
 
     let column_offsets = track_offsets(&col_widths);
     let row_offsets = track_offsets(&heights);
-    for (child, row, col, span, cols) in slots {
+    for (c_idx, row, col, span, cols) in slots {
         let w = col_widths[col..col + cols].iter().sum::<f64>() + l.gap * (cols - 1) as f64;
         let h = heights[row..row + span].iter().sum::<f64>() + l.line_gap * (span - 1) as f64;
-        let border = outset(&child);
-        let n = nodes.get_mut(&child).unwrap();
-        let s = n.sizing_value();
-        let align = s.align_self.unwrap_or(l.align);
-        if s.height == SizeMode::Fill || align == Align::Stretch {
+        let border = outset(c_idx);
+        let n = nodes.get_mut(&ids[c_idx]).unwrap();
+        let align = n.sizing_ref().align_self.unwrap_or(l.align);
+        if n.sizing_ref().height == SizeMode::Fill || align == Align::Stretch {
             fit_axis(n, 1, h, border);
         }
         let m = metrics(n, border);
@@ -1708,7 +1703,7 @@ fn grid_node_tracks(
 // A fill dimension is a result of track placement. Feeding the previous
 // resolved size back into hug measurement makes spanning tracks ratchet.
 fn grid_intrinsic_extent(node: &Node, axis: usize, border: [f64; 4]) -> f64 {
-    let sizing = node.sizing_value();
+    let sizing = node.sizing_ref();
     let w = if sizing.width == SizeMode::Fill {
         sizing.min_width
     } else {
