@@ -14,6 +14,7 @@ pub mod cpu_features;
 pub mod float16_simd;
 pub mod gpu_buffer_simd;
 pub mod gpu_frame_slots;
+pub mod image_mipmap_simd;
 pub mod pixel_simd;
 pub mod platform_shm;
 pub mod preview_q12;
@@ -68,6 +69,15 @@ pub fn scalar_json_plain_ascii_prefix(bytes: &[u8]) -> usize {
     bytes
         .iter()
         .position(|b| *b < 0x20 || *b >= 0x80 || matches!(*b, b'"' | b'\\'))
+        .unwrap_or(bytes.len())
+}
+
+/// Scalar reference scanner for leading JSON whitespace (` `, `\t`, `\n`, `\r`).
+#[inline]
+pub fn scalar_json_whitespace_prefix(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .position(|b| !matches!(*b, b' ' | b'\t' | b'\n' | b'\r'))
         .unwrap_or(bytes.len())
 }
 
@@ -216,6 +226,7 @@ pub fn scalar_rgba8_is_fully_opaque(rgba: &[u8]) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" {
     fn futureox_simd_json_plain_ascii_prefix(buf: *const u8, len: usize) -> usize;
+    fn futureox_simd_json_whitespace_prefix(buf: *const u8, len: usize) -> usize;
     fn futureox_simd_base64_decoded_len(buf: *const u8, len: usize) -> i64;
     fn futureox_simd_base64_decode(
         src: *const u8,
@@ -470,6 +481,31 @@ pub fn json_plain_ascii_prefix(bytes: &[u8]) -> usize {
         }
     }
     scalar_json_plain_ascii_prefix(bytes)
+}
+
+/// Returns the length of the leading JSON whitespace run (` `, `\t`, `\n`, `\r`).
+/// Accelerated by native C11 NEON/AVX2/SSE2 loops with a scalar oracle fallback.
+#[inline]
+pub fn json_whitespace_prefix(bytes: &[u8]) -> usize {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if bytes.len() >= 16 {
+            // Most calls see a token or a single separator in a large
+            // buffer. Keep both cases inline even when the buffer is long.
+            if !matches!(bytes[0], b' ' | b'\t' | b'\n' | b'\r') {
+                return 0;
+            }
+            if !matches!(bytes[1], b' ' | b'\t' | b'\n' | b'\r') {
+                return 1;
+            }
+            // SAFETY: `bytes.as_ptr()` is valid for `bytes.len()` reads and the C
+            // function does not retain the pointer or read past `len`.
+            let count =
+                unsafe { futureox_simd_json_whitespace_prefix(bytes.as_ptr(), bytes.len()) };
+            return count.min(bytes.len());
+        }
+    }
+    scalar_json_whitespace_prefix(bytes)
 }
 
 /// Validates canonical Base64 bytes (including non-zero pad bit rejection) and
@@ -1069,6 +1105,32 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn simd_json_whitespace_matches_scalar_across_lengths_and_all_byte_values() {
+        let spaces = b" \t\n\r";
+        for len in [0_usize, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 129] {
+            let mut bytes: Vec<u8> = (0..len).map(|i| spaces[i % spaces.len()]).collect();
+            assert_eq!(json_whitespace_prefix(&bytes), len);
+            if len > 0 {
+                for pos in [0, len / 2, len - 1] {
+                    let mut edited = bytes.clone();
+                    for value in 0..=255_u8 {
+                        edited[pos] = value;
+                        let expected = scalar_json_whitespace_prefix(&edited);
+                        assert_eq!(
+                            json_whitespace_prefix(&edited),
+                            expected,
+                            "len={len} pos={pos} byte={value}"
+                        );
+                    }
+                }
+            }
+            // Stops immediately at each non-whitespace separator after a long run.
+            bytes.extend_from_slice(b"x");
+            assert_eq!(json_whitespace_prefix(&bytes), len);
         }
     }
 

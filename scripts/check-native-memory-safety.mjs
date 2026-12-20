@@ -24,6 +24,7 @@ export const NATIVE_SAFETY_CPP_UNITS = Object.freeze([
   'pixel_simd.cpp',
   'gpu_buffer_simd.cpp',
   'spatial_simd.cpp',
+  'image_mipmap_simd.cpp',
 ])
 
 export function haveCompiler(bin) {
