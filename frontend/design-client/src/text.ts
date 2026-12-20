@@ -38,6 +38,7 @@ export function applyWholeTextStyle(node: DesignNode, patch: Partial<TextStyle>)
   }
   const editsList = Object.hasOwn(patch, 'list')
   for (const run of node.textRuns || []) {
+    if (Object.hasOwn(patch, 'features')) delete run.features
     if (patch.fontId !== undefined || patch.variations !== undefined) delete run.variations
     if (patch.fontId !== undefined) delete run.fontId
     if (patch.weight !== undefined) delete run.weight

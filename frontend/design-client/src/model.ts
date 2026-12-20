@@ -1,5 +1,6 @@
 import { validateSketchDataBinding, validateSketchDataCatalog } from './sketch-data-contract'
 import { graphemeBoundaryChecker } from './intl-text'
+import { validOpenTypeFeature } from './opentype-features'
 import {sourceBitmap} from './source-bitmap'
 import { assertDocumentStructure, documentCapacity } from './document-capacity'
 import { immutableDocument } from './immutable-document'
@@ -1611,7 +1612,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         !Array.isArray(style.fallbacks) ||
         style.fallbacks.length > 16 ||
         (style.variations !== undefined && !validRangeAxes(style.variations)) ||
-        (style.features !== undefined && (!Array.isArray(style.features) || style.features.length > 16 || style.features.some(f => typeof f !== 'string' || !/^-?[a-z0-9]{4}(?:=[01])?$/.test(f)))) ||
+        (style.features !== undefined && (!Array.isArray(style.features) || style.features.length > 16 || style.features.some(f => !validOpenTypeFeature(f)))) ||
         [style.fontId, ...style.fallbacks].some(
           (id) =>
             typeof id !== 'string' ||
@@ -1637,7 +1638,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (run.fontSize !== undefined && !finite(run.fontSize, 1, 4096)) ||
           (run.weight !== undefined && !finite(run.weight, 1, 1000)) ||
           (run.variations !== undefined && (d.schemaVersion < 38 || !validRangeAxes(run.variations))) ||
-          (run.features !== undefined && (!Array.isArray(run.features) || run.features.length > 16 || run.features.some(f => typeof f !== 'string' || f.length > 32 || !/^[+-]?[A-Za-z0-9]{4}(?:\[\d*(?:[:;]\d*)?\])?(?:=(?:\d+|on|off))?$/.test(f)))) ||
+          (run.features !== undefined && (!Array.isArray(run.features) || run.features.length > 16 || run.features.some(f => !validOpenTypeFeature(f)))) ||
           (run.color != null && !color.test(run.color)) ||
           (run.link != null && (typeof run.link !== 'string' || !wellFormed(run.link) || run.link.length > 4096 || /[\u0000-\u001f\u007f]/.test(run.link) || !/^(?:https?:\/\/|mailto:)/.test(run.link))) ||
           (run.letterSpacing !== undefined && !finite(run.letterSpacing, -1000, 1000)) ||

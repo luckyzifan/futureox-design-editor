@@ -2,10 +2,11 @@ import { afterEach, expect, test } from 'vitest'
 import React from 'react'
 import { readFile } from 'node:fs/promises'
 import { Editor } from './engine'
-import { blank, defaultSizing, defaultTextStyle, node, validateDocument } from './model'
+import { blank, defaultLayout, defaultSizing, defaultTextStyle, node, validateDocument } from './model'
 import { emptySystem } from './design-system'
 import { bundledTypefaceOptions } from './bundled-import-fonts'
-import { kernelTextLayout } from './kernel/picking'
+import { kernelLayout, kernelTextLayout } from './kernel/picking'
+import { TextSizingControls } from './TextSizingControls'
 import { interfacePreference } from './interface-preference'
 import {
   TextStylePanel,
@@ -17,6 +18,7 @@ import {
   unmatchedSketchFonts,
 } from './TextStylePanel'
 import { MenuSelect } from './MenuSelect'
+import { hasPendingEdits } from './pending-edits'
 
 // Deterministic component-handler boundary tests, using the same lightweight
 // React internals harness as editor-lifecycle.test.tsx.
@@ -102,6 +104,8 @@ function panel(f: ReturnType<typeof fixture>, h: ReturnType<typeof harness>) {
 test('comma-list helpers mirror the kernel limits and drop empty items at save time', () => {
   expect(parseCommaList(' -liga , kern ,, ')).toEqual(['-liga', 'kern'])
   expect(featuresIssue(['kern'])).toBe('')
+  expect(featuresIssue(['+smcp', 'salt=2', 'liga=off', 'kern[0:2]=0'])).toBe('')
+  expect(featuresIssue(['salt=bad'])).toContain('OpenType 特性格式无效')
   expect(featuresIssue(Array.from({ length: 17 }, () => 'kern'))).toBe('特性最多 16 项')
   expect(featuresIssue(['a'.repeat(33)])).toContain('超过 32 字符')
   expect(variationTagValid('wdth')).toBe(true)
@@ -236,6 +240,81 @@ test('max-lines control appears with ending truncation and toggles a bounded val
   limit().props.onChange({ target: { checked: false } })
   expect(f.editor.state.doc.nodes[f.text.id].textStyle).not.toHaveProperty('maxLines')
   expect(laidOutLines()).toBe(2)
+})
+
+test('#4500 ending truncation with max lines keeps Fill width and Hug height in auto layout', async () => {
+  await loadFontFixture()
+  const doc = blank('4500 truncation hug')
+  doc.schemaVersion = 38
+  const frame = node('frame', 0, 0, 120, 300)
+  frame.layout = { ...defaultLayout(), mode: 'vertical', padding: [0, 0, 0, 0] }
+  frame.sizing = { ...defaultSizing(), width: 'fixed', height: 'hug' }
+  const text = node('text', 0, 0, 120, 240)
+  text.text = 'Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau'
+  text.textStyle = { ...defaultTextStyle(), wrap: true }
+  text.sizing = { ...defaultSizing(), width: 'fill', height: 'hug' }
+  frame.children = [text.id]
+  doc.nodes[frame.id] = frame
+  doc.nodes[text.id] = text
+  doc.pages[0].children = [frame.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  const before = kernelLayout(editor.state.doc).nodes[text.id].height
+  const h = harness()
+  const renderPanel = () => h.render(() =>
+    TextStylePanel({ editor, node: editor.state.doc.nodes[text.id], ids: [text.id] }),
+  )
+  find(renderPanel(), byLabel('末尾截断')).props.onChange({ target: { checked: true } })
+  expect(editor.state.doc.nodes[text.id].sizing).toMatchObject({ width: 'fill', height: 'hug' })
+  expect(editor.state.doc.nodes[text.id].textStyle?.wrap).toBe(true)
+  find(renderPanel(), byLabel('限制行数')).props.onChange({ target: { checked: true } })
+  renderPanel()
+  find(renderPanel(), (el: any) => el?.props?.label === '最大行数').props.onChange(2)
+  expect(editor.state.doc.nodes[text.id].textStyle).toMatchObject({ truncation: 'ending', maxLines: 2 })
+  expect(editor.state.doc.nodes[text.id].sizing).toMatchObject({ width: 'fill', height: 'hug' })
+  const laidOut = kernelLayout(editor.state.doc).nodes[text.id]
+  expect(kernelTextLayout(laidOut).lines.length).toBe(2)
+  expect(laidOut.height).toBeLessThan(before)
+  expect(validateDocument(structuredClone(editor.state.doc))).toBeTruthy()
+})
+
+test('#4500 switching text sizing back to auto height preserves Fill container width', async () => {
+  await loadFontFixture()
+  const f = fixture(), h = harness()
+  f.editor.updateProperties([f.text.id], (n) => {
+    n.text = 'Responsive auto height copy'
+    n.sizing = { ...defaultSizing(), width: 'fill', height: 'fixed' }
+    n.textStyle = { ...defaultTextStyle(), ...n.textStyle, wrap: true }
+  }, '修改文字排版')
+  const tree = h.render(() => TextSizingControls({ editor: f.editor, nodes: [f.editor.state.doc.nodes[f.text.id]] }))
+  const mode = find(tree, byLabel('文字尺寸模式'))
+  expect(mode.props.value).toBe('fixed')
+  mode.props.onChange('height')
+  expect(f.editor.state.doc.nodes[f.text.id].sizing).toMatchObject({ width: 'fill', height: 'hug' })
+  expect(f.editor.state.doc.nodes[f.text.id].textStyle?.wrap).toBe(true)
+  expect(validateDocument(structuredClone(f.editor.state.doc))).toBeTruthy()
+})
+
+test('#4500 HarfBuzz feature syntax commits and whole-layer toggles clear run feature overrides', async () => {
+  await loadFontFixture()
+  const f = fixture(), h = harness()
+  let tree = panel(f, h)
+  find(tree, byLabel('OpenType 特性')).props.onChange({ currentTarget: { value: '+smcp, salt=2, liga=off' } })
+  tree = panel(f, h)
+  find(tree, byLabel('OpenType 特性')).props.onBlur()
+  expect(f.editor.state.doc.nodes[f.text.id].textStyle?.features).toEqual(['+smcp', 'salt=2', 'liga=off'])
+  expect(hasPendingEdits(f.editor)).toBe(false)
+  expect(validateDocument(structuredClone(f.editor.state.doc))).toBeTruthy()
+  f.editor.updateProperties([f.text.id], (n) => {
+    n.text = 'OpenType'
+    n.textRuns = [{ start: 0, end: 8, features: ['tnum'] }]
+    n.textStyle = { ...defaultTextStyle(), ...n.textStyle, features: ['smcp'] }
+  }, '准备富文本')
+  tree = panel(f, h)
+  find(tree, (el: any) => el?.props?.['data-opentype-tag'] === 'zero').props.onClick()
+  expect(f.editor.state.doc.nodes[f.text.id].textStyle?.features).toEqual(['smcp', 'zero'])
+  expect(f.editor.state.doc.nodes[f.text.id].textRuns?.[0].features).toBeUndefined()
+  expect(validateDocument(structuredClone(f.editor.state.doc))).toBeTruthy()
 })
 
 test('writing mode toggles vertical and clearing returns to the unset default', async () => {
