@@ -312,6 +312,10 @@ impl Catalog {
                 "CREATE TABLE directories(id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), path TEXT NOT NULL UNIQUE, updated_at INTEGER NOT NULL)",
                 "CREATE TABLE files(id TEXT PRIMARY KEY, directory_id TEXT NOT NULL REFERENCES directories(id), relative_path TEXT NOT NULL, size INTEGER NOT NULL CHECK(size>=0), modified_at INTEGER NOT NULL, indexed_at INTEGER NOT NULL, last_opened_at INTEGER NOT NULL DEFAULT 0, UNIQUE(directory_id,relative_path))",
                 "CREATE INDEX files_directory ON files(directory_id)",
+                "CREATE INDEX projects_updated ON projects(updated_at DESC)",
+                "CREATE INDEX directories_updated ON directories(updated_at DESC)",
+                "CREATE INDEX directories_project ON directories(project_id)",
+                "CREATE INDEX files_fd_recent ON files(indexed_at DESC,id) WHERE lower(relative_path) LIKE '%.fd'",
                 "PRAGMA user_version=1",
             ] {
                 sqlx::query(sql).execute(&mut *tx).await.map_err(db)?;
@@ -320,9 +324,23 @@ impl Catalog {
         }
         // Reject missing/altered required columns at startup, without recreating data.
         sqlx::query("SELECT p.id,p.name,p.updated_at,d.id,d.project_id,d.path,d.updated_at,f.id,f.directory_id,f.relative_path,f.size,f.modified_at,f.indexed_at,f.last_opened_at FROM projects p LEFT JOIN directories d ON d.project_id=p.id LEFT JOIN files f ON f.directory_id=d.id LIMIT 1").fetch_optional(pool).await.map_err(db)?;
+        if version > 0 {
+            // Backfill covering/partial/FK indexes on existing v1 catalogs
+            // only after confirming required columns exist, without changing schema version.
+            for sql in [
+                "CREATE INDEX IF NOT EXISTS projects_updated ON projects(updated_at DESC)",
+                "CREATE INDEX IF NOT EXISTS directories_updated ON directories(updated_at DESC)",
+                "CREATE INDEX IF NOT EXISTS directories_project ON directories(project_id)",
+                "CREATE INDEX IF NOT EXISTS files_fd_recent ON files(indexed_at DESC,id) WHERE lower(relative_path) LIKE '%.fd'",
+            ] {
+                sqlx::query(sql).execute(pool).await.map_err(db)?;
+            }
+        }
+        let _ = sqlx::query("PRAGMA optimize=0x10002").execute(pool).await;
         Ok(())
     }
     pub async fn close(&self) {
+        let _ = sqlx::query("PRAGMA optimize").execute(&self.pool).await;
         self.pool.close().await;
     }
     pub async fn register(&self, path: &Path, name: Option<&str>) -> Result<Value> {
@@ -521,18 +539,18 @@ impl Catalog {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        for f in &files {
-            sqlx::query("INSERT INTO files VALUES(?,?,?,?,?,?,?)")
-                .bind(f["id"].as_str())
-                .bind(id)
-                .bind(f["relativePath"].as_str())
-                .bind(f["size"].as_i64())
-                .bind(f["modifiedAt"].as_i64())
-                .bind(f["indexedAt"].as_i64())
-                .bind(f["lastOpenedAt"].as_i64())
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
+        for chunk in files.chunks(64) {
+            let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new("INSERT INTO files ");
+            qb.push_values(chunk, |mut b, f| {
+                b.push_bind(f["id"].as_str())
+                    .push_bind(id)
+                    .push_bind(f["relativePath"].as_str())
+                    .push_bind(f["size"].as_i64())
+                    .push_bind(f["modifiedAt"].as_i64())
+                    .push_bind(f["indexedAt"].as_i64())
+                    .push_bind(f["lastOpenedAt"].as_i64());
+            });
+            qb.build().execute(&mut *tx).await.map_err(db)?;
         }
         self.validate_directory(id, path)?;
         if cancel.load(Ordering::Acquire) {

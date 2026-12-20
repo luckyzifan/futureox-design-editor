@@ -248,6 +248,7 @@ impl Snapshot {
         id: &str,
         revision: i64,
         document_hash: &str,
+        is_new_document: bool,
     ) -> Result<()> {
         if let Some(previous) = &self.previous {
             previous
@@ -255,12 +256,26 @@ impl Snapshot {
                 .await?;
         }
         let mut verified = BTreeMap::<&str, &[u8]>::new();
-        for (ordinal, (range, digest)) in self.blocks.iter().enumerate() {
+        for (range, digest) in &self.blocks {
             let bytes = &self.bytes[range.clone()];
             // The writer lock is held throughout. A repeated block in this
             // snapshot only needs a slice comparison, not another BLOB bind.
             let same = if let Some(previous) = verified.get(digest.as_str()) {
                 *previous == bytes
+            } else if is_new_document {
+                // Brand-new document (revision 1): no prior blocks exist for `id`;
+                // PRIMARY KEY(document_id, digest) still enforces uniqueness fail-closed.
+                sqlx::query(
+                    "INSERT INTO snapshot_blocks(document_id,digest,payload) VALUES(?,?,?)",
+                )
+                .bind(id)
+                .bind(digest)
+                .bind(bytes)
+                .execute(&mut *connection)
+                .await
+                .map_err(db)?;
+                verified.insert(digest, bytes);
+                true
             } else {
                 // Check first: the steady state is a small edit to a large
                 // document. Bind unchanged payloads just once without running
@@ -291,22 +306,28 @@ impl Snapshot {
             if !same {
                 return Err(corrupt("Workspace snapshot block content mismatch"));
             }
-            sqlx::query(
-                "INSERT INTO revision_blocks(document_id,revision,ordinal,digest) VALUES(?,?,?,?)",
-            )
-            .bind(id)
-            .bind(revision)
-            .bind(ordinal as i64)
-            .bind(digest)
-            .execute(&mut *connection)
-            .await
-            .map_err(db)?;
         }
-        for group in &self.ranges {
-            group
-                .publish(connection, id, revision, document_hash)
-                .await?;
+        for (chunk_idx, chunk) in self.blocks.chunks(64).enumerate() {
+            let base_ordinal = chunk_idx * 64;
+            let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "INSERT INTO revision_blocks(document_id,revision,ordinal,digest) ",
+            );
+            qb.push_values(chunk.iter().enumerate(), |mut b, (offset, (_, digest))| {
+                b.push_bind(id)
+                    .push_bind(revision)
+                    .push_bind((base_ordinal + offset) as i64)
+                    .push_bind(digest.as_str());
+            });
+            qb.build().execute(&mut *connection).await.map_err(db)?;
         }
+        super::node_ranges::Group::publish_batch(
+            &self.ranges,
+            connection,
+            id,
+            revision,
+            document_hash,
+        )
+        .await?;
         Ok(())
     }
 }
