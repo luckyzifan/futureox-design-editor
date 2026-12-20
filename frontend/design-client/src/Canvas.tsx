@@ -1,10 +1,11 @@
+import type { CanvasProps } from './canvas-props'
 import { useLazyRef } from './use-lazy-ref'
 import { isEffectivelyLocked } from './layer-lock'
 import { blurStopOffset } from './blur-settings'
 import { documentNodeCount as countDocumentNodes } from './document-node-count'
 import { SourceMaterialHover } from './SourceMaterialHover'
 import { SourceOverviewImage } from './source-overview-image'
-import { SourceOpeningSurface, sourcePageClip, type OpeningView, type SourceThumbnailCoverage } from './source-opening-preview'
+import { SourceOpeningSurface, sourcePageClip, type SourceThumbnailCoverage } from './source-opening-preview'
 import { acceptedSourceNativeRegions, visibleSourceNativeRegions, type SourceNativeCoverage } from './source-native-coverage'
 import { MATERIAL_MARGIN } from './kernel/source-overview-window'
 import { currentTileSchedulePolicy, renderExecutionPolicy } from './kernel/client'
@@ -115,12 +116,10 @@ import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import React, { lazy, memo, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor, EditorState, Tool, View } from './engine'
 import { offerLocalPngDrop } from './plugins/local-png-drop'
-import type { AnimationSample } from './animation'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
 import { PAN_RERENDER_MARGIN_PX, PanStableFrames, pannedGroupTransform, panSample } from './canvas-camera-free'
 import { isOptInFlagEnabled } from './kernel/render-flag-policy'
-import { NativeSourceSurface, type NativeSourceStatus } from './kernel/NativeSourceSurface'
-import type { SourceCanvasSnapshot } from './desktop'
+import { NativeSourceSurface } from './kernel/NativeSourceSurface'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
 import { needsDocumentRotation } from './kernel/interaction-limit'
 import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, paint, node, identity, defaultSizing, defaultTextStyle, defaultNodeName, isDefaultNodeName } from './model'
@@ -180,7 +179,6 @@ import { applyWholeTextStyle, inlineTextPreviewSchema } from './text'
 import { withPreviewNode } from './canvas-preview-document'
 import { presentChrome } from './english-chrome'
 import { CanvasOutlines, createOutlineScene, outlineHits } from './CanvasOutlines'
-import type { DesignCheckVisual } from './check-designs-request'
 import { ShapeBuilderCanvasOverlay } from './ShapeBuilderCanvasOverlay'
 
 const InteractiveCropBar = lazy(() => import('./ImageCropAndPlaceOverlay').then(({ InteractiveCropBar }) => ({ default: InteractiveCropBar })))
@@ -197,38 +195,7 @@ import { CanvasVectorAndPenSvg } from './CanvasVectorAndPenSvg'
 import { CanvasQuadTransform } from './CanvasQuadTransform'
 import { quadTransformSnapshot, subscribeQuadTransform } from './quad-transform-session'
 
-export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: {
-  sketchPrototype?: boolean
-  renderPaused?: boolean
-  releaseRetainedSource?: boolean
-  animation?: AnimationSample
-  checkVisual?: DesignCheckVisual
-  editor: Editor; vectorToolbarDocked?: boolean; zoomControlsTarget?: HTMLElement | null; compactChrome?: boolean
-  fitInitialSession?: number
-  blurEffectIndex?: number; blurStopIndex?: number; onSelectBlurStop?: (index: number) => void; onExitBlurEdit?: () => void
-  editTextRef?: React.Ref<(id: string) => void>
-  onEditSpecification?: (id: string) => void
-  onToggleUi?: () => void
-  interfaceVisible?: boolean
-  inspectorVisible?: boolean
-  onPreviewFlow?: (startNode: string) => void
-  startupPreview?: StartupPixels; loading?: boolean; suppressLoadingPlaceholder?: boolean
-  onOpeningStatus?: (status: 'ready' | 'failed') => void
-  focusedMaterial?:number;onSourceDetail?:(roots:number[])=>void;onSourceViewport?:(box:import('./desktop').SourceCanvasBox,anchor?:Point,density?:number)=>void;hideNative?:boolean;parkNative?:boolean
-  openingPage?:string
-  sourcePageBoxes?:import('./desktop').SourceCanvasBox[]
-  openingSource?:OpeningView
-  onSourcePresented?:(view:{x:number;y:number;zoom:number})=>void
-  prepareSourceDisplay?:boolean
-  nativeSource?:SourceCanvasSnapshot
-  onNativeSourceStatus?:(status:NativeSourceStatus)=>void
-  pickSourceMaterial?:(point:Point)=>import('./desktop').SourceCanvasItem|undefined
-  onSelectSourcePoint?:(point:Point)=>void
-  onInteractSourcePoint?:(point:Point,options?:import('./LargeDocumentWorkspace').SourcePointInteraction)=>boolean
-  selectedMaterialBox?:Bounds
-  onOpenSourcePoint?:(point:Point)=>void
-  onCapturePreview?: (document: import('./model').DesignDocument, version: number, pixels: PreviewPixels) => Promise<void>
-}) {
+export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: CanvasProps) {
   const canvasChromeSelector = 'button,input,select,textarea,[contenteditable="true"],.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor'
   // Opt-in pans move the stage imperatively. Zoom still publishes through the committed camera.
   const cameraFreeFlag = isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')
