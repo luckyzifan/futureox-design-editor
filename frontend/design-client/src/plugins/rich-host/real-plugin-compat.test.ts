@@ -7,6 +7,7 @@ import { strToU8, zipSync } from 'fflate'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '../../engine'
 import { blank } from '../../model'
+import { decodeDocumentBinary, encodeDocumentBinary } from '../../kernel/binfmt'
 import { installDom } from '../../test-dom'
 import { pluginBundleFromFiles, type PluginFile } from './load-folder'
 import { pluginBundleFromZip } from './load-zip'
@@ -164,6 +165,48 @@ describe('real Figma and Sketch plugin compatibility', () => {
     expect(run.closed).toBe(true)
     expect(Object.values(current.state.doc.nodes).some(node => node.kind === 'text' && node.text === 'Hello World')).toBe(true)
     run.close()
+  })
+
+  it.each((['zip', 'directory'] as const).flatMap(packaging =>
+    (['figma-first', 'sketch-first'] as const).map(order => ({ packaging, order })),
+  ))('keeps official Figma and Sketch edits independently undoable ($packaging, $order)', async ({ packaging, order }) => {
+    const compile = await compiler()
+    const install = (path: string) => packaging === 'zip'
+      ? Promise.resolve(pluginBundleFromZip(fixtureZip(path), compile))
+      : pluginBundleFromFiles(pluginFiles(path), compile)
+    const [figma, sketch] = await Promise.all([
+      install('figma/create-rects-shapes'),
+      install('sketch/hello-world/plugin.sketchplugin'),
+    ])
+    const current = editor()
+    const snapshot = () => encodeDocumentBinary(current.authoredDocument)
+    const before = snapshot()
+    const run = async (bundle: typeof figma) => {
+      const execution = await openPlugin(current, bundle, { systemFonts })
+      try { expect(execution.closed).toBe(true) } finally { execution.close() }
+    }
+
+    await run(order === 'figma-first' ? figma : sketch)
+    const first = snapshot()
+    const firstNodes = Object.values(current.authoredDocument.nodes)
+    expect(firstNodes.filter(layer => layer.kind === 'rectangle')).toHaveLength(order === 'figma-first' ? 5 : 0)
+    expect(firstNodes.filter(layer => layer.kind === 'text' && layer.text === 'Hello World')).toHaveLength(order === 'figma-first' ? 0 : 1)
+
+    await run(order === 'figma-first' ? sketch : figma)
+    const after = snapshot()
+    const reopened = decodeDocumentBinary(after)!
+    const reopenedNodes = Object.values(reopened.nodes)
+    expect(reopenedNodes.filter(layer => layer.kind === 'rectangle')
+      .map(layer => layer.transform[4]).sort((a, b) => a - b)).toEqual([0, 150, 300, 450, 600])
+    expect(reopenedNodes.filter(layer => layer.kind === 'text' && layer.text === 'Hello World')).toHaveLength(1)
+
+    current.undo()
+    expect(snapshot()).toEqual(first)
+    current.undo()
+    expect(snapshot()).toEqual(before)
+    current.redo()
+    current.redo()
+    expect(snapshot()).toEqual(after)
   })
 
   it('runs a command from the built Sketch text-utilities example through fromNative(context.document)', async () => {
