@@ -490,6 +490,14 @@ pub fn json_whitespace_prefix(bytes: &[u8]) -> usize {
     #[cfg(not(target_arch = "wasm32"))]
     {
         if bytes.len() >= 16 {
+            // Most calls see a token or a single separator in a large
+            // buffer. Keep both cases inline even when the buffer is long.
+            if !matches!(bytes[0], b' ' | b'\t' | b'\n' | b'\r') {
+                return 0;
+            }
+            if !matches!(bytes[1], b' ' | b'\t' | b'\n' | b'\r') {
+                return 1;
+            }
             // SAFETY: `bytes.as_ptr()` is valid for `bytes.len()` reads and the C
             // function does not retain the pointer or read past `len`.
             let count =

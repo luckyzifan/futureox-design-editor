@@ -115,22 +115,17 @@ fn downsample(
         && source.rect.y == 0
         && stride.checked_mul(source.rect.h as usize) == Some(source.pixels.len())
     {
-        let accelerated = if reduce_is_byte {
-            futureox_design_native_accel::image_mipmap_simd::downsample_byte_tight(
+        // The byte-domain conversion benefits from SIMD quantization.
+        // Linear averaging already vectorizes in Rust and avoids per-pixel
+        // finite checks and pointer arrays in the foreign reducer.
+        if reduce_is_byte
+            && futureox_design_native_accel::image_mipmap_simd::downsample_byte_tight(
                 &source.pixels,
                 source.rect.w,
                 source.rect.h,
                 &mut out.pixels,
             )
-        } else {
-            futureox_design_native_accel::image_mipmap_simd::downsample_linear_tight(
-                &source.pixels,
-                source.rect.w,
-                source.rect.h,
-                &mut out.pixels,
-            )
-        };
-        if accelerated {
+        {
             return Ok(out);
         }
         for (rows, dst) in source
