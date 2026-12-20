@@ -798,6 +798,26 @@ fn horizontal_fragment_metrics_preserve_offset_and_utf16_clusters() {
     assert_eq!(layout.lines.len(), 2);
     assert_eq!((layout.lines[0].start, layout.lines[0].end), (0, 3));
     assert_eq!((layout.lines[1].start, layout.lines[1].end), (4, 6));
+    let stored: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+    let mut query: serde_json::Value = serde_json::from_str(&layout.query_json().unwrap()).unwrap();
+    for (row, line) in query["lines"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(&layout.lines)
+    {
+        let fields = row.as_object_mut().unwrap();
+        assert_eq!(
+            fields.remove("inlineStart"),
+            Some(serde_json::json!(line.inline_start))
+        );
+        assert_eq!(
+            fields.remove("baselineOffset"),
+            Some(serde_json::json!(line.baseline_offset))
+        );
+    }
+    assert_eq!(stored, query);
     for line in &layout.lines {
         let baseline = line.y + line.height - line.baseline_offset.unwrap();
         let glyphs = line_glyphs(&layout, line);
