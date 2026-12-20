@@ -31,7 +31,7 @@ import {NativeRenderAdmission,nativeRenderQueueFull,nativeRenderRequestSupersede
 import {previewCameraScaleWithinLimit,tileIntersectsView,tilePlacementAtView} from './tile-preview'
 import {cpuTileBlitOrigin,pasteboardCoverageColor} from './cpu-tile-frame'
 import {SourceRenderWork} from './source-render-work'
-import {sourceTileRetirement,rememberSourceTier,zoomOutRetentionCohort} from './source-tile-retirement'
+import {sourceTileRetirement,rememberSourceTier,zoomOutRetentionCohort,sourceTileRetentionLimit,SOURCE_TILE_RETENTION_BYTES} from './source-tile-retirement'
 import {SourceQualityLadder,sourceRasterLimit} from './source-quality-ladder'
 import {isCompilerSpatialBudget} from './preview-tiles'
 import { outwardInteractionScale } from './interaction-adaptive-density'
@@ -163,7 +163,7 @@ export function NativeSourceSurface(props:Props){
     Object.assign(badge.style,{position:'absolute',right:'14px',top:'var(--kernel-status-top, 12px)',fontSize:'11px',color:'#7b8190',zIndex:'5',...(latest.current.suppressStatusBadge?{opacity:'0'}:{})})
     outer.current!.append(badge)
     const history = import.meta.env.VITE_DESIGN_SOURCE_TILE_BYTES === '1'
-      ? new SourceTileCache<Tile>(Math.floor(displayTextureBudget(renderExecutionPolicy.gpuWorkingBudgetMiB) / 2))
+      ? new SourceTileCache<Tile>(Math.min(SOURCE_TILE_RETENTION_BYTES, Math.floor(displayTextureBudget(renderExecutionPolicy.gpuWorkingBudgetMiB) / 2)))
       : undefined
     const prefix=crypto.randomUUID(),cache=history ?? new Map<string,Tile>(),retired=new Map<number,number>()
     // A displayed bitmap can outlive evicted GPU tiles. Its geometry remains
@@ -406,7 +406,7 @@ export function NativeSourceSurface(props:Props){
         }
       }
       const keys=new Set(tiles.map(tile=>tile.key))
-      const keep=Math.max(32,tiles.length*3)
+      const keep=sourceTileRetentionLimit(tiles.length).count
       const cohort=returnReuse?zoomOutRetentionCohort(recentNative,p.view.zoom*dpr):undefined
       for(const tile of cache.size>keep || history?.underPressure ? sourceTileRetirement(cache.values(),recentNative.values(),false,cohort) : []){
         if(cache.size<=keep && !history?.underPressure)break
@@ -458,7 +458,7 @@ export function NativeSourceSurface(props:Props){
         }
         project()
         // This is an evictable history allowance, never a source-size refusal.
-        const keep=Math.max(32,tiles.length*3)
+        const keep=sourceTileRetentionLimit(tiles.length).count
         const preferLast=import.meta.env.VITE_DESIGN_SOURCE_RETURN_PRIORITY!=='0' && moving &&
           !!p.overviewBoxes && !!source.materialKeys && raster.scale<=1
         const wider=returnReuse?zoomOutRetentionCohort(recentNative,p.view.zoom*density.current):undefined
