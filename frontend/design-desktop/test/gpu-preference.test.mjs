@@ -39,7 +39,7 @@ test('only the named preference reaches the Chromium command line', () => {
   assert.deepEqual(gpuPreferenceSwitches(undefined), [])
 })
 
-test('the larger program cache defaults on for Windows GPU launches with explicit opt-out', () => {
+test('the larger program cache is opt-in for Windows GPU launches', () => {
   assert.deepEqual([...GPU_SHADER_CACHE_FEATURES], ['AggressiveShaderCacheLimits'])
   assert.deepEqual([...GPU_SHADER_CACHE_LIMITS], ['auto', 'on', 'off'])
   const commandLine = {
@@ -47,43 +47,32 @@ test('the larger program cache defaults on for Windows GPU launches with explici
     appendSwitch() { assert.fail('Inactive configurations must leave Chromium switches untouched') },
   }
   for (const platform of ['darwin', 'linux']) {
-    for (const value of [undefined, 'auto', 'on', 'off', 'true']) {
-      applyWindowsShaderCacheFeatures(commandLine, value, { platform, cpuOnly: false })
-    }
+    applyWindowsShaderCacheFeatures(commandLine, 'on', { platform, cpuOnly: false })
   }
-  for (const value of [undefined, 'auto', 'on', 'off', 'true']) {
-    applyWindowsShaderCacheFeatures(commandLine, value, { platform: 'win32', cpuOnly: true })
+  applyWindowsShaderCacheFeatures(commandLine, 'on', { platform: 'win32', cpuOnly: true })
+  for (const value of [undefined, 'auto', 'off']) {
+    applyWindowsShaderCacheFeatures(commandLine, value, { platform: 'win32', cpuOnly: false })
   }
-  applyWindowsShaderCacheFeatures(commandLine, 'off', { platform: 'win32', cpuOnly: false })
   assert.throws(
     () => applyWindowsShaderCacheFeatures(commandLine, 'true', { platform: 'win32', cpuOnly: false }),
     /CORE_GPU_SHADER_CACHE_LIMITS/,
   )
 })
 
-test('a Windows GPU launch defaults enable, retains existing features, and respects explicit disabling', () => {
+test('an opted-in Windows launch retains existing features and respects explicit disabling', () => {
   const options = { platform: 'win32', cpuOnly: false }
-  for (const value of [undefined, 'auto', 'on']) {
-    const switches = new Map([['enable-features', 'First<Trial,Second:level/2']])
-    const commandLine = {
-      getSwitchValue: name => switches.get(name) ?? '',
-      appendSwitch: (name, value) => switches.set(name, value),
-    }
-    applyWindowsShaderCacheFeatures(commandLine, value, options)
-    applyWindowsShaderCacheFeatures(commandLine, value, options)
-    assert.equal(switches.get('enable-features'), 'First<Trial,Second:level/2,AggressiveShaderCacheLimits')
-    switches.set('enable-features', 'First<Trial')
-    switches.set('disable-features', 'Other,AggressiveShaderCacheLimits')
-    applyWindowsShaderCacheFeatures(commandLine, value, options)
-    assert.equal(switches.get('enable-features'), 'First<Trial')
+  const switches = new Map([['enable-features', 'First<Trial,Second:level/2']])
+  const commandLine = {
+    getSwitchValue: name => switches.get(name) ?? '',
+    appendSwitch: (name, value) => switches.set(name, value),
   }
-  const offSwitches = new Map([['enable-features', 'First<Trial']])
-  const offCommandLine = {
-    getSwitchValue: name => offSwitches.get(name) ?? '',
-    appendSwitch: (name, value) => offSwitches.set(name, value),
-  }
-  applyWindowsShaderCacheFeatures(offCommandLine, 'off', options)
-  assert.equal(offSwitches.get('enable-features'), 'First<Trial')
+  applyWindowsShaderCacheFeatures(commandLine, 'on', options)
+  applyWindowsShaderCacheFeatures(commandLine, 'on', options)
+  assert.equal(switches.get('enable-features'), 'First<Trial,Second:level/2,AggressiveShaderCacheLimits')
+  switches.set('enable-features', 'First<Trial')
+  switches.set('disable-features', 'Other,AggressiveShaderCacheLimits')
+  applyWindowsShaderCacheFeatures(commandLine, 'on', options)
+  assert.equal(switches.get('enable-features'), 'First<Trial')
 })
 
 test('the cold-start budget applies to Windows and stays an integer below the silence bound', () => {
@@ -245,4 +234,29 @@ test('Linux hardware GPU precheck fast-routes headless no-GPU Electron hosts to 
     electronVersion: '35.0.0',
     detectGpu: () => false,
   }), false)
+})
+
+test('Windows shader retention never overrides a configured experiment or changes existing feature flags twice', () => {
+  const options = { platform: 'win32', cpuOnly: false }
+  for (const source of ['enable-features', 'disable-features']) {
+    for (const suffix of ['', '<Trial', ':level/2']) {
+      const original = `Other, AggressiveShaderCacheLimits${suffix}`
+      const commandLine = {
+        getSwitchValue: name => name === source ? original : 'Unrelated',
+        appendSwitch: () => assert.fail('An explicit browser feature policy must not be overwritten'),
+      }
+      for (const setting of [undefined, 'auto', 'off', 'on'])
+        applyWindowsShaderCacheFeatures(commandLine, setting, options)
+    }
+  }
+  const switches = new Map([['enable-features', 'First<Trial,Second:level/2']])
+  let writes = 0
+  const commandLine = {
+    getSwitchValue: name => switches.get(name) ?? '',
+    appendSwitch(name, value) { writes++; switches.set(name, value) },
+  }
+  for (const setting of [undefined, 'auto', 'off', 'on', 'on'])
+    applyWindowsShaderCacheFeatures(commandLine, setting, options)
+  assert.equal(writes, 1)
+  assert.equal(switches.get('enable-features'), 'First<Trial,Second:level/2,AggressiveShaderCacheLimits')
 })
