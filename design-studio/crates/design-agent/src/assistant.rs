@@ -101,6 +101,26 @@ fn provider_transport(error: reqwest::Error) -> ProviderFailure {
     if error.is_timeout() { ProviderFailure::timeout() } else { ProviderFailure::unreachable() }
 }
 
+fn json_object<const N: usize>(entries: [(&str, Value); N]) -> Value {
+    let mut map = serde_json::Map::new();
+    for (key, value) in entries {
+        map.insert(key.to_string(), value);
+    }
+    Value::Object(map)
+}
+
+fn openai_tool_call_value(id: &str, name: &str, arguments: &Value) -> Value {
+    let function = json_object([
+        ("name", Value::String(name.to_string())),
+        ("arguments", Value::String(arguments.to_string())),
+    ]);
+    json_object([
+        ("id", Value::String(id.to_string())),
+        ("type", Value::String("function".into())),
+        ("function", function),
+    ])
+}
+
 pub fn local_turn(latest: &str, earlier: &str, items: &[TurnItem], skills: &[SkillId], ctx: &DesignContext) -> ModelTurn {
     let current_turn = items.iter().rev().take_while(|item| !matches!(item, TurnItem::UserMessage { .. }));
     if skills.iter().all(|skill| *skill == SkillId::Critique)
@@ -185,6 +205,14 @@ fn restore_model_turn(mut turn: ModelTurn, restore_map: &std::collections::HashM
     turn
 }
 
+#[derive(Serialize)]
+struct OpenAiTurnBody<'a> {
+    model: &'a str,
+    messages: &'a [Value],
+    tools: &'a Value,
+    tool_choice: &'static str,
+}
+
 async fn openai_turn(
     http: &reqwest::Client,
     provider: &Provider,
@@ -205,10 +233,16 @@ async fn openai_turn(
     } else {
         std::collections::HashMap::new()
     };
+    let body = OpenAiTurnBody {
+        model: &provider.model,
+        messages: &messages,
+        tools: tool_schema(),
+        tool_choice: "auto",
+    };
     let response = http
         .post(chat_url_opts(effective_base, provider.full_url))
         .bearer_auth(&provider.secret)
-        .json(&json!({ "model": provider.model, "messages": messages, "tools": tool_schema(), "tool_choice": "auto" }))
+        .json(&body)
         .send()
         .await
         .map_err(provider_transport)?;
@@ -242,6 +276,22 @@ fn parse_openai_call(value: &Value) -> Option<ToolCall> {
     Some(ToolCall { id: value.get("id").and_then(Value::as_str).unwrap_or("call").to_string(), name, arguments })
 }
 
+#[derive(Serialize)]
+struct AnthropicToolBody<'a> {
+    name: &'a str,
+    description: &'a str,
+    input_schema: &'a Value,
+}
+
+#[derive(Serialize)]
+struct AnthropicTurnBody<'a> {
+    model: &'a str,
+    max_tokens: u32,
+    system: &'a str,
+    messages: &'a [Value],
+    tools: Vec<AnthropicToolBody<'a>>,
+}
+
 async fn anthropic_turn(
     http: &reqwest::Client,
     provider: &Provider,
@@ -262,24 +312,34 @@ async fn anthropic_turn(
     } else {
         std::collections::HashMap::new()
     };
-    let tools = tool_schema()
+    let schema = tool_schema();
+    let tools = schema
         .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|tool| {
-            Some(json!({
-                "name": tool.pointer("/function/name")?.as_str()?,
-                "description": tool.pointer("/function/description")?.as_str()?,
-                "input_schema": tool.pointer("/function/parameters")?.clone()
-            }))
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|tool| {
+                    Some(AnthropicToolBody {
+                        name: tool.pointer("/function/name")?.as_str()?,
+                        description: tool.pointer("/function/description")?.as_str()?,
+                        input_schema: tool.pointer("/function/parameters")?,
+                    })
+                })
+                .collect::<Vec<_>>()
         })
-        .collect::<Vec<_>>();
+        .unwrap_or_default();
+    let body = AnthropicTurnBody {
+        model: &provider.model,
+        max_tokens: 1024,
+        system: &system,
+        messages: &messages,
+        tools,
+    };
     let response = http
         .post(anthropic_url_opts(effective_base, provider.full_url))
         .header("x-api-key", &provider.secret)
         .header("anthropic-version", "2023-06-01")
-        .json(&json!({ "model": provider.model, "max_tokens": 1024, "system": system, "messages": messages, "tools": tools }))
+        .json(&body)
         .send()
         .await
         .map_err(provider_transport)?;
@@ -410,17 +470,26 @@ pub fn answer_design_question(latest: &str, items: &[TurnItem], ctx: &DesignCont
 /// Full session transcript for OpenAI Chat Completions. Tool results use the
 /// MCP tool-call id, and the preceding assistant message carries `tool_calls`.
 pub fn openai_messages(system: &str, items: &[TurnItem]) -> Vec<Value> {
-    let mut messages = vec![json!({ "role": "system", "content": system })];
+    let mut messages = vec![json_object([
+        ("role", Value::String("system".into())),
+        ("content", Value::String(system.to_string())),
+    ])];
     let mut index = 0;
     let mut pending_plan = String::new();
     while index < items.len() {
         match &items[index] {
             TurnItem::ContextCompaction { summary, .. } => {
-                messages.push(json!({ "role": "user", "content": format!("更早的对话摘要：\n{summary}") }));
+                messages.push(json_object([
+                    ("role", Value::String("user".into())),
+                    ("content", Value::String(format!("更早的对话摘要：\n{summary}"))),
+                ]));
                 index += 1;
             }
             TurnItem::UserMessage { text, .. } => {
-                messages.push(json!({ "role": "user", "content": text }));
+                messages.push(json_object([
+                    ("role", Value::String("user".into())),
+                    ("content", Value::String(text.clone())),
+                ]));
                 index += 1;
             }
             TurnItem::Plan { text, .. } => {
@@ -432,47 +501,53 @@ pub fn openai_messages(system: &str, items: &[TurnItem]) -> Vec<Value> {
                 let content = join_plan(&pending_plan, text);
                 pending_plan.clear();
                 if calls.is_empty() {
-                    messages.push(json!({ "role": "assistant", "content": content }));
+                    messages.push(json_object([
+                        ("role", Value::String("assistant".into())),
+                        ("content", Value::String(content)),
+                    ]));
                     index += 1;
                 } else {
-                    messages.push(json!({
-                        "role": "assistant",
-                        "content": content,
-                        "tool_calls": calls.iter().map(|(id, tool, arguments, _, _)| json!({
-                            "id": id,
-                            "type": "function",
-                            "function": { "name": tool, "arguments": arguments.to_string() }
-                        })).collect::<Vec<_>>()
-                    }));
-                    for (id, tool, _, result, error) in &calls {
-                        messages.push(json!({
-                            "role": "tool",
-                            "tool_call_id": id,
-                            "content": tool_result_text(items, id, tool, result, error)
-                        }));
+                    let tool_calls = calls
+                        .iter()
+                        .map(|&(id, tool, arguments, _, _)| openai_tool_call_value(id, tool, arguments))
+                        .collect::<Vec<_>>();
+                    messages.push(json_object([
+                        ("role", Value::String("assistant".into())),
+                        ("content", Value::String(content)),
+                        ("tool_calls", Value::Array(tool_calls)),
+                    ]));
+                    for &(id, tool, _, result, error) in &calls {
+                        messages.push(json_object([
+                            ("role", Value::String("tool".into())),
+                            ("tool_call_id", Value::String(id.to_string())),
+                            ("content", Value::String(tool_result_text(items, id, tool, result, error))),
+                        ]));
                     }
                     index = calls_end(items, index + 1);
                 }
             }
             TurnItem::McpToolCall { id, tool, arguments, result, error, .. } => {
-                messages.push(json!({
-                    "role": "assistant",
-                    "content": pending_plan,
-                    "tool_calls": [{
-                        "id": id,
-                        "type": "function",
-                        "function": { "name": tool, "arguments": arguments.to_string() }
-                    }]
-                }));
-                pending_plan.clear();
-                messages.push(json!({ "role": "tool", "tool_call_id": id, "content": tool_result_text(items, id, tool, result, error) }));
+                let content = std::mem::take(&mut pending_plan);
+                messages.push(json_object([
+                    ("role", Value::String("assistant".into())),
+                    ("content", Value::String(content)),
+                    ("tool_calls", Value::Array(vec![openai_tool_call_value(id, tool, arguments)])),
+                ]));
+                messages.push(json_object([
+                    ("role", Value::String("tool".into())),
+                    ("tool_call_id", Value::String(id.clone())),
+                    ("content", Value::String(tool_result_text(items, id, tool, result.as_ref(), error.as_deref()))),
+                ]));
                 index += 1;
             }
             TurnItem::FunctionCallOutput { .. } => index += 1,
         }
     }
     if !pending_plan.is_empty() {
-        messages.push(json!({ "role": "assistant", "content": format!("计划:\n{pending_plan}") }));
+        messages.push(json_object([
+            ("role", Value::String("assistant".into())),
+            ("content", Value::String(format!("计划:\n{pending_plan}"))),
+        ]));
     }
     messages
 }
@@ -484,11 +559,15 @@ pub fn anthropic_messages(items: &[TurnItem]) -> Vec<Value> {
     while index < items.len() {
         match &items[index] {
             TurnItem::ContextCompaction { summary, .. } => {
-                push_role(&mut messages, "user", json!(format!("更早的对话摘要：\n{summary}")));
+                push_role(
+                    &mut messages,
+                    "user",
+                    Value::String(format!("更早的对话摘要：\n{summary}")),
+                );
                 index += 1;
             }
             TurnItem::UserMessage { text, .. } => {
-                push_role(&mut messages, "user", json!(text));
+                push_role(&mut messages, "user", Value::String(text.clone()));
                 index += 1;
             }
             TurnItem::Plan { text, .. } => {
@@ -497,18 +576,31 @@ pub fn anthropic_messages(items: &[TurnItem]) -> Vec<Value> {
             }
             TurnItem::AgentMessage { text, .. } => {
                 let calls = tool_calls_after(items, index + 1);
-                let mut blocks = vec![json!({ "type": "text", "text": join_plan(&pending_plan, text) })];
+                let mut blocks = vec![json_object([
+                    ("type", Value::String("text".into())),
+                    ("text", Value::String(join_plan(&pending_plan, text))),
+                ])];
                 pending_plan.clear();
-                for (id, tool, arguments, _, _) in &calls {
-                    blocks.push(json!({ "type": "tool_use", "id": id, "name": tool, "input": arguments }));
+                for &(id, tool, arguments, _, _) in &calls {
+                    blocks.push(json_object([
+                        ("type", Value::String("tool_use".into())),
+                        ("id", Value::String(id.to_string())),
+                        ("name", Value::String(tool.to_string())),
+                        ("input", arguments.clone()),
+                    ]));
                 }
                 push_role(&mut messages, "assistant", Value::Array(blocks));
                 if !calls.is_empty() {
-                    let results = calls.iter().map(|(id, tool, _, result, error)| json!({
-                        "type": "tool_result",
-                        "tool_use_id": id,
-                        "content": tool_result_text(items, id, tool, result, error)
-                    })).collect::<Vec<_>>();
+                    let results = calls
+                        .iter()
+                        .map(|&(id, tool, _, result, error)| {
+                            json_object([
+                                ("type", Value::String("tool_result".into())),
+                                ("tool_use_id", Value::String(id.to_string())),
+                                ("content", Value::String(tool_result_text(items, id, tool, result, error))),
+                            ])
+                        })
+                        .collect::<Vec<_>>();
                     push_role(&mut messages, "user", Value::Array(results));
                     index = calls_end(items, index + 1);
                 } else {
@@ -516,8 +608,25 @@ pub fn anthropic_messages(items: &[TurnItem]) -> Vec<Value> {
                 }
             }
             TurnItem::McpToolCall { id, tool, arguments, result, error, .. } => {
-                push_role(&mut messages, "assistant", json!([{ "type": "tool_use", "id": id, "name": tool, "input": arguments }]));
-                push_role(&mut messages, "user", json!([{ "type": "tool_result", "tool_use_id": id, "content": tool_result_text(items, id, tool, result, error) }]));
+                push_role(
+                    &mut messages,
+                    "assistant",
+                    Value::Array(vec![json_object([
+                        ("type", Value::String("tool_use".into())),
+                        ("id", Value::String(id.clone())),
+                        ("name", Value::String(tool.clone())),
+                        ("input", arguments.clone()),
+                    ])]),
+                );
+                push_role(
+                    &mut messages,
+                    "user",
+                    Value::Array(vec![json_object([
+                        ("type", Value::String("tool_result".into())),
+                        ("tool_use_id", Value::String(id.clone())),
+                        ("content", Value::String(tool_result_text(items, id, tool, result.as_ref(), error.as_deref()))),
+                    ])]),
+                );
                 index += 1;
             }
             TurnItem::FunctionCallOutput { .. } => index += 1,
@@ -530,12 +639,15 @@ fn join_plan(plan: &str, text: &str) -> String {
     if plan.is_empty() { text.to_string() } else { format!("计划:\n{plan}\n{text}") }
 }
 
-fn tool_calls_after(items: &[TurnItem], start: usize) -> Vec<(String, String, Value, Option<Value>, Option<String>)> {
+fn tool_calls_after<'a>(
+    items: &'a [TurnItem],
+    start: usize,
+) -> Vec<(&'a str, &'a str, &'a Value, Option<&'a Value>, Option<&'a str>)> {
     let mut calls = Vec::new();
     for item in items.iter().skip(start) {
         match item {
             TurnItem::McpToolCall { id, tool, arguments, result, error, status, .. } if *status != crate::items::McpToolCallStatus::InProgress => {
-                calls.push((id.clone(), tool.clone(), arguments.clone(), result.clone(), error.clone()));
+                calls.push((id.as_str(), tool.as_str(), arguments, result.as_ref(), error.as_deref()));
             }
             TurnItem::FunctionCallOutput { .. } => {}
             _ => break,
@@ -552,25 +664,34 @@ fn calls_end(items: &[TurnItem], start: usize) -> usize {
     index
 }
 
-fn tool_result_text(items: &[TurnItem], call_id: &str, tool: &str, result: &Option<Value>, error: &Option<String>) -> String {
+fn tool_result_text(
+    items: &[TurnItem],
+    call_id: &str,
+    tool: &str,
+    result: Option<&Value>,
+    error: Option<&str>,
+) -> String {
     if let Some(TurnItem::FunctionCallOutput { output, .. }) = items.iter().find(|item| matches!(item, TurnItem::FunctionCallOutput { call_id: id, .. } if id == call_id)) {
         return output.clone();
     }
     if let Some(error) = error {
-        return error.clone();
+        return error.to_string();
     }
-    result.as_ref().map(|value| value.to_string()).unwrap_or_else(|| format!("{tool} 完成"))
+    result.map(|value| value.to_string()).unwrap_or_else(|| format!("{tool} 完成"))
 }
 
 fn push_role(messages: &mut Vec<Value>, role: &str, content: Value) {
     if let Some(last) = messages.last_mut() {
         if last.get("role").and_then(Value::as_str) == Some(role) {
-            let previous = last.get("content").cloned().unwrap_or(Value::Null);
+            let previous = last.get_mut("content").map(Value::take).unwrap_or(Value::Null);
             last["content"] = merge_content(previous, content);
             return;
         }
     }
-    messages.push(json!({ "role": role, "content": content }));
+    messages.push(json_object([
+        ("role", Value::String(role.to_string())),
+        ("content", content),
+    ]));
 }
 
 fn merge_content(previous: Value, next: Value) -> Value {
@@ -582,8 +703,14 @@ fn merge_content(previous: Value, next: Value) -> Value {
 fn content_blocks(value: Value) -> Vec<Value> {
     match value {
         Value::Array(items) => items,
-        Value::String(text) => vec![json!({ "type": "text", "text": text })],
-        other => vec![json!({ "type": "text", "text": other.to_string() })],
+        Value::String(text) => vec![json_object([
+            ("type", Value::String("text".into())),
+            ("text", Value::String(text)),
+        ])],
+        other => vec![json_object([
+            ("type", Value::String("text".into())),
+            ("text", Value::String(other.to_string())),
+        ])],
     }
 }
 
@@ -730,4 +857,85 @@ mod tests {
         let blob = serde_json::to_string(&messages).unwrap();
         assert!(blob.contains("标题先用秋日特惠") && blob.contains("这个按钮是什么颜色") && blob.contains("#3459d4"), "{blob}");
     }
+
+    #[test]
+    fn tool_history_preserves_large_arguments_and_results_and_merges_roles() {
+        let big_args = json!({
+            "params": {
+                "title": "标题".repeat(2000),
+                "items": [{ "id": "a", "text": "x".repeat(1024) }]
+            }
+        });
+        let big_result = json!({ "summary": "y".repeat(4096) });
+        let big_output = format!("{{\"summary\":\"{}\"}}", "z".repeat(4096));
+        let items = vec![
+            TurnItem::AgentMessage {
+                id: "a1".into(),
+                text: "开始生成。".into(),
+                phase: MessagePhase::Commentary,
+            },
+            TurnItem::McpToolCall {
+                id: "call_big".into(),
+                server: "futureox-design".into(),
+                tool: "design_batch_apply".into(),
+                arguments: big_args.clone(),
+                status: McpToolCallStatus::Completed,
+                result: Some(big_result),
+                error: None,
+            },
+            TurnItem::FunctionCallOutput {
+                id: "out_big".into(),
+                call_id: "call_big".into(),
+                name: "design_batch_apply".into(),
+                output: big_output.clone(),
+            },
+            TurnItem::UserMessage { id: "u1".into(), text: "第一句".into() },
+            TurnItem::UserMessage { id: "u2".into(), text: "第二句".into() },
+        ];
+
+        let openai = openai_messages("sys", &items);
+        let assistant = openai
+            .iter()
+            .find(|message| message["tool_calls"].is_array())
+            .unwrap();
+        assert_eq!(assistant["content"], "开始生成。");
+        assert_eq!(
+            assistant["tool_calls"][0]["function"]["arguments"].as_str().unwrap(),
+            big_args.to_string()
+        );
+        let tool = openai
+            .iter()
+            .find(|message| message["role"] == "tool")
+            .unwrap();
+        assert_eq!(tool["content"].as_str().unwrap(), big_output);
+
+        let anthropic = anthropic_messages(&items);
+        let assistant = anthropic
+            .iter()
+            .find(|message| {
+                message["content"]
+                    .as_array()
+                    .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_use"))
+            })
+            .unwrap();
+        let tool_use = assistant["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|block| block["type"] == "tool_use")
+            .unwrap();
+        assert_eq!(tool_use["input"], big_args);
+        let tool_result = anthropic
+            .iter()
+            .flat_map(|message| message["content"].as_array().into_iter().flatten())
+            .find(|block| block["type"] == "tool_result")
+            .unwrap();
+        assert_eq!(tool_result["content"].as_str().unwrap(), big_output);
+        let merged = anthropic.last().unwrap();
+        let blocks = merged["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 3);
+        assert!(blocks.iter().any(|block| block["text"] == "第一句"));
+        assert!(blocks.iter().any(|block| block["text"] == "第二句"));
+    }
+
 }
