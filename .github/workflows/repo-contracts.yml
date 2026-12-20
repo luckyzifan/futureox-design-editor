@@ -12,8 +12,8 @@ permissions:
   contents: read
 
 env:
-  # The repository pins Node 24 (package engines and scripts use modern APIs).
-  FUTUREOX_NODE_MAJOR: '24'
+  # The repository pins Node 26 (package engines and scripts use modern APIs).
+  FUTUREOX_NODE_MAJOR: '26'
 
 jobs:
   repo-contracts:
@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '26'
       - name: Check repository architecture, hygiene, and link contracts
         run: node scripts/check-repo-contracts.mjs
       - name: Check that recorded debt only falls and files respect their line budgets
@@ -58,7 +58,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '26'
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.5.0'
@@ -162,7 +162,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '26'
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.5.0'
@@ -224,7 +224,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '26'
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.5.0'
@@ -277,7 +277,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '26'
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.5.0'
