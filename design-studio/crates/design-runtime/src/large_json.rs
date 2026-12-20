@@ -163,10 +163,7 @@ impl<R: Read, F: FnMut(usize, Entry) -> io::Result<()>> Scanner<R, F> {
     fn whitespace(&mut self) -> io::Result<()> {
         loop {
             let bytes = self.input.fill_buf()?;
-            let n = bytes
-                .iter()
-                .take_while(|b| matches!(b, b' ' | b'\n' | b'\r' | b'\t'))
-                .count();
+            let n = futureox_design_native_accel::json_whitespace_prefix(bytes);
             if n == 0 {
                 return Ok(());
             }
