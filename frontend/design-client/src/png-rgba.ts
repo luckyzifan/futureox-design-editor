@@ -16,15 +16,6 @@ function writeU32BE(target: Uint8Array, offset: number, value: number) {
   target[offset + 3] = value & 0xff
 }
 
-function paethPredictor(a: number, b: number, c: number): number {
-  const p = a + b - c
-  const pa = Math.abs(p - a)
-  const pb = Math.abs(p - b)
-  const pc = Math.abs(p - c)
-  if (pa <= pb && pa <= pc) return a
-  return pb <= pc ? b : c
-}
-
 export function dataUriByteLength(uri: string): number {
   const comma = uri.indexOf(',')
   if (comma < 0) return uri.length
@@ -100,32 +91,105 @@ export function decodePngBytes(bytes: Uint8Array): DecodedRgba | null {
 
   const stride = width * bpp
   if (raw.length < height * (stride + 1)) return null
+  if (colorType === 3 && !palette) return null
 
-  const prev = new Uint8Array(stride)
-  const curr = new Uint8Array(stride)
   const rgba = new Uint8Array(width * height * 4)
+  if (colorType === 6) {
+    // RGBA rows can be reconstructed directly into the output buffer: the
+    // previous decoded row is already the preceding 4*width bytes of `rgba`,
+    // so no per-row staging buffer or copies are needed.
+    const zeros = new Uint8Array(stride)
+    for (let y = 0; y < height; y++) {
+      const rowStart = y * (stride + 1)
+      const filter = raw[rowStart]
+      const src = rowStart + 1
+      const rowOut = y * stride
+      const previous = y === 0 ? zeros : rgba.subarray(rowOut - stride, rowOut)
+      if (filter === 0) {
+        rgba.set(raw.subarray(src, src + stride), rowOut)
+      } else if (filter === 1) {
+        for (let x = 0; x < bpp; x++) rgba[rowOut + x] = raw[src + x]
+        for (let x = bpp; x < stride; x++) {
+          rgba[rowOut + x] = (raw[src + x] + rgba[rowOut + x - bpp]) & 0xff
+        }
+      } else if (filter === 2) {
+        for (let x = 0; x < stride; x++) {
+          rgba[rowOut + x] = (raw[src + x] + previous[x]) & 0xff
+        }
+      } else if (filter === 3) {
+        for (let x = 0; x < bpp; x++) {
+          rgba[rowOut + x] = (raw[src + x] + (previous[x] >>> 1)) & 0xff
+        }
+        for (let x = bpp; x < stride; x++) {
+          const a = rgba[rowOut + x - bpp]
+          const b = previous[x]
+          rgba[rowOut + x] = (raw[src + x] + ((a + b) >>> 1)) & 0xff
+        }
+      } else if (filter === 4) {
+        for (let x = 0; x < bpp; x++) {
+          rgba[rowOut + x] = (raw[src + x] + previous[x]) & 0xff
+        }
+        for (let x = bpp; x < stride; x++) {
+          const a = rgba[rowOut + x - bpp]
+          const b = previous[x]
+          const c = previous[x - bpp]
+          const p = a + b - c
+          const pa = Math.abs(p - a)
+          const pb = Math.abs(p - b)
+          const pc = Math.abs(p - c)
+          let pred: number
+          if (pa <= pb) pred = pa <= pc ? a : c
+          else pred = pb <= pc ? b : c
+          rgba[rowOut + x] = (raw[src + x] + pred) & 0xff
+        }
+      } else {
+        return null
+      }
+    }
+    return { width, height, rgba }
+  }
 
+  let prev = new Uint8Array(stride)
+  let curr = new Uint8Array(stride)
   for (let y = 0; y < height; y++) {
     const rowStart = y * (stride + 1)
     const filter = raw[rowStart]
-    for (let x = 0; x < stride; x++) {
-      const value = raw[rowStart + 1 + x]
-      const a = x >= bpp ? curr[x - bpp] : 0
-      const b = prev[x]
-      const c = x >= bpp ? prev[x - bpp] : 0
-      let recon = value
-      if (filter === 1) recon = (value + a) & 0xff
-      else if (filter === 2) recon = (value + b) & 0xff
-      else if (filter === 3) recon = (value + ((a + b) >>> 1)) & 0xff
-      else if (filter === 4) recon = (value + paethPredictor(a, b, c)) & 0xff
-      else if (filter !== 0) return null
-      curr[x] = recon
+    const src = rowStart + 1
+    if (filter === 0) {
+      curr.set(raw.subarray(src, src + stride))
+    } else if (filter === 1) {
+      for (let x = 0; x < bpp; x++) curr[x] = raw[src + x]
+      for (let x = bpp; x < stride; x++) curr[x] = (raw[src + x] + curr[x - bpp]) & 0xff
+    } else if (filter === 2) {
+      for (let x = 0; x < stride; x++) curr[x] = (raw[src + x] + prev[x]) & 0xff
+    } else if (filter === 3) {
+      for (let x = 0; x < bpp; x++) curr[x] = (raw[src + x] + (prev[x] >>> 1)) & 0xff
+      for (let x = bpp; x < stride; x++) {
+        const a = curr[x - bpp]
+        const b = prev[x]
+        curr[x] = (raw[src + x] + ((a + b) >>> 1)) & 0xff
+      }
+    } else if (filter === 4) {
+      for (let x = 0; x < bpp; x++) curr[x] = (raw[src + x] + prev[x]) & 0xff
+      for (let x = bpp; x < stride; x++) {
+        const a = curr[x - bpp]
+        const b = prev[x]
+        const c = prev[x - bpp]
+        const p = a + b - c
+        const pa = Math.abs(p - a)
+        const pb = Math.abs(p - b)
+        const pc = Math.abs(p - c)
+        let pred: number
+        if (pa <= pb) pred = pa <= pc ? a : c
+        else pred = pb <= pc ? b : c
+        curr[x] = (raw[src + x] + pred) & 0xff
+      }
+    } else {
+      return null
     }
 
     const rowOut = y * width * 4
-    if (colorType === 6) {
-      rgba.set(curr, rowOut)
-    } else if (colorType === 2) {
+    if (colorType === 2) {
       for (let x = 0; x < width; x++) {
         const si = x * 3
         const di = rowOut + x * 4
@@ -153,7 +217,7 @@ export function decodePngBytes(bytes: Uint8Array): DecodedRgba | null {
         rgba[di + 2] = g
         rgba[di + 3] = 255
       }
-    } else if (colorType === 3) {
+    } else {
       if (!palette) return null
       for (let x = 0; x < width; x++) {
         const idx = curr[x]
@@ -165,7 +229,9 @@ export function decodePngBytes(bytes: Uint8Array): DecodedRgba | null {
         rgba[di + 3] = trns && idx < trns.length ? trns[idx] : 255
       }
     }
-    prev.set(curr)
+    const swap = prev
+    prev = curr
+    curr = swap
   }
 
   return { width, height, rgba }

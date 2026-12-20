@@ -9,7 +9,7 @@ import {
   pannedGroupTransform,
   panSample,
 } from './canvas-camera-free.ts'
-import { EXPERIMENTAL_OPT_IN_FLAGS, PROMOTED_DEFAULT_ON_FLAGS, isDefaultOnFlagEnabled } from './kernel/render-flag-policy.ts'
+import { EXPERIMENTAL_OPT_IN_FLAGS, PROMOTED_DEFAULT_ON_FLAGS, isOptInFlagEnabled } from './kernel/render-flag-policy.ts'
 
 const camera = (x, y, zoom = 4) => ({ x, y, zoom })
 const frame = (overrides = {}) => ({
@@ -114,10 +114,32 @@ test('world groups keep their rendered camera plus the pan; screen groups only t
   assert.equal(pannedGroupTransform('screen', camera(20, -5, 4), 0, 0), 'translate(0 0)')
 })
 
-test('the camera-free shell is default-on with an exact 0 kill switch', () => {
-  assert.equal(EXPERIMENTAL_OPT_IN_FLAGS.includes('VITE_DESIGN_CANVAS_CAMERA_FREE'), false)
-  assert.ok(PROMOTED_DEFAULT_ON_FLAGS.includes('VITE_DESIGN_CANVAS_CAMERA_FREE'))
-  for (const on of [undefined, '', '1', 'true', 'yes', 1, true])
-    assert.equal(isDefaultOnFlagEnabled({ VITE_DESIGN_CANVAS_CAMERA_FREE: on }, 'VITE_DESIGN_CANVAS_CAMERA_FREE'), true)
-  assert.equal(isDefaultOnFlagEnabled({ VITE_DESIGN_CANVAS_CAMERA_FREE: '0' }, 'VITE_DESIGN_CANVAS_CAMERA_FREE'), false)
+test('the camera-free shell stays a strict opt-in flag', () => {
+  assert.ok(EXPERIMENTAL_OPT_IN_FLAGS.includes('VITE_DESIGN_CANVAS_CAMERA_FREE'))
+  assert.equal(PROMOTED_DEFAULT_ON_FLAGS.includes('VITE_DESIGN_CANVAS_CAMERA_FREE'), false)
+  for (const bad of [undefined, '', '0', 'true', 'yes', 1, true])
+    assert.equal(isOptInFlagEnabled({ VITE_DESIGN_CANVAS_CAMERA_FREE: bad }, 'VITE_DESIGN_CANVAS_CAMERA_FREE'), false)
+  assert.equal(isOptInFlagEnabled({ VITE_DESIGN_CANVAS_CAMERA_FREE: '1' }, 'VITE_DESIGN_CANVAS_CAMERA_FREE'), true)
+})
+
+test('disabling imperative projection publishes the latest pan without another frame', () => {
+  const source = signal()
+  let enabled = true
+  const store = new PanStableFrames(source, () => enabled)
+  const start = frame(), end = { ...start, view: camera(42, 7) }
+  source.publish(start)
+  const initial = store.getSnapshot()
+  source.publish(end)
+  assert.equal(store.getSnapshot(), initial)
+  enabled = false
+  const settled = store.getSnapshot()
+  assert.equal(settled.frame, end)
+  assert.equal(store.getSnapshot(), settled)
+})
+
+test('exchanging optional frame fields cannot be folded into a pan', () => {
+  const first = frame()
+  const a = { ...first, oldField: undefined }
+  const b = { ...first, newField: undefined, view: camera(1, 0) }
+  assert.equal(isPanOnlyFrameChange(a, b), false)
 })

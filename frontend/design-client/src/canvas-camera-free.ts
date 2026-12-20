@@ -1,5 +1,4 @@
-/** Camera-free canvas shell (default-on VITE_DESIGN_CANVAS_CAMERA_FREE,
- * with the exact `'0'` kill switch for negative controls).
+/** Camera-free canvas shell (strict opt-in VITE_DESIGN_CANVAS_CAMERA_FREE).
  * Pure stores and predicates, no DOM or React, so the contracts run in node.
  * The shell stops re-rendering for a same-zoom pan; the exact frame handoff in
  * referenceOverlayCamera is untouched and every other change still renders. */
@@ -15,13 +14,13 @@ export const PAN_RERENDER_MARGIN_PX = 128
  * Every other published field, the zoom included, must keep its identity or
  * value: a frame that changes content, scope or precision is never folded. */
 export function isPanOnlyFrameChange(previous: PresentedFrame | null, next: PresentedFrame | null): boolean {
-  if (!previous || !next || previous === next) return false
+  if (!previous || !next || previous === next || previous.view.zoom !== next.view.zoom) return false
   const before = previous as unknown as Record<string, unknown>
   const after = next as unknown as Record<string, unknown>
   const keys = Object.keys(after)
   if (keys.length !== Object.keys(before).length) return false
-  if (previous.view.zoom !== next.view.zoom) return false
-  return keys.every(key => key === 'view' || after[key] === before[key])
+  return keys.every(key => key === 'view' ||
+    (after[key] === before[key] && (after[key] !== undefined || Object.hasOwn(before, key))))
 }
 
 type FrameSource = {
@@ -42,9 +41,14 @@ export class PanStableFrames {
   constructor(private readonly source: FrameSource, private readonly enabled: () => boolean) {}
   private refresh(): boolean {
     const live = this.source.getSnapshot().frame
-    if (live === this.seen) return false
-    this.seen = live
-    if (this.enabled() && isPanOnlyFrameChange(this.published.frame, live)) return false
+    if (live === this.seen) {
+      // Leaving imperative presentation can happen between source signals.
+      // Release a folded pan once, before the declarative shell reads it.
+      if (live === this.published.frame || this.enabled()) return false
+    } else {
+      this.seen = live
+      if (this.enabled() && isPanOnlyFrameChange(this.published.frame, live)) return false
+    }
     this.published = { frame: live }
     return true
   }

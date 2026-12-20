@@ -1,3 +1,4 @@
+import { viewportCamera, captureRegions } from './gpu/viewport-camera'
 import { serializeDocumentJson } from '../document-compact-json'
 import { transferableTileBuffer } from './tile-readback-transfer'
 import { rgba8ImageData } from './rgba8-image-data'
@@ -79,6 +80,7 @@ import { MAX_PREVIEW_TILE_SIDE, PreviewAdmission, isCompilerSpatialBudget, isSam
 import { isDisplayBudgetError, isFloatImageBudgetError } from './gpu/display-budget'
 import { equalValue, applyDocumentPatch, documentPatch, type DocumentPatch } from '../document-patch'
 import { documentNodeCount } from '../document-node-count'
+import { sceneNodeCount } from './gpu/scene-node-count'
 import type { DesignDocument, Matrix } from '../model'
 import { preparePreviewSelection, previewTranslationDelta, translatePreviewScene } from './gpu/translated-scene'
 import { FrozenResidentOverlayPoses, resolveResidentOverlayFrame, stickyPresentedAffines, residentContentAffines, type RenderedRootPose } from './gpu/resident-affine-pose'
@@ -230,12 +232,10 @@ function journalCompile<T>(work: () => Promise<T>): Promise<T> {
       let packet: Record<string, number> | undefined
       try {
         const result = await original()
-        if (result instanceof CompiledScenePacket) {
-          const scene=result.scene
-          packet={...result.transport,width:scene.extent.w,height:scene.extent.h,count:Object.keys(scene.nodes).length}
-        } else if (result instanceof Uint8Array && result.byteLength >= 8) {
-          const scene=decodeScenePacket(result)
-          packet={...scenePacketTransport(result),width:scene.extent.w,height:scene.extent.h,count:Object.keys(scene.nodes).length}
+        if (result instanceof CompiledScenePacket || (result instanceof Uint8Array && result.byteLength >= 8)) {
+          const scene = result instanceof CompiledScenePacket ? result.scene : decodeScenePacket(result)
+          const transport = result instanceof CompiledScenePacket ? result.transport : scenePacketTransport(result)
+          packet = { ...transport, width: scene.extent.w, height: scene.extent.h, count: sceneNodeCount(scene.nodes) }
         }
         return result
       } finally { terminalDiagnostics.record('compile',{requestId,durationMs:performance.now()-started,...packet}) }
@@ -3530,22 +3530,18 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   (!wholeViewportCapture && view.zoom === physical.zoom && Math.abs(crop.x - x) <= 1e-7 && Math.abs(crop.y - y) <= 1e-7 &&
                   Number.isSafeInteger(crop.x) && Number.isSafeInteger(crop.y) &&
                   width === Math.ceil(frame!.width * frame!.dpr) && height === Math.ceil(frame!.height * frame!.dpr))) {
-                const regions = [crop]
-                if (focusCapture && width * height > 524288) {
-                  const rows = Math.ceil(width * height / 1_750_000)
-                  const cellHeight = Math.ceil(height / rows)
-                  regions.length = 0
-                  for (let dy = 0; dy < height; dy += cellHeight) {
-                    regions.push({ x: crop.x, y: crop.y + dy, width, height: Math.min(cellHeight, height - dy) })
-                  }
-                }
                 const rendered: { region: typeof crop; result: TileRender; driver?: Driver }[] = []
-                const owner = kernel.contentIdentity
-                const current = () => previewCurrent() && owner === kernel.contentIdentity
-                const ahead = new PrepareAhead<{ packet: ScenePacket; compileMs: number }>()
+                const owner = kernel.contentIdentity, current = () => previewCurrent() && owner === kernel.contentIdentity
+                const camera = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && wholeViewportCapture &&
+                  !request.referenceGpu && !executionPolicy.hdrCompositing && !color && !laneState.deferredInteractionDocument
+                  ? viewportCamera(owner, laneState.interactionDocument, renderOptions) : undefined
+                const regions = captureRegions(crop,!!focusCapture,camera?.strokeBands())
+                const ahead = new PrepareAhead<({ packet:ScenePacket; scene?:never } | { scene:GpuScene; packet?:never }) & {compileMs:number}>()
                 const prepare = async (region: typeof crop) => {
                   if (!current()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                   const at = performance.now()
+                  const scene = camera?.at(region)
+                  if (scene) return { scene, compileMs:performance.now()-at }
                   const packet = await compilePacket(kernel, JSON.stringify({
                     ...renderOptions,
                     captureViewport: { x: region.x, y: region.y, w: region.width, h: region.height },
@@ -3564,13 +3560,14 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     reportWorkProgress(1)
                     const next = regions[index + 1]
                     if (next && kernel.canPrepareConcurrently) ahead.start(index + 1, () => prepare(next))
-                    const scene = decodeScenePacket(prepared.packet)
+                    const scene = prepared.scene ?? decodeScenePacket(prepared.packet)
+                    if (!prepared.scene && regions.length===1) camera?.observe(scene)
                     if (focusCapture) scene.zoomFocusNode = zoomFocusCapture
                     const result = await renderTiledPreview(kernel, renderOptions, backend, color, settingsJson,
                       Math.max(region.width, region.height), region, scene, false, undefined, true, false, false,
                       reportRasterProgress, previewCurrent, hydrateImages, undefined, false, undefined, false, false, undefined, displayBackpressure,
                       false, false, packetWait?.controller.signal, { singlePassResidentOnly: wholeViewportCapture })
-                    rendered.push({ region, result, driver: gpu?.driver })
+                    camera?.completed(scene); rendered.push({ region, result, driver: gpu?.driver })
                     if (!current()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                     if (!result.gpuTile || rendered[0].driver !== gpu?.driver) throw Error('Exact commit capture unavailable')
                     graphMs += result.graphMs ?? 0
@@ -3584,7 +3581,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     self.postMessage({ id: request.id, tile: { key: `commit-capture:${request.id}:${result.gpuTile}`,
                       x: wholeViewportCapture ? region.x - view.x : region.x - physical.x,
                       y: wholeViewportCapture ? region.y - view.y : region.y - physical.y,
-                      width: region.width, height: region.height,
+                      width: region.width, height: region.height, ...(regions.length===1 && camera?.learned() && drawCalls <= 64 && graphMs <= 64 ? { viewportReplay:true } : {}),
+                      ...(wholeViewportCapture && regions.length>1 ? {viewportBand:{group:String(request.id),count:regions.length,offset:region.y-crop.y,top:crop.y-view.y}} : {}),
                       zoom: physical.zoom, gutter: 0, committedViewport: true, viewportPreview: true, gpuTile: result.gpuTile, backend,
                       description: focusCapture ? 'exact zoom focus viewport' : wholeViewportCapture ? 'exact whole viewport' : 'native commit viewport', cached: false } })
                   }
@@ -4713,7 +4711,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               materialFieldBuildMs: result.materialFieldBuildMs,
               materialFieldUploadBytes: result.materialFieldUploadBytes,
                 backdropReads: result.backdropReads,
-                nodes: Object.keys(scene!.nodes).length,
+                nodes: sceneNodeCount(scene!.nodes),
                 culled: 0,
                 pathSegments: result.triangles,
                 shadedPixels: 0,

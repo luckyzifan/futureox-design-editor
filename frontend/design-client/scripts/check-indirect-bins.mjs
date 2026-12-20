@@ -64,24 +64,31 @@ async function verify() {
   // Scroll a full, bounded program arena. Every frame replaces one slot
   // and shifts all packet addresses. Check the real device bytes via the
   // returned offsets, including the last frame after wrapping the arena.
-  const exerciseArena = async recycle => {
-    const { ResidentPrograms, uploadProgramSpans } = window.programArena
+  const exerciseArena = async (recycle, pressure = false) => {
+    const { ResidentPrograms, uploadProgramSpans, programHistoryWords } = window.programArena
     const programs = 128, words = 64, size = programs * words * 4
     const arena = new ResidentPrograms(size / 4, programs)
     const gpu = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE })
     const read = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
-    let uploaded = 0, compared = 0
+    let uploaded = 0, compared = 0, trimmed = 0, peak = 0
     for (let frame = 0; frame < 132; frame++) {
       const data = new Uint32Array(programs * words)
       const paths = []
-      for (let i = 0; i < programs; i++) {
+      // A changing display allowance shrinks only the cold history. The
+      // device buffer remains readable through each completed transition.
+      const constrained = pressure && frame >= 36 && frame < 96
+      const active = constrained ? programs / 2 : programs
+      for (let i = 0; i < active; i++) {
         const id = frame + i
         data.fill(id + 1, i * words, (i + 1) * words)
         // Intentional collisions require exact word equality.
         paths.push({ first: i * words / 4, count: words / 4, fingerprint: [id % 16, 0] })
       }
-      const plan = arena.plan(new Float32Array(data.buffer), paths, frame ? size / 4 : 0, 1024, recycle)
-      if (!plan) throw Error('Missing resident curve plan')
+      const cap = pressure ? programHistoryWords(8*size, constrained ? 7*size : 0) : size/4
+      const plan = arena.plan(new Float32Array(data.buffer), paths, frame ? size / 4 : 0, 1024, recycle, cap)
+      if (!plan || arena.bytes > cap*4) throw Error('Invalid resident curve plan')
+      if (constrained && arena.bytes===size/2) trimmed++
+      peak = Math.max(peak,arena.bytes)
       uploaded += uploadProgramSpans(plan, frame > 0, device.queue, gpu)
       const commands = device.createCommandEncoder()
       commands.copyBufferToBuffer(gpu, 0, read, 0, size)
@@ -95,21 +102,23 @@ async function verify() {
         }
       }
       read.unmap()
-      compared += size
+      compared += active * words * 4
     }
     gpu.destroy()
     read.destroy()
-    return { compared, uploaded }
+    return { compared, uploaded, trimmed, peak }
   }
   const before = await exerciseArena(false), after = await exerciseArena(true)
   if (after.uploaded >= before.uploaded || after.compared !== before.compared)
     throw Error('Resident program overlap was not exercised')
+  const pressure = await exerciseArena(true,true)
+  if (pressure.trimmed !== 60 || pressure.peak !== 32768) throw Error('Missing pressure transitions')
   const error = await device.popErrorScope()
   if (error) throw Error(error.message)
   if (candidate.bytes <= control.bytes) throw Error('Indirect variant was not exercised')
   for (const resource of [control, candidate, curves, uniform, staging, out, base]) resource.destroy()
   device.destroy()
-  return { vendor: adapter.info.vendor, architecture: adapter.info.architecture, count, before, after }
+  return { vendor: adapter.info.vendor, architecture: adapter.info.architecture, count, before, after, pressure }
 }
 
 if (process.versions.electron) {
@@ -121,22 +130,23 @@ if (process.versions.electron) {
     app.exit(0)
   }).catch(error => { console.error(error); app.exit(1) })
 } else {
-  const { build } = await import('esbuild')
+  const { bundleProbe } = await import('./lib/rolldown-bundle.mjs')
   const electron = createRequire(new URL('../../design-desktop/package.json', import.meta.url))('electron')
   const dir = mkdtempSync(join(tmpdir(), 'futureox-indirect-'))
   try {
     for (const name of ['control', 'candidate']) {
-      await build({
-        entryPoints: [fileURLToPath(new URL('../src/kernel/gpu/solid-bins.ts', import.meta.url))],
-        outfile: join(dir, name + '.js'), bundle: true, format: 'iife', globalName: name,
-        loader: { '.wgsl': 'text', '.glsl': 'text' },
+      const code = await bundleProbe({
+        input: fileURLToPath(new URL('../src/kernel/gpu/solid-bins.ts', import.meta.url)),
+        format: 'iife', name, moduleTypes: { '.wgsl': 'text', '.glsl': 'text' },
         define: { 'import.meta.env': JSON.stringify({ VITE_DESIGN_GPU_DRIVEN_BINS: name === 'control' ? '0' : '1' }) },
       })
+      writeFileSync(join(dir, name + '.js'), code)
     }
-    await build({
-      entryPoints: [fileURLToPath(new URL('../src/kernel/gpu/resident-programs.ts', import.meta.url))],
-      outfile: join(dir, 'programs.js'), bundle: true, format: 'iife', globalName: 'programArena',
+    const programs = await bundleProbe({
+      input: fileURLToPath(new URL('../src/kernel/gpu/resident-programs.ts', import.meta.url)),
+      format: 'iife', name: 'programArena',
     })
+    writeFileSync(join(dir, 'programs.js'), programs)
     writeFileSync(join(dir, 'index.html'), '<!doctype html><script src="programs.js"></script><script src="control.js"></script><script src="candidate.js"></script>')
     const env = { ...process.env }
     delete env.ELECTRON_RUN_AS_NODE
