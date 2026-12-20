@@ -24,8 +24,7 @@ fn present_bytes_borrows_float_bytes_and_rejects_nonfinite() {
         misaligned.extend_from_slice(&bytes);
         assert!(futureox_design_kernel::native_accel::f32_le_slice(&misaligned[1..]).is_none());
         assert!(
-            futureox_design_kernel::native_accel::f32_le_slice(&bytes[..bytes.len() - 1])
-                .is_none()
+            futureox_design_kernel::native_accel::f32_le_slice(&bytes[..bytes.len() - 1]).is_none()
         );
         let pixel = [futureox_design_kernel::blend::Pixel([0.5, 0.25, 0.0, 1.0])];
         let view = futureox_design_kernel::native_accel::pixel_le_bytes(&pixel).unwrap();
@@ -544,8 +543,7 @@ fn paged_curve_diff_skips_clean_pages_coalesces_adjacent_and_preserves_signed_ze
 
     // Identical buffer -> zero dirty spans.
     assert!(
-        NativeGpu::diff_curve_word_pages(&resident, &base, NativeGpu::CURVE_PAGE_WORDS)
-            .is_empty()
+        NativeGpu::diff_curve_word_pages(&resident, &base, NativeGpu::CURVE_PAGE_WORDS).is_empty()
     );
 
     // Two distant words (page 0 and page 7) -> two 1-word spans, skipping 6 clean pages.
@@ -553,8 +551,7 @@ fn paged_curve_diff_skips_clean_pages_coalesces_adjacent_and_preserves_signed_ze
     edited[12] = -0.0;
     resident[12] = 0.0_f32.to_bits();
     edited[len - 5] = 999.5;
-    let spans =
-        NativeGpu::diff_curve_word_pages(&resident, &edited, NativeGpu::CURVE_PAGE_WORDS);
+    let spans = NativeGpu::diff_curve_word_pages(&resident, &edited, NativeGpu::CURVE_PAGE_WORDS);
     assert_eq!(spans, vec![(12, 13), (len - 5, len - 4)]);
     for (start, end) in spans {
         for (slot, word) in resident[start..end].iter_mut().zip(&edited[start..end]) {

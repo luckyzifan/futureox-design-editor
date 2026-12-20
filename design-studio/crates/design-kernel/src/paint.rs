@@ -322,7 +322,8 @@ impl Images {
         if slot.address != uri.as_ptr() as usize || slot.len != uri.len() {
             return None;
         }
-        self.position(slot.hash, uri).map(|index| (slot.hash, index))
+        self.position(slot.hash, uri)
+            .map(|index| (slot.hash, index))
     }
     /// Where `uri` sits inside the bucket `hash` indexes, compared as a
     /// whole URI.
