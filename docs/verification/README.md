@@ -13,6 +13,8 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [选择预热的时机和边界](IDLE_WARM_SELECTION_DEFAULT_20261220.zh-CN.md)
+- [跨容器拖动和切页取消](DEFER_DRAG_REPARENT_DEFAULT_20261220.zh-CN.md)
 - [2026-12-20 复杂矢量、滤镜、半透明与高刷新率合成](VIEWPORT_VECTOR_FILTERS_20261220.zh-CN.md)（WebGPU 实窗、窗口变化采样、呈现器峰值、分页编码与临时工作区验证）
 - [2026-12-19 分页编辑、超预算增量编码与缩放停稳](LARGE_DOCUMENTS_SETTLE_20261219.zh-CN.md)（普通文档、SQLite 临时工作区和 Mac 实窗的隔离对照，包含连续输入与呈现器占用边界）
 - [2026-12-19 普通编辑、增量保存与视口驻留](LARGE_DOCUMENTS_P0_P1_20261219.zh-CN.md)
@@ -35,6 +37,8 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 - [2026-12-19 文本 ending truncation 的两处索引化扫描](TEXT_TRUNCATION_LINEAR_SCAN_20261219.zh-CN.md)（可见行 glyph 过滤 O(G·L)→O(G log L)；LTR 尾空白 trim O(W·G)→O(G)；保留半开区间与重复 cluster 首个匹配语义、旧输出摘要对拍；仅 Rust font lib 单测，未做微基准，未测 Electron/GPU 帧时）
 - [2026-12-19 组件实例解析的单次索引](COMPONENT_INSTANCE_INDEX_20261219.zh-CN.md)（每轮 resolve 复用 component-set/模板索引，验证与 Builder 不再按实例重建模板或全表扫描 owner；1000 实例共享 set 与旧 oracle 对照、无 set 回归、跨页变体 `.fig` page 导出；Rust 单测范围，未测 Electron/GPU 帧时）
 - [2026-12-19 字体 fallback 候选惰性解析](FONT_FALLBACK_LAZY_CHAIN_20261219.zh-CN.md)（primary miss 后不再按 cluster 构造完整 fallback 链；按原顺序惰性探测 + `HashSet` 等价 platform 去重，保留 `style.fallbacks` 重复、nearest-then-rest 权重平手与 default 条件；font 单测 117 passed、suite_text 44 passed、desktop-dev/wasm32 check、契约/ratchet/rustfmt 通过；未做 CPU 微基准，未跑实窗/GPU/真实 Windows 字体目录）
+- [2026-12-20 原生 CLI 插件 ABI v2 与插件支持矩阵](NATIVE_PLUGIN_ABI_20261220.zh-CN.md)（`.nativeplugin` 协议 v1/v2、宿主策略/SHA-256/可选 Ed25519 签名、document/storage/network/UI host RPC、可选宿主沙箱包装器；native 桌面 7 项 + 相关 30 项、rich-host 28 files/260 tests、面板 30 项；macOS sandbox-exec 实测，C++17/Swift 编译验证，C# 仅源码，未跑 Windows/Linux 实机）
+- [2026-12-19 Figma / Sketch 真实插件安装与兼容性](REAL_PLUGIN_COMPAT_20261219.zh-CN.md)（含 Figma/Sketch 官方夹具、Sketch 资源管线与 PDF 栅格化、grant 资源读取与受限进程桥、NSTask/child_process 兼容、1240 文件归档上限；离线 rich-host 258 项 + 面板 28 项 + 桌面 21 项；未覆盖真实 Electron/Sketch/Figma 窗口、Paddy 原生图层编辑、print-export Xcode framework 与文件拖放投递）
 - [2026-12-19 常见混合模式的 C++17 SIMD 合成](BLEND_MODE_SIMD_20261219.zh-CN.md)（NEON/SSE2/portable scalar；multiply、screen、overlay、darken、lighten、hard-light、difference、exclusion、linear-burn/plus-darker、linear-dodge、plus-lighter；逐位对拍、wasm 编译检查与 1024×1024 CPU 合成微基准；x86_64 仅交叉编译与 Rosetta 临时 SSE2 harness，未跑 x86 Rust 测试，未测 Electron/GPU 帧时）
 - [2026-12-19 渐变模糊复合与端点插值的 C++17 SIMD 内核](GRADIENT_BLUR_SIMD_20261219.zh-CN.md)（aarch64 NEON 与运行时 FMA 的 x86_64 SSE/FMA 路径；逐位 parity 测试、交叉编译与 1024×1024 CPU 微基准；未测 x86_64 运行、其他 arm64 平台与 Electron）
 - [2026-12-18 画布数据通路性能分析与三平台优化](CANVAS_DATA_PATH_PERF_20261218.zh-CN.md)（线程搬运、CPU↔GPU、着色器、缓存与调度的静态审计；蒙版键缓存、WebGL 回退上传镜像与一处逐位等价的着色器删减；真实 Metal 上原生侧完整语料、网页侧定向输入与 22 例语料的基线/候选原始像素逐字节一致，网页侧其余语料因系统 Chrome 的 GPU Hang 未完成；未测 Windows / Linux 与帧时间）
