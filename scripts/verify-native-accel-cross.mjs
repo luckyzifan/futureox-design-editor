@@ -36,6 +36,7 @@ export const PORTABLE_CPP17_UNITS = Object.freeze([
   'gpu_buffer_simd.cpp',
   'spatial_simd.cpp',
   'image_mipmap_simd.cpp',
+  'scanline_simd.cpp',
 ])
 
 export const DWRITE_ZIG_TARGETS = Object.freeze([
@@ -61,11 +62,12 @@ export const AARCH64_ASM_ZIG_TARGETS = Object.freeze([
 export const AARCH64_ASM_UNITS = Object.freeze([
   'aarch64_kernels.S',
   'aarch64_diff_kernels.S',
+  'aarch64_scanline_kernels.S',
 ])
 
 // build.rs defines this macro for the C and C++ dispatchers together with
-// aarch64_kernels.S. Keep the existing portable builds as negative controls.
-export const AARCH64_ASM_CONSUMERS = Object.freeze(['simd_scan.c', 'gpu_buffer_simd.cpp'])
+// the assembly units above. Keep the portable builds as negative controls.
+export const AARCH64_ASM_CONSUMERS = Object.freeze(['simd_scan.c', 'gpu_buffer_simd.cpp', 'scanline_simd.cpp'])
 
 function planAssemblyDispatch({ csrcDir, scratch, add, target, cc, cxx, cross }) {
   for (const unit of AARCH64_ASM_CONSUMERS) {
@@ -228,6 +230,7 @@ function buildCheckPlan({
     path.join(csrcDir, 'gpu_buffer_simd.hpp'),
     path.join(csrcDir, 'spatial_simd.hpp'),
     path.join(csrcDir, 'image_mipmap_simd.hpp'),
+    path.join(csrcDir, 'scanline_simd.hpp'),
     path.join(csrcDir, 'sha256_hw.h'),
     path.join(csrcDir, 'platform_shm.h'),
     path.join(csrcDir, 'android_font_ndk.h'),

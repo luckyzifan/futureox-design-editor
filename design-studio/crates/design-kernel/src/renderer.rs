@@ -7324,12 +7324,10 @@ impl std::ops::Deref for AccountedSamples {
     }
 }
 impl Coverage for AccountedMask {
-    fn rect(&self) -> Rect {
-        self.mask.rect
-    }
-    fn at(&self, x: i32, y: i32) -> f32 {
-        self.mask.at(x, y)
-    }
+    fn rect(&self) -> Rect { self.mask.rect }
+    fn at(&self, x: i32, y: i32) -> f32 { self.mask.at(x, y) }
+    #[inline]
+    fn row_slice(&self, y: i32, origin_x: i32, len: usize) -> Option<&[f32]> { self.mask.row_slice(y, origin_x, len) }
 }
 
 /// Axis-aligned bounds of mask samples that can change a composited pixel.

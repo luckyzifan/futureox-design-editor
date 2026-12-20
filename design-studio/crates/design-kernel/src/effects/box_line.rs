@@ -41,38 +41,7 @@ pub(super) fn exact_line_by_exponents<const CHANNELS: usize>(
     line: &[[f32; CHANNELS]],
     window: i32,
 ) -> bool {
-    const BLOCK: usize = 64;
-    let extra = 32 - ((window as u32).saturating_sub(1)).leading_zeros();
-    // A zero word wraps to MAX and cannot lower the minimum. Restore
-    // the original word after the reduction, keeping MAX for an all-zero
-    // line. Signs, infinities and NaNs are rejected by the maximum.
-    let mut hi = [0_u32; 4];
-    let mut lo = [u32::MAX; 4];
-    let (blocks, tail) = line.as_flattened().as_chunks::<BLOCK>();
-    for block in blocks {
-        let (chunks, _) = block.as_chunks::<4>();
-        for chunk in chunks {
-            for lane in 0..4 {
-                let bits = chunk[lane].to_bits();
-                hi[lane] = hi[lane].max(bits);
-                lo[lane] = lo[lane].min(bits.wrapping_sub(1));
-            }
-        }
-        if hi.iter().any(|&value| value > 0x3f80_0000) {
-            return false;
-        }
-    }
-    let mut max_bits = hi.into_iter().max().unwrap();
-    let mut min_bits = lo.into_iter().min().unwrap();
-    for value in tail {
-        let bits = value.to_bits();
-        max_bits = max_bits.max(bits);
-        min_bits = min_bits.min(bits.wrapping_sub(1));
-    }
-    let min_nonzero_bits = min_bits.saturating_add(1);
-    max_bits <= 0x3f80_0000
-        && min_nonzero_bits >= 0x0080_0000
-        && i64::from(max_bits >> 23) - i64::from(min_nonzero_bits >> 23) + 24 + i64::from(extra) <= 52
+    crate::native_accel::exact_line_by_exponents(line.as_flattened(), window)
 }
 
 /// Exact lines only ([`exact_line_by_exponents`]). The window sums are exact,
@@ -86,6 +55,18 @@ fn filter_exact_line<const CHANNELS: usize>(
     radius: usize,
     clamp_edges: bool,
 ) {
+    if CHANNELS == 4 {
+        let (src4, _) = source.as_flattened().as_chunks::<4>();
+        let (dst4, _) = dest.as_flattened_mut().as_chunks_mut::<4>();
+        crate::native_accel::box_blur_exact_rgba_line(src4, dst4, radius, clamp_edges);
+        return;
+    }
+    if CHANNELS == 1 {
+        let (src1, _) = source.as_flattened().as_chunks::<1>();
+        let (dst1, _) = dest.as_flattened_mut().as_chunks_mut::<1>();
+        crate::native_accel::box_blur_exact_alpha_line(src1, dst1, radius, clamp_edges);
+        return;
+    }
     if clamp_edges {
         filter_exact_edge_line::<true, CHANNELS>(source, dest, radius);
     } else {

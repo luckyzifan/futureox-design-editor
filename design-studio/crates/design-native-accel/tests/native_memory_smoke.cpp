@@ -10,6 +10,7 @@
 #include "image_mipmap_simd.hpp"
 #include "pixel_simd.hpp"
 #include "platform_shm.h"
+#include "scanline_simd.hpp"
 #include "sha256_hw.h"
 #include "spatial_simd.hpp"
 
@@ -343,10 +344,77 @@ static void exercise_platform_bridges() {
 #endif
 }
 
+static void exercise_scanline_and_f16_kernels() {
+    // 1. Exponent screening + exact RGBA & Alpha box blur (including edge/tail lengths).
+    std::vector<float> rgba_src(67 * 4, 0.25f);
+    std::vector<float> rgba_dst(67 * 4, -1.0f);
+    CHECK(futureox_cpp_simd_exact_line_by_exponents(rgba_src.data(), rgba_src.size(), 9) == 1);
+    rgba_src[130] = 1.5f;
+    CHECK(futureox_cpp_simd_exact_line_by_exponents(rgba_src.data(), rgba_src.size(), 9) == 0);
+    rgba_src[130] = 0.75f;
+    CHECK(futureox_cpp_simd_exact_line_by_exponents(rgba_src.data(), rgba_src.size(), 9) == 1);
+    futureox_cpp_simd_box_blur_exact_rgba_f32x4(rgba_src.data(), rgba_dst.data(), 67, 4, 1);
+    CHECK(std::isfinite(rgba_dst[0]) && std::isfinite(rgba_dst[66 * 4 + 3]));
+    futureox_cpp_simd_box_blur_exact_rgba_f32x4(rgba_src.data(), rgba_dst.data(), 67, 4, 0);
+    CHECK(std::isfinite(rgba_dst[0]) && std::isfinite(rgba_dst[66 * 4 + 3]));
+
+    std::vector<float> alpha_src(67, 0.5f);
+    std::vector<float> alpha_dst(67, -1.0f);
+    futureox_cpp_simd_box_blur_exact_alpha_f32(alpha_src.data(), alpha_dst.data(), 67, 3, 1);
+    CHECK(std::fabs(alpha_dst[33] - 0.5f) < 1e-6f);
+    futureox_cpp_simd_box_blur_exact_alpha_f32(alpha_src.data(), alpha_dst.data(), 67, 3, 0);
+    CHECK(std::fabs(alpha_dst[33] - 0.5f) < 1e-6f);
+
+    // 2. Float32 <-> Float16 conversion including subnormals, Inf, signed zero, and NaN.
+    std::vector<float> f32_in(37);
+    for (size_t i = 0; i < f32_in.size(); ++i) {
+        f32_in[i] = static_cast<float>(i) * 0.125f - 1.5f;
+    }
+    f32_in[0] = -0.0f;
+    f32_in[1] = 1e-6f;
+    f32_in[2] = std::numeric_limits<float>::infinity();
+    f32_in[3] = std::numeric_limits<float>::quiet_NaN();
+    std::vector<uint16_t> f16_buf(f32_in.size(), 0u);
+    std::vector<float> f32_out(f32_in.size(), 0.0f);
+    futureox_cpp_simd_f32_to_f16(f32_in.data(), f16_buf.data(), f32_in.size());
+    futureox_cpp_simd_f16_to_f32(f16_buf.data(), f32_out.data(), f16_buf.size());
+    CHECK(f16_buf[0] == 0x8000u);
+    CHECK(f16_buf[2] == 0x7c00u);
+    CHECK(std::isnan(f32_out[3]));
+    CHECK(std::fabs(f32_out[20] - f32_in[20]) < 1e-3f);
+
+    // 3. Masked solid-color Normal Source-Over & opaque-solid row shaders.
+    const float color[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+    std::vector<float> dst_row(19 * 4, 0.2f);
+    std::vector<float> masks(19, 0.0f);
+    masks[4] = 0.5f;
+    masks[8] = 1.0f;
+    masks[9] = 1.0f;
+    masks[10] = 1.0f;
+    masks[11] = 1.0f;
+    masks[18] = 0.25f;
+    const size_t n1 = futureox_cpp_simd_shade_solid_normal_masked_f32x4(dst_row.data(), masks.data(), 19, color);
+    CHECK(n1 == 6);
+    const size_t n2 = futureox_cpp_simd_fill_opaque_solid_masked_f32x4(dst_row.data(), masks.data(), 19, color);
+    CHECK(n2 == 6);
+    CHECK(dst_row[8 * 4 + 2] == 0.75f);
+
+    // Null / zero-length defensive calls must never dereference.
+    CHECK(futureox_cpp_simd_exact_line_by_exponents(nullptr, 0, 5) == 1);
+    CHECK(futureox_cpp_simd_exact_line_by_exponents(nullptr, 4, 5) == 0);
+    futureox_cpp_simd_box_blur_exact_rgba_f32x4(nullptr, nullptr, 0, 2, 1);
+    futureox_cpp_simd_box_blur_exact_alpha_f32(nullptr, nullptr, 0, 2, 1);
+    futureox_cpp_simd_f32_to_f16(nullptr, nullptr, 0);
+    futureox_cpp_simd_f16_to_f32(nullptr, nullptr, 0);
+    CHECK(futureox_cpp_simd_shade_solid_normal_masked_f32x4(nullptr, nullptr, 0, color) == 0);
+    CHECK(futureox_cpp_simd_fill_opaque_solid_masked_f32x4(nullptr, nullptr, 0, color) == 0);
+}
+
 int main() {
     exercise_cpu_feature_detector();
     exercise_host_topology();
     exercise_pixel_and_buffer_kernels();
+    exercise_scanline_and_f16_kernels();
     exercise_scanners_and_sha();
     exercise_platform_bridges();
     if (failures != 0) {

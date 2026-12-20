@@ -18,6 +18,7 @@ pub mod image_mipmap_simd;
 pub mod pixel_simd;
 pub mod platform_shm;
 pub mod preview_q12;
+pub mod scanline_simd;
 pub mod sha256_hw;
 pub mod spatial_simd;
 
@@ -50,6 +51,11 @@ pub use pixel_simd::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use platform_shm::MappedFrameBuffer;
 pub use platform_shm::{host_perf_core_count, os_page_size};
+pub use scanline_simd::{
+    box_blur_exact_alpha_line, box_blur_exact_rgba_line, exact_line_by_exponents,
+    fill_opaque_solid_masked, scalar_box_blur_exact_line, scalar_exact_line_by_exponents,
+    scalar_fill_opaque_solid_masked, scalar_shade_solid_normal_masked, shade_solid_normal_masked,
+};
 pub use sha256_hw::{
     Sha256Stream, digest32_to_hex, sha256_digest, sha256_hex, sha256_hw_supported,
 };
