@@ -153,7 +153,9 @@ import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { DocumentOpening, documentOpeningSuppressesCanvasLoading, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
 import { activityKind, activityLabel, activityText } from './activity-chrome'
 import { type GlyphIcon } from './chrome-icons'
-import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
+import type { PageLinkResolver } from './PageList'
 import { flushSync } from 'react-dom'
 import {
   Settings as SettingsIcon,
@@ -1246,31 +1248,48 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     desktopSessionRef.current = session
     return session
   })
-  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const s = useEditorPanelSlice(
+    editor,
+    panel => panel,
+    (a, b) =>
+      a.doc === b.doc &&
+      a.page === b.page &&
+      a.selection === b.selection &&
+      a.tool === b.tool &&
+      a.busy === b.busy &&
+      a.renamingLayer === b.renamingLayer &&
+      a.sketchWire === b.sketchWire &&
+      (!figmaDev || (a.version === b.version && a.commentDraft === b.commentDraft && a.commentSelection === b.commentSelection)) &&
+      (uiMode !== 'sketch' || (
+        a.snapPixels === b.snapPixels &&
+        a.grid === b.grid &&
+        a.rulers === b.rulers &&
+        a.showOverview === b.showOverview &&
+        a.sketchSmartLayoutPaused === b.sketchSmartLayoutPaused
+      )) &&
+      (!(figmaDraw && !figmaDev) || (
+        a.pencil === b.pencil &&
+        a.brush === b.brush &&
+        a.marker === b.marker &&
+        a['washi-tape'] === b['washi-tape']
+      )),
+    [uiMode, figmaDev, figmaDraw],
+  )
   // Pending page choices belong to one editor session, even across same-id reloads.
   useLayoutEffect(() => {
     setPendingTiffImports(previous => previous.length ? [] : previous)
   }, [editor, editor.sessionGeneration, s.page])
-  // Successful operation notices clear themselves; error/blocked messages stay
-  // until the user acts. Re-keying by version also replays the Sketch toast
-  // transition for the same text.
-  useEffect(() => {
-    if (!s.message || s.busy || s.messagePresentation?.status || s.messagePresentation?.status.key === 'layersMovedToPage') return
-    if (/失败|错误|无法|不能|请先|请结束|请一次|当前输入已保留|尚未完成|导出已取消/.test(s.message)) return
-    const timer = window.setTimeout(() => editor.set({ message: '就绪', messagePresentation: undefined }), 4200)
-    return () => window.clearTimeout(timer)
-  }, [s.message, s.messageSerial, s.busy, s.messagePresentation])
-  const pageMoveFeedback = uiMode === 'figma' && !s.busy && s.messagePresentation?.status.key === 'layersMovedToPage'
-  const statusMessage = operationStatusText(s.message, s.messagePresentation, locale)
   // Body-portaled backdrops read the shell's mode attributes through <body>
   // instead of document-wide body:has(...) selectors.
   useBodyWorkspaceState({ uiMode, insetWindowControls, colorPicking: s.tool === 'eyedropper' },
     !largeDocument || !desktop?.largeDocument)
   const workspaceFramePending = desktopSession?.workspaceFramePending(s.doc)
   const onOpeningStatus = useCallback((status: 'ready' | 'failed') => {
-    if (status === 'ready' && workspaceFramePending) desktopSession?.markWorkspaceFrame(s.doc)
+    if (status === 'ready' && desktopSession?.workspaceFramePending(editor.state.doc)) {
+      desktopSession.markWorkspaceFrame(editor.state.doc)
+    }
     if (activeCanvasOpening !== undefined) settleOpening(activeCanvasOpening, status)
-  }, [desktopSession, s.doc, workspaceFramePending, activeCanvasOpening, settleOpening])
+  }, [desktopSession, editor, activeCanvasOpening, settleOpening])
   useEffect(() => { setShowPrototype(false) }, [s.doc.id, s.page, showHome])
   const variablesVisible = variableWorkspace !== null && !showHome
   const variablesExpanded = variablesVisible && variableWorkspace === 'expanded'
@@ -2023,14 +2042,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation); recordLocalError('workspace', error, 'STORAGE_ERROR'); editor.notify(String(error)) }
     finally { trace.finish() }
   }
-  function openSpecification(id: string) {
+  const openSpecification = useCallback((id: string) => {
     if (source || largeDocument || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     const { doc, page, selection } = editor.state
     const node = doc.nodes[id]
     if (!isSpecification(node) || selection.length !== 1 || selection[0] !== id ||
         !interactivePath(doc, page, id, false, editor.parentMap()).length) return
     setSpecification({ mode: 'edit', node, session: editor.sessionGeneration, documentId: doc.id, page })
-  }
+  }, [source, largeDocument, editor])
   async function openNewSpecification() {
     const { document, nodeId } = createSpecificationDocument(interfacePreference.getSnapshot().locale)
     const opened = await switchDocument(document)
@@ -2864,88 +2883,90 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     file.current?.click()
     return 'pending'
   }
-  const fileSource = localHomeSource(desktopSession, {
-    list: localList,
-    listDeleted: async () => (await localList()).filter(entry => entry.deleted),
-    ops: {
-      purge: async (id, revision) => {
-        const entry = (await localList()).find(item => item.id === id)
-        if (!entry || entry.revision !== revision || !entry.deleted) return false
-        return localPurge(id)
+  const homeSource = showHome ? (() => {
+    const fileSource = localHomeSource(desktopSession, {
+      list: localList,
+      listDeleted: async () => (await localList()).filter(entry => entry.deleted),
+      ops: {
+        purge: async (id, revision) => {
+          const entry = (await localList()).find(item => item.id === id)
+          if (!entry || entry.revision !== revision || !entry.deleted) return false
+          return localPurge(id)
+        },
+        emptyTrash: async () => {
+          const result = await localEmptyTrash()
+          return { purged: result.documents.length, reclaimedBytes: 0 }
+        },
       },
-      emptyTrash: async () => {
-        const result = await localEmptyTrash()
-        return { purged: result.documents.length, reclaimedBytes: 0 }
+      open: async id => {
+        if (!ready || switching || editor.interactionActive || !commitPendingEdits(editor)) return false
+        const request = fileImports.begin(editor)
+        try {
+          const record = await importStep(request, () => localOpen(id))
+          if (!record) throw new Error('本机设计已不存在，请刷新列表')
+          const opened = await switchDocument(record.document, record, true, request)
+          if (!opened && request.isCurrent()) throw new Error('打开未完成，当前设计已保留')
+          return opened
+        } finally { request.finish() }
       },
-    },
-    open: async id => {
-      if (!ready || switching || editor.interactionActive || !commitPendingEdits(editor)) return false
-      const request = fileImports.begin(editor)
-      try {
-        const record = await importStep(request, () => localOpen(id))
-        if (!record) throw new Error('本机设计已不存在，请刷新列表')
-        const opened = await switchDocument(record.document, record, true, request)
-        if (!opened && request.isCurrent()) throw new Error('打开未完成，当前设计已保留')
-        return opened
-      } finally { request.finish() }
-    },
-  })
-  async function readHomeDocument(entry: HomeEntry) {
-    const current = editor.authoredDocument
-    // A dirty current document is the freshest Home export even before its
-    // autosave lands; reading the SQLite head here exported the stale row.
-    if (current.id === entry.id && (!desktopSession || desktopSession.status.revision === entry.revision)) {
-      commitPendingEdits(editor)
-      return editor.authoredDocument
+    })
+    async function readHomeDocument(entry: HomeEntry) {
+      const current = editor.authoredDocument
+      // A dirty current document is the freshest Home export even before its
+      // autosave lands; reading the SQLite head here exported the stale row.
+      if (current.id === entry.id && (!desktopSession || desktopSession.status.revision === entry.revision)) {
+        commitPendingEdits(editor)
+        return editor.authoredDocument
+      }
+      if (desktopSession) {
+        const peeked = await desktopSession.peekWorkspaceDocument(entry.id)
+        return peeked?.revision === entry.revision ? peeked.document : undefined
+      }
+      const record = await localOpen(entry.id)
+      return record?.revision === entry.revision ? record.document : undefined
     }
-    if (desktopSession) {
-      const peeked = await desktopSession.peekWorkspaceDocument(entry.id)
-      return peeked?.revision === entry.revision ? peeked.document : undefined
+    async function exportHomeEntry(id: string, revision: number) {
+      const document = await readHomeDocument({ id, name: '', revision, updatedAt: 0, deleted: false })
+      if (!document || document.id !== id) return false
+      const publish = desktop?.exportProductFile
+      if (publish) {
+        const bytes = await exportFdInWorker(document)
+        const safe = document.name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').trim().slice(0, 120) || 'design'
+        const filename = safe.toLowerCase().endsWith('.fd') ? safe : `${safe}.fd`
+        const result = await publish({ kind: 'fd', filename, bytes })
+        if (result.status === 'cancelled') return false
+        if (result.status !== 'ok') throw new Error(result.message)
+        return true
+      }
+      await exportDocumentAsync(document)
+      return true
     }
-    const record = await localOpen(entry.id)
-    return record?.revision === entry.revision ? record.document : undefined
-  }
-  async function exportHomeEntry(id: string, revision: number) {
-    const document = await readHomeDocument({ id, name: '', revision, updatedAt: 0, deleted: false })
-    if (!document || document.id !== id) return false
-    const publish = desktop?.exportProductFile
-    if (publish) {
-      const bytes = await exportFdInWorker(document)
-      const safe = document.name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').trim().slice(0, 120) || 'design'
-      const filename = safe.toLowerCase().endsWith('.fd') ? safe : `${safe}.fd`
-      const result = await publish({ kind: 'fd', filename, bytes })
+    async function revealHomeEntry(id: string) {
+      const reveal = desktop?.revealWorkspaceLibrary
+      if (!reveal) return false
+      const result = await reveal({ id })
       if (result.status === 'cancelled') return false
       if (result.status !== 'ok') throw new Error(result.message)
       return true
     }
-    await exportDocumentAsync(document)
-    return true
-  }
-  async function revealHomeEntry(id: string) {
-    const reveal = desktop?.revealWorkspaceLibrary
-    if (!reveal) return false
-    const result = await reveal({ id })
-    if (result.status === 'cancelled') return false
-    if (result.status !== 'ok') throw new Error(result.message)
-    return true
-  }
-  const browserSource = desktopSession ? fileSource : {
-    ...fileSource,
-    open: (id: string) => id === editor.state.doc.id ? fileSource.open(id) : openWebDesign(() => fileSource.open(id)),
-    ops: {
-      trash: async (id: string) => { await localTrash(id, true); return true },
-      restore: async (id: string) => { await localTrash(id, false); return true },
-    },
-  }
-  const homeSource = {
-    ...browserSource,
-    preview: (entry: HomeEntry) => loadHomeArtboardPreview(entry, () => readHomeDocument(entry)),
-    ops: {
-      ...browserSource.ops,
-      exportFile: exportHomeEntry,
-      ...(desktop?.revealWorkspaceLibrary ? { reveal: revealHomeEntry } : {}),
-    },
-  }
+    const browserSource = desktopSession ? fileSource : {
+      ...fileSource,
+      open: (id: string) => id === editor.state.doc.id ? fileSource.open(id) : openWebDesign(() => fileSource.open(id)),
+      ops: {
+        trash: async (id: string) => { await localTrash(id, true); return true },
+        restore: async (id: string) => { await localTrash(id, false); return true },
+      },
+    }
+    return {
+      ...browserSource,
+      preview: (entry: HomeEntry) => loadHomeArtboardPreview(entry, () => readHomeDocument(entry)),
+      ops: {
+        ...browserSource.ops,
+        exportFile: exportHomeEntry,
+        ...(desktop?.revealWorkspaceLibrary ? { reveal: revealHomeEntry } : {}),
+      },
+    }
+  })() : undefined
   const focusCanvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
   const chooseTool = (tool: Tool) => { void activateTool(editor,tool);focusCanvas() }
   const openToolbarMenu = (name: 'move' | 'regions' | 'shapes' | 'drawing' | 'commands' | 'utility', open: boolean) => {
@@ -2961,22 +2982,55 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       <Icon size={16} />
     </button>
   )
-  const shapeTools = ['rectangle', 'line', 'arrow', 'ellipse', 'polygon', 'star'].map(id => tools.find(tool => tool.id === id)!)
+  const shapeTools = useMemo(() => ['rectangle', 'line', 'arrow', 'ellipse', 'polygon', 'star'].map(id => tools.find(tool => tool.id === id)!), [tools])
   const moveTool = tools.find(({ id }) => id === s.tool && ['select', 'hand', 'scale', 'zoom'].includes(id)) || tools.find(({ id }) => id === lastMoveTool)!
   const regionTool = tools.find(({ id }) => id === s.tool && ['frame', 'section', 'slice'].includes(id)) || tools.find(({ id }) => id === lastRegionTool)!
   const shapeTool = shapeTools.find(({ id }) => id === s.tool) || tools.find(({ id }) => id === lastShapeTool)!
   const figmaDesignTools = uiMode === 'figma' && !figmaDraw
-  const drawingTools = tools.filter(({ id }) => id === 'pen' || id === 'pencil' ||
-    !figmaDesignTools && figmaDrawPaintTools.has(id))
+  const drawingTools = useMemo(() => tools.filter(({ id }) => id === 'pen' || id === 'pencil' ||
+    !figmaDesignTools && figmaDrawPaintTools.has(id)), [tools, figmaDesignTools])
   const drawingTool = drawingTools.find(({ id }) => id === s.tool) ||
     drawingTools.find(({ id }) => id === lastDrawingTool) || drawingTools[0]
   const utilityTool = utilityTools.find(({ id }) => id === s.tool) || utilityTools.find(({ id }) => id === lastUtilityTool)!
-  const alignment = alignmentAvailability(editor)
+  const alignment = uiMode === 'sketch' ? { align: false, distribute: false } : alignmentAvailability(editor)
   const toolbarCommands = showCommands || showDrawing ? canvasMenuItems(editor) : []
   const commandDisabled = (command: EditorCommand) => {
     const item = toolbarCommands.find(item => item.command === command)
     return !item || !!item.disabled
   }
+  const handlePreviewFlow = useCallback((startNode?: string) => setShowPrototype({ kind: 'inline', startNode }), [])
+  const handleAppMenuCommand = useCallback((name: DesktopCommand) => desktopCommandRef.current(name), [])
+  const openSketchSidebar = useCallback(() => {
+    setUiMinimized(false)
+    setShowLayers(true)
+  }, [])
+  const switchWorkspaceSection = useCallback((section: WorkspaceSection) => {
+    if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return false
+    setVariableWorkspace(null)
+    setShowToolPanel(false)
+    setWorkspaceSection(section); setShowLayers(true); setUiMinimized(false)
+    return true
+  }, [editor])
+  const layerPageLink = useMemo<PageLinkResolver | undefined>(() =>
+    desktopSession?.supportsWorkspace && !source && !largeDocument
+      ? page => (!pageDivider(page) &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s.doc.id) &&
+          /^[A-Za-z0-9._:-]{1,128}$/.test(page.id)
+          ? `futureox-design://${s.doc.id}?page-id=${encodeURIComponent(page.id)}`
+          : undefined)
+      : undefined,
+  [desktopSession, source, largeDocument, s.doc.id])
+  const onCopyPageLink = useMemo(() =>
+    desktopSession?.supportsWorkspace && !source && !largeDocument
+      ? async () => { await desktopSession.ensureCurrentWorkspacePersisted() }
+      : undefined,
+  [desktopSession, source, largeDocument])
+  const sketchDocuments = useMemo(() =>
+    uiMode === 'sketch' && desktopSession?.supportsWorkspace
+      ? <WorkspaceTabs session={desktopSession} activeId={s.doc.id} sidebar editor={source ? undefined : editor} />
+      : undefined,
+  [uiMode, desktopSession, s.doc.id, source, editor])
+  const canPreviewPrototype = useMemo(() => uiMode === 'figma' && prototypePlaybackReady(s.doc, s.page), [uiMode, s.doc, s.page])
   const cancelOpeningOverlay = useCallback(() => {
     if (!openingActivity || openingActivity.phase === 'ready') return
     fileImports.invalidate()
@@ -3060,13 +3114,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if(!allow||!response.accepted)desktopSession?.cancelClose()
     }}/></Suspense></ErrorBoundary>{openingOverlay}</>
   const checkVisual = showDesignCheck && designCheckVisual?.base === s.doc ? designCheckVisual : undefined
-  const switchWorkspaceSection = (section: WorkspaceSection) => {
-    if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return false
-    setVariableWorkspace(null)
-    setShowToolPanel(false)
-    setWorkspaceSection(section); setShowLayers(true); setUiMinimized(false)
-    return true
-  }
   const agentLauncher = <DesignAgentLauncher editor={editor} desktop={desktop} disabled={!ready || switching || s.busy}
     onImport={(file, mode) => void importDesignFile(file, mode)} />
   const inlineFigmaTabs = uiMode === 'figma' && !source && !!desktopSession?.supportsWorkspace
@@ -3081,8 +3128,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       setNewDocumentTab(value => value === 'selected' ? 'parked' : value)
       resumeEditor()
     } : undefined} />
-  const sketchDocuments = uiMode === 'sketch' && desktopSession?.supportsWorkspace
-    ? <WorkspaceTabs session={desktopSession} activeId={s.doc.id} sidebar editor={source ? undefined : editor} /> : undefined
   const figmaChromeHidden = uiMode === 'figma' && uiHidden
   const selectionShowsInspector = uiMinimized ? uiMode === 'figma' && s.selection.length > 0 : showInspector
   const figmaNameInSidebar = uiMode === 'figma' && !sourceBrowsing && showLayers && !uiMinimized && !uiHidden && !showHome
@@ -3128,7 +3173,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             aria-pressed={chromeCollapsed} onClick={toggleShownChrome}>
             {chromeCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
           </button>
-  const canPreviewPrototype = uiMode === 'figma' && prototypePlaybackReady(s.doc, s.page)
   const previewPrototype = uiMode === 'figma' && <button type="button" className="prototype-preview-button" aria-label={locale === 'en' ? 'Preview prototype' : '预览原型'} title={locale === 'en' ? 'Preview prototype' : '预览原型'}
             disabled={!canPreviewPrototype} onClick={() => setShowPrototype({ kind: 'inline' })}><Play size={16} /><span>{locale === 'en' ? 'Preview' : '预览'}</span></button>
   const figmaZoom = <div ref={setFigmaZoomHost} className={figmaViewsFloat ? 'figma-view-zoom' : 'properties-zoom'}
@@ -3159,7 +3203,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const english = locale === 'en'
   const resourcesLabel = english ? 'Insert component' : '插入组件'
   const insertResource = () => requestCommandSearch(document.querySelector('[data-testid="canvas"]'), 'components')
-  const toolGroups: WorkspaceToolGroup[] = [
+  const toolGroups: WorkspaceToolGroup[] = uiMode === 'figma' && showToolPanel ? [
     { label: english ? 'Create' : '创建', items: tools.filter(item => ['frame', 'rectangle', 'ellipse', 'pen', 'text'].includes(item.id)).map(item => ({
       label: item.label, icon: item.icon, shortcut: item.key, disabled: toolbarDisabled || figmaDev, active: s.tool === item.id,
       activate: () => chooseTool(item.id),
@@ -3176,7 +3220,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       { label: english ? 'Motion' : '动效', icon: Clapperboard, active: false, activate: () => { setFigmaDrawMode(false); setShowAnimation(true) } },
       { label: english ? 'Plugins' : '插件', icon: Puzzle, active: false, disabled: !!source || !!largeDocument, activate: () => setPluginPanelView('plugins') },
     ] },
-  ]
+  ] : []
   const propertyHost = {
     panelRef: rightPanel, label: menuText.propertiesWorkspace,
     resize: <PanelResizeHandle side="right" blocked={editor.interactionActive || hasPendingEdits(editor)} canResize={() => !editor.interactionActive && !hasPendingEdits(editor)}
@@ -3281,9 +3325,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   )
   const hideLeftChrome = figmaChromeHidden || !showLayers || uiMinimized
   const hideRightChrome = figmaChromeHidden || (!agentDockDocked && !selectionShowsInspector)
-  const screenReaderSummary = figmaScreenReader
-    ? accessibilitySelectionSummary(s.doc, s.selection, s.page, locale)
-    : ''
   const workspaceStatus = <>
     <span
       className={`save-status ${saveStatusDetail ? 'error' : ''}`}
@@ -3398,7 +3439,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
       }}
     >
-      {appMenuBarVisible && <AppMenuBar uiMode={uiMode} locale={locale} desktop={desktop} onCommand={name => desktopCommandRef.current(name)} />}
+      {appMenuBarVisible && <AppMenuBar uiMode={uiMode} locale={locale} desktop={desktop} onCommand={handleAppMenuCommand} />}
       {showFileActivity && <ActivityBanner activity={fileActivity} label={(!ready && startupError) || activityLabel(fileActivity, locale, source ? 'source' : desktopSession ? 'desktop' : 'web', source?.notice ? translateProfessional(source.notice, locale) : undefined)}>
         {source?.busy&&<button type="button" data-desktop-dialog onClick={source.cancel}>{menuText.stopOperation}</button>}
       </ActivityBanner>}
@@ -3439,7 +3480,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           editor.notify(reason, importInputStatus(error))
         } finally { request.finish(); cancelOpeningRead(openingToken); setImporting(false) }
       }} />}
-      {showHome && <LocalHome source={homeSource} ready={ready} startupError={startupError} importError={homeImportError} busy={switching || desktopStatus.busy}
+      {showHome && homeSource && <LocalHome source={homeSource} ready={ready} startupError={startupError} importError={homeImportError} busy={switching || desktopStatus.busy}
         currentName={s.doc.name} onResume={resumeEditor}
         onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
         onNew={() => openWebDesign(() => switchDocument(blankForLocale(interfacePreference.getSnapshot().locale)))}
@@ -4014,23 +4055,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               setShowToolPanel(false)
               toolsRailTrigger.current?.focus({ preventScroll: true })
             }} /> : (!source || source.showLayers) && <MemoizedLayers editor={editor} checkHighlight={checkVisual?.ids} section={workspaceSection} onSection={uiMode === 'figma' ? switchWorkspaceSection : setWorkspaceSection} showPages={!source}
-            sketchLayersAction={sketchLayersAction} rememberDisclosures={layerDisclosures} documents={sketchDocuments} openSketchSidebar={() => {
-              if (uiMinimized) setUiMinimized(false)
-              if (!showLayers) setShowLayers(true)
-            }} drawThumbnails={uiMode === 'figma' && figmaDraw}
+            sketchLayersAction={sketchLayersAction} rememberDisclosures={layerDisclosures} documents={sketchDocuments} openSketchSidebar={openSketchSidebar} drawThumbnails={uiMode === 'figma' && figmaDraw}
             railNavigation={uiMode === 'figma' && !sourceBrowsing && !figmaNameInSidebar}
             expandPages={uiMode === 'figma' && !sourceBrowsing}
             showDocumentTitle={!figmaNameInSidebar}
-            pageLink={desktopSession?.supportsWorkspace && !source && !largeDocument
-              ? page => (!pageDivider(page) &&
-                  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s.doc.id) &&
-                  /^[A-Za-z0-9._:-]{1,128}$/.test(page.id)
-                  ? `futureox-design://${s.doc.id}?page-id=${encodeURIComponent(page.id)}`
-                  : undefined)
-              : undefined}
-            onCopyPageLink={desktopSession?.supportsWorkspace && !source && !largeDocument
-              ? async () => { await desktopSession.ensureCurrentWorkspacePersisted() }
-              : undefined}
+            pageLink={layerPageLink}
+            onCopyPageLink={onCopyPageLink}
             onOpenLibraries={uiMode === 'figma' && !sourceBrowsing ? openLibraries : undefined} />}
         </WorkspaceLayers>
         <div className="canvas-workspace" ref={previewCanvas} inert={variablesExpanded}>
@@ -4054,7 +4084,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             suppressLoadingPlaceholder={openingOverlayActive}
             onOpeningStatus={source?.onOpeningStatus ?? (activeCanvasOpening !== undefined || workspaceFramePending ? onOpeningStatus : undefined)}
             editTextRef={editText} onEditSpecification={openSpecification} onToggleUi={toggleShownChrome} interfaceVisible={!chromeCollapsed} inspectorVisible={!chromeCollapsed && showInspector} checkVisual={checkVisual}
-            onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
+            onPreviewFlow={handlePreviewFlow}
             blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={selectBlurStop} onExitBlurEdit={exitBlurEdit}
             onSelectSourcePoint={source?.selectMaterialAt} onInteractSourcePoint={source?.interactCanvasPoint} selectedMaterialBox={source?.selectedMaterialBox} pickSourceMaterial={source?.pickMaterial} prepareSourceDisplay={source?.prepareSourceDisplay} nativeSource={source?.nativeCanvas?.snapshot} openingSource={source?.openingPreview} openingPage={source?.openingPage} focusedMaterial={source?.focusedMaterial} onSourceDetail={source?.onDetail} onSourceViewport={source?.onViewport} hideNative={source?.hideNative} parkNative={source?.parkNative} sourcePageBoxes={source?.pageBoxes} onSourcePresented={source?.onSourcePresented} onNativeSourceStatus={source?.nativeCanvas?.onStatus} onOpenSourcePoint={source?.nativeCanvas?.openPoint??source?.openPreviewPoint}
             startupPreview={desktopSession?.workspaceVisitPreview(s.doc) ?? startupPreview}
@@ -4242,33 +4272,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         </div>
       )}
       {showAutomation && desktop?.automation && !source && !largeDocument && <NativeAutomationDialog editor={editor} desktop={desktop} onDismiss={()=>setShowAutomation(false)} onHistory={()=>setShowHistory(true)} />}
-      <footer key={uiMode === 'sketch' ? `sketch-status-${s.messageSerial}-${s.message}` : pageMoveFeedback ? `page-move-${s.version}` : 'status'}
-        data-dismiss={pageMoveFeedback || (uiMode === 'sketch' && !s.busy &&
-          (s.messagePresentation?.status.key === 'designImportComplete' || /^(撤销|重做)：/.test(s.message) || ['调整淡化', '调整层叠顺序', '隐藏时留白', '修改选区颜色不透明度', '修改自动布局', '修改重叠顺序'].includes(s.message)))}
-        hidden={!s.busy && (!s.message || ['就绪', '设计已打开', '已打开示例画布', '已加载示例设计', '示例设计已加载'].includes(s.message))}>
-        <span role="status" aria-live="polite">
-          {s.busy ? <span className="spinner" /> : <span className="footer-dot" />}
-          {pageMoveFeedback ? statusMessage : translateProfessional(canvasStatusLabel(statusMessage), locale)}
-        </span>
-        {figmaScreenReader && <span className="sr-only" data-testid="screen-reader-announcement"
-          role="status" aria-live="polite" aria-atomic="true">{screenReaderSummary}</span>}
-        {s.message && !s.busy && <button type="button" className="footer-notice-dismiss" aria-label={locale === 'en' ? 'Dismiss notification' : '关闭通知'}
-          title={locale === 'en' ? 'Dismiss notification' : '关闭通知'}
-          onClick={() => editor.set({ message: '就绪', messagePresentation: undefined })}>×</button>}
-        {uiMode !== 'figma' && <div>
-          {s.selection.length ? translateProfessional(`${s.selection.length} 个图层已选择`, locale) : translateProfessional('空格拖动画布 · Esc 选择 · V 钢笔', locale)}
-          <span>·</span>
-          <button onClick={() => editor.reorder('front')} disabled={!s.selection.length}>
-            {translateProfessional('置顶', locale)}
-          </button>
-          <button onClick={() => editor.reorder('back')} disabled={!s.selection.length}>
-            {translateProfessional('置底', locale)}
-          </button>
-          <button onClick={() => editor.ungroup()} disabled={!s.selection.length}>
-            {translateProfessional('解除编组', locale)}
-          </button>
-        </div>}
-      </footer>
+      <AppStatusFooter editor={editor} uiMode={uiMode} locale={locale} figmaScreenReader={figmaScreenReader} />
       {exportAsset && (
         <ExportAssetPreviewModal asset={exportAsset} locale={locale} onClose={() => exports.close()} />
       )}
@@ -4277,6 +4281,75 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     {openingOverlay}
   </>)
 }
+
+const AppStatusFooter = memo(function AppStatusFooter({
+  editor,
+  uiMode,
+  locale,
+  figmaScreenReader,
+}: {
+  editor: Editor
+  uiMode: 'figma' | 'sketch'
+  locale: 'zh-CN' | 'en'
+  figmaScreenReader: boolean
+}) {
+  const s = useEditorPanelSlice(
+    editor,
+    panel => panel,
+    (a, b) =>
+      a.message === b.message &&
+      a.messageSerial === b.messageSerial &&
+      a.messagePresentation === b.messagePresentation &&
+      a.busy === b.busy &&
+      (!(uiMode === 'figma' && !b.busy && b.messagePresentation?.status.key === 'layersMovedToPage') || a.version === b.version) &&
+      (uiMode === 'figma' || a.selection.length === b.selection.length) &&
+      (!figmaScreenReader || (a.doc === b.doc && a.page === b.page && a.selection === b.selection)),
+    [uiMode, figmaScreenReader],
+  )
+  // Successful operation notices clear themselves; error/blocked messages stay
+  // until the user acts. Re-keying by version also replays the Sketch toast
+  // transition for the same text.
+  useEffect(() => {
+    if (!s.message || s.busy || s.messagePresentation?.status || s.messagePresentation?.status.key === 'layersMovedToPage') return
+    if (/失败|错误|无法|不能|请先|请结束|请一次|当前输入已保留|尚未完成|导出已取消/.test(s.message)) return
+    const timer = window.setTimeout(() => editor.set({ message: '就绪', messagePresentation: undefined }), 4200)
+    return () => window.clearTimeout(timer)
+  }, [editor, s.message, s.messageSerial, s.busy, s.messagePresentation])
+  const pageMoveFeedback = uiMode === 'figma' && !s.busy && s.messagePresentation?.status.key === 'layersMovedToPage'
+  const statusMessage = operationStatusText(s.message, s.messagePresentation, locale)
+  const screenReaderSummary = useMemo(() =>
+    figmaScreenReader ? accessibilitySelectionSummary(s.doc, s.selection, s.page, locale) : '',
+  [figmaScreenReader, s.doc, s.selection, s.page, locale])
+  return (
+    <footer key={uiMode === 'sketch' ? `sketch-status-${s.messageSerial}-${s.message}` : pageMoveFeedback ? `page-move-${s.version}` : 'status'}
+      data-dismiss={pageMoveFeedback || (uiMode === 'sketch' && !s.busy &&
+        (s.messagePresentation?.status.key === 'designImportComplete' || /^(撤销|重做)：/.test(s.message) || ['调整淡化', '调整层叠顺序', '隐藏时留白', '修改选区颜色不透明度', '修改自动布局', '修改重叠顺序'].includes(s.message)))}
+      hidden={!s.busy && (!s.message || ['就绪', '设计已打开', '已打开示例画布', '已加载示例设计', '示例设计已加载'].includes(s.message))}>
+      <span role="status" aria-live="polite">
+        {s.busy ? <span className="spinner" /> : <span className="footer-dot" />}
+        {pageMoveFeedback ? statusMessage : translateProfessional(canvasStatusLabel(statusMessage), locale)}
+      </span>
+      {figmaScreenReader && <span className="sr-only" data-testid="screen-reader-announcement"
+        role="status" aria-live="polite" aria-atomic="true">{screenReaderSummary}</span>}
+      {s.message && !s.busy && <button type="button" className="footer-notice-dismiss" aria-label={locale === 'en' ? 'Dismiss notification' : '关闭通知'}
+        title={locale === 'en' ? 'Dismiss notification' : '关闭通知'}
+        onClick={() => editor.set({ message: '就绪', messagePresentation: undefined })}>×</button>}
+      {uiMode !== 'figma' && <div>
+        {s.selection.length ? translateProfessional(`${s.selection.length} 个图层已选择`, locale) : translateProfessional('空格拖动画布 · Esc 选择 · V 钢笔', locale)}
+        <span>·</span>
+        <button onClick={() => editor.reorder('front')} disabled={!s.selection.length}>
+          {translateProfessional('置顶', locale)}
+        </button>
+        <button onClick={() => editor.reorder('back')} disabled={!s.selection.length}>
+          {translateProfessional('置底', locale)}
+        </button>
+        <button onClick={() => editor.ungroup()} disabled={!s.selection.length}>
+          {translateProfessional('解除编组', locale)}
+        </button>
+      </div>}
+    </footer>
+  )
+})
 
 export function ExportAssetPreviewModal({
   asset,

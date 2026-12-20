@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { Editor } from '../../engine'
-import { blank, node } from '../../model'
+import { blank, node, validateDocument } from '../../model'
 import { encodeDocumentBinary, decodeDocumentBinary } from '../../kernel/binfmt'
 import { openPlugin, parsePluginManifest } from './index'
 
@@ -33,7 +33,7 @@ it('reports reparenting in a staged turn, cold reads it, and restores old topolo
   `)
   expect(e.authoredDocument.nodes['ab41f1b6-b2ee-4fa8-8011-000000000002'].children).toEqual(['ab41f1b6-b2ee-4fa8-8011-000000000003'])
   expect(e.canUndo).toBe(true)
-  const cold=new Editor(decodeDocumentBinary(encodeDocumentBinary(e.authoredDocument))!)
+  const cold=new Editor(validateDocument(decodeDocumentBinary(encodeDocumentBinary(e.authoredDocument))))
   try{await run(cold,"snapshot('cold');figma.closePlugin()")}finally{cold.dispose()}
   e.undo();expect(encodeDocumentBinary(e.authoredDocument)).toEqual(before)
   await run(e,"snapshot('undone');figma.closePlugin()")

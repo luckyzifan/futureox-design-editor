@@ -61,17 +61,20 @@ const byCoverageDetail = <T extends RasterTile>(a: T, b: T) => b.zoom - a.zoom |
  *  beats a stack of fragments that cover less. The previous picture stays up
  *  until this stack covers. */
 export function selectCoverageUnderlay<T extends RasterTile>(candidates: readonly T[], view: CanvasCamera,
-  size: { width: number; height: number }, shown: readonly RasterTile[], limit = 24, coarseHoles = false): T[] {
+  size: { width: number; height: number; dpr?: number }, shown: readonly RasterTile[], limit = 24, coarseHoles = false): T[] {
   if (!Number.isSafeInteger(limit) || limit < 1) return []
   const shownSet = new Set(shown)
+  // Tile zoom is physical pixel density (zoom * dpr) when dpr is supplied;
+  // fall back to CSS zoom when callers operate in unit-DPR space.
+  const targetZoom = size.dpr && Number.isFinite(size.dpr) && size.dpr > 0 ? view.zoom * size.dpr : view.zoom
   // One pass classifies every candidate: visible, near-enough and finer.
   const visible: T[] = [], near: T[] = [], finer: T[] = []
-  const finerBound = view.zoom * MAX_PREVIEW_SCALE_RATIO
+  const finerBound = targetZoom * MAX_PREVIEW_SCALE_RATIO
   for (let i = 0; i < candidates.length; i++) {
     const tile = candidates[i]
     if (shownSet.has(tile) || !tileIntersectsView(tile, view, size)) continue
     visible.push(tile)
-    if (previewCameraScaleWithinLimit(tile.zoom, view.zoom)) near.push(tile)
+    if (previewCameraScaleWithinLimit(tile.zoom, targetZoom)) near.push(tile)
     if (tile.zoom > finerBound) finer.push(tile)
   }
   near.sort(byCoverageOrder)
@@ -93,7 +96,7 @@ export function selectCoverageUnderlay<T extends RasterTile>(candidates: readonl
   // coarser resident may fill only that hole. It is not a certified frame and
   // is never the picture for a zoom-in that has no finer resident.
   if (coarseHoles && !tilesCoverBounds(residents, backingWorld(view, size))) {
-    const coarse = visible.filter(tile => tile.zoom * MAX_PREVIEW_SCALE_RATIO < view.zoom).sort(byCoverageDetail)
+    const coarse = visible.filter(tile => tile.zoom * MAX_PREVIEW_SCALE_RATIO < targetZoom).sort(byCoverageDetail)
     for (const tile of coarse) {
       if (chosen.length >= limit) break
       if (!coversUnpaintedViewport(tile, view, size, residents)) continue

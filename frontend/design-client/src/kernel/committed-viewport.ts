@@ -1,6 +1,16 @@
 import type { RasterTile } from './tile-cache'
 import type { CanvasCamera } from '../canvas-camera'
 
+/** Only a replayable viewport-solid capture retires unrelated navigation
+ * preview cache entries. Ordinary whole-viewport fallbacks (for example a
+ * multiply-blend scene) still keep those previews for a later return zoom. */
+export function retiresNavigationPreview(tiles: Iterable<Pick<RasterTile, 'committedViewport' | 'viewportReplay'>>) {
+  if (import.meta.env?.VITE_DESIGN_VIEWPORT_SOLIDS !== '1') return false
+  for (const tile of tiles)
+    if (tile.committedViewport === true && tile.viewportReplay === true) return true
+  return false
+}
+
 /** An exact viewport capture can consist of several disjoint horizontal
  * bands. Reuse a complete, contiguous, ready cohort only. The caller fences
  * document revision, client and device exactly as for an unbanded result. */
@@ -15,7 +25,7 @@ export function committedViewport<T extends RasterTile>(tiles: Iterable<T>, admi
       if (tile.y===-camera.y && tile.height===height) return [tile]
       continue
     }
-    if (import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS!=='1' || band.top!==-camera.y ||
+    if (import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS !== '1' || band.top!==-camera.y ||
         !Number.isSafeInteger(band.offset) || band.offset<0 || !Number.isSafeInteger(tile.height) || tile.height<=0 ||
         !Number.isSafeInteger(band.count) || band.count<2 || band.count>8 ||
         band.offset+tile.height>height || tile.y!==band.top+band.offset) continue

@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { createPortal } from 'react-dom'
 import { Check, Crosshair, X } from 'lucide-react'
 import type { DesignCheckScope, DesignCheckVisual } from './check-designs-request'
@@ -74,8 +75,7 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
   const language = locale === 'en' ? 1 : 0
   const en = language === 1
   const title = en ? 'Check designs' : '检查设计'
-  const snapshot = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
-  const doc = snapshot.doc
+  const doc = useEditorPanelSlice(editor, panel => panel.doc, Object.is)
   const [excludedLibraries, setExcludedLibraries] = useState<ReadonlySet<string>>(() => new Set())
   const libraries = useMemo(() => {
     const active = new Set<string>()

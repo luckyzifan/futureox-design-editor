@@ -1,4 +1,4 @@
-import { committedViewport } from './committed-viewport'
+import { committedViewport, retiresNavigationPreview } from './committed-viewport'
 import { useLazyRef } from '../use-lazy-ref'
 import { isHardwareAdapterDescription } from './hardware-adapter-description'
 import { planAdaptivePanTiles } from './adaptive-pan-tiles'
@@ -72,8 +72,8 @@ import { allowsReducedSampling } from './render-quality'
 import { sharpZoomScale, usesSharpZoom } from './gpu/sharp-zoom-policy'
 import { CoverageRetention, hasNativeViewportSamples } from './coverage-retention'
 import { visibleCompositeContributors, touchCompositeContributors, type CompositeCacheFrame, type CompositeCacheOwner } from './composite-cache-use'
-import { isTileAdmissionBudgetError, planTileAdmission, retireRejectedTile, HandledTileDeliveryError,
-  replacementTileBudget, tileAdmissionDiagnostic, type TileAdmissionDiagnostic } from './tile-admission'
+import { isTileAdmissionBudgetError, planTileAdmission, residentTiles, retireRejectedTile, HandledTileDeliveryError,
+  replacementTileBudget, tileAdmissionDiagnostic, TileAdmissionTracker, type TileAdmissionDiagnostic } from './tile-admission'
 import { CompositeFrameWitness } from './composite-frame-witness'
 import { prioritizeUncoveredTiles } from './coverage-priority'
 import { selectCoverageUnderlay, selectSharperCoverage } from './coverage-stack'
@@ -549,7 +549,7 @@ export function ProgressiveSurfaceImpl(
   const presentationOwnership = useLazyRef(() => new PresentationOwnership())
   const previewDevice = useRef<{ client: object | null; key?: string }>({ client: null })
   const previewReuseSequence = useRef(0)
-  const [bitmapRetirement] = useState(() => new BitmapRetirement())
+  const [bitmapRetirement] = useState(() => new BitmapRetirement()), [admissionTracker] = useState(() => new TileAdmissionTracker<PaintedTile>())
   // The last committed display can outlive same-key replacements in tileRef.
   // Keep its payload owners until React commits the successor display.
   const heldDisplay = useRef<DisplayFrame | null>(null)
@@ -557,8 +557,8 @@ export function ProgressiveSurfaceImpl(
   const memoryTier = useRenderMemoryTier()
   const memoryPolicy = PAGE_MEMORY_POLICIES[memoryTier]
   const [pageResidency] = useState(() => new PageResidencyCache<PaintedTile>(memoryPolicy.inactiveBytes, memoryPolicy.maxPages, tile => {
-    bitmapRetirement.retire([tile], [...tileRef.current.values(), ...pageResidency.values(),
-      ...(heldDisplay.current?.residents.values() || [])])
+    bitmapRetirement.retire([tile], residentTiles(tileRef.current.values(), pageResidency.values(),
+      heldDisplay.current?.residents.values() || []))
   }, estimatedTileResidencyBytes))
   const pageOwner = useRef({ document: doc, pageId, scope: '', synchronized: false })
   const outgoingCamera = useRef({ document: doc, pageId, view, width, height, renderScale: view.zoom })
@@ -771,8 +771,8 @@ export function ProgressiveSurfaceImpl(
           progressiveNativeRepair && filteredContent && !cameraDependent && !props.animation)
           ? { view: plan.view, width: plan.width, height: plan.height, dpr: plan.dpr } : undefined,
       }, budget)
-      if (import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS==='1' && residentDisplay && actual &&
-          [...residents.values()].some(tile=>tile.committedViewport))
+      if (import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && residentDisplay && actual &&
+          retiresNavigationPreview(residents.values()))
         dropTiles((key,tile)=>tile.document===doc && tile.revision===plan.revision && !!tile.viewportPreview &&
           !tile.committedViewport && !tile.overview && !tile.nativeCapture && key.startsWith('navigation-preview:') &&
           !plan.ids.has(key) && !protectedKeys.current.has(key) && !!tile.gpuTile && !actual.ids.has(tile.gpuTile))
@@ -1122,8 +1122,7 @@ export function ProgressiveSurfaceImpl(
     const tile = tileRef.current.get(id)!
     const alreadyReady = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
       ready.current.has(id) && (tile.bytes?.byteLength ?? 0) === 0 && tile.linear === undefined
-    tile.bytes = new Uint8Array(0)
-    tile.linear = undefined
+    tile.bytes = new Uint8Array(0); tile.linear = undefined; admissionTracker.refresh(tile)
     ready.current.add(id)
     failedTiles.current.delete(id)
     if (!alreadyReady) setTiles(new Map(tileRef.current))
@@ -1981,8 +1980,8 @@ export function ProgressiveSurfaceImpl(
     }
     const receive = (tile: TileResult & { viewportCache?: ViewportPreviewCacheEntry; nativeNavigationDevice?: string; previewSource?: PaintedTile['previewSource'] }, deferPublish = false) => {
       if (!sameContent()) {
-        try { retireRejectedTile(tile, [...tileRef.current.values(), ...pageResidency.values(),
-          ...(heldDisplay.current?.residents.values() || [])], bitmapRetirement, ids => c.releasePresented(ids)) }
+        try { retireRejectedTile(tile, residentTiles(tileRef.current.values(), pageResidency.values(),
+          heldDisplay.current?.residents.values() || []), bitmapRetirement, ids => c.releasePresented(ids)) }
         catch (error) { throw new HandledTileDeliveryError(error) }
         return
       }
@@ -2032,7 +2031,7 @@ export function ProgressiveSurfaceImpl(
         (desired.current.includes(tile.key) || !!tile.viewportPreview)
       const allowance = replacementTileBudget(cacheBudget, cacheResidencyBudget,
         { width, height, dpr, bytesPerPixel: residentDisplay ? 4 : hdrCompositing && !!doc.colorManagement ? 28 : 8 }, foreground)
-      const heldSources = [...(cacheDisplayed?.residents.values() || []), ...(heldDisplay.current?.residents.values() || [])]
+      const heldSources = residentTiles(cacheDisplayed?.residents.values() || [], heldDisplay.current?.residents.values() || [])
       const reportAdmission = (detail: TileAdmissionDiagnostic, rejected: boolean, totalBytes = 0) => {
         cacheAdmission.current.reserveBytes = allowance.reserveBytes
         cacheAdmission.current.admissionBudget = allowance.budgetBytes
@@ -2047,7 +2046,7 @@ export function ProgressiveSurfaceImpl(
       let admission: ReturnType<typeof planTileAdmission<PaintedTile>>
       try {
         admission = planTileAdmission(tileRef.current, entry, { budget: allowance.budgetBytes,
-          reserveBytes: allowance.reserveBytes, used, held: heldSources,
+          reserveBytes: allowance.reserveBytes, used, held: heldSources, tracker: admissionTracker,
           pinned: (key, old) => protectedKeys.current.has(key) || !!cacheDisplayed?.ids.has(key) ||
             coverageRetention.current.has(key) || !!old.overview && old.document === doc })
       } catch (error) {
@@ -2057,8 +2056,8 @@ export function ProgressiveSurfaceImpl(
         // boundary. Keep all earlier successful deliveries intact and dispose
         // only unshared incoming resources; transport must not dispose again.
         let cleanupError: unknown
-        try { retireRejectedTile(tile, [...tileRef.current.values(), ...pageResidency.values(),
-          ...(heldDisplay.current?.residents.values() || [])], bitmapRetirement, ids => c.releasePresented(ids)) }
+        try { retireRejectedTile(tile, residentTiles(tileRef.current.values(), pageResidency.values(),
+          heldDisplay.current?.residents.values() || []), bitmapRetirement, ids => c.releasePresented(ids)) }
         catch (failure) { cleanupError = failure }
         // Optional old-camera/prefetch work cannot cancel the newer required
         // fill merely because it no longer fits its steady history allowance.
@@ -2083,25 +2082,22 @@ export function ProgressiveSurfaceImpl(
       let totalBytes = admission.bytes
       try {
         const history = editHistoryFrame.current?.frame
-        if (history && (estimatedTileResidencyBytes([...pageResidency.values(), ...history.residents.values()]) > pageResidency.limit ||
-            estimatedTileResidencyBytes([...map.values(), ...held, ...pageResidency.values(),
-              ...history.residents.values()]) > cacheResidencyBudget)) editHistoryFrame.current = null
+        if (history && (estimatedTileResidencyBytes(residentTiles(pageResidency.values(), history.residents.values())) > pageResidency.limit ||
+            admissionTracker.bytesWith(pageResidency.values(), history.residents.values()) > cacheResidencyBudget)) editHistoryFrame.current = null
         pageResidency.trim(pageResidency.limit, inactive => {
-          totalBytes = estimatedTileResidencyBytes([...map.values(), ...held, ...inactive,
-            ...(editHistoryFrame.current?.frame.residents.values() || [])])
+          totalBytes = admissionTracker.bytesWith(inactive, editHistoryFrame.current?.frame.residents.values() || [])
           return totalBytes > cacheResidencyBudget
         })
         if (!pageResidency.size) totalBytes = editHistoryFrame.current
-          ? estimatedTileResidencyBytes([...map.values(), ...held, ...editHistoryFrame.current.frame.residents.values()])
-          : admission.bytes
+          ? admissionTracker.bytesWith(editHistoryFrame.current.frame.residents.values()) : admission.bytes
       }
       catch (error) { completionErrors.push(error) }
       cacheAdmission.current.activeHighWater = Math.max(cacheAdmission.current.activeHighWater, admission.bytes)
       cacheAdmission.current.totalHighWater = Math.max(cacheAdmission.current.totalHighWater, totalBytes)
       reportAdmission(admission.diagnostic, false, totalBytes)
       try {
-        if ([...retired].some(tile => tile.bitmap)) bitmapRetirement.retire(retired, [...map.values(), ...pageResidency.values(),
-          ...(heldDisplay.current?.residents.values() || [])])
+        if ([...retired].some(tile => tile.bitmap)) bitmapRetirement.retire(retired, residentTiles(map.values(), pageResidency.values(),
+          heldDisplay.current?.residents.values() || []))
       }
       catch (error) { completionErrors.push(error) }
       // Retirement failure cannot leave React on the old map or authorize the
@@ -2182,17 +2178,16 @@ export function ProgressiveSurfaceImpl(
     const canReuseCommittedViewport = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' &&
       wholeViewportExactEffects && wholeViewportCropAligned &&
       residentDisplay && backend === 'webgpu' && !hdrCompositing &&
-      !cameraMoving && !zooming && !props.panGestureActive &&
-      !nativeVisibleTiles && !sharpNavigation && !cameraDependent &&
+      (!cameraMoving || (!navigationZoom.active && !props.interaction?.active && !retainedEditViewport)) &&
+      !zooming && !props.panGestureActive && !nativeVisibleTiles && !sharpNavigation && !cameraDependent &&
       !props.grid && !props.checkerboard && !props.pixelPreview && !props.animation &&
       phaseExact && renderScale === detailLevel && stableDensity === detailLevel &&
       physW >= 1 && physH >= 1 && physW <= 4096 && physH <= 4096 && physW * physH <= 4_194_304
-    const canWholeViewportRefineBase = canReuseCommittedViewport &&
+    const canWholeViewportRefineBase = canReuseCommittedViewport && !cameraMoving &&
       !reuseOverviewTiles && !navigationZoom.active && !props.interaction?.active && (!retainedEditViewport || batchEdit)
     const matchingCommittedViewport = () => {
-      if (!canReuseCommittedViewport || syncedDoc.current !== doc) return undefined
       const device = previewDevice.current
-      if (device.client !== c || !device.key) return undefined
+      if (!canReuseCommittedViewport || syncedDoc.current !== doc || device.client !== c || !device.key) return undefined
       return committedViewport(tileRef.current.values(), tile => tile.document===doc &&
         tile.revision===contract.revision && tile.gpuTile!==undefined && Number.isSafeInteger(tile.gpuTile) &&
         tile.gpuTile>0 && ready.current.has(tile.key) &&
@@ -2866,8 +2861,8 @@ export function ProgressiveSurfaceImpl(
             }
             // Content, suspension and actual device replacement revoke late
             // delivery. A pan alone does not: its world tile remains history.
-            try { retireRejectedTile(result, [...tileRef.current.values(), ...pageResidency.values(),
-              ...(heldDisplay.current?.residents.values() || [])], bitmapRetirement, ids => c.releasePresented(ids)) }
+            try { retireRejectedTile(result, residentTiles(tileRef.current.values(), pageResidency.values(),
+              heldDisplay.current?.residents.values() || []), bitmapRetirement, ids => c.releasePresented(ids)) }
             catch (error) { throw new HandledTileDeliveryError(error) }
           }
           try {
@@ -3114,8 +3109,7 @@ export function ProgressiveSurfaceImpl(
           // Never block settled zoom/pan/open behind a monolithic whole-page overview.
           // Warm page coverage in background maintenance after visible exact pixels settle.
           if (!navigationZoom.active) coldOverview = seed
-          else try { await seed() }
-          catch (error) { if (String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) return }
+          else try { await seed() } catch (error) { if (String(error).includes(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)) return }
           if (!current()) return
         }
         const nativeDevice = previewDevice.current.client === c ? previewDevice.current.key : undefined
@@ -3154,7 +3148,7 @@ export function ProgressiveSurfaceImpl(
           // The 160 ms sample can still describe the pre-pan camera, or an
           // earlier zoom step. Rasterize the live camera once that picture
           // has left the viewport. A pure zoom-out keeps the sample.
-          const captureView = liveNavigationCapture(sample.view, requestedView, width, height)
+          const captureView = liveNavigationCapture(sample.view, requestedView, width, height, 0.5, navigationZoom.zoomingOut && !hasContinuityBacking())
           const ratio = navigationPreviewDensity(dpr, width, height, nativeNavigation, captureView.zoom), scale = captureView.zoom * ratio
           const w = Math.max(1, Math.ceil(width * ratio)), h = Math.max(1, Math.ceil(height * ratio))
           const camera = { x: captureView.x * ratio, y: captureView.y * ratio, zoom: scale }
@@ -3608,7 +3602,11 @@ export function ProgressiveSurfaceImpl(
           ? {rim:boardRim,cacheLimitSkipped:0}
           : cameraMoving ? { rim: cameraDependent ? [] : panPrefetch(rim, previousView, view, viewport), cacheLimitSkipped: 0, protect: true }
           : { rim, cacheLimitSkipped: planned.cacheLimitSkipped }
-        desired.current = plan.map((t) => t.key)
+        // Keep the original exact partition through the first commit and the request.
+        const restoredViewport = !navigationZoom.active && !props.interaction?.active && !adaptivePan && !bands &&
+          !matchedPreflight && !retainedEditViewport && !props.zoomFocusCapture && !props.progressiveBlurWarm
+          ? matchingCommittedViewport() : undefined
+        desired.current = (restoredViewport ?? plan).map(t => t.key)
         if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && !adaptivePan && !bands && plan.length > 0 && plan.length <= 64) {
           lastExactPlanTiles.current = { pageId, camera: { ...renderCamera }, width, height, dpr, tiles: plan }
         }
@@ -3624,10 +3622,7 @@ export function ProgressiveSurfaceImpl(
           residents: new Map(),
         }
         commitRef.current()
-        // Apply and acknowledge the patch before selecting resident misses.
-        // Damage messages precede this zero-tile completion, including when
-        // earlier cancelled requests had already applied their patches. Thus
-        // stale resident keys captured before damage never skip real work.
+        // Acknowledge damage before selecting misses, including cancelled edits.
         const focus = renderScale >= 32 ? props.zoomFocusCapture : undefined
         const captureFocus = focus && focusCaptureAttempt.current !== frameKey ? focus : undefined
         const warm = !props.progressiveBlurDragActive && !cameraMoving && !navigationZoom.active &&
@@ -3752,14 +3747,10 @@ export function ProgressiveSurfaceImpl(
             }
             const committed = [...committedKeys].map(key => tileRef.current.get(key)).filter((tile): tile is PaintedTile =>
               !!tile && tile.document === doc && tile.revision === contract.revision && tile.zoom >= detailLevel * .999)
-            if (committed.length === committedKeys.size && committed.length && tilesCoverBounds(committed, viewport) &&
-                activePlan.current?.key === frameKey) {
-              desired.current = committed.map(tile => tile.key)
-              activePlan.current.ids = new Set(desired.current)
-              protectedKeys.current = new Set(desired.current)
+            if (committed.length === committedKeys.size && committed.length && tilesCoverBounds(committed, viewport) && activePlan.current?.key === frameKey) {
+              desired.current = committed.map(tile => tile.key); activePlan.current.ids = new Set(desired.current); protectedKeys.current = new Set(desired.current)
               if (incomingSyncTiles.length) publishTileDeliveries()
-              setStats(s => ({ ...s, ms: synchronized.milliseconds, compileMs: synchronized.compileMs || 0,
-                graphMs: synchronized.graphMs || 0, finishMs: synchronized.finishMs || 0, completeKey: frameKey, complete: true }))
+              setStats(s => ({ ...s, ms: synchronized.milliseconds, compileMs: synchronized.compileMs || 0, graphMs: synchronized.graphMs || 0, finishMs: synchronized.finishMs || 0, completeKey: frameKey, complete: true }))
               commitRef.current()
               return
             }
@@ -3882,7 +3873,8 @@ export function ProgressiveSurfaceImpl(
           !!displayed && !displayed.preview && displayed.document === doc && displayed.revision === contract.revision &&
           displayed.epoch === (props.presentationEpoch || 0) && displayed.pageId === pageId &&
           displayed.width === width && displayed.height === height && displayed.dpr === dpr &&
-          renderScale === detailLevel && stableDensity === detailLevel && phaseExact && plan.length > 0
+          renderScale === detailLevel && stableDensity === detailLevel && phaseExact && plan.length > 0 &&
+          (previewCameraScaleWithinLimit(displayed.view.zoom, requestedView.zoom) || hasContinuityBacking())
         const continuityAllowed = !adaptivePan && !coldDesktopExactStartup && !settledNativeTilesImmediate && !canWholeViewportRefine && !retainedEditViewport && !nativePanRepair && !sharpNavigation && !gestureHeadroom && !nativeNavigation && !nativeVisibleTiles && singleCanvas &&
           !hdrCompositing && !props.grid && !props.checkerboard && !props.pixelPreview && !props.interaction?.active
         const previewDensity = residentDisplay && renderExecutionPolicy.desktopDisplay && backend === 'webgpu'
@@ -3957,7 +3949,7 @@ export function ProgressiveSurfaceImpl(
           if (baseOverview && baseOverview.tiles.some(tile=>!ready.current.has(tile.key))) {
             cancelOverviewHold.current = scheduleRasterMaintenance([baseOverview],coldOverview ?? (()=>fillOverview()),
               () => current() && plan.every(tile => ready.current.has(tile.key)),
-              error => console.debug('[overview] optional maintenance dropped',error))
+              () => { if (import.meta.env.DEV) console.debug('[overview] optional maintenance dropped') })
           }
         }
         // Visible pixels always start before whole-page maintenance. Retained
@@ -4244,11 +4236,13 @@ export function ProgressiveSurfaceImpl(
   // sample must not become the only image and then hand the old frame back
   // on the next wheel tick. Import-ready is not displayed, and geometric
   // coverage is not quality.
+  let backingUncovered: boolean | undefined
   const previewCandidate = (tile: PaintedTile, exact: boolean) => {
+    if (!tile.viewportPreview) return false
     const capture = tile.previewSource, device = previewDevice.current
-    if (!(residentDisplay && !hdrCompositing && !fullPlanReady && !keepEditBase &&
-      (!displayed || !reusableFrame || navigationZoom.active) && props.visible !== false && !props.paused && !navigationZoom.suspended)) return false
-    if (!(tile.viewportPreview && tile.backend === 'webgpu' && tileRef.current.get(tile.key) === tile &&
+    if (!(residentDisplay && !hdrCompositing && !fullPlanReady && !keepEditBase && props.visible !== false && !props.paused && !navigationZoom.suspended)) return false
+    if (!(!displayed || !reusableFrame || navigationZoom.active || (!exact && (backingUncovered ??= !navigationHasCoverage(displayed.residents.values(), requestedView, width, height))))) return false
+    if (!(tile.backend === 'webgpu' && tileRef.current.get(tile.key) === tile &&
       tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key) &&
       Number.isSafeInteger(tile.gpuTile) && tile.gpuTile! > 0 && capture?.contract === contract &&
       capture.generation === coverageGeneration.current && capture.client === client.current &&
@@ -4385,7 +4379,7 @@ export function ProgressiveSurfaceImpl(
       const sharper = selectSharperCoverage(sharperCandidates, requestedView, size, shown)
       return { tiles: sharper, sharper }
     }
-    const under = selectCoverageUnderlay(candidates, requestedView, size, shown, 24, zoomingOut)
+    const under = selectCoverageUnderlay(candidates, requestedView, { width, height, dpr }, shown, 24, zoomingOut)
     if (zoomingOut && !zoomingIn) return { tiles: under, sharper: [] as PaintedTile[] }
     const sharper = selectSharperCoverage(sharperCandidates, requestedView, size, [...shown, ...under], 24 - under.length)
     return { tiles: [...under, ...sharper], sharper }
