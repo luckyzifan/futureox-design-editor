@@ -166,31 +166,7 @@ import {poseDocumentSource,producePoseDocument,retirePoseDocument,scenePoseSourc
 import { rigidSelectionTranslation, rigidSiblingInterval } from './kernel/rigid-sibling-repair'
 /** Text/image/visibility/instance fields whose native Sketch override can be
  * disabled on a symbol. Geometry and paint colour are not part of this list. */
-const OVERRIDE_TEXT_FIELDS = [
-  'text', 'textRuns', 'fontSize', 'fontFamily', 'fontWeight', 'fontStyle', 'textStyle',
-  'textCase', 'textDecoration', 'textAlignHorizontal', 'textAlignVertical', 'textPath',
-] as const
-
-function overrideFieldSnapshot(node: DesignNode) {
-  const record = node as unknown as Record<string, unknown>
-  return {
-    text: OVERRIDE_TEXT_FIELDS.map(field => record[field]),
-    images: node.fills.map(fill => fill.kind === 'image' ? `${fill.id}\u0000${fill.image ?? ''}` : fill.id),
-    visible: node.visible,
-    instance: node.instance ? `${node.instance.componentId}\u0000${JSON.stringify(node.instance.propertyValues)}` : '',
-  }
-}
-
-function changedOverrideFields(node: DesignNode, before: ReturnType<typeof overrideFieldSnapshot>) {
-  const after = overrideFieldSnapshot(node)
-  const changed = new Set<string>()
-  if (after.text.some((value, index) => value !== before.text[index])) changed.add('stringValue')
-  if (after.images.length !== before.images.length || after.images.some((value, index) => value !== before.images[index]))
-    changed.add('image')
-  if (after.visible !== before.visible) changed.add('isVisible')
-  if (after.instance !== before.instance) changed.add('symbolID')
-  return changed
-}
+import { overrideFieldSnapshot, changedOverrideFields } from './override-field-snapshot'
 
 function disabledOverrideFields(doc: DesignDocument, id: string): Set<string> | null {
   const node = doc.nodes[id]
@@ -1243,11 +1219,11 @@ export class Editor {
     renewComponentResolution(result.document)
     if (result.revision === revision) return
     if (amend) this.undoStack.pop()
-    this.undoStack.push({ page: previous ? previous.page : h.page,
-      selection: previous ? [...previous.selection] : h.undoSelection ?? h.selection,
+    if (!amend || result.undoDepth > this.undoStack.length) this.undoStack.push({
+      page: previous ? previous.page : h.page, selection: previous ? [...previous.selection] : h.undoSelection ?? h.selection,
       label: previous ? previous.label : h.label, pointEdit: previous ? previous.pointEdit : h.pointEdit,
       afterPage: this.state.page, afterSelection: [...this.state.selection] })
-    this.undoStack = this.undoStack.slice(-result.undoDepth)
+    this.undoStack = result.undoDepth ? this.undoStack.slice(-result.undoDepth) : []
     this.redoStack = []
     const repeat = this.repeatedDuplicate
     this.repeatedDuplicate = repeat && repeat.document === h.doc && repeat.session === this.sessionGeneration &&
@@ -2436,11 +2412,7 @@ export class Editor {
     const top = this.topSelection()
     if (!top.length) return { x: 0, y: 0, width: 0, height: 0 }
     const selected = this.publishedScene?.selectedFor?.(this.state.doc, this.state.page, this.sessionGeneration, top)
-    if (selected) {
-      const boxes = new Array<(typeof selected)[number]['bounds']>(selected.length)
-      for (let i = 0; i < selected.length; i++) boxes[i] = selected[i]!.bounds
-      return unionBounds(boxes)
-    }
+    if (selected) return unionBounds(selected.map(entry => entry.bounds))
     const ids = new Set(top)
     const list = this.publishedScene?.entriesFor(this.state.doc, this.state.page, this.sessionGeneration)
       ?? scene(this.state.doc, this.state.page)

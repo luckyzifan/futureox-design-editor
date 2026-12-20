@@ -1,3 +1,4 @@
+import { PaintBindings } from './paint-bindings'
 import { canScanByteBox, createByteBoxScan } from './byte-box-scan'
 import { displayTextureBudget } from './display-budget'
 import {DENSE_PAINT_MODE,densePaintWgsl} from './dense-paint-shader'
@@ -59,12 +60,12 @@ import { VARIABLE_FILTER_LANES, VARIABLE_FILTER_REACH, variableFilterSource } fr
 import { displayArithmeticSource } from './display-arithmetic'
 import { displayImageSource } from './display-image-source'
 import { byteImageCoordinateSource, hostedByteImageSource, imageCoordinateSource } from './image-coordinate-source'
-import { hostedStraightFloatInputs, noteHostedStraightImage, straightImageUploadRows } from './source-bitmap-grid'
+import { noteHostedStraightImage, straightImageUploadRows } from './source-bitmap-grid'
 import { IMAGE_RESOLVE_STEP_MODE, imageResolveStepWgsl } from './image-resolve-step'
 import { certifyExactImageRange, imageXTablePlanRange, type ExactImageRange, type ExactImageXTablePlan } from './exact-image-x-table'
 import { ImageXTablePipeline, ImageXTableStorage } from './image-x-table-gpu'
 import type { ExactImageTable } from './types'
-import { scalarCoverageSource, SCALAR_COVERAGE_UNIFORM } from './scalar-coverage'
+import { scalarCoverageSource } from './scalar-coverage'
 import { ResidentPresenter, type ResidentFrame } from './resident-presenter'
 import { RasterQueuePacer, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
 import { gradientWindowSource } from './gradient-window-source'
@@ -125,19 +126,7 @@ type ImageTableRetirement = {
  * adapter/device/pipeline rebuild. Idle entries are reaped so the memory
  * returns when no recovery follows (freeGPUMemoryForWorker semantics). */
 const PARKED_REAP_MS = 30_000
-function boundedDisplayRadius(radius: number, limit: number, channels = 15) {
-  return Number.isFinite(limit) && limit > 0 && limit <= 32 && Number.isFinite(radius) &&
-    radius > 0 && radius <= limit && channels === 15 && Math.ceil(Math.fround(radius)) === Math.ceil(radius)
-}
-function displayFilterPass(enabled: boolean, limit: number | undefined, prepared: boolean,
-  u: Float32Array, channels: number, filter?: {kind: 'tent'; radius: number}) {
-  if (!enabled || u[16] !== 22 || u[39] === 2 || u[39] === 4) return false
-  if (limit === undefined) return true // Existing unbounded web display contract.
-  // The rational and display coefficient textures have different layouts.
-  // Keep the original radius, not just its rounded uniform, in the decision.
-  return prepared && filter?.kind === 'tent' && Math.fround(filter.radius) === u[36] &&
-    boundedDisplayRadius(filter.radius, limit, channels)
-}
+import { boundedDisplayRadius, displayFilterPass } from './display-filter-pass'
 type ParkedDriver = {
   driver: WebGpuDriver
   key: string
@@ -145,33 +134,8 @@ type ParkedDriver = {
   reaper: ReturnType<typeof setTimeout>
 }
 
-/** Format a bounded, sanitized WebGPU adapter label from `GPUAdapterInfo` so
- * users on dual-GPU Windows hosts can see whether Chromium selected an iGPU
- * or dGPU even when `info.description` is masked to an empty string (#2218). */
-export function formatWebGpuAdapterLabel(info?: {
-  vendor?: string
-  architecture?: string
-  device?: string
-  description?: string
-} | null): string {
-  const clean = (raw?: string) =>
-    typeof raw === 'string'
-      ? raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/[\\/]/g, ' ').replace(/\s+/g, ' ').trim()
-      : ''
-  const description = clean(info?.description)
-  const vendor = clean(info?.vendor)
-  const architecture = clean(info?.architecture)
-  const device = clean(info?.device)
-  let label = description
-  if (label && vendor && !label.toLowerCase().includes(vendor.toLowerCase())) {
-    label = `${vendor} ${label}`
-  }
-  if (!label) {
-    label = [vendor, architecture, device].filter(Boolean).join(' ')
-  }
-  return (label || 'WebGPU').slice(0, 96)
-}
-
+import { formatWebGpuAdapterLabel } from './adapter-label'
+export { formatWebGpuAdapterLabel }
 export class WebGpuDriver implements Driver {
   private gaussianAutoEnabled=import.meta.env.VITE_DESIGN_GAUSSIAN_AUTO!=='0'
   private gaussianPrefixRequested=false
@@ -508,7 +472,7 @@ export class WebGpuDriver implements Driver {
   private releasePose = false
   private clippedViewport = false
   private releaseFence?: { device: GPUDevice; epoch: number; completion: Promise<void> }
-  private periodicFence?: { device: GPUDevice; epoch: number; completion: Promise<void> }
+  private periodicFence?: { device: GPUDevice; epoch: number; completion: Promise<undefined | { error: unknown }> }
   waitForRasterTurn() {
     const fence = this.releaseFence
     if (!fence) return
@@ -838,11 +802,10 @@ private queuedNativeInteractionPresentation = false
   private uniformCommands = 0
   private uniformData = new Float32Array(1024 * 1024)
   private uniformDataU32 = new Uint32Array(this.uniformData.buffer, this.uniformData.byteOffset, this.uniformData.length)
-  private readonly bindKey7: object[] = new Array(7)
-  private readonly bindKey8: object[] = new Array(8)
+  private readonly paintBindings = new PaintBindings()
+  private readonly uploadPaint = (u: Float32Array) => this.uniform(u)
+  private readonly notePaintTexture = (texture?: GPUTexture) => this.noteUnsubmittedTexture(texture)
   private readonly byteBoxKey4: object[] = new Array(4)
-  private static readonly EMPTY_OFFSETS: number[] = []
-  private static readonly EMPTY_RESOURCES: readonly object[] = Object.freeze([])
   private timingQueries?: GPUQuerySet
   private passTimings?: { mode: number; radius: number; width: number; height: number; count: number; ms: number }[]
   private timingRows: { mode: number; radius: number; width: number; height: number; blend?: number; paint?: number; integerCentres?: boolean; stage?: string; channel?: number }[] = []
@@ -3843,80 +3806,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       }
   }
   private bind(u: Float32Array, inputs: Texture[]) {
-    const straight = this.managed && inputs[1] && this.straightSources.has(inputs[1]) ? inputs[1] : undefined
-    if (this.managed) {
-      for (let i = 0; i < inputs.length; i++) {
-        if (i !== 1 && inputs[i] && this.straightSources.has(inputs[i]!))
-          throw Error('Straight RGBA byte image must be the hosted paint source')
-      }
-    }
-    if (straight && u[207] !== 1) throw Error('Straight RGBA byte image requires hosted byte sampling')
-    let i0: Texture | undefined, i1: Texture | undefined, i2: Texture | undefined, i3: Texture | undefined
-    let byteImage: Texture | undefined
-    if (straight) {
-      const routed = hostedStraightFloatInputs(inputs, straight, this.blank)
-      i0 = routed.inputs[0]; i1 = routed.inputs[1]; i2 = routed.inputs[2]; i3 = routed.inputs[3]
-      byteImage = routed.byteImage
-      if (!byteImage) throw Error('Hosted byte image sampler is unavailable')
-    } else {
-      i0 = inputs[0]; i1 = inputs[1]; i2 = inputs[2]; i3 = inputs[3]
-      byteImage = this.byteBlank
-    }
-    let flags = 0
-    if (i0) flags |= (i0.scalarCoverage ? 1 : 0) | (i0.transparentZero ? 16 : 0) | (i0.uniformColor ? 256 : 0)
-    if (i1) flags |= (i1.scalarCoverage ? 2 : 0) | (i1.transparentZero ? 32 : 0) | (i1.uniformColor ? 512 : 0)
-    if (i2) flags |= (i2.scalarCoverage ? 4 : 0) | (i2.transparentZero ? 64 : 0) | (i2.uniformColor ? 1024 : 0)
-    if (i3) flags |= (i3.scalarCoverage ? 8 : 0) | (i3.transparentZero ? 128 : 0) | (i3.uniformColor ? 2048 : 0)
-    u[SCALAR_COVERAGE_UNIFORM] = flags
-    u[240] = this.managed ? 1 : 0
-    u[253] = this.softwareRaster ? 1 : 0
-    u[254] = 9
-    u[255] = 19 // Exact sampler limb count; keep compiler loops bounded.
-    const uniform = this.uniform(u)
-    const blankRes = this.blank.resource as GPUTexture
-    const t0 = i0 ? (i0.resource as GPUTexture) : blankRes
-    const t1 = i1 ? (i1.resource as GPUTexture) : blankRes
-    const t2 = i2 ? (i2.resource as GPUTexture) : blankRes
-    const t3 = i3 ? (i3.resource as GPUTexture) : blankRes
-    const byteResource = byteImage ? (byteImage.resource as GPUTexture) : undefined
-    this.noteUnsubmittedTexture(t0)
-    this.noteUnsubmittedTexture(t1)
-    this.noteUnsubmittedTexture(t2)
-    this.noteUnsubmittedTexture(t3)
-    this.noteUnsubmittedTexture(byteResource)
-    const offset = this.dynamicUniformBindings ? 0 : uniform.offset
-    const create = () => {
-      const entries: GPUBindGroupEntry[] = [
-        { binding: 0, resource: { ...uniform, offset } },
-        { binding: 1, resource: this.bindingCache.view(t0) },
-        { binding: 2, resource: this.bindingCache.view(t1) },
-        { binding: 3, resource: this.bindingCache.view(t2) },
-        { binding: 5, resource: this.bindingCache.view(t3) },
-        { binding: 4, resource: { buffer: this.curves! } },
-      ]
-      if (byteResource) entries.push({ binding: 6, resource: this.bindingCache.view(byteResource) })
-      return this.device.createBindGroup({ layout: this.layout, entries })
-    }
-    let group: GPUBindGroup
-    if (import.meta.env.VITE_DESIGN_BINDING_CACHE === '0') {
-      this.bindingCache.groupCreates++
-      group = create()
-    } else {
-      const key = byteResource ? this.bindKey8 : this.bindKey7
-      key[0] = this.layout
-      key[1] = uniform.buffer
-      key[2] = this.curves!
-      key[3] = t0
-      key[4] = t1
-      key[5] = t2
-      key[6] = t3
-      if (byteResource) key[7] = byteResource
-      group = this.bindingCache.group(key, offset, create)
-    }
-    const resources = this.renderBundlesEnabled
-      ? (byteResource ? [t0, t1, t2, t3, byteResource] : [t0, t1, t2, t3])
-      : WebGpuDriver.EMPTY_RESOURCES
-    return { group, offsets: this.dynamicUniformBindings ? [uniform.offset] : WebGpuDriver.EMPTY_OFFSETS, resources }
+    return this.paintBindings.bind(u, inputs, this.managed, this.softwareRaster,
+      this.straightSources, this.blank, this.byteBlank, this.uploadPaint, this.notePaintTexture,
+      this.bindingCache, this.device, this.layout, this.curves, this.dynamicUniformBindings, this.renderBundlesEnabled)
   }
   solidBatchRemaining() {
     // Four sample planes share one data object. Only unique uploads consume
@@ -4680,12 +4572,15 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       const prior = this.periodicFence
       this.periodicFence = undefined
       if (prior && prior.device === this.device) {
-        await prior.completion
+        const failure = await prior.completion
+        if (failure) { releasePendingStaging(); throw failure.error }
         if (!this.lost) this.completedResourceEpoch = Math.max(this.completedResourceEpoch, prior.epoch)
         if (this.lost) { releasePendingStaging(); throw new Error('GPU 设备已丢失') }
       }
-      const nextCompletion = this.waitForQueue('periodic', undefined, true)
-      void nextCompletion.catch(() => {})
+      // Observe rejection immediately and propagate the same failure when
+      // the next periodic submission consumes this fence.
+      const nextCompletion = this.waitForQueue('periodic', undefined, true).then(
+        () => undefined, (error: unknown) => ({ error }))
       this.periodicFence = { device: this.device, epoch: this.resourceEpoch, completion: nextCompletion }
       this.presentationSubmissions = 0
     } else if (waitReason) {

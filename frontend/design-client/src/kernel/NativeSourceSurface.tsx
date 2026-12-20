@@ -521,8 +521,8 @@ export function NativeSourceSurface(props:Props){
         // union covers the viewport; until then the previous image stays.
         const cachedTiles = (planned: readonly { key: string }[]) => {
           const out: Tile[] = []
-          for (let i = 0; i < planned.length; i++) {
-            const hit = cache.get(planned[i]!.key)
+          for (const tile of planned) {
+            const hit = cache.get(tile.key)
             if (hit) out.push(hit)
           }
           return out
@@ -1220,8 +1220,8 @@ export function NativeSourceSurface(props:Props){
       if(zoomChanged&&initialized){
         const native=plan(true)
         const cached: Tile[] = []
-        for (let i = 0; i < native.tiles.length; i++) {
-          const entry = cache.get(native.tiles[i]!.key)
+        for (const tile of native.tiles) {
+          const entry = cache.get(tile.key)
           if (entry) cached.push(entry)
         }
         const arrived = cached.length

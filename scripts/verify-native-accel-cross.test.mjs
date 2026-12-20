@@ -74,6 +74,7 @@ test('Zig cross-compiles all C11 SIMD/Crypto/SHM and C++17 Pixel/DirectWrite uni
     ['linux_dmabuf.c', LINUX_DMABUF_ZIG_TARGETS],
     ['win_dxgi_shared.cpp', WIN_DXGI_ZIG_TARGETS],
     ['aarch64_kernels.S', AARCH64_ASM_ZIG_TARGETS],
+    ['aarch64_vector_color_kernels.S', AARCH64_ASM_ZIG_TARGETS],
   ]) {
     assert.deepEqual(
       result.checked.filter(entry => entry.unit === unit).map(entry => entry.target),

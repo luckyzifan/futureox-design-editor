@@ -25,15 +25,14 @@ type OverlayMatrixMap = ReadonlyMap<string, Matrix> | Readonly<Record<string, Ma
 function lookupOwner<T>(map: ReadonlyMap<string, T> | Readonly<Record<string, T>>, owners?: string[]): T | undefined {
   if (!owners?.length) return undefined
   if (map instanceof Map) {
-    for (let i = 0; i < owners.length; i++) {
-      const hit = map.get(owners[i]!)
+    for (const id of owners) {
+      const hit = map.get(id)
       if (hit) return hit
     }
     return undefined
   }
   const record = map as Readonly<Record<string, T>>
-  for (let i = 0; i < owners.length; i++) {
-    const id = owners[i]!
+  for (const id of owners) {
     if (Object.prototype.hasOwnProperty.call(record, id)) {
       const hit = record[id]
       if (hit) return hit
@@ -523,7 +522,7 @@ struct V { @builtin(position) position: vec4<f32>, @location(0) color: vec4<f32>
       pass.setPipeline(this.pipeline); pass.setBindGroup(0, this.bind); pass.setVertexBuffer(0, this.vertices)
       pass.draw(vertexCount / 8)
     }
-    if (labelDraws) this.labels!.encode(pass)
+    if (labelDraws && this.labels) this.labels.encode(pass)
     pass.end()
   }
   dispose() { this.uniform.destroy(); this.vertices.destroy(); this.labels?.dispose() }

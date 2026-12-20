@@ -27,6 +27,14 @@ struct Branch {
     children: [u32; 2],
 }
 
+const _: () = {
+    assert!(size_of::<Branch>() == 16);
+    assert!(std::mem::align_of::<Branch>() == 4);
+    assert!(std::mem::offset_of!(Branch, start) == 0);
+    assert!(std::mem::offset_of!(Branch, end) == 4);
+    assert!(std::mem::offset_of!(Branch, children) == 8);
+};
+
 struct BranchColumns {
     links: Vec<Branch>,
     support: Vec<ProjectionBlock>,
@@ -86,7 +94,12 @@ impl RootIndex {
             .capacity()
             .saturating_add(self.fallback.capacity())
             .saturating_mul(size_of::<(u32, u32)>())
-            .saturating_add(self.nodes.links.capacity().saturating_mul(size_of::<Branch>()))
+            .saturating_add(
+                self.nodes
+                    .links
+                    .capacity()
+                    .saturating_mul(size_of::<Branch>()),
+            )
             .saturating_add(
                 self.nodes
                     .support
@@ -137,7 +150,10 @@ impl RootIndex {
         }
         let mut nodes = BranchColumns::with_capacity(branches);
         Self::split(&mut indexed, 0, &mut nodes, &checkpoint)?;
-        let entries = indexed.into_iter().map(|(rank, row, _)| (rank, row)).collect();
+        let entries = indexed
+            .into_iter()
+            .map(|(rank, row, _)| (rank, row))
+            .collect();
         Ok(Some(Self {
             entries,
             fallback,

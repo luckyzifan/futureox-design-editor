@@ -1,0 +1,24 @@
+{
+  "identifier": "com.sketchapp.examples.svgo-export",
+  "compatibleVersion": 3,
+  "bundleVersion": 1,
+  "commands": [
+    {
+      "name": "SVGO Export",
+      "identifier": "svgo-export",
+      "script": "svgo-export.js",
+      "handlers": {
+        "actions": {
+          "ExportSlices": "onExportSlices"
+        }
+      }
+    }
+  ],
+  "version": "0.1.0",
+  "description": "Uses SVGO to compress exported SVG assets",
+  "name": "SVGO Export",
+  "disableCocoaScriptPreprocessor": true,
+  "appcast": "https://raw.githubusercontent.com//master/.appcast.xml",
+  "author": "Ale Muñoz",
+  "authorEmail": "ale@sketch.com"
+}

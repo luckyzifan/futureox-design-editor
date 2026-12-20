@@ -101,7 +101,7 @@ export function pluginUiMessage(pluginId: string, pluginMessage: unknown) {
 }
 
 export type PluginEditorSnapshot = { pageId: string; selection: string; revision: number }
-export type PluginEditorEvent = 'documentchange' | 'currentpagechange' | 'selectionchange'
+export type PluginEditorEvent = 'documentchange' | 'currentpagechange' | 'selectionchange' | 'drop'
 
 /** Editor events resulting from changes outside the plugin. */
 export function pluginEditorEvents(

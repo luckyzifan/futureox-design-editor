@@ -13,24 +13,24 @@ use crate::{
     scene::{Document, DocumentNodes, Node, Page},
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-fn add_id(
-    id: &str,
-    nodes: &DocumentNodes,
-    included: &mut BTreeSet<String>,
-    queue: &mut VecDeque<String>,
+fn add_id<'a>(
+    id: &'a str,
+    nodes: &'a DocumentNodes,
+    included: &mut HashSet<&'a str>,
+    queue: &mut VecDeque<&'a str>,
 ) {
-    if nodes.contains_key(id) && included.insert(id.to_owned()) {
-        queue.push_back(id.to_owned());
+    if nodes.contains_key(id) && included.insert(id) {
+        queue.push_back(id);
     }
 }
 
-fn add_component_value(
-    value: &Value,
-    nodes: &DocumentNodes,
-    included: &mut BTreeSet<String>,
-    queue: &mut VecDeque<String>,
+fn add_component_value<'a>(
+    value: &'a Value,
+    nodes: &'a DocumentNodes,
+    included: &mut HashSet<&'a str>,
+    queue: &mut VecDeque<&'a str>,
 ) {
     match value {
         Value::String(id) => {
@@ -38,7 +38,7 @@ fn add_component_value(
                 .get(id)
                 .is_some_and(|node| node.component.is_some() || node.component_set)
             {
-                add_id(id, nodes, included, queue);
+                add_id(id.as_str(), nodes, included, queue);
             }
         }
         Value::Array(values) => {
@@ -55,11 +55,11 @@ fn add_component_value(
     }
 }
 
-fn add_instance_swap_default(
-    property: &crate::components::Property,
-    nodes: &DocumentNodes,
-    included: &mut BTreeSet<String>,
-    queue: &mut VecDeque<String>,
+fn add_instance_swap_default<'a>(
+    property: &'a crate::components::Property,
+    nodes: &'a DocumentNodes,
+    included: &mut HashSet<&'a str>,
+    queue: &mut VecDeque<&'a str>,
 ) {
     if property.kind != PropertyKind::InstanceSwap {
         return;
@@ -70,7 +70,7 @@ fn add_instance_swap_default(
             .get(value.as_str())
             .is_some_and(|node| node.component.is_some())
         {
-            add_id(value, nodes, included, queue);
+            add_id(value.as_str(), nodes, included, queue);
         }
     }
 }
@@ -120,24 +120,29 @@ pub(crate) fn build(source: &Document, page_id: &str) -> Result<Option<Document>
         }
     }
 
-    let mut included = BTreeSet::new();
-    let mut queue = VecDeque::new();
+    let mut included = HashSet::<&str>::new();
+    let mut queue = VecDeque::<&str>::new();
     for child in &target_page.children {
-        add_id(child, nodes, &mut included, &mut queue);
+        add_id(child.as_str(), nodes, &mut included, &mut queue);
     }
     loop {
         while let Some(id) = queue.pop_front() {
-            let Some(node) = nodes.get(&id) else {
+            let Some(node) = nodes.get(id) else {
                 return Ok(None);
             };
             for child in &node.children {
-                add_id(child, nodes, &mut included, &mut queue);
+                add_id(child.as_str(), nodes, &mut included, &mut queue);
             }
             if let Some(instance) = &node.instance {
-                add_id(&instance.component_id, nodes, &mut included, &mut queue);
+                add_id(
+                    instance.component_id.as_str(),
+                    nodes,
+                    &mut included,
+                    &mut queue,
+                );
                 for roots in instance.slot_contents.values() {
                     for root in roots {
-                        add_id(root, nodes, &mut included, &mut queue);
+                        add_id(root.as_str(), nodes, &mut included, &mut queue);
                     }
                 }
                 for fields in instance.overrides.values() {
@@ -164,24 +169,24 @@ pub(crate) fn build(source: &Document, page_id: &str) -> Result<Option<Document>
         // A main component owned by a variant set needs the set to resolve its
         // effective properties and validate sibling members. Pull in the whole
         // set subtree when that container was reached only through an instance.
-        let mut extra_sets = Vec::new();
-        for id in &included {
-            if let Some(parent_id) = parent.get(id.as_str())
-                && nodes[*parent_id].component_set
-                && !included.contains(*parent_id)
+        let mut extra_sets: Vec<&str> = Vec::new();
+        for &id in &included {
+            if let Some(&parent_id) = parent.get(id)
+                && nodes[parent_id].component_set
+                && !included.contains(parent_id)
             {
-                extra_sets.push((*parent_id).to_owned());
+                extra_sets.push(parent_id);
             }
         }
         let before = included.len();
         for id in extra_sets {
-            add_id(&id, nodes, &mut included, &mut queue);
+            add_id(id, nodes, &mut included, &mut queue);
         }
         if included.len() == before {
             break;
         }
     }
-    for id in &included {
+    for &id in &included {
         let Some(node) = nodes.get(id) else {
             return Ok(None);
         };
@@ -190,7 +195,7 @@ pub(crate) fn build(source: &Document, page_id: &str) -> Result<Option<Document>
         }
     }
 
-    let mut target_reachable: BTreeSet<&str> = BTreeSet::new();
+    let mut target_reachable: HashSet<&str> = HashSet::with_capacity(target_page.children.len());
     let mut stack: Vec<&str> = target_page.children.iter().map(String::as_str).collect();
     while let Some(id) = stack.pop() {
         if !target_reachable.insert(id) {
@@ -203,15 +208,15 @@ pub(crate) fn build(source: &Document, page_id: &str) -> Result<Option<Document>
     }
 
     let mut dependency_roots: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-    for id in &included {
-        if target_reachable.contains(id.as_str()) {
+    for &id in &included {
+        if target_reachable.contains(id) {
             continue;
         }
-        let direct_parent = parent.get(id.as_str()).copied();
+        let direct_parent = parent.get(id).copied();
         if direct_parent.is_some_and(|parent_id| included.contains(parent_id)) {
             continue;
         }
-        let mut top = id.as_str();
+        let mut top = id;
         let mut ancestor = direct_parent;
         while let Some(parent_id) = ancestor {
             if !nodes[parent_id].variable_modes.is_empty() {
@@ -226,7 +231,10 @@ pub(crate) fn build(source: &Document, page_id: &str) -> Result<Option<Document>
         dependency_roots
             .entry(page_index)
             .or_default()
-            .push(id.clone());
+            .push(id.to_owned());
+    }
+    for roots in dependency_roots.values_mut() {
+        roots.sort_unstable();
     }
 
     let mut pages = vec![target_page.clone()];
@@ -246,11 +254,11 @@ pub(crate) fn build(source: &Document, page_id: &str) -> Result<Option<Document>
     }
 
     let mut projection_nodes = BTreeMap::new();
-    for id in &included {
+    for &id in &included {
         let Some(node) = nodes.get(id) else {
             return Ok(None);
         };
-        projection_nodes.insert(id.clone(), node.clone());
+        projection_nodes.insert(id.to_owned(), node.clone());
     }
     let design_system = source.design_system.as_ref().map(|system| {
         let mut system = system.clone();
@@ -259,14 +267,14 @@ pub(crate) fn build(source: &Document, page_id: &str) -> Result<Option<Document>
             .get_mut("nodeMetadata")
             .and_then(Value::as_object_mut)
         {
-            metadata.retain(|id, _| included.contains(id));
+            metadata.retain(|id, _| included.contains(id.as_str()));
         }
         if let Some(layouts) = system
             .sketch_containers
             .get_mut("textSourceLayouts")
             .and_then(Value::as_object_mut)
         {
-            layouts.retain(|id, _| included.contains(id));
+            layouts.retain(|id, _| included.contains(id.as_str()));
         }
         system
     });

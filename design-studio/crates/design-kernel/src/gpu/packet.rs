@@ -87,7 +87,10 @@ impl<'a> Borrow<dyn KeyLookup + 'a> for Key {
         self
     }
 }
-struct ChildrenSource<'a>(&'a [String], &'a HashMap<&'a str, u32, foldhash::quality::RandomState>);
+struct ChildrenSource<'a>(
+    &'a [String],
+    &'a HashMap<&'a str, u32, foldhash::quality::RandomState>,
+);
 impl Serialize for ChildrenSource<'_> {
     fn serialize<S: serde::ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
@@ -1635,10 +1638,11 @@ impl FrameSceneContext {
         // certify a retained subtree after a descendant edit.
         let order = plan.source_order()?;
         let mut node_resources: Vec<(&str, u32)> = Vec::with_capacity(order.len());
-        let mut source_ids = HashMap::<&str, u32, foldhash::quality::RandomState>::with_capacity_and_hasher(
-            order.len(),
-            foldhash::quality::RandomState::default(),
-        );
+        let mut source_ids =
+            HashMap::<&str, u32, foldhash::quality::RandomState>::with_capacity_and_hasher(
+                order.len(),
+                foldhash::quality::RandomState::default(),
+            );
         let mut wire = frame_wire::Batch::new();
         let share_children = !self.scope.is_empty() && child_lists_requested(request);
         let compiled_count = nodes.len();

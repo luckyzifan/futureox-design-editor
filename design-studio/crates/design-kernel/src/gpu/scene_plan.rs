@@ -384,9 +384,8 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
             }
         }
     }
-    let source_order = source_order_idx.map(|order| {
-        order.into_iter().map(|idx| ids[idx].to_owned()).collect()
-    });
+    let source_order =
+        source_order_idx.map(|order| order.into_iter().map(|idx| ids[idx].to_owned()).collect());
 
     let mut parents = BTreeMap::new();
     let mut features = 0;
@@ -497,11 +496,11 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
             continue;
         }
         let id = ids[idx];
-        if parent
-            .children
-            .iter()
-            .all(|cid| id_to_idx.get(cid.as_str()).is_some_and(|&c| plans[c].bounded_paint))
-        {
+        if parent.children.iter().all(|cid| {
+            id_to_idx
+                .get(cid.as_str())
+                .is_some_and(|&c| plans[c].bounded_paint)
+        }) {
             bounded_paint_groups.push(id.to_owned());
         }
         if parent.children.len() < 8 {
@@ -538,7 +537,10 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
                 run = color.map(|color| (index, color));
             }
         }
-        if group_uniform && group_count >= 8 && let Some(color) = group_color {
+        if group_uniform
+            && group_count >= 8
+            && let Some(color) = group_color
+        {
             opaque_solid_groups.push((id.to_owned(), color.to_owned()));
         }
         if let Some((start, color)) = run

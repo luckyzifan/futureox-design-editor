@@ -244,7 +244,8 @@ impl RasterWorkspace {
                 // Also runs on empty/retraced rows, before any output callback.
                 checkpoint()?;
                 let py = f64::from(y) + crate::sampling::SAMPLE_OFFSETS[index].1;
-                self.active.retain(|a| self.edges[a.index as usize].b.y > py);
+                self.active
+                    .retain(|a| self.edges[a.index as usize].b.y > py);
                 while next < self.edges.len() && self.edges[next].a.y <= py {
                     if next % 256 == 0 {
                         checkpoint()?;

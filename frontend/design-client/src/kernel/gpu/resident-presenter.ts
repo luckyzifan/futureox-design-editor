@@ -1902,8 +1902,10 @@ export class ResidentPresenter {
         const sc = this.affineScissor(r.box, m, width, height, w, h)
         if (!sc) continue
         pass.setScissorRect(sc.x, sc.y, sc.width, sc.height)
-        bindPipeline(this.affinePipeline!)
-        pass.setBindGroup(0, this.affineBind(row.entry.texture), [affineSlots!.get(i)! * 256])
+        const slot = affineSlots?.get(i)
+        if (!this.affinePipeline || slot === undefined) throw Error('Missing affine presentation resources')
+        bindPipeline(this.affinePipeline)
+        pass.setBindGroup(0, this.affineBind(row.entry.texture), [slot * 256])
         pass.draw(6)
         continue
       }

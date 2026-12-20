@@ -967,9 +967,7 @@ fn prepare_node_geometry_supported<const FRAME: bool, const SKIP_CULLED: bool>(
     #[cfg(target_arch = "wasm32")]
     let span_source = None;
     let children = n.render_children();
-    let visible_children = if SKIP_CULLED
-        && let Some((index, root_camera)) = support
-    {
+    let visible_children = if SKIP_CULLED && let Some((index, root_camera)) = support {
         index.visible_child_indices(id, children, root_camera, guard)?
     } else {
         None
@@ -977,39 +975,41 @@ fn prepare_node_geometry_supported<const FRAME: bool, const SKIP_CULLED: bool>(
     if let Some(indices) = visible_children.as_deref() {
         for &index in indices {
             let child = &children[index];
-            child_bounds = child_bounds.union(prepare_node_geometry_supported::<FRAME, SKIP_CULLED>(
-                child,
-                matrix,
-                context,
-                paths,
-                local_strokes,
-                prepared,
-                segments,
-                early,
-                support,
-                reuse.as_deref_mut(),
-                span_source,
-                enclosing_geometry,
-                lines.as_deref_mut(),
-            )?);
+            child_bounds =
+                child_bounds.union(prepare_node_geometry_supported::<FRAME, SKIP_CULLED>(
+                    child,
+                    matrix,
+                    context,
+                    paths,
+                    local_strokes,
+                    prepared,
+                    segments,
+                    early,
+                    support,
+                    reuse.as_deref_mut(),
+                    span_source,
+                    enclosing_geometry,
+                    lines.as_deref_mut(),
+                )?);
         }
     } else {
         for child in children {
-            child_bounds = child_bounds.union(prepare_node_geometry_supported::<FRAME, SKIP_CULLED>(
-                child,
-                matrix,
-                context,
-                paths,
-                local_strokes,
-                prepared,
-                segments,
-                early,
-                support,
-                reuse.as_deref_mut(),
-                span_source,
-                enclosing_geometry,
-                lines.as_deref_mut(),
-            )?);
+            child_bounds =
+                child_bounds.union(prepare_node_geometry_supported::<FRAME, SKIP_CULLED>(
+                    child,
+                    matrix,
+                    context,
+                    paths,
+                    local_strokes,
+                    prepared,
+                    segments,
+                    early,
+                    support,
+                    reuse.as_deref_mut(),
+                    span_source,
+                    enclosing_geometry,
+                    lines.as_deref_mut(),
+                )?);
         }
     }
     if n.clip && !own.empty() {

@@ -709,6 +709,7 @@ name = "futureox-design-geometry"
 version = "0.1.0"
 dependencies = [
  "futureox-design-foundation",
+ "futureox-design-native-accel",
  "serde",
  "serde_json",
 ]

@@ -1104,15 +1104,9 @@ impl Glyph {
             || self.ink_offset != Point::default()
     }
 }
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TextLine {
-    pub start: usize,
-    pub end: usize,
-    pub width: f64,
-    pub y: f64,
-    pub height: f64,
-}
+mod line;
+pub use line::TextLine;
+
 #[derive(Clone, Serialize)]
 pub struct TextLayout {
     pub spans: Vec<TextSpan>,
@@ -2690,41 +2684,43 @@ impl Fonts {
         thread_local! {
             static SPAN_KEY_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
         }
-        let lookup = SPAN_KEY_SCRATCH.with(|cell| -> Result<Result<Arc<Vec<CachedTextSpan>>, Vec<u8>>, String> {
-            let mut buf = cell.borrow_mut();
-            buf.clear();
-            serde_json::to_writer(
-                &mut *buf,
-                &(
-                    &node.text,
-                    node.font_size.to_bits(),
-                    node.width.to_bits(),
-                    node.height.to_bits(),
-                    &node.text_style,
-                    &node.text_runs,
-                    &node.text_path,
-                    self.quantize_glyph_origins,
-                    text_truncation_limit(node).map(f64::to_bits),
-                    host_faces,
-                    overflow_unbroken,
-                ),
-            )
-            .map_err(|e| e.to_string())?;
-            let hit = self
-                .rich_text_spans
-                .read()
-                .map_err(|_| "Rich text span cache poisoned")?
-                .inner
-                .get(buf.as_slice());
-            let out = match hit {
-                Some(spans) => Ok(spans),
-                None => Err(buf.clone()),
-            };
-            if buf.capacity() > 65_536 {
-                *buf = Vec::new();
-            }
-            Ok(out)
-        })?;
+        let lookup = SPAN_KEY_SCRATCH.with(
+            |cell| -> Result<Result<Arc<Vec<CachedTextSpan>>, Vec<u8>>, String> {
+                let mut buf = cell.borrow_mut();
+                buf.clear();
+                serde_json::to_writer(
+                    &mut *buf,
+                    &(
+                        &node.text,
+                        node.font_size.to_bits(),
+                        node.width.to_bits(),
+                        node.height.to_bits(),
+                        &node.text_style,
+                        &node.text_runs,
+                        &node.text_path,
+                        self.quantize_glyph_origins,
+                        text_truncation_limit(node).map(f64::to_bits),
+                        host_faces,
+                        overflow_unbroken,
+                    ),
+                )
+                .map_err(|e| e.to_string())?;
+                let hit = self
+                    .rich_text_spans
+                    .read()
+                    .map_err(|_| "Rich text span cache poisoned")?
+                    .inner
+                    .get(buf.as_slice());
+                let out = match hit {
+                    Some(spans) => Ok(spans),
+                    None => Err(buf.clone()),
+                };
+                if buf.capacity() > 65_536 {
+                    *buf = Vec::new();
+                }
+                Ok(out)
+            },
+        )?;
         let key = match lookup {
             Ok(hit) => return Ok(hit),
             Err(key) => key,
@@ -4011,6 +4007,8 @@ impl Fonts {
                         width: column,
                         y: if wrapped { 0. } else { y },
                         height,
+                        inline_start: None,
+                        baseline_offset: None,
                     });
                     if wrapped {
                         widest = widest.max(column_x + column);
@@ -4474,6 +4472,7 @@ impl Fonts {
                     }
                 };
                 x -= leading_hanging_width;
+                let inline_start = x;
                 let mut boundaries: Vec<_> = shaped.iter().map(|g| g.cluster).collect();
                 boundaries.push(utf16[range.end]);
                 boundaries.sort_unstable();
@@ -4501,6 +4500,8 @@ impl Fonts {
                     width: line_width,
                     y,
                     height,
+                    inline_start: Some(inline_start),
+                    baseline_offset: Some(height - ascent),
                 });
                 // Intrinsic width reserves the same positive first-line inset
                 // as wrapping. TextLine.width remains the shaped advance;
@@ -5154,48 +5155,8 @@ fn upright_in_vertical(c: char) -> bool {
         | 0x2025 | 0x2026        // ellipses
     )
 }
-fn check_font(data: &[u8]) -> Result<(), String> {
-    if data.len() > 32 * 1024 * 1024 || ttf_parser::Face::parse(data, 0).is_err() {
-        Err("Unsupported or oversized font".into())
-    } else {
-        Ok(())
-    }
-}
-struct Builder<'a> {
-    path: &'a mut Path,
-    x: f64,
-    y: f64,
-    scale: f64,
-}
-impl Builder<'_> {
-    fn p(&self, x: f32, y: f32) -> Point {
-        Point::new(
-            self.x + x as f64 * self.scale,
-            self.y - y as f64 * self.scale,
-        )
-    }
-}
-impl ttf_parser::OutlineBuilder for Builder<'_> {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.path.commands.push(Command::Move(self.p(x, y)));
-    }
-    fn line_to(&mut self, x: f32, y: f32) {
-        self.path.commands.push(Command::Line(self.p(x, y)));
-    }
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        self.path
-            .commands
-            .push(Command::Quad(self.p(x1, y1), self.p(x, y)));
-    }
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        self.path
-            .commands
-            .push(Command::Cubic(self.p(x1, y1), self.p(x2, y2), self.p(x, y)));
-    }
-    fn close(&mut self) {
-        self.path.commands.push(Command::Close);
-    }
-}
+mod outline_builder;
+use outline_builder::{Builder, check_font};
 
 impl TextMetrics for Fonts {
     fn measure_text(&self, node: &Node, width: Option<f64>) -> Result<TextSize, String> {

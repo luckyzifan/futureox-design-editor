@@ -10,9 +10,9 @@ pub(crate) struct Parents {
     ordinals: HashMap<Arc<str>, usize, FoldRandomState>,
     parent: Box<[usize]>,
 }
-const ROOT:usize=usize::MAX;
+const ROOT: usize = usize::MAX;
 impl Parents {
-    pub(crate) fn new(document:&Document)->Self {
+    pub(crate) fn new(document: &Document) -> Self {
         let len = document.nodes.len();
         let mut ids = Vec::with_capacity(len);
         let mut ordinals = HashMap::with_capacity_and_hasher(len, FoldRandomState::default());
@@ -29,31 +29,53 @@ impl Parents {
                 }
             }
         }
-        Self { ids, ordinals, parent }
+        Self {
+            ids,
+            ordinals,
+            parent,
+        }
     }
-    pub(crate) fn ancestors(&self,id:&str)->Ancestors<'_> {
-        Ancestors{index:self,next:self.ordinals.get(id).map_or(ROOT,|&i|self.parent[i])}
+    pub(crate) fn ancestors(&self, id: &str) -> Ancestors<'_> {
+        Ancestors {
+            index: self,
+            next: self.ordinals.get(id).map_or(ROOT, |&i| self.parent[i]),
+        }
     }
 }
-pub(crate) struct Ancestors<'a> { index:&'a Parents, next:usize }
+pub(crate) struct Ancestors<'a> {
+    index: &'a Parents,
+    next: usize,
+}
 impl<'a> Iterator for Ancestors<'a> {
-    type Item=&'a str;
-    fn next(&mut self)->Option<Self::Item> {
-        if self.next==ROOT {return None;}
-        let at=self.next;self.next=self.index.parent[at];Some(self.index.ids[at].as_ref())
+    type Item = &'a str;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.next == ROOT {
+            return None;
+        }
+        let at = self.next;
+        self.next = self.index.parent[at];
+        Some(self.index.ids[at].as_ref())
     }
 }
 /// Camera invalidation also accepts a temporary map from other compilers.
 /// Dense parent walks hash the starting ID once, then follow integer edges.
 pub(crate) trait ParentLookup {
-    fn for_each_ancestor(&self,id:&str,visit:impl FnMut(&str));
+    fn for_each_ancestor(&self, id: &str, visit: impl FnMut(&str));
 }
 impl ParentLookup for Parents {
-    fn for_each_ancestor(&self,id:&str,mut visit:impl FnMut(&str)) {for id in self.ancestors(id) {visit(id);}}
+    fn for_each_ancestor(&self, id: &str, mut visit: impl FnMut(&str)) {
+        for id in self.ancestors(id) {
+            visit(id);
+        }
+    }
 }
-impl ParentLookup for HashMap<String,String> {
-    fn for_each_ancestor(&self,id:&str,mut visit:impl FnMut(&str)) {
-        let mut current=self.get(id);while let Some(id)=current {visit(id);current=self.get(id);}
+impl ParentLookup for HashMap<String, String> {
+    fn for_each_ancestor(&self, id: &str, mut visit: impl FnMut(&str)) {
+        let mut current = self.get(id);
+        while let Some(id) = current {
+            visit(id);
+            current = self.get(id);
+        }
     }
 }
 
@@ -75,8 +97,12 @@ pub(crate) struct RenderIndex {
 }
 impl RenderIndex {
     pub(crate) fn in_sketch_mask_chain(&self, id: &str) -> bool {
-        !self.sketch_mask_owners.is_empty() && (self.sketch_mask_owners.contains(id)
-            || self.parents.ancestors(id).any(|p| self.sketch_mask_owners.contains(p)))
+        !self.sketch_mask_owners.is_empty()
+            && (self.sketch_mask_owners.contains(id)
+                || self
+                    .parents
+                    .ancestors(id)
+                    .any(|p| self.sketch_mask_owners.contains(p)))
     }
     pub(crate) fn same_child_set(a: &[String], b: &[String]) -> bool {
         if a == b {
@@ -88,7 +114,7 @@ impl RenderIndex {
         let set: std::collections::HashSet<&str> = a.iter().map(String::as_str).collect();
         set.len() == a.len() && b.iter().all(|id| set.contains(id.as_str()))
     }
-    pub(crate) fn preserved_by(document:&Document,patch:&crate::editing::DocumentPatch)->bool {
+    pub(crate) fn preserved_by(document: &Document, patch: &crate::editing::DocumentPatch) -> bool {
         let pages_preserved = match patch.fields.get("pages") {
             None => true,
             Some(value) => serde_json::from_value::<Vec<crate::scene::Page>>(value.clone())
@@ -99,23 +125,37 @@ impl RenderIndex {
                         })
                 }),
         };
-        pages_preserved && !patch.fields.contains_key("schemaVersion")
-            && patch.nodes.iter().all(|(id,next)| {
-            document.nodes.get(id).zip(next.as_ref()).is_some_and(|(old,next)|
-                old.id==next.id&&Self::same_child_set(&old.children,&next.children)&&old.connector.is_some()==next.connector.is_some()
-                && crate::sketch_masks::starts(old)==crate::sketch_masks::starts(next)
-                && crate::sketch_fade::active(old)==crate::sketch_fade::active(next)
-                && old.boolean_operation.is_some()==next.boolean_operation.is_some()
-                && old.repeat.is_some()==next.repeat.is_some()
-                && old.spatial.is_some()==next.spatial.is_some()
-                && old.effects.iter().any(|e|e.visible&&e.kind=="noise")
-                    ==next.effects.iter().any(|e|e.visible&&e.kind=="noise")
-                && old.backdrop_effect().map(|e|e.kind.as_str())
-                    ==next.backdrop_effect().map(|e|e.kind.as_str())
-                && old.passes_backdrop()==next.passes_backdrop()
-                && old.instance.as_ref().is_some_and(|i| !i.slot_contents.is_empty())
-                    ==next.instance.as_ref().is_some_and(|i| !i.slot_contents.is_empty()))
-        })
+        pages_preserved
+            && !patch.fields.contains_key("schemaVersion")
+            && patch.nodes.iter().all(|(id, next)| {
+                document
+                    .nodes
+                    .get(id)
+                    .zip(next.as_ref())
+                    .is_some_and(|(old, next)| {
+                        old.id == next.id
+                            && Self::same_child_set(&old.children, &next.children)
+                            && old.connector.is_some() == next.connector.is_some()
+                            && crate::sketch_masks::starts(old) == crate::sketch_masks::starts(next)
+                            && crate::sketch_fade::active(old) == crate::sketch_fade::active(next)
+                            && old.boolean_operation.is_some() == next.boolean_operation.is_some()
+                            && old.repeat.is_some() == next.repeat.is_some()
+                            && old.spatial.is_some() == next.spatial.is_some()
+                            && old.effects.iter().any(|e| e.visible && e.kind == "noise")
+                                == next.effects.iter().any(|e| e.visible && e.kind == "noise")
+                            && old.backdrop_effect().map(|e| e.kind.as_str())
+                                == next.backdrop_effect().map(|e| e.kind.as_str())
+                            && old.passes_backdrop() == next.passes_backdrop()
+                            && old
+                                .instance
+                                .as_ref()
+                                .is_some_and(|i| !i.slot_contents.is_empty())
+                                == next
+                                    .instance
+                                    .as_ref()
+                                    .is_some_and(|i| !i.slot_contents.is_empty())
+                    })
+            })
     }
     pub(crate) fn new(document: &Document) -> Self {
         let len = document.nodes.len();
@@ -190,7 +230,9 @@ impl RenderIndex {
             }
             for child in &page.children {
                 if parents.ancestors(child).next().is_some()
-                    || page_of_root.insert(child.clone(), page.id.clone()).is_some()
+                    || page_of_root
+                        .insert(child.clone(), page.id.clone())
+                        .is_some()
                 {
                     simple_page_tree = false;
                 }
@@ -213,17 +255,35 @@ impl RenderIndex {
             background_blurs,
             page_of_root,
             simple_page_tree,
-            page_roots: document.pages.iter().flat_map(|page| page.children.iter().cloned()).collect(),
+            page_roots: document
+                .pages
+                .iter()
+                .flat_map(|page| page.children.iter().cloned())
+                .collect(),
         }
     }
 }
-#[cfg(test)]mod tests{
- use super::*;use serde_json::json;
- #[test]fn property_proof_does_not_retain_reparented_or_removed_edges(){
-  let doc:Document=serde_json::from_value(json!({"schemaVersion":16,"id":"d","name":"index","pages":[{"id":"p","name":"p","background":"#ffffff","children":["r"]}],"nodes":{"r":{"id":"r","kind":"frame","width":100,"height":100,"children":["n"]},"n":{"id":"n","kind":"rectangle","width":20,"height":20}}})).unwrap();
-  let mut changed=doc.clone();changed.nodes.get_mut("n").unwrap().width=40.;
-  let patch=crate::editing::DocumentPatch::between(&doc,&changed).unwrap();assert!(RenderIndex::preserved_by(&doc,&patch));
-  changed.nodes.get_mut("r").unwrap().children.clear();assert!(!RenderIndex::preserved_by(&doc,&crate::editing::DocumentPatch::between(&doc,&changed).unwrap()));
-  let mut removed=doc.clone();removed.nodes.remove("n");assert!(!RenderIndex::preserved_by(&doc,&crate::editing::DocumentPatch::between(&doc,&removed).unwrap()));
- }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn property_proof_does_not_retain_reparented_or_removed_edges() {
+        let doc:Document=serde_json::from_value(json!({"schemaVersion":16,"id":"d","name":"index","pages":[{"id":"p","name":"p","background":"#ffffff","children":["r"]}],"nodes":{"r":{"id":"r","kind":"frame","width":100,"height":100,"children":["n"]},"n":{"id":"n","kind":"rectangle","width":20,"height":20}}})).unwrap();
+        let mut changed = doc.clone();
+        changed.nodes.get_mut("n").unwrap().width = 40.;
+        let patch = crate::editing::DocumentPatch::between(&doc, &changed).unwrap();
+        assert!(RenderIndex::preserved_by(&doc, &patch));
+        changed.nodes.get_mut("r").unwrap().children.clear();
+        assert!(!RenderIndex::preserved_by(
+            &doc,
+            &crate::editing::DocumentPatch::between(&doc, &changed).unwrap()
+        ));
+        let mut removed = doc.clone();
+        removed.nodes.remove("n");
+        assert!(!RenderIndex::preserved_by(
+            &doc,
+            &crate::editing::DocumentPatch::between(&doc, &removed).unwrap()
+        ));
+    }
 }

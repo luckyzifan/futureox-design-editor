@@ -1,3 +1,5 @@
+import { validLatticeRect, regionalLattice, opticalArea, nextTargetSizes, matchesCrop } from './render-target-plan'
+import { displayTiming } from '../display-timing'
 import { KERNEL_ERROR_CODES } from '../error-codes'
 import { wide_image_gaussian_pixels, wide_image_gaussian_source_window } from '../../generated/design-kernel/design_kernel'
 import { hostedDenseByteFrame } from './source-bitmap-grid'
@@ -94,17 +96,12 @@ import { quantized_tent_kernel_rgba, rational_tent_kernel_rgba, rational_large_t
  * uploads, filter kernels and decoded images all share it. An allocation that
  * does not fit first evicts resources whose GPU commands provably completed
  * (oldest first), and only then fails explicitly. */
-// Initial admission before the first scene. renderAttempt selects the actual
-// physical working-set budget. This renderer runs in a Worker on both hosts:
-// window/desktop globals and system RAM are not available-VRAM measurements.
+// Initial admission only. renderAttempt selects the physical working-set budget.
 const SURFACE_BUDGET_BYTES = DEFAULT_GPU_WORKING_BUDGET_BYTES
 /** Frame-scratch reclamation starts once the ledger passes this share and
  * destroys at most one bounded batch per completed checkpoint cycle. */
 const RECLAIM_BATCH_BYTES = 48 * 1024 * 1024
 const RECLAIM_BATCH_RESOURCES = 64
-/** Past this share a completed checkpoint also drops least-recently-used
- * images; they reload through the same deterministic decoder when sampled
- * again, so no pixel value can change. */
 import { CONSTANT_RGBA_F32, CONSTANT_RGBA_U32, MATERIAL_FIELD_KINDS, containsRect, gaussianRadii, isLevelKey, isSamplingFieldOverGuardError, materialFieldKey, mipLevelsFor, noGeometryWords, numKey, rgb, rotatedLocalCaptureRect, sameSurface, samplingFieldOverGuard, sketchBackdropReach, sketchFrostAperture, sketchGradientRanksPacked, spreadPathKey, type AtlasPage, type ManagedImageLoader, type Surface, type GpuRendererHost,
 } from './renderer-surface-math'
 export {
@@ -123,14 +120,9 @@ import { viewportRuns } from './viewport-runs'
 export class GpuRenderer {
   private canvasBlurEnabled = import.meta.env.VITE_DESIGN_CANVAS_BLUR_FLOAT !== '0'
   private encodeYield = new EncodeYield()
-  private displayFrequencyHz?: number
+  private timing = displayTiming()
   setDisplayFrequencyHz(hz?: number) {
-    this.displayFrequencyHz = typeof hz === 'number' && Number.isFinite(hz) && hz >= 1 && hz <= 1000 ? hz : undefined
-  }
-  private interactiveEncodeSliceMs() {
-    const hz = this.displayFrequencyHz
-    if (hz === undefined || hz <= 60) return 4
-    return Math.min(4, Math.max(1.5, Math.floor((1000 / hz) * 0.45 * 2) / 2))
+    if (this.timing.hz !== hz) this.timing = displayTiming(hz)
   }
   private frameCurrent?: () => boolean
   private displayBackpressure = false
@@ -172,7 +164,7 @@ export class GpuRenderer {
           finally { this.checkpointMs += performance.now() - started }
           this.checkFrameCurrent()
           const encodeSliceMs = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-            this.scene?.queuedClippedMotion === true ? 1.5 : this.interactiveEncodeSliceMs()
+            this.scene?.queuedClippedMotion === true ? 1.5 : this.timing.encodeSliceMs
           this.encodeYield.begin(encodeSliceMs)
         } else this.driver.submitPending?.()
         const draws=this.driver.drawCalls,now=performance.now()
@@ -1576,10 +1568,7 @@ export class GpuRenderer {
     return output
   }
   private async cropTargets(targets: Surface[], output: Rect | undefined): Promise<Surface[]> {
-    if (!output || targets.every(target => {
-      const b = target.logicalBounds || target.rect
-      return Object.is(b.x, output.x) && Object.is(b.y, output.y) && Object.is(b.w, output.w) && Object.is(b.h, output.h)
-    })) return targets
+    if (!output || targets.every(target => matchesCrop(target, output))) return targets
     if (!this.driver.copyColorRegion) throw Error('Native painter stages require exact color copies')
     for (const target of targets) if (!exactBlendLattice([target.rect, output, target.logicalBounds || target.rect]) ||
         !containsRect(target.logicalBounds || target.rect, output)) throw Error('Native painter suffix exceeds its prefix')
@@ -1942,17 +1931,7 @@ export class GpuRenderer {
     if (!this.optimized || !this.driver.managed) return
     if((this.ledger.aliasesFor(dst.texture)||1)>1){this.fastWork.add('fastRegionalSharedReject');return}
     if(sources.some(s=>s.texture===dst.texture)){this.fastWork.add('fastRegionalFeedbackReject');return}
-    const validLatticeRect = (r: Rect) =>
-      Number.isInteger(r.x) && Math.abs(r.x) <= 1048576 &&
-      Number.isInteger(r.y) && Math.abs(r.y) <= 1048576 &&
-      Number.isInteger(r.w) && Math.abs(r.w) <= 1048576 &&
-      Number.isInteger(r.h) && Math.abs(r.h) <= 1048576
-    if (!validLatticeRect(bounds) || !validLatticeRect(dst.rect)) {
-      this.fastWork.add('fastRegionalLatticeReject'); return
-    }
-    for (let i = 0; i < sources.length; i++) {
-      if (!validLatticeRect(sources[i]!.rect)) { this.fastWork.add('fastRegionalLatticeReject'); return }
-    }
+    if (!regionalLattice(bounds, dst.rect, sources)) { this.fastWork.add('fastRegionalLatticeReject'); return }
     const region = intersect(bounds, dst.rect)
     if (!region.w || !region.h) return { region, before: undefined }
     // A full-surface update gains nothing from the extra copy.
@@ -2030,12 +2009,7 @@ export class GpuRenderer {
     const c = this.color(paint.color)
     if (!Number.isFinite(Math.fround(c[0])) || !Number.isFinite(Math.fround(c[1])) || !Number.isFinite(Math.fround(c[2])) ||
         !Number.isFinite(Math.fround(this.alpha(paint.color))) || !Number.isFinite(Math.fround(paint.opacity))) return
-    const valid = (r: Rect) =>
-      Number.isInteger(r.x) && Math.abs(r.x) <= 1048576 &&
-      Number.isInteger(r.y) && Math.abs(r.y) <= 1048576 &&
-      Number.isInteger(r.w) && Math.abs(r.w) <= 1048576 &&
-      Number.isInteger(r.h) && Math.abs(r.h) <= 1048576
-    if (valid(n.rect) && valid(mask.rect) && valid(dst.rect) && (!clip || valid(clip.rect)))
+    if (validLatticeRect(n.rect) && validLatticeRect(mask.rect) && validLatticeRect(dst.rect) && (!clip || validLatticeRect(clip.rect)))
       return clip ? intersect(intersect(n.rect, mask.rect), clip.rect) : intersect(n.rect, mask.rect)
   }
   private compactSolidNode(n: GpuNode, paint = n.fills[0]) {
@@ -8233,18 +8207,7 @@ export class GpuRenderer {
         readback, present, softwareRaster: scene.softwareRaster,
       })
     const workingTarget = scene.interactionWindow || scene.output || scene.extent
-    let opticalPixels = 0
-    if (nativeDisplay && scene.nativeInteraction && import.meta.env.VITE_DESIGN_OPTICAL_HEADROOM === '1') {
-      for (const id in scene.nodes) {
-        const n = scene.nodes[id]!
-        if (n.effects.some(e => e.visible && (e.kind === 'glass' || e.kind === 'background-blur'))) {
-          const hit = intersect(n.rect, scene.extent)
-          const area = hit.w * hit.h
-          if (area > opticalPixels) opticalPixels = area
-        }
-      }
-    }
-    this.frameBudget = workingSetBudget(workingTarget.w, workingTarget.h, nativeDisplay, opticalPixels, this.gpuWorkingBudgetMiB)
+    this.frameBudget = workingSetBudget(workingTarget.w, workingTarget.h, nativeDisplay, opticalArea(scene, !!nativeDisplay), this.gpuWorkingBudgetMiB)
     try { this.recordRuntimeConfiguration(scene, readback, present) }
     catch { this.activeRuntimeConfiguration = undefined /* diagnostics must not change rendering */ }
 
@@ -8294,17 +8257,7 @@ export class GpuRenderer {
     this.imageAxisFields = this.imageFieldBytes = 0
     this.beginKernelFrame()
     const trimLarge=nativeDisplay&&scene.nativeInteraction&&import.meta.env.VITE_DESIGN_TRIM_LARGE_POOL==='1'
-    let upcomingLargeSizes: Set<string> | undefined
-    if (trimLarge) {
-      upcomingLargeSizes = new Set<string>()
-      if (scene.extent) upcomingLargeSizes.add(`${scene.extent.w}:${scene.extent.h}`)
-      if (scene.output) upcomingLargeSizes.add(`${scene.output.w}:${scene.output.h}`)
-      if (workingTarget) upcomingLargeSizes.add(`${workingTarget.w}:${workingTarget.h}`)
-      for (const id in scene.nodes) {
-        const nr = scene.nodes[id]!.rect
-        if (nr) upcomingLargeSizes.add(`${nr.w}:${nr.h}`)
-      }
-    }
+    const upcomingLargeSizes = trimLarge ? nextTargetSizes(scene, workingTarget) : undefined
     // Reclaim sizes no longer used after a resize/zoom. A pool stamp ahead of
     // device completion is still a queued read, including deferred presentation.
     this.reapCompletedFreeTextures()
