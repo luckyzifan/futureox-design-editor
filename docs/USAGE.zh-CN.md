@@ -17,6 +17,6 @@
 
 - 纯本地边界（无云端协作 / 无 Web 后端）。本桌面客户端完全离线运行在本机文件与本机 SQLite 工作区上，不包含云端协作、服务器工作区、光标聊天、云端分支合并或 Web 后端连接（Web 编辑器与协作服务端统一在独立的 `futureox-design-web` 仓库维护；并行修改请通过独立 `.fd` 副本或外部 Git 协作，未支持的分支/合并请求均以 `unsupported_feature` 拒绝）。
 - 本地 MCP。在应用内开启本地自动化并授权所需会话，按指南配置适配器。用 `tools/list` 查看当前权限下可用操作，先读取文档身份与修订，再编辑和复核。[MCP 接入](ELECTRON_LOCAL_MCP.zh-CN.md) · [操作指南](../frontend/design-mcp/README.md)
-- 插件。打开普通编辑文档，选择「插件」，运行内置样例或载入符合约束的文件夹／压缩包。支持的 API 随插件宿主入口而异。[Figma 插件宿主](FIGMA_PLUGIN_HOST_V1.md)
+- 插件。打开普通编辑文档，选择「插件」，运行内置样例或载入符合约束的文件夹／压缩包；本地原生插件使用 `.nativeplugin` 文件夹或归档，并需要宿主策略文件按插件 ID、平台、SHA-256（可选 Ed25519 签名）授权。支持的格式、API 与平台边界见[插件支持矩阵](PLUGIN_SUPPORT_MATRIX_20261220.zh-CN.md)，Figma 细节见[Figma 插件宿主](FIGMA_PLUGIN_HOST_V1.md)，原生协议见[原生 CLI 插件 ABI](NATIVE_PLUGIN_ABI_20261220.zh-CN.md)。
 
 启动、构建、测试和打包见[桌面开发说明](../frontend/design-desktop/README.md#develop-and-test)与[本地测试使用方式](../testing/README.md)。
