@@ -159,6 +159,8 @@ const SKETCH_TEXT_SUPPLIER_SHIM = String.raw`
         const receiver = __cache[__selected.script].receiver
         const owner = __hasOwn(exports, key) ? exports : receiver
         const descriptor = __ownDescriptor(owner, key)
+        if (descriptor && !__hasOwn(descriptor, 'value'))
+          throw new Error('unsupported_api: Sketch data supplier ' + name + ' must be exported as a direct function')
         if (descriptor && __hasOwn(descriptor, 'value') && typeof descriptor.value === 'function')
           return owner === receiver ? arg => __apply(descriptor.value, receiver, [arg]) : descriptor.value
       }
