@@ -77,6 +77,7 @@ export class CameraReprojection {
   private heldCommandJump = false
   get holdingCommandJump() { return this.heldCommandJump }
   private gaps: HTMLDivElement[] = []
+  private gapBoxes: ([number, number, number, number] | undefined)[] = []
   private zoom?:number
   private width?: number
   private height?: number
@@ -220,7 +221,10 @@ export class CameraReprojection {
       for (let i = 0; i < 4; i++) {
         const box = boxes[i]
         if (!box || !box[2] || !box[3]) {
-          if (this.gaps[i]?.style.display === 'block') this.gaps[i].style.display = 'none'
+          if (this.gapBoxes[i]) {
+            this.gaps[i].style.display = 'none'
+            this.gapBoxes[i] = undefined
+          }
           continue
         }
         const [x,y,w,h] = box
@@ -230,7 +234,13 @@ export class CameraReprojection {
           gap.setAttribute('aria-hidden', 'true')
           Object.assign(gap.style, { position: 'absolute', pointerEvents: 'none', background: '#f5f5f5' })
         }
-        Object.assign(gap.style, { display: 'block', left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` })
+        const last = this.gapBoxes[i]
+        if (!last) gap.style.display = 'block'
+        if (last?.[0] !== x) gap.style.left = `${x}px`
+        if (last?.[1] !== y) gap.style.top = `${y}px`
+        if (last?.[2] !== w) gap.style.width = `${w}px`
+        if (last?.[3] !== h) gap.style.height = `${h}px`
+        this.gapBoxes[i] = box
       }
       this.pose = { active, tx: transform?.x, ty: transform?.y, scale: transform?.scale,
         width, height, backingWidth: backing?.width, backingHeight: backing?.height,
@@ -278,5 +288,5 @@ export class CameraReprojection {
       ? { x: shown.x, y: shown.y, scale, css: style.transform }
       : undefined
   }
-  dispose() { this.pose = undefined; this.cachedStage = null; this.history.dispose(); this.cancelZoomJumpTask?.(); this.cancelZoomJumpTask = undefined; clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.gaps.forEach(gap => gap.remove()); this.gaps = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
+  dispose() { this.pose = undefined; this.cachedStage = null; this.history.dispose(); this.cancelZoomJumpTask?.(); this.cancelZoomJumpTask = undefined; clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.heldOutward=false;this.heldCommandJump=false;this.displayedBacking=undefined;this.gaps.forEach(gap => gap.remove()); this.gaps = []; this.gapBoxes = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
 }
