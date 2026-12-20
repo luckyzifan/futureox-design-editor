@@ -135,10 +135,47 @@ function findOne(id, callback, startInInstance) {
 function findChildren(id, callback) {
   return host('children', { id: id }).ids.map(wrap).filter(function (node) { return !callback || callback(node) })
 }
+// Keep host paint provenance out of ordinary guest JSON. Enumerable symbols
+// follow object spread, but not a fresh Figma image-paint literal.
+const imagePaintOrigin = Symbol()
+function exposeImagePaints(fills) {
+  return fills.map(function (fill) {
+    if (fill.type === 'IMAGE' && typeof fill.__futureoxPaintOrigin === 'string') {
+      Object.defineProperty(fill, imagePaintOrigin, { value: fill.__futureoxPaintOrigin, enumerable: true })
+      delete fill.__futureoxPaintOrigin
+    }
+    return fill
+  })
+}
+function marshalImagePaints(fills) {
+  return fills.map(function (fill) {
+    if (!fill || typeof fill !== 'object') return fill
+    const result = { ...fill }
+    delete result.__futureoxPaintOrigin
+    if (typeof fill[imagePaintOrigin] === 'string') result.__futureoxPaintOrigin = fill[imagePaintOrigin]
+    return result
+  })
+}
 function wrap(id) {
   if (proxies.has(id)) return proxies.get(id)
   const proxy = new Proxy({ id: id }, {
     has: function (target, key) {
+      // Keep scene-node lock introspection consistent with the public getter.
+      if (key === 'locked') return !dead.has(id) && typeof read(id).locked === 'boolean'
+      // Match the fills property for supported Figma scene types. Some local
+      // nodes have storage fills without exposing Figma's fills mixin.
+      if (key === 'fills') {
+        if (dead.has(id)) return false
+        const snap = read(id)
+        switch (snap.type) {
+          case 'BOOLEAN_OPERATION': case 'COMPONENT': case 'COMPONENT_SET':
+          case 'ELLIPSE': case 'FRAME': case 'INSTANCE': case 'LINE':
+          case 'POLYGON': case 'RECTANGLE': case 'SECTION': case 'STAR':
+          case 'TEXT': case 'VECTOR':
+            return Object.prototype.hasOwnProperty.call(snap, key)
+          default: return false
+        }
+      }
       if (key === 'children' || key === 'appendChild' || key === 'insertChild') {
         if (dead.has(id)) return false
         const type = read(id).type
@@ -301,6 +338,8 @@ function wrap(id) {
       const snap = read(nodeId)
       if (prop === 'vectorNetwork' && snap.type === 'VECTOR') return host('readVectorNetwork', { id: nodeId })
       if (prop === 'vectorPaths' && snap.type === 'VECTOR') return host('readVectorPaths', { id: nodeId })
+      if (prop === 'fills' && Array.isArray(snap.fills)) return exposeImagePaints(snap.fills)
+      if (prop === 'layoutGrids' && Array.isArray(snap.layoutGrids)) return gridAutoCount(snap.layoutGrids, 0, Infinity)
       if (Object.prototype.hasOwnProperty.call(snap, prop)) return snap[prop]
       return undefined
     },
@@ -314,7 +353,7 @@ function wrap(id) {
         host('writeVectorPaths', { id: target.id, paths: value })
         return true
       }
-      host('patch', { id: target.id, props: { [prop]: value } })
+      host('patch', { id: target.id, props: { [prop]: prop === 'fills' && Array.isArray(value) ? marshalImagePaints(value) : value } })
       return true
     },
   })
@@ -327,6 +366,16 @@ function criteriaMatch(criteria, node) {
   if (criteria.pluginData || criteria.sharedPluginData) unsupported('findAllWithCriteria plugin data filter')
   for (let i = 0; i < criteria.types.length; i++) if (criteria.types[i] === node.type) return true
   return false
+}
+// Figma exposes Infinity for Auto rows/columns. Keep the bridge and model
+// finite; do not treat null, nonfinite sizes or a uniform GRID as Auto.
+function gridAutoCount(grids, from, to) {
+  if (!Array.isArray(grids) || grids.length > 32) return grids
+  return grids.map(function (grid) {
+    return grid && (grid.pattern === 'ROWS' || grid.pattern === 'COLUMNS') && grid.count === from
+      ? Object.assign({}, grid, { count: to })
+      : grid
+  })
 }
 function gridStyleProxy(id) {
   function read() {
@@ -342,8 +391,8 @@ function gridStyleProxy(id) {
     get key() { return id },
     get description() { return read().description || '' },
     set description(value) { host('gridStylePatch', { id: id, description: String(value ?? '') }) },
-    get layoutGrids() { return read().layoutGrids },
-    set layoutGrids(value) { host('gridStylePatch', { id: id, layoutGrids: value }) },
+    get layoutGrids() { return gridAutoCount(read().layoutGrids, 0, Infinity) },
+    set layoutGrids(value) { host('gridStylePatch', { id: id, layoutGrids: gridAutoCount(value, Infinity, 0) }) },
     remove: function () { host('gridStyleDelete', { id: id }) },
   }
 }
@@ -359,8 +408,8 @@ function styleProxy(id) {
     get name() { return read().name },
     set name(value) { host('stylePatch', { id: id, name: value }) },
     get key() { return id },
-    get description() { return '' },
-    set description(_value) {},
+    get description() { return read().description || '' },
+    set description(value) { host('stylePatch', { id: id, description: String(value ?? '') }) },
     get paints() { return read().paints },
     set paints(value) { host('stylePatch', { id: id, paints: value }) },
     get effects() { return read().effects },
@@ -711,6 +760,12 @@ const figma = {
       get id() { return id },
       get name() { return readDocument().name },
       get children() { return readDocument().pages.map(function (page) { return pageProxy(page.id) }) },
+      findChildren: function (callback) {
+        const pages = readDocument().pages
+        if (pages.length > FIND_LIMIT) throw new Error('findChildren visited more than ' + FIND_LIMIT + ' pages')
+        return pages.map(function (page) { return pageProxy(page.id) })
+          .filter(function (page) { return !callback || callback(page) })
+      },
       getPluginData: data.getPluginData,
       setPluginData: data.setPluginData,
       getPluginDataKeys: data.getPluginDataKeys,
@@ -1169,6 +1224,20 @@ globalThis.__deliverPluginCodegen = function () {
   finish()
   if (!done) return new Promise(function (resolve) { resolveWait = resolve })
 }
+// The desktop host supplies only the PNG from this canvas gesture.
+globalThis.__deliverPluginPngDrop = function (name, base64, x, y) {
+  const list = listeners.drop.slice()
+  if (!list.length) return false
+  cache.clear()
+  documentCache = null
+  const file = { name: name, type: 'image/png',
+    getBytesAsync: async function () { return base64DecodeLocal(base64) },
+  }
+  const event = { node: figma.currentPage, x: x, y: y, absoluteX: x, absoluteY: y, items: [], files: [file] }
+  let handled = false
+  for (const callback of list) if (callback(event) === false) handled = true
+  return handled
+}
 globalThis.__deliverPluginEvent = function (type, changes) {
   const list = (listeners[type] || []).slice()
   if (!list.length) return
@@ -1179,6 +1248,9 @@ globalThis.__deliverPluginEvent = function (type, changes) {
     dead.clear()
     event = changes || { documentChanges: [] }
     event.documentChanges = event.documentChanges.map(function (change) {
+      if (change.type === 'STYLE_CREATE' || change.type === 'STYLE_DELETE' || change.type === 'STYLE_PROPERTY_CHANGE') {
+        return Object.assign(change, { style: change.type === 'STYLE_DELETE' ? null : figma.getStyleById(change.id), origin: 'LOCAL' })
+      }
       const node = change.type === 'DELETE' ? { id: change.id, removed: true, type: change.nodeType } : wrap(change.id)
       if (change.type === 'DELETE') delete change.nodeType
       return Object.assign(change, { node: node, origin: 'LOCAL' })

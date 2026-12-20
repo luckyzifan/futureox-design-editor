@@ -97,20 +97,24 @@ export function analyticSolidLeaf(node: GpuNode | undefined, target: Rect, curve
 export function packAnalyticSolids(items: readonly AnalyticSolid[]) {
   if (items.length < 1 || items.length > ANALYTIC_SOLID_LIMIT || items.some(item => item.gradient)) throw new Error('Analytic solid batch size')
   const out = new Float32Array(items.length * ANALYTIC_SOLID_FLOATS)
-  items.forEach((item, index) => {
-    const at = index * ANALYTIC_SOLID_FLOATS
-    const program = item.program
-    const area = program.kind === 'area'
-    out.set([
-      item.path.x, item.path.y, item.path.w, item.path.h,
-      area ? program.first : 0, area ? program.count : 0, item.clip ?? 0, area ? 0 : 2,
-      ...(program.kind === 'rect' ? program.edges : [0, 0, 0, 0]),
-      item.rgb[0], item.rgb[1], item.rgb[2], item.alpha,
-      item.opacity, item.write.x, item.write.y, item.write.w,
-      item.write.h, item.group ?? 0, item.role ?? 0, 0,
-    ], at)
-  })
+  for (let i=0; i<items.length; i++) writeSolidRecord(out,i,items[i])
   return out
+}
+
+/** Same six vec4 words for isolated brush batches and the viewport grid.
+ * Populate the destination directly so a large viewport never allocates a
+ * second short-lived array for every brush or every 48-record window. */
+export function writeSolidRecord(out:Float32Array,index:number,item:AnalyticSolid,layerOpacity=0) {
+  const i=index*ANALYTIC_SOLID_FLOATS, p=item.program
+  out[i]=item.path.x; out[i+1]=item.path.y; out[i+2]=item.path.w; out[i+3]=item.path.h
+  out[i+4]=p.kind==='area'?p.first:0
+  out[i+5]=p.kind==='area'?p.count:0
+  out[i+6]=item.clip ?? 0
+  out[i+7]=p.kind==='area'?0:2
+  for (let j=0;j<4;j++) out[i+8+j]=p.kind==='rect'?p.edges[j]:0
+  out[i+12]=item.rgb[0]; out[i+13]=item.rgb[1]; out[i+14]=item.rgb[2]; out[i+15]=item.alpha
+  out[i+16]=item.opacity; out[i+17]=item.write.x; out[i+18]=item.write.y; out[i+19]=item.write.w
+  out[i+20]=item.write.h; out[i+21]=item.group ?? 0; out[i+22]=item.role ?? 0; out[i+23]=layerOpacity
 }
 
 /** Sequential batches. Overlapping footprints and shapes that cover at least

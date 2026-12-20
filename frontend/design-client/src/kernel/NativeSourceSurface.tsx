@@ -1,3 +1,6 @@
+import { subscribeDesktopMemoryPressure } from './memory-pressure'
+import { SourceTileCache } from './source-tile-cache'
+import { displayTextureBudget } from './gpu/display-budget'
 import {KERNEL_ERROR_CODES} from './error-codes'
 import {incompleteWideBandCohort} from './source-display-band'
 import {materialRegions,completeMaterialRegions,orderMaterialTiles,focalMaterialTiles,retainsVisibleMaterials} from './source-material-refinement'
@@ -37,11 +40,11 @@ import type {ResidentAcknowledgement} from './resident-presentation'
 import type {ResidentFrame} from './gpu/resident-presenter'
 import {tilesCoverBounds, type RasterTile} from './tile-cache'
 import {createRenderDiagnostics,PREFIX} from '../../../design-desktop/src/render-terminal-diagnostics.mjs'
-import {CameraReprojection,atomicPresentationContext,consumePresentationBitmap} from './camera-reprojection'
+import {CameraReprojection,atomicPresentationContext,consumePresentationBitmap,subscribeCoalescedPan,type PanFollowOwner} from './camera-reprojection'
 import {base64ToBytes} from '../shared/encoding'
 
 export type NativeSourceStatus={phase:'loading'|'refining'|'ready'|'limited'|'error';done:number;total:number;error?:string;sharp?:boolean;view?:CanvasCamera}
-type Props={hover?:import('../source-hover-detail').SourceHoverHub;overviewBoxes?:readonly OverviewMaterial[];contentFrames?:readonly {x:number;y:number;width:number;height:number}[];hidden?:boolean;parked?:boolean;panGestureActive?:boolean;underlay?:import('../source-opening-preview').SourceThumbnailCoverage;clipPath?:string;source?:SourceCanvasSnapshot;warm?:boolean;wheelView?:CanvasCamera;view:CanvasCamera;width:number;height:number;suppressStatusBadge?:boolean;
+type Props={navigationInputOwner?:object;hover?:import('../source-hover-detail').SourceHoverHub;overviewBoxes?:readonly OverviewMaterial[];contentFrames?:readonly {x:number;y:number;width:number;height:number}[];hidden?:boolean;parked?:boolean;panGestureActive?:boolean;underlay?:import('../source-opening-preview').SourceThumbnailCoverage;clipPath?:string;source?:SourceCanvasSnapshot;warm?:boolean;wheelView?:CanvasCamera;view:CanvasCamera;width:number;height:number;suppressStatusBadge?:boolean;
   onStatus?:(status:NativeSourceStatus)=>void;onPresented?:(frame:ResidentAcknowledgement,complete:boolean,regions?:readonly OverviewMaterial[])=>void}
 type Placement=RasterTile & {gpuTile:number}
 type Tile=TileResult&{serial:number;used:number;lastSubmission:number;placement?:Placement}
@@ -56,6 +59,14 @@ const SOURCE_PASTEBOARD = {
 // Wheel events can arrive several display frames apart. Keep advancing the
 // active zoom ladder between events instead of repeatedly settling a gesture.
 const SOURCE_WHEEL_QUIET_MS=100
+function sourceQuietWindowMs(hz?: number) {
+  if (typeof hz !== 'number' || !Number.isFinite(hz) || hz <= 60 || hz > 1000) return SOURCE_QUIET_MS
+  return Math.max(16, Math.min(SOURCE_QUIET_MS, Math.ceil(2000 / hz)))
+}
+function sourceWheelQuietWindowMs(hz?: number) {
+  if (typeof hz !== 'number' || !Number.isFinite(hz) || hz <= 60 || hz > 1000) return SOURCE_WHEEL_QUIET_MS
+  return Math.max(48, Math.min(SOURCE_WHEEL_QUIET_MS, Math.ceil(6000 / hz)))
+}
 
 /** Same native compiler/GPU/presenter, with source ownership in place of a
  * whole JS document. Tiles and camera submissions stay outside React state. */
@@ -94,6 +105,7 @@ export function NativeSourceSurface(props:Props){
     // and a disabled host switch keep the existing batch exactly.
     let power:PowerSnapshot=currentPowerSnapshot()
     const stopPower=subscribePowerState(next=>{power=next})
+    const stopNavigationInput=latest.current.navigationInputOwner?client.bindNavigationInput(latest.current.navigationInputOwner):undefined
     const diagnostics=createRenderDiagnostics({enabled:window.coreDesktop?.renderDiagnostics===true,session:Math.floor(Math.random()*1e12),sink:record=>console.log(PREFIX+JSON.stringify(record))})
     const preference=backendPreference()
     const profile=canvasSamplingProfile(renderExecutionPolicy,source.rasterProfile,preference,source.colorManaged)
@@ -122,8 +134,9 @@ export function NativeSourceSurface(props:Props){
     let startupPreview: {scale:number} | undefined
     const surface=outer.current!
     let underlayCovers=false
-    const project=()=>{
+    const project=(overrideView?:CanvasCamera)=>{
       const p=latest.current
+      const view=overrideView??p.view
       if (startupPreview && !backing) {
         // The host PNG occupies the ordinary display canvas until its first
         // worker bitmap. Only real GPU acknowledgements can mark it ready.
@@ -131,15 +144,18 @@ export function NativeSourceSurface(props:Props){
         // it is not certified past the preview ratio.
         element.style.visibility=''
         element.style.imageRendering='auto'
-        element.dataset.previewUpscaleRejected=String(!previewCameraScaleWithinLimit(startupPreview.scale,p.view.zoom))
-        const zoom=p.view.zoom/startupPreview.scale
+        element.dataset.previewUpscaleRejected=String(!previewCameraScaleWithinLimit(startupPreview.scale,view.zoom))
+        const zoom=view.zoom/startupPreview.scale
         element.style.width=element.width*zoom+'px'
         element.style.height=element.height*zoom+'px'
         element.style.transformOrigin='0 0'
-        element.style.transform='translate('+(p.view.x+source.bounds.x*p.view.zoom)+'px,'+(p.view.y+source.bounds.y*p.view.zoom)+'px)'
+        element.style.transform='translate('+(view.x+source.bounds.x*view.zoom)+'px,'+(view.y+source.bounds.y*view.zoom)+'px)'
         return {active:true,changed:true}
       }
-      const covers=!!backing && !!p.underlay?.current?.(p.view,p.width,p.height)
+      const safeCssScale = !backing || view.zoom <= backing.view.zoom * 16
+      const wantWillChange = (moving || Boolean(p.panGestureActive)) && !!backing && !!bitmapContext && safeCssScale ? 'transform' : ''
+      if (element.style.willChange !== wantWillChange) element.style.willChange = wantWillChange
+      const covers=!!backing && !!p.underlay?.current?.(view,p.width,p.height)
       if(covers!==underlayCovers){
         // The opening layer can sit below this surface. Its decoded pixels
         // must be visible when the native canvas gives way to that layer.
@@ -151,15 +167,25 @@ export function NativeSourceSurface(props:Props){
       // This includes an accepted mosaic from the turnaround. Compare the
       // weakest actual raster density to the decoded source thumbnails.
       const finerNativeBacking=covers && backing && retainedWorldScale>0 &&
-        !source.materialKeys && !source.viewportSubset && p.view.zoom>backing.view.zoom &&
-        backingCoversSettledSource(backing,p,density.current) &&
-        p.underlay?.current?.(p.view,p.width,p.height,'all',retainedWorldScale)
-      return projection.update(backing,p.view,p.width,p.height,!!bitmapContext,source.bounds,covers&&!finerNativeBacking)
+        !source.materialKeys && !source.viewportSubset && view.zoom>backing.view.zoom &&
+        backingCoversSettledSource(backing,{view,width:p.width,height:p.height},density.current) &&
+        p.underlay?.current?.(view,p.width,p.height,'all',retainedWorldScale)
+      return projection.update(backing,view,p.width,p.height,!!bitmapContext,source.bounds,covers&&!finerNativeBacking)
     }
+    // Imperative coalesced camera reprojection: follow 120/144/240 Hz trackpad
+    // and pointer gestures directly on the GPU compositor layer before React
+    // reconciliation commits, matching ResidentCompositeSurface.
+    const stopCoalescedPan=subscribeCoalescedPan(latest.current.navigationInputOwner as PanFollowOwner | undefined, live=>{
+      if(!alive||failed||suspended||latest.current.parked||(!backing&&!startupPreview))return
+      project(live)
+    })
     badge.className='kernel-status';badge.setAttribute('role','status');badge.setAttribute('aria-label','画布显示状态')
     Object.assign(badge.style,{position:'absolute',right:'14px',top:'var(--kernel-status-top, 12px)',fontSize:'11px',color:'#7b8190',zIndex:'5',...(latest.current.suppressStatusBadge?{opacity:'0'}:{})})
     outer.current!.append(badge)
-    const prefix=crypto.randomUUID(),cache=new Map<string,Tile>(),retired=new Map<number,number>()
+    const history = import.meta.env.VITE_DESIGN_SOURCE_TILE_BYTES !== '0'
+      ? new SourceTileCache<Tile>(Math.floor(displayTextureBudget(renderExecutionPolicy.gpuWorkingBudgetMiB) / 2))
+      : undefined
+    const prefix=crypto.randomUUID(),cache=history ?? new Map<string,Tile>(),retired=new Map<number,number>()
     // A displayed bitmap can outlive evicted GPU tiles. Its geometry remains
     // needed to prove the next zoom frame preserves all visible detail.
     const submittedPlacements=new Map<number,{tiles:Placement[];wheel:boolean;outward:boolean;progressive:boolean;mixed:boolean;zoomUnderlay:boolean;regions?:OverviewMaterial[];view:CanvasCamera;width:number;height:number;dpr:number}>()
@@ -319,13 +345,15 @@ export function NativeSourceSurface(props:Props){
 
     }
     const retire=(tile:Tile)=>{
-      tile.bitmap?.close()
-      if([...cache.values()].some(other=>other!==tile&&other.gpuTile===tile.gpuTile))return
+      if (tile.bitmap && !history?.owns(tile.bitmap)) tile.bitmap.close()
+      if (tile.gpuTile == null || (history ? history.owns(tile.gpuTile)
+        : [...cache.values()].some(other=>other!==tile&&other.gpuTile===tile.gpuTile))) return
       if(tile.gpuTile)retired.set(tile.gpuTile,Math.max(retired.get(tile.gpuTile)??0,tile.lastSubmission))
     }
     const cpuRepairs = new Set<string>()
     let repairDemand = '', repairTimer: ReturnType<typeof setTimeout> | undefined
     let cpuScratch: HTMLCanvasElement | undefined
+    let cpuPasteboardPattern: CanvasPattern | null | undefined
     let cpuContext:CanvasRenderingContext2D|null=null
     if(renderExecutionPolicy.cpuOnly){
       try{cpuContext=element.getContext('2d',{alpha:false})||element.getContext('2d')}catch{cpuContext=null}
@@ -385,8 +413,25 @@ export function NativeSourceSurface(props:Props){
           const left=Math.max(0,Math.floor(x0)),top=Math.max(0,Math.floor(y0))
           const right=Math.min(pixelWidth,Math.ceil(x1)),bottom=Math.min(pixelHeight,Math.ceil(y1))
           const cell=8
+          if (cpuPasteboardPattern === undefined && typeof document !== 'undefined') {
+            const tile = document.createElement('canvas')
+            tile.width = cell * 2; tile.height = cell * 2
+            const tctx = tile.getContext('2d')
+            if (tctx) {
+              tctx.fillStyle = pasteboardCoverageColor(0, 0, cell); tctx.fillRect(0, 0, cell, cell); tctx.fillRect(cell, cell, cell, cell)
+              tctx.fillStyle = pasteboardCoverageColor(cell, 0, cell); tctx.fillRect(cell, 0, cell, cell); tctx.fillRect(0, cell, cell, cell)
+              cpuPasteboardPattern = cpuContext.createPattern(tile, 'repeat')
+            } else {
+              cpuPasteboardPattern = null
+            }
+          }
           const stamp=(x:number,y:number,w:number,h:number)=>{
             if(w<=0||h<=0)return
+            if(cpuPasteboardPattern){
+              cpuContext.fillStyle=cpuPasteboardPattern
+              cpuContext.fillRect(x,y,w,h)
+              return
+            }
             for(let yy=y;yy<y+h;yy+=cell)for(let xx=x;xx<x+w;xx+=cell){
               cpuContext.fillStyle=pasteboardCoverageColor(xx,yy,cell)
               cpuContext.fillRect(xx,yy,Math.min(cell,x+w-xx),Math.min(cell,y+h-yy))
@@ -401,8 +446,9 @@ export function NativeSourceSurface(props:Props){
       const keys=new Set(tiles.map(tile=>tile.key))
       const keep=Math.max(32,tiles.length*3)
       const cohort=returnReuse?zoomOutRetentionCohort(recentNative,p.view.zoom*dpr):undefined
-      for(const tile of sourceTileRetirement(cache.values(),recentNative.values(),false,cohort)){
-        if(cache.size<=keep)break
+      for(const tile of cache.size>keep || history?.underPressure ? sourceTileRetirement(cache.values(),recentNative.values(),false,cohort) : []){
+        if(cache.size<=keep && !history?.underPressure)break
+        if(cache.size<=keep && tileIntersectsView(tile,p.view,p))continue
         if(keys.has(tile.key) || overview?.tiles.some(base=>base.key===tile.key) || stripOverview?.tiles.some(base=>base.key===tile.key))continue
         cache.delete(tile.key);retire(tile)
       }
@@ -454,8 +500,9 @@ export function NativeSourceSurface(props:Props){
         const preferLast=import.meta.env.VITE_DESIGN_SOURCE_RETURN_PRIORITY!=='0' && moving &&
           !!p.overviewBoxes && !!source.materialKeys && raster.scale<=1
         const wider=returnReuse?zoomOutRetentionCohort(recentNative,p.view.zoom*density.current):undefined
-        for(const tile of cache.size>keep?sourceTileRetirement(cache.values(),recentNative.values(),preferLast,wider,zoomReturn?.keys):[]){
-          if(cache.size<=keep)break
+        for(const tile of cache.size>keep || history?.underPressure ? sourceTileRetirement(cache.values(),recentNative.values(),preferLast,wider,zoomReturn?.keys):[]){
+          if(cache.size<=keep && !history?.underPressure)break
+          if(cache.size<=keep && (tile.lastSubmission>acknowledged || tileIntersectsView(tile,p.view,p)))continue
           if(keys.has(tile.key) || overview?.tiles.some(base=>base.key===tile.key) || stripOverview?.tiles.some(base=>base.key===tile.key))continue
           cache.delete(tile.key);retire(tile)
         }
@@ -596,12 +643,17 @@ export function NativeSourceSurface(props:Props){
         wanted={id,sequence,view:{...p.view},width:p.width,height:p.height,dpr:ratio,scale:raster.scale,complete:certify,mixed,demand,ids}
         if(backing&&backing.view.zoom===p.view.zoom&&(backing.view.x!==p.view.x||backing.view.y!==p.view.y))
           element.dataset.sourceCoverageExtend='pan'
+        const sourcePanGesture = (Boolean(p.panGestureActive) && !!backing && backing.view.zoom === p.view.zoom &&
+          (backing.view.x !== p.view.x || backing.view.y !== p.view.y)) || undefined
         // The presenter independently checks actual textures and physical coverage.
         emit({phase:'refining',done,total:tiles.length})
-        client.present({presentationId:id,view:p.view,width:p.width,height:p.height,dpr:ratio,items,allowBackground:!refining,...(zoomUnderlay?{zoomUnderlay:true}:{}),...(regions?{cameraPreview:{anchor:visible[0].gpuTile!}}:{})})
+        client.present({presentationId:id,view:p.view,width:p.width,height:p.height,dpr:ratio,items,allowBackground:!refining,...(sourcePanGesture?{panGesture:true}:{}),...(zoomUnderlay?{zoomUnderlay:true}:{}),...(regions?{cameraPreview:{anchor:visible[0].gpuTile!}}:{})})
       }catch(error){fail(error)}
     }
     const schedulePaint=()=>{if(alive&&!frameHandle)frameHandle=requestAnimationFrame(paint)}
+    const stopHistoryPressure = history && subscribeDesktopMemoryPressure(desktopBridge()?.memory, () => {
+      if (alive && history.pressure()) schedulePaint()
+    })
     const receive=(tile:TileResult)=>{
       if(!alive){tile.bitmap?.close();if(tile.gpuTile)client.releasePresented([tile.gpuTile]);return}
       if(tile.gpuTile==null&&!(renderExecutionPolicy.cpuOnly&&(tile.bitmap||tile.bytes?.length||tile.cpuDivisor===0))){tile.bitmap?.close();throw Error('完整源画布尚未取得 GPU 显示纹理')}
@@ -609,9 +661,12 @@ export function NativeSourceSurface(props:Props){
       const placement=gpuTile==null?undefined:{key,x,y,width,height,zoom,phaseX,phaseY,gutter,gpuTile}
       const old=cache.get(tile.key)
       const sameGpu=old!=null&&old.gpuTile!=null&&old.gpuTile===tile.gpuTile
-      if(old&&!sameGpu)retire(old)
+      if(!history&&old&&!sameGpu)retire(old)
+      const lastSubmission = sameGpu && old ? old.lastSubmission :
+        history && tile.gpuTile != null ? (retired.get(tile.gpuTile) ?? 0) : 0
       if(tile.gpuTile!=null)retired.delete(tile.gpuTile)
-      cache.set(tile.key,{...tile,placement,serial:sameGpu&&old?old.serial:++serial,used:++tick,lastSubmission:sameGpu&&old?old.lastSubmission:0})
+      cache.set(tile.key,{...tile,placement,serial:sameGpu&&old?old.serial:++serial,used:++tick,lastSubmission})
+      if(history&&old)retire(old)
       if(!tile.prefetch && plan().tiles.every(t=>cache.has(t.key))){
         cancelAnimationFrame(frameHandle)
         paint()
@@ -707,7 +762,7 @@ export function NativeSourceSurface(props:Props){
           return staged.overview.length
         },
         prefetchCount(){
-          if(wake)return 0
+          if(wake || history?.underPressure)return 0
           staged.prefetch=prefetch.filter(tile=>!cache.has(tile.key)&&!skippedPrefetch.has(tile.key))
           return staged.prefetch.length
         },
@@ -743,7 +798,7 @@ export function NativeSourceSurface(props:Props){
           // same plan keeps every tile across the following loops.
           const schedulePolicy=currentTileSchedulePolicy()
           const frameBudgetMs=selectNativeAdmissionFrameBudgetMs(
-            schedulePolicy.displayFrequencyHz ?? desktopBridge()?.displayFrequencyHz,
+            schedulePolicy.displayFrequencyHz,
             schedulePolicy.tileFrameBudgetMs,
           )
           const batchLimit=admission.limit(policyLimit,{tileMs:nativeTileMs,queueDepth:missing.length,queueFull},frameBudgetMs)
@@ -789,7 +844,7 @@ export function NativeSourceSurface(props:Props){
                 // Stage each accepted tile while the rest of its viewport is being drawn.
                 if(!alive||!workQueue.accepts(work,tile.key)){
                   tile.bitmap?.close()
-                  if(tile.gpuTile&&![...cache.values()].some(value=>value.gpuTile===tile.gpuTile))client.releasePresented([tile.gpuTile])
+                  if(tile.gpuTile && !(history?.owns(tile.gpuTile) ?? [...cache.values()].some(value=>value.gpuTile===tile.gpuTile)))client.releasePresented([tile.gpuTile])
                   return
                 }
                 batchDelivered++
@@ -852,7 +907,7 @@ export function NativeSourceSurface(props:Props){
     }
     client.onPresentation=stats=>{
       const bitmap=stats.bitmap as ImageBitmap|undefined
-      let bitmapApplied=false
+      let bitmapApplied=false, bitmapAcknowledged=false
       try {
       if(!alive||failed)return
       const submitted=stats.presented as ResidentAcknowledgement|undefined
@@ -950,6 +1005,10 @@ export function NativeSourceSurface(props:Props){
         partialMaterials=regional?planned:undefined
         element.style.clipPath=partialMaterials?sourcePageClip(partialMaterials,actual.view,actual.width,actual.height,true)??'':''
         consumePresentationBitmap(bitmapContext,element,bitmap);bitmapApplied=true
+        if (import.meta.env.VITE_DESIGN_PAN_BITMAP_PIPELINE !== '0') {
+          client.acceptPresentation?.(actual.presentationToken, true)
+          bitmapAcknowledged = true
+        }
         shownMaterials=partialMaterials??latest.current.overviewBoxes
         if(!regional)projection.history.capture(element,actual,source.bounds)
         if(window.coreDesktop?.renderDiagnostics){
@@ -1075,7 +1134,7 @@ export function NativeSourceSurface(props:Props){
       }
       }catch(error){fail(error)} finally {
         bitmap?.close()
-        if(bitmap)client.acceptPresentation?.((stats.presented as ResidentAcknowledgement|undefined)?.presentationToken,bitmapApplied)
+        if(bitmap&&!bitmapAcknowledged)client.acceptPresentation?.((stats.presented as ResidentAcknowledgement|undefined)?.presentationToken,bitmapApplied)
       }
     }
     wake.current=()=>{
@@ -1191,10 +1250,14 @@ export function NativeSourceSurface(props:Props){
       }
       // Wheel pans have no explicit release. Keep their existing motion
       // lattice between events on a large source so a brief gap cannot start
-      // an exact batch for an intermediate camera.
+      // an exact batch for an intermediate camera. Scale with host refresh rate
+      // above 60 Hz while keeping 60 Hz / unknown hosts identical.
+      const displayHz=currentTileSchedulePolicy().displayFrequencyHz
+      const baseQuietMs=sourceQuietWindowMs(displayHz)
+      const wheelQuietCapMs=sourceWheelQuietWindowMs(displayHz)
       const quietMs=continuousZoom&&lastInputAt-lastZoomAt<180
-        ? Math.min(SOURCE_WHEEL_QUIET_MS,Math.max(56,wheelInterval*2+8))
-        : pipelineFullSource&&backing&&panned&&!zoomChanged ? SOURCE_WHEEL_QUIET_MS : SOURCE_QUIET_MS
+        ? Math.min(wheelQuietCapMs,Math.max(Math.min(56,wheelQuietCapMs),wheelInterval*2+8))
+        : pipelineFullSource&&backing&&panned&&!zoomChanged ? wheelQuietCapMs : baseQuietMs
       idleTimer=moving&&!panHeld?setTimeout(()=>{
         if(!alive||failed||suspended)return
         moving=false
@@ -1239,7 +1302,7 @@ export function NativeSourceSurface(props:Props){
       }catch(error){if(alive)fail(error)}
     })()
     return()=>{
-      alive=false;wake.current=()=>{};syncBadge.current=()=>{};stopPower()
+      alive=false;wake.current=()=>{};syncBadge.current=()=>{};stopPower();stopNavigationInput?.();stopCoalescedPan();stopHistoryPressure?.()
       if(underlayCovers)Object.assign(surface.style,SOURCE_PASTEBOARD)
       if(hover&&hover.pick===pick){delete hover.pick;hover.refresh?.()}
       const settled=mounted.current&&!!bitmapContext&&!!source.materialKeys&&initialized&&!failed&&
@@ -1255,6 +1318,12 @@ export function NativeSourceSurface(props:Props){
         for(const tile of cache.values())if(tile.gpuTile)ids.add(tile.gpuTile)
         client.releasePresented([...ids]);parked.current={client,owner}
       }else client.dispose()
+      if (history) {
+        const bitmaps = new Set<ImageBitmap>()
+        for (const tile of history.values()) if (tile.bitmap) bitmaps.add(tile.bitmap)
+        history.clear()
+        for (const bitmap of bitmaps) bitmap.close()
+      }
       diagnostics.flush();diagnostics.close();projection.dispose()
       // Park only actual visible pixels, with the precise old material clip.
       const held=mounted.current&&bitmapContext&&backing&&(!backing.preview||!!partialMaterials)&&shownMaterials&&latest.current.overviewBoxes&&outer.current&&

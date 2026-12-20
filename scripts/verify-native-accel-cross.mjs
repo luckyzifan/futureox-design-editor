@@ -3,9 +3,9 @@
 // portability across macOS, Linux, and Windows on both x86_64 and ARM64, plus
 // host `cc` / `c++` verification for platform-native translation units.
 import { isMainScript } from './lib/invoked.mjs'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { availableParallelism, tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -57,7 +57,29 @@ export const AARCH64_ASM_ZIG_TARGETS = Object.freeze([
   'aarch64-linux-gnu',
 ])
 
-// Every translation unit `design-native-accel/build.rs` can compile. Portable
+// build.rs defines this macro for the C and C++ dispatchers together with
+// aarch64_kernels.S. Keep the existing portable builds as negative controls.
+export const AARCH64_ASM_CONSUMERS = Object.freeze(['simd_scan.c', 'gpu_buffer_simd.cpp'])
+
+function planAssemblyDispatch({ csrcDir, scratch, add, target, cc, cxx, cross }) {
+  for (const unit of AARCH64_ASM_CONSUMERS) {
+    const cpp = unit.endsWith('.cpp')
+    const command = cpp ? cxx : cc
+    const driver = cpp ? 'c++' : 'cc'
+    const out = path.join(scratch, `asm-${unit}-${target}.o`)
+    const flags = cpp ? ['-std=c++17', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off'] : ['-std=c11']
+    add(command, [
+      ...(cross ? [driver, '-target', target] : []),
+      ...flags, '-DFUTUREOX_HAVE_AARCH64_ASM', '-O3', '-Wall', '-Wextra', '-Werror',
+      '-I', csrcDir, '-c', path.join(csrcDir, unit), '-o', out,
+    ], `${target} ${unit} assembly dispatch`, out,
+      { tool: cross ? `${command} ${driver}` : command, unit, target, variant: 'asm-dispatch' })
+  }
+}
+
+export const CUDA_UNITS = Object.freeze(['preview_q12.cu'])
+
+// Every default translation unit `design-native-accel/build.rs` can compile. Portable
 // units build on each non-wasm target; the rest belong to one OS and are
 // cross-checked for that OS only.
 export const CHECKED_UNITS = Object.freeze([
@@ -127,15 +149,57 @@ function runCompile(cmd, args, label) {
   }
 }
 
-export function verifyNativeAccelCross({
-  repoRoot = repoRootDefault,
-  zigBin = process.env.ZIG || 'zig',
-  ccBin = process.env.CC || 'cc',
-  cxxBin = process.env.CXX || 'c++',
-  requireZig = false,
-  includeHostCc = true,
-  includeZig = true,
-} = {}) {
+function runCompileAsync(cmd, args, label) {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    let stdout = ''
+    let stderr = ''
+    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    const fail = error => {
+      if (settled) return
+      settled = true
+      reject(error)
+    }
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    child.on('error', error => {
+      fail(new Error(`${label} failed to spawn ${cmd}: ${error.message}`))
+    })
+    child.on('close', code => {
+      if (settled) return
+      if (code === 0) {
+        settled = true
+        resolve()
+        return
+      }
+      const detail = [stdout, stderr].filter(Boolean).join('\n').trim()
+      fail(new Error(`${label} exited ${code}${detail ? `:\n${detail}` : ''}`))
+    })
+  })
+}
+
+export const DEFAULT_VERIFY_CONCURRENCY = Math.max(1, Math.min(8, availableParallelism()))
+
+function checkJobOutput(job) {
+  if (job.outObj !== null && (!existsSync(job.outObj) || statSync(job.outObj).size <= 0)) {
+    throw new Error(`${job.label} produced no object output`)
+  }
+}
+
+function buildCheckPlan({
+  repoRoot,
+  zigBin,
+  ccBin,
+  cxxBin,
+  requireZig,
+  requireCuda,
+  nvccBin,
+  includeHostCc,
+  includeZig,
+  scratch,
+}) {
   const csrcDir = path.join(repoRoot, 'design-studio/crates/design-native-accel/csrc')
   const mobileFfiDir = path.join(repoRoot, 'design-studio/crates/design-mobile-ffi')
   const mobileHeader = path.join(mobileFfiDir, 'include/futureox_mobile_ffi.h')
@@ -150,6 +214,7 @@ export function verifyNativeAccelCross({
   const aarch64Asm = path.join(csrcDir, 'aarch64_kernels.S')
 
   const requiredFiles = [
+    ...CUDA_UNITS.map(unit => path.join(csrcDir, unit)),
     ...PORTABLE_C11_UNITS.map(u => path.join(csrcDir, u)),
     ...PORTABLE_CPP17_UNITS.map(u => path.join(csrcDir, u)),
     path.join(csrcDir, 'cpu_features.h'),
@@ -180,269 +245,323 @@ export function verifyNativeAccelCross({
     }
   }
 
-  const scratch = mkdtempSync(path.join(tmpdir(), 'futureox-native-accel-cross-'))
-  const checked = []
+  // Compile the shared ABI header standalone as C11 and C++17 so its
+  // `_Static_assert`/`static_assert` layout checks are exercised on every
+  // host and cross target, not only on platform translation units.
+  const abiCheckSource = [
+    '#include "abi_layout.h"',
+    'int futureox_abi_layout_check(void) {',
+    '    return (int)sizeof(FutureoxOutlineCmd) + (int)FUTUREOX_NATIVE_ABI_ALIGNOF(FutureoxOutlineCmd);',
+    '}',
+    '',
+  ].join('\n')
+  const abiCheckC = path.join(scratch, 'abi_layout_check.c')
+  const abiCheckCpp = path.join(scratch, 'abi_layout_check.cpp')
+  writeFileSync(abiCheckC, abiCheckSource)
+  writeFileSync(abiCheckCpp, abiCheckSource)
+
+  const jobs = []
   const skipped = []
+  const add = (cmd, args, label, outObj, entry) => {
+    jobs.push({ cmd, args, label, outObj, entry })
+  }
 
-  try {
-    // Compile the shared ABI header standalone as C11 and C++17 so its
-    // `_Static_assert`/`static_assert` layout checks are exercised on every
-    // host and cross target, not only on platform translation units.
-    const abiCheckSource = [
-      '#include "abi_layout.h"',
-      'int futureox_abi_layout_check(void) {',
-      '    return (int)sizeof(FutureoxOutlineCmd) + (int)FUTUREOX_NATIVE_ABI_ALIGNOF(FutureoxOutlineCmd);',
-      '}',
-      '',
-    ].join('\n')
-    const abiCheckC = path.join(scratch, 'abi_layout_check.c')
-    const abiCheckCpp = path.join(scratch, 'abi_layout_check.cpp')
-    writeFileSync(abiCheckC, abiCheckSource)
-    writeFileSync(abiCheckCpp, abiCheckSource)
+  if (requireCuda) {
+    if (process.arch !== 'x64' || !['linux', 'win32'].includes(process.platform))
+      throw Error('CUDA verification requires a Linux or Windows x64 host')
+    for (const unit of CUDA_UNITS) {
+      const out = path.join(scratch, unit + (process.platform === 'win32' ? '.obj' : '.o'))
+      add(nvccBin, ['-std=c++17', '-O3', '-c', path.join(csrcDir, unit), '-o', out],
+        `nvcc ${unit}`, out, { tool: nvccBin, unit, target: 'host', variant: 'cuda-preview' })
+    }
+  }
 
-    if (includeHostCc) {
-      if (haveHostCc(ccBin)) {
-        for (const unit of PORTABLE_C11_UNITS) {
-          const src = path.join(csrcDir, unit)
-          const outObj = path.join(scratch, `host-${unit}.o`)
-          runCompile(
-            ccBin,
-            ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', src, '-o', outObj],
-            `host cc ${unit}`,
-          )
-          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
-            throw new Error(`host cc ${unit} produced no object output`)
-          }
-          checked.push({ tool: ccBin, unit, target: 'host' })
-        }
-
-        const abiHostObj = path.join(scratch, 'host-abi_layout.h.o')
-        runCompile(
+  if (includeHostCc) {
+    if (haveHostCc(ccBin)) {
+      for (const unit of PORTABLE_C11_UNITS) {
+        const src = path.join(csrcDir, unit)
+        const outObj = path.join(scratch, `host-${unit}.o`)
+        add(
           ccBin,
-          ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', abiCheckC, '-o', abiHostObj],
-          'host cc abi_layout.h (C11)',
+          ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', src, '-o', outObj],
+          `host cc ${unit}`,
+          outObj,
+          { tool: ccBin, unit, target: 'host' },
         )
-        if (!existsSync(abiHostObj) || statSync(abiHostObj).size <= 0) {
-          throw new Error('host cc abi_layout.h (C11) produced no object output')
-        }
-        checked.push({ tool: ccBin, unit: 'abi_layout.h', target: 'host' })
+      }
 
-        if (process.arch === 'arm64') {
-          const hostObj = path.join(scratch, 'host-aarch64_kernels.o')
-          runCompile(
+      const abiHostObj = path.join(scratch, 'host-abi_layout.h.o')
+      add(
+        ccBin,
+        ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', abiCheckC, '-o', abiHostObj],
+        'host cc abi_layout.h (C11)',
+        abiHostObj,
+        { tool: ccBin, unit: 'abi_layout.h', target: 'host' },
+      )
+
+      if (process.arch === 'arm64' && ['darwin', 'linux'].includes(process.platform)) {
+        const hostObj = path.join(scratch, 'host-aarch64_kernels.o')
+        add(
+          ccBin,
+          ['-c', aarch64Asm, '-o', hostObj],
+          'host cc aarch64_kernels.S',
+          hostObj,
+          { tool: ccBin, unit: 'aarch64_kernels.S', target: 'host' },
+        )
+        if (haveHostCxx(cxxBin)) planAssemblyDispatch({ csrcDir, scratch, add, target: 'host', cc: ccBin, cxx: cxxBin })
+      }
+
+      if (process.platform === 'darwin') {
+        for (const [label, srcPath] of [
+          ['coretext_outline.c', coretextOutline],
+          ['apple_iosurface.c', appleIoSurface],
+        ]) {
+          const hostObj = path.join(scratch, `host-${label}.o`)
+          add(
             ccBin,
-            ['-c', aarch64Asm, '-o', hostObj],
-            'host cc aarch64_kernels.S',
+            ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', srcPath, '-o', hostObj],
+            `host cc ${label}`,
+            hostObj,
+            { tool: ccBin, unit: label, target: 'darwin-host' },
           )
-          if (!existsSync(hostObj) || statSync(hostObj).size <= 0) {
-            throw new Error('host cc aarch64_kernels.S produced no object output')
-          }
-          checked.push({ tool: ccBin, unit: 'aarch64_kernels.S', target: 'host' })
         }
-
-        if (process.platform === 'darwin') {
-          for (const [label, srcPath] of [
-            ['coretext_outline.c', coretextOutline],
-            ['apple_iosurface.c', appleIoSurface],
-          ]) {
-            const hostObj = path.join(scratch, `host-${label}.o`)
-            runCompile(
-              ccBin,
-              ['-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', srcPath, '-o', hostObj],
-              `host cc ${label}`,
-            )
-            if (!existsSync(hostObj) || statSync(hostObj).size <= 0) {
-              throw new Error(`host cc ${label} produced no object output`)
-            }
-            checked.push({ tool: ccBin, unit: label, target: 'darwin-host' })
-          }
-        }
-      } else {
-        skipped.push({ tool: ccBin, reason: 'host C compiler unavailable' })
       }
-
-      if (haveHostCxx(cxxBin)) {
-        for (const unit of PORTABLE_CPP17_UNITS) {
-          const src = path.join(csrcDir, unit)
-          const outObj = path.join(scratch, `host-${unit}.o`)
-          runCompile(
-            cxxBin,
-            ['-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', src, '-o', outObj],
-            `host c++ ${unit}`,
-          )
-          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
-            throw new Error(`host c++ ${unit} produced no object output`)
-          }
-          checked.push({ tool: cxxBin, unit, target: 'host' })
-        }
-
-        const abiHostCppObj = path.join(scratch, 'host-abi_layout-cpp.h.o')
-        runCompile(
-          cxxBin,
-          ['-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', abiCheckCpp, '-o', abiHostCppObj],
-          'host c++ abi_layout.h (C++17)',
-        )
-        if (!existsSync(abiHostCppObj) || statSync(abiHostCppObj).size <= 0) {
-          throw new Error('host c++ abi_layout.h (C++17) produced no object output')
-        }
-        checked.push({ tool: cxxBin, unit: 'abi_layout.h', target: 'host' })
-
-        const jniHostObj = path.join(scratch, 'host-futureox_jni_bridge.o')
-        runCompile(
-          cxxBin,
-          ['-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-Wall', '-Wextra', '-Werror', '-c', mobileJniCpp, '-o', jniHostObj],
-          'host c++ futureox_jni_bridge.cpp',
-        )
-        if (!existsSync(jniHostObj) || statSync(jniHostObj).size <= 0) {
-          throw new Error('host c++ futureox_jni_bridge.cpp produced no object output')
-        }
-        checked.push({ tool: cxxBin, unit: 'futureox_jni_bridge.cpp', target: 'host' })
-      } else {
-        skipped.push({ tool: cxxBin, reason: 'host C++ compiler unavailable' })
-      }
-
-      if (process.platform === 'darwin' && haveSwiftc()) {
-        runCompile(
-          'swiftc',
-          ['-typecheck', '-warnings-as-errors', '-import-objc-header', mobileHeader, mobileSwift],
-          'swiftc -typecheck FutureoxMobileEngine.swift',
-        )
-        checked.push({ tool: 'swiftc', unit: 'FutureoxMobileEngine.swift', target: 'darwin-host' })
-      }
+    } else {
+      skipped.push({ tool: ccBin, reason: 'host C compiler unavailable' })
     }
 
-    if (includeZig) {
-      if (haveZig(zigBin)) {
-        for (const unit of PORTABLE_C11_UNITS) {
-          const src = path.join(csrcDir, unit)
-          for (const target of CROSS_ZIG_TARGETS) {
-            const outObj = path.join(scratch, `${unit}-${target}.o`)
-            runCompile(
-              zigBin,
-              ['cc', '-target', target, '-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', src, '-o', outObj],
-              `zig cc (${target}) ${unit}`,
-            )
-            if (!existsSync(outObj) || statSync(outObj).size <= 0) {
-              throw new Error(`zig cc (${target}) ${unit} produced no object output`)
-            }
-            checked.push({ tool: `${zigBin} cc`, unit, target })
-          }
-        }
-
-        for (const target of CROSS_ZIG_TARGETS) {
-          const outObj = path.join(scratch, `abi_layout-c11-${target}.o`)
-          runCompile(
-            zigBin,
-            ['cc', '-target', target, '-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', abiCheckC, '-o', outObj],
-            `zig cc (${target}) abi_layout.h (C11)`,
-          )
-          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
-            throw new Error(`zig cc (${target}) abi_layout.h (C11) produced no object output`)
-          }
-          checked.push({ tool: `${zigBin} cc`, unit: 'abi_layout.h', target })
-        }
-
-        for (const unit of PORTABLE_CPP17_UNITS) {
-          const src = path.join(csrcDir, unit)
-          for (const target of CROSS_ZIG_TARGETS) {
-            const outObj = path.join(scratch, `${unit}-${target}.o`)
-            runCompile(
-              zigBin,
-              ['c++', '-target', target, '-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', src, '-o', outObj],
-              `zig c++ (${target}) ${unit}`,
-            )
-            if (!existsSync(outObj) || statSync(outObj).size <= 0) {
-              throw new Error(`zig c++ (${target}) ${unit} produced no object output`)
-            }
-            checked.push({ tool: `${zigBin} c++`, unit, target })
-          }
-        }
-
-        for (const target of CROSS_ZIG_TARGETS) {
-          const outObj = path.join(scratch, `abi_layout-cpp17-${target}.o`)
-          runCompile(
-            zigBin,
-            ['c++', '-target', target, '-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', abiCheckCpp, '-o', outObj],
-            `zig c++ (${target}) abi_layout.h (C++17)`,
-          )
-          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
-            throw new Error(`zig c++ (${target}) abi_layout.h (C++17) produced no object output`)
-          }
-          checked.push({ tool: `${zigBin} c++`, unit: 'abi_layout.h', target })
-        }
-
-        for (const target of CROSS_ZIG_TARGETS) {
-          const outObj = path.join(scratch, `futureox_jni_bridge-${target}.o`)
-          runCompile(
-            zigBin,
-            ['c++', '-target', target, '-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-Wall', '-Wextra', '-Werror', '-c', mobileJniCpp, '-o', outObj],
-            `zig c++ (${target}) futureox_jni_bridge.cpp`,
-          )
-          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
-            throw new Error(`zig c++ (${target}) futureox_jni_bridge.cpp produced no object output`)
-          }
-          checked.push({ tool: `${zigBin} c++`, unit: 'futureox_jni_bridge.cpp', target })
-        }
-
-        for (const target of AARCH64_ASM_ZIG_TARGETS) {
-          const outObj = path.join(scratch, `aarch64_kernels-${target}.o`)
-          runCompile(
-            zigBin,
-            ['cc', '-target', target, '-c', aarch64Asm, '-o', outObj],
-            `zig cc (${target}) aarch64_kernels.S`,
-          )
-          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
-            throw new Error(`zig cc (${target}) aarch64_kernels.S produced no object output`)
-          }
-          checked.push({ tool: `${zigBin} cc`, unit: 'aarch64_kernels.S', target })
-        }
-
-        for (const target of DWRITE_ZIG_TARGETS) {
-          const outObj = path.join(scratch, `dwrite_outline-${target}.o`)
-          runCompile(
-            zigBin,
-            ['c++', '-target', target, '-std=c++17', '-O3', '-Wall', '-Wextra', '-Werror', '-c', dwriteOutline, '-o', outObj],
-            `zig c++ (${target}) dwrite_outline.cpp`,
-          )
-          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
-            throw new Error(`zig c++ (${target}) dwrite_outline.cpp produced no object output`)
-          }
-          checked.push({ tool: `${zigBin} c++`, unit: 'dwrite_outline.cpp', target })
-        }
-
-        for (const target of LINUX_DMABUF_ZIG_TARGETS) {
-          const outObj = path.join(scratch, `linux_dmabuf-${target}.o`)
-          runCompile(
-            zigBin,
-            ['cc', '-target', target, '-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', linuxDmabuf, '-o', outObj],
-            `zig cc (${target}) linux_dmabuf.c`,
-          )
-          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
-            throw new Error(`zig cc (${target}) linux_dmabuf.c produced no object output`)
-          }
-          checked.push({ tool: `${zigBin} cc`, unit: 'linux_dmabuf.c', target })
-        }
-
-        for (const target of WIN_DXGI_ZIG_TARGETS) {
-          const outObj = path.join(scratch, `win_dxgi_shared-${target}.o`)
-          runCompile(
-            zigBin,
-            ['c++', '-target', target, '-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', winDxgiShared, '-o', outObj],
-            `zig c++ (${target}) win_dxgi_shared.cpp`,
-          )
-          if (!existsSync(outObj) || statSync(outObj).size <= 0) {
-            throw new Error(`zig c++ (${target}) win_dxgi_shared.cpp produced no object output`)
-          }
-          checked.push({ tool: `${zigBin} c++`, unit: 'win_dxgi_shared.cpp', target })
-        }
-      } else if (requireZig) {
-        throw new Error(`Zig toolchain (${zigBin}) is required by --require-zig but not installed`)
-      } else {
-        skipped.push({ tool: zigBin, reason: 'zig toolchain unavailable' })
+    if (haveHostCxx(cxxBin)) {
+      for (const unit of PORTABLE_CPP17_UNITS) {
+        const src = path.join(csrcDir, unit)
+        const outObj = path.join(scratch, `host-${unit}.o`)
+        add(
+          cxxBin,
+          ['-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', src, '-o', outObj],
+          `host c++ ${unit}`,
+          outObj,
+          { tool: cxxBin, unit, target: 'host' },
+        )
       }
+
+      const abiHostCppObj = path.join(scratch, 'host-abi_layout-cpp.h.o')
+      add(
+        cxxBin,
+        ['-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', abiCheckCpp, '-o', abiHostCppObj],
+        'host c++ abi_layout.h (C++17)',
+        abiHostCppObj,
+        { tool: cxxBin, unit: 'abi_layout.h', target: 'host' },
+      )
+
+      const jniHostObj = path.join(scratch, 'host-futureox_jni_bridge.o')
+      add(
+        cxxBin,
+        ['-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-Wall', '-Wextra', '-Werror', '-c', mobileJniCpp, '-o', jniHostObj],
+        'host c++ futureox_jni_bridge.cpp',
+        jniHostObj,
+        { tool: cxxBin, unit: 'futureox_jni_bridge.cpp', target: 'host' },
+      )
+    } else {
+      skipped.push({ tool: cxxBin, reason: 'host C++ compiler unavailable' })
     }
 
-    return { ok: true, checked, skipped }
+    if (process.platform === 'darwin' && haveSwiftc()) {
+      add(
+        'swiftc',
+        ['-typecheck', '-warnings-as-errors', '-import-objc-header', mobileHeader, mobileSwift],
+        'swiftc -typecheck FutureoxMobileEngine.swift',
+        null,
+        { tool: 'swiftc', unit: 'FutureoxMobileEngine.swift', target: 'darwin-host' },
+      )
+    }
+  }
+
+  if (includeZig) {
+    if (haveZig(zigBin)) {
+      for (const unit of PORTABLE_C11_UNITS) {
+        const src = path.join(csrcDir, unit)
+        for (const target of CROSS_ZIG_TARGETS) {
+          const outObj = path.join(scratch, `${unit}-${target}.o`)
+          add(
+            zigBin,
+            ['cc', '-target', target, '-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', src, '-o', outObj],
+            `zig cc (${target}) ${unit}`,
+            outObj,
+            { tool: `${zigBin} cc`, unit, target },
+          )
+        }
+      }
+
+      for (const target of CROSS_ZIG_TARGETS) {
+        const outObj = path.join(scratch, `abi_layout-c11-${target}.o`)
+        add(
+          zigBin,
+          ['cc', '-target', target, '-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', abiCheckC, '-o', outObj],
+          `zig cc (${target}) abi_layout.h (C11)`,
+          outObj,
+          { tool: `${zigBin} cc`, unit: 'abi_layout.h', target },
+        )
+      }
+
+      for (const unit of PORTABLE_CPP17_UNITS) {
+        const src = path.join(csrcDir, unit)
+        for (const target of CROSS_ZIG_TARGETS) {
+          const outObj = path.join(scratch, `${unit}-${target}.o`)
+          add(
+            zigBin,
+            ['c++', '-target', target, '-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', src, '-o', outObj],
+            `zig c++ (${target}) ${unit}`,
+            outObj,
+            { tool: `${zigBin} c++`, unit, target },
+          )
+        }
+      }
+
+      for (const target of CROSS_ZIG_TARGETS) {
+        const outObj = path.join(scratch, `abi_layout-cpp17-${target}.o`)
+        add(
+          zigBin,
+          ['c++', '-target', target, '-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', abiCheckCpp, '-o', outObj],
+          `zig c++ (${target}) abi_layout.h (C++17)`,
+          outObj,
+          { tool: `${zigBin} c++`, unit: 'abi_layout.h', target },
+        )
+      }
+
+      for (const target of CROSS_ZIG_TARGETS) {
+        const outObj = path.join(scratch, `futureox_jni_bridge-${target}.o`)
+        add(
+          zigBin,
+          ['c++', '-target', target, '-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-Wall', '-Wextra', '-Werror', '-c', mobileJniCpp, '-o', outObj],
+          `zig c++ (${target}) futureox_jni_bridge.cpp`,
+          outObj,
+          { tool: `${zigBin} c++`, unit: 'futureox_jni_bridge.cpp', target },
+        )
+      }
+
+      for (const target of AARCH64_ASM_ZIG_TARGETS) {
+        const outObj = path.join(scratch, `aarch64_kernels-${target}.o`)
+        add(
+          zigBin,
+          ['cc', '-target', target, '-c', aarch64Asm, '-o', outObj],
+          `zig cc (${target}) aarch64_kernels.S`,
+          outObj,
+          { tool: `${zigBin} cc`, unit: 'aarch64_kernels.S', target },
+        )
+        planAssemblyDispatch({ csrcDir, scratch, add, target, cc: zigBin, cxx: zigBin, cross: true })
+      }
+
+      for (const target of DWRITE_ZIG_TARGETS) {
+        const outObj = path.join(scratch, `dwrite_outline-${target}.o`)
+        add(
+          zigBin,
+          ['c++', '-target', target, '-std=c++17', '-O3', '-Wall', '-Wextra', '-Werror', '-c', dwriteOutline, '-o', outObj],
+          `zig c++ (${target}) dwrite_outline.cpp`,
+          outObj,
+          { tool: `${zigBin} c++`, unit: 'dwrite_outline.cpp', target },
+        )
+      }
+
+      for (const target of LINUX_DMABUF_ZIG_TARGETS) {
+        const outObj = path.join(scratch, `linux_dmabuf-${target}.o`)
+        add(
+          zigBin,
+          ['cc', '-target', target, '-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', linuxDmabuf, '-o', outObj],
+          `zig cc (${target}) linux_dmabuf.c`,
+          outObj,
+          { tool: `${zigBin} cc`, unit: 'linux_dmabuf.c', target },
+        )
+      }
+
+      for (const target of WIN_DXGI_ZIG_TARGETS) {
+        const outObj = path.join(scratch, `win_dxgi_shared-${target}.o`)
+        add(
+          zigBin,
+          ['c++', '-target', target, '-std=c++17', '-O3', '-fno-exceptions', '-fno-rtti', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-I', csrcDir, '-c', winDxgiShared, '-o', outObj],
+          `zig c++ (${target}) win_dxgi_shared.cpp`,
+          outObj,
+          { tool: `${zigBin} c++`, unit: 'win_dxgi_shared.cpp', target },
+        )
+      }
+    } else if (requireZig) {
+      throw new Error(`Zig toolchain (${zigBin}) is required by --require-zig but not installed`)
+    } else {
+      skipped.push({ tool: zigBin, reason: 'zig toolchain unavailable' })
+    }
+  }
+
+  return { jobs, skipped }
+}
+
+export function verifyNativeAccelCross({
+  repoRoot = repoRootDefault,
+  zigBin = process.env.ZIG || 'zig',
+  ccBin = process.env.CC || 'cc',
+  cxxBin = process.env.CXX || 'c++',
+  requireZig = false,
+  requireCuda = false,
+  nvccBin = process.env.NVCC || 'nvcc',
+  includeHostCc = true,
+  includeZig = true,
+} = {}) {
+  const scratch = mkdtempSync(path.join(tmpdir(), 'futureox-native-accel-cross-'))
+  try {
+    const plan = buildCheckPlan({
+      repoRoot, zigBin, ccBin, cxxBin, requireZig, requireCuda, nvccBin, includeHostCc, includeZig, scratch,
+    })
+    const checked = []
+    for (const job of plan.jobs) {
+      runCompile(job.cmd, job.args, job.label)
+      checkJobOutput(job)
+      checked.push(job.entry)
+    }
+    return { ok: true, checked, skipped: plan.skipped }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
+export async function verifyNativeAccelCrossParallel({
+  repoRoot = repoRootDefault,
+  zigBin = process.env.ZIG || 'zig',
+  ccBin = process.env.CC || 'cc',
+  cxxBin = process.env.CXX || 'c++',
+  requireZig = false,
+  requireCuda = false,
+  nvccBin = process.env.NVCC || 'nvcc',
+  includeHostCc = true,
+  includeZig = true,
+  concurrency = DEFAULT_VERIFY_CONCURRENCY,
+} = {}) {
+  const scratch = mkdtempSync(path.join(tmpdir(), 'futureox-native-accel-cross-'))
+  try {
+    const plan = buildCheckPlan({
+      repoRoot, zigBin, ccBin, cxxBin, requireZig, requireCuda, nvccBin, includeHostCc, includeZig, scratch,
+    })
+    const results = new Array(plan.jobs.length)
+    let next = 0
+    if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new RangeError('Invalid compile concurrency')
+    const workers = Math.min(concurrency, plan.jobs.length)
+    await Promise.all(Array.from({ length: workers }, async () => {
+      for (;;) {
+        const index = next++
+        if (index >= plan.jobs.length) return
+        const job = plan.jobs[index]
+        try {
+          await runCompileAsync(job.cmd, job.args, job.label)
+          checkJobOutput(job)
+          results[index] = { ok: true }
+        } catch (error) {
+          results[index] = { ok: false, error }
+        }
+      }
+    }))
+    const checked = []
+    for (let index = 0; index < plan.jobs.length; index++) {
+      const result = results[index]
+      if (!result.ok) throw result.error
+      checked.push(plan.jobs[index].entry)
+    }
+    return { ok: true, checked, skipped: plan.skipped }
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
@@ -450,9 +569,10 @@ export function verifyNativeAccelCross({
 
 if (isMainScript(import.meta.url)) {
   const requireZig = process.argv.includes('--require-zig')
+  const requireCuda = process.argv.includes('--require-cuda')
   const jsonMode = process.argv.includes('--json')
   try {
-    const result = verifyNativeAccelCross({ requireZig })
+    const result = await verifyNativeAccelCrossParallel({ requireZig, requireCuda })
     if (jsonMode) {
       console.log(JSON.stringify(result, null, 2))
     } else {

@@ -10,6 +10,17 @@ fn main() {
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if env::var_os("CARGO_FEATURE_CUDA_PREVIEW").is_some()
+        && target_arch == "x86_64"
+        && matches!(target_os.as_str(), "linux" | "windows")
+    {
+        println!("cargo::rerun-if-changed=csrc/preview_q12.cu");
+        cc::Build::new()
+            .cuda(true)
+            .cudart("static")
+            .file("csrc/preview_q12.cu")
+            .compile("futureox_cuda_preview");
+    }
     let aarch64_asm = target_arch == "aarch64"
         && target_env != "msvc"
         && matches!(target_os.as_str(), "macos" | "ios" | "linux" | "android");

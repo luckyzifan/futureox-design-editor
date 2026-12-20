@@ -70,7 +70,7 @@ async fn same_version_cannot_skip_integrity_on_the_connection_that_will_write() 
         .execute(&pool)
         .await
         .unwrap();
-    let error = WorkspaceStore::migrate(&pool).await.unwrap_err();
+    let error = WorkspaceStore::migrate(&pool, false).await.unwrap_err();
     assert_eq!(error.code, "WORKSPACE_CORRUPT");
     assert_eq!(scans(), before + 1);
     pool.close().await;

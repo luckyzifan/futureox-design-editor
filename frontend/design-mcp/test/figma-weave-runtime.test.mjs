@@ -666,3 +666,14 @@ test('caller-supplied local:* IDs never bypass localWeave:false or scope:read, a
   assert.equal(postAbort.ok, false)
   assert.equal(postAbort.error.code, 'backend_session_ended')
 })
+
+test('concurrent local model runs keep the bounded prediction cache at its cap', async () => {
+  const runtime = new LocalWeaveRuntime({ maxPredictions: 2 })
+  const results = await Promise.all(Array.from({ length: 5 }, (_, index) => runtime.runModel({
+    id: 'local:asset-inspect',
+    input: { assetId: `missing-${index}` },
+  })))
+  assert.equal(results.every(result => result.ok === true), true)
+  assert.equal(runtime.predictions.size, 2)
+  runtime.close()
+})

@@ -1,4 +1,6 @@
-import { documentTransition, peekChangedNodes } from './document-patch'
+import { editIndex, hasSketchSmartLayout } from './scene-dependencies'
+export { sceneDependencies, hasSketchSmartLayout } from './scene-dependencies'
+import { peekChangedNodes } from './document-patch'
 import type { ParentMap } from './geometry'
 import type { PoseTopology } from './kernel/translation-preview'
 import { hasInertSettledReferences } from './local-edit-proof'
@@ -11,76 +13,6 @@ export type PageEditScope = {
   ids: readonly string[]
   /** Ancestor or descendant geometry still needs the layout kernel. */
   layout: boolean
-}
-
-type EditIndex = {
-  parents: ParentMap
-  externalRefs: Set<string>
-  connectorTargets: Set<string>
-  pageChildren: readonly string[][]
-  hasPoseDisqualifiers: boolean
-  autoCorners: boolean
-}
-const indexes = new WeakMap<DesignDocument, EditIndex>()
-
-function pageChildrenMatch(doc: DesignDocument, index: EditIndex) {
-  return doc.pages.length === index.pageChildren.length && doc.pages.every((page, i) => page.children === index.pageChildren[i])
-}
-
-function nodeHasPoseDisqualifier(n: DesignNode): boolean {
-  return !!n.repeat || !!n.textPath || (!!n.instance?.slotContents && Object.keys(n.instance.slotContents).length > 0)
-}
-
-function buildIndex(doc: DesignDocument, knownParents?: ParentMap): EditIndex {
-  const parents = new Map<string, string>()
-  const externalRefs = new Set<string>()
-  const connectorTargets = new Set<string>()
-  let hasPoseDisqualifiers = false, autoCorners = false
-  if (!knownParents) for (const page of doc.pages) for (const id of page.children) parents.set(id, page.id)
-  for (const n of Object.values(doc.nodes)) {
-    autoCorners ||= !!n.autoCorners
-    if (!knownParents) for (const child of n.children) parents.set(child, n.id)
-    if (!hasPoseDisqualifiers && nodeHasPoseDisqualifier(n)) hasPoseDisqualifiers = true
-    if (n.connector) {
-      connectorTargets.add(n.id)
-      for (const endpoint of [n.connector.from.nodeId, n.connector.to.nodeId]) if (endpoint) {
-        externalRefs.add(endpoint)
-        connectorTargets.add(endpoint)
-      }
-    }
-    if (n.instance) {
-      externalRefs.add(n.instance.componentId)
-      for (const list of Object.values(n.instance.slotContents || {})) for (const id of list) externalRefs.add(id)
-    }
-    if (n.instanceOrigin) externalRefs.add(n.instanceOrigin.owner)
-  }
-  return {
-    parents: knownParents ?? parents,
-    externalRefs,
-    connectorTargets,
-    pageChildren: doc.pages.map(page => page.children),
-    hasPoseDisqualifiers: hasPoseDisqualifiers || autoCorners, autoCorners,
-  }
-}
-
-/** Immutable snapshots share one parent/reference index. Drafts are not cached. */
-function editIndex(doc: DesignDocument, knownParents?: ParentMap) {
-  const cached = indexes.get(doc)
-  if (cached && pageChildrenMatch(doc, cached)) return cached
-  let cursor = doc
-  for (let hop = 0; hop < 32; hop++) {
-    const link = documentTransition(cursor)
-    if (!link || link.structural || link.references) break
-    const inherited = indexes.get(link.before)
-    if (inherited && pageChildrenMatch(doc, inherited)) {
-      indexes.set(doc, inherited)
-      return inherited
-    }
-    cursor = link.before
-  }
-  const built = buildIndex(doc, knownParents)
-  indexes.set(doc, built)
-  return built
 }
 
 export function hasAutoCorners(doc: DesignDocument): boolean {
@@ -108,17 +40,21 @@ export function snapshotTargets(doc: DesignDocument, ids: readonly string[], top
 export function connectorIntoSubtree(doc: DesignDocument, ids: readonly string[]): boolean {
   const index = editIndex(doc)
   if (!index.connectorTargets.size || !ids.length) return false
-  const patched = new Set(ids)
-  for (const target of index.connectorTargets) {
-    let at: string | undefined = target
-    const seen = new Set<string>()
-    while (at && !seen.has(at)) {
-      if (patched.has(at)) return true
-      seen.add(at)
-      at = index.parents.get(at)
+  // Ancestors depend only on parent links and connector wiring. A shared
+  // branch is walked once across all targets and all pose-only revisions.
+  if (!index.connectorAncestors) {
+    const reached = new Set<string>()
+    for (const target of index.connectorTargets) {
+      let at: string | undefined = target
+      while (at && !reached.has(at)) {
+        reached.add(at)
+        at = index.parents.get(at)
+      }
     }
+    index.connectorAncestors = reached
   }
-  return false
+  const affected = index.connectorAncestors
+  return ids.some(id => affected.has(id))
 }
 
 function sameChildPermutation(a: readonly string[], b: readonly string[]): boolean {
@@ -141,21 +77,6 @@ function changedNodeFields(old: DesignNode, next: DesignNode): Set<string> | und
     if (!Object.is(old[key as keyof DesignNode], next[key as keyof DesignNode])) out.add(key)
   }
   return out
-}
-
-/** Imported Sketch Smart Layout groups reflow in the Rust kernel even though
- * `node.layout` stays null; the derived receipt lives in Sketch metadata,
- * or on the symbol master / template origin for symbol instances. */
-export function hasSketchSmartLayout(doc: DesignDocument, n: DesignNode): boolean {
-  const key = 'sketchSmartLayout'
-  const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as
-    Record<string, { bindings?: Record<string, unknown> }> | undefined
-  const direct = (id: string | undefined) => {
-    if (!id) return false
-    const target = doc.nodes[id]
-    return typeof target?.bindings?.[key] === 'string' || typeof metadata?.[id]?.bindings?.[key] === 'string'
-  }
-  return direct(n.id) || direct(n.instance?.componentId) || direct(n.instanceOrigin?.source)
 }
 
 function needsLayout(doc: DesignDocument, n: DesignNode): boolean {

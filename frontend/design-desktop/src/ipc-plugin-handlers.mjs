@@ -24,6 +24,7 @@ function publicDeclaredPlugin(plugin) {
 }
 
 export function createDesktopPluginHost({
+  runSketchResource,
   app,
   BrowserWindow,
   dialog,
@@ -55,6 +56,7 @@ export function createDesktopPluginHost({
   function pluginDirectoryHost() {
     if (!pluginDirectories) {
       pluginDirectories = createPluginDirectoryHost({
+        runSketchResource,
         nativePolicyPath: path.join(getProfileRoot(), 'native-plugin-policy.json'),
         nativeStoragePath: path.join(getProfileRoot(), 'native-plugin-storage.json'),
       })

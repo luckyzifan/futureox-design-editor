@@ -1,7 +1,5 @@
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, watch, writeFileSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
-import { tmpdir } from 'node:os'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync, watch } from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { crc32 as nodeCrc32, inflateRawSync } from 'node:zlib'
@@ -165,20 +163,7 @@ function readSketchResourceSync(root, name, limit = PLUGIN_SKETCH_RESOURCE_FILE_
   } finally { closeSync(fd) }
 }
 
-function sketchResourceKind(bytes, name) {
-  const head = Buffer.from(bytes.subarray(0, Math.min(bytes.length, 160))).toString('utf8').split(/\r?\n/, 1)[0] || ''
-  if (/^\s*#!.*\bnode(?:js)?\b/i.test(head) || /\.(?:cjs|mjs|js)$/i.test(name)) return 'node'
-  if (/^\s*#!.*\/(?:ba|z|da)?sh\b/i.test(head)) return 'shell'
-  return 'binary'
-}
 
-function cleanProcessEnv(extra = {}) {
-  const env = { FUTUREOX_PLUGIN_RESOURCE: '1', ...extra }
-  for (const key of ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'HOME', 'USERPROFILE']) {
-    if (typeof process.env[key] === 'string') env[key] = process.env[key]
-  }
-  return env
-}
 
 export function pluginRelativeParts(value, typeSource = false, sketchScript = false) {
   if (typeof value !== 'string' || value.length < 1 || value.length > 180) throw new Error('Invalid plugin file')
@@ -852,7 +837,7 @@ function buildGrantMetadata(manifestText, manifestPath, sketchFiles = [], sketch
   }
 }
 
-export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStoragePath = null } = {}) {
+export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStoragePath = null, runSketchResource } = {}) {
   const grants = new Map()
   let declared = new Map()
   let picked = null
@@ -1087,58 +1072,27 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       if (grants.get(id) !== entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
       return { files }
     },
-    /** Run one executable from the admitted package Resources directory.
-     * No caller path is executable; no shell is used. */
+    // A package read grant cannot authorize a process. Only a runner supplied
+    // by the trusted desktop host can approve the exact bytes and arguments.
     exec(id, request) {
       const entry = grants.get(id)
-      if (!entry || !entry.parsed.sketch) throw Object.assign(new Error('Plugin process permission is unavailable'), { code: 'PLUGIN_GRANT' })
+      const deny = () => { throw Object.assign(new Error('Plugin tool not authorized'), { code: 'PLUGIN_PROCESS_DENIED' }) }
+      if (!entry?.parsed.sketch || typeof runSketchResource !== 'function') return deny()
       const name = parseSketchResourceReference(request?.file)
-      if (!name || !entry.sketchResourceSet?.has(name)) throw Object.assign(new Error('Only admitted package resources may be executed'), { code: 'PLUGIN_PROCESS_DENIED' })
-      const args = Array.isArray(request?.args) ? request.args.map(String) : []
-      if (args.length > 128 || args.reduce((sum, arg) => sum + arg.length, 0) > 16_384) throw new Error('Plugin process arguments exceed the host limit')
-      let tempDir = null
-      try {
-        let executable, bytes
-        if (entry.kind === 'archive') {
-          tempDir = mkdtempSync(path.join(tmpdir(), 'futureox-plugin-exec-'))
-          for (const [resource, data] of entry.resourceFiles ?? []) {
-            const target = path.join(tempDir, ...resource.split('/'))
-            mkdirSync(path.dirname(target), { recursive: true })
-            writeFileSync(target, data, { mode: resource === name ? 0o700 : 0o600 })
-          }
-          bytes = entry.resourceFiles?.get(name)
-          executable = path.join(tempDir, ...name.split('/'))
-        } else {
-          bytes = readSketchResourceSync(entry.sketchResourceRoot, name)
-          executable = path.resolve(realpathSync(entry.sketchResourceRoot), ...name.split('/'))
-        }
-        if (!bytes) throw new Error('Sketch package resource is missing')
-        const kind = sketchResourceKind(bytes, name)
-        let file = executable
-        let spawnArgs = args
-        const env = cleanProcessEnv()
-        if (kind === 'node') {
-          file = process.execPath
-          spawnArgs = [executable, ...args]
-          if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1'
-        } else if (process.platform === 'win32' && (kind === 'shell' || /\.(?:cmd|bat)$/i.test(name))) {
-          file = process.env.ComSpec || 'cmd.exe'
-          spawnArgs = ['/d', '/s', '/c', `"${executable}" ${args.join(' ')}`]
-        } else if (process.platform !== 'win32' && kind === 'shell') {
-          file = '/bin/sh'
-          spawnArgs = [executable, ...args]
-        }
-        const timeout = Math.min(8000, Math.max(100, Number(request?.timeoutMs) || 8000))
-        const result = spawnSync(file, spawnArgs, {
-          cwd: tempDir || path.dirname(executable), env, encoding: 'utf8', timeout,
-          maxBuffer: PLUGIN_SKETCH_RESOURCE_BYTES, input: typeof request?.input === 'string' ? request.input : undefined,
-          windowsHide: true, shell: false,
-        })
-        if (result.error) throw Object.assign(new Error(result.error.message.slice(0, 500)), { code: 'PLUGIN_PROCESS_FAILED' })
-        return { status: result.status ?? 1, stdout: typeof result.stdout === 'string' ? result.stdout : '', stderr: typeof result.stderr === 'string' ? result.stderr : '' }
-      } finally {
-        if (tempDir) rmSync(tempDir, { recursive: true, force: true })
-      }
+      if (!name || !entry.sketchResourceSet?.has(name) || request.cwd !== undefined) return deny()
+      const args = request.args ?? []
+      if (!Array.isArray(args) || args.length > 128 || args.some(a => typeof a !== 'string' || a.includes('\0')) ||
+          args.reduce((n, arg) => n + Buffer.byteLength(arg), 0) > 16_384)
+        throw new Error('Plugin process arguments exceed the host limit')
+      if (request.input !== undefined && (typeof request.input !== 'string' || Buffer.byteLength(request.input) > 1024 * 1024))
+        return deny()
+      const bytes = entry.kind === 'archive' ? entry.resourceFiles?.get(name) : readSketchResourceSync(entry.sketchResourceRoot, name)
+      if (!bytes?.length || grants.get(id) !== entry) return deny()
+      const result = runSketchResource({ name, bytes: Buffer.from(bytes), args: [...args], input: request.input })
+      if (!result || !Number.isSafeInteger(result.status) ||
+          typeof result.stdout !== 'string' || typeof result.stderr !== 'string' ||
+          Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) > 1024 * 1024) return deny()
+      return { status: result.status, stdout: result.stdout, stderr: result.stderr }
     },
     /** Execute one host-authorized native CLI plugin. Execution is always
      * re-authorized from the host policy file and the exact executable bytes. */

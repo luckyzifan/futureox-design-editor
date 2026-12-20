@@ -1898,7 +1898,7 @@ impl VectorEngine {
             .fonts
             .node_layout(&node, font::node_wrap_limit(&node))
             .map_err(|e| JsValue::from_str(&e))?;
-        serde_json::to_string(&layout).map_err(|e| JsValue::from_str(&format!("{e}")))
+        layout.query_json().map_err(|e| e.to_string().into())
     }
     pub fn text_vertical_measurement(&self, node: &str) -> Result<String, JsValue> {
         let node: scene::Node =
@@ -2600,8 +2600,7 @@ pub fn binfmt_decode(bytes: &[u8]) -> Result<String, JsValue> {
     crate::binfmt::decode_authored_json(bytes).map_err(|e| JsValue::from_str(&e))
 }
 
-/// Handle-based editing surface: nodes, facets, ops, undo and tiles
-/// without per-call JSON shuttling.
+mod graph_delta;
 #[wasm_bindgen]
 pub struct GraphApi {
     inner: graph_api::GraphApi,

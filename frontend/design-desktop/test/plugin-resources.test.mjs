@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { mkdtemp, mkdir, rm, symlink, unlink, writeFile } from 'node:fs/promises'
@@ -59,6 +60,15 @@ const manifest = JSON.stringify({
   commands: [{ identifier: 'run', name: 'Run', script: 'run.js', handler: 'onRun' }],
 })
 const runScript = '#!/usr/bin/env node\nprocess.stdout.write(process.argv.slice(2).join("|"))\n'
+
+function runSketchResource({ name, bytes, args }) {
+  assert.equal(name, 'work/run.js')
+  assert.equal(bytes.toString('utf8'), runScript)
+  const stdout = execFileSync(process.execPath, ['--permission', '-e', runScript, '--', 'test-fixture', ...args],
+    { timeout: 5000, encoding: 'utf8', env: {} })
+  return { status: 0, stdout, stderr: '' }
+}
+
 const pluginScript = 'function onRun() { figma.closePlugin() }'
 
 async function writeSketchPlugin(directory) {
@@ -98,7 +108,11 @@ test('desktop folder grants enumerate, read, and execute only admitted Sketch re
     assert.equal(scanned.plugins.length, 1)
     assert.deepEqual(scanned.plugins[0].sketchResources, ['art/bytes.bin', 'hello.txt', 'work/run.js'])
 
-    const host = createPluginDirectoryHost()
+    const host = createPluginDirectoryHost({ runSketchResource })
+    const readOnly = createPluginDirectoryHost()
+    const [readGrant] = readOnly.enableDeclared(scanned.plugins)
+    assert.throws(() => readOnly.exec(readGrant.grant, { file: 'work/run.js', args: [] }),
+      error => error.code === 'PLUGIN_PROCESS_DENIED')
     const [enabled] = host.enableDeclared(scanned.plugins)
     assert.deepEqual(enabled.sketchResources, ['art/bytes.bin', 'hello.txt', 'work/run.js'])
 
@@ -151,7 +165,7 @@ test('desktop archive grants keep resources private and execute materialized bun
     }
     const archive = path.join(root, 'Res.sketchplugin.zip')
     await writeFile(archive, buildZip(entries))
-    const host = createPluginDirectoryHost()
+    const host = createPluginDirectoryHost({ runSketchResource })
     const opened = await host.takeArchive(archive)
     assert.equal(opened.sketchResources.length, 1238)
     assert.equal(opened.sketchResources[0], 'assets/asset-0.txt')
@@ -178,6 +192,7 @@ test('desktop IPC handlers expose Sketch resources and gate synchronous process 
     let execListener = null
     const win = { isDestroyed: () => false, webContents: Object.assign(new EventEmitter(), { send() {} }) }
     const desktopHost = createDesktopPluginHost({
+      runSketchResource,
       app: { getPath: () => root },
       BrowserWindow: class extends EventEmitter {
         constructor() {

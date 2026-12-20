@@ -54,14 +54,12 @@ it('exposes portable packaged resource path objects and rejects traversal compon
 
 it('only executes admitted bundle resources and supports a host-owned process runner', async () => {
   const resource = { 'tool/run.js': new TextEncoder().encode('#!/usr/bin/env node\nprocess.stdout.write("offline")\n') }
-  const offline = await openPlugin(editor(), bundle(`
+  await expect(openPlugin(editor(), bundle(`
     const { execSync } = require('@skpm/child_process')
     function onRun(context) {
       const tool = context.plugin.urlForResourceNamed('tool/run.js').path()
       figma.closePlugin(JSON.stringify({ out: execSync(tool + ' one "two words"', { encoding: 'utf8' }) }))
-    }`, resource))
-  expect(JSON.parse(offline.closeMessage)).toEqual({ out: 'offline' })
-  offline.close()
+    }`, resource))).rejects.toMatchObject({ code: 'process_denied' })
 
   const calls: unknown[] = []
   const hosted = await openPlugin(editor(), bundle(`

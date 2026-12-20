@@ -636,7 +636,7 @@ test('display frequency pushes forward only validated decimals or undefined', ()
 test('workspace, font and clipboard APIs are frozen fixed-method bridges', async () => {
   const { api, calls } = load()
   for (const key of ['workspace', 'fonts', 'clipboard']) assert.equal(Object.isFrozen(api[key]), true)
-  for (const [name, channel] of [['list','workspace-list'],['open','workspace-open'],['commit','workspace-commit'],['trash','workspace-trash'],['revisions','workspace-revisions'],['restore','workspace-restore']]) {
+  for (const [name, channel] of [['list','workspace-list'],['open','workspace-open'],['nodes','workspace-nodes'],['commit','workspace-commit'],['trash','workspace-trash'],['revisions','workspace-revisions'],['restore','workspace-restore']]) {
     const value = { id: 'document' }
     await api.workspace[name](value)
     assert.deepEqual(calls.at(-1), [`design-desktop:${channel}`, value])
@@ -970,4 +970,18 @@ test('preload host import pickers use fixed kind markers on the import picker ch
   await api.pickFontFiles()
   assert.equal(calls.at(-1)[0], 'design-desktop:pick-import-files')
   assert.equal(calls.at(-1)[1].kind, 'fonts')
+})
+
+test('trusted CPU tile cap is immutable, bounded by the original default and absent on older hosts', () => {
+  assert.equal(load().api.renderPolicy.cpuTileWorkers, undefined)
+  assert.equal(load(['?cpuTileWorkers=8']).api.renderPolicy.cpuTileWorkers, undefined)
+  for (const cap of [1, 4, 8]) {
+    const policy = load([`--core-cpu-tile-workers=${cap}`]).api.renderPolicy
+    assert.equal(policy.cpuTileWorkers, cap)
+    assert.throws(() => { policy.cpuTileWorkers = 16 }, TypeError)
+  }
+  for (const bad of ['', '0', '9', '-1', '01', '8 ', '1e0', '2.0', '2\n'])
+    assert.throws(() => load([`--core-cpu-tile-workers=${bad}`]), /core-cpu-tile-workers/)
+  assert.throws(() => load(['--core-cpu-tile-workers']), /core-cpu-tile-workers/)
+  assert.throws(() => load(['--core-cpu-tile-workers=1', '--core-cpu-tile-workers=8']), /occur once/)
 })

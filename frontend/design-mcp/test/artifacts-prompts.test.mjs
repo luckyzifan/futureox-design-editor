@@ -32,6 +32,7 @@ test('artifact retention is bounded and does not cache failed/made-up outputs', 
 test('workflow prompts are bounded, schema-aware client instructions', () => {
   assert.deepEqual(DESIGN_PROMPTS.map(prompt => prompt.name), ['design_generation', 'design_to_code', 'create_design_system_rules'])
   const prompt = getDesignPrompt('design_generation', { brief: 'Build an invoice form' })
+  assert.match(prompt.messages[0].content.text, /design_document_exportFiles.*expectedRevision.*params.formats/)
   assert.match(prompt.messages[0].content.text, /bounded, atomic schema-aware batch/)
   assert.match(prompt.messages[0].content.text, /Do not execute arbitrary JavaScript/)
   assert.match(getDesignPrompt('design_to_code').messages[0].content.text, /do not change the design unless/i)
@@ -120,4 +121,30 @@ test('SVGZ exports become exact binary resources with precision metadata preserv
   assert.equal(output.value.result.base64, undefined)
   assert.equal(output.value.result.precisionLossy, true)
   assert.deepEqual(output.value.result.options, response.result.options)
+})
+
+test('editable delivery validates snapshot and sibling metadata before atomically reserving resources', () => {
+  const cache = new ArtifactResources({ maxArtifacts: 2 })
+  const first = cache.capture({ ok: true, result: { format: 'futureox.design-document.v1', mimeType: 'application/json', content: '{}' } })[0]
+  const files = ['fd', 'sketch', 'fig'].map(format => ({
+    format, filename: 'design.' + format, mimeType: format === 'fd' ? 'application/vnd.futureox-desgin' : 'application/zip',
+    encoding: 'base64', bytes: 3, base64: 'QUJD', warnings: [], lossless: format === 'fd',
+  }))
+  const receipt = { format: 'futureox.design-files.v1', sourceDocumentId: 'doc', revision: 9, session: 2 }
+  const project = result => cache.project({ ok: true, method: 'document.exportFiles', documentId: 'doc', revision: 9, session: 2, result })
+  for (const bad of [
+    { ...receipt, files }, // full set cannot fit
+    { ...receipt, files: [] }, { ...receipt, files: [files[0], files[0]] },
+    { ...receipt, files: [files[0]], revision: 8 }, { ...receipt, files: [files[0]], session: 3 },
+    { ...receipt, files: [files[0]], sourceDocumentId: 'other' }, { ...receipt, files: [files[0]], base64: 'QUJD' },
+    ...[{ bytes: 4 }, { base64: '!' }, { lossless: true }, { filename: 'design.fd' }, { extra: 'private' }]
+      .map(patch => ({ ...receipt, files: [files[0], { ...files[1], ...patch }] })),
+  ]) {
+    assert.throws(() => project(bad), { code: 'artifact_unavailable' })
+    assert.deepEqual(cache.list().map(r => r.uri), [first.uri])
+  }
+  const { value, links } = project({ ...receipt, files: files.slice(1) })
+  assert.deepEqual(links.map(r => r.name), ['design.sketch', 'design.fig'])
+  assert.ok(!JSON.stringify(value).includes('QUJD'))
+  for (const link of links) assert.equal(cache.read(link.uri).contents[0].blob, 'QUJD')
 })

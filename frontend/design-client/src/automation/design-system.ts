@@ -1,3 +1,4 @@
+import { base64ToBytes } from '../shared/encoding'
 import * as ComponentSlots from '../component-slots'
 /** Local document design-system automation. No network, renderer, or editor state. */
 import * as Components from '../components'
@@ -129,12 +130,49 @@ function variableKindForPath(path: string): Variable['kind'] {
 function variableMatchesPath(path: string, kind: Variable['kind']) {
   return bindingKindsForProperty(path).includes(kind)
 }
-const styleFields = { fills: 'paint', strokes: 'paint', textStyle: 'text', effects: 'effect' } as const
+const styleKinds = ['paint', 'text', 'effect', 'grid'] as const
+const styleFields = { fills: 'paint', strokes: 'paint', textStyle: 'text', effects: 'effect', layoutGrids: 'grid' } as const
 const styleFieldSchema = { enum: Object.keys(styleFields) }
+const styleKindSchema = { enum: styleKinds }
 function styleField(value: unknown): keyof typeof styleFields {
   const field = key(value, 'field')
   if (!Object.hasOwn(styleFields, field)) throw new Error(`Unsupported style field: ${field}`)
   return field as keyof typeof styleFields
+}
+function styleKind(value: unknown): Style['kind'] {
+  const kind = key(value, 'kind')
+  if (!(styleKinds as readonly string[]).includes(kind)) throw new Error('Unknown style kind')
+  return kind as Style['kind']
+}
+/** Mirrors kernel `style_binding_allowed`: only paint/text/effect styles may bind variables. */
+function styleBindingAllowed(kind: Style['kind'], path: string) {
+  if (kind === 'paint') return path.startsWith('fills.') || path.startsWith('strokes.') || path.startsWith('effects.')
+  if (kind === 'text') return new Set([
+    'fontSize', 'textStyle.fontId', 'textStyle.weight', 'textStyle.lineHeight',
+    'textStyle.letterSpacing', 'textStyle.paragraphSpacing', 'textStyle.paragraphIndent',
+  ]).has(path)
+  if (kind === 'effect') return path.startsWith('effects.')
+  return false
+}
+function checkStyleBinding(d: DesignDocument, kind: Style['kind'], path: string, variableId: string) {
+  if (!styleBindingAllowed(kind, path)) throw new Error(`Shared style binding path does not match style kind: ${path}`)
+  let kinds: ReturnType<typeof bindingKindsForProperty>
+  try { kinds = bindingKindsForProperty(path) } catch { throw new Error(`Unsupported style binding path: ${path}`) }
+  const v = resource(d.designSystem?.variables, variableId, 'variable')
+  if (!kinds.includes(v.kind as ReturnType<typeof bindingKindsForProperty>[number])) throw new Error(`Variable/property type mismatch on shared style: ${path}`)
+  return v
+}
+function styleBindings(value: unknown) {
+  const bindings = record(value, 'bindings')
+  if (Object.keys(bindings).length > 64) throw new Error('Shared style binding budget exceeded')
+  return bindings
+}
+function validateStyleBindings(d: DesignDocument, style: Style) {
+  if (style.bindings === undefined) return
+  if (!style.bindings || typeof style.bindings !== 'object' || Array.isArray(style.bindings)) throw new Error('Invalid shared style bindings')
+  const entries = Object.entries(style.bindings)
+  if (entries.length > 64) throw new Error('Shared style binding budget exceeded')
+  for (const [path, variableId] of entries) checkStyleBinding(d, style.kind, key(path, 'binding path'), key(variableId, 'variableId'))
 }
 function nodeReferences(d: DesignDocument, n: DesignNode) {
   for (const refs of bindings(n)) {
@@ -170,16 +208,20 @@ function validateVariableValue(d: DesignDocument, v: Variable, value: unknown): 
 }
 function validateStyle(d: DesignDocument, s: Style) {
   key(s.name, 'style name', 512)
-  if (!['paint', 'text', 'effect'].includes(s.kind)) throw new Error('Unknown style kind')
+  if (!(styleKinds as readonly string[]).includes(s.kind)) throw new Error('Unknown style kind')
   if (s.kind !== 'paint' && (s.strokes !== undefined || s.effects !== undefined)) throw new Error('Only paint styles carry strokes/effects')
-  const sample = node(s.kind === 'text' ? 'text' : 'rectangle')
+  if (s.kind === 'grid' && d.schemaVersion < 12) throw new Error('Shared grid style requires schema 12')
+  if (s.kind === 'grid' && !Array.isArray(s.value)) throw new Error('Invalid shared style layout grids')
+  const sample = node(s.kind === 'text' ? 'text' : s.kind === 'grid' ? 'frame' : 'rectangle')
   if (s.kind === 'paint') {
     sample.fills = copy(s.value) as DesignNode['fills']
     sample.strokes = copy(s.strokes || [])
     sample.effects = copy(s.effects || [])
   } else if (s.kind === 'effect') sample.effects = copy(s.value) as DesignNode['effects']
+  else if (s.kind === 'grid') sample.layoutGrids = copy(s.value) as DesignNode['layoutGrids']
   else sample.textStyle = { ...defaultTextStyle(), ...object(s.value, 'text style') } as DesignNode['textStyle']
   validateSample(d, sample)
+  validateStyleBindings(d, s)
 }
 function validateSample(d: DesignDocument, sample: DesignNode) {
   // Validate authored values with existing transport admission, without involving rendering.
@@ -445,9 +487,10 @@ const INLINE_FONT_BYTES = FONT_BYTES
 const DOCUMENT_FONT_BYTES = 24 * 1024 * 1024
 function decodeFont(data: unknown): Uint8Array {
   if (typeof data !== 'string' || !data.length || data.length > Math.ceil(FONT_BYTES / 3) * 4 || data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw new Error('Invalid base64 font or font exceeds 20 MiB')
-  const binary = atob(data)
-  if (binary.length > FONT_BYTES) throw new Error('Font exceeds 20 MiB')
-  return Uint8Array.from(binary, c => c.charCodeAt(0))
+  // Avoid materializing a JS array with one string per byte for large CJK faces.
+  const bytes = base64ToBytes(data)
+  if (bytes.byteLength > FONT_BYTES) throw new Error('Font exceeds 20 MiB')
+  return bytes
 }
 function inspectFont(data: unknown, indexValue: unknown = 0) {
   const bytes = decodeFont(data)
@@ -475,25 +518,38 @@ function inspectFont(data: unknown, indexValue: unknown = 0) {
   return { face, faces, decodedBytes: bytes.length, embeddingFlags, restricted }
 }
 
+/** Validate a font.import payload against a document's existing font table
+ * without mutating it. Shared by the automation extension and the plugin
+ * transaction queue so deferred imports retain identical admission checks. */
+export function planFontImport(fonts: DesignDocument['fonts'], p: Params) {
+  if (p.embeddingAllowed !== true) throw new Error('Explicit permission to embed these caller-provided font bytes is required')
+  if (typeof p.data !== 'string' || p.data.length > Math.ceil(INLINE_FONT_BYTES / 3) * 4) throw new Error('Inline font import exceeds 20 MiB')
+  const id = newId(fonts || {}, p.id)
+  if (id === 'default' || new TextEncoder().encode(id).length > 128) throw new Error('Invalid font resource ID')
+  if (Object.keys(fonts || {}).length >= 32) throw new Error('Document exceeds 32 fonts')
+  const parsed = inspectFont(p.data, p.faceIndex ?? 0)
+  if (parsed.decodedBytes > INLINE_FONT_BYTES) throw new Error('Inline font import exceeds 20 MiB')
+  if (parsed.restricted) throw new Error('Font embedding flags prohibit editable outline embedding')
+  const total = parsed.decodedBytes + Object.values(fonts || {}).reduce((n, f) => n + decodeFont(f.data).length, 0)
+  if (total > DOCUMENT_FONT_BYTES) throw new Error('Document font resources exceed 24 MiB')
+  const family = `${parsed.face.family} ${parsed.face.style}`.trim().slice(0, 200)
+  if (!family) throw new Error('Font is missing a usable family identity')
+  const resource: NonNullable<DesignDocument['fonts']>[string] = {
+    family, data: p.data, index: parsed.face.index,
+    ...(parsed.face.postscript ? { postscript: parsed.face.postscript } : {}),
+  }
+  const result = { id, family, index: parsed.face.index, postscript: parsed.face.postscript, decodedBytes: parsed.decodedBytes, embeddingFlags: parsed.embeddingFlags }
+  return { id, resource, result }
+}
+
 export const designSystemExtensions: AutomationExtension[] = [
   extension('font.list', 'List embedded and used document font metadata, requested weights, and unresolved source-font diagnostics without font bytes or OS font access.', {}, [], false, d => listDocumentFonts(d)),
   extension('font.import', 'Register caller-provided TTF/OTF/TTC bytes up to 20 MiB after exact-face parsing and embedding checks. Requires explicit embedding rights and the bounded 32 MiB transport envelope. Never reads system fonts or fetches URLs.', {
     id: str, data: { type: 'string', minLength: 1, maxLength: Math.ceil(INLINE_FONT_BYTES / 3) * 4 }, faceIndex: { type: 'integer', minimum: 0, maximum: 255 }, embeddingAllowed: { type: 'boolean', enum: [true] },
   }, ['data', 'embeddingAllowed'], true, (d, p) => {
-    if (p.embeddingAllowed !== true) throw new Error('Explicit permission to embed these caller-provided font bytes is required')
-    if (typeof p.data !== 'string' || p.data.length > Math.ceil(INLINE_FONT_BYTES / 3) * 4) throw new Error('Inline font import exceeds 20 MiB')
-    const id = newId(d.fonts || {}, p.id)
-    if (id === 'default' || new TextEncoder().encode(id).length > 128) throw new Error('Invalid font resource ID')
-    if (Object.keys(d.fonts || {}).length >= 32) throw new Error('Document exceeds 32 fonts')
-    const parsed = inspectFont(p.data, p.faceIndex ?? 0)
-    if (parsed.decodedBytes > INLINE_FONT_BYTES) throw new Error('Inline font import exceeds 20 MiB')
-    if (parsed.restricted) throw new Error('Font embedding flags prohibit editable outline embedding')
-    const total = parsed.decodedBytes + Object.values(d.fonts || {}).reduce((n, f) => n + decodeFont(f.data).length, 0)
-    if (total > DOCUMENT_FONT_BYTES) throw new Error('Document font resources exceed 24 MiB')
-    const family = `${parsed.face.family} ${parsed.face.style}`.trim().slice(0, 200)
-    if (!family) throw new Error('Font is missing a usable family identity')
-    d.fonts = { ...d.fonts, [id]: { family, data: p.data as string, index: parsed.face.index, ...(parsed.face.postscript ? { postscript: parsed.face.postscript } : {}) } }
-    return { id, family, index: parsed.face.index, postscript: parsed.face.postscript, decodedBytes: parsed.decodedBytes, embeddingFlags: parsed.embeddingFlags }
+    const plan = planFontImport(d.fonts, p)
+    d.fonts = { ...d.fonts, [plan.id]: plan.resource }
+    return plan.result
   }),
   extension('font.validate', 'Validate document font bytes, selected faces, and references without returning binary data. Unknown source names are reported separately from broken references.', { fontId: str }, [], false, (d, p) => {
     const selected = p.fontId === undefined ? Object.entries(d.fonts || {}) : [[key(p.fontId), resource(d.fonts, p.fontId, 'font')]] as Array<[string, NonNullable<DesignDocument['fonts']>[string]]>
@@ -717,7 +773,9 @@ export const designSystemExtensions: AutomationExtension[] = [
   extension('variable.delete', 'Delete an unbound variable with no alias references.', { variableId: str }, ['variableId'], true, (d, p) => {
     const id = key(p.variableId); resource(d.designSystem?.variables, id, 'variable')
     if (prototypeUsesVariable(d, id)) throw new Error('Variable is referenced by a prototype action or condition; update or remove it first')
-    if (Object.values(d.designSystem!.variables).some(v => Object.values(v.values).some(value => typeof value === 'object' && value.alias === id)) || Object.values(d.nodes).some(n => bindings(n).some(r => Object.values(r.bindings || {}).includes(id)))) throw new Error('Variable is still referenced')
+    if (Object.values(d.designSystem!.variables).some(v => Object.values(v.values).some(value => typeof value === 'object' && value.alias === id)) ||
+      Object.values(d.designSystem?.styles ?? {}).some(style => Object.values(style.bindings || {}).includes(id)) ||
+      Object.values(d.nodes).some(n => bindings(n).some(r => Object.values(r.bindings || {}).includes(id)))) throw new Error('Variable is still referenced')
     delete d.designSystem!.variables[id]; return { id }
   }),
   extension('variable.bind', 'Bind a supported node property to a compatible local variable.', { nodeId: str, path: str, variableId: str }, ['nodeId', 'path', 'variableId'], true, (d, p) => {
@@ -764,37 +822,70 @@ export const designSystemExtensions: AutomationExtension[] = [
     for (const [collectionId, mode] of Object.entries(modes)) if (!resource(d.designSystem?.collections, collectionId, 'collection').modes.includes(mode)) throw new Error('Unknown resolution mode')
     return { id, value: variableValue(d.designSystem!, id, modes), modes }
   }),
-  extension('style.list', 'List local shared paint, text, and effect styles.', { kind: { enum: ['paint', 'text', 'effect'] } }, [], false, (d, p) => {
-    if (p.kind !== undefined && !['paint', 'text', 'effect'].includes(String(p.kind))) throw new Error('Unknown style kind')
+  extension('style.list', 'List local shared paint, text, effect, and layout-grid styles.', { kind: styleKindSchema }, [], false, (d, p) => {
+    if (p.kind !== undefined) styleKind(p.kind)
     return list(d.designSystem?.styles).filter(s => p.kind === undefined || s.kind === p.kind)
   }),
   extension('style.get', 'Read a local shared style.', { styleId: str }, ['styleId'], false, (d, p) => ({ id: p.styleId, ...resource(d.designSystem?.styles, p.styleId, 'style') })),
-  extension('style.create', 'Create a local paint, text, or effect style; this does not publish a cloud library.', { id: str, name: str, kind: { enum: ['paint', 'text', 'effect'] }, value: {}, strokes: { type: 'array' }, effects: { type: 'array' } }, ['name', 'kind', 'value'], true, (d, p) => {
-    const s = system(d), id = newId(s.styles, p.id), style = { name: key(p.name, 'name', 512), kind: p.kind, value: copy(p.value) } as Style
+  extension('style.create', 'Create a local paint, text, effect, or layout-grid style with optional style-level variable bindings; this does not publish a cloud library.', { id: str, name: str, kind: styleKindSchema, value: {}, strokes: { type: 'array' }, effects: { type: 'array' }, bindings: obj }, ['name', 'kind', 'value'], true, (d, p) => {
+    const s = system(d), id = newId(s.styles, p.id), kind = styleKind(p.kind), style = { name: key(p.name, 'name', 512), kind, value: copy(p.value) } as Style
     if (p.strokes !== undefined) style.strokes = copy(p.strokes) as Style['strokes']
     if (p.effects !== undefined) style.effects = copy(p.effects) as Style['effects']
+    if (p.bindings !== undefined) {
+      const bindings = styleBindings(p.bindings)
+      if (Object.keys(bindings).length) style.bindings = bindings
+    }
+    if (kind === 'grid') d.schemaVersion = Math.max(d.schemaVersion, 12) as DesignDocument['schemaVersion']
+    validateStyle(d, style)
     if (style.strokes?.length || style.effects?.length) d.schemaVersion = Math.max(d.schemaVersion, 12) as DesignDocument['schemaVersion']
     s.styles[id] = style; return { id }
   }),
-  extension('style.update', 'Update a local shared style while preserving its kind and references.', { styleId: str, name: str, value: {}, strokes: { type: 'array' }, effects: { type: 'array' } }, ['styleId'], true, (d, p) => {
+  extension('style.update', 'Update a local shared style while preserving its kind and references; empty bindings clear style-level variable bindings.', { styleId: str, name: str, value: {}, strokes: { type: 'array' }, effects: { type: 'array' }, bindings: obj }, ['styleId'], true, (d, p) => {
     const s = resource(d.designSystem?.styles, p.styleId, 'style')
     if (p.name !== undefined) s.name = key(p.name, 'name', 512)
     if (Object.hasOwn(p, 'value')) s.value = copy(p.value)
     if (p.strokes !== undefined) s.strokes = copy(p.strokes) as Style['strokes']
     if (p.effects !== undefined) s.effects = copy(p.effects) as Style['effects']
+    if (p.bindings !== undefined) {
+      const bindings = styleBindings(p.bindings)
+      if (Object.keys(bindings).length) s.bindings = bindings
+      else delete s.bindings
+    }
+    if (s.kind === 'grid') d.schemaVersion = Math.max(d.schemaVersion, 12) as DesignDocument['schemaVersion']
+    validateStyle(d, s)
     if (s.strokes?.length || s.effects?.length) d.schemaVersion = Math.max(d.schemaVersion, 12) as DesignDocument['schemaVersion']
     return { id: p.styleId }
+  }),
+  extension('style.bindVariable', 'Bind a supported property inside a local paint, text, or effect style to a compatible local variable.', { styleId: str, path: str, variableId: str }, ['styleId', 'path', 'variableId'], true, (d, p) => {
+    const id = key(p.styleId), path = key(p.path, 'path'), variableId = key(p.variableId, 'variableId')
+    const s = resource(d.designSystem?.styles, id, 'style')
+    checkStyleBinding(d, s.kind, path, variableId)
+    if (Object.keys(s.bindings ?? {}).length >= 64) throw new Error('Shared style binding budget exceeded')
+    s.bindings = { ...(s.bindings ?? {}), [path]: variableId }
+    return { id, path, variableId }
+  }),
+  extension('style.unbindVariable', 'Remove one style-level variable binding while keeping the authored value fallback.', { styleId: str, path: str }, ['styleId', 'path'], true, (d, p) => {
+    const id = key(p.styleId), path = key(p.path, 'path')
+    const s = resource(d.designSystem?.styles, id, 'style')
+    if (!styleBindingAllowed(s.kind, path)) throw new Error(`Shared style binding path does not match style kind: ${path}`)
+    if (s.bindings) {
+      delete s.bindings[path]
+      if (!Object.keys(s.bindings).length) delete s.bindings
+    }
+    return { id, path }
   }),
   extension('style.delete', 'Delete a style only after every node and override reference has been removed.', { styleId: str }, ['styleId'], true, (d, p) => {
     const id = key(p.styleId); resource(d.designSystem?.styles, id, 'style')
     if (Object.values(d.nodes).some(n => bindings(n).some(r => Object.values(r.styleRefs || {}).includes(id)))) throw new Error('Style is still referenced')
     delete d.designSystem!.styles[id]; return { id }
   }),
-  extension('style.apply', 'Apply a compatible shared style to a node.', { nodeId: str, field: styleFieldSchema, styleId: str }, ['nodeId', 'field', 'styleId'], true, (d, p) => {
+  extension('style.apply', 'Apply a compatible shared style to a node. Layout-grid styles bind to frames and replace a single layoutGrid.', { nodeId: str, field: styleFieldSchema, styleId: str }, ['nodeId', 'field', 'styleId'], true, (d, p) => {
     const n = requiredNode(d, p.nodeId), field = styleField(p.field), id = key(p.styleId), s = resource(d.designSystem?.styles, id, 'style')
-    if (s.kind !== styleFields[field] || (field === 'textStyle' && n.kind !== 'text')) throw new Error('Style/property type mismatch')
+    if (s.kind !== styleFields[field] || (field === 'textStyle' && n.kind !== 'text') || (field === 'layoutGrids' && n.kind !== 'frame'))
+      throw new Error('Style/property type mismatch')
     n.styleRefs = { ...n.styleRefs, [field]: id }
     if (field === 'fills') delete n.sketchLayerStyleOverridden
+    if (field === 'layoutGrids') delete n.layoutGrid
     return { id: n.id, field, styleId: id }
   }),
   extension('style.unapply', 'Remove a shared style reference while retaining currently resolved node values.', { nodeId: str, field: styleFieldSchema }, ['nodeId', 'field'], true, (d, p) => {

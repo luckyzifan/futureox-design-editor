@@ -5,6 +5,7 @@ import { MAX_FRAME_BYTES } from './security.mjs'
 import { DOCUMENT_TRANSFER_BYTES, documentChildEnvironment, assertDocumentSerialization } from './document-capacity.mjs'
 import { documentWrites, DocumentFrameAssembler } from './document-transport.mjs'
 import { SQLITE_OFFTHREAD_BYTES } from './workspace-sqlite-worker-host.mjs'
+import { MAX_LANE_BYTES } from './transfer-budget.mjs'
 import { killProcessTree } from './process-tree.mjs'
 
 function failure(code, message) {
@@ -12,7 +13,7 @@ function failure(code, message) {
 }
 
 /** Bounded NDJSON, no shell, sockets or renderer-selected executable. No automatic write retries. */
-export const MAX_PENDING_BYTES = DOCUMENT_TRANSFER_BYTES + 8 * 1024 * 1024
+export const MAX_PENDING_BYTES = MAX_LANE_BYTES
 // Reserve large result envelopes too; this is a wire/admission bound, not a JS RSS limit.
 const responseReservations = new Map([
   ['large.scene', 64 * 1024], ['large.sceneRead', 768 * 1024], ['large.canvasLayout', 512 * 1024], ['large.canvasSnapshot', 512 * 1024], ['large.canvasPreview', 512 * 1024], ['large.openingView', 512 * 1024],
@@ -24,6 +25,7 @@ const responseReservations = new Map([
   ['open', DOCUMENT_TRANSFER_BYTES],
   ['recovery.read', DOCUMENT_TRANSFER_BYTES],
   ['workspace.open', DOCUMENT_TRANSFER_BYTES],
+  ['workspace.nodes', DOCUMENT_TRANSFER_BYTES],
   ['workspace.openCurrent', DOCUMENT_TRANSFER_BYTES],
   ['workspace.restore', DOCUMENT_TRANSFER_BYTES],
   ['workspace.duplicateRevision', DOCUMENT_TRANSFER_BYTES],
@@ -52,7 +54,7 @@ const largeDocumentJobs = new Set(['sketch.session.open','sketch.session.saveAs'
 const cancellableReads = new Set(['fonts.list'])
 
 export class Sidecar extends EventEmitter {
-  constructor(executable, recoveryDir, { timeoutMs = 30_000, startupTimeoutMs = 0, queueTimeoutMs = 600_000, spawnProcess = spawn, catalogDb, workspaceDb, pluginStorageDb, maxPendingBytes = MAX_PENDING_BYTES, sqliteCodec = null, platform = process.platform, killTree = killProcessTree } = {}) {
+  constructor(executable, recoveryDir, { timeoutMs = 30_000, startupTimeoutMs = 0, queueTimeoutMs = 600_000, spawnProcess = spawn, catalogDb, workspaceDb, pluginStorageDb, maxPendingBytes = MAX_PENDING_BYTES, transferBudget, sqliteCodec = null, platform = process.platform, killTree = killProcessTree } = {}) {
     super()
     this.platform = platform
     this.killTree = killTree
@@ -65,6 +67,8 @@ export class Sidecar extends EventEmitter {
     this.startupDeadline = Number.isSafeInteger(startupTimeoutMs) && startupTimeoutMs > 0
       ? performance.now() + Math.min(startupTimeoutMs, 150_000) : 0
     this.maxPendingBytes = maxPendingBytes
+    this.transferBudget = transferBudget
+    this.transferLeases = new Set()
     this.pendingBytes = 0
     this.admittedCount = 0
     this.writeQueue = []
@@ -121,6 +125,10 @@ export class Sidecar extends EventEmitter {
       this.exited = true
       // A complete reply can still be on the codec worker when EOF arrives.
       const finish = () => {
+        // A rejection alone does not retire frames still owned by the child
+        // or by its SQLite decode worker. Close is the last such boundary.
+        for (const release of this.transferLeases) release()
+        this.transferLeases.clear()
         this.resolveExit(true)
         this.fail(failure('BACKEND_UNAVAILABLE', this.exitDescription || 'Backend closed'))
       }
@@ -243,6 +251,7 @@ export class Sidecar extends EventEmitter {
   releaseBytes(pending) {
     if (!this.stopped && pending.completed && pending.written && !pending.released) {
       pending.released = true
+      if (pending.release && this.transferLeases.delete(pending.release)) pending.release()
       this.pendingBytes -= pending.bytes
       this.admittedCount--
     }
@@ -304,15 +313,20 @@ export class Sidecar extends EventEmitter {
     const control = method === 'cancel' && typeof params.requestId === 'string' && this.pending.has(params.requestId) && ![...this.pending.values()].some(p => p.method === 'cancel')
     if (this.admittedCount >= 8 && !control) return Promise.reject(failure('BUSY', 'Backend queue full'))
     const id = randomUUID()
-    let frame, bytes
+    let frame, bytes, release
     try {
       const wireBytes = assertDocumentSerialization({ id, method, params, scheduling:true }, DOCUMENT_TRANSFER_BYTES)
       bytes = Math.max(wireBytes, responseReservation(method))
       if (this.pendingBytes + bytes > this.maxPendingBytes + (control ? 4096 : 0))
         return Promise.reject(failure('BUSY', 'Backend aggregate byte budget full'))
-      frame = JSON.stringify({ id, method, params, scheduling:true })
-    } catch (error) { return Promise.reject(failure(/working-memory/.test(error.message) ? 'TOO_LARGE' : 'INVALID_REQUEST', error.message)) }
-    return this.enqueue(method, id, Buffer.from(frame), bytes)
+      release = this.transferBudget?.reserve(bytes)
+      frame = Buffer.from(JSON.stringify({ id, method, params, scheduling:true }))
+    } catch (error) {
+      release?.()
+      if (error?.code === 'BUSY') return Promise.reject(error)
+      return Promise.reject(failure(/working-memory/.test(error.message) ? 'TOO_LARGE' : 'INVALID_REQUEST', error.message))
+    }
+    return this.enqueue(method, id, frame, bytes, { release })
   }
 
   // `frame` is the JSON object without its newline. The caller already counted
@@ -326,10 +340,14 @@ export class Sidecar extends EventEmitter {
       return Promise.reject(failure('TOO_LARGE', 'Document exceeds the available working-memory allowance'))
     const bytes = Math.max(frame.length, wireBytes, responseReservation(method))
     if (this.pendingBytes + bytes > this.maxPendingBytes) return Promise.reject(failure('BUSY', 'Backend aggregate byte budget full'))
-    return this.enqueue(method, id, frame, bytes)
+    let release
+    try { release = this.transferBudget?.reserve(bytes, frame) }
+    catch (error) { return Promise.reject(error) }
+    return this.enqueue(method, id, frame, bytes, { release })
   }
 
-  enqueue(method, id, frame, bytes, { bestEffort = false } = {}) {
+  enqueue(method, id, frame, bytes, { bestEffort = false, release } = {}) {
+    if (release) this.transferLeases.add(release)
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (bestEffort) return this.expireControl(pending)
@@ -337,7 +355,7 @@ export class Sidecar extends EventEmitter {
         // A transmitted commit may have reached disk. Never claim rollback or retry it.
         this.fail(failure('BACKEND_TIMEOUT', 'Backend timed out; verify files before retrying'))
       }, Math.max(this.executionTimeout(method), this.startupDeadline - performance.now()))
-      const pending = { id, resolve, reject, timer, bytes, method, bestEffort, phase:'submitted', sent: false, written: false, completed: false, allQueued: false, outstandingWrites: 0, expired: false }
+      const pending = { id, resolve, reject, timer, bytes, release, method, bestEffort, phase:'submitted', sent: false, written: false, completed: false, allQueued: false, outstandingWrites: 0, expired: false }
       this.pendingBytes += bytes
       this.admittedCount++
       this.pending.set(id, pending)

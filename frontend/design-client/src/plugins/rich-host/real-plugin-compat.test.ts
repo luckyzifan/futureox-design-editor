@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
@@ -183,12 +184,25 @@ describe('real Figma and Sketch plugin compatibility', () => {
     run.close()
   })
 
-  it('loads the built Sketch selection-changed example through NSThread and actionContext shims', async () => {
-    const bundle = await pluginBundleFromFiles(pluginFiles('sketch/selection-changed/plugin.sketchplugin'))
-    const current = editor()
-    const run = await openPlugin(current, bundle)
-    expect(run.closed).toBe(true)
-    expect(run.closeMessage).toBe('')
+  it('keeps SelectionChanged-only bundles out of the command runner', async () => {
+    const source = 'sketch/selection-changed/plugin.sketchplugin'
+    for (const load of [() => pluginBundleFromFiles(pluginFiles(source)), () => pluginBundleFromZip(fixtureZip(source))]) {
+      await expect(Promise.resolve().then(load)).rejects.toMatchObject({
+        code: 'unsupported_api', message: expect.stringContaining('SelectionChanged'),
+      })
+    }
+  })
+
+  it('can use NSThread and a supplied action context inside a declared manual command', async () => {
+    const bundle = buildSketchPluginBundle({
+      identifier: 'local.manual', name: 'Thread', commands: [{ script: 'main.js', handler: 'onRun' }],
+    }, new Map([['main.js', `function onRun(context) {
+      const dictionary = NSThread.mainThread().threadDictionary()
+      dictionary.count = context.actionContext.count
+      figma.closePlugin(String(NSThread.mainThread().threadDictionary().count))
+    }`]]))
+    const run = await openPlugin(editor(), bundle, { sketchActionContext: { count: 7 } })
+    expect(run.closeMessage).toBe('7')
     run.close()
   })
 
@@ -231,6 +245,16 @@ describe('real Figma and Sketch plugin compatibility', () => {
       const current = editor()
       const run = await openPlugin(current, bundle, {
         command: 'ExportSlices',
+        runSketchCommand: request => {
+          // Only this checked-in fixture and the test-owned SVG are authorized.
+          const tool = join(fixtureRoot, 'sketch/svgo-export/plugin.sketchplugin/Contents/Resources/node_modules/svgo/bin/svgo')
+          expect(request.file).toBe('Contents/Resources/node_modules/svgo/bin/svgo')
+          expect(request.args).toContain(svgPath)
+          const stdout = execFileSync(process.execPath, ['--permission', '--allow-fs-read=' + tool,
+            '--allow-fs-read=' + svgPath, '--allow-fs-write=' + svgPath, tool, svgPath],
+            { encoding: 'utf8', timeout: 5000, env: {} })
+          return { status: 0, stdout, stderr: '' }
+        },
         sketchActionContext: { exports: [{ path: svgPath, request: { format: 'svg' } }] },
       })
       try {

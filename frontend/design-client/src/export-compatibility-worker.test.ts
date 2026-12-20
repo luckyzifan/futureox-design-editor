@@ -84,3 +84,30 @@ test('FIG copy reports all discarded effect kinds and preserves source bytes', a
   expect(Object.values(restored.nodes)[0].effects).toEqual([])
   expect(JSON.stringify(doc)).toEqual(before)
 })
+
+test('one file-worker job publishes complete sibling files with notices and rejects relaxed FIG conversion', async () => {
+  const layer = node('rectangle', 4, 2, 48, 36)
+  const document = fixture(layer)
+  const job = { document, params: { formats: ['fd', 'sketch', 'fig'] }, context: { session: 9, revision: 12 } }
+  const execute = async () => {
+    worker.postMessage.mockClear()
+    if (!worker.onmessage) throw Error('Worker handler not installed')
+    await worker.onmessage({ data: { format: 'editable-files', job } } as MessageEvent)
+    expect(worker.postMessage).toHaveBeenCalledOnce()
+    return worker.postMessage.mock.calls[0][0]
+  }
+  const result = await execute()
+  expect(result).toMatchObject({ result: { format: 'futureox.design-files.v1', session: 9, revision: 12, files: [
+    { filename: 'design.fd' }, { filename: 'design.sketch' }, { filename: 'design.fig' },
+  ] } })
+  layer.fills = [{ ...paint('#ff0000', 'diamond'), stops: [{ color: '#ff0000', offset: 0 }, { color: '#0000ff', offset: 1 }] }]
+  job.params.formats = ['sketch']
+  const sketch = await execute()
+  expect(sketch.result.files[0].warnings.some((warning: { message: string }) => sketchExportNoticeText(warning.message, 'zh-CN').includes('菱形渐变已近似为径向'))).toBe(true)
+  job.params.formats = ['fd', 'fig']
+  layer.fills = [paint('#ffffff')]
+  layer.effects = [effect('motion-blur'), effect('zoom-blur')]
+  const failed = await execute()
+  expect(failed.failure.code).toBe('unsupported_fidelity')
+  expect(failed.result).toBeUndefined()
+})

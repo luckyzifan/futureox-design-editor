@@ -33,11 +33,17 @@ export function sketchBundleResourceName(manifestPath: string, filePath: string)
  * already enforces the same aggregate file/byte budget as plugin archives. */
 export function admitSketchBundleResource(resources: Map<string, Uint8Array>, name: string, size: number) {
   if (resources.has(name)) throw new PluginApiError('invalid_plugin', 'Sketch plugin has duplicate bundled resource names')
-  const used = [...resources.values()].reduce((total, data) => total + data.byteLength, 0)
-  if (size < 0 || size > PLUGIN_LIMITS.imageBytes || resources.size >= PLUGIN_LIMITS.zipEntries ||
-      used + size > PLUGIN_LIMITS.zipUncompressedBytes) {
+  let used = 0, images = 0
+  const image = /\.(?:png|jpe?g|webp|pdf)$/i
+  for (const [key, data] of resources) {
+    used += data.byteLength
+    if (image.test(key)) images++
+  }
+  if (!Number.isSafeInteger(size) || size <= 0 || size > PLUGIN_LIMITS.imageBytes ||
+      resources.size >= PLUGIN_LIMITS.zipEntries || (image.test(name) && images >= 32) ||
+      used + size > 2 * 1024 * 1024) {
     throw new PluginApiError('plugin_limit',
-      `Sketch plugin resources are limited to ${PLUGIN_LIMITS.zipEntries} files and ${PLUGIN_LIMITS.zipUncompressedBytes / (1024 * 1024)} MiB total`)
+      `Sketch plugin resources are limited to 32 images and 2 MiB total`)
   }
 }
 

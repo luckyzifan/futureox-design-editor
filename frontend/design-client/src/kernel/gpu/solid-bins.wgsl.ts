@@ -13,7 +13,14 @@ struct Solid {
 
 // Each bin represents the original order as a pair of 32-bit masks. One
 // invocation owns each bin, so insertion order never depends on atomics.
-export const solidBinningWgsl = records + /* wgsl */ `
+// A compacted work item owns one nonoverlapping screen rectangle. Its
+// position in this list has no bearing on the paint order inside that bin.
+export function solidBinningSource(indirect: boolean) {
+  return records + (indirect ? `
+struct Draw { vertices:u32, instances:atomic<u32>, firstVertex:u32, firstInstance:u32 }
+@group(0) @binding(3) var<storage,read_write> visibleBins:array<u32>;
+@group(0) @binding(4) var<storage,read_write> args:Draw;
+` : '') + /* wgsl */ `
 @group(0) @binding(2) var<storage,read_write> bins:array<vec2<u32>>;
 @compute @workgroup_size(8,8) fn bin(@builtin(global_invocation_id) index:vec3<u32>) {
   if(any(index.xy>=vec2<u32>(params.values[9].zw))) { return; }
@@ -27,7 +34,30 @@ export const solidBinningWgsl = records + /* wgsl */ `
       mask[i/32u] |= 1u<<(i%32u);
     }
   }
-  bins[index.y*u32(params.values[9].z)+index.x]=mask;
+  let slot=index.y*u32(params.values[9].z)+index.x;
+  bins[slot]=mask;
+  ${indirect ? `
+  if(slot==0u) { args.vertices=6u; }
+  // Only a driver-certified zero base permits empty tiles to stay clear.
+  if(params.values[10].x==0. || any(mask!=vec2<u32>(0u))) {
+    let dest=atomicAdd(&args.instances,1u);
+    visibleBins[dest]=slot;
+  }` : ''}
+}
+`
+}
+
+export const solidBinVertices = /* wgsl */ `
+@group(0) @binding(5) var<storage,read> visibleBins:array<u32>;
+@vertex fn tileQuad(@builtin(vertex_index) i:u32,@builtin(instance_index) j:u32)->@builtin(position) vec4<f32> {
+  let slot=visibleBins[j];
+  let columns=u32(params.values[9].z);
+  let origin=vec2<u32>(slot%columns,slot/columns)*16u;
+  let corners=array<vec2<u32>,6>(vec2<u32>(0,0),vec2<u32>(1,0),vec2<u32>(0,1),
+                                 vec2<u32>(0,1),vec2<u32>(1,0),vec2<u32>(1,1));
+  let size=params.values[0].zw;
+  let uv=min(vec2<f32>(origin+corners[i]*16u),size)/size;
+  return vec4<f32>(uv.x*2.-1.,1.-uv.y*2.,0.,1.);
 }
 `
 

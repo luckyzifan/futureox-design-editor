@@ -9,7 +9,7 @@ import type { PluginLaunchMode } from './manifest'
 import {
   parseSketchResourceReference, sketchResourcePath,
 } from './sketch-resources'
-import { runSketchProcess, type SketchProcessRequest, type SketchProcessRunner } from './sketch-process'
+import type { SketchProcessRequest, SketchProcessRunner } from './sketch-process'
 
 type HostSupportOptions = {
   editor: Editor
@@ -23,38 +23,6 @@ type HostSupportOptions = {
   hasImage: (hash: string) => boolean
   putImage: (hash: string, mime: string, bytes: Uint8Array, base64: string) => void
   runSketchCommand?: SketchProcessRunner
-}
-
-export function parameterValues(value: Readonly<Record<string, string | boolean>> | null | undefined) {
-  if (value == null) return null
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new PluginApiError('invalid_value', 'Plugin parameters must be an object')
-  const result: Record<string, string | boolean> = {}
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry !== 'string' && typeof entry !== 'boolean')
-      throw new PluginApiError('invalid_value', 'Plugin parameter values must be strings or booleans')
-    result[key] = entry
-  }
-  return result
-}
-
-export function unpackHostBinaryMessage(value: unknown, depth = 0): unknown {
-  if (depth > 32 || value === null || typeof value !== 'object') return value
-  if (Array.isArray(value)) return value.map(item => unpackHostBinaryMessage(item, depth + 1))
-  const rec = value as Record<string, unknown>
-  const keys = Object.keys(rec)
-  if (keys.length === 1 && keys[0] === '__futureox_u8__' && typeof rec.__futureox_u8__ === 'string') {
-    const binary = atob(rec.__futureox_u8__)
-    const out = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
-    return out
-  }
-  const out: Record<string, unknown> = {}
-  for (const key of keys) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
-    out[key] = unpackHostBinaryMessage(rec[key], depth + 1)
-  }
-  return out
 }
 
 function finiteText(value: unknown, label: string, max: number): string {
@@ -186,9 +154,12 @@ export function createSketchHostSupport(options: HostSupportOptions) {
         if (!options.sketchCompatibility)
           throw new PluginApiError('unsupported_api', 'Process execution is available to local Sketch plugins only')
         const request = processRequest(body)
-        const result = options.runSketchCommand
-          ? options.runSketchCommand(request)
-          : runSketchProcess(request, options.sketchResources)
+        const name = parseSketchResourceReference(request.file)
+        if (!name || !options.sketchResources?.has(name))
+          throw new PluginApiError('process_denied', 'Only files bundled in Contents/Resources may be executed')
+        if (!options.runSketchCommand)
+          throw new PluginApiError('process_denied', 'Sketch process execution requires a host grant')
+        const result = options.runSketchCommand(request)
         return { handled: true, value: result }
       }
       return { handled: false }
