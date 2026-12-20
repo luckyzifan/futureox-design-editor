@@ -592,14 +592,7 @@ fn distanceField(p:vec2<f32>)->f32{let q=decodePoint(at(sourceB,p,u(2)));if(q.x<
 // the same contracts as design-kernel/src/figma_sampling.rs. No texture data,
 // reference pixels or vendor shader source is embedded here.
 fn figmaMsb32(rawValue:u32)->u32 {
-    var value:u32=rawValue;
-    var result:u32=0u;
-    if(value>=65536u){value=value>>16u;result=result+16u;}
-    if(value>=256u){value=value>>8u;result=result+8u;}
-    if(value>=16u){value=value>>4u;result=result+4u;}
-    if(value>=4u){value=value>>2u;result=result+2u;}
-    if(value>=2u){result=result+1u;}
-    return result;
+    return highestBit(rawValue);
 }
 fn figmaFractionQ8(value:f32)->u32 {
     let bits:u32=bitcast<u32>(value);
@@ -1507,8 +1500,10 @@ fn windingFor(point:vec2<f32>,span:vec2<f32>,bands:vec2<f32>)->i32{
   let segmentInfo=curves[base];let a=curves[base+1u];
   let kind=i32(segmentInfo.x);
   if(kind==0){
-   let maxX=max(a.x,a.z);let guard=max(1e-4,(abs(a.x)+abs(maxX))*1.9073486e-6);
+   let minX=min(a.x,a.z);let maxX=max(a.x,a.z);
+   let guard=max(1e-4,(abs(a.x)+abs(a.z))*1.9073486e-6);
    if(maxX+guard<=point.x){continue;}
+   if(minX-guard>point.x){winding=winding+i32(segmentInfo.y);continue;}
    let dy=a.w-a.y;let side=(a.z-a.x)*(point.y-a.y)-(point.x-a.x)*dy;
    if((dy>0.&&side>0.)||(dy<0.&&side<0.)){winding=winding+i32(segmentInfo.y);}
    continue;
@@ -1516,6 +1511,12 @@ fn windingFor(point:vec2<f32>,span:vec2<f32>,bands:vec2<f32>)->i32{
   let b=curves[base+2u];
   if(kind==1&&range.x>=0.&&range.y<=1.){
    let minX=min(min(a.x,a.z),min(b.x,b.z));let maxX=max(max(a.x,a.z),max(b.x,b.z));
+   let guard=max(1e-4,max(abs(minX),abs(maxX))*1.9073486e-6);
+   if(maxX+guard<=point.x){continue;}
+   if(minX-guard>point.x){winding=winding+i32(segmentInfo.y);continue;}
+  }
+  if(kind==2){
+   let rx=abs(a.z)+abs(b.x);let minX=a.x-rx;let maxX=a.x+rx;
    let guard=max(1e-4,max(abs(minX),abs(maxX))*1.9073486e-6);
    if(maxX+guard<=point.x){continue;}
    if(minX-guard>point.x){winding=winding+i32(segmentInfo.y);continue;}

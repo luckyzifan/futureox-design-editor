@@ -171,10 +171,11 @@ enum FloatPaintPipelines {
     },
 }
 
-/// Byte compositor programs. `Generic` keeps the historical all-mode fragment
-/// for Metal and Vulkan; DX12 compiles one `COMPOSITOR_MODE`-specialized
-/// fragment per mode on first use, because the all-mode program takes tens of
-/// minutes there and can never satisfy the host init budget.
+/// Byte compositor programs. Primary backends (`Metal`, `Vulkan`, `Dx12`)
+/// compile one `COMPOSITOR_MODE`-specialized fragment per mode on first use so
+/// each pass keeps minimal register pressure and cold startup skips unused
+/// modes. `Generic` remains available via `FUTUREOX_NATIVE_GENERIC_COMPOSE=1`
+/// (non-DX12 only) as an exact negative control for A/B comparison.
 enum ComposePipelines {
     Generic {
         paint: wgpu::RenderPipeline,
@@ -249,6 +250,21 @@ fn pipelined_readback_from_env() -> bool {
 /// once when constructing the GPU, and use per-plane passes by default.
 fn plane_fusion_from_env() -> bool {
     env_switch("DESIGN_GPU_PLANE_FUSION")
+}
+
+/// Negative-control override forcing the legacy all-mode byte/float compositor
+/// on non-DX12 backends so A/B comparisons can measure per-mode specialization.
+fn generic_compose_from_env() -> bool {
+    env_switch("FUTUREOX_NATIVE_GENERIC_COMPOSE")
+}
+
+fn use_per_mode_compose(backend: wgpu::Backend, lazy_dx12: bool, force_generic: bool) -> bool {
+    lazy_dx12
+        || (!force_generic
+            && matches!(
+                backend,
+                wgpu::Backend::Metal | wgpu::Backend::Vulkan | wgpu::Backend::Dx12
+            ))
 }
 
 /// Opt-in GPU timestamp diagnostics (`FUTUREOX_GPU_TIMESTAMPS`). Marks are
@@ -1085,9 +1101,13 @@ impl NativeGpu {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        // DX12 compiles these the moment they are first drawn; the all-mode
-        // byte fragment needs tens of minutes and would fail every init budget.
-        let compose = if lazy_dx12 {
+        let force_generic_compose = !lazy_dx12 && generic_compose_from_env();
+        let per_mode_compose =
+            use_per_mode_compose(info.backend, lazy_dx12, force_generic_compose);
+        // Specialize per `COMPOSITOR_MODE` lazily on Metal, Vulkan, and DX12 so
+        // cold startup skips compiling 60+ unused modes and each active fragment
+        // pass keeps minimal register pressure for higher SIMD-group occupancy.
+        let compose = if per_mode_compose {
             let compose_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Vector compose programs"),
                 bind_group_layouts: &[Some(&layout)],
@@ -1112,7 +1132,10 @@ impl NativeGpu {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let float_paint = if matches!(info.backend, wgpu::Backend::Metal | wgpu::Backend::Dx12) {
+        let float_paint = if matches!(
+            info.backend,
+            wgpu::Backend::Metal | wgpu::Backend::Vulkan | wgpu::Backend::Dx12
+        ) {
             // Compile only the float passes this frame actually uses instead of
             // the generic all-mode float fragment.
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1162,7 +1185,7 @@ impl NativeGpu {
         };
         let byte_motion = OnceCell::new();
         let byte_zoom = OnceCell::new();
-        let byte_exact_module = if lazy_dx12 {
+        let byte_exact_module = if per_mode_compose {
             let exact_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Byte exact programs"),
                 bind_group_layouts: &[Some(&layout)],

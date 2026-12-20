@@ -104,3 +104,72 @@ fn accumulate(previous:FilterSum, pixel:vec4<f32>, weight:f32)->FilterSum{
  }
  return value.sum;
 }`
+
+/** Combine adjacent symmetric positive taps `(t, w0)` + `(t+1, w1)` into one
+ * hardware-linear tap `(w0 + w1, t + w1 / (w0 + w1))`, halving texture fetches
+ * on interactive display-only Gaussian passes (`VITE_DESIGN_HARDWARE_LINEAR_DISPLAY=1`). */
+export function packLinearDisplayTaps(weights: Float32Array): { centerWeight: number; pairCount: number; taps: Float32Array } {
+  if (!weights.length) return { centerWeight: 0, pairCount: 0, taps: new Float32Array(0) }
+  const centerWeight = weights[0]
+  const pairs: number[] = []
+  for (let i = 1; i < weights.length; i += 2) {
+    const w0 = weights[i]
+    const w1 = i + 1 < weights.length ? weights[i + 1] : 0
+    const combined = w0 + w1
+    if (combined <= 0) continue
+    const offset = i + w1 / combined
+    pairs.push(offset, combined)
+  }
+  return { centerWeight, pairCount: pairs.length / 2, taps: new Float32Array(pairs) }
+}
+
+/** Write combined linear-Gaussian taps into uniform slots u(16..63) (up to 96
+ * paired taps covering radius <= 192 with half as many texture reads). */
+export function writeHardwareLinearDisplayTaps(params: Float32Array, radius: number): boolean {
+  const weights = displayFilterWeights(radius)
+  const { centerWeight, pairCount, taps } = packLinearDisplayTaps(weights)
+  if (pairCount > 96) return false
+  params[46] = centerWeight
+  params[47] = pairCount
+  for (let i = 0; i < pairCount; i++) {
+    const slot = 64 + (i >> 1) * 4 + (i & 1) * 2
+    params[slot] = taps[i * 2]
+    params[slot + 1] = taps[i * 2 + 1]
+  }
+  return true
+}
+
+/** Strict host opt-in (`VITE_DESIGN_HARDWARE_LINEAR_DISPLAY=1`) linear-sampler
+ * 1D display Gaussian filter. Halves texture fetches by pairing adjacent taps
+ * through the hardware TMU; never admitted for exact export, PNG, readback or HDR. */
+export const hardwareLinearDisplayFilterWgsl = `
+struct Params {values:array<vec4<f32>,64>}
+@group(0) @binding(0) var<uniform> params:Params;
+@group(0) @binding(1) var source:texture_2d<f32>;
+@group(0) @binding(2) var linearSampler:sampler;
+fn u(i:u32)->vec4<f32>{return params.values[i];}
+@vertex fn quad(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{
+ let x=f32((i<<1u)&2u);let y=f32(i&2u);return vec4<f32>(x*2.-1.,1.-y*2.,0.,1.);
+}
+fn sampleTap(coord:vec2<f32>,size:vec2<f32>,edge:bool)->vec4<f32>{
+ if(!edge&&(any(coord<vec2<f32>(0.0))||any(coord>=size))){return vec4<f32>(0.0);}
+ let clamped=clamp(coord,vec2<f32>(0.5),size-vec2<f32>(0.5));
+ return textureSampleLevel(source,linearSampler,clamped/size,0.0);
+}
+@fragment fn fragment(@builtin(position) position:vec4<f32>)->@location(0) vec4<f32>{
+ let point=position.xy+u(0).xy-u(1).xy;
+ let size=u(1).zw;
+ let horizontal=u(9).y<0.5;
+ let axis=select(vec2<f32>(0.0,1.0),vec2<f32>(1.0,0.0),horizontal);
+ let edge=u(9).z>0.5;
+ let pairCount=u32(u(11).w);
+ var sum=sampleTap(point,size,edge)*u(11).z;
+ for(var i=0u;i<pairCount;i=i+1u){
+  let word=u(16u+(i>>1u));
+  let offset=select(word.x,word.z,(i&1u)!=0u);
+  let weight=select(word.y,word.w,(i&1u)!=0u);
+  let delta=axis*offset;
+  sum=sum+(sampleTap(point+delta,size,edge)+sampleTap(point-delta,size,edge))*weight;
+ }
+ return sum;
+}`

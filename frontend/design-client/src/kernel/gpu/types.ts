@@ -1,4 +1,4 @@
-import type { Paint, Effect, Matrix } from '../../model'
+import type { Paint, Effect, Matrix, ImageAdjust } from '../../model'
 import type { ColorSettings } from '../../color'
 export type BackendPreference = 'auto' | 'webgpu' | 'webgl2' | 'cpu'
 export type GpuPassTiming = { mode: number; radius: number; width: number; height: number; count: number; ms: number; blend?: number; paint?: number; integerCentres?: boolean }
@@ -564,6 +564,10 @@ export interface Driver {
   readonly boundedShadowPacketMaxDimension?: number
   uploadBoundedShadowKernel?(bytes:Uint8Array,width:number,height:number,radius:number):Texture
   uploadLinear?(values: Float32Array, width: number, height: number): Texture
+  /** True when the driver has an interactive GPU image-adjustment compute pass ready. */
+  canAdjustImage?(): boolean
+  /** Run interactive GPU image adjustment directly from a resident source texture. */
+  adjustImage?(source: Texture, adjust: ImageAdjust): Texture | undefined
   uploadLinearRows?(width:number,height:number,rows:import('../image-row-source').LinearImageRows):Texture
   /** Write a sub-rect of an existing texture (atlas slot). The rect stays
    * inside the texture; zero padding around slots reproduces standalone
