@@ -2752,6 +2752,9 @@ footer button {
 .align-pad button { width: 16px; height: 16px; padding: 0; border-radius: 50%; background: #d5d8de; transition: background-color 120ms ease, transform 120ms ease; }
 .align-pad button:not([aria-pressed=true]):hover:not(:disabled) { background: #a8b0bc; }
 .align-pad button[aria-pressed=true] { background: var(--workspace-accent); }
+.align-pad-controls { display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: fit-content; }
+.align-baseline { min-width: 24px; height: 20px; padding: 0 6px; border: 1px solid var(--workspace-border); border-radius: 4px; background: var(--workspace-field); color: var(--workspace-text); font-size: 11px; line-height: 18px; }
+.align-baseline[aria-pressed=true] { border-color: var(--workspace-accent); background: var(--workspace-accent); color: #fff; }
 .constraint-box { position: relative; width: 74px; height: 74px; margin: 8px 0 2px; border: 1px solid var(--workspace-border); border-radius: 4px; background: var(--workspace-field); }
 .constraint-box .constraint-edge { position: absolute; padding: 0; background: #c8cdd4; border-radius: 1px; transition: background-color 120ms ease; }
 .constraint-box .constraint-edge:not([aria-pressed=true]):hover:not(:disabled) { background: color-mix(in srgb, var(--workspace-accent) 55%, #c8cdd4); }

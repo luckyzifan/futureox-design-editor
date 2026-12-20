@@ -1,8 +1,7 @@
 import { SVGPathData } from 'svg-pathdata'
 import { uid, type Network } from './model'
 
-// Keep synchronous vector editing independent of the full SVG document importer.
-export function pathNetwork(data: string): Network {
+export function parseSvgPathCommands(data: string) {
   const commands = new SVGPathData(data)
     .toAbs()
     .normalizeHVZ(false, true, true)
@@ -10,6 +9,11 @@ export function pathNetwork(data: string): Network {
     .qtToC()
     .aToC().commands
   if (commands.length > 20000) throw new Error('SVG 路径超过 20000 段')
+  return commands
+}
+
+// Keep synchronous vector editing independent of the full SVG document importer.
+export function networkFromCommands(commands: ReturnType<typeof parseSvgPathCommands>): Network {
   const g: Network = { vertices: [], edges: [], fillRule: 'nonzero' }
   let pen = '',
     start = '',
@@ -75,4 +79,8 @@ export function pathNetwork(data: string): Network {
     pen = id
   }
   return g
+}
+
+export function pathNetwork(data: string): Network {
+  return networkFromCommands(parseSvgPathCommands(data))
 }

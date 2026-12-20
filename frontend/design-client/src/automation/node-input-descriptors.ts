@@ -65,9 +65,9 @@ for (const key of ['glass', 'texture', 'noise', 'gradientBlur', 'inactiveGradien
 const network = describe(obj({ vertices: array(obj({ id: str(), x: num(), y: num() }, ['id', 'x', 'y']), 10000), edges: array(obj({ id: str(), from: str(), to: str(), c1: nullable(point), c2: nullable(point) }, ['id', 'from', 'to']), 20000), fillRule: en('evenodd', 'nonzero'), filledFaces: array(array(str(), 10000), 10000) }, ['vertices', 'edges']), 'Vertex and edge IDs must be unique; edges reference existing vertices and filledFaces reference existing edges.')
 const align = en('start', 'center', 'end', 'stretch')
 const gridTracksInput = array({ anyOf: [
-  obj({ mode: en('fixed'), value: num(0, 1e5) }, ['mode', 'value']),
-  obj({ mode: en('flex'), value: num(0.01, 1e5) }, ['mode', 'value']),
-  obj({ mode: en('hug') }, ['mode']),
+  obj({ mode: en('fixed'), value: num(0, 1e5), min: num(0, 1e5), max: num(0, 1e5) }, ['mode', 'value']),
+  obj({ mode: en('flex'), value: num(0.01, 1e5), min: num(0, 1e5), max: num(0, 1e5) }, ['mode', 'value']),
+  obj({ mode: en('hug'), min: num(0, 1e5), max: num(0, 1e5) }, ['mode']),
 ] }, 64)
 export const gridLayoutInputs = {
   gridColumns: gridTracksInput, gridRows: gridTracksInput, alignContent: en('space-between'),
@@ -77,6 +77,7 @@ export const gridLayoutInputs = {
 export const gridSizingInputs = {
   columnStart: integer(1, 64), rowStart: integer(1, 256),
   widthRatio: unit, heightRatio: unit,
+  justifySelf: { anyOf: [align, { type: 'null' }] },
 }
 const curve:Schema={anyOf:[en('close'),...Object.entries({move:2,line:2,quad:4,cubic:6}).map(([key,length])=>obj({[key]:tuple(num(),length)},[key]))]}
 const cornerSource = obj({network, radii:array(num(0),10000,3), smoothing:unit, smoothings:array(unit,10000,3), scale:tuple(num(Number.MIN_VALUE,1e7),2)},['network','radii','smoothing','scale'])

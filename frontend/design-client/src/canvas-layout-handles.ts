@@ -98,6 +98,8 @@ export function computeGridOccupancy(
     .filter(cid=>cid!==excludeChildId)
     .map(cid=>doc.nodes[cid])
     .filter(c=>c&&c.visible&&!c.sizing?.absolute&&!(c.mask&&c.maskType!=='shape'))
+  const reverses=l.stackingOrder==='first-on-top'||(l.stackingOrder===undefined&&l.reverseFlow===true)
+  const ordered=reverses?[...visibleChildren].reverse():visibleChildren
   const occupied:boolean[][]=[]
   const ensureRows=(need:number)=>{
     while(occupied.length<need)occupied.push(new Array<boolean>(cols).fill(false))
@@ -119,7 +121,7 @@ export function computeGridOccupancy(
     return true
   }
   // Explicit placements first (matching Rust layout.rs).
-  for(const child of visibleChildren){
+  for(const child of ordered){
     const s=child.sizing
     if(s?.columnStart===undefined&&s?.rowStart===undefined)continue
     const span=Math.max(1,Math.min(cols,s?.columnSpan??1))
@@ -141,7 +143,7 @@ export function computeGridOccupancy(
     }
   }
   let cursor=0
-  for(const child of visibleChildren){
+  for(const child of ordered){
     const s=child.sizing
     if(s?.columnStart!==undefined||s?.rowStart!==undefined)continue
     const span=Math.max(1,Math.min(cols,s?.columnSpan??1))

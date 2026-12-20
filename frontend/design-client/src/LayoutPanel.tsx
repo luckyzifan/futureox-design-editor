@@ -127,7 +127,7 @@ export function LayoutPanel({
   const updateLayout = (patch: Partial<AutoLayout>) =>
     editor.updateProperties(ids, target => setLayoutProperties(target, patch, sketchMode), '修改自动布局')
   const verticalFlow = layout.mode === 'vertical'
-  const autoGap = uiMode === 'figma' && justifyValue.startsWith('space-')
+  const autoGap = uiMode === 'figma' && layout.mode !== 'grid' && justifyValue.startsWith('space-')
   const setAlignment = (row: PackedAlignment, column: PackedAlignment) => {
     const justify = verticalFlow ? row : column, align = verticalFlow ? column : row
     if (uiMode !== 'figma') return updateLayout({ justify, align })
@@ -355,24 +355,29 @@ export function LayoutPanel({
       {active && !nativeStack && (
         <>
           {existingGridInSketch && <p>{tr("Sketch 兼容导出时，网格以当前位置导出。")}</p>}
-          <div className={uiMode === 'figma' && (layout.mode === 'horizontal' || layout.mode === 'vertical') ? 'figma-autolayout-align-gap' : undefined}>
-            {(layout.mode === 'horizontal' || layout.mode === 'vertical') && <div className="align-pad" role="group" aria-label={tr("对齐")}
-              data-auto-flow={autoGap ? layout.mode : undefined} tabIndex={uiMode === 'figma' ? 0 : undefined}
-              onKeyDown={handleAlignmentKey}>
-              {packed.flatMap(row => packed.map(col => {
-                const justify = verticalFlow ? row : col, align = verticalFlow ? col : row
-                if (autoGap && justify !== 'center') return null
-                const horizontal = tr(col === 'start' ? '左侧' : col === 'end' ? '右侧' : '居中')
-                const vertical = tr(row === 'start' ? '顶部' : row === 'end' ? '底部' : '居中')
-                return <button key={`${row}-${col}`} type="button"
-                  tabIndex={uiMode === 'figma' ? -1 : undefined}
-                  aria-pressed={(autoGap || safeAlignment(justifyValue) === justify) && safeAlignment(alignValue) === align}
-                  aria-label={autoGap ? (verticalFlow ? horizontal : vertical) : `${horizontal} ${vertical}`}
-                  onClick={event => {
-                    if (uiMode === 'figma') event.currentTarget.parentElement?.focus()
-                    setAlignment(row, col)
-                  }} />
-              }))}
+          <div className={uiMode === 'figma' && (layout.mode === 'horizontal' || layout.mode === 'vertical' || layout.mode === 'grid') ? 'figma-autolayout-align-gap' : undefined}>
+            {(layout.mode === 'horizontal' || layout.mode === 'vertical' || layout.mode === 'grid') && <div className="align-pad-controls">
+              <div className="align-pad" role="group" aria-label={tr("对齐")}
+                data-auto-flow={autoGap ? layout.mode : undefined} tabIndex={uiMode === 'figma' ? 0 : undefined}
+                onKeyDown={handleAlignmentKey}>
+                {packed.flatMap(row => packed.map(col => {
+                  const justify = verticalFlow ? row : col, align = verticalFlow ? col : row
+                  if (autoGap && justify !== 'center') return null
+                  const horizontal = tr(col === 'start' ? '左侧' : col === 'end' ? '右侧' : '居中')
+                  const vertical = tr(row === 'start' ? '顶部' : row === 'end' ? '底部' : '居中')
+                  return <button key={`${row}-${col}`} type="button"
+                    tabIndex={uiMode === 'figma' ? -1 : undefined}
+                    aria-pressed={(autoGap || safeAlignment(justifyValue) === justify) && safeAlignment(alignValue) === align}
+                    aria-label={autoGap ? (verticalFlow ? horizontal : vertical) : `${horizontal} ${vertical}`}
+                    onClick={event => {
+                      if (uiMode === 'figma') event.currentTarget.parentElement?.focus()
+                      setAlignment(row, col)
+                    }} />
+                }))}
+              </div>
+              {layout.mode === 'horizontal' && <button type="button" className="align-baseline"
+                aria-pressed={layout.align === 'baseline'} aria-label={tr("文字基线")} title={tr("文字基线")}
+                onClick={() => updateLayout({ align: layout.align === 'baseline' ? 'start' : 'baseline' })}>B</button>}
             </div>}
             <div className={uiMode === 'figma' && (layout.mode === 'horizontal' || layout.mode === 'vertical') ? 'figma-autolayout-gaps' : 'field-grid'}>
               {(() => {
@@ -577,7 +582,7 @@ export function LayoutPanel({
                     onChange={order => updateStackOrder(order as StackingOrder)}
                   />
                 </label>}
-              {layout.mode !== 'grid' && (
+              {(
                 <label className="labeled-select">{tr("主轴分布")}<MenuSelect
                     label={tr("主轴分布")}
                     value={justifyValue}
@@ -606,7 +611,7 @@ export function LayoutPanel({
                       { value: 'unsafe-end', label: tr("终点（允许溢出）") },
                     ] : []),
                     ...(layout.mode === 'horizontal' && (!sketchMode || layout.align === 'baseline')
-                      ? [{ value: 'baseline', label: locale === 'en' ? 'Text baseline' : '文字基线' }] : []),
+                      ? [{ value: 'baseline', label: tr('文字基线') }] : []),
                     ...alignments.map(([value, label]) => ({ value, label: tr(label) })),
                   ]}
                   onChange={align => updateLayout({ align: align as AutoLayout['align'] })}

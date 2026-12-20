@@ -2026,6 +2026,15 @@
   width: 18px;
   height: 18px;
 }
+.editor-shell[data-ui-mode="figma"] .figma-autolayout-align-gap .align-pad-controls {
+  align-items: stretch;
+}
+.editor-shell[data-ui-mode="figma"] .figma-autolayout-align-gap .align-baseline {
+  width: 100%;
+  height: 18px;
+  line-height: 16px;
+  font-size: 10px;
+}
 .editor-shell[data-ui-mode="figma"] .align-pad[data-auto-flow="horizontal"] button {
   grid-column: 1 / -1;
   width: 100%;
