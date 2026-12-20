@@ -11,6 +11,7 @@
 #include "platform_shm.h"
 #include "sha256_hw.h"
 #include "spatial_simd.hpp"
+#include "vector_color_simd.hpp"
 
 #if defined(__APPLE__)
 #include "apple_iosurface.h"
@@ -325,10 +326,93 @@ static void exercise_platform_bridges() {
 #endif
 }
 
+static void exercise_phase2_vector_color_kernels() {
+    const uint32_t tier = futureox_cpp_simd_phase2_tier();
+    CHECK(tier <= FUTUREOX_PHASE2_TIER_ARM_SVE2);
+
+    // Affine transform (out-of-place & in-place) + fused bounds + cubic batch with tails & NaNs.
+    const double m[6] = {0.8660254037844386, 0.5, -0.5, 0.8660254037844386, 42.25, -17.5};
+    const size_t n_pts = 131;
+    std::vector<double> pts(n_pts * 2), dst(n_pts * 2);
+    for (size_t i = 0; i < n_pts; ++i) {
+        pts[i * 2] = static_cast<double>(i) * 1.25 - 30.0;
+        pts[i * 2 + 1] = static_cast<double>(i) * -0.75 + 12.5;
+    }
+    futureox_cpp_simd_affine_transform_points_f64(pts.data(), dst.data(), n_pts, m);
+    std::vector<double> inplace = pts;
+    futureox_cpp_simd_affine_transform_points_f64(inplace.data(), inplace.data(), n_pts, m);
+    CHECK(std::memcmp(dst.data(), inplace.data(), n_pts * 2 * sizeof(double)) == 0);
+    double bounds[4] = {};
+    CHECK(futureox_cpp_simd_affine_bounds_f64(pts.data(), n_pts, m, bounds) == 1);
+    CHECK(bounds[0] <= bounds[2] && bounds[1] <= bounds[3]);
+    // Null/empty fail-closed checks.
+    CHECK(futureox_cpp_simd_affine_bounds_f64(nullptr, 0, m, bounds) == 0);
+    futureox_cpp_simd_affine_transform_points_f64(nullptr, nullptr, 0, m);
+
+    const double p0[2] = {0.0, 1.0}, p1[2] = {10.0, 20.0}, p2[2] = {30.0, -5.0}, p3[2] = {50.0, 8.0};
+    std::vector<double> ts(35), cubic_out(35 * 2);
+    for (size_t i = 0; i < ts.size(); ++i) ts[i] = static_cast<double>(i) / 34.0;
+    futureox_cpp_simd_eval_cubic_batch_f64(p0, p1, p2, p3, ts.data(), cubic_out.data(), ts.size());
+    CHECK(cubic_out[0] == p0[0] && cubic_out[1] == p0[1]);
+    CHECK(cubic_out[(ts.size() - 1) * 2] == p3[0] && cubic_out[(ts.size() - 1) * 2 + 1] == p3[1]);
+
+    // Batch premultiplied_srgb8 + SdrStorage encode (including -0.0, white span, translucent, NaN).
+    const size_t n_px = 515;
+    std::vector<uint8_t> rgba8(n_px * 4);
+    for (size_t i = 0; i < rgba8.size(); ++i) rgba8[i] = static_cast<uint8_t>(i * 53u + 7u);
+    std::vector<float> premul(n_px * 4, 0.0f);
+    futureox_cpp_simd_premultiplied_srgb8_batch(rgba8.data(), premul.data(), n_px);
+    CHECK(premul[(n_px - 1) * 4 + 3] == static_cast<float>(rgba8[(n_px - 1) * 4 + 3]) / 255.0f);
+
+    float thresholds[255];
+    for (size_t i = 0; i < 255; ++i) thresholds[i] = static_cast<float>(i + 1) / 256.0f;
+    uint8_t coarse[4096];
+    for (size_t i = 0; i < 4096; ++i) coarse[i] = static_cast<uint8_t>((i * 255u) / 4096u);
+    std::vector<float> lin(35 * 4, 1.0f), enc(35 * 4, 0.0f);
+    lin[0] = -0.0f;
+    lin[4 * 7 + 3] = 0.5f; // translucent -> flagged
+    lin[4 * 19 + 1] = std::numeric_limits<float>::quiet_NaN(); // NaN -> flagged
+    std::vector<uint8_t> flags(35, 0u);
+    const size_t flagged = futureox_cpp_simd_sdr_storage_encode_f32x4(
+        lin.data(), enc.data(), 35, thresholds, coarse, flags.data());
+    CHECK(flagged == 2u);
+    CHECK(flags[7] == 1u && flags[19] == 1u);
+    CHECK(std::signbit(enc[0]) && enc[0] == 0.0f);
+
+    // Transpose gather/scatter (flat surface & row-pointer-array) for RGBA and alpha.
+    const size_t stride_px = 29, base_col = 3, cols = 19, height = 21;
+    std::vector<float> surf(height * stride_px * 4);
+    for (size_t i = 0; i < surf.size(); ++i) surf[i] = static_cast<float>((i * 19u + 3u) % 257u) / 255.0f;
+    std::vector<float> col_rgba(cols * height * 4, 0.0f), col_alpha(cols * height, 0.0f);
+    std::vector<float> out_surf = surf;
+    futureox_cpp_simd_transpose_gather_rgba_f32x4(surf.data(), stride_px, base_col, cols, height, col_rgba.data());
+    futureox_cpp_simd_transpose_scatter_rgba_f32x4(col_rgba.data(), cols, height, out_surf.data(), stride_px, base_col);
+    CHECK(out_surf == surf);
+    futureox_cpp_simd_transpose_gather_alpha_f32(surf.data(), stride_px, base_col, cols, height, col_alpha.data());
+    futureox_cpp_simd_transpose_scatter_alpha_f32(col_alpha.data(), cols, height, out_surf.data(), stride_px, base_col);
+    CHECK(out_surf == surf);
+
+    std::vector<const float*> row_ro(height);
+    std::vector<float*> row_rw(height);
+    for (size_t y = 0; y < height; ++y) {
+        row_ro[y] = surf.data() + (y * stride_px + base_col) * 4;
+        row_rw[y] = out_surf.data() + (y * stride_px + base_col) * 4;
+    }
+    std::fill(col_rgba.begin(), col_rgba.end(), 0.0f);
+    std::fill(col_alpha.begin(), col_alpha.end(), 0.0f);
+    futureox_cpp_simd_transpose_gather_rows_rgba_f32x4(row_ro.data(), cols, height, height, col_rgba.data());
+    futureox_cpp_simd_transpose_scatter_rows_rgba_f32x4(col_rgba.data(), cols, height, height, row_rw.data());
+    CHECK(out_surf == surf);
+    futureox_cpp_simd_transpose_gather_rows_alpha_f32(row_ro.data(), cols, height, height, col_alpha.data());
+    futureox_cpp_simd_transpose_scatter_rows_alpha_f32(col_alpha.data(), cols, height, height, row_rw.data());
+    CHECK(out_surf == surf);
+}
+
 int main() {
     exercise_cpu_feature_detector();
     exercise_host_topology();
     exercise_pixel_and_buffer_kernels();
+    exercise_phase2_vector_color_kernels();
     exercise_scanners_and_sha();
     exercise_platform_bridges();
     if (failures != 0) {
