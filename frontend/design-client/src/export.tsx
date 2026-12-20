@@ -6,7 +6,7 @@ import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import { expandRepeats, repeatSourceId, hasRepeats } from './repeat-transforms'
 import { prunePrototypeReferences } from './prototype'
 import { roundSvgCoordinates } from './export-options'
-import { filename } from './export-names'
+import { exportFileName, filename } from './export-names'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Scene } from './Renderer'
 import {compatibleRamps, type CompatibleRamps} from './svg-perceptual'
@@ -1246,7 +1246,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         ? await encodePngBytesToAvifBlob(new Uint8Array(result.bytes))
         : new Blob([new Uint8Array(result.bytes)], { type: format === 'pdf' ? 'application/pdf' : `image/${clipboardPng ? 'png' : format}` })
       assets.push({
-        name: `${filename(targetName(exportDoc, resolvedTarget))}${colorOutput ? `-${colorOutput.space}` : ''}@${scale}x.${extension}`,
+        name: exportFileName(targetName(exportDoc, resolvedTarget), extension, `${colorOutput ? `-${colorOutput.space}` : ''}@${scale}x`),
         blob,
         backend: 'cpu',
         width: result.exportSize?.width ?? plan.width,
