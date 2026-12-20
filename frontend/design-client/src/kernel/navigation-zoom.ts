@@ -201,12 +201,8 @@ export class NavigationZoom {
     // An earlier endpoint does not retime camera-dependent moving previews.
     const adaptive = this.options.adaptiveSample ??
       (this.options.adaptiveQuiet === true || this.options.adaptiveQuiet === 'filtered')
-    if (!adaptive || this.target.zoom === this.sample.view.zoom) return false
-    // Zooming out exposes blank pasteboard rapidly even inside 2x (at 0.55x
-    // zoom, ~70% of the viewport is newly uncovered). Sample once outward zoom
-    // shrinks by 20% past the 48 ms dense guard instead of waiting 160 ms.
-    if (this.direction === 'out' && this.target.zoom / this.sample.view.zoom <= 0.8) return true
-    return !previewCameraScaleWithinLimit(this.sample.view.zoom, this.target.zoom)
+    return adaptive && this.target.zoom !== this.sample.view.zoom &&
+      !previewCameraScaleWithinLimit(this.sample.view.zoom, this.target.zoom)
   }
   private hasUnsampledView() {
     const a = this.target, b = this.sample.view

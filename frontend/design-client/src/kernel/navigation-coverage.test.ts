@@ -107,8 +107,9 @@ test('an active gesture keeps a pure zoom-out and yields a pan that leaves that 
   expect(cancelled).toBe(1)
   expect(flight.cancelMissedViewport(panned, 1024, 512, 0.5, true)).toBe(false)
   expect(liveNavigationCapture({ x: 0, y: 0, zoom: 2 }, zoomed, 1024, 512)).toEqual({ x: 0, y: 0, zoom: 2 })
-  // When uncovered during pure zoom-out and >50% of the live viewport is exposed,
-  // capture the live requested camera instead of the stale narrow sample.
+  // When uncovered during pure zoom-out, stay on the sample inside 2x (>25%
+  // area overlap) and capture the live camera once past 2x (<=25% overlap).
+  expect(liveNavigationCapture({ x: 0, y: 0, zoom: 2 }, { x: 100, y: 50, zoom: 1.5 }, 1024, 512, 0.5, true)).toEqual({ x: 0, y: 0, zoom: 2 })
   expect(liveNavigationCapture({ x: 0, y: 0, zoom: 2 }, zoomed, 1024, 512, 0.5, true)).toEqual(zoomed)
   expect(liveNavigationCapture({ x: 0, y: 0, zoom: 2 }, panned, 1024, 512)).toEqual(panned)
   expect(liveNavigationCapture({ x: 0, y: 0, zoom: 2 }, { x: -700, y: 0, zoom: 2 }, 1024, 512)).toEqual({ x: -700, y: 0, zoom: 2 })

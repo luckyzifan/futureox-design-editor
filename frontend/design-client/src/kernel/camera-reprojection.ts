@@ -79,6 +79,8 @@ export class CameraReprojection {
   private zoomTimer?:ReturnType<typeof setTimeout>
   private cancelZoomJumpTask?:()=>void
   private zoomHold?:ReturnType<typeof setTimeout>
+  private lastRawGapBackground?: string
+  private lastValidGapColor = '#f5f5f5'
   zooming=false
   readonly history: NavigationBacking
   constructor(private canvas: HTMLCanvasElement, private host: HTMLElement,private zoomSettled?:()=>void) { this.history = new NavigationBacking(host) }
@@ -184,7 +186,11 @@ export class CameraReprojection {
     const wantHeight = `${canvasSize.height}px`
     if (this.canvas.style.width !== wantWidth) this.canvas.style.width = wantWidth
     if (this.canvas.style.height !== wantHeight) this.canvas.style.height = wantHeight
-    const gapColor = gapBackground && validColor(gapBackground, true) ? gapBackground : '#f5f5f5'
+    if (gapBackground !== this.lastRawGapBackground) {
+      this.lastRawGapBackground = gapBackground
+      this.lastValidGapColor = gapBackground && validColor(gapBackground, true) ? gapBackground : '#f5f5f5'
+    }
+    const gapColor = this.lastValidGapColor
     const key = `${active ? 1 : 0}|${transform ? `${transform.x},${transform.y},${transform.scale}` : ''}|${width}|${height}|${backing?.width ?? ''}|${backing?.height ?? ''}|${shown.x}|${shown.y}|${shown.zoom}|${hasUnderlay ? 1 : 0}|${gapColor}`
     const changed = key !== this.key
     if (changed) {

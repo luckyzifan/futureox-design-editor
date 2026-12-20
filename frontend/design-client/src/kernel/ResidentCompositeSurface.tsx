@@ -577,10 +577,10 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       }
     }
     // Publish the requested camera before any optional GPU-to-browser copy.
-    // Hold overview copy only across a document switch; allow warming during
-    // active zoom previews so zooming out has browser-side continuity backing.
+    // Hold overview copy while preview/zoom/pan gestures are active or across a
+    // document switch so GPU->ImageBitmap copies never contend with live frames.
     const holdOverviewWarm = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-      p.presentation?.document !== p.sourceDocument
+      (!!p.zoomInputActive || !!p.panGestureActive || !!p.presentation?.preview || p.presentation?.document !== p.sourceDocument)
     if (overviewHistory && p.overviewTiles && !holdOverviewWarm)
       overviewHistory.warm(p.overview, p.overviewTiles, (id,consume)=>p.client.copyNavigationTile(id,consume), () => repaint.current())
     for (const [serial, tile] of published.current)
@@ -771,7 +771,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           }
           const latestView = latest.current
           const holdAckOverviewWarm = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-            latestView.presentation?.document !== latestView.sourceDocument
+            (!!latestView.zoomInputActive || !!latestView.panGestureActive || !!latestView.presentation?.preview || latestView.presentation?.document !== latestView.sourceDocument)
           if(!holdAckOverviewWarm && captureHistory && captureHistory === cameraProjection.current?.history &&
               captureScope === currentHistoryScope.current && !latestView.interaction?.active &&
               latestView.overviewTiles?.length && typeof latestView.client.copyNavigationTile === 'function')
