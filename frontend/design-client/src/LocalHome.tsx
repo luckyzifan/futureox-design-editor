@@ -291,6 +291,23 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  }
  const sectionIcon = (id: HomeSection) => id==='drafts'?File:id==='starred'?Star:id==='projects'?Folder:id==='templates'?LayoutTemplate:id==='libraries'?Library:id==='trash'?Trash2:File
  const previewKey=ordered.slice(0,PREVIEW_LIMIT).map(entry=>`${entry.id}:${entry.revision}`).join('|')
+ const entryKeySignature=entries.map(entry=>`${entry.id}:${entry.revision}`).join('|')
+ useEffect(()=>{
+  // Retain preview URLs and retry counters only for entries still present in
+  // the active listing; versioned revisions from long sessions cannot accumulate.
+  const live=new Set(entries.map(entry=>`${entry.id}:${entry.revision}`))
+  if(previewAttempts.current.size>live.size)
+   for(const key of previewAttempts.current.keys())if(!live.has(key))previewAttempts.current.delete(key)
+  if(previewSeen.current.size>live.size)
+   for(const key of previewSeen.current)if(!live.has(key))previewSeen.current.delete(key)
+  setPreviews(current=>{
+   const keys=Object.keys(current)
+   if(!keys.some(key=>!live.has(key)))return current
+   const next:Record<string,string>={}
+   for(const key of keys)if(live.has(key))next[key]=current[key]
+   return next
+  })
+ },[entryKeySignature])
  useEffect(()=>{
   // Thumbnails read full workspace documents and render CPU PNGs; never start
   // that work while kernel/editor startup is still on the first-frame path.
