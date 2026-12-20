@@ -61,8 +61,8 @@ export function useNavigationZoom(view: CanvasCamera, identity: string, enabled:
     let handle: number | undefined
     const tick = () => {
       if (!owns()) return
-      const paced = import.meta.env.VITE_DESIGN_CAMERA_CADENCE === '1'
-      const early = viewportReplay && import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS !== '0' && adaptiveQuiet === true
+      const paced = import.meta.env.VITE_DESIGN_CAMERA_CADENCE !== '0'
+      const early = viewportReplay && import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && adaptiveQuiet === true
       const hz = paced || early ? currentTileSchedulePolicy().displayFrequencyHz : undefined
       publish(current.frame(performance.now(), paced ? hz : undefined, early ? hz : undefined))
       if (current.active) handle = requestAnimationFrame(tick)

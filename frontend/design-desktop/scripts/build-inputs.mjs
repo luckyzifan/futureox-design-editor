@@ -201,46 +201,44 @@ function isExcludedBuildInput(name) {
   )
 }
 
-// These are compile-time strict opt-in host switches. Always forward explicit
-// zeros so neither Vite defaults nor a previously bundled experiment leak into
-// a run. Promoted default-on flags (such as VITE_DESIGN_VIEWPORT_SOLIDS) are
-// excluded below so an unset value keeps the default and an explicit '0'
-// passes through as its kill switch.
+// These are compile-time host switches. Always forward explicit defaults so
+// neither Vite defaults nor a previously bundled experiment leak into a run.
 const renderSwitches = [
   'VITE_DESIGN_ADAPTIVE_PAN_TILES',
-  'VITE_DESIGN_ADAPTIVE_TILE_BUDGET',
-  'VITE_DESIGN_CAMERA_CADENCE',
-  'VITE_DESIGN_DOUBLE_BUFFER_PRESENT',
   'VITE_DESIGN_GPU_DRIVEN_BINS',
-  'VITE_DESIGN_GPU_ZOOM',
-  'VITE_DESIGN_PRESENTER_TEXTURE_POOL',
   'VITE_DESIGN_RECYCLE_PROGRAMS',
   'VITE_DESIGN_RESIDENT_VERTEX_BANKS',
   'VITE_DESIGN_RIGID_SIBLING_SELECTION',
-  'VITE_DESIGN_SOURCE_TILE_BYTES',
   'VITE_DESIGN_SPATIAL_SOLID_BATCH',
+  'VITE_DESIGN_VIEWPORT_SOLIDS',
   'VITE_DESIGN_WASM_THREADS',
   'VITE_DESIGN_WORKER_OFFSCREEN_PRESENT',
 ]
 
-// Promoted default-on compile-time switches. Their process.env value is never
-// rewritten: unset stays default-on, explicit '1' is recorded as an active
-// experiment, and explicit '0' is recorded separately as a negative-control
-// kill switch so --if-stale never reuses an opposite arm.
+// Promoted high-refresh / large-file presentation switches: default on ('1'),
+// with explicit '0' kill switches recorded in the build manifest so negative
+// controls stay isolated from normal builds.
 const promotedRenderSwitches = [
-  'VITE_DESIGN_VIEWPORT_SOLIDS',
+  'VITE_DESIGN_ADAPTIVE_TILE_BUDGET',
+  'VITE_DESIGN_CAMERA_CADENCE',
+  'VITE_DESIGN_DOUBLE_BUFFER_PRESENT',
+  'VITE_DESIGN_GPU_ZOOM',
+  'VITE_DESIGN_PRESENTER_TEXTURE_POOL',
+  'VITE_DESIGN_SOURCE_TILE_BYTES',
 ]
 
 export function renderExperiments(env = process.env) {
-  return [...renderSwitches, ...promotedRenderSwitches].filter(name => env[name] === '1')
-}
-
-export function renderKillSwitches(env = process.env) {
-  return promotedRenderSwitches.filter(name => env[name] === '0')
+  return [
+    ...renderSwitches.filter(name => env[name] === '1'),
+    ...promotedRenderSwitches.filter(name => env[name] === '0').map(name => `${name}=0`),
+  ]
 }
 
 export function rendererSwitchEnvironment(experiments) {
-  return Object.fromEntries(renderSwitches.map(name => [name, experiments.includes(name) ? '1' : '0']))
+  return Object.fromEntries([
+    ...renderSwitches.map(name => [name, experiments.includes(name) ? '1' : '0']),
+    ...promotedRenderSwitches.map(name => [name, experiments.includes(`${name}=0`) ? '0' : '1']),
+  ])
 }
 
 export async function buildInputs(core) {
@@ -299,7 +297,6 @@ export async function assertCurrentDesktopBuild(
     expectedTarget,
     expectedNativeFeatures,
     expectedRenderExperiments,
-    expectedRenderKillSwitches,
     expectedRendererSourceMaps,
     expectedInputs,
     allowProfilingSidecars = false,
@@ -347,9 +344,6 @@ export async function assertCurrentDesktopBuild(
     reject('Desktop build native feature mismatch')
   if (expectedRenderExperiments !== undefined && !isDeepStrictEqual(manifest.renderExperiments ?? [], expectedRenderExperiments))
     reject('Desktop build render experiment mismatch')
-  if (expectedRenderKillSwitches !== undefined &&
-      !isDeepStrictEqual(manifest.renderKillSwitches ?? [], expectedRenderKillSwitches))
-    reject('Desktop build render kill-switch mismatch')
   if (expectedRendererSourceMaps !== undefined && manifest.rendererSourceMaps !== expectedRendererSourceMaps)
     reject('Desktop build renderer source maps mismatch')
   for (const file of desktopRuntimeFiles()) await check(file)

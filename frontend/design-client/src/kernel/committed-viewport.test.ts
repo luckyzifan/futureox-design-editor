@@ -14,7 +14,7 @@ const ready = (tiles:RasterTile[]) => committedViewport(tiles,()=>true,camera,19
 
 test('only a full exact cohort from one current capture can reappear',()=>{
   const a=band(0,360), b=band(360,360), c=band(720,360)
-  expect(ready([b,c,a])).toEqual([a,b,c])
+  expect(ready([b,c,a])).toBeUndefined()
   vi.stubEnv('VITE_DESIGN_VIEWPORT_SOLIDS','0')
   expect(ready([a,b,c])).toBeUndefined()
   vi.stubEnv('VITE_DESIGN_VIEWPORT_SOLIDS','1')
@@ -31,6 +31,8 @@ test('only a full exact cohort from one current capture can reappear',()=>{
 test('only replayable viewport captures retire navigation previews; fallback commits keep return-zoom cache',()=>{
   const replay = {...band(0,360), viewportReplay:true as const}
   const fallback = band(0,360)
+  expect(retiresNavigationPreview(replay)).toBe(false)
+  vi.stubEnv('VITE_DESIGN_VIEWPORT_SOLIDS','1')
   expect(retiresNavigationPreview(replay)).toBe(true)
   expect(retiresNavigationPreview({...replay,viewportReplay:undefined})).toBe(false)
   expect(retiresNavigationPreview(fallback)).toBe(false)

@@ -851,7 +851,7 @@ export function ProgressiveSurfaceImpl(
     !hdrCompositing && !props.grid && !props.checkerboard && !props.pixelPreview && !props.animation &&
     import.meta.env.VITE_DESIGN_RASTER_BACKPRESSURE !== '0' && import.meta.env.VITE_DESIGN_RASTER_QUEUE_PACING !== '0'
   const replayOwner = useRef<{doc: WeakRef<typeof doc>; pageId: string; client: WeakRef<KernelClient>; width:number; height:number; dpr:number} | undefined>(undefined)
-  const viewportReplay = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS !== '0' && replayOwner.current?.doc.deref() === doc &&
+  const viewportReplay = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && replayOwner.current?.doc.deref() === doc &&
     replayOwner.current.pageId === pageId && replayOwner.current.client.deref() === rasterClient &&
     replayOwner.current.width === width && replayOwner.current.height === height && replayOwner.current.dpr === dpr
   const navigationGesture = useNavigationZoom(view, identity, navigationEnabled && !commandCamera,

@@ -63,19 +63,6 @@ test('translated background support survives the bounded wire and has its own pr
   expect(residentFrameSignature(frame)).not.toBe(signature)
 })
 
-test('GPU zoom sample certificates cross the wire only with the strict opt-in flag', () => {
-  const frame: ResidentFrame = { view: { x: 0, y: 0, zoom: 1 }, width: 100, height: 100, dpr: 1, items: [], zoomSample: true }
-  vi.unstubAllEnvs()
-  expect(residentFrameMessage(frame).zoomSample).toBeUndefined()
-  vi.stubEnv('VITE_DESIGN_GPU_ZOOM', '0')
-  expect(residentFrameMessage(frame).zoomSample).toBeUndefined()
-  vi.stubEnv('VITE_DESIGN_GPU_ZOOM', 'true')
-  expect(residentFrameMessage(frame).zoomSample).toBeUndefined()
-  vi.stubEnv('VITE_DESIGN_GPU_ZOOM', '1')
-  expect(residentFrameMessage(frame).zoomSample).toBe(true)
-  expect(residentFrameMessage({ ...frame, zoomSample: undefined }).zoomSample).toBeUndefined()
-})
-
 test('an opaque page fill is the 8-bit sRGB plate under a dragged layer', () => {
   expect(opaquePageClear('#ffffff')).toEqual([1, 1, 1, 1])
   expect(opaquePageClear('#f5f5f5')).toEqual([245 / 255, 245 / 255, 245 / 255, 1])

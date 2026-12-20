@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promis
 import os from 'node:os'
 import path from 'node:path'
 import { writeDesktopFixture } from './desktop-build-fixture.mjs'
-import { assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, nativeBuildEnvironment, isCurrentDesktopBuild, renderExperiments, renderKillSwitches, rendererSwitchEnvironment, BUILD_DIRECTORIES, BUILD_FILES, PROFILING_SIDECAR_MARKER } from '../scripts/build-inputs.mjs'
+import { assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, nativeBuildEnvironment, isCurrentDesktopBuild, renderExperiments, rendererSwitchEnvironment, BUILD_DIRECTORIES, BUILD_FILES, PROFILING_SIDECAR_MARKER } from '../scripts/build-inputs.mjs'
 
 test('isolated desktop output is explicit and cannot erase an existing directory or symlink', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'forma-build-output-'))
@@ -272,56 +272,50 @@ test('profile capture admits a completed profiling install while a normal deskto
 })
 
 
+test('opt-in idle-warm selection flags are not forced off by desktop switch forwarding', () => {
+  const forced = rendererSwitchEnvironment(renderExperiments({}))
+  for (const name of ['VITE_DESIGN_TEXT_SELECTION_WARM', 'VITE_DESIGN_VECTOR_SELECTION_WARM',
+    'VITE_DESIGN_VIEWPORT_POSE_WARM']) {
+    assert.equal(Object.hasOwn(forced, name), false, `${name} must pass through from the build environment`)
+    assert.deepEqual(renderExperiments({ [name]: '1' }), [])
+    assert.deepEqual(renderExperiments({ [name]: '0' }), [])
+  }
+  assert.equal(Object.hasOwn(forced, 'VITE_DESIGN_OVERVIEW_WARM_AFTER_PRESENT'), false)
+})
+
+test('drag control switches pass through to Vite untouched by the opt-in switch environment', () => {
+  // Promoted flags default on when absent; an explicit shell '0' must reach
+  // Vite's loadEnv through the process environment rather than being
+  // overwritten by the strict opt-in experiment list.
+  const defaults = rendererSwitchEnvironment(renderExperiments({}))
+  assert.equal('VITE_DESIGN_DEFER_DRAG_REPARENT' in defaults, false)
+  const merged = { ...{ VITE_DESIGN_DEFER_DRAG_REPARENT: '0' }, ...defaults }
+  assert.equal(merged.VITE_DESIGN_DEFER_DRAG_REPARENT, '0')
+})
+
 test('the presentation switches used for stale checks match the exact Vite environment', () => {
-  const off = rendererSwitchEnvironment(renderExperiments({}))
-  for (const key of ['ADAPTIVE_TILE_BUDGET', 'DOUBLE_BUFFER_PRESENT', 'PRESENTER_TEXTURE_POOL',
-    'RESIDENT_VERTEX_BANKS', 'WORKER_OFFSCREEN_PRESENT']) {
+  const defaults = rendererSwitchEnvironment(renderExperiments({}))
+  for (const key of ['ADAPTIVE_PAN_TILES', 'RESIDENT_VERTEX_BANKS', 'WORKER_OFFSCREEN_PRESENT']) {
     const name = 'VITE_DESIGN_' + key
-    assert.equal(off[name], '0')
+    assert.equal(defaults[name], '0')
     assert.deepEqual(renderExperiments({ [name]: 'true' }), [])
     const enabled = renderExperiments({ [name]: '1' })
     assert.deepEqual(enabled, [name])
-    assert.deepEqual(rendererSwitchEnvironment(enabled), { ...off, [name]: '1' })
+    assert.deepEqual(rendererSwitchEnvironment(enabled), { ...defaults, [name]: '1' })
   }
-})
-
-test('promoted viewport solids defaults on while GPU zoom remains a strict opt-in switch', () => {
-  const off = rendererSwitchEnvironment(renderExperiments({}))
-  assert.equal(off.VITE_DESIGN_GPU_ZOOM, '0')
-  assert.equal(Object.hasOwn(off, 'VITE_DESIGN_VIEWPORT_SOLIDS'), false)
-  for (const bad of [undefined, '', '0', 'true']) {
-    assert.deepEqual(renderExperiments({ VITE_DESIGN_GPU_ZOOM: bad }), [])
-    assert.equal(rendererSwitchEnvironment(renderExperiments({ VITE_DESIGN_GPU_ZOOM: bad })).VITE_DESIGN_GPU_ZOOM, '0')
+  for (const key of [
+    'ADAPTIVE_TILE_BUDGET',
+    'CAMERA_CADENCE',
+    'DOUBLE_BUFFER_PRESENT',
+    'GPU_ZOOM',
+    'PRESENTER_TEXTURE_POOL',
+    'SOURCE_TILE_BYTES',
+  ]) {
+    const name = 'VITE_DESIGN_' + key
+    assert.equal(defaults[name], '1')
+    assert.deepEqual(renderExperiments({ [name]: 'false' }), [])
+    const disabled = renderExperiments({ [name]: '0' })
+    assert.deepEqual(disabled, [`${name}=0`])
+    assert.deepEqual(rendererSwitchEnvironment(disabled), { ...defaults, [name]: '0' })
   }
-  assert.deepEqual(renderExperiments({ VITE_DESIGN_GPU_ZOOM: '1' }), ['VITE_DESIGN_GPU_ZOOM'])
-  assert.equal(rendererSwitchEnvironment(renderExperiments({ VITE_DESIGN_GPU_ZOOM: '1' })).VITE_DESIGN_GPU_ZOOM, '1')
-  assert.deepEqual(renderKillSwitches({ VITE_DESIGN_GPU_ZOOM: '0' }), [])
-  assert.deepEqual(renderExperiments({ VITE_DESIGN_VIEWPORT_SOLIDS: 'true' }), [])
-  assert.deepEqual(renderExperiments({ VITE_DESIGN_VIEWPORT_SOLIDS: '0' }), [])
-  assert.deepEqual(renderExperiments({ VITE_DESIGN_VIEWPORT_SOLIDS: '1' }), ['VITE_DESIGN_VIEWPORT_SOLIDS'])
-  assert.deepEqual(renderKillSwitches({ VITE_DESIGN_VIEWPORT_SOLIDS: '0' }), ['VITE_DESIGN_VIEWPORT_SOLIDS'])
-  assert.deepEqual(renderKillSwitches({ VITE_DESIGN_VIEWPORT_SOLIDS: '1' }), [])
-  assert.deepEqual(renderExperiments({ VITE_DESIGN_GPU_ZOOM: '1', VITE_DESIGN_VIEWPORT_SOLIDS: '1' }),
-    ['VITE_DESIGN_GPU_ZOOM', 'VITE_DESIGN_VIEWPORT_SOLIDS'])
-  assert.deepEqual(renderKillSwitches({ VITE_DESIGN_VIEWPORT_SOLIDS: '0', VITE_DESIGN_GPU_ZOOM: '0' }),
-    ['VITE_DESIGN_VIEWPORT_SOLIDS'])
-})
-
-test('stale checks distinguish promoted default/on/off arm provenance', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'forma-promoted-switch-'))
-  try {
-    const { desktop, output, manifest } = await writeDesktopFixture(root)
-    const receipt = path.join(output, 'build-manifest.json')
-    const check = options => isCurrentDesktopBuild(desktop, { core: root, expectedInputs: manifest.sources, ...options })
-    assert.equal((await check({ expectedRenderExperiments: [], expectedRenderKillSwitches: [] })).current, true)
-    assert.equal((await check({ expectedRenderKillSwitches: ['VITE_DESIGN_VIEWPORT_SOLIDS'] })).current, false)
-    await writeFile(receipt, JSON.stringify({ ...manifest, renderKillSwitches: ['VITE_DESIGN_VIEWPORT_SOLIDS'] }))
-    const killed = await check({ expectedRenderKillSwitches: ['VITE_DESIGN_VIEWPORT_SOLIDS'] })
-    assert.equal(killed.current, true)
-    assert.deepEqual(killed.manifest, JSON.parse(await readFile(receipt, 'utf8')))
-    const wrongKill = await check({ expectedRenderKillSwitches: [] })
-    assert.equal(wrongKill.current, false)
-    assert.match(wrongKill.reason, /kill-switch/)
-    await writeFile(receipt, JSON.stringify(manifest))
-  } finally { await rm(root, { recursive: true, force: true }) }
 })

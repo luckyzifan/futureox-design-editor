@@ -211,8 +211,8 @@ test.each(['release','replace','redraw','idle'] as const)('an aliased exact view
   } finally { f.presenter.dispose(); vi.unstubAllEnvs() }
 })
 
-test('the viewport solids exact-texture borrow stays available by default and is disabled by an explicit zero', () => {
-  for (const flag of [undefined, '0'] as const) {
+test('viewport solids borrow exact textures only on explicit opt-in', () => {
+  for (const flag of [undefined, '0', '1'] as const) {
     if (flag !== undefined) vi.stubEnv('VITE_DESIGN_VIEWPORT_SOLIDS', flag)
     else vi.unstubAllEnvs()
     const f=descriptorPresenter(()=>{}), owner={}, view={x:0,y:0,zoom:1}
@@ -222,7 +222,7 @@ test('the viewport solids exact-texture borrow stays available by default and is
       f.presenter.tagExactTile(tile.id,owner,'r',0)
       f.presenter.draw(frame([item(tile.id,16)]))
       f.presenter.release([tile.id])
-      expect(resource.destroyCalls).toBe(flag === '0' ? 1 : 0)
+      expect(resource.destroyCalls).toBe(flag === '1' ? 0 : 1)
     } finally { f.presenter.dispose(); vi.unstubAllEnvs() }
   }
 })
