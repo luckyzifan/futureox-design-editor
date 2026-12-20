@@ -160,9 +160,9 @@ function wrap(id) {
   if (proxies.has(id)) return proxies.get(id)
   const proxy = new Proxy({ id: id }, {
     has: function (target, key) {
-      // Match the fills property for supported Figma scene types. Some local
-      // nodes have storage fills without exposing Figma's fills mixin.
-      if (key === 'fills') {
+      // Canvas data may store paints even when that scene type has no
+      // Figma paint mixin, so only expose supported fills and strokes.
+      if (key === 'fills' || key === 'strokes') {
         if (dead.has(id)) return false
         const snap = read(id)
         switch (snap.type) {
