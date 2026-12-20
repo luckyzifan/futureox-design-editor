@@ -355,12 +355,28 @@ impl CameraPrepare {
         self.retained_nodes = self.prepared.len();
     }
     fn covers(&self, key: &CameraPrepareKey) -> bool {
+        self.covers_ref(key.0, &key.1, key.2, key.3, key.4, &key.5)
+    }
+    fn covers_ref(
+        &self,
+        revision: u64,
+        page: &str,
+        view: (f64, f64, f64),
+        guard: (i32, i32, u32, u32),
+        compatible: bool,
+        animation: &Option<crate::animation::Sample>,
+    ) -> bool {
         let old = &self.key;
-        if old.0 != key.0 || old.1 != key.1 || old.2 != key.2 || old.4 != key.4 || old.5 != key.5 {
+        if old.0 != revision
+            || old.1 != page
+            || old.2 != view
+            || old.4 != compatible
+            || &old.5 != animation
+        {
             return false;
         }
         let (x, y, w, h) = old.3;
-        let (nx, ny, nw, nh) = key.3;
+        let (nx, ny, nw, nh) = guard;
         x <= nx
             && y <= ny
             && i64::from(x) + i64::from(w) >= i64::from(nx) + i64::from(nw)
@@ -417,14 +433,14 @@ impl CameraResidency {
         let covers = |c: &CameraPrepare| {
             let padding = c.metadata.map_or(0, |m| m.padding);
             let guard = window.expand(padding);
-            c.covers(&(
+            c.covers_ref(
                 revision,
-                page.to_owned(),
+                page,
                 view,
                 (guard.x, guard.y, guard.w, guard.h),
                 compatible,
-                animation.clone(),
-            ))
+                animation,
+            )
         };
         if active.as_ref().is_some_and(covers) {
             return;
@@ -6115,8 +6131,7 @@ impl Engine {
         let analytic_foreground_tile = analytic_tile && regional_foreground;
         let uniform_shadow_tiles = unmanaged_foreground && regional_foreground;
         if pose_leaf.is_none() {
-            let policy = serde_json::to_string(&(
-                options,
+            let region = fragments::FragmentRegion {
                 viewport,
                 extent,
                 emission_guard,
@@ -6127,8 +6142,8 @@ impl Engine {
                 source_filter_fields,
                 analytic_foreground_tile,
                 uniform_shadow_tiles,
-            ))
-            .map_err(|e| e.to_string())?;
+            };
+            let policy = fragments::FragmentPolicyRef::new(options, region);
             fragments.select(policy, retain_fragments, retain_tile_fragments);
         }
         let fragment_targets: std::collections::HashSet<&str> = if retain_fragments {
@@ -6792,269 +6807,10 @@ mod resolved_camera_regressions {
 }
 
 #[cfg(test)]
-mod integrated_leaf_culling_tests {
-    use super::*;
-    use serde_json::json;
-
-    fn fixture() -> (Node, crate::geometry_snapshot::Prepared) {
-        let node: Node = serde_json::from_value(
-            json!({"id":"shadow","kind":"rectangle","width":120,"height":68,
-            "fills":[{"kind":"solid","color":"#fff"}],
-            "effects":[{"kind":"shadow","radius":35,"x":10,"y":15,"spread":0,"color":"#fff"}]}),
-        )
-        .unwrap();
-        let fill = Rect::new(-2985, -10325, 7691, 4330);
-        let prepared = crate::geometry_snapshot::Prepared {
-            support_culled: false,
-            subtree_cullable: false,
-            leaf_guard_bounds: None,
-            fill_bounds: None,
-            matrix: Transform([64., 0., 0., 64., 0., 0.]),
-            fill: Arc::new(Vec::new()),
-            fill_program_bounds: fill,
-            strokes: Vec::new(),
-            open_strokes: Vec::new(),
-            stroke_program_bounds: Vec::new(),
-            bounds: fill.expand(6080),
-            halo: 6080,
-            segments: 0,
-        };
-        (node, prepared)
-    }
-    #[test]
-    fn opaque_backdrop_across_a_device_pixel_edge_keeps_partial_and_exposed_samples() {
-        let (mut n, mut p) = fixture();
-        n.effects[0].kind = "background-blur".into();
-        n.fills[0].color = "#051227".into();
-        let trapezoid = |bottom| crate::path::Contour {
-            closed: true,
-            points: vec![
-                Point::new(-120., -80.),
-                Point::new(120., -80.),
-                Point::new(100.25, bottom),
-                Point::new(-100.25, bottom),
-            ],
-        };
-        let tile = Rect::new(-16, 20, 32, 16);
-        p.fill = Arc::new(vec![trapezoid(32.)]);
-        assert_eq!(constant_fill_coverage(&n, &p, tile), None);
-        assert!(irrelevant_backdrop(&n, &p, tile, false, true));
-        assert!(!irrelevant_backdrop(&n, &p, tile, false, false));
-        assert!(!irrelevant_backdrop(
-            &n,
-            &p,
-            Rect::new(98, 20, 16, 16),
-            false,
-            true
-        ));
-        n.fills[0].opacity = 0.5;
-        assert!(!irrelevant_backdrop(&n, &p, tile, false, true));
-        n.fills[0].opacity = 1.;
-        p.fill = Arc::new(vec![trapezoid(32.25)]);
-        assert!(!irrelevant_backdrop(&n, &p, tile, false, true));
-    }
-    #[test]
-    fn high_zoom_tile_straddling_an_opaque_backdrop_keeps_the_exposed_background() {
-        let document = json!({"schemaVersion":18,"id":"d","name":"backdrop edge",
-            "pages":[{"id":"p","name":"p","background":"#ffffff","children":["picture","band"]}],"nodes":{
-            "picture":{"id":"picture","kind":"rectangle","width":800,"height":400,"blend":"normal",
-                "fills":[{"kind":"linear","color":"#3688ff","stops":[{"offset":0,"color":"#ffffff"},{"offset":1,"color":"#3688ff"}]}]},
-            "band":{"id":"band","kind":"rectangle","width":600,"height":128,"blend":"normal",
-                "fills":[{"kind":"solid","color":"#051227"}],
-                "effects":[{"kind":"background-blur","radius":18.4,"color":"#000000"}]}}});
-        let mut engine = Engine::new();
-        engine.load_document(&document.to_string()).unwrap();
-        let region = Rect::new(6380, 8000, 514, 514);
-        let options = json!({"pageId":"p","width":514,"height":514,"view":{"x":0,"y":0,"zoom":64},
-            "rasterProfile":"analytic","gpuViewport":region,"gpuAnalyticRegions":true});
-        let scene = engine.compile_gpu_request(&options.to_string()).unwrap();
-        assert_eq!(scene.output, Some(region));
-        assert!(scene.nodes["band"].effects.is_empty());
-        assert!(!scene.nodes["picture"].fills.is_empty());
-        assert_eq!(engine.doc.as_ref().unwrap().nodes["band"].effects.len(), 1);
-    }
-    #[test]
-    fn topology_3200_offscreen_shadow_does_not_reach_the_tile() {
-        let (n, p) = fixture();
-        let tile = Rect::new(0, -300, 514, 514);
-        assert!(!p.bounds.intersect(tile).empty());
-        let exact = integrated_leaf_output_bounds(&n, &p).unwrap();
-        assert!(exact.intersect(tile).empty());
-        // A crop which actually receives the shadow must remain demanded.
-        assert!(!exact.intersect(Rect::new(0, -4000, 514, 514)).empty());
-    }
-    #[test]
-    fn unsupported_effects_and_geometry_keep_the_conservative_path() {
-        let (n, p) = fixture();
-        for kind in ["inner-shadow", "background-blur", "glass", "texture"] {
-            let mut other = n.clone();
-            other.effects[0].kind = kind.into();
-            assert!(integrated_leaf_output_bounds(&other, &p).is_none());
-        }
-        let mut other = n.clone();
-        other.effects.push(n.effects[0].clone());
-        assert!(integrated_leaf_output_bounds(&other, &p).is_none());
-        let mut other = n.clone();
-        other.effects[0].spread = 1.;
-        assert!(integrated_leaf_output_bounds(&other, &p).is_none());
-        let mut other = n.clone();
-        other.children.push("child".into());
-        assert!(integrated_leaf_output_bounds(&other, &p).is_none());
-        let mut other = n.clone();
-        other.fills[0].kind = "linear".into();
-        assert!(integrated_leaf_output_bounds(&other, &p).is_none());
-        let mut far = p.clone();
-        far.fill_program_bounds = Rect::new(1_048_576, 0, 10, 10);
-        assert!(integrated_leaf_output_bounds(&n, &far).is_none());
-    }
-    #[test]
-    fn fractional_radius_and_rotated_offsets_keep_all_tent_and_bilinear_taps() {
-        let (mut n, mut p) = fixture();
-        p.matrix = Transform([0., 2., -3., 0., 0., 0.]);
-        p.fill_program_bounds = Rect::new(-100, -100, 200, 200);
-        n.effects[0].radius = 3.1;
-        n.effects[0].sketch_shadow_offset = true;
-        let support = integrated_leaf_output_bounds(&n, &p).unwrap();
-        for x in [-100, 99] {
-            for y in [-100, 99] {
-                for dx in -11..=11 {
-                    for dy in -11..=11 {
-                        assert!(support.index(x + dx - 45, y + dy + 20).is_some());
-                    }
-                }
-            }
-        }
-    }
-}
+mod integrated_leaf_culling_tests;
 
 #[cfg(test)]
-mod page_predicate_cache_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn backdrop_samples_follow_ancestor_opacity_and_the_selected_effect() {
-        let mut doc: Document = serde_json::from_value(json!({
-            "schemaVersion":20,"id":"d","name":"sampling",
-            "pages":[{"id":"p","name":"p","background":"#ffffff","children":["group"]}],
-            "nodes":{
-                "group":{"id":"group","kind":"group","width":80,"height":60,"children":["lens"]},
-                "lens":{"id":"lens","kind":"rectangle","width":16,"height":20,
-                        "effects":[{"kind":"background-blur","radius":2,"color":"#000000"}]}
-            }
-        }))
-        .unwrap();
-        let options: RenderOptions = serde_json::from_value(json!({
-            "pageId":"p","width":32,"height":32,"rasterProfile":"figmaSubpixel",
-            "view":{"x":0.25,"y":0.125,"zoom":1.5}
-        }))
-        .unwrap();
-        let mut engine = Engine::new();
-        let verify = |engine: &mut Engine, expected: bool| {
-            for x in [0, 1024] {
-                let scene = engine
-                    .compile_gpu_region(&options, Rect::new(x, 0, 32, 32), None)
-                    .unwrap();
-                assert_eq!(scene.backdrop_samples, expected);
-                assert_eq!(
-                    scene.backdrop_samples,
-                    crate::fidelity::has_backdrop(engine.doc.as_ref().unwrap(), &options)
-                );
-            }
-        };
-        // Complete same-document installs may retain a previous camera.
-        for opacity in [1., 0., 0.125] {
-            doc.nodes.get_mut("group").unwrap().opacity = opacity;
-            engine
-                .load_document(&serde_json::to_string(&doc).unwrap())
-                .unwrap();
-            verify(&mut engine, opacity > 0.);
-        }
-        // A material patch followed by an identical reinstall before any
-        // redraw must not revive the pre-patch page predicates.
-        let before = doc.clone();
-        doc.nodes.get_mut("group").unwrap().opacity = 0.;
-        engine
-            .apply_document_patch(&crate::editing::DocumentPatch::between(&before, &doc).unwrap())
-            .unwrap();
-        engine
-            .load_document(&serde_json::to_string(&doc).unwrap())
-            .unwrap();
-        verify(&mut engine, false);
-
-        doc.nodes.get_mut("group").unwrap().opacity = 1.;
-        let lens = doc.nodes.get_mut("lens").unwrap();
-        let mut identity = lens.effects[0].clone();
-        identity.radius = 0.;
-        lens.effects.insert(0, identity);
-        for visible in [true, false] {
-            doc.nodes.get_mut("lens").unwrap().effects[0].visible = visible;
-            engine
-                .load_document(&serde_json::to_string(&doc).unwrap())
-                .unwrap();
-            verify(&mut engine, !visible);
-        }
-    }
-
-    #[test]
-    fn cached_presence_tracks_page_effect_visibility_and_document_mutation() {
-        let mut d:Document=serde_json::from_value(json!({"schemaVersion":20,"id":"cache","name":"cache",
-            "colorManagement":crate::color::ColorSettings::default(),
-            "pages":[{"id":"p","name":"p","background":"#ffffff","children":["a"]},{"id":"q","name":"q","background":"#ffffff","children":["b"]}],
-            "nodes":{"a":{"id":"a","kind":"rectangle","width":128,"height":128,"fills":[{"kind":"solid","color":"#123456"}]},
-                "b":{"id":"b","kind":"rectangle","width":128,"height":128,"fills":[{"kind":"solid","color":"#fedcba"}]}}
-        })).unwrap();
-        let mut actual = Engine::new();
-        actual
-            .load_document(&serde_json::to_string(&d).unwrap())
-            .unwrap();
-        for mode in 0..5 {
-            d.nodes.get_mut("a").unwrap().effects=match mode {
-                1|2=>serde_json::from_value(json!([{"kind":"zoom-blur","color":"#000000","visible":mode==1,"zoomBlur":{"amount":10,"center":[4,4]}}])).unwrap(),
-                3=>serde_json::from_value(json!([{"kind":"gaussian-blur","color":"#000000","radius":3.75}])).unwrap(),
-                _=>vec![],
-            };
-            d.nodes.get_mut("b").unwrap().effects = if mode == 4 {
-                serde_json::from_value(
-                    json!([{"kind":"background-blur","color":"#000000","radius":2.25}]),
-                )
-                .unwrap()
-            } else {
-                vec![]
-            };
-            actual
-                .apply_document_patch(
-                    &serde_json::from_value(
-                        json!({"nodes":{"a":d.nodes["a"],"b":d.nodes["b"]},"fields":{}}),
-                    )
-                    .unwrap(),
-                )
-                .unwrap();
-            for page in ["p", "q", "p"] {
-                for scale in [1., 1.25] {
-                    let options=json!({"pageId":page,"width":64,"height":64,"view":{"x":0.25,"y":-0.375,"zoom":scale},"rasterProfile":"figmaSubpixel","gpuViewport":{"x":0,"y":0,"w":16,"h":16}}).to_string();
-                    let a = actual.compile_gpu_request(&options).unwrap();
-                    let properties = actual.world_support.as_ref().unwrap().properties;
-                    assert_eq!(properties.has_zoom, page == "p" && mode == 1);
-                    assert_eq!(properties.backdrops.single_chain, page == "q" && mode == 4);
-                    assert_eq!(a.backdrop_samples, page == "q" && mode == 4);
-                    let mut fresh = Engine::new();
-                    fresh
-                        .load_document(&serde_json::to_string(&d).unwrap())
-                        .unwrap();
-                    let b = fresh.compile_gpu_request(&options).unwrap();
-                    // Canonical JSON retains numeric spelling/sign rather than
-                    // Value's numeric equality; program arrays remain included.
-                    assert_eq!(
-                        serde_json::to_string(&serde_json::to_value(a).unwrap()).unwrap(),
-                        serde_json::to_string(&serde_json::to_value(b).unwrap()).unwrap(),
-                        "mode {mode}, page {page}, scale {scale}"
-                    );
-                }
-            }
-        }
-    }
-}
+mod page_predicate_cache_tests;
 
 #[cfg(test)]
 mod streamed_gaussian_tests;

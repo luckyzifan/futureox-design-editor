@@ -21,3 +21,6 @@ mod slide_blur_shader;
 
 #[path = "vector_shader_parse.rs"]
 mod vector_shader_parse;
+
+#[path = "wave2_shader_contracts.rs"]
+mod wave2_shader_contracts;

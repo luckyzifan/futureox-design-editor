@@ -28,8 +28,13 @@ export function estimatedTileResidencyBytes(tiles: Iterable<{
   for (const tile of tiles) {
     if (objects.has(tile)) continue
     objects.add(tile)
-    for (const data of [tile.bytes, tile.linear]) if (data?.byteLength && !buffers.has(data.buffer)) {
-      buffers.add(data.buffer); bytes += data.buffer.byteLength
+    const bytesData = tile.bytes
+    if (bytesData?.byteLength && !buffers.has(bytesData.buffer)) {
+      buffers.add(bytesData.buffer); bytes += bytesData.buffer.byteLength
+    }
+    const linear = tile.linear
+    if (linear?.byteLength && !buffers.has(linear.buffer)) {
+      buffers.add(linear.buffer); bytes += linear.buffer.byteLength
     }
     if (tile.gpuTile !== undefined) {
       if (!gpu.has(tile.gpuTile)) { gpu.add(tile.gpuTile); bytes += tile.width * tile.height * 4 }
@@ -43,47 +48,87 @@ export function estimatedTileResidencyBytes(tiles: Iterable<{
 }
 
 export type ResidentTile = Parameters<typeof estimatedTileResidencyBytes>[0] extends Iterable<infer T> ? T : never
+type ResourceOwners = { first: number; firstSize: number; rest?: Map<number, number> }
 /** Transaction-local accounting. A shared handle keeps the first remaining
  * owner's charge, exactly like the independent enumeration above. Duplicate
  * tile objects (including held display aliases) own one set of allocations. */
 export class TileResidencyLedger {
-  private objects = new Map<ResidentTile, Set<number>>()
+  // Single-owner tickets/resources are the common case; allocate owner maps
+  // and ticket sets only when shared handles or duplicate aliases need them.
+  private objects = new Map<ResidentTile, number | Set<number>>()
   private sequence = 0
-  private resources = new Map<object | number, Map<number, number>>()
+  private resources = new Map<object | number, ResourceOwners>()
   bytes = 0
   constructor(tiles: Iterable<ResidentTile>) { for (const tile of tiles) this.add(tile) }
-  private allocations(tile: ResidentTile): [object | number, number][] {
-    const allocations = new Map<object | number, number>()
-    for (const data of [tile.bytes, tile.linear])
-      if (data?.byteLength) allocations.set(data.buffer, data.buffer.byteLength)
-    if (tile.gpuTile !== undefined) allocations.set(tile.gpuTile, tile.width * tile.height * 4)
-    else {
-      if (tile.bitmap) allocations.set(tile.bitmap, tile.width * tile.height * 4)
-      // Canvas storage belongs to this distinct mounted tile object.
-      allocations.set(tile, tile.width * tile.height * (tile.color ? 8 : 4))
+  private addAllocation(key: object | number, size: number, ticket: number) {
+    const owners = this.resources.get(key)
+    if (!owners) {
+      this.resources.set(key, { first: ticket, firstSize: size })
+      this.bytes += size
+    } else if (owners.rest) owners.rest.set(ticket, size)
+    else owners.rest = new Map([[ticket, size]])
+  }
+  private removeAllocation(key: object | number, ticket: number) {
+    const owners = this.resources.get(key)
+    if (!owners) throw Error('Missing tile allocation')
+    if (owners.first !== ticket) { owners.rest?.delete(ticket); return }
+    const rest = owners.rest
+    if (!rest?.size) {
+      this.bytes -= owners.firstSize
+      this.resources.delete(key)
+      return
     }
-    return [...allocations]
+    const next = rest.entries().next().value
+    if (!next) throw Error('Missing shared tile owner')
+    rest.delete(next[0])
+    if (!rest.size) owners.rest = undefined
+    this.bytes += next[1] - owners.firstSize
+    owners.first = next[0]
+    owners.firstSize = next[1]
   }
   add(tile: ResidentTile) {
-    const ticket = ++this.sequence, tickets = this.objects.get(tile) || new Set<number>()
-    tickets.add(ticket); this.objects.set(tile, tickets)
-    for (const [key, size] of this.allocations(tile)) {
-      let owners = this.resources.get(key)
-      if (!owners) { owners = new Map(); this.resources.set(key, owners); this.bytes += size }
-      owners.set(ticket, size)
+    const ticket = ++this.sequence
+    const current = this.objects.get(tile)
+    if (current === undefined) this.objects.set(tile, ticket)
+    else if (typeof current === 'number') this.objects.set(tile, new Set([current, ticket]))
+    else current.add(ticket)
+    const bytes = tile.bytes?.byteLength ? tile.bytes : undefined
+    if (bytes) this.addAllocation(bytes.buffer, bytes.buffer.byteLength, ticket)
+    const linear = tile.linear
+    if (linear?.byteLength && linear.buffer !== bytes?.buffer)
+      this.addAllocation(linear.buffer, linear.buffer.byteLength, ticket)
+    if (tile.gpuTile !== undefined) {
+      this.addAllocation(tile.gpuTile, tile.width * tile.height * 4, ticket)
+    } else {
+      if (tile.bitmap) this.addAllocation(tile.bitmap, tile.width * tile.height * 4, ticket)
+      // Canvas storage belongs to this distinct mounted tile object.
+      this.addAllocation(tile, tile.width * tile.height * (tile.color ? 8 : 4), ticket)
     }
   }
   remove(tile: ResidentTile) {
-    const tickets = this.objects.get(tile), ticket = tickets?.values().next().value
-    if (ticket === undefined) throw Error('Unknown tile residency owner')
-    tickets!.delete(ticket)
-    if (!tickets!.size) this.objects.delete(tile)
-    for (const [key] of this.allocations(tile)) {
-      const owners = this.resources.get(key)!
-      const before = owners.values().next().value!
-      owners.delete(ticket)
-      this.bytes += (owners.values().next().value ?? 0) - before
-      if (!owners.size) this.resources.delete(key)
+    const current = this.objects.get(tile)
+    if (current === undefined) throw Error('Unknown tile residency owner')
+    let ticket: number
+    if (typeof current === 'number') {
+      ticket = current
+      this.objects.delete(tile)
+    } else {
+      const first = current.values().next().value
+      if (first === undefined) throw Error('Missing alias ticket')
+      ticket = first
+      current.delete(ticket)
+      if (!current.size) this.objects.delete(tile)
+    }
+    const bytes = tile.bytes?.byteLength ? tile.bytes : undefined
+    if (bytes) this.removeAllocation(bytes.buffer, ticket)
+    const linear = tile.linear
+    if (linear?.byteLength && linear.buffer !== bytes?.buffer)
+      this.removeAllocation(linear.buffer, ticket)
+    if (tile.gpuTile !== undefined) {
+      this.removeAllocation(tile.gpuTile, ticket)
+    } else {
+      if (tile.bitmap) this.removeAllocation(tile.bitmap, ticket)
+      this.removeAllocation(tile, ticket)
     }
   }
 }

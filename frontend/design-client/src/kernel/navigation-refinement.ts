@@ -57,7 +57,6 @@ export class NavigationRefinementScheduler {
     if (!requested || this.busy || !requested.current() ||
         this.credit?.scope === requested.scope && this.credit.sequence === requested.sequence) return false
     this.busy = true
-    this.credit = { scope: requested.scope, sequence: requested.sequence }
     const owns = () => this.goal?.scope === requested.scope && this.goal.current()
     try {
       let more = false, spent = 0, turns = 0

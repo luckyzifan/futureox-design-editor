@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { Editor } from '../../engine'
-import { blank, node, type ExportSetting } from '../../model'
+import { blank, node, validateDocument, type ExportSetting } from '../../model'
 import { encodeDocumentBinary, decodeDocumentBinary } from '../../kernel/binfmt'
 import { figmaExportSettings } from './figma-geometry'
 import { openPlugin, parsePluginManifest } from './index'
@@ -24,7 +24,7 @@ it('reads the saved preset without granting a new mutation or sharing snapshots'
   const n=node('rectangle',0,0,10,10)
   n.exportSettings=[preset('svg',1,'-saved')]
   d.nodes[n.id]=n;d.pages[0].children=[n.id]
-  const before=encodeDocumentBinary(d);const e=new Editor(decodeDocumentBinary(before)!)
+  const before=encodeDocumentBinary(d);const e=new Editor(validateDocument(decodeDocumentBinary(before)))
   e.select([n.id]);const notices:unknown[]=[]
   const manifest=parsePluginManifest({name:'Presets test',id:'qa.export-settings',api:'1.0.0',main:'code.js',editorType:['figma']})
   try{

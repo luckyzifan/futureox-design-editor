@@ -3,10 +3,12 @@ const records=new WeakMap()
 export const textureFailureLimits={textureFailureAvailable:1,textureWidth:1e9,textureHeight:1e9,
   textureMaxDimension:1e9,textureBytesPerPixel:16,textureAllocationKind:5,
   textureAllocationSite:255,texturePass:256,textureKernelRadius:1e7,textureLogicalTexels:1e9}
+const textureFailureEntries=Object.entries(textureFailureLimits)
 export function sanitizeTextureFailure(value){
   const out={}
   if(!value||typeof value!=='object')return out
-  for(const [key,max] of Object.entries(textureFailureLimits)){
+  for(let i=0;i<textureFailureEntries.length;i++){
+    const [key,max]=textureFailureEntries[i]
     const v=Object.getOwnPropertyDescriptor(value,key)?.value
     if(typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=max&&(key==='textureKernelRadius'||Number.isSafeInteger(v)))out[key]=v
   }

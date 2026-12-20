@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEditorPanelSlice } from '../editor-selectors'
 import { createPortal } from 'react-dom'
 import {
   AppWindow,
@@ -259,7 +260,10 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const { locale, tr } = useProfessionalDialogText()
   const { uiMode } = useInterfacePreferences()
   const sketchMode = uiMode === 'sketch'
-  const snapshot = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const snapshot = useEditorPanelSlice(
+    editor,
+    panel => ({ doc: panel.doc, page: panel.page, selection: panel.selection, version: panel.version }),
+  )
   const [rows, setRows] = useState<Row[]>([])
   const [input, setInput] = useState(initial?.prompt || '')
   const [cursorPos, setCursorPos] = useState(0)
@@ -318,11 +322,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [copiedRowId, setCopiedRowId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState<AgentSettingsSectionId | null>(null)
 
-  const session = useRef(`page-${crypto.randomUUID()}`)
+  const [initialSessionId] = useState(() => `page-${crypto.randomUUID()}`)
+  const session = useRef(initialSessionId)
   const llmMessages = useRef<LlmMessage[]>([])
   const sessionAutoApprovedRef = useRef(false)
   const sessionTaintedRef = useRef(false)
-  const gateRef = useRef(new DesignToolGate())
+  const [initialGate] = useState(() => new DesignToolGate())
+  const gateRef = useRef(initialGate)
   const bridgeRef = useRef<DesignMcpBridge | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const permResolverRef = useRef<((d: 'allow' | 'allow-session' | 'deny') => void) | null>(null)

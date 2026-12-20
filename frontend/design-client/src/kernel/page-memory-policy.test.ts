@@ -47,6 +47,23 @@ test('removing the primary owner leaves its held alias in the original enumerati
   ledger.remove(b);expect(ledger.bytes).toBe(estimatedTileResidencyBytes([a]))
 })
 
+test('shared resource ownership promotes the next ticket and double removal fails closed', () => {
+  const buffer = new ArrayBuffer(96)
+  const first = { bytes: new Uint8Array(buffer), width: 2, height: 2, gpuTile: 11 }
+  const second = { bytes: new Uint8Array(buffer, 16, 16), width: 4, height: 3, gpuTile: 11 }
+  const third = { bytes: new Uint8Array(0), width: 5, height: 5, gpuTile: 12 }
+  const ledger = new TileResidencyLedger([first, second, third])
+  expect(ledger.bytes).toBe(estimatedTileResidencyBytes([first, second, third]))
+  ledger.remove(first)
+  expect(ledger.bytes).toBe(estimatedTileResidencyBytes([second, third]))
+  expect(ledger.bytes).toBe(96 + 48 + 100)
+  ledger.remove(second)
+  expect(ledger.bytes).toBe(100)
+  ledger.remove(third)
+  expect(ledger.bytes).toBe(0)
+  expect(() => ledger.remove(third)).toThrow('Unknown tile residency owner')
+})
+
 test('page residency cache ledger bytes stay equal to the union estimate across random mutations', () => {
   let seed = 0x51f15e5d
   const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 0x1_0000_0000
