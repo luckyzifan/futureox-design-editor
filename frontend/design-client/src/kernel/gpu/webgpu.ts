@@ -84,7 +84,8 @@ import { ANALYTIC_GRADIENT_FLOATS, ANALYTIC_SOLID_FLOATS, ANALYTIC_SOLID_LIMIT, 
 import { GpuBindingCache } from './binding-cache'
 import { ResidentGeometry } from './resident-geometry'
 import { ResidentVertices } from './resident-vertices'
-import { ResidentPrograms, type ProgramPlan, uploadProgramSpans } from './resident-programs'
+import { viewportGrid } from './viewport-solids'
+import { ResidentPrograms, type ProgramPlan, uploadProgramSpans, programHistoryWords } from './resident-programs'
 import { PipelineRegistry } from './pipeline-registry'
 import { encodeSolidBinScene, SolidBinPipeline, SOLID_BIN_MAX_SIDE, SOLID_BIN_SIDE, type SolidBinScene } from './solid-bins'
 const vectorShader = import.meta.env?.VITE_DESIGN_ZERO_PHASE_SAMPLING === '1'
@@ -2694,14 +2695,14 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.solidOffset = 0
     this.solidBinPipeline?.begin()
     this.solidBinDispatches = this.solidBinNodes = 0
-    this.solidUploaded = 0
-    this.solidUploadBytes = 0
+    this.solidUploaded = this.solidUploadBytes = 0
     this.solidRanges.clear()
     this.errors = []
     if (!this.programArenaActive) this.programArena.reset()
     const gpuValidWords = this.programGpuValid && this.curves ? (this.curveCapacity >>> 2) : 0
     const recycle = this.recyclePrograms && this.completedSubmissionSequence >= this.submissionSequence
-    const programs=residentPrograms||(this.scenePrograms?this.programArena.plan(curves,this.scenePrograms,gpuValidWords,undefined,recycle):undefined)
+    const history = recycle ? programHistoryWords(this.displayBudgetBytes, this.presenter?.residentBytes ?? 0) : undefined
+    const programs=residentPrograms||(this.scenePrograms?this.programArena.plan(curves,this.scenePrograms,gpuValidWords,undefined,recycle,history):undefined)
     this.programOffsets=programs?.offsets
     this.programHits=programs?.hits||0;this.programHitBytes=programs?.hitBytes||0
     if(!programs&&this.programArenaActive){this.programArena.reset();this.curveMirror.reset()}
@@ -3995,21 +3996,23 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     return this.programOffsets.get(first)
   }
   drawAnalyticSolids(output:Texture, source:Texture, sourceRect:Rect, clip:Texture|undefined, clipRect:Rect|undefined, data:Float32Array, count:number, fullPass:boolean, gradient=false){
-    if(!this.analyticSolidPipeline||!this.curves||!this.encoder||this.lost||this.disposed||!Number.isInteger(count)||count<1||count>ANALYTIC_SOLID_LIMIT)return false
+    const constant=(source.uniformColor || source.transparentZero) && source.width===1 && source.height===1
+    const grid=import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS==='1' && !gradient && !clip && (constant || source.width===sourceRect.w && source.height===sourceRect.h) ? viewportGrid(data,count,sourceRect) : 0
+    if(!this.analyticSolidPipeline||!this.curves||!this.encoder||this.lost||this.disposed||!Number.isInteger(count)||count<1||(!grid&&count>ANALYTIC_SOLID_LIMIT))return false
     const stride=gradient?ANALYTIC_GRADIENT_FLOATS:ANALYTIC_SOLID_FLOATS
     if(!(data instanceof Float32Array)||output===source||output.resource===source.resource)return false
-    if(gradient?!acceptAnalyticGradientBatch(data,count):data.length!==count*stride)return false
-    if(output.width!==sourceRect.w||output.height!==sourceRect.h||source.width!==sourceRect.w||source.height!==sourceRect.h)return false
+    if(!grid && (gradient?!acceptAnalyticGradientBatch(data,count):data.length!==count*stride))return false
+    if(output.width!==sourceRect.w||output.height!==sourceRect.h||!grid&&(source.width!==sourceRect.w||source.height!==sourceRect.h))return false
     if(output.binaryCoverage||output.scalarCoverage||source.binaryCoverage||source.scalarCoverage)return false
     if(!this.textures.has(output)||!this.textures.has(source))return false
     if(clip&&(!clipRect||clip===output||clip.resource===output.resource||!this.textures.has(clip)))return false
-    const relocated=new Float32Array(data)
+    const relocated=this.programOffsets ? new Float32Array(data) : data
     for(let index=0;index<count;index++){
       const at=index*stride
       if(relocated[at+7]>=2)continue
       const mapped=this.relocateCoverageProgram(relocated[at+4])
       if(mapped===undefined)return false
-      relocated[at+4]=mapped
+      if (relocated!==data) relocated[at+4]=mapped
     }
     if(!this.solidBuffer){
       this.solidBuffer=this.device.createBuffer({size:this.solidData.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST})
@@ -4017,12 +4020,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     }
     if(this.solidOffset+relocated.length>this.solidData.length)return false
     const base=this.solidOffset/4
-    this.solidData.set(relocated,this.solidOffset)
-    this.solidOffset+=relocated.length
+    this.solidData.set(relocated,this.solidOffset);this.solidOffset+=relocated.length
     this.invalidateTextureCertificates(output)
     this.closeOver()
     const u=parameters(sourceRect,sourceRect,sourceRect,clipRect||sourceRect)
-    u[16]=78;u[19]=clip?1:0;u[36]=base;u[37]=count;u[38]=fullPass?1:0;u[39]=gradient?1:0
+    u[16]=78;u[19]=clip?1:0;u[36]=base;u[37]=count;u[38]=fullPass?1:0;u[39]=grid?2:gradient?1:0;u[40]=grid
     const bind=this.bind(u,clip?[source,source,clip]:[source])
     const pass=this.encoder.beginRenderPass({colorAttachments:[{
       view:this.bindingCache.view(output.resource as GPUTexture),loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0],
@@ -4030,10 +4032,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     pass.setPipeline(this.analyticSolidPipeline)
     pass.setBindGroup(0,bind.group,bind.offsets)
     pass.setBindGroup(1,this.solidBind!)
-    pass.draw(3)
-    pass.end()
-    this.noteDraw(78,1,sourceRect.w*sourceRect.h)
-    this.triangles+=1
+    pass.draw(3);pass.end()
+    this.noteDraw(78,1,sourceRect.w*sourceRect.h);this.triangles+=1
     return true
   }
   pass(target: Texture, u: Float32Array, inputs: Texture[], region?: Rect, channels = 15, filter?: {kind: 'tent'; radius: number}, clearOutside = false) {

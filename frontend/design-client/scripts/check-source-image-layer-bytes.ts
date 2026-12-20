@@ -10,34 +10,16 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
-import * as esbuild from 'esbuild'
 import { straightImageUploadRows } from '../src/kernel/gpu/source-bitmap-grid'
 import { chromePath } from './lib/resolve-tools'
+import { bundleProbe } from './lib/rolldown-bundle.mjs'
 
 const root = resolve(import.meta.dir, '..')
-const built = await esbuild.build({
-  absWorkingDir: root,
-  entryPoints: ['src/kernel/gpu/source-layer-shader.ts'],
-  bundle: true,
-  write: false,
+const bundle = await bundleProbe({
+  input: resolve(root, 'src/kernel/gpu/source-layer-shader.ts'),
   format: 'esm',
   platform: 'neutral',
-  plugins: [{
-    name: 'wgsl-raw',
-    setup(build) {
-      build.onResolve({ filter: /\.wgsl\?raw$/ }, args => ({
-        path: resolve(args.resolveDir, args.path.replace(/\?raw$/, '')),
-        namespace: 'wgsl-raw',
-      }))
-      build.onLoad({ filter: /.*/, namespace: 'wgsl-raw' }, args => ({
-        contents: `export default ${JSON.stringify(readFileSync(args.path, 'utf8'))}`,
-        loader: 'js',
-      }))
-    },
-  }],
 })
-const bundle = built.outputFiles[0]?.text
-if (!bundle) throw Error('Source image layer shader did not bundle')
 const bundlePath = '/tmp/source-image-layer-shader.mjs'
 writeFileSync(bundlePath, bundle)
 const shaderModule = await import(pathToFileURL(bundlePath).href) as { sourceImageLayerWgsl: string }

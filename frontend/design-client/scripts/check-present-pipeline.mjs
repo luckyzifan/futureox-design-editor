@@ -9,21 +9,21 @@ import { fileURLToPath } from 'node:url'
 
 async function check() {
   const electron = createRequire(new URL('../../design-desktop/package.json', import.meta.url))('electron')
-  const { build } = await import('esbuild')
+  const { bundleProbe } = await import('./lib/rolldown-bundle.mjs')
   const dir = mkdtempSync(join(tmpdir(), 'futureox-present-'))
   try {
     for (const enabled of [0, 1]) {
       const flag = String(enabled)
-      await build({
-        entryPoints: [fileURLToPath(new URL('present-pipeline-worker.mjs', import.meta.url))],
-        bundle: true, platform: 'browser', format: 'esm',
+      const code = await bundleProbe({
+        input: fileURLToPath(new URL('present-pipeline-worker.mjs', import.meta.url)),
+        platform: 'browser', format: 'esm',
         define: { 'import.meta.env': JSON.stringify({
           VITE_DESIGN_PRESENTER_TEXTURE_POOL: flag,
           VITE_DESIGN_DOUBLE_BUFFER_PRESENT: flag,
           VITE_DESIGN_RESIDENT_VERTEX_BANKS: flag,
         }) },
-        outfile: join(dir, 'phase-' + flag + '.js'),
       })
+      writeFileSync(join(dir, 'phase-' + flag + '.js'), code)
     }
     writeFileSync(join(dir, 'index.html'), '<!doctype html><meta charset="utf-8"><body></body>')
     const env = { ...process.env }

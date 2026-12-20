@@ -43,6 +43,8 @@ export type ResidentItem = Omit<CompositeItem, 'tile'> & {
   affine?: import('../../model').Matrix
 }
 export type ResidentFrame = {
+  /** A motion draw from immutable resident pixels never certifies exact output. */
+  zoomSample?: true
   /** Diagnostic request ordering only, not a content identity. */
   diagnosticSequence?: number
   overlay?: CanvasOverlay
@@ -305,7 +307,15 @@ export class ResidentPresenter {
   }
   private translatedProof?:{frame:ResidentFrame;source:PageBackgroundProof;offset:{x:number;y:number}}
   private translatedProofChecks=0
-  private backbuffer?: { texture: GPUTexture; width: number; height: number; payload: PayloadToken }
+  // An admitted, exactly aligned SDR capture can also own the immutable
+  // presented backing. Detach before the next write. Releasing the tile
+  // transfers its single ledger token to the backing until it too retires.
+  private backbuffer?: { texture: GPUTexture; width: number; height: number; payload: PayloadToken; borrowed?: true }
+  private retireBacking(backing: NonNullable<ResidentPresenter['backbuffer']>) {
+    if (backing.borrowed) return
+    this.payload.retire(backing.payload)
+    backing.texture.destroy()
+  }
   /** Exact device fragments last stored in the backbuffer. Not a preview. */
   private presentLattice?: {
     zoom: number
@@ -582,6 +592,12 @@ export class ResidentPresenter {
   private retireTile(entry: { texture: GPUTexture; bytes: number; bind: GPUBindGroup; payload: PayloadToken; reusable?: boolean }) {
     const { texture } = entry
     this.affineBinds.delete(texture)
+    // A displayed capture still owns its texture. Transfer its allocation to
+    // the backbuffer before considering pooling or physical destruction.
+    if (this.backbuffer?.borrowed && this.backbuffer.texture === texture) {
+      this.backbuffer.borrowed = undefined
+      return
+    }
     const completed = entry.reusable && !this.disposed && !this.payload.snapshot().closed
       ? this.pool?.retire(entry) : undefined
     if (completed) {
@@ -1073,6 +1089,15 @@ export class ResidentPresenter {
     if (this.disposed) return
     this.payload.assertOpen()
     if (this.atomic && this.bitmapPending && !this.canPipeline(frame)) return
+    if (this.atomic && frame.zoomSample) {
+      const w=Math.ceil(frame.width*frame.dpr),h=Math.ceil(frame.height*frame.dpr)
+      const detach=!this.backbuffer || this.backbuffer.borrowed || this.backbuffer.width!==w || this.backbuffer.height!==h
+      if (!this.payload.canPresent(w*h*(detach ? 8 : 4))) {
+        this.report({coverageDeferred:1,coverageDeferredPresentationId:frame.presentationId,
+          diagnosticSequence:frame.diagnosticSequence})
+        return
+      }
+    }
     try {
       const backing = this.nativePanBacking(frame)
       if (backing) {
@@ -1343,7 +1368,7 @@ export class ResidentPresenter {
       this.payload.retire(retiring.payload)
       retiring.texture.destroy()
     }
-    this.drawnContent = complete && !preview && !frame.interaction && !frame.linearBlend ? (usedZoomUnderlay ? underlayContent : content) : undefined
+    this.drawnContent = complete && !preview && !frame.zoomSample && !frame.interaction && !frame.linearBlend ? (usedZoomUnderlay ? underlayContent : content) : undefined
     this.drawnUnderlay = usedZoomUnderlay
     const speculative = !!this.bitmapPending
     const pending: typeof this.bitmapPending = bitmapPayload
@@ -1355,8 +1380,10 @@ export class ResidentPresenter {
       this.bitmapReserved = undefined
     }
     const submittedEpoch = performance.timeOrigin + performance.now()
+    const changedCamera = !this.drawn || this.drawn.view.zoom!==view.zoom ||
+      this.drawn.view.x!==view.x || this.drawn.view.y!==view.y
     this.drawn = frame
-    this.drawnPreview = !!preview || usedZoomUnderlay || !!frame.affinePreview
+    this.drawnPreview = !!preview || usedZoomUnderlay || !!frame.affinePreview || !!frame.zoomSample
     this.drawnIds = available.filter(item => item.active).map(item => item.tile.gpuTile)
     this.translatedProof=undefined
     const translation=frame.backgroundTranslation,sourceProof=rows.find(row=>row.entry.background?.pixel)?.entry.background
@@ -1397,6 +1424,7 @@ export class ResidentPresenter {
       ...(measureCoverage?{coverageAt}:{}),
       compositor: 'webgpu-resident',
       compositorFrames: this.frames,
+      ...(import.meta.env.VITE_DESIGN_GPU_ZOOM==='1' ? { zoomSample: !!frame.zoomSample, changedCamera } : {}),
       panBackingWidth: frame.panBacking ? width : 0,
       compositorTransformUploadBytes: uploadBytes,
       compositorUploads: this.imports,
@@ -1413,7 +1441,8 @@ export class ResidentPresenter {
         ...(this.navigationBacking ? { navigationBackingBytes: this.navigationBacking.bytes } : {}),
         ...(this.atomic && preview && preview.gaps.length <= MAX_NAVIGATION_GAPS ? {previewGaps: preview.gaps} : {}),
         ...(frame.panBacking ? { panBacking: true } : {}),
-        preview: !!preview || usedZoomUnderlay || !!frame.affinePreview,
+        ...(frame.zoomSample && complete && !preview && !usedZoomUnderlay ? {previewGaps:[]} : {}),
+        preview: this.drawnPreview,
         zoomUnderlay: usedZoomUnderlay,
         gpuOverlay: !!frame.overlay,
         gpuOverlayVisible: Boolean(frame.overlay?.selection || frame.overlay?.measurements?.length ||
@@ -1439,7 +1468,7 @@ export class ResidentPresenter {
       // never exact content coverage, even when diagnostic probes miss a gap.
       cameraPreview: !!preview, previewPendingPixels: preview?.pendingPixels || 0,
       previewCachedPixels: preview ? w * h - preview.pendingPixels : w * h,
-      ...(preview || usedZoomUnderlay ? { pixelCoverageComplete: false, nativeCoverageComplete: false, qualityTerminal: false } : {}),
+      ...(preview || usedZoomUnderlay || frame.zoomSample ? { pixelCoverageComplete: false, nativeCoverageComplete: false, qualityTerminal: false } : {}),
       // Diagnostic geometry of pixels actually submitted, excluding missing
       // textures. Tests can distinguish absent document content from the known
       // empty page background outside the document's paint bounds.
@@ -1652,20 +1681,25 @@ export class ResidentPresenter {
     if(!linear&&rows.some(row=>row.entry.linear))throw Error('Linear retained layers require linear composition')
     const samples:1|4=linear&&rows.some(row=>row.entry.samples===4)?4:1
     const row = rows.length === 1 ? rows[0] : undefined
+    const immutable = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS==='1' && !this.traceAlpha && !frame.affinePreview &&
+      !frame.allowEmpty && row && !row.item.affine && !row.entry.linear && row.entry.samples===1 && row.entry.raster?.gutter===0 &&
+      !row.entry.constantBackground && row.entry.texture.format===this.format &&
+      (this.format==='rgba8unorm' || this.format==='bgra8unorm') ? this.textures.get(row.item.tile.gpuTile) : undefined
     const retainedViewport = !capture && !frame.interaction && !preview && !freshZoomBasis && !linear && row &&
       !row.item.blend && !row.constant && row.item.tile.zoom === view.zoom * dpr &&
       width * dpr === w && height * dpr === h &&
       row.raster.x === 0 && row.raster.y === 0 && row.raster.width === w && row.raster.height === h &&
       row.raster.box[0] === 0 && row.raster.box[1] === 0 && row.raster.box[2] === width && row.raster.box[3] === height &&
       row.raster.uv[0] === 0 && row.raster.uv[1] === 0 && row.raster.uv[2] === 1 && row.raster.uv[3] === 1 &&
-      this.composedViewports.has(row.entry.texture) && row.entry.texture.width === w && row.entry.texture.height === h
+      (immutable || this.composedViewports.has(row.entry.texture)) && row.entry.texture.width === w && row.entry.texture.height === h
       ? row.entry.texture : undefined
+    const borrow = retainedViewport && immutable?.texture===retainedViewport ? immutable : undefined
     const drawSamples = retainedViewport ? 0 : samples
     const drawCount = rows.length * drawSamples
     if (drawCount + (linear ? 1 : 0) > 4096) throw Error('Too many visible display tiles')
     // Reserve the entire replacement peak before creating either target. Keep
     // the old targets and visible canvas unchanged if admission/setup fails.
-    const replaceBack = !capture && (!this.backbuffer || this.backbuffer.width !== w || this.backbuffer.height !== h)
+    const replaceBack = !capture && !borrow && (!this.backbuffer || this.backbuffer.borrowed || this.backbuffer.width !== w || this.backbuffer.height !== h)
     const replaceLinear = linear && (!this.linearTarget || this.linearTarget.width !== w || this.linearTarget.height !== h || this.linearTarget.samples!==samples)
     let backPayload: PayloadToken | undefined, linearPayload: PayloadToken | undefined, bitmapPayload: PayloadToken | undefined
     let nextBack: typeof this.backbuffer, nextLinear: typeof this.linearTarget
@@ -1703,7 +1737,7 @@ export class ResidentPresenter {
     if (nextBack) this.backbuffer = nextBack
     if (replaceBack) this.presentLattice = undefined
     if (nextLinear) this.linearTarget = nextLinear
-    if (nextBack && oldBack) { this.payload.retire(oldBack.payload); oldBack.texture.destroy() }
+    if (nextBack && oldBack) this.retireBacking(oldBack)
     if (nextLinear && oldLinear) { this.payload.retire(oldLinear.payload); oldLinear.texture.destroy() }
     if (this.atomic && !capture && !this.navigationBacking && !linear && !frame.interaction && !frame.allowEmpty &&
         w * h >= 65536 && import.meta.env.VITE_DESIGN_NAVIGATION_BACKING !== '0') {
@@ -1766,14 +1800,15 @@ export class ResidentPresenter {
     }
     const background = frame.backgroundLinear || [1, 1, 1, 1]
     const encoder = this.device.createCommandEncoder()
-    if (freshZoomBasis && this.backbuffer) {
-      encoder.copyTextureToTexture({ texture: this.backbuffer.texture }, { texture: freshZoomBasis.texture }, [freshZoomBasis.width, freshZoomBasis.height])
+    const basisSource=oldBack?.borrowed ? oldBack : this.backbuffer
+    if (freshZoomBasis && basisSource) {
+      encoder.copyTextureToTexture({ texture: basisSource.texture }, { texture: freshZoomBasis.texture }, [freshZoomBasis.width, freshZoomBasis.height])
     }
     if (retainedViewport) {
-      encoder.copyTextureToTexture({ texture: retainedViewport }, { texture: this.backbuffer!.texture }, [w, h])
+      if (!borrow) encoder.copyTextureToTexture({ texture: retainedViewport }, { texture: this.backbuffer!.texture }, [w, h])
     }
     const passes = dirty && !shadeDirty ? 0 : drawSamples
-    const renderTarget = linear ? this.linearTarget!.texture : capture ?? this.backbuffer!.texture
+    const renderTarget = linear ? this.linearTarget!.texture : capture ?? borrow?.texture ?? this.backbuffer!.texture
     let cachedViews = this.targetViews.get(renderTarget)
     if (!cachedViews) { cachedViews = []; this.targetViews.set(renderTarget, cachedViews) }
     for(let phase=0;phase<passes;phase++){
@@ -1869,7 +1904,7 @@ export class ResidentPresenter {
     let alpha: ReturnType<PresenterAlphaTrace['encode']> | undefined
     if (!capture) {
       const output = this.context.getCurrentTexture()
-      const shown = this.backbuffer!.texture
+      const shown = borrow?.texture ?? this.backbuffer!.texture
       encoder.copyTextureToTexture({ texture: shown }, { texture: output }, [w, h])
       this.drawOverlay(encoder, output, frame)
       if (this.traceAlpha) this.alphaTrace ??= new PresenterAlphaTrace(this.device, this.payload, fields => this.report(fields))
@@ -1880,8 +1915,12 @@ export class ResidentPresenter {
     try { this.device.queue.submit([encoder.finish()]) }
     catch (error) { alpha?.cancel(); throw error }
     alpha?.submitted()
+    if (borrow) {
+      this.backbuffer={ texture:borrow.texture,width:w,height:h,payload:borrow.payload,borrowed:true }
+      if (oldBack) this.retireBacking(oldBack)
+    }
     if (dirty) this.dirtyTilePresents++
-    if (!capture) this.rememberPresent(rows, frame, w, h, byteClear, !retainedViewport && !preview && !linear, presentFragments)
+    if (!capture) this.rememberPresent(rows, frame, w, h, byteClear, !retainedViewport && !preview && !linear && !frame.zoomSample, presentFragments)
     return { drawCount: dirty ? shadedDraws : drawCount, uploadBytes, linear, bitmapPayload }
   }
   private drawOverlay(encoder: GPUCommandEncoder, output: GPUTexture, frame: ResidentFrame) {
@@ -1903,7 +1942,7 @@ export class ResidentPresenter {
       this.bytes + (this.pool?.bytes ?? 0) + (this.linearTarget ? this.linearTarget.width * this.linearTarget.height * 8*this.linearTarget.samples : 0) +
       (this.navigationBacking?.bytes || 0) + (this.navigationTransfer?.payload.bytes || 0) +
       (this.bitmapFront?.payload.bytes || 0) + (this.bitmapVisible?.bytes || 0) + (this.bitmapPending?.payload.bytes || 0) +
-      (this.backbuffer ? this.backbuffer.width * this.backbuffer.height * 4 : 0) +
+      (this.backbuffer && !this.backbuffer.borrowed ? this.backbuffer.width * this.backbuffer.height * 4 : 0) +
       (this.zoomBasis ? this.zoomBasis.width * this.zoomBasis.height * 4 : 0) + (this.overlay?.residentBytes || 0)
     )
   }
@@ -1942,8 +1981,7 @@ export class ResidentPresenter {
       this.zoomBasis = undefined
     }
     if (this.backbuffer) {
-      this.payload.retire(this.backbuffer.payload)
-      this.backbuffer.texture.destroy()
+      this.retireBacking(this.backbuffer)
       this.backbuffer = undefined
       this.drawn = undefined
     }
@@ -1962,7 +2000,7 @@ export class ResidentPresenter {
     this.release([...this.textures.keys()])
     if (this.linearTarget) { this.payload.retire(this.linearTarget.payload); this.linearTarget.texture.destroy(); this.linearTarget = undefined }
     if (this.zoomBasis) { this.payload.retire(this.zoomBasis.payload); this.zoomBasis.texture.destroy(); this.zoomBasis = undefined }
-    if (this.backbuffer) { this.payload.retire(this.backbuffer.payload); this.backbuffer.texture.destroy(); this.backbuffer = undefined }
+    if (this.backbuffer) { this.retireBacking(this.backbuffer); this.backbuffer = undefined }
     this.uniforms.destroy()
     this.affineUniforms?.destroy()
     this.affineBinds.clear()

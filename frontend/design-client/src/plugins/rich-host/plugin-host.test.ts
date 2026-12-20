@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { crc32, deflateRawSync, inflateSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '../../engine'
+import { encodeDocumentBinary } from '../../kernel/binfmt'
 import { blank, defaultTextStyle, node, paint } from '../../model'
 import { importFig } from '../../import-fig'
 import { VectorEngine } from '../../generated/design-kernel/design_kernel'
@@ -1765,11 +1766,37 @@ describe('System font loading', () => {
     expect(named(current, 'Added')?.textStyle?.fontId).toBe('font:sys:inter-regular')
   })
 
-  it('keeps a prepared system font after a successful plugin turn', async () => {
+  it('keeps an unused catalog preload out of the FD and undo stack on successful close', async () => {
     const current = editor()
+    const before = current.authoredDocument
+    const bytes = encodeDocumentBinary(before)
+    const version = current.state.version
+    const face = { id: 'sys-inter', family: 'Inter', style: 'Regular', index: 0, weight: 400, italic: false }
+    const data = readFileSync(new URL('../../../public/fonts/inter/Inter-Regular.ttf', import.meta.url)).toString('base64')
+    const run = await openPlugin(current, bundle('FontPreload', `
+      figma.loadFontAsync({ family: 'Inter', style: 'Regular' }).then(function () {
+        if (!figma.currentPage.selection.length) figma.closePlugin('loaded')
+      })
+    `), { systemFonts: { list: async () => [face], read: async () => ({ face, data }) } })
+    expect(run.closeMessage).toBe('loaded')
+    run.close()
+    expect(current.state.version).toBe(version)
+    expect(current.authoredDocument).toBe(before)
+    expect(encodeDocumentBinary(current.authoredDocument)).toEqual(bytes)
+    expect(current.canUndo).toBe(false)
+  })
+
+  it('retains a preloaded font across a no-op undo boundary until text actually uses it', async () => {
+    const current = editor()
+    const before = current.authoredDocument
     const face = { id: 'sys-editor-sans', family: 'Editor Sans', style: 'Regular', index: 0, weight: 400, italic: false }
     const run = await openPlugin(current, bundle('FontPersist', `
       figma.loadFontAsync({ family: 'Editor Sans', style: 'Regular' }).then(function () {
+        figma.commitUndo()
+        const text = figma.createText()
+        text.name = 'After preload'
+        text.fontName = { family: 'Editor Sans', style: 'Regular' }
+        text.characters = 'AB'
         figma.closePlugin('loaded')
       })
     `), { systemFonts: {
@@ -1777,9 +1804,15 @@ describe('System font loading', () => {
       read: async () => ({ face, data: ttf().toString('base64') }),
     } })
     expect(run.closeMessage).toBe('loaded')
-    expect(Object.keys(current.state.doc.fonts ?? {})).toEqual(['font:sys:editor-sans-regular'])
-    expect(current.canUndo).toBe(true)
     run.close()
+    expect(Object.keys(current.state.doc.fonts ?? {})).toEqual(['font:sys:editor-sans-regular'])
+    expect(named(current, 'After preload')?.textStyle?.fontId).toBe('font:sys:editor-sans-regular')
+    expect(current.canUndo).toBe(true)
+    current.undo()
+    expect(current.authoredDocument).toEqual(before)
+    expect(current.canUndo).toBe(false)
+    current.redo()
+    expect(named(current, 'After preload')?.text).toBe('AB')
   })
 
   it('rejects loadFontAsync when the family is absent from document and catalog', async () => {

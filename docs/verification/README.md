@@ -14,6 +14,9 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 ## 记录
 
 - [2026-12-20 多语言边界与共享着色器同源验证](POLYGLOT_SHADER_BOUNDARIES_20261220.zh-CN.md)（3×4 颜色控制 SIMD、Swift/Kotlin smart-guide 入口、Android JNI/ABI Zig 交叉检查、Go 工具 CI、WGSL/GLSL 生成器同源与显示显式 mip 采样）
+- [2026-12-20 复杂矢量、滤镜、半透明与高刷新率合成](VIEWPORT_VECTOR_FILTERS_20261220.zh-CN.md)（WebGPU 实窗、窗口变化采样、呈现器峰值、分页编码与临时工作区验证）
+- [2026-12-19 分页编辑、超预算增量编码与缩放停稳](LARGE_DOCUMENTS_SETTLE_20261219.zh-CN.md)（普通文档、SQLite 临时工作区和 Mac 实窗的隔离对照，包含连续输入与呈现器占用边界）
+- [2026-12-19 普通编辑、增量保存与视口驻留](LARGE_DOCUMENTS_P0_P1_20261219.zh-CN.md)
 - [2026-12-19 工作集分块传输与版本查询](LARGE_DOCUMENTS_NODE_READS_20261219.zh-CN.md)
 - [2026-12-19 超大文档的增量编辑、版本存储与单点查询](LARGE_DOCUMENTS_PHASE3_20261219.zh-CN.md)
 - [2026-12-19 空间索引、AI 编辑和可编辑文件交付](SOA_EDITABLE_EXPORT_20261219.zh-CN.md)
