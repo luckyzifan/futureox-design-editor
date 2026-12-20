@@ -13,7 +13,7 @@ const listeners = new Set<(policy: TileSchedulePolicy) => void>()
 
 function notifyListeners() {
   for (const listener of [...listeners]) {
-    try { listener(tileSchedulePolicy) } catch { /* Schedule observers must not disrupt policy updates. */ }
+    try { listener(tileSchedulePolicy) } catch { continue }
   }
 }
 
