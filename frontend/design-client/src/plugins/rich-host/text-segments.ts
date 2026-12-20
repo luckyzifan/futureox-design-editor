@@ -2,31 +2,12 @@ import { insertTextWithNeighborStyle, replaceTextRange, styleTextRange } from '.
 import type { DesignNode, TextCase, TextRun } from '../../model'
 import { PluginApiError } from './errors'
 import { hexToFigmaColor } from './colors'
+import { formatFontStyle, styleName } from './system-font-style'
 
 export type TextSegmentHelpers = {
   familyOf?: (fontId: string) => string
   styleNameOf?: (weight: number) => string
   nodeFills?: () => unknown[]
-}
-
-const DEFAULT_WEIGHT_NAMES: readonly [number, string][] = [
-  [100, 'Thin'],
-  [200, 'ExtraLight'],
-  [300, 'Light'],
-  [400, 'Regular'],
-  [500, 'Medium'],
-  [600, 'SemiBold'],
-  [700, 'Bold'],
-  [800, 'ExtraBold'],
-  [900, 'Black'],
-]
-
-function defaultStyleName(weight: number): string {
-  let best = DEFAULT_WEIGHT_NAMES[3]
-  for (const entry of DEFAULT_WEIGHT_NAMES) {
-    if (Math.abs(entry[0] - weight) < Math.abs(best[0] - weight)) best = entry
-  }
-  return best[1]
 }
 
 function solidTextPaint(value: string, opacity = 1) {
@@ -43,7 +24,7 @@ function solidTextPaint(value: string, opacity = 1) {
 function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
   const style = node.textStyle
   const familyOf = helpers?.familyOf ?? (id => (id === 'default' ? 'Noto Sans SC' : id))
-  const styleNameOf = helpers?.styleNameOf ?? defaultStyleName
+  const styleNameOf = helpers?.styleNameOf ?? styleName
   const baseFills = () =>
     helpers?.nodeFills
       ? helpers.nodeFills()
@@ -54,13 +35,16 @@ function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
   return {
     fontSize: (run?: TextRun) => run?.fontSize ?? node.fontSize,
     fontWeight: (run?: TextRun) => run?.weight ?? style?.weight ?? 400,
-    fontStyle: (run?: TextRun) => (run?.italic ? 'ITALIC' : 'REGULAR'),
+    fontStyle: (run?: TextRun) => ((run?.italic ?? style?.italic) ? 'ITALIC' : 'REGULAR'),
     fontName: (run?: TextRun) => {
       const fontId = run?.fontId ?? style?.fontId ?? 'default'
       const weight = run?.weight ?? style?.weight ?? 400
+      const italic = Boolean(run?.italic ?? style?.italic)
       return {
         family: familyOf(fontId),
-        style: run?.italic ? `${styleNameOf(weight)} Italic` : styleNameOf(weight),
+        style: styleNameOf === styleName
+          ? formatFontStyle(weight, italic)
+          : (italic ? `${styleNameOf(weight)} Italic` : styleNameOf(weight)),
       }
     },
     fills: (run?: TextRun) => (run?.color ? [solidTextPaint(run.color, 1)] : baseFills()),

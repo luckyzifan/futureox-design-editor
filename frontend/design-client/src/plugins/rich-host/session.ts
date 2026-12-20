@@ -41,7 +41,7 @@ import { createSketchHostSupport } from './sketch-host'
 import { handleSketchSessionVariable } from './sketch-session-variables'
 import type { SketchProcessRunner } from './sketch-process'
 import { unpackHostBinaryMessage } from './plugin-binary-message'
-import { WEIGHT_NAMES, formatFontStyle, matchSystemFont, parseFontStyle, styleName } from './system-font-style'
+import { matchSystemFont, parseFontStyle, styleName } from './system-font-style'
 import { figmaType } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
 import { pluginEditorType, type PluginLaunchMode } from './manifest'
@@ -70,6 +70,9 @@ import {
 } from './plugin-data'
 import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
 import { appendPluginMoveOps, figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
+import { figmaPluginCloneExtension, runPluginCloneOp } from './figma-clone'
+import { availableFontEntries } from './figma-font-catalog'
+import { replaceTextStyleFont, stripRunFontOverrides, textNodeFontName } from './figma-text-fonts'
 import { toFigmaExportSettings } from './figma-export-settings'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
@@ -319,7 +322,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const amendLastForMutation = () => undoGroupTail
   const noteMutationCommitted = (receipt: CommittedEditReceipt | undefined) => { undoGroupTail = receipt }
   const api = createEditorDesignAutomation(editor, undefined, [
-    pluginDataExtension, figmaPluginGroupExtension,
+    pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension,
     ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
   ], {
     amendLast: amendLastForMutation,
@@ -342,6 +345,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const hostLimits = resolvePluginHostLimits(options.limits)
   const networkJobs: { id: number; url: string; method: string; headers: Record<string, string>; body: string | null }[] = []
   const fontJobs: PluginFontJob[] = []
+  const fontCatalogJobs: { id: string }[] = []
   const exportJobs: PluginExportJob[] = []
   const promptJobs: PluginPromptJob[] = []
   const timers = new Map<number, { due: number; period: number | null }>()
@@ -353,6 +357,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
    * the document, create an undo entry or split a later text edit. */
   const pendingFonts = new Map<string, PendingFontImport>()
   let fontJobSerial = 0
+  let fontCatalogJobSerial = 0
   let exportJobSerial = 0
   let promptJobSerial = 0
   let timerSerial = 0
@@ -585,6 +590,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     for (const font of pendingFonts.values()) merged[font.id] = { family: font.family }
     return merged
   }
+  function familyOf(fontId: string) { return fontId === 'default' ? 'Noto Sans SC' : families()[fontId]?.family || 'Noto Sans SC' }
   function resolveFamilyDoc(family: string): string | null {
     const wanted = family.trim()
     if (wanted.toLowerCase() === 'noto sans sc') return 'default'
@@ -617,14 +623,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   /** Registers catalog bytes through the same `font.import` admission as any
    * other caller: face parsing, embedding rights, and the 24 MiB document
    * budget. Rejections surface to the plugin's loadFontAsync promise. */
-  function importSystemFont(job: PluginFontJob, data: string, face: PluginSystemFontFace) {
+  function importSystemFont(job: PluginFontJob, data: string, face: PluginSystemFontFace, faceIndex?: number) {
     const parsed = parseFontStyle(job.style) ?? { weight: 400, italic: false }
     // One catalog face imports once; later weights of the same variable face
     // reuse it (the text weight field drives the wght axis at render time).
     let fontId = systemFaceImports.get(face.id)
     if (!fontId) {
       if (pendingOpCount() >= PLUGIN_LIMITS.batchOps) flushQueued()
-      const plan = planSystemFont(editor.authoredDocument.fonts, pendingFonts.values(), job, data, face.index ?? 0)
+      const plan = planSystemFont(editor.authoredDocument.fonts, pendingFonts.values(), job, data, faceIndex ?? face.index ?? 0)
       fontId = plan.id
       if (plan.pending) {
         pendingFonts.set(fontId, plan.pending)
@@ -797,6 +803,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       fontSize: 28, text: '', italic: false, textDecoration: 'NONE',
     }
   }
+  function textSegmentHelpers(node: DesignNode): TextSegmentHelpers { return { familyOf, styleNameOf: styleName, nodeFills: () => toFigmaFills(node.fills, images, imageUrls) } }
   function workingFromNode(id: string, node: DesignNode): Working {
     const saved = committedStrokePrefs.get(id)
     const first = node.strokes[0]
@@ -830,7 +837,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       textStyle: node.textStyle ? structuredClone(node.textStyle) : null,
       fontSize: node.fontSize,
       text: node.text,
-      italic: Boolean(node.textRuns?.length && node.textRuns.every(run => run.italic)),
+      italic: node.textRuns?.length ? node.textRuns.every(run => run.italic ?? node.textStyle?.italic ?? false) : Boolean(node.textStyle?.italic),
       textDecoration: node.textRuns?.some(run => run.strikethrough) ? 'STRIKETHROUGH' : node.textRuns?.some(run => run.underline) ? 'UNDERLINE' : 'NONE',
       textRuns: node.textRuns ? structuredClone(node.textRuns) : undefined,
     }
@@ -989,10 +996,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (working.kind !== 'text') throw new PluginApiError('invalid_kind', 'fontName is only available on text')
       const font = record(value, 'fontName')
       const resolved = requireFont(shortText(font.family, 'fontName.family', 200), shortText(font.style ?? 'Regular', 'fontName.style', 80))
-      working.textStyle = { ...(working.textStyle ?? defaultTextStyle()), fontId: resolved.fontId, weight: resolved.weight }
+      working.textStyle = replaceTextStyleFont(working.textStyle, resolved)
       working.italic = resolved.italic
+      working.textRuns = stripRunFontOverrides(working.textRuns)
       patch.textStyle = working.textStyle
-      if (working.text.length || resolved.italic) patch.textRuns = decorationRuns(working)
+      working.textRuns = decorationRuns(working)
+      patch.textRuns = working.textRuns
     } else if (key === 'arcData') {
       if (working.kind !== 'ellipse') throw new PluginApiError('invalid_kind', 'arcData is only available on ellipses')
       patch.arc = parseEllipseArc(value)
@@ -1391,8 +1400,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const same = node.radii.every(radius => radius === node.radii[0])
     const layout = node.layout
     const sizing = node.sizing
-    const fontId = node.textStyle?.fontId ?? 'default'
-    const family = fontId === 'default' ? 'Noto Sans SC' : families()[fontId]?.family || 'Noto Sans SC'
+    const textFont = node.kind === 'text' ? textNodeFontName(node, { familyOf }) : null
     const align = (value: string | undefined, fallback: string) => ALIGN_TO_FIGMA[value || ''] || fallback
     const prefs = workingPreview.get(id)?.strokePrefs ?? committedStrokePrefs.get(id)
     const firstStroke = node.strokes[0]
@@ -1400,7 +1408,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const parentVertical = parentNode?.layout?.mode === 'vertical'
     const storedPluginData = pluginStoreDirty ? pluginStore : readPluginData(doc)
     const counterAxisIsLinked = workingPreview.get(id)?.counterAxisLinked ?? counterAxisSpacingLinked(storedPluginData, id)
-    const wholeItalic = Boolean(node.kind === 'text' && node.textRuns?.length && node.textRuns.every(run => run.italic))
     const boundVariables: Record<string, unknown> = {}
     const fillAliases: Array<{ index: number; id: string }> = []
     const strokeAliases: Array<{ index: number; id: string }> = []
@@ -1504,7 +1511,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       boundVariables,
       characters: node.kind === 'text' ? node.text : '',
       fontSize: node.fontSize,
-      fontName: node.kind === 'text' ? { family, style: formatFontStyle(node.textStyle?.weight ?? 400, wholeItalic) } : null,
+      fontName: textFont?.fontName ?? null,
+      ...(textFont?.mixed ? { mixedTextProperties: ['fontName'] } : {}),
       textAlignHorizontal: node.kind === 'text' ? ({ start: 'LEFT', center: 'CENTER', end: 'RIGHT', justify: 'JUSTIFIED' } as Record<string, string>)[node.textStyle?.align || 'start'] || 'LEFT' : null,
       textAlignVertical: node.kind === 'text' ? ({ top: 'TOP', center: 'CENTER', bottom: 'BOTTOM' } as Record<string, string>)[node.textStyle?.verticalAlign || 'top'] || 'TOP' : null,
       lineHeight: node.kind === 'text' ? figmaLineHeight(node.textStyle) : null,
@@ -1589,7 +1597,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const description = styleDescriptionGet(stored, style.id)
     if (style.kind === 'grid') return gridStyleView(style.id, style, description)
     const text = style.kind === 'text' ? { ...defaultTextStyle(), ...(style.value as TextStyle) } : null
-    const family = text ? (text.fontId === 'default' ? 'Noto Sans SC' : families()[text.fontId]?.family || 'Noto Sans SC') : ''
+    const family = text ? familyOf(text.fontId) : ''
     const paintList =
       style.kind === 'paint'
         ? Array.isArray(style.value) && style.value.length > 0
@@ -1946,6 +1954,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     takeNetwork: () => networkJobs.shift() ?? null,
     hasFontJobs: () => fontJobs.length > 0,
     takeFontJobs: () => fontJobs.shift() ?? null,
+    hasFontCatalogJobs: () => fontCatalogJobs.length > 0,
+    takeFontCatalogJob: () => fontCatalogJobs.shift() ?? null,
+    availableFonts: (systemFaces: readonly PluginSystemFontFace[] | null) => availableFontEntries(families(), systemFaces),
     hasExportJobs: () => exportJobs.length > 0,
     takeExportJobs: () => exportJobs.shift() ?? null,
     hasPromptJobs: () => promptJobs.length > 0,
@@ -1976,23 +1987,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const id = shortText(body.id, 'id', 80)
         const node = stagedView().document.nodes[id]
         if (!node) throw new PluginApiError('not_found', 'Node does not exist')
-        const helpers: TextSegmentHelpers = {
-          familyOf: fontId => (fontId === 'default' ? 'Noto Sans SC' : families()[fontId]?.family || 'Noto Sans SC'),
-          styleNameOf: styleName,
-          nodeFills: () => toFigmaFills(node.fills, images, imageUrls),
-        }
-        return styledTextSegments(node, body.fields, body.start, body.end, helpers)
+        return styledTextSegments(node, body.fields, body.start, body.end, textSegmentHelpers(node))
       }
       if (op === 'textRangeRead') {
         const id = shortText(body.id, 'id', 80)
         const node = stagedView().document.nodes[id]
         if (!node) throw new PluginApiError('not_found', 'Node does not exist')
-        const helpers: TextSegmentHelpers = {
-          familyOf: fontId => (fontId === 'default' ? 'Noto Sans SC' : families()[fontId]?.family || 'Noto Sans SC'),
-          styleNameOf: styleName,
-          nodeFills: () => toFigmaFills(node.fills, images, imageUrls),
-        }
-        return readTextRangeProperty(node, body.field, body.start, body.end, helpers)
+        return readTextRangeProperty(node, body.field, body.start, body.end, textSegmentHelpers(node))
       }
       if (op === 'textEdit' || op === 'textRangeWrite') {
         const id = shortText(body.id, 'id', 80)
@@ -2040,6 +2041,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             patch.fontId = resolved.fontId
             patch.weight = resolved.weight
             patch.italic = resolved.italic || undefined
+            const [start, end] = validateRangeOffsets(docNode.text.length, body.start, body.end)
+            if (start === 0 && end === docNode.text.length) {
+              docNode.textStyle = replaceTextStyleFont(docNode.textStyle, resolved)
+              styleChanged = true
+            }
           } else if (field === 'fills') {
             const mapped = mapFills(value, images)
             if (mapped.some(p => p.kind !== 'solid')) {
@@ -2522,16 +2528,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const node = nodeView(id)
         return { ids: node?.childIds ?? [] }
       }
-      if (op === 'fonts') { return [
-        ...WEIGHT_NAMES.flatMap(([, style]) => [
-          { fontName: { family: 'Noto Sans SC', style } },
-          { fontName: { family: 'Noto Sans SC', style: style === 'Regular' ? 'Italic' : `${style} Italic` } },
-        ]),
-        ...Object.values(families()).flatMap(font => [
-          { fontName: { family: font.family, style: 'Regular' } },
-          { fontName: { family: font.family, style: 'Italic' } },
-        ]),
-      ] }
+      if (op === 'fonts') {
+        if (!systemFonts) return availableFontEntries(families(), null)
+        if (fontCatalogJobs.length >= PLUGIN_LIMITS.pendingFontCatalogJobs)
+          throw new PluginApiError('plugin_limit', 'Too many pending font catalog requests')
+        fontCatalogJobSerial += 1
+        const id = `font-catalog-${fontCatalogJobSerial}`
+        fontCatalogJobs.push({ id })
+        return { pending: id }
+      }
       if (op === 'loadFont') {
         const family = shortText(body.family, 'family', 200)
         const style = shortText(body.style ?? 'Regular', 'style', 80)
@@ -2985,13 +2990,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'renamePage') { ensureRoom(); commands.push({ type: 'renamePage', id: shortText(body.id, 'id', 80), name: shortText(body.name, 'name', 200) }); markCommandsDirty(); return null }
       if (op === 'clone' || op === 'group' || op === 'ungroup' || op === 'component' || op === 'componentFromNode' || op === 'combineVariants' || op === 'instance' || op === 'detach' || op === 'boolean') {
         flushQueued()
-        if (op === 'clone') {
-          const duplicated = execute('batch.apply', { operations: [{ method: 'node.duplicate', params: { ids: [shortText(body.id, 'id', 80)], ...(options.sketchCompatibility ? {} : { selectCopies: false }) } }], label: `Plugin: ${pluginName}`.slice(0, 200) }, true) as { operations?: { result?: { ids?: string[] } }[] }
-          flushes += 1
-          const id = duplicated.operations?.[0]?.result?.ids?.[0]
-          if (!id) throw new PluginApiError('plugin_failed', 'Clone did not return a node')
-          return { id }
-        }
+        if (op === 'clone') return runPluginCloneOp(shortText(body.id, 'id', 80), options.sketchCompatibility === true, batch, resultId)
         if (op === 'group') return runFigmaPluginGroupOp(body, {
           doc: () => editor.authoredDocument, ids,
           parentOf: id => (execute('node.get', { id }, false) as { parentId?: string }).parentId,

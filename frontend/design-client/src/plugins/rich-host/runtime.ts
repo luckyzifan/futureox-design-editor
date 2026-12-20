@@ -8,6 +8,8 @@ import { matchNetworkAccess, type PluginFetch } from './network'
 import { PLUGIN_LIMITS, type PluginHostLimitOverrides } from './limits'
 import { assertPluginBundle, pluginEditorType, pluginLaunchContext, type PluginBundle, type PluginEditorType, type PluginLaunchMode } from './manifest'
 import { PLUGIN_PRELUDE } from './prelude'
+import { normalizeSystemFontFaces } from './figma-font-catalog'
+import { resolvePluginSystemFontRead } from './system-font-source'
 import {
   createPluginSession, type PluginCodegenOutput, type PluginFontJob, type PluginPromptRequest, type PluginPromptResult, type PluginSystemFonts, type PluginUiState,
 } from './session'
@@ -430,7 +432,7 @@ export class PluginController {
       this.drain()
       this.observeIntervalResults()
       const waiting = this.completionPending(result)
-      if (!this.session.closed && (this.session.hasNetwork() || this.session.hasFontJobs() || this.session.hasExportJobs() || this.session.hasPromptJobs() || this.session.hasTimers() || this.session.hasStorageJobs())) {
+      if (!this.session.closed && (this.session.hasNetwork() || this.session.hasFontJobs() || this.session.hasFontCatalogJobs() || this.session.hasExportJobs() || this.session.hasPromptJobs() || this.session.hasTimers() || this.session.hasStorageJobs())) {
         // Hold completion promises so an asynchronous throw reaches the
         // caller, and dispose them before closing a suspended QuickJS turn.
         this.asyncResults.add(result)
@@ -555,6 +557,14 @@ export class PluginController {
         this.drain()
         continue
       }
+      if (this.session.hasFontCatalogJobs()) {
+        const job = this.session.takeFontCatalogJob()
+        if (!job) break
+        const payload = await this.loadSystemFontCatalog()
+        this.inject(`globalThis.__finishFontCatalog(${JSON.stringify(job.id)}, ${JSON.stringify(payload)})`)
+        this.drain()
+        continue
+      }
       const job = this.session.takeExportJobs()
       if (job) {
         let payload: Record<string, unknown>
@@ -585,22 +595,44 @@ export class PluginController {
       }
     }
   }
+  private async systemFaceList(): Promise<readonly import('./session').PluginSystemFontFace[] | null> {
+    if (!this.systemFonts) return null
+    this.systemFaces ??= this.systemFonts.list()
+    const faces = await this.systemFaces
+    return faces ? normalizeSystemFontFaces(faces) : null
+  }
+
   /** Resolves one loadFontAsync miss: catalog match, byte read, then the same
    * `font.import` admission (parsing, embedding rights, budgets) as any other
    * caller. The plugin promise resolves only after the document owns the font. */
   private async loadSystemFont(job: PluginFontJob): Promise<Record<string, unknown>> {
     try {
       if (!this.systemFonts) return { ok: false, code: 'font_unavailable', message: `Font ${job.family} is not loaded in this document` }
-      this.systemFaces ??= this.systemFonts.list()
-      const faces = await this.systemFaces
+      const faces = await this.systemFaceList()
       if (!faces) return { ok: false, code: 'font_unavailable', message: 'No system font catalog is available in this build' }
       const face = this.session.matchSystemFont(faces, job.family, job.style)
       if (!face) return { ok: false, code: 'font_unavailable', message: `Font ${job.family} ${job.style} is not installed` }
       const bytes = await this.systemFonts.read({ id: face.id })
       if (!this.context || this.session.closed) return { ok: false, code: 'plugin_closed', message: 'The plugin has finished' }
       if (!bytes) return { ok: false, code: 'font_unavailable', message: `Font ${job.family} could not be read` }
-      this.session.importSystemFont(job, bytes.data, bytes.face ?? face)
+      const resolved = resolvePluginSystemFontRead(face, bytes)
+      if ('error' in resolved) return { ok: false, code: 'font_failed', message: resolved.error }
+      this.session.importSystemFont(job, bytes.data, resolved.face, resolved.index)
       return { ok: true }
+    } catch (error) {
+      const code = error instanceof PluginApiError ? error.code : 'font_failed'
+      const message = error instanceof Error ? error.message : String(error)
+      return { ok: false, code, message: message.slice(0, 500) }
+    }
+  }
+
+  /** Resolves listAvailableFontsAsync from the same cached host catalog that
+   * loadFontAsync matches. Only names/styles are returned; reads happen later. */
+  private async loadSystemFontCatalog(): Promise<Record<string, unknown>> {
+    try {
+      const faces = this.systemFonts ? await this.systemFaceList() : null
+      if (!this.context || this.session.closed) return { ok: false, code: 'plugin_closed', message: 'The plugin has finished' }
+      return { ok: true, fonts: this.session.availableFonts(faces) }
     } catch (error) {
       const code = error instanceof PluginApiError ? error.code : 'font_failed'
       const message = error instanceof Error ? error.message : String(error)
