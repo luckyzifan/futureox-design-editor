@@ -162,7 +162,7 @@ export function selectionHasComponentOrInstance(doc: DesignDocument, ids: readon
 export function appendPluginMoveOps(
   ops: AutomationOp[],
   doc: DesignDocument,
-  parentById: Map<string, string>,
+  parentById: { get(id: string): string | undefined; set(id: string, parent: string): void; delete(id: string): void },
   groupRemaining: Map<string, Set<string>>,
   command: { id: string; parentId: string; index?: number },
   kindOf: (id: string) => Kind | undefined,

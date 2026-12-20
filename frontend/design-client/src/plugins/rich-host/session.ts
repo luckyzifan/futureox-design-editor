@@ -1161,7 +1161,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function compile(list: Command[], pageId: string): AutomationOp[] {
     const ops: AutomationOp[] = []
     const synthetic = new Map<string, Working>()
-    const parentById = allParents(editor.authoredDocument)
+    const snapshotParents: ReadonlyMap<string, string> = allParents(editor.authoredDocument)
+    // Keep queued topology changes local without copying the whole parent index.
+    const changedParents = new Map<string, string | undefined>()
+    const parentById = {
+      get: (id: string) => changedParents.has(id) ? changedParents.get(id) : snapshotParents.get(id),
+      set: (id: string, parent: string) => { changedParents.set(id, parent) },
+      delete: (id: string) => { changedParents.set(id, undefined) },
+    }
     const groupRemaining = new Map<string, Set<string>>()
     const kindOf = (nodeId: string): Kind | undefined => synthetic.get(nodeId)?.kind ?? editor.authoredDocument.nodes[nodeId]?.kind
     const parentLayoutModeOf = (nodeId: string): AutoLayout['mode'] | null => {
