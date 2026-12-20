@@ -2896,6 +2896,9 @@ async function buildWindow() {
       sandbox: true,
       webSecurity: true,
       allowRunningInsecureContent: false,
+      // Cache renderer bytecode from the first app-owned load instead of
+      // waiting for Blink's script-hotness heuristic.
+      v8CacheOptions: 'bypassHeatCheck',
       webviewTag: false,
       navigateOnDragDrop: false,
       // Isolated validation must not inherit occlusion-based timer throttling
