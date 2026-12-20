@@ -9,6 +9,7 @@ import type { ColorOutput } from './color'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { rectangularGradientBorder } from './stroke-profile'
 import { figReceipt } from './fig-document'
+import { immutableDocument } from './immutable-document'
 
 export { defaultLayerExportSetting } from './model'
 export type SketchExportSize = { unit: 'x' | 'w' | 'h'; value: number }
@@ -534,16 +535,25 @@ export function orderedSketchMask(n: DesignNode) {
   )
 }
 
+const sketchMaskCoverage = new WeakMap<DesignDocument, DesignDocument>()
+
 /** Sketch progressive fade ramps still sample an alpha mask when hidden;
  * ordinary hidden Figma/non-shape masks remain inactive. */
 export function withSketchMaskCoverage(doc: DesignDocument) {
+  const cacheable = immutableDocument(doc)
+  if (cacheable) {
+    const cached = sketchMaskCoverage.get(doc)
+    if (cached) return cached
+  }
   const hidden = Object.values(doc.nodes).filter(
     n => !n.visible && !!n.sketchFade?.enabled && n.maskType === 'alpha' && orderedSketchMask(n),
   )
   if (!hidden.length) return doc
   const nodes = {...doc.nodes}
   for (const n of hidden) nodes[n.id] = {...n, visible:true}
-  return {...doc, nodes}
+  const wrapped = {...doc, nodes}
+  if (cacheable) sketchMaskCoverage.set(doc, wrapped)
+  return wrapped
 }
 
 // Matches the operator set in the Rust mask projection. Mask materials

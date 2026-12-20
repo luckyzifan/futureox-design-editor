@@ -110,7 +110,7 @@ pub fn over(dst: [f32; 4], src: [f32; 4]) -> [f32; 4] {
 /// PNG/readback conversion in the same binary32 byte-normalization domain.
 /// Divide before encoding: rational ties may move across the halfway point
 /// when the normalized ratio rounds to binary32. Alpha is unchanged.
-pub fn straight_rgba8(value: [u8; 4]) -> [u8; 4] {
+fn straight_rgba8_scalar(value: [u8; 4]) -> [u8; 4] {
     let alpha = normalize_byte(value[3]);
     let mut result = value;
     for channel in 0..3 {
@@ -121,4 +121,44 @@ pub fn straight_rgba8(value: [u8; 4]) -> [u8; 4] {
         };
     }
     result
+}
+
+// The straight RGB result depends only on the input channel byte and alpha
+// byte. Fill the 256-entry alpha rows from the unchanged scalar formula once.
+static STRAIGHT_TABLE: std::sync::LazyLock<Box<[u8]>> = std::sync::LazyLock::new(|| {
+    let mut table = vec![0u8; 65_536];
+    for alpha in 0..=255u8 {
+        let row = usize::from(alpha) << 8;
+        for channel in 0..=255u8 {
+            table[row | usize::from(channel)] = straight_rgba8_scalar([channel, 0, 0, alpha])[0];
+        }
+    }
+    table.into_boxed_slice()
+});
+
+pub fn straight_rgba8(value: [u8; 4]) -> [u8; 4] {
+    let row = usize::from(value[3]) << 8;
+    let table = &STRAIGHT_TABLE[row..row + 256];
+    [
+        table[usize::from(value[0])],
+        table[usize::from(value[1])],
+        table[usize::from(value[2])],
+        value[3],
+    ]
+}
+
+#[cfg(test)]
+mod straight_lut_tests {
+    use super::*;
+
+    #[test]
+    fn exhaustive_straight_table_matches_scalar_formula() {
+        for alpha in 0..=255u8 {
+            for channel in 0..=255u8 {
+                let input = [channel, !channel, channel.wrapping_add(17), alpha];
+                assert_eq!(straight_rgba8(input), straight_rgba8_scalar(input));
+            }
+        }
+        assert_eq!(straight_rgba8([255, 128, 1, 0]), [0, 0, 0, 0]);
+    }
 }
