@@ -14,7 +14,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Mutex,
+        Mutex, Once,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -248,11 +248,11 @@ struct FontCacheFile {
 }
 #[derive(Default)]
 struct CacheState {
-    loaded: bool,
     entries: HashMap<String, CachedFile>,
 }
 struct FontCache {
     path: PathBuf,
+    loaded: Once,
     state: Mutex<CacheState>,
 }
 fn valid_cached_face(face: &CachedFace) -> bool {
@@ -271,20 +271,21 @@ impl FontCache {
     fn new(path: PathBuf) -> Self {
         Self {
             path,
+            loaded: Once::new(),
             state: Mutex::new(CacheState::default()),
         }
     }
     /// Load once per process. Any read, version or shape problem is fail-closed:
-    /// the whole cache is discarded and rebuilt from the font files.
+    /// the whole cache is discarded and rebuilt from the font files. The disk
+    /// read and parse run outside `state` so concurrent lookups never block on
+    /// I/O; concurrent callers still wait for the single load via `Once`.
     fn ensure_loaded(&self) {
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
-        if state.loaded {
-            return;
-        }
-        state.loaded = true;
-        state.entries = self.read_entries();
+        self.loaded.call_once(|| {
+            let entries = self.read_entries();
+            if let Ok(mut state) = self.state.lock() {
+                state.entries = entries;
+            }
+        });
     }
     fn read_entries(&self) -> HashMap<String, CachedFile> {
         let Ok(bytes) = storage::read_bounded(&self.path, FONT_CACHE_MAX_BYTES) else {
@@ -313,6 +314,7 @@ impl FontCache {
         entries
     }
     fn lookup(&self, key: &str, stamp: &FileStamp, source: &str) -> Option<CachedFile> {
+        self.ensure_loaded();
         let state = self.state.lock().ok()?;
         let entry = state.entries.get(key)?;
         (&entry.stamp == stamp && entry.source == source).then(|| entry.clone())
@@ -320,6 +322,7 @@ impl FontCache {
     /// True when the persisted cache contains entries no longer observed on
     /// disk (e.g. deleted font files) so `finish` evicts them from disk too.
     fn differs_from(&self, observed: &HashMap<String, CachedFile>) -> bool {
+        self.ensure_loaded();
         let Ok(state) = self.state.lock() else {
             return false;
         };
@@ -329,30 +332,42 @@ impl FontCache {
     /// Replace the on-disk cache with exactly the files this complete scan
     /// observed. Best-effort and bounded: an oversized or unwritable cache is
     /// skipped, never partially written over the previous one.
-    fn store(&self, entries: &HashMap<String, CachedFile>) {
+    fn store(&self, entries: HashMap<String, CachedFile>) {
         if entries.len() > FONT_CACHE_MAX_ENTRIES
             || entries.keys().any(|key| key.is_empty() || key.len() > 4096)
         {
             return;
         }
-        let Ok(mut state) = self.state.lock() else {
-            return;
+        // Complete any pending one-time load before replacing the entries, so a
+        // later lookup cannot re-read stale disk state over this scan's result.
+        self.ensure_loaded();
+        #[derive(Serialize)]
+        struct FontCacheFileRef<'a> {
+            version: u32,
+            platform: &'a str,
+            entries: Vec<(&'a str, &'a CachedFile)>,
+        }
+        let serialized = {
+            let file = FontCacheFileRef {
+                version: FONT_CACHE_VERSION,
+                platform: std::env::consts::OS,
+                entries: entries
+                    .iter()
+                    .map(|(key, entry)| (key.as_str(), entry))
+                    .collect(),
+            };
+            serde_json::to_vec(&file)
+                .ok()
+                .filter(|bytes| bytes.len() <= FONT_CACHE_MAX_BYTES)
         };
-        state.entries = entries.clone();
-        let file = FontCacheFile {
-            version: FONT_CACHE_VERSION,
-            platform: std::env::consts::OS.into(),
-            entries: entries
-                .iter()
-                .map(|(key, entry)| (key.clone(), entry.clone()))
-                .collect(),
-        };
-        let Ok(bytes) = serde_json::to_vec(&file) else {
-            return;
-        };
-        if bytes.len() > FONT_CACHE_MAX_BYTES {
+        if let Ok(mut state) = self.state.lock() {
+            state.entries = entries;
+        } else {
             return;
         }
+        let Some(bytes) = serialized else {
+            return;
+        };
         let temporary = self.path.with_extension("tmp");
         if fs::write(&temporary, &bytes).is_err() {
             let _ = fs::remove_file(&temporary);
@@ -1254,7 +1269,7 @@ impl ScanSession {
             if !self.output.truncated
                 && (self.cache_dirty || cache.differs_from(&self.cache_entries))
             {
-                cache.store(&self.cache_entries);
+                cache.store(std::mem::take(&mut self.cache_entries));
             }
         }
         *catalog
@@ -1926,6 +1941,97 @@ mod tests {
             .unwrap();
         assert_eq!(second.fonts.len(), 0);
         assert_eq!(second.skipped_invalid, 1);
+    }
+
+    fn test_cached_file(source: &str) -> CachedFile {
+        CachedFile {
+            stamp: FileStamp {
+                len: 1,
+                modified_secs: 2,
+                modified_nanos: 3,
+                file_id: "4:5".into(),
+            },
+            source: source.into(),
+            digest: hash(b"font bytes"),
+            collection: false,
+            error: None,
+            faces: vec![CachedFace::Invalid],
+        }
+    }
+
+    #[test]
+    fn font_cache_store_updates_memory_when_persistence_fails() {
+        let f = Fixture::new();
+        let cache_path = f.0.join("missing").join("font-catalog-v1.json");
+        let cache = FontCache::new(cache_path.clone());
+        let entry = test_cached_file("/font.ttf");
+        let mut entries = HashMap::new();
+        entries.insert("/font.ttf".into(), entry.clone());
+        cache.store(entries);
+        let hit = cache
+            .lookup("/font.ttf", &entry.stamp, "/font.ttf")
+            .expect("in-memory state is updated even when the best-effort write fails");
+        assert_eq!(hit.digest, entry.digest);
+        assert!(!cache_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn font_cache_store_does_not_hold_state_lock_across_disk_write() {
+        let f = Fixture::new();
+        let cache_path = f.0.join("font-catalog-v1.json");
+        let temporary = cache_path.with_extension("tmp");
+        let Ok(status) = std::process::Command::new("mkfifo")
+            .arg(&temporary)
+            .status()
+        else {
+            return;
+        };
+        if !status.success() {
+            return;
+        }
+        let cache = std::sync::Arc::new(FontCache::new(cache_path.clone()));
+        let entry = test_cached_file("/font.ttf");
+        let observed = {
+            let mut entries = HashMap::new();
+            entries.insert("/font.ttf".into(), entry.clone());
+            entries
+        };
+        let writer = {
+            let cache = cache.clone();
+            let entries = observed.clone();
+            std::thread::spawn(move || cache.store(entries))
+        };
+        let (sent, received) = std::sync::mpsc::channel();
+        let lookup = {
+            let cache = cache.clone();
+            let stamp = entry.stamp.clone();
+            std::thread::spawn(move || {
+                loop {
+                    if cache.lookup("/font.ttf", &stamp, "/font.ttf").is_some() {
+                        let _ = sent.send(());
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            })
+        };
+        // The writer blocks opening the FIFO for writing. A short state lock
+        // lets this lookup observe the updated entries before the write ends.
+        let unblocked = received
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .is_ok();
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .open(&temporary)
+            .expect("reader unblocks the FIFO writer");
+        writer.join().unwrap();
+        lookup.join().unwrap();
+        drop(reader);
+        assert!(
+            unblocked,
+            "lookup waited for the cache disk write instead of only the state swap"
+        );
     }
 
     #[test]
