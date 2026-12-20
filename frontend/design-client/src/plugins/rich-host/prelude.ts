@@ -191,7 +191,7 @@ function wrap(id) {
         return type === 'FRAME' || type === 'GROUP' || type === 'SECTION' || type === 'COMPONENT' ||
           type === 'COMPONENT_SET' || type === 'INSTANCE' || type === 'BOOLEAN_OPERATION'
       }
-      return key === 'resize' || key === 'resizeWithoutConstraints' || key === 'rescale' || Reflect.has(target, key)
+      return key === 'resize' || key === 'resizeWithoutConstraints' || key === 'rescale' || key === 'getCSSAsync' || Reflect.has(target, key)
     },
     get: function (target, prop) {
       if (typeof prop !== 'string' || prop === 'then') return undefined
@@ -224,6 +224,7 @@ function wrap(id) {
       if (prop === 'detachInstance') return function () { host('detach', { id: nodeId }); return wrap(nodeId) }
       if (prop === 'getPluginData' || prop === 'setPluginData' || prop === 'getPluginDataKeys' || prop === 'getSharedPluginData' || prop === 'setSharedPluginData' || prop === 'getSharedPluginDataKeys')
         return pluginDataMethods('node', nodeId)[prop]
+      if (prop === 'getCSSAsync') return async function () { return host('readNodeCss', { id: nodeId }) }
       if (prop === 'exportAsync') return function (settings) {
         const format = settings && settings.format || 'PNG'
         const constraint = settings && settings.constraint
