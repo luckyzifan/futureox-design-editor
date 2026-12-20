@@ -377,7 +377,7 @@ export function LayoutPanel({
             <div className={uiMode === 'figma' && (layout.mode === 'horizontal' || layout.mode === 'vertical') ? 'figma-autolayout-gaps' : 'field-grid'}>
               {(() => {
                 const figmaAutoGap = uiMode === 'figma' && layout.mode !== 'grid'
-                const gapAuto = figmaAutoGap && layout.justify === 'space-between'
+                const gapAuto = figmaAutoGap && justifyValue.startsWith('space-')
                 const gapInput = (
                   <UnitNumberField historyLabel={layout.mode === 'grid' ? '列间距' : '项目间距'} unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.y : units.x}
                     label={tr(layout.mode === 'grid' ? '列间距' : '项目间距')}
@@ -897,7 +897,7 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
         </div>
       ) : (
         <div className="field-grid">
-          <PropertyVariableSlot editor={editor} nodeId={nodeId} path="layout.padding.1" kinds={['number']}
+          <PropertyVariableSlot editor={editor} nodeId={nodeId} path="layout.padding.1" additionalPaths={['layout.padding.3']} kinds={['number']}
             applyLabel="应用水平内边距变量" boundPrefix={{ zh: '水平内边距变量', en: 'Horizontal padding variable' }}
             unbindLabel="解除水平内边距变量" searchLabel="搜索内边距变量" filterLabel="内边距变量集合"
             listLabel="内边距变量" emptyLabel="没有匹配的数值变量">
@@ -916,7 +916,7 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
               }}
             />
           </PropertyVariableSlot>
-          <PropertyVariableSlot editor={editor} nodeId={nodeId} path="layout.padding.0" kinds={['number']}
+          <PropertyVariableSlot editor={editor} nodeId={nodeId} path="layout.padding.0" additionalPaths={['layout.padding.2']} kinds={['number']}
             applyLabel="应用垂直内边距变量" boundPrefix={{ zh: '垂直内边距变量', en: 'Vertical padding variable' }}
             unbindLabel="解除垂直内边距变量" searchLabel="搜索内边距变量" filterLabel="内边距变量集合"
             listLabel="内边距变量" emptyLabel="没有匹配的数值变量">

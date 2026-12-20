@@ -22,6 +22,7 @@ import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
 import { SelectionCommandError, containerContentBounds, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 import { frameCropPatches } from './selection-properties'
+import { restoreCanvasDropSizing } from './layout-sizing'
 import { uprightTransformPatches } from './text-transform'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
@@ -4575,10 +4576,7 @@ export class Editor {
       transaction.copy.roots.some(id => doc.nodes[id]) ? transaction.copy : undefined
     if (copy || restore.size || (absolute && placed.length)) this.change('完成图层放置', draft=> {
       if (copy) numberFigmaSiblingCopies(draft, copy.originals, copy.roots)
-      for (const [id,sizing] of restore) if (draft.nodes[id]) {
-        if (sizing) draft.nodes[id].sizing=cloneValue(sizing);else delete draft.nodes[id].sizing
-      }
-      if (absolute) for (const id of placed) draft.nodes[id].sizing={...defaultSizing(),...draft.nodes[id].sizing,absolute:true}
+      restoreCanvasDropSizing(draft, restore, placed, absolute)
     })
     transaction.previewBase = this.state.doc
     transaction.flow = undefined
@@ -4592,12 +4590,7 @@ export class Editor {
   finishMoveDuplication(point: Point) {
     const transaction = this.transaction, copy = transaction?.copy
     if (!transaction || !copy?.flowSizing.size) return
-    const document = produceDraft(this.state.doc, draft => {
-      for (const [id, sizing] of copy.flowSizing) {
-        if (sizing) draft.nodes[id].sizing = cloneValue(sizing)
-        else delete draft.nodes[id].sizing
-      }
-    })
+    const document = produceDraft(this.state.doc, draft => restoreCanvasDropSizing(draft, copy.flowSizing, copy.roots, false))
     transaction.previewBase = kernelLayout(document)
     this.set({ doc: transaction.previewBase })
     for (const id of [...copy.flowSizing.keys()].reverse()) {
