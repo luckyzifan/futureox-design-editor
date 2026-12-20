@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [精确覆盖与采样 WGSL 的固定循环展开和常量位运算](WGSL_COVERAGE_SAMPLING_LOOPS_20261221.zh-CN.md)（`coverage64.wgsl`/`sampling.wgsl` 固定循环展开、常量无符号除模改位运算；Metal 硬件 oracle 逐字节一致，配对 compute 微基准覆盖约 2.40–2.55×/完整解析覆盖约 1.31×/精确采样 1.66–1.71×，未测 Windows/Vulkan/WebGL 实窗）
 - [视口批绘和导航预览的回收](VIEWPORT_GPU_ZOOM_DEFAULT_20261220.zh-CN.md)
 
 - [选择预热的时机和边界](IDLE_WARM_SELECTION_DEFAULT_20261220.zh-CN.md)

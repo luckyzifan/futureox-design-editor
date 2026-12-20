@@ -54,34 +54,45 @@ bool cvTermLess(uvec4 a,uvec4 b){
 uvec4 cvShl128(uvec4 v,uint shift){
  if(shift==0u){return v;}
  uint words=shift>>5u;uint bits=shift&31u;
- uvec4 res=uvec4(0u,0u,0u,0u);
- for(uint i=0u;i<4u;i=i+1u){
-  if(i>=words){
-   uint src=i-words;
-   uint word=v[src]<<bits;
-   if(bits!=0u&&src>0u){word=word|(v[src-1u]>>(32u-bits));}
-   res[i]=word;
-  }
+ // Fixed 4-word loop unrolled; preserves every shift/word result including >=128.
+ if(words==0u){
+  uint inv=32u-bits;
+  return uvec4(v.x<<bits,(v.y<<bits)|(v.x>>inv),(v.z<<bits)|(v.y>>inv),(v.w<<bits)|(v.z>>inv));
  }
- return res;
+ if(words==1u){
+  if(bits==0u){return uvec4(0u,v.x,v.y,v.z);}
+  uint inv=32u-bits;
+  return uvec4(0u,v.x<<bits,(v.y<<bits)|(v.x>>inv),(v.z<<bits)|(v.y>>inv));
+ }
+ if(words==2u){
+  if(bits==0u){return uvec4(0u,0u,v.x,v.y);}
+  uint inv=32u-bits;
+  return uvec4(0u,0u,v.x<<bits,(v.y<<bits)|(v.x>>inv));
+ }
+ if(words==3u){
+  return uvec4(0u,0u,0u,v.x<<bits);
+ }
+ return uvec4(0u);
 }
 uvec4 cvAdd128(uvec4 a,uvec4 b){
- uvec4 res=uvec4(0u,0u,0u,0u);uint carry=0u;
- for(uint i=0u;i<4u;i=i+1u){
-  uint s0=a[i]+b[i];uint s1=s0+carry;
-  carry=rfSelect(0u,1u,s0<a[i]||s1<s0);
-  res[i]=s1;
- }
- return res;
+ uint s0=a.x+b.x;
+ uint c0=rfSelect(0u,1u,s0<a.x);
+ uint p1=a.y+b.y;uint s1=p1+c0;
+ uint c1=rfSelect(0u,1u,p1<a.y||s1<p1);
+ uint p2=a.z+b.z;uint s2=p2+c1;
+ uint c2=rfSelect(0u,1u,p2<a.z||s2<p2);
+ uint p3=a.w+b.w;uint s3=p3+c2;
+ return uvec4(s0,s1,s2,s3);
 }
 uvec4 cvSub128(uvec4 a,uvec4 b){
- uvec4 res=uvec4(0u,0u,0u,0u);uint borrow=0u;
- for(uint i=0u;i<4u;i=i+1u){
-  uint d0=a[i]-b[i];uint d1=d0-borrow;
-  borrow=rfSelect(0u,1u,a[i]<b[i]||d0<borrow);
-  res[i]=d1;
- }
- return res;
+ uint d0=a.x-b.x;
+ uint b0=rfSelect(0u,1u,a.x<b.x);
+ uint p1=a.y-b.y;uint d1=p1-b0;
+ uint b1=rfSelect(0u,1u,a.y<b.y||p1<b0);
+ uint p2=a.z-b.z;uint d2=p2-b1;
+ uint b2=rfSelect(0u,1u,a.z<b.z||p2<b1);
+ uint p3=a.w-b.w;uint d3=p3-b2;
+ return uvec4(d0,d1,d2,d3);
 }
 bool cvGe128(uvec4 a,uvec4 b){
  if(a.w!=b.w){return a.w>b.w;}
@@ -119,7 +130,9 @@ uvec3 cvRound128(uvec4 v,uint topLocal,int topAbs,bool forceSticky,bool tailBorr
   guardBit=(v[gw]&(1u<<gb))!=0u;
   if(!sticky){
    sticky=(v[gw]&((1u<<gb)-1u))!=0u;
-   for(uint j=0u;j<gw;j=j+1u){sticky=sticky||v[j]!=0u;}
+   if(gw>0u){sticky=sticky||v.x!=0u;}
+   if(gw>1u){sticky=sticky||v.y!=0u;}
+   if(gw>2u){sticky=sticky||v.z!=0u;}
   }
  }
  if(tailBorrow){guardBit=false;}
@@ -175,11 +188,12 @@ uvec3 cvWidth(uint integer,uvec2 right,uvec2 left){
  if(abTopLocal<=52u){return cvRound128(ab,abTopLocal,q+int(abTopLocal),false,false);}
  if(aNeg==cNeg){return cvRound128(ab,abTopLocal,q+int(abTopLocal),true,false);}
  uint guard=abTopLocal-53u;uint gw=guard>>5u;uint gb=guard&31u;
- uvec4 tail=uvec4(0u,0u,0u,0u);
- for(uint j=0u;j<4u;j=j+1u){
-  if(j<gw){tail[j]=ab[j];}
-  else if(j==gw){tail[j]=ab[j]&((1u<<gb)-1u);}
- }
+ uint lowMask=(1u<<gb)-1u;
+ uvec4 tail=uvec4(
+  rfSelect(rfSelect(0u,ab.x&lowMask,gw==0u),ab.x,gw>0u),
+  rfSelect(rfSelect(0u,ab.y&lowMask,gw==1u),ab.y,gw>1u),
+  rfSelect(rfSelect(0u,ab.z&lowMask,gw==2u),ab.z,gw>2u),
+  rfSelect(rfSelect(0u,ab.w&lowMask,gw==3u),ab.w,gw>3u));
  bool forceSticky=false;bool tailBorrow=false;
  if(cvIsZero128(tail)){tailBorrow=true;}
  else{
@@ -193,10 +207,12 @@ uvec3 cvWidth(uint integer,uvec2 right,uvec2 left){
    else if(scaled.y<t2.y||(scaled.y==t2.y&&scaled.x<t2.x)){tailBorrow=true;}
    else{
     // Exact tail cancellation: zero out ab's tail so cvRound128 sees sticky==false.
-    for(uint j=0u;j<4u;j=j+1u){
-     if(j<gw){ab[j]=0u;}
-     else if(j==gw){ab[j]=ab[j]&~((1u<<gb)-1u);}
-    }
+    uint keepMask=~lowMask;
+    ab=uvec4(
+     rfSelect(rfSelect(ab.x,ab.x&keepMask,gw==0u),0u,gw>0u),
+     rfSelect(rfSelect(ab.y,ab.y&keepMask,gw==1u),0u,gw>1u),
+     rfSelect(rfSelect(ab.z,ab.z&keepMask,gw==2u),0u,gw>2u),
+     rfSelect(rfSelect(ab.w,ab.w&keepMask,gw==3u),0u,gw>3u));
    }
   }
  }
@@ -205,20 +221,27 @@ uvec3 cvWidth(uint integer,uvec2 right,uvec2 left){
 uvec3 cvDifference(uvec2 right,uvec2 left){return cvWidth(0u,right,left);}
 float cvProduct(uvec3 a,uvec3 b){
  if(all(equal(a.xy,uvec2(0)))||all(equal(b.xy,uvec2(0)))){return 0.;}
- uint words[4];
- for(uint i=0u;i<4u;i=i+1u){words[i]=0u;}
- for(uint i=0u;i<2u;i=i+1u){for(uint j=0u;j<2u;j=j+1u){
-  uvec2 product=wideMultiply(a[i],b[j]);
-  for(uint part=0u;part<2u;part=part+1u){uint index=i+j+part;uint value=product[part];
-   while(index<4u&&value!=0u){uint old=words[index];words[index]=old+value;value=rfSelect(0u,1u,words[index]<old);index=index+1u;}
-  }
- }}
- uint top=96u+highestBit(words[3]);
+ // Unrolled 2x2x64-bit product accumulation modulo 2^128: exactly the
+ // wideMultiply zero-initialized array plus carry-propagating partial adds.
+ uvec2 p00=wideMultiply(a.x,b.x);
+ uvec2 p01=wideMultiply(a.x,b.y);
+ uvec2 p10=wideMultiply(a.y,b.x);
+ uvec2 p11=wideMultiply(a.y,b.y);
+ uint w0=p00.x;
+ uint s1a=p00.y+p01.x;uint c1a=rfSelect(0u,1u,s1a<p00.y);
+ uint w1=s1a+p10.x;uint c1b=rfSelect(0u,1u,w1<s1a);
+ uint carry1=c1a+c1b;
+ uint s2a=p01.y+p10.y;uint c2a=rfSelect(0u,1u,s2a<p01.y);
+ uint s2b=s2a+p11.x;uint c2b=rfSelect(0u,1u,s2b<s2a);
+ uint w2=s2b+carry1;uint c2c=rfSelect(0u,1u,w2<s2b);
+ uint carry2=c2a+c2b+c2c;
+ uint w3=p11.y+carry2;
+ uint top=96u+highestBit(w3);
  uint shift=top-52u;uint offset=shift-32u;
- uint lo=(words[1]>>offset)|(words[2]<<(32u-offset));
- uint hi=(words[2]>>offset)|(words[3]<<(32u-offset));
- bool guard=(words[1]&(1u<<(offset-1u)))!=0u;
- bool sticky=words[0]!=0u||(words[1]&((1u<<(offset-1u))-1u))!=0u;
+ uint lo=(w1>>offset)|(w2<<(32u-offset));
+ uint hi=(w2>>offset)|(w3<<(32u-offset));
+ bool guard=(w1&(1u<<(offset-1u)))!=0u;
+ bool sticky=w0!=0u||(w1&((1u<<(offset-1u))-1u))!=0u;
  if(guard&&(sticky||(lo&1u)!=0u)){uint old=lo;lo=lo+1u;if(lo<old){hi=hi+1u;}}
  uint bits=a.z+b.z-shift;
  if(hi>=0x200000u){lo=(lo>>1u)|(hi<<31u);hi=hi>>1u;bits=bits-1u;}

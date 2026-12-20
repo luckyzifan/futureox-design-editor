@@ -14,7 +14,7 @@ fn bsParts(value:f32)->vec3<u32>{let bits=bitcast<u32>(value);let exponent=(bits
 // Assemble each admitted product (at most 86 bits) once and use a register-only
 // 128-bit carry chain, preserving the former partial-word additions modulo 2^128.
 fn bsCompactAdd(acc:vec4<u32>,product:vec3<u32>,shift:u32,negative:bool)->vec4<u32>{
- let offset:u32=shift%32u;
+ let offset:u32=shift&31u;
  var words:vec4<u32>=vec4<u32>(product.x<<offset,product.y<<offset,product.z<<offset,0u);
  if(offset!=0u){words=words|vec4<u32>(0u,product.x>>(32u-offset),product.y>>(32u-offset),product.z>>(32u-offset));}
  if(shift>=32u){words=vec4<u32>(0u,words.xyz);}
@@ -61,12 +61,13 @@ fn bsCompactRound(val:vec4<u32>,quantum:i32)->u32{
  var mantissa:u32=0u;
  if(shift<=0){mantissa=acc.x<<u32(-shift);}
  else if(shift<128){
-  let index:u32=u32(shift)/32u;let offset:u32=u32(shift)%32u;
+  let shiftU:u32=u32(shift);
+  let index:u32=shiftU>>5u;let offset:u32=shiftU&31u;
   var loWord:u32=acc.w;var hiWord:u32=0u;
   if(index==0u){loWord=acc.x;hiWord=acc.y;}else if(index==1u){loWord=acc.y;hiWord=acc.z;}else if(index==2u){loWord=acc.z;hiWord=acc.w;}
   mantissa=loWord>>offset;
   if(offset!=0u){mantissa=mantissa|(hiWord<<(32u-offset));}
-  let guard:u32=u32(shift)-1u;let gIndex:u32=guard/32u;let bit:u32=guard%32u;
+  let guard:u32=shiftU-1u;let gIndex:u32=guard>>5u;let bit:u32=guard&31u;
   var gWord:u32=acc.w;var lowSticky:bool=(acc.x|acc.y|acc.z)!=0u;
   if(gIndex==0u){gWord=acc.x;lowSticky=false;}else if(gIndex==1u){gWord=acc.y;lowSticky=acc.x!=0u;}else if(gIndex==2u){gWord=acc.z;lowSticky=(acc.x|acc.y)!=0u;}
   let guardBit:bool=(gWord&(1u<<bit))!=0u;
@@ -82,25 +83,42 @@ fn bsCompactRound(val:vec4<u32>,quantum:i32)->u32{
 }
 fn bsPositiveWeighted(p:vec4<f32>,x:vec2<u32>,y:vec2<u32>,w0:vec2<u32>,w1:vec2<u32>,w2:vec2<u32>,w3:vec2<u32>)->vec2<u32>{
  let raw:vec4<u32>=bitcast<vec4<u32>>(p);
+ let e0:u32=(raw.x>>23u)&255u;let e1:u32=(raw.y>>23u)&255u;
+ let e2:u32=(raw.z>>23u)&255u;let e3:u32=(raw.w>>23u)&255u;
+ if(e0==255u||e1==255u||e2==255u||e3==255u){return vec2<u32>(0u,0u);}
  var minimum:u32=255u;var maximum:u32=0u;
- for(var i:u32=0u;i<4u;i=i+1u){
-  let exponent:u32=(raw[i]>>23u)&255u;if(exponent==255u){return vec2<u32>(0u,0u);}
-  if((raw[i]&0x7fffffffu)!=0u){minimum=min(minimum,max(exponent,1u));maximum=max(maximum,max(exponent,1u));}
- }
+ if((raw.x&0x7fffffffu)!=0u){let e:u32=max(e0,1u);minimum=min(minimum,e);maximum=max(maximum,e);}
+ if((raw.y&0x7fffffffu)!=0u){let e:u32=max(e1,1u);minimum=min(minimum,e);maximum=max(maximum,e);}
+ if((raw.z&0x7fffffffu)!=0u){let e:u32=max(e2,1u);minimum=min(minimum,e);maximum=max(maximum,e);}
+ if((raw.w&0x7fffffffu)!=0u){let e:u32=max(e3,1u);minimum=min(minimum,e);maximum=max(maximum,e);}
  if(maximum==0u){return vec2<u32>(0u,1u);}
  if(maximum-minimum>48u||maximum-minimum+x.y+y.y>102u){return vec2<u32>(0u,0u);}
  var acc:vec4<u32>=vec4<u32>(0u);
- for(var term:u32=0u;term<4u;term=term+1u){
-  let exponent:u32=(raw[term]>>23u)&255u;
-  let mantissa:u32=(raw[term]&0x7fffffu)|select(0u,0x800000u,exponent!=0u);
-  if(mantissa==0u){continue;}
-  var weight:vec2<u32>=w0;
-  if(term==1u){weight=w1;}else if(term==2u){weight=w2;}else if(term==3u){weight=w3;}
-  if((weight.x|weight.y)==0u){continue;}
-  let low:vec2<u32>=bsMultiply(weight.x,mantissa);let high:vec2<u32>=bsMultiply(weight.y,mantissa);
+ // Four diagnostic terms unrolled in original lane order, each skipped on
+ // zero mantissa or zero weight before its product is accumulated.
+ let m0:u32=(raw.x&0x7fffffu)|select(0u,0x800000u,e0!=0u);
+ if(m0!=0u&&(w0.x|w0.y)!=0u){
+  let low:vec2<u32>=bsMultiply(w0.x,m0);let high:vec2<u32>=bsMultiply(w0.y,m0);
   let middle:u32=low.y+high.x;let product:vec3<u32>=vec3<u32>(low.x,middle,high.y+select(0u,1u,middle<low.y));
-  let shift:u32=max(exponent,1u)-minimum;let negative:bool=(raw[term]>>31u)!=0u;
-  acc=bsCompactAdd(acc,product,shift,negative);
+  acc=bsCompactAdd(acc,product,max(e0,1u)-minimum,(raw.x>>31u)!=0u);
+ }
+ let m1:u32=(raw.y&0x7fffffu)|select(0u,0x800000u,e1!=0u);
+ if(m1!=0u&&(w1.x|w1.y)!=0u){
+  let low:vec2<u32>=bsMultiply(w1.x,m1);let high:vec2<u32>=bsMultiply(w1.y,m1);
+  let middle:u32=low.y+high.x;let product:vec3<u32>=vec3<u32>(low.x,middle,high.y+select(0u,1u,middle<low.y));
+  acc=bsCompactAdd(acc,product,max(e1,1u)-minimum,(raw.y>>31u)!=0u);
+ }
+ let m2:u32=(raw.z&0x7fffffu)|select(0u,0x800000u,e2!=0u);
+ if(m2!=0u&&(w2.x|w2.y)!=0u){
+  let low:vec2<u32>=bsMultiply(w2.x,m2);let high:vec2<u32>=bsMultiply(w2.y,m2);
+  let middle:u32=low.y+high.x;let product:vec3<u32>=vec3<u32>(low.x,middle,high.y+select(0u,1u,middle<low.y));
+  acc=bsCompactAdd(acc,product,max(e2,1u)-minimum,(raw.z>>31u)!=0u);
+ }
+ let m3:u32=(raw.w&0x7fffffu)|select(0u,0x800000u,e3!=0u);
+ if(m3!=0u&&(w3.x|w3.y)!=0u){
+  let low:vec2<u32>=bsMultiply(w3.x,m3);let high:vec2<u32>=bsMultiply(w3.y,m3);
+  let middle:u32=low.y+high.x;let product:vec3<u32>=vec3<u32>(low.x,middle,high.y+select(0u,1u,middle<low.y));
+  acc=bsCompactAdd(acc,product,max(e3,1u)-minimum,(raw.w>>31u)!=0u);
  }
  let bits:u32=bsCompactRound(acc,i32(minimum)-150-i32(x.y)-i32(y.y));
  return vec2<u32>(bits,select(0u,1u,(bits&0x7f800000u)!=0x7f800000u));
@@ -119,37 +137,46 @@ fn bsPositiveBounded(p:vec4<f32>,u:f32,v:f32)->vec2<u32>{
 // exponent-sum span<=50, the sum of all nine absolute terms is <2^126.
 // This bounds every intermediate signed 128-bit accumulation, even when
 // the final value nearly cancels. No terms or residual bits are discarded.
+fn bsWindowTerm(acc:vec4<u32>,aa:vec3<u32>,bb:vec3<u32>,cc:vec3<u32>,shift:u32,negative:bool)->vec4<u32>{
+ let ab:vec2<u32>=bsMultiply(aa.x,bb.x);
+ let low:vec2<u32>=bsMultiply(ab.x,cc.x);
+ let high:vec2<u32>=bsMultiply(ab.y,cc.x);
+ let middle:u32=low.y+high.x;
+ let product:vec3<u32>=vec3<u32>(low.x,middle,high.y+select(0u,1u,middle<low.y));
+ return bsCompactAdd(acc,product,shift,negative);
+}
 fn bsWindowed(p:vec4<f32>,u:f32,v:f32)->vec2<u32>{
  let ub:u32=bitcast<u32>(u);let vb:u32=bitcast<u32>(v);
  if((ub&0x7fffffffu)>0x3f800000u||(vb&0x7fffffffu)>0x3f800000u||ub>0x80000000u||vb>0x80000000u){return vec2<u32>(0u,0u);}
  let raw:vec4<u32>=bitcast<vec4<u32>>(p);
- for(var i:u32=0u;i<4u;i=i+1u){if(((raw[i]>>23u)&255u)==255u){return vec2<u32>(0u,0u);}}
+ if(((raw.x>>23u)&255u)==255u||((raw.y>>23u)&255u)==255u||((raw.z>>23u)&255u)==255u||((raw.w>>23u)&255u)==255u){return vec2<u32>(0u,0u);}
  let one:vec3<u32>=vec3<u32>(0x800000u,127u,0u);
  let pu:vec3<u32>=bsParts(u);let pv:vec3<u32>=bsParts(v);
  let p0:vec3<u32>=bsParts(p.x);let p1:vec3<u32>=bsParts(p.y);
  let p2:vec3<u32>=bsParts(p.z);let p3:vec3<u32>=bsParts(p.w);
- var minimum:u32=1024u;var maximum:u32=0u;
- for(var term:u32=0u;term<9u;term=term+1u){
-  var aa:vec3<u32>=p0;if(term>=8u){aa=p3;}else if(term>=6u){aa=p2;}else if(term>=4u){aa=p1;}
-  var bb:vec3<u32>=pu;if(term==0u){bb=one;}else if(term==2u||term==6u){bb=pv;}
-  var cc:vec3<u32>=one;if(term==3u||term==5u||term==7u||term==8u){cc=pv;}
-  if(aa.x==0u||bb.x==0u||cc.x==0u){continue;}
-  let exponent:u32=aa.y+bb.y+cc.y;minimum=min(minimum,exponent);maximum=max(maximum,exponent);
- }
+ let nu:bool=pu.x!=0u;let nv:bool=pv.x!=0u;
+ let n0:bool=p0.x!=0u;let n1:bool=p1.x!=0u;let n2:bool=p2.x!=0u;let n3:bool=p3.x!=0u;
+ let t0:bool=n0;let t1:bool=n0&&nu;let t2:bool=n0&&nv;let t3:bool=n0&&nu&&nv;
+ let t4:bool=n1&&nu;let t5:bool=n1&&nu&&nv;let t6:bool=n2&&nv;let t7:bool=n2&&nu&&nv;let t8:bool=n3&&nu&&nv;
+ let x0:u32=p0.y+one.y+one.y;let x1:u32=p0.y+pu.y+one.y;let x2:u32=p0.y+pv.y+one.y;
+ let x3:u32=p0.y+pu.y+pv.y;let x4:u32=p1.y+pu.y+one.y;let x5:u32=p1.y+pu.y+pv.y;
+ let x6:u32=p2.y+pv.y+one.y;let x7:u32=p2.y+pu.y+pv.y;let x8:u32=p3.y+pu.y+pv.y;
+ let minimum:u32=min(min(min(select(1024u,x0,t0),select(1024u,x1,t1)),min(select(1024u,x2,t2),select(1024u,x3,t3))),
+  min(min(select(1024u,x4,t4),select(1024u,x5,t5)),min(select(1024u,x6,t6),min(select(1024u,x7,t7),select(1024u,x8,t8)))));
+ let maximum:u32=max(max(max(select(0u,x0,t0),select(0u,x1,t1)),max(select(0u,x2,t2),select(0u,x3,t3))),
+  max(max(select(0u,x4,t4),select(0u,x5,t5)),max(select(0u,x6,t6),max(select(0u,x7,t7),select(0u,x8,t8)))));
  if(maximum==0u){return vec2<u32>(0u,1u);}
  if(maximum-minimum>50u){return vec2<u32>(0u,0u);}
  var acc:vec4<u32>=vec4<u32>(0u);
- for(var term:u32=0u;term<9u;term=term+1u){
-  var aa:vec3<u32>=p0;if(term>=8u){aa=p3;}else if(term>=6u){aa=p2;}else if(term>=4u){aa=p1;}
-  var bb:vec3<u32>=pu;if(term==0u){bb=one;}else if(term==2u||term==6u){bb=pv;}
-  var cc:vec3<u32>=one;if(term==3u||term==5u||term==7u||term==8u){cc=pv;}
-  if(aa.x==0u||bb.x==0u||cc.x==0u){continue;}
-  let ab:vec2<u32>=bsMultiply(aa.x,bb.x);let low:vec2<u32>=bsMultiply(ab.x,cc.x);let high:vec2<u32>=bsMultiply(ab.y,cc.x);
-  let middle:u32=low.y+high.x;let product:vec3<u32>=vec3<u32>(low.x,middle,high.y+select(0u,1u,middle<low.y));
-  let shift:u32=aa.y+bb.y+cc.y-minimum;
-  let negative:bool=(aa.z!=0u)!=(term==1u||term==2u||term==5u||term==7u);
-  acc=bsCompactAdd(acc,product,shift,negative);
- }
+ if(t0){acc=bsWindowTerm(acc,p0,one,one,x0-minimum,p0.z!=0u);}
+ if(t1){acc=bsWindowTerm(acc,p0,pu,one,x1-minimum,p0.z==0u);}
+ if(t2){acc=bsWindowTerm(acc,p0,pv,one,x2-minimum,p0.z==0u);}
+ if(t3){acc=bsWindowTerm(acc,p0,pu,pv,x3-minimum,p0.z!=0u);}
+ if(t4){acc=bsWindowTerm(acc,p1,pu,one,x4-minimum,p1.z!=0u);}
+ if(t5){acc=bsWindowTerm(acc,p1,pu,pv,x5-minimum,p1.z==0u);}
+ if(t6){acc=bsWindowTerm(acc,p2,pv,one,x6-minimum,p2.z!=0u);}
+ if(t7){acc=bsWindowTerm(acc,p2,pu,pv,x7-minimum,p2.z==0u);}
+ if(t8){acc=bsWindowTerm(acc,p3,pu,pv,x8-minimum,p3.z!=0u);}
  let bits:u32=bsCompactRound(acc,i32(minimum)-450);
  return vec2<u32>(bits,select(0u,1u,(bits&0x7f800000u)!=0x7f800000u));
 }
@@ -170,10 +197,10 @@ fn bsBilinearWide(p:vec4<f32>,u:f32,v:f32,wordLimit:u32,termCount:u32)->f32{
   let aa=bsParts(color);let bb=bsParts(b);let cc=bsParts(c);if(aa.x==0u||bb.x==0u||cc.x==0u){continue;}
   let ab=bsMultiply(aa.x,bb.x);let low=bsMultiply(ab.x,cc.x);let high=bsMultiply(ab.y,cc.x);
   let mid=low.y+high.x;let product=vec3<u32>(low.x,mid,high.y+select(0u,1u,mid<low.y));
-  let shift=aa.y+bb.y+cc.y-3u;let offset=shift%32u;let subtract=(aa.z!=0u)!=(term==1u||term==2u||term==5u||term==7u);
+  let shift=aa.y+bb.y+cc.y-3u;let offset=shift&31u;let subtract=(aa.z!=0u)!=(term==1u||term==2u||term==5u||term==7u);
   for(var part=0u;part<6u;part=part+1u){
-   var index=shift/32u+part/2u;var value=product[part/2u]<<offset;
-   if((part&1u)!=0u){if(offset==0u){continue;}index=index+1u;value=product[part/2u]>>(32u-offset);}
+   let half:u32=part>>1u;var index=(shift>>5u)+half;var value=product[half]<<offset;
+   if((part&1u)!=0u){if(offset==0u){continue;}index=index+1u;value=product[half]>>(32u-offset);}
    while(index<wordLimit&&value!=0u){let old=words[index];if(subtract){words[index]=old-value;value=select(0u,1u,old<value);}else{let next=old+value;words[index]=next;value=select(0u,1u,next<old);}index=index+1u;}
   }
  }
@@ -182,9 +209,9 @@ fn bsBilinearWide(p:vec4<f32>,u:f32,v:f32,wordLimit:u32,termCount:u32)->f32{
  var last=wordLimit;for(var i=0u;i<wordLimit;i=i+1u){if(words[i]!=0u){last=i;}}
  if(last==wordLimit){return 0.;}
  let top=last*32u+bsHigh(words[last]);let shift=max(select(0u,top-23u,top>=23u),298u);
- let index=shift/32u;let offset=shift%32u;var mantissa=words[index]>>offset;if(offset!=0u){mantissa=mantissa|(words[index+1u]<<(32u-offset));}
- let guard=shift-1u;let guardBit=(words[guard/32u]&(1u<<(guard%32u)))!=0u;
- var sticky=(words[guard/32u]&((1u<<(guard%32u))-1u))!=0u;for(var i=0u;i<guard/32u;i=i+1u){sticky=sticky||words[i]!=0u;}
+ let index=shift>>5u;let offset=shift&31u;var mantissa=words[index]>>offset;if(offset!=0u){mantissa=mantissa|(words[index+1u]<<(32u-offset));}
+ let guard=shift-1u;let guardWord=guard>>5u;let guardBitIndex=guard&31u;let guardBit=(words[guardWord]&(1u<<guardBitIndex))!=0u;
+ var sticky=(words[guardWord]&((1u<<guardBitIndex)-1u))!=0u;for(var i=0u;i<guardWord;i=i+1u){sticky=sticky||words[i]!=0u;}
  if(guardBit&&(sticky||(mantissa&1u)!=0u)){mantissa=mantissa+1u;}
  var exponent=select(0,i32(top)-320,top>=321u);if(mantissa>=0x1000000u){mantissa=mantissa>>1u;exponent=exponent+1;}if(exponent==0&&mantissa>=0x800000u){exponent=1;}
  return bitcast<f32>(select(0u,0x80000000u,negative)|(u32(exponent)<<23u)|(mantissa&0x7fffffu));
@@ -192,7 +219,10 @@ fn bsBilinearWide(p:vec4<f32>,u:f32,v:f32,wordLimit:u32,termCount:u32)->f32{
 fn bsBilinearWithWeights(p:vec4<f32>,u:f32,v:f32,x:vec2<u32>,y:vec2<u32>,w0:vec2<u32>,w1:vec2<u32>,w2:vec2<u32>,w3:vec2<u32>,hasWeights:bool,wordLimit:u32,termCount:u32)->f32{
  let raw=bitcast<vec4<u32>>(p);let pb=select(raw,vec4<u32>(0),(raw&vec4<u32>(0x7fffffffu))==vec4<u32>(0));
  let ub=bitcast<u32>(u)&0x7fffffffu;let vb=bitcast<u32>(v)&0x7fffffffu;
- for(var i=0u;i<4u;i=i+1u){if((raw[i]&0x7fffffffu)>0x7f7fffffu){return p[i];}}
+ if((raw.x&0x7fffffffu)>0x7f7fffffu){return p.x;}
+ if((raw.y&0x7fffffffu)>0x7f7fffffu){return p.y;}
+ if((raw.z&0x7fffffffu)>0x7f7fffffu){return p.z;}
+ if((raw.w&0x7fffffffu)>0x7f7fffffu){return p.w;}
  if(ub>0x3f800000u||vb>0x3f800000u||(bitcast<u32>(u)>0x80000000u)||(bitcast<u32>(v)>0x80000000u)){return bitcast<f32>((ub&0x7fffffu)|0x7fc00000u);}
  if(all(pb==vec4<u32>(pb.x))){return bitcast<f32>(pb.x);}
  if(ub==0u&&vb==0u){return bitcast<f32>(pb.x);}if(ub==0x3f800000u&&vb==0u){return bitcast<f32>(pb.y);}
@@ -210,7 +240,10 @@ fn bsBilinearWithWeights(p:vec4<f32>,u:f32,v:f32,x:vec2<u32>,y:vec2<u32>,w0:vec2
 fn bsBilinear(p:vec4<f32>,u:f32,v:f32,wordLimit:u32,termCount:u32)->f32{
  let raw=bitcast<vec4<u32>>(p);let pb=select(raw,vec4<u32>(0),(raw&vec4<u32>(0x7fffffffu))==vec4<u32>(0));
  let ub=bitcast<u32>(u)&0x7fffffffu;let vb=bitcast<u32>(v)&0x7fffffffu;
- for(var i=0u;i<4u;i=i+1u){if((raw[i]&0x7fffffffu)>0x7f7fffffu){return p[i];}}
+ if((raw.x&0x7fffffffu)>0x7f7fffffu){return p.x;}
+ if((raw.y&0x7fffffffu)>0x7f7fffffu){return p.y;}
+ if((raw.z&0x7fffffffu)>0x7f7fffffu){return p.z;}
+ if((raw.w&0x7fffffffu)>0x7f7fffffu){return p.w;}
  if(ub>0x3f800000u||vb>0x3f800000u||(bitcast<u32>(u)>0x80000000u)||(bitcast<u32>(v)>0x80000000u)){return bitcast<f32>((ub&0x7fffffu)|0x7fc00000u);}
  if(all(pb==vec4<u32>(pb.x))){return bitcast<f32>(pb.x);}
  if(ub==0u&&vb==0u){return bitcast<f32>(pb.x);}if(ub==0x3f800000u&&vb==0u){return bitcast<f32>(pb.y);}
