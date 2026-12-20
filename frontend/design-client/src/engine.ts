@@ -22,6 +22,7 @@ import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
 import { SelectionCommandError, containerContentBounds, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 import { frameCropPatches } from './selection-properties'
+import { uprightTransformPatches } from './text-transform'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { applyTransformPlan } from './commands/apply-plan'
@@ -4713,16 +4714,12 @@ export class Editor {
   }
   transformSelection(m: Matrix, label = '变换图层') {
     if (this.selectionSplitsLocked()) return
-    const ids = this.topSelection(),
-      parents = allParents(this.state.doc)
+    const doc = this.state.doc, ids = this.topSelection(), parents = allParents(doc)
+    const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worldMatrix(doc, id, parents)) })), parents)
+    const targetIds = Object.keys(patches)
+    if (!targetIds.length) return
     this.change(label, (d) => {
-      for (const id of ids) {
-        const p = worldMatrix(d, parents.get(id)!, parents)
-        d.nodes[id].transform = multiply(
-          inverse(p),
-          multiply(m, worldMatrix(this.state.doc, id, parents)),
-        )
-      }
+      for (const id of targetIds) if (d.nodes[id]) d.nodes[id].transform = patches[id]
     })
   }
   selectionAlignmentPlan(axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false, fitPixels = false) {

@@ -405,9 +405,9 @@ describe('#2116 Multi-Edit, Typography & Auto Layout Grid Handles', () => {
     const editor = new Editor(doc)
     editor.select([t1.id, t2.id])
     expect(multiFrameLocalTransform(editor, [t1.id, t2.id], 'flip-horizontal')).toBe(true)
-    expect(editor.state.doc.nodes[t1.id].transform[0]).toBeCloseTo(-1, 5)
-    expect(editor.state.doc.nodes[t1.id].transform[4]).toBeCloseTo(80, 5)
-    expect(editor.state.doc.nodes[t2.id].transform[4]).toBeCloseTo(140, 5)
+    expect(editor.state.doc.nodes[t1.id].transform[0]).toBeCloseTo(1, 5)
+    expect(editor.state.doc.nodes[t1.id].transform[4]).toBeCloseTo(20, 5)
+    expect(editor.state.doc.nodes[t2.id].transform[4]).toBeCloseTo(80, 5)
 
     expect(applyMultiEditText(editor, [t1.id, t2.id], 'Order Now')).toBe(true)
     expect(editor.state.doc.nodes[t1.id].text).toBe('Order Now')
