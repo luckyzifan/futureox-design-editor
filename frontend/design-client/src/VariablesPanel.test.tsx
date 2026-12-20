@@ -332,8 +332,10 @@ test('mode export downloads one tokens file and variable details edit, undo and 
   click(label('导出模式 Mode 1'))
   expect(downloads).toEqual(['Mode 1.tokens.json'])
   const header = label('导出模式 Mode 1').closest('th')!
-  act(() => header.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
-  expect(mount.querySelector('[aria-label="模式菜单 Mode 1"]')).toBeTruthy()
+  act(() => header.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 120 })))
+  expect(document.querySelector('[aria-label="模式菜单 Mode 1"]')).toBeTruthy()
+  act(() => window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+  expect(document.querySelector('[aria-label="模式菜单 Mode 1"]')).toBeNull()
   click(label('变量详情 Gap QA'))
   const description = label<HTMLTextAreaElement>('变量描述')
   act(() => {
@@ -434,4 +436,114 @@ test('stroke scopes stay out of fill candidates, can be edited, and timing stays
   click(button('撤销'))
   click(button('撤销'))
   expect(e.state.doc).toEqual(before)
+})
+
+test('portaled right-click context menus clamp to viewport and execute variable row and mode header actions', async () => {
+  const { doc } = fixture(2, 2), e = editor(doc)
+  const copied: string[] = []
+  Object.defineProperty(dom.window.navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (text: string) => { copied.push(text) } },
+  })
+  Object.defineProperty(dom.window, 'innerWidth', { configurable: true, value: 400 })
+  Object.defineProperty(dom.window, 'innerHeight', { configurable: true, value: 300 })
+
+  await act(async () => root.render(<VariablesPanel editor={e} />))
+
+  // 1. Variable row right-click menu: clamped inside viewport & supports Copy Variable Name, Edit Details, Duplicate, Delete.
+  const row = mount.querySelector<HTMLTableRowElement>('tr[data-variable-id="v0"]')!
+  act(() => row.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 390, clientY: 290 })))
+  const rowMenu = document.querySelector<HTMLElement>('[data-testid="variables-row-context-menu"]')!
+  expect(rowMenu).toBeTruthy()
+  expect(rowMenu.parentElement).toBe(document.body)
+  expect(Number.parseFloat(rowMenu.style.left)).toBeLessThanOrEqual(400 - 196 - 8)
+  expect(Number.parseFloat(rowMenu.style.top)).toBeLessThanOrEqual(300 - 188 - 8)
+
+  const menuItem = (menu: HTMLElement, text: string) =>
+    [...menu.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]')].find(b => b.textContent?.trim() === text)!
+
+  // Copy Variable Name
+  await act(async () => { menuItem(rowMenu, '复制变量名').click(); await Promise.resolve() })
+  expect(copied).toEqual(['Spacing/0000'])
+  expect(document.querySelector('[data-testid="variables-row-context-menu"]')).toBeNull()
+
+  // Edit Details
+  act(() => row.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 100 })))
+  click(menuItem(document.querySelector<HTMLElement>('[data-testid="variables-row-context-menu"]')!, '编辑详情'))
+  expect(mount.querySelector('.variables-details')).toBeTruthy()
+
+  // Duplicate via row context menu
+  act(() => row.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 100 })))
+  click(menuItem(document.querySelector<HTMLElement>('[data-testid="variables-row-context-menu"]')!, '复制变量'))
+  expect(Object.keys(e.state.doc.designSystem!.variables)).toHaveLength(3)
+
+  // Delete via row context menu opens delete inspection
+  const copyId = Object.keys(e.state.doc.designSystem!.variables).find(id => id !== 'v0' && id !== 'v1')!
+  const copyRow = mount.querySelector<HTMLTableRowElement>(`tr[data-variable-id="${copyId}"]`)!
+  act(() => copyRow.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 100 })))
+  click(menuItem(document.querySelector<HTMLElement>('[data-testid="variables-row-context-menu"]')!, '删除'))
+  expect(label('删除检查')).toBeTruthy()
+  click(button('取消删除'))
+
+  // 2. Mode header right-click menu: Rename Mode, Duplicate Mode, Export Mode, Delete Mode.
+  const darkHeader = label('重命名模式 Dark').closest('th')!
+  act(() => darkHeader.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 80 })))
+  const modeMenuEl = document.querySelector<HTMLElement>('[data-testid="variables-mode-context-menu"]')!
+  expect(modeMenuEl).toBeTruthy()
+  expect([...modeMenuEl.querySelectorAll('button[role="menuitem"]')].map(b => b.textContent?.trim()))
+    .toEqual(['重命名模式', '复制模式', '导出模式', '删除模式'])
+
+  // Rename Mode focuses the mode's rename input
+  click(menuItem(modeMenuEl, '重命名模式'))
+  expect(document.activeElement).toBe(label('重命名模式 Dark'))
+
+  // Duplicate Mode adds "Dark copy" with copied values
+  act(() => darkHeader.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 80 })))
+  click(menuItem(document.querySelector<HTMLElement>('[data-testid="variables-mode-context-menu"]')!, '复制模式'))
+  expect(e.state.doc.designSystem!.collections.theme.modes).toEqual(['Light', 'Dark', 'Dark copy'])
+  expect(e.state.doc.designSystem!.variables.v0.values['Dark copy']).toBe(80)
+
+  // Delete Mode opens delete inspection for that mode
+  act(() => darkHeader.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 80 })))
+  click(menuItem(document.querySelector<HTMLElement>('[data-testid="variables-mode-context-menu"]')!, '删除模式'))
+  expect(label('删除检查')).toBeTruthy()
+  click(button('取消删除'))
+})
+
+test('extended variable collections UI creates child collection, shows inherited vs overridden badges, overrides per mode, and resets overrides', async () => {
+  const { doc } = fixture(2, 2), e = editor(doc)
+  await act(async () => root.render(<VariablesPanel editor={e} />))
+
+  // Click Extend button to create an extended collection from "Theme"
+  const extendBtn = mount.querySelector<HTMLButtonElement>('[data-testid="extend-collection-btn"]')!
+  expect(extendBtn).toBeTruthy()
+  click(extendBtn)
+
+  const childId = Object.keys(e.state.doc.designSystem!.collections).find(id => id !== 'theme')!
+  expect(childId).toBeTruthy()
+  expect(e.state.doc.designSystem!.collections[childId].extendsCollectionId).toBe('theme')
+  expect(mount.querySelector('[data-testid="collection-inheritance-banner"]')?.textContent).toContain('Theme')
+
+  // Inherited variable row initially shows "Inherited" badge
+  const badgeBefore = mount.querySelector<HTMLElement>('[data-testid="variable-override-badge-v0"]')!
+  expect(badgeBefore).toBeTruthy()
+  expect(badgeBefore.getAttribute('data-override-state')).toBe('inherited')
+  expect(badgeBefore.textContent).toContain('继承')
+
+  // Editing Light cell creates a child override without mutating parent variable
+  finish('Spacing/0000 Light', '42')
+  expect(e.state.doc.designSystem!.collections[childId].overrides?.v0?.Light).toBe(42)
+  expect(e.state.doc.designSystem!.variables.v0.values.Light).toBe(10)
+
+  // Badge transitions to "Overridden" and Reset override button appears
+  const badgeAfter = mount.querySelector<HTMLElement>('[data-testid="variable-override-badge-v0"]')!
+  expect(badgeAfter.getAttribute('data-override-state')).toBe('overridden')
+  expect(badgeAfter.textContent).toContain('已覆盖')
+
+  // Clicking Reset override clears the child override and restores inheritance
+  const resetBtn = mount.querySelector<HTMLButtonElement>('[data-testid="reset-override-v0"]')!
+  expect(resetBtn).toBeTruthy()
+  click(resetBtn)
+  expect(e.state.doc.designSystem!.collections[childId].overrides).toBeUndefined()
+  expect(mount.querySelector<HTMLElement>('[data-testid="variable-override-badge-v0"]')?.getAttribute('data-override-state')).toBe('inherited')
 })

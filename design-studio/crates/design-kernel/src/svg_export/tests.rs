@@ -502,3 +502,100 @@ fn text_does_not_double_translate_container_wraps_children_and_dash_is_escaped()
         "paint.opacity must not double-apply on stops: {svg_esc}"
     );
 }
+
+#[test]
+fn svg_export_supports_leading_trim_hanging_punctuation_and_hanging_list() {
+    let mut fonts = crate::font::Fonts::new();
+    fonts
+        .load(
+            &std::fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+
+    // Negative control: default style stays bit-for-bit identical.
+    let plain = node(
+        "text",
+        "Plain",
+        json!({
+            "text": "“Hello”", "fontSize": 20., "width": 200., "height": 80.,
+            "transform": [1., 0., 0., 1., 10., 10.],
+            "fills": [{"kind": "solid", "color": "#000000"}]
+        }),
+    );
+    let std_trim = node(
+        "text",
+        "Plain",
+        json!({
+            "text": "“Hello”", "fontSize": 20., "width": 200., "height": 80.,
+            "transform": [1., 0., 0., 1., 10., 10.],
+            "textStyle": {"leadingTrim": "standard", "hangingPunctuation": false, "hangingList": false},
+            "fills": [{"kind": "solid", "color": "#000000"}]
+        }),
+    );
+    assert_eq!(
+        export_svg(&doc_with_page(vec![plain.clone()]), "page").unwrap(),
+        export_svg(&doc_with_page(vec![std_trim]), "page").unwrap()
+    );
+
+    // leadingTrim: cap-height + hangingPunctuation shift baseline upward and opening quote left.
+    let trimmed = node(
+        "text",
+        "Trimmed",
+        json!({
+            "text": "“Hello”", "fontSize": 20., "width": 200., "height": 80.,
+            "transform": [1., 0., 0., 1., 10., 10.],
+            "textStyle": {"leadingTrim": "cap-height", "hangingPunctuation": true},
+            "fills": [{"kind": "solid", "color": "#000000"}]
+        }),
+    );
+    let layout = fonts.node_layout(&trimmed, Some(200.)).unwrap();
+    let svg_with_fonts =
+        export_svg_with_fonts(&doc_with_page(vec![trimmed.clone()]), "page", Some(&fonts)).unwrap();
+    let elem = svg_with_fonts
+        .lines()
+        .find(|l| l.contains("Trimmed"))
+        .unwrap();
+    let expected_x = format!("x=\"{}\"", g6(10. + layout.glyphs[0].x));
+    let expected_y = format!("y=\"{}\"", g6(10. + layout.glyphs[0].y));
+    assert!(elem.contains(&expected_x), "expected {expected_x} in {elem}");
+    assert!(elem.contains(&expected_y), "expected {expected_y} in {elem}");
+    assert!(layout.glyphs[0].x < 0.);
+
+    // Fallback without Fonts also trims baseline Y from 30 (= 10+20) to 24.4 (= 10+20*0.72).
+    let svg_no_fonts = export_svg(&doc_with_page(vec![trimmed]), "page").unwrap();
+    let elem_no_fonts = svg_no_fonts
+        .lines()
+        .find(|l| l.contains("Trimmed"))
+        .unwrap();
+    assert!(elem_no_fonts.contains("y=\"24.4\""), "{elem_no_fonts}");
+
+    // hangingList emits marker <tspan> at negative local X and body at x=0 (offset by tx=20).
+    let list_node = node(
+        "text",
+        "List",
+        json!({
+            "text": "Item", "fontSize": 20., "width": 200., "height": 80.,
+            "transform": [1., 0., 0., 1., 20., 10.],
+            "textStyle": {"list": "bullet", "hangingList": true},
+            "fills": [{"kind": "solid", "color": "#000000"}]
+        }),
+    );
+    let list_layout = fonts.node_layout(&list_node, Some(200.)).unwrap();
+    let list_svg =
+        export_svg_with_fonts(&doc_with_page(vec![list_node]), "page", Some(&fonts)).unwrap();
+    let list_line = list_svg.lines().find(|l| l.contains("List")).unwrap();
+    let marker_x = format!("x=\"{}\"", g6(20. + list_layout.list_markers[0].x));
+    assert!(
+        list_layout.list_markers[0].x < 0.,
+        "marker hangs negatively: {:?}",
+        list_layout.list_markers
+    );
+    assert!(
+        list_line.contains(&marker_x) && list_line.contains("x=\"20\""),
+        "expected hung marker {marker_x} and flush body x=20 in {list_line}"
+    );
+}

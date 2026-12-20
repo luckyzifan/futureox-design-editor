@@ -283,12 +283,16 @@ pub(super) fn admit(doc: &mut Document) {
                         name: library,
                         modes: vec![LIGHT_MODE.into(), DARK_MODE.into()],
                         default_mode: LIGHT_MODE.into(),
+                        extends_collection_id: None,
+                        overrides: BTreeMap::new(),
                     }
                 } else {
                     Collection {
                         name: library,
                         modes: vec![DEFAULT_MODE.into()],
                         default_mode: DEFAULT_MODE.into(),
+                        extends_collection_id: None,
+                        overrides: BTreeMap::new(),
                     }
                 }
             });

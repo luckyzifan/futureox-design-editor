@@ -57,12 +57,24 @@ pub struct FontSource {
     )]
     pub run_digests: BTreeMap<String, String>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub const MAX_COLLECTION_INHERITANCE_DEPTH: usize = 16;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Collection {
     pub name: String,
     pub modes: Vec<String>,
     pub default_mode: String,
+    /// Optional parent collection ID for Figma Extended Variable Collections.
+    #[serde(
+        rename = "extendsCollectionId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub extends_collection_id: Option<String>,
+    /// Sparse per-inherited-variable mode overrides (`variableId -> modeName -> value`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub overrides: BTreeMap<String, BTreeMap<String, Value>>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -291,10 +303,66 @@ impl Modes {
 }
 trait ModeSelection {
     fn mode(&self, collection: &str) -> Option<&str>;
+    fn extending_collection_for<'a>(
+        &self,
+        system: &'a DesignSystem,
+        base_collection: &str,
+    ) -> Option<&'a str>;
 }
+
+fn unique_extending_in_map<'a>(
+    system: &'a DesignSystem,
+    base_collection: &str,
+    selections: &BTreeMap<String, String>,
+) -> Option<&'a str> {
+    if selections.contains_key(base_collection) {
+        return None;
+    }
+    let mut candidates: Vec<(&'a str, Vec<&'a str>)> = Vec::new();
+    for key in selections.keys() {
+        if key == base_collection {
+            continue;
+        }
+        let Some((col_key, col)) = system.collections.get_key_value(key) else {
+            continue;
+        };
+        if col.extends_collection_id.is_none() {
+            continue;
+        }
+        if let Ok(chain) = collection_inheritance_chain(system, col_key.as_str())
+            && chain.contains(&base_collection)
+        {
+            candidates.push((col_key.as_str(), chain));
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    if candidates.len() == 1 {
+        return Some(candidates[0].0);
+    }
+    candidates.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+    let (deepest_id, deepest_chain) = &candidates[0];
+    if candidates[1..]
+        .iter()
+        .all(|(other, _)| deepest_chain.contains(other))
+    {
+        Some(*deepest_id)
+    } else {
+        None
+    }
+}
+
 impl ModeSelection for BTreeMap<String, String> {
     fn mode(&self, collection: &str) -> Option<&str> {
         self.get(collection).map(String::as_str)
+    }
+    fn extending_collection_for<'a>(
+        &self,
+        system: &'a DesignSystem,
+        base_collection: &str,
+    ) -> Option<&'a str> {
+        unique_extending_in_map(system, base_collection, self)
     }
 }
 impl ModeSelection for Modes {
@@ -308,38 +376,212 @@ impl ModeSelection for Modes {
         }
         None
     }
+    fn extending_collection_for<'a>(
+        &self,
+        system: &'a DesignSystem,
+        base_collection: &str,
+    ) -> Option<&'a str> {
+        let mut scope = self.0.as_deref();
+        while let Some(current) = scope {
+            if current.selections.contains_key(base_collection) {
+                return None;
+            }
+            if let Some(child) =
+                unique_extending_in_map(system, base_collection, &current.selections)
+            {
+                return Some(child);
+            }
+            scope = current.parent.0.as_deref();
+        }
+        None
+    }
 }
+
+/// Return `[collection_id, parent_id, grandparent_id, ...]` enforcing existence,
+/// acyclicity, and max depth `MAX_COLLECTION_INHERITANCE_DEPTH` (16).
+pub fn collection_inheritance_chain<'a>(
+    system: &'a DesignSystem,
+    collection_id: &'a str,
+) -> Result<Vec<&'a str>, String> {
+    let (first_key, _) = system
+        .collections
+        .get_key_value(collection_id)
+        .ok_or("Missing variable collection")?;
+    let mut chain = vec![first_key.as_str()];
+    let mut seen = BTreeSet::new();
+    seen.insert(first_key.as_str());
+    let mut current = first_key.as_str();
+    let mut depth = 0usize;
+    while let Some(parent_id) = system
+        .collections
+        .get(current)
+        .and_then(|c| c.extends_collection_id.as_deref())
+    {
+        if parent_id.is_empty() {
+            return Err("Extended parent collection does not exist".into());
+        }
+        depth += 1;
+        if depth > MAX_COLLECTION_INHERITANCE_DEPTH || !seen.insert(parent_id) {
+            return Err("Collection inheritance cycle or depth exceeded".into());
+        }
+        let (parent_key, _) = system
+            .collections
+            .get_key_value(parent_id)
+            .ok_or("Extended parent collection does not exist")?;
+        chain.push(parent_key.as_str());
+        current = parent_key.as_str();
+    }
+    Ok(chain)
+}
+
+/// Fail-closed validation of extended variable collection inheritance links,
+/// depth <= 16, acyclicity, and sparse override invariants.
+pub fn validate_collection_inheritance(system: &DesignSystem) -> Result<(), String> {
+    for (id, c) in &system.collections {
+        if c.extends_collection_id.is_some() {
+            collection_inheritance_chain(system, id)?;
+        }
+        if !c.overrides.is_empty() {
+            if c.extends_collection_id.is_none() {
+                return Err("Collection overrides require extendsCollectionId".into());
+            }
+            if c.overrides.len() > 4096 {
+                return Err("Design system budget exceeded".into());
+            }
+            let chain = collection_inheritance_chain(system, id)?;
+            let ancestors: BTreeSet<&str> = chain.into_iter().skip(1).collect();
+            for (var_id, mode_map) in &c.overrides {
+                let v = system
+                    .variables
+                    .get(var_id)
+                    .ok_or("Missing overridden variable")?;
+                if !ancestors.contains(v.collection.as_str()) {
+                    return Err(
+                        "Overridden variable must belong to an ancestor collection".into(),
+                    );
+                }
+                for (mode, raw_val) in mode_map {
+                    if !c.modes.contains(mode) {
+                        return Err("Unknown collection override mode".into());
+                    }
+                    if let Some(alias) = raw_val.get("alias").and_then(Value::as_str) {
+                        let target = system
+                            .variables
+                            .get(alias)
+                            .ok_or("Missing variable alias")?;
+                        if target.kind != v.kind {
+                            return Err("Variable alias type mismatch".into());
+                        }
+                    } else if raw_val.is_object() || raw_val.is_array() || raw_val.is_null() {
+                        return Err("Invalid typed variable value".into());
+                    }
+                }
+            }
+        }
+    }
+    if alias_cycle(system) {
+        return Err("Variable alias cycle or depth exceeded".into());
+    }
+    Ok(())
+}
+
 pub fn value(
     system: &DesignSystem,
     id: &str,
     modes: &BTreeMap<String, String>,
 ) -> Result<Value, String> {
-    value_in(system, id, modes)
+    value_in_with_collection(system, None, id, modes)
 }
+
+pub fn value_in_collection(
+    system: &DesignSystem,
+    collection_id: &str,
+    id: &str,
+    modes: &BTreeMap<String, String>,
+) -> Result<Value, String> {
+    value_in_with_collection(system, Some(collection_id), id, modes)
+}
+
 fn value_in<'a>(
     system: &'a DesignSystem,
     id: &'a str,
     modes: &impl ModeSelection,
 ) -> Result<Value, String> {
-    value_ref_in(system, id, modes).cloned()
+    value_ref_in_with_collection(system, None, id, modes).cloned()
 }
+
+fn value_in_with_collection<'a>(
+    system: &'a DesignSystem,
+    start_collection: Option<&'a str>,
+    id: &'a str,
+    modes: &impl ModeSelection,
+) -> Result<Value, String> {
+    value_ref_in_with_collection(system, start_collection, id, modes).cloned()
+}
+
 fn value_ref_in<'a>(
     system: &'a DesignSystem,
+    id: &'a str,
+    modes: &impl ModeSelection,
+) -> Result<&'a Value, String> {
+    value_ref_in_with_collection(system, None, id, modes)
+}
+
+fn value_ref_in_with_collection<'a>(
+    system: &'a DesignSystem,
+    start_collection: Option<&'a str>,
     mut id: &'a str,
     modes: &impl ModeSelection,
 ) -> Result<&'a Value, String> {
     let mut seen = BTreeSet::new();
+    let mut active_col_hint = start_collection;
     loop {
         if seen.len() >= 64 || !seen.insert(id) {
             return Err("Variable alias cycle or depth exceeded".into());
         }
         let v = system.variables.get(id).ok_or("Missing variable")?;
-        let c = system
+        let v_col = v.collection.as_str();
+        let resolve_col = if let Some(ctx_col) = active_col_hint {
+            let chain = collection_inheritance_chain(system, ctx_col)?;
+            if chain.contains(&v_col) {
+                ctx_col
+            } else {
+                v_col
+            }
+        } else {
+            modes
+                .extending_collection_for(system, v_col)
+                .unwrap_or(v_col)
+        };
+        let start_c = system
             .collections
-            .get(&v.collection)
+            .get(resolve_col)
             .ok_or("Missing variable collection")?;
-        let mode = modes.mode(&v.collection).unwrap_or(&c.default_mode);
-        let x = v.values.get(mode).ok_or("Missing variable mode value")?;
+        let requested_mode = modes.mode(resolve_col).unwrap_or(&start_c.default_mode);
+        let chain = collection_inheritance_chain(system, resolve_col)?;
+        let mut found: Option<&Value> = None;
+        for (step, &cid) in chain.iter().enumerate() {
+            let c = system
+                .collections
+                .get(cid)
+                .ok_or("Missing variable collection")?;
+            let mode = if step == 0 {
+                requested_mode
+            } else if c.modes.iter().any(|m| m == requested_mode) {
+                requested_mode
+            } else {
+                c.default_mode.as_str()
+            };
+            if let Some(override_val) = c.overrides.get(id).and_then(|m| m.get(mode)) {
+                found = Some(override_val);
+                break;
+            }
+            if v_col == cid {
+                found = v.values.get(mode);
+                break;
+            }
+        }
+        let x = found.ok_or("Missing variable mode value")?;
         if let Some(alias) = x.get("alias").and_then(Value::as_str) {
             let target = system
                 .variables
@@ -348,9 +590,209 @@ fn value_ref_in<'a>(
             if target.kind != v.kind {
                 return Err("Variable alias type mismatch".into());
             }
+            active_col_hint = Some(resolve_col);
             id = alias;
         } else {
             return Ok(x);
+        }
+    }
+}
+
+/// Effective variable entry resolved for a collection (local or inherited).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectiveVariable {
+    pub id: String,
+    pub source_collection_id: String,
+    pub inherited: bool,
+    pub overridden: bool,
+    pub overridden_modes: Vec<String>,
+    pub effective_values: BTreeMap<String, Value>,
+}
+
+pub fn create_extended_collection(
+    system: &mut DesignSystem,
+    parent_id: &str,
+    id: String,
+    name: String,
+    modes: Option<Vec<String>>,
+) -> Result<(), String> {
+    if id.is_empty() || system.collections.contains_key(&id) || name.trim().is_empty() || name.len() > 512 {
+        return Err("Invalid collection id or name".into());
+    }
+    let chain = collection_inheritance_chain(system, parent_id)?;
+    if chain.len() > MAX_COLLECTION_INHERITANCE_DEPTH {
+        return Err("Collection inheritance cycle or depth exceeded".into());
+    }
+    let parent = system
+        .collections
+        .get(parent_id)
+        .ok_or("Extended parent collection does not exist")?;
+    let next_modes = modes.unwrap_or_else(|| parent.modes.clone());
+    if next_modes.is_empty()
+        || next_modes.len() > 32
+        || next_modes.iter().collect::<BTreeSet<_>>().len() != next_modes.len()
+    {
+        return Err("Invalid collection modes".into());
+    }
+    let default_mode = if next_modes.contains(&parent.default_mode) {
+        parent.default_mode.clone()
+    } else {
+        next_modes[0].clone()
+    };
+    system.collections.insert(
+        id.clone(),
+        Collection {
+            name: name.trim().to_string(),
+            modes: next_modes,
+            default_mode: default_mode.clone(),
+            extends_collection_id: Some(parent_id.to_string()),
+            overrides: BTreeMap::new(),
+        },
+    );
+    system.active_modes.insert(id.clone(), default_mode);
+    if let Err(err) = validate_collection_inheritance(system) {
+        system.collections.remove(&id);
+        system.active_modes.remove(&id);
+        return Err(err);
+    }
+    Ok(())
+}
+
+pub fn list_effective_variables_for_collection(
+    system: &DesignSystem,
+    collection_id: &str,
+) -> Result<Vec<EffectiveVariable>, String> {
+    let chain = collection_inheritance_chain(system, collection_id)?;
+    let chain_set: BTreeSet<&str> = chain.iter().copied().collect();
+    let target = system
+        .collections
+        .get(collection_id)
+        .ok_or("Missing variable collection")?;
+    let mut entries = Vec::new();
+    for (id, variable) in &system.variables {
+        if !chain_set.contains(variable.collection.as_str()) {
+            continue;
+        }
+        let inherited = variable.collection != collection_id;
+        let overridden_modes: Vec<String> = if inherited {
+            target
+                .overrides
+                .get(id)
+                .map(|m| {
+                    target
+                        .modes
+                        .iter()
+                        .filter(|mode| m.contains_key(*mode))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut effective_values = BTreeMap::new();
+        for mode in &target.modes {
+            for (step, &cid) in chain.iter().enumerate() {
+                let c = &system.collections[cid];
+                let lookup_mode = if step == 0 {
+                    mode.as_str()
+                } else if c.modes.iter().any(|m| m == mode) {
+                    mode.as_str()
+                } else {
+                    c.default_mode.as_str()
+                };
+                if let Some(ov) = c.overrides.get(id).and_then(|m| m.get(lookup_mode)) {
+                    effective_values.insert(mode.clone(), ov.clone());
+                    break;
+                }
+                if variable.collection == cid {
+                    if let Some(val) = variable.values.get(lookup_mode) {
+                        effective_values.insert(mode.clone(), val.clone());
+                    }
+                    break;
+                }
+            }
+        }
+        entries.push(EffectiveVariable {
+            id: id.clone(),
+            source_collection_id: variable.collection.clone(),
+            inherited,
+            overridden: !overridden_modes.is_empty(),
+            overridden_modes,
+            effective_values,
+        });
+    }
+    Ok(entries)
+}
+
+pub fn set_collection_override(
+    system: &mut DesignSystem,
+    collection_id: &str,
+    variable_id: &str,
+    mode: &str,
+    value: Value,
+) -> Result<(), String> {
+    let chain = collection_inheritance_chain(system, collection_id)?;
+    if chain.len() < 2 {
+        return Err("Collection overrides require extendsCollectionId".into());
+    }
+    let ancestors: BTreeSet<&str> = chain.into_iter().skip(1).collect();
+    let variable = system
+        .variables
+        .get(variable_id)
+        .ok_or("Missing overridden variable")?;
+    if !ancestors.contains(variable.collection.as_str()) {
+        return Err("Overridden variable must belong to an ancestor collection".into());
+    }
+    let previous = system
+        .collections
+        .get(collection_id)
+        .ok_or("Missing variable collection")?
+        .overrides
+        .clone();
+    {
+        let col = system
+            .collections
+            .get_mut(collection_id)
+            .ok_or("Missing variable collection")?;
+        if !col.modes.iter().any(|m| m == mode) {
+            return Err("Unknown collection override mode".into());
+        }
+        col.overrides
+            .entry(variable_id.to_string())
+            .or_default()
+            .insert(mode.to_string(), value);
+    }
+    if let Err(err) = validate_collection_inheritance(system) {
+        if let Some(col) = system.collections.get_mut(collection_id) {
+            col.overrides = previous;
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
+pub fn clear_collection_override(
+    system: &mut DesignSystem,
+    collection_id: &str,
+    variable_id: &str,
+    mode: Option<&str>,
+) -> Result<bool, String> {
+    let col = system
+        .collections
+        .get_mut(collection_id)
+        .ok_or("Missing variable collection")?;
+    match mode {
+        None => Ok(col.overrides.remove(variable_id).is_some()),
+        Some(mode_name) => {
+            let Some(mode_map) = col.overrides.get_mut(variable_id) else {
+                return Ok(false);
+            };
+            let removed = mode_map.remove(mode_name).is_some();
+            if mode_map.is_empty() {
+                col.overrides.remove(variable_id);
+            }
+            Ok(removed)
         }
     }
 }
@@ -994,6 +1436,21 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             return Err("Unknown active variable mode".into());
         }
     }
+    validate_collection_inheritance(s)?;
+    let valid_typed_value = |kind: &str, x: &Value| -> bool {
+        match kind {
+            "color" => x
+                .as_str()
+                .is_some_and(|c| crate::color::pixel(doc.color_management, c, 1.).is_ok()),
+            "number" => x.as_f64().is_some_and(|v| v.is_finite() && v.abs() <= 1e7),
+            "timing" => x.as_f64().is_some_and(|v| (0. ..=1e7).contains(&v)),
+            "easing" => x
+                .as_str()
+                .is_some_and(crate::prototype::valid_variable_easing),
+            "boolean" => x.is_boolean(),
+            _ => x.as_str().is_some_and(|s| s.len() <= 100000),
+        }
+    };
     for (id, v) in &s.variables {
         let c = s
             .collections
@@ -1021,20 +1478,22 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             let mut modes = s.active_modes.clone();
             modes.insert(v.collection.clone(), mode.clone());
             let x = value(s, id, &modes)?;
-            let valid = match v.kind.as_str() {
-                "color" => x
-                    .as_str()
-                    .is_some_and(|c| crate::color::pixel(doc.color_management, c, 1.).is_ok()),
-                "number" => x.as_f64().is_some_and(|v| v.is_finite() && v.abs() <= 1e7),
-                "timing" => x.as_f64().is_some_and(|v| (0. ..=1e7).contains(&v)),
-                "easing" => x
-                    .as_str()
-                    .is_some_and(crate::prototype::valid_variable_easing),
-                "boolean" => x.is_boolean(),
-                _ => x.as_str().is_some_and(|s| s.len() <= 100000),
-            };
-            if !valid {
+            if !valid_typed_value(&v.kind, &x) {
                 return Err("Invalid typed variable value".into());
+            }
+        }
+    }
+    // Validate every sparse override on extended collections resolves to a valid typed value.
+    for (col_id, col) in &s.collections {
+        for (var_id, mode_map) in &col.overrides {
+            let v = &s.variables[var_id];
+            for mode in mode_map.keys() {
+                let mut modes = s.active_modes.clone();
+                modes.insert(col_id.clone(), mode.clone());
+                let x = value_in_collection(s, col_id, var_id, &modes)?;
+                if !valid_typed_value(&v.kind, &x) {
+                    return Err("Invalid typed variable value".into());
+                }
             }
         }
     }
@@ -1154,6 +1613,19 @@ fn alias_cycle(system: &DesignSystem) -> bool {
                         && visit(system, alias, colors, depth + 1)
                     {
                         return true;
+                    }
+                }
+            }
+            for col in system.collections.values() {
+                if let Some(mode_map) = col.overrides.get(id) {
+                    for value in mode_map.values() {
+                        if let Some(alias) = value.get("alias").and_then(Value::as_str) {
+                            if system.variables.contains_key(alias)
+                                && visit(system, alias, colors, depth + 1)
+                            {
+                                return true;
+                            }
+                        }
                     }
                 }
             }

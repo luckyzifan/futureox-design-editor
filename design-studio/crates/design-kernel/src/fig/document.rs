@@ -682,6 +682,8 @@ pub(super) fn import_variables(
                 name: collection_name.to_string(),
                 default_mode: parsed.default_mode.clone(),
                 modes: parsed.names,
+                extends_collection_id: None,
+                overrides: BTreeMap::new(),
             },
         );
     }
@@ -715,6 +717,8 @@ pub(super) fn import_variables(
                     name: collection.clone(),
                     modes: vec!["Default".into()],
                     default_mode: "Default".into(),
+                    extends_collection_id: None,
+                    overrides: BTreeMap::new(),
                 },
             );
         }
