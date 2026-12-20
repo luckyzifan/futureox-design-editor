@@ -166,7 +166,7 @@ mod tests {
             Op::InsertNode {
                 parent: "p1".into(),
                 index: 0,
-                node: sample_node("x1", "rect"),
+                node: Box::new(sample_node("x1", "rect")),
             },
         ]
     }
@@ -265,7 +265,7 @@ mod tests {
         node.text = "你好".into();
         let ops = vec![Op::UpdateNodeContent {
             id: "f1".into(),
-            node,
+            node: Box::new(node),
         }];
         let frame = encode_ops_frame(&ops, 4, Compression::Lz4);
         let (revision, decoded) = decode_ops_frame(&frame).unwrap();
