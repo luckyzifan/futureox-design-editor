@@ -2728,3 +2728,36 @@ it.each(['rename', 'delete', 'undo-redo', 'explicit', 'uninterrupted'] as const)
     }
   },
 )
+
+it('fires figma.once listeners only once, preserves on, and cancels via the original callback (#4549)', async () => {
+  const e = editor()
+  const received: unknown[] = []
+  const run = await openPlugin(e, bundle('Once lifecycle', `
+    const tell = name => () => figma.ui.postMessage(name);
+    const cancelled = tell('unexpected');
+    figma.once('run', tell('run-once'));
+    figma.once('selectionchange', cancelled);
+    figma.off('selectionchange', cancelled);
+    figma.on('selectionchange', tell('selection-on'));
+    figma.once('selectionchange', tell('selection-once'));
+    figma.once('currentpagechange', tell('page-once'));
+    figma.on('close', tell('close-on'));
+    figma.once('close', tell('close-once'));
+    figma.ui.onmessage = message => { if (message === 'exit') figma.closePlugin(); };
+  `), { onPostMessage: value => received.push(value) })
+  try {
+    expect(received).toEqual(['run-once'])
+    expect(run.watches('run')).toBe(false)
+    expect(run.watches('selectionchange')).toBe(true)
+    expect(run.watches('currentpagechange')).toBe(true)
+    await run.emit('selectionchange')
+    await run.emit('currentpagechange')
+    await run.emit('selectionchange')
+    await run.emit('currentpagechange')
+    expect(run.watches('currentpagechange')).toBe(false)
+    expect(run.watches('selectionchange')).toBe(true)
+    await run.deliver('exit')
+    expect(received).toEqual(['run-once', 'selection-on', 'selection-once', 'page-once', 'selection-on', 'close-on', 'close-once'])
+    expect(e.canUndo).toBe(false)
+  } finally { run.close() }
+})
