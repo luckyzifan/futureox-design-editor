@@ -1253,7 +1253,7 @@ export class ResidentPresenter {
         backgroundDecline=4
         const board=frame.interaction&&!frame.backgroundTranslation?frame.backgroundBoard:undefined
         const density=view.zoom*dpr
-        let paint=native?.paint
+        let paint: ReturnType<typeof backgroundPaintRects> = native?.paint
         if(board&&[board.moving,...board.stationary].every(b=>[b.x,b.y,b.width,b.height].every(Number.isFinite)&&b.width>0&&b.height>0)){
           paint=backgroundPaintRects({ ...proof, view: { x: 0, y: 0, zoom: density },
             bounds: board.stationary.map(b=>[b.x*density,b.y*density,(b.x+b.width)*density,(b.y+b.height)*density]) },view,dpr,w,h)
