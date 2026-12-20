@@ -1077,7 +1077,9 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
     exec(id, request) {
       const entry = grants.get(id)
       const deny = () => { throw Object.assign(new Error('Plugin tool not authorized'), { code: 'PLUGIN_PROCESS_DENIED' }) }
-      if (!entry?.parsed.sketch || typeof runSketchResource !== 'function') return deny()
+      if (!entry?.parsed.sketch)
+        throw Object.assign(new Error('A Sketch resource grant is required'), { code: 'PLUGIN_GRANT' })
+      if (typeof runSketchResource !== 'function') return deny()
       const name = parseSketchResourceReference(request?.file)
       if (!name || !entry.sketchResourceSet?.has(name) || request.cwd !== undefined) return deny()
       const args = request.args ?? []
