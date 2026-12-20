@@ -126,7 +126,7 @@ fn measured_export_arithmetic(
         crate::color::unmanaged_straight(color).is_ok_and(|channels| channels[3] == 1.)
     };
     let visible_paint = |paint: &&Paint| paint.visible && paint.opacity > 0.;
-    let plain_box = |node: &Node| {
+    let plain_box_with = |node: &Node, allow_rect_vector: bool| {
         let [a, b, c, d, x, y] = node.transform.0;
         node.visible && node.blend == "normal" && a == 1. && b == 0. && c == 0. && d == 1.
             && x.fract() == 0. && y.fract() == 0.
@@ -134,10 +134,13 @@ fn measured_export_arithmetic(
             && node.width.fract() == 0. && node.height.fract() == 0.
             && node.corner_radius == 0. && node.radii == [0.; 4] && node.smoothing == 0.
             && !node.mask && node.mask_chain.is_none() && node.boolean_operation.is_none()
-            && node.network.is_none() && node.vector_geometry.is_none()
+            && (node.network.is_none()
+                || (allow_rect_vector && crate::texture_replay::is_axis_aligned_rect_vector(node)))
+            && node.vector_geometry.is_none()
             && node.repeat.is_none() && node.spatial.is_none() && node.instance.is_none()
             && node.strokes.iter().all(|stroke| !stroke.visible || stroke.width == 0.)
     };
+    let plain_box = |node: &Node| plain_box_with(node, false);
     let effect_free = |node: &Node| node.effects.iter().all(|effect| !effect.visible);
     if doc.color_management.is_some() || options.transparent || options.grid || options.checkerboard
         || options.animation.is_some() || options.interactive_effects
@@ -177,7 +180,9 @@ fn measured_export_arithmetic(
         }
         leaf = &doc.nodes[child];
     }
-    if leaf.kind != "rectangle" || !plain_box(leaf) || leaf.clip || leaf.opacity != 1.
+    let leaf_supported = (leaf.kind == "rectangle" && plain_box(leaf))
+        || (leaf.kind == "vector" && plain_box_with(leaf, true));
+    if !leaf_supported || leaf.clip || leaf.opacity != 1.
         || !leaf.children.is_empty()
     {
         return false;

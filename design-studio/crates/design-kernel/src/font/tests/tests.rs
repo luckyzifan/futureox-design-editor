@@ -1491,3 +1491,70 @@ fn caret_tilt_marks_rotated_latin_and_invalid_inputs_error() {
     assert_eq!((caret.x, caret.y), (0., 0.));
     assert_eq!(caret.height, 20. * 1.35);
 }
+
+#[test]
+fn versioned_sketch_source_font_aliases_match_installed_weight_without_aliasing_italic() {
+    let regular = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
+    ))
+    .unwrap();
+    let mut engine = crate::Engine::new();
+    engine.load_font(&font_bytes()).unwrap();
+    engine.fonts.enable_local_source_fonts();
+    engine
+        .fonts
+        .install_local_fonts_json(
+            &serde_json::json!([
+                {
+                    "family": "Alibaba PuHuiTi",
+                    "postscript": "AlibabaPuHuiTi-Medium",
+                    "data": base64::engine::general_purpose::STANDARD.encode(&regular),
+                    "index": 0
+                }
+            ])
+            .to_string(),
+        )
+        .unwrap();
+    assert!(engine.fonts.local_face_id("AlibabaPuHuiTi-2-65-Medium").is_some());
+    assert!(engine.fonts.local_face_id("AlibabaPuHuiTi-3-55-Regular").is_some());
+    assert!(engine.fonts.local_face_id("AlibabaPuHuiTi-Italic").is_none());
+    assert!(engine.fonts.local_face_id("AlibabaPuHuiTi-2-85-Bold").is_none());
+}
+
+#[test]
+fn cross_platform_sketch_system_fallback_index_installs_latin_and_cjk_in_order() {
+    let regular = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
+    ))
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "futureox-sketch-sys-fallback-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ABeeZee-Regular.ttf"), &regular).unwrap();
+    let index = local_sources::index(&[dir.clone()]);
+
+    let mut engine = crate::Engine::new();
+    engine.load_font(&font_bytes()).unwrap();
+    engine
+        .load_document(&host_document("YouSheBiaoTiHei"))
+        .unwrap();
+    engine.fonts.enable_local_source_fonts();
+    let installed = engine.fonts.install_sketch_system_fallbacks_from_index(
+        &index,
+        &["NonExistentUI", "ABeeZee"],
+        &["MissingCJK"],
+    );
+    assert_eq!(installed, 1);
+    let payload: serde_json::Value =
+        serde_json::from_str(&engine.fonts.host_font_payload_json()).unwrap();
+    let items = payload.as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["postscript"], "ABeeZee-Regular");
+    assert_eq!(items[0]["sketchSystemFallback"], true);
+    let _ = std::fs::remove_dir_all(&dir);
+}

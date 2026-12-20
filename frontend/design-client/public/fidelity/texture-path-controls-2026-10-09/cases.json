@@ -1,0 +1,441 @@
+[
+  {
+    "id": "PathQA-unclipped-rectangle",
+    "strictComparable": true,
+    "mappingNote": "Rectangle baseline matching MaterialQA-texture-unclipped per texture-path-controls-2026-10-09/provenance.json.",
+    "figmaNodeId": "174:2",
+    "figmaEffects": [
+      {
+        "type": "TEXTURE",
+        "visible": true,
+        "radius": 2,
+        "boundVariables": {},
+        "noiseSize": 8,
+        "noiseSizeVector": {
+          "x": 8,
+          "y": 8
+        },
+        "clipToShape": false
+      }
+    ],
+    "document": {
+      "schemaVersion": 5,
+      "id": "PathQA-unclipped-rectangle",
+      "name": "PathQA-unclipped-rectangle",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "frame"
+          ]
+        }
+      ],
+      "nodes": {
+        "frame": {
+          "id": "frame",
+          "kind": "frame",
+          "width": 128,
+          "height": 128,
+          "clip": true,
+          "fills": [
+            {
+              "kind": "solid",
+              "color": "#ffffff",
+              "opacity": 1
+            }
+          ],
+          "children": [
+            "a"
+          ]
+        },
+        "a": {
+          "id": "a",
+          "kind": "rectangle",
+          "width": 88,
+          "height": 88,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            20,
+            20
+          ],
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#4477dd",
+              "angle": 45,
+              "opacity": 1,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "#4477dd"
+                },
+                {
+                  "offset": 1,
+                  "color": "#dd7744"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "kind": "texture",
+              "radius": 2,
+              "amount": 0,
+              "opacity": 1,
+              "color": "#000000",
+              "texture": {
+                "noiseSize": [
+                  8,
+                  8
+                ],
+                "clipToShape": false
+              }
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 128,
+      "height": 128,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": false
+    },
+    "reference": "PathQA-unclipped-rectangle.png",
+    "referenceSha256": "145540f3edc3d3458eefae916066d572b54064204054c2572c4dd291380290d4"
+  },
+  {
+    "id": "PathQA-unclipped-vector-cw",
+    "strictComparable": true,
+    "mappingNote": "Clockwise closed rectangular vector network matching PathQA-unclipped-rectangle per provenance.json.",
+    "figmaNodeId": "174:4",
+    "figmaEffects": [
+      {
+        "type": "TEXTURE",
+        "visible": true,
+        "radius": 2,
+        "boundVariables": {},
+        "noiseSize": 8,
+        "noiseSizeVector": {
+          "x": 8,
+          "y": 8
+        },
+        "clipToShape": false
+      }
+    ],
+    "document": {
+      "schemaVersion": 5,
+      "id": "PathQA-unclipped-vector-cw",
+      "name": "PathQA-unclipped-vector-cw",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "frame"
+          ]
+        }
+      ],
+      "nodes": {
+        "frame": {
+          "id": "frame",
+          "kind": "frame",
+          "width": 128,
+          "height": 128,
+          "clip": true,
+          "fills": [
+            {
+              "kind": "solid",
+              "color": "#ffffff",
+              "opacity": 1
+            }
+          ],
+          "children": [
+            "a"
+          ]
+        },
+        "a": {
+          "id": "a",
+          "kind": "vector",
+          "width": 88,
+          "height": 88,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            20,
+            20
+          ],
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#4477dd",
+              "angle": 45,
+              "opacity": 1,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "#4477dd"
+                },
+                {
+                  "offset": 1,
+                  "color": "#dd7744"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "kind": "texture",
+              "radius": 2,
+              "amount": 0,
+              "opacity": 1,
+              "color": "#000000",
+              "texture": {
+                "noiseSize": [
+                  8,
+                  8
+                ],
+                "clipToShape": false
+              }
+            }
+          ],
+          "network": {
+            "fillRule": "nonzero",
+            "vertices": [
+              {
+                "id": "v0",
+                "x": 0,
+                "y": 0
+              },
+              {
+                "id": "v1",
+                "x": 88,
+                "y": 0
+              },
+              {
+                "id": "v2",
+                "x": 88,
+                "y": 88
+              },
+              {
+                "id": "v3",
+                "x": 0,
+                "y": 88
+              }
+            ],
+            "edges": [
+              {
+                "id": "e0",
+                "from": "v0",
+                "to": "v1"
+              },
+              {
+                "id": "e1",
+                "from": "v1",
+                "to": "v2"
+              },
+              {
+                "id": "e2",
+                "from": "v2",
+                "to": "v3"
+              },
+              {
+                "id": "e3",
+                "from": "v3",
+                "to": "v0"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 128,
+      "height": 128,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": false
+    },
+    "reference": "PathQA-unclipped-vector-cw.png",
+    "referenceSha256": "145540f3edc3d3458eefae916066d572b54064204054c2572c4dd291380290d4"
+  },
+  {
+    "id": "PathQA-unclipped-vector-ccw",
+    "strictComparable": true,
+    "mappingNote": "Counter-clockwise closed rectangular vector network matching PathQA-unclipped-rectangle per provenance.json.",
+    "figmaNodeId": "174:6",
+    "figmaEffects": [
+      {
+        "type": "TEXTURE",
+        "visible": true,
+        "radius": 2,
+        "boundVariables": {},
+        "noiseSize": 8,
+        "noiseSizeVector": {
+          "x": 8,
+          "y": 8
+        },
+        "clipToShape": false
+      }
+    ],
+    "document": {
+      "schemaVersion": 5,
+      "id": "PathQA-unclipped-vector-ccw",
+      "name": "PathQA-unclipped-vector-ccw",
+      "pages": [
+        {
+          "id": "p",
+          "name": "Page",
+          "background": "#ffffff",
+          "children": [
+            "frame"
+          ]
+        }
+      ],
+      "nodes": {
+        "frame": {
+          "id": "frame",
+          "kind": "frame",
+          "width": 128,
+          "height": 128,
+          "clip": true,
+          "fills": [
+            {
+              "kind": "solid",
+              "color": "#ffffff",
+              "opacity": 1
+            }
+          ],
+          "children": [
+            "a"
+          ]
+        },
+        "a": {
+          "id": "a",
+          "kind": "vector",
+          "width": 88,
+          "height": 88,
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            20,
+            20
+          ],
+          "fills": [
+            {
+              "kind": "linear",
+              "color": "#4477dd",
+              "angle": 45,
+              "opacity": 1,
+              "stops": [
+                {
+                  "offset": 0,
+                  "color": "#4477dd"
+                },
+                {
+                  "offset": 1,
+                  "color": "#dd7744"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "kind": "texture",
+              "radius": 2,
+              "amount": 0,
+              "opacity": 1,
+              "color": "#000000",
+              "texture": {
+                "noiseSize": [
+                  8,
+                  8
+                ],
+                "clipToShape": false
+              }
+            }
+          ],
+          "network": {
+            "fillRule": "nonzero",
+            "vertices": [
+              {
+                "id": "v0",
+                "x": 0,
+                "y": 0
+              },
+              {
+                "id": "v1",
+                "x": 0,
+                "y": 88
+              },
+              {
+                "id": "v2",
+                "x": 88,
+                "y": 88
+              },
+              {
+                "id": "v3",
+                "x": 88,
+                "y": 0
+              }
+            ],
+            "edges": [
+              {
+                "id": "e0",
+                "from": "v0",
+                "to": "v1"
+              },
+              {
+                "id": "e1",
+                "from": "v1",
+                "to": "v2"
+              },
+              {
+                "id": "e2",
+                "from": "v2",
+                "to": "v3"
+              },
+              {
+                "id": "e3",
+                "from": "v3",
+                "to": "v0"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "options": {
+      "pageId": "p",
+      "width": 128,
+      "height": 128,
+      "view": {
+        "x": 0,
+        "y": 0,
+        "zoom": 1
+      },
+      "transparent": false
+    },
+    "reference": "PathQA-unclipped-vector-ccw.png",
+    "referenceSha256": "145540f3edc3d3458eefae916066d572b54064204054c2572c4dd291380290d4"
+  }
+]

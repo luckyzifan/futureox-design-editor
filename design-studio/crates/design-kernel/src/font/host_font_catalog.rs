@@ -35,10 +35,16 @@ impl Fonts {
         if !self.local_source_fonts {
             return None;
         }
-        self.local
-            .names
-            .get(&compact_font_name(name))
-            .map(String::as_str)
+        let compact = compact_font_name(name);
+        if let Some(id) = self.local.names.get(&compact) {
+            return Some(id.as_str());
+        }
+        for alias in versioned_source_font_alias_keys(name) {
+            if let Some(id) = self.local.names.get(&alias) {
+                return Some(id.as_str());
+            }
+        }
+        None
     }
     /// Toggle rendering-side glyph-origin quantisation (see the field
     /// documentation); layout and caret geometry never move.
@@ -497,6 +503,57 @@ impl Fonts {
         if !self.retained_source_font_names().is_empty() {
             for (bytes, index) in macos_sketch_system_fallback_faces() {
                 let _ = self.install_sketch_system_fallback_face(Arc::clone(bytes), *index);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        if !self.retained_source_font_names().is_empty()
+            && self.local.sketch_system_fallbacks.is_empty()
+        {
+            let (latin_tiers, cjk_tiers): (&[&str], &[&str]) = if cfg!(target_os = "windows") {
+                (
+                    &["Segoe UI", "Arial"],
+                    &[
+                        "Microsoft YaHei UI",
+                        "Microsoft YaHei",
+                        "Microsoft JhengHei UI",
+                        "SimHei",
+                    ],
+                )
+            } else {
+                (
+                    &["Noto Sans", "DejaVu Sans", "Liberation Sans", "Ubuntu"],
+                    &[
+                        "Noto Sans CJK SC",
+                        "Source Han Sans SC",
+                        "WenQuanYi Micro Hei",
+                        "WenQuanYi Zen Hei",
+                    ],
+                )
+            };
+            let _ = self.install_sketch_system_fallbacks_from_index(
+                local_sources::system(),
+                latin_tiers,
+                cjk_tiers,
+            );
+        }
+        installed
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(super) fn install_sketch_system_fallbacks_from_index(
+        &mut self,
+        index: &local_sources::Index,
+        latin_tiers: &[&str],
+        cjk_tiers: &[&str],
+    ) -> usize {
+        let mut installed = 0usize;
+        for tiers in [latin_tiers, cjk_tiers] {
+            if let Some((bytes, face_index)) = pick_regular_system_fallback(index, tiers)
+                && self
+                    .install_sketch_system_fallback_face(bytes, face_index)
+                    .is_ok()
+            {
+                installed += 1;
             }
         }
         installed
@@ -1217,6 +1274,118 @@ impl Fonts {
         portable.refresh_resources_stamp();
         portable
     }
+}
+
+/// Generate compact lookup aliases for versioned / numeric-weight PostScript
+/// source names (e.g. `AlibabaPuHuiTi-2-65-Medium` -> `alibabapuhuitimedium`,
+/// `AlibabaPuHuiTi-3-55-Regular` -> `alibabapuhuitiregular`, `alibabapuhuiti`).
+/// Never strips an explicit non-regular style token such as `Italic` or `Bold`,
+/// so `ABeeZee-Italic` never aliases onto an upright `ABeeZee-Regular` face.
+fn versioned_source_font_alias_keys(name: &str) -> Vec<String> {
+    let tokens: Vec<&str> = name
+        .split(['-', '_', ' ', '\u{00a0}'])
+        .filter(|token| !token.is_empty())
+        .collect();
+    if tokens.len() < 2 {
+        return Vec::new();
+    }
+    let is_numeric_tag = |token: &str| {
+        let mut has_digit = false;
+        for ch in token.chars() {
+            if ch.is_ascii_digit() {
+                has_digit = true;
+            } else if ch != '.' {
+                return false;
+            }
+        }
+        has_digit
+    };
+    let last_lower = tokens[tokens.len() - 1].to_ascii_lowercase();
+    let is_regular_suffix = matches!(
+        last_lower.as_str(),
+        "regular" | "normal" | "book" | "roman" | "plain"
+    );
+    let mut non_numeric: Vec<&str> = Vec::with_capacity(tokens.len());
+    let mut had_numeric = false;
+    for (idx, &token) in tokens.iter().enumerate() {
+        if idx > 0 && is_numeric_tag(token) {
+            had_numeric = true;
+            continue;
+        }
+        non_numeric.push(token);
+    }
+    let mut out = Vec::new();
+    if had_numeric && !non_numeric.is_empty() {
+        let stripped = compact_font_name(&non_numeric.join(""));
+        if stripped.chars().count() >= 4 {
+            out.push(stripped);
+        }
+    }
+    if is_regular_suffix && non_numeric.len() >= 2 {
+        let base = compact_font_name(&non_numeric[..non_numeric.len() - 1].join(""));
+        if base.chars().count() >= 4 && !out.contains(&base) {
+            out.push(base);
+        }
+    }
+    out
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn pick_regular_system_fallback(
+    index: &local_sources::Index,
+    tiers: &[&str],
+) -> Option<(Arc<Vec<u8>>, u32)> {
+    for &family in tiers {
+        let wanted = BTreeSet::from([family.to_owned()]);
+        let compact = compact_font_name(family);
+        let mut candidates = index.candidates(&wanted);
+        if candidates.is_empty() {
+            candidates = index.name_table_candidates(&wanted);
+        }
+        let mut best: Option<(u8, u16, Arc<Vec<u8>>, u32)> = None;
+        for (_, path) in candidates {
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() > MAX_HOST_FONT_BYTES as u64 {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            if bytes.len() > MAX_HOST_FONT_BYTES {
+                continue;
+            }
+            let data = Arc::new(bytes);
+            let faces = ttf_parser::fonts_in_collection(&data).unwrap_or(1).min(256);
+            for face_index in 0..faces {
+                let Ok(face) = ttf_parser::Face::parse(&data, face_index) else {
+                    continue;
+                };
+                let Some(rank) = source_face_rank(&face, &compact) else {
+                    continue;
+                };
+                if face.is_italic() || face.is_oblique() {
+                    continue;
+                }
+                let weight_dist = face.weight().to_number().abs_diff(400);
+                let replace = match &best {
+                    None => true,
+                    Some((best_rank, best_dist, _, _)) => {
+                        (rank, weight_dist) < (*best_rank, *best_dist)
+                    }
+                };
+                if replace {
+                    best = Some((rank, weight_dist, Arc::clone(&data), face_index));
+                }
+            }
+        }
+        if let Some((_, _, bytes, face_index)) = best {
+            return Some((bytes, face_index));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
