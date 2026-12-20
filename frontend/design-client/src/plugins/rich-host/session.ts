@@ -1553,12 +1553,19 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function exposedVariableKind(kind: string): kind is keyof typeof pluginVariableType {
     return Object.hasOwn(pluginVariableType, kind)
   }
+  // FD canonicalizes map keys on reload, so enumeration cannot follow the
+  // transient insertion order. Names give meaningful, locale-independent order.
+  function compareNamedEntry([leftId, left]: [string, { name: string }], [rightId, right]: [string, { name: string }]) {
+    if (left.name !== right.name) return left.name < right.name ? -1 : 1
+    return leftId < rightId ? -1 : leftId > rightId ? 1 : 0
+  }
   function collectionView(id: string) {
     const ds = stagedView().document.designSystem
     const found = ds?.collections && Object.hasOwn(ds.collections, id) ? ds.collections[id] : undefined
     if (!found) return null
     const variableIds = Object.entries(ds?.variables ?? {})
       .filter(([, item]) => item.collection === id && exposedVariableKind(item.kind))
+      .sort(compareNamedEntry)
       .map(([vid]) => vid)
     return {
       id,
@@ -2946,7 +2953,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'collectionList') {
         const collections = stagedView().document.designSystem?.collections ?? {}
-        return Object.keys(collections).map(id => ({ id }))
+        return Object.entries(collections).sort(compareNamedEntry).map(([id]) => ({ id }))
       }
       if (op === 'collectionRead') {
         return collectionView(shortText(body.id, 'id', 128))
@@ -2999,6 +3006,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const variables = stagedView().document.designSystem?.variables ?? {}
         return Object.entries(variables)
           .filter(([, item]) => exposedVariableKind(item.kind) && (!wanted || item.kind === wanted))
+          .sort(compareNamedEntry)
           .map(([id]) => ({ id }))
       }
       if (op === 'variableRead') {
