@@ -160,6 +160,33 @@ pub(super) fn admit(
     pages: &[Page],
     records: &BTreeMap<String, Value>,
 ) {
+    // Fast path: 99.9%+ of .fig documents contain zero singular container transforms.
+    // Avoid allocating two full-document BTreeMaps and cloning every node's id/kind/name.
+    let mut has_singular_candidate = false;
+    for (id, node) in nodes.iter() {
+        if node.instance.is_some()
+            || node.component.is_some()
+            || node.boolean_operation.is_some()
+            || !container(&node.kind)
+        {
+            continue;
+        }
+        let record = records.get(id);
+        let transform = source_transform(node, record);
+        if !singular(transform) {
+            continue;
+        }
+        let (width, height) = source_size(node, record);
+        if zero_extent(width, height)
+            || (node.mask && !node.children.is_empty() && unit_box(width, height))
+        {
+            has_singular_candidate = true;
+            break;
+        }
+    }
+    if !has_singular_candidate {
+        return;
+    }
     let sources: BTreeMap<String, SourceGeom> = nodes
         .iter()
         .map(|(id, node)| (id.clone(), source_geom(node, records.get(id))))
@@ -253,8 +280,8 @@ fn request_from(
     }
 }
 
-fn source_geom(node: &Node, record: Option<&Value>) -> SourceGeom {
-    let (width, height) = record
+fn source_size(node: &Node, record: Option<&Value>) -> (f64, f64) {
+    record
         .and_then(|record| record.get("size"))
         .map(|size| {
             (
@@ -262,8 +289,11 @@ fn source_geom(node: &Node, record: Option<&Value>) -> SourceGeom {
                 f64_of(Some(size), "y").max(0.),
             )
         })
-        .unwrap_or((node.width, node.height));
-    let transform = record
+        .unwrap_or((node.width, node.height))
+}
+
+fn source_transform(node: &Node, record: Option<&Value>) -> [f64; 6] {
+    record
         .and_then(|record| record.get("transform"))
         .filter(|matrix| {
             !["m00", "m01", "m10", "m11"]
@@ -280,7 +310,12 @@ fn source_geom(node: &Node, record: Option<&Value>) -> SourceGeom {
                 f64_of(Some(matrix), "m12"),
             ]
         })
-        .unwrap_or(node.transform.0);
+        .unwrap_or(node.transform.0)
+}
+
+fn source_geom(node: &Node, record: Option<&Value>) -> SourceGeom {
+    let (width, height) = source_size(node, record);
+    let transform = source_transform(node, record);
     SourceGeom {
         kind: node.kind.clone(),
         mask: node.mask,

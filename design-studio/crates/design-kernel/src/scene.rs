@@ -1944,27 +1944,61 @@ impl Network {
         &self,
         mut faces: Option<&mut Vec<(Vec<String>, Path)>>,
     ) -> Result<(Path, Path), String> {
-        let filled_set: Option<HashSet<Vec<&str>>> = if let Some(fs) = &self.filled_faces {
+        let m = self.edges.len();
+        enum FilledFilter<'a> {
+            None,
+            Dense(HashSet<Vec<usize>>),
+            Named(HashSet<Vec<&'a str>>),
+        }
+        let filled_set = if let Some(fs) = &self.filled_faces {
             if fs.len() > 10000 {
                 return Err("Invalid vector fill faces".into());
             }
-            let edge_ids: HashSet<&str> = self.edges.iter().map(|e| e.id.as_str()).collect();
-            let mut canonical = HashSet::with_capacity(fs.len());
-            for f in fs {
-                if f.len() > 10000 || f.iter().any(|id| !edge_ids.contains(id.as_str())) {
-                    return Err("Invalid vector fill faces".into());
+            let e_prefix = self
+                .edges
+                .first()
+                .and_then(|e| (e.id.as_bytes().first() == Some(&b'e')).then_some(b'e'));
+            let e_dense = self
+                .edges
+                .iter()
+                .enumerate()
+                .all(|(idx, e)| parse_dense_wire_id(&e.id, e_prefix) == Some(idx));
+            if e_dense {
+                let mut canonical = HashSet::with_capacity(fs.len());
+                for f in fs {
+                    if f.len() > 10000 {
+                        return Err("Invalid vector fill faces".into());
+                    }
+                    let mut key = Vec::with_capacity(f.len());
+                    for id in f {
+                        let Some(idx) = parse_dense_wire_id(id, e_prefix).filter(|&i| i < m) else {
+                            return Err("Invalid vector fill faces".into());
+                        };
+                        key.push(idx);
+                    }
+                    key.sort_unstable();
+                    key.dedup();
+                    canonical.insert(key);
                 }
-                let mut key: Vec<&str> = f.iter().map(String::as_str).collect();
-                key.sort_unstable();
-                key.dedup();
-                canonical.insert(key);
+                FilledFilter::Dense(canonical)
+            } else {
+                let edge_ids: HashSet<&str> = self.edges.iter().map(|e| e.id.as_str()).collect();
+                let mut canonical = HashSet::with_capacity(fs.len());
+                for f in fs {
+                    if f.len() > 10000 || f.iter().any(|id| !edge_ids.contains(id.as_str())) {
+                        return Err("Invalid vector fill faces".into());
+                    }
+                    let mut key: Vec<&str> = f.iter().map(String::as_str).collect();
+                    key.sort_unstable();
+                    key.dedup();
+                    canonical.insert(key);
+                }
+                FilledFilter::Named(canonical)
             }
-            Some(canonical)
         } else {
-            None
+            FilledFilter::None
         };
         let n = self.vertices.len();
-        let m = self.edges.len();
         let v_prefix = self
             .vertices
             .first()
@@ -2108,18 +2142,31 @@ impl Network {
                         signed > 1e-10
                     };
                     if keep_face {
-                        if faces.is_none() && filled_set.is_none() {
-                            fill.commands.extend(path.commands);
-                        } else {
-                            let mut ref_key: Vec<&str> = walked
-                                .iter()
-                                .map(|(ei, _)| self.edges[*ei].id.as_str())
-                                .collect();
-                            ref_key.sort_unstable();
-                            ref_key.dedup();
-                            let is_filled =
-                                filled_set.as_ref().is_none_or(|set| set.contains(&ref_key));
-                            if let Some(out) = faces.as_deref_mut() {
+                        match (&filled_set, faces.as_deref_mut()) {
+                            (FilledFilter::None, None) => {
+                                fill.commands.extend(path.commands);
+                            }
+                            (FilledFilter::Dense(set), None) => {
+                                let mut idx_key: Vec<usize> =
+                                    walked.iter().map(|&(ei, _)| ei).collect();
+                                idx_key.sort_unstable();
+                                idx_key.dedup();
+                                if set.contains(&idx_key) {
+                                    fill.commands.extend(path.commands);
+                                }
+                            }
+                            (FilledFilter::Dense(set), Some(out)) => {
+                                let mut idx_key: Vec<usize> =
+                                    walked.iter().map(|&(ei, _)| ei).collect();
+                                idx_key.sort_unstable();
+                                idx_key.dedup();
+                                let is_filled = set.contains(&idx_key);
+                                let mut ref_key: Vec<&str> = walked
+                                    .iter()
+                                    .map(|(ei, _)| self.edges[*ei].id.as_str())
+                                    .collect();
+                                ref_key.sort_unstable();
+                                ref_key.dedup();
                                 let key: Vec<String> =
                                     ref_key.into_iter().map(str::to_owned).collect();
                                 if is_filled {
@@ -2128,8 +2175,31 @@ impl Network {
                                 } else {
                                     out.push((key, path));
                                 }
-                            } else if is_filled {
-                                fill.commands.extend(path.commands);
+                            }
+                            (filter, out_opt) => {
+                                let mut ref_key: Vec<&str> = walked
+                                    .iter()
+                                    .map(|(ei, _)| self.edges[*ei].id.as_str())
+                                    .collect();
+                                ref_key.sort_unstable();
+                                ref_key.dedup();
+                                let is_filled = match filter {
+                                    FilledFilter::Named(set) => set.contains(&ref_key),
+                                    FilledFilter::None => true,
+                                    FilledFilter::Dense(_) => unreachable!(),
+                                };
+                                if let Some(out) = out_opt {
+                                    let key: Vec<String> =
+                                        ref_key.into_iter().map(str::to_owned).collect();
+                                    if is_filled {
+                                        out.push((key, path.clone()));
+                                        fill.commands.extend(path.commands);
+                                    } else {
+                                        out.push((key, path));
+                                    }
+                                } else if is_filled {
+                                    fill.commands.extend(path.commands);
+                                }
                             }
                         }
                     }
@@ -2645,9 +2715,39 @@ impl Document {
         &self,
         nodes: impl IntoIterator<Item = (&'a String, &'a Node)>,
     ) -> Result<(), String> {
+        self.validate_nodes_with_assets(nodes, true)
+    }
+
+    fn raster_assets_identical(&self, before: &Document) -> bool {
+        if self.color_management != before.color_management
+            || self.declared_encoded_srgb() != before.declared_encoded_srgb()
+        {
+            return false;
+        }
+        match (&self.design_system, &before.design_system) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.raster_assets.len() == b.raster_assets.len()
+                    && a.raster_assets
+                        .iter()
+                        .zip(b.raster_assets.iter())
+                        .all(|((ka, va), (kb, vb))| ka == kb && std::sync::Arc::ptr_eq(va, vb))
+            }
+            _ => false,
+        }
+    }
+
+    fn validate_nodes_with_assets<'a>(
+        &self,
+        nodes: impl IntoIterator<Item = (&'a String, &'a Node)>,
+        validate_assets: bool,
+    ) -> Result<(), String> {
         let declared_encoded_srgb = self.declared_encoded_srgb();
         let assets = self.design_system.as_ref().map(|s| &s.raster_assets);
-        if let Some(assets) = assets {
+        let mut seen_valid_uris: HashSet<&str> = HashSet::new();
+        if validate_assets
+            && let Some(assets) = assets
+        {
             for (id, value) in assets {
                 let Some(key) = id.strip_prefix("fd-raster:") else {
                     return Err("Invalid raster reference".into());
@@ -2657,11 +2757,15 @@ impl Document {
                 {
                     return Err("Invalid embedded raster".into());
                 }
-                validate_embedded_image_uri(
-                    value,
-                    self.color_management.is_some(),
-                    declared_encoded_srgb,
-                )?;
+                let uri = value.as_ref();
+                if !seen_valid_uris.contains(uri) {
+                    validate_embedded_image_uri(
+                        uri,
+                        self.color_management.is_some(),
+                        declared_encoded_srgb,
+                    )?;
+                    seen_valid_uris.insert(uri);
+                }
             }
         }
         for (id, n) in nodes {
@@ -3030,12 +3134,13 @@ impl Document {
                         {
                             return Err("Unknown embedded raster".into());
                         }
-                    } else {
+                    } else if !seen_valid_uris.contains(uri) {
                         validate_embedded_image_uri(
                             uri,
                             self.color_management.is_some(),
                             declared_encoded_srgb,
                         )?;
+                        seen_valid_uris.insert(uri);
                     }
                 }
                 crate::mesh_gradient::validate_paint_mesh(paint, self.color_management)?;
@@ -3650,10 +3755,11 @@ impl Document {
         {
             return self.validate_scoped_edit(changed);
         }
-        self.validate_nodes(
+        self.validate_nodes_with_assets(
             changed
                 .iter()
                 .filter_map(|id| self.nodes.get(id).map(|node| (id, node))),
+            !self.raster_assets_identical(before),
         )?;
         let (mut any_spatial, mut any_repeat) = (false, false);
         for n in self.nodes.values() {
@@ -3716,7 +3822,10 @@ impl Document {
         probe.validate_schema_gates_tail()?;
         let new_key = new_id.to_owned();
         let parent_key = parent_id.to_owned();
-        self.validate_nodes([(&new_key, new_node), (&parent_key, parent)])?;
+        self.validate_nodes_with_assets(
+            [(&new_key, new_node), (&parent_key, parent)],
+            !self.raster_assets_identical(before),
+        )?;
         crate::capacity::check_document_counts(self.nodes.len(), self.pages.len())?;
         Ok(())
     }
@@ -3758,55 +3867,530 @@ impl Document {
         changed
     }
     fn validate_schema_gates_head(&self) -> Result<(), String> {
-        if self.schema_version < 38 && self.requires_schema38() {
-            if self.has_shared_corners() {
-                return Err("Shared Sketch corners require schema 38".into());
+        let v = self.schema_version;
+        if v >= GRADIENT_SPREAD_SCHEMA {
+            return Ok(());
+        }
+        // Single fused scan across all nodes instead of up to 16 separate
+        // whole-document passes when `schema_version < 42`. Bit flags preserve
+        // the exact error message and precedence order of each gate.
+        const S38_SHARED_CORNERS: u32 = 1 << 0;
+        const S38_RANGE_AXES: u32 = 1 << 1;
+        const S38_CUT_CORNERS: u32 = 1 << 2;
+        const S38_INDIV_STROKE: u32 = 1 << 3;
+        const S38_FADE_OR_GRAD: u32 = 1 << 4;
+        const S38_MESH_OR_BRUSH: u32 = 1 << 5;
+        const S42_SPREAD: u32 = 1 << 6;
+        const S27_ITALIC: u32 = 1 << 7;
+        const S21_RUN_SPACING: u32 = 1 << 8;
+        const S33_LISTS: u32 = 1 << 9;
+        const S37_WRAP_TRUNC: u32 = 1 << 10;
+        const S20_PARA_VALIGN: u32 = 1 << 11;
+        const S19_ZOOM_BLUR: u32 = 1 << 12;
+        const S18_SPATIAL_BLUR: u32 = 1 << 13;
+        const S17_COLOR_CTRL: u32 = 1 << 14;
+
+        let check38 = v < 38;
+        let check42 = v < GRADIENT_SPREAD_SCHEMA;
+        let check27 = v < 27;
+        let check21 = v < 21;
+        let check33 = v < 33;
+        let check37 = v < 37;
+        let check20 = v < 20;
+        let check19 = v < 19;
+        let check18 = v < 18;
+        let check17 = v < 17;
+
+        let mut flags = 0u32;
+        if check38 && self.has_shared_corners() {
+            flags |= S38_SHARED_CORNERS;
+        }
+        for n in self.nodes.values() {
+            if check38 {
+                if n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some() {
+                    flags |= S38_CUT_CORNERS;
+                }
+                if n.stroke_weights.is_some()
+                    || n.strokes.iter().any(|s| s.side_weights.is_some())
+                    || n.bindings.keys().any(|k| k.starts_with("strokeWeights."))
+                {
+                    flags |= S38_INDIV_STROKE;
+                }
+                if n.sketch_fade.is_some()
+                    || n.fills.iter().any(|p| p.color_interpolation.is_some())
+                    || n.strokes
+                        .iter()
+                        .any(|s| s.paint.color_interpolation.is_some())
+                {
+                    flags |= S38_FADE_OR_GRAD;
+                }
+                if n.layout
+                    .as_ref()
+                    .is_some_and(|l| l.sketch_wrap_alignment.is_some())
+                    || n.fills
+                        .iter()
+                        .any(|p| p.kind == "mesh" || p.mesh.is_some())
+                    || n.strokes
+                        .iter()
+                        .any(|s| s.paint.kind == "mesh" || s.paint.mesh.is_some())
+                    || n.vector_brush
+                        .as_ref()
+                        .is_some_and(|b| b.has_schema38_features())
+                {
+                    flags |= S38_MESH_OR_BRUSH;
+                }
             }
-            if self.has_range_font_axes() {
-                return Err("Font variations in text ranges require document schema 38".into());
-            }
-            if self.has_cut_corners() {
-                return Err("Cut corner styles require document schema 38".into());
-            }
-            if crate::individual_stroke::requires_schema38(self) {
-                return Err("Individual stroke weights require document schema 38".into());
-            }
-            if self.nodes.values().any(|n| n.sketch_fade.is_some())
-                || crate::gradient_color::requires_schema38(self)
+            if check42
+                && (n.fills.iter().any(|p| p.spread_method.is_some())
+                    || n.strokes.iter().any(|s| s.paint.spread_method.is_some()))
             {
-                return Err(
-                    "Sketch Fade and gradient interpolation require document schema 38".into(),
-                );
+                flags |= S42_SPREAD;
             }
+            if !n.text_runs.is_empty() {
+                for r in &n.text_runs {
+                    if check38 && r.variations.is_some() {
+                        flags |= S38_RANGE_AXES;
+                    }
+                    if check27 && r.italic {
+                        flags |= S27_ITALIC;
+                    }
+                    if check21 && (r.letter_spacing.is_some() || r.line_height.is_some()) {
+                        flags |= S21_RUN_SPACING;
+                    }
+                    if let Some(p) = &r.paragraph {
+                        if check20 {
+                            flags |= S20_PARA_VALIGN;
+                        }
+                        if check33 && (!p.list.is_empty() || p.list_level.is_some()) {
+                            flags |= S33_LISTS;
+                        }
+                    }
+                }
+            }
+            if let Some(style) = n.text_style.as_deref() {
+                if check33 && (!style.list.is_empty() || style.list_level.is_some()) {
+                    flags |= S33_LISTS;
+                }
+                if check37
+                    && (matches!(style.wrap_style.as_str(), "balance" | "pretty")
+                        || style.truncation == "ending"
+                        || style.max_lines.is_some())
+                {
+                    flags |= S37_WRAP_TRUNC;
+                }
+                if check20 && style.vertical_align != "top" {
+                    flags |= S20_PARA_VALIGN;
+                }
+            }
+            if !n.effects.is_empty() && (check19 || check18 || check17) {
+                for e in &n.effects {
+                    match e.kind.as_str() {
+                        "zoom-blur" if check19 => flags |= S19_ZOOM_BLUR,
+                        "gaussian-blur" | "motion-blur" if check18 => flags |= S18_SPATIAL_BLUR,
+                        "color-controls" if check17 => flags |= S17_COLOR_CTRL,
+                        _ => {}
+                    }
+                    if check17 && e.color_controls.is_some() {
+                        flags |= S17_COLOR_CTRL;
+                    }
+                }
+            }
+            if let Some(inst) = n.instance.as_deref() {
+                for ov in inst.overrides.values() {
+                    if check38 {
+                        if ov.contains_key("cornerStyle")
+                            || ov.contains_key("cornerStyles")
+                            || ov.contains_key("autoCorners")
+                        {
+                            flags |= S38_CUT_CORNERS;
+                        }
+                        if ov.contains_key("strokeWeights")
+                            || ov
+                                .get("strokes")
+                                .and_then(serde_json::Value::as_array)
+                                .is_some_and(|items| {
+                                    items.iter().any(|s| s.get("sideWeights").is_some())
+                                })
+                            || ov
+                                .get("bindings")
+                                .and_then(serde_json::Value::as_object)
+                                .is_some_and(|b| b.keys().any(|k| k.starts_with("strokeWeights.")))
+                        {
+                            flags |= S38_INDIV_STROKE;
+                        }
+                        if ov
+                            .get("layout")
+                            .is_some_and(|l| l.get("sketchWrapAlignment").is_some())
+                            || ov.get("vectorBrush").is_some_and(|vb| {
+                                vb.get("sourceBounds").is_some_and(|v| !v.is_null())
+                                    || vb
+                                        .get("layers")
+                                        .and_then(|v| v.as_array())
+                                        .is_some_and(|a| !a.is_empty())
+                                    || vb
+                                        .get("tiltSamples")
+                                        .and_then(|v| v.as_array())
+                                        .is_some_and(|a| !a.is_empty())
+                                    || vb
+                                        .get("tiltAngle")
+                                        .and_then(|v| v.as_f64())
+                                        .is_some_and(|v| v != 0.0)
+                                    || vb
+                                        .get("tiltScale")
+                                        .and_then(|v| v.as_f64())
+                                        .is_some_and(|v| v != 0.0)
+                            })
+                        {
+                            flags |= S38_MESH_OR_BRUSH;
+                        }
+                    }
+                    if let Some(fills) = ov.get("fills").and_then(serde_json::Value::as_array) {
+                        for p in fills {
+                            if check38 {
+                                if p.get("colorInterpolation").is_some_and(|v| !v.is_null()) {
+                                    flags |= S38_FADE_OR_GRAD;
+                                }
+                                if p.get("kind").and_then(|v| v.as_str()) == Some("mesh")
+                                    || p.get("mesh").is_some_and(|v| !v.is_null())
+                                {
+                                    flags |= S38_MESH_OR_BRUSH;
+                                }
+                            }
+                            if check42 && p.get("spreadMethod").is_some_and(|v| !v.is_null()) {
+                                flags |= S42_SPREAD;
+                            }
+                        }
+                    }
+                    if let Some(strokes) = ov.get("strokes").and_then(serde_json::Value::as_array) {
+                        for s in strokes {
+                            if let Some(p) = s.get("paint") {
+                                if check38 {
+                                    if p.get("colorInterpolation").is_some_and(|v| !v.is_null()) {
+                                        flags |= S38_FADE_OR_GRAD;
+                                    }
+                                    if p.get("kind").and_then(|v| v.as_str()) == Some("mesh")
+                                        || p.get("mesh").is_some_and(|v| !v.is_null())
+                                    {
+                                        flags |= S38_MESH_OR_BRUSH;
+                                    }
+                                }
+                                if check42 && p.get("spreadMethod").is_some_and(|v| !v.is_null()) {
+                                    flags |= S42_SPREAD;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(runs) = ov.get("textRuns").and_then(serde_json::Value::as_array) {
+                        for r in runs {
+                            if check38 && r.get("variations").is_some() {
+                                flags |= S38_RANGE_AXES;
+                            }
+                            if check27
+                                && r.get("italic").and_then(serde_json::Value::as_bool)
+                                    == Some(true)
+                            {
+                                flags |= S27_ITALIC;
+                            }
+                            if check21
+                                && (r.get("letterSpacing").is_some_and(|v| !v.is_null())
+                                    || r.get("lineHeight").is_some_and(|v| !v.is_null()))
+                            {
+                                flags |= S21_RUN_SPACING;
+                            }
+                            if let Some(p) = r.get("paragraph").filter(|v| !v.is_null()) {
+                                if check20 {
+                                    flags |= S20_PARA_VALIGN;
+                                }
+                                if check33
+                                    && (p.get("list").is_some_and(|v| !v.is_null())
+                                        || p.get("listLevel").is_some_and(|v| !v.is_null()))
+                                {
+                                    flags |= S33_LISTS;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(ts) = ov.get("textStyle") {
+                        if check33
+                            && (ts.get("list").is_some_and(|v| !v.is_null())
+                                || ts.get("listLevel").is_some_and(|v| !v.is_null()))
+                        {
+                            flags |= S33_LISTS;
+                        }
+                        if check37
+                            && (matches!(
+                                ts.get("wrapStyle").and_then(|v| v.as_str()),
+                                Some("balance" | "pretty")
+                            ) || ts.get("truncation").and_then(|v| v.as_str())
+                                == Some("ending")
+                                || ts.get("maxLines").is_some_and(|v| !v.is_null()))
+                        {
+                            flags |= S37_WRAP_TRUNC;
+                        }
+                        if check20
+                            && ts
+                                .get("verticalAlign")
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|v| v != "top")
+                        {
+                            flags |= S20_PARA_VALIGN;
+                        }
+                    }
+                    if (check19 || check18 || check17)
+                        && let Some(es) = ov.get("effects").and_then(serde_json::Value::as_array)
+                    {
+                        for e in es {
+                            let kind = e.get("kind").and_then(|k| k.as_str());
+                            if check19 && kind == Some("zoom-blur") {
+                                flags |= S19_ZOOM_BLUR;
+                            }
+                            if check18 && matches!(kind, Some("gaussian-blur" | "motion-blur")) {
+                                flags |= S18_SPATIAL_BLUR;
+                            }
+                            if check17
+                                && (kind == Some("color-controls")
+                                    || e.get("colorControls").is_some_and(|c| !c.is_null()))
+                            {
+                                flags |= S17_COLOR_CTRL;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Check styles, animations, and prototype interactions (small collections).
+        if let Some(ds) = &self.design_system {
+            for s in ds.styles.values() {
+                if check38 {
+                    if s.strokes.iter().any(|st| st.side_weights.is_some()) {
+                        flags |= S38_INDIV_STROKE;
+                    }
+                    let has_ci = |p: &serde_json::Value| {
+                        p.get("colorInterpolation").is_some_and(|v| !v.is_null())
+                    };
+                    if has_ci(&s.value)
+                        || s.value
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(has_ci))
+                        || s.strokes
+                            .iter()
+                            .any(|st| st.paint.color_interpolation.is_some())
+                    {
+                        flags |= S38_FADE_OR_GRAD;
+                    }
+                    let has_mesh = |p: &serde_json::Value| {
+                        p.get("kind").and_then(|v| v.as_str()) == Some("mesh")
+                            || p.get("mesh").is_some_and(|v| !v.is_null())
+                    };
+                    if has_mesh(&s.value)
+                        || s.value
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(has_mesh))
+                        || s.strokes
+                            .iter()
+                            .any(|st| st.paint.kind == "mesh" || st.paint.mesh.is_some())
+                    {
+                        flags |= S38_MESH_OR_BRUSH;
+                    }
+                }
+                if check42 {
+                    let has_spread = |p: &serde_json::Value| {
+                        p.get("spreadMethod").is_some_and(|v| !v.is_null())
+                    };
+                    if has_spread(&s.value)
+                        || s.value
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(has_spread))
+                        || s.strokes.iter().any(|st| st.paint.spread_method.is_some())
+                    {
+                        flags |= S42_SPREAD;
+                    }
+                }
+                if s.kind == "text" {
+                    if check37
+                        && (matches!(
+                            s.value.get("wrapStyle").and_then(|v| v.as_str()),
+                            Some("balance" | "pretty")
+                        ) || s.value.get("truncation").and_then(|v| v.as_str())
+                            == Some("ending")
+                            || s.value.get("maxLines").is_some_and(|v| !v.is_null()))
+                    {
+                        flags |= S37_WRAP_TRUNC;
+                    }
+                    if check20
+                        && s.value
+                            .get("verticalAlign")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|v| v != "top")
+                    {
+                        flags |= S20_PARA_VALIGN;
+                    }
+                }
+                if check19 || check18 || check17 {
+                    for e in &s.effects {
+                        match e.kind.as_str() {
+                            "zoom-blur" if check19 => flags |= S19_ZOOM_BLUR,
+                            "gaussian-blur" | "motion-blur" if check18 => flags |= S18_SPATIAL_BLUR,
+                            "color-controls" if check17 => flags |= S17_COLOR_CTRL,
+                            _ => {}
+                        }
+                        if check17 && e.color_controls.is_some() {
+                            flags |= S17_COLOR_CTRL;
+                        }
+                    }
+                    if s.kind == "effect"
+                        && let Some(es) = s.value.as_array()
+                    {
+                        for e in es {
+                            let kind = e.get("kind").and_then(|k| k.as_str());
+                            if check19 && kind == Some("zoom-blur") {
+                                flags |= S19_ZOOM_BLUR;
+                            }
+                            if check18 && matches!(kind, Some("gaussian-blur" | "motion-blur")) {
+                                flags |= S18_SPATIAL_BLUR;
+                            }
+                            if check17
+                                && (kind == Some("color-controls")
+                                    || e.get("colorControls").is_some_and(|c| !c.is_null()))
+                            {
+                                flags |= S17_COLOR_CTRL;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !self.animations.is_empty() {
+            for kf in self
+                .animations
+                .iter()
+                .flat_map(|c| &c.tracks)
+                .flat_map(|t| &t.keyframes)
+            {
+                if check38 {
+                    if kf.value.strokes.iter().any(|s| s.side_weights.is_some()) {
+                        flags |= S38_INDIV_STROKE;
+                    }
+                    if kf
+                        .value
+                        .fills
+                        .iter()
+                        .any(|p| p.color_interpolation.is_some())
+                        || kf
+                            .value
+                            .strokes
+                            .iter()
+                            .any(|s| s.paint.color_interpolation.is_some())
+                    {
+                        flags |= S38_FADE_OR_GRAD;
+                    }
+                    if kf
+                        .value
+                        .fills
+                        .iter()
+                        .any(|p| p.kind == "mesh" || p.mesh.is_some())
+                        || kf
+                            .value
+                            .strokes
+                            .iter()
+                            .any(|s| s.paint.kind == "mesh" || s.paint.mesh.is_some())
+                    {
+                        flags |= S38_MESH_OR_BRUSH;
+                    }
+                }
+                if check42
+                    && (kf.value.fills.iter().any(|p| p.spread_method.is_some())
+                        || kf
+                            .value
+                            .strokes
+                            .iter()
+                            .any(|s| s.paint.spread_method.is_some()))
+                {
+                    flags |= S42_SPREAD;
+                }
+                if check19 || check18 || check17 {
+                    for e in &kf.value.effects {
+                        match e.kind.as_str() {
+                            "zoom-blur" if check19 => flags |= S19_ZOOM_BLUR,
+                            "gaussian-blur" | "motion-blur" if check18 => flags |= S18_SPATIAL_BLUR,
+                            "color-controls" if check17 => flags |= S17_COLOR_CTRL,
+                            _ => {}
+                        }
+                        if check17 && e.color_controls.is_some() {
+                            flags |= S17_COLOR_CTRL;
+                        }
+                    }
+                }
+            }
+        }
+        if check20 && (flags & S20_PARA_VALIGN) == 0 {
+            fn extended(a: &crate::prototype::Action) -> bool {
+                a.transition_style.is_some()
+                    || a.then_actions
+                        .iter()
+                        .flatten()
+                        .chain(a.else_actions.iter().flatten())
+                        .any(extended)
+            }
+            if self.prototype.as_ref().is_some_and(|p| {
+                p.interactions.values().flatten().any(|e| {
+                    e.actions
+                        .iter()
+                        .chain(e.end_actions.iter().flatten())
+                        .any(extended)
+                })
+            }) {
+                flags |= S20_PARA_VALIGN;
+            }
+        }
+
+        if flags & S38_SHARED_CORNERS != 0 {
+            return Err("Shared Sketch corners require schema 38".into());
+        }
+        if flags & S38_RANGE_AXES != 0 {
+            return Err("Font variations in text ranges require document schema 38".into());
+        }
+        if flags & S38_CUT_CORNERS != 0 {
+            return Err("Cut corner styles require document schema 38".into());
+        }
+        if flags & S38_INDIV_STROKE != 0 {
+            return Err("Individual stroke weights require document schema 38".into());
+        }
+        if flags & S38_FADE_OR_GRAD != 0 {
+            return Err(
+                "Sketch Fade and gradient interpolation require document schema 38".into(),
+            );
+        }
+        if flags & S38_MESH_OR_BRUSH != 0 {
             return Err(
                 "Mesh gradients and compound vector brushes require document schema 38".into(),
             );
         }
-        if self.schema_version < GRADIENT_SPREAD_SCHEMA && self.requires_schema42() {
+        if flags & S42_SPREAD != 0 {
             return Err("Gradient spread methods require document schema 42".into());
         }
-        if self.schema_version < 27 && self.requires_schema27() {
+        if flags & S27_ITALIC != 0 {
             return Err("Italic text runs require schema 27".into());
         }
-        if self.schema_version < 21 && self.requires_schema21() {
+        if flags & S21_RUN_SPACING != 0 {
             return Err("Per-run letter spacing and line height require schema 21".into());
         }
-        if self.schema_version < 33 && self.requires_schema33() {
+        if flags & S33_LISTS != 0 {
             return Err("Text lists require schema 33".into());
         }
-        if self.schema_version < 37 && self.requires_schema37() {
+        if flags & S37_WRAP_TRUNC != 0 {
             return Err("Text wrap styles and ending truncation require schema 37".into());
         }
-        if self.schema_version < 20 && self.requires_schema20() {
+        if flags & S20_PARA_VALIGN != 0 {
             return Err("Paragraph and vertical text layout require schema 20".into());
         }
-        if self.schema_version < 19 && self.requires_schema19() {
+        if flags & S19_ZOOM_BLUR != 0 {
             return Err("Zoom blur requires schema 19".into());
         }
-        if self.schema_version < 18 && self.requires_schema18() {
+        if flags & S18_SPATIAL_BLUR != 0 {
             return Err("Spatial sigma filters require schema 18".into());
         }
-        if self.schema_version < 17 && self.requires_schema17() {
+        if flags & S17_COLOR_CTRL != 0 {
             return Err("Color controls require schema 17".into());
         }
         Ok(())
@@ -3967,7 +4551,7 @@ impl Document {
             }
             Ok(())
         }
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::with_capacity(self.nodes.len());
         for p in &self.pages {
             for id in &p.children {
                 visit(self, id, 0, &mut seen)?;
@@ -4166,3 +4750,94 @@ mod layout_grid_tests;
 
 #[cfg(test)]
 mod storage_layout_tests;
+
+#[cfg(test)]
+mod fused_schema_gate_tests {
+    use super::*;
+
+    fn single_node_doc(schema_version: u32, node: Node) -> Document {
+        let mut nodes = BTreeMap::new();
+        let id = node.id.clone();
+        nodes.insert(id.clone(), node);
+        Document {
+            fd_compatibility: None,
+            reviews: Vec::new(),
+            design_system: None,
+            prototype: None,
+            schema_version,
+            color_management: None,
+            raster_profile: None,
+            id: "doc".into(),
+            name: "Doc".into(),
+            pages: vec![Page {
+                id: "p1".into(),
+                name: "Page 1".into(),
+                background: "#ffffff".into(),
+                children: vec![id],
+                guides: Vec::new(),
+                variable_modes: BTreeMap::new(),
+            }],
+            nodes: nodes.into(),
+            fonts: BTreeMap::new(),
+            animations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn fused_schema_gates_preserve_exact_errors_and_precedence() {
+        // Trigger both schema 38 (cut corners) and schema 42 (spread) at schema 16:
+        // schema 38 cut corners must take precedence identically to the multi-pass checks.
+        let mut node = crate::facet::sample_node("n1", "rectangle");
+        node.auto_corners = true;
+        let mut linear = Paint::blank("linear");
+        linear.spread_method = Some(GradientSpread::Reflect);
+        linear.stops = vec![
+            Stop { offset: 0., color: "#000000".into() },
+            Stop { offset: 1., color: "#ffffff".into() },
+        ];
+        node.fills = vec![linear.clone()];
+        let doc = single_node_doc(16, node);
+        assert_eq!(
+            doc.validate().unwrap_err(),
+            "Cut corner styles require document schema 38"
+        );
+
+        // At schema 38, the same spread method must fail with the schema 42 gate.
+        let mut node42 = crate::facet::sample_node("n1", "rectangle");
+        node42.fills = vec![linear];
+        let doc42 = single_node_doc(38, node42);
+        assert_eq!(
+            doc42.validate().unwrap_err(),
+            "Gradient spread methods require document schema 42"
+        );
+
+        // Italic text run at schema 26 must fail with the schema 27 gate.
+        let mut text_node = crate::facet::sample_node("n1", "text");
+        text_node.text = "hi".into();
+        text_node.text_runs = vec![crate::font::TextRun {
+            start: 0,
+            end: 2,
+            italic: true,
+            ..Default::default()
+        }]
+        .into();
+        assert_eq!(
+            single_node_doc(26, text_node).validate().unwrap_err(),
+            "Italic text runs require schema 27"
+        );
+    }
+
+    #[test]
+    fn duplicate_invalid_image_uri_still_fails_closed() {
+        let mut n1 = crate::facet::sample_node("n1", "rectangle");
+        let mut p = Paint::blank("image");
+        p.image = Some(std::sync::Arc::from("data:image/png;base64,NOT_VALID_PNG_DATA!!"));
+        n1.fills = vec![p.clone()];
+        let mut doc = single_node_doc(20, n1);
+        let mut n2 = crate::facet::sample_node("n2", "rectangle");
+        n2.fills = vec![p];
+        doc.nodes.insert("n2".into(), n2);
+        doc.pages[0].children.push("n2".into());
+        assert!(doc.validate().is_err());
+    }
+}
