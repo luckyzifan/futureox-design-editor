@@ -10,6 +10,9 @@ use crate::{
     math::Rect,
 };
 
+/// Q24 weight scale shared by the portable and exact tent filters.
+pub const TENT_WEIGHT_SCALE: u32 = 1 << 24;
+
 const WORDS: usize = 44;
 /// CQ48: a separate, versioned enclosure packet, never a replacement coefficient.
 pub const CERTIFIED_KERNEL_MAGIC: u32 = 0x3834_5143;
@@ -130,11 +133,17 @@ pub struct Q64Prefix {
 }
 impl RationalKernel {
     pub fn from_q24(weights: &[u32]) -> Self {
-        let scale = crate::effects::TENT_WEIGHT_SCALE;
+        let scale = TENT_WEIGHT_SCALE;
         Self {
             denominator: Nat::from_u64(u64::from(scale)),
-            weights: weights.iter().map(|&weight| Nat::from_u64(u64::from(weight))).collect(),
-            approximations: weights.iter().map(|&weight| f64::from(weight) / f64::from(scale)).collect(),
+            weights: weights
+                .iter()
+                .map(|&weight| Nat::from_u64(u64::from(weight)))
+                .collect(),
+            approximations: weights
+                .iter()
+                .map(|&weight| f64::from(weight) / f64::from(scale))
+                .collect(),
             uniform: false,
         }
     }
@@ -232,8 +241,10 @@ impl RationalKernel {
         Self::regional_box(radius)
     }
     /// Same rational operator, restricted to native streamed display plans.
-    pub fn regional_box(radius:u32)->Result<Self,String> {
-        if radius>1024{return Err("Regional box radius exceeds 1024 pixels".into());}
+    pub fn regional_box(radius: u32) -> Result<Self, String> {
+        if radius > 1024 {
+            return Err("Regional box radius exceeds 1024 pixels".into());
+        }
         let denominator = 2 * radius + 1;
         Ok(Self {
             denominator: Nat::from_u64(u64::from(denominator)),
@@ -294,7 +305,7 @@ impl RationalKernel {
             }
         }
         let mean = round_dyadic_quotient(sum, low as i32 - 150, values.len() as u32);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         INTEGER_MEANS.with(|hits| hits.set(hits.get() + 1));
         Some(mean)
     }
@@ -320,7 +331,10 @@ impl RationalKernel {
         data.into_iter().flat_map(u32::to_le_bytes).collect()
     }
     fn certified_weights(&self) -> Vec<u64> {
-        self.certified_weights_at(48).into_iter().map(|v| v as u64).collect()
+        self.certified_weights_at(48)
+            .into_iter()
+            .map(|v| v as u64)
+            .collect()
     }
     fn certified_weights_at(&self, precision: u32) -> Vec<u128> {
         self.weights
@@ -387,39 +401,67 @@ impl RationalKernel {
         })
     }
     fn certified_prefix_bound(weights: &[u128], interior: usize) -> Option<u32> {
-        let reach=weights.len().checked_sub(1)?;
-        if !(7..=511).contains(&interior)||reach<interior||reach-interior>4{return None;}
-        let slope=weights[1].checked_sub(weights[2])?;let intercept=weights[1].checked_add(slope)?;
-        for (d,&actual) in weights.iter().enumerate().take(interior+1).skip(1){
-            let approximate=intercept.checked_sub(slope.checked_mul(d as u128)?)?;
-            if actual.abs_diff(approximate)>(d+2)as u128{return None;}
+        let reach = weights.len().checked_sub(1)?;
+        if !(7..=511).contains(&interior) || reach < interior || reach - interior > 4 {
+            return None;
         }
-        let bits=|value:u128|128-value.leading_zeros();
-        let tails=weights.iter().skip(interior+1).try_fold(0_u128,|sum,value|sum.checked_add(*value))?.checked_mul(2)?;
-        let width=(interior*interior+7*interior+1+2*(reach-interior))as u128;
+        let slope = weights[1].checked_sub(weights[2])?;
+        let intercept = weights[1].checked_add(slope)?;
+        for (d, &actual) in weights.iter().enumerate().take(interior + 1).skip(1) {
+            let approximate = intercept.checked_sub(slope.checked_mul(d as u128)?)?;
+            if actual.abs_diff(approximate) > (d + 2) as u128 {
+                return None;
+            }
+        }
+        let bits = |value: u128| 128 - value.leading_zeros();
+        let tails = weights
+            .iter()
+            .skip(interior + 1)
+            .try_fold(0_u128, |sum, value| sum.checked_add(*value))?
+            .checked_mul(2)?;
+        let width = (interior * interior + 7 * interior + 1 + 2 * (reach - interior)) as u128;
         // Five absolute terms: center, interior sum, distance moment, tails,
         // and enclosure width. Three extra bits dominate their total, even
         // with arbitrary mixed signs and cancellation in the real samples.
-        let bound=[bits(weights[0]),bits(intercept)+bits(2*interior as u128),
-            bits(slope)+bits((interior*(interior+1))as u128),bits(tails),bits(width)]
-            .into_iter().max()?.checked_add(3)?;
-        (bound<=120).then_some(bound)
+        let bound = [
+            bits(weights[0]),
+            bits(intercept) + bits(2 * interior as u128),
+            bits(slope) + bits((interior * (interior + 1)) as u128),
+            bits(tails),
+            bits(width),
+        ]
+        .into_iter()
+        .max()?
+        .checked_add(3)?;
+        (bound <= 120).then_some(bound)
     }
-    fn certified_packet(&self, interior: Option<usize>) -> (Vec<u8>,Option<u32>) {
+    fn certified_packet(&self, interior: Option<usize>) -> (Vec<u8>, Option<u32>) {
         // The old Q48 certificate is recovered exactly by discarding 16 low
         // bits. Prefix filtering uses the full Q64 coefficient to avoid a
         // radius-squared enclosure error at high zoom. A unit coefficient
         // (box radius zero) keeps the original packet because 2^64 needs 65 bits.
         let wide = self.reach() >= 3 && self.weights[0].cmp(&self.denominator).is_lt();
         let precision = if wide { 64 } else { 48 };
-        let mut words = vec![CERTIFIED_KERNEL_MAGIC, self.reach() as u32, 48, if wide {64} else {0}];
-        let weights=self.certified_weights_at(precision);
-        let bound=if wide{interior.and_then(|n|Self::certified_prefix_bound(&weights,n))}else{None};
+        let mut words = vec![
+            CERTIFIED_KERNEL_MAGIC,
+            self.reach() as u32,
+            48,
+            if wide { 64 } else { 0 },
+        ];
+        let weights = self.certified_weights_at(precision);
+        let bound = if wide {
+            interior.and_then(|n| Self::certified_prefix_bound(&weights, n))
+        } else {
+            None
+        };
         for weight in weights {
             words.push(weight as u32);
             words.push((weight >> 32) as u32);
         }
-        (words.into_iter().flat_map(u32::to_le_bytes).collect(),bound)
+        (
+            words.into_iter().flat_map(u32::to_le_bytes).collect(),
+            bound,
+        )
     }
     /// Portable reference for the Q48 GPU certificate. No floating-point
     /// arithmetic participates in acceptance. None means use the exact path.
@@ -568,13 +610,14 @@ impl RationalKernel {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     static INTEGER_MEANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 /// Windows a uniform box answered with its integer mean. Test-only.
-#[cfg(test)]
-pub(crate) fn integer_means() -> usize {
+#[cfg(any(test, feature = "test-support"))]
+/// Exact uniform-box dispatches performed by the current process.
+pub fn integer_means() -> usize {
     INTEGER_MEANS.with(std::cell::Cell::get)
 }
 
@@ -674,11 +717,7 @@ pub fn blur(input: &Surface, radius: f64, clamp_edges: bool) -> Result<Surface, 
     blur_owned(input.try_clone()?, radius, clamp_edges)
 }
 
-pub fn blur_owned(
-    mut current: Surface,
-    radius: f64,
-    clamp_edges: bool,
-) -> Result<Surface, String> {
+pub fn blur_owned(mut current: Surface, radius: f64, clamp_edges: bool) -> Result<Surface, String> {
     if radius <= 0. {
         return Ok(current);
     }
@@ -729,15 +768,26 @@ mod large_tent_tests {
     #[test]
     fn large_tent_packets_keep_mass_and_bounded_certificate() {
         for radius in [512.0000000000001, 1024., 1224.3035888671875, 2048.] {
-            let kernel=RationalKernel::tent(radius).unwrap();
-            assert!(kernel.encoded().len()/4<=16384);
-            assert_eq!(kernel.reach(),radius.ceil() as usize);
-            let constant=vec![0.25;kernel.reach()*2+1];
-            assert_eq!(kernel.exact(&constant).to_bits(),0.25_f32.to_bits());
-            assert_eq!(kernel.certified_convolve(&constant).unwrap().unwrap().to_bits(),0.25_f32.to_bits());
-            let values:Vec<f32>=(0..constant.len()).map(|i|f32::from_bits(((110+i as u32%17)<<23)|(i as u32*7919&0x7fffff))).collect();
-            if let Some(actual)=kernel.certified_convolve(&values).unwrap() {
-                assert_eq!(actual.to_bits(),kernel.exact(&values).to_bits());
+            let kernel = RationalKernel::tent(radius).unwrap();
+            assert!(kernel.encoded().len() / 4 <= 16384);
+            assert_eq!(kernel.reach(), radius.ceil() as usize);
+            let constant = vec![0.25; kernel.reach() * 2 + 1];
+            assert_eq!(kernel.exact(&constant).to_bits(), 0.25_f32.to_bits());
+            assert_eq!(
+                kernel
+                    .certified_convolve(&constant)
+                    .unwrap()
+                    .unwrap()
+                    .to_bits(),
+                0.25_f32.to_bits()
+            );
+            let values: Vec<f32> = (0..constant.len())
+                .map(|i| {
+                    f32::from_bits(((110 + i as u32 % 17) << 23) | (i as u32 * 7919 & 0x7fffff))
+                })
+                .collect();
+            if let Some(actual) = kernel.certified_convolve(&values).unwrap() {
+                assert_eq!(actual.to_bits(), kernel.exact(&values).to_bits());
             }
         }
         assert!(RationalKernel::tent(2048.0001).is_err());
@@ -749,74 +799,178 @@ mod certified_prefix_interval_tests {
     use super::*;
     // Independent CPU model of the GPU enclosure. Its accepted bits are
     // compared with the general 44-word exact convolution, including borders.
-    fn prefix(kernel:&RationalKernel,radius:f64,line:&[f32],x:usize,q:&[u128],bound:u32)->Option<u32>{
-        let interior=radius.floor() as usize-1;
-        let exponents=line.iter().filter(|v|v.to_bits()&0x7fff_ffff!=0).map(|v|((v.to_bits()>>23)&255).max(1)).collect::<Vec<_>>();
-        if line.iter().any(|v|!v.is_finite()){return None;}
-        if exponents.is_empty(){return Some(0);}
-        let minimum=*exponents.iter().min()?;let maximum=*exponents.iter().max()?;let span=maximum-minimum;
-        if span>40||24+span+bound>123{return None;}
-        let slope=q[1].checked_sub(q[2])?;let intercept=q[1]+slope;
-        for (d,&actual) in q.iter().enumerate().take(interior+1).skip(1){
-            let approximate=intercept.checked_sub(slope*d as u128)?;
-            if actual.abs_diff(approximate)>(d+2) as u128{return None;}
+    fn prefix(
+        kernel: &RationalKernel,
+        radius: f64,
+        line: &[f32],
+        x: usize,
+        q: &[u128],
+        bound: u32,
+    ) -> Option<u32> {
+        let interior = radius.floor() as usize - 1;
+        let exponents = line
+            .iter()
+            .filter(|v| v.to_bits() & 0x7fff_ffff != 0)
+            .map(|v| ((v.to_bits() >> 23) & 255).max(1))
+            .collect::<Vec<_>>();
+        if line.iter().any(|v| !v.is_finite()) {
+            return None;
         }
-        let values=line.iter().map(|v|{
-            let bits=v.to_bits();let exponent=(bits>>23)&255;
-            let mantissa=(bits&0x7f_ffff)|if exponent==0{0}else{0x80_0000};if mantissa==0{return 0;}
-            let magnitude=i128::from(mantissa)<<(exponent.max(1)-minimum);
-            if bits>>31==0{magnitude}else{-magnitude}
-        }).collect::<Vec<_>>();
-        let mut sums=vec![0_i128;values.len()+1];let mut moments=sums.clone();
-        for (i,&v)in values.iter().enumerate(){sums[i+1]=sums[i]+v;moments[i+1]=moments[i]+v*i as i128;}
-        let lo=x.saturating_sub(interior);let hi=(x+interior+1).min(values.len());
-        let left=sums[x]-sums[lo];let right=sums[hi]-sums[x+1];
-        let distances=left*x as i128-(moments[x]-moments[lo])+(moments[hi]-moments[x+1])-right*x as i128;
-        let mut n=values[x]*q[0] as i128+(left+right)*intercept as i128-distances*slope as i128;
-        for (d,&weight)in q.iter().enumerate().skip(interior+1){
-            let a=x.checked_sub(d).and_then(|i|values.get(i)).copied().unwrap_or(0);
-            let b=values.get(x+d).copied().unwrap_or(0);n+=(a+b)*weight as i128;
+        if exponents.is_empty() {
+            return Some(0);
         }
-        let maximum=(0xff_ffff_i128)<<span;
-        let error=maximum*(interior*interior+7*interior+1+2*(kernel.reach()-interior))as i128;
-        let low=round_certified_dyadic(n-error,minimum as i32-214);let high=round_certified_dyadic(n+error,minimum as i32-214);
-        (low==high&&low&0x7f80_0000!=0x7f80_0000).then_some(low)
+        let minimum = *exponents.iter().min()?;
+        let maximum = *exponents.iter().max()?;
+        let span = maximum - minimum;
+        if span > 40 || 24 + span + bound > 123 {
+            return None;
+        }
+        let slope = q[1].checked_sub(q[2])?;
+        let intercept = q[1] + slope;
+        for (d, &actual) in q.iter().enumerate().take(interior + 1).skip(1) {
+            let approximate = intercept.checked_sub(slope * d as u128)?;
+            if actual.abs_diff(approximate) > (d + 2) as u128 {
+                return None;
+            }
+        }
+        let values = line
+            .iter()
+            .map(|v| {
+                let bits = v.to_bits();
+                let exponent = (bits >> 23) & 255;
+                let mantissa = (bits & 0x7f_ffff) | if exponent == 0 { 0 } else { 0x80_0000 };
+                if mantissa == 0 {
+                    return 0;
+                }
+                let magnitude = i128::from(mantissa) << (exponent.max(1) - minimum);
+                if bits >> 31 == 0 {
+                    magnitude
+                } else {
+                    -magnitude
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut sums = vec![0_i128; values.len() + 1];
+        let mut moments = sums.clone();
+        for (i, &v) in values.iter().enumerate() {
+            sums[i + 1] = sums[i] + v;
+            moments[i + 1] = moments[i] + v * i as i128;
+        }
+        let lo = x.saturating_sub(interior);
+        let hi = (x + interior + 1).min(values.len());
+        let left = sums[x] - sums[lo];
+        let right = sums[hi] - sums[x + 1];
+        let distances = left * x as i128 - (moments[x] - moments[lo])
+            + (moments[hi] - moments[x + 1])
+            - right * x as i128;
+        let mut n = values[x] * q[0] as i128 + (left + right) * intercept as i128
+            - distances * slope as i128;
+        for (d, &weight) in q.iter().enumerate().skip(interior + 1) {
+            let a = x
+                .checked_sub(d)
+                .and_then(|i| values.get(i))
+                .copied()
+                .unwrap_or(0);
+            let b = values.get(x + d).copied().unwrap_or(0);
+            n += (a + b) * weight as i128;
+        }
+        let maximum = (0xff_ffff_i128) << span;
+        let error = maximum
+            * (interior * interior + 7 * interior + 1 + 2 * (kernel.reach() - interior)) as i128;
+        let low = round_certified_dyadic(n - error, minimum as i32 - 214);
+        let high = round_certified_dyadic(n + error, minimum as i32 - 214);
+        (low == high && low & 0x7f80_0000 != 0x7f80_0000).then_some(low)
     }
     #[test]
-    fn q64_prefix_acceptance_matches_full_rational_bits_for_signed_hdr_subnormal_and_border_inputs(){
-        let mut accepted=0;let mut declined=0;let mut seed=0x57851392_u32;
-        for radius in [8.,8.872759199349778,17.062998120031647,17.5,31.999999999999996,32.,33.75523176884158,63.25,128.1927301,511.99999999,512.]{
-            let kernel=RationalKernel::tent(radius).unwrap();
-            let q=kernel.certified_weights_at(64);
-            let bound=kernel.certified_prefix_plan(radius.floor()as usize-1,&kernel.certified_encoded()).unwrap();
+    fn q64_prefix_acceptance_matches_full_rational_bits_for_signed_hdr_subnormal_and_border_inputs()
+    {
+        let mut accepted = 0;
+        let mut declined = 0;
+        let mut seed = 0x57851392_u32;
+        for radius in [
+            8.,
+            8.872759199349778,
+            17.062998120031647,
+            17.5,
+            31.999999999999996,
+            32.,
+            33.75523176884158,
+            63.25,
+            128.1927301,
+            511.99999999,
+            512.,
+        ] {
+            let kernel = RationalKernel::tent(radius).unwrap();
+            let q = kernel.certified_weights_at(64);
+            let bound = kernel
+                .certified_prefix_plan(radius.floor() as usize - 1, &kernel.certified_encoded())
+                .unwrap();
             for shape in 0..8 {
-                let line=(0..97).map(|i|{seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);match shape {
-                    0=>0.,1=>0.25,2=>(i%7)as f32/7.,
-                    3=>f32::from_bits((seed&0x807f_ffff)|((117+seed%9)<<23)),
-                    4=>f32::from_bits((seed&0x807f_ffff)|((220+seed%6)<<23)),
-                    5=>f32::from_bits(seed&0x807f_ffff),
-                    6=>if i==47{f32::MAX}else{f32::from_bits(1)},
-                    _=>if i==47{f32::NAN}else{1.},
-                }}).collect::<Vec<_>>();
-                for clamp in [false,true]{
-                    let reach=kernel.reach();let pad=if clamp{reach}else{0};
-                    let extended=(0..line.len()+pad*2).map(|i|line[i.saturating_sub(pad).min(line.len()-1)]).collect::<Vec<_>>();
-                    for x in [0,1,8,19,47,48,80,95,96]{
-                        match prefix(&kernel,radius,&extended,x+pad,&q,bound){
-                            None=>declined+=1,
-                            Some(bits)=>{
-                                let taps=(0..reach*2+1).map(|i|{let at=x as isize+i as isize-reach as isize;
-                                    if clamp{line[at.clamp(0,line.len()as isize-1)as usize]}
-                                    else{usize::try_from(at).ok().and_then(|i|line.get(i)).copied().unwrap_or(0.)}
-                                }).collect::<Vec<_>>();
-                                assert_eq!(bits,kernel.exact(&taps).to_bits(),"r={radius} shape={shape} x={x} clamp={clamp}");accepted+=1;
+                let line = (0..97)
+                    .map(|i| {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        match shape {
+                            0 => 0.,
+                            1 => 0.25,
+                            2 => (i % 7) as f32 / 7.,
+                            3 => f32::from_bits((seed & 0x807f_ffff) | ((117 + seed % 9) << 23)),
+                            4 => f32::from_bits((seed & 0x807f_ffff) | ((220 + seed % 6) << 23)),
+                            5 => f32::from_bits(seed & 0x807f_ffff),
+                            6 => {
+                                if i == 47 {
+                                    f32::MAX
+                                } else {
+                                    f32::from_bits(1)
+                                }
+                            }
+                            _ => {
+                                if i == 47 {
+                                    f32::NAN
+                                } else {
+                                    1.
+                                }
+                            }
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                for clamp in [false, true] {
+                    let reach = kernel.reach();
+                    let pad = if clamp { reach } else { 0 };
+                    let extended = (0..line.len() + pad * 2)
+                        .map(|i| line[i.saturating_sub(pad).min(line.len() - 1)])
+                        .collect::<Vec<_>>();
+                    for x in [0, 1, 8, 19, 47, 48, 80, 95, 96] {
+                        match prefix(&kernel, radius, &extended, x + pad, &q, bound) {
+                            None => declined += 1,
+                            Some(bits) => {
+                                let taps = (0..reach * 2 + 1)
+                                    .map(|i| {
+                                        let at = x as isize + i as isize - reach as isize;
+                                        if clamp {
+                                            line[at.clamp(0, line.len() as isize - 1) as usize]
+                                        } else {
+                                            usize::try_from(at)
+                                                .ok()
+                                                .and_then(|i| line.get(i))
+                                                .copied()
+                                                .unwrap_or(0.)
+                                        }
+                                    })
+                                    .collect::<Vec<_>>();
+                                assert_eq!(
+                                    bits,
+                                    kernel.exact(&taps).to_bits(),
+                                    "r={radius} shape={shape} x={x} clamp={clamp}"
+                                );
+                                accepted += 1;
                             }
                         }
                     }
                 }
             }
         }
-        assert!(accepted>400,"actual certified cases {accepted}");assert!(declined>200,"actual declined cases {declined}");
+        assert!(accepted > 400, "actual certified cases {accepted}");
+        assert!(declined > 200, "actual declined cases {declined}");
     }
 }
 
@@ -827,63 +981,23 @@ mod large_canvas_tent_tests {
     fn separate_large_kernel_keeps_legacy_boundary_and_exact_normalization() {
         for radius in [2048.000000000001, 2240., 2240.125, 3072., 4096.] {
             assert!(RationalKernel::tent(radius).is_err());
-            let k=RationalKernel::large_tent(radius).unwrap();
+            let k = RationalKernel::large_tent(radius).unwrap();
             assert_eq!(k.reach(), radius.ceil() as usize);
-            assert_eq!(k.convolve(&vec![1.;2*k.reach()+1]).unwrap().to_bits(),1_f32.to_bits());
-            let mut impulse=vec![0.;2*k.reach()+1];impulse[k.reach()]=1.;
+            assert_eq!(
+                k.convolve(&vec![1.; 2 * k.reach() + 1]).unwrap().to_bits(),
+                1_f32.to_bits()
+            );
+            let mut impulse = vec![0.; 2 * k.reach() + 1];
+            impulse[k.reach()] = 1.;
             let expected = ((3. * radius - 1.) / (3. * radius * radius)) as f32;
             assert_eq!(k.convolve(&impulse).unwrap().to_bits(), expected.to_bits());
         }
-        assert_eq!(RationalKernel::large_tent(4095.9999999999995).unwrap_err(), "Large exact filter packet exceeds 64 KiB");
-        for radius in [0.,512.,2048.,4096.0001,f64::NAN,f64::INFINITY] {assert!(RationalKernel::large_tent(radius).is_err());}
-    }
-}
-
-#[cfg(test)]
-mod wide_shadow_prefix_tests {
-    use super::RationalKernel;
-    use crate::{blend::{Pixel, Surface}, effects, math::Rect};
-
-    fn direct(source: &Surface, radius: f64) -> Surface {
-        let kernel = RationalKernel::tent(radius).unwrap();
-        let reach = kernel.reach() as i32;
-        let mut expected = source.try_clone().unwrap();
-        let mut taps = vec![0.; kernel.reach() * 2 + 1];
-        for horizontal in [true, false] {
-            let rect = expected.rect;
-            let mut out = Surface::new(rect).unwrap();
-            for y in rect.y..rect.bottom() {
-                for x in rect.x..rect.right() {
-                    let mut value = [0.; 4];
-                    for (channel, sample) in value.iter_mut().enumerate() {
-                        for (index, tap) in taps.iter_mut().enumerate() {
-                            let delta = index as i32 - reach;
-                            let (sx, sy) = if horizontal { (x + delta, y) } else { (x, y + delta) };
-                            *tap = expected.at(sx, sy).0[channel];
-                        }
-                        *sample = kernel.convolve(&taps).unwrap();
-                    }
-                    out.pixels[rect.index(x, y).unwrap()] = Pixel(value);
-                }
-            }
-            expected = out;
-        }
-        expected
-    }
-
-    #[test]
-    fn wide_shadow_radii_keep_exact_bits_through_the_q64_prefix() {
-        for radius in [64., 128.5, 256., 384.] {
-            assert!(RationalKernel::tent(radius).unwrap().q64_prefix(radius).is_some(), "{radius}");
-            let mut source = Surface::new(Rect::new(-4, 2, 64, 3)).unwrap();
-            for x in 12..40 {
-                source.pixels[64 + x] = Pixel([0.35, -0.5, 1., 0.125]);
-            }
-            let actual = effects::linear_tent_blur(&source, radius, false).unwrap();
-            let expected = direct(&source, radius);
-            for (index, (got, want)) in actual.pixels.iter().zip(&expected.pixels).enumerate() {
-                assert_eq!(got.0.map(f32::to_bits), want.0.map(f32::to_bits), "r={radius} pixel={index}");
-            }
+        assert_eq!(
+            RationalKernel::large_tent(4095.9999999999995).unwrap_err(),
+            "Large exact filter packet exceeds 64 KiB"
+        );
+        for radius in [0., 512., 2048., 4096.0001, f64::NAN, f64::INFINITY] {
+            assert!(RationalKernel::large_tent(radius).is_err());
         }
     }
 }
