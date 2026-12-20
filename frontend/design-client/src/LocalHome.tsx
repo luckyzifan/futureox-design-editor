@@ -241,7 +241,8 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   // while a Home route has focus (new-design chooser or file browser).
   const tabChord = !event.altKey && (
    (event.ctrlKey && !event.metaKey && event.key === 'Tab') ||
-   ((event.metaKey || event.ctrlKey) && (event.code === 'BracketLeft' || event.code === 'BracketRight' || /^Digit[1-9]$/.test(event.code))))
+   ((event.metaKey || event.ctrlKey) && (event.code === 'BracketLeft' || event.code === 'BracketRight' || /^Digit[1-9]$/.test(event.code) ||
+     (event.shiftKey && (event.code === 'KeyT' || event.key.toLowerCase() === 't')))))
   if (tabChord) return
   event.stopPropagation()
   if(event.nativeEvent.isComposing||event.nativeEvent.keyCode===229||renaming&&composing.current)return

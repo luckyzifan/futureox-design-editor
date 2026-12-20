@@ -20,7 +20,7 @@ import { wheelCamera } from './canvas-camera'
 let root: Root, mount: HTMLDivElement, canvas: HTMLDivElement, trigger: HTMLButtonElement, dom: any, editor: Editor
 const cleanups: (() => void)[] = []
 beforeEach(() => {
-  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLInputElement', 'Node', 'Event', 'KeyboardEvent', 'StorageEvent', 'localStorage'])
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'Element', 'HTMLButtonElement', 'HTMLInputElement', 'Node', 'Event', 'KeyboardEvent', 'StorageEvent', 'localStorage'])
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   ;(window as any).coreDesktop = { renderDiagnostics: true, renderDiagnosticsDetail: true }
   vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -232,6 +232,31 @@ test('non-canvas preference families emit only bounded family identifiers after 
   for (const commandCode of [340, 341, 342, 344]) expect(rows.some(row => row.commandCode === commandCode && row.actionOutcome === ActionOutcome.observed)).toBe(true)
   expect(JSON.stringify(rows)).not.toContain('sketch-like')
   expect(JSON.stringify(rows)).not.toContain('Settings DOM')
+})
+
+test('#4388 Sketch guide color top-layer picker keeps focus and restores the dialog trap when closed', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+  await act(async () => root.render(<Harness />))
+  await tab('画布辅助')
+  const swatch = document.querySelector<HTMLButtonElement>('[data-testid="sketch-guide-color"] button[aria-haspopup="dialog"]')!
+  await act(async () => { swatch.click() })
+  const popover = document.querySelector<HTMLElement>('.property-color-popover')!
+  expect(popover).not.toBeNull()
+  const colorInput = popover.querySelector<HTMLInputElement>('input[aria-label="填充颜色值"], .property-color-hex input')!
+  expect(colorInput).not.toBeNull()
+  await act(async () => { colorInput.focus() })
+  expect(document.activeElement).toBe(colorInput)
+  expect(popover.contains(document.activeElement)).toBe(true)
+  // Genuine focus escape still gets trapped while the popover is open.
+  await act(async () => { trigger.focus() })
+  expect(document.activeElement).toBe(document.querySelector('[aria-label="关闭设置"]'))
+  await act(async () => { colorInput.focus() })
+  expect(document.activeElement).toBe(colorInput)
+  // Closing the picker restores strict dialog-only trapping.
+  await act(async () => { swatch.click() })
+  expect(document.querySelector('.property-color-popover')).toBeNull()
+  await act(async () => { trigger.focus() })
+  expect(document.activeElement).toBe(document.querySelector('[aria-label="关闭设置"]'))
 })
 
 test('page memory tier menu persists, resets and never edits the document or undo history', async () => {

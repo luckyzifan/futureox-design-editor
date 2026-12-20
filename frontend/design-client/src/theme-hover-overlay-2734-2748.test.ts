@@ -14,7 +14,7 @@ const source = {
   pageList: read('./PageList.tsx'),
   engine: read('./engine.ts'),
   canvas: read('./Canvas.tsx'),
-  app: read('./App.tsx'),
+  app: read('./App.tsx') + read('./app-status-chrome.tsx'),
   surface: read('./kernel/Surface.tsx'),
   editorChrome: read('./EditorChrome.tsx'),
   canvasHandles: read('./CanvasMaterialAndShapeHandlesSvg.tsx'),

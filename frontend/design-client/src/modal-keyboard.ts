@@ -142,6 +142,16 @@ export function useModalOwnership(
   }, [container, focus, active])
 }
 
+/** Body-level color popovers stay owned by the modal that opened them even
+ * though their portal node sits outside the dialog DOM subtree. */
+export function modalPopoverOwnsNode(node: EventTarget | null): boolean {
+  const element = node as {
+    closest?: (selector: string) => unknown
+    parentElement?: { closest?: (selector: string) => unknown } | null
+  } | null
+  return !!(element?.closest?.('.property-color-popover') ?? element?.parentElement?.closest?.('.property-color-popover'))
+}
+
 export function modalOwnsKeyboard(target: EventTarget | null) {
   const element = target as HTMLElement | null
   const container = element?.closest?.('[role="dialog"],[role="alertdialog"],[role="menu"]')

@@ -9,7 +9,7 @@ import { LocalDiagnosticsPanel } from './LocalDiagnosticsPanel'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
-import { modalTabStops } from './modal-keyboard'
+import { modalPopoverOwnsNode, modalTabStops } from './modal-keyboard'
 import { NudgeSettings } from './NudgeSettings'
 import { nudgePreference } from './nudge-preference'
 import { KeyboardProfileSettings } from './KeyboardProfileSettings'
@@ -112,7 +112,9 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     document.body.style.overflow = 'hidden'
     ;(closeButton.current?.disabled ? dialog.current : closeButton.current)?.focus({ preventScroll: true })
     const retainFocus = (event: FocusEvent) => {
-      if (event.target instanceof Node && !dialog.current?.contains(event.target)) (closeButton.current?.disabled ? dialog.current : closeButton.current)?.focus({ preventScroll: true })
+      if (!(event.target instanceof Node)) return
+      if (dialog.current?.contains(event.target) || modalPopoverOwnsNode(event.target)) return
+      ;(closeButton.current?.disabled ? dialog.current : closeButton.current)?.focus({ preventScroll: true })
     }
     document.addEventListener('focusin', retainFocus)
     return () => {

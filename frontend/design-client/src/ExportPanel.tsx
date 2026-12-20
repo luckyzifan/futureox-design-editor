@@ -420,22 +420,28 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       if (event.isComposing || event.keyCode === 229) return
       const root = dialog.current
       if (!root) return
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        if (!event.repeat) close.current()
-        return
-      }
       if (event.key === 'Tab') {
         wrapModalTabFocus(event, root)
       }
     }
+    // Escape runs in the bubble phase so an open child dropdown/popover
+    // consumes the first Escape itself; this fallback covers focus on body.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || picking.current) return
+      if (event.isComposing || event.keyCode === 229) return
+      if (!dialog.current) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) close.current()
+    }
     window.addEventListener('keydown', keydown, true)
+    window.addEventListener('keydown', escape)
     return () => {
       request.current?.abort()
       request.current = null
       release()
       window.removeEventListener('keydown', keydown, true)
+      window.removeEventListener('keydown', escape)
     }
   }, [release])
   async function saveGeneratedAssets(list: readonly Asset[]) {

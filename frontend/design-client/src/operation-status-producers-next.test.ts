@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { operationStatusText, type OperationStatus } from './operation-status-messages'
 const app = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
+const appStatus = readFileSync(new URL('./app-status-chrome.tsx', import.meta.url), 'utf8')
 const commands = readFileSync(new URL('./editor-commands.ts', import.meta.url), 'utf8')
 const fonts = readFileSync(new URL('./font-management.ts', import.meta.url), 'utf8')
 // Explicit producer allowlist. These checks are wiring contracts, not twenty
@@ -38,6 +39,6 @@ test('raw failure/author boundaries stay explicit and errors are never globally 
  expect(app).toContain('setStartupError(`设计内核载入失败：${String(e)}`)')
  expect(fonts).toContain('return emptyResult(editor.state.message)')
  expect(commands).toContain('未知工具命令 ${command}')
- expect(app).toContain('const statusMessage = operationStatusText(s.message, s.messagePresentation, locale)')
- expect(app).toContain('{pageMoveFeedback ? statusMessage : translateProfessional(canvasStatusLabel(statusMessage), locale)}')
+ expect(appStatus).toContain('const statusMessage = operationStatusText(s.message, s.messagePresentation, locale)')
+ expect(appStatus).toContain('{pageMoveFeedback ? statusMessage : translateProfessional(canvasStatusLabel(statusMessage), locale)}')
 })

@@ -202,7 +202,7 @@ export class DesktopSession {
         if (!saved) return false
       } else if (this.localDrafts.has(id)) {
         const discarded = await this.run('close', () => this.discardLocalDraft(id))
-        return Boolean(discarded)
+        if (!discarded) return false
       }
       if (this.tabRequest?.id === id) this.cancelTabRequest()
       this.releaseSourceBinding(id)
@@ -1732,6 +1732,29 @@ export class DesktopSession {
     })
   }
 
+  private async finishNewDocument(onAdopted?: () => void) {
+    // A fresh blank is not an intentionally saved library document yet.
+    // Leaving it asks whether to keep it instead of silently keeping a draft.
+    if (this.supportsWorkspace && this.isDefaultBlank(this.currentDocument))
+      this.localDrafts.add(this.currentDocument.id)
+    const adoptedGeneration = this.generation
+    this.postAdoptPersisting = true
+    try {
+      // The editor now owns the new document. Keep the file-operation lock
+      // for the write, and publish the editable canvas before showing it.
+      this.publish()
+      onAdopted?.()
+      if (onAdopted) await this.deferPostAdoptPersistence(adoptedGeneration)
+      await this.updateRecovery()
+    } finally {
+      this.wakePostAdoptDeferral = undefined
+      this.postAdoptPersisting = false
+    }
+    if (!this.disposed && this.generation === adoptedGeneration)
+      this.editor.notify(this.supportsWorkspace ? (this.dirty ? '编辑后将自动保存到本机文档库' : '新设计已保存到本机文档库') : '新设计尚未保存到文件')
+    return true
+  }
+
   replace(document: DesignDocument | PreparedDocument, canAdopt: () => boolean = () => true, onAdopted?: () => void) {
     return this.run('new', async () => {
       if (!canAdopt()) return false
@@ -1743,26 +1766,26 @@ export class DesktopSession {
       const approved = await this.leave('new')
       if (!this.authorized(approved) || !canAdopt()) return false
       if (!this.load(prepared, false)) return false
-      // A fresh blank is not an intentionally saved library document yet.
-      // Leaving it asks whether to keep it instead of silently keeping a draft.
-      if (this.supportsWorkspace && this.isDefaultBlank(this.currentDocument))
-        this.localDrafts.add(this.currentDocument.id)
-      const adoptedGeneration = this.generation
-      this.postAdoptPersisting = true
-      try {
-        // The editor now owns the new document. Keep the file-operation lock
-        // for the write, and publish the editable canvas before showing it.
-        this.publish()
-        onAdopted?.()
-        if (onAdopted) await this.deferPostAdoptPersistence(adoptedGeneration)
-        await this.updateRecovery()
-      } finally {
-        this.wakePostAdoptDeferral = undefined
-        this.postAdoptPersisting = false
+      return this.finishNewDocument(onAdopted)
+    })
+  }
+
+  /** Opens a new design in an additional workspace tab while the current
+   * working copy (including a modified local draft) stays intact in its tab.
+   * Ordinary tab navigation flushes the outgoing document without a leave
+   * prompt instead of borrowing replace()'s destructive single-tab confirm. */
+  newDocument(document: DesignDocument | PreparedDocument, canAdopt: () => boolean = () => true, onAdopted?: () => void) {
+    return this.run('new', async () => {
+      if (!canAdopt()) return false
+      if (!kernelLayoutReady()) {
+        await ensureKernelLayoutEngine()
+        if (!canAdopt()) return false
       }
-      if (!this.disposed && this.generation === adoptedGeneration)
-        this.editor.notify(this.supportsWorkspace ? (this.dirty ? '编辑后将自动保存到本机文档库' : '新设计已保存到本机文档库') : '新设计尚未保存到文件')
-      return true
+      const prepared = documentStage(DocumentStage.prepare, () => ensurePreparedDocument(document))
+      const approved = await this.leave('open')
+      if (!this.authorized(approved) || !canAdopt()) return false
+      if (!this.load(prepared, false)) return false
+      return this.finishNewDocument(onAdopted)
     })
   }
 
@@ -1953,12 +1976,16 @@ export class DesktopSession {
     }).then((result) => { completed = !!result; trace.result(result ? ActionOutcome.observed : this.error ? ActionOutcome.rejected : ActionOutcome.cancelled, result ? ActionReason.none : this.error ? ActionReason.validation : ActionReason.unobserved); return result }).finally(() => {
       trace.finish()
       this.active = null
-      this.operation = operation === 'close' && completed ? 'close' : 'idle'
+      // Only a confirmed whole-window close (closeSnapshot) retains the
+      // blocked 'close' state. Per-tab close discards share no such snapshot
+      // and must always return the session to idle.
+      const windowClosing = operation === 'close' && completed && this.closeSnapshot !== undefined
+      this.operation = windowClosing ? 'close' : 'idle'
       this.managedOpening = false
       this.publish()
       this.scheduleTabRetry()
       // Cancelled dialogs and failed saves still need the latest recovery snapshot.
-      if (this.started && this.dirty && !(operation === 'close' && completed)) this.scheduleRecovery()
+      if (this.started && this.dirty && !windowClosing) this.scheduleRecovery()
     })
     this.active = task
     return task
@@ -2623,6 +2650,9 @@ export class DesktopSession {
     this.sourceSavedText.delete(id)
     this.sourceDirtyDocuments.delete(id)
     this.externalChangedDocuments.delete(id)
+    if (id !== this.currentDocument.id) this.editor.forgetSketchSmartLayoutPause?.(id)
+    this.editor.forgetDocumentHistory?.(id)
+    this.forgetTabView(id)
     this.forgetWorkspaceSnapshot(id)
     this.workspacePreviews.delete(id)
     this.presentedWorkspaceRevisions.delete(id)
