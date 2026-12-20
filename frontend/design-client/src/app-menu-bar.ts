@@ -5,12 +5,12 @@ export type AppMenuLocale = 'zh-CN' | 'en'
 type Label = { readonly 'zh-CN': string; readonly en: string }
 export type AppMenuItem =
   | { readonly type: 'separator' }
-  | { readonly type: 'command'; readonly id: string; readonly label: Label; readonly command: DesktopCommand; readonly shortcut?: string; readonly group?: string; readonly disabled?: boolean; readonly checked?: boolean }
+  | { readonly type: 'command'; readonly id: string; readonly label: Label; readonly command: DesktopCommand; readonly shortcut?: string; readonly group?: Label; readonly disabled?: boolean; readonly checked?: boolean }
 export type AppMenu = { readonly id: string; readonly label: Label; readonly items: readonly AppMenuItem[] }
 
 const sep: AppMenuItem = { type: 'separator' }
-const cmd = (id: string, zh: string, en: string, command: DesktopCommand): AppMenuItem =>
-  ({ type: 'command', id, label: { 'zh-CN': zh, en }, command })
+const cmd = (id: string, zh: string, en: string, command: DesktopCommand, group?: Label): AppMenuItem =>
+  ({ type: 'command', id, label: { 'zh-CN': zh, en }, command, group })
 
 export function appMenuLabel(label: Label, locale: AppMenuLocale): string {
   return locale === 'en' ? label.en : label['zh-CN']
@@ -217,6 +217,11 @@ const viewMenu = (sketch: boolean): AppMenu => ({
   ],
 })
 
+const kernGroup = { en: 'Kern', 'zh-CN': '字距' }
+const ligatureGroup = { en: 'Ligature', 'zh-CN': '连字' }
+const transformGroup = { en: 'Transformation', 'zh-CN': '大小写转换' }
+const listTypeGroup = { en: 'List Type', 'zh-CN': '列表类型' }
+
 const sketchMenus: AppMenu[] = [
   {
     id: 'insert',
@@ -362,23 +367,23 @@ const sketchMenus: AppMenu[] = [
       cmd('decrease-font-size', '减小字号', 'Smaller', 'decrease-font-size'),
       cmd('sketch-text-on-path', '路径文本', 'Text on Path', 'sketch-text-on-path'),
       sep,
-      cmd('text-kern-default', '使用默认', 'Use Default', 'text-kern-default'),
-      cmd('text-kern-none', '不使用', 'Use None', 'text-kern-none'),
-      cmd('decrease-letter-spacing', '收紧字距', 'Tighten', 'decrease-letter-spacing'),
-      cmd('increase-letter-spacing', '放宽字距', 'Loosen', 'increase-letter-spacing'),
+      cmd('text-kern-default', '使用默认', 'Use Default', 'text-kern-default', kernGroup),
+      cmd('text-kern-none', '不使用', 'Use None', 'text-kern-none', kernGroup),
+      cmd('decrease-letter-spacing', '收紧字距', 'Tighten', 'decrease-letter-spacing', kernGroup),
+      cmd('increase-letter-spacing', '放宽字距', 'Loosen', 'increase-letter-spacing', kernGroup),
       sep,
-      cmd('text-ligature-default', '使用默认', 'Use Default', 'text-ligature-default'),
-      cmd('text-ligature-none', '不使用', 'Use None', 'text-ligature-none'),
-      cmd('text-ligature-all', '使用全部', 'Use All', 'text-ligature-all'),
+      cmd('text-ligature-default', '使用默认', 'Use Default', 'text-ligature-default', ligatureGroup),
+      cmd('text-ligature-none', '不使用', 'Use None', 'text-ligature-none', ligatureGroup),
+      cmd('text-ligature-all', '使用全部', 'Use All', 'text-ligature-all', ligatureGroup),
       sep,
-      cmd('text-case-none', '无', 'None', 'text-case-none'),
-      cmd('text-case-upper', '全部大写', 'Uppercase', 'text-case-upper'),
-      cmd('text-case-lower', '全部小写', 'Lowercase', 'text-case-lower'),
+      cmd('text-case-none', '无', 'None', 'text-case-none', transformGroup),
+      cmd('text-case-upper', '全部大写', 'Uppercase', 'text-case-upper', transformGroup),
+      cmd('text-case-lower', '全部小写', 'Lowercase', 'text-case-lower', transformGroup),
       sep,
-      cmd('text-list-none', '无', 'None', 'text-list-none'),
-      cmd('text-numbered-list', '编号列表', 'Numbered', 'text-numbered-list'),
-      cmd('text-bullet-list', '符号列表', 'Bullet', 'text-bullet-list'),
-      cmd('text-list-options', '列表选项…', 'List Options…', 'text-list-options'),
+      cmd('text-list-none', '无', 'None', 'text-list-none', listTypeGroup),
+      cmd('text-numbered-list', '编号列表', 'Numbered', 'text-numbered-list', listTypeGroup),
+      cmd('text-bullet-list', '符号列表', 'Bullet', 'text-bullet-list', listTypeGroup),
+      cmd('text-list-options', '列表选项…', 'List Options…', 'text-list-options', listTypeGroup),
       sep,
       cmd('text-align-left', '左对齐', 'Align Left', 'text-align-left'),
       cmd('text-align-center', '居中对齐', 'Align Center', 'text-align-center'),

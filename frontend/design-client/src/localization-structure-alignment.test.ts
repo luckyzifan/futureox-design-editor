@@ -146,3 +146,21 @@ test('Linux native menu rows and the renderer app-menu catalog agree on shared c
   }
   expect(mismatches).toEqual([])
 })
+
+test('Sketch text commands remain distinguishable before the native Linux menu arrives', () => {
+  const menus = buildAppMenuBarModel('sketch')
+  const index = menus.findIndex(menu => menu.id === 'text')
+  for (const locale of ['zh-CN', 'en'] as const) {
+    const native = nativeLinuxMenuGroups('sketch', locale)[index]
+    const labels = new Set<string>()
+    for (const item of menus[index].items) {
+      if (item.type !== 'command' || !item.group) continue
+      const group = appMenuLabel(item.group, locale)
+      expect(native.find(row => row.command === item.command)?.group).toBe(group)
+      const name = group + ' › ' + appMenuLabel(item.label, locale)
+      expect(labels.has(name)).toBe(false)
+      labels.add(name)
+    }
+    expect(labels.size).toBe(14)
+  }
+})
