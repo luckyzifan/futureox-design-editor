@@ -290,7 +290,8 @@ mod tests {
             filter_exact_unit_alpha_line(&line, radius as usize, |at, v| fast[at] = v);
 
             // Force general reference path by passing a dummy empty-skip range outside the line.
-            let kernel = crate::rational_filter::RationalKernel::uniform_box(radius as u32).unwrap();
+            let kernel =
+                crate::rational_filter::RationalKernel::uniform_box(radius as u32).unwrap();
             let mut taps = vec![0_f32; (2 * radius + 1) as usize];
             let mut reference = vec![0_f32; len];
             filter_unit_alpha_line(

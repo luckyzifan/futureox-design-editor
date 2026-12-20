@@ -1736,10 +1736,9 @@ mod opaque_spectral_tests {
             let fast = field_region_with_raster(rect, rect, shape, matrix, &glass, None, false)
                 .expect("fast field");
             let geom = Geometry::with_raster(rect, shape, matrix, &glass, None, false).unwrap();
-            let reference = crate::sampling::parameter_grid(rect, |x, y| {
-                Ok(geom.at_impl(x, y, &glass, false))
-            })
-            .unwrap();
+            let reference =
+                crate::sampling::parameter_grid(rect, |x, y| Ok(geom.at_impl(x, y, &glass, false)))
+                    .unwrap();
             assert_eq!(fast.len(), reference.len(), "{name}");
             for (idx, (a, b)) in fast.iter().zip(&reference).enumerate() {
                 assert_eq!(

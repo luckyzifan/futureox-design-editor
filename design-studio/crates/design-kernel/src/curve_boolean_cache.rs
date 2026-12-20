@@ -40,11 +40,10 @@ pub(crate) struct Cache {
 impl Cache {
     pub fn key(inputs: &[(Path, Transform, bool)], op: Operation) -> Vec<u64> {
         let _span = crate::drag_profile::Span::boolean_key();
-        let estimated_words: usize = 2
-            + inputs
-                .iter()
-                .map(|(path, _, _)| 8 + path.commands.len() * 4)
-                .sum::<usize>();
+        let estimated_words: usize = 2 + inputs
+            .iter()
+            .map(|(path, _, _)| 8 + path.commands.len() * 4)
+            .sum::<usize>();
         let mut words = Vec::with_capacity(estimated_words);
         words.push(match op {
             Operation::Union => 0,
@@ -85,7 +84,8 @@ impl Cache {
                     } => {
                         words.push(4);
                         words.extend(
-                            [center.x, center.y, radius.x, radius.y, start, sweep].map(f64::to_bits),
+                            [center.x, center.y, radius.x, radius.y, start, sweep]
+                                .map(f64::to_bits),
                         );
                     }
                     Command::SmoothCorner(c) => {
@@ -186,7 +186,11 @@ impl Cache {
         Some(value.clone())
     }
 
-    pub fn insert_geometry(&mut self, key: Vec<u64>, value: &crate::vector_geometry::VectorGeometry) {
+    pub fn insert_geometry(
+        &mut self,
+        key: Vec<u64>,
+        value: &crate::vector_geometry::VectorGeometry,
+    ) {
         let bytes = key.capacity() * 8
             + (value.fill.capacity() + value.stroke.as_ref().map_or(0, Vec::capacity))
                 * std::mem::size_of::<crate::vector_geometry::Curve>()
@@ -263,7 +267,10 @@ mod tests {
     #[test]
     fn keys_preserve_order_fill_rules_phase_and_signed_zero() {
         let p = Path {
-            commands: vec![Command::Move(crate::math::Point::new(0., 0.)), Command::Close],
+            commands: vec![
+                Command::Move(crate::math::Point::new(0., 0.)),
+                Command::Close,
+            ],
             ..Path::default()
         };
         let input = vec![(p, Transform::default(), true)];

@@ -222,7 +222,9 @@ pub struct Sizing {
 }
 /// FIG overrides are raw JSON patches. A default-valued field explicitly
 /// replaces the master's value, whereas a missing field inherits it.
-pub(crate) fn override_sizing_value(sizing: Option<&Sizing>) -> serde_json::Result<serde_json::Value> {
+pub(crate) fn override_sizing_value(
+    sizing: Option<&Sizing>,
+) -> serde_json::Result<serde_json::Value> {
     let mut value = serde_json::to_value(sizing)?;
     if let Some(s) = sizing {
         value["width"] = serde_json::to_value(s.width)?;
@@ -1530,7 +1532,10 @@ fn grid_node_tracks(
         for &(c_idx, _, col, _, span) in &slots {
             let fr_sum: f64 = col_tracks[col..col + span]
                 .iter()
-                .map(|t| match *t { GridTrack::Flex { value } => value, _ => 0. })
+                .map(|t| match *t {
+                    GridTrack::Flex { value } => value,
+                    _ => 0.,
+                })
                 .sum();
             if fr_sum > 0. {
                 let non_fr: f64 = (col..col + span)
@@ -1557,7 +1562,10 @@ fn grid_node_tracks(
     } else {
         let total_fr: f64 = col_tracks
             .iter()
-            .map(|t| match *t { GridTrack::Flex { value } => value, _ => 0. })
+            .map(|t| match *t {
+                GridTrack::Flex { value } => value,
+                _ => 0.,
+            })
             .sum();
         if total_fr > 0. {
             let fixed_hug_sum: f64 = col_widths.iter().sum();
@@ -1608,8 +1616,8 @@ fn grid_node_tracks(
                 .filter(|&r| matches!(row_tracks[r], GridTrack::Hug))
                 .count();
             if hug_count > 0 {
-                let current: f64 = heights[row..row + span].iter().sum::<f64>()
-                    + l.line_gap * (span - 1) as f64;
+                let current: f64 =
+                    heights[row..row + span].iter().sum::<f64>() + l.line_gap * (span - 1) as f64;
                 let deficit = (grid_intrinsic_extent(&nodes[&ids[c_idx]], 1, outset(c_idx))
                     - current)
                     .max(0.)
@@ -1627,7 +1635,10 @@ fn grid_node_tracks(
         for &(c_idx, row, _, span, _) in &slots {
             let fr_sum: f64 = row_tracks[row..row + span]
                 .iter()
-                .map(|t| match *t { GridTrack::Flex { value } => value, _ => 0. })
+                .map(|t| match *t {
+                    GridTrack::Flex { value } => value,
+                    _ => 0.,
+                })
                 .sum();
             if fr_sum > 0. {
                 let non_fr: f64 = (row..row + span)
@@ -1656,7 +1667,10 @@ fn grid_node_tracks(
     } else {
         let total_row_fr: f64 = row_tracks
             .iter()
-            .map(|t| match *t { GridTrack::Flex { value } => value, _ => 0. })
+            .map(|t| match *t {
+                GridTrack::Flex { value } => value,
+                _ => 0.,
+            })
             .sum();
         if total_row_fr > 0. && rows > 0 {
             let non_flex_h: f64 = (0..rows)

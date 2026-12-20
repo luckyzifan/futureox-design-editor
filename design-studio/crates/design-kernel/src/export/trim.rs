@@ -204,7 +204,16 @@ fn edges(bytes: &[u8]) -> Result<[usize; 4], String> {
             .next_row()
             .map_err(|e| e.to_string())?
             .ok_or("Incomplete export row")?;
-        scan_row_alpha(row.data(), sample, width, y, &mut x0, &mut y0, &mut x1, &mut y1);
+        scan_row_alpha(
+            row.data(),
+            sample,
+            width,
+            y,
+            &mut x0,
+            &mut y0,
+            &mut x1,
+            &mut y1,
+        );
     }
     Ok([x0, y0, x1, y1])
 }
@@ -277,7 +286,9 @@ pub(super) fn transparent_edges(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
         return Err("Expected non-interlaced RGBA export".into());
     }
     let stride = 4 * sample;
-    let row_bytes = width.checked_mul(stride).ok_or("Export row size overflow")?;
+    let row_bytes = width
+        .checked_mul(stride)
+        .ok_or("Export row size overflow")?;
     let total_bytes = row_bytes.checked_mul(height);
 
     // Decode once into memory when within the bounded 32 MiB budget, eliminating

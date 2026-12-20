@@ -72,7 +72,8 @@ pub(super) fn exact_line_by_exponents<const CHANNELS: usize>(
     let min_nonzero_bits = min_bits.saturating_add(1);
     max_bits <= 0x3f80_0000
         && min_nonzero_bits >= 0x0080_0000
-        && i64::from(max_bits >> 23) - i64::from(min_nonzero_bits >> 23) + 24 + i64::from(extra) <= 52
+        && i64::from(max_bits >> 23) - i64::from(min_nonzero_bits >> 23) + 24 + i64::from(extra)
+            <= 52
 }
 
 /// Exact lines only ([`exact_line_by_exponents`]). The window sums are exact,
@@ -314,8 +315,7 @@ pub(super) fn same_row<const C: usize>(
     };
     // Reject different interiors before walking a shared transparent margin.
     let mid = pixels.len() / 2;
-    matches(&pixels[mid], &previous[mid])
-        && pixels.iter().zip(previous).all(|(p, v)| matches(p, v))
+    matches(&pixels[mid], &previous[mid]) && pixels.iter().zip(previous).all(|(p, v)| matches(p, v))
 }
 
 pub(super) fn repeat_column<const C: usize>(
