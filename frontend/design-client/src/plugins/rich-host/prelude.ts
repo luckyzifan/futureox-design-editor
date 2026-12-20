@@ -235,6 +235,7 @@ function wrap(id) {
       if (dead.has(id)) return key === 'id' || key === 'removed' || Reflect.has(target, key)
       // Keep scene-node introspection aligned with Figma's per-type property mixins.
       if (key === 'locked') return typeof read(id).locked === 'boolean'
+      if (key === 'backgrounds') return read(id).type === 'GROUP'
       if (key === 'fills') {
         const snap = read(id)
         return Boolean(FILLS_TYPES[snap.type]) && Object.prototype.hasOwnProperty.call(snap, key)
@@ -428,7 +429,8 @@ function wrap(id) {
       const snap = read(nodeId)
       if (prop === 'vectorNetwork' && snap.type === 'VECTOR') return host('readVectorNetwork', { id: nodeId })
       if (prop === 'vectorPaths' && snap.type === 'VECTOR') return host('readVectorPaths', { id: nodeId })
-      if (prop === 'fills' && Array.isArray(snap.fills)) return exposeNodePaints(snap.fills)
+      // Figma's legacy GroupNode.backgrounds is a read alias for existing paints.
+      if ((prop === 'fills' || (prop === 'backgrounds' && snap.type === 'GROUP')) && Array.isArray(snap.fills)) return exposeNodePaints(snap.fills)
       if (prop === 'exportSettings' && Array.isArray(snap.exportSettings)) return cloneExportSettings(snap.exportSettings)
       if (prop === 'layoutGrids' && Array.isArray(snap.layoutGrids)) return gridAutoCount(snap.layoutGrids, 0, Infinity)
       if (Object.prototype.hasOwnProperty.call(snap, prop)) return snap[prop]
