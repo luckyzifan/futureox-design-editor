@@ -263,6 +263,7 @@ function wrap(id) {
         const snap = read(id)
         return snap.type === 'ELLIPSE' && Object.prototype.hasOwnProperty.call(snap, key)
       }
+      if (key === 'backgrounds') return read(id).type === 'GROUP'
       if (key === 'exportSettings') {
         const snap = read(id)
         return Object.prototype.hasOwnProperty.call(snap, key)
@@ -428,6 +429,14 @@ function wrap(id) {
       const snap = read(nodeId)
       if (prop === 'vectorNetwork' && snap.type === 'VECTOR') return host('readVectorNetwork', { id: nodeId })
       if (prop === 'vectorPaths' && snap.type === 'VECTOR') return host('readVectorPaths', { id: nodeId })
+      if (prop === 'backgrounds' && snap.type === 'GROUP' && Array.isArray(snap.fills)) {
+        // The deprecated read must not mutate the cached node snapshot or canonical fills.
+        return exposeNodePaints(snap.fills.map(function (fill) {
+          const copy = JSON.parse(JSON.stringify(fill))
+          if (typeof fill[nodePaintOrigin] === 'string') copy.__futureoxPaintOrigin = fill[nodePaintOrigin]
+          return copy
+        }))
+      }
       if (prop === 'fills' && Array.isArray(snap.fills)) return exposeNodePaints(snap.fills)
       if (prop === 'exportSettings' && Array.isArray(snap.exportSettings)) return cloneExportSettings(snap.exportSettings)
       if (prop === 'layoutGrids' && Array.isArray(snap.layoutGrids)) return gridAutoCount(snap.layoutGrids, 0, Infinity)
