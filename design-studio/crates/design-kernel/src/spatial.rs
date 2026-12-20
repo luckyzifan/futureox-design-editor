@@ -11,7 +11,17 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Extrusion {
+    pub depth: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lighting: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Pose {
     pub rotate_x: f64,
@@ -21,6 +31,8 @@ pub struct Pose {
     pub origin: [f64; 2],
     pub backface_visible: bool,
     pub visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extrusion: Option<Extrusion>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -28,6 +40,16 @@ pub struct Pose {
 pub struct Perspective {
     pub distance: f64,
     pub visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<[f64; 2]>,
+}
+
+impl Perspective {
+    pub const DEFAULT_ORIGIN: [f64; 2] = [0.5, 0.5];
+
+    pub fn effective_origin(self) -> [f64; 2] {
+        self.origin.unwrap_or(Self::DEFAULT_ORIGIN)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -58,7 +80,7 @@ impl SpatialEffects {
         if self.preserve3d && (schema < 25 || node.kind != "frame" || node.graphic) {
             return Err("Shared 3D space requires a frame and document schema 25".into());
         }
-        if let Some(pose) = self.pose {
+        if let Some(pose) = &self.pose {
             if matches!(node.kind.as_str(), "slice" | "section")
                 || [pose.rotate_x, pose.rotate_y, pose.rotate_z]
                     .iter()
@@ -68,10 +90,30 @@ impl SpatialEffects {
             {
                 return Err("Invalid 3D transform parameters or layer type".into());
             }
+            if let Some(extrusion) = &pose.extrusion {
+                if !extrusion.depth.is_finite()
+                    || !(0. ..=2000.).contains(&extrusion.depth)
+                    || extrusion
+                        .lighting
+                        .is_some_and(|l| !l.is_finite() || !(0. ..=1.).contains(&l))
+                    || extrusion
+                        .color
+                        .as_deref()
+                        .is_some_and(|c| crate::color::unmanaged_straight(c).is_err())
+                {
+                    return Err("Invalid 3D extrusion parameters".into());
+                }
+            }
         }
         if let Some(view) = self.perspective {
             if node.kind != "frame" || node.graphic || !(1. ..=1e7).contains(&view.distance) {
                 return Err("Perspective requires a frame and a distance of 1–10000000".into());
+            }
+            if view
+                .origin
+                .is_some_and(|origin| origin.iter().any(|axis| !axis.is_finite() || !(-2. ..=3.).contains(axis)))
+            {
+                return Err("Perspective origin coordinates must be finite within -2..3".into());
             }
         }
         Ok(())
@@ -85,6 +127,17 @@ pub(crate) struct Camera {
     pub(crate) parent_to_scene: Transform,
 }
 
+impl Camera {
+    pub(crate) fn from_perspective(node: &Node, perspective: Perspective) -> Self {
+        let [ox, oy] = perspective.effective_origin();
+        Self {
+            distance: perspective.distance,
+            center: Point::new(node.width * ox, node.height * oy),
+            parent_to_scene: Transform::default(),
+        }
+    }
+}
+
 /// Coefficients of the 3D plane before the homogeneous divide. The local Z
 /// rotation runs first, then Y, then X. Depth is along the parent's Z axis.
 struct Plane {
@@ -92,6 +145,7 @@ struct Plane {
     xy: Transform,
     zx: f64,
     zy: f64,
+    z_axis: [f64; 3],
     depth: f64,
 }
 
@@ -121,8 +175,18 @@ impl Plane {
             xy: Transform([a, b, c, d, x - a * x - c * y, y - b * x - d * y]),
             zx: sx * sz - cx * sy * cz,
             zy: sx * cz + cx * sy * sz,
+            z_axis: [sy, -sx * cy, cx * cy],
             depth: pose.depth,
         }
+    }
+
+    fn rotation_columns(&self) -> [[f64; 3]; 3] {
+        let [a, b, c, d, _, _] = self.xy.0;
+        [
+            [a, b, self.zx],
+            [c, d, self.zy],
+            self.z_axis,
+        ]
     }
 }
 
@@ -131,9 +195,9 @@ impl Plane {
 /// phase and four-phase export accumulation stay on the existing path.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct PaintProjection {
-    inverse: [f64; 9],
-    size: [f64; 2],
+pub struct PaintProjection {
+    pub inverse: [f64; 9],
+    pub size: [f64; 2],
 }
 
 impl PaintProjection {
@@ -232,6 +296,10 @@ pub(crate) struct Projection {
     #[serde(skip)]
     pub(crate) appearances: Vec<Appearance>,
     #[serde(skip)]
+    pub(crate) extrusion_faces: Vec<Appearance>,
+    #[serde(skip)]
+    pub(crate) extrusion_in_front: bool,
+    #[serde(skip)]
     pub(crate) inset: Option<spatial_material::InsetAppearance>,
     #[serde(skip)]
     pub(crate) paint_projection: Option<PaintProjection>,
@@ -250,6 +318,8 @@ impl Projection {
             pivot_plane: None,
             selection_corners: None,
             appearances: Vec::new(),
+            extrusion_faces: Vec::new(),
+            extrusion_in_front: false,
             inset: None,
             paint_projection: None,
         }
@@ -329,6 +399,16 @@ fn project(
         }
         Ok((p, w))
     };
+    let project3 = |p: Point, z_local: f64| -> Result<(Point, f64, f64), String> {
+        let local_xy = plane.xy.point(p)
+            + Point::new(plane.z_axis[0] * z_local, plane.z_axis[1] * z_local);
+        let z_parent = plane.depth
+            + plane.zx * (p.x - plane.pivot.x)
+            + plane.zy * (p.y - plane.pivot.y)
+            + plane.z_axis[2] * z_local;
+        let (projected, w) = project_depth(node.transform.point(local_xy), z_parent)?;
+        Ok((projected, w, z_parent / w))
+    };
     let point = |p: Point| {
         project_depth(
             affine.point(p),
@@ -338,17 +418,19 @@ fn project(
     fallback.pivot_plane = pivot_plane(node, page_parent, |p| {
         project_depth(node.transform.point(p), pose.depth)
     });
+    let extrusion = pose.extrusion.as_ref().filter(|e| e.depth > 0.);
     let projective = camera.is_some() && (plane.zx != 0. || plane.zy != 0.);
     let [tl, tr, br, bl] = corners(node);
     let [tl, tr, br, bl] = [point(tl)?.0, point(tr)?.0, point(br)?.0, point(bl)?.0];
     let area = (tr.x - tl.x) * (bl.y - tl.y) - (tr.y - tl.y) * (bl.x - tl.x);
     let [a, b, c, d, _, _] = node.transform.0;
-    let normal = area / ((a * d - b * c) * node.width * node.height);
+    let transform_det = a * d - b * c;
+    let normal = area / (transform_det * node.width * node.height);
     if normal.abs() < 1e-12 || (!pose.backface_visible && normal < 0.) {
         return Ok(fallback);
     }
     let selection_corners = Some([tl, tr, br, bl].map(|point| page_parent.point(point)));
-    if !projective {
+    if !projective && extrusion.is_none() {
         let transform = if camera.is_none() {
             affine
         } else {
@@ -367,16 +449,16 @@ fn project(
         return Ok(patch);
     }
 
-    // Solid outlines keep the exact projected contour. Linear and image paints
-    // sample that same contour through an inverse homography, so a same-color
-    // gradient stays on the solid silhouette. Text, shadows and empty frames
-    // follow the plane; masks, offsets, repeats and brushes still need a
-    // separate projective coverage pass and stay rejected.
+    // Solid outlines keep the exact projected contour. Gradient, image, and
+    // mesh paints sample that same contour through an inverse homography, so a
+    // same-color gradient stays on the solid silhouette. Text, shadows and
+    // empty frames follow the plane; masks, offsets, repeats and brushes still
+    // need a separate projective coverage pass and stay rejected.
     let sampled_fill = node.fills.iter().any(|paint| {
         paint.visible
             && matches!(
                 paint.kind.as_str(),
-                "linear" | "radial" | "angular" | "diamond" | "image"
+                "linear" | "radial" | "angular" | "diamond" | "image" | "mesh"
             )
     });
     let deferred_text = node.kind == "text" && fonts.is_none() && defer_text;
@@ -389,13 +471,11 @@ fn project(
         || node.path_offset != 0.
         || node.vector_brush.is_some()
         || node.repeat.is_some()
-        || !node.bindings.is_empty()
-        || !node.style_refs.is_empty()
         || node.fills.iter().any(|paint| {
             paint.visible
                 && !matches!(
                     paint.kind.as_str(),
-                    "solid" | "linear" | "radial" | "angular" | "diamond" | "image"
+                    "solid" | "linear" | "radial" | "angular" | "diamond" | "image" | "mesh"
                 )
         })
         || node.effects.iter().any(|effect| {
@@ -433,6 +513,33 @@ fn project(
     if deferred_text {
         return Ok(patch);
     }
+    let extrusion_path = if extrusion.is_some() {
+        Some(if node.kind == "text" {
+            fonts
+                .expect("text projection has resident fonts")
+                .text_outline(node)?
+        } else {
+            std::sync::Arc::new(node.paths()?.0)
+        })
+    } else {
+        None
+    };
+    if let (Some(ext), Some(ext_path)) = (extrusion, extrusion_path.as_ref()) {
+        patch.extrusion_faces = spatial_material::extrude_appearances(
+            node,
+            ext_path,
+            ext.depth,
+            ext.color.as_deref(),
+            ext.lighting.unwrap_or(0.5),
+            tolerance,
+            plane.rotation_columns(),
+            transform_det.signum(),
+            normal >= 0.,
+            inverse,
+            &project3,
+        )?;
+        patch.extrusion_in_front = normal < 0.;
+    }
     if spatial_material::has_strokes(node) {
         if color_managed || node.blend != "normal" {
             return Err("Projected strokes require normal SDR compositing".into());
@@ -455,18 +562,21 @@ fn project(
             spatial_material::inset_appearance(node, &patch.appearances, &paints, inverse)?;
         patch.composed = true;
         patch.hide_strokes = true;
-        patch.visible = !patch.appearances.is_empty();
+        patch.visible = !patch.appearances.is_empty() || !patch.extrusion_faces.is_empty();
     } else {
         let owned;
-        let path = if node.kind == "text" {
-            fonts
+        let path = if let Some(ext_path) = extrusion_path.as_ref() {
+            ext_path
+        } else if node.kind == "text" {
+            owned = fonts
                 .expect("text projection has resident fonts")
-                .text_outline(node)?
+                .text_outline(node)?;
+            &owned
         } else {
             owned = std::sync::Arc::new(node.paths()?.0);
-            owned
+            &owned
         };
-        let contours = project_contours(&path, tolerance, point)?;
+        let contours = project_contours(path, tolerance, point)?;
         patch.vector_geometry = Some(outline_geometry(&contours, inverse, node.fill_even_odd())?);
     }
     Ok(patch)
@@ -505,7 +615,7 @@ pub(crate) fn has_spatial(doc: &Document) -> bool {
     doc.schema_version >= 24 && doc.nodes.values().any(|n| n.spatial.is_some())
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(test)]
 pub(crate) fn projections(doc: &Document) -> Result<BTreeMap<String, Projection>, String> {
     projections_with_text(doc, None, false)
 }
@@ -538,7 +648,29 @@ pub(crate) fn validate_projections(doc: &Document) -> Result<(), String> {
     projections_with_text(doc, None, true).map(|_| ())
 }
 
+fn has_design_system_refs(doc: &Document) -> bool {
+    doc.nodes
+        .values()
+        .any(|n| !n.bindings.is_empty() || !n.style_refs.is_empty())
+}
+
 fn projections_with_text(
+    doc: &Document,
+    fonts: Option<&dyn crate::text_model::TextMetrics>,
+    defer_text: bool,
+) -> Result<BTreeMap<String, Projection>, String> {
+    if !has_spatial(doc) {
+        return Ok(BTreeMap::new());
+    }
+    if has_design_system_refs(doc) {
+        let mut resolved = doc.clone();
+        crate::design_system::resolve_authored(&mut resolved)?;
+        return projections_resolved(&resolved, fonts, defer_text);
+    }
+    projections_resolved(doc, fonts, defer_text)
+}
+
+fn projections_resolved(
     doc: &Document,
     fonts: Option<&dyn crate::text_model::TextMetrics>,
     defer_text: bool,
@@ -562,15 +694,11 @@ fn projections_with_text(
             camera
         });
         if let Some(effects) = &node.spatial {
-            let pose = effects.pose.filter(|pose| pose.visible);
+            let pose = effects.pose.as_ref().filter(|pose| pose.visible);
             let own_camera = effects
                 .perspective
                 .filter(|camera| camera.visible)
-                .map(|camera| Camera {
-                    distance: camera.distance,
-                    center: Point::new(node.width / 2., node.height / 2.),
-                    parent_to_scene: Transform::default(),
-                });
+                .map(|camera| Camera::from_perspective(node, camera));
             if effects.preserve3d {
                 let mut patch = Projection::new(node.transform, node.visible);
                 patch.hide_fills = true;
@@ -591,7 +719,7 @@ fn projections_with_text(
             let projection = match pose {
                 Some(pose) => project(
                     node,
-                    &pose,
+                    pose,
                     camera,
                     page_parent,
                     doc.color_management.is_some(),
@@ -655,7 +783,13 @@ pub(crate) fn resolve_with_fonts(
     doc: &mut Document,
     fonts: &dyn crate::text_model::TextMetrics,
 ) -> Result<(), String> {
-    let patches = projections_with_text(doc, Some(fonts), false)?;
+    if !has_spatial(doc) {
+        return Ok(());
+    }
+    if has_design_system_refs(doc) {
+        crate::design_system::resolve_authored(doc)?;
+    }
+    let patches = projections_resolved(doc, Some(fonts), false)?;
     apply_projection(doc, patches)
 }
 
@@ -667,9 +801,23 @@ fn apply_projection(
         return Ok(());
     }
     let mut assembled = Vec::new();
+    let mut extruded = Vec::new();
     for (id, projection) in patches {
+        let has_extrusion = !projection.extrusion_faces.is_empty();
         if projection.composed {
-            assembled.push((id.clone(), projection.appearances, projection.inset));
+            assembled.push((
+                id.clone(),
+                projection.appearances,
+                projection.extrusion_faces,
+                projection.extrusion_in_front,
+                projection.inset,
+            ));
+        } else if has_extrusion {
+            extruded.push((
+                id.clone(),
+                projection.extrusion_faces,
+                projection.extrusion_in_front,
+            ));
         }
         let node = doc.nodes.get_mut(&id).unwrap();
         node.spatial = None;
@@ -697,8 +845,12 @@ fn apply_projection(
     }
     let extra = assembled
         .iter()
-        .map(|(_, cells, _)| cells.len())
-        .sum::<usize>();
+        .map(|(_, cells, ext, _, _)| cells.len() + ext.len())
+        .sum::<usize>()
+        + extruded
+            .iter()
+            .map(|(_, ext, _)| ext.len() + 1)
+            .sum::<usize>();
     crate::capacity::check_document_counts(
         doc.nodes
             .len()
@@ -706,22 +858,42 @@ fn apply_projection(
             .ok_or("Projected node count overflow")?,
         doc.pages.len(),
     )?;
-    let mut serial = 0;
-    for (id, cells, mut inset) in assembled {
+    let mut serial = 0usize;
+    let next_cell_id = |doc: &Document, serial: &mut usize| loop {
+        *serial += 1;
+        let candidate = format!("spatial-cell-{}", *serial);
+        if !doc.nodes.contains_key(&candidate) {
+            break candidate;
+        }
+    };
+    let make_face_node = |cell_id: &str, cell: Appearance, blend: &str| {
+        let mut node = crate::facet::sample_node(cell_id, "vector");
+        node.blend = blend.into();
+        node.locked = true;
+        node.vector_geometry = Some(Arc::new(cell.geometry));
+        node.fills.push(crate::scene::Paint {
+            color: format!("#{:02x}{:02x}{:02x}", cell.rgb[0], cell.rgb[1], cell.rgb[2]),
+            opacity: f64::from(cell.alpha) / 255.,
+            ..crate::scene::Paint::blank("solid")
+        });
+        node
+    };
+    for (id, cells, ext_faces, ext_in_front, mut inset) in assembled {
         let old_children = doc.nodes[&id].children.clone();
         for child in old_children {
             doc.nodes.get_mut(&child).unwrap().visible = false;
         }
-        let mut children = Vec::new();
+        let mut ext_children = Vec::with_capacity(ext_faces.len());
+        for face in ext_faces {
+            let cell_id = next_cell_id(doc, &mut serial);
+            let node = make_face_node(&cell_id, face, "normal");
+            ext_children.push(cell_id.clone());
+            doc.nodes.insert(cell_id, node);
+        }
+        let mut front_children = Vec::with_capacity(cells.len());
         let mut inset_stroke = None;
         for cell in cells {
-            let cell_id = loop {
-                serial += 1;
-                let candidate = format!("spatial-cell-{serial}");
-                if !doc.nodes.contains_key(&candidate) {
-                    break candidate;
-                }
-            };
+            let cell_id = next_cell_id(doc, &mut serial);
             if inset
                 .as_ref()
                 .is_some_and(|appearance| appearance.fill == cell.rgb)
@@ -731,16 +903,8 @@ fn apply_projection(
                     appearance: inset.take().expect("matching inset appearance"),
                 }));
             }
-            let mut node = crate::facet::sample_node(&cell_id, "vector");
-            node.blend = "plus-lighter".into();
-            node.locked = true;
-            node.vector_geometry = Some(Arc::new(cell.geometry));
-            node.fills.push(crate::scene::Paint {
-                color: format!("#{:02x}{:02x}{:02x}", cell.rgb[0], cell.rgb[1], cell.rgb[2]),
-                opacity: f64::from(cell.alpha) / 255.,
-                ..crate::scene::Paint::blank("solid")
-            });
-            children.push(cell_id.clone());
+            let node = make_face_node(&cell_id, cell, "plus-lighter");
+            front_children.push(cell_id.clone());
             doc.nodes.insert(cell_id, node);
         }
         let parent = doc.nodes.get_mut(&id).unwrap();
@@ -754,7 +918,49 @@ fn apply_projection(
         parent.opacity = 1.;
         parent.blend = "normal".into();
         parent.projected_inset_stroke = inset_stroke;
-        parent.children.extend(children);
+        if ext_in_front {
+            parent.children.extend(front_children);
+            parent.children.extend(ext_children);
+        } else {
+            parent.children.extend(ext_children);
+            parent.children.extend(front_children);
+        }
+    }
+    for (id, ext_faces, ext_in_front) in extruded {
+        let mut ext_children = Vec::with_capacity(ext_faces.len());
+        for face in ext_faces {
+            let cell_id = next_cell_id(doc, &mut serial);
+            let node = make_face_node(&cell_id, face, "normal");
+            ext_children.push(cell_id.clone());
+            doc.nodes.insert(cell_id, node);
+        }
+        let front_id = next_cell_id(doc, &mut serial);
+        let mut front = doc.nodes[&id].clone();
+        front.id = front_id.clone();
+        front.transform = Transform::default();
+        front.opacity = 1.;
+        front.blend = "normal".into();
+        front.effects.clear();
+        front.children.clear();
+        front.locked = true;
+        doc.nodes.insert(front_id.clone(), front);
+        let parent = doc.nodes.get_mut(&id).unwrap();
+        if parent.kind != "frame" {
+            parent.kind = "group".into();
+        }
+        parent.clip = false;
+        parent.vector_geometry = None;
+        parent.network = None;
+        parent.paint_projection = None;
+        parent.fills.clear();
+        parent.strokes.clear();
+        if ext_in_front {
+            parent.children.push(front_id);
+            parent.children.extend(ext_children);
+        } else {
+            parent.children.extend(ext_children);
+            parent.children.push(front_id);
+        }
     }
     // Hidden descendants do not need geometry patches. Their authoring
     // settings do not belong in the disposable render snapshot either.
@@ -815,11 +1021,14 @@ pub(crate) fn export_view(
             visit(doc, &root, &selected, false);
         }
     }
+    if has_spatial(doc) && has_design_system_refs(doc) {
+        crate::design_system::resolve_authored(doc)?;
+    }
     let patches = match fonts {
-        Some(fonts) => projections_with_text(doc, Some(fonts), false)?,
+        Some(fonts) => projections_resolved(doc, Some(fonts), false)?,
         // Without resident fonts the export must not silently flatten a tilted
         // text layer; keep the admission error.
-        None => projections(doc)?,
+        None => projections_resolved(doc, None, false)?,
     };
     let outlines = serde_json::to_value(&patches).map_err(|e| e.to_string())?;
     // The PNG renderer regenerates the ephemeral coverage data at export
@@ -848,3 +1057,241 @@ pub(crate) fn export_view(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn render_opts(w: u32, h: u32) -> crate::renderer::RenderOptions {
+        serde_json::from_value(json!({
+            "pageId": "p",
+            "width": w,
+            "height": h,
+            "transparent": true,
+            "view": {"x": 0, "y": 0, "zoom": 1}
+        }))
+        .unwrap()
+    }
+
+    fn base_scene() -> serde_json::Value {
+        json!({
+            "id": "spatial-parity",
+            "name": "Spatial Parity",
+            "schemaVersion": 42,
+            "pages": [{"id": "p", "name": "P", "children": ["stage"], "background": "#ffffff"}],
+            "nodes": {
+                "stage": {
+                    "id": "stage", "kind": "frame", "width": 320, "height": 220,
+                    "children": ["shape"],
+                    "spatial": {"perspective": {"distance": 600, "visible": true}}
+                },
+                "shape": {
+                    "id": "shape", "kind": "rectangle", "width": 100, "height": 80,
+                    "transform": [1, 0, 0, 1, 110, 70],
+                    "fills": [{"kind": "solid", "color": "#2563eb", "opacity": 1, "visible": true}],
+                    "spatial": {"pose": {
+                        "rotateX": 18, "rotateY": 28, "rotateZ": 0, "depth": 0,
+                        "origin": [0.5, 0.5], "backfaceVisible": true, "visible": true
+                    }}
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn custom_perspective_vanishing_point_shifts_projection_and_validates_bounds() {
+        let centered = base_scene();
+        let mut shifted = base_scene();
+        shifted["nodes"]["stage"]["spatial"]["perspective"]["origin"] = json!([0.1, 0.2]);
+
+        let mut engine = crate::renderer::Engine::new();
+        engine.load_document(&centered.to_string()).unwrap();
+        let img_center = engine.render(&render_opts(320, 220)).unwrap();
+
+        engine.load_document(&shifted.to_string()).unwrap();
+        let img_shifted = engine.render(&render_opts(320, 220)).unwrap();
+        assert_ne!(img_center, img_shifted, "custom vanishing point must shift perspective projection");
+
+        // Off-frame vanishing point within [-2, 3] is admitted.
+        let mut off_frame = base_scene();
+        off_frame["nodes"]["stage"]["spatial"]["perspective"]["origin"] = json!([-0.5, 1.5]);
+        engine.load_document(&off_frame.to_string()).unwrap();
+
+        // Out-of-range vanishing point fails closed.
+        let mut invalid = base_scene();
+        invalid["nodes"]["stage"]["spatial"]["perspective"]["origin"] = json!([3.5, 0.5]);
+        assert!(engine.load_document(&invalid.to_string()).is_err());
+    }
+
+    #[test]
+    fn spatial_extrusion_renders_shaded_side_walls_in_isometric_and_perspective_modes() {
+        // 1. Orthographic isometric top with extrusion (no perspective camera).
+        let iso_flat = json!({
+            "id": "iso-extrusion",
+            "name": "Iso Extrusion",
+            "schemaVersion": 42,
+            "pages": [{"id": "p", "name": "P", "children": ["card"], "background": "#ffffff"}],
+            "nodes": {
+                "card": {
+                    "id": "card", "kind": "rectangle", "width": 100, "height": 80,
+                    "transform": [1, 0, 0, 1, 90, 70],
+                    "fills": [{"kind": "solid", "color": "#3b82f6", "opacity": 1, "visible": true}],
+                    "spatial": {"pose": {
+                        "rotateX": 54.74, "rotateY": 0, "rotateZ": 45, "depth": 0,
+                        "origin": [0.5, 0.5], "backfaceVisible": true, "visible": true
+                    }}
+                }
+            }
+        });
+        let mut iso_extruded = iso_flat.clone();
+        iso_extruded["nodes"]["card"]["spatial"]["pose"]["extrusion"] = json!({
+            "depth": 28,
+            "color": "#1d4ed8",
+            "lighting": 0.75
+        });
+
+        let mut engine = crate::renderer::Engine::new();
+        engine.load_document(&iso_flat.to_string()).unwrap();
+        let flat_px = engine.render(&render_opts(300, 240)).unwrap();
+
+        engine.load_document(&iso_extruded.to_string()).unwrap();
+        let ext_px = engine.render(&render_opts(300, 240)).unwrap();
+        assert_ne!(flat_px, ext_px, "isometric extrusion must paint visible side walls");
+
+        // Verify side walls sit behind the front face and carry distinct directional shades.
+        let mut doc: Document = serde_json::from_value(iso_extruded).unwrap();
+        let fonts = crate::font::Fonts::new();
+        resolve_with_fonts(&mut doc, &fonts).unwrap();
+        let group = &doc.nodes["card"];
+        assert_eq!(group.kind, "group");
+        assert!(group.children.len() >= 3, "expected side faces + front face, got {}", group.children.len());
+        let front = &doc.nodes[group.children.last().unwrap()];
+        assert_eq!(front.fills[0].color, "#3b82f6", "front face must be drawn last (on top)");
+        let side_colors: std::collections::BTreeSet<_> = group.children[..group.children.len() - 1]
+            .iter()
+            .map(|id| doc.nodes[id].fills[0].color.clone())
+            .collect();
+        assert!(side_colors.len() >= 2, "directional lighting must shade distinct side faces differently: {side_colors:?}");
+
+        // 2. Perspective tilt with extrusion.
+        let mut persp = base_scene();
+        persp["nodes"]["shape"]["spatial"]["pose"]["extrusion"] = json!({"depth": 24, "lighting": 0.6});
+        engine.load_document(&persp.to_string()).unwrap();
+        let persp_ext_px = engine.render(&render_opts(320, 220)).unwrap();
+        engine.load_document(&base_scene().to_string()).unwrap();
+        let persp_flat_px = engine.render(&render_opts(320, 220)).unwrap();
+        assert_ne!(persp_ext_px, persp_flat_px);
+
+        // 3. Invalid extrusion bounds fail closed.
+        let mut bad_depth = base_scene();
+        bad_depth["nodes"]["shape"]["spatial"]["pose"]["extrusion"] = json!({"depth": 2500});
+        assert!(engine.load_document(&bad_depth.to_string()).is_err());
+
+        let mut bad_lighting = base_scene();
+        bad_lighting["nodes"]["shape"]["spatial"]["pose"]["extrusion"] = json!({"depth": 10, "lighting": 1.5});
+        assert!(engine.load_document(&bad_lighting.to_string()).is_err());
+
+        let mut bad_color = base_scene();
+        bad_color["nodes"]["shape"]["spatial"]["pose"]["extrusion"] = json!({"depth": 10, "color": "not-a-color"});
+        assert!(engine.load_document(&bad_color.to_string()).is_err());
+    }
+
+    #[test]
+    fn variable_bindings_and_style_refs_resolve_before_25d_projection() {
+        let mut doc = base_scene();
+        doc["designSystem"] = json!({
+            "collections": {
+                "col1": {
+                    "name": "Tokens",
+                    "modes": ["Light"],
+                    "defaultMode": "Light"
+                }
+            },
+            "variables": {
+                "var-accent": {
+                    "collection": "col1",
+                    "name": "accent",
+                    "kind": "color",
+                    "values": {"Light": "#ef4444"}
+                }
+            },
+            "styles": {
+                "style-green": {
+                    "name": "GreenFill",
+                    "kind": "paint",
+                    "value": [{"kind": "solid", "color": "#10b981", "opacity": 1, "visible": true}]
+                }
+            }
+        });
+        // Variable-bound fill color on a perspective-tilted shape.
+        doc["nodes"]["shape"]["bindings"] = json!({"fills.0.color": "var-accent"});
+        let mut engine = crate::renderer::Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        let px_var = engine.render(&render_opts(320, 220)).unwrap();
+        assert!(
+            px_var.chunks_exact(4).any(|p| p[3] > 200 && p[0] > 200 && p[2] < 100),
+            "variable-bound red fill must render on 2.5D tilted layer"
+        );
+
+        // Shared paint style on a perspective-tilted shape.
+        doc["nodes"]["shape"]["bindings"] = json!({});
+        doc["nodes"]["shape"]["styleRefs"] = json!({"fills": "style-green"});
+        engine.load_document(&doc.to_string()).unwrap();
+        let px_style = engine.render(&render_opts(320, 220)).unwrap();
+        assert!(
+            px_style.chunks_exact(4).any(|p| p[3] > 200 && p[1] > 150 && p[0] < 60),
+            "shared style green fill must render on 2.5D tilted layer"
+        );
+    }
+
+    #[test]
+    fn preserve3d_admits_up_to_128_faces_and_rejects_129() {
+        let make_scene = |count: usize| {
+            let mut nodes = serde_json::Map::new();
+            let mut children = Vec::with_capacity(count);
+            for i in 0..count {
+                let id = format!("f{i}");
+                let x = (i % 16) as f64 * 12.0;
+                let y = (i / 16) as f64 * 12.0;
+                children.push(json!(id));
+                nodes.insert(
+                    id.clone(),
+                    json!({
+                        "id": id, "kind": "rectangle", "width": 8, "height": 8,
+                        "transform": [1, 0, 0, 1, x, y],
+                        "fills": [{"kind": "solid", "color": "#2563eb", "opacity": 1, "visible": true}],
+                        "spatial": {"pose": {
+                            "rotateX": 0, "rotateY": 20, "rotateZ": 0, "depth": (i as f64) * 0.5,
+                            "origin": [0.5, 0.5], "backfaceVisible": true, "visible": true
+                        }}
+                    }),
+                );
+            }
+            nodes.insert(
+                "stage".into(),
+                json!({
+                    "id": "stage", "kind": "frame", "width": 240, "height": 160,
+                    "children": children,
+                    "spatial": {
+                        "perspective": {"distance": 800, "visible": true, "origin": [0.25, 0.75]},
+                        "preserve3d": true
+                    }
+                }),
+            );
+            json!({
+                "id": "preserve3d-cap",
+                "name": "Preserve3D Cap",
+                "schemaVersion": 42,
+                "pages": [{"id": "p", "name": "P", "children": ["stage"], "background": "#ffffff"}],
+                "nodes": nodes
+            })
+        };
+
+        let mut engine = crate::renderer::Engine::new();
+        engine.load_document(&make_scene(64).to_string()).unwrap();
+        engine.load_document(&make_scene(128).to_string()).unwrap();
+        let err = engine.load_document(&make_scene(129).to_string()).unwrap_err();
+        assert!(err.contains("128"), "expected 128 face cap error, got: {err}");
+    }
+}

@@ -276,7 +276,7 @@ impl From<&Node> for Pose {
                 .as_ref()
                 .filter(|layout| layout.mode != crate::layout::Flow::None)
                 .map(|layout| layout.gap),
-            spatial: n.spatial.as_ref().and_then(|s| s.pose),
+            spatial: n.spatial.as_ref().and_then(|s| s.pose.clone()),
         }
     }
 }
@@ -301,12 +301,12 @@ impl Pose {
         {
             layout.gap = gap;
         }
-        if let Some(sp) = self.spatial {
+        if let Some(ref sp) = self.spatial {
             match n.spatial.as_mut() {
-                Some(existing) => existing.pose = Some(sp),
+                Some(existing) => existing.pose = Some(sp.clone()),
                 None => {
                     n.spatial = Some(Box::new(crate::spatial::SpatialEffects {
-                        pose: Some(sp),
+                        pose: Some(sp.clone()),
                         perspective: None,
                         preserve3d: false,
                     }));
@@ -342,7 +342,7 @@ impl Pose {
                 });
             }
         }
-        if let Some(sp) = self.spatial {
+        if let Some(ref sp) = self.spatial {
             if schema_version < 24 {
                 return Err("Animated 3D spatial pose requires schema 24".into());
             }
@@ -1317,9 +1317,10 @@ pub(crate) fn interpolate(
             origin: [0.5, 0.5],
             backface_visible: true,
             visible: true,
+            extrusion: None,
         };
-        let sa = a.spatial.unwrap_or(neutral);
-        let sb = b.spatial.unwrap_or(neutral);
+        let sa = a.spatial.as_ref().unwrap_or(&neutral);
+        let sb = b.spatial.as_ref().unwrap_or(&neutral);
         let step_pose = if t < 0.5 { sa } else { sb };
         out.spatial = Some(crate::spatial::Pose {
             rotate_x: clamp_finite(mix(sa.rotate_x, sb.rotate_x, t), -36_000., 36_000.),
@@ -1332,6 +1333,7 @@ pub(crate) fn interpolate(
             ],
             backface_visible: step_pose.backface_visible,
             visible: step_pose.visible,
+            extrusion: step_pose.extrusion.clone(),
         });
     }
     if let (Some(out), Some(a), Some(b)) = (&mut out.network, &a.network, &b.network) {

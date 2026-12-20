@@ -645,6 +645,7 @@ struct ImageGridKey {
     node: String,
     fit: String,
     transform: Option<[u64; 6]>,
+    paint_projection: Option<[u64; 9]>,
     width: u32,
     height: u32,
     sample: usize,
@@ -658,6 +659,7 @@ struct GradientGridKey {
     kind: String,
     angle: u64,
     transform: Option<[u64; 6]>,
+    paint_projection: Option<[u64; 9]>,
     offsets: Vec<u64>,
     sample: usize,
 }
@@ -865,6 +867,9 @@ fn replay_clip_input(
 }
 impl<'c> Compositor<'_, '_, 'c> {
     fn paint_level(&self, n: &GpuNode, p: &GpuPaint, dims: [u32; 2]) -> u32 {
+        if p.paint_projection.is_some() {
+            return 0;
+        }
         if n.sketch_layer_gaussian
             .as_ref()
             .is_some_and(SketchLayerGaussian::reads_bitmap)
@@ -2455,6 +2460,9 @@ impl<'c> Compositor<'_, '_, 'c> {
             u[60..146].copy_from_slice(futureox_design_kernel::sketch_gradient::phase_uniforms());
             u[199] = -1.;
         }
+        if let Some(projection) = p.paint_projection {
+            pack_paint_projection(u, projection);
+        }
         Ok(())
     }
     fn paint(
@@ -2494,6 +2502,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                     node: n.id.clone(),
                     fit: p.fit.clone(),
                     transform: p.transform.map(|m| m.0.map(f64::to_bits)),
+                    paint_projection: p.paint_projection.map(|proj| proj.inverse.map(f64::to_bits)),
                     width: image.rect.w,
                     height: image.rect.h,
                     sample: if self.scene.float_compositing {
@@ -2515,12 +2524,11 @@ impl<'c> Compositor<'_, '_, 'c> {
                     let values = if self.scene.float_compositing {
                         // Large axis-aligned bitmap layers keep two address rows.
                         // Rotated and patterned fills still receive the dense grid.
-                        futureox_design_kernel::paint::image_sampling_field_with_sketch_sampling(
+                        p.image_sampling_field_with_sketch_sampling(
                             n.rect,
                             n.matrix,
                             n.size,
                             dims,
-                            &p.paint,
                             phase,
                             level,
                             origin,
@@ -2528,8 +2536,8 @@ impl<'c> Compositor<'_, '_, 'c> {
                             motion_axis,
                         )?
                     } else {
-                        futureox_design_kernel::paint::image_byte_sampling_field_placed(
-                            n.rect, n.matrix, n.size, dims, &p.paint, phase, level, origin,
+                        p.image_byte_sampling_field_placed(
+                            n.rect, n.matrix, n.size, dims, phase, level, origin,
                         )?
                     };
                     let compact = (!self.scene.float_compositing && values.get(3) == Some(&1.))
@@ -2561,17 +2569,17 @@ impl<'c> Compositor<'_, '_, 'c> {
                 kind: p.kind.clone(),
                 angle: p.angle.to_bits(),
                 transform: p.transform.map(|m| m.0.map(f64::to_bits)),
+                paint_projection: p.paint_projection.map(|proj| proj.inverse.map(f64::to_bits)),
                 offsets: p.stops.iter().map(|s| s.offset.to_bits()).collect(),
                 sample,
             };
             let grid = if let Some(grid) = self.gradient_grids.get(&key) {
                 *grid
             } else {
-                let values = futureox_design_kernel::paint::gradient_sampling_grid(
+                let values = p.gradient_sampling_grid(
                     n.rect,
                     n.matrix,
                     n.size,
-                    &p.paint,
                     (sample < 4).then_some(sample),
                 )?;
                 let grid = self.frame.upload_linear(n.rect, &values)?;
@@ -2619,6 +2627,7 @@ impl<'c> Compositor<'_, '_, 'c> {
         // Compact float rows are indexed from the node origin, matching the
         // hosted WebGPU rewrite of linearImage. Dense fields keep u(0).
         if self.scene.float_compositing
+            && p.paint_projection.is_none()
             && let Some(grid) = inputs.get(3)
             && grid.rect.h == 2
             && n.rect.h > 2
@@ -5306,5 +5315,144 @@ mod texture_clip_atlas_tests {
         assert_eq!(builds, 1);
         assert_eq!(bind(false, &mut builds).id, placeholder.id);
         assert_eq!(builds, 1);
+    }
+}
+
+/// Pack a perspective paint's inverse homography into the exact uniform slots
+/// consumed by `projectiveLocal` in `vector.wgsl` (matching WebGPU `renderer.ts`).
+///
+/// Layout:
+/// - `u[192..196]` (`u(48)`): row 0 `[m0, m1, m2, 0]`
+/// - `u[196..200]` (`u(49)`): preserved gradient `[cos, sin, norm, spread]`
+/// - `u[200..204]` (`u(50)`): row 1 `[m3, m4, m5, 0]` (w=0 disables affine plane)
+/// - `u[204..208]` (`u(51)`): row 2 `[m6, m7, m8, 0]`
+/// - `u[47]` (`u(11).w`): `2.0` enables `projectiveLocal(q)`
+/// - `u[252]` (`u(63).x`): `0.0` disables `fixedLinear`
+fn pack_paint_projection(
+    u: &mut [f32; 256],
+    projection: futureox_design_kernel::spatial::PaintProjection,
+) {
+    let m = projection.inverse;
+    u[192..196].copy_from_slice(&[m[0] as f32, m[1] as f32, m[2] as f32, 0.]);
+    u[200..204].copy_from_slice(&[m[3] as f32, m[4] as f32, m[5] as f32, 0.]);
+    u[204..208].copy_from_slice(&[m[6] as f32, m[7] as f32, m[8] as f32, 0.]);
+    u[47] = 2.;
+    u[252] = 0.;
+}
+
+#[cfg(test)]
+mod paint_projection_tests {
+    use super::*;
+
+    #[test]
+    fn pack_paint_projection_matches_webgpu_uniform_layout_and_preserves_gradient_angle() {
+        let mut u = [0.0f32; 256];
+        // Pre-populate u(49) gradient angle/spread and affine/fixed slots to verify
+        // angle is preserved while affine gradient plane (u[203]) and fixedLinear (u[252]) are cleared.
+        u[196..200].copy_from_slice(&[0.5, 0.866, 1.366, -2.0]);
+        u[203] = 1.0;
+        u[252] = 32.0;
+
+        let projection = futureox_design_kernel::spatial::PaintProjection {
+            inverse: [0.01, 0.002, -0.1, -0.001, 0.012, 0.05, 0.0004, -0.0003, 1.0],
+            size: [100.0, 80.0],
+        };
+        pack_paint_projection(&mut u, projection);
+
+        assert_eq!(u[47], 2.0, "u(11).w must enable projectiveLocal");
+        assert_eq!(u[252], 0.0, "u(63).x must disable fixedLinear");
+        assert_eq!(u[192..196], [0.01, 0.002, -0.1, 0.0]);
+        assert_eq!(u[196..200], [0.5, 0.866, 1.366, -2.0]);
+        assert_eq!(u[200..204], [-0.001, 0.012, 0.05, 0.0]);
+        assert_eq!(u[204..208], [0.0004, -0.0003, 1.0, 0.0]);
+
+        // Verify WGSL vector shader consumes these exact uniform slots identically to vector.glsl.
+        let wgsl = futureox_design_kernel::gpu::VECTOR_SHADER;
+        assert!(wgsl.contains("fn projectiveLocal(q:vec2<f32>)->vec2<f32>{let h=vec3<f32>(q,1.);let w=dot(u(51).xyz,h);if(!(abs(w)>1e-6)){return q;}return vec2<f32>(dot(u(48).xyz,h),dot(u(50).xyz,h))/w*u(6).zw;}"));
+        assert!(wgsl.contains("if(u(11).w>1.5){q=projectiveLocal(q);}"));
+    }
+
+    #[test]
+    fn gpu_packet_for_all_six_projected_paint_kinds_packs_non_zero_homography() {
+        let mut base = serde_json::json!({
+            "id": "native-gpu-proj",
+            "name": "Native GPU Projection",
+            "schemaVersion": 42,
+            "pages": [{"id": "page", "name": "P", "children": ["stage"], "background": "#ffffff"}],
+            "nodes": {
+                "stage": {
+                    "id": "stage", "kind": "frame", "width": 320, "height": 220,
+                    "children": ["shape"],
+                    "spatial": {"perspective": {"distance": 600, "visible": true}}
+                },
+                "shape": {
+                    "id": "shape", "kind": "rectangle", "width": 120, "height": 80,
+                    "transform": [1, 0, 0, 1, 100, 70],
+                    "fills": [],
+                    "spatial": {"pose": {
+                        "rotateX": 18, "rotateY": 28, "rotateZ": 0, "depth": 0,
+                        "origin": [0.5, 0.5], "backfaceVisible": true, "visible": true
+                    }}
+                }
+            }
+        });
+        let stops = serde_json::json!([
+            {"offset": 0.0, "color": "#2563eb"},
+            {"offset": 1.0, "color": "#f97316"}
+        ]);
+        let png_1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let paints = [
+            ("linear", serde_json::json!({"kind": "linear", "color": "#000000", "angle": 30, "stops": stops})),
+            ("radial", serde_json::json!({"kind": "radial", "color": "#000000", "stops": stops})),
+            ("angular", serde_json::json!({"kind": "angular", "color": "#000000", "angle": 15, "stops": stops})),
+            ("diamond", serde_json::json!({"kind": "diamond", "color": "#000000", "angle": 0, "stops": stops})),
+            ("image", serde_json::json!({"kind": "image", "color": "#000000", "image": png_1x1, "fit": "cover"})),
+            ("mesh", serde_json::json!({
+                "kind": "mesh",
+                "color": "#000000",
+                "mesh": {
+                    "rows": 2,
+                    "columns": 2,
+                    "points": [
+                        {"x": 0.0, "y": 0.0, "color": "#ff0000"},
+                        {"x": 1.0, "y": 0.0, "color": "#00ff00"},
+                        {"x": 0.0, "y": 1.0, "color": "#0000ff"},
+                        {"x": 1.0, "y": 1.0, "color": "#ffff00"}
+                    ]
+                }
+            })),
+        ];
+        let request = serde_json::json!({
+            "pageId": "page", "width": 320, "height": 220, "transparent": true,
+            "view": {"x": 0, "y": 0, "zoom": 1}
+        });
+        for (label, fill) in paints {
+            base["nodes"]["shape"]["fills"] = serde_json::json!([fill]);
+            let mut engine = futureox_design_kernel::renderer::Engine::new();
+            engine
+                .load_document(&base.to_string())
+                .unwrap_or_else(|e| panic!("{label}: load failed: {e}"));
+            let scene = engine
+                .compile_gpu_request(&request.to_string())
+                .unwrap_or_else(|e| panic!("{label}: compile_gpu_request failed: {e}"));
+            let node = scene.nodes.get("shape").expect("shape GPU node");
+            let paint = node.fills.first().expect("shape fill");
+            let proj = paint
+                .paint_projection
+                .unwrap_or_else(|| panic!("{label}: missing paint_projection in GpuPaint"));
+            let mut u = [0.0f32; 256];
+            pack_paint_projection(&mut u, proj);
+            assert_eq!(u[47], 2.0, "{label}: u[47] must be 2");
+            assert!(
+                u[192..195].iter().any(|&v| v != 0.0) && u[200..203].iter().any(|&v| v != 0.0),
+                "{label}: packed homography rows must be non-zero"
+            );
+            // Perspective tilt creates non-zero projective terms u[204] or u[205].
+            assert!(
+                u[204].abs() > 1e-7 || u[205].abs() > 1e-7,
+                "{label}: expected non-zero perspective w-row terms, got {:?}",
+                &u[204..208]
+            );
+        }
     }
 }

@@ -77,20 +77,205 @@ pub enum Anchor {
     Stretch,
     Scale,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GridTrackBase {
+    Fixed(f64),
+    Flex(f64),
+    Hug,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GridTrack {
     Fixed { value: f64 },
     Flex { value: f64 },
     Hug,
+    MinMax {
+        base: GridTrackBase,
+        min: Option<f64>,
+        max: Option<f64>,
+    },
 }
-impl GridTrack {
-    pub fn is_valid(self) -> bool {
-        match self {
-            Self::Fixed { value } => value.is_finite() && (0. ..=1e5).contains(&value),
-            Self::Flex { value } => value.is_finite() && (0.01..=1e5).contains(&value),
-            Self::Hug => true,
+
+impl Serialize for GridTrack {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match *self {
+            Self::Fixed { value } => {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("mode", "fixed")?;
+                map.serialize_entry("value", &value)?;
+                map.end()
+            }
+            Self::Flex { value } => {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("mode", "flex")?;
+                map.serialize_entry("value", &value)?;
+                map.end()
+            }
+            Self::Hug => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("mode", "hug")?;
+                map.end()
+            }
+            Self::MinMax { base, min, max } => {
+                let len = 1
+                    + usize::from(!matches!(base, GridTrackBase::Hug))
+                    + usize::from(min.is_some())
+                    + usize::from(max.is_some());
+                let mut map = serializer.serialize_map(Some(len))?;
+                match base {
+                    GridTrackBase::Fixed(value) => {
+                        map.serialize_entry("mode", "fixed")?;
+                        map.serialize_entry("value", &value)?;
+                    }
+                    GridTrackBase::Flex(value) => {
+                        map.serialize_entry("mode", "flex")?;
+                        map.serialize_entry("value", &value)?;
+                    }
+                    GridTrackBase::Hug => {
+                        map.serialize_entry("mode", "hug")?;
+                    }
+                }
+                if let Some(lo) = min {
+                    map.serialize_entry("min", &lo)?;
+                }
+                if let Some(hi) = max {
+                    map.serialize_entry("max", &hi)?;
+                }
+                map.end()
+            }
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for GridTrack {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Wire {
+            mode: String,
+            value: Option<f64>,
+            min: Option<f64>,
+            max: Option<f64>,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let base = match wire.mode.as_str() {
+            "fixed" => {
+                let value = wire
+                    .value
+                    .ok_or_else(|| serde::de::Error::missing_field("value"))?;
+                GridTrackBase::Fixed(value)
+            }
+            "flex" => {
+                let value = wire
+                    .value
+                    .ok_or_else(|| serde::de::Error::missing_field("value"))?;
+                GridTrackBase::Flex(value)
+            }
+            "hug" => {
+                if wire.value.is_some() {
+                    return Err(serde::de::Error::custom("hug track must not specify value"));
+                }
+                GridTrackBase::Hug
+            }
+            other => {
+                return Err(serde::de::Error::unknown_variant(
+                    other,
+                    &["fixed", "flex", "hug"],
+                ));
+            }
+        };
+        if wire.min.is_none() && wire.max.is_none() {
+            Ok(match base {
+                GridTrackBase::Fixed(value) => Self::Fixed { value },
+                GridTrackBase::Flex(value) => Self::Flex { value },
+                GridTrackBase::Hug => Self::Hug,
+            })
+        } else {
+            Ok(Self::MinMax {
+                base,
+                min: wire.min,
+                max: wire.max,
+            })
+        }
+    }
+}
+
+impl GridTrack {
+    pub fn base(self) -> GridTrackBase {
+        match self {
+            Self::Fixed { value } => GridTrackBase::Fixed(value),
+            Self::Flex { value } => GridTrackBase::Flex(value),
+            Self::Hug => GridTrackBase::Hug,
+            Self::MinMax { base, .. } => base,
+        }
+    }
+
+    pub fn min_bound(self) -> Option<f64> {
+        match self {
+            Self::MinMax { min, .. } => min,
+            _ => None,
+        }
+    }
+
+    pub fn max_bound(self) -> Option<f64> {
+        match self {
+            Self::MinMax { max, .. } => max,
+            _ => None,
+        }
+    }
+
+    pub fn is_flex(self) -> bool {
+        matches!(self.base(), GridTrackBase::Flex(_))
+    }
+
+    pub fn is_fixed(self) -> bool {
+        matches!(self.base(), GridTrackBase::Fixed(_))
+    }
+
+    pub fn is_hug(self) -> bool {
+        matches!(self.base(), GridTrackBase::Hug)
+    }
+
+    pub fn flex_weight(self) -> f64 {
+        match self.base() {
+            GridTrackBase::Flex(value) => value,
+            _ => 0.,
+        }
+    }
+
+    pub fn clamp_size(self, size: f64) -> f64 {
+        let size = self.min_bound().map_or(size, |lo| size.max(lo));
+        self.max_bound().map_or(size, |hi| size.min(hi))
+    }
+
+    pub fn is_valid(self) -> bool {
+        let base_ok = match self.base() {
+            GridTrackBase::Fixed(value) => value.is_finite() && (0. ..=1e5).contains(&value),
+            GridTrackBase::Flex(value) => value.is_finite() && (0.01..=1e5).contains(&value),
+            GridTrackBase::Hug => true,
+        };
+        if !base_ok {
+            return false;
+        }
+        let min = self.min_bound();
+        let max = self.max_bound();
+        if let Some(lo) = min
+            && (!lo.is_finite() || !(0. ..=1e5).contains(&lo))
+        {
+            return false;
+        }
+        if let Some(hi) = max
+            && (!hi.is_finite() || !(0. ..=1e5).contains(&hi))
+        {
+            return false;
+        }
+        if let (Some(lo), Some(hi)) = (min, max)
+            && lo > hi
+        {
+            return false;
+        }
+        true
     }
 }
 fn is_default_layout_padding(value: &[f64; 4]) -> bool {
@@ -211,6 +396,8 @@ pub struct Sizing {
     pub absolute: bool,
     #[serde(skip_serializing_if = "is_unset_align")]
     pub align_self: Option<Align>,
+    #[serde(default, skip_serializing_if = "is_unset_align")]
+    pub justify_self: Option<Align>,
     #[serde(skip_serializing_if = "is_one_span")]
     pub column_span: usize,
     #[serde(skip_serializing_if = "is_one_span")]
@@ -235,6 +422,9 @@ pub(crate) fn override_sizing_value(
         value["maxHeight"] = s.max_height.into();
         value["absolute"] = s.absolute.into();
         value["alignSelf"] = serde_json::to_value(s.align_self)?;
+        if s.justify_self.is_some() {
+            value["justifySelf"] = serde_json::to_value(s.justify_self)?;
+        }
         value["columnSpan"] = s.column_span.into();
         value["rowSpan"] = s.row_span.into();
     }
@@ -254,6 +444,7 @@ impl Default for Sizing {
             max_height: 1e7,
             absolute: false,
             align_self: None,
+            justify_self: None,
             column_span: 1,
             row_span: 1,
             column_start: None,
@@ -300,6 +491,7 @@ static DEFAULT_SIZING: Sizing = Sizing {
     max_height: 1e7,
     absolute: false,
     align_self: None,
+    justify_self: None,
     column_span: 1,
     row_span: 1,
     column_start: None,
@@ -346,6 +538,12 @@ impl Node {
         }
         if let Some(s) = &self.sizing {
             if s.align_self == Some(Align::Baseline)
+                || s.justify_self.is_some_and(|a| {
+                    !matches!(
+                        a,
+                        Align::Start | Align::Center | Align::End | Align::Stretch
+                    )
+                })
                 || !valid(s.min_width, 0.01, 1e7)
                 || !valid(s.min_height, 0.01, 1e7)
                 || !valid(s.max_width, s.min_width, 1e7)
@@ -1469,48 +1667,44 @@ fn grid_node_tracks(
             nodes[&ids[c_idx]].sizing_ref().width == SizeMode::Fill
                 && col_tracks[col..col + span]
                     .iter()
-                    .any(|t| matches!(t, GridTrack::Flex { .. }))
+                    .any(|t| t.is_flex())
         })
     {
         sizing.width = SizeMode::Fixed;
     }
     if sizing.height == SizeMode::Hug
         && (l.fill_rows
-            || row_tracks
-                .iter()
-                .any(|t| matches!(t, GridTrack::Flex { .. }))
+            || row_tracks.iter().any(|t| t.is_flex())
             || slots.iter().any(|&(c_idx, row, _, span, _)| {
                 nodes[&ids[c_idx]].sizing_ref().height == SizeMode::Fill
                     && row_tracks[row..row + span]
                         .iter()
-                        .any(|t| !matches!(t, GridTrack::Fixed { .. }))
+                        .any(|t| !t.is_fixed())
             }))
     {
         sizing.height = SizeMode::Fixed;
     }
 
-    // Resolve column widths (Fixed -> Hug -> Flex).
+    // Resolve column widths (Fixed -> Hug -> Flex with min/max water-filling).
     let mut col_widths: Vec<f64> = col_tracks
         .iter()
-        .map(|t| match *t {
-            GridTrack::Fixed { value } => value,
-            GridTrack::Flex { .. } | GridTrack::Hug => 0.,
+        .map(|t| match t.base() {
+            GridTrackBase::Fixed(value) => t.clamp_size(value),
+            GridTrackBase::Hug => t.min_bound().unwrap_or(0.),
+            GridTrackBase::Flex(_) => 0.,
         })
         .collect();
     for &(c_idx, _, col, _, span) in &slots {
-        if span == 1 && matches!(col_tracks[col], GridTrack::Hug) {
-            col_widths[col] =
-                col_widths[col].max(grid_intrinsic_extent(&nodes[&ids[c_idx]], 0, outset(c_idx)));
+        if span == 1 && col_tracks[col].is_hug() {
+            col_widths[col] = col_tracks[col].clamp_size(
+                col_widths[col].max(grid_intrinsic_extent(&nodes[&ids[c_idx]], 0, outset(c_idx))),
+            );
         }
     }
     for &(c_idx, _, col, _, span) in &slots {
-        if span > 1
-            && !col_tracks[col..col + span]
-                .iter()
-                .any(|t| matches!(t, GridTrack::Flex { .. }))
-        {
+        if span > 1 && !col_tracks[col..col + span].iter().any(|t| t.is_flex()) {
             let hug_count = (col..col + span)
-                .filter(|&c| matches!(col_tracks[c], GridTrack::Hug))
+                .filter(|&c| col_tracks[c].is_hug())
                 .count();
             if hug_count > 0 {
                 let current: f64 =
@@ -1520,8 +1714,8 @@ fn grid_node_tracks(
                     .max(0.)
                     / hug_count as f64;
                 for c in col..col + span {
-                    if matches!(col_tracks[c], GridTrack::Hug) {
-                        col_widths[c] += deficit;
+                    if col_tracks[c].is_hug() {
+                        col_widths[c] = col_tracks[c].clamp_size(col_widths[c] + deficit);
                     }
                 }
             }
@@ -1532,14 +1726,11 @@ fn grid_node_tracks(
         for &(c_idx, _, col, _, span) in &slots {
             let fr_sum: f64 = col_tracks[col..col + span]
                 .iter()
-                .map(|t| match *t {
-                    GridTrack::Flex { value } => value,
-                    _ => 0.,
-                })
+                .map(|t| t.flex_weight())
                 .sum();
             if fr_sum > 0. {
                 let non_fr: f64 = (col..col + span)
-                    .filter(|&c| !matches!(col_tracks[c], GridTrack::Flex { .. }))
+                    .filter(|&c| !col_tracks[c].is_flex())
                     .map(|c| col_widths[c])
                     .sum();
                 let need = ((grid_intrinsic_extent(&nodes[&ids[c_idx]], 0, outset(c_idx))
@@ -1551,8 +1742,8 @@ fn grid_node_tracks(
             }
         }
         for (c, track) in col_tracks.iter().enumerate() {
-            if let GridTrack::Flex { value } = *track {
-                col_widths[c] = unit_fr * value;
+            if track.is_flex() {
+                col_widths[c] = track.clamp_size(unit_fr * track.flex_weight());
             }
         }
         let total_w =
@@ -1560,27 +1751,19 @@ fn grid_node_tracks(
         let p = nodes.get_mut(id).unwrap();
         resize(p, total_w, p.height);
     } else {
-        let total_fr: f64 = col_tracks
+        let fixed_hug_sum: f64 = col_tracks
             .iter()
-            .map(|t| match *t {
-                GridTrack::Flex { value } => value,
-                _ => 0.,
-            })
+            .enumerate()
+            .filter(|(_, t)| !t.is_flex())
+            .map(|(c, _)| col_widths[c])
             .sum();
-        if total_fr > 0. {
-            let fixed_hug_sum: f64 = col_widths.iter().sum();
-            let avail = (nodes[id].width
-                - pad[1]
-                - pad[3]
-                - l.gap * (cols_count - 1) as f64
-                - fixed_hug_sum)
-                .max(0.);
-            for (c, track) in col_tracks.iter().enumerate() {
-                if let GridTrack::Flex { value } = *track {
-                    col_widths[c] = avail * (value / total_fr);
-                }
-            }
-        }
+        let avail = (nodes[id].width
+            - pad[1]
+            - pad[3]
+            - l.gap * (cols_count - 1) as f64
+            - fixed_hug_sum)
+            .max(0.);
+        distribute_flex_tracks(&col_tracks, &mut col_widths, avail);
     }
 
     // Resolve row heights (fit horizontal children first so wrapping text measures at column width).
@@ -1589,31 +1772,37 @@ fn grid_node_tracks(
         let border = outset(c_idx);
         let n = nodes.get_mut(&ids[c_idx]).unwrap();
         let s = n.sizing_ref();
-        if s.width == SizeMode::Fill || s.align_self.unwrap_or(l.align) == Align::Stretch {
+        let stretch_x = match s.justify_self {
+            Some(j) => s.width == SizeMode::Fill || j == Align::Stretch,
+            None => {
+                s.width == SizeMode::Fill
+                    || l.justify == Align::Stretch
+                    || s.align_self.unwrap_or(l.align) == Align::Stretch
+            }
+        };
+        if stretch_x {
             fit_axis(n, 0, w, border);
         }
     }
     let mut heights: Vec<f64> = row_tracks
         .iter()
-        .map(|t| match *t {
-            GridTrack::Fixed { value } => value,
-            GridTrack::Flex { .. } | GridTrack::Hug => 0.,
+        .map(|t| match t.base() {
+            GridTrackBase::Fixed(value) => t.clamp_size(value),
+            GridTrackBase::Hug => t.min_bound().unwrap_or(0.),
+            GridTrackBase::Flex(_) => 0.,
         })
         .collect();
     for &(c_idx, row, _, span, _) in &slots {
-        if span == 1 && matches!(row_tracks[row], GridTrack::Hug) {
-            heights[row] =
-                heights[row].max(grid_intrinsic_extent(&nodes[&ids[c_idx]], 1, outset(c_idx)));
+        if span == 1 && row_tracks[row].is_hug() {
+            heights[row] = row_tracks[row].clamp_size(
+                heights[row].max(grid_intrinsic_extent(&nodes[&ids[c_idx]], 1, outset(c_idx))),
+            );
         }
     }
     for &(c_idx, row, _, span, _) in &slots {
-        if span > 1
-            && !row_tracks[row..row + span]
-                .iter()
-                .any(|t| matches!(t, GridTrack::Flex { .. }))
-        {
+        if span > 1 && !row_tracks[row..row + span].iter().any(|t| t.is_flex()) {
             let hug_count = (row..row + span)
-                .filter(|&r| matches!(row_tracks[r], GridTrack::Hug))
+                .filter(|&r| row_tracks[r].is_hug())
                 .count();
             if hug_count > 0 {
                 let current: f64 =
@@ -1623,8 +1812,8 @@ fn grid_node_tracks(
                     .max(0.)
                     / hug_count as f64;
                 for r in row..row + span {
-                    if matches!(row_tracks[r], GridTrack::Hug) {
-                        heights[r] += deficit;
+                    if row_tracks[r].is_hug() {
+                        heights[r] = row_tracks[r].clamp_size(heights[r] + deficit);
                     }
                 }
             }
@@ -1635,14 +1824,11 @@ fn grid_node_tracks(
         for &(c_idx, row, _, span, _) in &slots {
             let fr_sum: f64 = row_tracks[row..row + span]
                 .iter()
-                .map(|t| match *t {
-                    GridTrack::Flex { value } => value,
-                    _ => 0.,
-                })
+                .map(|t| t.flex_weight())
                 .sum();
             if fr_sum > 0. {
                 let non_fr: f64 = (row..row + span)
-                    .filter(|&r| !matches!(row_tracks[r], GridTrack::Flex { .. }))
+                    .filter(|&r| !row_tracks[r].is_flex())
                     .map(|r| heights[r])
                     .sum();
                 let need = ((grid_intrinsic_extent(&nodes[&ids[c_idx]], 1, outset(c_idx))
@@ -1654,8 +1840,8 @@ fn grid_node_tracks(
             }
         }
         for (r, track) in row_tracks.iter().enumerate() {
-            if let GridTrack::Flex { value } = *track {
-                heights[r] = unit_fr * value;
+            if track.is_flex() {
+                heights[r] = track.clamp_size(unit_fr * track.flex_weight());
             }
         }
         let natural = heights.iter().sum::<f64>()
@@ -1664,28 +1850,15 @@ fn grid_node_tracks(
             + pad[2];
         let p = nodes.get_mut(id).unwrap();
         resize(p, p.width, natural);
-    } else {
-        let total_row_fr: f64 = row_tracks
-            .iter()
-            .map(|t| match *t {
-                GridTrack::Flex { value } => value,
-                _ => 0.,
-            })
+    } else if rows > 0 {
+        let non_flex_h: f64 = (0..rows)
+            .filter(|&r| !row_tracks[r].is_flex())
+            .map(|r| heights[r])
             .sum();
-        if total_row_fr > 0. && rows > 0 {
-            let non_flex_h: f64 = (0..rows)
-                .filter(|&r| !matches!(row_tracks[r], GridTrack::Flex { .. }))
-                .map(|r| heights[r])
-                .sum();
-            let avail_h =
-                (nodes[id].height - pad[0] - pad[2] - l.line_gap * (rows - 1) as f64 - non_flex_h)
-                    .max(0.);
-            for (r, track) in row_tracks.iter().enumerate() {
-                if let GridTrack::Flex { value } = *track {
-                    heights[r] = avail_h * (value / total_row_fr);
-                }
-            }
-        }
+        let avail_h =
+            (nodes[id].height - pad[0] - pad[2] - l.line_gap * (rows - 1) as f64 - non_flex_h)
+                .max(0.);
+        distribute_flex_tracks(&row_tracks, &mut heights, avail_h);
     }
 
     let column_offsets = track_offsets(&col_widths);
@@ -1695,14 +1868,16 @@ fn grid_node_tracks(
         let h = heights[row..row + span].iter().sum::<f64>() + l.line_gap * (span - 1) as f64;
         let border = outset(c_idx);
         let n = nodes.get_mut(&ids[c_idx]).unwrap();
-        let align = n.sizing_ref().align_self.unwrap_or(l.align);
-        if n.sizing_ref().height == SizeMode::Fill || align == Align::Stretch {
+        let s = n.sizing_ref();
+        let justify = s.justify_self.unwrap_or(l.justify);
+        let align = s.align_self.unwrap_or(l.align);
+        if s.height == SizeMode::Fill || align == Align::Stretch {
             fit_axis(n, 1, h, border);
         }
         let m = metrics(n, border);
-        // Grid's inline axis follows `justify`; `align` positions the block
-        // axis. Using align for both made `justify:end` a no-op.
-        let dx = l.justify.offset(w - m[2]);
+        // Grid's inline axis follows `justifySelf`/`justify`; `alignSelf`/`align`
+        // positions the block axis independently.
+        let dx = justify.offset(w - m[2]);
         let dy = align.offset(h - m[3]);
         place(
             n,
@@ -1713,6 +1888,49 @@ fn grid_node_tracks(
     }
     enforce_node_layout_invariants(nodes, id, &children_before)?;
     Ok((col_widths, heights))
+}
+
+/// Distribute available space across flexible (`fr`) tracks while respecting
+/// per-track `min` / `max` bounds using exact CSS Grid iterative clamping.
+fn distribute_flex_tracks(tracks: &[GridTrack], sizes: &mut [f64], available: f64) {
+    let mut active: Vec<usize> = tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.is_flex())
+        .map(|(i, _)| i)
+        .collect();
+    if active.is_empty() {
+        return;
+    }
+    let mut remaining = available.max(0.);
+    while !active.is_empty() {
+        let total_fr: f64 = active.iter().map(|&i| tracks[i].flex_weight()).sum();
+        if total_fr <= 0. {
+            break;
+        }
+        let unit = remaining.max(0.) / total_fr;
+        let mut frozen_any = false;
+        let mut next_active = Vec::with_capacity(active.len());
+        for &i in &active {
+            let track = tracks[i];
+            let candidate = unit * track.flex_weight();
+            let clamped = track.clamp_size(candidate);
+            if (clamped - candidate).abs() > 1e-9 {
+                sizes[i] = clamped;
+                remaining = (remaining - clamped).max(0.);
+                frozen_any = true;
+            } else {
+                next_active.push(i);
+            }
+        }
+        if !frozen_any {
+            for &i in &active {
+                sizes[i] = tracks[i].clamp_size(unit * tracks[i].flex_weight());
+            }
+            break;
+        }
+        active = next_active;
+    }
 }
 // A fill dimension is a result of track placement. Feeding the previous
 // resolved size back into hug measurement makes spanning tracks ratchet.
@@ -1869,9 +2087,16 @@ fn uniform_grid_tracks(
     for (child, row, _, span, cols) in &slots {
         let border = outset(child);
         let n = nodes.get_mut(child).unwrap();
-        if n.sizing_value().width == SizeMode::Fill
-            || n.sizing_value().align_self.unwrap_or(l.align) == Align::Stretch
-        {
+        let s = n.sizing_value();
+        let stretch_x = match s.justify_self {
+            Some(j) => s.width == SizeMode::Fill || j == Align::Stretch,
+            None => {
+                s.width == SizeMode::Fill
+                    || l.justify == Align::Stretch
+                    || s.align_self.unwrap_or(l.align) == Align::Stretch
+            }
+        };
+        if stretch_x {
             fit_axis(
                 n,
                 0,
@@ -1917,8 +2142,9 @@ fn uniform_grid_tracks(
             fit_axis(n, 1, h, border)
         }
         let m = metrics(n, border);
+        let justify = s.justify_self.unwrap_or(l.justify);
         let align = s.align_self.unwrap_or(l.align);
-        let dx = l.justify.offset(w - m[2]);
+        let dx = justify.offset(w - m[2]);
         let dy = align.offset(h - m[3]);
         place(
             n,
@@ -3361,5 +3587,135 @@ mod grid_read_scope_tests {
             grid_tracks(&doc, "grid").is_err(),
             "unrelated invalid data still fails original admission"
         );
+    }
+
+    #[test]
+    fn grid_minmax_tracks_and_justify_self_resolve_independently() {
+        let fonts = crate::font::Fonts::new();
+        // 1. minmax(150px, 1fr) + 1fr in 240px inner width -> iterative water-filling yields [150, 90].
+        //    minmax(80px, 240px) hug track clamps small content to 80px and large content to 240px.
+        let mut doc: Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 42,
+            "id": "grid-minmax",
+            "name": "Grid MinMax",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["grid"]}],
+            "nodes": {
+                "grid": {
+                    "id": "grid", "kind": "frame", "width": 250, "height": 300,
+                    "children": ["c1", "c2", "c3"],
+                    "layout": {
+                        "mode": "grid", "columns": 2, "gap": 10, "lineGap": 10,
+                        "padding": [0, 0, 0, 0], "align": "start", "justify": "start",
+                        "gridColumns": [
+                            {"mode": "flex", "value": 1, "min": 150},
+                            {"mode": "flex", "value": 1}
+                        ],
+                        "gridRows": [
+                            {"mode": "hug", "min": 80, "max": 240},
+                            {"mode": "hug", "min": 60, "max": 120}
+                        ]
+                    }
+                },
+                "c1": {
+                    "id": "c1", "kind": "rectangle", "width": 40, "height": 30,
+                    "sizing": {"width": "fixed", "height": "fixed", "justifySelf": "end", "alignSelf": "center"}
+                },
+                "c2": {
+                    "id": "c2", "kind": "rectangle", "width": 30, "height": 30,
+                    "sizing": {"width": "fixed", "height": "fixed", "justifySelf": "center", "alignSelf": "stretch"}
+                },
+                "c3": {
+                    "id": "c3", "kind": "rectangle", "width": 50, "height": 200,
+                    "sizing": {"width": "fixed", "height": "fixed", "justifySelf": "start", "alignSelf": "end"}
+                }
+            }
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        resolve(&mut doc, &fonts).unwrap();
+
+        // Inner width = 250 - 10 (gap) = 240 -> col 0 clamped to min 150, col 1 gets remaining 90.
+        // Row 0 has c1 (h=30) -> min 80; Row 1 has c3 (h=200) -> max 120.
+        let c1 = &doc.nodes["c1"];
+        // c1 in col 0 (x=0, w=150) with justifySelf=end -> x = 150 - 40 = 110; row 0 (y=0, h=80) with alignSelf=center -> y = 25.
+        assert!((c1.transform.0[4] - 110.0).abs() < 1e-6, "c1.x={}", c1.transform.0[4]);
+        assert!((c1.transform.0[5] - 25.0).abs() < 1e-6, "c1.y={}", c1.transform.0[5]);
+
+        let c2 = &doc.nodes["c2"];
+        // c2 in col 1 (x=160, w=90) with justifySelf=center -> x = 160 + (90-30)/2 = 190, width stays 30 (not stretched!).
+        // alignSelf=stretch -> height stretches to row 0 height 80!
+        assert!((c2.width - 30.0).abs() < 1e-6, "c2.width={}", c2.width);
+        assert!((c2.height - 80.0).abs() < 1e-6, "c2.height={}", c2.height);
+        assert!((c2.transform.0[4] - 190.0).abs() < 1e-6, "c2.x={}", c2.transform.0[4]);
+        assert!((c2.transform.0[5] - 0.0).abs() < 1e-6, "c2.y={}", c2.transform.0[5]);
+
+        let c3 = &doc.nodes["c3"];
+        // Row 1 starts at y = 80 + 10 = 90, height clamped to max 120; safe End clamps free space to 0.
+        assert!((c3.transform.0[4] - 0.0).abs() < 1e-6);
+        assert!((c3.transform.0[5] - 90.0).abs() < 1e-6);
+        let (_, row_heights) = grid_tracks(&doc, "grid").unwrap();
+        assert!((row_heights[0] - 80.0).abs() < 1e-6);
+        assert!((row_heights[1] - 120.0).abs() < 1e-6);
+
+        // 2. Uniform grid also honors justifySelf independently from alignSelf.
+        let mut uniform: Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 42,
+            "id": "grid-uniform",
+            "name": "Uniform",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["g"]}],
+            "nodes": {
+                "g": {
+                    "id": "g", "kind": "frame", "width": 200, "height": 100,
+                    "children": ["u1"],
+                    "layout": {
+                        "mode": "grid", "columns": 2, "gap": 0, "lineGap": 0,
+                        "padding": [0, 0, 0, 0], "align": "start", "justify": "start", "fillRows": true
+                    }
+                },
+                "u1": {
+                    "id": "u1", "kind": "rectangle", "width": 20, "height": 20,
+                    "sizing": {"width": "fixed", "height": "fixed", "justifySelf": "end", "alignSelf": "center"}
+                }
+            }
+        }))
+        .unwrap();
+        uniform.validate().unwrap();
+        resolve(&mut uniform, &fonts).unwrap();
+        assert!((uniform.nodes["u1"].transform.0[4] - 80.0).abs() < 1e-6);
+        assert!((uniform.nodes["u1"].transform.0[5] - 40.0).abs() < 1e-6);
+
+        // 3. Invalid minmax (min > max) and invalid justifySelf (baseline) fail closed.
+        let bad_minmax: Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 42,
+            "id": "bad",
+            "name": "Bad",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["g"]}],
+            "nodes": {
+                "g": {
+                    "id": "g", "kind": "frame", "width": 200, "height": 100,
+                    "layout": {
+                        "mode": "grid", "columns": 1,
+                        "gridColumns": [{"mode": "hug", "min": 200, "max": 100}]
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        assert!(bad_minmax.validate().is_err());
+
+        let bad_justify: Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 42,
+            "id": "bad2",
+            "name": "Bad2",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["r"]}],
+            "nodes": {
+                "r": {
+                    "id": "r", "kind": "rectangle", "width": 20, "height": 20,
+                    "sizing": {"justifySelf": "baseline"}
+                }
+            }
+        }))
+        .unwrap();
+        assert!(bad_justify.validate().is_err());
     }
 }
