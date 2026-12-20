@@ -82,6 +82,7 @@ type Command =
   | { type: 'update'; id: string; assignments: Assignment[] }
   | { type: 'sketchTextSpacing'; id: string; mode: ReturnType<typeof requireSketchTextSpacing> }
   | { type: 'sketchMask'; params: Record<string, unknown> }
+  | { type: 'sketchFillVisible'; id: string; paintId: string; visible: boolean }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
   | { type: 'constraintGeometry'; id: string; patch: GroupFitPatch }
   | { type: 'rescaleGeometry'; id: string; patch: Partial<DesignNode>; working: Working }
@@ -1220,6 +1221,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         ops.push({ method: 'plugin.sketch.textSpacing', params: { id: command.id, mode: command.mode } })
       } else if (command.type === 'sketchMask') {
         ops.push({ method: 'plugin.sketch.setMask', params: command.params })
+      } else if (command.type === 'sketchFillVisible') {
+        const working = synthetic.get(command.id) ?? fromDocument(command.id)
+        working.fills = working.fills.map(fill => fill.id === command.paintId ? { ...fill, visible: command.visible } : fill)
+        synthetic.set(command.id, working)
+        ops.push({ method: 'paint.patch', params: { ids: [command.id], target: 'fill', paintId: command.paintId, patch: { visible: command.visible } } })
       } else if (command.type === 'sketchFitGeometry') {
         const working = synthetic.get(command.id) ?? fromDocument(command.id)
         Object.assign(working, command.patch)
@@ -2760,6 +2766,23 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         queueMask: params => { ensureRoom(); const command: Command = { type: 'sketchMask', params }; api.preview(compile([...commands, command], editor.state.page)); commands.push(command); markCommandsDirty() },
       })
       if (sketchMask.handled) return sketchMask.value
+      if (op === 'readSketchFillStates' || op === 'writeSketchFillVisible') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        const fills = stagedView().document.nodes[id]?.fills
+        if (op === 'readSketchFillStates') return fills?.map(({ id, visible }) => ({ id, visible })) ?? []
+        requireDesignWrite()
+        const paintId = shortText(body.paintId, 'paintId', 80)
+        const visible = boolean(body.visible, 'Fill.enabled')
+        const fill = fills?.find(item => item.id === paintId)
+        if (!fill || fill.visible === visible) return null
+        const command: Command = { type: 'sketchFillVisible', id, paintId, visible }
+        ensureRoom()
+        api.preview(compile([...commands, command], editor.state.page))
+        commands.push(command)
+        markCommandsDirty()
+        return null
+      }
       if (op === 'readSketchTextFragments') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const id = shortText(body.id, 'id', 80)

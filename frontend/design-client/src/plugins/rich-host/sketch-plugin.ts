@@ -1191,26 +1191,23 @@ function __createSketchRuntime(figma) {
   }
 
   function makeLiveSketchFills(node) {
-    const list = figmaFillsToSketch(node.fills)
-    for (let i = 0; i < list.length; i++) {
-      const item = list[i]
-      Object.defineProperty(item, 'enabled', {
+    const states = host('readSketchFillStates', { id: node.id })
+    return figmaFillsToSketch(node.fills).map(function (fill, index) {
+      const paintId = states[index]?.id
+      if (!paintId) return fill
+      Object.defineProperty(fill, 'enabled', {
         enumerable: true,
         configurable: true,
         get: function () {
-          const paint = (Array.isArray(node.fills) ? node.fills : [])[i]
-          return paint ? paint.visible !== false : false
+          const state = host('readSketchFillStates', { id: node.id }).find(value => value.id === paintId)
+          return state?.visible ?? false
         },
         set: function (value) {
-          const paints = Array.isArray(node.fills) ? node.fills : []
-          if (!paints[i]) return
-          node.fills = paints.map(function (paint, index) {
-            return index === i ? Object.assign({}, paint, { visible: Boolean(value) }) : paint
-          })
+          host('writeSketchFillVisible', { id: node.id, paintId, visible: Boolean(value) })
         },
       })
-    }
-    return list
+      return fill
+    })
   }
 
   function makeStyleProxy(node) {
