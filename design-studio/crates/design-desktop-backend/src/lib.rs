@@ -492,6 +492,20 @@ pub(crate) fn validate_hash(value: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// Opaque document node identities may be short native import keys (for
+/// example "fig-1-2") as well as UUIDs. They are never resolved as paths:
+/// bound length and reject traversal or non-identifier shapes fail closed.
+pub(crate) fn valid_document_node_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value != "."
+        && value != ".."
+        && !value.contains("..")
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+}
+
 pub(crate) fn validate_parsed_document(document: &Document) -> Result<()> {
     fn uuid(value: &str) -> bool {
         value.len() == 36
@@ -505,7 +519,7 @@ pub(crate) fn validate_parsed_document(document: &Document) -> Result<()> {
     }
     let mut pages = std::collections::HashSet::new();
     if !uuid(&document.id)
-        || document.nodes.keys().any(|id| !uuid(id))
+        || document.nodes.keys().any(|id| !valid_document_node_id(id))
         || document
             .pages
             .iter()
@@ -513,7 +527,7 @@ pub(crate) fn validate_parsed_document(document: &Document) -> Result<()> {
     {
         return Err(BackendError::new(
             "INVALID_DOCUMENT",
-            "Desktop documents require UUID document, node and unique page IDs",
+            "Desktop documents require a UUID document ID, unique UUID page IDs and bounded node IDs",
         ));
     }
     document
