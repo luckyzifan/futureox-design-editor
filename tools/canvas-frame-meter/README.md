@@ -41,3 +41,25 @@ Run separately with `--check-pan-release` to hold up to two real presentation
 messages during each drag and deliver them after pointer release. The check
 requires a projected image with a delayed response, rejects a false ready
 state, and checks the final pixels twice. This mode does not record FPS.
+
+## Additional documents
+
+Use `--matrix` to run two 2-second warmups followed by two measured 4-second
+segments per gesture. Use `--sustained` for the longer version. Supply a local
+Sketch or FIG document and its pinned SHA-256 after the mode. For comparisons,
+pass the control's `open.hash` as the last argument. The tool checks the file
+digest before and after the run. It checks the opening pixels and the returned
+frame independently of the camera motion.
+
+```sh
+node tools/canvas-frame-meter/measure.mjs "$run_dir/meter" "$EDITOR" "$run_dir/control.json" --matrix "$INPUT" "$INPUT_SHA256"
+control=$(node -p 'require(process.argv[1]).open.hash' "$run_dir/control.json")
+node tools/canvas-frame-meter/measure.mjs "$run_dir/meter" "$CANDIDATE" "$run_dir/candidate.json" --matrix "$INPUT" "$INPUT_SHA256" "$control"
+```
+
+External drawings may contain very few black pixels. Check non-white pixels
+and visible edges together for these files. The original dark-area check still
+applies to 117.sketch. If a drawing lacks enough contrast or camera movement,
+inspect it separately and report the failure. The projected live X coordinate
+can demonstrate motion while a worker acknowledgement remains stationary.
+The window samples still determine the observed change rate.
