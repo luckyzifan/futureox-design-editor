@@ -947,7 +947,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (previous && (previous.session !== editor.sessionGeneration || previous.page !== state.page)) {
       // The replacement document owns its own transaction. Retire only the
       // obsolete pointer/preview owner, never cancel the new editor state.
-      cancelQueuedMove(); if (previous.gestureCursor && host.current?.style) host.current.style.cursor = ''; drag.current = null; pendingBoardMove.current = null
+      // Cancel the old gesture only if the document session still owns it.
+      if (previous.session === editor.sessionGeneration) editor.cancel()
+      cancelQueuedMove(); if (previous.gestureCursor && host.current?.style) host.current.style.cursor = ''
+      finishDragTrace(previous, ActionOutcome.cancelled, ActionReason.staleSession)
+      drag.current = null; pendingBoardMove.current = null
+      setActiveTransformKind(null); setShapePreview(null); setHeldCreation(null)
       dropGestureFollow(); restoreGpuOverlays(); retainedMove.current?.restore(); setPanning(false); setRubber(null); clearMoveGuides()
       if (host.current?.hasPointerCapture(previous.pointerId)) host.current.releasePointerCapture(previous.pointerId)
     }
@@ -5230,7 +5235,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       allowOversize:uiMode==='figma'&&!d.duplicating}:undefined
     const movePreview=placement?editor.canvasMovePreview(patches,placement,uiMode==='figma'):undefined
     const retainsParents = !placement || movePreview!.retainsParents
-    const deferReparent = import.meta.env.VITE_DESIGN_DEFER_DRAG_REPARENT === '1' &&
+    const deferReparent = isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_DEFER_DRAG_REPARENT') &&
       d.kind === 'move' && !d.cropFrame && !d.duplicating && !duplicateMove &&
       !placement?.force && editor.state.doc === d.sourceDocument &&
       !!gpuMove.current && !gpuMove.current.previewFailure?.()
