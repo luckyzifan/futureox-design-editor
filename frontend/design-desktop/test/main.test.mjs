@@ -2923,6 +2923,7 @@ test('the real host gates Windows shader cache opt-in and cold-start launch flag
     delete process.env.CORE_GPU_COLD_START_REFERENCE
     delete process.env.CORE_GPU_COLD_START_PROGRAMS
     for (const [platform, value, expectedCache, expectedColdStart] of [
+      ['win32', 'auto', undefined, true],
       ['win32', undefined, undefined, true],
       ['win32', 'on', 'AggressiveShaderCacheLimits', true],
       ['win32', 'off', undefined, true],
