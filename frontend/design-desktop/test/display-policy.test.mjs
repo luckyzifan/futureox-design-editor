@@ -172,7 +172,7 @@ test('main forwards the launch display frequency and refresh-rate-derived budget
   assert.match(policy, /powerMonitor\.on\('resume', publish\)/)
   assert.match(policy, /contents\.send\('design-desktop:display-frequency', hz\)/)
   assert.match(policy, /contents\.removeListener\('did-finish-load', reload\)/)
-  assert.match(main, /detachDisplayFrequencyListeners\(\)/)
+  assert.match(main, /refresh\.detach\(\)/)
 })
 
 test('the probe capability is forwarded as canonical, bounded arguments only', () => {
@@ -301,7 +301,7 @@ test('coalesces identical bounds only, rematching after wake, reload and failed 
     if (hz === null) throw Error('temporary display failure')
     return { displayFrequency: hz }
   } })
-  const detach = watchWindowDisplayFrequency(window, screen, power)
+  const { detach } = watchWindowDisplayFrequency(window, screen, power)
   webContents.emit('did-finish-load')
   for (let i = 0; i < 100; i++) { window.emit('move'); window.emit('resize') }
   assert.equal(matches, 1)

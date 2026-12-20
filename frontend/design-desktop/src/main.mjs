@@ -1332,6 +1332,7 @@ register('diagnostics-write', async value => {
   diagnosticWritePending = true
   try { await diagnosticFiles.write(value); return {ok:true} } finally { diagnosticWritePending = false }
 }, false)
+let windowRefresh
 register('renderer-ready', (locale) => {
   if (locale !== undefined && locale !== 'en' && locale !== 'zh-CN') throw new TypeError('Unsupported interface locale')
   rendererReady = true
@@ -1340,7 +1341,7 @@ register('renderer-ready', (locale) => {
   else refreshEditorMenu()
   const flushed = pendingCommands.splice(0)
   for (const command of flushed) sendCommand(command)
-  pushEditorDisplayFrequency()
+  windowRefresh?.publish()
   if (pendingFiles.length > 0 && !flushed.includes('openPending')) {
     let headFormat
     try { headFormat = pendingFileFormatForNativePath(pendingFiles[0]) } catch { headFormat = undefined }
@@ -2916,7 +2917,8 @@ async function buildWindow() {
   ownedWindow.on('move', () => constrainEditorWindow(ownedWindow, { fitBounds: false }))
   for (const event of ['unmaximize', 'leave-full-screen'])
     ownedWindow.on(event, () => constrainEditorWindow(ownedWindow))
-  const detachDisplayFrequencyListeners = watchWindowDisplayFrequency(ownedWindow, screen, powerMonitor)
+  const refresh = watchWindowDisplayFrequency(ownedWindow, screen, powerMonitor)
+  windowRefresh = refresh
   petHost?.attachEditor(ownedWindow)
   detachMemoryWindow()
   detachMemoryWindow = memoryCleaner.attachWindow(ownedWindow)
@@ -3037,7 +3039,8 @@ async function buildWindow() {
     })
   }
   window.on('closed', () => {
-    detachDisplayFrequencyListeners()
+    refresh.detach()
+    if (windowRefresh === refresh) windowRefresh = undefined
     memoryGovernor.stop()
     prototypeWindow.close()
     assistantWindow.close()
