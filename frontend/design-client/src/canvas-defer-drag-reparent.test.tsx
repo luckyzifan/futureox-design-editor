@@ -1,4 +1,4 @@
-// Mounted Canvas + real Editor/WASM coverage for default-on deferred
+// Mounted Canvas + real Editor/WASM coverage for opt-in deferred
 // cross-parent drag reparenting (VITE_DESIGN_DEFER_DRAG_REPARENT, exact '0'
 // kill switch). Only the render-device boundary is replaced by a GPU move
 // control double; no compositor, GPU, or pixel-quality claim.
@@ -30,6 +30,7 @@ vi.mock('./kernel/Surface', async () => {
 let dom: any, root: Root, mount: HTMLDivElement, editor: Editor, errors: unknown[][]
 let frames: Map<number, FrameRequestCallback>, frameId: number
 beforeEach(() => {
+  vi.stubEnv('VITE_DESIGN_DEFER_DRAG_REPARENT', '1')
   boundary.control = undefined
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
   for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLCanvasElement', 'Element', 'Node', 'Event', 'MouseEvent', 'WheelEvent', 'KeyboardEvent', 'FocusEvent', 'localStorage'])
@@ -113,7 +114,7 @@ async function render(doc: DesignDocument, select: string[] = []) {
 const parentOf = (doc: DesignDocument, id: string) => allParents(doc).get(id)
 const world = (doc: DesignDocument, id: string) => worldMatrix(doc, id)
 
-test('default-on multi-selection drag across parents stays deferred and commits exact world poses with undo/redo', async () => {
+test('opt-in multi-selection drag across parents stays deferred and commits exact world poses with undo/redo', async () => {
   const doc = blank('Multi parent defer')
   const a = node('frame', 0, 0, 200, 200), b = node('frame', 300, 0, 200, 200), c = node('frame', 600, 0, 300, 300)
   const childA = node('rectangle', 20, 20, 40, 40), childB = node('rectangle', 20, 20, 40, 40)

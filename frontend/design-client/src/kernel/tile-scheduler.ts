@@ -119,7 +119,7 @@ export class TileFrameBudget {
   readonly timeBudgetMs: number
   readonly tileRenderBudget: number
   private readonly now: () => number
-  private readonly adaptive = import.meta.env?.VITE_DESIGN_ADAPTIVE_TILE_BUDGET === '1'
+  private readonly adaptive = import.meta.env?.VITE_DESIGN_ADAPTIVE_TILE_BUDGET !== '0'
   private predictedMs = 0
   private batchStartMs = 0
   private batchCount = 0
@@ -248,7 +248,7 @@ export class TileFillScheduler {
     const prioritized = prioritizeTileFill(tiles, this.config.viewport)
     this.onScreen = prioritized.onScreen
     this.offScreen = prioritized.offScreen
-    if (import.meta.env?.VITE_DESIGN_ADAPTIVE_TILE_BUDGET === '1') {
+    if (import.meta.env?.VITE_DESIGN_ADAPTIVE_TILE_BUDGET !== '0') {
       // Stable partition: required work before speculative rim tiles,
       // preserving viewport distance and deterministic ties in each group.
       this.offScreen.sort((a, b) => Number(!!a.prefetch) - Number(!!b.prefetch))

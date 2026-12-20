@@ -274,6 +274,7 @@ test('entered nested child drag edits only child; copied frame descendants get i
  const pasted=editor.state.doc;await act(async()=>editor.update([copiedChild],{width:120.5,name:'Independent'},'Edit pasted child'));expect(editor.state.doc.nodes[child.id]).toEqual(before.nodes[child.id]);await act(async()=>editor.undo());expect(editor.state.doc).toEqual(pasted);await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before);expect(editor.canUndo).toBe(false)
 })
 test('a continuing cross-frame drag keeps its GPU owner in the starting parent until release commits the exact reparent',async()=>{
+ vi.stubEnv('VITE_DESIGN_DEFER_DRAG_REPARENT','1')
  const a=node('frame',0,0,200,200),b=node('frame',300,0,200,200),child=node('rectangle',20,20,40,40)
  a.children=[child.id];const before=await render([a,b,child],[a.id,b.id]);await act(async()=>editor.select([child.id]))
  const end=vi.fn(),apply=vi.fn((_document:typeof before,patches:Record<string,Partial<DesignNode>>)=>({
@@ -289,7 +290,7 @@ test('a continuing cross-frame drag keeps its GPU owner in the starting parent u
  expect(apply).toHaveBeenCalledTimes(1);expect(end).not.toHaveBeenCalled()
  await act(async()=>pointer('pointermove',350,40))
  await act(async()=>{const batch=[...frames.values()];frames.clear();batch.forEach(fn=>fn(performance.now()))})
- // Default-on deferred reparenting keeps the authored tree in the starting
+ // Opt-in deferred reparenting keeps the authored tree in the starting
  // parent while the compositor follows the pointer.
  expect(apply).toHaveBeenCalledTimes(2);expect(end).not.toHaveBeenCalled()
  expect(editor.state.doc.nodes[a.id].children).toEqual([child.id])
