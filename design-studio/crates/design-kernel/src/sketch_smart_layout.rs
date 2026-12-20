@@ -67,19 +67,22 @@ pub(crate) struct ArchivedChild {
 }
 
 fn number(value: Option<&Value>) -> Option<f64> {
-    value.and_then(Value::as_f64).filter(|value| value.is_finite())
+    value
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
 }
 
-fn raw_model_on_id<'a>(doc: &'a Document, id: &str) -> Option<&'a str> {
+fn raw_model_on_id_with_metadata<'a>(
+    doc: &'a Document,
+    node_metadata: Option<&'a serde_json::Map<String, Value>>,
+    id: &str,
+) -> Option<&'a str> {
     let node = doc.nodes.get(id)?;
     node.bindings
         .get(MODEL_BINDING)
         .map(String::as_str)
         .or_else(|| {
-            doc.design_system
-                .as_ref()?
-                .sketch_containers
-                .get("nodeMetadata")?
+            node_metadata?
                 .get(id)?
                 .get("bindings")?
                 .get(MODEL_BINDING)?
@@ -91,22 +94,35 @@ fn raw_model_on_id<'a>(doc: &'a Document, id: &str) -> Option<&'a str> {
 /// a plain `.fd` save keeps them on the node. Symbol instances inherit their
 /// master's Smart Layout when they do not override it, and nested Smart Layout
 /// groups materialized inside an instance resolve through `instance_origin`.
-fn raw_model<'a>(doc: &'a Document, id: &str) -> Option<&'a str> {
-    if let Some(raw) = raw_model_on_id(doc, id) {
-        return Some(raw);
+fn raw_model_source<'a>(
+    doc: &'a Document,
+    node_metadata: Option<&'a serde_json::Map<String, Value>>,
+    id: &'a str,
+) -> Option<(&'a str, &'a str)> {
+    if let Some(raw) = raw_model_on_id_with_metadata(doc, node_metadata, id) {
+        return Some((id, raw));
     }
     let node = doc.nodes.get(id)?;
     if let Some(instance) = node.instance.as_deref()
-        && let Some(raw) = raw_model_on_id(doc, &instance.component_id)
+        && let Some(raw) = raw_model_on_id_with_metadata(doc, node_metadata, &instance.component_id)
     {
-        return Some(raw);
+        return Some((instance.component_id.as_str(), raw));
     }
     if let Some(origin) = node.instance_origin.as_deref()
-        && let Some(raw) = raw_model_on_id(doc, &origin.source)
+        && let Some(raw) = raw_model_on_id_with_metadata(doc, node_metadata, &origin.source)
     {
-        return Some(raw);
+        return Some((origin.source.as_str(), raw));
     }
     None
+}
+
+fn raw_model<'a>(doc: &'a Document, id: &'a str) -> Option<&'a str> {
+    let node_metadata = doc
+        .design_system
+        .as_ref()
+        .and_then(|ds| ds.sketch_containers.get("nodeMetadata"))
+        .and_then(Value::as_object);
+    raw_model_source(doc, node_metadata, id).map(|(_, raw)| raw)
 }
 
 fn child_stable_id(child: &Node) -> &str {
@@ -119,6 +135,121 @@ fn child_stable_id(child: &Node) -> &str {
 
 fn model(doc: &Document, id: &str) -> Option<SmartLayoutModel> {
     serde_json::from_str(raw_model(doc, id)?).ok()
+}
+
+fn parse_valid_model(raw: &str) -> Option<SmartLayoutModel> {
+    let parsed: SmartLayoutModel = serde_json::from_str(raw).ok()?;
+    (parsed.axis <= 1 && parsed.anchor <= 2 && parsed.gap.is_finite()).then_some(parsed)
+}
+
+struct CachedSmartLayout {
+    model: SmartLayoutModel,
+    plan: FlowPlan,
+}
+
+/// Pre-parsed Sketch Smart Layout models and their flow plans for one layout
+/// solve. Neither bindings nor `sketch_containers` mutate during the fixed-point
+/// loop, so parsing and deduplicating by source node once avoids repeating JSON
+/// decoding and baseline sorting up to 68×2 times per node.
+#[derive(Default)]
+pub(crate) struct SmartLayoutCache {
+    by_node: std::collections::HashMap<String, std::sync::Arc<CachedSmartLayout>>,
+}
+
+impl SmartLayoutCache {
+    fn visit_node<'a>(
+        doc: &'a Document,
+        node_metadata: Option<&'a serde_json::Map<String, Value>>,
+        parsed_sources: &mut std::collections::HashMap<
+            &'a str,
+            Option<std::sync::Arc<CachedSmartLayout>>,
+        >,
+        by_node: &mut std::collections::HashMap<String, std::sync::Arc<CachedSmartLayout>>,
+        id: &'a str,
+        node: &'a Node,
+    ) {
+        if node.graphic
+            || node
+                .layout
+                .as_ref()
+                .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+        {
+            return;
+        }
+        let Some((source_id, raw)) = raw_model_source(doc, node_metadata, id) else {
+            return;
+        };
+        let entry = parsed_sources.entry(source_id).or_insert_with(|| {
+            let model = parse_valid_model(raw)?;
+            let plan = active_plan(&model);
+            Some(std::sync::Arc::new(CachedSmartLayout { model, plan }))
+        });
+        if let Some(cached) = entry {
+            by_node.insert(id.to_owned(), std::sync::Arc::clone(cached));
+        }
+    }
+
+    pub(crate) fn build<'a>(doc: &'a Document, scope: Option<&'a [String]>) -> Self {
+        let node_metadata = doc
+            .design_system
+            .as_ref()
+            .and_then(|ds| ds.sketch_containers.get("nodeMetadata"))
+            .and_then(Value::as_object);
+        let mut parsed_sources = std::collections::HashMap::new();
+        let mut by_node = std::collections::HashMap::new();
+        if let Some(ids) = scope {
+            for id in ids {
+                if let Some(node) = doc.nodes.get(id) {
+                    Self::visit_node(
+                        doc,
+                        node_metadata,
+                        &mut parsed_sources,
+                        &mut by_node,
+                        id.as_str(),
+                        node,
+                    );
+                }
+            }
+        } else {
+            for (id, node) in &doc.nodes {
+                Self::visit_node(
+                    doc,
+                    node_metadata,
+                    &mut parsed_sources,
+                    &mut by_node,
+                    id.as_str(),
+                    node,
+                );
+            }
+        }
+        Self { by_node }
+    }
+
+    #[inline]
+    pub(crate) fn has_model(&self, node: &Node) -> bool {
+        if self.by_node.is_empty()
+            || node.graphic
+            || node
+                .layout
+                .as_ref()
+                .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+            || !identity_rows(node)
+        {
+            return false;
+        }
+        self.by_node.contains_key(&node.id)
+    }
+
+    #[inline]
+    pub(crate) fn reflow(&self, doc: &mut Document, id: &str) {
+        if self.by_node.is_empty() {
+            return;
+        }
+        let Some(cached) = self.by_node.get(id) else {
+            return;
+        };
+        reflow_with_plan(doc, id, &cached.model, &cached.plan);
+    }
 }
 
 /// True only when `reflow` can actually own this node. Callers use it to keep
@@ -143,7 +274,10 @@ pub(crate) fn has_model(doc: &Document, node: &Node) -> bool {
 pub(crate) fn model_from_layer(layer: &Value) -> Option<String> {
     let layout = layer.get("groupLayout")?;
     let class = layout.get("_class").and_then(Value::as_str)?;
-    if !matches!(class, "MSImmutableInferredGroupLayout" | "MSInferredGroupLayout") {
+    if !matches!(
+        class,
+        "MSImmutableInferredGroupLayout" | "MSInferredGroupLayout"
+    ) {
         return None;
     }
     let axis = match layout.get("axis")?.as_u64()? {
@@ -151,7 +285,11 @@ pub(crate) fn model_from_layer(layer: &Value) -> Option<String> {
         1 => 1,
         _ => return None,
     };
-    let anchor = match layout.get("layoutAnchor").and_then(Value::as_u64).unwrap_or(0) {
+    let anchor = match layout
+        .get("layoutAnchor")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+    {
         0 => 0,
         1 => 1,
         2 => 2,
@@ -164,8 +302,15 @@ pub(crate) fn model_from_layer(layer: &Value) -> Option<String> {
     let main_extent = number(frame.get(main_key))?;
     let cross_extent = number(frame.get(cross_size_key)).unwrap_or(0.);
     let mut baseline = Vec::new();
-    for child in layer.get("layers").and_then(Value::as_array).into_iter().flatten() {
-        let Some(child_frame) = child.get("frame") else { continue };
+    for child in layer
+        .get("layers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(child_frame) = child.get("frame") else {
+            continue;
+        };
         let main = number(child_frame.get(if axis == 0 { "x" } else { "y" })).unwrap_or(0.);
         let size = number(child_frame.get(main_key)).unwrap_or(0.);
         let cross = number(child_frame.get(cross_pos)).unwrap_or(0.);
@@ -183,7 +328,10 @@ pub(crate) fn model_from_layer(layer: &Value) -> Option<String> {
                 .get("do_objectID")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
-            visible: child.get("isVisible").and_then(Value::as_bool).unwrap_or(true),
+            visible: child
+                .get("isVisible")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
             main,
             size,
             cross,
@@ -253,7 +401,10 @@ fn archived_span(child: &ArchivedChild, axis: usize, declared: usize) -> (f64, f
 
 fn has_cross_measurements(model: &SmartLayoutModel) -> bool {
     model.cross_extent > FLOW_EPS
-        || model.baseline.iter().any(|child| child.cross.abs() > FLOW_EPS || child.cross_size > FLOW_EPS)
+        || model
+            .baseline
+            .iter()
+            .any(|child| child.cross.abs() > FLOW_EPS || child.cross_size > FLOW_EPS)
 }
 
 /// A full-bleed layer covers every other visible sibling and is strictly longer
@@ -268,7 +419,10 @@ fn is_background(baseline: &[ArchivedChild], index: usize, axis: usize, declared
         }
         saw_other = true;
         let (other_start, other_size) = archived_span(child, axis, declared);
-        if start > other_start + FLOW_EPS || end + FLOW_EPS < other_start + other_size || size <= other_size + FLOW_EPS {
+        if start > other_start + FLOW_EPS
+            || end + FLOW_EPS < other_start + other_size
+            || size <= other_size + FLOW_EPS
+        {
             return false;
         }
     }
@@ -277,7 +431,11 @@ fn is_background(baseline: &[ArchivedChild], index: usize, axis: usize, declared
 
 fn flow_plan(model: &SmartLayoutModel, axis: usize) -> FlowPlan {
     let declared = model.axis as usize;
-    let authored = if axis == declared { model.group_size } else { model.cross_extent };
+    let authored = if axis == declared {
+        model.group_size
+    } else {
+        model.cross_extent
+    };
     let visible_indices: Vec<usize> = model
         .baseline
         .iter()
@@ -366,7 +524,9 @@ fn flow_plan(model: &SmartLayoutModel, axis: usize) -> FlowPlan {
             } else {
                 let first_raw_gap = flow
                     .get(1)
-                    .map(|&next| archived_span(&model.baseline[next], axis, declared).0 - (at + size))
+                    .map(|&next| {
+                        archived_span(&model.baseline[next], axis, declared).0 - (at + size)
+                    })
                     .unwrap_or(0.);
                 if at >= -FLOW_EPS && first_raw_gap >= -FLOW_EPS {
                     at
@@ -407,7 +567,16 @@ fn flow_plan(model: &SmartLayoutModel, axis: usize) -> FlowPlan {
         .copied()
         .or_else(|| gaps.first().copied())
         .unwrap_or(0.);
-    FlowPlan { axis, gap, leading, trailing, authored, flow, background, gaps }
+    FlowPlan {
+        axis,
+        gap,
+        leading,
+        trailing,
+        authored,
+        flow,
+        background,
+        gaps,
+    }
 }
 
 fn spread_along(model: &SmartLayoutModel, plan: &FlowPlan) -> bool {
@@ -501,20 +670,33 @@ fn try_collapsed(
         visible.push(child.visible);
         let archived = &model.baseline[index];
         let sizing = child.sizing_value();
-        let hug = if axis == 0 { sizing.width } else { sizing.height } == crate::layout::SizeMode::Hug;
+        let hug = if axis == 0 {
+            sizing.width
+        } else {
+            sizing.height
+        } == crate::layout::SizeMode::Hug;
         // The display shaper may measure a different extent from Sketch.
         // A sibling edit keeps an untouched native label's allocated slot.
         let stable_id = child_stable_id(child);
         let native_slot = if hug && archived.text.as_deref() == Some(child.text.as_str()) {
-            doc.design_system.as_ref()
+            doc.design_system
+                .as_ref()
                 .and_then(|system| system.sketch_containers.get("textSourceLayouts"))
                 .and_then(|layouts| layouts.get(child_id).or_else(|| layouts.get(stable_id)))
-                .filter(|source| source.get("format").is_none() && source["frame"].is_object()
-                    && (sizing.width == crate::layout::SizeMode::Hug || source["width"].as_f64() == Some(child.width))
-                    && (sizing.height == crate::layout::SizeMode::Hug || source["height"].as_f64() == Some(child.height))
-                    && crate::interop::text_layout_signature_matches(child, source))
+                .filter(|source| {
+                    source.get("format").is_none()
+                        && source["frame"].is_object()
+                        && (sizing.width == crate::layout::SizeMode::Hug
+                            || source["width"].as_f64() == Some(child.width))
+                        && (sizing.height == crate::layout::SizeMode::Hug
+                            || source["height"].as_f64() == Some(child.height))
+                        && crate::interop::text_layout_signature_matches(child, source)
+                })
                 .and_then(|source| source[if axis == 0 { "width" } else { "height" }].as_f64())
-                .filter(|extent| *extent > 0. && *extent == archived_span(archived, axis, usize::from(model.axis)).1)
+                .filter(|extent| {
+                    *extent > 0.
+                        && *extent == archived_span(archived, axis, usize::from(model.axis)).1
+                })
         } else {
             None
         };
@@ -529,9 +711,15 @@ fn try_collapsed(
     Some((placements, target))
 }
 
-fn collapsed_positions(plan: &FlowPlan, visible: &[bool], sizes: &[f64]) -> (Vec<Option<f64>>, f64) {
+fn collapsed_positions(
+    plan: &FlowPlan,
+    visible: &[bool],
+    sizes: &[f64],
+) -> (Vec<Option<f64>>, f64) {
     let count = plan.flow.len();
-    let shown: Vec<usize> = (0..count).filter(|&index| visible.get(index).copied().unwrap_or(false)).collect();
+    let shown: Vec<usize> = (0..count)
+        .filter(|&index| visible.get(index).copied().unwrap_or(false))
+        .collect();
     if shown.is_empty() {
         let mut space = plan.leading;
         for index in 0..count {
@@ -560,12 +748,19 @@ fn collapsed_positions(plan: &FlowPlan, visible: &[bool], sizes: &[f64]) -> (Vec
 /// Reflow a group when its direct content no longer matches the archived
 /// frames. A pristine import is a fixed point and is left byte-for-byte
 /// untouched, including groups whose authored spacing is not uniform.
+#[allow(dead_code)]
 pub(crate) fn reflow(doc: &mut Document, id: &str) {
-    let Some(node) = doc.nodes.get(id) else { return };
+    let Some(node) = doc.nodes.get(id) else {
+        return;
+    };
     if node.graphic {
         return;
     }
-    if node.layout.as_ref().is_some_and(|layout| layout.mode != crate::layout::Flow::None) {
+    if node
+        .layout
+        .as_ref()
+        .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+    {
         return;
     }
     let Some(model) = model(doc, id) else {
@@ -575,6 +770,22 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
         return;
     }
     let plan = active_plan(&model);
+    reflow_with_plan(doc, id, &model, &plan);
+}
+
+fn reflow_with_plan(doc: &mut Document, id: &str, model: &SmartLayoutModel, plan: &FlowPlan) {
+    let Some(node) = doc.nodes.get(id) else {
+        return;
+    };
+    if node.graphic
+        || node
+            .layout
+            .as_ref()
+            .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+        || !identity_rows(node)
+    {
+        return;
+    }
     let axis = plan.axis;
     let declared = model.axis as usize;
     if plan.flow.is_empty() {
@@ -650,7 +861,7 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
         child_ids.len() == model.baseline.len()
     };
     let collapsed = can_collapse
-        .then(|| try_collapsed(doc, &baseline_to_child, &plan, &model))
+        .then(|| try_collapsed(doc, &baseline_to_child, plan, model))
         .flatten();
     let (placements, mut target) = if let Some(collapsed) = collapsed {
         collapsed
@@ -671,16 +882,23 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
                     .then(|| (index, id.clone(), main_size(child, axis)))
             })
             .collect();
-        items.sort_by(|a, b| main_position(&doc.nodes[&a.1], axis).total_cmp(&main_position(&doc.nodes[&b.1], axis)).then(a.0.cmp(&b.0)));
+        items.sort_by(|a, b| {
+            main_position(&doc.nodes[&a.1], axis)
+                .total_cmp(&main_position(&doc.nodes[&b.1], axis))
+                .then(a.0.cmp(&b.0))
+        });
         let content = items.iter().map(|(_, _, size)| *size).sum::<f64>()
             + plan.gap * items.len().saturating_sub(1) as f64;
         let target = (plan.leading + content + plan.trailing).max(0.01);
         let mut cursor = plan.leading;
-        let placements = items.into_iter().map(|(_, id, size)| {
-            let at = cursor;
-            cursor += size + plan.gap;
-            (id, at)
-        }).collect();
+        let placements = items
+            .into_iter()
+            .map(|(_, id, size)| {
+                let at = cursor;
+                cursor += size + plan.gap;
+                (id, at)
+            })
+            .collect();
         (placements, target)
     };
     let unclamped_target = target;
@@ -730,12 +948,15 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
         && let Some(child_id) = background_child_id.as_deref()
         && let Some(archived) = model.baseline.get(index)
         && let Some(child) = doc.nodes.get(child_id)
-        && child.visible && identity_rows(child)
+        && child.visible
+        && identity_rows(child)
     {
         let (inset, archived_size) = archived_span(archived, axis, declared);
         let inset_end = authored - (inset + archived_size);
         let size = (target - inset - inset_end).max(0.01);
-        let Some(child) = doc.nodes.get_mut(child_id) else { return };
+        let Some(child) = doc.nodes.get_mut(child_id) else {
+            return;
+        };
         child.transform.0[4 + axis] = inset;
         if axis == 0 {
             crate::mutation::resize(child, size, child.height);
@@ -753,11 +974,23 @@ mod tests {
     fn longest_visible_candidate_matches_exhaustive_background_classification() {
         let child = |main, size, cross, cross_size| ArchivedChild {
             id: None,
-            visible: true, main, size, cross, cross_size, text: None,
+            visible: true,
+            main,
+            size,
+            cross,
+            cross_size,
+            text: None,
         };
         let mut model = SmartLayoutModel {
-            axis: 0, anchor: 0, min_size: 0., max_size: 0., gap: 0.,
-            leading: 0., trailing: 0., group_size: 100., cross_extent: 80.,
+            axis: 0,
+            anchor: 0,
+            min_size: 0.,
+            max_size: 0.,
+            gap: 0.,
+            leading: 0.,
+            trailing: 0.,
+            group_size: 100.,
+            cross_extent: 80.,
             baseline: vec![
                 child(0., 100., 1., 30.),
                 child(0.25, 99., 0., 80.),
@@ -773,7 +1006,9 @@ mod tests {
                 }
                 for axis in 0..2 {
                     let expected: Vec<_> = (0..model.baseline.len())
-                        .filter(|&i| model.baseline[i].visible && is_background(&model.baseline, i, axis, 0))
+                        .filter(|&i| {
+                            model.baseline[i].visible && is_background(&model.baseline, i, axis, 0)
+                        })
                         .collect();
                     let plan = flow_plan(&model, axis);
                     assert_eq!(plan.background.into_iter().collect::<Vec<_>>(), expected);
@@ -796,9 +1031,33 @@ mod tests {
             group_size: 120.,
             cross_extent: 40.,
             baseline: vec![
-                ArchivedChild { id: Some("bg".into()), visible: true, main: 0., size: 120., cross: 0., cross_size: 40., text: None },
-                ArchivedChild { id: Some("icon".into()), visible: true, main: 16., size: 16., cross: 12., cross_size: 16., text: None },
-                ArchivedChild { id: Some("lbl".into()), visible: true, main: 44., size: 60., cross: 12., cross_size: 16., text: None },
+                ArchivedChild {
+                    id: Some("bg".into()),
+                    visible: true,
+                    main: 0.,
+                    size: 120.,
+                    cross: 0.,
+                    cross_size: 40.,
+                    text: None,
+                },
+                ArchivedChild {
+                    id: Some("icon".into()),
+                    visible: true,
+                    main: 16.,
+                    size: 16.,
+                    cross: 12.,
+                    cross_size: 16.,
+                    text: None,
+                },
+                ArchivedChild {
+                    id: Some("lbl".into()),
+                    visible: true,
+                    main: 44.,
+                    size: 60.,
+                    cross: 12.,
+                    cross_size: 16.,
+                    text: None,
+                },
             ],
         })
         .unwrap();
@@ -813,8 +1072,24 @@ mod tests {
             group_size: 120.,
             cross_extent: 30.,
             baseline: vec![
-                ArchivedChild { id: Some("r1".into()), visible: true, main: 10., size: 30., cross: 5., cross_size: 20., text: None },
-                ArchivedChild { id: Some("r2".into()), visible: true, main: 50., size: 60., cross: 5., cross_size: 20., text: None },
+                ArchivedChild {
+                    id: Some("r1".into()),
+                    visible: true,
+                    main: 10.,
+                    size: 30.,
+                    cross: 5.,
+                    cross_size: 20.,
+                    text: None,
+                },
+                ArchivedChild {
+                    id: Some("r2".into()),
+                    visible: true,
+                    main: 50.,
+                    size: 60.,
+                    cross: 5.,
+                    cross_size: 20.,
+                    text: None,
+                },
             ],
         })
         .unwrap();
@@ -862,7 +1137,11 @@ mod tests {
 
         // 1) Symbol Instance reflows from 120 -> 92, bg -> 92, lbl.x -> 16.
         let inst = &doc.nodes["inst"];
-        assert!((inst.width - 92.).abs() < 1e-6, "inst.width = {}", inst.width);
+        assert!(
+            (inst.width - 92.).abs() < 1e-6,
+            "inst.width = {}",
+            inst.width
+        );
         let inst_bg = doc.nodes[&inst.children[0]].width;
         let inst_lbl_x = doc.nodes[&inst.children[2]].transform.0[4];
         assert!((inst_bg - 92.).abs() < 1e-6, "bg.width = {inst_bg}");
@@ -871,7 +1150,11 @@ mod tests {
         // 2) Nested Smart Layout group inside Symbol Instance reflows 120 -> 80, r2.x -> 10.
         let card_row_id = &doc.nodes["card_inst"].children[0];
         let card_row = &doc.nodes[card_row_id];
-        assert!((card_row.width - 80.).abs() < 1e-6, "nested row.width = {}", card_row.width);
+        assert!(
+            (card_row.width - 80.).abs() < 1e-6,
+            "nested row.width = {}",
+            card_row.width
+        );
         let r2_x = doc.nodes[&card_row.children[1]].transform.0[4];
         assert!((r2_x - 10.).abs() < 1e-6, "nested r2.x = {r2_x}");
     }
@@ -890,9 +1173,33 @@ mod tests {
             group_size: 140.,
             cross_extent: 40.,
             baseline: vec![
-                ArchivedChild { id: Some("bg".into()), visible: true, main: 0., size: 140., cross: 0., cross_size: 40., text: None },
-                ArchivedChild { id: Some("badge".into()), visible: false, main: 16., size: 20., cross: 10., cross_size: 20., text: None },
-                ArchivedChild { id: Some("txt".into()), visible: true, main: 16., size: 108., cross: 10., cross_size: 20., text: None },
+                ArchivedChild {
+                    id: Some("bg".into()),
+                    visible: true,
+                    main: 0.,
+                    size: 140.,
+                    cross: 0.,
+                    cross_size: 40.,
+                    text: None,
+                },
+                ArchivedChild {
+                    id: Some("badge".into()),
+                    visible: false,
+                    main: 16.,
+                    size: 20.,
+                    cross: 10.,
+                    cross_size: 20.,
+                    text: None,
+                },
+                ArchivedChild {
+                    id: Some("txt".into()),
+                    visible: true,
+                    main: 16.,
+                    size: 108.,
+                    cross: 10.,
+                    cross_size: 20.,
+                    text: None,
+                },
             ],
         })
         .unwrap();
@@ -922,8 +1229,15 @@ mod tests {
         reflow(&mut doc, "grp");
         let badge_end = doc.nodes["badge"].transform.0[4] + doc.nodes["badge"].width;
         let txt_start = doc.nodes["txt"].transform.0[4];
-        assert!(txt_start >= badge_end - 1e-6, "txt ({txt_start}) must not overlap badge (ends at {badge_end})");
-        assert!(doc.nodes["grp"].width >= 160. - 1e-6, "group must expand: {}", doc.nodes["grp"].width);
+        assert!(
+            txt_start >= badge_end - 1e-6,
+            "txt ({txt_start}) must not overlap badge (ends at {badge_end})"
+        );
+        assert!(
+            doc.nodes["grp"].width >= 160. - 1e-6,
+            "group must expand: {}",
+            doc.nodes["grp"].width
+        );
         assert!((doc.nodes["bg"].width - doc.nodes["grp"].width).abs() < 1e-6);
     }
 
@@ -941,9 +1255,33 @@ mod tests {
             group_size: 80.,
             cross_extent: 32.,
             baseline: vec![
-                ArchivedChild { id: Some("bg".into()), visible: true, main: 0., size: 80., cross: 0., cross_size: 32., text: None },
-                ArchivedChild { id: Some("badge".into()), visible: true, main: 8., size: 20., cross: 6., cross_size: 20., text: None },
-                ArchivedChild { id: Some("txt".into()), visible: true, main: 36., size: 36., cross: 6., cross_size: 20., text: None },
+                ArchivedChild {
+                    id: Some("bg".into()),
+                    visible: true,
+                    main: 0.,
+                    size: 80.,
+                    cross: 0.,
+                    cross_size: 32.,
+                    text: None,
+                },
+                ArchivedChild {
+                    id: Some("badge".into()),
+                    visible: true,
+                    main: 8.,
+                    size: 20.,
+                    cross: 6.,
+                    cross_size: 20.,
+                    text: None,
+                },
+                ArchivedChild {
+                    id: Some("txt".into()),
+                    visible: true,
+                    main: 36.,
+                    size: 36.,
+                    cross: 6.,
+                    cross_size: 20.,
+                    text: None,
+                },
             ],
         })
         .unwrap();
@@ -964,7 +1302,11 @@ mod tests {
         }))
         .unwrap();
         reflow(&mut doc, "grp");
-        assert!((doc.nodes["badge"].width - 20.).abs() < 1e-6, "badge was stretched: {}", doc.nodes["badge"].width);
+        assert!(
+            (doc.nodes["badge"].width - 20.).abs() < 1e-6,
+            "badge was stretched: {}",
+            doc.nodes["badge"].width
+        );
         assert!((doc.nodes["badge"].transform.0[4] - 8.).abs() < 1e-6);
         assert!((doc.nodes["txt"].transform.0[4] - 36.).abs() < 1e-6);
     }

@@ -121,3 +121,25 @@ test('the camera-free shell stays a strict opt-in flag', () => {
     assert.equal(isOptInFlagEnabled({ VITE_DESIGN_CANVAS_CAMERA_FREE: bad }, 'VITE_DESIGN_CANVAS_CAMERA_FREE'), false)
   assert.equal(isOptInFlagEnabled({ VITE_DESIGN_CANVAS_CAMERA_FREE: '1' }, 'VITE_DESIGN_CANVAS_CAMERA_FREE'), true)
 })
+
+test('disabling imperative projection publishes the latest pan without another frame', () => {
+  const source = signal()
+  let enabled = true
+  const store = new PanStableFrames(source, () => enabled)
+  const start = frame(), end = { ...start, view: camera(42, 7) }
+  source.publish(start)
+  const initial = store.getSnapshot()
+  source.publish(end)
+  assert.equal(store.getSnapshot(), initial)
+  enabled = false
+  const settled = store.getSnapshot()
+  assert.equal(settled.frame, end)
+  assert.equal(store.getSnapshot(), settled)
+})
+
+test('exchanging optional frame fields cannot be folded into a pan', () => {
+  const first = frame()
+  const a = { ...first, oldField: undefined }
+  const b = { ...first, newField: undefined, view: camera(1, 0) }
+  assert.equal(isPanOnlyFrameChange(a, b), false)
+})

@@ -142,6 +142,7 @@ function actionVariable(a: PrototypeAction) { return a.targetVariable || a.targe
 function actionDataVariable(a: PrototypeAction) { return a.targetVariableData?.id || a.targetVariable || (a.kind === 'set-variable' ? a.target : undefined) }
 export function variableReferences(doc: DesignDocument, id: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string[] {
   const result: string[] = []
+  const styleRefPrefix = ({ en: 'Shared style', 'zh-CN': '共享样式' } as const)[locale]
   for (const v of Object.values(doc.designSystem?.variables || {}))
     for (const [mode, value] of Object.entries(v.values))
       if (typeof value === 'object' && value.alias === id)
@@ -149,6 +150,9 @@ export function variableReferences(doc: DesignDocument, id: string, locale: 'zh-
   for (const n of Object.values(doc.nodes)) for (const { label, value } of refs(n, locale))
     for (const [path, target] of Object.entries(value.bindings || {}))
       if (target === id) result.push(`${label} · ${path}`)
+  for (const [styleId, style] of Object.entries(doc.designSystem?.styles || {}))
+    for (const [path, target] of Object.entries(style.bindings || {}))
+      if (target === id) result.push(`${styleRefPrefix}「${style.name || styleId}」· ${path}`)
   for (const [nodeId, events] of Object.entries(doc.prototype?.interactions || {}))
     events.forEach((event, ei) => {
       if (event.condition?.variable === id)
