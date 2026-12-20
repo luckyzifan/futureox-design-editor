@@ -2721,7 +2721,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'clone' || op === 'group' || op === 'ungroup' || op === 'component' || op === 'componentFromNode' || op === 'combineVariants' || op === 'instance' || op === 'detach' || op === 'boolean') {
         flushQueued()
         if (op === 'clone') {
-          const duplicated = execute('batch.apply', { operations: [{ method: 'node.duplicate', params: { ids: [shortText(body.id, 'id', 80)] } }], label: `Plugin: ${pluginName}`.slice(0, 200) }, true) as { operations?: { result?: { ids?: string[] } }[] }
+          const duplicated = execute('batch.apply', { operations: [{ method: 'node.duplicate', params: { ids: [shortText(body.id, 'id', 80)], ...(options.sketchCompatibility ? {} : { selectCopies: false }) } }], label: `Plugin: ${pluginName}`.slice(0, 200) }, true) as { operations?: { result?: { ids?: string[] } }[] }
           flushes += 1
           const id = duplicated.operations?.[0]?.result?.ids?.[0]
           if (!id) throw new PluginApiError('plugin_failed', 'Clone did not return a node')
