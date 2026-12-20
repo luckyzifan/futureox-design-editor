@@ -101,19 +101,23 @@ export class PageResidencyCache<T> {
     const preserve = new Set(kept), pendingRetire = new Set<T>()
     // Moving an object between pages moves its ownership, rather than leaving
     // two inactive owners able to dispose each other's live resource.
-    for (const [key, entry] of this.entries)
-      if (key === page || entry.values.some(value => preserve.has(value))) {
-        this.entries.delete(key)
-        for (const value of entry.values) if (!preserve.has(value)) pendingRetire.add(value)
-      }
+    for (const [key, entry] of this.entries) {
+      let shared = key === page
+      if (!shared) for (const value of entry.values) if (preserve.has(value)) { shared = true; break }
+      if (!shared) continue
+      this.entries.delete(key)
+      for (const value of entry.values) if (!preserve.has(value)) pendingRetire.add(value)
+    }
     for (const value of unique) if (!preserve.has(value)) pendingRetire.add(value)
     // Publish kept residents before retiring trimmed/replaced entries so
-    // this.values() protects any shared bitmap or handle still owned by kept.
+    // liveCacheValues() protects any shared bitmap or handle still owned by kept.
     this.entries.set(page, { values: kept, bytes: keptBytes })
     this.invalidate()
-    const liveAcrossCache = new Set(this.values())
-    for (const value of pendingRetire)
-      if (!liveAcrossCache.has(value)) this.retire(value)
+    if (pendingRetire.size) {
+      const liveAcrossCache = this.liveCacheValues()
+      for (const value of pendingRetire)
+        if (!liveAcrossCache.has(value)) this.retire(value)
+    }
     this.trim(this.limit)
     return this.entries.has(page)
   }
@@ -165,9 +169,15 @@ export class PageResidencyCache<T> {
     }
     return before !== this.entries.size
   }
+  private liveCacheValues() {
+    const seen = new Set<T>()
+    for (const entry of this.entries.values())
+      for (const value of entry.values) seen.add(value)
+    return seen
+  }
   values(): readonly T[] {
-    if (!this.estimated) return [...new Set([...this.entries.values()].flatMap(entry => entry.values))]
-    return this.cachedValues ??= [...new Set([...this.entries.values()].flatMap(entry => entry.values))]
+    if (!this.estimated) return [...this.liveCacheValues()]
+    return this.cachedValues ??= [...this.liveCacheValues()]
   }
   private remove(page: string, preserve = new Set<T>()) {
     for (const value of this.take(page, false) || []) if (!preserve.has(value)) this.retire(value)
