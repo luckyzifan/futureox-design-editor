@@ -13,3 +13,4 @@
 | `fig-v106-schema-1cf04ce62.bin` | 由项目 MIT 版本 `1cf04ce62` 的 FIG 导出器在所有扩展关闭时生成。仅含容器头和压缩 Kiwi schema，不含文档内容。用其重编码当前导出记录，校验历史 SHA-256 |
 
 恢复时逐字节沿用 Git 中封存的输入。新增夹具记录来源和许可信息。测试贡献指南
+| `plugin-compat-20261219/` | 2026-12-19 下载的 Figma plugin-samples / 社区插件与 SketchAPI 官方示例构建夹具（MIT；来源提交见该目录 README），供真实插件安装/执行兼容测试 |
