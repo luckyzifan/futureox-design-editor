@@ -1,4 +1,5 @@
 import { assertFdAppendSupported } from './fd-extensions'
+import { copySketchOrdinaryGroupBinding } from './sketch-node-bindings'
 import { cloneValue } from './draft'
 import { defaultColorSettings } from './color'
 import { node, uid, type Bounds, type DesignDocument, type Page } from './model'
@@ -66,6 +67,7 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
     n.id = ids.get(original.id)!
     if (sourceKeys.has(original.id)) n.componentKey = original.id
     n.children = n.children.map(id => ids.get(id)!)
+    copySketchOrdinaryGroupBinding(source, original, target, n)
     target.nodes[n.id] = n
   }
   // Figma's measured Hug boxes are keyed by authored text or instance owner.

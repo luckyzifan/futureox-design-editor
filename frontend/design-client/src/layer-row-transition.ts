@@ -1,5 +1,5 @@
 import { layerFlowOrder } from './layer-order'
-import { immutableDocument } from './immutable-document'
+import { immutableDocument, projectedNode } from './immutable-document'
 import type { DesignDocument, DesignNode } from './model'
 
 // A constant-size, weakly owned certificate of an already computed document
@@ -13,7 +13,7 @@ export function sameLayerChildren(a: readonly string[], b: readonly string[]) {
 export function certifyLayerTransition(before: DesignDocument, after: DesignDocument, changed: Record<string, DesignNode | null>) {
   let topology = false, names = false, flow = false
   for (const id of Object.keys(changed)) {
-    const a = before.nodes[id], b = after.nodes[id]
+    const a = projectedNode(before,id), b = projectedNode(after,id)
     if (!a || !b) { topology = true; names = true; flow = true; continue }
     topology ||= !sameLayerChildren(a.children, b.children)
     names ||= a.name !== b.name

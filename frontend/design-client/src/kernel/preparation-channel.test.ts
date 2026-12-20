@@ -82,6 +82,19 @@ test('cancelled in-flight packet releases its consumer but fences physical prepa
   expect((await latest).value).toEqual(new Uint8Array([2]))
 })
 
+test('dispatched preparation releases its argument references while awaiting the physical reply', async () => {
+  const { client, server } = fixture(), received: any[] = []
+  server.onmessage = event => { received.push(event.data) }
+  const payload = '{"large":"' + 'x'.repeat(1024 * 1024) + '"}'
+  const pending = client.request('canvas', 'compile_gpu_packet', [payload], new AbortController().signal)
+  await vi.waitFor(() => expect(received).toHaveLength(1))
+  expect(received[0].args).toEqual([payload])
+  const inFlight = Reflect.get(client, 'inFlight') as Map<number, { args: unknown[] }>
+  expect([...inFlight.values()][0].args).toEqual([])
+  server.postMessage({ id: received[0].id, value: new Uint8Array([9]) })
+  expect((await pending).value).toEqual(new Uint8Array([9]))
+})
+
 test('cancelled preview preserves adjacent ordered mutation, export and readback preparation', async () => {
   const { client, server } = fixture(), events: string[] = []
   let release!: () => void

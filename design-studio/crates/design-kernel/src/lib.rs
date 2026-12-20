@@ -7,6 +7,8 @@ compile_error!(
     "Futureox Design supports 64-bit Windows only; build x86_64-pc-windows-msvc or aarch64-pc-windows-msvc"
 );
 pub mod repeat;
+#[cfg(any(target_arch = "wasm32", test))]
+mod viewport_rectangles;
 pub use futureox_design_foundation::error_codes;
 pub use futureox_design_native_accel as native_accel;
 pub mod individual_stroke;

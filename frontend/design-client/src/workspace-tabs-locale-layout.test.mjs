@@ -3,7 +3,7 @@
 // measured, not mocked. Linux Chrome is not macOS Electron, Metal, or a
 // native window work area.
 // Run: node --test src/workspace-tabs-locale-layout.test.mjs
-// Needs Chrome plus design-client node_modules (esbuild, react, react-dom, lucide-react).
+// Needs Chrome plus design-client node_modules (vite, react, react-dom, lucide-react).
 import assert from 'node:assert/strict'
 import { spawn, execSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, extname, join, sep } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
 const src = fileURLToPath(new URL('.', import.meta.url))
@@ -159,25 +159,43 @@ function summary(data) {
 
 async function measure() {
   const dir = await mkdtemp(join(tmpdir(), 'tabs-locale-'))
-  const esbuildMain = join(deps, 'esbuild', 'lib', 'main.js')
-  if (!existsSync(esbuildMain)) throw new Error(`esbuild is required at ${esbuildMain}. Install the design-client dependencies, including esbuild, react, react-dom, and lucide-react.`)
-  const { build } = await import(pathToFileURL(esbuildMain).href)
-  await build({
-    absWorkingDir: join(src, '..'),
-    entryPoints: [join(src, 'workspace-tabs-locale-probe.tsx')],
-    bundle: true,
-    outfile: join(dir, 'probe.js'),
+  const { bundleProbe } = await import('../scripts/lib/rolldown-bundle.mjs')
+  const css = []
+  const layoutPlugin = {
+    name: 'baseline-layout-assets',
+    async load(id) {
+      const file = id.split('?')[0]
+      if (overlay && file.includes(`${sep}src${sep}`)) {
+        const name = basename(file)
+        if (name === 'styles.css' || name === 'local-home.css' || name === 'LocalHome.tsx') {
+          const replacement = join(overlay, name)
+          if (existsSync(replacement)) {
+            const source = await readFile(replacement, 'utf8')
+            if (file.endsWith('.css')) { css.push(source); return 'export default {}' }
+            return source
+          }
+        }
+      }
+      if (file.endsWith('.css')) {
+        css.push(await readFile(file, 'utf8'))
+        return 'export default {}'
+      }
+      return null
+    },
+  }
+  const probe = await bundleProbe({
+    input: join(src, 'workspace-tabs-locale-probe.tsx'),
     format: 'esm',
     platform: 'browser',
-    target: 'es2022',
-    jsx: 'automatic',
+    modules: [deps],
+    moduleTypes: { '.css': 'js' },
+    jsx: 'react-jsx',
     sourcemap: 'inline',
-    legalComments: 'none',
-    nodePaths: [deps],
     define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': '{}' },
-    plugins: overlay ? [overlayPlugin(overlay)] : [],
-    logLevel: 'silent',
+    plugins: [layoutPlugin],
   })
+  await writeFile(join(dir, 'probe.js'), probe)
+  await writeFile(join(dir, 'probe.css'), css.join('\n'))
   await writeFile(join(dir, 'index.html'), html())
   const server = await serve(dir)
   const chrome = await launchChrome()
@@ -321,20 +339,6 @@ if (q.get('locale') || q.get('mode')) {
   localStorage.setItem(KEY, JSON.stringify(next))
 }
 </script><link rel="stylesheet" href="/probe.css"><style>html,body,#root{margin:0;height:100%;overflow:hidden}*,*::before,*::after{animation:none!important;transition:none!important}</style></head><body><div id="root"></div><script type="module" src="/probe.js"></script></body></html>`
-}
-
-function overlayPlugin(dir) {
-  return {
-    name: 'baseline-overlay',
-    setup(build) {
-      build.onLoad({ filter: /(?:styles\.css|local-home\.css|LocalHome\.tsx)$/ }, async (args) => {
-        if (!args.path.includes(`${sep}src${sep}`)) return null
-        const file = join(dir, basename(args.path))
-        if (!existsSync(file)) return null
-        return { contents: await readFile(file, 'utf8'), loader: file.endsWith('.css') ? 'css' : 'tsx' }
-      })
-    },
-  }
 }
 
 async function sourceText() {

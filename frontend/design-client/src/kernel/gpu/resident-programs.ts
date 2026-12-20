@@ -2,6 +2,14 @@ import type {PathMesh} from './types'
 import {CURVE_PAGE_WORDS,diffWordPages} from './resident-geometry'
 type Program=NonNullable<PathMesh['area']>
 type Entry={offset:number;length:number}
+
+/** Reserve at most one eighth of the host display allowance for historic
+ * curves. Current geometry that cannot fit still takes the exact upload path. */
+export function programHistoryWords(limitBytes: number, displayBytes: number) {
+  if (!Number.isSafeInteger(limitBytes) || limitBytes < 1 || !Number.isSafeInteger(displayBytes) || displayBytes < 0)
+    return 0
+  return Math.floor(Math.max(0, Math.min(64*1024*1024, limitBytes/8, (limitBytes-displayBytes)/2))/4)
+}
 export type ProgramUpload={offset:number;data:Uint32Array<ArrayBuffer>}
 export type ProgramPlan={
   offsets:Map<number,number>
@@ -114,18 +122,20 @@ export class ResidentPrograms {
     return {offsets, words: this.words.subarray(0, this.length), uploads, hits, hitBytes}
   }
 
-  plan(values:Float32Array,paths:Program[],gpuValidWords=0,pageWords=CURVE_PAGE_WORDS,recycle=false):ProgramPlan|undefined {
+  plan(values:Float32Array,paths:Program[],gpuValidWords=0,pageWords=CURVE_PAGE_WORDS,recycle=false,historyWords=this.maxWords):ProgramPlan|undefined {
     const found=this.lookup(values,paths)
     if(!found)return undefined
     const {source,requests,total,key,equal}=found
+    const limit = Number.isSafeInteger(historyWords) ? Math.min(this.maxWords, historyWords) : 0
+    if (total > limit) return
     let {matches}=found
     let newWords=requests.reduce((sum,p,i)=>sum+(matches[i]?0:p.count*4),0)
     const newEntries=matches.filter(e=>!e).length
     let previousGpuWords:Uint32Array|undefined
     let previousGpuLen=0
     let didReset=false
-    if(this.length+newWords>this.maxWords||this.count+newEntries>this.maxEntries){
-      if (recycle && gpuValidWords >= this.length && source.buffer !== this.words.buffer) {
+    if(this.words.length>limit||this.length+newWords>limit||this.count+newEntries>this.maxEntries){
+      if (recycle && this.words.length <= limit && gpuValidWords >= this.length && source.buffer !== this.words.buffer) {
         const replacement = this.recycle(found, newEntries)
         if (replacement) return replacement
       }
@@ -134,11 +144,11 @@ export class ResidentPrograms {
         previousGpuWords=this.words
         previousGpuLen=Math.min(this.length,gpuValidWords)
       }
-      const capacity=Math.min(this.maxWords,Math.max(4096,2**Math.ceil(Math.log2(Math.max(1,total*2)))))
+      const capacity=Math.min(limit,Math.max(4096,2**Math.ceil(Math.log2(Math.max(1,total*2)))))
       this.entries.clear();this.count=0;this.length=0
       this.words=new Uint32Array(capacity);matches=requests.map(()=>undefined);newWords=total
     } else if(this.length+newWords>this.words.length){
-      const capacity=Math.min(this.maxWords,Math.max(4096,2**Math.ceil(Math.log2(Math.max(total*2,this.length+newWords)))))
+      const capacity=Math.min(limit,Math.max(4096,2**Math.ceil(Math.log2(Math.max(total*2,this.length+newWords)))))
       const grown=new Uint32Array(capacity);grown.set(this.words.subarray(0,this.length));this.words=grown
     }
     const first=this.length,offsets=new Map<number,number>()

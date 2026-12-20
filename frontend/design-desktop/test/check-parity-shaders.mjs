@@ -3,18 +3,17 @@
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
+import { resolve } from 'node:path'
+import { bundleProbe } from '../../design-client/scripts/lib/rolldown-bundle.mjs'
 import { withGhentWindow } from './ghent-window.mjs'
 
 // The dormant driver imports raw shader files through Vite. Compile the
 // same immutable sources for this probe, without writing into dist.
 const src=fileURLToPath(new URL('../../design-client/src/kernel/gpu/',import.meta.url))
 execFileSync('python3',[fileURLToPath(new URL('../../../design-studio/scripts/generate-rational-glsl.py',import.meta.url)), '--check'])
-await withGhentWindow(async ({page,client})=>{
-  const {outputFiles}=await client('esbuild').build({
-    bundle:true, format:'iife', globalName:'probe', platform:'browser',
-    write:false, loader:{'.glsl':'text','.wgsl':'text'},
-    define:{'import.meta.env':'{}'},
-    stdin:{contents:`import {WebGlDriver} from './webgl.ts'
+await withGhentWindow(async ({page})=>{
+  const entry='virtual:parity-probe.ts'
+  const contents=`import {WebGlDriver} from './webgl.ts'
 import {parameters} from './types.ts'
 export async function run() {
   const surface = {x:0,y:0,w:1,h:1}, taps = {...surface,w:2,h:2}
@@ -57,9 +56,21 @@ export async function run() {
     exact=Array.from(await managed.readSurface(target))
   } finally { managed.dispose() }
   return {renderer,mixed,exact,tent,reversed,split}
-}`,resolveDir:src,loader:'ts'},
+}`
+  const bundle=await bundleProbe({
+    input:entry, format:'iife', name:'probe', platform:'browser',
+    moduleTypes:{'.glsl':'text','.wgsl':'text'}, define:{'import.meta.env':'{}'},
+    plugins:[{
+      name:'futureox-parity-probe',
+      resolveId(source,importer){
+        if(source===entry)return '\0'+entry
+        if(importer==='\0'+entry&&source.startsWith('.'))return resolve(src,source)
+        return null
+      },
+      load(id){return id==='\0'+entry?contents:null},
+    }],
   })
-  const data=await page.evaluate('(()=>{'+outputFiles[0].text+';return probe.run()})()')
+  const data=await page.evaluate('(()=>{'+bundle+';return probe.run()})()')
   console.log(JSON.stringify(data))
   assert.match(data.renderer,/Metal|Apple/)
   assert.doesNotMatch(data.renderer,/software|SwiftShader/i)

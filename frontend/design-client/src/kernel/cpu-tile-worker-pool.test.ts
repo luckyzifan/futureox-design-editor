@@ -191,6 +191,7 @@ test('multi-tile CPU pool distributes across bounded workers and produces bit-id
   expect(result.previewTiles).toBe(6)
   expect(multiPool.workerCount).toBe(3)
   expect(multiWorkers.length).toBe(3)
+  expect(multiWorkers.every(worker => worker.onmessage !== null && worker.onerror !== null)).toBe(true)
   // Every spawned worker participated in tile execution, and each was pinned cpuOnly=true.
   for (const w of multiWorkers) {
     const tileMsgs = w.messages.filter(m => !m.command)
@@ -202,6 +203,28 @@ test('multi-tile CPU pool distributes across bounded workers and produces bit-id
 
   const multiPixels = assembleCpuTilePixels(multiDelivered, 24, 4)
   expect(multiPixels).toEqual(singlePixels)
+  const disposable: SyntheticTileWorker[] = []
+  const disposablePool = new CpuTileWorkerPool({
+    maxWorkers: 1,
+    executionPolicy: createRenderPolicy(true),
+    documentMemoryBytes: 512 * 1024 * 1024,
+    createWorker: () => {
+      const worker = new SyntheticTileWorker(disposable.length)
+      disposable.push(worker)
+      return worker
+    },
+  })
+  await disposablePool.renderTiles({
+    document: doc,
+    serializeDocument: async d => JSON.stringify(d),
+    options: baseOptions,
+    tiles: tiles.slice(0, 1),
+  })
+  disposablePool.dispose()
+  expect(disposable).toHaveLength(1)
+  expect(disposable[0].terminated).toBe(true)
+  expect(disposable[0].onmessage).toBeNull()
+  expect(disposable[0].onerror).toBeNull()
 
   // A second batch on the same immutable document snapshot sends zero document JSON strings.
   const secondDelivered: TileResult[] = []
