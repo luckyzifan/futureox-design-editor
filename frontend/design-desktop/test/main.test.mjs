@@ -744,6 +744,19 @@ test('host forwards the automatic ceiling for a Mac with sufficient unified memo
   } finally { await state.dispose() }
 })
 
+test('host derives the Linux automatic ceiling from startup memory and the window display geometry', async () => {
+  const state = await host({
+    platform: 'linux',
+    gpuWorkingBudget: 'auto',
+    gpuStartupMemory: { total: 32 * 1024 ** 3, available: 12 * 1024 ** 3, constrained: 0 },
+    savedWindow: { version: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, maximized: false, fullscreen: false },
+    displays: [{ id: 1, scaleFactor: 2, workArea: { x: 0, y: 0, width: 2560, height: 1440 } }],
+  })
+  try {
+    assert.ok(state.window.options.webPreferences.additionalArguments.includes('--core-gpu-working-budget-mib=768'))
+  } finally { await state.dispose() }
+})
+
 test('host reports the trusted power state and forwards battery/ac transitions', async () => {
   const previous = process.env.CORE_POWER_POLICY
   delete process.env.CORE_POWER_POLICY
