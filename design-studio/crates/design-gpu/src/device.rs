@@ -138,6 +138,14 @@ pub struct NativeGpu {
     /// can render the same scene with the widened batch disabled.
     instanced_area_batch: std::cell::Cell<bool>,
     pooled_frame_buffers: std::cell::RefCell<Option<(wgpu::Buffer, wgpu::Buffer, Vec<u8>)>>,
+    /// Immutable 1x1 transparent-zero sentinel textures (byte and float),
+    /// allocated once per device instead of calling `create_texture` every frame.
+    blank_byte: (wgpu::Texture, wgpu::TextureView),
+    blank_float: (wgpu::Texture, wgpu::TextureView),
+    /// Cross-frame bounded pool of reusable render-target textures (capped at
+    /// `POOLED_FRAME_TEXTURE_BYTES`). Cleared on memory pressure or cache reset.
+    pooled_frame_textures: std::cell::RefCell<Vec<PooledTexture>>,
+    pooled_frame_texture_bytes: std::cell::Cell<u64>,
     /// Analytic segments kept across composes. Pan and drag reuse the same
     /// storage allocation; only words whose IEEE bits changed are written.
     resident_curves: std::cell::RefCell<Option<ResidentWords>>,
@@ -528,6 +536,16 @@ fn create_planes_entry(
 
 /// One device-resident decoded image: GPU handles, extent, float flag and the
 /// last compose generation that sampled it (LRU pinning).
+const POOLED_FRAME_TEXTURE_BYTES: u64 = 64 * 1024 * 1024;
+
+struct PooledTexture {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    width: u32,
+    height: u32,
+    floating: bool,
+}
+
 struct ResidentImage {
     key: Arc<str>,
     texture: wgpu::Texture,
@@ -1242,6 +1260,38 @@ impl NativeGpu {
             slide_pipeline("Sliding box 16x16 shared", "slideBoxTiled"),
             slide_pipeline("Sliding box 16-tap sums", "slideBoxTiledBlocks"),
         ];
+        let make_blank = |floating: bool| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Blank sentinel"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: if floating {
+                    wgpu::TextureFormat::Rgba32Float
+                } else {
+                    wgpu::TextureFormat::Rgba8Unorm
+                },
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST
+                    | if floating {
+                        wgpu::TextureUsages::empty()
+                    } else {
+                        wgpu::TextureUsages::STORAGE_BINDING
+                    },
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            (texture, view)
+        };
+        let blank_byte = make_blank(false);
+        let blank_float = make_blank(true);
         if let Some(error) = scope.pop().await {
             return Err(format!("Native vector pipeline: {error}"));
         }
@@ -1302,6 +1352,10 @@ impl NativeGpu {
             last_passes: std::cell::Cell::new(0),
             instanced_area_batch: std::cell::Cell::new(true),
             pooled_frame_buffers: std::cell::RefCell::new(None),
+            blank_byte,
+            blank_float,
+            pooled_frame_textures: std::cell::RefCell::new(Vec::new()),
+            pooled_frame_texture_bytes: std::cell::Cell::new(0),
             resident_curves: std::cell::RefCell::new(None),
             uniform_mirror: std::cell::RefCell::new(Vec::new()),
             instance_mirror: std::cell::RefCell::new(Vec::new()),
@@ -1529,6 +1583,8 @@ impl NativeGpu {
     pub fn clear_image_cache(&mut self) {
         let bytes = self.image_texture_bytes.replace(0);
         self.image_textures.get_mut().clear();
+        self.pooled_frame_textures.get_mut().clear();
+        self.pooled_frame_texture_bytes.set(0);
         self.images.get_mut().clear();
         self.image_generation.set(0);
         self.image_domain = None;
@@ -1950,6 +2006,7 @@ struct Texture {
     height: u32,
     busy: bool,
     floating: bool,
+    reusable: bool,
 }
 struct PendingDraw<'a> {
     pipeline: &'a wgpu::RenderPipeline,
@@ -1973,10 +2030,10 @@ pub(crate) struct Frame<'a> {
     instances: Option<wgpu::Buffer>,
     instance_data: Vec<f32>,
     instance_uploaded: usize,
-    bind_groups: HashMap<[usize; 4], wgpu::BindGroup>,
+    bind_groups: rustc_hash::FxHashMap<[usize; 4], wgpu::BindGroup>,
     /// Second/third per-plane input sets (mask, snapshot or destination
     /// surfaces) keyed by the four sample-plane texture ids.
-    plane_binds: HashMap<[usize; 4], wgpu::BindGroup>,
+    plane_binds: rustc_hash::FxHashMap<[usize; 4], wgpu::BindGroup>,
     solid_bind: OnceCell<wgpu::BindGroup>,
     pending_target: Option<usize>,
     pending_draws: Vec<PendingDraw<'a>>,
@@ -2372,8 +2429,8 @@ impl<'a> Frame<'a> {
             instances: Some(instances),
             instance_data: Vec::new(),
             instance_uploaded: 0,
-            bind_groups: HashMap::new(),
-            plane_binds: HashMap::new(),
+            bind_groups: rustc_hash::FxHashMap::default(),
+            plane_binds: rustc_hash::FxHashMap::default(),
             solid_bind: OnceCell::new(),
             pending_target: None,
             pending_draws: Vec::with_capacity(gpu.commands_per_submission),
@@ -2393,10 +2450,34 @@ impl<'a> Frame<'a> {
             ledger_frame_textures: 0,
             ledger_curves_bytes,
         };
-        // wgpu initializes every newly allocated texture to transparent zero.
-        frame.blank = frame
-            .acquire(Rect::new(0, 0, 1, 1))
-            .expect("one-pixel texture fits device limits");
+        // Reuse the device's immutable transparent-zero 1x1 sentinel instead
+        // of allocating a new GPU texture on every frame/tile compose.
+        let (blank_tex, blank_view) = if floating {
+            (&gpu.blank_float.0, &gpu.blank_float.1)
+        } else {
+            (&gpu.blank_byte.0, &gpu.blank_byte.1)
+        };
+        let blank_bytes: u64 = if floating { 16 } else { 4 };
+        frame.textures.push(Texture {
+            texture: blank_tex.clone(),
+            view: blank_view.clone(),
+            width: 1,
+            height: 1,
+            busy: true,
+            floating,
+            reusable: false,
+        });
+        frame.bytes += blank_bytes;
+        frame.ledger.alloc(GpuMemoryCategory::Texture, blank_bytes);
+        frame.ledger_frame_textures += blank_bytes;
+        frame.blank = Surface {
+            id: 0,
+            rect: Rect::new(0, 0, 1, 1),
+        };
+        if gpu.ledger.needs_free() {
+            gpu.pooled_frame_textures.borrow_mut().clear();
+            gpu.pooled_frame_texture_bytes.set(0);
+        }
         // Device-resident images join this frame's texture registry so bind
         // groups address them like any other input; their bytes count against
         // the frame budget through the seeded total. Eviction happens here,
@@ -2476,6 +2557,7 @@ impl<'a> Frame<'a> {
             height,
             busy: true,
             floating,
+            reusable: false,
         });
         Some(Surface {
             id,
@@ -2564,6 +2646,7 @@ impl<'a> Frame<'a> {
             height: rect.h,
             busy: true,
             floating,
+            reusable: false,
         });
         self.bytes += bytes;
         Ok(Surface { id, rect })
@@ -2614,33 +2697,53 @@ impl<'a> Frame<'a> {
                 self.gpu.surface_budget_bytes / (1024 * 1024)
             ));
         }
-        let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Vector layer"),
-            size: wgpu::Extent3d {
-                width: rect.w,
-                height: rect.h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: if floating {
-                wgpu::TextureFormat::Rgba32Float
-            } else {
-                wgpu::TextureFormat::Rgba8Unorm
-            },
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST
-                | if floating {
-                    wgpu::TextureUsages::empty()
-                } else {
-                    wgpu::TextureUsages::STORAGE_BINDING
-                },
-            view_formats: &[],
-        });
-        let view = texture.create_view(&Default::default());
+        let pooled = if reuse {
+            let mut pool = self.gpu.pooled_frame_textures.borrow_mut();
+            pool.iter()
+                .position(|t| t.floating == floating && t.width == rect.w && t.height == rect.h)
+                .map(|idx| {
+                    let hit = pool.swap_remove(idx);
+                    self.gpu
+                        .pooled_frame_texture_bytes
+                        .set(self.gpu.pooled_frame_texture_bytes.get().saturating_sub(required));
+                    (hit.texture, hit.view)
+                })
+        } else {
+            None
+        };
+        let (texture, view) = match pooled {
+            Some(pair) => pair,
+            None => {
+                let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("Vector layer"),
+                    size: wgpu::Extent3d {
+                        width: rect.w,
+                        height: rect.h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: if floating {
+                        wgpu::TextureFormat::Rgba32Float
+                    } else {
+                        wgpu::TextureFormat::Rgba8Unorm
+                    },
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::COPY_SRC
+                        | wgpu::TextureUsages::COPY_DST
+                        | if floating {
+                            wgpu::TextureUsages::empty()
+                        } else {
+                            wgpu::TextureUsages::STORAGE_BINDING
+                        },
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&Default::default());
+                (texture, view)
+            }
+        };
         let id = self.textures.len();
         self.textures.push(Texture {
             texture,
@@ -2649,6 +2752,7 @@ impl<'a> Frame<'a> {
             height: rect.h,
             busy: true,
             floating,
+            reusable: reuse,
         });
         self.bytes += required;
         // Constructor-side ledger hook: layer/blank textures (Figma texture
@@ -4200,6 +4304,31 @@ impl Drop for Frame<'_> {
             let mut uniforms = std::mem::take(&mut self.uniforms);
             uniforms.clear();
             *self.gpu.pooled_frame_buffers.borrow_mut() = Some((uniform, instances, uniforms));
+        }
+        if !self.gpu.device_lost.load(Ordering::Acquire) && !self.gpu.ledger.needs_free() {
+            let mut pool = self.gpu.pooled_frame_textures.borrow_mut();
+            let mut pool_bytes = self.gpu.pooled_frame_texture_bytes.get();
+            for (id, tex) in self.textures.drain(..).enumerate() {
+                if !tex.reusable
+                    || id == self.blank.id
+                    || Some(id) == self.replay_parameters
+                {
+                    continue;
+                }
+                let bytes = tex.width as u64 * tex.height as u64 * if tex.floating { 16 } else { 4 };
+                if pool_bytes.saturating_add(bytes) <= POOLED_FRAME_TEXTURE_BYTES && pool.len() < 32
+                {
+                    pool_bytes += bytes;
+                    pool.push(PooledTexture {
+                        texture: tex.texture,
+                        view: tex.view,
+                        width: tex.width,
+                        height: tex.height,
+                        floating: tex.floating,
+                    });
+                }
+            }
+            self.gpu.pooled_frame_texture_bytes.set(pool_bytes);
         }
         // Destructor-side ledger hooks: every frame-scoped resource is
         // destroyed with the frame (wgpu handles drop with it), so the four

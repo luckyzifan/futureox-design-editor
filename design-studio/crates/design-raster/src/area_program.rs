@@ -227,7 +227,11 @@ impl AreaProgram {
             return Ok(program);
         }
         let header = interval_header(rect.h, 4)?;
-        let mut data = vec![0.; header];
+        let initial_cap = header
+            .saturating_add((rect.h as usize).min(2048).saturating_mul(4 * 12))
+            .min(MAX_FLOATS);
+        let mut data = Vec::with_capacity(initial_cap);
+        data.resize(header, 0.);
         data[..4].copy_from_slice(&[3., 1., rect.w as f32, rect.h as f32]);
         let complete =
             raster::visit_sample_spans(contours, rect, even_odd, None, |row, left, right| {
@@ -296,7 +300,11 @@ impl AreaProgram {
             return Ok(Self { rect, data });
         }
         let header = interval_header(rect.h, 8)?;
-        let mut data = vec![0.; header];
+        let initial_cap = header
+            .saturating_add((rect.h as usize).min(2048).saturating_mul(8 * 12))
+            .min(MAX_FLOATS);
+        let mut data = Vec::with_capacity(initial_cap);
+        data.resize(header, 0.);
         data[..4].copy_from_slice(&[0., 1., rect.w as f32, rect.h as f32]);
         let complete = raster::visit_spans(contours, rect, even_odd, |row, left, right| {
             if data.len() + 12 > MAX_FLOATS {

@@ -64,25 +64,53 @@ fn edge(
 
 #[derive(Clone, Copy)]
 struct ActiveEdge {
-    index: usize,
-    order: usize,
+    index: u32,
+    order: u32,
     x: f64,
 }
 fn active_order(a: &ActiveEdge, b: &ActiveEdge) -> std::cmp::Ordering {
     a.x.total_cmp(&b.x).then_with(|| a.order.cmp(&b.order))
 }
 
-/// Reused within one painter. No document identity or rendered coverage is cached.
+/// Reused within one painter or thread-local span scan. No document identity
+/// or rendered coverage is cached.
 #[derive(Default)]
 pub struct RasterWorkspace {
     edges: Vec<Edge>,
-    buckets: Vec<(usize, usize)>,
-    links: Vec<usize>,
+    buckets: Vec<(u32, u32)>,
+    links: Vec<u32>,
     active: Vec<ActiveEdge>,
-    next_order: usize,
+    next_order: u32,
     vertical_only: bool,
 }
 impl RasterWorkspace {
+    const THREAD_LOCAL_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+    fn approx_bytes(&self) -> usize {
+        self.edges.capacity() * std::mem::size_of::<Edge>()
+            + self.buckets.capacity() * std::mem::size_of::<(u32, u32)>()
+            + self.links.capacity() * std::mem::size_of::<u32>()
+            + self.active.capacity() * std::mem::size_of::<ActiveEdge>()
+    }
+
+    pub(super) fn with_thread_local<R>(f: impl FnOnce(&mut Self) -> R) -> R {
+        thread_local! {
+            static WORKSPACE: std::cell::RefCell<RasterWorkspace> =
+                std::cell::RefCell::new(RasterWorkspace::default());
+        }
+        WORKSPACE.with(|cell| {
+            if let Ok(mut ws) = cell.try_borrow_mut() {
+                let out = f(&mut ws);
+                if ws.approx_bytes() > Self::THREAD_LOCAL_MAX_BYTES {
+                    *ws = Self::default();
+                }
+                out
+            } else {
+                let mut ws = Self::default();
+                f(&mut ws)
+            }
+        })
+    }
     fn prepare(
         &mut self,
         cs: &[Contour],
@@ -122,7 +150,7 @@ impl RasterWorkspace {
 
     fn activate(&mut self, index: usize) {
         self.active.push(ActiveEdge {
-            index,
+            index: index as u32,
             order: self.next_order,
             x: 0.,
         });
@@ -134,7 +162,7 @@ impl RasterWorkspace {
             if i % 256 == 0 {
                 checkpoint()?;
             }
-            active.x = self.edges[active.index].crossing(y);
+            active.x = self.edges[active.index as usize].crossing(y);
         }
         // Like tiny-skia's active-edge repair, exploit order from the preceding
         // row. Recompute x with the original formula; never accumulate slope.
@@ -216,7 +244,7 @@ impl RasterWorkspace {
                 // Also runs on empty/retraced rows, before any output callback.
                 checkpoint()?;
                 let py = f64::from(y) + crate::sampling::SAMPLE_OFFSETS[index].1;
-                self.active.retain(|a| self.edges[a.index].b.y > py);
+                self.active.retain(|a| self.edges[a.index as usize].b.y > py);
                 while next < self.edges.len() && self.edges[next].a.y <= py {
                     if next % 256 == 0 {
                         checkpoint()?;
@@ -228,7 +256,9 @@ impl RasterWorkspace {
                 }
                 self.order_active(py)?;
                 if !emit_crossings(
-                    self.active.iter().map(|a| (a.x, self.edges[a.index].sign)),
+                    self.active
+                        .iter()
+                        .map(|a| (a.x, self.edges[a.index as usize].sign)),
                     even_odd,
                     |l, r| emit((y - rect.y) as u32 * 4 + index as u32, l, r),
                 )? {
@@ -255,41 +285,45 @@ impl RasterWorkspace {
             return Ok(true);
         }
         self.buckets.clear();
-        self.buckets.resize(rows as usize, (usize::MAX, usize::MAX));
+        self.buckets.resize(rows as usize, (u32::MAX, u32::MAX));
         self.links.clear();
-        self.links.resize(self.edges.len(), usize::MAX);
+        self.links.resize(self.edges.len(), u32::MAX);
         for (i, e) in self.edges.iter().enumerate() {
             if i % 256 == 0 {
                 checkpoint()?;
             }
             let first = ((e.a.y - f64::from(rect.y)) * 8. - 0.5).ceil().max(0.) as usize;
             if first < self.buckets.len() {
+                let idx = i as u32;
                 let (head, tail) = &mut self.buckets[first];
-                if *tail == usize::MAX {
-                    *head = i;
+                if *tail == u32::MAX {
+                    *head = idx;
                 } else {
-                    self.links[*tail] = i;
+                    self.links[*tail as usize] = idx;
                 }
-                *tail = i;
+                *tail = idx;
             }
         }
         for row in 0..self.buckets.len() {
             checkpoint()?;
             let y = f64::from(rect.y) + (row as f64 + 0.5) / 8.;
-            self.active.retain(|a| self.edges[a.index].b.y > y);
+            self.active.retain(|a| self.edges[a.index as usize].b.y > y);
             let mut at = self.buckets[row].0;
-            while at != usize::MAX {
-                if at % 256 == 0 {
+            while at != u32::MAX {
+                let idx = at as usize;
+                if idx % 256 == 0 {
                     checkpoint()?;
                 }
-                if self.edges[at].b.y > y {
-                    self.activate(at);
+                if self.edges[idx].b.y > y {
+                    self.activate(idx);
                 }
-                at = self.links[at];
+                at = self.links[idx];
             }
             self.order_active(y)?;
             if !emit_crossings(
-                self.active.iter().map(|a| (a.x, self.edges[a.index].sign)),
+                self.active
+                    .iter()
+                    .map(|a| (a.x, self.edges[a.index as usize].sign)),
                 even_odd,
                 |l, r| {
                     let left = l.max(f64::from(rect.x));

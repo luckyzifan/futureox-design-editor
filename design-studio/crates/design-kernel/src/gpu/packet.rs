@@ -9,7 +9,7 @@ use super::{
 use serde::Serialize;
 use std::{
     borrow::Borrow,
-    collections::{BTreeMap, HashMap, HashSet, hash_map::RandomState},
+    collections::{BTreeMap, HashMap, hash_map::RandomState},
     hash::{BuildHasher, Hash, Hasher},
     sync::Arc,
 };
@@ -87,7 +87,7 @@ impl<'a> Borrow<dyn KeyLookup + 'a> for Key {
         self
     }
 }
-struct ChildrenSource<'a>(&'a [String], &'a HashMap<&'a str, u32>);
+struct ChildrenSource<'a>(&'a [String], &'a HashMap<&'a str, u32, foldhash::quality::RandomState>);
 impl Serialize for ChildrenSource<'_> {
     fn serialize<S: serde::ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
@@ -953,7 +953,7 @@ impl EncodedFrame {
 pub(crate) struct FrameSceneContext {
     scope: String,
     binding: String,
-    entries: HashMap<Key, Entry>,
+    entries: rustc_hash::FxHashMap<Key, Entry>,
     ages: BTreeMap<u64, Key>,
     bytes: usize,
     // Only transferable resources occupy the receiver's acknowledgement
@@ -964,17 +964,17 @@ pub(crate) struct FrameSceneContext {
     frame: u32,
     frame_key: Option<String>,
     resource_hasher: RandomState,
-    semantics: HashMap<String, SemanticEntry>,
-    image_semantics: HashMap<Arc<str>, u32>,
+    semantics: HashMap<String, SemanticEntry, foldhash::quality::RandomState>,
+    image_semantics: HashMap<Arc<str>, u32, foldhash::quality::RandomState>,
     semantic_bytes: usize,
     semantic_hits: u64,
     // Numeric addresses are private lookup hints backed by the strong Arc key
     // in image_semantics. They are never dereferenced or accepted from callers.
-    image_allocations: HashMap<usize, u32>,
-    image_transfer_keys: HashMap<u32, Key>,
-    image_transfer_sources: HashMap<u32, u32>,
-    curve_transfer_keys: HashMap<u32, Key>,
-    node_transfer_keys: HashMap<u32, Key>,
+    image_allocations: rustc_hash::FxHashMap<usize, u32>,
+    image_transfer_keys: rustc_hash::FxHashMap<u32, Key>,
+    image_transfer_sources: rustc_hash::FxHashMap<u32, u32>,
+    curve_transfer_keys: rustc_hash::FxHashMap<u32, Key>,
+    node_transfer_keys: rustc_hash::FxHashMap<u32, Key>,
     last_curve_ids: Vec<u32>,
     clipped_pose_transport: bool,
     image_allocation_hits: u64,
@@ -1529,7 +1529,7 @@ impl FrameSceneContext {
         let mut resource_charge = 0usize;
         let mut pending_resources = Vec::new();
         let mut payload_len = 0usize;
-        let mut included = HashSet::new();
+        let mut included = rustc_hash::FxHashSet::default();
         let mut record = |id: u32, kind: u8, data: &Arc<[u8]>| -> Result<(), String> {
             if !included.insert(id) {
                 return Ok(());
@@ -1581,7 +1581,7 @@ impl FrameSceneContext {
             words: usize,
             ids: Vec<u32>,
         }
-        let mut curve_ids = HashMap::new();
+        let mut curve_ids = rustc_hash::FxHashMap::default();
         let curve_resources = if let Some(spans) = curve_spans {
             let mut ids = Vec::with_capacity(spans.len());
             for (slot, (first, count)) in spans.into_iter().enumerate() {
@@ -1607,7 +1607,7 @@ impl FrameSceneContext {
         // drag can still reuse.
         if let Some(ref cr) = curve_resources {
             self.last_curve_ids = cr.ids.clone();
-            let active_curves: HashSet<_> = curve_ids.values().copied().collect();
+            let active_curves: rustc_hash::FxHashSet<_> = curve_ids.values().copied().collect();
             let obsolete: Vec<_> = self
                 .curve_transfer_keys
                 .iter()
@@ -1623,18 +1623,22 @@ impl FrameSceneContext {
         }
         // Admitted image identities already own and compare the complete URI.
         // Only an over-budget image needs a second, packet-local content table.
-        let mut unretained_images = HashMap::<Arc<str>, (u32, u32)>::new();
-        let mut image_addresses = HashMap::<usize, (u32, u32)>::new();
-        let mut image_transports = HashMap::<u32, u32>::new();
+        let mut unretained_images =
+            HashMap::<Arc<str>, (u32, u32), foldhash::quality::RandomState>::default();
+        let mut image_addresses = rustc_hash::FxHashMap::<usize, (u32, u32)>::default();
+        let mut image_transports = rustc_hash::FxHashMap::<u32, u32>::default();
         // Every paint that resolves to one source identity carries the same
         // decimal label. Format it once per frame instead of once per paint.
-        let mut image_labels = HashMap::<u32, Arc<str>>::new();
+        let mut image_labels = rustc_hash::FxHashMap::<u32, Arc<str>>::default();
         // A container's identity includes every compiled child, including
         // empty/cull transitions. Its own paint/program equality alone cannot
         // certify a retained subtree after a descendant edit.
         let order = plan.source_order()?;
         let mut node_resources: Vec<(&str, u32)> = Vec::with_capacity(order.len());
-        let mut source_ids = HashMap::<&str, u32>::with_capacity(order.len());
+        let mut source_ids = HashMap::<&str, u32, foldhash::quality::RandomState>::with_capacity_and_hasher(
+            order.len(),
+            foldhash::quality::RandomState::default(),
+        );
         let mut wire = frame_wire::Batch::new();
         let share_children = !self.scope.is_empty() && child_lists_requested(request);
         let compiled_count = nodes.len();

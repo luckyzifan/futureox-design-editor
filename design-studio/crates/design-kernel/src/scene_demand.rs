@@ -532,7 +532,7 @@ impl Catalog {
             return Err("Invalid source demand viewport".into());
         }
         if let Some(index) = &self.root_index {
-            let visible = index.visible(&self.support, |rank| &self.roots[rank].0, camera, viewport, || check(cancel))?;
+            let visible = index.visible(&self.support, camera, viewport, || check(cancel))?;
             return Ok(visible.into_iter().map(|rank| self.roots[rank].0.clone()).collect());
         }
         Ok(self

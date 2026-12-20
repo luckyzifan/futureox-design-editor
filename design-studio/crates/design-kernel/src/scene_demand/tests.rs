@@ -125,10 +125,13 @@ fn indexed_viewport_matches_the_linear_certificate_in_painter_order() {
         assert_eq!(compiled.visible, expected);
     }
     let visits = std::cell::Cell::new(0);
-    let ranks = index.visible(&f.catalog.support, |rank| {
-        visits.set(visits.get() + 1);
-        &f.catalog.roots[rank].0
-    }, Transform::default(), Rect::new(0, 0, 64, 64), || Ok(())).unwrap();
+    let ranks = index.visible_with_observer(
+        &f.catalog.support,
+        Transform::default(),
+        Rect::new(0, 0, 64, 64),
+        || Ok(()),
+        |_rank| visits.set(visits.get() + 1),
+    ).unwrap();
     assert_eq!(ranks, [255, 256], "x=0 roots in original order");
     assert!(visits.get() < f.catalog.roots.len() / 4, "reject out-of-view branches");
 }

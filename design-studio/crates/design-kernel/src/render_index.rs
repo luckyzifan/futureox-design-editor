@@ -1,26 +1,35 @@
+use crate::scene::Document;
+use foldhash::quality::RandomState as FoldRandomState;
 use std::collections::HashMap;
 use std::sync::Arc;
-use crate::scene::Document;
 
 /// Private derived topology only. Ordinals never leave this immutable index,
 /// so a rebuilt revision cannot accidentally consume a recycled node handle.
 pub(crate) struct Parents {
     ids: Vec<Arc<str>>,
-    ordinals: HashMap<Arc<str>,usize>,
+    ordinals: HashMap<Arc<str>, usize, FoldRandomState>,
     parent: Box<[usize]>,
 }
 const ROOT:usize=usize::MAX;
 impl Parents {
     pub(crate) fn new(document:&Document)->Self {
-        let ids:Vec<Arc<str>>=document.nodes.keys().map(|id|Arc::from(id.as_str())).collect();
-        let ordinals:HashMap<_,_>=ids.iter().enumerate().map(|(index,id)|(id.clone(),index)).collect();
-        let mut parent=vec![ROOT;ids.len()].into_boxed_slice();
+        let len = document.nodes.len();
+        let mut ids = Vec::with_capacity(len);
+        let mut ordinals = HashMap::with_capacity_and_hasher(len, FoldRandomState::default());
+        for (index, id) in document.nodes.keys().enumerate() {
+            let shared: Arc<str> = Arc::from(id.as_str());
+            ordinals.insert(Arc::clone(&shared), index);
+            ids.push(shared);
+        }
+        let mut parent = vec![ROOT; len].into_boxed_slice();
         for (index, node) in document.nodes.values().enumerate() {
             for child in &node.children {
-                if let Some(&child)=ordinals.get(child.as_str()) {parent[child]=index;}
+                if let Some(&child) = ordinals.get(child.as_str()) {
+                    parent[child] = index;
+                }
             }
         }
-        Self{ids,ordinals,parent}
+        Self { ids, ordinals, parent }
     }
     pub(crate) fn ancestors(&self,id:&str)->Ancestors<'_> {
         Ancestors{index:self,next:self.ordinals.get(id).map_or(ROOT,|&i|self.parent[i])}
@@ -109,12 +118,55 @@ impl RenderIndex {
         })
     }
     pub(crate) fn new(document: &Document) -> Self {
-        let parents = Parents::new(document);
+        let len = document.nodes.len();
+        let mut ids = Vec::with_capacity(len);
+        let mut ordinals = HashMap::with_capacity_and_hasher(len, FoldRandomState::default());
+        for (index, id) in document.nodes.keys().enumerate() {
+            let shared: Arc<str> = Arc::from(id.as_str());
+            ordinals.insert(Arc::clone(&shared), index);
+            ids.push(shared);
+        }
+        let mut parent = vec![ROOT; len].into_boxed_slice();
         let mut has_noise = false;
         let mut has_glass_backdrop = false;
+        let mut has_connectors = false;
+        let mut has_instance_slots = false;
+        let mut has_repeats = false;
+        let mut has_spatial = false;
+        let mut any_sketch_mask_or_fade = false;
+        let check_spatial = document.schema_version >= 24;
         let mut background_blurs = Vec::new();
-        for (id, node) in &document.nodes {
-            if node.effects.iter().any(|e| e.visible && e.kind == "noise") {
+        for (index, (id, node)) in document.nodes.iter().enumerate() {
+            for child in &node.children {
+                if let Some(&child_idx) = ordinals.get(child.as_str()) {
+                    parent[child_idx] = index;
+                }
+            }
+            if !has_connectors && node.connector.is_some() {
+                has_connectors = true;
+            }
+            if !has_instance_slots
+                && node
+                    .instance
+                    .as_ref()
+                    .is_some_and(|i| !i.slot_contents.is_empty())
+            {
+                has_instance_slots = true;
+            }
+            if !has_repeats && node.repeat.is_some() {
+                has_repeats = true;
+            }
+            if check_spatial && !has_spatial && node.spatial.is_some() {
+                has_spatial = true;
+            }
+            if !any_sketch_mask_or_fade
+                && (crate::sketch_masks::starts(node)
+                    || crate::sketch_masks::active(node)
+                    || crate::sketch_fade::active(node))
+            {
+                any_sketch_mask_or_fade = true;
+            }
+            if !has_noise && node.effects.iter().any(|e| e.visible && e.kind == "noise") {
                 has_noise = true;
             }
             if let Some(effect) = node.backdrop_effect() {
@@ -125,6 +177,11 @@ impl RenderIndex {
                 }
             }
         }
+        let parents = Parents {
+            ids,
+            ordinals,
+            parent,
+        };
         let mut page_of_root = HashMap::new();
         let mut simple_page_tree = true;
         for page in &document.pages {
@@ -139,13 +196,18 @@ impl RenderIndex {
                 }
             }
         }
+        let sketch_mask_owners = if any_sketch_mask_or_fade {
+            crate::sketch_masks::owners(document, &parents)
+        } else {
+            std::collections::HashSet::new()
+        };
         Self {
-            sketch_mask_owners: crate::sketch_masks::owners(document, &parents),
+            sketch_mask_owners,
             parents,
-            has_connectors: document.nodes.values().any(|node| node.connector.is_some()),
-            has_instance_slots: document.nodes.values().any(|node| node.instance.as_ref().is_some_and(|i|!i.slot_contents.is_empty())),
-            has_repeats: crate::repeat::has_repeats(document),
-            has_spatial: crate::spatial::has_spatial(document),
+            has_connectors,
+            has_instance_slots,
+            has_repeats,
+            has_spatial,
             has_noise,
             has_glass_backdrop,
             background_blurs,

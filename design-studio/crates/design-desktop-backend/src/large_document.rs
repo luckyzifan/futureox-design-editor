@@ -6,7 +6,7 @@ use crate::{BackendError, Result};
 use futureox_design_kernel::large_json::{self, Addition, Changes, MAX_FRAGMENT_BYTES, Span};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
-use sha2::{Digest, Sha256};
+use futureox_design_kernel::native_accel::Sha256Stream as Sha256;
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     fs::{self, File, OpenOptions},

@@ -296,7 +296,7 @@ pub(crate) struct WorldSupport {
     entries: WorldEntries,
     bytes: usize,
     root_index: Option<RootIndex>,
-    child_indices: std::collections::HashMap<String, RootIndex>,
+    child_indices: std::collections::HashMap<String, RootIndex, foldhash::quality::RandomState>,
     root_index_retired: std::sync::atomic::AtomicBool,
 }
 impl WorldSupport {
@@ -346,7 +346,7 @@ impl WorldSupport {
     }
     /// Remember a declined optional allocation for this exact revision/page.
     /// A new camera must not rebuild the same over-budget index on every tile.
-    pub(crate) fn disabled()->Self{Self{entries:WorldEntries::default(),bytes:0,root_index:None,child_indices:std::collections::HashMap::new(),root_index_retired:std::sync::atomic::AtomicBool::new(false)}}
+    pub(crate) fn disabled()->Self{Self{entries:WorldEntries::default(),bytes:0,root_index:None,child_indices:std::collections::HashMap::default(),root_index_retired:std::sync::atomic::AtomicBool::new(false)}}
     pub(crate) fn has_certificates(&self) -> bool { !self.entries.is_empty() }
     pub(crate) fn build(doc:&Document,roots:&[String],fonts:&Fonts,budget:usize)->Result<Option<Self>,String>{
         Self::build_mode(doc,roots,fonts,budget,false)
@@ -467,7 +467,7 @@ impl WorldSupport {
             entries,
             bytes,
             root_index: None,
-            child_indices: std::collections::HashMap::new(),
+            child_indices: std::collections::HashMap::default(),
             root_index_retired: std::sync::atomic::AtomicBool::new(false),
         }))
     }
@@ -550,7 +550,7 @@ impl WorldSupport {
             entries,
             bytes,
             root_index: None,
-            child_indices: std::collections::HashMap::new(),
+            child_indices: std::collections::HashMap::default(),
             root_index_retired: std::sync::atomic::AtomicBool::new(false),
         };
         let check = || {
@@ -624,7 +624,6 @@ impl WorldSupport {
         index
             .visible(
                 self,
-                |rank| &items[rank],
                 camera,
                 guard,
                 crate::render_cancellation::checkpoint,
@@ -683,6 +682,10 @@ impl WorldSupport {
     }
     pub(crate) fn culls(&self,id:&str,camera:Transform,guard:Rect)->bool {
         outside(self.device_bounds(id,camera),guard)
+    }
+    #[inline]
+    pub(super) fn culls_row(&self, row: u32, camera: Transform, guard: Rect) -> bool {
+        outside(self.entries.project_row(row, camera), guard)
     }
     /// Classify a leaf for the tile traversal using a single projection.
     /// An empty subtree can be rejected but has no reusable contour proof.

@@ -462,8 +462,9 @@ pub fn visit_sample_spans(
     sample: Option<usize>,
     mut emit: impl FnMut(u32, f64, f64) -> bool,
 ) -> Result<bool, String> {
-    RasterWorkspace::default()
-        .sample_spans(cs, rect, even_odd, sample, |row, l, r| Ok(emit(row, l, r)))
+    RasterWorkspace::with_thread_local(|ws| {
+        ws.sample_spans(cs, rect, even_odd, sample, |row, l, r| Ok(emit(row, l, r)))
+    })
 }
 pub fn visit_spans(
     cs: &[Contour],
@@ -471,7 +472,9 @@ pub fn visit_spans(
     even_odd: bool,
     mut emit: impl FnMut(u32, f64, f64) -> bool,
 ) -> Result<bool, String> {
-    RasterWorkspace::default().area_spans(cs, rect, even_odd, |row, l, r| Ok(emit(row, l, r)))
+    RasterWorkspace::with_thread_local(|ws| {
+        ws.area_spans(cs, rect, even_odd, |row, l, r| Ok(emit(row, l, r)))
+    })
 }
 #[cfg(test)]
 pub use scan::check_work;
