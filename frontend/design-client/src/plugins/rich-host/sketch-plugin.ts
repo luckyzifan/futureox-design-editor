@@ -765,6 +765,22 @@ function __createSketchRuntime(figma) {
       moveForward: function () { host('moveSketchLayer', { id: node.id, direction: 'forward' }); return this },
       moveBackward: function () { host('moveSketchLayer', { id: node.id, direction: 'backward' }); return this },
       get layers() { return Array.isArray(node.children) ? node.children.map(wrapLayer) : [] },
+      get fragments() {
+        if (node.type !== 'TEXT') return undefined
+        return host('readSketchTextFragments', { id: node.id }).map(function (fragment) {
+          return { rect: new Rectangle(fragment.rect), baselineOffset: fragment.baselineOffset,
+            range: fragment.range, text: fragment.text }
+        })
+      },
+      localRectToParentRect: function (rect) {
+        const b = new Rectangle(rect)
+        const m = node.relativeTransform
+        const corners = [[b.x,b.y],[b.x+b.width,b.y],[b.x,b.y+b.height],[b.x+b.width,b.y+b.height]]
+        const xs = corners.map(function (p) { return m[0][0]*p[0]+m[0][1]*p[1]+m[0][2] })
+        const ys = corners.map(function (p) { return m[1][0]*p[0]+m[1][1]*p[1]+m[1][2] })
+        const x = Math.min.apply(null,xs), y = Math.min.apply(null,ys)
+        return new Rectangle(x,y,Math.max.apply(null,xs)-x,Math.max.apply(null,ys)-y)
+      },
       get lineSpacing() { return node.type === 'TEXT' ? host('readSketchTextSpacing', { id: node.id }) : undefined },
       set lineSpacing(value) {
         if (node.type !== 'TEXT') throw new Error('invalid_kind: Sketch typesetter requires a text layer')
