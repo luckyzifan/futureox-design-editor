@@ -19,8 +19,8 @@ import type { CommittedEditReceipt, Editor } from '../../engine'
 import { hasSchema38Features } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
 import {
-  defaultLayout, defaultSizing, defaultTextStyle, uid, LAYOUT_GAP_LIMIT,
-  type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type LayoutGrid, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
+  defaultLayout, defaultSizing, defaultTextStyle, parseGridTrackTemplate, uid, LAYOUT_GAP_LIMIT,
+  type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type GridTrack, type Kind, type LayoutGrid, type Matrix, type Paint, type Sizing, type Stroke, type StrokeMarker, type TextCase, type TextRun, type TextStyle,
 } from '../../model'
 import { styleTextRange } from '../../text'
 import {
@@ -82,6 +82,7 @@ type Command =
   | { type: 'sketchTextSpacing'; id: string; mode: ReturnType<typeof requireSketchTextSpacing> }
   | { type: 'sketchMask'; params: Record<string, unknown> }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
+  | { type: 'constraintGeometry'; id: string; patch: GroupFitPatch }
   | { type: 'rescaleGeometry'; id: string; patch: Partial<DesignNode>; working: Working }
   | { type: 'textRange'; id: string; text: string; fontSize: number; textStyle: TextStyle | null; textStyleChanged?: boolean; textRuns: TextRun[] }
   | ({ type: 'vectorNetwork'; id: string } & FittedVectorNetwork)
@@ -106,8 +107,120 @@ type StrokeStylePrefs = {
   weight?: number
   align?: Stroke['align']
   cap?: Stroke['cap']
+  endMarker?: StrokeMarker
+  figmaCap?: string
   join?: Stroke['join']
   dash?: string
+}
+
+const FIGMA_TEXT_CASE_TO_MODEL: Record<string, TextCase> = {
+  ORIGINAL: 'original',
+  UPPER: 'upper',
+  LOWER: 'lower',
+  TITLE: 'title',
+  SMALL_CAPS: 'smallCaps',
+  SMALL_CAPS_FORCED: 'smallCapsForced',
+}
+
+function toFigmaTextCase(value: TextCase | undefined): string {
+  switch (value) {
+    case 'upper': return 'UPPER'
+    case 'lower': return 'LOWER'
+    case 'title': return 'TITLE'
+    case 'smallCaps': return 'SMALL_CAPS'
+    case 'smallCapsForced': return 'SMALL_CAPS_FORCED'
+    default: return 'ORIGINAL'
+  }
+}
+
+function parseFigmaTextCase(value: unknown): TextCase {
+  const mapped = FIGMA_TEXT_CASE_TO_MODEL[String(value)]
+  if (!mapped) throw new PluginApiError('unsupported_api', `textCase ${String(value)} is not available`)
+  return mapped
+}
+
+const FIGMA_ARROW_STROKE_CAPS: Record<string, { cap: Stroke['cap']; endMarker: StrokeMarker; figmaCap?: string }> = {
+  NONE: { cap: 'butt', endMarker: 'none' },
+  BUTT: { cap: 'butt', endMarker: 'none' },
+  ROUND: { cap: 'round', endMarker: 'none' },
+  SQUARE: { cap: 'square', endMarker: 'none' },
+  ARROW_LINES: { cap: 'butt', endMarker: 'arrow', figmaCap: 'ARROW_LINES' },
+  ARROW_EQUILATERAL: { cap: 'butt', endMarker: 'triangle', figmaCap: 'ARROW_EQUILATERAL' },
+  TRIANGLE_FILLED: { cap: 'butt', endMarker: 'triangle', figmaCap: 'TRIANGLE_FILLED' },
+  DIAMOND_FILLED: { cap: 'butt', endMarker: 'diamond', figmaCap: 'DIAMOND_FILLED' },
+  CIRCLE_FILLED: { cap: 'butt', endMarker: 'circle', figmaCap: 'CIRCLE_FILLED' },
+}
+
+function toFigmaStrokeCap(stroke: Stroke | undefined, prefs: StrokeStylePrefs | undefined): string {
+  const marker = stroke?.endMarker ?? prefs?.endMarker
+  if (marker && marker !== 'none') {
+    if (marker === 'arrow') return 'ARROW_LINES'
+    if (marker === 'triangle') return prefs?.figmaCap === 'TRIANGLE_FILLED' ? 'TRIANGLE_FILLED' : 'ARROW_EQUILATERAL'
+    if (marker === 'diamond') return 'DIAMOND_FILLED'
+    if (marker === 'circle') return 'CIRCLE_FILLED'
+  }
+  return ({ butt: 'NONE', round: 'ROUND', square: 'SQUARE' } as Record<string, string>)[stroke?.cap ?? prefs?.cap ?? 'butt'] ?? 'NONE'
+}
+
+function parseFigmaGridTracks(value: unknown, field: string): GridTrack[] | undefined {
+  if (value === null) return undefined
+  if (typeof value === 'string') {
+    if (!value.trim()) return undefined
+    const parsed = parseGridTrackTemplate(value)
+    if (!parsed) throw new PluginApiError('invalid_value', `${field} template is invalid`)
+    return parsed
+  }
+  if (!Array.isArray(value)) throw new PluginApiError('invalid_value', `${field} must be an array of grid tracks or a template string`)
+  if (value.length === 0) return undefined
+  if (value.length > 64) throw new PluginApiError('invalid_value', `${field} supports at most 64 tracks`)
+  return value.map((entry, index) => {
+    const item = record(entry, `${field}[${index}]`)
+    const rawKind = item.type !== undefined ? String(item.type).toUpperCase() : String(item.mode ?? '').toUpperCase()
+    if (rawKind === 'HUG' || rawKind === 'AUTO') return { mode: 'hug' }
+    if (rawKind === 'FIXED') return { mode: 'fixed', value: finite(item.value, `${field}[${index}].value`, 0, 1e5) }
+    if (rawKind === 'FLEX') return { mode: 'flex', value: finite(item.value ?? 1, `${field}[${index}].value`, 0.01, 1e5) }
+    throw new PluginApiError('invalid_value', `${field}[${index}] track type must be FIXED, FLEX, or HUG`)
+  })
+}
+
+function toFigmaGridTracks(tracks: GridTrack[] | undefined): Array<{ type: 'FIXED' | 'FLEX'; value: number } | { type: 'HUG' }> {
+  if (!tracks?.length) return []
+  return tracks.map(track =>
+    track.mode === 'hug'
+      ? { type: 'HUG' }
+      : { type: track.mode === 'fixed' ? 'FIXED' : 'FLEX', value: track.value },
+  )
+}
+
+function resizeTrackList(existing: GridTrack[] | undefined, count: number): GridTrack[] {
+  const next = existing ? existing.slice(0, count).map(t => ({ ...t })) : []
+  while (next.length < count) next.push({ mode: 'flex', value: 1 })
+  return next
+}
+
+function solveConstrainedAxis(
+  pos: number,
+  size: number,
+  oldParent: number,
+  newParent: number,
+  anchor: Constraints['horizontal'],
+): { pos: number; size: number } {
+  const delta = newParent - oldParent
+  switch (anchor) {
+    case 'end':
+      return { pos: pos + delta, size }
+    case 'center':
+      return { pos: pos + delta / 2, size }
+    case 'stretch':
+      return { pos, size: Math.max(0.01, size + delta) }
+    case 'scale': {
+      const ratio = oldParent > 0 ? newParent / oldParent : 1
+      return { pos: pos * ratio, size: Math.max(0.01, size * ratio) }
+    }
+    case 'start':
+    default:
+      return { pos, size }
+  }
 }
 
 type Working = {
@@ -688,7 +801,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const first = node.strokes[0]
     const strokePrefs: StrokeStylePrefs = {
       ...(saved ?? {}),
-      ...(first ? { weight: first.width, align: first.align, cap: first.cap, join: first.join, dash: first.dash } : {}),
+      ...(first
+        ? {
+            weight: first.width,
+            align: first.align,
+            cap: first.cap,
+            endMarker: first.endMarker,
+            ...(saved?.figmaCap && saved.endMarker === first.endMarker ? { figmaCap: saved.figmaCap } : {}),
+            join: first.join,
+            dash: first.dash,
+          }
+        : {}),
     }
     return {
       kind: node.kind,
@@ -755,6 +878,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const baseWeight = prev?.width ?? prefs.weight ?? 1
       const baseAlign = prev?.align ?? prefs.align ?? 'center'
       const baseCap = prev?.cap ?? prefs.cap ?? 'butt'
+      const baseEndMarker = prev?.endMarker ?? prefs.endMarker
       const baseJoin = prev?.join ?? prefs.join ?? 'miter'
       const baseDash = prev?.dash ?? prefs.dash ?? ''
       working.strokes = value.map(item => {
@@ -763,6 +887,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const made = blankStroke(explicitWeight === undefined ? baseWeight : finite(explicitWeight, 'strokeWeight', 0, 10000))
         made.align = baseAlign
         made.cap = baseCap
+        if (baseEndMarker && baseEndMarker !== 'none') made.endMarker = baseEndMarker
         made.join = baseJoin
         made.dash = baseDash
         made.paint = mapStrokePaint(item)
@@ -783,11 +908,16 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         for (const item of working.strokes) item.align = mapped
       }
       if (key === 'strokeCap') {
-        const caps: Record<string, Stroke['cap']> = { NONE: 'butt', BUTT: 'butt', ROUND: 'round', SQUARE: 'square' }
-        const cap = caps[String(value)]
-        if (!cap) throw new PluginApiError('unsupported_api', `Stroke cap ${String(value)} is not available`)
-        working.strokePrefs.cap = cap
-        if (working.strokes[0]) working.strokes[0].cap = cap
+        const mapped = FIGMA_ARROW_STROKE_CAPS[String(value)]
+        if (!mapped) throw new PluginApiError('unsupported_api', `Stroke cap ${String(value)} is not available`)
+        working.strokePrefs.cap = mapped.cap
+        working.strokePrefs.endMarker = mapped.endMarker
+        working.strokePrefs.figmaCap = mapped.figmaCap
+        if (working.strokes[0]) {
+          working.strokes[0].cap = mapped.cap
+          if (mapped.endMarker === 'none') delete working.strokes[0].endMarker
+          else working.strokes[0].endMarker = mapped.endMarker
+        }
       }
       if (key === 'strokeJoin') {
         const joins: Record<string, Stroke['join']> = { MITER: 'miter', BEVEL: 'bevel', ROUND: 'round' }
@@ -822,9 +952,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     } else if (key === 'textCase' || key === 'textDecoration' || key === 'paragraphSpacing' || key === 'paragraphIndent' || key === 'textAutoResize') {
       const style = ensureText(working)
       if (key === 'textCase') {
-        if (value !== 'ORIGINAL' && value !== 'UPPER' && value !== 'LOWER' && value !== 'TITLE')
-          throw new PluginApiError('unsupported_api', `textCase ${String(value)} is not available`)
-        style.textCase = value === 'UPPER' ? 'upper' : value === 'LOWER' ? 'lower' : value === 'TITLE' ? 'title' : 'original'
+        style.textCase = parseFigmaTextCase(value)
       } else if (key === 'textDecoration') {
         if (value !== 'NONE' && value !== 'UNDERLINE' && value !== 'STRIKETHROUGH')
           throw new PluginApiError('unsupported_api', `textDecoration ${String(value)} is not available`)
@@ -869,17 +997,51 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       patch.arc = parseEllipseArc(value)
     } else if (key === 'pointCount') patch.points = finite(value, 'pointCount', 3, 128)
     else if (key === 'innerRadius') patch.innerRadius = finite(value, 'innerRadius', 0, 1)
-    else if (key === 'layoutMode' || key === 'itemSpacing' || key === 'paddingTop' || key === 'paddingRight' || key === 'paddingBottom' || key === 'paddingLeft' || key === 'primaryAxisAlignItems' || key === 'counterAxisAlignItems') {
+    else if (
+      key === 'layoutMode' || key === 'itemSpacing' || key === 'paddingTop' || key === 'paddingRight' ||
+      key === 'paddingBottom' || key === 'paddingLeft' || key === 'primaryAxisAlignItems' || key === 'counterAxisAlignItems' ||
+      key === 'gridColumnCount' || key === 'gridRowCount' || key === 'gridColumns' || key === 'gridRows'
+    ) {
       if (!working.layout) {
         if (key !== 'layoutMode') throw new PluginApiError('invalid_value', 'Set layoutMode before other auto-layout properties')
         working.layout = defaultLayout()
       }
       if (key === 'layoutMode') {
-        const modes: Record<string, AutoLayout['mode']> = { NONE: 'none', HORIZONTAL: 'horizontal', VERTICAL: 'vertical' }
+        const modes: Record<string, AutoLayout['mode']> = { NONE: 'none', HORIZONTAL: 'horizontal', VERTICAL: 'vertical', GRID: 'grid' }
         const mode = modes[String(value)]
         if (!mode) throw new PluginApiError('unsupported_api', `layoutMode ${String(value)} is not available`)
         working.layout.mode = mode
         if (mode !== 'horizontal' && working.layout.align === 'baseline') working.layout.align = 'start'
+      } else if (key === 'gridColumnCount' || key === 'gridRowCount' || key === 'gridColumns' || key === 'gridRows') {
+        if (working.layout.mode !== 'grid') {
+          throw new PluginApiError('invalid_value', 'Set layoutMode to GRID before editing grid track properties')
+        }
+        if (key === 'gridColumnCount') {
+          if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 64) {
+            throw new PluginApiError('invalid_value', 'gridColumnCount must be an integer between 1 and 64')
+          }
+          working.layout.columns = value
+          if (working.layout.gridColumns) {
+            working.layout.gridColumns = resizeTrackList(working.layout.gridColumns, value)
+          }
+        } else if (key === 'gridRowCount') {
+          if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 64) {
+            throw new PluginApiError('invalid_value', 'gridRowCount must be an integer between 1 and 64')
+          }
+          working.layout.gridRows = resizeTrackList(working.layout.gridRows, value)
+        } else if (key === 'gridColumns') {
+          const parsed = parseFigmaGridTracks(value, 'gridColumns')
+          if (parsed) {
+            working.layout.gridColumns = parsed
+            working.layout.columns = parsed.length
+          } else {
+            delete working.layout.gridColumns
+          }
+        } else {
+          const parsed = parseFigmaGridTracks(value, 'gridRows')
+          if (parsed) working.layout.gridRows = parsed
+          else delete working.layout.gridRows
+        }
       } else if (key === 'itemSpacing') {
         const gap = finite(value, 'itemSpacing', -LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT)
         working.layout.gap = gap
@@ -904,7 +1066,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!mode) throw new PluginApiError('unsupported_api', `counterAxisAlignItems ${String(value)} is not available`)
         working.layout.align = mode
       }
-      patch.layout = { ...working.layout, padding: [...working.layout.padding] as AutoLayout['padding'] }
+      patch.layout = {
+        ...working.layout,
+        padding: [...working.layout.padding] as AutoLayout['padding'],
+        ...(working.layout.gridColumns ? { gridColumns: working.layout.gridColumns.map(t => ({ ...t })) } : {}),
+        ...(working.layout.gridRows ? { gridRows: working.layout.gridRows.map(t => ({ ...t })) } : {}),
+      }
     } else if (key === 'relativeTransform') working.transform = relativeMatrix(value)
     else if (key === 'primaryAxisSizingMode' || key === 'counterAxisSizingMode') {
       if (!working.layout || working.layout.mode === 'none') throw new PluginApiError('invalid_value', 'Set layoutMode before axis sizing')
@@ -936,7 +1103,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (value === 'AUTO') delete working.layout.alignContent
         else working.layout.alignContent = 'space-between'
       }
-      patch.layout = { ...working.layout, padding: [...working.layout.padding] as AutoLayout['padding'] }
+      patch.layout = {
+        ...working.layout,
+        padding: [...working.layout.padding] as AutoLayout['padding'],
+        ...(working.layout.gridColumns ? { gridColumns: working.layout.gridColumns.map(t => ({ ...t })) } : {}),
+        ...(working.layout.gridRows ? { gridRows: working.layout.gridRows.map(t => ({ ...t })) } : {}),
+      }
     } else if (key === 'layoutPositioning') {
       if (value !== 'AUTO' && value !== 'ABSOLUTE') throw new PluginApiError('unsupported_api', `layoutPositioning ${String(value)} is not available`)
       working.sizing = { ...(working.sizing ?? defaultSizing()), absolute: value === 'ABSOLUTE' }
@@ -1048,6 +1220,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       } else if (command.type === 'sketchMask') {
         ops.push({ method: 'plugin.sketch.setMask', params: command.params })
       } else if (command.type === 'sketchFitGeometry') {
+        const working = synthetic.get(command.id) ?? fromDocument(command.id)
+        Object.assign(working, command.patch)
+        synthetic.set(command.id, working)
+        ops.push({ method: 'node.update', params: { ids: [command.id], patch: command.patch } })
+      } else if (command.type === 'constraintGeometry') {
         const working = synthetic.get(command.id) ?? fromDocument(command.id)
         Object.assign(working, command.patch)
         synthetic.set(command.id, working)
@@ -1284,7 +1461,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       strokes: node.strokes.map(item => ({ ...toFigmaFills([item.paint], images, imageUrls)[0], strokeWeight: item.width })),
       strokeWeight: firstStroke?.width ?? prefs?.weight ?? 1,
       strokeAlign: (firstStroke?.align ?? prefs?.align ?? 'center').toUpperCase(),
-      strokeCap: { butt: 'NONE', round: 'ROUND', square: 'SQUARE' }[firstStroke?.cap ?? prefs?.cap ?? 'butt'],
+      strokeCap: toFigmaStrokeCap(firstStroke, prefs),
       strokeJoin: (firstStroke?.join ?? prefs?.join ?? 'miter').toUpperCase(),
       dashPattern: (firstStroke?.dash ?? prefs?.dash ?? '').split(/[\s,]+/).filter(Boolean).map(Number),
       cornerRadius: same ? node.radii[0] : null,
@@ -1296,6 +1473,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         vertical: align(node.constraints?.vertical, 'MIN'),
       },
       layoutMode: !layout || layout.mode === 'none' ? 'NONE' : layout.mode === 'horizontal' ? 'HORIZONTAL' : layout.mode === 'vertical' ? 'VERTICAL' : 'GRID',
+      gridColumnCount: layout?.mode === 'grid' ? (layout.gridColumns?.length ?? layout.columns ?? 0) : 0,
+      gridRowCount: layout?.mode === 'grid' ? (layout.gridRows?.length ?? 0) : 0,
+      gridColumns: layout?.mode === 'grid' ? toFigmaGridTracks(layout.gridColumns) : [],
+      gridRows: layout?.mode === 'grid' ? toFigmaGridTracks(layout.gridRows) : [],
       itemSpacing: layout && layout.mode !== 'none' ? layout.gap : 0,
       paddingTop: layout?.padding[0] ?? 0, paddingRight: layout?.padding[1] ?? 0, paddingBottom: layout?.padding[2] ?? 0, paddingLeft: layout?.padding[3] ?? 0,
       primaryAxisAlignItems: align(layout?.justify, 'MIN'),
@@ -1327,7 +1508,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       textAlignVertical: node.kind === 'text' ? ({ top: 'TOP', center: 'CENTER', bottom: 'BOTTOM' } as Record<string, string>)[node.textStyle?.verticalAlign || 'top'] || 'TOP' : null,
       lineHeight: node.kind === 'text' ? figmaLineHeight(node.textStyle) : null,
       letterSpacing: node.kind === 'text' ? { unit: 'PIXELS', value: node.textStyle?.letterSpacing ?? 0 } : null,
-      textCase: node.kind === 'text' ? (node.textStyle?.textCase === 'upper' ? 'UPPER' : node.textStyle?.textCase === 'lower' ? 'LOWER' : node.textStyle?.textCase === 'title' ? 'TITLE' : 'ORIGINAL') : null,
+      textCase: node.kind === 'text' ? toFigmaTextCase(node.textStyle?.textCase) : null,
       textDecoration: node.kind === 'text' ? (node.textRuns?.some(run => run.strikethrough) ? 'STRIKETHROUGH' : node.textRuns?.some(run => run.underline) ? 'UNDERLINE' : 'NONE') : null,
       textAutoResize: node.kind === 'text' ? textAutoResizeOf(node.textStyle, sizing) : null,
       paragraphSpacing: node.kind === 'text' ? node.textStyle?.paragraphSpacing ?? 0 : null,
@@ -1428,7 +1609,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       fontSize: text ? resolveTextStyleFontSize(style.id) : 16,
       letterSpacing: text ? { unit: 'PIXELS', value: text.letterSpacing } : null,
       lineHeight: text ? figmaLineHeight(text) : null,
-      textCase: text ? (text.textCase === 'upper' ? 'UPPER' : text.textCase === 'lower' ? 'LOWER' : text.textCase === 'title' ? 'TITLE' : 'ORIGINAL') : null,
+      textCase: text ? toFigmaTextCase(text.textCase) : null,
       textDecoration: textMeta?.textDecoration ?? 'NONE',
       textAlignHorizontal: text ? ({ start: 'LEFT', center: 'CENTER', end: 'RIGHT', justify: 'JUSTIFIED' } as Record<string, string>)[text.align] || 'LEFT' : null,
       textAlignVertical: text ? ({ top: 'TOP', center: 'CENTER', bottom: 'BOTTOM' } as Record<string, string>)[text.verticalAlign || 'top'] || 'TOP' : null,
@@ -1508,9 +1689,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (body.paragraphSpacing !== undefined) { text.paragraphSpacing = finite(body.paragraphSpacing, 'paragraphSpacing', 0, 10000); changed = true }
       if (body.paragraphIndent !== undefined) { text.paragraphIndent = finite(body.paragraphIndent, 'paragraphIndent', -10000, 10000); changed = true }
       if (body.textCase !== undefined) {
-        if (body.textCase !== 'ORIGINAL' && body.textCase !== 'UPPER' && body.textCase !== 'LOWER' && body.textCase !== 'TITLE')
-          throw new PluginApiError('unsupported_api', `textCase ${String(body.textCase)} is not available`)
-        text.textCase = body.textCase === 'UPPER' ? 'upper' : body.textCase === 'LOWER' ? 'lower' : body.textCase === 'TITLE' ? 'title' : 'original'
+        text.textCase = parseFigmaTextCase(body.textCase)
         changed = true
       }
       if (changed) writeStyle(id, { value: text })
@@ -2001,6 +2180,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           exportBase64Chars: hostLimits.exportBase64Chars,
           base64Bytes: hostLimits.base64Bytes,
           base64Chars: hostLimits.base64Chars,
+          findNodes: hostLimits.findNodes,
         },
       }
       if (op === 'listen') {
@@ -2656,12 +2836,84 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'resize') {
         requireDesignWrite()
         const id = shortText(body.id, 'id', 80)
+        const targetWorking = workingForValidation(id)
         // Figma lines expose zero height; rotation sets their direction.
         // Reject before staging width, and leave Sketch frame resizing alone.
-        if (!options.sketchCompatibility && body.height !== 0 && workingForValidation(id).kind === 'line')
+        if (!options.sketchCompatibility && body.height !== 0 && targetWorking.kind === 'line')
           throw new PluginApiError('invalid_value', 'LineNode resize height must be 0')
+        const nextWidth = finite(body.width, 'width', 0.01, 1e7)
+        const nextHeight = targetWorking.kind === 'line'
+          ? (finite(body.height, 'height', 0, 1e7) === 0 ? 0.01 : finite(body.height, 'height', 0, 1e7))
+          : finite(body.height, 'height', 0.01, 1e7)
+        const applyConstraints = body.applyConstraints !== false
+        const docBefore = !options.sketchCompatibility && targetWorking.kind !== 'line' && targetWorking.kind !== 'section'
+          ? stagedView().document
+          : null
+        const parentBefore = docBefore?.nodes[id]
+        const childPatches: Array<{ id: string; patch: GroupFitPatch }> = []
+        if (docBefore && parentBefore && parentBefore.children.length > 0) {
+          const oldW = parentBefore.width
+          const oldH = parentBefore.height
+          const collectConstraintEdits = (parentId: string, prevW: number, prevH: number, newW: number, newH: number, depth: number) => {
+            if (depth > 32) return
+            const pNode = docBefore.nodes[parentId]
+            if (!pNode || pNode.kind === 'section' || !pNode.children.length) return
+            const flows = Boolean(pNode.layout && pNode.layout.mode !== 'none')
+            for (const childId of pNode.children) {
+              const child = docBefore.nodes[childId]
+              if (!child) continue
+              if (flows && !child.sizing?.absolute) continue
+              if (!child.constraints) continue
+              const nextConstraints: Constraints = {
+                ...child.constraints,
+                referenceWidth: newW,
+                referenceHeight: newH,
+              }
+              if (applyConstraints) {
+                const refW = child.constraints.referenceWidth ?? prevW
+                const refH = child.constraints.referenceHeight ?? prevH
+                const horiz = solveConstrainedAxis(child.transform[4], child.width, refW, newW, child.constraints.horizontal)
+                const vert = solveConstrainedAxis(child.transform[5], child.height, refH, newH, child.constraints.vertical)
+                const nextTransform = [...child.transform] as Matrix
+                nextTransform[4] = horiz.pos
+                nextTransform[5] = vert.pos
+                childPatches.push({
+                  id: childId,
+                  patch: {
+                    transform: nextTransform,
+                    width: horiz.size,
+                    height: vert.size,
+                    constraints: nextConstraints,
+                  },
+                })
+                if ((Math.abs(horiz.size - child.width) > 1e-9 || Math.abs(vert.size - child.height) > 1e-9) && child.children.length > 0) {
+                  collectConstraintEdits(childId, child.width, child.height, horiz.size, vert.size, depth + 1)
+                }
+              } else {
+                // Re-anchor reference dimensions to the new parent box so kernelLayout
+                // does not move or resize children on commit.
+                childPatches.push({
+                  id: childId,
+                  patch: { constraints: nextConstraints },
+                })
+              }
+            }
+          }
+          collectConstraintEdits(id, oldW, oldH, nextWidth, nextHeight, 0)
+        }
         write(id, 'width', body.width)
         write(id, 'height', body.height)
+        for (const entry of childPatches) {
+          ensureRoom()
+          const childWorking = cloneWorking(workingForValidation(entry.id))
+          if (entry.patch.transform) childWorking.transform = [...entry.patch.transform] as Matrix
+          if (typeof entry.patch.width === 'number') childWorking.width = entry.patch.width
+          if (typeof entry.patch.height === 'number') childWorking.height = entry.patch.height
+          if (entry.patch.constraints) childWorking.constraints = structuredClone(entry.patch.constraints)
+          workingPreview.set(entry.id, childWorking)
+          commands.push({ type: 'constraintGeometry', id: entry.id, patch: entry.patch })
+          markCommandsDirty()
+        }
         return null
       }
       if (op === 'remove') {

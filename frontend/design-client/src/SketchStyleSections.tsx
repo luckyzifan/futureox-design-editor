@@ -24,6 +24,7 @@ import type { PropertyUnits } from './property-units'
 import { rememberDocumentEditor } from './sketch-document-editor'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { canUseSketchFade, defaultSketchFade, SketchFadeSection } from './SketchFadeSection'
+import { SketchAppearancePreviewToggle } from './SketchSwatchActions'
 import { clearStyleStack } from './style-stack'
 import { removePaintRow } from './paint-row-clipboard'
 import { StylePropertyRow, useSketchStyleReorder } from './StylePropertyRow'
@@ -369,6 +370,7 @@ export function SketchStyleSections({
 
   return (
     <>
+      <SketchAppearancePreviewToggle editor={editor} doc={doc} />
       {supportsTints && (
         <section data-property-section="tints" aria-label={en ? 'Tints' : '色调'}>
           <CollapsibleHeader

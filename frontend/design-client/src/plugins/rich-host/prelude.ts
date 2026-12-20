@@ -5,7 +5,11 @@ export const PLUGIN_PRELUDE = String.raw`
 ${GUEST_NUMERIC_COLLATION}
 const __bridge = globalThis.__host
 try { delete globalThis.__host } catch (error) {}
-const FIND_LIMIT = 2000
+const DEFAULT_FIND_LIMIT = 10000
+function currentFindLimit() {
+  const hostLimit = typeof __pluginMeta !== 'undefined' && __pluginMeta && __pluginMeta.limits && __pluginMeta.limits.findNodes
+  return (typeof hostLimit === 'number' && Number.isFinite(hostLimit) && hostLimit > 0) ? hostLimit : DEFAULT_FIND_LIMIT
+}
 const cache = new Map()
 let documentCache = null
 const dead = new Set()
@@ -121,7 +125,8 @@ function visit(id, callback, into, state, inInstance, hiddenInstance) {
     const hidden = !!hiddenInstance || !node.visible
     if (skipInvisibleInstanceChildren && inInstance && hidden) continue
     state.count += 1
-    if (state.count > FIND_LIMIT) throw new Error('findAll visited more than ' + FIND_LIMIT + ' nodes')
+    const limit = currentFindLimit()
+    if (state.count > limit) throw new Error('plugin_limit: findAll visited more than ' + limit + ' nodes')
     if (!callback || callback(node)) into.push(node)
     // Invisible instance children hide their whole subtree, not only the
     // directly hidden node.
@@ -278,7 +283,8 @@ function wrap(id) {
       if (prop === 'children') return read(nodeId).childIds.map(wrap)
       if (prop === 'mainComponent') { const main = read(nodeId).mainComponentId; return main ? wrap(main) : null }
       if (prop === 'cornerRadius') { const radius = read(nodeId).cornerRadius; return radius === null ? figma.mixed : radius }
-      if (prop === 'resize' || prop === 'resizeWithoutConstraints') return function (width, height) { host('resize', { id: nodeId, width: width, height: height }) }
+      if (prop === 'resize') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: true }) }
+      if (prop === 'resizeWithoutConstraints') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: false }) }
       if (prop === 'rescale') return function (factor) { host('rescale', { id: nodeId, factor: factor }) }
       if (prop === 'remove') return function () { host('remove', { id: nodeId }); dead.add(nodeId) }
       if (prop === 'clone') return function () { return wrap(host('clone', { id: nodeId }).id) }
@@ -841,7 +847,8 @@ const figma = {
       get children() { return readDocument().pages.map(function (page) { return pageProxy(page.id) }) },
       findChildren: function (callback) {
         const pages = readDocument().pages
-        if (pages.length > FIND_LIMIT) throw new Error('findChildren visited more than ' + FIND_LIMIT + ' pages')
+        const limit = currentFindLimit()
+        if (pages.length > limit) throw new Error('plugin_limit: findChildren visited more than ' + limit + ' pages')
         return pages.map(function (page) { return pageProxy(page.id) })
           .filter(function (page) { return !callback || callback(page) })
       },
