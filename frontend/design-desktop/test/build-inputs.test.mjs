@@ -272,6 +272,16 @@ test('profile capture admits a completed profiling install while a normal deskto
 })
 
 
+test('promoted default-on kill switches pass through to Vite untouched by the opt-in switch environment', () => {
+  // Promoted flags default on when absent; an explicit shell '0' must reach
+  // Vite's loadEnv through the process environment rather than being
+  // overwritten by the strict opt-in experiment list.
+  const defaults = rendererSwitchEnvironment(renderExperiments({}))
+  assert.equal('VITE_DESIGN_DEFER_DRAG_REPARENT' in defaults, false)
+  const merged = { ...{ VITE_DESIGN_DEFER_DRAG_REPARENT: '0' }, ...defaults }
+  assert.equal(merged.VITE_DESIGN_DEFER_DRAG_REPARENT, '0')
+})
+
 test('the presentation switches used for stale checks match the exact Vite environment', () => {
   const off = rendererSwitchEnvironment(renderExperiments({}))
   for (const key of ['ADAPTIVE_TILE_BUDGET', 'DOUBLE_BUFFER_PRESENT', 'PRESENTER_TEXTURE_POOL',

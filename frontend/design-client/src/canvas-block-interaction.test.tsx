@@ -56,7 +56,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
   await act(async () => root.unmount()); editor.dispose(); interfacePreference.reset(); dom.window.close()
-  vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); expect(errors).toEqual([])
+  vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); expect(errors).toEqual([])
 })
 const host = () => mount.querySelector<HTMLElement>('[data-testid="canvas"]')!
 async function render(nodes: DesignNode[], roots = nodes.map(n => n.id), otherRoots: string[] = [], rasterProfile?: DesignDocument['rasterProfile']) {
@@ -273,21 +273,35 @@ test('entered nested child drag edits only child; copied frame descendants get i
  expect(editor.state.doc.nodes[copiedChild]).toMatchObject({kind:'rectangle',width:100,height:75})
  const pasted=editor.state.doc;await act(async()=>editor.update([copiedChild],{width:120.5,name:'Independent'},'Edit pasted child'));expect(editor.state.doc.nodes[child.id]).toEqual(before.nodes[child.id]);await act(async()=>editor.undo());expect(editor.state.doc).toEqual(pasted);await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before);expect(editor.canUndo).toBe(false)
 })
-test('a continuing cross-frame drag does not end its GPU owner before the replacement preview',async()=>{
+test('a continuing cross-frame drag keeps its GPU owner in the starting parent until release commits the exact reparent',async()=>{
  const a=node('frame',0,0,200,200),b=node('frame',300,0,200,200),child=node('rectangle',20,20,40,40)
- a.children=[child.id];await render([a,b,child],[a.id,b.id]);await act(async()=>editor.select([child.id]))
- const end=vi.fn(),apply=vi.fn(()=>({x:10,y:0}))
+ a.children=[child.id];const before=await render([a,b,child],[a.id,b.id]);await act(async()=>editor.select([child.id]))
+ const end=vi.fn(),apply=vi.fn((_document:typeof before,patches:Record<string,Partial<DesignNode>>)=>({
+   x:patches[child.id].transform![4]-before.nodes[child.id].transform[4],
+   y:patches[child.id].transform![5]-before.nodes[child.id].transform[5],
+ }))
  recordedOverlay.control={apply,end,isActive:()=>true,covers:()=>true,feedbackPending:()=>false}
  await act(async()=>editor.set({snap:false}));end.mockClear()
  await act(async()=>pointer('pointerdown',40,40))
  end.mockClear() // Idle hover/selection notifications precede transaction start.
  await act(async()=>pointer('pointermove',50,40))
  await act(async()=>{const batch=[...frames.values()];frames.clear();batch.forEach(fn=>fn(performance.now()))})
- expect(apply).toHaveBeenCalled();expect(end).not.toHaveBeenCalled()
+ expect(apply).toHaveBeenCalledTimes(1);expect(end).not.toHaveBeenCalled()
  await act(async()=>pointer('pointermove',350,40))
  await act(async()=>{const batch=[...frames.values()];frames.clear();batch.forEach(fn=>fn(performance.now()))})
- expect(editor.state.doc.nodes[b.id].children).toEqual([child.id]);expect(end).not.toHaveBeenCalled()
- await act(async()=>pointer('pointerup',350,40));expect(end).toHaveBeenCalled()
+ // Default-on deferred reparenting keeps the authored tree in the starting
+ // parent while the compositor follows the pointer.
+ expect(apply).toHaveBeenCalledTimes(2);expect(end).not.toHaveBeenCalled()
+ expect(editor.state.doc.nodes[a.id].children).toEqual([child.id])
+ expect(editor.state.doc.nodes[b.id].children).toEqual([])
+ expect(worldMatrix(editor.state.doc,child.id).slice(4)).toEqual([20,20])
+ await act(async()=>pointer('pointerup',350,40))
+ expect(end).toHaveBeenCalled()
+ expect(editor.state.doc.nodes[a.id].children).toEqual([])
+ expect(editor.state.doc.nodes[b.id].children).toEqual([child.id])
+ expect(worldMatrix(editor.state.doc,child.id).slice(4)).toEqual([330,20])
+ await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before)
+ expect(editor.canUndo).toBe(false)
 })
 test.each(['metaKey','ctrlKey'])('a %s move with unchanged placement keeps the admitted GPU preview',async modifier=>{
  const a=node('frame',0,0,200,200),child=node('rectangle',20,20,40,40);a.children=[child.id]
@@ -472,7 +486,8 @@ test('dragging inside an already selected child outline never promotes an ancest
  await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before)
 })
 
-test('retained child movement yields to a live tree change when crossing frames before release',async()=>{
+test('the exact 0 kill switch keeps live cross-frame reparent previews before release',async()=>{
+ vi.stubEnv('VITE_DESIGN_DEFER_DRAG_REPARENT','0')
  const a=node('frame',0,0,240,240),b=node('frame',320,0,240,240),child=node('rectangle',40,40,60,60)
  a.children=[child.id]
  const before=await render([a,b,child],[a.id,b.id]);await act(async()=>editor.select([child.id]));const version=editor.state.version
