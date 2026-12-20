@@ -44,6 +44,15 @@ function readDocument() {
   if (!documentCache) documentCache = host('readDocument', null)
   return documentCache
 }
+function readDocumentColorProfile() {
+  const profile = readDocument().documentColorProfile
+  if (profile !== 'LEGACY' && profile !== 'SRGB' && profile !== 'DISPLAY_P3')
+    throw new Error('unsupported_api: DocumentNode.documentColorProfile is not available for this document color space')
+  return profile
+}
+function rejectDocumentColorProfileWrite() {
+  throw new Error('unsupported_api: DocumentNode.documentColorProfile is read-only')
+}
 function read(id) {
   if (dead.has(id)) throw new Error('Node has been removed')
   let snap = cache.get(id)
@@ -90,6 +99,8 @@ function pageProxy(id) {
     get type() { return 'PAGE' },
     get name() { return pageRecord(id).name },
     set name(value) { host('renamePage', { id: id, name: value }) },
+    get documentColorProfile() { return readDocumentColorProfile() },
+    set documentColorProfile(value) { rejectDocumentColorProfileWrite() },
     get children() { return pageRecord(id).childIds.map(wrap) },
     get selection() {
       const doc = readDocument()
@@ -875,6 +886,8 @@ const figma = {
       get type() { return 'DOCUMENT' },
       get id() { return id },
       get name() { return readDocument().name },
+      get documentColorProfile() { return readDocumentColorProfile() },
+      set documentColorProfile(value) { rejectDocumentColorProfileWrite() },
       get children() { return readDocument().pages.map(function (page) { return pageProxy(page.id) }) },
       findChildren: function (callback) {
         const pages = readDocument().pages
