@@ -125,19 +125,7 @@ type ImageTableRetirement = {
  * adapter/device/pipeline rebuild. Idle entries are reaped so the memory
  * returns when no recovery follows (freeGPUMemoryForWorker semantics). */
 const PARKED_REAP_MS = 30_000
-function boundedDisplayRadius(radius: number, limit: number, channels = 15) {
-  return Number.isFinite(limit) && limit > 0 && limit <= 32 && Number.isFinite(radius) &&
-    radius > 0 && radius <= limit && channels === 15 && Math.ceil(Math.fround(radius)) === Math.ceil(radius)
-}
-function displayFilterPass(enabled: boolean, limit: number | undefined, prepared: boolean,
-  u: Float32Array, channels: number, filter?: {kind: 'tent'; radius: number}) {
-  if (!enabled || u[16] !== 22 || u[39] === 2 || u[39] === 4) return false
-  if (limit === undefined) return true // Existing unbounded web display contract.
-  // The rational and display coefficient textures have different layouts.
-  // Keep the original radius, not just its rounded uniform, in the decision.
-  return prepared && filter?.kind === 'tent' && Math.fround(filter.radius) === u[36] &&
-    boundedDisplayRadius(filter.radius, limit, channels)
-}
+import { boundedDisplayRadius, displayFilterPass } from './display-filter-pass'
 type ParkedDriver = {
   driver: WebGpuDriver
   key: string
@@ -145,33 +133,8 @@ type ParkedDriver = {
   reaper: ReturnType<typeof setTimeout>
 }
 
-/** Format a bounded, sanitized WebGPU adapter label from `GPUAdapterInfo` so
- * users on dual-GPU Windows hosts can see whether Chromium selected an iGPU
- * or dGPU even when `info.description` is masked to an empty string (#2218). */
-export function formatWebGpuAdapterLabel(info?: {
-  vendor?: string
-  architecture?: string
-  device?: string
-  description?: string
-} | null): string {
-  const clean = (raw?: string) =>
-    typeof raw === 'string'
-      ? raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/[\\/]/g, ' ').replace(/\s+/g, ' ').trim()
-      : ''
-  const description = clean(info?.description)
-  const vendor = clean(info?.vendor)
-  const architecture = clean(info?.architecture)
-  const device = clean(info?.device)
-  let label = description
-  if (label && vendor && !label.toLowerCase().includes(vendor.toLowerCase())) {
-    label = `${vendor} ${label}`
-  }
-  if (!label) {
-    label = [vendor, architecture, device].filter(Boolean).join(' ')
-  }
-  return (label || 'WebGPU').slice(0, 96)
-}
-
+import { formatWebGpuAdapterLabel } from './adapter-label'
+export { formatWebGpuAdapterLabel }
 export class WebGpuDriver implements Driver {
   private gaussianAutoEnabled=import.meta.env.VITE_DESIGN_GAUSSIAN_AUTO!=='0'
   private gaussianPrefixRequested=false
@@ -508,6 +471,7 @@ export class WebGpuDriver implements Driver {
   private releasePose = false
   private clippedViewport = false
   private releaseFence?: { device: GPUDevice; epoch: number; completion: Promise<void> }
+  private periodicFence?: { device: GPUDevice; epoch: number; completion: Promise<undefined | { error: unknown }> }
   waitForRasterTurn() {
     const fence = this.releaseFence
     if (!fence) return
@@ -4597,13 +4561,37 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const deferRelease = queuedPose && this.releasePose && waitReason === 'periodic' &&
       !prefixCounterBoundary && !this.boxPrefix?.scratchBytes && !this.imageTables.size &&
       !byteTentSnapshot.length && !retiredTables.length
+    // Pipeline ordinary periodic presentation backpressure one window behind
+    // (await the previous 4-tile window before arming the next) instead of
+    // hard-draining the GPU queue mid-viewport. Scratch/readback/exact fences
+    // remain strictly synchronous.
+    const pipelinedPeriodic = !deferRelease && waitReason === 'periodic' &&
+      !prefixCounterBoundary && !this.boxPrefix?.scratchBytes && !this.imageTables.size &&
+      !byteTentSnapshot.length && !retiredTables.length
     if (deferRelease) {
+      this.periodicFence = undefined
       const completion = this.waitForQueue('periodic', undefined, true)
       this.releaseFence = { device: this.device, epoch: this.resourceEpoch, completion }
       // A rejected fence is consumed at the next raster boundary. The current
       // compositor also observes queue failure through its own completion.
       void completion.catch(() => {})
+    } else if (pipelinedPeriodic) {
+      const prior = this.periodicFence
+      this.periodicFence = undefined
+      if (prior && prior.device === this.device) {
+        const failure = await prior.completion
+        if (failure) { releasePendingStaging(); throw failure.error }
+        if (!this.lost) this.completedResourceEpoch = Math.max(this.completedResourceEpoch, prior.epoch)
+        if (this.lost) { releasePendingStaging(); throw new Error('GPU 设备已丢失') }
+      }
+      // Observe rejection immediately and propagate the same failure when
+      // the next periodic submission consumes this fence.
+      const nextCompletion = this.waitForQueue('periodic', undefined, true).then(
+        () => undefined, (error: unknown) => ({ error }))
+      this.periodicFence = { device: this.device, epoch: this.resourceEpoch, completion: nextCompletion }
+      this.presentationSubmissions = 0
     } else if (waitReason) {
+      this.periodicFence = undefined
       const epoch = this.resourceEpoch
       const coveredCompletion = this.waitForQueue(waitReason)
       if (waitReason === 'interaction' && !byteTentSnapshot.length && !retiredTables.length) {
@@ -4634,7 +4622,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (this.admissionCompletion) await this.finishAdmissionCompletion(this.admissionCompletion)
     // Keep the existing submitted-geometry shrink policy. Filter storage above
     // is reclaimed only by the actual completed snapshot, never by this ACK.
-    if (waitReason && !deferRelease || this.completedResourceEpoch >= this.resourceEpoch) this.shrinkCapacities()
+    if (waitReason && !deferRelease && !pipelinedPeriodic || this.completedResourceEpoch >= this.resourceEpoch) this.shrinkCapacities()
     if (readPrefixCounters) {
       const counters=await this.prefix!.readCounters()
       this.prefixCounterSamples++
@@ -4864,6 +4852,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
    * device, pipelines and uniform arena for a matching future create. */
   private reclaimForPark(): Promise<void> {
     return (async () => {
+      this.periodicFence = undefined
       this.abandonByteTentEncoder()
       const byteTentSnapshot = this.byteTentSnapshot()
       const coveredCompletion = this.waitForQueue('park')
@@ -4916,6 +4905,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
    * commands completed (park path) or after device loss (every destroy is then
    * a safe no-op). */
   private releaseFrameResources(recreateEncoder = true) {
+    this.periodicFence = undefined
     this.admissionCompletion = undefined
     this.preparedGeometryOwner = undefined
     this.submittedBoundaryReady = false; this.submittedBoundaryGeneration++

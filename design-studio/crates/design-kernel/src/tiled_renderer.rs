@@ -542,7 +542,7 @@ pub trait TileRasterSource: TileRasterizer {
 pub struct CacheManager {
     zoom_independent: HashMap<([i32; 2], u64), Arc<Vec<u8>>>,
     zoom_level_for_shared_cache: Option<f64>,
-    insertion_order: Vec<([i32; 2], u64)>,
+    insertion_order: std::collections::VecDeque<([i32; 2], u64)>,
     budget_bytes: usize,
     stored_bytes: usize,
 }
@@ -558,7 +558,7 @@ impl CacheManager {
         CacheManager {
             zoom_independent: HashMap::new(),
             zoom_level_for_shared_cache: None,
-            insertion_order: Vec::new(),
+            insertion_order: std::collections::VecDeque::new(),
             budget_bytes,
             stored_bytes: 0,
         }
@@ -585,7 +585,7 @@ impl CacheManager {
             let bytes = entry.surface.stored_bytes();
             if !self.zoom_independent.contains_key(&key) {
                 self.stored_bytes += bytes;
-                self.insertion_order.push(key);
+                self.insertion_order.push_back(key);
             }
             self.zoom_independent
                 .insert(key, entry.surface.share_bytes());
@@ -605,19 +605,18 @@ impl CacheManager {
     /// `invalidateCachesForInstruction:` content half — drop entries from
     /// revisions older than `revision`.
     pub fn invalidate_for_revision(&mut self, revision: u64) {
-        let stale: Vec<_> = self
-            .insertion_order
-            .iter()
-            .copied()
-            .filter(|(_, cached)| *cached < revision)
-            .collect();
-        for key in stale {
-            if let Some(bytes) = self.zoom_independent.remove(&key) {
-                self.stored_bytes -= bytes.len();
+        let zoom_independent = &mut self.zoom_independent;
+        let stored_bytes = &mut self.stored_bytes;
+        self.insertion_order.retain(|key| {
+            if key.1 < revision {
+                if let Some(bytes) = zoom_independent.remove(key) {
+                    *stored_bytes -= bytes.len();
+                }
+                false
+            } else {
+                true
             }
-        }
-        self.insertion_order
-            .retain(|(_, cached)| *cached >= revision);
+        });
     }
 
     pub fn clear(&mut self) {
@@ -629,10 +628,9 @@ impl CacheManager {
 
     fn evict_to_budget(&mut self) {
         while self.stored_bytes > self.budget_bytes {
-            let Some(oldest) = self.insertion_order.first().copied() else {
+            let Some(oldest) = self.insertion_order.pop_front() else {
                 break;
             };
-            self.insertion_order.remove(0);
             if let Some(bytes) = self.zoom_independent.remove(&oldest) {
                 self.stored_bytes -= bytes.len();
             }
@@ -2064,5 +2062,39 @@ mod assemble_tiles_tests {
             &[2, 2, 200u8, 200u8],
             "the second tile wins inside the overlap"
         );
+    }
+
+    #[test]
+    fn cache_manager_fifo_eviction_and_revision_invalidation_keep_exact_accounting() {
+        let mut manager = super::CacheManager::new(12);
+        manager.zoom_level_for_shared_cache = Some(1.0);
+        for i in 0..5i32 {
+            let key = ([i, 0], if i < 2 { 1 } else { 2 });
+            manager
+                .zoom_independent
+                .insert(key, std::sync::Arc::new(vec![i as u8; 4]));
+            manager.insertion_order.push_back(key);
+            manager.stored_bytes += 4;
+        }
+        manager.evict_to_budget();
+        assert_eq!(manager.entry_count(), 3);
+        assert_eq!(manager.stored_bytes(), 12);
+        assert!(manager.lookup([0, 0], 1, 1.0).is_none());
+        assert!(manager.lookup([1, 0], 1, 1.0).is_none());
+        assert!(manager.lookup([2, 0], 2, 1.0).is_some());
+        assert!(manager.lookup([4, 0], 2, 1.0).is_some());
+
+        // Add one older revision entry and invalidate < 2.
+        let stale_key = ([9, 0], 1);
+        manager
+            .zoom_independent
+            .insert(stale_key, std::sync::Arc::new(vec![9u8; 4]));
+        manager.insertion_order.push_back(stale_key);
+        manager.stored_bytes += 4;
+        manager.invalidate_for_revision(2);
+        assert_eq!(manager.entry_count(), 3);
+        assert_eq!(manager.stored_bytes(), 12);
+        assert!(manager.lookup([9, 0], 1, 1.0).is_none());
+        assert!(manager.lookup([3, 0], 2, 1.0).is_some());
     }
 }

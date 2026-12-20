@@ -228,31 +228,38 @@ export class LocalAutomationBridge {
     socket.on('error', () => {})
     // Auth has a deadline below; an authorized tool client may be idle between turns.
     const authTimer = setTimeout(() => { if (!authenticated) socket.destroy() }, 5_000)
-    let chunks = [], buffered = 0, authenticated = false, authenticating = false, heavyPending = 0
+    let chunks = [], chunkHead = 0, buffered = 0, authenticated = false, authenticating = false, heavyPending = 0
+    const compactChunks = () => {
+      if (chunkHead === chunks.length) { chunks.length = 0; chunkHead = 0 }
+      else if (chunkHead >= 64 && chunkHead * 2 >= chunks.length) { chunks = chunks.slice(chunkHead); chunkHead = 0 }
+    }
     const takeBytes = count => {
       if (count === 0) return Buffer.alloc(0)
-      if (chunks[0].length >= count) {
-        const frame = chunks[0].subarray(0, count)
-        if (chunks[0].length === count) chunks.shift()
-        else chunks[0] = chunks[0].subarray(count)
+      const head = chunks[chunkHead]
+      if (head.length >= count) {
+        const frame = head.subarray(0, count)
+        if (head.length === count) { chunks[chunkHead++] = undefined; compactChunks() }
+        else chunks[chunkHead] = head.subarray(count)
         return frame
       }
       const frame = Buffer.allocUnsafe(count)
       let at = 0
       while (at < count) {
-        const first = chunks[0], need = Math.min(first.length, count - at)
+        const first = chunks[chunkHead], need = Math.min(first.length, count - at)
         first.copy(frame, at, 0, need); at += need
-        if (need === first.length) chunks.shift()
-        else chunks[0] = first.subarray(need)
+        if (need === first.length) chunks[chunkHead++] = undefined
+        else chunks[chunkHead] = first.subarray(need)
       }
+      compactChunks()
       return frame
     }
     const discardBytes = count => {
       while (count > 0) {
-        const first = chunks[0]
-        if (first.length <= count) { count -= first.length; chunks.shift() }
-        else { chunks[0] = first.subarray(count); count = 0 }
+        const first = chunks[chunkHead]
+        if (first.length <= count) { count -= first.length; chunks[chunkHead++] = undefined }
+        else { chunks[chunkHead] = first.subarray(count); count = 0 }
       }
+      compactChunks()
     }
     const pending = new Map()
     const standardBytes = Math.min(this.frameBytes, STANDARD_AUTOMATION_FRAME_BYTES)
@@ -340,7 +347,18 @@ export class LocalAutomationBridge {
           send({ id, result })
           return
         }
-        const method = [...state.editor.methods.filter(entry => !isWorkspaceAutomationMethod(entry.name)), ...(this.workspaceHost?.methods(state.sessionId) ?? [])].find(entry => entry.name === request.method)
+        const editorMethodList = state.editor.methods
+        if (!state.editorMethods || state.editorMethodsSource !== editorMethodList || state.editorMethodsLength !== editorMethodList.length) {
+          const map = new Map()
+          for (let i = 0; i < editorMethodList.length; i++) {
+            const entry = editorMethodList[i]
+            if (!isWorkspaceAutomationMethod(entry.name)) map.set(entry.name, entry)
+          }
+          state.editorMethods = map
+          state.editorMethodsSource = editorMethodList
+          state.editorMethodsLength = editorMethodList.length
+        }
+        const method = state.editorMethods.get(request.method) ?? this.workspaceHost?.methods(state.sessionId)?.find(entry => entry.name === request.method)
         if (!method) throw fail('METHOD_NOT_FOUND', 'Unknown design automation method')
         if (!permitsAutomationMethod(method, state.scope, state.grants)) throw fail('PERMISSION_DENIED', 'This connection only permits reading')
         if (request.documentId !== state.editor.documentId || request.session !== state.editor.session) throw fail('STALE_SESSION', 'Every request must target the explicitly selected document and session')
@@ -381,7 +399,7 @@ export class LocalAutomationBridge {
     })
     socket.once('close', () => {
       clearTimeout(authTimer); state.sockets.delete(socket)
-      state.bufferedBytes -= buffered; chunks = []; buffered = 0
+      state.bufferedBytes -= buffered; chunks = []; chunkHead = 0; buffered = 0
       this.onChange()
       for (const controller of pending.values()) controller.abort(fail('DISCONNECTED', 'Automation client disconnected'))
     })

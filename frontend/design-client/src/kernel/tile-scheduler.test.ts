@@ -589,6 +589,7 @@ describe('host-owned frame budget policy', () => {
 test.each([undefined, '0', '1'])('adaptive budget reserves observed cost only for subsequent work (%s)', async flag => {
   vi.stubEnv('VITE_DESIGN_ADAPTIVE_TILE_BUDGET', flag)
   try {
+    const enabled = flag !== '0'
     const timer = clock(), frames = manualDriver(), calls: RasterTile[] = []
     const near = rimTile(1100, 0), required = tile(3000, 0)
     const scheduler = new TileFillScheduler({
@@ -597,11 +598,42 @@ test.each([undefined, '0', '1'])('adaptive budget reserves observed cost only fo
     })
     const done = scheduler.fill([near, required])
     await settleMicrotasks()
-    expect(calls).toEqual(flag === '1' ? [required] : [near, required])
-    expect(frames.pendingFrames()).toBe(Number(flag === '1'))
+    expect(calls).toEqual(enabled ? [required] : [near, required])
+    expect(frames.pendingFrames()).toBe(Number(enabled))
     frames.flush()
     await done
     expect(calls).toHaveLength(2)
     expect(calls).toContain(near)
   } finally { vi.unstubAllEnvs() }
+})
+
+test('dual-regime cost model prevents a heavy visible batch from starving calibrated lightweight prefetch', () => {
+  const timer = clock()
+  const budget = new TileFrameBudget({ now: timer.now, timeBudgetMs: 12, tileRenderBudget: 4 })
+  // Frame 1: calibrate lightweight speculative prefetch (1 ms/tile).
+  budget.beginFrame()
+  budget.recordBatch([rimTile(1100, 0)])
+  timer.advance(1)
+  budget.finishBatch()
+  expect(budget.predictedTileCostMs(true)).toBeCloseTo(1, 6)
+  // Frame 2: one heavy visible composite (9 ms) still leaves 3 ms > 1 ms predicted prefetch cost.
+  budget.beginFrame()
+  budget.recordBatch([tile(0, 0)])
+  timer.advance(9)
+  budget.finishBatch()
+  expect(budget.predictedTileCostMs(false)).toBeCloseTo(9, 6)
+  // Next required tile would exceed 12 ms (9 + 9), while calibrated 1 ms prefetch still fits (9 + 1 < 12).
+  expect(budget.permitsMoreWork(tile(500, 0))).toBe(false)
+  expect(budget.permitsMoreWork(rimTile(1600, 0))).toBe(true)
+  // Never widens past host timeBudgetMs once elapsed reaches budget.
+  timer.advance(3)
+  expect(budget.permitsMoreWork(rimTile(1600, 0))).toBe(false)
+})
+
+test('prioritizeTileFill supports an optional clamped focal point without changing default center order', () => {
+  const left = tile(0, 0), right = tile(500, 0)
+  expect(prioritizeTileFill([left, right], viewport, { x: 950, y: 100 }).onScreen.map(t => t.key))
+    .toEqual([right.key, left.key])
+  expect(prioritizeTileFill([left, right], viewport, { x: 50, y: 100 }).onScreen.map(t => t.key))
+    .toEqual([left.key, right.key])
 })

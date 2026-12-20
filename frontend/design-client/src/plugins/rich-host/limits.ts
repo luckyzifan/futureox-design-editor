@@ -44,9 +44,9 @@ export const PLUGIN_LIMITS = {
   codegenSections: 20,
   codegenCodeChars: 200_000,
   codegenRefreshRounds: 8,
-  zipBytes: 8 * 1024 * 1024,
-  zipEntries: 200,
-  zipUncompressedBytes: 4 * 1024 * 1024,
+  zipBytes: 16 * 1024 * 1024,
+  zipEntries: 4096,
+  zipUncompressedBytes: 16 * 1024 * 1024,
 } as const
 
 export type PluginHostLimitOverrides = {

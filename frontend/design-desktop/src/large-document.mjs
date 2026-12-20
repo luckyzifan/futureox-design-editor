@@ -32,6 +32,27 @@ function isDefinitivelyAbsentLarge(error) {
 
 /** Native dialogs grant paths. Renderer content receives only a session owner
  * and bounded JSON fragments; no arbitrary path or RPC method is forwarded. */
+const CANONICAL_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/
+function base64CharValue(code) {
+  if (code >= 65 && code <= 90) return code - 65
+  if (code >= 97 && code <= 122) return code - 71
+  if (code >= 48 && code <= 57) return code + 4
+  if (code === 43) return 62
+  if (code === 47) return 63
+  return -1
+}
+/** Verify strict canonical RFC 4648 Base64 without allocating a full
+ * re-encoded string copy (`data.toString('base64')`) on multi-MiB chunks. */
+export function isCanonicalBase64(text, decodedLength) {
+  const len = text.length
+  if (!len || (len & 3) !== 0 || !CANONICAL_BASE64_RE.test(text)) return false
+  const pad = text.charCodeAt(len - 1) === 61 ? (text.charCodeAt(len - 2) === 61 ? 2 : 1) : 0
+  if ((len >>> 2) * 3 - pad !== decodedLength) return false
+  if (pad === 1) return (base64CharValue(text.charCodeAt(len - 2)) & 0x3) === 0
+  if (pad === 2) return (base64CharValue(text.charCodeAt(len - 3)) & 0xf) === 0
+  return true
+}
+
 export class LargeDocumentHost {
   #active; #epoch = 0; #busy = false; #backendEpoch
   // Same-revision material scenes are immutable. Remember a few so a direction
@@ -413,7 +434,7 @@ export class LargeDocumentHost {
             typeof chunk.data !== 'string' || chunk.data.length > 700000) throw Error('Invalid source scene chunk')
         const data = Buffer.from(chunk.data, 'base64')
         if (!data.length || data.length > 512 * 1024 || offset + data.length > result.bytes ||
-            data.toString('base64') !== chunk.data) throw Error('Invalid source scene chunk size')
+            !isCanonicalBase64(chunk.data, data.length)) throw Error('Invalid source scene chunk size')
         hash.update(data)
         json += decoder.decode(data, { stream: true })
         offset += data.length

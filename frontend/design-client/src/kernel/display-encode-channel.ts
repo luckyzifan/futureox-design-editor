@@ -19,6 +19,7 @@ type Completion = Pick<Pending, 'resolve' | 'reject'>
 type Pending = {
   id: number
   source: Float32Array
+  owned: boolean
   settingsJson: string
   space: DisplayEncodeSpace
   resolve: (half: Uint16Array) => void
@@ -65,8 +66,9 @@ export class DisplayEncodeChannel {
       const flight = this.lanes.get(lane)
       // Ordinary frame buffers are immutable while queued. Shared backing
       // storage may be rewritten by a producer, so snapshot it on admission.
-      const source = flight && !(linear.buffer instanceof ArrayBuffer) ? linear.slice() : linear
-      const pending = { id: ++this.nextId, source, settingsJson, space, resolve, reject }
+      const owned = Boolean(flight && !(linear.buffer instanceof ArrayBuffer))
+      const source = owned ? linear.slice() : linear
+      const pending: Pending = { id: ++this.nextId, source, owned, settingsJson, space, resolve, reject }
       if (!flight) {
         this.send(lane, pending)
         return
@@ -89,7 +91,8 @@ export class DisplayEncodeChannel {
   private send(lane: DisplayEncodeLane, pending: Pending) {
     try {
       const { id, resolve, reject, settingsJson, space } = pending
-      const request: DisplayEncodeRequest = { id, linear: pending.source.slice(), settingsJson, space }
+      const linear = pending.owned ? pending.source : pending.source.slice()
+      const request: DisplayEncodeRequest = { id, linear, settingsJson, space }
       this.lanes.set(lane, { id, current: { resolve, reject } })
       this.posted.set(id, lane)
       this.worker.postMessage(request, { transfer: [request.linear.buffer as ArrayBuffer] })

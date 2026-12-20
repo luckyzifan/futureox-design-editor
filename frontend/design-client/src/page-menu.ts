@@ -6,6 +6,8 @@ export const PAGE_MENU_ACTIONS = [
   'copy-link',
   'rename',
   'duplicate',
+  'add-divider',
+  'export-page',
   'move-up',
   'move-down',
   'move-to-top',
@@ -27,13 +29,13 @@ export function pageMenuActions(
   // a single-page document has no ordering or removal to offer here.
   if (mode === 'sketch')
     return count <= 1
-      ? ['duplicate', 'rename']
-      : ['duplicate', 'rename', 'move-up', 'move-down', 'delete']
+      ? ['duplicate', 'rename', 'add-divider', 'export-page']
+      : ['duplicate', 'rename', 'add-divider', 'export-page', 'move-up', 'move-down', 'delete']
   const actions: PageMenuAction[] = []
   // A link is only real when the host supplies a reopenable route; a local-only
   // document stays without a public address rather than inventing one.
   if (canCopyLink) actions.push('copy-link')
-  actions.push('rename', 'duplicate')
+  actions.push('rename', 'duplicate', 'add-divider', 'export-page')
   if (index > 0) actions.push('move-up')
   if (index < count - 1) actions.push('move-down')
   else if (index > 0) actions.push('move-to-top')

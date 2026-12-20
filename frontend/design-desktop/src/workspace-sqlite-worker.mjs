@@ -7,157 +7,225 @@ import { inflateSync } from 'node:zlib'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_TRANSFER_BYTES, assertDocumentSerialization } from './document-capacity.mjs'
 import { serializeDocumentJson } from './document-compact-json.mjs'
 
+const STREAM_VALIDATE_BYTES = 32 * 1024
 const RAW_RESPONSE_BYTES = 32 * 1024
-const SWAR_MIN_RUN = 32
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
-function isHex(b) {
-  return (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66)
-}
+// Reusable container stack (1 = object, 2 = array). Message handling in this
+// worker is strictly synchronous and non-reentrant.
+const CONTAINER_STACK = new Uint8Array(2048)
+const HEX_TABLE = new Uint8Array(256)
+for (let b = 0x30; b <= 0x39; b++) HEX_TABLE[b] = 1
+for (let b = 0x41; b <= 0x46; b++) HEX_TABLE[b] = 1
+for (let b = 0x61; b <= 0x66; b++) HEX_TABLE[b] = 1
 
-/** Borrow-free SWAR test (TAOCP Vol. 4A §7.1.3): returns true iff any of the
- * 4 bytes in `w` is an unescaped JSON control byte `< 0x20`. Setting bit 7 in
- * every lane before subtracting `0x20` guarantees zero cross-lane borrow. */
-function wordHasControlByte(w) {
-  const high = (w | 0x80808080) >>> 0
-  return (((high - 0x20202020) | w) & 0x80808080) !== (0x80808080 | 0)
-}
+// 0 = ordinary valid JSON string byte (>=0x20, not ", not \), 1 = ", 2 = \, 3 = control (<0x20)
+const STR_BYTE_CLASS = new Uint8Array(256)
+for (let b = 0; b < 0x20; b++) STR_BYTE_CLASS[b] = 3
+STR_BYTE_CLASS[0x22] = 1
+STR_BYTE_CLASS[0x5c] = 2
 
-function assertNoControlBytes(buf, start, end) {
-  let j = start
-  const end4 = end - 3
-  while (j < end4) {
-    if (wordHasControlByte(buf.readUInt32LE(j))) throw Error('Invalid document')
-    j += 4
-  }
-  while (j < end) {
-    if (buf[j] < 0x20) throw Error('Invalid document')
-    j++
-  }
-}
-
-function scanJsonString(buf, i) {
-  const len = buf.length
-  while (i < len) {
-    // Fast inline scan for short keys/values (< 32 bytes) to avoid view allocations
-    // and guarantee O(N) total time even on documents with 100k+ short strings.
-    const fastLimit = i + SWAR_MIN_RUN < len ? i + SWAR_MIN_RUN : len
-    while (i < fastLimit) {
-      const c = buf[i]
-      if (c === 0x22) return i + 1
-      if (c < 0x20) throw Error('Invalid document')
-      if (c === 0x5c) break
-      i++
-    }
-    if (i >= len) throw Error('Invalid document')
-    if (buf[i] !== 0x5c) {
-      // Long string run (e.g. embedded base64 media): use native memchr bounded
-      // strictly to [i, quote) + borrow-free 32-bit SWAR control-byte check.
-      const quote = buf.indexOf(0x22, i)
-      if (quote < 0) throw Error('Invalid document')
-      const relBs = buf.subarray(i, quote).indexOf(0x5c)
-      const stop = relBs >= 0 ? i + relBs : quote
-      assertNoControlBytes(buf, i, stop)
-      if (stop === quote) return quote + 1
-      i = stop
-    }
-    // Valid JSON escape sequence starting at backslash `i`.
-    i++
-    if (i >= len) throw Error('Invalid document')
-    const e = buf[i]
-    if (e === 0x22 || e === 0x5c || e === 0x2f || e === 0x62 || e === 0x66 || e === 0x6e || e === 0x72 || e === 0x74) {
-      i++
-      continue
-    }
-    if (e === 0x75) {
-      if (i + 4 >= len || !isHex(buf[i + 1]) || !isHex(buf[i + 2]) || !isHex(buf[i + 3]) || !isHex(buf[i + 4]))
+function scanJsonString(buf, i, len, u32, u32Bias, u32Len) {
+  for (;;) {
+    let alignStop = u32 !== null && i >= u32Bias ? i + ((u32Bias - i) & 3) : len
+    if (alignStop > len) alignStop = len
+    while (i < alignStop) {
+      const cls = STR_BYTE_CLASS[buf[i]]
+      if (cls !== 0) {
+        if (cls === 1) return i + 1
+        if (cls === 3) throw Error('Invalid document')
+        i++
+        if (i >= len) throw Error('Invalid document')
+        const e = buf[i]
+        if (e === 0x22 || e === 0x5c || e === 0x2f || e === 0x62 || e === 0x66 || e === 0x6e || e === 0x72 || e === 0x74) {
+          i++
+          alignStop = u32 !== null && i >= u32Bias ? i + ((u32Bias - i) & 3) : len
+          if (alignStop > len) alignStop = len
+          continue
+        }
+        if (e === 0x75) {
+          if (i + 4 >= len || !(HEX_TABLE[buf[i + 1]] & HEX_TABLE[buf[i + 2]] & HEX_TABLE[buf[i + 3]] & HEX_TABLE[buf[i + 4]]))
+            throw Error('Invalid document')
+          i += 5
+          alignStop = u32 !== null && i >= u32Bias ? i + ((u32Bias - i) & 3) : len
+          if (alignStop > len) alignStop = len
+          continue
+        }
         throw Error('Invalid document')
-      i += 5
-      continue
+      }
+      i++
     }
-    throw Error('Invalid document')
+    if (i >= len) throw Error('Invalid document')
+    // Aligned 4-byte SWAR scan (unrolled 4x = 16 bytes/iter): detects any byte
+    // < 0x20, '"' (0x22), or '\\' (0x5c) with zero false positives/negatives.
+    let wi = (i - u32Bias) >>> 2
+    const wiEnd4 = u32Len - ((u32Len - wi) & 3)
+    while (wi < wiEnd4) {
+      const w0 = u32[wi], q0 = w0 ^ 0x22222222, s0 = w0 ^ 0x5c5c5c5c
+      if ((((w0 - 0x20202020) & ~w0) | ((q0 - 0x01010101) & ~q0) | ((s0 - 0x01010101) & ~s0)) & 0x80808080) break
+      const w1 = u32[wi + 1], q1 = w1 ^ 0x22222222, s1 = w1 ^ 0x5c5c5c5c
+      if ((((w1 - 0x20202020) & ~w1) | ((q1 - 0x01010101) & ~q1) | ((s1 - 0x01010101) & ~s1)) & 0x80808080) { wi += 1; break }
+      const w2 = u32[wi + 2], q2 = w2 ^ 0x22222222, s2 = w2 ^ 0x5c5c5c5c
+      if ((((w2 - 0x20202020) & ~w2) | ((q2 - 0x01010101) & ~q2) | ((s2 - 0x01010101) & ~s2)) & 0x80808080) { wi += 2; break }
+      const w3 = u32[wi + 3], q3 = w3 ^ 0x22222222, s3 = w3 ^ 0x5c5c5c5c
+      if ((((w3 - 0x20202020) & ~w3) | ((q3 - 0x01010101) & ~q3) | ((s3 - 0x01010101) & ~s3)) & 0x80808080) { wi += 3; break }
+      wi += 4
+    }
+    while (wi < u32Len) {
+      const w = u32[wi], q = w ^ 0x22222222, s = w ^ 0x5c5c5c5c
+      if ((((w - 0x20202020) & ~w) | ((q - 0x01010101) & ~q) | ((s - 0x01010101) & ~s)) & 0x80808080) break
+      wi++
+    }
+    i = (wi << 2) + u32Bias
+    let endWord = i + 4
+    if (endWord > len) endWord = len
+    while (i < endWord) {
+      const cls = STR_BYTE_CLASS[buf[i]]
+      if (cls !== 0) {
+        if (cls === 1) return i + 1
+        if (cls === 3) throw Error('Invalid document')
+        i++
+        if (i >= len) throw Error('Invalid document')
+        const e = buf[i]
+        if (e === 0x22 || e === 0x5c || e === 0x2f || e === 0x62 || e === 0x66 || e === 0x6e || e === 0x72 || e === 0x74) {
+          i++
+          break
+        }
+        if (e === 0x75) {
+          if (i + 4 >= len || !(HEX_TABLE[buf[i + 1]] & HEX_TABLE[buf[i + 2]] & HEX_TABLE[buf[i + 3]] & HEX_TABLE[buf[i + 4]]))
+            throw Error('Invalid document')
+          i += 5
+          break
+        }
+        throw Error('Invalid document')
+      }
+      i++
+    }
+    if (i >= len) throw Error('Invalid document')
   }
-  throw Error('Invalid document')
 }
 
-function scanJsonNumber(buf, i) {
-  const len = buf.length
-  if (buf[i] === 0x2d) i++
-  if (i >= len) throw Error('Invalid document')
-  if (buf[i] === 0x30) {
+function scanJsonNumber(buf, i, len) {
+  let c = buf[i]
+  if (c === 0x2d) {
     i++
-  } else if (buf[i] >= 0x31 && buf[i] <= 0x39) {
+    if (i >= len) throw Error('Invalid document')
+    c = buf[i]
+  }
+  if (c === 0x30) {
     i++
-    while (i < len && buf[i] >= 0x30 && buf[i] <= 0x39) i++
+  } else if (c >= 0x31 && c <= 0x39) {
+    i++
+    while (i < len) {
+      const d = buf[i]
+      if (d < 0x30 || d > 0x39) break
+      i++
+    }
   } else {
     throw Error('Invalid document')
   }
   if (i < len && buf[i] === 0x2e) {
     i++
     if (i >= len || buf[i] < 0x30 || buf[i] > 0x39) throw Error('Invalid document')
-    while (i < len && buf[i] >= 0x30 && buf[i] <= 0x39) i++
+    i++
+    while (i < len) {
+      const d = buf[i]
+      if (d < 0x30 || d > 0x39) break
+      i++
+    }
   }
   if (i < len && (buf[i] === 0x65 || buf[i] === 0x45)) {
     i++
     if (i < len && (buf[i] === 0x2b || buf[i] === 0x2d)) i++
     if (i >= len || buf[i] < 0x30 || buf[i] > 0x39) throw Error('Invalid document')
-    while (i < len && buf[i] >= 0x30 && buf[i] <= 0x39) i++
+    i++
+    while (i < len) {
+      const d = buf[i]
+      if (d < 0x30 || d > 0x39) break
+      i++
+    }
   }
   return i
 }
 
 function assertValidJsonObjectBytes(buf, limit, locateResponseDocument = false) {
-  if (buf.length > limit) throw Error('Document exceeds the available working-memory allowance')
-  if (!isUtf8(buf) || (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf))
-    throw Error('Invalid document')
   const len = buf.length
-  const skipWs = idx => {
-    while (idx < len) {
-      const b = buf[idx]
-      if (b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) break
-      idx++
-    }
-    return idx
+  if (len > limit) throw Error('Document exceeds the available working-memory allowance')
+  if (!locateResponseDocument && len < STREAM_VALIDATE_BYTES) {
+    const text = UTF8_DECODER.decode(buf)
+    let parsed
+    try { parsed = JSON.parse(text) } catch { throw Error('Invalid document') }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('Invalid document')
+    assertDocumentSerialization(parsed, limit)
+    return
   }
-  let i = skipWs(0)
+  if (!isUtf8(buf) || (len >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf))
+    throw Error('Invalid document')
+  const base = buf.byteOffset
+  const alignedStart = (base + 3) & ~3
+  const alignedEnd = (base + len) & ~3
+  const u32Len = alignedEnd > alignedStart ? (alignedEnd - alignedStart) >>> 2 : 0
+  const u32 = u32Len > 0 ? new Uint32Array(buf.buffer, alignedStart, u32Len) : null
+  const u32Bias = alignedStart - base
+
+  let i = 0
+  while (i < len) {
+    const b = buf[i]
+    if (b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) break
+    i++
+  }
   if (i >= len || buf[i] !== 0x7b) throw Error('Invalid document')
-  const stack = [1]
+  let depth = 1
+  CONTAINER_STACK[0] = 1
   // 0: obj first key or '}', 1: obj key, 2: obj ':', 3: arr first val or ']', 4: val, 5: after val
   let state = 0
   // Only the envelope's result and that object's document can select a span.
   // Duplicate keys retain the ordinary decoder's behavior.
   let nextField, resultObject = false, seenResult = false, seenDocument = false, duplicate = false
   let documentStart = -1, documentEnd = -1
-  const closeContainer = () => {
-    if (stack.length === 3 && documentStart >= 0 && documentEnd < 0) documentEnd = i + 1
-    if (stack.length === 2) resultObject = false
-    i++
-    stack.pop()
-    state = 5
-  }
   i++
-  while (stack.length > 0) {
-    i = skipWs(i)
+  while (depth > 0) {
     if (i >= len) throw Error('Invalid document')
-    const c = buf[i]
+    let c = buf[i]
+    if (c <= 0x20) {
+      while (i < len) {
+        c = buf[i]
+        if (c !== 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d) break
+        i++
+      }
+      if (i >= len) throw Error('Invalid document')
+    }
     if (state === 0) {
-      if (c === 0x7d) { closeContainer(); continue }
+      if (c === 0x7d) {
+        if (depth === 3 && documentStart >= 0 && documentEnd < 0) documentEnd = i + 1
+        if (depth === 2) resultObject = false
+        i++
+        depth--
+        state = 5
+        continue
+      }
       state = 1
     }
     if (state === 1) {
       if (c !== 0x22) throw Error('Invalid document')
       const start = i
-      i = scanJsonString(buf, i + 1)
-      if (locateResponseDocument && (stack.length === 1 || (stack.length === 2 && resultObject))) {
+      i = scanJsonString(buf, i + 1, len, u32, u32Bias, u32Len)
+      if (locateResponseDocument && (depth === 1 || (depth === 2 && resultObject))) {
         const key = JSON.parse(buf.toString('utf8', start, i))
-        if (stack.length === 1 && key === 'result') {
+        if (depth === 1 && key === 'result') {
           duplicate ||= seenResult
           seenResult = true
           nextField = 'result'
-        } else if (stack.length === 2 && key === 'document') {
+        } else if (depth === 2 && key === 'document') {
           duplicate ||= seenDocument
           seenDocument = true
           nextField = 'document'
         }
+      }
+      if (i < len && buf[i] === 0x3a) {
+        i++
+        state = 4
+        continue
       }
       state = 2
       continue
@@ -169,22 +237,31 @@ function assertValidJsonObjectBytes(buf, limit, locateResponseDocument = false) 
       continue
     }
     if (state === 3) {
-      if (c === 0x5d) { closeContainer(); continue }
+      if (c === 0x5d) {
+        if (depth === 3 && documentStart >= 0 && documentEnd < 0) documentEnd = i + 1
+        if (depth === 2) resultObject = false
+        i++
+        depth--
+        state = 5
+        continue
+      }
       state = 4
     }
     if (state === 4) {
-      if (nextField === 'result' && c === 0x7b) resultObject = true
-      if (nextField === 'document' && c === 0x7b && documentStart < 0) documentStart = i
-      nextField = undefined
+      if (nextField !== undefined) {
+        if (nextField === 'result' && c === 0x7b) resultObject = true
+        else if (nextField === 'document' && c === 0x7b && documentStart < 0) documentStart = i
+        nextField = undefined
+      }
+      if (c === 0x22) { i = scanJsonString(buf, i + 1, len, u32, u32Bias, u32Len); state = 5; continue }
       if (c === 0x7b) {
-        if (stack.length >= 2048) throw Error('Invalid document')
-        stack.push(1); i++; state = 0; continue
+        if (depth >= 2048) throw Error('Invalid document')
+        CONTAINER_STACK[depth++] = 1; i++; state = 0; continue
       }
       if (c === 0x5b) {
-        if (stack.length >= 2048) throw Error('Invalid document')
-        stack.push(2); i++; state = 3; continue
+        if (depth >= 2048) throw Error('Invalid document')
+        CONTAINER_STACK[depth++] = 2; i++; state = 3; continue
       }
-      if (c === 0x22) { i = scanJsonString(buf, i + 1); state = 5; continue }
       if (c === 0x74) {
         if (i + 3 >= len || buf[i + 1] !== 0x72 || buf[i + 2] !== 0x75 || buf[i + 3] !== 0x65) throw Error('Invalid document')
         i += 4; state = 5; continue
@@ -197,22 +274,41 @@ function assertValidJsonObjectBytes(buf, limit, locateResponseDocument = false) 
         if (i + 3 >= len || buf[i + 1] !== 0x75 || buf[i + 2] !== 0x6c || buf[i + 3] !== 0x6c) throw Error('Invalid document')
         i += 4; state = 5; continue
       }
-      i = scanJsonNumber(buf, i)
+      i = scanJsonNumber(buf, i, len)
       state = 5
       continue
     }
-    const top = stack[stack.length - 1]
+    const top = CONTAINER_STACK[depth - 1]
     if (top === 1) {
       if (c === 0x2c) { i++; state = 1; continue }
-      if (c === 0x7d) { closeContainer(); continue }
+      if (c === 0x7d) {
+        if (depth === 3 && documentStart >= 0 && documentEnd < 0) documentEnd = i + 1
+        if (depth === 2) resultObject = false
+        i++
+        depth--
+        state = 5
+        continue
+      }
       throw Error('Invalid document')
     } else {
       if (c === 0x2c) { i++; state = 4; continue }
-      if (c === 0x5d) { closeContainer(); continue }
+      if (c === 0x5d) {
+        if (depth === 3 && documentStart >= 0 && documentEnd < 0) documentEnd = i + 1
+        if (depth === 2) resultObject = false
+        i++
+        depth--
+        state = 5
+        continue
+      }
       throw Error('Invalid document')
     }
   }
-  if (skipWs(i) !== len) throw Error('Invalid document')
+  while (i < len) {
+    const b = buf[i]
+    if (b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) break
+    i++
+  }
+  if (i !== len) throw Error('Invalid document')
   if (!duplicate && documentEnd > documentStart) return { start: documentStart, end: documentEnd }
 }
 
@@ -268,7 +364,8 @@ parentPort.on('message', (message) => {
         const suffix = Buffer.from(suffixText, 'utf8')
         const total = prefix.length + documentLength + suffix.length
         if (total > DOCUMENT_TRANSFER_BYTES) throw Error('Document exceeds the available working-memory allowance')
-        const frame = Buffer.allocUnsafe(total)
+        // Exact unpooled backing store so postOwnedFrame always transfers zero-copy.
+        const frame = Buffer.allocUnsafeSlow(total)
         prefix.copy(frame, 0)
         if (documentText !== null) {
           // Encode the document string directly into its final frame slot and
