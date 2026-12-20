@@ -697,7 +697,7 @@ export function ProgressiveSurfaceImpl(
   const trimTileHistory = useRef((budget: number, document: SurfaceProps['document'], pinned: ReadonlySet<string>) => {
     if (estimatedTileResidencyBytes(tileRef.current.values()) <= budget) return
     const used = compositeCacheUse()
-    if (used.size) tileRef.current = touchCompositeContributors(tileRef.current, used)
+    if (used.size) { const prev = tileRef.current; tileRef.current = touchCompositeContributors(prev, used); admissionTracker.touch(prev, tileRef.current, used, true) }
     const ledger = new TileResidencyLedger(tileRef.current.values())
     const evicted = new Set<string>()
     for (const [key, tile] of tileRef.current) {
@@ -2142,9 +2142,9 @@ export function ProgressiveSurfaceImpl(
       return tile && reusableViewportPreview(tile, identity, ready.current.has(tile.key), previewDevice.current.key) ? tile : undefined
     }
     const touchPreviews = (reused: PaintedTile[]) => {
-      const touched = new Map(tileRef.current)
+      const prev = tileRef.current, touched = new Map(prev)
       for (const tile of reused) { touched.delete(tile.key); touched.set(tile.key, tile) }
-      tileRef.current = touched
+      tileRef.current = touched; admissionTracker.touch(prev, touched, reused)
       previewReuseSequence.current++
       setTiles(touched)
       setStats(value => ({ ...value, hits: value.hits + reused.length }))
@@ -2210,9 +2210,9 @@ export function ProgressiveSurfaceImpl(
       }
       const cachedWhole = !clippedCommit ? matchingCommittedViewport() : undefined
       if (cachedWhole && activePlan.current?.key === frameKey) {
-        const touched = new Map(tileRef.current)
+        const prev = tileRef.current, touched = new Map(prev)
         for (const tile of cachedWhole) { touched.delete(tile.key); touched.set(tile.key,tile) }
-        tileRef.current = touched
+        tileRef.current = touched; admissionTracker.touch(prev, touched, cachedWhole)
         desired.current = cachedWhole.map(tile=>tile.key)
         activePlan.current.ids = new Set(desired.current)
         protectedKeys.current = new Set(desired.current)
@@ -2231,13 +2231,12 @@ export function ProgressiveSurfaceImpl(
       // Touch on-screen residents, not prefetch hits. Insertion-only eviction
       // otherwise discards frequently revisited zoom levels before cold rim tiles.
       if (resident.length) {
-        const touched = new Map(tileRef.current)
+        const prev = tileRef.current, touched = new Map(prev), keys: string[] = []
         for (const tile of resident) {
           const value = touched.get(tile.key)!
-          touched.delete(tile.key)
-          touched.set(tile.key, value)
+          touched.delete(tile.key); touched.set(tile.key, value); keys.push(tile.key)
         }
-        tileRef.current = touched
+        tileRef.current = touched; admissionTracker.touch(prev, touched, keys)
         setTiles(touched)
       }
       const missing = plan.filter((t) => !isResident(t))
