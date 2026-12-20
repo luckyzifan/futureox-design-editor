@@ -404,8 +404,9 @@ impl DocumentPatch {
     }
     fn apply_local_reorder_with_size(&self, before: &Document, baseline_bytes: usize) -> Result<Option<AppliedDocument>, EditError> {
         if self.fields.len() == 1 && self.fields.contains_key("pages") && self.nodes.is_empty() {
-            let pages: Vec<crate::scene::Page> = serde_json::from_value(self.fields["pages"].clone())
-                .map_err(|e| error("invalid_field", e.to_string()))?;
+            let pages: Vec<crate::scene::Page> =
+                serde::Deserialize::deserialize(&self.fields["pages"])
+                    .map_err(|e| error("invalid_field", e.to_string()))?;
             if pages.len() != before.pages.len() { return Ok(None); }
             let mut changed = false;
             for (bp, ap) in before.pages.iter().zip(&pages) {
@@ -473,7 +474,7 @@ impl DocumentPatch {
         for (key, value) in &self.fields {
             macro_rules! set {
                 ($field:ident) => {
-                    result.$field = serde_json::from_value(value.clone())
+                    result.$field = serde::Deserialize::deserialize(value)
                         .map_err(|e| error("invalid_field", e.to_string()))?
                 };
             }

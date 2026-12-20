@@ -4362,7 +4362,26 @@ impl Engine {
         let mut subtree = Vec::new();
         let mut clear_metadata = false;
         let mut properties_dirty = false;
+        let mut same_topology_as_source = self.render_index.is_some()
+            && self
+                .source_doc
+                .as_ref()
+                .is_some_and(|src| src.nodes.len() == after.nodes.len());
+        let mut src_iter = if same_topology_as_source {
+            self.source_doc.as_ref().map(|src| src.nodes.iter())
+        } else {
+            None
+        };
         for (id, next) in &after.nodes {
+            if same_topology_as_source {
+                if let Some((src_id, src_node)) = src_iter.as_mut().and_then(Iterator::next) {
+                    if src_id != id || src_node.children != next.children {
+                        same_topology_as_source = false;
+                    }
+                } else {
+                    same_topology_as_source = false;
+                }
+            }
             let old = &before.nodes[id];
             if old == next {
                 continue;
@@ -4401,7 +4420,16 @@ impl Engine {
                 subtree.push(id.clone());
             }
         }
-        let parents = crate::render_index::Parents::new(after);
+        let owned_parents = if own_only.is_empty() && subtree.is_empty() {
+            Some(crate::render_index::Parents::empty())
+        } else if same_topology_as_source {
+            None
+        } else {
+            Some(crate::render_index::Parents::new(after))
+        };
+        let parents: &crate::render_index::Parents = owned_parents
+            .as_ref()
+            .unwrap_or_else(|| &self.render_index.as_deref().unwrap().parents);
         let quantized = self.fonts.glyph_origin_quantization();
         if !properties_dirty
             && self.source_compile_context.is_none()
@@ -4410,10 +4438,10 @@ impl Engine {
             && let Some(support) = Arc::get_mut(&mut support_cache.index)
         {
             if !own_only.is_empty() {
-                support.invalidate_leaf_transforms(own_only.iter(), &parents);
+                support.invalidate_leaf_transforms(own_only.iter(), parents);
             }
             if !subtree.is_empty() {
-                support.invalidate_transforms(after, subtree.iter(), &parents);
+                support.invalidate_transforms(after, subtree.iter(), parents);
             }
             support_cache.revision = self.geo_revision;
             self.world_support = Some(support_cache);
@@ -4424,19 +4452,19 @@ impl Engine {
                 prev_rev,
                 self.geo_revision,
                 own_only.iter().chain(subtree.iter()),
-                &parents,
+                parents,
                 properties_dirty,
             );
             self.page_support = Some(pcache);
         }
-        let dirty = crate::pose_geometry::dirty_patch(after, &own_only, &subtree, &parents);
+        let dirty = crate::pose_geometry::dirty_patch(after, &own_only, &subtree, parents);
         if let Some(mut cache) = camera_cache {
             cache.geometry_patched(
                 after,
                 own_only.into_iter(),
                 subtree.into_iter(),
                 self.geo_revision,
-                &parents,
+                parents,
                 clear_metadata,
             );
             self.camera_prepare = Some(cache);
@@ -4509,7 +4537,9 @@ impl Engine {
         let Some(source) = self.source_doc.clone() else {
             return Ok(false);
         };
-        let Some(document) = crate::page_projection::build(&source, page_id)? else {
+        let Some(document) =
+            crate::page_projection::build_with_index(&source, page_id, self.render_index.as_deref())?
+        else {
             return Ok(false);
         };
         crate::render_cancellation::checkpoint()?;
@@ -7914,26 +7944,65 @@ impl Engine {
             .iter()
             .find(|page| page.id == page_id)
             .ok_or("Unknown render page")?;
-        let selected: std::collections::HashSet<_> = roots.iter().collect();
+        let selected: std::collections::HashSet<&str> = roots.iter().map(String::as_str).collect();
         if selected.len() != roots.len() {
             return Err("Render roots must be unique roots of the requested page".into());
         }
-        let parents: std::collections::HashMap<_, _> = source
-            .nodes
-            .iter()
-            .flat_map(|(id, n)| n.children.iter().map(move |child| (child, id)))
-            .collect();
-        let mut ancestors = std::collections::HashSet::new();
+        let indexed = self
+            .render_index
+            .as_deref()
+            .filter(|idx| !idx.parents.has_dangling_child());
+        let fallback_parents: Option<std::collections::HashMap<&str, &str>> = if indexed.is_some() {
+            None
+        } else {
+            Some(
+                source
+                    .nodes
+                    .iter()
+                    .flat_map(|(id, n)| {
+                        n.children
+                            .iter()
+                            .map(move |child| (child.as_str(), id.as_str()))
+                    })
+                    .collect(),
+            )
+        };
+        let simple_page_tree = indexed.is_some_and(|idx| idx.simple_page_tree);
+        let fallback_page_children: Option<std::collections::HashSet<&str>> = if simple_page_tree {
+            None
+        } else {
+            Some(page.children.iter().map(String::as_str).collect())
+        };
+        let is_page_child = |id: &str| -> bool {
+            if let Some(idx) = indexed
+                && idx.simple_page_tree
+            {
+                idx.page_of_root.get(id).map(String::as_str) == Some(page_id)
+            } else {
+                fallback_page_children
+                    .as_ref()
+                    .is_some_and(|set| set.contains(id))
+            }
+        };
+        let parent_of = |id: &str| -> Option<&str> {
+            if let Some(idx) = indexed {
+                idx.parents.parent_of(id)
+            } else {
+                fallback_parents
+                    .as_ref()
+                    .and_then(|map| map.get(id).copied())
+            }
+        };
+        let mut ancestors: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for id in roots {
-            let mut at = id;
-            while !page.children.contains(at) {
-                let parent = parents
-                    .get(at)
+            let mut at = id.as_str();
+            while !is_page_child(at) {
+                let parent = parent_of(at)
                     .ok_or("Render roots must belong to the requested page")?;
                 if selected.contains(parent) {
                     return Err("Overlapping render roots".into());
                 }
-                let n = &source.nodes[*parent];
+                let n = &source.nodes[parent];
                 // The opt-in normal case is the sole empty group on a page.
                 // Keep that ancestor in the scoped document; only sibling
                 // visibility changes. Every interval still gets its own pixels.
@@ -7999,7 +8068,7 @@ impl Engine {
                         return Err("Neutral group contains a dependent painter".into());
                     }
                 }
-                ancestors.insert(*parent);
+                ancestors.insert(parent);
                 at = parent;
             }
         }
@@ -8013,7 +8082,7 @@ impl Engine {
                 .any(|id| crate::sketch_masks::starts(&source.nodes[id]))
                 && siblings
                     .iter()
-                    .any(|id| !selected.contains(id) && !ancestors.contains(id))
+                    .any(|id| !selected.contains(id.as_str()) && !ancestors.contains(id.as_str()))
             {
                 return Err("Render root scope crosses a Sketch mask chain".into());
             }
@@ -8030,7 +8099,10 @@ impl Engine {
                 .iter()
                 .flat_map(|id| source.nodes[*id].children.iter()),
         ) {
-            if !selected.contains(id) && !ancestors.contains(id) && source.nodes[id].visible {
+            if !selected.contains(id.as_str())
+                && !ancestors.contains(id.as_str())
+                && source.nodes[id].visible
+            {
                 let mut node = source.nodes[id].clone();
                 node.visible = false;
                 patch.nodes.insert(id.clone(), Some(node));
@@ -8271,41 +8343,75 @@ impl Engine {
         if !target.visible {
             return Err("Nested split target must be visible".into());
         }
-        let mut parent_of: HashMap<&str, (&str, usize)> = HashMap::new();
-        for (pid, node) in &source.nodes {
-            for (idx, cid) in node.children.iter().enumerate() {
-                if parent_of
-                    .insert(cid.as_str(), (pid.as_str(), idx))
-                    .is_some()
-                {
-                    return Err("Duplicate parent in nested split".into());
+        let indexed = match self.render_index.as_deref() {
+            Some(idx) if idx.parents.has_duplicate_parent() => {
+                return Err("Duplicate parent in nested split".into());
+            }
+            Some(idx) if !idx.parents.has_dangling_child() => Some(idx),
+            _ => None,
+        };
+        let fallback_parent_of: Option<HashMap<&str, (&str, usize)>> = if indexed.is_some() {
+            None
+        } else {
+            let mut parent_of: HashMap<&str, (&str, usize)> = HashMap::new();
+            for (pid, node) in &source.nodes {
+                for (idx, cid) in node.children.iter().enumerate() {
+                    if parent_of
+                        .insert(cid.as_str(), (pid.as_str(), idx))
+                        .is_some()
+                    {
+                        return Err("Duplicate parent in nested split".into());
+                    }
                 }
             }
-        }
+            Some(parent_of)
+        };
         let mut chain_rev: Vec<(&str, usize)> = Vec::new();
         let mut cursor = target_id;
         let mut seen = HashSet::new();
-        while !page.children.iter().any(|id| id == cursor) {
+        let is_on_page = |id: &str| -> bool {
+            if let Some(idx) = indexed
+                && idx.simple_page_tree
+            {
+                idx.page_of_root.get(id).map(String::as_str) == Some(page_id)
+            } else {
+                page.children.iter().any(|child| child == id)
+            }
+        };
+        while !is_on_page(cursor) {
             if chain_rev.len() >= 32 || !seen.insert(cursor) {
                 return Err("Nested split exceeds safe ancestor depth".into());
             }
-            let Some(&(pid, child_idx)) = parent_of.get(cursor) else {
+            let Some((pid, child_idx)) = (if let Some(idx) = indexed {
+                idx.parents.parent_with_index(cursor)
+            } else {
+                fallback_parent_of
+                    .as_ref()
+                    .and_then(|map| map.get(cursor).copied())
+            }) else {
                 return Err("Nested split target is not on this page".into());
             };
             chain_rev.push((pid, child_idx));
             cursor = pid;
         }
         let root_id = cursor;
-        let root_positions: Vec<usize> = page
-            .children
-            .iter()
-            .enumerate()
-            .filter_map(|(i, id)| (id == root_id).then_some(i))
-            .collect();
-        if root_positions.len() != 1 {
-            return Err("Nested split root must appear once on page".into());
-        }
-        let root_idx = root_positions[0];
+        let root_idx = if indexed.is_some_and(|idx| idx.simple_page_tree) {
+            page.children
+                .iter()
+                .position(|id| id == root_id)
+                .ok_or("Nested split root must appear once on page")?
+        } else {
+            let root_positions: Vec<usize> = page
+                .children
+                .iter()
+                .enumerate()
+                .filter_map(|(i, id)| (id == root_id).then_some(i))
+                .collect();
+            if root_positions.len() != 1 {
+                return Err("Nested split root must appear once on page".into());
+            }
+            root_positions[0]
+        };
         chain_rev.reverse();
         let chain = chain_rev;
         let has_mask = |id: &str| source.nodes.get(id).is_some_and(|node| node.mask);
