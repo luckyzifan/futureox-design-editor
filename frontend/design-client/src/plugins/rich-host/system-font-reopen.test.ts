@@ -16,6 +16,12 @@ test('reopening a catalog face keeps one original ID and rejects collisions with
     const first = createPluginSession(original, options)
     expect(first.importSystemFont(job, data, face)).toEqual({ id })
     first.flush()
+    expect(original.authoredDocument.fonts).toBeUndefined()
+    expect(original.canUndo).toBe(false)
+    const { id: text } = first.call('create', { kind: 'text' }) as { id: string }
+    first.call('patch', { id: text, props: { fontName: job, characters: 'Reopen' } })
+    first.flush()
+    expect(original.authoredDocument.nodes[text].textStyle?.fontId).toBe(id)
     const cold = new Editor(decodeDocumentBinary(encodeDocumentBinary(original.authoredDocument)) as DesignDocument)
     try {
       const before = cold.authoredDocument

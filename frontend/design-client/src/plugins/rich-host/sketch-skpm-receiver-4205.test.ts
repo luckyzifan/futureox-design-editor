@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from 'vitest'
 import { Editor } from '../../engine'
 import { decodeDocumentBinary, encodeDocumentBinary } from '../../kernel/binfmt'
-import { blank } from '../../model'
+import { blank, validateDocument } from '../../model'
 import { openPlugin } from './index'
 import { buildSketchPluginBundle } from './sketch-plugin'
 
@@ -51,7 +51,7 @@ it.each(['one', 'two'] as const)('runs only the selected declared receiver comma
   try {
     const written = current.authoredDocument
     expect(Object.values(written.nodes).map(n => n.text)).toEqual(['own ' + command])
-    expect(decodeDocumentBinary(encodeDocumentBinary(written)).nodes).toEqual(written.nodes)
+    expect(validateDocument(decodeDocumentBinary(encodeDocumentBinary(written))).nodes).toEqual(written.nodes)
     current.undo()
     expect(Object.keys(current.authoredDocument.nodes)).toHaveLength(0)
     expect(current.canUndo).toBe(false)

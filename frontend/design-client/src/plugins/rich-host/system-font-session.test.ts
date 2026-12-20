@@ -12,6 +12,12 @@ afterEach(() => { for (const editor of editors.splice(0)) editor.dispose() })
 // alias that later fontName writes resolve against.
 const ttf = () => readFileSync(new URL('../../../public/fonts/NotoSansSC.ttf', import.meta.url))
 
+function useFont(session: ReturnType<typeof createPluginSession>, family: string, style: string) {
+  const { id } = session.call('create', { kind: 'text' }) as { id: string }
+  session.call('patch', { id, props: { fontName: { family, style }, characters: 'Authored' } })
+  return id
+}
+
 describe('system font session', () => {
   const face = { id: 'sys-1', family: 'Editor Sans', style: 'Regular', index: 0, weight: 400, italic: false }
 
@@ -36,10 +42,15 @@ describe('system font session', () => {
     expect(job?.family).toBe('Editor Sans')
     const imported = value.importSystemFont(job!, ttf().toString('base64'), face)
     expect(imported.id).toBe('font:sys:editor-sans-regular')
-    // The import is validated immediately but joins the turn transaction at flush.
+    // A read-only flush keeps the alias staged until the first actual edit.
     expect(Object.keys(editor.state.doc.fonts ?? {})).toEqual([])
     expect(value.call('loadFont', { family: 'Editor Sans', style: 'Regular' })).toEqual({ loaded: true })
     value.flush()
+    expect(editor.canUndo).toBe(false)
+    expect(editor.authoredDocument.fonts).toBeUndefined()
+    const created = useFont(value, face.family, face.style)
+    value.flush()
+    expect(editor.authoredDocument.nodes[created].textStyle?.fontId).toBe(imported.id)
     expect(Object.keys(editor.state.doc.fonts ?? {})).toEqual(['font:sys:editor-sans-regular'])
     expect(value.call('loadFont', { family: 'Editor Sans', style: 'Regular' })).toEqual({ loaded: true })
   })
@@ -53,6 +64,7 @@ describe('system font session', () => {
     const first = createPluginSession(original, { name: 't', pluginId: 't', uiHtml: null })
     const job = { id: 'font-1', family: 'Inter', style: 'Regular' }
     expect(first.importSystemFont(job, inter.toString('base64'), coldFace).id).toBe('font:sys:inter-regular')
+    useFont(first, coldFace.family, coldFace.style)
     first.flush()
     const saved = structuredClone(original.authoredDocument)
     const reopened = new Editor(saved)
@@ -130,7 +142,11 @@ describe('system font per-weight aliases', () => {
     // Semi Bold lands on the Bold catalog face: no third import, shared fontId.
     const semiBold = value.importSystemFont({ id: 'j3', family: 'Static Sans', style: 'Semi Bold' }, boldBytes(), bold)
     expect(semiBold.id).toBe(boldImport.id)
+    const light = useFont(value, regular.family, regular.style)
+    const heavy = useFont(value, bold.family, bold.style)
     value.flush()
+    expect(editor.authoredDocument.nodes[light].textStyle?.fontId).toBe(regularImport.id)
+    expect(editor.authoredDocument.nodes[heavy].textStyle?.fontId).toBe(boldImport.id)
     expect(Object.keys(editor.state.doc.fonts ?? {})).toHaveLength(2)
     // Both weights resolve without another job.
     expect(value.call('loadFont', { family: 'Static Sans', style: 'Bold' })).toEqual({ loaded: true })
