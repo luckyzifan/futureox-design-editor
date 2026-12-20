@@ -17,6 +17,23 @@ impl Mask {
     pub fn at(&self, x: i32, y: i32) -> f32 {
         self.rect.index(x, y).map_or(0., |i| self.data[i])
     }
+
+    #[inline]
+    pub fn row_slice(&self, y: i32, origin_x: i32, len: usize) -> Option<&[f32]> {
+        if len == 0 {
+            return Some(&[]);
+        }
+        let end_x = i64::from(origin_x).checked_add(len as i64)?;
+        if y < self.rect.y
+            || y >= self.rect.bottom()
+            || i64::from(origin_x) < i64::from(self.rect.x)
+            || end_x > i64::from(self.rect.right())
+        {
+            return None;
+        }
+        let start = self.rect.index(origin_x, y)?;
+        self.data.get(start..start + len)
+    }
 }
 
 /// Four independent binary sample planes packed into one byte per pixel.
@@ -74,6 +91,10 @@ impl SampleMasks {
 pub trait Coverage {
     fn rect(&self) -> Rect;
     fn at(&self, x: i32, y: i32) -> f32;
+    #[inline]
+    fn row_slice(&self, _y: i32, _origin_x: i32, _len: usize) -> Option<&[f32]> {
+        None
+    }
 }
 impl Coverage for Mask {
     fn rect(&self) -> Rect {
@@ -81,6 +102,10 @@ impl Coverage for Mask {
     }
     fn at(&self, x: i32, y: i32) -> f32 {
         self.at(x, y)
+    }
+    #[inline]
+    fn row_slice(&self, y: i32, origin_x: i32, len: usize) -> Option<&[f32]> {
+        self.row_slice(y, origin_x, len)
     }
 }
 pub struct SamplePlane<'a> {
