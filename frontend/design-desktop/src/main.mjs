@@ -2811,9 +2811,6 @@ async function buildWindow() {
   const placement = fitWindowState(saved, screen.getAllDisplays(), screen.getPrimaryDisplay(), {
     layout, preferredWidth: windowLayoutWidths[layout],
   })
-  // Launch display arguments describe the display hosting the placed window,
-  // not the primary display. Malformed bounds or a screen lookup failure fall
-  // back to the primary display; unknown/invalid fields still fail closed.
   const windowDisplay = selectWindowDisplay(screen, placement.bounds, screen.getPrimaryDisplay())
   if (process.platform === 'win32' || process.platform === 'linux') {
     const display = screen.getDisplayMatching?.(placement.bounds) ?? screen.getPrimaryDisplay()
@@ -2917,8 +2914,7 @@ async function buildWindow() {
   ownedWindow.on('move', () => constrainEditorWindow(ownedWindow, { fitBounds: false }))
   for (const event of ['unmaximize', 'leave-full-screen'])
     ownedWindow.on(event, () => constrainEditorWindow(ownedWindow))
-  const refresh = watchWindowDisplayFrequency(ownedWindow, screen, powerMonitor)
-  windowRefresh = refresh
+  const refresh = windowRefresh = watchWindowDisplayFrequency(ownedWindow, screen, powerMonitor, windowDisplay)
   petHost?.attachEditor(ownedWindow)
   detachMemoryWindow()
   detachMemoryWindow = memoryCleaner.attachWindow(ownedWindow)
