@@ -284,14 +284,28 @@ test('promoted idle-warm selection flags are not forced off by desktop switch fo
 })
 
 test('the presentation switches used for stale checks match the exact Vite environment', () => {
-  const off = rendererSwitchEnvironment(renderExperiments({}))
-  for (const key of ['ADAPTIVE_TILE_BUDGET', 'DOUBLE_BUFFER_PRESENT', 'PRESENTER_TEXTURE_POOL',
-    'RESIDENT_VERTEX_BANKS', 'WORKER_OFFSCREEN_PRESENT']) {
+  const defaults = rendererSwitchEnvironment(renderExperiments({}))
+  for (const key of ['ADAPTIVE_PAN_TILES', 'RESIDENT_VERTEX_BANKS', 'WORKER_OFFSCREEN_PRESENT']) {
     const name = 'VITE_DESIGN_' + key
-    assert.equal(off[name], '0')
+    assert.equal(defaults[name], '0')
     assert.deepEqual(renderExperiments({ [name]: 'true' }), [])
     const enabled = renderExperiments({ [name]: '1' })
     assert.deepEqual(enabled, [name])
-    assert.deepEqual(rendererSwitchEnvironment(enabled), { ...off, [name]: '1' })
+    assert.deepEqual(rendererSwitchEnvironment(enabled), { ...defaults, [name]: '1' })
+  }
+  for (const key of [
+    'ADAPTIVE_TILE_BUDGET',
+    'CAMERA_CADENCE',
+    'DOUBLE_BUFFER_PRESENT',
+    'GPU_ZOOM',
+    'PRESENTER_TEXTURE_POOL',
+    'SOURCE_TILE_BYTES',
+  ]) {
+    const name = 'VITE_DESIGN_' + key
+    assert.equal(defaults[name], '1')
+    assert.deepEqual(renderExperiments({ [name]: 'false' }), [])
+    const disabled = renderExperiments({ [name]: '0' })
+    assert.deepEqual(disabled, [`${name}=0`])
+    assert.deepEqual(rendererSwitchEnvironment(disabled), { ...defaults, [name]: '0' })
   }
 })

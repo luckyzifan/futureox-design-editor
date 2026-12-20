@@ -201,32 +201,44 @@ function isExcludedBuildInput(name) {
   )
 }
 
-// These are compile-time host switches. Always forward explicit zeros so
+// These are compile-time host switches. Always forward explicit defaults so
 // neither Vite defaults nor a previously bundled experiment leak into a run.
 const renderSwitches = [
   'VITE_DESIGN_ADAPTIVE_PAN_TILES',
-  'VITE_DESIGN_ADAPTIVE_TILE_BUDGET',
-  'VITE_DESIGN_CAMERA_CADENCE',
-  'VITE_DESIGN_DOUBLE_BUFFER_PRESENT',
   'VITE_DESIGN_GPU_DRIVEN_BINS',
-  'VITE_DESIGN_GPU_ZOOM',
-  'VITE_DESIGN_PRESENTER_TEXTURE_POOL',
   'VITE_DESIGN_RECYCLE_PROGRAMS',
   'VITE_DESIGN_RESIDENT_VERTEX_BANKS',
   'VITE_DESIGN_RIGID_SIBLING_SELECTION',
-  'VITE_DESIGN_SOURCE_TILE_BYTES',
   'VITE_DESIGN_SPATIAL_SOLID_BATCH',
   'VITE_DESIGN_VIEWPORT_SOLIDS',
   'VITE_DESIGN_WASM_THREADS',
   'VITE_DESIGN_WORKER_OFFSCREEN_PRESENT',
 ]
 
+// Promoted high-refresh / large-file presentation switches: default on ('1'),
+// with explicit '0' kill switches recorded in the build manifest so negative
+// controls stay isolated from normal builds.
+const promotedRenderSwitches = [
+  'VITE_DESIGN_ADAPTIVE_TILE_BUDGET',
+  'VITE_DESIGN_CAMERA_CADENCE',
+  'VITE_DESIGN_DOUBLE_BUFFER_PRESENT',
+  'VITE_DESIGN_GPU_ZOOM',
+  'VITE_DESIGN_PRESENTER_TEXTURE_POOL',
+  'VITE_DESIGN_SOURCE_TILE_BYTES',
+]
+
 export function renderExperiments(env = process.env) {
-  return renderSwitches.filter(name => env[name] === '1')
+  return [
+    ...renderSwitches.filter(name => env[name] === '1'),
+    ...promotedRenderSwitches.filter(name => env[name] === '0').map(name => `${name}=0`),
+  ]
 }
 
 export function rendererSwitchEnvironment(experiments) {
-  return Object.fromEntries(renderSwitches.map(name => [name, experiments.includes(name) ? '1' : '0']))
+  return Object.fromEntries([
+    ...renderSwitches.map(name => [name, experiments.includes(name) ? '1' : '0']),
+    ...promotedRenderSwitches.map(name => [name, experiments.includes(`${name}=0`) ? '0' : '1']),
+  ])
 }
 
 export async function buildInputs(core) {

@@ -12,7 +12,7 @@ import { opaquePageClear } from '../color'
 import { translateOverlay, transformOverlay, type CanvasOverlay } from './gpu/canvas-overlay'
 import type { CanvasCamera } from '../canvas-camera'
 import { allowsReducedSampling } from './render-quality'
-import { isDefaultOnFlagEnabled } from './render-flag-policy'
+import { isOptInFlagEnabled } from './render-flag-policy'
 import { interactionAdaptiveScale } from './interaction-adaptive-density'
 import { renderFailureFields } from './render-failure-telemetry'
 import { MAX_LIVE_SELECTION } from './interaction-limit'
@@ -961,8 +961,8 @@ export class InteractionRenderer {
       presented.view.zoom === viewport.view.zoom && presented.width === viewport.width &&
       presented.height === viewport.height && presented.dpr === viewport.dpr
     const warmOverviewLeaf = ((overviewReady && selected?.kind === 'vector' &&
-        isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_VECTOR_SELECTION_WARM')) ||
-      (selected?.kind === 'text' && isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_TEXT_SELECTION_WARM'))) && this.allowIdleWarm &&
+        isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_VECTOR_SELECTION_WARM')) ||
+      (selected?.kind === 'text' && isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_TEXT_SELECTION_WARM'))) && this.allowIdleWarm &&
       this.profile === 'analytic' && !!viewport && viewport.view.zoom*viewport.dpr < 2 && !!resident &&
       !resident.affine && resident.plan.ids.length === 1 && resident.shortTravelBounds?.has(resident.plan.ids[0]) &&
       selected.effects.every(effect=>!effect.visible) && !props?.navigating &&
@@ -1041,7 +1041,7 @@ export class InteractionRenderer {
   private viewportStandbyProps(props: InteractionProps | undefined, pageId: string, view: CanvasCamera, dpr: number,
     profile: KernelOptions['rasterProfile'], backend: BackendPreference, settledDocument?: DesignDocument,
     size?: { width: number; height: number }) {
-    if (!isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_VIEWPORT_POSE_WARM') ||
+    if (!isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_VIEWPORT_POSE_WARM') ||
         !this.allowIdleWarm || !this.sharedClient || !props || props.active || props.selection.length ||
         props.navigating || !size || profile !== 'analytic' || backend !== 'webgpu' || view.zoom < 2)
       return props
@@ -1227,8 +1227,8 @@ export class InteractionRenderer {
           this.viewportRevision === handoff.viewportRevision) {
         const leaf = r.plan.ids.length === 1 && props.document.nodes[r.plan.ids[0]]
         const restoredLeaf = leaf &&
-          ((leaf.kind === 'vector' && isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_VECTOR_SELECTION_WARM')) ||
-            (leaf.kind === 'text' && isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_TEXT_SELECTION_WARM'))) &&
+          ((leaf.kind === 'vector' && isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_VECTOR_SELECTION_WARM')) ||
+            (leaf.kind === 'text' && isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_TEXT_SELECTION_WARM'))) &&
           handoff.settled && settledDocument === props.document && !props.active &&
           r.shortTravelBounds?.has(leaf.id) &&
           leaf.effects.every(effect => !effect.visible) && profile === 'analytic' && view.zoom*dpr < 2
