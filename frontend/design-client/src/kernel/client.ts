@@ -1210,7 +1210,7 @@ export class KernelClient {
       activeGpuClients--
       const next = gpuClientQueue.shift()
       if (next) {
-        console.debug('[kernel-client] GPU slot handed to the next queued client')
+        if (import.meta.env.DEV) console.debug('[kernel-client] GPU slot handed to the next queued client')
         next.resolve()
       }
     }

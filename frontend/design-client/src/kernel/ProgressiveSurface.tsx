@@ -2414,7 +2414,7 @@ export function ProgressiveSurfaceImpl(
           completedRepair = true
         } catch (error) {
           if (prefetchOnly) {
-            console.debug('[tile-scheduler] prefetch chunk dropped', error)
+            if (import.meta.env.DEV) console.debug('[tile-scheduler] prefetch chunk dropped', error)
             return
           }
           // A cancelled required batch can leave the current camera without
@@ -2594,7 +2594,7 @@ export function ProgressiveSurfaceImpl(
           try {
             await rimScheduler.fill(rimMissing)
           } catch (error) {
-            console.debug('[tile-scheduler] background prefetch dropped', error)
+            if (import.meta.env.DEV) console.debug('[tile-scheduler] background prefetch dropped', error)
           } finally {
             scheduleCounters.current = {
               frames: baseCounters.frames + rimScheduler.counters.frames,
@@ -4025,7 +4025,7 @@ export function ProgressiveSurfaceImpl(
               await fillOverview()
               if (baseOverview.tiles.every(tile=>ready.current.has(tile.key))) coverageBootstrap.current = contract.revision
             } catch (error) {
-              console.debug('[coverage] startup overview unavailable', String(error))
+              if (import.meta.env.DEV) console.debug('[coverage] startup overview unavailable', String(error))
             }
           } : undefined
 // With page continuity already displayed, refine the content before

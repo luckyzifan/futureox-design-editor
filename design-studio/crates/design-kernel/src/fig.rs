@@ -4045,12 +4045,10 @@ impl FigImporter<'_> {
                 frame_scoped: None,
             };
             if let Some((w, h)) = reference {
-                if w.is_finite() && w > 0. {
-                    constraints.reference_width = Some(w);
-                }
-                if h.is_finite() && h > 0. {
-                    constraints.reference_height = Some(h);
-                }
+                // Binary32 0.01 decodes below the f64 constraint floor.
+                let reference_bound = |v: f64| (v.is_finite() && v > 0.).then(|| v.max(0.01));
+                constraints.reference_width = reference_bound(w);
+                constraints.reference_height = reference_bound(h);
             }
             node.constraints = Some(constraints);
         }
