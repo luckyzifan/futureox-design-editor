@@ -1,4 +1,4 @@
-import type { EllipseArc, Matrix } from '../../model'
+import type { EllipseArc, ExportSetting, Matrix } from '../../model'
 import { PluginApiError } from './errors'
 import { finite, record } from './value-guards'
 
@@ -46,4 +46,19 @@ export function parseEllipseArc(value: unknown): EllipseArc {
   if (!Number.isFinite(sweep) || Math.abs(sweep) > turn + tolerance)
     throw new PluginApiError('invalid_value', 'arcData sweep must be within one turn')
   return { startAngle: start, sweepAngle: Math.max(-turn, Math.min(turn, sweep)), innerRadius }
+}
+
+type FigmaPreset =
+  | { format: 'SVG' | 'PDF'; suffix: string }
+  | { format: 'JPG' | 'PNG'; suffix: string; constraint: { type: 'SCALE'; value: number } }
+
+/** Project the formats the local Figma guest can represent, not local-only presets. */
+export function figmaExportSettings(settings?: readonly ExportSetting[]): FigmaPreset[] {
+  return (settings ?? []).flatMap((setting): FigmaPreset[] => {
+    const { format, scale, suffix } = setting
+    if (format === 'svg' || format === 'pdf') return [{ format: format === 'svg' ? 'SVG' : 'PDF', suffix }]
+    if (format === 'png' || format === 'jpg' || format === 'jpeg')
+      return [{ format: format === 'png' ? 'PNG' : 'JPG', suffix, constraint: { type: 'SCALE', value: scale } }]
+    return []
+  })
 }
