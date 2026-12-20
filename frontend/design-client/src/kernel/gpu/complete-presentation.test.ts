@@ -190,6 +190,7 @@ test.each(['unseen-paint','zoom','disabled','mixed-owner'])(
   })
 
 test.each(['release','replace','redraw','idle'] as const)('an aliased exact viewport retires once on %s', action => {
+  vi.stubEnv('VITE_DESIGN_VIEWPORT_SOLIDS','1')
   const f=descriptorPresenter(()=>{}), owner={}, view={x:0,y:0,zoom:1}
   try {
     const tile=f.presenter.capture(16,16,undefined,{owner,contract:'r',raster:{view,rect:{x:0,y:0,w:16,h:16}}})
