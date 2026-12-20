@@ -173,12 +173,15 @@ const SKETCH_TEXT_SUPPLIER_SHIM = String.raw`
       const items = Array.from({ length: count }, () => Object.freeze({ type: registration.kind === 'text' ? 'Text' : 'Shape' }))
       Object.defineProperty(items, 'count', { value: () => count })
       pending = { count: count, key: key, values: new Array(count) }
+      const resourceNamed = name => {
+        const token = host('sketchResourceUrl', { name: String(name) })
+        if (!token) throw new Error('Sketch package resource is missing')
+        return Object.freeze({ path: () => token })
+      }
+      const packagedImages = Object.freeze({ resourceNamed })
       await findHandler(action)(Object.assign({}, context, {
-        plugin: { urlForResourceNamed: function (name) {
-          const token = host('sketchResourceUrl', { name: String(name) })
-          if (!token) throw new Error('Sketch package resource is missing')
-          return Object.freeze({ path: () => token })
-        } },
+        plugin: { urlForResourceNamed: resourceNamed },
+        ...(registration.kind === 'image' ? { api: () => packagedImages } : {}),
         data: {
         key: key, description: registration.name, requestedCount: count,
         items: Object.freeze(items), isSymbolInstanceOverride: false,
