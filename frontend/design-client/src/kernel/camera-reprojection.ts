@@ -212,7 +212,10 @@ export class CameraReprojection {
         const top = Math.max(0, Math.min(height, transform.y))
         const right = Math.max(left, Math.min(width, transform.x + backing.width * transform.scale))
         const bottom = Math.max(top, Math.min(height, transform.y + backing.height * transform.scale))
-        boxes.push([0,0,left,height],[right,0,width-right,height],[left,0,right-left,top],[left,bottom,right-left,height-bottom])
+        if (left > 0) boxes.push([0, 0, left, height])
+        if (right < width) boxes.push([right, 0, width - right, height])
+        if (top > 0) boxes.push([left, 0, right - left, top])
+        if (bottom < height) boxes.push([left, bottom, right - left, height - bottom])
       }
       for (let i = 0; i < 4; i++) {
         const box = boxes[i]
