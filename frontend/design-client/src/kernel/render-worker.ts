@@ -68,6 +68,9 @@ import { localPoseDemand, guardedPixelWindow } from './gpu/effect-region'
 import { profilePassTimings } from './gpu/pass-timings'
 import type { KernelOptions } from './client'
 import { TILE_SIDE, type RasterTile } from './tile-cache'
+import { validDisplayFrequencyHz } from './tile-scheduler'
+import { capturedDocumentFallback, documentFallbacks } from './captured-document-fallback'
+import { displayTiming } from './display-timing'
 import { imageCacheKey, readCachedImage, writeCachedImage } from './image-mip-cache'
 import { DecodedImageCache, createDecodedImageOwner, decodedImageScope } from './decoded-image-cache'
 import { managedSceneImageLoader, SceneImageHydration, type ImageContext } from './scene-image-hydration'
@@ -141,23 +144,13 @@ let preparation: PreparationChannel | undefined
 // a JSON string after edits. Revisions and deferred poses cannot mint it.
 type SynchronizedAuthoredProof = { document: DesignDocument; receipt: PreparationStateReceiptV1 }
 const synchronizedAuthored = new Map<RenderLaneName, SynchronizedAuthoredProof>()
-// A fallback is a continuation of the accepted ordered synchronization, not a
-// replay. Bound its lifetime and keep it independent of preview cancellation.
-const documentFallbacks = new Map<number, { resolve: (fallback: { document: string; localFonts?: string }) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
-function capturedDocumentFallback(id: number): Promise<{ document: string; localFonts?: string }> {
-  if (documentFallbacks.size >= 8) return Promise.reject(Error('DERIVATION_FALLBACK_BUDGET'))
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { documentFallbacks.delete(id); reject(Error('DERIVATION_FALLBACK_TIMEOUT')) }, 15000)
-    documentFallbacks.set(id, { resolve, reject, timer })
-    self.postMessage({ id, documentFallback: true })
-  })
-}
 const gridMeasurements = new GridMeasurements((event,fields)=>terminalDiagnostics.record(event,fields))
 let colorKey = ''
 let floatingKey: string | undefined
 let referenceGpu = false
 let solidBatchGpu = true
 let gpu: GpuRenderer | undefined
+let hostTiming = displayTiming()
 let previousDeviceDiagnostic: DeviceDiagnosticFields = {}
 function noteRetiredDevice(renderer: GpuRenderer | undefined) {
   const identity = deviceDiagnosticFields(renderer?.driver)
@@ -980,7 +973,7 @@ function presentSampledPose(session:PoseSession,pose:ResidentPose,bounds:{x:numb
       if (entry.commitId === undefined) {
         entry.timer = setTimeout(() => {
           if (heldCanvasViewport === entry) releaseHeldCanvasViewport(true)
-        }, 12)
+        }, hostTiming.releaseMs)
       }
       heldCanvasViewport = entry
     } else {
@@ -1161,7 +1154,7 @@ function waitForPreparedPoseDisplay(pose: ResidentPose, signal: AbortSignal) {
     }
     // The presenter acknowledges a transferred bitmap outside the render
     // queue. Give it one display interval before abandoning CPU work.
-    const limit = setTimeout(() => finish(false), 17)
+    const limit = setTimeout(() => finish(false), hostTiming.poseWaitMs)
     checkPreparedPoseDisplay = check
     signal.addEventListener('abort', check, { once: true })
     check()
@@ -1936,6 +1929,12 @@ self.onmessage = (e) => {
   if (workerQuiesced) return
   if (request.command === 'prepare-stretch') {
     if (queue.idle && !preparation) prepareStretchOutline(request.geometry)
+    return
+  }
+  if (request.command === 'display-frequency') {
+    if (request.hz !== undefined && !validDisplayFrequencyHz(request.hz)) return
+    hostTiming = displayTiming(request.hz)
+    gpu?.setDisplayFrequencyHz?.(hostTiming.hz)
     return
   }
   if (request.coldStartPrograms === true) enableColdStartPrograms()
@@ -4602,6 +4601,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             (scene!.nativeInteraction && renderOptions.rasterProfile==='analytic' && !!renderOptions.captureViewport))
             ? (await lanes.get('canvas').enginePromise)?.contentIdentity : undefined
           if (retainInteraction && !previewCurrent()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
+          gpu?.setDisplayFrequencyHz?.(hostTiming.hz)
           const t = performance.now(),
             result = await failureAttempt(12, () => gpu!.render(scene!, previewReadback, true, (livePreview || tileViewport) ? previewCurrent : undefined,
               (livePreview||tileViewport)?draws=>reportWorkProgress(2,draws):undefined,displayBackpressure))

@@ -48,6 +48,10 @@
 
 HTTP 客户端可从「复制连接详情」取 **原样的 `figmaMcp.url`**，每次请求带 `Authorization: Bearer <本次 token>`。回环监听器以 JSON 响应 MCP POST 请求，GET 事件流返回 `405`。该入口一次服务一个 HTTP 客户端会话，不同客户端可各用独立 stdio。 [Figma 兼容入口的工具和参数](FIGMA_MCP_FACADE.md)
 
+## 让 AI 管理共享样式与变量绑定
+
+完整 `design_*` 工具目录提供 `design_style_list`、`design_style_get`、`design_style_create`、`design_style_update`、`design_style_delete`、`design_style_apply`、`design_style_unapply`，以及 `design_style_bindVariable` / `design_style_unbindVariable`。它们覆盖本地颜色、文字、效果和布局网格共享样式；布局网格样式通过 `styleRefs.layoutGrids` 绑定画框（`style.apply` 的 `field: "layoutGrids"`），应用时会移除互斥的单值 `layoutGrid`。样式级变量绑定按内核路径和变量类型校验，删除仍被样式引用的变量会被拒绝。多步样式修改可合并进一次 `design_batch_apply` 以获得单步撤销。Figma 兼容入口的 `get_variable_defs` 会展开引用共享样式上的活跃变量绑定；团队/云端库样式与 Figma style key 导入仍不可用。
+
 ## 让 AI 按区域定位图层
 
 使用 `design_node_find` 的 `params.regions`，一次传入 1–32 个世界坐标矩形。返回与任一区域接触的图层，多个区域重叠也只返回一次。零宽、零高对应点选。依据与 `node.get` 一致的世界包围盒，包含祖先变换。阴影扩展、裁剪与遮挡不属于包围盒命中规则。

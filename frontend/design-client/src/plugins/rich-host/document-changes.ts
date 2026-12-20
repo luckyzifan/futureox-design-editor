@@ -1,4 +1,5 @@
 import type { DesignDocument, DesignNode } from '../../model'
+import { equalValue } from '../../document-patch'
 import { figmaType } from './node-type'
 
 export type PluginNodeChange =
@@ -31,8 +32,10 @@ function changedProperties(previous: DesignNode, next: DesignNode) {
   if (previous.layout?.mode !== next.layout?.mode) properties.push('layoutMode')
   if (previous.layout?.gap !== next.layout?.gap) properties.push('itemSpacing')
   if (previous.styleRefs?.fills !== next.styleRefs?.fills) properties.push('fillStyleId')
+  if (previous.styleRefs?.strokes !== next.styleRefs?.strokes) properties.push('strokeStyleId')
   if (previous.styleRefs?.effects !== next.styleRefs?.effects) properties.push('effectStyleId')
   if (previous.styleRefs?.textStyle !== next.styleRefs?.textStyle) properties.push('textStyleId')
+  if (previous.styleRefs?.layoutGrids !== next.styleRefs?.layoutGrids) properties.push('gridStyleId')
   return properties
 }
 
@@ -78,7 +81,17 @@ export function pluginDocumentChanges(previous: DesignDocument, next: DesignDocu
     for (const [id, style] of Object.entries(nextStyles ?? {})) {
       const prior = previousStyles?.[id]
       if (!prior) record({ type: 'STYLE_CREATE', id })
-      else if (prior.name !== style.name) record({ type: 'STYLE_PROPERTY_CHANGE', id, properties: ['name'] })
+      else if (prior !== style) {
+        const properties: string[] = []
+        if (prior.name !== style.name) properties.push('name')
+        if (prior.kind === 'paint' && style.kind === 'paint') {
+          // PaintStyle.paints uses strokes only when the fill list is empty.
+          const before = Array.isArray(prior.value) && prior.value.length ? prior.value : prior.strokes?.map(stroke => stroke.paint) ?? []
+          const after = Array.isArray(style.value) && style.value.length ? style.value : style.strokes?.map(stroke => stroke.paint) ?? []
+          if (!equalValue(before, after)) properties.push('paint')
+        }
+        if (properties.length) record({ type: 'STYLE_PROPERTY_CHANGE', id, properties })
+      }
     }
     for (const id of Object.keys(previousStyles ?? {})) {
       if (!nextStyles?.[id]) record({ type: 'STYLE_DELETE', id })

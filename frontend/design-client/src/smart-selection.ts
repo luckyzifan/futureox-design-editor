@@ -165,8 +165,8 @@ export function smartSelectionForLayer(doc: DesignDocument, page: string, id: st
 function patchesFor(doc:DesignDocument,positions:Record<string,Point>):Record<string,{transform:Matrix}>{
   const parents=allParents(doc),out:Record<string,{transform:Matrix}>={}
   for(const [id,p] of Object.entries(positions)){
-    const parent=parents.get(id),basis=parent&&doc.nodes[parent]?worldMatrix(doc,parent):[1,0,0,1,0,0] as Matrix
-    out[id]={transform:multiply(inverse(basis),multiply(translate(p.x,p.y),worldMatrix(doc,id)))}
+    const parent=parents.get(id),basis=parent&&doc.nodes[parent]?worldMatrix(doc,parent,parents):[1,0,0,1,0,0] as Matrix
+    out[id]={transform:multiply(inverse(basis),multiply(translate(p.x,p.y),worldMatrix(doc,id,parents)))}
   }
   return out
 }

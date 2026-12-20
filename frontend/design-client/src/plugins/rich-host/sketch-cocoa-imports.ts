@@ -15,7 +15,7 @@ function resolveCocoaImportTarget(
   scriptFiles: ReadonlyMap<string, string>,
 ): string {
   const raw = specifier.trim().replaceAll('\\', '/')
-  if (!raw || raw.length > 180 || raw.startsWith('/') || raw.includes('\0') || /[\u0000-\u001f]/.test(raw)) {
+  if (!raw || raw.length > 180 || raw.startsWith('/') || raw.includes('\0') || /[:\u0000-\u001f\u007f]/.test(raw)) {
     throw new PluginApiError('invalid_plugin', `Invalid Sketch @import path "${specifier}"`)
   }
   const slash = fromPath.lastIndexOf('/')
@@ -42,7 +42,7 @@ function resolveCocoaImportTarget(
   }
   throw new PluginApiError(
     'missing_source',
-    `Sketch @import "${specifier}" from "${fromPath}" could not be found in Contents/Sketch`,
+    `Sketch @import could not find "${specifier}" from "${fromPath}" (could not be found in Contents/Sketch)`,
   )
 }
 

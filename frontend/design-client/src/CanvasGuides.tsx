@@ -1,5 +1,6 @@
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import {apply,segmentDistance,worldMatrix,type SceneEntry} from './geometry'
 import type {Editor} from './engine'
 import type {CanvasCamera,CanvasSize} from './canvas-camera'
@@ -36,22 +37,25 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const {uiMode,sketchGuideColor}=useInterfacePreferences()
   const rulerUnit=useRulerUnit()
   const pxPerUnit=rulerPxPerUnit(rulerUnit)
-  const readPanel = editor.panelSnapshot ?? (() => editor.state)
-  const panel = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
+  const panel = useEditorPanelSlice(
+    editor,
+    state => ({ doc: state.rulers ? state.doc : undefined, page: state.page, rulers: !!state.rulers, session: editor.sessionGeneration }),
+  )
   const host=useRef<HTMLDivElement>(null),[selected,setSelected]=useState<GuideRef|null>(null)
   const [rulerMenu,setRulerMenu]=useState<{axis:'x'|'y';x:number;y:number;worldPoint:Point;page:string;session:number}|null>(null)
+  const [guideMenu,setGuideMenu]=useState<{owner:string;id:string;axis:'x'|'y';x:number;y:number;page:string;session:number}|null>(null)
   const guidesLocked = useGuidesLocked()
   const rulerOrigin = useRulerOrigin(editor)
   const originDrag=useRef<number|null>(null)
   const [hoverGuide,setHoverGuide]=useState<(GuideRef & { screen: Point })|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;owner:string;id:string;axis:'x'|'y';view:CanvasCamera;created:boolean;start:{x:number;y:number};moved:boolean}|null>(null)
-  const doc=panel.doc,page=panel.page,shown=!!panel.rulers
+  const doc=panel.doc ?? editor.state.doc,page=panel.page,shown=panel.rulers
   const guides = useMemo(() => shown && !guidesHidden ? worldGuides(doc,page,entries) : [], [shown,guidesHidden,doc,page,entries])
   const selectedGuide=selected&&guideOwner(doc,selected.owner)?.guides?.find(g=>g.id===selected.id)
   const cancel=()=>{const d=active.current;active.current=null;if(d?.session===editor.sessionGeneration&&d.page===editor.state.page)editor.cancel();d?.action.cancel()}
   useEffect(()=>{cancel();setSelected(null);setHoverGuide(null)},[editor.sessionGeneration,page,shown])
   useEffect(()=>{originDrag.current=null},[editor.sessionGeneration])
-  useEffect(()=>setRulerMenu(null),[editor.sessionGeneration,page,shown,guidesHidden,uiMode])
+  useEffect(()=>{setRulerMenu(null);setGuideMenu(null)},[editor.sessionGeneration,page,shown,guidesHidden,uiMode])
   useEffect(()=>{if(guidesHidden)setHoverGuide(null)},[guidesHidden])
   useEffect(()=>{setHoverGuide(null)},[view.x,view.y,view.zoom])
   const hoverViewX = hoverGuide ? view.x : 0
@@ -286,7 +290,15 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     <svg className="ruler-guide-lines" width={size.width} height={size.height}>
       {guides.map(g=>{const a=g.page?(g.guide.axis==='x'?{x:g.from.x,y:-view.y/view.zoom}:{x:-view.x/view.zoom,y:g.from.y}):g.from,b=g.page?(g.guide.axis==='x'?{x:g.to.x,y:(size.height-view.y)/view.zoom}:{x:(size.width-view.x)/view.zoom,y:g.to.y}):g.to
         const key=g.owner+'/'+g.guide.id,isSelected=selected?.owner===g.owner&&selected.id===g.guide.id
-        return <g key={key} data-testid="ruler-guide" data-owner-id={g.owner} data-guide-id={g.guide.id} onContextMenu={e=>{e.preventDefault();e.stopPropagation();if(g.editable){setSelected({owner:g.owner,id:g.guide.id});host.current?.focus()}}}>
+        return <g key={key} data-testid="ruler-guide" data-owner-id={g.owner} data-guide-id={g.guide.id} onContextMenu={e=>{
+          e.preventDefault();e.stopPropagation()
+          if(editor.state.busy||editor.interactionActive)return
+          if(g.editable){
+            setRulerMenu(null)
+            setSelected({owner:g.owner,id:g.guide.id})
+            setGuideMenu({owner:g.owner,id:g.guide.id,axis:g.guide.axis,x:e.clientX,y:e.clientY,page,session:editor.sessionGeneration})
+          }
+        }}>
           <line x1={a.x*view.zoom+view.x} y1={a.y*view.zoom+view.y} x2={b.x*view.zoom+view.x} y2={b.y*view.zoom+view.y} stroke={isSelected?'#0d99ff':(uiMode==='sketch'?sketchGuideColor:'#f24822')} strokeWidth={1}/>
           <line x1={a.x*view.zoom+view.x} y1={a.y*view.zoom+view.y} x2={b.x*view.zoom+view.x} y2={b.y*view.zoom+view.y}
             stroke="transparent" strokeWidth={GUIDE_HIT_WIDTH} pointerEvents={g.editable&&!guidesLocked&&editor.state.tool==='select'?'stroke':'none'}
@@ -311,6 +323,47 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       onDoubleClick={handleOriginDoubleClick}
       onContextMenu={e => openRulerMenu(e, 'y')}
     >{rulerUnit!=='px'?<span aria-hidden="true">{rulerUnit}</span>:null}</div>
+    {guideMenu && (() => {
+      const targetGuide = guideOwner(doc, guideMenu.owner)?.guides?.find(g => g.id === guideMenu.id)
+      if (!targetGuide) return null
+      const deleteOneGuide = () => {
+        const current = guideMenu
+        setGuideMenu(null)
+        if (guidesLocked || editor.sessionGeneration !== current.session || editor.state.page !== current.page || editor.state.busy || editor.interactionActive) return
+        if (!commitPendingEdits(editor)) return
+        runUtilityAction(editor, CanvasAction.guide, ActionSource.menu, () =>
+          editor.change('删除参考线', d => {
+            const target = guideOwner(d, current.owner)
+            if (target) target.guides = target.guides?.filter(g => g.id !== current.id)
+          }),
+        )
+        setSelected(cur => cur?.owner === current.owner && cur.id === current.id ? null : cur)
+      }
+      const editGuidePosition = () => {
+        const current = guideMenu
+        setGuideMenu(null)
+        setSelected({ owner: current.owner, id: current.id })
+        queueMicrotask(() => {
+          const input = host.current?.querySelector<HTMLInputElement>('.guide-properties input')
+          input?.focus()
+          input?.select()
+        })
+      }
+      return <ActionContextMenu className="guide-line-menu" label={locale === 'en' ? 'Guide actions' : '参考线操作'}
+        point={{ x: guideMenu.x, y: guideMenu.y }} returnFocus={host.current} onClose={() => setGuideMenu(null)}>
+        <button type="button" role="menuitem" data-menu-command="edit-guide-position" disabled={guidesLocked} onClick={editGuidePosition}>
+          {locale === 'en' ? 'Edit position…' : '编辑位置…'}
+        </button>
+        <button type="button" role="menuitemcheckbox" data-menu-command="toggle-lock-guides" aria-checked={guidesLocked}
+          onClick={() => { guidesLockedPreference.toggle(); setGuideMenu(null) }}>
+          {guidesLocked ? (locale === 'en' ? 'Unlock guides' : '解锁参考线') : (locale === 'en' ? 'Lock guides' : '锁定参考线')}
+        </button>
+        <div role="separator" />
+        <button type="button" role="menuitem" data-menu-command="delete-guide" className="context-danger" disabled={guidesLocked} onClick={deleteOneGuide}>
+          {locale === 'en' ? 'Delete guide' : '删除参考线'}
+        </button>
+      </ActionContextMenu>
+    })()}
     {rulerMenu&&(() => {
       const axis=rulerMenu.axis
       const count=(next:'x'|'y')=>guides.filter(g=>g.editable&&g.guide.axis===next).length

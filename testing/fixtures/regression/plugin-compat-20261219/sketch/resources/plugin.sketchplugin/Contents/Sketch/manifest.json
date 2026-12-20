@@ -1,0 +1,18 @@
+{
+  "compatibleVersion": 3,
+  "bundleVersion": 1,
+  "commands": [
+    {
+      "script": "resources.js",
+      "name": "Bundled Resources Example",
+      "identifier": "resources"
+    }
+  ],
+  "version": "2.0.0",
+  "description": "An example of a Plugin which contains bundled resources (an image, in this case).",
+  "name": "Resources",
+  "disableCocoaScriptPreprocessor": true,
+  "appcast": "https://raw.githubusercontent.com//master/.appcast.xml",
+  "author": "Mathieu Dutour",
+  "authorEmail": "mathieu@sketch.com"
+}

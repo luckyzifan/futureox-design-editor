@@ -528,7 +528,7 @@ test('host forwards HDR display only when launched with the explicit switch', as
   } finally { process.argv = previous }
 })
 
-test('host forwards only the primary display capability Electron actually reported', async () => {
+test('host forwards only the window display capability Electron actually reported', async () => {
   const reported = await host({
     displays: [{ id: 1, colorSpace: 'display-p3', depthPerComponent: 10, colorDepth: 30,
       workArea: { x: 0, y: 25, width: 1728, height: 1092 } }],
@@ -571,6 +571,37 @@ test('host forwards the launch display frequency and a validated tile frame budg
   } finally { await unknownFrequency.dispose() }
 })
 
+test('host launches with the refresh rate and capability of the display hosting the restored window', async () => {
+  const display1 = {
+    id: 1, displayFrequency: 60, colorSpace: 'srgb', depthPerComponent: 8, colorDepth: 24,
+    workArea: { x: 0, y: 25, width: 1728, height: 1092 },
+  }
+  const display2 = {
+    id: 2, displayFrequency: 120, colorSpace: 'display-p3', depthPerComponent: 10, colorDepth: 30,
+    workArea: { x: 1728, y: 0, width: 1728, height: 1117 },
+  }
+  const savedWindow = { version: 1, bounds: { x: 1800, y: 40, width: 1280, height: 800 }, maximized: false, fullscreen: false }
+  const state = await host({ displays: [display1, { ...display2, displayFrequency: 119.88000000000001 }], savedWindow })
+  try {
+    const args = state.window.options.webPreferences.additionalArguments
+    assert.ok(args.includes('--desktop-display-frequency=119.88'))
+    assert.equal(args.some(value => value === '--desktop-display-frequency=60' || value === '--desktop-display-frequency=120'), false)
+    assert.ok(args.includes('--desktop-display-color-space=display-p3'))
+    assert.ok(args.includes('--desktop-display-depth-per-component=10'))
+    assert.ok(args.includes('--desktop-display-color-depth=30'))
+    assert.equal(args.some(value => value === '--desktop-display-color-space=srgb' || value === '--desktop-display-depth-per-component=8' || value === '--desktop-display-color-depth=24'), false)
+  } finally { await state.dispose() }
+  // An unknown or out-of-range rate on the hosting display stays omitted
+  // instead of falling back to the primary display's rate.
+  for (const displayFrequency of [0, 1001, -60, NaN, '120']) {
+    const unknown = await host({ displays: [display1, { ...display2, displayFrequency }], savedWindow })
+    try {
+      const args = unknown.window.options.webPreferences.additionalArguments
+      assert.equal(args.some(value => value.startsWith('--desktop-display-frequency')), false, String(displayFrequency))
+    } finally { await unknown.dispose() }
+  }
+})
+
 test('invalid tile frame budget launch values reject instead of clamping', async () => {
   for (const value of ['', '0', '35', '08', '+8', '8.0', ' auto', 'auto '])
     await assert.rejects(host({ tileFrameBudget: value }), /CORE_TILE_FRAME_BUDGET_MS.*1.*34/)
@@ -592,7 +623,8 @@ test('the window display frequency is re-reported on cross-display moves and met
     state.window.setBounds({ x: 1800, y: 0, width: 1280, height: 800 })
     state.window.emit('move')
     assert.deepEqual(sent(), [['design-desktop:display-frequency', 120]])
-    // An unchanged display stays silent.
+    // Renderer readiness and a duplicate motion event share one policy.
+    await state.invoke('renderer-ready')
     state.window.emit('move')
     assert.equal(sent().length, 1)
     // A display metric change (e.g. a refresh-rate switch) re-reports.
@@ -605,6 +637,93 @@ test('the window display frequency is re-reported on cross-display moves and met
     assert.deepEqual(sent().at(-1), ['design-desktop:display-frequency', 120])
     state.window.webContents.emit('did-finish-load')
     assert.deepEqual(sent().slice(2), Array(2).fill(['design-desktop:display-frequency', 120]))
+  } finally { await state.dispose() }
+})
+
+test('display topology events push the window-matched refresh rate without duplicates', async () => {
+  const primary = { id: 1, displayFrequency: 60, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }
+  const secondary = { id: 2, displayFrequency: 120, workArea: { x: 1728, y: 0, width: 1728, height: 1117 } }
+  const state = await host({
+    displays: [primary, secondary],
+    savedWindow: { version: 1, bounds: { x: 1800, y: 40, width: 1280, height: 800 }, maximized: false, fullscreen: false },
+  })
+  try {
+    const sent = () => state.sent.filter(([channel]) => channel === 'design-desktop:display-frequency')
+    state.window.webContents.emit('did-finish-load')
+    assert.deepEqual(sent(), [['design-desktop:display-frequency', 120]])
+    // Unchanged topology and metrics events stay silent.
+    state.screen.emit('display-added')
+    state.screen.emit('display-metrics-changed')
+    assert.equal(sent().length, 1)
+    // A refresh change followed by a topology event pushes once; repeats are suppressed.
+    secondary.displayFrequency = 143.999999999
+    state.screen.emit('display-added')
+    assert.deepEqual(sent(), [['design-desktop:display-frequency', 120], ['design-desktop:display-frequency', 144]])
+    state.screen.emit('display-added')
+    state.screen.emit('display-metrics-changed')
+    assert.equal(sent().length, 2)
+    // A wake re-reads the hosting display.
+    secondary.displayFrequency = 119.88
+    state.electron.powerMonitor.emit('resume')
+    assert.deepEqual(sent().at(-1), ['design-desktop:display-frequency', 119.88])
+    state.electron.powerMonitor.emit('resume')
+    assert.equal(sent().length, 3)
+    // An unknown rate clears the renderer policy instead of keeping 119.88 Hz.
+    secondary.displayFrequency = 0
+    state.screen.emit('display-metrics-changed')
+    assert.deepEqual(sent().at(-1), ['design-desktop:display-frequency', undefined])
+    state.screen.emit('display-metrics-changed')
+    assert.equal(sent().length, 4)
+    // Removing the window's display constrains it to the primary and pushes that rate.
+    state.displays = [primary]
+    state.screen.emit('display-removed')
+    assert.deepEqual(sent().at(-1), ['design-desktop:display-frequency', 60])
+    const bounds = state.window.bounds
+    assert.ok(bounds.x >= primary.workArea.x && bounds.y >= primary.workArea.y &&
+      bounds.x + bounds.width <= primary.workArea.x + primary.workArea.width &&
+      bounds.y + bounds.height <= primary.workArea.y + primary.workArea.height)
+  } finally { await state.dispose() }
+})
+
+test('display frequency listeners detach on close and skip a destroyed webContents', async () => {
+  const primary = { id: 1, displayFrequency: 60, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }
+  const secondary = { id: 2, displayFrequency: 120, workArea: { x: 1728, y: 0, width: 1728, height: 1117 } }
+  const state = await host({
+    displays: [primary, secondary],
+    savedWindow: { version: 1, bounds: { x: 1800, y: 40, width: 1280, height: 800 }, maximized: false, fullscreen: false },
+  })
+  try {
+    const sent = () => state.sent.filter(([channel]) => channel === 'design-desktop:display-frequency')
+    assert.equal(state.screen.listenerCount('display-added'), 1)
+    assert.equal(state.screen.listenerCount('display-removed'), 2)
+    assert.equal(state.screen.listenerCount('display-metrics-changed'), 2)
+    assert.equal(state.electron.powerMonitor.listenerCount('resume'), 1)
+    // A destroyed webContents receives no push.
+    state.window.webContents.isDestroyed = () => true
+    secondary.displayFrequency = 144
+    state.screen.emit('display-metrics-changed')
+    state.window.emit('move')
+    assert.deepEqual(sent(), [])
+    delete state.window.webContents.isDestroyed
+    // Closing the window removes only its display listeners; the shared
+    // constraint listeners remain for the next window.
+    state.window.destroyed = true
+    state.window.emit('closed')
+    assert.equal(state.screen.listenerCount('display-added'), 0)
+    assert.equal(state.screen.listenerCount('display-removed'), 1)
+    assert.equal(state.screen.listenerCount('display-metrics-changed'), 1)
+    assert.equal(state.electron.powerMonitor.listenerCount('resume'), 0)
+    state.screen.emit('display-metrics-changed')
+    state.screen.emit('display-added')
+    state.electron.powerMonitor.emit('resume')
+    assert.deepEqual(sent(), [])
+    // Reopening a window attaches exactly one fresh set of display listeners.
+    state.electron.app.emit('activate')
+    await state.waitFor(() => state.windows.length === 2)
+    assert.equal(state.screen.listenerCount('display-added'), 1)
+    assert.equal(state.screen.listenerCount('display-removed'), 2)
+    assert.equal(state.screen.listenerCount('display-metrics-changed'), 2)
+    assert.equal(state.electron.powerMonitor.listenerCount('resume'), 1)
   } finally { await state.dispose() }
 })
 
@@ -2923,6 +3042,7 @@ test('the real host gates Windows shader cache opt-in and cold-start launch flag
     delete process.env.CORE_GPU_COLD_START_REFERENCE
     delete process.env.CORE_GPU_COLD_START_PROGRAMS
     for (const [platform, value, expectedCache, expectedColdStart] of [
+      ['win32', 'auto', undefined, true],
       ['win32', undefined, undefined, true],
       ['win32', 'on', 'AggressiveShaderCacheLimits', true],
       ['win32', 'off', undefined, true],

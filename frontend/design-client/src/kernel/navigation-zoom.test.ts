@@ -764,3 +764,13 @@ test('a slower verified wheel burst does not start exact work after one display-
   expect(nav.frame(251,undefined,120).active).toBe(true)
   expect(nav.frame(275,undefined,120).active).toBe(false)
 })
+
+test('adaptive zoom-out keeps 2x octave sampling instead of over-sampling at 20% shrink', () => {
+  const nav = new NavigationZoom(camera(4), { adaptiveQuiet: true })
+  expect(nav.update(camera(3.6), 0).view).toEqual(camera(3.6))
+  nav.update(camera(2.8), 40) // 2.8 / 3.6 = 0.778 (inside 2x preview ratio)
+  expect(nav.frame(NAVIGATION_ZOOM_DENSE_QUIET_MS).view).toEqual(camera(3.6))
+  // Once zoom-out exceeds the 2x preview ratio, sample immediately past the dense guard.
+  nav.update(camera(1.5), 50)
+  expect(nav.frame(50).view).toEqual(camera(1.5))
+})
