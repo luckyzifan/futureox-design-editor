@@ -9,7 +9,7 @@
     "design-studio/crates/design-kernel/src/fig.rs": 4063,
     "design-studio/crates/design-kernel/src/fig/components.rs": 3980,
     "design-studio/crates/design-kernel/src/fig/export.rs": 6828,
-    "design-studio/crates/design-kernel/src/font.rs": 5185,
+    "design-studio/crates/design-kernel/src/font.rs": 5186,
     "design-studio/crates/design-kernel/src/gpu.rs": 6979,
     "design-studio/crates/design-kernel/src/interop/convert.rs": 4476,
     "design-studio/crates/design-kernel/src/interop/sketch_export.rs": 7218,
@@ -29,7 +29,7 @@
     "frontend/design-client/src/kernel/gpu/webgpu.ts": 4989,
     "frontend/design-client/src/kernel/render-worker.ts": 5537,
     "frontend/design-client/src/plugins/rich-host/session.ts": 3128,
-    "frontend/design-desktop/src/main.mjs": 3370
+    "frontend/design-desktop/src/main.mjs": 3351
   },
   "counts": {
     "client-inline-locale-branch": 1041,

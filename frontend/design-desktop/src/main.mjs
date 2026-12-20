@@ -126,7 +126,7 @@ import {
   selectLinuxNoHardwareGpuFallback,
   selectNativeRenderTimeoutMs,
 } from './gpu-preference.mjs'
-import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectDisplayFrequencyHz, selectHdrDisplay } from './display-policy.mjs'
+import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectHdrDisplay, selectWindowDisplay, watchWindowDisplayFrequency } from './display-policy.mjs'
 import { probeHostDisplay } from './display-probe.mjs'
 import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
@@ -194,10 +194,6 @@ function clearEditorMenuState() {
   shortcutRecording = false
   refreshEditorMenu(false)
 }
-// Assigned by createWindow; the display-metrics listener in whenReady calls it
-// so a same-display refresh-rate change also re-reports the window's budget.
-let pushEditorDisplayFrequency = () => {}
-
 const renderDiagnosticsEnabled = !app.isPackaged && ['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS)
 const terminalDiagnostics=createRenderDiagnostics({enabled:renderDiagnosticsEnabled,source:'host',session:Math.floor(Math.random()*1e12),sink:record=>console.log(PREFIX+JSON.stringify(record))})
 const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
@@ -374,8 +370,8 @@ const recentDocuments = new RecentDocumentsStore({
 })
 const here = path.dirname(fileURLToPath(import.meta.url))
 const assets = app.isPackaged ? app.getAppPath() : path.resolve(here, '../dist')
-// Host-owned Windows display capability probe (issue #2237). Electron exposes
-// only `screen.getPrimaryDisplay()`'s color space and depth; HDR state, the SDR
+// Host-owned Windows display capability probe (issue #2237). Electron's
+// per-display `Display` reports only color space and depth; HDR state, the SDR
 // white point, and the ICC profile in use come from the trusted Rust probe. One
 // short, bounded run per host process; macOS/Linux skip it entirely and every
 // failure stays "unsupported", so display launch adds at most one 1.5s-bounded
@@ -1336,6 +1332,7 @@ register('diagnostics-write', async value => {
   diagnosticWritePending = true
   try { await diagnosticFiles.write(value); return {ok:true} } finally { diagnosticWritePending = false }
 }, false)
+let windowRefresh
 register('renderer-ready', (locale) => {
   if (locale !== undefined && locale !== 'en' && locale !== 'zh-CN') throw new TypeError('Unsupported interface locale')
   rendererReady = true
@@ -1344,7 +1341,7 @@ register('renderer-ready', (locale) => {
   else refreshEditorMenu()
   const flushed = pendingCommands.splice(0)
   for (const command of flushed) sendCommand(command)
-  pushEditorDisplayFrequency()
+  windowRefresh?.publish()
   if (pendingFiles.length > 0 && !flushed.includes('openPending')) {
     let headFormat
     try { headFormat = pendingFileFormatForNativePath(pendingFiles[0]) } catch { headFormat = undefined }
@@ -2814,6 +2811,7 @@ async function buildWindow() {
   const placement = fitWindowState(saved, screen.getAllDisplays(), screen.getPrimaryDisplay(), {
     layout, preferredWidth: windowLayoutWidths[layout],
   })
+  const windowDisplay = selectWindowDisplay(screen, placement.bounds, screen.getPrimaryDisplay())
   if (process.platform === 'win32' || process.platform === 'linux') {
     const display = screen.getDisplayMatching?.(placement.bounds) ?? screen.getPrimaryDisplay()
     latestGpuBudgetDisplay = { viewport: placement.bounds, scaleFactor: display.scaleFactor }
@@ -2883,8 +2881,8 @@ async function buildWindow() {
         ...(gpuPreference === undefined || cpuOnly ? [] : [`--core-gpu-adapter-preference=${gpuPreference}`]),
         ...(hdrDisplay ? ['--desktop-hdr-display'] : []),
         ...(displayDither ? ['--desktop-display-dither'] : []),
-        ...displayCapabilityArguments(screen.getPrimaryDisplay()),
-        ...displayFrequencyArgument(screen.getPrimaryDisplay()),
+        ...displayCapabilityArguments(windowDisplay),
+        ...displayFrequencyArgument(windowDisplay),
         ...(tileFrameBudgetMs === undefined ? [] : [`--core-tile-frame-budget-ms=${tileFrameBudgetMs}`]),
         ...displayProbeArguments(displayProbe),
         ...(gpuWorkingBudgetMiB === undefined ? [] : [`--core-gpu-working-budget-mib=${gpuWorkingBudgetMiB}`]),
@@ -2916,23 +2914,7 @@ async function buildWindow() {
   ownedWindow.on('move', () => constrainEditorWindow(ownedWindow, { fitBounds: false }))
   for (const event of ['unmaximize', 'leave-full-screen'])
     ownedWindow.on(event, () => constrainEditorWindow(ownedWindow))
-  // Recompute host refresh on display changes and after every load.
-  let sentDisplayFrequency
-  const pushDisplayFrequency = () => {
-    if (ownedWindow.isDestroyed()) return
-    const hz = selectDisplayFrequencyHz(screen.getDisplayMatching(ownedWindow.getBounds()))
-    if (hz === sentDisplayFrequency) return
-    sentDisplayFrequency = hz
-    ownedWindow.webContents.send('design-desktop:display-frequency', hz)
-  }
-  for (const event of ['move', 'resize', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'])
-    ownedWindow.on(event, pushDisplayFrequency)
-  ownedWindow.webContents.on('did-finish-load', () => {
-    // Each renderer starts from its launch arguments, even on the same display.
-    sentDisplayFrequency = null
-    pushDisplayFrequency()
-  })
-  pushEditorDisplayFrequency = pushDisplayFrequency
+  const refresh = windowRefresh = watchWindowDisplayFrequency(ownedWindow, screen, powerMonitor, windowDisplay)
   petHost?.attachEditor(ownedWindow)
   detachMemoryWindow()
   detachMemoryWindow = memoryCleaner.attachWindow(ownedWindow)
@@ -3053,6 +3035,8 @@ async function buildWindow() {
     })
   }
   window.on('closed', () => {
+    refresh.detach()
+    if (windowRefresh === refresh) windowRefresh = undefined
     memoryGovernor.stop()
     prototypeWindow.close()
     assistantWindow.close()
@@ -3278,9 +3262,6 @@ else {
         if (window && !window.isDestroyed()) window.setBackgroundColor?.(windowBackgroundColor(nativeTheme))
       })
       refreshWindowsJumpList()
-      screen.on('display-added', () => pushEditorDisplayFrequency())
-      screen.on('display-removed', () => pushEditorDisplayFrequency())
-      screen.on('display-metrics-changed', () => pushEditorDisplayFrequency())
       await createWindow()
       if (pendingFiles.length) sendCommand('openPending')
       let pluginLoadPromise
