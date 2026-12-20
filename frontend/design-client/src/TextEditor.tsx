@@ -1,6 +1,7 @@
 import { ActionSource } from './canvas-action-diagnostics'
 import { createInputDiagnostics, InputFamily, InputPhase } from './input-diagnostics'
 import {apply,matrixString} from './geometry'
+import { uprightTextMatrix } from './text-transform'
 import { propertyUnits } from './property-units'
 import { translateProperty } from './property-interface-messages'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -891,6 +892,7 @@ export function CanvasTextEditor({
   // lands in the editor instead of closing it.
   const surfaceWidth = Math.max(draft.width, layout?.width || 0),
     surfaceHeight = Math.max(draft.height, layout?.height || 0)
+  const displayMatrix = uprightTextMatrix(matrix, surfaceWidth, surfaceHeight)
   // The run covering the selection start feeds the toolbar defaults; runs
   // without an explicit fontId/weight inherit the node's text style.
   const activeRun = draft.textRuns?.find(
@@ -992,8 +994,8 @@ export function CanvasTextEditor({
   // Matrix maps document coordinates into canvas CSS pixels. Only the anchor
   // uses it: controls remain outside the transformed text surface.
   const selectionPoint = point(selection[0])
-  const screenAnchor = apply(matrix, selectionPoint)
-  const screenBelow = apply(matrix, { x: selectionPoint.x, y: selectionPoint.y + selectionPoint.height })
+  const screenAnchor = apply(displayMatrix, selectionPoint)
+  const screenBelow = apply(displayMatrix, { x: selectionPoint.x, y: selectionPoint.y + selectionPoint.height })
   const uiModeNow = interfacePreference.getSnapshot().uiMode
   const floatingToolbar = typeof globalThis.document !== 'undefined'
     ? globalThis.document.querySelector<HTMLElement>('.canvas-workspace > .floating-toolbar')
@@ -1218,7 +1220,7 @@ export function CanvasTextEditor({
         left: 0,
         top: 0,
         transformOrigin: '0 0',
-        transform: `matrix(${matrix.join(',')})`,
+        transform: `matrix(${displayMatrix.join(',')})`,
         width: surfaceWidth,
         minHeight: surfaceHeight,
         zIndex: 20,

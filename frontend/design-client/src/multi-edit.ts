@@ -2,6 +2,7 @@ import type { Bounds, DesignDocument, DesignNode, Matrix } from './model'
 import type { Editor } from './engine'
 import { allParents, apply, around, bounds, boxPoints, inverse, multiply, scene, translate, worldMatrix } from './geometry'
 import type { AlignCommand } from './align-engine'
+import { uprightTransformPatches, type WorldTransformTarget } from './text-transform'
 
 /** Resolve the nearest enclosing frame or section ancestor of `id`, if any. */
 export function enclosingFrameId(
@@ -148,7 +149,7 @@ export function multiFrameLocalTransform(
             ? '向右旋转 90°'
             : '向左旋转 90°'
 
-  const patches: Record<string, Matrix> = {}
+  const targets: WorldTransformTarget[] = []
   for (const id of ids) {
     const node = doc.nodes[id]
     if (!node || node.locked || node.instanceOrigin) continue
@@ -172,14 +173,12 @@ export function multiFrameLocalTransform(
             : [0, -1, 1, 0, 0, 0]
       worldOp = around({ x: cx, y: cy }, rot)
     }
-    const parentId = parents.get(id)
-    const parentWorld = parentId && doc.nodes[parentId] ? worldMatrix(doc, parentId, parents) : ([1, 0, 0, 1, 0, 0] as Matrix)
-    const nextWorld = multiply(worldOp, wm)
-    patches[id] = multiply(inverse(parentWorld), nextWorld)
+    targets.push({ id, world: multiply(worldOp, wm) })
   }
-
+  if (!targets.length) return false
+  const patches = uprightTransformPatches(doc, targets, parents)
   const targetIds = Object.keys(patches)
-  if (!targetIds.length) return false
+  if (!targetIds.length) return true
   editor.change(label, (draft) => {
     for (const id of targetIds) {
       if (draft.nodes[id]) draft.nodes[id].transform = patches[id]

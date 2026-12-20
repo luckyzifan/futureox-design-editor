@@ -171,6 +171,13 @@ test('screen-space toolbar has constant CSS width at 32x and 0.025x and clamps o
     expect(bar.style.left).toBe('8px'); expect(bar.style.top).toBe('188px'); expect(bar.style.maxWidth).toBe('304px')
   }
 })
+test('negative text matrices render upright without mirroring the edit surface', async () => {
+  await render([-1, 0, 0, 1, 200, 40])
+  expect(mount.querySelector('svg')!.parentElement!.style.transform).toBe('matrix(1,0,0,1,0,40)')
+  await render([1, 0, 0, -1, 100, 90])
+  expect(mount.querySelector('svg')!.parentElement!.style.transform).toBe('matrix(1,0,0,1,100,40)')
+})
+
 test('toolbar click preserves text selection and keyboard/input focus stays in edit session', async () => {
   await render([32, 0, 0, 32, 50, 50])
   const area = input(), button = toolbar().querySelector<HTMLButtonElement>('button')!

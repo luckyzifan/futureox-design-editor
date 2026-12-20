@@ -222,7 +222,7 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
   let translateX = transform[4], translateY = transform[5]
   // Pulling a text or frame handle across the opposite edge moves the origin in
   // Figma/Sketch; it never mirrors glyphs or inverts the child coordinate space.
-  if ((source.kind === 'text' || source.kind === 'frame') && mirrorX * mirrorY < 0) {
+  if ((source.kind === 'text' || source.kind === 'frame') && (mirrorX < 0 || mirrorY < 0)) {
     const corners = (matrix: Matrix) => boxPoints({ x: 0, y: 0, width: source.width * scaleX, height: source.height * scaleY }).map(point => apply(matrix, point))
     const signed = bounds(corners([sourceLinear[0] * mirrorX, sourceLinear[1] * mirrorX, sourceLinear[2] * mirrorY, sourceLinear[3] * mirrorY, translateX, translateY]))
     const positive = bounds(corners([sourceLinear[0], sourceLinear[1], sourceLinear[2], sourceLinear[3], translateX, translateY]))
