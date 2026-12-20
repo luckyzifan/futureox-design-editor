@@ -389,7 +389,7 @@ pub fn tent_blur_edge(
         [None; 2],
     )
 }
-pub const TENT_WEIGHT_SCALE: u32 = 1 << 24;
+pub use crate::rational_filter::TENT_WEIGHT_SCALE;
 /// Symmetric Q24 coefficients with exact unit mass. The same bytes are uploaded
 /// to both GPU APIs; shaders never independently approximate fractional weights.
 pub fn quantized_tent_kernel(radius: f64) -> Result<Vec<u32>, String> {

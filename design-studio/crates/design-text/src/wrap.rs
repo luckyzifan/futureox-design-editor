@@ -1,6 +1,109 @@
-use super::greedy_wrap_ranges;
+//! Deterministic greedy/pretty/balanced line breaking shared by text layout.
 use std::collections::BTreeSet;
 use std::ops::Range;
+
+pub fn greedy_wrap_ranges(
+    entries: &[(usize, f64)],
+    paragraph: std::ops::Range<usize>,
+    maximum: f64,
+    [list_indent, first_indent]: [f64; 2],
+    overflow_unbroken: bool,
+    measure: impl Fn(usize) -> (bool, f64),
+    can_break: impl Fn(usize) -> bool,
+) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut begin = 0;
+    while begin < entries.len() {
+        let mut end = begin;
+        let mut advance = 0.;
+        let mut legal = None;
+        while end < entries.len() {
+            // Compare occupied width directly: subtracting the inset from an
+            // exact-fit Hug width can round down. A space that itself
+            // overflows hangs on this line. Breaking there rewinds to the
+            // previous legal break and drops the word that already fit.
+            let (hanging, tracking) = measure(end);
+            if end > begin
+                && !hanging
+                && advance + entries[end].1 - tracking
+                    + list_indent
+                    + if begin == 0 { first_indent } else { 0. }
+                    > maximum
+            {
+                break;
+            }
+            advance += entries[end].1;
+            end += 1;
+            if can_break(end) {
+                legal = Some(end);
+            }
+        }
+        if end < entries.len() {
+            let fitting = legal.filter(|index| *index > begin);
+            if let Some(index) = fitting {
+                end = index;
+            } else if overflow_unbroken {
+                // No legal break fits. Keep an unbreakable run whole so an
+                // overflowing token (such as fallback-font text in an authored
+                // box) overflows on one line instead of splitting mid-token,
+                // then resume at the next legal break after the overflow.
+                while end < entries.len() {
+                    end += 1;
+                    if end == entries.len() || can_break(end) {
+                        break;
+                    }
+                }
+            }
+        }
+        let from = if begin == 0 {
+            paragraph.start
+        } else {
+            entries[begin].0
+        };
+        let to = entries.get(end).map_or(paragraph.end, |entry| entry.0);
+        ranges.push(from..to);
+        begin = end;
+    }
+    ranges
+}
+
+/// Smallest width that still wraps into the greedy line count. That is the
+/// Figma Balance result: the same number of lines, with the longest one as
+/// short as the legal breaks allow.
+pub fn balanced_wrap_width(
+    entries: &[(usize, f64)],
+    maximum: f64,
+    target_lines: usize,
+    lines_at: impl Fn(f64) -> usize,
+) -> f64 {
+    if target_lines < 2 || entries.is_empty() {
+        return maximum;
+    }
+    let widest = entries
+        .iter()
+        .map(|(_, advance)| *advance)
+        .fold(0., f64::max);
+    let mut low = widest.min(maximum);
+    let mut high = maximum;
+    if low >= high - 1e-4 {
+        return maximum;
+    }
+    if lines_at(low) <= target_lines {
+        return low;
+    }
+    for _ in 0..32 {
+        if high - low <= 0.01 {
+            break;
+        }
+        let mid = (low + high) * 0.5;
+        if lines_at(mid) <= target_lines {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    high
+}
 
 fn is_breakable_space(c: char) -> bool {
     c.is_whitespace() && !matches!(c, '\u{00a0}' | '\u{2007}' | '\u{202f}')
@@ -30,7 +133,7 @@ fn break_tokens(slice: &str, base: usize) -> Vec<Range<usize>> {
 /// four lines, treating the final pair of whole tokens as inseparable. Accept
 /// only legal cluster breaks that preserve the line count and keep both whole
 /// tokens (including hyphenated words and trailing emoji) intact on the last line.
-pub(super) fn avoid_orphan(
+pub fn avoid_orphan(
     text: &str,
     entries: &[(usize, f64)],
     lines: &mut [Range<usize>],
