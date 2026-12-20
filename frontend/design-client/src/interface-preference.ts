@@ -102,6 +102,8 @@ export function clampInterfaceScale(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 1
   return Math.round(Math.max(INTERFACE_SCALE_MIN, Math.min(INTERFACE_SCALE_MAX, value)) * 100) / 100
 }
+/** Settings presets cover every 0.1 shortcut step plus the original 125% preset. */
+export const INTERFACE_SCALE_STEPS: readonly number[] = Object.freeze([0.75, 0.8, 0.9, 1, 1.1, 1.2, 1.25, 1.3, 1.4, 1.5])
 export type InterfacePreferences = Readonly<{ sketchAppearance: SketchAppearance; sketchCanvas: SketchAppearance; interfaceScale: number;
   sketchFrameOrder: SketchFrameOrder;
   sketchHideInsertWindow: boolean;
