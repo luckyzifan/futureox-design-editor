@@ -281,12 +281,13 @@ export function sketchSelectionCommands(editor: Editor) {
  * similar, Add motion, Widgets) are omitted. Select layer, Move to page, and
  * Plugins are appended after this list. */
 const contextOrder: EditorCommand[] = [
-  'copy', 'paste', 'paste-to-replace',
-  'copy-as-svg', 'copy-as-png', 'copy-as-css', 'copy-as-html', 'copy-link', 'copy-properties', 'paste-properties',
+  'copy', 'paste', 'paste-here', 'paste-to-replace', 'paste-over-selection',
+  'copy-as-svg', 'copy-as-png', 'copy-as-css', 'copy-as-html', 'copy-link', 'copy-properties', 'paste-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
   'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
-  'group', 'frame-selection', 'ungroup', 'rename', 'convert-section',
+  'group', 'frame-selection', 'section-selection', 'ungroup', 'rename', 'convert-section', 'sketch-set-thumbnail',
   'auto-layout', 'remove-auto-layout', 'suggest-auto-layout',
   'create-component', 'detach-instance', 'go-to-main-component', 'reset-instance', 'push-instance-changes', 'combine-variants',
+  'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude',
   'flatten', 'outline-stroke', 'split-vector', 'mask-selection',
   'resize-to-original-size', 'edit-bitmap',
   'hide-selection', 'show-selection', 'lock-selection', 'unlock-selection',
@@ -309,7 +310,8 @@ const sketchContextOrder: EditorCommand[] = [
   'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection',
   ...alignmentCommandIds,
   'make-grid', 'close-path', 'join-paths', 'reverse-order', 'rotate-copies',
-  'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
+  'set-tool-scale', 'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
+  'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude',
   'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'resize-to-original-size', 'edit-bitmap', 'mask-selection', 'ignore-underlying-mask', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
   'sketch-image-replace', 'sketch-image-remove-bg-people', 'sketch-image-remove-bg-object', 'sketch-image-trim-transparency', 'sketch-image-reduce-size', 'sketch-image-replace-with-fill',
   'export-selected',
@@ -351,6 +353,11 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'set-prototype-start': ['将画框设为起点', 'Use Frame as Start Point'],
   'convert-to-hotspot': ['转换为热区', 'Convert to Hotspot Layer'],
   'remove-prototype-links': ['移除链接', 'Remove Links'],
+  'set-tool-scale': ['缩放…', 'Scale…'],
+  'boolean-union': ['合并', 'Union'],
+  'boolean-subtract': ['减去', 'Subtract'],
+  'boolean-intersect': ['交集', 'Intersect'],
+  'boolean-exclude': ['差集', 'Exclude'],
 }
 export function sketchCommandLabel(command: EditorCommand, locale: 'zh-CN' | 'en') {
   return sketchActionCommandLabel(command, locale) ?? sketchLabels[command]?.[locale === 'en' ? 1 : 0]
@@ -519,6 +526,13 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
       command: 'make-grid', label: locale === 'en' ? 'Make Grid…' : '制作网格…', group: 'arrange',
       disabled: disabled || !canMakeSketchGrid(editor),
     })
+    add('set-tool-scale', '缩放…', 'Scale…', mutable, 'transform')
+    if (commands.canCombine) {
+      add('boolean-union', '合并', 'Union', true, 'boolean')
+      add('boolean-subtract', '减去', 'Subtract', true, 'boolean')
+      add('boolean-intersect', '交集', 'Intersect', true, 'boolean')
+      add('boolean-exclude', '差集', 'Exclude', true, 'boolean')
+    }
     add('export-selected', '导出所选…', 'Export Selected…', selection.length > 0, 'export')
     available.set('paste', { command: 'paste', label: locale === 'en' ? 'Paste' : '粘贴', group: 'clipboard',
       disabled, shortcut: shortcutLabel('paste', context) })
@@ -562,6 +576,24 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
   addFigma('paste', '粘贴', 'Paste', true, 'clipboard')
   addFigma('copy-link', '复制链接', 'Copy link', roots.length > 0, 'copy-as')
   addFigma('copy-as-css', '复制为 CSS', 'Copy as CSS', roots.length > 0 && !editor.interactionActive, 'copy-as')
+  const parents = editor.parentMap()
+  if (roots.length > 0 && selectionCommandAdmission(editor.state.doc, selection, 'section-wrap', parents).ok) {
+    addFigma('section-selection', '用分区包裹', 'Wrap in section', true, 'structure')
+  }
+  if (canSetSketchThumbnail(editor)) {
+    available.set('sketch-set-thumbnail', {
+      command: 'sketch-set-thumbnail', group: 'structure',
+      label: locale === 'en' ? 'Set as thumbnail' : '设为缩略图',
+      checked: isSelectionSketchThumbnail(editor),
+      disabled: !editable,
+    })
+  }
+  if (sketchSelectionCommands(editor).canCombine) {
+    addFigma('boolean-union', '合并所选', 'Union selection', true, 'boolean')
+    addFigma('boolean-subtract', '减去顶层', 'Subtract selection', true, 'boolean')
+    addFigma('boolean-intersect', '交集所选', 'Intersect selection', true, 'boolean')
+    addFigma('boolean-exclude', '差集所选', 'Exclude selection', true, 'boolean')
+  }
   if ((context.figmaDraw ?? figmaDrawMode()) && single?.kind === 'vector')
     addFigma('split-vector', '拆分矢量', 'Split vector', editable && splitVectorPaths(single) !== null, 'geometry')
   if (roots.length) available.set('check-designs', {

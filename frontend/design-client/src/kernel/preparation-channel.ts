@@ -6,7 +6,18 @@ export type PreparationProgress = { backendCode: 1 | 2; boundaryCode: number; bo
 export type PreparationFontPayloadReport = { faces?: unknown; dropped?: unknown; bytes?: unknown }
 export type PreparationReply = { progress?: PreparationProgress; bridgeBoundaryAt?: number; id: number; unpackedPoseBytes?: number; packedPoseSplit?: number; value?: unknown; settings?: string; encodedSrgb?: boolean; error?: string; fatal?: string; documentFork?: boolean; compileStats?:Record<string,unknown>; fontPayload?:PreparationFontPayloadReport; stateReceipt?: PreparationStateReceiptV1 | null }
 
-const methods: PreparationMethod[] = preparationProtocol.methods.map(method => method.name)
+const METHOD_CODES = new Map<PreparationMethod, number>(
+  preparationProtocol.methods.map((method, index) => [method.name, index + 1]),
+)
+const MUTATING_METHODS = new Set<PreparationMethod>([
+  'initialize',
+  'load_document',
+  'load_source_snapshot',
+  'apply_document_patch_with_damage',
+  'apply_interaction_transforms',
+  'derive_document_v1',
+  'reset_interaction_document',
+])
 type Diagnostics = { enabled: () => boolean; owner: () => number; record: (event: string, fields: Record<string, number | boolean>) => void }
 type Job = { terminal?:MessagePort; cancellation?: Int32Array<SharedArrayBuffer>; cancellable?: boolean; owner?: number; queuedAt?: number; startedAt?: number; id: number; lane: string; method: PreparationMethod; args: unknown[]; guardedPatch?: boolean;
   resolve: (reply: PreparationReply) => void; reject: (error: Error) => void; cleanup?: () => void; cancelled?: boolean; backendCode?: number; boundaryCode?: number; diagnosticTimer?: ReturnType<typeof setTimeout> }
@@ -30,12 +41,23 @@ export class PreparationChannel {
   private static readonly parallelCompiles = import.meta.env.VITE_DESIGN_PARALLEL_TILE_COMPILE === '1'
   private static readonly maxInFlight = 2
   private static mutates(method: PreparationMethod) {
-    return ['initialize', 'load_document', 'load_source_snapshot', 'apply_document_patch_with_damage', 'apply_interaction_transforms', 'derive_document_v1', 'reset_interaction_document'].includes(method)
+    return MUTATING_METHODS.has(method)
   }
-  get idle(){return !this.closed&&!this.inFlight.size&&!this.queued.length}
+  private queuedCount() { return this.queued.length - this.queuedHead }
+  private hasInFlightOnPort(port: MessagePort) {
+    for (const job of this.inFlight.values()) if (job.terminal === port) return true
+    return false
+  }
+  get idle(){return !this.closed&&!this.inFlight.size&&this.queuedHead>=this.queued.length}
   currentReceipt(lane: string): PreparationStateReceiptV1 | undefined {
-    if (this.closed || [...this.inFlight.values(), ...this.queued].some(job => job && PreparationChannel.mutates(job.method) &&
-      job.lane === lane)) return undefined
+    if (this.closed) return undefined
+    for (const job of this.inFlight.values()) {
+      if (job && MUTATING_METHODS.has(job.method) && job.lane === lane) return undefined
+    }
+    for (let i = this.queuedHead; i < this.queued.length; i++) {
+      const job = this.queued[i]
+      if (job && MUTATING_METHODS.has(job.method) && job.lane === lane) return undefined
+    }
     return this.receipts.get(lane)
   }
   private capabilities() {
@@ -64,7 +86,8 @@ export class PreparationChannel {
   private closed?: Error
   private inFlight = new Map<number, Job>()
   private overlappedPreparations = 0
-  private queued: Job[] = []
+  private queued: (Job | undefined)[] = []
+  private queuedHead = 0
   private terminalPort?: MessagePort
   private terminalReady=false
   private terminalDepth=0
@@ -86,7 +109,7 @@ export class PreparationChannel {
         direct.onmessage=e=>{if(e.data?.terminalReady===true)this.terminalReady=true;else receive(e,direct)}
         const lost=()=>{
           this.terminalReady=false
-          if(!this.closed && [...this.inFlight.values()].some(job=>job.terminal===direct)){
+          if(!this.closed && this.hasInFlightOnPort(direct)){
             this.port.postMessage({terminalTransportFailed:true})
             this.close(Error('Terminal preparation transport closed'))
           }
@@ -98,7 +121,7 @@ export class PreparationChannel {
         direct.onmessage=e=>{if(e.data?.canvasPatchReady===true)this.canvasPatchReady=true;else receive(e,direct)}
         const lost=()=>{
           this.canvasPatchReady=false
-          if(!this.closed && [...this.inFlight.values()].some(job=>job.terminal===direct)){
+          if(!this.closed && this.hasInFlightOnPort(direct)){
             this.port.postMessage({terminalTransportFailed:true})
             this.close(Error('Canvas patch preparation transport closed'))
           }
@@ -110,7 +133,7 @@ export class PreparationChannel {
         direct.onmessage=e=>{if(e.data?.canvasCompileReady===true)this.canvasCompileReady=true;else receive(e,direct)}
         const lost=()=>{
           this.canvasCompileReady=false
-          if(!this.closed && [...this.inFlight.values()].some(job=>job.terminal===direct)){
+          if(!this.closed && this.hasInFlightOnPort(direct)){
             this.port.postMessage({terminalTransportFailed:true})
             this.close(Error('Canvas compile preparation transport closed'))
           }
@@ -181,7 +204,7 @@ export class PreparationChannel {
     if (this.closed) return Promise.reject(this.closed)
     if (signal && method !== 'compile_gpu_packet' && method !== 'render_cpu_frame') return Promise.reject(new Error('Only stateless packet preparation and CPU frame rendering can be cancelled'))
     if (signal?.aborted) return Promise.reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
-    if (this.queued.length + this.inFlight.size >= 128) return Promise.reject(new Error('CPU preparation request budget exceeded'))
+    if (this.queuedCount() + this.inFlight.size >= 128) return Promise.reject(new Error('CPU preparation request budget exceeded'))
     return new Promise((resolve, reject) => {
       const job: Job = { id: ++this.sequence, lane, method, args, resolve, reject, cancellable: !!signal }
       job.guardedPatch = PreparationChannel.guardedPatch(job)
@@ -204,8 +227,11 @@ export class PreparationChannel {
           if (job.cancellation) { Atomics.store(job.cancellation, 0, 1); Atomics.notify(job.cancellation, 0) }
           else if (this.inFlight.get(job.id) === job) (job.terminal??this.port).postMessage({ cancel: job.id })
           this.trace(job, 3)
-          const index = this.queued.indexOf(job)
-          if (index >= 0) this.queued.splice(index, 1)
+          const index = this.queued.indexOf(job, this.queuedHead)
+          if (index >= 0) {
+            this.queued.splice(index, 1)
+            if (this.queuedHead >= this.queued.length) { this.queued.length = 0; this.queuedHead = 0 }
+          }
           job.cleanup?.()
           reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
           // Keep an active job as the transport fence until its actual reply.
@@ -222,7 +248,7 @@ export class PreparationChannel {
   }
   private trace(job: Job, phase: number, extra: Record<string, number | boolean> = {}) {
     if (!this.diagnostics?.enabled()) return
-    this.diagnostics.record('preparation', { originChannelId: this.originChannelId, requestId: job.owner ?? 0, preparationId: job.id, methodCode: methods.indexOf(job.method) + 1, phase, channel: job.lane === 'interaction' ? 1 : 0, queueDepth: this.queued.length, activePreparationId: this.inFlight.values().next().value?.id ?? 0, overlappedPreparations: this.overlappedPreparations, superseded: job.cancelled === true, backendCode: job.backendCode ?? 0, boundaryCode: job.boundaryCode ?? 0, ...extra })
+    this.diagnostics.record('preparation', { originChannelId: this.originChannelId, requestId: job.owner ?? 0, preparationId: job.id, methodCode: METHOD_CODES.get(job.method) ?? 0, phase, channel: job.lane === 'interaction' ? 1 : 0, queueDepth: this.queuedCount(), activePreparationId: this.inFlight.values().next().value?.id ?? 0, overlappedPreparations: this.overlappedPreparations, superseded: job.cancelled === true, backendCode: job.backendCode ?? 0, boundaryCode: job.boundaryCode ?? 0, ...extra })
   }
   private watch(job: Job, sample = 0) {
     if (!this.diagnostics?.enabled() || sample >= 8) return
@@ -235,25 +261,35 @@ export class PreparationChannel {
   }
   private dispatch() {
     if (this.closed) return
-    const job = this.queued[0]
+    const job = this.queuedHead < this.queued.length ? this.queued[this.queuedHead] : undefined
     if (!job) return
     const overlapped = this.inFlight.size > 0
     // Overlap is only ever compile-over-compile. Any other in-flight method
     // (mutations, CPU frames, capability probes) fences the queue head, so a
     // queued compile can never be dispatched onto a different direct port
     // than an in-flight mutation and execute ahead of it on the backend.
-    if (overlapped && (!PreparationChannel.parallelCompiles || job.method !== 'compile_gpu_packet' ||
-        this.inFlight.size >= PreparationChannel.maxInFlight ||
-        [...this.inFlight.values()].some(inFlightJob => inFlightJob.method !== 'compile_gpu_packet'))) return
-    this.queued.shift()
+    if (overlapped) {
+      if (!PreparationChannel.parallelCompiles || job.method !== 'compile_gpu_packet' ||
+          this.inFlight.size >= PreparationChannel.maxInFlight) return
+      for (const inFlightJob of this.inFlight.values()) {
+        if (inFlightJob.method !== 'compile_gpu_packet') return
+      }
+    }
+    this.queued[this.queuedHead++] = undefined
+    if (this.queuedHead === this.queued.length) {
+      this.queued.length = 0
+      this.queuedHead = 0
+    } else if (this.queuedHead >= 32 && this.queuedHead * 2 >= this.queued.length) {
+      this.queued = this.queued.slice(this.queuedHead)
+      this.queuedHead = 0
+    }
     if (overlapped) this.overlappedPreparations++
     // All direct native ports (pose terminalPort, canvasCompilePort,
     // canvasPatchPort) are single-flight on the host and reject a second
     // concurrent request with an error, so an overlapped compile targeting an
     // already-busy direct port falls back to the generic port whose host queue
     // accepts it (both backends still execute one compile at a time).
-    if (overlapped && job.terminal &&
-        [...this.inFlight.values()].some(inFlightJob => inFlightJob.terminal === job.terminal)) job.terminal = undefined
+    if (overlapped && job.terminal && this.hasInFlightOnPort(job.terminal)) job.terminal = undefined
     this.inFlight.set(job.id, job)
     if (this.diagnostics?.enabled()) job.startedAt = performance.now()
     this.trace(job, 2, { waitMs: (job.startedAt ?? 0) - (job.queuedAt ?? 0) })
@@ -278,7 +314,12 @@ export class PreparationChannel {
     this.canvasPatchReady=false;this.canvasPatchPort?.close()
     this.canvasCompileReady=false;this.canvasCompilePort?.close()
     this.port.close()
-    for (const job of [...this.inFlight.values(), ...this.queued]) { clearTimeout(job.diagnosticTimer); this.trace(job, 7, { reasonCode: 2 }); job.cleanup?.(); job.reject(error) }
-    this.inFlight.clear(); this.queued = []
+    for (const job of this.inFlight.values()) { clearTimeout(job.diagnosticTimer); this.trace(job, 7, { reasonCode: 2 }); job.cleanup?.(); job.reject(error) }
+    for (let i = this.queuedHead; i < this.queued.length; i++) {
+      const job = this.queued[i]
+      if (!job) continue
+      clearTimeout(job.diagnosticTimer); this.trace(job, 7, { reasonCode: 2 }); job.cleanup?.(); job.reject(error)
+    }
+    this.inFlight.clear(); this.queued = []; this.queuedHead = 0
   }
 }

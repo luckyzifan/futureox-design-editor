@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { modalKeyDown } from './modal-keyboard'
 import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
@@ -2158,12 +2159,15 @@ export function AnimationPanel({
 }) {
   const { tr, locale } = useProfessionalDialogText()
   const { uiMode } = useInterfacePreferences()
-  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
-    clips = s.doc.animations?.filter((c) => c.pageId === s.page) || []
+  const s = useEditorPanelSlice(
+    editor,
+    panel => ({ doc: panel.doc, page: panel.page, selection: panel.selection }),
+  ),
+    clips = useMemo(() => s.doc.animations?.filter((c) => c.pageId === s.page) || [], [s.doc.animations, s.page])
   const [selected, setSelected] = useState(''),
     [includeDescendants, setIncludeDescendants] = useState(false),
     [time, setTime] = useState(1000),
-    [easing, setEasing] = useState<Easing>(structuredClone(easeInOut)),
+    [easing, setEasing] = useState<Easing>(() => structuredClone(easeInOut)),
     [selectedKey, setSelectedKey] = useState<SelectedKeyframe | null>(null),
     [preview, setPreview] = useState(false),
     [previewTime, setPreviewTime] = useState<number | null>(null),
@@ -2181,7 +2185,8 @@ export function AnimationPanel({
       warnings: string[]
     } | null>(null),
     [copied, setCopied] = useState(false)
-  const inlineClock = useRef(new PlaybackClock())
+  const [initialClock] = useState(() => new PlaybackClock())
+  const inlineClock = useRef(initialClock)
   const panelExportClient = useRef<KernelClient | null>(null)
   const videoReady = useVideoEncodeAvailable()
   const clip = clips.find((c) => c.id === selected) || clips[0]

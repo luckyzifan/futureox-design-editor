@@ -190,3 +190,14 @@ test('zoom-in still drops a large capture that does not fill a hole, and keeps a
   expect(retainInFlightTile(huge, view, size, [covered], new Set(), new Set(), true, 4)).toBe(false)
   expect(retainInFlightTile(huge, view, size, [], new Set(), new Set(), true, 4)).toBe(true)
 })
+
+test('selectCoverageUnderlay compares tile density against view.zoom * dpr when dpr is provided', () => {
+  const display = { width: 800, height: 600, dpr: 2 }
+  // At CSS zoom=1 and dpr=2 (device density 2), a tile at zoom=1 is within 2x near band,
+  // whereas a tile at zoom=0.5 is 4x coarser and must wait for coarseHoles=true.
+  const nearRetina = tile('near-retina', 1, 0, 0, 1024)
+  const coarseRetina = tile('coarse-retina', 0.5, 0, 0, 1024)
+  expect(selectCoverageUnderlay([nearRetina], view, display, []).map(item => item.key)).toEqual(['near-retina'])
+  expect(selectCoverageUnderlay([coarseRetina], view, display, []).map(item => item.key)).toEqual([])
+  expect(selectCoverageUnderlay([coarseRetina], view, display, [], 24, true).map(item => item.key)).toEqual(['coarse-retina'])
+})
