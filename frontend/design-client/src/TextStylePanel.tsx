@@ -179,6 +179,7 @@ export function TextStylePanel({
   useLayoutEffect(() => { imports.invalidate(); setDetachFontStyle(false) }, [imports, editor, fontTargetsKey])
   const file = useRef<HTMLInputElement>(null)
   const pickingFonts = useRef(false)
+  const variationAxisGesture = useRef<{ pointer: number; session: number } | null>(null)
   const style = { ...defaultTextStyle(), ...node.textStyle }
   const textCase = wholeTextCase(node)
   const lineHeightMode: LineHeightMode = style.lineHeightAuto ? 'auto' : style.lineHeightPixels !== undefined ? 'pixels' : 'percent'
@@ -251,6 +252,35 @@ export function TextStylePanel({
       if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
     }, '修改文字排版')
   }
+  const updateVariationAxis = (tag: string, value: number) => {
+    editor.updateProperties(ids, n => {
+      const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
+      if (tag === 'wght') {
+        applyWholeTextStyle(n, { weight: Math.max(1, Math.min(1000, value)) })
+      } else {
+        const existing = n.textStyle?.variations ?? []
+        const next = existing.some(axis => axis.tag === tag)
+          ? existing.map(axis => axis.tag === tag ? { tag, value } : axis)
+          : [...existing, { tag, value }]
+        applyWholeTextStyle(n, { variations: next.slice(0, 16) })
+      }
+      if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
+    }, '修改文字排版')
+  }
+  const endVariationAxisGesture = (cancel: boolean) => {
+    const gesture = variationAxisGesture.current
+    if (!gesture) return
+    variationAxisGesture.current = null
+    if (editor.sessionGeneration !== gesture.session) return
+    if (cancel) editor.cancel()
+    else editor.commit()
+  }
+  useEffect(() => () => {
+    const gesture = variationAxisGesture.current
+    if (!gesture) return
+    variationAxisGesture.current = null
+    if (editor.sessionGeneration === gesture.session && editor.interactionActive) editor.cancel()
+  }, [editor])
   // These pre-existing list/axis inputs keep local drafts. Font application,
   // replacement, save and navigation must honor them just like DraftInput.
   const composing = useRef(false), draftSession = useRef(editor.sessionGeneration)
@@ -505,6 +535,7 @@ export function TextStylePanel({
   const activeItalic =
     (activeFontMeta ? splitFamilyAndStyle(activeFontMeta.family ?? '', activeFontMeta.postscript).italic : false) ||
     (resolvedHostFont?.italic ?? false) ||
+    style.italic === true ||
     wholeTextItalic(node)
   return (
     <div className="text-style-panel" onCompositionStartCapture={() => { composing.current = true; pendingEditsChanged(editor) }} onCompositionEndCapture={() => { composing.current = false; pendingEditsChanged(editor) }}>
@@ -975,15 +1006,37 @@ export function TextStylePanel({
                         max={axis.max}
                         step={axis.max - axis.min <= 10 ? 0.1 : 1}
                         value={Math.max(axis.min, Math.min(axis.max, currentValue))}
+                        onPointerDown={(event) => {
+                          if (event.button !== 0 || !event.isPrimary || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) {
+                            event.preventDefault()
+                            return
+                          }
+                          event.stopPropagation()
+                          variationAxisGesture.current = { pointer: event.pointerId, session: editor.sessionGeneration }
+                          editor.begin(axis.tag === 'wght' ? '调整字重' : '调整变体轴')
+                          event.currentTarget.setPointerCapture?.(event.pointerId)
+                        }}
                         onChange={(e) => {
                           const val = Number(e.currentTarget.value)
                           if (!Number.isFinite(val)) return
-                          if (axis.tag === 'wght') {
-                            update({ weight: Math.max(1, Math.min(1000, val)) })
-                          } else {
-                            const existing = (style.variations ?? []).filter((v) => v.tag !== axis.tag)
-                            existing.push({ tag: axis.tag, value: val })
-                            update({ variations: existing })
+                          const gesture = variationAxisGesture.current
+                          if (gesture && editor.sessionGeneration !== gesture.session) return
+                          updateVariationAxis(axis.tag, val)
+                        }}
+                        onPointerUp={(event) => {
+                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(false)
+                        }}
+                        onPointerCancel={(event) => {
+                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(true)
+                        }}
+                        onLostPointerCapture={(event) => {
+                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(true)
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Escape' && variationAxisGesture.current) {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            endVariationAxisGesture(true)
                           }
                         }}
                       />

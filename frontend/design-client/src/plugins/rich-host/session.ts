@@ -617,14 +617,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   /** Registers catalog bytes through the same `font.import` admission as any
    * other caller: face parsing, embedding rights, and the 24 MiB document
    * budget. Rejections surface to the plugin's loadFontAsync promise. */
-  function importSystemFont(job: PluginFontJob, data: string, face: PluginSystemFontFace) {
+  function importSystemFont(job: PluginFontJob, data: string, face: PluginSystemFontFace, faceIndex?: number) {
     const parsed = parseFontStyle(job.style) ?? { weight: 400, italic: false }
     // One catalog face imports once; later weights of the same variable face
     // reuse it (the text weight field drives the wght axis at render time).
     let fontId = systemFaceImports.get(face.id)
     if (!fontId) {
       if (pendingOpCount() >= PLUGIN_LIMITS.batchOps) flushQueued()
-      const plan = planSystemFont(editor.authoredDocument.fonts, pendingFonts.values(), job, data, face.index ?? 0)
+      const plan = planSystemFont(editor.authoredDocument.fonts, pendingFonts.values(), job, data, faceIndex ?? face.index ?? 0)
       fontId = plan.id
       if (plan.pending) {
         pendingFonts.set(fontId, plan.pending)

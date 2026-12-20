@@ -8,6 +8,7 @@ import { matchNetworkAccess, type PluginFetch } from './network'
 import { PLUGIN_LIMITS, type PluginHostLimitOverrides } from './limits'
 import { assertPluginBundle, pluginEditorType, pluginLaunchContext, type PluginBundle, type PluginEditorType, type PluginLaunchMode } from './manifest'
 import { PLUGIN_PRELUDE } from './prelude'
+import { resolvePluginSystemFontRead } from './system-font-source'
 import {
   createPluginSession, type PluginCodegenOutput, type PluginFontJob, type PluginPromptRequest, type PluginPromptResult, type PluginSystemFonts, type PluginUiState,
 } from './session'
@@ -599,7 +600,9 @@ export class PluginController {
       const bytes = await this.systemFonts.read({ id: face.id })
       if (!this.context || this.session.closed) return { ok: false, code: 'plugin_closed', message: 'The plugin has finished' }
       if (!bytes) return { ok: false, code: 'font_unavailable', message: `Font ${job.family} could not be read` }
-      this.session.importSystemFont(job, bytes.data, bytes.face ?? face)
+      const resolved = resolvePluginSystemFontRead(face, bytes)
+      if ('error' in resolved) return { ok: false, code: 'font_failed', message: resolved.error }
+      this.session.importSystemFont(job, bytes.data, resolved.face, resolved.index)
       return { ok: true }
     } catch (error) {
       const code = error instanceof PluginApiError ? error.code : 'font_failed'

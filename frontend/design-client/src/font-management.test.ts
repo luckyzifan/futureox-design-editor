@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
 import { blank, defaultTextStyle, node, type DesignDocument } from './model'
-import { applySelectionFont, fontTargets, replaceFontReferences, searchFontChoices } from './font-management'
+import { applySelectionFont, fontTargets, removeEmbeddedFont, replaceFontReferences, searchFontChoices } from './font-management'
 import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
 import { registerPendingEdit } from './pending-edits'
 import { emptySystem } from './design-system'
@@ -122,6 +122,43 @@ test('document replacement honors ancestor locks, linked styles, and explicit fa
   expect(e.state.doc.nodes[ids[1]].styleRefs?.textStyle).toBeUndefined()
   expect(e.state.doc.designSystem?.styles.body).toEqual(before.designSystem?.styles.body)
   expect(e.state.doc.nodes[ids[2]].textStyle?.fallbacks).toEqual(['default', 'default'])
+})
+
+test('switching or deleting an embedded font clears stale variation axes from layers and runs (#4453)', () => {
+  const { doc, ids } = fixture(2)
+  doc.schemaVersion = 38
+  doc.nodes[ids[0]].textStyle = { ...doc.nodes[ids[0]].textStyle!, fontId: 'latin', variations: [{ tag: 'wdth', value: 75 }] }
+  doc.nodes[ids[0]].textRuns = [{ start: 0, end: 1, fontId: 'latin', variations: [{ tag: 'opsz', value: 14 }] }]
+  const e = editor(doc), before = e.state.doc
+  expect(applySelectionFont(e, [ids[0]], 'cjk').status).toBe('committed')
+  expect(e.state.doc.nodes[ids[0]].textStyle?.fontId).toBe('cjk')
+  expect(e.state.doc.nodes[ids[0]].textStyle?.variations).toBeUndefined()
+  expect(e.state.doc.nodes[ids[0]].textRuns?.[0].variations).toBeUndefined()
+  e.undo()
+  expect(e.state.doc).toEqual(before)
+  expect(replaceFontReferences(e, { kind: 'selection', ids: [ids[0]] }, 'latin', 'cjk').status).toBe('committed')
+  expect(e.state.doc.nodes[ids[0]].textStyle?.variations).toBeUndefined()
+  expect(e.state.doc.nodes[ids[0]].textRuns?.[0].variations).toBeUndefined()
+
+  const removable = blank('Remove embedded')
+  removable.schemaVersion = 38
+  removable.fonts = { embedded: { family: 'Embedded', data: bytes('noto-latin').toString('base64'), index: 0 } }
+  const layer = node('text', 0, 0, 200, 40)
+  layer.text = 'AB'
+  layer.textStyle = { ...defaultTextStyle(), fontId: 'embedded', variations: [{ tag: 'wdth', value: 80 }] }
+  layer.textRuns = [{ start: 0, end: 1, fontId: 'embedded', variations: [{ tag: 'opsz', value: 12 }] }]
+  removable.nodes[layer.id] = layer
+  removable.pages[0].children = [layer.id]
+  removable.designSystem = emptySystem()
+  removable.designSystem.styles.heading = { name: 'Heading', kind: 'text', value: { ...defaultTextStyle(), fontId: 'embedded', variations: [{ tag: 'slnt', value: -6 }] } }
+  const cleanup = editor(removable), cleanupBefore = cleanup.state.doc
+  expect(removeEmbeddedFont(cleanup, 'embedded', 'default').status).toBe('committed')
+  expect(cleanup.state.doc.nodes[layer.id].textStyle?.fontId).toBe('default')
+  expect(cleanup.state.doc.nodes[layer.id].textStyle?.variations).toBeUndefined()
+  expect(cleanup.state.doc.nodes[layer.id].textRuns?.[0].variations).toBeUndefined()
+  expect((cleanup.state.doc.designSystem?.styles.heading.value as { variations?: unknown }).variations).toBeUndefined()
+  cleanup.undo()
+  expect(cleanup.state.doc).toEqual(cleanupBefore)
 })
 
 test('shared-style application requires explicit local override and undo restores the link', () => {
