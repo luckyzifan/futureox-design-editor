@@ -65,7 +65,7 @@ import { hostedStraightFloatInputs, noteHostedStraightImage, straightImageUpload
 import { IMAGE_RESOLVE_STEP_MODE, imageResolveStepWgsl } from './image-resolve-step'
 import { certifyExactImageRange, imageXTablePlanRange, type ExactImageRange, type ExactImageXTablePlan } from './exact-image-x-table'
 import { ImageXTablePipeline, ImageXTableStorage } from './image-x-table-gpu'
-import type { ExactImageTable } from './types'
+import { CAPACITY_SHRINK_FRAMES, IMAGE_RETIREMENT_BATCHES, IMAGE_RETIREMENT_BYTES, PARKED_REAP_MS, type ImageTableRetirement } from './driver-lifetime'
 import { scalarCoverageSource, SCALAR_COVERAGE_UNIFORM } from './scalar-coverage'
 import { ResidentPresenter, type ResidentFrame } from './resident-presenter'
 import { RasterQueuePacer, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
@@ -107,26 +107,6 @@ const maskShader = `struct Params{values:array<vec4<f32>,64>} @group(0) @binding
 @vertex fn quad(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{return vec4<f32>(f32((i<<1u)&2u)*2.-1.,1.-f32(i&2u)*2.,0.,1.);}
 @fragment fn white()->@location(0) vec4<f32>{return vec4<f32>(1);}`
 
-/** Consecutive frames of ≥4× overprovision before a geometry buffer shrinks. */
-const CAPACITY_SHRINK_FRAMES = 60
-// A second bound in addition to the renderer's unchanged working-set budget.
-// Count unique pinned sources conservatively even though their bytes already
-// belong to the renderer ledger. Never accumulate an unlimited GPU backlog.
-const IMAGE_RETIREMENT_BATCHES = 3
-const IMAGE_RETIREMENT_BYTES = 64 * 1024 * 1024
-type ImageTableRetirement = {
-  tables: readonly ExactImageTable[]
-  epoch: number
-  complete: boolean
-  error?: unknown
-}
-/** How long a parked driver keeps its (non-lost) device and compiled pipelines
- * between a dispose and the next matching create. Preview-tile budget recovery
- * disposes and immediately re-creates the whole GPU stack; parking lets that
- * re-entry reuse the device and pipelines instead of paying a full
- * adapter/device/pipeline rebuild. Idle entries are reaped so the memory
- * returns when no recovery follows (freeGPUMemoryForWorker semantics). */
-const PARKED_REAP_MS = 30_000
 import { boundedDisplayRadius, displayFilterPass } from './display-filter-pass'
 type ParkedDriver = {
   driver: WebGpuDriver
