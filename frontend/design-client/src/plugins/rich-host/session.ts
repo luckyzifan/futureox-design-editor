@@ -7,7 +7,7 @@ import { parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './fig
 import { parameterValues, type PluginParameterValue } from './parameter-values'
 import { createEditorDesignAutomation } from '../../automation'
 import { planSystemFont } from './system-font-import'
-import { capturePluginRegion } from '../../automation/export'
+import { capturePluginRegion, nodeInspectorCss } from '../../automation/export'
 import { AutomationError } from '../../automation/types'
 import { emptySystem, variableValue as resolveVariableValue } from '../../design-system'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, translate, unionBounds, worldMatrix } from '../../geometry'
@@ -2277,6 +2277,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const page = doc.pages.find(item => item.id === id)
         if (page) return { type: 'PAGE', id: page.id, name: page.name, childIds: page.childIds }
         return nodeView(id)
+      }
+      if (op === 'readNodeCss') {
+        const id = shortText(body.id, 'id', 80)
+        const { document } = stagedView()
+        const node = document.nodes[id]
+        const { pageId } = findParentInDoc(document, id)
+        if (!node || !pageId) throw new PluginApiError('not_found', 'Node does not exist')
+        return nodeInspectorCss(document, pageId, id)
       }
       if (op === 'readVectorNetwork' || op === 'readVectorPaths') {
         const id = shortText(body.id, 'id', 80)
