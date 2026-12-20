@@ -471,6 +471,10 @@
 }
 .editor-shell[data-ui-mode="figma"] .page-inspector-action h3 { margin-bottom: 0; }
 .page-inspector [data-property-section="page"] .paint-row { flex-wrap: wrap; }
+.page-inspector [data-property-section="page"] .paint-row .color-input { flex: 1 1 auto; min-width: 0; }
+.page-inspector [data-property-section="page"] .paint-row input.color-readout {
+  flex: 1 1 auto; width: auto; min-width: max-content; font-size: 11px;
+}
 .page-inspector .page-background-label { white-space: nowrap; }
 /* Figma UI3 keeps a compact Local variables block in the empty-selection page
    inspector; the empty note is a one-line hint, not a full-panel empty state. */
@@ -2457,6 +2461,41 @@
 
 :root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] :is(.layer-heading, .pages-heading, .properties-tabs, .layers-document-title, .figma-properties-actions) {
   color: var(--workspace-text);
+}
+
+/* Floating canvas editing surfaces keep dark tokens under Figma dark appearance. */
+:root[data-figma-appearance="dark"] :is(.comment-popover, .rich-text-toolbar) {
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
+  border-color: var(--workspace-border);
+}
+:root[data-figma-appearance="dark"] .comment-popover textarea,
+:root[data-figma-appearance="dark"] .rich-text-toolbar :is(input, select) {
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+  border-color: var(--workspace-border);
+}
+:root[data-figma-appearance="dark"] :is(.comment-popover, .rich-text-toolbar) button {
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+  border-color: var(--workspace-border);
+}
+:root[data-figma-appearance="dark"] .comment-popover button[type="submit"] {
+  background: var(--workspace-accent);
+  border-color: var(--workspace-accent);
+  color: #ffffff;
+}
+:root[data-figma-appearance="dark"] :is(.comment-popover textarea, .rich-text-toolbar input)::placeholder {
+  color: var(--workspace-muted);
+  opacity: 1;
+}
+:root[data-figma-appearance="dark"] .editor-shell .properties-content .inspector :is(.muted, small, .labeled-select, .field-hint) {
+  color: var(--workspace-muted);
+}
+:root[data-figma-appearance="dark"] .editor-shell .properties-content .inspector input::placeholder,
+:root[data-figma-appearance="dark"] .editor-shell .properties-content .inspector textarea::placeholder {
+  color: var(--workspace-muted);
+  opacity: 1;
 }
 
 .page-row.page-divider {

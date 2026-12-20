@@ -2990,7 +2990,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (files['meta.json'] && files['meta.json'].byteLength <= 64 * 1024) {
     try {
       const candidate = JSON.parse(new TextDecoder().decode(files['meta.json']))?.file_name
-      if (typeof candidate === 'string' && candidate.trim() && candidate.length <= 200 && new TextDecoder().decode(new TextEncoder().encode(candidate)) === candidate) archiveName = candidate
+      if (typeof candidate === 'string' && candidate.trim() && !/^(?:untitled|未命名(?:设计)?|document)$/i.test(candidate) && candidate.length <= 200 && new TextDecoder().decode(new TextEncoder().encode(candidate)) === candidate) archiveName = candidate
     } catch { /* Older archives may omit optional display metadata. */ }
   }
   applyFigDocumentSemantics(doc, records, ids, guid, { toPaint, effectsOf, strokesOf, fallbackName: archiveName ?? name }, warnings)

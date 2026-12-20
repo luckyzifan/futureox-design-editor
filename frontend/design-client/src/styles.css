@@ -5311,11 +5311,11 @@ summary:focus-visible, .nomi-model-popover-search input:focus-visible {
 }
 
 /* Readable light-mode secondary text and placeholders in the inspector. */
-:root:not([data-sketch-appearance="dark"]) .editor-shell .properties-content .inspector :is(.muted, small, .labeled-select, .field-hint) {
+:root:not([data-sketch-appearance="dark"]):not([data-figma-appearance="dark"]) .editor-shell .properties-content .inspector :is(.muted, small, .labeled-select, .field-hint) {
   color: #5f6673;
 }
-:root:not([data-sketch-appearance="dark"]) .editor-shell .properties-content .inspector input::placeholder,
-:root:not([data-sketch-appearance="dark"]) .editor-shell .properties-content .inspector textarea::placeholder {
+:root:not([data-sketch-appearance="dark"]):not([data-figma-appearance="dark"]) .editor-shell .properties-content .inspector input::placeholder,
+:root:not([data-sketch-appearance="dark"]):not([data-figma-appearance="dark"]) .editor-shell .properties-content .inspector textarea::placeholder {
   color: #6b7280;
   opacity: 1;
 }

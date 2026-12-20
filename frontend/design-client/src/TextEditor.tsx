@@ -31,16 +31,46 @@ import { findTableCellContext, stepTableCellTextId } from './board-tools'
 import { growStickyNoteToText } from './sticky-note-sizing'
 import { ActionContextMenu } from './ActionContextMenu'
 import { dispatchEditorCommand } from './editor-commands'
-import { applyWholeTextStyle } from './text'
+import { applyWholeTextStyle, updateTextLayerTitle } from './text'
 
-function textLayerTitle(text: string) {
-  return text.split(/\r?\n/, 1)[0].trim()
+const INSPECTOR_EDIT_TARGETS = '.properties-workspace, .properties-content, .inspector, .inspector-scroll, .text-style-panel, [data-property-section]'
+const TEXT_EDITOR_POPOVER_TARGETS = '.property-color-popover, .figma-font-popover, .figma-shared-style-popover'
+/** Right-inspector controls keep an active canvas text session alive while
+ * focus is in the property panels. */
+export function isTextEditorInspectorTarget(target: Element | null | undefined): boolean {
+  return !!target?.closest?.(INSPECTOR_EDIT_TARGETS)
+}
+export function isTextEditorPopoverTarget(target: Element | null | undefined): boolean {
+  return !!target?.closest?.(TEXT_EDITOR_POPOVER_TARGETS)
+}
+export function isTextEditorKeepAliveTarget(target: Element | null | undefined): boolean {
+  return isTextEditorInspectorTarget(target) || isTextEditorPopoverTarget(target)
 }
 
-function updateTextLayerTitle(node: DesignNode, value: string) {
-  if (node.text === value) return
-  const placeholder = node.name === '文字' && (!node.text || node.text === '双击编辑文字')
-  if (placeholder || node.name === textLayerTitle(node.text)) node.name = textLayerTitle(value) || '文字'
+type RunSegment<T = unknown> = TextRun | undefined
+/** Distinct effective values across the selected grapheme span. */
+function selectionRunValues<T>(node: DesignNode, start: number, end: number, pick: (run: RunSegment) => T): T[] {
+  if (start >= end) return []
+  const cuts = new Set<number>([start, end])
+  for (const run of node.textRuns ?? []) {
+    if (run.end <= start || run.start >= end) continue
+    cuts.add(Math.max(start, run.start))
+    cuts.add(Math.min(end, run.end))
+  }
+  const points = [...cuts].sort((a, b) => a - b)
+  const values: T[] = []
+  for (let index = 0; index + 1 < points.length; index++) {
+    const from = points[index], to = points[index + 1]
+    if (from >= to) continue
+    const run = node.textRuns?.find(candidate => candidate.start <= from && from < candidate.end)
+    values.push(pick(run))
+  }
+  return values
+}
+function mixedSelectionValues<T>(values: T[]): boolean {
+  if (values.length < 2) return false
+  const first = JSON.stringify(values[0])
+  return values.some(value => JSON.stringify(value) !== first)
 }
 
 function comparableRuns(runs: DesignNode['textRuns']) {
@@ -276,6 +306,7 @@ export function CanvasTextEditor({
     original = useRef(node),
     session = useRef(editor.sessionGeneration),
     blurred = useRef(false),
+    inspectorInteraction = useRef(false),
     anchor = useRef<number | null>(null),
     clickRun = useRef<{ at: number; offset: number; count: number }>({ at: 0, offset: -1, count: 0 }),
     latest = useRef(draft)
@@ -314,7 +345,15 @@ export function CanvasTextEditor({
     observer?.observe(element)
     return () => observer?.disconnect()
   }, [viewport.width, viewport.height])
-  useLayoutEffect(() => { onPreview(draft, previewFonts) }, [draft, previewFonts, onPreview])
+  // IME pre-edit text stays out of the committed draft, but the canvas preview
+  // must show the composed characters before the platform commits them.
+  const previewDraft = useMemo(() => {
+    if (compositionText === null || compositionText === draft.text) return draft
+    const next = structuredClone(draft)
+    replaceText(next, compositionText)
+    return next
+  }, [draft, compositionText])
+  useLayoutEffect(() => { onPreview(previewDraft, previewFonts) }, [previewDraft, previewFonts, onPreview])
   useLayoutEffect(() => () => {
     if (draftFonts.current) activateDocumentFonts(editor.state.doc)
     onPreview(null)
@@ -322,7 +361,7 @@ export function CanvasTextEditor({
   let layout: ReturnType<typeof kernelTextLayout> | undefined
   try {
     if (previewFonts) activateDocumentFonts({ ...document, fonts: previewFonts })
-    layout = kernelTextLayout(draft)
+    layout = kernelTextLayout(previewDraft)
   } catch (e) {
     if (!error) queueMicrotask(() => setError(String(e)))
   }
@@ -452,6 +491,33 @@ export function CanvasTextEditor({
     dirty: () => !done.current && (composing.current || !!pendingFont.current || draftChanged()),
     commit: () => commit.current(),
   }), [editor, node.id])
+  // Keep the session alive while the right inspector owns focus (and later
+  // commit when focus moves to any other outside surface).
+  useEffect(() => {
+    const scope = globalThis.document
+    if (!scope || typeof scope.addEventListener !== 'function') return
+    const onFocusIn = (event: Event) => {
+      if (done.current || composing.current) return
+      const target = event.target as Element | null
+      if (!target) return
+      if (root.current?.contains(target) || isTextEditorKeepAliveTarget(target) || target.closest?.('.text-edit-context-menu')) return
+      blurred.current = true
+      inspectorInteraction.current = false
+      commit.current()
+    }
+    scope.addEventListener('focusin', onFocusIn, true)
+    return () => scope.removeEventListener('focusin', onFocusIn, true)
+  }, [])
+  // Inspector edits change the committed node while the canvas editor stays
+  // mounted. Adopt them when this draft is clean so later typing continues
+  // from the whole-layer inspector change instead of overwriting it.
+  useEffect(() => {
+    if (composing.current || done.current || node === original.current || draftChanged()) return
+    const next = structuredClone(node)
+    original.current = node
+    latest.current = next
+    setDraft(next)
+  }, [node])
   const change = (text: string) => {
     diagnostic.start()
     let n = structuredClone(latest.current)
@@ -654,23 +720,29 @@ export function CanvasTextEditor({
     const italic = Object.hasOwn(pending, 'italic') ? pending.italic : run?.italic
     const underline = Object.hasOwn(pending, 'underline') ? pending.underline : run?.underline
     const strikethrough = Object.hasOwn(pending, 'strikethrough') ? pending.strikethrough : run?.strikethrough
-    const patch: Partial<TextRun> = letter === 'b' ? { weight: weight >= 600 ? 400 : 700 }
-      : letter === 'i' ? { italic: italic ? undefined : true }
-      : letter === 'x' ? { strikethrough: strikethrough ? undefined : true }
-      : { underline: underline ? undefined : true }
-    if (start < end) style(patch, [start, end])
+    const range = start < end
+    const weightMixed = range && mixedSelectionValues(selectionRunValues(node, start, end, candidate => candidate?.weight ?? node.textStyle?.weight ?? 400))
+    const italicMixed = range && mixedSelectionValues(selectionRunValues(node, start, end, candidate => !!(candidate?.italic ?? node.textStyle?.italic ?? false)))
+    const underlineMixed = range && mixedSelectionValues(selectionRunValues(node, start, end, candidate => !!candidate?.underline))
+    const strikeMixed = range && mixedSelectionValues(selectionRunValues(node, start, end, candidate => !!candidate?.strikethrough))
+    const patch: Partial<TextRun> = letter === 'b' ? { weight: weightMixed ? 700 : weight >= 600 ? 400 : 700 }
+      : letter === 'i' ? { italic: italicMixed ? true : italic ? undefined : true }
+      : letter === 'x' ? { strikethrough: strikeMixed ? true : strikethrough ? undefined : true }
+      : { underline: underlineMixed ? true : underline ? undefined : true }
+    if (range) style(patch, [start, end])
     else typingStyle.current = { offset: start, patch: { ...pending, ...patch } }
   }
-  const adopt = (selection: [number, number]) => {
+  const adopt = (selection: [number, number], focus = true) => {
     const committed = editor.state.doc.nodes[node.id]
     if (!committed) return
     original.current = committed
     const clone = structuredClone(committed)
     latest.current = clone
     setDraft(clone)
-    select(selection[0], selection[1])
+    if (focus) select(selection[0], selection[1])
+    else setSelection(selection)
   }
-  const flushDraft = (field: HTMLTextAreaElement) => {
+  const flushDraft = (field: HTMLTextAreaElement, focus = true) => {
     if (!draftChanged()) return true
     if (editor.sessionGeneration !== session.current) return false
     const live = editor.state.doc.nodes[node.id]
@@ -701,9 +773,23 @@ export function CanvasTextEditor({
       storeRemappedSourceFonts(doc, n.id, editedSource.current)
     }, '编辑富文本')
     if (editor.state.version === version) return false
-    adopt([field.selectionStart, field.selectionEnd])
+    adopt([field.selectionStart, field.selectionEnd], focus)
     return true
   }
+  useEffect(() => {
+    const scope = globalThis.document
+    if (!scope || typeof scope.addEventListener !== 'function') return
+    const onPointerDown = (event: Event) => {
+      if (done.current || composing.current) return
+      if (!isTextEditorInspectorTarget(event.target as Element | null)) return
+      blurred.current = true
+      inspectorInteraction.current = true
+      const field = input.current
+      if (field && draftChanged()) flushDraft(field, false)
+    }
+    scope.addEventListener('pointerdown', onPointerDown, true)
+    return () => scope.removeEventListener('pointerdown', onPointerDown, true)
+  }, [])
   const openToolbarFontPicker = () => {
     const trigger = toolbar.current?.querySelector<HTMLButtonElement>('.figma-font-trigger')
     if (trigger && !trigger.disabled) {
@@ -921,7 +1007,22 @@ export function CanvasTextEditor({
     runColorHex = /^#[0-9a-f]{6}$/i.test(rawRunColor) ? rawRunColor : '#222222',
     runLink = pendingAtCaret?.link ?? activeRun?.link ?? '',
     runAlign = draft.textStyle?.align ?? 'start'
+  const hasRange = selection[0] < selection[1]
+  const rangeValues = <T,>(pick: (run: TextRun | undefined) => T) =>
+    selectionRunValues(draft, selection[0], selection[1], pick)
+  const fontSizeMixed = hasRange && mixedSelectionValues(rangeValues(run => run?.fontSize ?? draft.fontSize))
+  const weightMixed = hasRange && mixedSelectionValues(rangeValues(run => run?.weight ?? draft.textStyle?.weight ?? 400))
+  const fontIdMixed = hasRange && mixedSelectionValues(rangeValues(run => run?.fontId ?? draft.textStyle?.fontId ?? 'default'))
+  const italicMixed = hasRange && mixedSelectionValues(rangeValues(run => !!(run?.italic ?? draft.textStyle?.italic ?? false)))
+  const underlineMixed = hasRange && mixedSelectionValues(rangeValues(run => !!run?.underline))
+  const strikeMixed = hasRange && mixedSelectionValues(rangeValues(run => !!run?.strikethrough))
+  const alignMixed = hasRange && mixedSelectionValues(rangeValues(run => run?.paragraph?.align ?? draft.textStyle?.align ?? 'start'))
   const [fontSizeDraft, setFontSizeDraft] = useState<string | null>(null)
+  const fontSizeDraftRef = useRef<string | null>(null)
+  const setFontSizeInputDraft = (value: string | null) => {
+    fontSizeDraftRef.current = value
+    setFontSizeDraft(value)
+  }
   const [fontWeightDraft, setFontWeightDraft] = useState<string | null>(null)
   const [linkDraft, setLinkDraft] = useState<string | null>(null)
   const [textContextMenu, setTextContextMenu] = useState<{ x: number; y: number; range: [number, number] } | null>(null)
@@ -987,7 +1088,7 @@ export function CanvasTextEditor({
   }
   useEffect(() => {
     const activeEl = globalThis.document?.activeElement
-    if (activeEl !== fontSizeInput.current) setFontSizeDraft(null)
+    if (activeEl !== fontSizeInput.current) setFontSizeInputDraft(null)
     if (activeEl !== fontWeightInput.current) setFontWeightDraft(null)
     if (activeEl !== linkInput.current) setLinkDraft(null)
   }, [selection[0], selection[1], runFontSize, runWeight, runLink])
@@ -1019,6 +1120,16 @@ export function CanvasTextEditor({
     setDraft(n)
     pendingEditsChanged(editor)
   }
+  const commitFontSizeDraft = (raw: string | null) => {
+    const pending = fontSizeDraftRef.current
+    if (pending === null) return
+    setFontSizeInputDraft(null)
+    const value = raw ?? pending
+    const parsed = Number(value)
+    if (value.trim() !== '' && Number.isFinite(parsed) && parsed > 0) {
+      patchStyle({ fontSize: parsed / styleUnitScale }, selection, undefined, false)
+    }
+  }
   return (
     <div
       ref={root}
@@ -1032,11 +1143,24 @@ export function CanvasTextEditor({
           if (!finish(false, true) && !pendingFont.current) finish(true, true)
         }
       }}
-      onFocus={() => { diagnostic.event(InputPhase.focus); blurred.current = false }}
+      onFocus={() => { diagnostic.event(InputPhase.focus); blurred.current = false; inspectorInteraction.current = false }}
       onBlur={(e) => {
-        const related = e.relatedTarget as HTMLElement | null
+        const related = e.relatedTarget as Element | null
         if (textContextOpen.current || related?.closest('.text-edit-context-menu')) return
-        if (!root.current?.contains(related)) { diagnostic.event(InputPhase.blur); blurred.current = true; finish() }
+        const active = globalThis.document?.activeElement ?? null
+        if (isTextEditorPopoverTarget(related) || isTextEditorPopoverTarget(active)) {
+          blurred.current = true
+          return
+        }
+        if (isTextEditorInspectorTarget(related) || isTextEditorInspectorTarget(active)) {
+          diagnostic.event(InputPhase.blur)
+          blurred.current = true
+          inspectorInteraction.current = true
+          const field = input.current
+          if (!composing.current && field) flushDraft(field, false)
+          return
+        }
+        if (!root.current?.contains(related)) { diagnostic.event(InputPhase.blur); blurred.current = true; inspectorInteraction.current = false; finish() }
       }}
     >
       <div
@@ -1052,32 +1176,32 @@ export function CanvasTextEditor({
           if ((e.target as HTMLElement).closest('button')) e.preventDefault()
         }}
       >
-        <button type="button" title={tr('下划线')} aria-label={tr('下划线')} aria-pressed={runUnderline} onClick={() => {
+        <button type="button" title={tr('下划线')} aria-label={tr('下划线')} aria-pressed={underlineMixed ? 'mixed' : runUnderline} onClick={() => {
           const field = input.current
           if (field) formatShortcut('u', field)
         }}>
           U̲
         </button>
-        <button type="button" title={tr('删除线')} aria-label={tr('删除线')} aria-pressed={runStrikethrough} onClick={() => {
+        <button type="button" title={tr('删除线')} aria-label={tr('删除线')} aria-pressed={strikeMixed ? 'mixed' : runStrikethrough} onClick={() => {
           const field = input.current
           if (field) formatShortcut('x', field)
         }}>
           S̶
         </button>
-        <button type="button" title={tr('粗体')} aria-label={tr('粗体')} aria-pressed={runWeight >= 600} onClick={() => {
+        <button type="button" title={tr('粗体')} aria-label={tr('粗体')} aria-pressed={weightMixed ? 'mixed' : runWeight >= 600} onClick={() => {
           const field = input.current
           if (field) formatShortcut('b', field)
         }}>
           <strong>B</strong>
         </button>
-        <button type="button" title={tr('斜体')} aria-label={tr('斜体')} aria-pressed={runItalic} onClick={() => {
+        <button type="button" title={tr('斜体')} aria-label={tr('斜体')} aria-pressed={italicMixed ? 'mixed' : runItalic} onClick={() => {
           const field = input.current
           if (field) formatShortcut('i', field)
         }}>
           <em>I</em>
         </button>
         {([['start', '左对齐', '⫷'], ['center', '居中对齐', '≡'], ['end', '右对齐', '⫸']] as const).map(([align, label, glyph]) => (
-          <button key={align} type="button" title={tr(label)} aria-label={tr(label)} aria-pressed={runAlign === align}
+          <button key={align} type="button" title={tr(label)} aria-label={tr(label)} aria-pressed={alignMixed ? 'mixed' : runAlign === align}
             onClick={() => setAlign(align)}>{glyph}</button>
         ))}
         <button
@@ -1102,20 +1226,14 @@ export function CanvasTextEditor({
           type="number"
           min={styleUnitScale}
           max={4096 * styleUnitScale}
-          value={fontSizeDraft ?? String(Number(runFontSize.toFixed(2)))}
-          onChange={(e) => {
-            const raw = e.target.value
-            setFontSizeDraft(raw)
-            const parsed = Number(raw)
-            if (raw.trim() !== '' && Number.isFinite(parsed) && parsed > 0) {
-              patchStyle({ fontSize: parsed / styleUnitScale }, selection, undefined, false)
-            }
-          }}
-          onBlur={() => setFontSizeDraft(null)}
+          placeholder={fontSizeMixed && fontSizeDraft === null ? tr('混合') : undefined}
+          value={fontSizeDraft ?? (fontSizeMixed ? '' : String(Number(runFontSize.toFixed(2))))}
+          onChange={(e) => setFontSizeInputDraft(e.target.value)}
+          onBlur={(e) => commitFontSizeDraft(e.currentTarget.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
               e.preventDefault()
-              setFontSizeDraft(null)
+              commitFontSizeDraft(e.currentTarget.value)
               select(...selection)
             }
           }}
@@ -1131,6 +1249,7 @@ export function CanvasTextEditor({
           activeItalic={runItalic}
           allowInherit
           isInherited={runFontId === ''}
+          mixed={fontIdMixed}
           onSelectResolved={applyToolbarFont}
           onSelectInherit={clearToolbarFont}
           onImportFiles={importToolbarFonts}
@@ -1145,6 +1264,7 @@ export function CanvasTextEditor({
           activeFontId={effectiveRunFontId}
           activeWeight={runWeight}
           activeItalic={runItalic}
+          mixed={weightMixed || italicMixed || fontIdMixed}
           onSelectResolved={applyToolbarFont}
         />
         <select
@@ -1170,7 +1290,8 @@ export function CanvasTextEditor({
           type="number"
           min={1}
           max={1000}
-          value={fontWeightDraft ?? String(runWeight)}
+          placeholder={weightMixed && fontWeightDraft === null ? tr('混合') : undefined}
+          value={fontWeightDraft ?? (weightMixed ? '' : String(runWeight))}
           onChange={(e) => {
             const raw = e.target.value
             setFontWeightDraft(raw)
@@ -1335,7 +1456,11 @@ export function CanvasTextEditor({
             pendingEditsChanged(editor)
             sync()
           }
-          if (blurred.current) finish()
+          if (blurred.current) {
+            if (inspectorInteraction.current) {
+              if (input.current) flushDraft(input.current, false)
+            } else finish()
+          }
         }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || composing.current) return

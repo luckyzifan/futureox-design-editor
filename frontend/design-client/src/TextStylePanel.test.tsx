@@ -485,3 +485,69 @@ test('multi-select OpenType, variations, fallbacks, paragraph edits, partial ita
 
   h.unmount()
 })
+
+test('letter spacing unit persists across selections per layout and multi-select % uses each layer font size', async () => {
+  await loadFontFixture()
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ uiMode: 'figma', letterSpacingUnits: { figma: 'px', sketch: 'px' } })
+  const byFieldLabel = (label: string) => (el: any) => el?.props?.label === label
+  try {
+    const f = fixture(), h = harness(), h2 = harness()
+    let tree = panel(f, h)
+    const unit = find(tree, (el: any) => el?.type === MenuSelect && el?.props?.testId === 'letter-spacing-unit')!
+    unit.props.onChange('percent')
+    tree = panel(f, h)
+    expect(find(tree, byFieldLabel('字间距（%）'))).toBeTruthy()
+    // A remounted panel (selection change) keeps the chosen unit.
+    expect(find(panel(f, h2), byFieldLabel('字间距（%）'))).toBeTruthy()
+    // Sketch keeps its own unit preference.
+    interfacePreference.set({ uiMode: 'sketch' })
+    expect(find(panel(f, h), byFieldLabel('字间距'))).toBeTruthy()
+    interfacePreference.set({ uiMode: 'figma' })
+
+    const doc = blank('Multi spacing')
+    const a = node('text', 0, 0, 100, 40), b = node('text', 0, 60, 100, 40)
+    a.text = 'A'; b.text = 'B'; a.fontSize = 20; b.fontSize = 10
+    a.textStyle = defaultTextStyle(); b.textStyle = defaultTextStyle()
+    doc.nodes[a.id] = a; doc.nodes[b.id] = b
+    doc.pages[0].children = [a.id, b.id]
+    const editor = new Editor(doc)
+    editors.push(editor)
+    const multiTree = h.render(() => TextStylePanel({ editor, node: editor.state.doc.nodes[a.id], ids: [a.id, b.id] }))
+    const percentField = find(multiTree, byFieldLabel('字间距（%）'))!
+    percentField.props.onChange(10)
+    expect(editor.state.doc.nodes[a.id].textStyle?.letterSpacing).toBe(2)
+    expect(editor.state.doc.nodes[b.id].textStyle?.letterSpacing).toBe(1)
+    h.unmount(); h2.unmount()
+  } finally {
+    interfacePreference.set({
+      uiMode: previous.uiMode,
+      letterSpacingUnits: previous.letterSpacingUnits,
+    })
+  }
+})
+
+test('auto line height keeps the numeric field mounted and editable', async () => {
+  await loadFontFixture()
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ uiMode: 'figma' })
+  try {
+    const f = fixture(), h = harness()
+    f.editor.updateProperties([f.text.id], (n) => {
+      n.textStyle = { ...defaultTextStyle(), lineHeightAuto: true, lineHeight: 1.35 }
+    }, 'auto line height')
+    const tree = panel(f, h)
+    const field = find(tree, (el: any) => el?.props?.label === '行高（%）')!
+    expect(field).toBeTruthy()
+    expect(field.props.displayText).toBe('自动')
+    expect(field.props.value).toBe(135)
+    field.props.onChange(180)
+    const style = f.editor.state.doc.nodes[f.text.id].textStyle!
+    expect(style.lineHeightAuto).toBe(false)
+    expect(style.lineHeight).toBeCloseTo(1.8, 6)
+    expect(find(panel(f, h), (el: any) => el?.props?.label === '行高（%）')!.props.value).toBe(180)
+    h.unmount()
+  } finally {
+    interfacePreference.set({ uiMode: previous.uiMode })
+  }
+})
