@@ -31,6 +31,7 @@ import {
 import { bytesFromDataUrl, dataUrlForImage, imageContentId, imageMime, imageSize } from './images'
 import { PLUGIN_FETCH_METHODS, matchNetworkAccess, pluginFetchHeaders, type PluginFetch } from './network'
 import { figmaColorToDocumentColor, hexToFigmaColor } from './colors'
+import { figmaDocumentColorProfile } from './document-color-profile'
 import { boolean, finite, record, shortText } from './value-guards'
 import {
   BLEND_TO_FIGMA, FIGMA_TO_BLEND, blankStroke, mapEffects, mapFills, mapNodeFills, mapStrokePaint,
@@ -1815,10 +1816,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   function documentView() {
     const { document: doc, pageId, selection } = stagedView()
-    return {
-      id: doc.id, name: doc.name, currentPageId: pageId, selection,
-      pages: doc.pages.map(page => ({ id: page.id, name: page.name, childIds: page.children })),
-    }
+    return { id: doc.id, name: doc.name, currentPageId: pageId, selection, documentColorProfile: figmaDocumentColorProfile(doc),
+      pages: doc.pages.map(page => ({ id: page.id, name: page.name, childIds: page.children })) }
   }
   function ids(value: unknown, label: string): string[] {
     if (!Array.isArray(value) || value.some(item => typeof item !== 'string'))

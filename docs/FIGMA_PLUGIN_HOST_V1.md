@@ -108,6 +108,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.currentPage.findAll` | partial | Walks at most 10,000 nodes by default (host-narrowable via `limits.findNodes`) and throws a structured `plugin_limit` error on overflow. The callback runs inside the plugin sandbox. |
 | `figma.currentPage.findOne` | partial | Same host-configurable walk limit (default 10,000) as `findAll`. |
 | `figma.root` | supported | Document name and page children. The root is not a frame. |
+| `DocumentNode.documentColorProfile` | supported | Read-only LEGACY, SRGB, or DISPLAY_P3 profile derived from the local document color management configuration. Writes throw unsupported_api; managed spaces outside the Figma enum fail closed. |
 | `figma.notify` | supported | Shows the editor status line and the plugin log. No toast UI. |
 | `figma.closePlugin` | supported | Flushes pending edits, then stops the script. The message is returned to the host. |
 | `figma.showUI` | partial | Accepts __html__, a manifest page from __uiFiles__, or an HTML string up to 512 KiB. The desktop panel opens a sandboxed window. themeColors is ignored. |
